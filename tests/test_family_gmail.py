@@ -19,7 +19,7 @@ from fakes import own
 from harness import drive, effects, family_rules, google_cal
 from harness.family_copy import FamilyCopy, plan as copy_plan
 from harness.family_gmail import (DROP_TITLE, GIVE_UP_READS, HOLD_READS, MAX_WRITES_PER_DAY, PICK_TITLE, PROBLEM, PROVEN, TEST_TITLE,
-                                  FamilyGmail, Rule, parse_rules, parse_school, rules_from_options, school_address_from_options, school_from_options)
+                                  FamilyGmail, Rule, parse_rules, parse_runs_ahead, parse_school, rules_from_options, school_address_from_options, school_from_options)
 from harness.net import REDACT, GoogleTransport, HttpResponse, TransportError
 from harness.vault import FIELDS, Vault, VaultError
 from fake_caldav import FAMILY_PATH, FakeICloud, no_network, props  # noqa: F401
@@ -247,6 +247,17 @@ class FakeGoogle:
         return self._maybe_lost(HttpResponse(200, {}, json.dumps(self.events[uid]).encode()))
 
 
+# Every school run on every day of the week: for the tests of the run logic itself (drives, conflicts,
+# moves). His own rule, the default, is tested on its own (test_school_runs_ahead.py).
+EVERY_RUN = parse_runs_ahead("; ".join(f"{d} {r}" for d in ("monday", "tuesday", "wednesday", "thursday",
+                                                            "friday", "saturday", "sunday")
+                                       for r in ("drop-off", "pickup")))
+
+
+def every_run():
+    return EVERY_RUN
+
+
 @pytest.fixture
 def g(on):
     return make_g(on)
@@ -258,7 +269,7 @@ def make_g(on):
     on.key = KEY
     on.rules = RULES
     on.client = google_cal.GoogleCalendar(on.google, lambda: on.key, on.clock)
-    on.gm = FamilyGmail(on.ledger, on.fa, on.feeds, on.client, rules_fn=lambda: on.rules, tz=TZ)
+    on.gm = FamilyGmail(on.ledger, on.fa, on.feeds, on.client, rules_fn=lambda: on.rules, tz=TZ, runs_fn=every_run)
     on.c.family_gmail = on.gm
     on.bot.sent.clear()
     return on
@@ -1378,7 +1389,8 @@ def test_off_while_adds_are_off(rig):
     rig.feeds = Feeds()
     rig.google = FakeGoogle()
     client = google_cal.GoogleCalendar(rig.google, lambda: KEY, rig.clock)
-    rig.c.family_gmail = FamilyGmail(rig.ledger, rig.fa, rig.feeds, client, rules_fn=lambda: RULES, tz=TZ)
+    rig.c.family_gmail = FamilyGmail(rig.ledger, rig.fa, rig.feeds, client, rules_fn=lambda: RULES, tz=TZ,
+                                     runs_fn=every_run)
     go(rig)
     assert rig.google.token_calls == 0
 

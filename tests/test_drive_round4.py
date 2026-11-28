@@ -232,7 +232,8 @@ def restart(rig):
     rig.gm = FamilyGmail(old.ledger, old.fa, old.calendar, old.google, rules_fn=old.rules_fn,
                          school_fn=old.school_fn, said_fn=old.said_fn, drives=old.drives, tz=old.tz,
                          live=old.live, live_fn=old.live_fn, own_days_fn=old.own_days_fn,
-                         own_dry_fn=old.own_dry_fn, cleanup_fn=old.cleanup_fn, his_fn=old.his_fn)
+                         own_dry_fn=old.own_dry_fn, cleanup_fn=old.cleanup_fn, his_fn=old.his_fn,
+                         runs_fn=old.runs_fn)
     rig.c.family_gmail = rig.gm
 
 

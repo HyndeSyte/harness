@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.24.5
+
+- **No school-run blocks ahead of time, except Friday pickups.** Harness no longer puts "Busy (school drop-off)" or Monday to Thursday "Busy (school pickup)" on your Gmail from Family's school days. Friday pickups stay, as your rule says for this term.
+- **One setting holds that rule:** `school_runs_ahead`, starting as `Friday pickup`. At the end of term add the last day, like `Friday pickup until 2026-12-18`, or empty it.
+- **The school-run blocks made earlier come off on their own**, no card for each: only Harness's own, and only ones nobody changed. Your next digest says how many came off and how many were left alone.
+- **An "Added" card only comes for a block just written and found on your Gmail.** No more cards for blocks made days before, or for a block that's on neither calendar.
+
 ## 0.24.4
 
 - **A tap Harness crosses off stays crossed off**, even when it can't lock its tap journal at that moment, and it never writes the journal without that lock.

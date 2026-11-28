@@ -310,6 +310,12 @@ def _meaning_undo(m, mp):
                     (start + timedelta(hours=1)).isoformat(),
                     json.dumps({"said": "Garden club", "words": ["garden", "club"], "type": "supervision"}),
                     now, now))
+        # The block the receipt is for, live on Gmail as written and found by the last read: a receipt
+        # goes out only for that (meaning_live._sendable).
+        db.execute("INSERT INTO family_gmail(key, event_id, generation, intent, title, start, end, state, missing,"
+                   " created_at, updated_at, place, rewritten, seen) VALUES(?,?,0,'',?,?,?,'live',0,?,?,'',0,1)",
+                   ("k" * 32, "e" * 26, "Busy (watching kids)", start.isoformat(),
+                    (start + timedelta(hours=1)).isoformat(), now, now))
     assert live.send_receipts() == 1                                   # mints meaning_undo per button
     target = minted(m, "meaning_undo", ending=":once")
     assert target == "k" * 24 + ".0:once"

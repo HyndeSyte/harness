@@ -69,6 +69,10 @@ MIN_TTL_S = 3600
 MAX_TTL_S = 14 * 24 * 3600
 RECEIPT_TTL_S = 7 * 24 * 3600
 MAX_RECEIPTS = 5                        # receipt cards with one digest; the rest the next day
+# A receipt goes out only for a block written this recently (one digest's day, and a little), still on
+# Gmail as its record says and found there by the latest read. Older or missing: dropped, never sent
+# (Nov 28: four "Added" for blocks made a week before, and one for a block on neither calendar).
+RECEIPT_FRESH = timedelta(hours=26)
 READS_TO_CONFIRM = 3                    # reads of Gmail that don't find a block before it's "not confirmed"
 
 # Each answer, as what it stores: types, and (for presence) the scope.
@@ -614,9 +618,33 @@ class MeaningLive:
                 db.execute("UPDATE meaning_receipts SET state='unconfirmed' WHERE id=? AND state='written'"
                            " AND reads>=?", (rid, READS_TO_CONFIRM))
 
+    def _sendable(self, now: datetime) -> tuple[list, list]:
+        """The receipts waiting to go out, split into (ones to send, ones to drop), with no write. Sent
+        only for a block written within RECEIPT_FRESH, whose record is still that very block, live on
+        Gmail with the title and times the receipt names, and, to say "Added", found as written by the
+        latest read (family_gmail.py: _read_back, and missing=0 after _follow). Anything else (made
+        earlier, taken off since, not found) is dropped: no card says Added for it."""
+        rows = self.ledger.db.execute("SELECT * FROM meaning_receipts WHERE state IN ('new','unconfirmed')"
+                                      " ORDER BY start").fetchall()
+        send, drop = [], []
+        for r in rows:
+            block = self.ledger.db.execute("SELECT * FROM family_gmail WHERE key=?", (r["gmail_key"],)).fetchone()
+            try:
+                made = datetime.fromisoformat(r["created_at"])
+                ok = (block is not None and block["state"] == "live"
+                      and receipt_id(r["gmail_key"], block["generation"]) == r["id"]
+                      and made >= now - RECEIPT_FRESH and datetime.fromisoformat(r["end"]) > now
+                      and (r["state"] != "new" or (
+                          not block["missing"] and block["title"] == r["title"]
+                          and datetime.fromisoformat(block["start"]) == datetime.fromisoformat(r["start"])
+                          and datetime.fromisoformat(block["end"]) == datetime.fromisoformat(r["end"]))))
+            except (ValueError, TypeError, IndexError, KeyError):
+                ok = False
+            (send if ok else drop).append(r)
+        return send, drop
+
     def digest_line(self) -> str:
-        rows = self.ledger.db.execute("SELECT title, start, state FROM meaning_receipts WHERE state IN"
-                                      " ('new','unconfirmed') ORDER BY start").fetchall()
+        rows, _ = self._sendable(self.ledger.now())
         if not rows:
             return ""
         shown = min(len(rows), MAX_RECEIPTS)
@@ -627,7 +655,7 @@ class MeaningLive:
             return f"{r['title']} {_day(datetime.fromisoformat(r['start']).astimezone(zone))}"   # escaped in the digest
         held = [named(r) for r in rows[MAX_RECEIPTS:]]
         unsure = [named(r) for r in rows[:MAX_RECEIPTS] if r["state"] == "unconfirmed"]
-        more = f" (tomorrow: {', '.join(held)})" if held else ""
+        more = f" (and {', '.join(held)}, named here only)" if held else ""
         line = (f"New on Gmail from what Family events mean: {shown} block{'s' * (shown != 1)}, "
                 f"each on its own card{more}.")
         if unsure:
@@ -640,10 +668,14 @@ class MeaningLive:
         One card each, so one tap can't use up another block's buttons."""
         if self.chat_id is None:
             return 0
-        rows = self.ledger.db.execute("SELECT * FROM meaning_receipts WHERE state IN ('new','unconfirmed')"
-                                      " ORDER BY start LIMIT ?", (MAX_RECEIPTS,)).fetchall()
         zone = ZoneInfo(self.tz)
         now = self.ledger.now()
+        rows, stale = self._sendable(now)
+        for r in stale + rows[MAX_RECEIPTS:]:
+            # Made earlier, or not there as written: never sent. Past the cards' limit: named in the
+            # digest only, never held for a later day, when it would be a block made earlier.
+            self._receipt(r["id"], "past")
+        rows = rows[:MAX_RECEIPTS]
         for r in rows:
             start = datetime.fromisoformat(r["start"]).astimezone(zone)
             if datetime.fromisoformat(r["end"]) <= now:

@@ -1419,7 +1419,17 @@ how many blocks are on Gmail.
 - **Part of Family unreadable:** if it can't read an event on Family, it won't remove blocks, and the
   digest says so. Delete any that are wrong.
 - **School days:** set `family_school` to the Family titles that mean a school day, with `;` between
-  several. Each gets a drop-off block, from 30 minutes before the start to 15 after, and a pickup block, from 15 minutes before the end to 30 after.
+  several. A drop-off block runs from 30 minutes before the start to 15 after, and a pickup block from 15 minutes before the end to 30 after.
+- **Which school runs get a block ahead (`school_runs_ahead`):** you decide school runs week by week,
+  so Harness blocks none ahead of time except what this setting names. It starts as `Friday pickup`
+  (your rule of Nov 28: Friday pickups this term, while you teach the Friday elective). Put the term's
+  last day on it, like `Friday pickup until 2026-12-18`, and Friday pickups stop after that day. Empty
+  it and no school run is blocked at all. Several go with `;`, like `Friday pickup; Monday drop-off`.
+  A setting Harness can't read blocks nothing, and its status page says so.
+- **School runs made ahead before:** the drop-off and pickup blocks Harness made earlier that the
+  setting doesn't allow come off your Gmail on their own, with no card each. Only its own blocks, and
+  only ones nobody changed: one you moved or edited stays, as yours. The next digest has one line with
+  how many came off and how many were left alone.
   A real event of yours during the trip to school (the first 15 minutes of a block) removes that block, and it comes back if the event goes. A "Busy"
   hold, or an all-day event other than a stay, doesn't count. Enter the school's street address in `family_school_address`, and an event within three hours of a run counts too if you can't drive between it and the school in time. An event with no street address is taken as nearby, and the digest says so. If a drive time can't be looked up, the run stays and the digest says so. If your Gmail calendar can't be read,
   school runs don't change and the digest says so. If one event on it can't be read, blocks already
@@ -1439,7 +1449,9 @@ how many blocks are on Gmail.
   When it can't tell and it matters in the next two weeks, Cain shows you one question with buttons.
   Each new block gets a card with Not mine, Wrong time and Not this time, once a later read of
   Gmail finds the block as written; if three reads don't, the card says it was written but not
-  confirmed, with the same buttons. Turn it off to go straight back to the title rules. All the
+  confirmed, with the same buttons. A card only ever comes for a block written in the last day that is
+  still on Gmail as written: never for one made days before, or one Harness can't find any more. More
+  than five in one morning are named in the digest, not carded on a later day. Turn it off to go straight back to the title rules. All the
   limits and safety above still apply.
 - **Drive blocks (live):** an event you go to yourself, at a street address, gets its street address
   on its block (only that, never a name or note from Family, so it opens in Maps) and, with

@@ -4,7 +4,7 @@
 # It also listens on 8100 for Family calendar pushes from Home Assistant, on
 # the internal add-on network only (no host port is mapped; see family.py).
 name: Harness
-version: "0.24.4"
+version: "0.24.5"
 slug: harness
 description: >-
   The calendar specialist behind Cain on Discord, with Claude and GPT as engines. A small
@@ -33,6 +33,9 @@ timeout: 30
 # "Family title => Gmail title". Empty leaves that off.
 # The Family events that mean a school day, with ";" between several, for
 # drop-off and pickup blocks (family_gmail.py). Empty leaves that off.
+# school_runs_ahead: which of those runs get a block ahead of time. Default "Friday pickup" (his rule,
+# Nov 28: no school run ahead except Friday pickups this term). Add the term's last day as
+# "Friday pickup until 2026-12-18", or empty it, and none is made; ones made before come off.
 # Changing events he asks for on Family and Gmail, with no tap (calendar_change.py).
 # Writing dates from his mail onto his Gmail calendar (mail_dates.py). Off: found, not written.
 # Judging what Family events mean for him, in shadow (meaning.py): scored in the log, writes no calendar.
@@ -52,6 +55,7 @@ options:
   family_to_gmail: ""
   family_school: ""
   family_school_address: ""
+  school_runs_ahead: "Friday pickup"
   calendar_changes: false
   mail_dates: false
   meaning_shadow: false
@@ -66,6 +70,7 @@ schema:
   family_to_gmail: str?
   family_school: str?
   family_school_address: str?
+  school_runs_ahead: str?
   calendar_changes: bool?
   mail_dates: bool?
   meaning_shadow: bool?

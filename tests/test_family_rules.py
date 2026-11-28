@@ -10,7 +10,7 @@ from harness.family_rules import Rule, pick
 from fake_caldav import no_network  # noqa: F401  (autouse)
 from test_family_add import on, rig  # noqa: F401
 from test_family_copy import TZ, occ, seed, when
-from test_family_gmail import g, go  # noqa: F401
+from test_family_gmail import every_run, g, go  # noqa: F401
 from test_calendar_change import CRig, change, r  # noqa: F401
 
 
@@ -48,7 +48,7 @@ def test_saying_it_again_replaces_it(g):
 
 def rules_rig(g):
     g.gm = FamilyGmail(g.ledger, g.fa, g.feeds, g.client, rules_fn=lambda: g.rules,
-                       said_fn=lambda: family_rules.load(g.ledger), tz=TZ)
+                       said_fn=lambda: family_rules.load(g.ledger), tz=TZ, runs_fn=every_run)
     g.c.family_gmail = g.gm
     return g
 

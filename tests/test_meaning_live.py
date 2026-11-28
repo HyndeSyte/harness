@@ -31,7 +31,7 @@ from fakes import FakeEngine, ManualExecutor, SyncExecutor, result
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401  (autouse)
 from test_family_add import Rig as FamilyRig, on, rig  # noqa: F401
 from test_family_copy import Feeds, GMAIL, NY, TZ, occ, seed, when
-from test_family_gmail import KEY, RULES, FakeGoogle, count, g, make_g  # noqa: F401
+from test_family_gmail import KEY, RULES, FakeGoogle, count, every_run, g, make_g  # noqa: F401
 from test_mail_dates import Box
 from harness import family_gmail, google_cal
 
@@ -600,7 +600,7 @@ def fresh_rig(tmp_path, name, attach_live_off):
     r.google = FakeGoogle()
     r.client = google_cal.GoogleCalendar(r.google, lambda: KEY, r.clock)
     r.gm = FamilyGmail(r.ledger, r.fa, r.feeds, r.client, rules_fn=lambda: RULES,
-                       school_fn=lambda: ("school day",), tz=TZ)
+                       school_fn=lambda: ("school day",), tz=TZ, runs_fn=every_run)
     if attach_live_off:
         r.gm.live = meaning_live.MeaningLive(ledger, Shadow(), r.feeds, tz=TZ, on_fn=lambda: False)
         r.gm.live_fn = lambda: False

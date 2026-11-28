@@ -25,7 +25,10 @@ School days work the same way, from the `family_school` option, which names the 
 events that mean a school day. Each gets two blocks, drop-off and pickup, unless a real event
 on his own calendar is in the way, in which case the other parent has that run: one during the
 trip to school, or, with the school's address entered, one he can't drive to or from in time
-(drive.py). If the event goes, the block comes back.
+(drive.py). If the event goes, the block comes back. Only the runs the `school_runs_ahead` option
+allows are made ahead at all (Dane, Nov 28: none but Friday pickups this term; SCHOOL_RUNS_AHEAD and
+FamilyGmail._runs_allowed), and any made before that it doesn't allow come off, each one only if it's
+the add-on's own and unchanged, with one digest line and no card (FamilyGmail._clear_runs).
 
 The two can't chase each other: a title here must carry a word family_copy.py skips, so
 a block never copies to Family, and a copy on Family (hx- uid) never gets a block.
@@ -77,7 +80,7 @@ import re
 import shutil
 import unicodedata
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from . import caldav, calendar_feed, drive, drive_cards, family_rules, google_cal, ical, render
@@ -163,6 +166,8 @@ HIS_GONE = "family_gmail_his_gone"          # the calendar of his that isn't rea
 HIS_RETRY = "family_gmail_his_retry"        # reads his calendar has been missing while a feed failed its read
 HIS_RETRY_READS = 3                         # such reads waited quietly before the stand-down is said
 WAIT_COUNTS = "family_gmail_wait_counts"    # reads each drive leg has waited for its lookup (_drive_legs)
+RUNS_CLEARED = "family_gmail_runs_cleared"  # a school run made ahead, taken off: the option no longer allows it
+RUNS_LEFT = "family_gmail_runs_left"        # one of those changed on Gmail since, so left alone
 RUN_REMOVED = "family_gmail_run_removed"    # a drive block taken off because a school run is that drive
 RUN_PENDING = "family_gmail_run_pending"    # those removals not yet named in a digest that was sent
 RUN_NAMED = "family_gmail_run_named"        # the removals the last composed digest named, and when
@@ -232,6 +237,80 @@ def _text_option(data_dir: str, name: str) -> str:
 
 def school_address_from_options(data_dir: str) -> str:
     return _text_option(data_dir, "family_school_address")
+
+
+# Which school runs get a block ahead of time: the one place this is decided. Dane, Nov 28: he decides
+# school runs week by week, so none is made ahead, except Friday pickups this school term, while he
+# teaches a Friday elective. The `school_runs_ahead` option says it, in plain words: "Friday pickup",
+# optionally "until 2026-12-18" (the last day it holds), ";" between several. Empty: none at all. An
+# option that can't be read makes none and says so (FamilyGmail.status_line). A run not allowed is
+# never written, and one written before comes off (FamilyGmail._clear_runs).
+SCHOOL_RUNS_AHEAD = "Friday pickup"     # the option's default (config.yaml says the same)
+_WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+_RUN_WORDS = {"pickup": "pick", "pick-up": "pick", "pick up": "pick",
+              "drop-off": "drop", "dropoff": "drop", "drop off": "drop"}
+_AHEAD_RE = re.compile(r"(?P<day>[a-z]+)s?\s+(?P<run>pick-?\s?up|drop-?\s?off)s?"
+                       r"(?:\s+until\s+(?P<until>\d{4}-\d{2}-\d{2}))?")
+
+
+@dataclass(frozen=True)
+class RunsAhead:
+    """The school runs blocked ahead: (run, weekday) -> the last day it holds, or None for no end
+    date. run is "drop" or "pick"; weekday is Monday 0 to Sunday 6. readable False: the option
+    couldn't be read, so nothing is allowed."""
+    allowed: tuple[tuple[str, int, date | None], ...] = ()
+    readable: bool = True
+
+    def allows(self, run: str, day: date) -> bool:
+        return any(r == run and w == day.weekday() and (until is None or day <= until)
+                   for r, w, until in self.allowed)
+
+    def words(self) -> str:
+        if not self.allowed:
+            return "no school runs"
+        names = {"drop": "drop-off", "pick": "pickup"}
+        return "; ".join(f"{_WEEKDAYS[w].capitalize()} {names[r]}" + (f" until {u:%b} {u.day}, {u.year}" if u else "")
+                         for r, w, u in self.allowed)
+
+
+def parse_runs_ahead(text) -> RunsAhead:
+    if not isinstance(text, str):
+        return RunsAhead(readable=False)
+    allowed = []
+    for part in (p.strip().casefold() for p in text.split(";")):
+        if not part:
+            continue
+        m = _AHEAD_RE.fullmatch(" ".join(part.split()))
+        if m is None or m["day"] not in _WEEKDAYS:
+            return RunsAhead(readable=False)
+        run = _RUN_WORDS.get(re.sub(r"\s+", " ", m["run"]))
+        if run is None:
+            return RunsAhead(readable=False)
+        try:
+            until = date.fromisoformat(m["until"]) if m["until"] else None
+        except ValueError:
+            return RunsAhead(readable=False)
+        allowed.append((run, _WEEKDAYS.index(m["day"]), until))
+    return RunsAhead(tuple(allowed))
+
+
+def runs_ahead_from_options(data_dir: str) -> RunsAhead:
+    """The school_runs_ahead option; missing altogether (an install before it), his rule's default."""
+    try:
+        with open(os.path.join(data_dir, "options.json"), encoding="utf-8") as f:
+            options = json.load(f)
+    except (OSError, ValueError):
+        return parse_runs_ahead(SCHOOL_RUNS_AHEAD)
+    if not isinstance(options, dict):
+        return RunsAhead(readable=False)
+    return parse_runs_ahead(options.get("school_runs_ahead", SCHOOL_RUNS_AHEAD))
+
+
+def run_of(title: str) -> str:
+    """"drop" or "pick" for a school run's block title (sure or maybe), else ""."""
+    if title not in _RUN_TITLES:
+        return ""
+    return "pick" if "pickup" in title else "drop"
 
 
 def his_calendar_from_options(data_dir: str) -> str:
@@ -534,7 +613,8 @@ class FamilyGmail:
                  *, rules_fn=lambda: (), school_fn=lambda: (), said_fn=lambda: (), drives=None, tz: str,
                  live=None, live_fn=lambda: False, own_days_fn=lambda: OWN_DAYS_MAX,
                  own_dry_fn=lambda: False, cleanup_fn=lambda: False, samples_dir: str | None = None,
-                 his_fn=lambda: ""):
+                 his_fn=lambda: "", runs_fn=lambda: parse_runs_ahead(SCHOOL_RUNS_AHEAD)):
+        self.runs_fn = runs_fn             # the school_runs_ahead option: which runs get blocks ahead
         self.his_fn = his_fn               # the his_calendar option: his calendar's address, or ""
         self.cleanup_fn = cleanup_fn       # the remove_all_blocks option
         self.samples_dir = samples_dir     # the dry run's anonymised feed samples go under it
@@ -580,7 +660,18 @@ class FamilyGmail:
                     "secret iCal address on the Harness page.")
         n = self.ledger.db.execute("SELECT COUNT(*) FROM family_gmail WHERE state='live'"
                                    ).fetchone()[0]
-        return f"Blocks on Gmail from Family: on, {n} on Gmail now"
+        runs = f". {self._runs_status()}" if self.school_fn() or self._live_on() else ""
+        return f"Blocks on Gmail from Family: on, {n} on Gmail now{runs}"
+
+    def _runs_status(self) -> str:
+        rule = self._runs_ahead()
+        if not rule.readable:
+            return ("School runs ahead: none, since the school_runs_ahead setting can't be read "
+                    "(like \"Friday pickup until 2026-12-18\").")
+        if not rule.allowed:
+            return "School runs ahead: none."
+        open_ended = " (no end date set)" if any(u is None for _, _, u in rule.allowed) else ""
+        return f"School runs ahead: {rule.words()}{open_ended}."
 
     def digest_line(self) -> str:
         """Counts only. Silent when nothing changed and nothing is wrong."""
@@ -595,8 +686,25 @@ class FamilyGmail:
                 parts.append(f"{n} {label}")
         line = "Blocks on Gmail from Family: " + ", ".join(parts) + "." if parts else ""
         problem = self.ledger.get_meta(PROBLEM)
-        return " ".join(x for x in (line, problem, self._removed_line(since), self._ask_line(),
+        return " ".join(x for x in (line, self._runs_line(since), problem, self._removed_line(since), self._ask_line(),
                                     self._dry_line()) if x)
+
+    def _runs_line(self, since) -> str:
+        """One line for the school-run blocks made ahead that came off (_clear_runs): how many, and how
+        many were left alone because they'd changed on Gmail. Counts only, never a card each."""
+        n, left = (self.ledger.db.execute("SELECT COUNT(*) FROM events WHERE kind=? AND at>=?",
+                                          (kind, iso(since) if since else "")).fetchone()[0]
+                   for kind in (RUNS_CLEARED, RUNS_LEFT))
+        if not n and not left:
+            return ""
+        allowed = self._runs_ahead()
+        keep = f"only {allowed.words()} ahead" if allowed.readable and allowed.allowed else "none ahead"
+        line = (f"School runs on Gmail: took off {n} school-run block{'s' * (n != 1)} made ahead of time "
+                f"({keep} now).")
+        if left:
+            line += (f" Left {left} alone: {'it was' if left == 1 else 'they were'} changed on Gmail, "
+                     f"so {'it is' if left == 1 else 'they are'} yours.")
+        return line
 
     def _removed_line(self, since) -> str:
         """Each drive block taken off because a school run is that drive, by its event's day and time (only
@@ -1076,12 +1184,13 @@ class FamilyGmail:
             self.asking = unruled(family.items, rules, self.school_fn(), said, now, now + ASK_AHEAD)
         self.writes = self._writes_today()
         blocks = {b.id: b for b in blocks}
+        cleared = self._clear_runs(address, blocks, now, until)
         self._adopt(address, wants, blocks)
         problem = self._follow(address, wants, blocks, now, until,
                                family.unreadable == 0, self._thin(len(family.items) - len(named)))
         added = self._add_new(address, wants)
         # A missing drive is named even beside another problem: it's never left off silently.
-        self._problem(" ".join(x for x in (problem or added or self.school_note or self.me_note,
+        self._problem(" ".join(x for x in (problem or added or cleared or self.school_note or self.me_note,
                                            self.leg_note, self._adopt_note, in_use) if x) or self._unwritten(now))
         confirm_soon(self.ledger, "family_gmail", self.calendar)
 
@@ -1177,6 +1286,7 @@ class FamilyGmail:
         self.school_note = ""
         if runs is None:
             runs = school_plan(items, self.school_fn(), self.said_fn())
+        runs = self._runs_allowed(runs)
         if not runs:
             return {}
         ahead = self._his_ahead()
@@ -1196,6 +1306,67 @@ class FamilyGmail:
         if ahead.unreadable:
             return {**free, **{k: w for k, w in runs.items() if k in live}}
         return free
+
+    def _runs_ahead(self) -> RunsAhead:
+        try:
+            rule = self.runs_fn()
+        except Exception:
+            return RunsAhead(readable=False)
+        return rule if isinstance(rule, RunsAhead) else RunsAhead(readable=False)
+
+    def _run_allowed(self, title: str, start: datetime, rule: RunsAhead | None = None) -> bool:
+        """A school run's block may be on Gmail ahead of time: by the school_runs_ahead option alone
+        (SCHOOL_RUNS_AHEAD), on the school day's own local date."""
+        run = run_of(title)
+        rule = rule if rule is not None else self._runs_ahead()
+        return bool(run) and rule.allows(run, start.astimezone(ZoneInfo(self.tz)).date())
+
+    def _runs_allowed(self, runs: dict[str, Want]) -> dict[str, Want]:
+        """Only the runs the option allows (Dane, Nov 28: none ahead but Friday pickups this term).
+        The rest are never written, and any written before come off (_clear_runs)."""
+        rule = self._runs_ahead()
+        return {k: w for k, w in runs.items() if self._run_allowed(w.title, w.start, rule)}
+
+    def _clear_runs(self, address: str, blocks: dict, now: datetime, until: datetime) -> str:
+        """The school-run blocks it made ahead that the option no longer allows come off Gmail: each
+        one only if it's the add-on's own (its record and its mark, as listed), unchanged since it was
+        written (title, times and place, nothing added), and still so when read again by its id just
+        before; the removal itself is only to that very version (google_cal.remove). One that changed is
+        left alone for good. No card for any of them: the digest says how many (digest_line)."""
+        rule = self._runs_ahead()
+        problem = ""
+        for row in sorted(self._live(), key=lambda r: r["start"]):
+            title, start, end = row["title"], self._when(row["start"]), self._when(row["end"])
+            if not run_of(title) or end <= now or start >= until or self._run_allowed(title, start, rule):
+                continue
+            block = blocks.get(row["event_id"])
+            if block is None:
+                continue                       # not listed: the usual reads decide (_follow)
+            if not (block.plain and block.title == title and _same(block.start, start)
+                    and _same(block.end, end) and block.location == row["place"]):
+                self._set(row, "hands_off")    # changed on Gmail: his now, left alone
+                self._log(RUNS_LEFT, row["key"])
+                continue
+            if not self._room():
+                return problem or self._capped([(title, start)])
+            if not self.google.still_ours(address, block):
+                self._set(row, "hands_off")    # not as listed when read again: left alone
+                self._log(RUNS_LEFT, row["key"])
+                continue
+            out = self.google.remove(address, block)
+            if out.kind in ("ok", "gone"):
+                self._set(row, "cancelled")
+                self._log(RUNS_CLEARED, row["key"])
+                self.writes += 1
+                del blocks[row["event_id"]]
+                log.info("family to gmail: took off the %s block on %s: not made ahead any more",
+                         title, _at(start, ZoneInfo(self.tz)))
+            elif out.kind == "changed":
+                self._set(row, "hands_off")
+                self._log(RUNS_LEFT, row["key"])
+            else:
+                problem = self._said(out)      # tried again at the next read
+        return problem
 
     def _not_busy(self, wants: dict[str, Want]) -> dict[str, Want]:
         """His own Family events, less those Gmail already has him busy for: he often puts them
@@ -2662,7 +2833,7 @@ class FamilyGmail:
         day_start, _, _ = calendar_feed.today_bounds(self.ledger.now(), self.tz)
         return self.ledger.db.execute(
             "SELECT COUNT(*) FROM events WHERE kind IN ('family_gmail_added','family_gmail_moved',"
-            "'family_gmail_cancelled') AND at>=?", (iso(day_start),)).fetchone()[0]
+            "'family_gmail_cancelled',?) AND at>=?", (RUNS_CLEARED, iso(day_start))).fetchone()[0]
 
     def _room(self) -> bool:
         return self.writes < MAX_WRITES_PER_DAY
