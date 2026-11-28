@@ -128,8 +128,8 @@ describe("each service's keys are set in its own run script alone, never in the 
     const d = tmp();
     const fn = RUN.slice(RUN.indexOf("svc_context() {"), RUN.indexOf("\n}\n", RUN.indexOf("svc_context() {")) + 3);
     const p = bash(`set -o errexit -o nounset -o pipefail
-export SUPERVISOR_TOKEN=sup-fixture-0001 HASSIO_TOKEN=hassio-fixture-0002 KEEPER_TOKEN=keeper-fixture-0003 SOME_URL=https://x.example/fixture-0004
-export MY_KEY=key-fixture-0005 CAIN_TRANSCRIPTS=/data/cain/.claude/projects TMUX_CMD="/opt/cain/as-cain tmux -S /run/cain/tmux/cain.sock"
+export SUPERVISOR_TOKEN=supervisor-words HASSIO_TOKEN=hassio-words KEEPER_TOKEN=keeper-words SOME_URL=https://x.example/url-words
+export MY_KEY=key-words CAIN_TRANSCRIPTS=/data/cain/.claude/projects TMUX_CMD="/opt/cain/as-cain tmux -S /run/cain/tmux/cain.sock"
 export CAIN_ODD=$'two\\nlines with "quotes" and $dollars'
 declare -rx CAIN_FIXED=ro
 OPT=/opt/cain SOCK_TMUX=/run/cain/tmux/cain.sock mode=own TOKEN_FILE=/data/link/discord.env ACCESS_FILE=/data/discord/access.json
@@ -146,7 +146,7 @@ bash -c 'set -o errexit -o nounset -o pipefail; declare -rx CAIN_FIXED=ro; unset
     expect(out).toContain("/data/cain/.claude/projects|/opt/cain/as-cain tmux -S /run/cain/tmux/cain.sock|own|/data/link/discord.env|/data/cain/.claude/.credentials.json");
     expect(out).toContain("odd-ok");
     const ctx = readFileSync(join(d, "context"), "utf8");
-    for (const secret of ["sup-fixture-0001", "hassio-fixture-0002", "keeper-fixture-0003", "fixture-0004", "key-fixture-0005"]) expect(ctx).not.toContain(secret);
+    for (const secret of ["supervisor-words", "hassio-words", "keeper-words", "url-words", "key-words"]) expect(ctx).not.toContain(secret);
     expect(ctx).not.toMatch(/SUPERVISOR_TOKEN|HASSIO_TOKEN|KEEPER_TOKEN|SOME_URL|MY_KEY|CAIN_FIXED/);
   });
 });
