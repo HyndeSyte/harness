@@ -133,7 +133,7 @@ limit_on() {   # limit_on <screen> [after]
         if (l ~ ENVIRON["RE"]) {
           lim = 1; w = "-"
           if (match(l, /\|[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]+/)) w = "resets @" substr(l, RSTART + 1, RLENGTH - 1)
-          else if (match(l, /(will )?resets? (at )?[^·∙|.]+/)) {
+          else if (match(l, /resets? (at )?[^·∙|.]+/)) {
             w = substr(s, RSTART, RLENGTH); sub(/[[:space:]]+$/, "", w); w = substr(w, 1, 60)
           }
         }
