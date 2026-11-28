@@ -30,4 +30,4 @@ gateway_stale() { [ -z "$(find "$GATEWAY_MARK" -mmin +2 2>/dev/null)" ] || rm -f
 # Its own s6 service (Cain 0.19.4): s6 starts it again should it ever end.
 SVC_NAME=cain-health SVC_GATE=context SVC_BASE=0
 . /opt/cain/svc/start.sh
-while true; do sleep 60; health_misses || true; health_ok_trim || true; gateway_stale || true; done
+while true; do svc_nap 60; health_misses || true; health_ok_trim || true; gateway_stale || true; done

@@ -550,15 +550,38 @@ restarted. Since 0.19.4 each of them runs on its own, looked after by the App's 
   the alarms' repeats, the health check's upkeep, the check-ins and the panel's status page. Each is its
   own service (`services.d/cain-<part>`), with its own keys set only there, as before.
 - One that stops starts again by itself: a few seconds later (as before), and if it keeps stopping
-  within a minute of starting, it waits twice as long each time, up to 5 minutes. Each stop is one line
-  in the App's log, `Cain's <part> ended with exit code <n>` (or `ended by signal <n>`), with how long
-  it ran and when it starts again.
-- Stopping, restarting or updating the App stops every part with it, as before.
+  within a minute of starting, it waits twice as long each time, up to a minute for the link and the
+  check-ins and up to 5 minutes for the rest. Every start of Cain begins the count again. Each stop is
+  one line in the App's log, `Cain's <part> ended with exit code <n>` (or `ended by signal <n>`), with
+  how long it ran and when it starts again.
+- Each part waits for Cain's start to reach its step. The start writes what the parts need to know
+  (where his files are, which way he runs) whole, marked with that start's own id, and a part takes
+  only the current start's: a leftover from an earlier start is refused and the part waits on. That
+  file holds only a fixed list of names, never a key, a token or a URL: each part reads its own keys
+  from the App's options itself.
+- A part that waits too long (10 minutes, half an hour for the check-ins, which wait for his session)
+  stops with one line, `Cain's service <name> waited <n> seconds for Cain's start ... and stops`, so
+  the service manager shows it down and starts it again after its wait. While he is stopped or held
+  the check-ins have nothing to wait for, so that line repeats every half hour or so: expected.
+- Stopping, restarting or updating the App stops every part with it, as before. The parts that run a
+  step every few minutes (the alarms' repeats, the check-ins, the status page, the health upkeep) run
+  each step in its own process group and end all of it at a stop, so nothing they started is left
+  running behind them.
 - The drill's files: when one can't be read or written, the log line says why, with the error code, the
   step and the file (`EACCES, open, /data/link/...`), never what is in it. A leftover temporary file
-  (a name ending in `.tmp` beside a drill file) is never moved or deleted: the write is refused and the
-  line names it, ending "a stray temp file, left in place". Look at it, remove it by hand if you're
-  happy to (`rm` on the path the line names, with the SSH App), and the next try goes through.
+  (a name ending in `.tmp` beside a drill file) that the drill's own write left behind (a plain file,
+  root's, last changed more than 5 minutes ago) is cleared, with one line in the log, `a stale temp the
+  drill store left (...) was cleared`, and the write goes on. Anything else at that name (a newer file,
+  another user's file, a folder or a link) is never moved or deleted: the write is refused and the line
+  names it, ending "a stray temp file, left in place". Look at it, remove it by hand if you're happy to
+  (`rm` on the path the line names, with the SSH App), and the next try goes through.
+
+Known limits:
+
+- Every one of these parts runs as root, as they did inside Cain's start before 0.19.4. What keeps one
+  part's keys from another is the environment alone: each part's keys are set only in its own run
+  script and never in the shared file, but a root process could still read another's environment from
+  `/proc`. They are kept apart from Cain's session, which runs as his own user, as before.
 
 ## What 0.19.0 does: working with the Keeper
 

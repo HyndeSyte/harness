@@ -201,8 +201,10 @@ cat > "$sd/cain-test/run" <<'EOF'
 #!/usr/bin/with-contenv bashio
 export CAIN_SVC_ROOT=/run/cain-svc-test
 mkdir -p -m 0700 "$CAIN_SVC_ROOT"
-[ -s "$CAIN_SVC_ROOT/context" ] || echo 'mode=old' > "$CAIN_SVC_ROOT/context"
-: > "$CAIN_SVC_ROOT/late"
+# Round 1: the context and its step carry the start's generation, as Cain's start writes them.
+[ -s "$CAIN_SVC_ROOT/generation" ] || echo 0011223344556677 > "$CAIN_SVC_ROOT/generation"
+[ -s "$CAIN_SVC_ROOT/context" ] || printf 'CAIN_SVC_GEN=0011223344556677\nmode=old\n' > "$CAIN_SVC_ROOT/context"
+echo 0011223344556677 > "$CAIN_SVC_ROOT/late"
 SVC_NAME=cain-test SVC_GATE=late SVC_BASE=1
 . /opt/cain/svc/start.sh
 exec sleep 1000

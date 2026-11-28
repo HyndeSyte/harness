@@ -249,16 +249,29 @@ export function storeWhy(e: unknown): string {
 // Bun leaves the path off a read's error and an fd's: the store adds it, so the log line names the file.
 const withPath = (e: any, p: string) => { if (e && typeof e === "object" && !e.path) { try { e.path = p; } catch { /* the code alone */ } } };
 // Written whole, durably, root's (0600 whatever the file was before; Keeper 0.1.15: mode, 0644 for the mark).
-// Cain 0.19.4: a temp already there (a stray, left by a write that never finished, or anything else at that name) is left in place:
-// the write is refused, with an error naming it (EEXIST, open, its path) for the caller's one log line. Never moved or deleted.
-function writeWhole(path: string, body: string, mode = 0o600): void {
+// Cain 0.19.4: a temp already there is never written over. Round 1: one the store itself left (a regular file, not a link
+// or folder, owned by this process's user, last changed more than 5 minutes ago: a write that never finished) is cleared,
+// with one log line naming it, and the write goes on. Anything else at that name (a foreign file, a fresh one, a folder or
+// a link) is left in place: the write is refused, with an error naming it (EEXIST, open, its path) for the caller's one
+// log line. Never followed, moved or emptied.
+export const STALE_TEMP_MS = 5 * 60_000;
+export interface WriteOpts { note?: (line: string) => void; now?: () => number }
+const defaultNote = (l: string) => console.error(`[cain] drill: ${l}`);
+function writeWhole(path: string, body: string, mode = 0o600, o: WriteOpts = {}): void {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.tmp`;
-  let there = true;
-  try { lstatSync(tmp); } catch (e: any) { if (e?.code === "ENOENT") there = false; else { withPath(e, tmp); throw e; } }
-  if (there) {
-    const e = Object.assign(new Error(`a stray temp stands at ${tmp}: left in place, so ${path} isn't written`), { code: "EEXIST", syscall: "open", path: tmp, stray: true });
-    throw e;
+  let st: ReturnType<typeof lstatSync> | null = null;
+  try { st = lstatSync(tmp); } catch (e: any) { if (e?.code !== "ENOENT") { withPath(e, tmp); throw e; } }
+  if (st) {
+    const uid = typeof process.getuid === "function" ? process.getuid() : -1;
+    const age = (o.now ?? Date.now)() - st.mtimeMs;
+    if (st.isFile() && !st.isSymbolicLink() && st.uid === uid && age > STALE_TEMP_MS) {
+      try { rmSync(tmp); } catch (e: any) { withPath(e, tmp); throw e; }
+      (o.note ?? defaultNote)(`a stale temp the drill store left (${tmp}, ${Math.floor(age / 60_000)} minutes old) was cleared; the write goes on`);
+    } else {
+      const e = Object.assign(new Error(`a stray temp stands at ${tmp}: left in place, so ${path} isn't written`), { code: "EEXIST", syscall: "open", path: tmp, stray: true });
+      throw e;
+    }
   }
   let fd: number;
   try { fd = openSync(tmp, "wx", mode); } catch (e: any) { withPath(e, tmp); throw e; }
@@ -272,13 +285,14 @@ const readOrNull = (p: string) => {
     throw e;
   }
 };
-export function fileStore(flag = FLAG_FILE, mark = MARK_FILE, spentDir = SPENT_DIR, abortedFile = ABORTED_FILE, nowFn: () => number = Date.now, refusedFile = REFUSED_FILE): DrillStore {
+export function fileStore(flag = FLAG_FILE, mark = MARK_FILE, spentDir = SPENT_DIR, abortedFile = ABORTED_FILE, nowFn: () => number = Date.now, refusedFile = REFUSED_FILE, note: (line: string) => void = defaultNote): DrillStore {
+  const w: WriteOpts = { note, now: nowFn };
   const nonceFile = (n: string) => { if (!NONCE.test(n)) throw new Error("not a nonce"); return join(spentDir, n); };
   const hwFile = join(spentDir, HIGH_WATER);
   const readHw = () => { try { const n = Number(readFileSync(hwFile, "utf8").trim()); return Number.isFinite(n) && n > 0 ? n : 0; } catch { return 0; } };
   const highWater = (nowMs: number) => {
     const was = readHw();
-    if (nowMs > was) { mkdirSync(spentDir, { recursive: true, mode: 0o700 }); writeWhole(hwFile, `${nowMs}\n`); return nowMs; }
+    if (nowMs > was) { mkdirSync(spentDir, { recursive: true, mode: 0o700 }); writeWhole(hwFile, `${nowMs}\n`, 0o600, w); return nowMs; }
     return was;
   };
   // (Keeper 0.1.15) item 15: never an entry newer than the high-water time (exp plus a day, against that time, not the clock)
@@ -294,8 +308,8 @@ export function fileStore(flag = FLAG_FILE, mark = MARK_FILE, spentDir = SPENT_D
   };
   const claimName = (id: string) => `${flag}${CLAIM_SUFFIX}${id}`;
   return {
-    loadFlag: () => readOrNull(flag), removeFlag: () => rmSync(flag, { force: true }), storeFlag: (t) => writeWhole(flag, t),
-    loadMark: () => readOrNull(mark), storeMark: (t) => writeWhole(mark, t, 0o644), removeMark: () => rmSync(mark, { force: true }),
+    loadFlag: () => readOrNull(flag), removeFlag: () => rmSync(flag, { force: true }), storeFlag: (t) => writeWhole(flag, t, 0o600, w),
+    loadMark: () => readOrNull(mark), storeMark: (t) => writeWhole(mark, t, 0o644, w), removeMark: () => rmSync(mark, { force: true }),
     spent: (n) => readOrNull(nonceFile(n)) !== null,
     recordNonce: (n, expMs) => {
       mkdirSync(spentDir, { recursive: true, mode: 0o700 });
@@ -324,7 +338,7 @@ export function fileStore(flag = FLAG_FILE, mark = MARK_FILE, spentDir = SPENT_D
     },
     dropClaim: (id) => { if (!/^[0-9a-f]{12}$/.test(id)) throw new Error("not a claim"); rmSync(claimName(id), { force: true }); },
     refused: () => { const t = readOrNull(refusedFile); if (t === null) return null; const j = JSON.parse(t); if (!j || typeof j.why !== "string" || typeof j.key !== "string") throw new Error("not a refused intent"); return j; },
-    storeRefused: (r) => writeWhole(refusedFile, `${JSON.stringify(r)}\n`),
+    storeRefused: (r) => writeWhole(refusedFile, `${JSON.stringify(r)}\n`, 0o600, w),
     clearRefused: () => { const was = existsSync(refusedFile); rmSync(refusedFile, { force: true }); return was; },
     highWater,
   };

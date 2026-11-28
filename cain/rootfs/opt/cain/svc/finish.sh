@@ -5,8 +5,10 @@
 # starts the service again, unless the App is stopping. It logs how the service ended, once, and sets
 # the back-off its next start sleeps first (svc/start.sh): the service's own wait (as the old loop
 # slept) after a run of a minute or more or a clean exit, and while it keeps ending on an error within
-# a minute of its start, that wait (a second at least) doubling each time, up to 5 minutes, so a crash
-# loop doesn't spin. Never more than a second or so:
+# a minute of its start, that wait (a second at least) doubling each time, up to its cap (round 1: 60
+# seconds for the link and the check-ins, 5 minutes for the rest, kept by svc/start.sh in "max"), so a
+# crash loop doesn't spin. Each of Cain's starts resets the streak (svc_new_start in his run script).
+# Never more than a second or so:
 # s6 kills a finish that runs past 5 seconds (the Dockerfile's S6_KILL_FINISH_MAXTIME).
 name="${1:-}"; what="${2:-service}"; code="${3:-}"; sig="${4:-}"
 SVC_ROOT="${CAIN_SVC_ROOT:-/run/cain-svc}"
@@ -30,7 +32,7 @@ started="$(head -c 16 "$d/started" 2>/dev/null | tr -cd '0-9' || true)"
 now="$(date +%s)"
 ran=""; [ -z "$started" ] || ran=$(( now - started ))
 if [ "$code" = 256 ]; then how="ended by signal ${sig:-unknown}"; else how="ended with exit code ${code:-unknown}"; fi
-max="${CAIN_SVC_MAX_S:-300}"
+max="$(head -c 8 "$d/max" 2>/dev/null | tr -cd '0-9' || true)"; [ -n "$max" ] && [ "$max" -gt 0 ] || max="${CAIN_SVC_MAX_S:-300}"
 if [ "$code" != 0 ] && [ -n "$ran" ] && [ "$ran" -lt "${CAIN_SVC_QUICK_S:-60}" ]; then
   # The n-th quick failure in a row waits its base (a second at least) times 2 to the n-1, capped.
   [ "$streak" -lt 20 ] && streak=$(( streak + 1 ))

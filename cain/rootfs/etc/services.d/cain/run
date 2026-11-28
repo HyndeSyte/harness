@@ -58,19 +58,35 @@ checked_now() {
 # self-restart. The mark is written again only just before a self-restart request, and the finish
 # script deletes it once it has read it, so it is used exactly once.
 rm -f /run/cain/self-restart /run/cain-web/www/health-down 2>/dev/null || true
-# Cain 0.19.4: an earlier start in this container (s6 restarting this service) left the background
-# services running with its context: it is taken away and each of them restarted (svc/finish.sh says
-# so once, with no back-off), so they wait for this start's context, as they do at the App's start.
+# Cain 0.19.4: the background services wait for this start (svc/start.sh). Round 1: each start has its own
+# generation, a fresh id written whole (a temp, then a rename) to CAIN_SVC_ROOT/generation before anything
+# else of the services, and the context and every step carry it: a service refuses a context or a step of
+# another start and waits on. Each start also resets every service's back-off streak. An earlier start in
+# this container (s6 restarting this service) left the services running with its context: it is taken
+# away and each of them restarted (svc/finish.sh says so once, with no back-off), so they wait for this
+# start's context, as they do at the App's start.
 SVC_ROOT="${CAIN_SVC_ROOT:-/run/cain-svc}"
-if [ -e "$SVC_ROOT/context" ]; then
+svc_gen=""
+svc_new_start() {
+  local svc d had=""
+  svc_gen="$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -cd '0-9a-f' | head -c 16)"
+  [ -n "$svc_gen" ] || svc_gen="$(date +%s%N | tr -cd '0-9' | tail -c 16)"
+  mkdir -p -m 0700 "$SVC_ROOT" || return 1
+  printf '%s\n' "$svc_gen" > "$SVC_ROOT/generation.tmp" && mv -f "$SVC_ROOT/generation.tmp" "$SVC_ROOT/generation" || return 1
+  for d in "$SVC_ROOT"/cain-*; do
+    [ -d "$d" ] || continue
+    rm -f "$d/quick" "$d/delay" 2>/dev/null || true
+  done
+  if [ -e "$SVC_ROOT/context" ]; then had=1; fi
   rm -f "$SVC_ROOT/context" "$SVC_ROOT/late" "$SVC_ROOT/checkins" 2>/dev/null || true
+  [ -n "$had" ] || return 0
   for svc in "${CAIN_SVC_DIRS:-/run/service}"/cain-*; do
     [ -d "$svc" ] || continue
     mkdir -p -m 0700 "$SVC_ROOT/${svc##*/}" 2>/dev/null && : > "$SVC_ROOT/${svc##*/}/restart" 2>/dev/null || true
     { s6-svc -r "$svc" || /command/s6-svc -r "$svc"; } 2>/dev/null || true
   done
-  unset svc
-fi
+}
+svc_new_start || bashio::log.error "Couldn't start the background services' generation ($SVC_ROOT): they wait until a start writes it"
 # Fourth round: the mark is live from just before the restart request until the real stop. An exit in
 # that window that is neither 0, nor 3 (the deliberate fallback), nor a caught TERM (term_caught, set by
 # the TERM trap below) is a crash: the mark goes, so it alarms here and the finish script reports it as
@@ -308,25 +324,37 @@ export TMUX_CMD
 # tick, the health check's upkeep, the Discord upkeep, the broker, the link, the record keeper, the PC
 # job keeper, the review runner, the security watch, the probe, the check-ins and the panel's status),
 # started again by s6 whenever it ends and stopped with the App, never by a loop here. They wait for
-# this start: svc_context writes what each way of running reads where (this script's environment as
-# its children had it, and the places it set), without the Supervisor's token or any name that holds a
-# key, a token or a URL; each service reads its own options itself. Then svc_gate opens each step as
+# this start: svc_context writes what each way of running reads where (the named variables below, as
+# this script's children had them), never the Supervisor's token, a key, a token or a URL; each service
+# reads its own options itself. Then svc_gate opens each step as
 # this script reaches the place it used to start those services: "context", the context itself (the
 # alarms, the health check, the upkeep and the broker), "late" (the link and the rest, after his session's first start)
 # and "checkins" (the check-ins, with his session).
+# Round 1: an allowlist, not a denylist. The context carries only these named variables, none of them a
+# key, a token or a URL (secrets never enter it; each service reads its own options itself): the places and
+# modes this script exports for its children, then its own shell variables the services read. A name not
+# set here is unset in the service too. Its first line is this start's generation.
 svc_context() {
   local n tmp="$SVC_ROOT/context.tmp"
+  local SVC_EXPORTS="HOME TERM LANG LC_ALL TMPDIR CAIN_ROOT_TMP SESSION_CHECKED LINK_MODE LINK_ENV LINK_ACCESS CAIN_UID
+    CAIN_TRANSCRIPT_UID CAIN_TRANSCRIPTS CAIN_DISCORD_INBOX CAIN_DISCORD_ACCESS CAIN_AS CAIN_GATE_LOG CAIN_GATE_REPLAY
+    CAIN_GATE_TRIES CAIN_GATE_DM CAIN_GATE_REPLIED TMUX_CMD"
+  local SVC_PLACES="OPT SOCK_TMUX mode TOKEN_FILE ACCESS_FILE CRED version"
+  [ -n "$svc_gen" ] || return 1
   mkdir -p -m 0700 "$SVC_ROOT" || return 1
   {
-    for n in $(compgen -e); do
-      case "$n" in *TOKEN*|*KEY*|*URL*|*SECRET*|*PASS*|__BASHIO*|BASH*|SHLVL|PWD|OLDPWD|_) continue ;; esac
-      [[ "$(declare -p "$n" 2>/dev/null)" =~ ^declare\ -[a-zA-Z]*r ]] && continue
-      printf 'export %s=%q\n' "$n" "${!n-}"
+    printf 'CAIN_SVC_GEN=%s\n' "$svc_gen"
+    for n in $SVC_EXPORTS; do
+      if [ -n "${!n+x}" ]; then printf 'export %s=%q\n' "$n" "${!n}"; else printf 'unset %s\n' "$n"; fi
     done
-    for n in OPT SOCK_TMUX mode TOKEN_FILE ACCESS_FILE CRED version; do printf '%s=%q\n' "$n" "${!n-}"; done
+    for n in $SVC_PLACES; do printf '%s=%q\n' "$n" "${!n-}"; done
   } > "$tmp" && chmod 0600 "$tmp" && mv -f "$tmp" "$SVC_ROOT/context"
 }
-svc_gate() { : > "$SVC_ROOT/$1" 2>/dev/null || bashio::log.error "Couldn't open the background services' step $1 ($SVC_ROOT)"; }
+# A step, stamped with this start's generation, written whole.
+svc_gate() {
+  { printf '%s\n' "$svc_gen" > "$SVC_ROOT/$1.tmp" && mv -f "$SVC_ROOT/$1.tmp" "$SVC_ROOT/$1"; } 2>/dev/null \
+    || bashio::log.error "Couldn't open the background services' step $1 ($SVC_ROOT)"
+}
 # The context itself opens the first step.
 svc_context || bashio::log.error "Couldn't write the background services' context ($SVC_ROOT/context): they wait until a start writes it"
 

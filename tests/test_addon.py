@@ -2640,7 +2640,7 @@ def test_the_switch_waits_until_the_alarm_channel_is_shown_to_work():
     assert '"$OPT/notice.sh" hooked' in loop and "File it as a note on P33 for the laptop session" in loop
     assert "find /data/c1/hook-told -mmin -1440" in loop
     notice = _service("cain-notice")   # its own s6 service (0.19.4): a minute in, then every 10 minutes
-    assert notice.split(". /opt/cain/svc/start.sh\n", 1)[1] == 'sleep 60\nwhile true; do "$OPT/notice.sh" tick 2>&1 || true; sleep 600; done\n'
+    assert notice.split(". /opt/cain/svc/start.sh\n", 1)[1] == 'svc_nap 60\nwhile true; do svc_run "$OPT/notice.sh" tick 2>&1 || true; svc_nap 600; done\n'
     assert 'timeout -k 5 60 "$OPT/watch.sh" || true' in loop
     assert loop.index('"$OPT/unstick.sh"') < loop.index('"$OPT/watch.sh"')
     assert 'export CAIN_AS="$OPT/as-cain"' in run and 'export CAIN_AS=""' in run
@@ -3007,7 +3007,7 @@ def test_his_transcripts_and_files_are_found_where_his_session_keeps_them():
         assert run.index(start) > exported, start
     # Cain 0.19.4: the check-ins and the alarms' tick are s6 services of their own, started from the context
     # svc_context writes after those exports (svc/start.sh reads it before anything runs).
-    for name, start in (("cain-checkin", '"$OPT/checkin.sh" || true; sleep 5'), ("cain-notice", '"$OPT/notice.sh" tick')):
+    for name, start in (("cain-checkin", 'svc_run "$OPT/checkin.sh" || true; svc_nap 5'), ("cain-notice", '"$OPT/notice.sh" tick')):
         svc = _service(name)
         assert svc.index(". /opt/cain/svc/start.sh") < svc.index(start), name
     session = (CAIN / "rootfs/opt/cain/session.sh").read_text(encoding="utf-8")

@@ -3,9 +3,12 @@
 ## 0.19.4
 
 - Cain's background parts (the link that carries your taps, the record keeper, the PC job keeper, the review runner, the security watch, the liveness probe, the Discord upkeep and the rest) now each run on their own. If one stops on an error it starts again by itself, instead of staying down until the whole App restarts, as happened on the Pi on Nov 27.
-- One that keeps stopping right away waits a little longer each time, up to 5 minutes, so it can't spin. Each stop is in the App's log with how it ended.
+- One that keeps stopping right away waits a little longer each time, up to a minute for the link and the check-ins and up to 5 minutes for the rest, so it can't spin. Each start of Cain begins that count again. Each stop is in the App's log with how it ended.
+- Each part takes only what the current start of Cain wrote for it, never a leftover from an earlier start, and that file holds a fixed list of names with no keys in it.
+- A part that waits too long for Cain's start stops with one line in the log and starts again, so the App's status shows the truth.
+- Stopping or restarting the App ends everything those parts started, with nothing left running behind them.
 - When the drill's files can't be read or written, the log line now says why: the error, the step and the file.
-- A leftover temporary file beside a drill file is never moved or deleted. The drill refuses to write over it, and the log line names it, so you can look at it and remove it yourself.
+- A leftover temporary file the drill itself left behind more than 5 minutes ago is cleared, with a line in the log. Anything else at that name is never moved or deleted: the drill refuses to write over it, and the log line names it, so you can look at it and remove it yourself.
 
 ## 0.19.3
 

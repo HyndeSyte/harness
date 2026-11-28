@@ -3,8 +3,8 @@
 # Since 0.19.0 it also reads the keeper App's armed state with Cain's keeper token (keeper_url,
 # keeper_token): in this environment only, never logged.
 # Its own s6 service (Cain 0.19.4): s6 starts it again when it ends, 5 seconds on (doubling, up to
-# 5 minutes, while it keeps ending within a minute: svc/finish.sh). Its environment is set here alone.
-SVC_NAME=cain-link SVC_GATE=late SVC_BASE=5
+# a minute, round 1, while it keeps ending within a minute: svc/finish.sh). Its environment is set here alone.
+SVC_NAME=cain-link SVC_GATE=late SVC_BASE=5 SVC_MAX=60
 . /opt/cain/svc/start.sh
 KEEPER_URL="$(bashio::config 'keeper_url' 2>/dev/null || true)"; [ "$KEEPER_URL" = "null" ] && KEEPER_URL=""
 KEEPER_TOKEN="$(bashio::config 'keeper_token' 2>/dev/null || true)"; [ "$KEEPER_TOKEN" = "null" ] && KEEPER_TOKEN=""

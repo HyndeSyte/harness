@@ -1,7 +1,8 @@
 #!/usr/bin/with-contenv bashio
 # The sign-in page and the yes/no status page, for the panel: root's, served by nginx only.
 # Its own s6 service (Cain 0.19.4), started once Cain's start wrote the first sign-in page; s6 starts
-# it again should a pass end it (it runs under errexit).
+# it again should a pass end it (it runs under errexit). Its alert and its waits are their own process group
+# (svc_run, svc_nap), ended whole at a stop.
 SVC_NAME=cain-signin SVC_GATE=late SVC_BASE=2
 . /opt/cain/svc/start.sh
 while true; do
@@ -33,7 +34,7 @@ while true; do
     "$state" "$mode" > /run/cain-web/www/status.tmp && chmod 0640 /run/cain-web/www/status.tmp && chgrp nogroup /run/cain-web/www/status.tmp \
     && mv /run/cain-web/www/status.tmp /run/cain-web/www/status.json || true
   if [ "$state" = login_needed ] && [ ! -f /data/alerted-login ]; then
-    if TOKEN_FILE="$TOKEN_FILE" ACCESS_FILE="$ACCESS_FILE" "$OPT/alert.sh" "Cain can't answer: his Claude sign-in has expired. Only you can sign him in: the sign-in link is on the Cain page in Home Assistant, and the code it gives you goes in the box there."; then
+    if svc_run env TOKEN_FILE="$TOKEN_FILE" ACCESS_FILE="$ACCESS_FILE" "$OPT/alert.sh" "Cain can't answer: his Claude sign-in has expired. Only you can sign him in: the sign-in link is on the Cain page in Home Assistant, and the code it gives you goes in the box there."; then
       touch /data/alerted-login
       bashio::log.warning "Sign-in expired; told the owner in Discord"
     else
@@ -47,5 +48,5 @@ while true; do
     printf '<!doctype html><meta name=viewport content="width=device-width"><p><a href="%s" target="_blank" rel="noopener" style="font-size:1.4em">Sign in to Claude</a></p><p>Then paste the code it gives you into the Cain page.</p>' "$safe" > /run/cain-web/www/signin.tmp && mv /run/cain-web/www/signin.tmp /run/cain-web/www/signin.html || true
   fi
   chgrp nogroup /run/cain-web/www/signin.html 2>/dev/null; chmod 0640 /run/cain-web/www/signin.html 2>/dev/null
-  sleep 2
+  svc_nap 2
 done

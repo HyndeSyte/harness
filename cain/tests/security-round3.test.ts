@@ -228,7 +228,7 @@ describe("the heartbeat's curl and its errors", () => {
     const start = readFileSync(join(ROOT, "cain", "rootfs", "opt", "cain", "svc", "start.sh"), "utf8");
     expect(watch.indexOf(". /opt/cain/svc/start.sh")).toBeLessThan(watch.indexOf("HEARTBEAT_URL=\"$(opt heartbeat_url)\""));
     expect(start).toContain("{ set +x; } 2>/dev/null");
-    expect(start.indexOf("{ set +x; } 2>/dev/null")).toBeLessThan(start.indexOf(". \"$SVC_ROOT/context\""));
+    expect(start.indexOf("{ set +x; } 2>/dev/null")).toBeLessThan(start.indexOf("eval \"$svc_ctx\""));
     const unset = run.indexOf("unset HEARTBEAT_URL");
     expect(run.lastIndexOf("{ set +x; } 2>/dev/null", unset)).toBeGreaterThan(unset - 200);
     const session = readFileSync(join(CAIN, "session.sh"), "utf8");
