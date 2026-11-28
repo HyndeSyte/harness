@@ -504,7 +504,7 @@ def test_one_line_for_automatic_blocks_that_need_his_action():
                 blocks=["Sam pickup Sat Nov 28", "Kids at home Sun Nov 29"])
     lines = [x for x in seen(shown(d)).split("\n") if x.startswith("Automatic blocks")]
     assert lines == ["Automatic blocks that need you: Sam pickup Sat Nov 28, Kids at home Sun Nov 29. "
-                     "Each has its own card: check it and tap if it's wrong."]
+                     "Each has its own card; tap a button only if one is wrong."]
     assert "Automatic blocks" not in shown(compose(digest.Agenda([ev(13, 0, 14, 0, "Haircut")], 0, 1, 1)))
 
 

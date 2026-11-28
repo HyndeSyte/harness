@@ -453,7 +453,7 @@ def _owner(a: Agenda | None, *, now: datetime, local: ZoneInfo,
                 for o in a.early))
         if blocks:
             body.append("Automatic blocks that need you: " + ", ".join(model_text(_cut(b, cut)) for b in blocks)
-                        + ". Each has its own card: check it and tap if it's wrong.")
+                        + ". Each has its own card; tap a button only if one is wrong.")
         said = problems(cut)
         if said:
             body += [""] + said
