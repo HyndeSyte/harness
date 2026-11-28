@@ -39,7 +39,7 @@ def ics(*events, name="owner@example.com"):
 
 
 TODAY = ics("DTSTART;TZID=America/New_York:20261021T090000\n"
-            "DTEND;TZID=America/New_York:20261021T100000\nSUMMARY:Vet visit",
+            "DTEND;TZID=America/New_York:20261021T100000\nSUMMARY:Car service",
             "DTSTART;TZID=America/New_York:20261021T093000\n"
             "DTEND;TZID=America/New_York:20261021T103000\nSUMMARY:School call",
             "DTSTART;VALUE=DATE:20261021\nSUMMARY:Feed delivery")
@@ -96,7 +96,7 @@ def test_a_good_read():
     t = FakeTransport([(200, TODAY, {"content-type": "text/calendar"})])
     r = fetch_one(t, U1, **bounds())
     assert r.ok and r.day == "2026-10-21" and r.feed == feed_id(U1)
-    assert [o.summary for o in r.window.occurrences] == ["Feed delivery", "Vet visit",
+    assert [o.summary for o in r.window.occurrences] == ["Feed delivery", "Car service",
                                                          "School call"]
     assert t.requests[0]["method"] == "GET" and t.requests[0]["url"] == U1
 
@@ -239,13 +239,13 @@ def compose(agenda, **kw):
 def test_clear_day_with_an_agenda():
     a = digest.Agenda([Occurrence(date(2026, 10, 21), date(2026, 10, 22), True,
                                   "Feed delivery", "c"),
-                       occ(9, 0, 10, 0, "Vet visit")], 0, 1, 1)
+                       occ(9, 0, 10, 0, "Car service")], 0, 1, 1)
     d = compose(a)
     assert d.state == "clear"
     lines = d.text.split("\n")
     assert lines[0].startswith("Clear · inputs fresh")
     assert lines[2:] == ["<b>Today</b>", "All day · Feed delivery",
-                         "9:00 AM–10:00 AM Vet visit"]
+                         "9:00 AM–10:00 AM Car service"]
     assert d.facts["events"] == 2
 
 
@@ -258,11 +258,11 @@ def test_an_empty_day_is_said_only_when_every_calendar_was_read():
 
 
 def test_overlaps_are_marked_but_free_time_is_not():
-    a = digest.Agenda([occ(9, 0, 10, 0, "Vet"), occ(9, 30, 10, 30, "Call"),
+    a = digest.Agenda([occ(9, 0, 10, 0, "Groomer"), occ(9, 30, 10, 30, "Call"),
                        occ(9, 45, 11, 0, "Free", transparent=True),
                        occ(10, 30, 11, 0, "Back to back")], 0, 1, 1)
     t = compose(a).text
-    assert "9:00 AM–10:00 AM Vet ⚠ overlaps" in t
+    assert "9:00 AM–10:00 AM Groomer ⚠ overlaps" in t
     assert "9:30 AM–10:30 AM Call ⚠ overlaps" in t
     assert "Free ⚠" not in t and "Back to back ⚠" not in t
 
@@ -293,9 +293,9 @@ def test_a_long_day_lists_every_event():
 
 
 def test_unreadable_events_need_attention():
-    d = compose(digest.Agenda([occ(9, 0, 10, 0, "Vet")], 2, 1, 1))
+    d = compose(digest.Agenda([occ(9, 0, 10, 0, "Groomer")], 2, 1, 1))
     assert d.state == "attention"
-    assert "calendar: 2 event(s) I couldn't read" in d.text and "Vet" in d.text
+    assert "calendar: 2 event(s) I couldn't read" in d.text and "Groomer" in d.text
 
 
 def test_a_stale_calendar_is_named_with_why():
@@ -317,7 +317,7 @@ def test_an_event_from_last_night_shows_when_it_ends():
 def test_a_calendar_not_read_today_is_never_clear():
     d = compose(digest.Agenda([], 0, 0, 1))
     assert d.state == "attention" and "calendar: 1 of 1 not read today" in d.text
-    d = compose(digest.Agenda([occ(9, 0, 10, 0, "Vet")], 0, 1, 2))
+    d = compose(digest.Agenda([occ(9, 0, 10, 0, "Groomer")], 0, 1, 2))
     assert d.state == "attention" and "calendar: 1 of 2 not read today" in d.text
 
 
@@ -388,14 +388,14 @@ def test_the_morning_digest_carries_todays_calendar(ledger, tmp_path, clock):
     r.c.tick()
     d = ledger.get_meta("last_digest_text")          # the full digest, Cain's (0.24.5)
     assert d.startswith("Clear · inputs fresh")
-    assert "<b>Today</b>\nAll day · Feed delivery\n9:00 AM–10:00 AM Vet visit ⚠ overlaps\n" \
+    assert "<b>Today</b>\nAll day · Feed delivery\n9:00 AM–10:00 AM Car service ⚠ overlaps\n" \
            "9:30 AM–10:30 AM School call ⚠ overlaps" in d
-    assert r.status["last_digest"]["sent"] is True and "Vet visit" in \
+    assert r.status["last_digest"]["sent"] is True and "Car service" in \
         r.status["last_digest"]["text"]
     assert r.status["calendar"][0]["label"] == "owner@example.com"
-    assert r.bot.texts()[-1] == ("<b>Today, Wed Oct 21</b>\n• <b>9:00</b> Vet visit\n• <b>9:30</b> School call\n"
+    assert r.bot.texts()[-1] == ("<b>Today, Wed Oct 21</b>\n• <b>9:00</b> Car service\n• <b>9:30</b> School call\n"
                                  "<small>All day: Feed delivery</small>\n\n"
-                                 "9:00 Vet visit and 9:30 School call overlap: move one of them.")    # his digest
+                                 "9:00 Car service and 9:30 School call overlap: move one of them.")    # his digest
 
 
 def test_before_launch_the_digest_is_kept_for_the_page_not_sent(ledger, tmp_path, clock):
@@ -529,7 +529,7 @@ def test_the_settings_page_shows_calendars_and_the_last_digest_escaped(tmp_path)
               "calendar": [{"label": "owner@example.com", "ok_at": "2026-10-21T10:30:00+00:00",
                             "error": "<script>x</script>"}],
               "last_digest": {"at": "2026-10-21T11:00:00+00:00", "sent": False,
-                              "text": "Clear\n\n<b>Today</b>\n9:00 AM <img src=x> Vet"}}
+                              "text": "Clear\n\n<b>Today</b>\n9:00 AM <img src=x> Groomer"}}
     page = render_page(SetupApp(v, status, queue.Queue()), "u1", "Owner")
     assert "owner@example.com: <span class=\"ok\">read 2026-10-21 10:30 UTC" in page
     assert "&lt;script&gt;" in page and "<script>" not in page
@@ -563,7 +563,7 @@ def test_each_digest_leaves_one_log_line_for_the_watchdog(ledger, tmp_path, cloc
         r.c.tick()
     lines = [m for m in caplog.messages if m.startswith("DIGEST ")]
     assert lines == ["DIGEST 2026-10-15 state=clear sent=no problems=0 waiting=0 events=0 family=-"]
-    assert "Vet" not in caplog.text
+    assert "Groomer" not in caplog.text
 
 
 def test_an_early_read_when_asked_and_after_one_in_flight(ledger, clock):

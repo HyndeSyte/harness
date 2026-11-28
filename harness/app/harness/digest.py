@@ -61,7 +61,7 @@ class Agenda:
     # Pairs of event uids Harness keeps a record of as one event on two calendars (its copies on
     # Family of his Gmail events): each a frozenset of two uids. Said once on his digest.
     pairs: frozenset = frozenset()
-    name: str = ""           # his first name: "Dane - PT" on Family is his PT
+    name: str = ""           # his first name: "Dane - AC" on Family is his AC
 
 
 @dataclass(frozen=True)
@@ -226,12 +226,12 @@ def agenda_lines(a: Agenda, *, now: datetime, local: ZoneInfo) -> list[str]:
 # digestible." What he reads every day is Cain's Today section, so his digest is that shape:
 #
 #   **Today, Fri Nov 27**
-#   • **8:00** PT, Synergy Buena Vista
+#   • **8:00** AC, Northwind Air Works
 #   • **8:30** Coffee with Chris
-#   • **1:00** Massage with Braden
+#   • **1:00** Haircut with Robin
 #   -# All day: Aunt Cindy birthday, Off work
 #
-#   8:00 PT, Synergy Buena Vista and 8:30 Coffee with Chris overlap: move one of them.
+#   8:00 AC, Northwind Air Works and 8:30 Coffee with Chris overlap: move one of them.
 #
 # then the plain lines for a real problem, each saying what to do. No status, no counts, no other
 # days: all of that stays in Digest.text, for Cain.
@@ -253,7 +253,7 @@ _EM_DASH = re.compile(r"\s*—\s*")
 # Words a "Dane - Off Work" title says in title case that read as plain words: "Off work".
 COMMON = frozenset("""off work day appointment appt school pickup drop dropoff lunch dinner breakfast
     coffee call meeting run practice birthday visit class lesson shift game trip party out home
-    errands drive time session check checkup cleaning""".split())
+    errands drive time session check service cleaning""".split())
 # Words that say nothing about which event it is, never enough for a "Dane - X" to merge.
 STOPWORDS = frozenset("""the and with for from about into onto our your his her their this that are was
     has have will not but via off out per""".split())
@@ -286,7 +286,7 @@ def _words(text: str) -> set[str]:
 
 
 def _meaningful(text: str) -> set[str]:
-    """X's own words: no stopwords, no word under 3 letters unless it is in capitals (PT, ER), and
+    """X's own words: no stopwords, no word under 3 letters unless it is in capitals (AC, TV), and
     nothing at all when X is one generic word (Call, Meeting, Lunch)."""
     out = {w.lower() for w in re.findall(r"\w+", _bare(text))
            if (len(w) >= 3 or (len(w) >= 2 and w.isupper() and w.isalpha())) and w.lower() not in STOPWORDS}
@@ -294,7 +294,7 @@ def _meaningful(text: str) -> set[str]:
 
 
 def _own(title: str, name: str) -> str | None:
-    """"Dane - PT" -> "PT" when his name is Dane (an event that is his); None otherwise."""
+    """"Dane - AC" -> "AC" when his name is Dane (an event that is his); None otherwise."""
     if not name:
         return None
     m = re.match(rf"\s*{re.escape(name)}\s+[-–—]\s+(.+)$", title, re.I | re.S)

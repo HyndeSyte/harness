@@ -35,7 +35,7 @@ def body(now, *, events=None, ok=True, state="off", gen=None, ws=None, we=None, 
          "window_start": (ws or start).isoformat(),
          "window_end": (we or start + timedelta(days=2)).isoformat(),
          "events": events if events is not None else [
-             {"summary": "Sam - Dentist", "start": f"{day}T09:30:00-04:00",
+             {"summary": "Sam - Haircut", "start": f"{day}T09:30:00-04:00",
               "end": f"{day}T10:30:00-04:00"},
              {"summary": "School day", "start": f"{day}T08:30:00-04:00",
               "end": f"{day}T15:15:00-04:00"},
@@ -212,7 +212,7 @@ def test_statuses(tmp_path):
     inbox.receive(KEY, body(clock.t))
     v = view_at(inbox, clock.t)
     assert v.status == "fresh" and v.rejected == ""
-    assert sorted(o.summary for o in v.occurrences) == ["Sam - Dentist", "School day", "Trip"]
+    assert sorted(o.summary for o in v.occurrences) == ["Sam - Haircut", "School day", "Trip"]
     assert all(o.transparent and o.calendar == "Family" for o in v.occurrences)
     clock.t += timedelta(hours=2, minutes=1)
     assert view_at(inbox, clock.t).status == "stale"
@@ -281,15 +281,15 @@ def test_the_digest_lists_family_as_context_never_as_an_overlap(ledger, tmp_path
             "All day · Feed delivery · owner\n"
             "All day · Trip · Family\n"
             "8:30 AM–3:15 PM School day · Family\n"
-            "9:00 AM–10:00 AM Vet visit · owner ⚠ overlaps\n"
-            "9:30 AM–10:30 AM Sam - Dentist · Family\n"
+            "9:00 AM–10:00 AM Car service · owner ⚠ overlaps\n"
+            "9:30 AM–10:30 AM Sam - Haircut · Family\n"
             "9:30 AM–10:30 AM School call · owner ⚠ overlaps") in d
     assert "Tomorrow thing" not in d
     # His digest: Family's events are listed, never a clash with his own; his two are one clash.
     mine = r.bot.texts()[-1]
-    assert mine == ledger.get_meta("last_digest_owner") and "Sam - Dentist" in mine
+    assert mine == ledger.get_meta("last_digest_owner") and "Sam - Haircut" in mine
     assert [x for x in mine.split("\n") if "overlap" in x] == [
-        "9:00 Vet visit and 9:30 School call overlap: move one of them."]
+        "9:00 Car service and 9:30 School call overlap: move one of them."]
 
 
 def test_without_a_push_the_day_is_never_clear(ledger, tmp_path, clock, caplog):
@@ -317,10 +317,10 @@ def test_family_alone_without_google_feeds(ledger, tmp_path, clock, caplog):
     d = ledger.get_meta("last_digest_text")          # the full digest, Cain's (0.24.5)
     assert d.startswith("Clear"), d
     assert "<b>Today</b>\nAll day · Trip\n8:30 AM–3:15 PM School day\n" \
-           "9:30 AM–10:30 AM Sam - Dentist" in d
+           "9:30 AM–10:30 AM Sam - Haircut" in d
     assert "overlaps" not in d
     assert "events=3 family=fresh" in caplog.text
-    assert "Dentist" not in caplog.text
+    assert "Haircut" not in caplog.text
 
 
 def test_a_work_title_from_family_is_kept_as_a_slot(ledger, tmp_path, clock):
@@ -370,7 +370,7 @@ def test_status_and_page_show_counts_not_titles(ledger, tmp_path, clock):
     page = render_page(SetupApp(r.vault, r.status, queue.Queue()), "u1", "Owner")
     assert "Family calendar (from Home Assistant)" in page and "4 event(s)" in page
     card = page.split("Family calendar (from Home Assistant)", 1)[1].split("</div><h2>", 1)[0]
-    assert "Dentist" not in card and KEY not in page and "key pinned" in card
+    assert "Haircut" not in card and KEY not in page and "key pinned" in card
 
 
 def test_not_expected_means_no_line_and_no_listener_effect(ledger, tmp_path, clock):

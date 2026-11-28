@@ -347,14 +347,14 @@ def test_without_cain_the_link_note_shows(rig):
 
 def held(rig):
     with rig.ledger.tx() as db:
-        rig.ledger.set_meta("last_digest_text", "<b>Today</b>: dentist 2 PM", db)
+        rig.ledger.set_meta("last_digest_text", "<b>Today</b>: haircut 2 PM", db)
         rig.ledger.set_meta("digest_held_at", rig.clock().isoformat(), db)
 
 
 def test_cain_takes_the_digest_for_his_one_morning_message(rig):
     held(rig)
     out = rig.handover(kind="digest")
-    assert out["status"] == "ok" and out["said"] == "Today: dentist 2 PM"
+    assert out["status"] == "ok" and out["said"] == "Today: haircut 2 PM"
     rig.handover(kind="morning-posted")
     rig.clock.advance(minutes=50)
     rig.c.tick()
@@ -369,7 +369,7 @@ def test_without_cains_morning_message_the_digest_goes_out_on_its_own(rig):
     rig.clock.advance(minutes=2)
     rig.c.tick()
     card = rig.link.last()
-    assert card["kind"] == "alert" and card["text"] == "**Today**: dentist 2 PM"   # held from before 0.24.5
+    assert card["kind"] == "alert" and card["text"] == "**Today**: haircut 2 PM"   # held from before 0.24.5
     assert ids(card) == [STOP]
 
 

@@ -14,13 +14,13 @@ TZ = "America/New_York"
 GMAIL = "dane.rickett@gmail.com"
 NOW = datetime(2026, 11, 27, 7, 0, tzinfo=NY)
 
-# What he should have got on Nov 27, exactly. PT ran into the coffee by half an hour: a real clash
+# What he should have got on Nov 27, exactly. The AC visit ran into the coffee by half an hour: a real clash
 # (fix round, first outside review). The merged lines take his own calendar's title.
-CLASH = "8:00 PT, Synergy Buena Vista and 8:30 Coffee with Chris overlap: move one of them."
+CLASH = "8:00 AC, Northwind Air Works and 8:30 Coffee with Chris overlap: move one of them."
 TARGET = ("**Today, Fri Nov 27**\n"
-          "• **8:00** PT, Synergy Buena Vista\n"
+          "• **8:00** AC, Northwind Air Works\n"
           "• **8:30** Coffee with Chris\n"
-          "• **1:00** Massage with Braden\n"
+          "• **1:00** Haircut with Robin\n"
           "-# All day: Aunt Cindy birthday, Off work\n"
           "\n" + CLASH)
 
@@ -46,11 +46,11 @@ def nov27() -> digest.Agenda:
     his "Dane + Chris" event: a pair it keeps a record of."""
     return digest.Agenda([all_day("Aunt Cindy birthday", uid="f1"),
                           all_day("Dane - Off Work", uid="f2"),
-                          fam(8, 0, 9, 0, "Dane - PT", uid="f3"),
-                          ev(8, 0, 9, 0, "PT, Synergy Buena Vista", uid="g1"),
+                          fam(8, 0, 9, 0, "Dane - AC", uid="f3"),
+                          ev(8, 0, 9, 0, "AC, Northwind Air Works", uid="g1"),
                           ev(8, 30, 10, 0, "Dane + Chris ☕️", uid="g2"),
                           fam(8, 30, 10, 0, "Dane - Coffee", uid="f4"),
-                          ev(13, 0, 14, 0, "Massage with Braden", uid="g3")],
+                          ev(13, 0, 14, 0, "Haircut with Robin", uid="g3")],
                          0, 2, 2, labels=True, pairs=frozenset({frozenset(("g2", "f4"))}), name="Dane")
 
 
@@ -96,15 +96,15 @@ def problem_lines(text: str) -> list[str]:
 # -- merges (finding 1) ---------------------------------------------------------------------------
 
 def test_a_family_and_gmail_pair_is_one_line_with_no_overlap_mark():
-    # No record of this pair: same start and end, "Dane - PT" says PT, and the other is the only
-    # candidate on either side. PT is two letters but in capitals: an abbreviation, a real word.
-    a = digest.Agenda([fam(8, 0, 9, 0, "Dane - PT", uid="f3"), ev(8, 0, 9, 0, "PT, Synergy Buena Vista", uid="g1")],
+    # No record of this pair: same start and end, "Dane - AC" says AC, and the other is the only
+    # candidate on either side. AC is two letters but in capitals: an abbreviation, a real word.
+    a = digest.Agenda([fam(8, 0, 9, 0, "Dane - AC", uid="f3"), ev(8, 0, 9, 0, "AC, Northwind Air Works", uid="g1")],
                       0, 2, 2, labels=True, name="Dane")
-    assert shown(compose(a)) == HEAD + "\n• **8:00** PT, Synergy Buena Vista"
+    assert shown(compose(a)) == HEAD + "\n• **8:00** AC, Northwind Air Works"
     # Harness's own copy with another word, kept in its record: one line too, his own title.
-    a = digest.Agenda([ev(9, 0, 10, 0, "Checkup with Dr Lee", uid="g5"), fam(9, 0, 10, 0, "Dane - Doctor", uid="f5")],
+    a = digest.Agenda([ev(9, 0, 10, 0, "Car service at Lee's", uid="g5"), fam(9, 0, 10, 0, "Dane - Garage", uid="f5")],
                       0, 2, 2, labels=True, pairs=frozenset({frozenset(("g5", "f5"))}), name="Dane")
-    assert shown(compose(a)) == HEAD + "\n• **9:00** Checkup with Dr Lee"
+    assert shown(compose(a)) == HEAD + "\n• **9:00** Car service at Lee's"
     # The same title on two of his calendars at the same time: one event, one line.
     a = digest.Agenda([ev(8, 0, 9, 0, "Board review", uid="g1"), ev(8, 0, 9, 0, "Board review", "work@example.com")],
                       0, 2, 2, labels=True, name="Dane")
@@ -113,15 +113,15 @@ def test_a_family_and_gmail_pair_is_one_line_with_no_overlap_mark():
 
 def test_a_record_pair_whose_start_or_end_differs_stays_two_events():
     pairs = frozenset({frozenset(("g5", "f5"))})
-    a = digest.Agenda([ev(9, 0, 10, 0, "Checkup", uid="g5"), fam(11, 0, 12, 0, "Dane - Doctor", uid="f5")],
+    a = digest.Agenda([ev(9, 0, 10, 0, "Car service", uid="g5"), fam(11, 0, 12, 0, "Dane - Garage", uid="f5")],
                       0, 2, 2, pairs=pairs, name="Dane")
-    assert bullets(shown(compose(a))) == ["• **9:00** Checkup", "• **11:00** Doctor"]
+    assert bullets(shown(compose(a))) == ["• **9:00** Car service", "• **11:00** Garage"]
     # Same start, a different end: two lines, and a clash (both are his); the mismatch is Cain's.
-    a = digest.Agenda([ev(9, 0, 10, 0, "Checkup", uid="g5"), fam(9, 0, 10, 30, "Dane - Doctor", uid="f5")],
+    a = digest.Agenda([ev(9, 0, 10, 0, "Car service", uid="g5"), fam(9, 0, 10, 30, "Dane - Garage", uid="f5")],
                       0, 2, 2, pairs=pairs, name="Dane")
     d = compose(a)
-    assert bullets(shown(d)) == ["• **9:00** Checkup", "• **9:00** Doctor"]
-    assert "Family copy out of step: Checkup" in d.text and "out of step" not in d.owner
+    assert bullets(shown(d)) == ["• **9:00** Car service", "• **9:00** Garage"]
+    assert "Family copy out of step: Car service" in d.text and "out of step" not in d.owner
 
 
 def test_someone_plus_him_alone_never_merges():
@@ -135,7 +135,7 @@ def test_someone_plus_him_alone_never_merges():
 
 def test_a_lone_generic_word_or_short_words_never_merge():
     for word, other in (("Call", "Call with the bank"), ("Meeting", "Meeting, budget"), ("Lunch", "Lunch at Joe's"),
-                        ("Appointment", "Appointment, dentist"), ("at it", "at it again")):
+                        ("Appointment", "Appointment, haircut"), ("at it", "at it again")):
         a = digest.Agenda([fam(10, 0, 11, 0, f"Dane - {word}"), ev(10, 0, 11, 0, other)], 0, 2, 2, name="Dane")
         assert len(bullets(shown(compose(a)))) == 2, word
     # Two words, one of them generic: meaningful enough.
@@ -145,22 +145,22 @@ def test_a_lone_generic_word_or_short_words_never_merge():
 
 
 def test_two_candidates_on_one_side_means_both_are_shown():
-    a = digest.Agenda([ev(8, 0, 9, 0, "PT, Synergy Buena Vista", uid="g1"), fam(8, 0, 9, 0, "Dane - PT", uid="f3"),
-                       ev(8, 0, 9, 0, "PT session", "work@example.com", uid="g9")], 0, 3, 3, labels=True, name="Dane")
+    a = digest.Agenda([ev(8, 0, 9, 0, "AC, Northwind Air Works", uid="g1"), fam(8, 0, 9, 0, "Dane - AC", uid="f3"),
+                       ev(8, 0, 9, 0, "AC session", "work@example.com", uid="g9")], 0, 3, 3, labels=True, name="Dane")
     assert len(bullets(shown(compose(a)))) == 3
     # And two "Dane - X" on Family that both fit one event of his: none merges.
-    a = digest.Agenda([fam(8, 0, 9, 0, "Dane - PT"), fam(8, 0, 9, 0, "Dane - PT Synergy"),
-                       ev(8, 0, 9, 0, "PT, Synergy Buena Vista")], 0, 2, 2, name="Dane")
+    a = digest.Agenda([fam(8, 0, 9, 0, "Dane - AC"), fam(8, 0, 9, 0, "Dane - AC Northwind"),
+                       ev(8, 0, 9, 0, "AC, Northwind Air Works")], 0, 2, 2, name="Dane")
     assert len(bullets(shown(compose(a)))) == 3
 
 
 def test_a_three_event_chain_never_puts_two_from_one_calendar_in_a_group():
     # A (his own) and B (Family) are a record pair; C (his own again) says B's words too.
-    a = digest.Agenda([ev(9, 0, 10, 0, "Dentist", uid="a"), fam(9, 0, 10, 0, "Dane - Dentist", uid="b"),
-                       ev(9, 0, 10, 0, "Dentist", uid="c")],
+    a = digest.Agenda([ev(9, 0, 10, 0, "Haircut", uid="a"), fam(9, 0, 10, 0, "Dane - Haircut", uid="b"),
+                       ev(9, 0, 10, 0, "Haircut", uid="c")],
                       0, 2, 2, pairs=frozenset({frozenset(("a", "b"))}), name="Dane")
     text = shown(compose(a))
-    assert bullets(text) == ["• **9:00** Dentist", "• **9:00** Dentist"]       # A with B, and C
+    assert bullets(text) == ["• **9:00** Haircut", "• **9:00** Haircut"]       # A with B, and C
     assert len(problem_lines(text)) == 1
     groups, _ = digest._groups(list(a.occurrences), a.pairs, "Dane")
     assert sorted(map(sorted, groups)) == [[0, 1], [2]]
@@ -176,9 +176,9 @@ def test_the_merged_title_is_his_own_or_x_with_y_from_both_titles():
     a = digest.Agenda([ev(8, 30, 10, 0, "Dane + Chris ☕️", uid="g2"), fam(8, 30, 10, 0, "Dane - Coffee", uid="f4")],
                       0, 2, 2, pairs=pairs, name="Dane")
     assert bullets(shown(compose(a))) == ["• **8:30** Coffee with Chris"]
-    a = digest.Agenda([ev(8, 30, 10, 0, "Vet 🐶 visit", uid="g2"), fam(8, 30, 10, 0, "Dane - Vet", uid="f4")],
+    a = digest.Agenda([ev(8, 30, 10, 0, "Groomer 🐶 visit", uid="g2"), fam(8, 30, 10, 0, "Dane - Groomer", uid="f4")],
                       0, 2, 2, pairs=pairs, name="Dane")
-    assert bullets(shown(compose(a))) == ["• **8:30** Vet visit"]
+    assert bullets(shown(compose(a))) == ["• **8:30** Groomer visit"]
 
 
 # -- clashes (finding 3) --------------------------------------------------------------------------
@@ -188,25 +188,25 @@ def clash_count(*events, name="Dane") -> int:
 
 
 def test_a_true_clash_of_two_different_events_is_one_problem_line():
-    a = digest.Agenda([ev(10, 0, 11, 0, "Dentist"), ev(10, 0, 10, 30, "School call"),
-                       ev(13, 0, 14, 0, "Massage with Braden")], 0, 1, 1, name="Dane")
+    a = digest.Agenda([ev(10, 0, 11, 0, "Haircut"), ev(10, 0, 10, 30, "School call"),
+                       ev(13, 0, 14, 0, "Haircut with Robin")], 0, 1, 1, name="Dane")
     lines = shown(compose(a)).split("\n")
-    assert lines == [HEAD, "• **10:00** Dentist", "• **10:00** School call",
-                     "• **1:00** Massage with Braden", "",
-                     "10:00 Dentist and 10:00 School call overlap: move one of them."]
+    assert lines == [HEAD, "• **10:00** Haircut", "• **10:00** School call",
+                     "• **1:00** Haircut with Robin", "",
+                     "10:00 Haircut and 10:00 School call overlap: move one of them."]
 
 
 def test_clash_rule_overlaps_and_run_overs():
     assert clash_count(ev(10, 0, 11, 0, "A"), ev(10, 30, 11, 30, "B")) == 1          # exactly half
     assert clash_count(ev(9, 0, 12, 0, "A"), ev(11, 0, 14, 0, "B")) == 1             # long on long
     assert clash_count(ev(9, 0, 12, 0, "A"), ev(10, 0, 10, 15, "B")) == 1            # one inside the other
-    assert clash_count(fam(10, 0, 11, 0, "Dane - Gym"), ev(10, 30, 11, 30, "Dentist")) == 1   # Family's own vs own
+    assert clash_count(fam(10, 0, 11, 0, "Dane - Gym"), ev(10, 30, 11, 30, "Haircut")) == 1   # Family's own vs own
     assert clash_count(ev(10, 0, 11, 0, "A"), ev(10, 50, 11, 30, "B")) == 0          # 10-minute run-over
     assert clash_count(ev(10, 0, 11, 0, "A"), ev(10, 49, 11, 30, "B")) == 1          # 11 minutes is a clash
     assert clash_count(ev(10, 0, 11, 0, "A"), ev(11, 0, 12, 0, "B")) == 0            # back to back
     # Family's other events are context, never a clash; a free event of his is none either.
-    assert clash_count(ev(10, 0, 11, 0, "Dentist"), fam(10, 0, 11, 0, "Sam - Soccer")) == 0
-    assert clash_count(ev(10, 0, 11, 0, "Dentist"), ev(10, 0, 11, 0, "Hold", transparent=True)) == 0
+    assert clash_count(ev(10, 0, 11, 0, "Haircut"), fam(10, 0, 11, 0, "Sam - Soccer")) == 0
+    assert clash_count(ev(10, 0, 11, 0, "Haircut"), ev(10, 0, 11, 0, "Hold", transparent=True)) == 0
 
 
 def test_two_events_on_one_calendar_are_never_one():
@@ -254,7 +254,7 @@ def test_more_than_three_problems_fold_only_the_clashes():
 
 def test_all_day_items_on_one_small_line_at_the_end():
     a = digest.Agenda([all_day("Aunt Cindy birthday"), all_day("Dane - Off Work"),
-                       all_day("Azure Standard order cutoff", GMAIL), ev(9, 0, 10, 0, "Vet visit")], 0, 2, 2,
+                       all_day("Azure Standard order cutoff", GMAIL), ev(9, 0, 10, 0, "Car service")], 0, 2, 2,
                       name="Dane")
     lines = shown(compose(a)).split("\n")
     assert lines[-1] == "-# All day: Aunt Cindy birthday, Off work, Azure Standard order cutoff"
@@ -276,7 +276,7 @@ def test_the_detail_cain_needs_stays_in_the_full_digest():
     d = compose(nov27(), extra=extra, waiting=[digest.Waiting("a change you asked for", NOW - timedelta(hours=1))])
     assert d.state == "decision"
     for kept in ["Decision needed", "1 waiting", "All day · Dane - Off Work · Family",
-                 "8:00 AM–9:00 AM PT, Synergy Buena Vista · dane rickett ⚠ overlaps", *extra]:
+                 "8:00 AM–9:00 AM AC, Northwind Air Works · dane rickett ⚠ overlaps", *extra]:
         assert kept in d.text, kept
     assert "Decision needed" not in d.owner and "Drive dry run" not in d.owner and "waiting" not in d.owner
 
@@ -301,7 +301,7 @@ def test_a_day_of_twelve_events_lists_all_twelve_in_one_message():
     assert len(lines) == 12 and all(f"Planning {k} " in lines[k] for k in range(12))
     assert lines[-1].startswith("• **6:00** ") and "more" not in text
     assert lines[0].endswith("\u2026") and text.split("\n")[-1].startswith("-# All day: A very long")
-    assert "Massage with Braden" in shown(compose(nov27()))          # a short day keeps its titles whole
+    assert "Haircut with Robin" in shown(compose(nov27()))          # a short day keeps its titles whole
 
 
 def test_the_worst_case_day_is_two_messages_with_everything_once():
@@ -352,10 +352,10 @@ def test_a_two_message_digest_reaches_him_and_cain_in_order(ledger, tmp_path):
 def test_an_event_from_yesterday_that_runs_into_today_is_listed():
     night = Occurrence(datetime(2026, 11, 26, 22, 0, tzinfo=NY), at(2, 0), False, "Night shift", GMAIL)
     older = Occurrence(datetime(2026, 11, 25, 9, 0, tzinfo=NY), at(12, 0), False, "Conference", GMAIL)
-    text = seen(shown(compose(digest.Agenda([older, night, ev(9, 0, 10, 0, "Vet")], 0, 1, 1))))
+    text = seen(shown(compose(digest.Agenda([older, night, ev(9, 0, 10, 0, "Groomer")], 0, 1, 1))))
     assert bullets(text) == ["• **9:00 AM** Conference (since Wed Nov 25)",
-                             "• **10:00 PM** Night shift (since yesterday)", "• **9:00** Vet"]
-    assert "overlap" in text                                   # the conference runs over the vet
+                             "• **10:00 PM** Night shift (since yesterday)", "• **9:00** Groomer"]
+    assert "overlap" in text                                   # the conference runs over the groomer
 
 
 def test_the_seven_pm_boundary():
@@ -392,7 +392,7 @@ def test_a_daylight_saving_day_counts_true_minutes():
 def test_an_unread_day_is_never_shown_as_empty():
     none = shown(compose(digest.Agenda([], 0, 0, 2)))
     assert "can't say what's on them" in none and "Nothing" not in none
-    part = shown(compose(digest.Agenda([ev(9, 0, 10, 0, "Vet visit")], 0, 1, 2)))
+    part = shown(compose(digest.Agenda([ev(9, 0, 10, 0, "Car service")], 0, 1, 2)))
     assert part.endswith("1 of 2 calendars weren't read today, so this list may be missing events.")
     assert shown(compose(digest.Agenda([], 0, 2, 2))) == HEAD + "\nNothing on the calendar."
 
