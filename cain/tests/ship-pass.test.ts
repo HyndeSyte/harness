@@ -205,7 +205,7 @@ describe("the registration with the keeper App (Keeper 0.1.5: register, then pol
   });
   test("Cain 0.19.4: the link itself hands the keeper no App to watch", () => {
     const main = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/link/main.ts"), "utf8");
-    expect(main).toContain("const KEEPER_WATCHES: ReadonlySet<string> = new Set<string>();");
+    expect(main).toContain('const KEEPER_WATCHES: ReadonlySet<string> = new Set([...WATCHED].filter((slug) => slug !== "0fcc2575_cain"));');
     expect(main).toContain("registerInstalls({ api: githubApi, watched: KEEPER_WATCHES,");
   });
   test("each watched App: POST /attempt (202), then GET /attempt/<id> polled until accepted; ok with its backup slug and versions", async () => {

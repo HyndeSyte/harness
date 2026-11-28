@@ -81,7 +81,7 @@ import { CARDS_DELAY_MS, CARDS_FILE, CardsWriter, readTranscripts, seedReplies, 
 import { loadShipKey } from "./shipkey";
 import { attestFlow, rotationNeeded } from "./rotation";
 import { armFlag, drillDeps, drillKeyFrom, linkDrillStore, storeMarkPub } from "./drill";
-import { type EnrollmentStore, keyFingerprint, noteArmedEnrollment, parseEnrollment, type PassDeps, registerInstalls, shipPass, acceptWaitMs, reconcilePasses } from "./ship-pass";
+import { type EnrollmentStore, keyFingerprint, noteArmedEnrollment, parseEnrollment, type PassDeps, registerInstalls, shipPass, acceptWaitMs, reconcilePasses, WATCHED } from "./ship-pass";
 import { linkRoutes, rootFetch } from "./http";
 import { GrantUnsaved, readGrants, recordGrant } from "../review/grants";
 import { appendCapped, asideOf, capState, DECISIONS_FILE, GRANTS_FILE, GUARD_LOG, holdLogged, keeperArmedText, KEEPER_SLUGS, type KeeperReply, recordDecision, roundCapNow, ROUNDS_FILE, SETTINGS_FILE, sweepTemps } from "./cap";
@@ -440,7 +440,7 @@ const keeperPost = (path: string, body: unknown) => KEEPER_TOKEN ? keeperCall(KE
 // Cain 0.19.4: the keeper watches no install of Cain. Its backup of Cain is cold, so it restarted the link that waited
 // for it and every Cain install through the keeper failed (Nov 27). The Ship job installs through Home Assistant's
 // update with its backup, as for every other App.
-const KEEPER_WATCHES: ReadonlySet<string> = new Set<string>();
+const KEEPER_WATCHES: ReadonlySet<string> = new Set([...WATCHED].filter((slug) => slug !== "0fcc2575_cain"));   // every App but Cain
 const shipPassDeps: PassDeps = {
   pub: shipPub,
   now: Date.now,
