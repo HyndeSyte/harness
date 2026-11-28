@@ -35,14 +35,18 @@ until you turn it on: adding an event to the iCloud Family calendar.
   them, including any still waiting.
 - Sends a short digest every morning (from the configured start date): today's calendar,
   one line per timed event with its start time in bold (one that started yesterday marked
-  so), the all-day items on one small line at the end, and an event on two calendars (Gmail
-  and its Family copy) said once, only when it is clearly the same event. After it, a plain
-  line for each real problem: two of your events that overlap by more than 10 minutes, a
-  change you asked for that didn't go through, a calendar that couldn't be read. Past three
-  lines the overlaps share one line; nothing else is ever dropped. A day too long for one
-  message comes as two. It never shows an unread day as empty. Cain gets the full digest
-  (*Clear*, *Decision needed* or *Attention needed*, the counts, the blocks, the dry run) to
-  fold into his morning message.
+  so), as each calendar has it, never two joined; the copy Harness keeps on Family of one of
+  your events is marked "(Family copy)". The all-day items go on one small line, then one
+  line for anything before 9 AM tomorrow ("Early tomorrow: ...") and one for automatic
+  blocks that need you. After it, a plain line for each real problem: two busy events you
+  attend that overlap (your own, your "Name - ..." events on Family, a busy all-day item),
+  unless one only runs into the next by 10 minutes or less; a change you asked for that
+  didn't go through; a calendar that couldn't be read. Past three lines the overlaps share
+  one line; nothing else is ever dropped. A day too long for one message comes in parts
+  marked "1 of 2" and "2 of 2", the first ending "continued below". It never shows an
+  unread day as empty. Cain gets the full digest (*Clear*, *Decision needed* or *Attention
+  needed*, the counts, the blocks, the dry run, and any part of the last digest that didn't
+  reach you) to fold into his morning message.
 - Before the start date the digest is still written every morning, just not sent.
   The last one is shown on this add-on's page, so you can check it against your
   calendar.

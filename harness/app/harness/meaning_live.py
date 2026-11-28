@@ -634,6 +634,15 @@ class MeaningLive:
             line += f" Written but not confirmed by a read of your calendar: {', '.join(unsure)}."
         return line
 
+    def need_you(self) -> list[str]:
+        """0.24.5, third round: the automatic blocks that need his action, for one line of his own
+        digest: written to Gmail but not found as written by a read since (their card asks him to
+        check). Each by its title and day; titles come from Family, so the digest escapes them."""
+        zone = ZoneInfo(self.tz)
+        return [f"{r['title']} {_day(datetime.fromisoformat(r['start']).astimezone(zone))}"
+                for r in self.ledger.db.execute("SELECT title, start FROM meaning_receipts WHERE"
+                                                " state='unconfirmed' ORDER BY start")]
+
     def send_receipts(self) -> int:
         """With the morning digest: one card per new confirmed block, three buttons each, once a
         read found it as written; one written but not confirmed says so, with the same buttons.

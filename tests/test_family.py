@@ -288,7 +288,11 @@ def test_the_digest_lists_family_as_context_never_as_an_overlap(ledger, tmp_path
     # His digest: Family's events are listed, never a clash with his own; his two are one clash.
     mine = r.bot.texts()[-1]
     assert mine == ledger.get_meta("last_digest_owner") and "Sam - Haircut" in mine
+    # Third round: the owner feed's "Feed delivery" has no TRANSP, so it is a busy all-day item and
+    # counts too. Family's events (the trip, the school day, Sam's haircut) still never do.
     assert [x for x in mine.split("\n") if "overlap" in x] == [
+        "All day Feed delivery and 9:00 Car service overlap: move one of them.",
+        "All day Feed delivery and 9:30 School call overlap: move one of them.",
         "9:00 Car service and 9:30 School call overlap: move one of them."]
 
 

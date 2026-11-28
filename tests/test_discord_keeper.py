@@ -391,7 +391,7 @@ def test_cain_gets_his_digest_to_fold_in_and_the_detail_apart(rig):
     assert out["status"] == "ok" and out["said"] == TARGET
     # Everything taken off his digest is still Cain's, in its own field, never posted.
     for kept in ["Clear · inputs fresh · 0 need you · 0 failures", "All day · Dane - Off Work · Family",
-                 "8:30 AM–10:00 AM Dane + Chris ☕️ · dane rickett ⚠ overlaps", *extra]:
+                 "8:30 AM–10:00 AM Dane + Chris ☕️ · dane rickett", *extra]:
         assert kept in out["detail"], kept
     assert "Drive dry run" not in out["said"] and rig.link.cards == {}
 
@@ -413,8 +413,9 @@ def test_a_long_day_reaches_cain_as_two_marked_messages(rig):
     d = long_day_held(rig)
     out = rig.handover(kind="digest")
     assert out["status"] == "ok" and out["parts"] == [to_markdown(p) for p in d.owner_parts]
-    assert out["said"] == "\n\n".join(f"[Message {k} of 2]\n{p}" for k, p in enumerate(out["parts"], 1))
-    assert out["parts"][1].startswith("**Today, continued**")
+    assert out["said"] == "\n\n".join(out["parts"])                  # each part carries its own marks
+    assert out["parts"][0].startswith("**Today, Fri Nov 27** · 1 of 2\n") and out["parts"][0].endswith("*continued below*")
+    assert out["parts"][1].startswith("**Today, continued** · 2 of 2\n")
 
 
 def test_a_long_day_at_740_goes_out_as_two_messages_in_order(rig):

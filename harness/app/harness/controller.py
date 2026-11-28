@@ -3390,8 +3390,8 @@ class Controller:
             h.finish("none", "No calendar digest is waiting. Today's was already posted, "
                              "or it isn't 7:00 AM yet.")
             return
-        # 0.24.5: "said" is his digest as he'd see it (Today, each event once, its problems), ready
-        # to fold in, each message marked when a long day takes two; "parts" has them one by one.
+        # 0.24.5: "said" is his digest as he'd see it (Today, one line per event, its problems), ready
+        # to fold in, each message marked "1 of 2" when a long day takes two; "parts" one by one.
         # "detail" is the full digest, for Cain only, never posted.
         detail = render.plain(self.ledger.get_meta("last_digest_text") or "")
         if self.ledger.get_meta("last_digest_owner"):
@@ -3585,9 +3585,11 @@ class Controller:
         with self.ledger.tx() as db:
             self.ledger.set_meta("digest_held_at", "", db)
             # 0.24.5: his digest alone, the shape he reads every morning, one message or two in
-            # order; the full text stays Cain's.
-            for part in daily.owner_parts(self.ledger) or [""]:
-                self.ledger.enqueue(chat_id=self.config.owner_user_id, kind="alert", db=db, text=part)
+            # order, each marked; the full text stays Cain's. The next digest names to Cain any
+            # that didn't reach him (daily.unsent).
+            daily.sent_parts(self.ledger, [self.ledger.enqueue(chat_id=self.config.owner_user_id, kind="alert",
+                                                               db=db, text=part)
+                                           for part in daily.owner_parts(self.ledger) or [""]], db)
         log.warning("digest posted without Cain's morning message")
 
     def _finish_handovers(self) -> None:
@@ -3756,8 +3758,9 @@ class Controller:
                                 self.mail_dates.digest_line() if self.mail_dates else "",
                                 self.meaning_live.digest_line() if self.meaning_live else "")
                                 if x), watch=self.inputs,
-                            pairs=getattr(self.family_copy, "pairs", None),
-                            name=self.family_copy.name() if hasattr(self.family_copy, "name") else "")
+                            copies=getattr(self.family_copy, "copies", None),
+                            name=self.family_copy.name() if hasattr(self.family_copy, "name") else "",
+                            blocks=getattr(self.meaning_live, "need_you", None))
 
     # -- status ------------------------------------------------------------------------------
     def status_text(self) -> str:

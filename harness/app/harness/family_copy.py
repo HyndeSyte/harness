@@ -270,17 +270,17 @@ class FamilyCopy:
     def name(self) -> str:
         return (self.name_fn() or "").strip()
 
-    def pairs(self, occurrences) -> set[frozenset]:
-        """0.24.5: today's events that are one event on two calendars by this record: his Gmail event
-        and its copy on Family (ours, or his own we took over). Read only; his digest says each once."""
-        copies = {r["key"]: r["uid"] for r in self.ledger.db.execute(
-            "SELECT key, uid FROM family_copies WHERE state IN ('live', 'hands_off')")}
-        out = set()
-        for o in occurrences:
-            uid = copies.get(_key(o)) if o.uid else None
-            if uid and uid != o.uid:
-                out.add(frozenset((o.uid, uid)))
-        return out
+    def copies(self, occurrences) -> set[int]:
+        """0.24.5, third round: the positions in `occurrences` of the events on Family that are this
+        record's copies of his Gmail events (ours, or his own we took over), as written: the same
+        title, start and end. Read only; his digest marks each "(Family copy)"."""
+        from .family import LABEL
+        rows = [(r["title"][:ical.MAX_SUMMARY], self._when(r["start"]), self._when(r["end"]))
+                for r in self.ledger.db.execute(
+                    "SELECT title, start, end FROM family_copies WHERE state IN ('live', 'hands_off')")]
+        return {k for k, o in enumerate(occurrences)
+                if o.calendar == LABEL and any(o.summary == t and _same(o.start, s) and _same(o.end, e)
+                                               for t, s, e in rows)}
 
     # -- what he sees ----------------------------------------------------------------
     def status_line(self) -> str:

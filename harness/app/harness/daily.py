@@ -172,7 +172,7 @@ def family_problem(view, tz: str) -> str:
 def gather(ledger: Ledger, config: Config, *, paused: bool,
            notes: list[str] = (), calendar=None, family=None,
            mirror_line: str = "", family_add_line: str = "", watch=None,
-           pairs=None, name: str = "") -> digest.Digest:
+           copies=None, name: str = "", blocks=None) -> digest.Digest:
     """`mirror_line`: the work-hours mirror's one line (shadow mode), counts
     only. It is appended as information and can never make the digest
     anything but what the inputs, waits and failures say it is.
@@ -180,8 +180,9 @@ def gather(ledger: Ledger, config: Config, *, paused: bool,
     calendar adds skip his tap.
     `watch` (inputs.Watch): each input with no success since its last error,
     mail included, and one line for those that came back since the last digest.
-    `pairs` (0.24.5): given today's events, the pairs of uids Harness keeps a record of as one
-    event on two calendars; `name`: his first name. His digest says each such event once."""
+    `copies` (0.24.5, third round): given events, the positions of those on Family that are
+    Harness's copies of his own events, by its record: marked "(Family copy)" on his digest.
+    `name`: his first name. `blocks`: a callable naming the automatic blocks that need his action."""
     now = ledger.now()
     since = _since(ledger)
     inputs = [digest.InputCoverage(ledger.get_meta("chat_name") or "Discord", ledger.last_poll_success(),
@@ -224,14 +225,9 @@ def gather(ledger: Ledger, config: Config, *, paused: bool,
             notes.append(f"Family calendar: {view.wrong_keys} push(es) with the wrong key")
     if configured:
         occ = sorted((_screened(o, config) for o in occ), key=_order)
-        same: frozenset = frozenset()
-        if pairs is not None:
-            try:                      # a record that can't be read never costs him the digest
-                same = frozenset(pairs(occ))
-            except Exception as e:
-                log.warning("digest: couldn't read the copies' record: %s", type(e).__name__)
         agenda = digest.Agenda(occ, unreadable, read, configured, labels=configured > 1,
-                               pairs=same, name=name)
+                               copies=_copies(copies, occ), name=name,
+                               early=tuple(_early(now, config, calendar, family, copies, day)))
     rows = ledger.inputs()
     canary_ok: bool | None = True
     canary_notes: list[str] = []
@@ -284,6 +280,7 @@ def gather(ledger: Ledger, config: Config, *, paused: bool,
                              " ('delivery_failed', 'delivery_expired') AND at>=?",
                              (iso(since),)).fetchone()["n"]
     asked = list(failures)            # his digest names these; the rest is Cain's
+    sends = unsent(ledger, config.timezone)
     if dead:
         failures.append(f"{dead} message(s) couldn't be delivered")
 
@@ -303,7 +300,7 @@ def gather(ledger: Ledger, config: Config, *, paused: bool,
                        config_unchanged_since=ledger.meta_time("integrity_since"),
                        canary_notes=canary_notes, notes=notes, agenda=agenda,
                        extra=[x for x in (family_add_line, mirror_line, back) if x],
-                       asked_failures=asked)
+                       asked_failures=asked, blocks=_blocks(blocks), sends=sends)
     if fam_status is not None:
         d.facts["family"] = fam_status
     return replace(d, named=d.named + tuple(watched))
@@ -331,8 +328,10 @@ def deliver(ledger: Ledger, config: Config, d: digest.Digest, *, hold: bool = Fa
             # take it, the controller posts it on its own (controller._release_digest).
             ledger.set_meta("digest_held_at", iso(now), db)
         elif allowed:
-            for part in parts:            # in order: the second starts "Today, continued"
-                ledger.enqueue(chat_id=config.owner_user_id, kind="digest", text=part, db=db)
+            # In order, each marked "1 of 2" when there are two. Their ids are kept so the next
+            # digest names to Cain any that didn't reach him (unsent); the outbox retries each.
+            sent_parts(ledger, [ledger.enqueue(chat_id=config.owner_user_id, kind="digest", text=part, db=db)
+                                for part in parts], db)
     # The external watchdog reads this line from the add-on log (Supervisor),
     # so a missing digest is noticed without giving the add-on any API.
     # Counts only: no titles, no text.
@@ -410,3 +409,77 @@ def owner_parts(ledger: Ledger) -> list[str]:
         return parts
     text = ledger.get_meta("last_digest_owner") or ledger.get_meta("last_digest_text") or ""
     return [text] if text else []
+
+
+def _copies(copies, occ) -> frozenset:
+    if copies is None:
+        return frozenset()
+    try:                              # a record that can't be read never costs him the digest
+        return frozenset(copies(occ))
+    except Exception as e:
+        log.warning("digest: couldn't read the copies' record: %s", type(e).__name__)
+        return frozenset()
+
+
+def _early(now: datetime, config: Config, calendar, family, copies, day: str) -> list:
+    """Tomorrow's timed events that start before 9 AM (third round), from the read ahead of his
+    calendars and Family's push, Harness's own Family copies left out (the event is listed)."""
+    local = ZoneInfo(config.timezone)
+    t0 = datetime.combine(now.astimezone(local).date() + timedelta(days=1), datetime.min.time(), tzinfo=local)
+    t9 = t0.replace(hour=digest.EARLY)
+    occ: list = []
+    try:
+        if calendar is not None and calendar.configured:
+            occ += list(calendar.ahead(day)[0])
+        if family is not None and config.family_entity:
+            view = family.view(now, config.timezone, t0, t9)
+            if view.status == "fresh":
+                occ += list(view.occurrences)
+    except Exception as e:            # tomorrow's line never costs him today's digest
+        log.warning("digest: couldn't read tomorrow morning: %s", type(e).__name__)
+        return []
+    occ = [o for o in occ if not o.all_day and t0 <= o.start < t9]
+    occ = sorted((_screened(o, config) for o in occ), key=_order)
+    mine = _copies(copies, occ)
+    return [o for k, o in enumerate(occ) if k not in mine]
+
+
+def _blocks(blocks) -> list[str]:
+    if blocks is None:
+        return []
+    try:
+        return [b for b in blocks() if b]
+    except Exception as e:
+        log.warning("digest: couldn't read the automatic blocks: %s", type(e).__name__)
+        return []
+
+
+DIGEST_OUTBOX = "last_digest_outbox"
+
+
+def sent_parts(ledger: Ledger, ids: list[int], db=None) -> None:
+    """The outbox rows that carry his digest's messages, in order (third round)."""
+    ledger.set_meta(DIGEST_OUTBOX, json.dumps([int(i) for i in ids]), db)
+
+
+def unsent(ledger: Ledger, tz: str) -> list[str]:
+    """Cain's lines for the last digest's messages that didn't reach him: one still being retried
+    (the outbox retries a send that failed for a while), or one refused for good. Named by its place,
+    "message 2 of 2", with the error. Nothing once they are all sent."""
+    try:
+        ids = json.loads(ledger.get_meta(DIGEST_OUTBOX) or "[]")
+        ids = [int(i) for i in ids] if isinstance(ids, list) else []
+    except (ValueError, TypeError):
+        ids = []
+    out = []
+    for k, box in enumerate(ids, 1):
+        row = ledger.db.execute("SELECT state, attempts, last_error FROM outbox WHERE id=?", (box,)).fetchone()
+        if row is None or row["state"] == "sent":
+            continue
+        why = f": {row['last_error']}" if row["last_error"] else ""
+        if row["state"] in ("queued", "held"):
+            tries = f", retrying ({row['attempts']} tries so far)" if row["attempts"] else ""
+            out.append(f"digest: message {k} of {len(ids)} not sent yet{tries}{why}")
+        else:
+            out.append(f"digest: message {k} of {len(ids)} couldn't be sent{why}")
+    return out

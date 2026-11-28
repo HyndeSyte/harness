@@ -395,6 +395,9 @@ def test_the_morning_digest_carries_todays_calendar(ledger, tmp_path, clock):
     assert r.status["calendar"][0]["label"] == "owner@example.com"
     assert r.bot.texts()[-1] == ("<b>Today, Wed Oct 21</b>\n• <b>9:00</b> Car service\n• <b>9:30</b> School call\n"
                                  "<small>All day: Feed delivery</small>\n\n"
+                                 # Third round: a busy all-day item (no TRANSP, so busy) counts as well.
+                                 "All day Feed delivery and 9:00 Car service overlap: move one of them.\n"
+                                 "All day Feed delivery and 9:30 School call overlap: move one of them.\n"
                                  "9:00 Car service and 9:30 School call overlap: move one of them.")    # his digest
 
 
