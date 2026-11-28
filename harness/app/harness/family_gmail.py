@@ -25,7 +25,8 @@ School days work the same way, from the `family_school` option, which names the 
 events that mean a school day. Each gets two blocks, drop-off and pickup, unless a real event
 on his own calendar is in the way, in which case the other parent has that run: one during the
 trip to school, or, with the school's address entered, one he can't drive to or from in time
-(drive.py). If the event goes, the block comes back.
+(drive.py). If the event goes, the block comes back. Only this week's and next week's school days get
+runs (SCHOOL_WEEKS, Dane's rule); blocks already written further out are left as they are.
 
 The two can't chase each other: a title here must carry a word family_copy.py skips, so
 a block never copies to Family, and a copy on Family (hx- uid) never gets a block.
@@ -98,6 +99,11 @@ DROP_BEFORE, DROP_AFTER = timedelta(minutes=30), timedelta(minutes=15)
 PICK_BEFORE, PICK_AFTER = timedelta(minutes=15), timedelta(minutes=30)
 TO_SCHOOL = timedelta(minutes=15)   # a run starts when he leaves, so he's there this much later
 NEAR_RUN = timedelta(hours=3)       # an event further from a run than this can't get in its way
+# Dane's rule (Nov 28): he decides the school runs week by week, so both runs go on every school day
+# of this week and next (Monday to Sunday, his time zone), assuming he does both, and nothing further
+# out. Cain asks him once a week about just those days. Blocks already further out are left exactly as
+# they are (FamilyGmail._school_runs). The one horizon for the title rules and the live judgments.
+SCHOOL_WEEKS = 2
 NOTE_AHEAD = timedelta(days=14)     # how far ahead a missing address is worth a word
 ASK_AHEAD = timedelta(days=14)      # how far ahead an event with no rule is worth asking about
 MAX_ASKED = 5
@@ -427,6 +433,15 @@ def school_plan(items: list[caldav.Item], titles: tuple[str, ...], said: tuple =
     return out
 
 
+def school_horizon(now: datetime, tz: str) -> datetime:
+    """The end of next week: midnight starting the Monday after it, in his time zone (SCHOOL_WEEKS).
+    A school run starting before it is written; one starting at or after it isn't."""
+    zone = ZoneInfo(tz)
+    today = now.astimezone(zone).date()
+    monday = today - timedelta(days=today.weekday()) + timedelta(weeks=SCHOOL_WEEKS)
+    return datetime(monday.year, monday.month, monday.day, tzinfo=zone)
+
+
 def _is_real(occ: ical.Occurrence) -> bool:
     """Not a block from here, and not a "Busy" hold, which may only be drive time. A timed
     appointment from his mail, written busy, is a real one of his (mail_dates.py)."""
@@ -638,6 +653,14 @@ class FamilyGmail:
         n = self.ledger.db.execute("SELECT COUNT(*) FROM family_gmail WHERE state='live'"
                                    ).fetchone()[0]
         return f"Blocks on Gmail from Family: on, {n} on Gmail now"
+
+    def school_far_line(self) -> str:
+        """One line for the status page: how many school-run blocks on Gmail are further out than this
+        week and next (SCHOOL_WEEKS). Nothing here takes them off; Cain does, on his tap."""
+        horizon = school_horizon(self.ledger.now(), self.tz)
+        n = sum(1 for r in self._live() if r["title"] in _RUN_TITLES and self._when(r["start"]) >= horizon)
+        return (f"School runs on Gmail further out than this week and next: {n}"
+                if n or self.school_fn() or self._live_on() else "")
 
     def digest_line(self) -> str:
         """Counts only. Silent when nothing changed and nothing is wrong."""
@@ -1234,14 +1257,23 @@ class FamilyGmail:
         self.school_note = ""
         if runs is None:
             runs = school_plan(items, self.school_fn(), self.said_fn())
+        # Only this week and next (SCHOOL_WEEKS). A run block already on Gmail outside that is wanted
+        # exactly as it was written, so nothing here moves or removes it; it follows the usual way once
+        # its day comes inside the horizon.
+        horizon = school_horizon(self.ledger.now(), self.tz)
+        runs = {k: w for k, w in runs.items() if w.start < horizon}
+        held = {r["key"]: Want(r["key"], r["title"], self._when(r["start"]), self._when(r["end"]),
+                               place=r["place"] or "")
+                for r in self._live() if r["key"] not in runs and r["title"] in _RUN_TITLES
+                and self._when(r["start"]) >= horizon}
         if not runs:
-            return {}
+            return held
         ahead = self._his_ahead()
         live = {r["key"] for r in self._live()}
         if ahead is None or not ahead.occurrences:
             self.school_note = ("Blocks on Gmail from Family: couldn't read your Gmail calendar, so "
                                 "school runs didn't change.")
-            return {k: w for k, w in runs.items() if k in live}
+            return {**held, **{k: w for k, w in runs.items() if k in live}}
         self._no_address: set[datetime] = set()
         self._no_lookup = False
         self._use_drives = self.drives is not None and self.drives.on()
@@ -1251,8 +1283,8 @@ class FamilyGmail:
                 and not any(_ties_him_up(o, w, self.tz) or self._too_far(o, w) for o in ahead.occurrences)}
         self.school_note = self._drive_note()
         if ahead.unreadable:
-            return {**free, **{k: w for k, w in runs.items() if k in live}}
-        return free
+            return {**held, **free, **{k: w for k, w in runs.items() if k in live}}
+        return {**held, **free}
 
     def _not_busy(self, wants: dict[str, Want]) -> dict[str, Want]:
         """His own Family events, less those Gmail already has him busy for: he often puts them
@@ -3002,7 +3034,7 @@ class FamilyGmail:
             parent = getattr(self, "_leg_parent", {}).get(row["key"])
             if parent is not None:         # his own appointment's drive: its card (drive_cards.py)
                 self.live.drive_cards.written(parent, "moved")
-        if self.live is not None and want.state == "confirmed" \
+        if self.live is not None and want.state == "confirmed" and want.title not in _RUN_TITLES \
                 and row["title"].startswith(google_cal.FREE_PREFIX):
             self.live.applied(want, row["generation"])     # a maybe he now has for sure
 
@@ -3040,8 +3072,9 @@ class FamilyGmail:
                 self._insert(want, uid, generation)
                 self._log("family_gmail_added", want.key)
                 self.writes += 1
-                if self.live is not None and want.state == "confirmed":
-                    self.live.applied(want, generation)    # its receipt, with Undo
+                if self.live is not None and want.state == "confirmed" and want.title not in _RUN_TITLES:
+                    self.live.applied(want, generation)    # its receipt, with Undo (a school run has none:
+                                                           # Cain's weekly question covers them)
                 parent = getattr(self, "_leg_parent", {}).get(want.key)
                 if self.live is not None and parent is not None:
                     self.live.drive_cards.written(parent, "added")   # his own appointment's drives

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.24.5
+## 0.24.6
 
 - **A Family copy follows its Gmail event every time**, whether you move that day yourself or Harness moves it on a card. A copy knows its event by the event itself (for one day of a repeating event, which day of the series it is), never by its time, so the coffee copy that stayed at 1:45 on Nov 27 now moves with its event.
 - **A copy someone changes on Family stays theirs**, even at a time Harness once put there. Harness tells its own late reads from real edits by the copy's version, not by its times, and after two refused writes in an hour it leaves the copy and says so.
@@ -21,6 +21,12 @@
 - **Drive blocks stay in their dry run until you tap Turn on**, even if you had them on before this update. One card asks once: "Drive blocks: add them to your Gmail calendar from now on?", with how many last week's dry run would have added; if they were on before, it says "Drive blocks were on before this update; tap Turn on to keep them on." Turn on's receipt has Turn off. No setting turns them on; drive_dry_run turns them back off. Keep logging and Turn off each answer with a Turn on button, so the way to turn them on is always on your latest drive blocks message.
 - A note from Cain naming a drive block now gets you a card about your drive blocks, marked as from his note.
 - The copy you fixed by hand on Nov 27 stays as you left it.
+
+## 0.24.5
+
+- **School runs go on your Gmail only for this week and next.** Both runs go on every school day from this Monday through next Sunday, and each new week's runs are added as it comes.
+- **Runs already on your Gmail further out stay exactly as they are.** Harness doesn't move or remove them; the status page says how many there are, and Cain can take them off for you.
+- **School runs no longer get an *Added* card**, since Cain asks you about them each week. Your other blocks still get theirs.
 
 ## 0.24.4
 

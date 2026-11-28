@@ -1547,6 +1547,12 @@ how many blocks are on Gmail.
   hold, or an all-day event other than a stay, doesn't count. Enter the school's street address in `family_school_address`, and an event within three hours of a run counts too if you can't drive between it and the school in time. An event with no street address is taken as nearby, and the digest says so. If a drive time can't be looked up, the run stays and the digest says so. If your Gmail calendar can't be read,
   school runs don't change and the digest says so. If one event on it can't be read, blocks already
   there stay.
+- **School runs only for this week and next:** you decide the school runs week by week, so Harness
+  puts both runs on every school day from this Monday through next Sunday (your time zone), as if
+  you do both, and nothing further out. Each Monday the new week's runs are added. Runs already on
+  your Gmail further out are left exactly as they are: Harness doesn't move or remove them, and the
+  status page says how many there are. Cain asks you about the runs each week and can take them off
+  for you. School runs get no *Added* card; your other blocks still do.
 - **Limit:** 100 changes a day. Past that, the digest says so and the rest go the next day.
 - **What it can touch:** only blocks it wrote. Your share lets it do more than that, so to end it for
   good, remove the service account from the calendar's sharing.
@@ -1674,7 +1680,7 @@ how many blocks are on Gmail.
   there and a drive back, each from the real drive time rounded up to the quarter hour, one drive between
   back-to-back places, and the last drive home. A moved or cancelled event takes its drive blocks with it.
   The switch is kept in Harness's own record, never in the settings, and no setting turns it on. After
-  installing 0.24.5, while they're only logged, one card asks once: "Drive blocks: add them to your Gmail
+  installing 0.24.6, while they're only logged, one card asks once: "Drive blocks: add them to your Gmail
   calendar from now on? Last week's dry run would have added N.", with Turn on and Keep logging; it isn't
   sent again, answered or not. Turn on's receipt carries Turn off, which puts them back to the log. Keep
   logging and Turn off each answer with a Turn on button, valid for a week, so the way back to turning them
