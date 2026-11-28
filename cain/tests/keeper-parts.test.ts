@@ -33,7 +33,7 @@ describe("/ready tied to the gateway (/health is liveness only)", () => {
     expect(health).toContain("access_log /run/cain-web/health-ok.log cain_health_ok if=$cain_health_ok;");
     expect(health).toContain("access_log /run/cain-web/health-miss.log cain_health_miss if=$cain_health_miss;");
     expect(src("config.yaml")).toMatch(/^watchdog: http:\/\/\[HOST\]:\[PORT:8098\]\/health$/m);
-    const run = src("rootfs/etc/services.d/cain/run");
+    const run = src("rootfs/etc/services.d/cain-health/run");   // its own s6 service since Cain 0.19.4
     expect(run).toContain("GATEWAY_MARK=/run/cain-web/www/health-gateway");
     expect(run).toMatch(/gateway_stale\(\) \{ \[ -z "\$\(find "\$GATEWAY_MARK" -mmin \+2/);
     const link = src("rootfs/opt/cain/link/main.ts");

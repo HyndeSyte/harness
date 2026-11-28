@@ -344,19 +344,22 @@ def test_the_sign_in_wait_reads_the_screen_the_panels_real_writer_keeps(tmp_path
     _needs_posix()
     from test_addon import CAIN
     run = (CAIN / "rootfs/etc/services.d/cain/run").read_text()
-    writer = run[run.index("printf '{\"signed_in\""):run.index("/run/cain-web/www/status.json || true")]
+    signin = (CAIN / "rootfs/etc/services.d/cain-signin/run").read_text()   # the panel's writer, its own s6 service (0.19.4)
+    writer = signin[signin.index("printf '{\"signed_in\""):signin.index("/run/cain-web/www/status.json || true")]
     assert '"screen": "%s"' in writer and "/run/cain-web/www/status.tmp" in writer
     reader = run[run.index("waiting_signin() {"):run.index("self_exit() {")]
     assert "jq -r '.screen // empty' /run/cain-web/www/status.json" in reader
     for state in ("login_needed", "waiting_for_code", "first_run_menu", "trust_prompt"):
-        assert f"state={state}" in run and state in reader
+        assert f"state={state}" in signin and state in reader
     # $CRED is set for both ways of running before the loop reads it.
     assert run.count("  CRED=/data/") == 2 and run.index("  CRED=/data/") < run.index("waiting_signin() {")
+    # and it reaches the panel's writer through the context, written after both (svc_context, svc/start.sh).
+    assert run.index("  CRED=/data/") < run.index("\nsvc_context ||") and "CRED" in run[run.index("svc_context() {"):run.index("\nsvc_context ||")]
     as_cain = ('case "$*" in *capture-pane*) printf "Paste code here if prompted\\n"; exit 0;; esac\n' + _session_up(tmp_path))
     calls, stop, bindir, runc = _start(tmp_path, as_cain=as_cain, signed_in=True)
     status = runc.parent / "cain-web" / "www" / "status.json"
     assert not status.exists()
-    alive, lines, err = _run_whole(tmp_path, calls, stop, bindir, until=lambda l: False, timeout=8,
+    alive, lines, err = _run_whole(tmp_path, calls, stop, bindir, until=lambda l: False, timeout=8, services=("cain-signin",),
                                    C1_CHECK_FIRST_S="0", C1_RUNNING_S="0", C1_FIRST_CONNECT_S="1", C1_SELF_RESTART_S="1")
     assert alive, err
     import json

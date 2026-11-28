@@ -1,0 +1,11 @@
+#!/usr/bin/with-contenv bashio
+# The record keeper (record/main.ts): the one writer of Cain's record. Its key comes from the
+# App's options and goes only into its environment.
+# Its own s6 service (Cain 0.19.4): s6 starts it again when it ends, 10 seconds on (doubling, up to
+# 5 minutes, while it keeps ending within a minute: svc/finish.sh). Its environment is set here alone.
+SVC_NAME=cain-record SVC_GATE=late SVC_BASE=10
+. /opt/cain/svc/start.sh
+RECORD_TOKEN="$(bashio::config 'github_token' 2>/dev/null || true)"
+[ "$RECORD_TOKEN" = "null" ] && RECORD_TOKEN=""
+export RECORD_TOKEN
+exec bun "$OPT/record/main.ts" 2>&1

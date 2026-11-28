@@ -18,6 +18,10 @@ const ROOT = join(import.meta.dir, "..", "..");
 const CAIN = join(ROOT, "cain", "rootfs", "opt", "cain");
 const RUN = join(ROOT, "cain", "rootfs", "etc", "services.d", "cain", "run");
 const FINISH = join(ROOT, "cain", "rootfs", "etc", "services.d", "cain", "finish");
+// Cain 0.19.4: the background services, each its own s6 service, and their shared start.
+const SVC_DIR = join(ROOT, "cain", "rootfs", "etc", "services.d");
+const START = join(ROOT, "cain", "rootfs", "opt", "cain", "svc", "start.sh");
+const SERVICES = ["cain-broker", "cain-checkin", "cain-health", "cain-link", "cain-notice", "cain-pcjobs", "cain-probe", "cain-record", "cain-review", "cain-security", "cain-signin", "cain-upkeep"];
 const tmp = () => mkdtempSync(join(tmpdir(), "security2-"));
 const ready = !!Bun.which("bash") && !!Bun.which("jq") && !!Bun.which("curl");
 const CAPS = { gemini: 8, perplexity: 4, claude: 30, openaiRuns: 200 };
@@ -146,12 +150,20 @@ describe("the heartbeat URL", () => {
     const run = readFileSync(RUN, "utf8");
     const unset = run.indexOf("unset HEARTBEAT_URL");
     expect(unset).toBeGreaterThan(0);
-    for (const child of ["tmux -u new-session", "link/main.ts", "record/main.ts", "pcjobs/main.ts", "review/main.ts", "checkin.sh", "discord/upkeep.ts"])
-      expect(unset).toBeLessThan(run.indexOf(child));
-    const block = run.slice(run.lastIndexOf("\n(\n", run.indexOf("security/main.ts run")), run.indexOf(") &", run.indexOf("security/main.ts run")));
+    expect(unset).toBeLessThan(run.indexOf("tmux -u new-session"));
+    // Cain 0.19.4: every other child is its own s6 service; each one's start (svc/start.sh) unsets it first.
+    const start = readFileSync(START, "utf8");
+    expect(start.indexOf("unset SUPERVISOR_TOKEN HASSIO_TOKEN HEARTBEAT_URL PROBE_PING_URL")).toBe(start.search(/^[^#\n]/m));
+    for (const n of SERVICES) {
+      const svc = readFileSync(join(SVC_DIR, n, "run"), "utf8");
+      expect(svc.indexOf(". /opt/cain/svc/start.sh")).toBeGreaterThan(0);
+      expect(svc.indexOf(". /opt/cain/svc/start.sh")).toBeLessThan(svc.search(/bashio::config|exec |while true/));
+    }
+    const block = readFileSync(join(SVC_DIR, "cain-security", "run"), "utf8");
     expect(block).toContain('HEARTBEAT_URL="$(opt heartbeat_url)"');
-    expect(run.split("HEARTBEAT_URL=").length).toBe(2);                    // read in that one place only
-    expect(run).not.toMatch(/echo[^\n]*HEARTBEAT_URL|log[^\n]*HEARTBEAT_URL/);
+    const all = [run, ...SERVICES.map((n) => readFileSync(join(SVC_DIR, n, "run"), "utf8"))].join("\n");
+    expect(all.split("HEARTBEAT_URL=").length).toBe(2);                    // read in that one place only
+    expect(all).not.toMatch(/echo[^\n]*HEARTBEAT_URL|log[^\n]*HEARTBEAT_URL/);
   });
 
   test("Claude Code's session (session.sh) starts without it, even if it reached the environment", () => {
@@ -319,7 +331,7 @@ describe("keys: weekly, acknowledged, first observed, one hash", () => {
   });
 
   test.skipIf(!Bun.which("sha256sum"))("the run script's hash (printf '%s', no new line) and the watch's agree", () => {
-    const run = readFileSync(RUN, "utf8");
+    const run = readFileSync(join(SVC_DIR, "cain-security", "run"), "utf8");
     const pipe = /\$\((printf '%s' "\$v" \| sha256sum \| cut -d' ' -f1)\)/.exec(run)?.[1];
     expect(pipe).toBeDefined();
     for (const v of ["github_pat_fixture_0001", "with space and ü", "trailing\\n-looking", "x"]) {

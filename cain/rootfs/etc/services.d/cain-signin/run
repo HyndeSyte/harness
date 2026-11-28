@@ -1,0 +1,51 @@
+#!/usr/bin/with-contenv bashio
+# The sign-in page and the yes/no status page, for the panel: root's, served by nginx only.
+# Its own s6 service (Cain 0.19.4), started once Cain's start wrote the first sign-in page; s6 starts
+# it again should a pass end it (it runs under errexit).
+SVC_NAME=cain-signin SVC_GATE=late SVC_BASE=2
+. /opt/cain/svc/start.sh
+while true; do
+  screen=$($TMUX_CMD -u capture-pane -p -J -t cain -S -400 2>/dev/null || true)
+  url=$(printf '%s\n' "$screen" | "$OPT/signin-url.sh" || true)
+  if ! printf '%s\n' "$screen" | tail -n 30 | grep -Eqi 'paste.*code|oauth/authorize'; then
+    url=''
+    printf '%s' '<!doctype html><p>No sign-in waiting.</p>' > /run/cain-web/www/signin.tmp && mv /run/cain-web/www/signin.tmp /run/cain-web/www/signin.html
+  fi
+  flag() { if "$@" >/dev/null 2>&1; then echo true; else echo false; fi; }
+  paired() { tr -d ' \n' < "$ACCESS_FILE" | grep -q '"allowFrom":\["'; }
+  last=$(printf '%s\n' "$screen" | tail -n 30)
+  # His prompt or a screen waiting for an answer, read as checkin.sh reads it (prompt-state.sh,
+  # which never fails; || for an unforeseen one, since this loop runs under errexit).
+  at=$(printf '%s\n' "$screen" | "$OPT/prompt-state.sh" 2>/dev/null) || at=other
+  state=unknown
+  if printf '%s\n' "$last" | tail -n 12 | grep -Eqi 'run /login|token has expired|authentication_error|invalid api key|not logged in'; then state=login_needed
+  elif printf '%s' "$last" | grep -Eqi 'paste.*code'; then state=waiting_for_code
+  elif printf '%s' "$last" | grep -Eqi 'do you trust|trust the files'; then state=trust_prompt
+  elif printf '%s' "$last" | grep -Eqi 'select login|login method|choose the text style|dark mode'; then state=first_run_menu
+  elif [ "$at" = ready ]; then state=ready
+  elif [ "$at" = dialog ]; then state=dialog
+  fi
+  printf '{"signed_in": %s, "discord_token": %s, "paired": %s, "allowlist": %s, "screen": "%s", "mode": "%s"}\n' \
+    "$(flag test -s "$CRED")" \
+    "$(flag grep -q '^DISCORD_BOT_TOKEN=.' "$TOKEN_FILE")" \
+    "$(flag paired)" \
+    "$(flag grep -Eq '"dmPolicy": *"allowlist"' "$ACCESS_FILE")" \
+    "$state" "$mode" > /run/cain-web/www/status.tmp && chmod 0640 /run/cain-web/www/status.tmp && chgrp nogroup /run/cain-web/www/status.tmp \
+    && mv /run/cain-web/www/status.tmp /run/cain-web/www/status.json || true
+  if [ "$state" = login_needed ] && [ ! -f /data/alerted-login ]; then
+    if TOKEN_FILE="$TOKEN_FILE" ACCESS_FILE="$ACCESS_FILE" "$OPT/alert.sh" "Cain can't answer: his Claude sign-in has expired. Only you can sign him in: the sign-in link is on the Cain page in Home Assistant, and the code it gives you goes in the box there."; then
+      touch /data/alerted-login
+      bashio::log.warning "Sign-in expired; told the owner in Discord"
+    else
+      bashio::log.error "Sign-in expired, and the Discord alert failed"
+    fi
+  elif [ "$state" = ready ]; then
+    rm -f /data/alerted-login
+  fi
+  if [ -n "$url" ]; then
+    safe=$(printf '%s' "$url" | sed 's/&/\&amp;/g; s/"/%22/g; s/</%3C/g')
+    printf '<!doctype html><meta name=viewport content="width=device-width"><p><a href="%s" target="_blank" rel="noopener" style="font-size:1.4em">Sign in to Claude</a></p><p>Then paste the code it gives you into the Cain page.</p>' "$safe" > /run/cain-web/www/signin.tmp && mv /run/cain-web/www/signin.tmp /run/cain-web/www/signin.html || true
+  fi
+  chgrp nogroup /run/cain-web/www/signin.html 2>/dev/null; chmod 0640 /run/cain-web/www/signin.html 2>/dev/null
+  sleep 2
+done

@@ -1,0 +1,14 @@
+#!/usr/bin/with-contenv bashio
+# Cain's link (link/main.ts): taps, reactions and specialists' cards.
+# Since 0.19.0 it also reads the keeper App's armed state with Cain's keeper token (keeper_url,
+# keeper_token): in this environment only, never logged.
+# Its own s6 service (Cain 0.19.4): s6 starts it again when it ends, 5 seconds on (doubling, up to
+# 5 minutes, while it keeps ending within a minute: svc/finish.sh). Its environment is set here alone.
+SVC_NAME=cain-link SVC_GATE=late SVC_BASE=5
+. /opt/cain/svc/start.sh
+KEEPER_URL="$(bashio::config 'keeper_url' 2>/dev/null || true)"; [ "$KEEPER_URL" = "null" ] && KEEPER_URL=""
+KEEPER_TOKEN="$(bashio::config 'keeper_token' 2>/dev/null || true)"; [ "$KEEPER_TOKEN" = "null" ] && KEEPER_TOKEN=""
+# Keeper 0.1.15: the link's wait for Keeper's acceptance, outside the hook (keeper_accept_min, 1 to 15, default 5)
+KEEPER_ACCEPT_MIN="$(bashio::config 'keeper_accept_min' 2>/dev/null || true)"; [ "$KEEPER_ACCEPT_MIN" = "null" ] && KEEPER_ACCEPT_MIN=""
+export KEEPER_URL KEEPER_TOKEN KEEPER_ACCEPT_MIN
+exec bun "$OPT/link/main.ts" 2>&1

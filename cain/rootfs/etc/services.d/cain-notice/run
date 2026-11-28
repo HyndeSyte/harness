@@ -1,0 +1,9 @@
+#!/usr/bin/with-contenv bashio
+# The App's alarms to Dane (notice.sh): their daily repeats and retries, the probe and its readback,
+# whatever the mode: a minute in, then every 10 minutes. Started here, once CAIN_AS says how his
+# files are read (the readback is his).
+# Its own s6 service (Cain 0.19.4): s6 starts it again should it ever end.
+SVC_NAME=cain-notice SVC_GATE=context SVC_BASE=0
+. /opt/cain/svc/start.sh
+sleep 60
+while true; do "$OPT/notice.sh" tick 2>&1 || true; sleep 600; done

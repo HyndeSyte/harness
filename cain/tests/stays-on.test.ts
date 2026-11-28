@@ -725,7 +725,8 @@ describe("terminal/run makes /run/cain-web itself, just before nginx", () => {
 // -- third round: the Supervisor calls are bounded as a process group, and /health 404s reach the log ----
 describe("run_bounded and the health check's 404 line", () => {
   const RUN = readFileSync(join(import.meta.dir, "..", "rootfs", "etc", "services.d", "cain", "run"), "utf8");
-  const fn = (name: string) => { const a = RUN.indexOf(`${name}() {`); return RUN.slice(a, RUN.indexOf("\n}\n", a) + 3); };
+  const HEALTH = readFileSync(join(import.meta.dir, "..", "rootfs", "etc", "services.d", "cain-health", "run"), "utf8");
+  const fn = (name: string) => { const src = RUN.includes(`${name}() {`) ? RUN : HEALTH; const a = src.indexOf(`${name}() {`); return src.slice(a, src.indexOf("\n}\n", a) + 3); };
   test.skipIf(process.platform !== "linux")("a hung call is killed with everything it started: no orphan curl", () => {
     const tag = `cain-hung-${process.pid}-${Date.now()}`;
     const d = mkdtempSync(join(tmpdir(), "cain-bounded-"));
@@ -757,6 +758,6 @@ describe("run_bounded and the health check's 404 line", () => {
     expect(out[0]).toContain("answered 404 to: 10.0.0.7 (1), 172.30.33.5 (2)");
     expect(readFileSync(miss, "utf8")).toBe("");
     expect(Bun.spawnSync(["bash", "-c", sh("")], { stdout: "pipe" }).stdout.toString()).toBe("");   // nothing new: no line
-    expect(RUN).toContain("( while true; do sleep 60; health_misses || true; health_ok_trim || true; gateway_stale || true; done ) &");           // at most once a minute
+    expect(HEALTH).toContain("\nwhile true; do sleep 60; health_misses || true; health_ok_trim || true; gateway_stale || true; done\n");           // at most once a minute (its own s6 service, 0.19.4)
   });
 });

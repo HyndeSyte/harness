@@ -1,0 +1,3 @@
+#!/bin/sh
+# How it ended, logged once, and its back-off (svc/finish.sh, Cain 0.19.4).
+exec /opt/cain/svc/finish.sh cain-security "security watch" "$@"

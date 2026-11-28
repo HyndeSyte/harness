@@ -1,0 +1,14 @@
+#!/usr/bin/with-contenv bashio
+# Relayed taps, and check-ins at 7:10 AM, 12:30 PM and 5:30 PM. checkin.sh decides when, and
+# only types into an idle session (through as-cain, the new way). Started once, with his session.
+# Its own s6 service (Cain 0.19.4), waiting until his session first starts (the checkins gate Cain's
+# start sets); s6 starts it again should it ever end.
+SVC_NAME=cain-checkin SVC_GATE=checkins SVC_BASE=5
+. /opt/cain/svc/start.sh
+opt() { v="$(bashio::config "$1" 2>/dev/null || true)"; [ "$v" = "null" ] && v=""; printf '%s' "$v"; }
+REVIEW_CAP_GEMINI_USD="$(opt gemini_monthly_usd)"
+REVIEW_CAP_PERPLEXITY_USD="$(opt perplexity_monthly_usd)"
+REVIEW_CAP_ANTHROPIC_USD="$(opt anthropic_monthly_usd)"
+REVIEW_CAP_CODEX_RUNS="$(opt codex_monthly_runs)"
+export REVIEW_CAP_GEMINI_USD REVIEW_CAP_PERPLEXITY_USD REVIEW_CAP_ANTHROPIC_USD REVIEW_CAP_CODEX_RUNS
+while true; do "$OPT/checkin.sh" || true; sleep 5; done

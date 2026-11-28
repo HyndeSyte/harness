@@ -1,0 +1,33 @@
+#!/usr/bin/with-contenv bashio
+# The Supervisor's health check answered 404 (Cain 0.15.0, third round): nginx notes the address of
+# each /health request it refused (nginx.conf, health-miss.log), and this says so in the App's log at
+# most once a minute, with each address and how often, then empties the file. With the Watchdog switch
+# on, a probe from an address nginx doesn't admit gets 404 every time and the Supervisor restarts the
+# App in a loop; this line is how that shows (probe-drill.sh 7 and DOCS.md check it on the Pi).
+HEALTH_MISS=/run/cain-web/health-miss.log
+health_misses() {
+  local seen
+  [ -s "$HEALTH_MISS" ] || return 0
+  seen="$(head -c 4096 "$HEALTH_MISS" 2>/dev/null | tr -cd '0-9a-fA-F.:\n' | grep -v '^$' | sort | uniq -c \
+          | awk '{printf "%s%s (%s)", (NR > 1 ? ", " : ""), $2, $1}' | cut -c1-300)" || seen=""
+  : > "$HEALTH_MISS" 2>/dev/null || true
+  [ -z "$seen" ] || bashio::log.warning "The health check URL (/health) answered 404 to: $seen. The Supervisor's watchdog probe must come from 172.30.32.0/23 to get 200"
+}
+# Fourth round: nginx also notes each /health 200 with its time and address (health-ok.log), so
+# probe-drill.sh 7's gate can see the Supervisor's own probe get 200. Kept small: past 32 KB, only its
+# last 200 lines stay (about half an hour of probes at the Supervisor's pace or more).
+HEALTH_OK=/run/cain-web/health-ok.log
+health_ok_trim() {
+  local keep
+  [ "$(stat -c %s "$HEALTH_OK" 2>/dev/null || echo 0)" -gt 32768 ] || return 0
+  keep="$(tail -n 200 "$HEALTH_OK" 2>/dev/null)" || keep=""
+  { : > "$HEALTH_OK" && printf '%s\n' "$keep" >> "$HEALTH_OK"; } 2>/dev/null || true
+}
+# Cain 0.19.0: the link's gateway mark for /ready (link/health-gate.ts), removed once 2 minutes stale (the
+# link refreshes it every 30 seconds while its Discord gateway is connected), so a stopped link reads 503.
+GATEWAY_MARK=/run/cain-web/www/health-gateway
+gateway_stale() { [ -z "$(find "$GATEWAY_MARK" -mmin +2 2>/dev/null)" ] || rm -f "$GATEWAY_MARK" 2>/dev/null || true; }
+# Its own s6 service (Cain 0.19.4): s6 starts it again should it ever end.
+SVC_NAME=cain-health SVC_GATE=context SVC_BASE=0
+. /opt/cain/svc/start.sh
+while true; do sleep 60; health_misses || true; health_ok_trim || true; gateway_stale || true; done

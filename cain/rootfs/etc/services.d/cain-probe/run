@@ -1,0 +1,17 @@
+#!/usr/bin/with-contenv bashio
+# The probe (probe/main.ts, Cain 0.14.0), root's, outside his session like watch.sh: every 5 minutes
+# with no model call (the plugin's process, his tmux session, the link's Discord gateway, typed
+# input since the last check-in), and once an hour a fixed line his session must answer through
+# his reply tool (the broker hands it to him and takes the answer; nothing reaches Discord). These
+# are liveness checks: they can say alive while messages are lost. A pass that passed pings the
+# probe's own outside heartbeat (probe_heartbeat_url, read here by this one service, in no other
+# child's environment, never logged). A failed stretch alarms through notice.sh, both routes; it
+# also keeps the alarms for repeated early exits and repeated container starts current. Alarms only.
+# Its own s6 service (Cain 0.19.4): s6 starts it again when it ends, 10 seconds on (doubling, up to
+# 5 minutes, while it keeps ending within a minute: svc/finish.sh). Its environment is set here alone.
+SVC_NAME=cain-probe SVC_GATE=late SVC_BASE=10
+. /opt/cain/svc/start.sh
+v="$(bashio::config 'probe_heartbeat_url' 2>/dev/null || true)"; [ "$v" = "null" ] && v=""
+PROBE_PING_URL="$v"; unset v
+export PROBE_PING_URL
+exec bun "$OPT/probe/main.ts" loop 2>&1

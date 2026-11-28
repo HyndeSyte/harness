@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.19.4
+
+- Cain's background parts (the link that carries your taps, the record keeper, the PC job keeper, the review runner, the security watch, the liveness probe, the Discord upkeep and the rest) now each run on their own. If one stops on an error it starts again by itself, instead of staying down until the whole App restarts, as happened on the Pi on Nov 27.
+- One that keeps stopping right away waits a little longer each time, up to 5 minutes, so it can't spin. Each stop is in the App's log with how it ended.
+- When the drill's files can't be read or written, the log line now says why: the error, the step and the file.
+- A leftover temporary file beside a drill file is never moved or deleted. The drill refuses to write over it, and the log line names it, so you can look at it and remove it yourself.
+
 ## 0.19.3
 
 - No change to what Cain does. This version carries 0.19.1 and 0.19.2 onto the Pi: 0.19.2 was tried once and the keeper refused it because 0.19.1 had never been installed, and the keeper never takes the same update twice, so it needs a new version to install.

@@ -97,7 +97,7 @@ describe("the outside heartbeat", () => {
     expect(p.stdout.toString() + p.stderr.toString()).toBe("");
     const finish = readFileSync(join(ROOT, "cain/rootfs/etc/services.d/cain/finish"), "utf8");
     expect(finish).toContain("-K -");
-    const run = readFileSync(join(ROOT, "cain/rootfs/etc/services.d/cain/run"), "utf8");
+    const run = readFileSync(join(ROOT, "cain/rootfs/etc/services.d/cain-security/run"), "utf8");   // its own s6 service (0.19.4)
     expect(run).toContain("security/main.ts run");
     expect(run).not.toMatch(/echo[^\n]*HEARTBEAT_URL/);
   });

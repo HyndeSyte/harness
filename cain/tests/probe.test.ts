@@ -18,6 +18,8 @@ import { aboveWhy, chainVerdicts, folderWhy } from "../rootfs/opt/cain/probe/fol
 import { chmodSync, linkSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { BrokerSession } from "../rootfs/opt/cain/discord/broker";
 import { INTENTS } from "../rootfs/opt/cain/link/core";
+// Cain 0.19.4: the background services, each its own s6 service (services.d/cain-*).
+const SERVICES = ["cain-broker", "cain-checkin", "cain-health", "cain-link", "cain-notice", "cain-pcjobs", "cain-probe", "cain-record", "cain-review", "cain-security", "cain-signin", "cain-upkeep"];
 
 const TZ = "America/New_York";
 const T = localTime(2026, 11, 20, 10, 0, TZ);          // a Friday, 10:00 in New York
@@ -809,11 +811,17 @@ describe("the boundary", () => {
     const run = src("rootfs/etc/services.d/cain/run");
     const unset = run.indexOf("unset HEARTBEAT_URL PROBE_PING_URL");
     expect(unset).toBeGreaterThan(0);
-    for (const child of ["tmux -u new-session", "link/main.ts", "checkin.sh", "probe/main.ts"]) expect(unset).toBeLessThan(run.indexOf(child));
-    expect(run.split("PROBE_PING_URL=").length).toBe(2);
-    const at = run.indexOf("PROBE_PING_URL=");
-    expect(run.slice(at, run.indexOf(") &", at))).toContain('bun "$OPT/probe/main.ts" loop');
-    expect(run).not.toMatch(/echo[^\n]*PROBE_PING_URL|log[^\n]*PROBE_PING_URL/);
+    expect(unset).toBeLessThan(run.indexOf("tmux -u new-session"));
+    // Cain 0.19.4: the link, the check-ins and the probe are s6 services of their own; each one's start
+    // (svc/start.sh) unsets it before anything, and only the probe's service reads it.
+    const start = src("rootfs/opt/cain/svc/start.sh");
+    expect(start.indexOf("unset SUPERVISOR_TOKEN HASSIO_TOKEN HEARTBEAT_URL PROBE_PING_URL")).toBe(start.search(/^[^#\n]/m));
+    const all = [run, ...SERVICES.map((n) => src(`rootfs/etc/services.d/${n}/run`))].join("\n");
+    expect(all.split("PROBE_PING_URL=").length).toBe(2);
+    const probe = src("rootfs/etc/services.d/cain-probe/run");
+    expect(probe).toContain("PROBE_PING_URL=");
+    expect(probe.slice(probe.indexOf("PROBE_PING_URL="))).toContain('exec bun "$OPT/probe/main.ts" loop');
+    expect(all).not.toMatch(/echo[^\n]*PROBE_PING_URL|log[^\n]*PROBE_PING_URL/);
     const main = src("rootfs/opt/cain/probe/main.ts");
     expect(main).toContain("delete env.PROBE_PING_URL");
     expect(main.match(/Bun\.spawnSync\(/g)!.length).toBe(main.match(/PROBE_PING_URL: _drop/g)!.length);

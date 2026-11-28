@@ -63,7 +63,7 @@
 //     refused and its cancel drops the mark too.
 //   - mark confirmed: the install goes on as a drill; a refused pass cancels the attempt and drops the mark.
 import { createHash, createHmac, createPrivateKey, createPublicKey, randomBytes, verify as edVerify, type KeyObject } from "node:crypto";
-import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync, appendFileSync, existsSync } from "node:fs";
+import { chmodSync, closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync, appendFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { b64url, publicKey } from "../ship-token";
 
@@ -219,7 +219,7 @@ export interface DrillStore {
   removeMark: () => void;
   spent: (nonce: string) => boolean;              // the nonce is in the spent list (throws when the list can't be read)
   recordNonce: (nonce: string, expMs: number) => "recorded" | "taken";   // exclusive: one caller records it; throws on failure
-  aborted: (line: string) => void;                // an aborted drill attempt, recorded (best effort)
+  aborted: (line: string) => void;                // an aborted drill attempt, recorded (throws when it can't: the caller logs why)
   // (Keeper 0.1.15) item 8: the flag consumed by an atomic claim of its exact instance: claimFlag renames it aside and answers the
   // claimed instance (null: no flag, or another claimed it first); claimed lists instances left claimed (a crash); dropClaim removes one
   claimFlag: () => { id: string; text: string } | null;
@@ -231,17 +231,47 @@ export interface DrillStore {
   // (Keeper 0.1.15) item 15: the later of now and the highest time the spent list has seen, persisted before it is answered
   highWater: (nowMs: number) => number;
 }
-// Written whole, durably, root's (0600 whatever the file or its temp was before; Keeper 0.1.15: mode, 0644 for the mark).
+// Why a store call failed, for the one log line that says so (Cain 0.19.4): the error's code, system call and path, never a
+// file's contents (a parse error says only its kind, since its message can quote the file). A stray temp says so by name.
+export function storeWhy(e: unknown): string {
+  const x = e as { code?: unknown; syscall?: unknown; path?: unknown; name?: unknown; stray?: unknown } | null;
+  const parts: string[] = [];
+  const clip = (v: unknown, n: number) => String(v).replace(/[\u0000-\u001f]/g, "?").slice(0, n);
+  if (x && typeof x === "object") {
+    if (typeof x.code === "string" && x.code) parts.push(clip(x.code, 40));
+    if (typeof x.syscall === "string" && x.syscall) parts.push(clip(x.syscall, 40));
+    if (typeof x.path === "string" && x.path) parts.push(clip(x.path, 200));
+  }
+  if (!parts.length) parts.push(x && typeof x === "object" && typeof x.name === "string" && x.name ? clip(x.name, 40) : "no error code");
+  if (x && typeof x === "object" && x.stray === true) parts.push("a stray temp file, left in place: nothing was moved or deleted");
+  return parts.join(", ");
+}
+// Bun leaves the path off a read's error and an fd's: the store adds it, so the log line names the file.
+const withPath = (e: any, p: string) => { if (e && typeof e === "object" && !e.path) { try { e.path = p; } catch { /* the code alone */ } } };
+// Written whole, durably, root's (0600 whatever the file was before; Keeper 0.1.15: mode, 0644 for the mark).
+// Cain 0.19.4: a temp already there (a stray, left by a write that never finished, or anything else at that name) is left in place:
+// the write is refused, with an error naming it (EEXIST, open, its path) for the caller's one log line. Never moved or deleted.
 function writeWhole(path: string, body: string, mode = 0o600): void {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.tmp`;
-  rmSync(tmp, { force: true });
-  const fd = openSync(tmp, "wx", mode);
-  try { writeSync(fd, body); fsyncSync(fd); } finally { closeSync(fd); }
-  chmodSync(tmp, mode);
-  renameSync(tmp, path);
+  let there = true;
+  try { lstatSync(tmp); } catch (e: any) { if (e?.code === "ENOENT") there = false; else { withPath(e, tmp); throw e; } }
+  if (there) {
+    const e = Object.assign(new Error(`a stray temp stands at ${tmp}: left in place, so ${path} isn't written`), { code: "EEXIST", syscall: "open", path: tmp, stray: true });
+    throw e;
+  }
+  let fd: number;
+  try { fd = openSync(tmp, "wx", mode); } catch (e: any) { withPath(e, tmp); throw e; }
+  try { writeSync(fd, body); fsyncSync(fd); } catch (e: any) { withPath(e, tmp); throw e; } finally { closeSync(fd); }
+  try { chmodSync(tmp, mode); renameSync(tmp, path); } catch (e: any) { withPath(e, tmp); throw e; }
 }
-const readOrNull = (p: string) => { try { return readFileSync(p, "utf8"); } catch (e: any) { if (e?.code === "ENOENT") return null; throw e; } };
+const readOrNull = (p: string) => {
+  try { return readFileSync(p, "utf8"); } catch (e: any) {
+    if (e?.code === "ENOENT") return null;
+    withPath(e, p);
+    throw e;
+  }
+};
 export function fileStore(flag = FLAG_FILE, mark = MARK_FILE, spentDir = SPENT_DIR, abortedFile = ABORTED_FILE, nowFn: () => number = Date.now, refusedFile = REFUSED_FILE): DrillStore {
   const nonceFile = (n: string) => { if (!NONCE.test(n)) throw new Error("not a nonce"); return join(spentDir, n); };
   const hwFile = join(spentDir, HIGH_WATER);
@@ -272,15 +302,15 @@ export function fileStore(flag = FLAG_FILE, mark = MARK_FILE, spentDir = SPENT_D
       chmodSync(spentDir, 0o700);
       prune();
       let fd: number;
-      try { fd = openSync(nonceFile(n), "wx", 0o600); } catch (e: any) { if (e?.code === "EEXIST") return "taken"; throw e; }
-      try { writeSync(fd, `${expMs}\n`); fsyncSync(fd); } finally { closeSync(fd); }
+      try { fd = openSync(nonceFile(n), "wx", 0o600); } catch (e: any) { if (e?.code === "EEXIST") return "taken"; withPath(e, nonceFile(n)); throw e; }
+      try { writeSync(fd, `${expMs}\n`); fsyncSync(fd); } catch (e: any) { withPath(e, nonceFile(n)); throw e; } finally { closeSync(fd); }
       try { const d = openSync(spentDir, "r"); try { fsyncSync(d); } finally { closeSync(d); } } catch { /* the file itself is synced */ }
       return "recorded";
     },
-    aborted: (line) => { try { mkdirSync(dirname(abortedFile), { recursive: true }); appendFileSync(abortedFile, `${line}\n`, { mode: 0o600 }); chmodSync(abortedFile, 0o600); } catch { /* the log has it */ } },
+    aborted: (line) => { try { mkdirSync(dirname(abortedFile), { recursive: true }); appendFileSync(abortedFile, `${line}\n`, { mode: 0o600 }); chmodSync(abortedFile, 0o600); } catch (e: any) { withPath(e, abortedFile); throw e; } },
     claimFlag: () => {
       const id = randomBytes(6).toString("hex");
-      try { renameSync(flag, claimName(id)); } catch (e: any) { if (e?.code === "ENOENT") return null; throw e; }
+      try { renameSync(flag, claimName(id)); } catch (e: any) { if (e?.code === "ENOENT") return null; withPath(e, flag); throw e; }
       try { const d = openSync(dirname(flag), "r"); try { fsyncSync(d); } finally { closeSync(d); } } catch { /* the rename stands */ }
       return { id, text: readFileSync(claimName(id), "utf8") };
     },
@@ -318,7 +348,7 @@ export function armFlag(store: DrillStore, mode: DrillMode, version: string, now
   if (!isDrillMode(mode)) return { ok: false, why: "that isn't a drill mode" };
   if (!VERSION.test(version)) return { ok: false, why: "that isn't a Cain version" };
   try { store.storeFlag(makeDrillFlag(mode, version, nowMs, sign, app)); }
-  catch (e) { return { ok: false, why: `the drill flag couldn't be written (${String((e as Error)?.message ?? e).slice(0, 60)})` }; }
+  catch (e) { return { ok: false, why: `the drill flag couldn't be written (${storeWhy(e)})` }; }
   try { store.clearRefused(); } catch { /* the flag is kept; the refusal stands until cleared */ }
   return { ok: true, why: "" };
 }
@@ -344,11 +374,11 @@ export function drillDeps(store: DrillStore, pub: () => string | null, now: () =
   // one page, until the owner clears it or arms a new drill.
   const refuseIntent = (claimId: string | null, text: string, why: string, kind: "damaged" | "version", info: { armed?: string; version?: string }): Spent => {
     const key = `${kind}:${markHash(text).slice(0, 16)}`;
-    let kept = true;
-    try { store.storeRefused({ at: now(), why: why.slice(0, 200), kind, key, ...info }); } catch { kept = false; }
+    let kept = true; let keptWhy = "";
+    try { store.storeRefused({ at: now(), why: why.slice(0, 200), kind, key, ...info }); } catch (e) { kept = false; keptWhy = storeWhy(e); }
     let gone = true;
     try { if (claimId) store.dropClaim(claimId); else store.removeFlag(); } catch { gone = false; }
-    log(`a drill flag was refused${gone ? " and removed" : " (it couldn't be removed)"}: ${why}; nothing is installed, and ${kept ? "the refusal stands until the owner clears it or arms a new drill" : "the refusal couldn't be kept (the next install reads the flag again)"}`);
+    log(`a drill flag was refused${gone ? " and removed" : " (it couldn't be removed)"}: ${why}; nothing is installed, and ${kept ? "the refusal stands until the owner clears it or arms a new drill" : `the refusal couldn't be kept (${keptWhy}; the next install reads the flag again)`}`);
     page("refused", `refused:${key}`, info);
     return { error: `the drill flag ${why}, so nothing was installed; every install is refused until the owner clears the drill or arms a new one` };
   };
@@ -356,10 +386,10 @@ export function drillDeps(store: DrillStore, pub: () => string | null, now: () =
     spend: (version, app = DRILL_APP) => {
       // the later of the clock and the spent list's high-water time (item 15)
       let t: number;
-      try { t = store.highWater(now()); } catch { log("the drill flags' high-water time can't be kept: nothing is installed"); return { error: "the drill flags' spent list can't be written, so nothing was installed" }; }
+      try { t = store.highWater(now()); } catch (e) { log(`the drill flags' high-water time can't be kept (${storeWhy(e)}): nothing is installed`); return { error: "the drill flags' spent list can't be written, so nothing was installed" }; }
       // a refused intent stands (item 8)
       let intent: RefusedIntent | null;
-      try { intent = store.refused(); } catch { log("the refused drill intent can't be read: nothing is installed"); page("refused", "refused:unreadable", {}); return { error: "the refused drill intent can't be read, so nothing was installed" }; }
+      try { intent = store.refused(); } catch (e) { log(`the refused drill intent can't be read (${storeWhy(e)}): nothing is installed`); page("refused", "refused:unreadable", {}); return { error: "the refused drill intent can't be read, so nothing was installed" }; }
       if (intent) {
         log(`a refused drill intent stands (${intent.why}): nothing is installed until the owner clears it or arms a new drill`);
         page("refused", `refused:${intent.key}`, { armed: intent.armed, version: intent.version });
@@ -374,7 +404,7 @@ export function drillDeps(store: DrillStore, pub: () => string | null, now: () =
         if (r.ok && r.app !== app) continue;
         if (!r.ok) return refuseIntent(l.id, l.text, `left claimed by an interrupted registration didn't verify (${(r as { why: string }).why})`, "damaged", {});
         let was: boolean;
-        try { was = store.spent(r.nonce); } catch { log("the drill flags' spent list can't be read: nothing is installed"); return { error: "the drill flags' spent list can't be read, so nothing was installed" }; }
+        try { was = store.spent(r.nonce); } catch (e) { log(`the drill flags' spent list can't be read (${storeWhy(e)}): nothing is installed`); return { error: "the drill flags' spent list can't be read, so nothing was installed" }; }
         if (was) {
           try { store.dropClaim(l.id); } catch { log("a spent drill flag left by an interrupted registration couldn't be removed: nothing is installed"); return { error: "a spent drill flag couldn't be removed, so nothing was installed" }; }
           log(`a drill flag left claimed by an interrupted registration was already spent (nonce ${r.nonce}): removed and refused once; the next install goes as usual`);
@@ -385,11 +415,11 @@ export function drillDeps(store: DrillStore, pub: () => string | null, now: () =
       }
       if (!claim) {
         let text: string | null;
-        try { text = store.loadFlag(); } catch { log("the drill flag exists but can't be read: nothing is installed"); page("damaged", "damaged:unreadable", {}); return { error: "the drill flag can't be read, so nothing was installed" }; }
+        try { text = store.loadFlag(); } catch (e) { log(`the drill flag exists but can't be read (${storeWhy(e)}): nothing is installed`); page("damaged", "damaged:unreadable", {}); return { error: "the drill flag can't be read, so nothing was installed" }; }
         if (text === null) return { mode: null };
         const pre = readDrillFlag(text, pub(), t);
         if (pre.ok && pre.app !== app) { log(`the drill flag is for ${pre.app}, not ${app}: this registration leaves it be`); return { mode: null }; }   // item 12
-        try { claim = store.claimFlag(); } catch { log("the drill flag couldn't be claimed: nothing is installed"); return { error: "the drill flag couldn't be claimed, so nothing was installed" }; }
+        try { claim = store.claimFlag(); } catch (e) { log(`the drill flag couldn't be claimed (${storeWhy(e)}): nothing is installed`); return { error: "the drill flag couldn't be claimed, so nothing was installed" }; }
         if (!claim) { log("another registration claimed this drill flag at the same moment: this one stops"); return { error: "another registration is spending the drill flag at the same moment, so this one stops and installs nothing" }; }
       }
       // the claimed instance, exactly: judged again, whatever was read before (a replacement meanwhile is another instance)
@@ -401,7 +431,7 @@ export function drillDeps(store: DrillStore, pub: () => string | null, now: () =
       }
       if (r.version !== version) return refuseIntent(claim.id, claim.text, `was armed for Cain ${r.version}, but this install carries ${version}`, "version", { armed: r.version, version });
       let spentAlready: boolean;
-      try { spentAlready = store.spent(r.nonce); } catch { log("the drill flags' spent list can't be read: nothing is installed"); return { error: "the drill flags' spent list can't be read, so nothing was installed" }; }
+      try { spentAlready = store.spent(r.nonce); } catch (e) { log(`the drill flags' spent list can't be read (${storeWhy(e)}): nothing is installed`); return { error: "the drill flags' spent list can't be read, so nothing was installed" }; }
       if (spentAlready) {
         try { store.dropClaim(claim.id); } catch { /* the next registration finds it spent again */ }
         log(`a drill flag was refused and removed: it was spent before (nonce ${r.nonce} is in the spent list: an old flag brought back); nothing is installed, once`);
@@ -409,7 +439,7 @@ export function drillDeps(store: DrillStore, pub: () => string | null, now: () =
         return { error: "the drill flag was spent before (an old flag brought back), so this install is refused once; the next one goes as usual" };
       }
       let rec: "recorded" | "taken";
-      try { rec = store.recordNonce(r.nonce, r.exp); } catch { log("the drill flag's nonce couldn't be recorded as spent: nothing is installed, and the flag stays claimed for the next try"); return { error: "the drill flag's nonce couldn't be recorded as spent, so nothing was installed" }; }
+      try { rec = store.recordNonce(r.nonce, r.exp); } catch (e) { log(`the drill flag's nonce couldn't be recorded as spent (${storeWhy(e)}): nothing is installed, and the flag stays claimed for the next try`); return { error: "the drill flag's nonce couldn't be recorded as spent, so nothing was installed" }; }
       if (rec === "taken") { log("another registration recorded this drill flag's nonce at the same moment: this one stops"); return { error: "another registration is spending the drill flag at the same moment, so this one stops and installs nothing" }; }
       try { store.dropClaim(claim.id); } catch { log("the drill flag couldn't be removed after its nonce was recorded (it can't count again): nothing is installed"); return { error: "the drill flag couldn't be removed, so nothing was installed" }; }
       log(`the owner's drill flag (${r.mode}, Cain ${r.version}) is spent by this registration: its nonce is recorded and it goes as kind drill`);
@@ -428,8 +458,9 @@ export function drillDeps(store: DrillStore, pub: () => string | null, now: () =
       } catch { /* it lapses by itself, and the run-time helper asks Keeper before acting on it */ }
     },
     aborted: (attempt, version, why) => {
-      store.aborted(JSON.stringify({ at: new Date(now()).toISOString(), attempt, version, why: why.slice(0, 200) }));
-      log(`the drill attempt ${attempt} is recorded as aborted: ${why}`);
+      let notKept = "";
+      try { store.aborted(JSON.stringify({ at: new Date(now()).toISOString(), attempt, version, why: why.slice(0, 200) })); } catch (e) { notKept = storeWhy(e); }
+      log(notKept ? `the drill attempt ${attempt} is aborted, but its record couldn't be written (${notKept}): ${why}` : `the drill attempt ${attempt} is recorded as aborted: ${why}`);
       page("aborted", `aborted:${attempt}`, { version });
     },
     page,
@@ -447,7 +478,7 @@ export interface HelperDeps {
   loadMark: () => string | null; dropMark: () => void; pub: () => string | null;
   ask: ((attempt: string) => Promise<{ status: number; body: any } | null>) | null;   // GET /attempt/<attempt>, Cain's token; null: no token set
   abortedFor: (attempt: string) => boolean;                                          // an earlier start of this attempt aborted
-  aborted: (line: string) => void;
+  aborted: (line: string) => void;                                                   // throws when it can't: the log line says why
   log: (m: string) => void;
   boundMs?: number; retryMs?: number;
 }
@@ -459,8 +490,9 @@ export async function helperMode(d: HelperDeps): Promise<string> {
   if (!pre.ok || pre.mark.version !== d.version) { d.log(`${drillModeFor(text, d.pub(), d.version, d.now(), null).why}; this start goes on as usual`); return ""; }
   const attempt = pre.mark.attempt;
   const abort = (why: string) => {
-    d.aborted(JSON.stringify({ at: new Date(d.now()).toISOString(), attempt, version: d.version, why: why.slice(0, 200), page: true, by: "the run script's helper" }));
-    d.log(`the drill of ${attempt} is aborted: ${why}; this start stops (never a usual start of the drill), the App's finish tells the outside heartbeat, and Keeper rolls it back once it sees it`);
+    let notKept = "";
+    try { d.aborted(JSON.stringify({ at: new Date(d.now()).toISOString(), attempt, version: d.version, why: why.slice(0, 200), page: true, by: "the run script's helper" })); } catch (e) { notKept = storeWhy(e); }
+    d.log(`the drill of ${attempt} is aborted${notKept ? ` (its record couldn't be written: ${notKept})` : ""}: ${why}; this start stops (never a usual start of the drill), the App's finish tells the outside heartbeat, and Keeper rolls it back once it sees it`);
     return "abort";
   };
   if (d.abortedFor(attempt)) return abort("an earlier start of this drill attempt was aborted");
@@ -495,7 +527,7 @@ if (import.meta.main) {
     pub: () => { try { return readOrNull(env.CAIN_DRILL_MARK_PUB ?? MARK_PUB_FILE)?.trim() || null; } catch { return null; } },
     ask: token ? (attempt) => keeperCall(base, token, `/attempt/${encodeURIComponent(attempt)}`, undefined, 8_000) : null,
     abortedFor: (attempt) => { try { return (readOrNull(abortedPath) ?? "").split("\n").some((l) => { try { const j = JSON.parse(l); return j?.attempt === attempt && j?.page === true; } catch { return false; } }); } catch { return false; } },
-    aborted: (line) => { try { mkdirSync(dirname(abortedPath), { recursive: true }); appendFileSync(abortedPath, `${line}\n`, { mode: 0o600 }); chmodSync(abortedPath, 0o600); } catch { /* the log has it */ } },
+    aborted: (line) => { try { mkdirSync(dirname(abortedPath), { recursive: true }); appendFileSync(abortedPath, `${line}\n`, { mode: 0o600 }); chmodSync(abortedPath, 0o600); } catch (e: any) { withPath(e, abortedPath); throw e; } },   // helperMode logs why
     log: (m) => console.error(`[cain] drill: ${m}`),
   });
   if (out) process.stdout.write(`${out}\n`);

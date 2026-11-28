@@ -223,8 +223,12 @@ describe("the heartbeat's curl and its errors", () => {
 
   test("the run and session scripts turn xtrace off around their heartbeat lines", () => {
     const run = readFileSync(RUN, "utf8");
-    const watch = run.slice(run.lastIndexOf("\n(\n", run.indexOf("security/main.ts run")), run.indexOf("HEARTBEAT_URL=\"$(opt heartbeat_url)\""));
-    expect(watch).toContain("{ set +x; } 2>/dev/null");
+    // Cain 0.19.4: the watch is its own s6 service; its start (svc/start.sh) turns xtrace off before it reads anything.
+    const watch = readFileSync(join(ROOT, "cain", "rootfs", "etc", "services.d", "cain-security", "run"), "utf8");
+    const start = readFileSync(join(ROOT, "cain", "rootfs", "opt", "cain", "svc", "start.sh"), "utf8");
+    expect(watch.indexOf(". /opt/cain/svc/start.sh")).toBeLessThan(watch.indexOf("HEARTBEAT_URL=\"$(opt heartbeat_url)\""));
+    expect(start).toContain("{ set +x; } 2>/dev/null");
+    expect(start.indexOf("{ set +x; } 2>/dev/null")).toBeLessThan(start.indexOf(". \"$SVC_ROOT/context\""));
     const unset = run.indexOf("unset HEARTBEAT_URL");
     expect(run.lastIndexOf("{ set +x; } 2>/dev/null", unset)).toBeGreaterThan(unset - 200);
     const session = readFileSync(join(CAIN, "session.sh"), "utf8");

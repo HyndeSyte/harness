@@ -1,0 +1,7 @@
+#!/usr/bin/with-contenv bashio
+# The Discord plugin's upkeep: a loud line if access.json isn't single-owner DM only, and its
+# inbox kept to 7 days and 200 MB.
+# Its own s6 service (Cain 0.19.4): s6 starts it again when it ends, 60 seconds on.
+SVC_NAME=cain-upkeep SVC_GATE=context SVC_BASE=60
+. /opt/cain/svc/start.sh
+exec bun "$OPT/discord/upkeep.ts" 2>&1

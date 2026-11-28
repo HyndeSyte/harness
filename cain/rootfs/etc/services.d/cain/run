@@ -58,6 +58,19 @@ checked_now() {
 # self-restart. The mark is written again only just before a self-restart request, and the finish
 # script deletes it once it has read it, so it is used exactly once.
 rm -f /run/cain/self-restart /run/cain-web/www/health-down 2>/dev/null || true
+# Cain 0.19.4: an earlier start in this container (s6 restarting this service) left the background
+# services running with its context: it is taken away and each of them restarted (svc/finish.sh says
+# so once, with no back-off), so they wait for this start's context, as they do at the App's start.
+SVC_ROOT="${CAIN_SVC_ROOT:-/run/cain-svc}"
+if [ -e "$SVC_ROOT/context" ]; then
+  rm -f "$SVC_ROOT/context" "$SVC_ROOT/late" "$SVC_ROOT/checkins" 2>/dev/null || true
+  for svc in "${CAIN_SVC_DIRS:-/run/service}"/cain-*; do
+    [ -d "$svc" ] || continue
+    mkdir -p -m 0700 "$SVC_ROOT/${svc##*/}" 2>/dev/null && : > "$SVC_ROOT/${svc##*/}/restart" 2>/dev/null || true
+    { s6-svc -r "$svc" || /command/s6-svc -r "$svc"; } 2>/dev/null || true
+  done
+  unset svc
+fi
 # Fourth round: the mark is live from just before the restart request until the real stop. An exit in
 # that window that is neither 0, nor 3 (the deliberate fallback), nor a caught TERM (term_caught, set by
 # the TERM trap below) is a crash: the mark goes, so it alarms here and the finish script reports it as
@@ -291,39 +304,31 @@ else
   export CAIN_AS="$OPT/as-cain"   # his files (transcripts, his folder) read and written as him
 fi
 export TMUX_CMD
-# The App's alarms to Dane (notice.sh): their daily repeats and retries, the probe and its readback,
-# whatever the mode: a minute in, then every 10 minutes. Started here, once CAIN_AS says how his
-# files are read (the readback is his).
-( sleep 60; while true; do "$OPT/notice.sh" tick 2>&1 || true; sleep 600; done ) &
-# The Supervisor's health check answered 404 (Cain 0.15.0, third round): nginx notes the address of
-# each /health request it refused (nginx.conf, health-miss.log), and this says so in the App's log at
-# most once a minute, with each address and how often, then empties the file. With the Watchdog switch
-# on, a probe from an address nginx doesn't admit gets 404 every time and the Supervisor restarts the
-# App in a loop; this line is how that shows (probe-drill.sh 7 and DOCS.md check it on the Pi).
-HEALTH_MISS=/run/cain-web/health-miss.log
-health_misses() {
-  local seen
-  [ -s "$HEALTH_MISS" ] || return 0
-  seen="$(head -c 4096 "$HEALTH_MISS" 2>/dev/null | tr -cd '0-9a-fA-F.:\n' | grep -v '^$' | sort | uniq -c \
-          | awk '{printf "%s%s (%s)", (NR > 1 ? ", " : ""), $2, $1}' | cut -c1-300)" || seen=""
-  : > "$HEALTH_MISS" 2>/dev/null || true
-  [ -z "$seen" ] || bashio::log.warning "The health check URL (/health) answered 404 to: $seen. The Supervisor's watchdog probe must come from 172.30.32.0/23 to get 200"
+# Cain's background services (Cain 0.19.4): each is its own s6 service (services.d/cain-*: the alarms'
+# tick, the health check's upkeep, the Discord upkeep, the broker, the link, the record keeper, the PC
+# job keeper, the review runner, the security watch, the probe, the check-ins and the panel's status),
+# started again by s6 whenever it ends and stopped with the App, never by a loop here. They wait for
+# this start: svc_context writes what each way of running reads where (this script's environment as
+# its children had it, and the places it set), without the Supervisor's token or any name that holds a
+# key, a token or a URL; each service reads its own options itself. Then svc_gate opens each step as
+# this script reaches the place it used to start those services: "context", the context itself (the
+# alarms, the health check, the upkeep and the broker), "late" (the link and the rest, after his session's first start)
+# and "checkins" (the check-ins, with his session).
+svc_context() {
+  local n tmp="$SVC_ROOT/context.tmp"
+  mkdir -p -m 0700 "$SVC_ROOT" || return 1
+  {
+    for n in $(compgen -e); do
+      case "$n" in *TOKEN*|*KEY*|*URL*|*SECRET*|*PASS*|__BASHIO*|BASH*|SHLVL|PWD|OLDPWD|_) continue ;; esac
+      [[ "$(declare -p "$n" 2>/dev/null)" =~ ^declare\ -[a-zA-Z]*r ]] && continue
+      printf 'export %s=%q\n' "$n" "${!n-}"
+    done
+    for n in OPT SOCK_TMUX mode TOKEN_FILE ACCESS_FILE CRED version; do printf '%s=%q\n' "$n" "${!n-}"; done
+  } > "$tmp" && chmod 0600 "$tmp" && mv -f "$tmp" "$SVC_ROOT/context"
 }
-# Fourth round: nginx also notes each /health 200 with its time and address (health-ok.log), so
-# probe-drill.sh 7's gate can see the Supervisor's own probe get 200. Kept small: past 32 KB, only its
-# last 200 lines stay (about half an hour of probes at the Supervisor's pace or more).
-HEALTH_OK=/run/cain-web/health-ok.log
-health_ok_trim() {
-  local keep
-  [ "$(stat -c %s "$HEALTH_OK" 2>/dev/null || echo 0)" -gt 32768 ] || return 0
-  keep="$(tail -n 200 "$HEALTH_OK" 2>/dev/null)" || keep=""
-  { : > "$HEALTH_OK" && printf '%s\n' "$keep" >> "$HEALTH_OK"; } 2>/dev/null || true
-}
-# Cain 0.19.0: the link's gateway mark for /ready (link/health-gate.ts), removed once 2 minutes stale (the
-# link refreshes it every 30 seconds while its Discord gateway is connected), so a stopped link reads 503.
-GATEWAY_MARK=/run/cain-web/www/health-gateway
-gateway_stale() { [ -z "$(find "$GATEWAY_MARK" -mmin +2 2>/dev/null)" ] || rm -f "$GATEWAY_MARK" 2>/dev/null || true; }
-( while true; do sleep 60; health_misses || true; health_ok_trim || true; gateway_stale || true; done ) &
+svc_gate() { : > "$SVC_ROOT/$1" 2>/dev/null || bashio::log.error "Couldn't open the background services' step $1 ($SVC_ROOT)"; }
+# The context itself opens the first step.
+svc_context || bashio::log.error "Couldn't write the background services' context ($SVC_ROOT/context): they wait until a start writes it"
 
 if [ "$mode" = old ]; then
   # 0.11.0's start, unchanged: the rules copied in (c1/lock.sh old did, and checked them), the
@@ -338,15 +343,6 @@ if [ "$mode" = old ]; then
       || bashio::log.warning "Could not check out the pinned Discord plugin commit"
     claude plugin install discord@claude-plugins-official --scope user || bashio::log.warning "Plugin install failed"
   fi
-fi
-
-# The Discord plugin's upkeep: a loud line if access.json isn't single-owner DM only, and its
-# inbox kept to 7 days and 200 MB.
-( while true; do bun "$OPT/discord/upkeep.ts" 2>&1; sleep 60; done ) &
-
-# The broker (the new way only): the one way to the bot, the gate on every send.
-if [ "$mode" = own ]; then
-  ( while true; do bun "$OPT/discord/broker-main.ts" 2>&1; sleep 2; done ) &
 fi
 
 # Every tmux call is bounded: a hung tmux can't hold the start, or keep him running past a stop.
@@ -519,163 +515,16 @@ with_session() {
   ( sleep 30; list_connectors ) &
 }
 if [ "$mode" != none ] && [ -z "$held" ] && session_up; then with_session; fi
-# Cain's link (link/main.ts): taps, reactions and specialists' cards.
-# Since 0.19.0 it also reads the keeper App's armed state with Cain's keeper token (keeper_url,
-# keeper_token): in this environment only, never logged.
-(
-  { set +x; } 2>/dev/null
-  KEEPER_URL="$(bashio::config 'keeper_url' 2>/dev/null || true)"; [ "$KEEPER_URL" = "null" ] && KEEPER_URL=""
-  KEEPER_TOKEN="$(bashio::config 'keeper_token' 2>/dev/null || true)"; [ "$KEEPER_TOKEN" = "null" ] && KEEPER_TOKEN=""
-  # Keeper 0.1.15: the link's wait for Keeper's acceptance, outside the hook (keeper_accept_min, 1 to 15, default 5)
-  KEEPER_ACCEPT_MIN="$(bashio::config 'keeper_accept_min' 2>/dev/null || true)"; [ "$KEEPER_ACCEPT_MIN" = "null" ] && KEEPER_ACCEPT_MIN=""
-  export KEEPER_URL KEEPER_TOKEN KEEPER_ACCEPT_MIN
-  while true; do bun "$OPT/link/main.ts" 2>&1; sleep 5; done
-) &
-# The record keeper (record/main.ts): the one writer of Cain's record. Its key comes from the
-# App's options and goes only into its environment.
-(
-  RECORD_TOKEN="$(bashio::config 'github_token' 2>/dev/null || true)"
-  [ "$RECORD_TOKEN" = "null" ] && RECORD_TOKEN=""
-  export RECORD_TOKEN
-  while true; do bun "$OPT/record/main.ts" 2>&1; sleep 10; done
-) &
-# The PC job keeper (pcjobs/main.ts): the one writer of jobs to the PC job queue (its own
-# private repo), run on Dane's PC by the worker in a Chrome profile of its own
-# (cain/docs/pc-jobs.md). Its token comes from the App's options and goes only into its
-# environment. With no token it waits and does nothing.
-(
-  PC_JOBS_TOKEN="$(bashio::config 'pc_jobs_token' 2>/dev/null || true)"
-  [ "$PC_JOBS_TOKEN" = "null" ] && PC_JOBS_TOKEN=""
-  PC_JOBS_REPO="$(bashio::config 'pc_jobs_repo' 2>/dev/null || true)"
-  [ "$PC_JOBS_REPO" = "null" ] && PC_JOBS_REPO=""
-  export PC_JOBS_TOKEN PC_JOBS_REPO
-  while true; do bun "$OPT/pcjobs/main.ts" 2>&1; sleep 10; done
-) &
-# The review runner (review/main.ts): outside-model reviews. Its keys come from the App's
-# options and go only into its environment, under names no other tool reads. Never printed.
-(
-  opt() { v="$(bashio::config "$1" 2>/dev/null || true)"; [ "$v" = "null" ] && v=""; printf '%s' "$v"; }
-  REVIEW_GEMINI_KEY="$(opt gemini_api_key)"
-  REVIEW_PERPLEXITY_KEY="$(opt perplexity_api_key)"
-  REVIEW_ANTHROPIC_KEY="$(opt anthropic_api_key)"
-  REVIEW_LIMIT_USD="$(opt review_limit_usd)"
-  REVIEW_CAP_GEMINI_USD="$(opt gemini_monthly_usd)"
-  REVIEW_CAP_PERPLEXITY_USD="$(opt perplexity_monthly_usd)"
-  REVIEW_CAP_ANTHROPIC_USD="$(opt anthropic_monthly_usd)"
-  REVIEW_CAP_CODEX_RUNS="$(opt codex_monthly_runs)"
-  # The review-round cap and the usage guard's floor (Cain 0.16.0): in this environment only, so
-  # Cain's user can't set them; the runner writes what it uses to /data/review-settings.json.
-  REVIEW_ROUND_CAP="$(opt review_round_cap)"
-  USAGE_RESERVE_PERCENT="$(opt usage_reserve_percent)"
-  export REVIEW_GEMINI_KEY REVIEW_PERPLEXITY_KEY REVIEW_ANTHROPIC_KEY REVIEW_LIMIT_USD \
-    REVIEW_CAP_GEMINI_USD REVIEW_CAP_PERPLEXITY_USD REVIEW_CAP_ANTHROPIC_USD REVIEW_CAP_CODEX_RUNS \
-    REVIEW_ROUND_CAP USAGE_RESERVE_PERCENT
-  mkdir -p -m 700 /data/codex
-  while true; do bun "$OPT/review/main.ts" 2>&1; sleep 10; done
-) &
-# The security watch (security/main.ts), root's: the outside heartbeat (a ping every 5 minutes to
-# heartbeat_url, when set) and the key record (/data/keys.json: when each key was first seen,
-# by a hash of its value, never the value). The URL goes only into this one process's environment
-# (no other child has it) and is never logged; the App's keys reach it only as hashes, made here
-# with printf '%s' (no trailing new line), the same as the watch's own sha256 (security/main.ts sha).
-# The bot token is hashed from where this mode keeps it (TOKEN_FILE, root's since C1).
-(
-  # No xtrace in this subshell (third round): a trace would print the URL and the keys it hashes.
-  { set +x; } 2>/dev/null
-  opt() { v="$(bashio::config "$1" 2>/dev/null || true)"; [ "$v" = "null" ] && v=""; printf '%s' "$v"; }
-  for k in github_token pc_jobs_token gemini_api_key perplexity_api_key anthropic_api_key; do
-    v="$(opt "$k")"
-    if [ -n "$v" ]; then export "KEY_SHA_$k=$(printf '%s' "$v" | sha256sum | cut -d' ' -f1)"; else export "KEY_SHA_$k="; fi
-  done
-  unset v
-  CAIN_DISCORD_ENV="$TOKEN_FILE"
-  HEARTBEAT_URL="$(opt heartbeat_url)"
-  export HEARTBEAT_URL CAIN_DISCORD_ENV
-  while true; do bun /opt/cain/security/main.ts run 2>&1; sleep 10; done
-) &
-# The probe (probe/main.ts, Cain 0.14.0), root's, outside his session like watch.sh: every 5 minutes
-# with no model call (the plugin's process, his tmux session, the link's Discord gateway, typed
-# input since the last check-in), and once an hour a fixed line his session must answer through
-# his reply tool (the broker hands it to him and takes the answer; nothing reaches Discord). These
-# are liveness checks: they can say alive while messages are lost. A pass that passed pings the
-# probe's own outside heartbeat (probe_heartbeat_url, read here by this one subshell, in no other
-# child's environment, never logged). A failed stretch alarms through notice.sh, both routes; it
-# also keeps the alarms for repeated early exits and repeated container starts current. Alarms only.
-(
-  { set +x; } 2>/dev/null
-  v="$(bashio::config 'probe_heartbeat_url' 2>/dev/null || true)"; [ "$v" = "null" ] && v=""
-  PROBE_PING_URL="$v"; unset v
-  export PROBE_PING_URL
-  while true; do bun "$OPT/probe/main.ts" loop 2>&1; sleep 10; done
-) &
-# Relayed taps, and check-ins at 7:10 AM, 12:30 PM and 5:30 PM. checkin.sh decides when, and
-# only types into an idle session (through as-cain, the new way). Started once, with his session.
-checking_in=""
-checkins() {
-  if [ -n "$checking_in" ]; then return 0; fi
-  # The review caps go in too (not keys), for the security watch's spend lines.
-  checking_in=1
-  (
-    opt() { v="$(bashio::config "$1" 2>/dev/null || true)"; [ "$v" = "null" ] && v=""; printf '%s' "$v"; }
-    REVIEW_CAP_GEMINI_USD="$(opt gemini_monthly_usd)"
-    REVIEW_CAP_PERPLEXITY_USD="$(opt perplexity_monthly_usd)"
-    REVIEW_CAP_ANTHROPIC_USD="$(opt anthropic_monthly_usd)"
-    REVIEW_CAP_CODEX_RUNS="$(opt codex_monthly_runs)"
-    export REVIEW_CAP_GEMINI_USD REVIEW_CAP_PERPLEXITY_USD REVIEW_CAP_ANTHROPIC_USD REVIEW_CAP_CODEX_RUNS
-    while true; do "$OPT/checkin.sh" || true; sleep 5; done
-  ) &
-}
-if [ "$mode" != none ] && [ -z "$held" ]; then checkins; fi
 # The sign-in page and the yes/no status page, for the panel: root's, served by nginx only.
 printf '%s' '<!doctype html><meta name=viewport content="width=device-width"><p>No sign-in link on screen yet. Type /login in the Cain page, then reload this.</p>' > /run/cain-web/www/signin.html \
   || bashio::log.error "Couldn't write the sign-in page"
-(
-  while true; do
-    screen=$($TMUX_CMD -u capture-pane -p -J -t cain -S -400 2>/dev/null || true)
-    url=$(printf '%s\n' "$screen" | "$OPT/signin-url.sh" || true)
-    if ! printf '%s\n' "$screen" | tail -n 30 | grep -Eqi 'paste.*code|oauth/authorize'; then
-      url=''
-      printf '%s' '<!doctype html><p>No sign-in waiting.</p>' > /run/cain-web/www/signin.tmp && mv /run/cain-web/www/signin.tmp /run/cain-web/www/signin.html
-    fi
-    flag() { if "$@" >/dev/null 2>&1; then echo true; else echo false; fi; }
-    paired() { tr -d ' \n' < "$ACCESS_FILE" | grep -q '"allowFrom":\["'; }
-    last=$(printf '%s\n' "$screen" | tail -n 30)
-    # His prompt or a screen waiting for an answer, read as checkin.sh reads it (prompt-state.sh,
-    # which never fails; || for an unforeseen one, since this loop runs under errexit).
-    at=$(printf '%s\n' "$screen" | "$OPT/prompt-state.sh" 2>/dev/null) || at=other
-    state=unknown
-    if printf '%s\n' "$last" | tail -n 12 | grep -Eqi 'run /login|token has expired|authentication_error|invalid api key|not logged in'; then state=login_needed
-    elif printf '%s' "$last" | grep -Eqi 'paste.*code'; then state=waiting_for_code
-    elif printf '%s' "$last" | grep -Eqi 'do you trust|trust the files'; then state=trust_prompt
-    elif printf '%s' "$last" | grep -Eqi 'select login|login method|choose the text style|dark mode'; then state=first_run_menu
-    elif [ "$at" = ready ]; then state=ready
-    elif [ "$at" = dialog ]; then state=dialog
-    fi
-    printf '{"signed_in": %s, "discord_token": %s, "paired": %s, "allowlist": %s, "screen": "%s", "mode": "%s"}\n' \
-      "$(flag test -s "$CRED")" \
-      "$(flag grep -q '^DISCORD_BOT_TOKEN=.' "$TOKEN_FILE")" \
-      "$(flag paired)" \
-      "$(flag grep -Eq '"dmPolicy": *"allowlist"' "$ACCESS_FILE")" \
-      "$state" "$mode" > /run/cain-web/www/status.tmp && chmod 0640 /run/cain-web/www/status.tmp && chgrp nogroup /run/cain-web/www/status.tmp \
-      && mv /run/cain-web/www/status.tmp /run/cain-web/www/status.json || true
-    if [ "$state" = login_needed ] && [ ! -f /data/alerted-login ]; then
-      if TOKEN_FILE="$TOKEN_FILE" ACCESS_FILE="$ACCESS_FILE" "$OPT/alert.sh" "Cain can't answer: his Claude sign-in has expired. Only you can sign him in: the sign-in link is on the Cain page in Home Assistant, and the code it gives you goes in the box there."; then
-        touch /data/alerted-login
-        bashio::log.warning "Sign-in expired; told the owner in Discord"
-      else
-        bashio::log.error "Sign-in expired, and the Discord alert failed"
-      fi
-    elif [ "$state" = ready ]; then
-      rm -f /data/alerted-login
-    fi
-    if [ -n "$url" ]; then
-      safe=$(printf '%s' "$url" | sed 's/&/\&amp;/g; s/"/%22/g; s/</%3C/g')
-      printf '<!doctype html><meta name=viewport content="width=device-width"><p><a href="%s" target="_blank" rel="noopener" style="font-size:1.4em">Sign in to Claude</a></p><p>Then paste the code it gives you into the Cain page.</p>' "$safe" > /run/cain-web/www/signin.tmp && mv /run/cain-web/www/signin.tmp /run/cain-web/www/signin.html || true
-    fi
-    chgrp nogroup /run/cain-web/www/signin.html 2>/dev/null; chmod 0640 /run/cain-web/www/signin.html 2>/dev/null
-    sleep 2
-  done
-) &
+# The link, the record keeper, the PC job keeper, the review runner, the security watch, the probe
+# and the panel's status (services.d/cain-*, above) start now.
+svc_gate late
+# Relayed taps, and check-ins at 7:10 AM, 12:30 PM and 5:30 PM (services.d/cain-checkin, its own s6
+# service since Cain 0.19.4): it waits for this step, opened once, with his session.
+checkins() { [ -e "$SVC_ROOT/checkins" ] || svc_gate checkins; }
+if [ "$mode" != none ] && [ -z "$held" ]; then checkins; fi
 
 # A stop or a hold the check of his own user recorded at an earlier start: in /data/c1, or, when
 # /data couldn't be written, in /run/cain for this container (c1/check.sh). Within a start, the

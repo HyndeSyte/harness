@@ -540,6 +540,26 @@ calendar App's (Settings, System, Backups). Either order is safe: neither App dr
 while the other is on its old version, it waits. After a restore, the calendar App may send
 again a card it sent after its backup was taken; the newest card is the one to answer.
 
+## What 0.19.4 does: background parts that start again by themselves
+
+On Nov 27 one of Cain's background parts stopped on an error and stayed down until the whole App was
+restarted. Since 0.19.4 each of them runs on its own, looked after by the App's service manager (s6):
+
+- The parts: the link (your taps, reactions and the specialists' cards), the record keeper, the PC job
+  keeper, the review runner, the security watch, the liveness probe, the Discord upkeep, the broker,
+  the alarms' repeats, the health check's upkeep, the check-ins and the panel's status page. Each is its
+  own service (`services.d/cain-<part>`), with its own keys set only there, as before.
+- One that stops starts again by itself: a few seconds later (as before), and if it keeps stopping
+  within a minute of starting, it waits twice as long each time, up to 5 minutes. Each stop is one line
+  in the App's log, `Cain's <part> ended with exit code <n>` (or `ended by signal <n>`), with how long
+  it ran and when it starts again.
+- Stopping, restarting or updating the App stops every part with it, as before.
+- The drill's files: when one can't be read or written, the log line says why, with the error code, the
+  step and the file (`EACCES, open, /data/link/...`), never what is in it. A leftover temporary file
+  (a name ending in `.tmp` beside a drill file) is never moved or deleted: the write is refused and the
+  line names it, ending "a stray temp file, left in place". Look at it, remove it by hand if you're
+  happy to (`rm` on the path the line names, with the SSH App), and the next try goes through.
+
 ## What 0.19.0 does: working with the Keeper
 
 The Keeper App (in this repository, `keeper/`) checks every install of Cain for 15 minutes and rolls a

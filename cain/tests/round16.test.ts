@@ -111,7 +111,7 @@ describe("items 3 and 6: the link's reconcile at its start, and its wait outside
     const cfg = readFileSync(join(ROOT, "config.yaml"), "utf8");
     expect(cfg).toMatch(/^  keeper_accept_min: 5$/m);
     expect(cfg).toMatch(/^  keeper_accept_min: int\(1,15\)\?$/m);
-    expect(readFileSync(join(ROOT, "rootfs/etc/services.d/cain/run"), "utf8")).toContain("export KEEPER_URL KEEPER_TOKEN KEEPER_ACCEPT_MIN");
+    expect(readFileSync(join(ROOT, "rootfs/etc/services.d/cain-link/run"), "utf8")).toContain("export KEEPER_URL KEEPER_TOKEN KEEPER_ACCEPT_MIN");   // the link's own s6 service (0.19.4)
   });
 });
 

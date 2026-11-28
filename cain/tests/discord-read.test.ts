@@ -153,7 +153,7 @@ describe("the Discord plugin pin", () => {
     expect(run).toContain('jq -r .commit "$OPT/discord/pin.json"');
     expect(run).toContain('checkout -q --detach "$pin_commit"');
     expect(run.indexOf("checkout -q --detach")).toBeLessThan(run.indexOf("claude plugin install discord@claude-plugins-official"));
-    expect(run).toContain('bun "$OPT/discord/upkeep.ts"');
+    expect(readFileSync(join(ROOT, "etc/services.d/cain-upkeep/run"), "utf8")).toContain('exec bun "$OPT/discord/upkeep.ts"');   // its own s6 service (0.19.4)
   });
 
   const installed = (dir: string, version = "0.0.4") => JSON.stringify({ version: 2, plugins: { [PIN.plugin]: [

@@ -1,0 +1,9 @@
+#!/usr/bin/with-contenv bashio
+# The broker (the new way only): the one way to the bot, the gate on every send.
+# Its own s6 service (Cain 0.19.4): s6 starts it again when it ends, 2 seconds on. Any other way of
+# running has no broker: the service then only waits, and Cain's next start (which restarts every
+# service) decides again.
+SVC_NAME=cain-broker SVC_GATE=context SVC_BASE=2
+. /opt/cain/svc/start.sh
+if [ "$mode" != own ]; then exec sleep infinity; fi
+exec bun "$OPT/discord/broker-main.ts" 2>&1

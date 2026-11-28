@@ -1,0 +1,22 @@
+#!/usr/bin/with-contenv bashio
+# The security watch (security/main.ts), root's: the outside heartbeat (a ping every 5 minutes to
+# heartbeat_url, when set) and the key record (/data/keys.json: when each key was first seen,
+# by a hash of its value, never the value). The URL goes only into this one process's environment
+# (no other child has it) and is never logged; the App's keys reach it only as hashes, made here
+# with printf '%s' (no trailing new line), the same as the watch's own sha256 (security/main.ts sha).
+# The bot token is hashed from where this mode keeps it (TOKEN_FILE, root's since C1).
+# Its own s6 service (Cain 0.19.4): s6 starts it again when it ends, 10 seconds on (doubling, up to
+# 5 minutes, while it keeps ending within a minute: svc/finish.sh). Its environment is set here alone.
+SVC_NAME=cain-security SVC_GATE=late SVC_BASE=10
+. /opt/cain/svc/start.sh
+# No xtrace here (third round; svc/start.sh turned it off): a trace would print the URL and the keys it hashes.
+opt() { v="$(bashio::config "$1" 2>/dev/null || true)"; [ "$v" = "null" ] && v=""; printf '%s' "$v"; }
+for k in github_token pc_jobs_token gemini_api_key perplexity_api_key anthropic_api_key; do
+  v="$(opt "$k")"
+  if [ -n "$v" ]; then export "KEY_SHA_$k=$(printf '%s' "$v" | sha256sum | cut -d' ' -f1)"; else export "KEY_SHA_$k="; fi
+done
+unset v
+CAIN_DISCORD_ENV="$TOKEN_FILE"
+HEARTBEAT_URL="$(opt heartbeat_url)"
+export HEARTBEAT_URL CAIN_DISCORD_ENV
+exec bun /opt/cain/security/main.ts run 2>&1

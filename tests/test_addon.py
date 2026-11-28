@@ -158,6 +158,15 @@ def test_cain_owner_user_id_takes_a_user_id_or_nothing():
         assert not re.match(pattern, bad), bad
 
 
+# Cain 0.19.4: the background services, each its own s6 service (services.d/cain-*), with their shared start.
+CAIN_SERVICES = ("cain-broker", "cain-checkin", "cain-health", "cain-link", "cain-notice", "cain-pcjobs", "cain-probe",
+                 "cain-record", "cain-review", "cain-security", "cain-signin", "cain-upkeep")
+
+
+def _service(name):
+    return (CAIN / f"rootfs/etc/services.d/{name}/run").read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
 def test_cain_writes_the_record_only_through_the_keeper(tmp_path):
     import json, shutil, subprocess
     s = json.loads((CAIN / "rootfs/opt/cain/settings.json").read_text())["permissions"]
@@ -166,8 +175,8 @@ def test_cain_writes_the_record_only_through_the_keeper(tmp_path):
     assert "Bash(/opt/cain/record.sh:*)" in s["allow"]
     rules = (CAIN / "rootfs/opt/cain/CLAUDE.md").read_text(encoding="utf-8")
     assert "/opt/cain/record.sh submit" in rules and "only through the record keeper" in rules
-    run = (CAIN / "rootfs/etc/services.d/cain/run").read_text()
-    assert 'bun "$OPT/record/main.ts"' in run and "bashio::config 'github_token'" in run
+    run = (CAIN / "rootfs/etc/services.d/cain-record/run").read_text()   # its own s6 service (0.19.4)
+    assert 'exec bun "$OPT/record/main.ts"' in run and "bashio::config 'github_token'" in run
     printed = [l for l in run.splitlines() if "RECORD_TOKEN" in l and re.search(r"echo|printf|log\.", l)]
     assert not printed   # the token is never printed
     bash, jq = shutil.which("bash"), shutil.which("jq")
@@ -805,13 +814,23 @@ def _whole_start(tmp_path, **stubs):
                "bashio::config() { echo ''; }\n"
                f"export C1_PROC_ROOT={procs.as_posix()}\n")
     (tmp_path / "whole.sh").write_text(prelude + body)
+    # Cain 0.19.4: each background service (services.d/cain-*) as s6 runs it, on the same fake places, with
+    # its shared start (svc/start.sh) in place of its source line: _run_whole starts the ones a test names.
+    start = (CAIN / "rootfs/opt/cain/svc/start.sh").read_text().replace("\r\n", "\n")
+    for name in CAIN_SERVICES:
+        svc = _service(name).split("\n", 1)[1].replace(". /opt/cain/svc/start.sh\n", start)
+        svc = svc.replace("/data/", f"{data.as_posix()}/").replace("/run/cain", runc.as_posix())
+        (tmp_path / f"{name}.sh").write_text(prelude + svc)
     return calls, stop, bindir, runc
 
 
-def _run_whole(tmp_path, calls, stop, bindir, until, timeout=60, **env):
+def _run_whole(tmp_path, calls, stop, bindir, until, timeout=60, services=(), **env):
     import subprocess
     import time
     env = {**os.environ, "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}", **env}
+    # The background services a test names run beside the start, as s6 starts them with it (Cain 0.19.4).
+    svcs = [subprocess.Popen(["bash", (tmp_path / f"{n}.sh").as_posix()], env=env, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL) for n in services]
     p = subprocess.Popen(["bash", (tmp_path / "whole.sh").as_posix()], env=env, stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, text=True)
     lines = []
@@ -829,6 +848,9 @@ def _run_whole(tmp_path, calls, stop, bindir, until, timeout=60, **env):
             p.wait(timeout=20)
         except subprocess.TimeoutExpired:
             p.kill()
+        for sp in svcs:
+            sp.kill()
+            sp.wait(timeout=20)
     return alive, lines, p.stderr.read()[-800:]
 
 
@@ -1498,7 +1520,7 @@ def test_cain_page_has_a_paste_box_that_types_into_the_terminal():
 def test_cain_status_gives_facts_not_the_screen():
     # /status lets setup be checked from outside; the screen may hold a token, so
     # only yes/no facts and a fixed state word leave the add-on.
-    run = (CAIN / "rootfs/etc/services.d/cain/run").read_text()
+    run = _service("cain-signin")   # the panel's status, its own s6 service (0.19.4)
     status = run.split("printf '{\"signed_in\"")[1].split("> /run/cain-web/www/status.tmp")[0]
     assert "$screen" not in status and "$last" not in status
     assert status.count("$(flag ") == 4 and '"$state"' in status
@@ -1509,7 +1531,7 @@ def test_cain_status_gives_facts_not_the_screen():
 
 
 def test_cain_tells_the_owner_once_when_its_signin_expires():
-    run = (CAIN / "rootfs/etc/services.d/cain/run").read_text()
+    run = _service("cain-signin")
     assert 'state" = login_needed ] && [ ! -f /data/alerted-login ]' in run
     assert "touch /data/alerted-login" in run and "rm -f /data/alerted-login" in run
     alert = (CAIN / "rootfs/opt/cain/alert.sh").read_text()
@@ -2092,8 +2114,8 @@ def test_the_status_page_tells_a_waiting_screen_from_his_prompt():
     bash = shutil.which("bash")
     if not bash:
         pytest.skip("no bash")
-    run = (CAIN / "rootfs/etc/services.d/cain/run").read_text().replace("\r\n", "\n")
-    block = _run_fns(run, "    last=$(printf '%s\\n' \"$screen\" | tail -n 30)", "    printf '{\"signed_in\"")
+    run = _service("cain-signin")
+    block = _run_fns(run, "  last=$(printf '%s\\n' \"$screen\" | tail -n 30)", "  printf '{\"signed_in\"")
     opt = (CAIN / "rootfs/opt/cain").as_posix()
 
     def state(screen):
@@ -2617,7 +2639,8 @@ def test_the_switch_waits_until_the_alarm_channel_is_shown_to_work():
     assert gate < loop.index("bashio::addon.restart || bashio::log.warning")
     assert '"$OPT/notice.sh" hooked' in loop and "File it as a note on P33 for the laptop session" in loop
     assert "find /data/c1/hook-told -mmin -1440" in loop
-    assert '( sleep 60; while true; do "$OPT/notice.sh" tick 2>&1 || true; sleep 600; done ) &' in run
+    notice = _service("cain-notice")   # its own s6 service (0.19.4): a minute in, then every 10 minutes
+    assert notice.split(". /opt/cain/svc/start.sh\n", 1)[1] == 'sleep 60\nwhile true; do "$OPT/notice.sh" tick 2>&1 || true; sleep 600; done\n'
     assert 'timeout -k 5 60 "$OPT/watch.sh" || true' in loop
     assert loop.index('"$OPT/unstick.sh"') < loop.index('"$OPT/watch.sh"')
     assert 'export CAIN_AS="$OPT/as-cain"' in run and 'export CAIN_AS=""' in run
@@ -2649,7 +2672,7 @@ def test_nothing_is_typed_into_a_session_before_its_check_passes():
 
 
 def test_cain_checks_in_on_his_own_record():
-    run = (CAIN / "rootfs/etc/services.d/cain/run").read_text()
+    run = _service("cain-checkin")
     assert '"$OPT/checkin.sh"' in run
     rules = (CAIN / "rootfs/opt/cain/CLAUDE.md").read_text(encoding="utf-8")
     assert "## Check-ins" in rules and "state/PENDING.md" in rules
@@ -2687,8 +2710,8 @@ def test_taps_and_reactions_reach_cain_with_the_relay_key():
     assert f'key("{handover.KEY_CONTEXT.decode()}")' in link
     assert 'toHarness("/press"' in (CAIN / "rootfs/opt/cain/link/core.ts").read_text(encoding="utf-8")
     assert "http://0fcc2575-harness:8098" in link
-    run = (CAIN / "rootfs/etc/services.d/cain/run").read_text()
-    assert 'bun "$OPT/link/main.ts"' in run
+    run = _service("cain-link")
+    assert 'exec bun "$OPT/link/main.ts"' in run
     assert not re.search(r"^ports", (CAIN / "config.yaml").read_text(), re.M)
 
 
@@ -2980,8 +3003,13 @@ def test_his_transcripts_and_files_are_found_where_his_session_keeps_them():
     assert "CAIN_TRANSCRIPTS=/data/.claude/projects" in old and 'export CAIN_AS=""' in old
     assert "CAIN_TRANSCRIPTS=/data/cain/.claude/projects" in new and 'export CAIN_AS="$OPT/as-cain"' in new
     exported = run.index("export TMUX_CMD\n")
-    for start in ('"$OPT/checkin.sh" || true; sleep 5', '"$OPT/unstick.sh"', '"$OPT/watch.sh"', '"$OPT/notice.sh" tick'):
+    for start in ('"$OPT/unstick.sh"', '"$OPT/watch.sh"', "\nsvc_context ||"):
         assert run.index(start) > exported, start
+    # Cain 0.19.4: the check-ins and the alarms' tick are s6 services of their own, started from the context
+    # svc_context writes after those exports (svc/start.sh reads it before anything runs).
+    for name, start in (("cain-checkin", '"$OPT/checkin.sh" || true; sleep 5'), ("cain-notice", '"$OPT/notice.sh" tick')):
+        svc = _service(name)
+        assert svc.index(". /opt/cain/svc/start.sh") < svc.index(start), name
     session = (CAIN / "rootfs/opt/cain/session.sh").read_text(encoding="utf-8")
     assert "export HOME=/data/cain" in session and "export HOME=/data\n" in session and "cd /data/work" in session
     typing = (CAIN / "rootfs/opt/cain/typing.sh").read_text(encoding="utf-8")
@@ -3256,9 +3284,9 @@ def test_cain_installs_codex_pinned_and_checked():
 
 
 def test_cain_runs_the_review_runner_with_keys_only_in_its_environment():
-    run = (CAIN / "rootfs/etc/services.d/cain/run").read_text()
-    assert 'bun "$OPT/review/main.ts"' in run
-    block = run.split("# The review runner")[1].split(") &")[0]
+    block = _service("cain-review")   # its own s6 service (0.19.4)
+    assert 'exec bun "$OPT/review/main.ts"' in block
+    run = "\n".join([(CAIN / "rootfs/etc/services.d/cain/run").read_text()] + [_service(n) for n in CAIN_SERVICES])
     for opt in ("gemini_api_key", "perplexity_api_key", "anthropic_api_key", "review_limit_usd",
                 "gemini_monthly_usd", "perplexity_monthly_usd", "anthropic_monthly_usd", "codex_monthly_runs"):
         assert f"opt {opt}" in block, opt

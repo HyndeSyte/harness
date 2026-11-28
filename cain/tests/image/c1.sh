@@ -185,4 +185,77 @@ cleanup_health; trap - EXIT
 ran=$((ran + 1))
 echo "the Supervisor's health check: /health 200 to the hassio network, 503 with the self-restart mark; /ready 503 without the gateway mark, 200 with it; 404 outside it and on any other path, each 404 noted"
 
+# Cain 0.19.4: his background services under the image's own s6-overlay (its /init, as the Supervisor starts the
+# App). The image's services.d is replaced by Cain's twelve real service folders (no context is written, so each
+# waits in svc/start.sh, supervised) and one test service built the same way (its own context and step, its real
+# svc/start.sh and svc/finish.sh, then a long sleep). Checked: every one of them is up under s6; killing a
+# service's process brings it back with a new process, its finish logging how it ended and its back-off; and the
+# App's stop (docker stop, the Supervisor's own) stops every service within the grace, with no back-off line.
+sc="cain-services-$$"; sd="$(mktemp -d)"
+cleanup_services() { docker rm -f "$sc" >/dev/null 2>&1 || true; rm -rf "$sd"; }
+trap cleanup_services EXIT
+cp -a "$T/../../rootfs/etc/services.d/." "$sd/"
+rm -rf "$sd/cain" "$sd/terminal"
+mkdir "$sd/cain-test"
+cat > "$sd/cain-test/run" <<'EOF'
+#!/usr/bin/with-contenv bashio
+export CAIN_SVC_ROOT=/run/cain-svc-test
+mkdir -p -m 0700 "$CAIN_SVC_ROOT"
+[ -s "$CAIN_SVC_ROOT/context" ] || echo 'mode=old' > "$CAIN_SVC_ROOT/context"
+: > "$CAIN_SVC_ROOT/late"
+SVC_NAME=cain-test SVC_GATE=late SVC_BASE=1
+. /opt/cain/svc/start.sh
+exec sleep 1000
+EOF
+printf '#!/bin/sh\nCAIN_SVC_ROOT=/run/cain-svc-test exec /opt/cain/svc/finish.sh cain-test "test service" "$@"\n' > "$sd/cain-test/finish"
+chmod 0755 "$sd"/*/run "$sd"/*/finish
+names="$(cd "$sd" && ls -d cain-* | tr '\n' ' ')"
+[ "$(echo $names | wc -w)" = 13 ] || die "expected twelve service folders and the test one, found: $names"
+docker run -d --name "$sc" -v "$sd:/etc/services.d" "$IMG" >/dev/null
+svstat() { docker exec "$sc" sh -c "s6-svstat $1 /run/service/$2 2>/dev/null || /command/s6-svstat $1 /run/service/$2" 2>/dev/null || true; }
+pid_of() { svstat "-o up,pid" "$1" | awk '$1 == "true" && $2 > 0 { print $2 }'; }
+wait_up() {   # wait_up <service> [not this pid]: its pid once s6 has it up (and different from the one given)
+  local i p
+  for i in $(seq 1 60); do
+    p="$(pid_of "$1")"
+    if [ -n "$p" ] && [ "$p" != "${2:-}" ]; then echo "$p"; return 0; fi
+    docker inspect -f '{{.State.Running}}' "$sc" 2>/dev/null | grep -q true || break
+    sleep 1
+  done
+  return 1
+}
+for n in $names; do
+  wait_up "$n" >/dev/null || die "the service $n isn't up under s6: $(docker logs "$sc" 2>&1 | tail -n 20 | tr '\n' ' ')"
+done
+# The test service, killed: s6 starts it again, and its finish says how it ended and when it starts again.
+p1="$(wait_up cain-test)" || die "the test service isn't up"
+docker exec "$sc" kill -9 "$p1"
+p2="$(wait_up cain-test "$p1")" || die "the test service didn't come back after its process was killed"
+sleep 2
+docker logs "$sc" 2>&1 | grep -q "Cain's test service ended by signal 9 after [0-9]* seconds; s6 starts it again in 1 seconds" \
+  || die "the test service's finish didn't log its end and back-off: $(docker logs "$sc" 2>&1 | tail -n 10 | tr '\n' ' ')"
+[ "$(docker exec "$sc" cat /run/cain-svc-test/cain-test/delay)" = 1 ] || die "the test service's back-off wasn't kept"
+# Killed again at once: the second quick end in a row waits twice as long.
+docker exec "$sc" kill -9 "$p2"
+p3="$(wait_up cain-test "$p2")" || die "the test service didn't come back a second time"
+sleep 1
+docker logs "$sc" 2>&1 | grep -q "Cain's test service ended by signal 9 after [0-9]* seconds; s6 starts it again in 2 seconds" \
+  || die "the second quick end didn't double the back-off: $(docker logs "$sc" 2>&1 | tail -n 10 | tr '\n' ' ')"
+# A real service (the link, waiting for Cain's start in svc/start.sh) killed: back too.
+l1="$(wait_up cain-link)" || die "the link's service isn't up"
+docker exec "$sc" kill -9 "$l1"
+wait_up cain-link "$l1" >/dev/null || die "the link's service didn't come back after its process was killed"
+# The App's stop: every service stopped, within the grace (no kill at the end), and no back-off line for it.
+before="$(docker logs "$sc" 2>&1 | grep -c "s6 starts it again" || true)"
+t0="$(date +%s)"
+docker stop -t 30 "$sc" >/dev/null
+took=$(( $(date +%s) - t0 ))
+[ "$(docker inspect -f '{{.State.Running}}' "$sc")" = false ] || die "the container still runs after the App's stop"
+[ "$took" -lt 25 ] || die "the App's stop took $took seconds: a service didn't stop within s6's grace"
+after="$(docker logs "$sc" 2>&1 | grep -c "s6 starts it again" || true)"
+[ "$before" = "$after" ] || die "a service logged a back-off while the App stopped: $(docker logs "$sc" 2>&1 | tail -n 10 | tr '\n' ' ')"
+cleanup_services; trap - EXIT
+ran=$((ran + 1))
+echo "Cain's background services under the image's s6: all $(echo $names | wc -w) up; a killed process comes back (its end and back-off logged, doubled on a second quick end); the App's stop stops every one in $took seconds"
+
 echo "C1 image test: $ran cases passed"
