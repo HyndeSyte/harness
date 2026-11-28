@@ -187,7 +187,11 @@ pane_lock() {
   [ -n "$pane_locked" ] && return 0
   command -v flock >/dev/null 2>&1 || { echo "[cain] no flock: nothing is written to his screen" >&2; return 1; }
   mkdir -p "${PANE_LOCK%/*}" 2>/dev/null
-  exec 197>>"$PANE_LOCK" || return 1
+  # Root's alone (0600): nothing under /run/cain is his to read that section 3.2 doesn't give him
+  # (c1/lock.sh verify).
+  local um; um="$(umask)"; umask 077
+  exec 197>>"$PANE_LOCK" || { umask "$um"; return 1; }
+  umask "$um"; chmod 0600 "$PANE_LOCK" 2>/dev/null
   flock -w "${CAIN_PANE_LOCK_WAIT_S:-15}" 197 || { exec 197>&-; echo "[cain] his screen is being written to by another part of the App: nothing written now" >&2; return 1; }
   pane_locked=1
 }

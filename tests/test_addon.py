@@ -3709,8 +3709,11 @@ def test_fix5_every_write_waits_for_the_panes_one_lock(tmp_path):
     finally:
         held.kill()
         held.wait()
+    lock.unlink()                                            # made again, root's alone
     _checkin(tmp_path, "0900", IDLE, runs=2, **q)
     assert _in(tmp_path) == ["Relayed by the add-on: first"]
+    if os.name != "nt":
+        assert lock.stat().st_mode & 0o777 == 0o600          # c1/lock.sh verify: nothing of his to read
     for f in ("checkin.sh", "unstick.sh", "watch.sh"):
         body = (CAIN / "rootfs/opt/cain" / f).read_text(encoding="utf-8")
         assert "send-keys" not in body, f                    # one sender: typing.sh's send_keys
