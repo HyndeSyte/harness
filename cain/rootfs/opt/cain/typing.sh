@@ -17,6 +17,9 @@ FROM_APP="${CAIN_FROM_APP:-/data/work/from-app}"
 as_him() { if [ -n "${CAIN_AS:-}" ]; then timeout -k 2 20 $CAIN_AS "$@"; else timeout -k 2 20 "$@"; fi; }
 # His screen, with what scrolled up out of sight (400 lines), each wrapped line joined.
 screen_now() { timeout -k 2 10 $TM -u capture-pane -p -J -t cain -S -400 2>/dev/null; }
+# His screen as it shows now, the visible pane only, each wrapped line joined: what the limit check
+# reads whole (round 1 fix 1).
+pane_now() { timeout -k 2 10 $TM -u capture-pane -p -J -t cain 2>/dev/null; }
 pane_pid() { timeout -k 2 10 $TM -u display -p -t cain '#{pane_pid}' 2>/dev/null | tr -cd '0-9'; }
 # Whether the run script's mark says his session, as it runs now, passed its check of his own
 # user: the mark holds the process his pane runs (session.sh, which runs Claude Code once and ends
@@ -103,30 +106,37 @@ new_mark() {
 put_his() {   # put_his <name> <text>
   printf '%s\n' "$2" | as_him sh -c 'umask 077; mkdir -p "$1" && cat > "$1/.$2" && mv -f "$1/.$2" "$1/$2"' sh "$FROM_APP" "$1"
 }
-# Whether his screen's newest word is a usage or spend limit stopping him (Cain 0.19.4): Claude Code's
-# own reply when the plan's usage limit or the monthly spend limit stops a turn. His prompt still
-# reads as ready under it (prompt-state.sh), so on Nov 27, 6:20 to 9:04 AM, the App typed every line
-# into it and none reached him. It counts while it is the newest thing in the last 40 lines: a reply
-# of his after it (a line Claude Code starts with its reply mark) ends it; lines sent to him (his
-# prompt's mark, ">" or the arrow, where a relayed line quoting the words is drawn), a warning that
-# one is near ("approaching"), and the footer count for nothing. Prints when it resets, as the
-# screen says it ("resets 3pm (America/New_York)"), or "-" when it doesn't say; 1 when there's no limit.
-limit_on() {   # limit_on <screen>
-  printf '%s\n' "$1" | awk '
-    NF { n++; o[n] = $0 }
+# Claude Code's own words when a usage or spend limit stops a turn (Cain 0.19.4), lower case, as an
+# awk pattern: "You've hit your limit · resets 3pm (America/New_York)", "You've hit your monthly
+# spend limit for <model> · /usage-credits to raise it", "Claude usage limit reached. Your limit will
+# reset at 3pm", "Claude AI usage limit reached|<epoch>", "5-hour limit reached ∙ resets 3pm",
+# "Weekly limit reached ∙ resets Mon 9am", "Opus weekly limit reached", "/extra-usage", "Credit
+# balance is too low". tests/test_addon.py holds each as Claude Code writes it.
+LIMIT_RE='you.?ve (hit|reached) your ([a-z0-9-]+ )*limit|usage limit (reached|hit)|(5-hour|weekly|daily|monthly|session|opus|sonnet)( [a-z0-9-]+)? limit (reached|hit)|spend limit (reached|hit|exceeded)|limit reached.*reset|limit will reset|/usage-credits|/extra-usage|credit balance is too low'
+# Whether a usage or spend limit is anywhere on his screen as given (the visible pane, pane_now): on
+# Nov 27, 6:20 to 9:04 AM, his prompt read as ready under one (prompt-state.sh), and the App typed
+# every line into it, none reaching him. Fail closed (round 1 fix 1): every line counts, not only the
+# newest 40, and a reply of his after it doesn't end it; only lines below the App's own check that he
+# answered (its mark, <after>, kept when the hold ended, in that same session) are read then. Lines
+# sent to him (his prompt's mark, ">" or the arrow, where a relayed line quoting the words is drawn)
+# and a warning that one is near ("approaching") count for nothing. Prints when it resets, as the
+# screen says it ("resets 3pm (America/New_York)", "resets @<epoch>"), or "-" when it doesn't say;
+# 1 when there's no limit.
+limit_on() {   # limit_on <screen> [after]
+  printf '%s\n' "$1" | RE="$LIMIT_RE" AFTER="${2:+[$2]}" awk '
+    NF { n++; o[n] = $0; if (ENVIRON["AFTER"] != "" && index($0, ENVIRON["AFTER"])) from = n }
     END {
       lim = 0; w = "-"
-      for (i = (n > 40 ? n - 39 : 1); i <= n; i++) {
-        s = o[i]; sub(/^([[:space:]]|\302\240|│)*/, "", s); l = tolower(s)
+      for (i = from + 1; i <= n; i++) {
+        s = o[i]; sub(/^([[:space:]]|\302\240|│|⎿)*/, "", s); l = tolower(s)
         if (l ~ /^(>|❯)/ || l ~ /approaching/) continue
-        if (l ~ /you.?ve (hit|reached) your ([a-z-]+ )*limit|\/usage-credits|spend limit (reached|hit|exceeded)|usage limit (reached|hit)|limit reached.*reset|limit will reset/) {
+        if (l ~ ENVIRON["RE"]) {
           lim = 1; w = "-"
-          if ((p = match(l, /(will )?resets? (at )?[^·|.]+/))) {
+          if (match(l, /\|[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]+/)) w = "resets @" substr(l, RSTART + 1, RLENGTH - 1)
+          else if (match(l, /(will )?resets? (at )?[^·∙|.]+/)) {
             w = substr(s, RSTART, RLENGTH); sub(/[[:space:]]+$/, "", w); w = substr(w, 1, 60)
           }
-          continue
         }
-        if (l ~ /^(⏺|●)/) lim = 0
       }
       if (!lim) exit 1
       print w
@@ -136,6 +146,7 @@ limit_on() {   # limit_on <screen>
 # be read: a time of day already more than 12 hours past is tomorrow's; one less is taken as passed.
 reset_at() {   # reset_at <words> <now>
   local w z t
+  case "$1" in "resets @"*) t="$(printf '%s' "${1#resets @}" | tr -cd '0-9')"; [ -n "$t" ] && echo "$t"; return 0 ;; esac
   w="$(printf '%s' "$1" | sed -E 's/^(will )?[Rr]esets? (at )?//')"
   z="$(printf '%s' "$w" | sed -nE 's/.*\(([A-Za-z_]+(\/[A-Za-z_+-]+)*)\).*/\1/p' | head -n 1)"
   w="$(printf '%s' "$w" | sed -E 's/\(.*//; s/ at / /g' | tr -cd 'A-Za-z0-9 :,+-' | sed -E 's/ +$//')"
@@ -145,15 +156,17 @@ reset_at() {   # reset_at <words> <now>
   [ "$t" -gt $(( $2 - 43200 )) ] || t=$(( t + 86400 ))
   echo "$t"
 }
-# Whether a reply of his is on his screen after the line with this mark (the App's limit check):
-# a line Claude Code starts with its reply mark, below it, that isn't a limit.
+# Whether he answered the App's limit check with this mark (round 1 fix 3): below the line with it, a
+# reply of his (a line Claude Code starts with its reply mark) or a line quoting the mark, and no
+# limit after it. The caller binds it to the session the check went into (its pane's process).
 answered() {   # answered <mark> <screen>
-  printf '%s\n' "$2" | MARK="[$1]" awk '
+  printf '%s\n' "$2" | MARK="[$1]" ID="$1" RE="$LIMIT_RE" awk '
     index($0, ENVIRON["MARK"]) { seen = 1; ok = 0; next }
     seen {
-      s = $0; sub(/^([[:space:]]|\302\240|│)*/, "", s); l = tolower(s)
-      if (l ~ /you.?ve (hit|reached) your ([a-z-]+ )*limit|\/usage-credits|spend limit (reached|hit|exceeded)|usage limit (reached|hit)|limit reached.*reset|limit will reset/) ok = 0
-      else if (l ~ /^(⏺|●)/) ok = 1
+      s = $0; sub(/^([[:space:]]|\302\240|│|⎿)*/, "", s); l = tolower(s)
+      if (l ~ /^(>|❯)/) next
+      if (l ~ ENVIRON["RE"]) { ok = 0; bad = 1 }
+      else if (!bad && (l ~ /^(⏺|●)/ || index(l, ENVIRON["ID"]))) ok = 1
     }
     END { exit !ok }'
 }
@@ -161,4 +174,29 @@ answered() {   # answered <mark> <screen>
 signin_screen() {   # signin_screen <screen>
   printf '%s\n' "$1" | awk 'NF' | tail -n 16 | sed 's/^[[:space:]│]*//' \
     | grep -Eqi '^(paste code here|select login method|do you trust the files|choose the text style)|run /login|not logged in|invalid api key|token has expired|login expired'
+}
+# Every write to his pane goes through send_keys, under one lock shared by checkin.sh and unstick.sh
+# (round 1 fix 5), so no two of them type into his box at once. pane_lock takes it and keeps it (on
+# its own fd, 197: notice.sh's lock is 9) until pane_unlock or the script ends: a caller that reads
+# his box before it writes takes the lock first, so the read and the write are one step. send_keys
+# without the lock taken takes it for that one write only. No child keeps the fd (each tmux call
+# closes it). A lock that can't be had in time, or no flock at all, writes nothing.
+PANE_LOCK="${CAIN_PANE_LOCK:-/run/cain/pane.lock}"
+pane_locked=""
+pane_lock() {
+  [ -n "$pane_locked" ] && return 0
+  command -v flock >/dev/null 2>&1 || { echo "[cain] no flock: nothing is written to his screen" >&2; return 1; }
+  mkdir -p "${PANE_LOCK%/*}" 2>/dev/null
+  exec 197>>"$PANE_LOCK" || return 1
+  flock -w "${CAIN_PANE_LOCK_WAIT_S:-15}" 197 || { exec 197>&-; echo "[cain] his screen is being written to by another part of the App: nothing written now" >&2; return 1; }
+  pane_locked=1
+}
+pane_unlock() { [ -z "$pane_locked" ] || { flock -u 197; exec 197>&-; pane_locked=""; }; }
+send_keys() {   # send_keys <send-keys arguments>: one write to his pane, under the lock
+  local own="" rc=0
+  [ -n "$pane_locked" ] || own=1
+  pane_lock || return 1
+  timeout -k 2 "${PANE_TMUX_S:-10}" $TM -u send-keys -t cain "$@" 2>/dev/null 197>&- || rc=$?
+  [ -z "$own" ] || pane_unlock
+  return "$rc"
 }

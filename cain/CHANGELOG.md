@@ -3,10 +3,11 @@
 ## 0.19.4
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
-- What waits for him is kept, even across a restart, and goes in once he answers again, in order, each once.
-- You get one line from his bot saying he's at his usage limit, and when it resets if his screen says.
-- Once it resets, the App checks with one short line of its own, and lets the rest in when he answers.
-- A screen the App doesn't recognise still gets nothing typed into it, and if it lasts 5 minutes while something waits for him, you get one line saying so.
+- It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
+- What waits for him is kept, even across a restart, and goes in once he answers again, in order, each once. A line that may already have reached him is looked up in his session first and never typed twice.
+- You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
+- Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
+- A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
 
 ## 0.19.3
 

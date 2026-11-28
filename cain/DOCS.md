@@ -128,22 +128,25 @@ held back. Nothing for you to do.
 ## When Cain is at his usage limit (since 0.19.4)
 
 Before the App types anything into Cain's session (your taps, his check-ins, its own lines), it
-reads his screen. If Claude Code shows that he hit his usage limit or his monthly spend limit,
-nothing is typed: on Nov 27, from 6:20 to 9:04 AM, everything sent to him went into that screen
-and never reached him, and nobody was told.
+reads his whole screen. It types only when his screen shows his ready prompt, with no usage or spend
+limit anywhere on it, and reads the same a moment later (so it isn't still redrawing). On Nov 27,
+from 6:20 to 9:04 AM, everything sent to him went into a limit screen and never reached him, and
+nobody was told.
 
 - What waits for him is kept, on the App's own storage, so a restart of the App or of his session
-  loses nothing. It goes in once he answers again, in the order it came, each line once.
+  loses nothing. It goes in once he answers again, in the order it came, each line once: before a
+  line is typed again, the App looks for it in his session, and one found there is never retyped.
 - You get one line from his bot saying he is at his usage limit, and when it resets if his screen
-  says.
-- Once that time comes (or every 30 minutes when the screen doesn't say, and at once after his
-  session restarts), the App types him one short check of its own. When he answers it, the hold
-  ends and what waited goes in. While the limit holds, the check only gets the limit back, which
-  costs nothing.
+  says, and one more line if it lasts past 4 hours.
+- Once that time comes (or every 30 minutes when the screen doesn't say, never more than 2 hours
+  apart, and at once after his session restarts), the App types him one tiny check of its own,
+  asking only for "ok" and no tools. Only his answer under that check, in the same session, ends
+  the hold and lets what waited go in. A check with no answer within 10 minutes is tried again.
+- Everything the App and its way out of a stuck screen type goes through one sender, one at a time,
+  and his input box is cleared only while it holds the App's own line and nothing else.
 - A screen the App doesn't recognise as his prompt (not him at work, not a question, not a sign-in,
-  which have their own ways out) also types nothing, as before. If it lasts 5 minutes while
-  something waits for him, you get one line saying so. The App keeps looking, and it goes in once
-  his prompt is back.
+  which have their own ways out) gets nothing typed. If it lasts 5 minutes while something waits
+  for him, you get one line saying so. The App keeps looking, and it goes in once his prompt is back.
 
 Nothing for you to do. If you raise the limit or it resets, he picks up by himself.
 
