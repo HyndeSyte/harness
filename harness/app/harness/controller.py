@@ -3842,6 +3842,9 @@ class Controller:
                 lines.append(self.family_copy.status_line())
             if fa_on and self.family_gmail is not None:
                 lines.append(self.family_gmail.status_line())
+                far = self.family_gmail.school_far_line()
+                if far:
+                    lines.append(far)
         if self.calendar_change is not None:
             lines.append(self.calendar_change.status_line())
         if last:
