@@ -571,8 +571,10 @@ def test_cains_rules_keeper_and_docs_name_this_rounds_behaviour():
     cain_section = cain_changelog_section("0.17.0")
     assert "\n## 0.17.0\n" in (ROOT / "cain" / "CHANGELOG.md").read_text()
     assert cain_section.strip()
-    for log in ((ROOT / "harness" / "CHANGELOG.md").read_text().split("\n## ", 2)[1],
-                cain_section):
+    harness_section = harness_changelog_section("0.24.4")
+    assert "\n## 0.24.4\n" in (ROOT / "harness" / "CHANGELOG.md").read_text()
+    assert harness_section.strip()
+    for log in (harness_section, cain_section):
         assert "Unprotected" in log or "restore" in log.lower()
 
 
@@ -583,4 +585,14 @@ def cain_changelog_section(version):
     assert head in text, f"Cain's CHANGELOG has no {version} section"
     section = text.split(head, 1)[1].split("\n## ", 1)[0]
     assert section.strip(), f"Cain's CHANGELOG {version} section is empty"
+    return section
+
+
+def harness_changelog_section(version):
+    """The Harness CHANGELOG section headed "## <version>", through the line before the next heading."""
+    text = (ROOT / "harness" / "CHANGELOG.md").read_text()
+    head = f"\n## {version}\n"
+    assert head in text, f"Harness's CHANGELOG has no {version} section"
+    section = text.split(head, 1)[1].split("\n## ", 1)[0]
+    assert section.strip(), f"Harness's CHANGELOG {version} section is empty"
     return section
