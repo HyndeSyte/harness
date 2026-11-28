@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.19.4
+
+- When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
+- What waits for him is kept, even across a restart, and goes in once he answers again, in order, each once.
+- You get one line from his bot saying he's at his usage limit, and when it resets if his screen says.
+- Once it resets, the App checks with one short line of its own, and lets the rest in when he answers.
+- A screen the App doesn't recognise still gets nothing typed into it, and if it lasts 5 minutes while something waits for him, you get one line saying so.
+
 ## 0.19.3
 
 - No change to what Cain does. This version carries 0.19.1 and 0.19.2 onto the Pi: 0.19.2 was tried once and the keeper refused it because 0.19.1 had never been installed, and the keeper never takes the same update twice, so it needs a new version to install.

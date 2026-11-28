@@ -135,6 +135,7 @@ finish() {   # finish <kind> <key> <fin>: 1 when its line couldn't leave the que
     relay) drop_head "$2" || return 1; echo "[cain] relayed a line" ;;
     jobs) touch "$nudged"; echo "[cain] nudged Cain about open cloud jobs" ;;
     checkin) set -- $3; checkin_done "$1" "$2" "$3" ;;
+    limit) hold_put probe "$t_mark"; echo "[cain] the App's check of his usage limit went in" ;;
   esac
 }
 
@@ -164,7 +165,8 @@ fails() { awk -v k="$1" '$1 == k { print $2 }' "$state/fails" 2>/dev/null; }
 forget() {   # forget <why>: known not to be in; forgotten, its line's failed tries counted
   local n
   n="$(fails "$t_kind:$t_key" | tr -cd '0-9')"; n=$(( ${n:-0} + 1 ))
-  printf '%s %s\n' "$t_kind:$t_key" "$n" > "$state/fails" 2>/dev/null
+  # Taken back out at his usage limit (the hold, below), it isn't a failed try: typed again as it is.
+  if [ -n "${held:-}" ]; then n=0; else printf '%s %s\n' "$t_kind:$t_key" "$n" > "$state/fails" 2>/dev/null; fi
   rm -f "$TRY"
   unsteady ready again empty
   if [ "$n" -ge 2 ]; then echo "[cain] a try of the App's isn't in ($1): typed again, as a file of his"
@@ -264,6 +266,11 @@ type_try() {   # type_try <kind> <key> <fin> <text>: a new try, kept before its 
     echo "[cain] his input box didn't hold all that was typed (${at:-unread}): no Enter; looked at again"
     return 0
   fi
+  # A limit that showed while it was typed: no Enter into it (the hold, below, takes it back out).
+  if [ "$t_kind" != limit ] && limit_on "$scr" >/dev/null; then
+    echo "[cain] his screen shows a usage limit: no Enter; held"
+    return 0
+  fi
   enter_try
 }
 # A try kept: known in, still in his box, or known not to be in; or later.
@@ -286,7 +293,11 @@ pending() {
       case "$rc" in
         # Still whole in his box (a question took its Enter, or it never had one): its Enter, once
         # read so twice, 3 to 30 seconds apart.
-        0) steady again && enter_try ;;
+        # At his usage limit (the hold, below), only the App's own check of it gets its Enter: any
+        # other try is taken back out, never sent into the limit, and typed again once he's back.
+        0) if [ -n "${held:-}" ] && [ "$t_kind" != limit ]; then
+             unsteady again; clear_box && forget "held at his usage limit"
+           else steady again && enter_try; fi ;;
         # A beginning of it, 10 seconds after it was typed: cut short. Taken back out, typed again.
         1) unsteady again
            [ $((now - t_typed)) -ge "${CHECKIN_DRAW_S:-10}" ] && clear_box && forget "only part of it was in his box" ;;
@@ -307,7 +318,122 @@ pending() {
   return 0
 }
 
+# The hold (Cain 0.19.4): before anything is typed, his screen is read for a usage or spend limit
+# (typing.sh, limit_on), and for a screen that isn't his prompt and that the App doesn't know. On
+# Nov 27, 6:20 to 9:04 AM, his prompt read as ready under a limit, the App typed every line into it,
+# and none reached him, with no one told.
+#   - At a limit nothing new is typed and nothing gets an Enter: the lines wait where they are (the
+#     relay queue, the try, a check-in's hour), all in /data, and go in, in order, each once, as
+#     before. Dane hears once, in one line from root (notice.sh say, never through Cain's session),
+#     that Cain is at his usage limit and when it resets if the screen says. The hold is kept in
+#     /data ($HOLD), so a restart of the App or of his session keeps it. It ends only when he
+#     answers: once the time it resets has come (or every 30 minutes when the screen doesn't say,
+#     at most 2 hours apart, and at once in a session started since), the App types one short check
+#     line of its own, and a reply of his under it, not a limit, ends the hold.
+#   - A screen the App doesn't know (not his prompt, not at work, no question, no sign-in, which have
+#     their own ways out and alarms) types nothing, as before, and is read again every run; once it
+#     has lasted CHECKIN_ODD_S (5 minutes) while something waits, Dane hears once, in one line.
+HOLD="${CHECKIN_HOLD:-/data/checkin.hold}"
+ODD="${CHECKIN_ODD:-/data/checkin.odd}"
+NOTICE="${CHECKIN_NOTICE:-$OPT/notice.sh}"
+hold_get() { sed -n "s/^$1 //p" "$HOLD" 2>/dev/null | head -n 1; }
+hold_put() {   # hold_put <name> <value>: one field of the hold, the file written whole
+  { grep -v "^$1 " "$HOLD" 2>/dev/null; printf '%s %s\n' "$1" "$2"; } > "$HOLD.tmp" 2>/dev/null \
+    && mv -f "$HOLD.tmp" "$HOLD" 2>/dev/null
+}
+num() { printf '%s' "$1" | tr -cd '0-9'; }
+# Something waits to go in: a relayed line, a try, open cloud jobs, or a check-in within its hour.
+waits() {
+  local s hm d
+  [ -s "$work" ] || [ -s "$queue" ] || [ -f "$TRY" ] && return 0
+  [ -n "$(ls -A "${JOBS_DIR:-/data/jobs}" 2>/dev/null)" ] && return 0
+  hm="${CHECKIN_NOW:-$(date +%H%M)}"; d="${CHECKIN_DAY:-$(date +%F)}"
+  for s in 0710 1230 1730; do
+    if [ "$hm" -ge "$s" ] && [ "$hm" -lt "$(( 10#$s + 100 ))" ] && [ ! -f "$dir/$d-$s" ]; then return 0; fi
+  done
+  return 1
+}
+waiting_n() { cat "$work" "$queue" 2>/dev/null | grep -c . ; }
+# One line to Dane, once: kept as told only once it went; tried again at most once a minute.
+tell_once() {   # tell_once <file> <get> <put> <line>
+  local tried
+  [ "$($2 told)" = 1 ] && return 0
+  tried="$(num "$($2 tried)")"
+  [ -n "$tried" ] && [ $((now - tried)) -lt 60 ] && return 0
+  $3 tried "$now"
+  if timeout -k 2 60 "$NOTICE" say "$4" >/dev/null 2>&1; then
+    $3 told 1; echo "[cain] Dane is told: $4"
+  else
+    echo "[cain] the line to Dane didn't go ($1): tried again in a minute"
+  fi
+}
+odd_get() { sed -n "s/^$1 //p" "$ODD" 2>/dev/null | head -n 1; }
+odd_put() {
+  { grep -v "^$1 " "$ODD" 2>/dev/null; printf '%s %s\n' "$1" "$2"; } > "$ODD.tmp" 2>/dev/null && mv -f "$ODD.tmp" "$ODD" 2>/dev/null
+}
+# The next look at whether his limit has passed, from what the screen says (or 30 minutes on).
+next_look() {   # next_look <words>
+  local t cap=$((now + ${CHECKIN_LIMIT_MAX_S:-7200}))
+  t="$(reset_at "$1" "$now")"
+  if [ -n "$t" ]; then t=$((t + 60)); [ "$t" -le "$cap" ] || t="$cap"; [ "$t" -ge "$now" ] || t="$now"
+  else t=$((now + ${CHECKIN_LIMIT_RETRY_S:-1800})); fi
+  echo "$t"
+}
+held=""
+hold() {   # 1 while his usage limit holds the typing (it has done what it does); 0 to go on
+  local words pid probe next say n
+  words="$(limit_on "$screen")" || words=""
+  if [ ! -f "$HOLD" ]; then
+    [ -n "$words" ] || return 0
+    printf 'kind limit\nsince %s\nwords %s\nnext %s\npid %s\n' "$now" "$words" "$(next_look "$words")" "$(pane_pid)" \
+      > "$HOLD.tmp" 2>/dev/null && mv -f "$HOLD.tmp" "$HOLD" 2>/dev/null \
+      || echo "[cain] his usage limit couldn't be kept ($HOLD): held for now all the same"
+    echo "[cain] his screen shows a usage limit ($words): nothing is typed until he answers again"
+  fi
+  held=1
+  probe="$(hold_get probe | tr -cd '0-9a-f')"
+  # A reply of his under the App's check, and no limit since: he's back. What waited goes in, in order.
+  if [ -z "$words" ] && [ -n "$probe" ] && answered "$probe" "$screen"; then
+    rm -f "$HOLD"; held=""
+    echo "[cain] he answered the App's check: his usage limit is over, and what waited goes in"
+    return 0
+  fi
+  if [ -n "$words" ] && [ "$words" != "$(hold_get words)" ]; then hold_put words "$words"; hold_put next "$(next_look "$words")"; fi
+  # A session started since the limit was seen: looked at at once.
+  pid="$(pane_pid)"
+  if [ -n "$pid" ] && [ "$pid" != "$(hold_get pid)" ]; then hold_put pid "$pid"; hold_put next "$now"; fi
+  if waits; then
+    words="$(hold_get words)"
+    if [ -n "$words" ] && [ "$words" != - ]; then say="it $words"; else say="his screen doesn't say when it resets"; fi
+    n="$(waiting_n)"; [ "${n:-0}" -gt 0 ] && n=" ($n lines)" || n=""
+    tell_once "$HOLD" hold_get hold_put "Cain is at his usage limit, so nothing reaches him for now: $say. What's waiting for him$n is kept and goes in, in order, once he answers again."
+  fi
+  if [ -f "$TRY" ]; then pending; return 1; fi
+  next="$(num "$(hold_get next)")"
+  if [ "${next:-0}" -le "$now" ] && at_ease; then
+    hold_put next "$((now + ${CHECKIN_LIMIT_RETRY_S:-1800}))"
+    type_try limit limit - "From the Cain App: a check that your usage limit has passed. Not a message from Dane, and nothing to do: answer with the one word ok, and post nothing."
+  fi
+  return 1
+}
+odd() {   # a screen the App doesn't know, held as ever; Dane hears once it has lasted
+  local at since
+  at="$(printf '%s\n' "$screen" | "$PS" 2>/dev/null)" || at=other
+  at="${at%%$'\n'*}"
+  if [ "$at" != other ] || [ -z "$(printf '%s' "$screen" | tr -d '[:space:]')" ] || signin_screen "$screen"; then
+    rm -f "$ODD"; return 0
+  fi
+  since="$(num "$(odd_get since)")"
+  [ -n "$since" ] || { since="$now"; odd_put since "$now"; }
+  if [ $((now - since)) -ge "${CHECKIN_ODD_S:-300}" ] && waits; then
+    tell_once "$ODD" odd_get odd_put "Cain's screen shows something the App doesn't recognise, so nothing is typed to him for now. What's waiting for him is kept, the App keeps looking, and it goes in, in order, once his prompt is back."
+  fi
+  return 0
+}
+
 screen=$(screen_now) || { unsteady ready; exit 0; }
+hold || exit 0
+odd
 if [ -f "$TRY" ]; then pending; exit 0; fi
 
 # 1. A relayed line, one at a time, oldest first, once he's at his prompt (till then the queue is

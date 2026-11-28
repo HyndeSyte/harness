@@ -103,3 +103,62 @@ new_mark() {
 put_his() {   # put_his <name> <text>
   printf '%s\n' "$2" | as_him sh -c 'umask 077; mkdir -p "$1" && cat > "$1/.$2" && mv -f "$1/.$2" "$1/$2"' sh "$FROM_APP" "$1"
 }
+# Whether his screen's newest word is a usage or spend limit stopping him (Cain 0.19.4): Claude Code's
+# own reply when the plan's usage limit or the monthly spend limit stops a turn. His prompt still
+# reads as ready under it (prompt-state.sh), so on Nov 27, 6:20 to 9:04 AM, the App typed every line
+# into it and none reached him. It counts while it is the newest thing in the last 40 lines: a reply
+# of his after it (a line Claude Code starts with its reply mark) ends it; lines sent to him (his
+# prompt's mark, ">" or the arrow, where a relayed line quoting the words is drawn), a warning that
+# one is near ("approaching"), and the footer count for nothing. Prints when it resets, as the
+# screen says it ("resets 3pm (America/New_York)"), or "-" when it doesn't say; 1 when there's no limit.
+limit_on() {   # limit_on <screen>
+  printf '%s\n' "$1" | awk '
+    NF { n++; o[n] = $0 }
+    END {
+      lim = 0; w = "-"
+      for (i = (n > 40 ? n - 39 : 1); i <= n; i++) {
+        s = o[i]; sub(/^([[:space:]]|\302\240|│)*/, "", s); l = tolower(s)
+        if (l ~ /^(>|❯)/ || l ~ /approaching/) continue
+        if (l ~ /you.?ve (hit|reached) your ([a-z-]+ )*limit|\/usage-credits|spend limit (reached|hit|exceeded)|usage limit (reached|hit)|limit reached.*reset|limit will reset/) {
+          lim = 1; w = "-"
+          if ((p = match(l, /(will )?resets? (at )?[^·|.]+/))) {
+            w = substr(s, RSTART, RLENGTH); sub(/[[:space:]]+$/, "", w); w = substr(w, 1, 60)
+          }
+          continue
+        }
+        if (l ~ /^(⏺|●)/) lim = 0
+      }
+      if (!lim) exit 1
+      print w
+    }'
+}
+# When the words of limit_on say it resets, as a time (seconds since 1970), or nothing when they can't
+# be read: a time of day already more than 12 hours past is tomorrow's; one less is taken as passed.
+reset_at() {   # reset_at <words> <now>
+  local w z t
+  w="$(printf '%s' "$1" | sed -E 's/^(will )?[Rr]esets? (at )?//')"
+  z="$(printf '%s' "$w" | sed -nE 's/.*\(([A-Za-z_]+(\/[A-Za-z_+-]+)*)\).*/\1/p' | head -n 1)"
+  w="$(printf '%s' "$w" | sed -E 's/\(.*//; s/ at / /g' | tr -cd 'A-Za-z0-9 :,+-' | sed -E 's/ +$//')"
+  [ -n "$w" ] && [ "$w" != - ] || return 0
+  t="$(TZ="${z:-${TZ:-UTC}}" date -d "$w" +%s 2>/dev/null | tr -cd '0-9')"
+  [ -n "$t" ] || return 0
+  [ "$t" -gt $(( $2 - 43200 )) ] || t=$(( t + 86400 ))
+  echo "$t"
+}
+# Whether a reply of his is on his screen after the line with this mark (the App's limit check):
+# a line Claude Code starts with its reply mark, below it, that isn't a limit.
+answered() {   # answered <mark> <screen>
+  printf '%s\n' "$2" | MARK="[$1]" awk '
+    index($0, ENVIRON["MARK"]) { seen = 1; ok = 0; next }
+    seen {
+      s = $0; sub(/^([[:space:]]|\302\240|│)*/, "", s); l = tolower(s)
+      if (l ~ /you.?ve (hit|reached) your ([a-z-]+ )*limit|\/usage-credits|spend limit (reached|hit|exceeded)|usage limit (reached|hit)|limit reached.*reset|limit will reset/) ok = 0
+      else if (l ~ /^(⏺|●)/) ok = 1
+    }
+    END { exit !ok }'
+}
+# A sign-in screen (a login menu, a code to paste), which has its own alarms (watch.sh, the run script).
+signin_screen() {   # signin_screen <screen>
+  printf '%s\n' "$1" | awk 'NF' | tail -n 16 | sed 's/^[[:space:]│]*//' \
+    | grep -Eqi '^(paste code here|select login method|do you trust the files|choose the text style)|run /login|not logged in|invalid api key|token has expired|login expired'
+}

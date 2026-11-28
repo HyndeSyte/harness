@@ -125,6 +125,28 @@ the rules, the App reads back over your DM once with them, posting nothing, and 
 files what they found, the specialist's kept em dashes counted apart from what would be
 held back. Nothing for you to do.
 
+## When Cain is at his usage limit (since 0.19.4)
+
+Before the App types anything into Cain's session (your taps, his check-ins, its own lines), it
+reads his screen. If Claude Code shows that he hit his usage limit or his monthly spend limit,
+nothing is typed: on Nov 27, from 6:20 to 9:04 AM, everything sent to him went into that screen
+and never reached him, and nobody was told.
+
+- What waits for him is kept, on the App's own storage, so a restart of the App or of his session
+  loses nothing. It goes in once he answers again, in the order it came, each line once.
+- You get one line from his bot saying he is at his usage limit, and when it resets if his screen
+  says.
+- Once that time comes (or every 30 minutes when the screen doesn't say, and at once after his
+  session restarts), the App types him one short check of its own. When he answers it, the hold
+  ends and what waited goes in. While the limit holds, the check only gets the limit back, which
+  costs nothing.
+- A screen the App doesn't recognise as his prompt (not him at work, not a question, not a sign-in,
+  which have their own ways out) also types nothing, as before. If it lasts 5 minutes while
+  something waits for him, you get one line saying so. The App keeps looking, and it goes in once
+  his prompt is back.
+
+Nothing for you to do. If you raise the limit or it resets, he picks up by himself.
+
 ## Stop
 
 The Stop button (on the morning message, the calendar digest and the calendar

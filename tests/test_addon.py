@@ -1748,6 +1748,17 @@ def _checkin(tmp_path, now, screen, runs=None, checked=True, after=None, day="20
     for k in ("STUB_AFTER", "CAIN_AS"):
         if k not in more:
             env.pop(k, None)
+    # The hold's files (Cain 0.19.4) and a stand-in for notice.sh say, kept in tmp_path.
+    told = tmp_path / "told.txt"
+    say = tmp_path / "notice-say.sh"
+    if not say.exists():
+        say.write_text('#!/bin/bash\n[ "$1" = say ] && printf "%s\\n" "$2" >> "$STUB_TOLD"\nexit 0\n',
+                       encoding="utf-8", newline="\n")
+        say.chmod(0o755)
+    for k, v in (("CHECKIN_HOLD", tmp_path / "checkin.hold"), ("CHECKIN_ODD", tmp_path / "checkin.odd"),
+                 ("CHECKIN_NOTICE", say), ("STUB_TOLD", told), ("JOBS_DIR", tmp_path / "jobs")):
+        if k not in more:
+            env[k] = Path(v).as_posix()
     if after is not None:
         env["STUB_AFTER"] = after
     # Run from a file with plain line ends: a long script passed whole on Windows' command line can
@@ -3414,3 +3425,145 @@ def test_an_answer_the_link_didnt_sign_is_no_answer():
         assert link.status() is None
     finally:
         httpd.shutdown()
+
+
+# Cain 0.19.4: the hold. Nov 27, 6:20 to 9:04 AM, his prompt read as ready under a usage limit, and
+# every line the App typed went into it, with no one told.
+# A reset far off, so no test depends on the time of day it runs at (a time of day already past is
+# taken as passed, and the App's check goes in at once).
+LIMIT_LINE = "  ⎿  You've hit your limit · resets Jan 1, 2099 3pm (America/New_York)"
+LIMITED = "> earlier\n" + LIMIT_LINE + "\n" + IDLE
+SPEND = ("> Relayed by the add-on: Dane tapped \"Start\" on your question\n"
+         "  ⎿  You've hit your monthly spend limit for claude-fable-5-2 · /usage-credits to raise it\n" + IDLE)
+ODD_SCREEN = "Something Claude Code drew that the App doesn't know\n  1. one\n  2. two"
+
+
+def _queue(tmp_path, *texts):
+    import json
+    q = tmp_path / "relay.queue"
+    with q.open("a", encoding="utf-8", newline="\n") as f:
+        for t in texts:
+            f.write(json.dumps({"text": t}) + "\n")
+    return {"RELAY_QUEUE": q.as_posix()}
+
+
+def _told(tmp_path):
+    f = tmp_path / "told.txt"
+    return f.read_text(encoding="utf-8").splitlines() if f.exists() else []
+
+
+def _hold_field(tmp_path, name):
+    for l in (tmp_path / "checkin.hold").read_text(encoding="utf-8").splitlines():
+        if l.startswith(name + " "):
+            return l[len(name) + 1:]
+    return None
+
+
+@pytest.mark.parametrize("screen", [LIMITED, SPEND])
+def test_a_limit_screen_holds_typing_and_tells_dane_once(tmp_path, screen):
+    q = _queue(tmp_path, "first", "second")
+    out = _checkin(tmp_path, "0900", screen, runs=4, **q)
+    assert " -l " not in out and "Enter" not in out          # nothing typed into the limit
+    told = _told(tmp_path)
+    assert len(told) == 1 and told[0].startswith("Cain is at his usage limit"), told
+    assert "—" not in told[0]
+    if screen is LIMITED:
+        assert "it resets Jan 1, 2099 3pm (America/New_York)" in told[0]
+    else:
+        assert "his screen doesn't say when it resets" in told[0]
+    _checkin(tmp_path, "0900", screen, runs=3, **q)
+    assert len(_told(tmp_path)) == 1                           # once a stretch
+    left = "".join(f.read_text() for f in (tmp_path / "relay.queue", tmp_path / "relay.queue.work") if f.exists())
+    assert "first" in left and "second" in left                # both kept
+
+
+def test_the_ready_prompt_releases_the_queue_in_order_each_line_once(tmp_path):
+    q = _queue(tmp_path, "first", "second", "third")
+    assert " -l " not in _checkin(tmp_path, "0900", LIMITED, runs=2, **q)
+    # The time it resets has come: the App's own check goes in first, never a held line.
+    (tmp_path / "checkin.hold").write_text(
+        (tmp_path / "checkin.hold").read_text().replace(f"next {_hold_field(tmp_path, 'next')}", "next 0"))
+    out = _checkin(tmp_path, "0900", LIMITED, runs=3, **q)
+    typed = [_typed(l) for l in out.splitlines() if " -l " in l]
+    assert len(typed) == 1 and typed[0].startswith("From the Cain App: a check that your usage limit has passed"), typed
+    assert _in(tmp_path) == [typed[0]]
+    probe = _hold_field(tmp_path, "probe")
+    assert probe and len(probe) == 8
+    # It got the limit again: still held, nothing more typed.
+    again = LIMITED.replace("> earlier\n", f"> [{probe}] check\n")
+    assert _checkin(tmp_path, "0900", again, runs=3, **q) == out       # all sent so far: nothing new
+    # A reply of his under the check: he's back, and the lines go in, in order, each once.
+    back = f"> earlier\n{LIMIT_LINE}\n> [{probe}] check\n⏺ ok\n{IDLE}"
+    for _ in range(8):
+        _checkin(tmp_path, "0900", back, runs=1, **q)
+    assert not (tmp_path / "checkin.hold").exists()
+    got = [t for t in _in(tmp_path) if t.startswith("Relayed")]
+    assert got == ["Relayed by the add-on: first", "Relayed by the add-on: second", "Relayed by the add-on: third"], got
+
+
+def test_an_unknown_screen_holds_and_tells_dane_once_after_a_grace(tmp_path):
+    q = _queue(tmp_path, "first")
+    out = _checkin(tmp_path, "0900", ODD_SCREEN, runs=2, CHECKIN_ODD_S="3600", **q)
+    assert " -l " not in out and _told(tmp_path) == []          # within its grace: nothing said yet
+    out = _checkin(tmp_path, "0900", ODD_SCREEN, runs=3, CHECKIN_ODD_S="0", **q)
+    assert " -l " not in out
+    told = _told(tmp_path)
+    assert len(told) == 1 and "doesn't recognise" in told[0], told
+    # His prompt back: the line goes in, and the odd stretch is over.
+    _checkin(tmp_path, "0900", IDLE, runs=4, CHECKIN_ODD_S="0", **q)
+    assert _in(tmp_path) == ["Relayed by the add-on: first"]
+    assert not (tmp_path / "checkin.odd").exists()
+
+
+def test_a_restart_keeps_the_hold_and_the_queue(tmp_path):
+    import shutil
+    q = _queue(tmp_path, "first", "second")
+    _checkin(tmp_path, "0900", LIMITED, runs=2, **q)
+    assert (tmp_path / "checkin.hold").exists()
+    # The App restarts (its /run state gone) and his session with it: a fresh, empty prompt, no limit
+    # on screen. Nothing held is typed into it before the App's check, which goes in at once.
+    shutil.rmtree(tmp_path / "state", ignore_errors=True)
+    h = tmp_path / "checkin.hold"      # the session the limit was seen in was another process
+    h.write_text(h.read_text().replace(f"pid {_hold_field(tmp_path, 'pid')}", "pid 5151"))
+    out = _checkin(tmp_path, "0900", IDLE, runs=3, **q)
+    typed = [_typed(l) for l in out.splitlines() if " -l " in l]
+    assert len(typed) == 1 and typed[0].startswith("From the Cain App: a check"), typed
+    assert len(_told(tmp_path)) == 1
+    probe = _hold_field(tmp_path, "probe")
+    back = f"> [{probe}] check\n⏺ ok\n{IDLE}"
+    for _ in range(6):
+        _checkin(tmp_path, "0900", back, runs=1, **q)
+    got = [t for t in _in(tmp_path) if t.startswith("Relayed")]
+    assert got == ["Relayed by the add-on: first", "Relayed by the add-on: second"], got
+
+
+def test_a_try_in_his_box_at_a_limit_gets_no_enter_and_is_typed_again_once(tmp_path):
+    q = _queue(tmp_path, "first")
+    # Typed at his prompt; the limit shows while it's typed, before its Enter.
+    after = "> earlier\n" + LIMIT_LINE + "\n\u276f {mark} Relayed by the add-on: first\n  ? for shortcuts"
+    out = _checkin(tmp_path, "0900", IDLE, runs=3, after=after, **q)
+    assert out.count(" -l ") == 1 and "Enter" not in out, out
+    assert _in(tmp_path) == [] and not (tmp_path / "checkin.try").exists()     # taken back out
+    assert not (tmp_path / "state" / "fails").exists()                         # not a failed try
+    left = "".join(f.read_text() for f in (tmp_path / "relay.queue", tmp_path / "relay.queue.work") if f.exists())
+    assert "first" in left
+
+
+def test_limit_words_are_read_only_from_claude_codes_own_lines():
+    import shutil
+    import subprocess
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("no bash")
+    def lim(screen):
+        r = subprocess.run([bash, "-c", f'. "{(CAIN / "rootfs/opt/cain/typing.sh").as_posix()}"; limit_on "$1"', "x", screen],
+                           capture_output=True, text=True, encoding="utf-8")
+        return r.stdout.strip() if r.returncode == 0 else None
+    assert lim(LIMITED) == "resets Jan 1, 2099 3pm (America/New_York)"
+    assert lim(LIMITED.replace("Jan 1, 2099 ", "")) == "resets 3pm (America/New_York)"
+    assert lim(SPEND) == "-"
+    assert lim("  ⎿  Claude usage limit reached. Your limit resets at 9am\n> ") == "resets at 9am"
+    assert lim(LIMITED.replace(IDLE, "⏺ Done, the card is shown.\n" + IDLE)) is None   # a reply got past it
+    assert lim("> Dane: you've hit your usage limit reached, resets 3pm\n" + IDLE) is None    # words sent to him
+    assert lim("  Approaching usage limit · resets 3pm\n" + IDLE) is None
+    assert lim(IDLE) is None
