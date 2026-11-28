@@ -52,6 +52,7 @@ class Callbacks:
         self.family_add = family_add       # family_add.FamilyAdd, or None
         self.migration_fn: Callable[[str, str], str] | None = None   # (kind, target) -> message (eleventh round)
         self.reconfirm_fn: Callable[[str], str] | None = None   # a tap relisted after a restore (fifteenth round)
+        self.family_copy = None                  # family_copy.FamilyCopy, or None: its household card (PR 76)
 
     def handle(self, inc) -> str:
         """Returns what happened, for tests and the event log."""
@@ -119,6 +120,8 @@ class Callbacks:
             return self.migration_fn(kind, target)            # the ledger's own migration (eleventh round)
         if kind == "tap_reconfirm" and self.reconfirm_fn is not None:
             return self.reconfirm_fn(target)                  # the tap he made before the restore, taken now
+        if kind in ("family_copy_back", "family_copy_off") and self.family_copy is not None:
+            return render.escape(self.family_copy.on_choice(kind, target))   # fixed words only
         if kind.startswith("family_add_") and self.family_add is not None:
             return self.family_add.on_choice(kind, target)   # plain text, no model words
         if kind.startswith("calendar_change_") and self.calendar_change is not None:

@@ -4743,6 +4743,8 @@ class CalendarChange:
                        (*r["set"].values(), now, r["key"], r["was"].get("state", "live")))
             if r.get("hold"):
                 family_copy.hold(self.ledger, r["key"], *r["hold"], db=db)
+            if r["table"] == "family_copies":
+                family_copy.sync_life(self.ledger, r["key"], db)
             if r["table"] == "family_copies" and r["set"].get("state") == "asked_off":
                 # Round 4 of the second review: his approved removal, kept as a reason never to make the copy again
                 # by itself nor to reconcile it, until his Undo.
@@ -4792,6 +4794,8 @@ class CalendarChange:
                 family_copy.hold(self.ledger, r["key"], gone=True, db=db)
             if r["table"] == "family_copies" and r["set"].get("state") == "asked_off":
                 family_copy.unsuppress(self.ledger, r["key"], db)   # his Undo: it may follow again
+            if r["table"] == "family_copies":
+                family_copy.sync_life(self.ledger, r["key"], db)
 
     def _finish(self, p, results: list, undo: list[dict], notes: list[str], after_all: bool = False) -> None:
         """One receipt: what was done, and what wasn't, each by name with why. Never "Nothing
@@ -5808,6 +5812,18 @@ class CalendarChange:
         ident = family_copy.source_of(self.ledger, key)
         if row is None or row["hand"] or row["state"] not in COPY_FOLLOWS or ident is None:
             return None
+        # Round 1 of PR 76: looked up by its iCalUID across his calendars before the card is offered. Found: no card,
+        # and it's followed again; lost access or a wrong scope: no card now, asked again at the next digest.
+        check = getattr(self.google, "purge_check", None)
+        try:
+            again = check(self._gmail_address(), *ident) if check else "unknown"
+        except Exception:                        # noqa: BLE001: a lookup that fails says nothing
+            again = "unknown"
+        if again == "found":
+            family_copy.purge_cleared(self.ledger, key)
+            return None
+        if again != "purged":
+            return None
         x = self._copy_by_record(row)
         if x is None:
             return None
@@ -5828,7 +5844,8 @@ class CalendarChange:
             # take-it-off card again, as the copy reads now. Unreadable now: asked again with the next digest.
             c = self.copy_purged_change(key)
             if c is None:
-                family_copy._set_meta(self.ledger, family_copy.PURGED + key, "due")
+                if self.ledger.get_meta(family_copy.PURGED + key):    # found again meanwhile: no card at all
+                    family_copy._set_meta(self.ledger, family_copy.PURGED + key, "due")
                 return None
             return [c]
         return found
@@ -5892,10 +5909,30 @@ class CalendarChange:
         kind, e = self.google.look_by_id(self._gmail_address(), b["src"]) if b["src"] else ("unknown", None)
         cancelled = kind == "deleted" and isinstance(e, dict)
         if c["op"] == "remove":
+            if kind == "ok" and b.get("gone") == "purged":
+                # Round 1 of PR 76: the purged card re-reads its event at his tap; back, nothing is taken off.
+                family_copy.purge_cleared(self.ledger, key)
+                raise Refuse("its Gmail event is back on your Gmail calendar, so nothing was taken off and its "
+                             "Family copy is kept in step again")
             if kind == "ok":
                 raise CopyChanged("its Gmail event is on your Gmail calendar again", key)
             purged = (b.get("gone") == "purged" and kind == "missing"
                       and bool(self.ledger.get_meta(family_copy.PURGED + key)))
+            if purged:
+                # Round 1 of PR 76: looked up again by its iCalUID across his calendars at his tap. Found anywhere,
+                # or a lookup that can't say (lost access, a wrong scope): nothing is taken off.
+                ident = family_copy.source_of(self.ledger, key)
+                check = getattr(self.google, "purge_check", None)
+                try:
+                    again = check(self._gmail_address(), *ident) if check and ident else "unknown"
+                except Exception:                    # noqa: BLE001: a lookup that fails says nothing
+                    again = "unknown"
+                if again == "found":
+                    family_copy.purge_cleared(self.ledger, key)
+                    raise Refuse("Google still has its Gmail event on one of your calendars, so nothing was taken off")
+                if again != "purged":
+                    raise Refuse("I couldn't confirm Google no longer has its Gmail event (its calendar couldn't be "
+                                 "read in full just now), so nothing was taken off")
             if kind != "deleted" and not purged:
                 raise Refuse(f"I couldn't confirm the Gmail event the Family copy \u201c{x.title}\u201d copies is "
                              "gone, so I left the copy")
@@ -7283,11 +7320,13 @@ class CalendarChange:
         with self.ledger.tx() as db:
             if op == "delete":
                 # Round 4 of the second review: a removal he approved outranks any reconciliation queued before it,
-                # from before it is sent: its queued work is dropped and none acts on the copy meanwhile.
-                family_copy.suppress(self.ledger, key, "approving", db)
+                # from before it is sent: its queued work is dropped and none acts on the copy meanwhile. Round 1 of
+                # PR 76: the mark (with the version the removal goes over) and the removal's pending record are saved
+                # in this one transaction, before anything is sent, and the mark never lapses on time.
+                family_copy.suppress(self.ledger, key, "approving", db, sent_over=read.etag or "", uid=row["uid"])
                 family_copy.unqueue(self.ledger, key, db)
-        family_copy.note_write(self.ledger, key, read.etag, landed=False, wrote=wrote, before=base,
-                               prior_body=read.body, intended=new, op=op)
+            family_copy.note_write(self.ledger, key, read.etag, landed=False, wrote=wrote, before=base,
+                                   prior_body=read.body, intended=new, op=op, db=db)
 
     def _copy_after_refusal(self, key: str, href: str) -> None:
         """Round 5: a copy's write refused for its version (412) or with its answer lost: the copy read again and
@@ -7387,6 +7426,22 @@ class CalendarChange:
         self._attempt(entry)
         out = self._bounded("family", self.client.remove_at, href, guard)
         self._sent("family", "removal", guard, out)
+        abandoned = self._recording is not None and bool(self._recording[2].get("abandoned"))
+        if copy_key and out.kind == "unknown" and not abandoned and (
+                family_copy.suppressed(self.ledger, copy_key) or {}).get("why") == "approving":
+            # Round 1 of PR 76: an approved removal of a copy whose answer was lost is settled by reading the copy
+            # back: gone, it landed; still at the version it went over, it failed (nothing applied, the mark goes);
+            # anything else, someone's copy now, held apart. Only a read that can't say leaves it unsure, and so does
+            # a removal abandoned on its own thread, which may still land: the card's own read settles that.
+            got = family_copy.settle_approving(self.ledger, self.client, copy_key)
+            if got == "gone":
+                return entry
+            if got == "failed":
+                raise Stopped("failed", out.status, words="its removal's answer was lost and the copy is still there "
+                                                         "as it was, so it didn't go through")
+            if got == "apart":
+                raise Stopped("changed", out.status, words="its removal's answer was lost and the copy has changed "
+                                                          "since, so it's left as it is now")
         if copy_key and out.kind in ("changed", "unknown"):
             self._copy_after_refusal(copy_key, href)
         if out.kind == "changed" and title:

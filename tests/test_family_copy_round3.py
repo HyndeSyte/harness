@@ -366,8 +366,7 @@ def test_6_an_untouched_copy_reads_as_the_apps_own_at_each_step_and_is_kept_as_f
     out = tmp_path / "check"
     got = copy_check.run(checker(IcloudWay()), str(out), datetime(2026, 11, 11, 15, tzinfo=timezone.utc), TZ)
     assert got["all_ok"], got["steps"]
-    assert [s["step"] for s in got["steps"]] == ["create", "created read back", "move", "moved read back", "delete",
-                                                 "deleted read back"]
+    assert [s["step"] for s in got["steps"]] == list(copy_check.STEPS)
     assert (out / "created.ics").read_text().count("TZID=") and (out / "moved.ics").exists()
     assert json.loads((out / "summary.json").read_text())["all_ok"] is True
 

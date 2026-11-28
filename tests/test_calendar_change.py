@@ -111,6 +111,15 @@ class FakeGmail:
             return "missing", None                  # a 404: never a deletion (round 5)
         return ("deleted" if e.get("status") == "cancelled" else "ok"), e
 
+    def purge_check(self, address, ical_uid, instance=""):
+        """As google_cal.purge_check (round 1 of PR 76): "found" when any calendar still has it (here, read by its id),
+        "unknown" when access is lost (`purge_answer` set by a test), else "purged"."""
+        if self.down or getattr(self, "purge_answer", None):
+            return getattr(self, "purge_answer", None) or "unknown"
+        base = ical_uid.removesuffix("@google.com")
+        kind, e = self.look(address, f"{base}_{instance}" if instance else base)
+        return "found" if kind == "ok" and e.get("status") != "cancelled" else "purged"
+
     def _instance(self, uid):
         """One day of a series read by its instance id, as Google gives it (made on first read)."""
         base, stamp = uid.rsplit("_", 1)
@@ -167,6 +176,7 @@ class FakeGmail:
             return caldav.Outcome("exists")
         if self.answer == "ok":
             self.events[event["id"]] = copy.deepcopy(event)
+            self.events[event["id"]].setdefault("iCalUID", f"{event['id']}@google.com")   # as Google gives one
             self._bump(event["id"])
         return self._out()
 

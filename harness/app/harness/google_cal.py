@@ -660,6 +660,79 @@ class GoogleCalendar:
             return "unknown", None
         return ("deleted" if found.get("status") == "cancelled" else "ok"), found
 
+    def purge_check(self, address: str, ical_uid: str, instance: str = "") -> str:
+        """Round 1 of PR 76: before a copy's event is taken as purged (look_by_id answered 404), it is looked up by its
+        iCalUID across his calendars: "found" when any calendar he shares holds it, not cancelled; "purged" only when
+        his calendar answers as readable (so neither lost access nor a wrong scope is mistaken for a purge) and every
+        calendar asked answers whole without it; "unknown" for anything else, a refusal (401, 403, 404 on a calendar)
+        or no answer included. `instance`: one day of a series (its original start, as ical._key gives it), found only
+        as that day, an exception of its own or the day of a series still holding it."""
+        url = self._events(address)
+        token, _ = self._access()
+        if url is None or token is None or not ical_uid or len(ical_uid) > 1024:
+            return "unknown"
+        try:
+            r = self._call(token, "GET", url.rsplit("/events", 1)[0])
+            if r.status != 200:
+                return "unknown"                    # his calendar itself isn't readable: access or scope, not a purge
+            listed = self._call(token, "GET", "https://www.googleapis.com/calendar/v3/users/me/calendarList"
+                                              "?maxResults=250&minAccessRole=reader")
+            if listed.status != 200:
+                return "unknown"
+            page = listed.json()
+            if page.get("nextPageToken"):
+                return "unknown"                    # not the whole list: can't say it's nowhere
+            ids = [address] + [str(c.get("id")) for c in page.get("items", []) if isinstance(c, dict)
+                               and _ADDRESS_RE.fullmatch(str(c.get("id") or "")) and str(c.get("id")) != address]
+            for cal in ids[:20]:
+                events = self._events(cal)
+                if events is None:
+                    return "unknown"
+                got = self._call(token, "GET", f"{events}?{urlencode({'iCalUID': ical_uid, 'showDeleted': 'false'})}")
+                if got.status != 200:
+                    return "unknown"
+                answer = got.json()
+                if answer.get("nextPageToken"):
+                    return "unknown"
+                live = [e for e in answer.get("items", []) if isinstance(e, dict) and e.get("status") != "cancelled"]
+                if not instance and live:
+                    return "found"
+                for e in live:
+                    got_day = self._day_of(token, events, e, instance)
+                    if got_day is None:
+                        return "unknown"
+                    if got_day:
+                        return "found"
+            return "unknown" if len(ids) > 20 else "purged"
+        except (TransportError, ValueError, TypeError, AttributeError):
+            return "unknown"
+
+    def _day_of(self, token: str, events: str, e: dict, instance: str) -> bool | None:
+        """Whether this event (a series, or one day of one) holds the day `instance`; None when that can't be said."""
+        original = e.get("originalStartTime") or {}
+        if e.get("recurringEventId"):
+            when = original.get("dateTime") or original.get("date") or ""
+            try:
+                at = (datetime.fromisoformat(when.replace("Z", "+00:00")) if "T" in when else date.fromisoformat(when))
+            except ValueError:
+                return None
+            return ical._key(at) == instance
+        if not e.get("recurrence") or not _ANY_ID_RE.fullmatch(str(e.get("id") or "")):
+            return False
+        try:
+            if len(instance) == 16:
+                at = datetime.strptime(instance, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+                start = at.isoformat().replace("+00:00", "Z")
+            else:
+                start = date(int(instance[:4]), int(instance[4:6]), int(instance[6:8])).isoformat()
+        except ValueError:
+            return None
+        r = self._call(token, "GET", f"{events}/{e['id']}/instances?"
+                                     f"{urlencode({'originalStart': start, 'showDeleted': 'false'})}")
+        if r.status != 200:
+            return None
+        return any(isinstance(x, dict) and x.get("status") != "cancelled" for x in r.json().get("items", []))
+
     def read_back(self, address: str, uid: str) -> tuple[str, dict | None]:
         """One event, read to check what was written: "ok" and it, "gone", "unknown" when this one
         answer says nothing about it, or "down" when the calendar itself can't be read now (no key

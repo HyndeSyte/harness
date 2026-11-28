@@ -2,7 +2,10 @@
 
 Each folder is one run of the first-day check the other way round (`python3 -m harness.copy_check`, DOCS step 3e):
 `created.ics` and `moved.ics` are the bodies iCloud returned for one untouched copy of Harness's, and `summary.json`
-says what was written. `tests/test_family_copy_round3.py` checks every body still reads as the App's own.
+says what was written, with `probes`: whether an untouched read kept its ETag, whether the copy was listed at that
+ETag, and whether If-None-Match: * and If-Match were honoured (refused, nothing changed).
+`tests/test_family_copy_round3.py` checks every body still reads as the App's own, and
+`tests/test_pr76_round1.py` that every kept set's probes passed.
 
 - `modeled/` is made from the repo's model of how iCloud keeps a copy (`icloud_way` in the tests), not from the
   real calendar.

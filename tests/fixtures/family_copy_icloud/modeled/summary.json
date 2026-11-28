@@ -8,6 +8,27 @@
   "end": "2026-11-12T14:00:00-05:00",
   "start": "2026-11-12T13:00:00-05:00"
  },
+ "probes": {
+  "etag stable": {
+   "same": true
+  },
+  "if-match": {
+   "answer": "changed",
+   "etag_after_same": true,
+   "expected": "changed"
+  },
+  "if-none-match": {
+   "answer": "exists",
+   "etag_after_same": true,
+   "expected": "exists"
+  },
+  "listed": {
+   "etag_same": true,
+   "listed": true,
+   "read": true,
+   "unreadable": 0
+  }
+ },
  "steps": [
   {
    "answer": "ok",
@@ -22,12 +43,32 @@
   {
    "answer": "ok",
    "ok": true,
+   "step": "etag stable"
+  },
+  {
+   "answer": "",
+   "ok": true,
+   "step": "listed"
+  },
+  {
+   "answer": "exists",
+   "ok": true,
+   "step": "if-none-match"
+  },
+  {
+   "answer": "ok",
+   "ok": true,
    "step": "move"
   },
   {
    "differs": [],
    "ok": true,
    "step": "moved read back"
+  },
+  {
+   "answer": "changed",
+   "ok": true,
+   "step": "if-match"
   },
   {
    "answer": "ok",
@@ -42,5 +83,5 @@
  ],
  "title": "Harness check - Copy",
  "tz": "America/New_York",
- "uid": "hx-firstday-a645c8a5a9d26a38"
+ "uid": "hx-firstday-03384ba790e74368"
 }

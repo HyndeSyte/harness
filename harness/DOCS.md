@@ -683,7 +683,12 @@ On Gmail, and then the same on Family:
     iCloud returned are in `/data/copy-check` (`created.ics`, `moved.ics`, `summary.json`): read them through,
     then have a build copy them into `tests/fixtures/family_copy_icloud/<a folder of their own>/`, where the
     tests check every kept body still reads as the App's own. Until then the tests have only the modelled set
-    (`modeled/`).
+    (`modeled/`). Since 0.24.5 the same run also probes what Harness's guarded writes rest on, each its own
+    line and kept under `probes` in `summary.json`: an untouched copy read twice keeps its version (`etag
+    stable`), the copy shows in the same window read the sync uses at that version (`listed`), a second create
+    at its address with If-None-Match is refused and changes nothing (`if-none-match`), and a write with If-Match
+    on the version from before the move is refused and changes nothing (`if-match`). Any of them failing fails
+    the run: say so before relying on the copies, since every guard rests on them.
 
 Cain's link watching `/health` for its `storage` and `waiting` fields and telling you is separate work, not
 in this build: it is a precondition of turning these handovers on beyond the smoke run, since the digest

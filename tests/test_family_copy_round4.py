@@ -205,11 +205,12 @@ def test_2_an_approved_removal_is_marked_before_its_delete_is_sent(m):
     assert seen["mark"]["why"] == "approving" and seen["queued"] is None
 
 
-def test_2_an_approving_mark_lapses_and_an_unreadable_record_counts(m):
+def test_2_an_approving_mark_never_lapses_and_an_unreadable_record_counts(m):
+    """Round 1 of PR 76: no expiry on time; only its removal settled ends it (test_pr76_round1.py)."""
     family_copy.suppress(m.ledger, m.key, "approving")
     assert family_copy.suppressed(m.ledger, m.key)["why"] == "approving"
     m.clock.advance(hours=2)
-    assert family_copy.suppressed(m.ledger, m.key) is None
+    assert family_copy.suppressed(m.ledger, m.key)["why"] == "approving"
     family_copy.suppress(m.ledger, m.key, "household")
     family_copy.suppress(m.ledger, m.key, "approving")                  # never outranks a removal
     assert family_copy.suppressed(m.ledger, m.key)["why"] == "household"

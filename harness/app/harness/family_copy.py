@@ -32,6 +32,7 @@ import json
 import logging
 import os
 import re
+import threading
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -106,12 +107,33 @@ PURGED = "family_copy_purged:"
 PURGED_EVENT = "family_copy_purged"
 # Round 4 of the second review (Nov 28). Reasons never to make a copy again by itself, nor to reconcile it (meta, per
 # copy: {"why", "at"}): "asked_off" for a removal he approved that went through, "household" for a copy someone took
-# off Family, and "approving" from the moment an approved removal is about to be sent until it lands or fails (good
-# for APPROVING_FOR at most, should neither ever be said). Checked when queued work runs and before a create. Only his
-# Undo of that removal clears one.
+# off Family, and "approving" from the moment an approved removal is about to be sent until it lands or fails. Checked
+# when queued work runs and before a create. Only his Undo of that removal clears one.
+# Round 1 of PR 76: "approving" never lapses on time. It is saved in the same transaction as the removal's pending
+# record, with the version the removal goes over ("from"), before the removal is sent; a removal whose answer was lost
+# is settled by reading the copy back (settle_approving): gone is "asked_off", still there at that version means the
+# removal failed (the mark goes), anything else is someone's copy now, held apart.
 SUPPRESS = "family_copy_suppress:"
 SUPPRESS_WHY = ("asked_off", "household", "approving")
-APPROVING_FOR = timedelta(hours=1)
+# Round 1 of PR 76: each copy's lifecycle (meta, per Gmail event: its calendar, its event id and its day of the series
+# or "series"), whatever its row says: "live", "held_apart" (left alone), "asked_off", "household" (someone took it
+# off), "uncertain"; with no record, "never" (nothing of Harness's is there). A create is sent only while it is
+# "never", checked under _CREATING with the create's pending record and its send, so two paths can't both make it.
+LIFE = "family_copy_life:"
+LIFE_STATES = ("live", "held_apart", "asked_off", "household", "uncertain")
+_ROW_LIFE = {"live": "live", "hands_off": "held_apart", "asked_off": "asked_off", "removed": "household",
+             "uncertain": "uncertain"}
+_CREATING = threading.RLock()
+# Round 1 of PR 76: a copy gone from Family that no record of Harness's own explains is "household" only when it was
+# last seen live as Harness's own (VERSION "seen_own"); otherwise it is uncertain, said once (ABSENT_UNCERTAIN). A
+# household removal gets one digest line and one card (HOUSEHOLD: "due", "carded", then "back" or "off") to put the
+# copy back or leave it off, and a move of its Gmail event while it is off is said once (MOVED_OFF: the start said).
+SETTLE_APPROVING_AFTER = timedelta(minutes=5)   # an approving mark this old with no card at it: read back, never lapsed
+ABSENT_UNCERTAIN = "family_copy_absent_uncertain"
+HOUSEHOLD = "family_copy_household:"
+HOUSEHOLD_EVENT = "family_copy_household"
+MOVED_OFF = "family_copy_moved_off:"
+MOVED_OFF_EVENT = "family_copy_moved_off"
 KNOWN_EDITS = frozenset({"SUMMARY", "DTSTART", "DTEND", "LOCATION", "DESCRIPTION", "VALARM", "ATTENDEE", "URL",
                          "STATUS", "RRULE", "CATEGORIES", "TRANSP", "X-APPLE-TRAVEL-DURATION", "CLASS",
                          "X-APPLE-TRAVEL-ADVISORY-BEHAVIOR", "X-APPLE-TRAVEL-START", "X-APPLE-STRUCTURED-LOCATION",
@@ -128,9 +150,92 @@ def source_of(ledger: Ledger, key: str) -> tuple[str, str] | None:
 
 
 def remember_source(ledger: Ledger, key: str, occ: ical.Occurrence, db=None) -> None:
-    value = json.dumps({"uid": occ.uid, "instance": occ.instance})
+    value = json.dumps({"uid": occ.uid, "instance": occ.instance, "calendar": (occ.calendar or "").casefold()})
     if ledger.get_meta(SOURCE + key) != value:
+        old = _life_key(ledger, key)
         _set_meta(ledger, SOURCE + key, value, db)
+        new = _life_key(ledger, key)
+        moved = ledger.get_meta(old) if old != new else None
+        if moved is not None:
+            # its lifecycle moves with the record to its fuller identity (one record, never two)
+            if db is not None:
+                if ledger.get_meta(new) is None:
+                    ledger.set_meta(new, moved, db)
+                db.execute("DELETE FROM meta WHERE key=?", (old,))
+            else:
+                with ledger.tx() as d:
+                    if ledger.get_meta(new) is None:
+                        ledger.set_meta(new, moved, d)
+                    d.execute("DELETE FROM meta WHERE key=?", (old,))
+
+
+def life_id(calendar: str, uid: str, instance: str) -> str:
+    """A copy's lifecycle identity: its Gmail calendar, its event id, and its day of the series or "series"."""
+    return f"{(calendar or '').casefold()}|{uid}|{instance or 'series'}"
+
+
+def _life_key(ledger: Ledger, key: str) -> str:
+    try:
+        d = json.loads(ledger.get_meta(SOURCE + key) or "null")
+    except ValueError:
+        d = None
+    if isinstance(d, dict) and d.get("uid"):
+        ident = life_id(str(d.get("calendar") or ""), str(d["uid"]), str(d.get("instance") or ""))
+        return LIFE + hashlib.sha256(ident.encode()).hexdigest()[:32]
+    return LIFE + "copy:" + key                  # no read has named its event yet: kept by the copy's own key
+
+
+def life(ledger: Ledger, key: str) -> str:
+    """The copy's lifecycle (LIFE): one of LIFE_STATES, or "never". A record that can't be read counts as held
+    apart (fail closed: nothing is made over it)."""
+    for k in dict.fromkeys((_life_key(ledger, key), LIFE + "copy:" + key)):      # the second: from before a move
+        raw = ledger.get_meta(k)
+        if raw is None:
+            continue
+        try:
+            got = json.loads(raw).get("state")
+        except (ValueError, AttributeError):
+            return "held_apart"
+        if got in LIFE_STATES:
+            return got
+        if got != "never":
+            return "held_apart"
+        return "never"
+    return _derived_life(ledger, key) or "never"     # a copy from before this record: read from its row
+
+
+def _derived_life(ledger: Ledger, key: str, db=None) -> str | None:
+    """A removal he approved or someone's outranks the row; a row of Harness's own copy maps by its state; his own
+    copy taken over, or a copy finished, cancelled or lost, is "never". None with no row and no removal."""
+    conn = db if db is not None else ledger.db
+    row = conn.execute("SELECT state, hand FROM family_copies WHERE key=?", (key,)).fetchone()
+    why = (suppressed(ledger, key) or {}).get("why")
+    if why in ("asked_off", "household"):
+        return why
+    if why == "unreadable":
+        return "held_apart"
+    if row is None:
+        return "asked_off" if why == "approving" else None
+    state = "never" if row["hand"] else _ROW_LIFE.get(row["state"], "never")
+    if why == "approving" and state == "never":
+        state = "asked_off"                      # a removal being sent: nothing is made meanwhile
+    return state
+
+
+def sync_life(ledger: Ledger, key: str, db=None) -> None:
+    """The copy's lifecycle (LIFE) brought to its records (_derived_life), saved in the same transaction."""
+    state = _derived_life(ledger, key, db)
+    if state is None:
+        return
+    k = _life_key(ledger, key)
+    if life(ledger, key) == state and ledger.get_meta(k) is not None:
+        return
+    value = json.dumps({"state": state, "key": key, "at": iso(ledger.now())}, sort_keys=True)
+    if db is not None:
+        ledger.set_meta(k, value, db)
+    else:
+        with ledger.tx() as d:
+            ledger.set_meta(k, value, d)
 
 
 def _set_meta(ledger: Ledger, key: str, value: str, db=None) -> None:
@@ -209,7 +314,7 @@ def set_baseline(ledger: Ledger, key: str, fields: tuple, db=None) -> None:
 
 def note_write(ledger: Ledger, key: str, was: str, got: str = "", *, landed: bool, db=None,
                wrote: tuple | None = None, before: tuple | None = None, prior_body: str | None = None,
-               intended: str | None = None, op: str = "put", uid: str = "") -> None:
+               intended: str | None = None, op: str = "put", uid: str = "", src_rev: str | None = None) -> None:
     """A write of Harness's own to this copy, its own sync's or a change he asked for: sent against `was` (the
     version just checked), leaving `got` ("" when not known). Not landed: its outcome is still undecided, and this
     is saved (committed) before the write is sent (round 5): the version and body it goes over (`prior_body`) and
@@ -231,7 +336,9 @@ def note_write(ledger: Ledger, key: str, was: str, got: str = "", *, landed: boo
         d["pending"]["before"] = _shown(before)
     elif same and isinstance(old.get("before"), dict):
         d["pending"]["before"] = old["before"]   # the same write's answer: what it went over stays known
-    for name, value in (("prior_body", prior_body), ("intended", intended)):
+    # Round 1 of PR 76: the Gmail event's revision the write was made from ("src_rev"), kept before it is sent, so a
+    # write settled later is checked against its source at that revision before anything is cleared.
+    for name, value in (("prior_body", prior_body), ("intended", intended), ("src_rev", src_rev)):
         if value is not None:
             d["pending"][name] = value
         elif same and isinstance(old.get(name), str):
@@ -281,10 +388,27 @@ def mark_hands_off(ledger: Ledger, key: str, why: str, lines: list[str] | None =
         detail["lines"] = [x for x in lines if re.fullmatch(r"[A-Z0-9-]{1,40}", x)][:12]
     with ledger.tx() as db:
         db.execute("UPDATE family_copies SET state='hands_off', updated_at=? WHERE key=?", (iso(ledger.now()), key))
+        sync_life(ledger, key, db)
         if was == "live":
             ledger.event("family_copy_left_alone", detail, db=db)
     if was == "live":
         log.warning("family copy: %s copy of %s not followed (%s)", row["word"], row["start"][:10], why)
+
+
+def purge_cleared(ledger: Ledger, key: str) -> None:
+    """Round 1 of PR 76: the copy's event found again after all (at his tap on its purged card): no longer purged,
+    and Google's "not found" count starts again."""
+    with ledger.tx() as db:
+        db.execute("DELETE FROM meta WHERE key IN (?, ?)", (PURGED + key, MISSING + key))
+
+
+def seen_own(ledger: Ledger, key: str, etag: str) -> None:
+    """Round 1 of PR 76: the last read showed this copy as Harness's own, at this version (an absence is judged by
+    it: _absence)."""
+    d = version(ledger, key)
+    if d.get("seen_own") != (etag or "1"):
+        d["seen_own"] = etag or "1"
+        _set_version(ledger, key, d)
 
 
 def settle(ledger: Ledger, key: str, etag: str, own: bool, db=None) -> None:
@@ -450,18 +574,24 @@ def unqueue(ledger: Ledger, key: str, db=None) -> None:
         d.execute("DELETE FROM meta WHERE key=?", (RECONCILE + key,))
 
 
-def suppress(ledger: Ledger, key: str, why: str, db=None) -> None:
+def suppress(ledger: Ledger, key: str, why: str, db=None, *, sent_over: str = "", uid: str = "") -> None:
     """A reason never to make this copy again, nor to reconcile it (SUPPRESS). A removal that went through outranks
-    one being sent, and nothing outranks a removal: "approving" never replaces "asked_off" or "household"."""
+    one being sent, and nothing outranks a removal: "approving" never replaces "asked_off" or "household". An
+    "approving" mark keeps the version its removal goes over (`sent_over`) and the copy's address (`uid`), so a lost
+    answer is settled by reading the copy back (settle_approving)."""
     assert why in SUPPRESS_WHY
     if why == "approving" and (suppressed(ledger, key) or {}).get("why") in ("asked_off", "household"):
         return
-    _set_meta(ledger, SUPPRESS + key, json.dumps({"why": why, "at": iso(ledger.now())}, sort_keys=True), db)
+    d = {"why": why, "at": iso(ledger.now())}
+    if why == "approving":
+        d.update({"from": sent_over or "", "uid": uid or ""})
+    _set_meta(ledger, SUPPRESS + key, json.dumps(d, sort_keys=True), db)
+    sync_life(ledger, key, db)
 
 
 def suppressed(ledger: Ledger, key: str) -> dict | None:
-    """Why this copy is never made again nor reconciled, or None. A record that can't be read counts (fail closed);
-    an "approving" mark older than APPROVING_FOR is a removal that never got as far as landing or failing, and lapses."""
+    """Why this copy is never made again nor reconciled, or None. A record that can't be read counts (fail closed).
+    Round 1 of PR 76: nothing lapses on time; an "approving" mark ends only when its removal is settled."""
     raw = ledger.get_meta(SUPPRESS + key)
     if raw is None:
         return None
@@ -472,12 +602,6 @@ def suppressed(ledger: Ledger, key: str) -> dict | None:
         why = None
     if why is None:
         return {"why": "unreadable"}
-    if why == "approving":
-        try:
-            if ledger.now() - datetime.fromisoformat(d["at"]) > APPROVING_FOR:
-                return None
-        except (ValueError, TypeError, KeyError):
-            pass
     return d
 
 
@@ -489,9 +613,52 @@ def unsuppress(ledger: Ledger, key: str, db=None, *, only: str = "") -> None:
         return
     if db is not None:
         db.execute("DELETE FROM meta WHERE key=?", (SUPPRESS + key,))
-        return
-    with ledger.tx() as d:
-        d.execute("DELETE FROM meta WHERE key=?", (SUPPRESS + key,))
+    else:
+        with ledger.tx() as d:
+            d.execute("DELETE FROM meta WHERE key=?", (SUPPRESS + key,))
+    sync_life(ledger, key, db)
+
+
+def settle_approving(ledger: Ledger, client, key: str, *, db_row=None) -> str:
+    """Round 1 of PR 76: an approved removal whose answer was lost (or that Harness was cut off from), settled by
+    reading the copy back at its address: "gone" (the removal landed: "asked_off" from now, and the row too);
+    "failed" (still there at exactly the version the removal went over: it never landed, so the mark goes and the copy
+    is as it was); "apart" (there, but at another version or holding anything else: someone's copy now, held apart
+    and never written to by itself); "unread" (the read can't say: the mark stays, and it is read again later).
+    "none" when there is no such mark."""
+    mark = suppressed(ledger, key)
+    if not mark or mark.get("why") != "approving":
+        return "none"
+    row = db_row or ledger.db.execute("SELECT * FROM family_copies WHERE key=?", (key,)).fetchone()
+    uid = str(mark.get("uid") or (row["uid"] if row is not None else "") or "")
+    if not uid or client is None:
+        return "unread"
+    try:
+        back, body = client.fetch(client.href_for(uid))
+    except Exception as e:                        # a look is a help, never a stop
+        log.warning("family copy: an approved removal couldn't be read back: %s", type(e).__name__)
+        return "unread"
+    if back.kind == "gone":
+        with ledger.tx() as db:
+            suppress(ledger, key, "asked_off", db)
+            db.execute("UPDATE family_copies SET state='asked_off', updated_at=? WHERE key=? AND state IN "
+                       "('live','hands_off')", (iso(ledger.now()), key))
+            sync_life(ledger, key, db)
+        decide(ledger, key, landed=True)
+        log.info("family copy: an approved removal whose answer was lost: read back gone, so it landed")
+        return "gone"
+    if back.kind != "ok" or not body:
+        return "unread"
+    if back.etag and back.etag == mark.get("from"):
+        unsuppress(ledger, key, only="approving")
+        decide(ledger, key, landed=False)
+        log.info("family copy: an approved removal whose answer was lost: still there at its version, so it failed")
+        return "failed"
+    unsuppress(ledger, key, only="approving")
+    settle(ledger, key, back.etag or "", False)
+    mark_hands_off(ledger, key, "changed")
+    log.info("family copy: an approved removal whose answer was lost: there at another version, held apart")
+    return "apart"
 
 
 def confirm_soon(ledger: Ledger, table: str, calendar) -> None:
@@ -753,6 +920,13 @@ class FamilyCopy:
                                         "Copies from Gmail: the Gmail event of {} kept moving, or couldn't be read "
                                         "again, each time I wrote its Family copy, so I stopped after "
                                         f"{RECONCILE_TRIES} tries; the next reads keep it in step as usual.")),
+                                    self._named_line(s, ABSENT_UNCERTAIN, (
+                                        "Copies from Gmail: the Family copy of {} is gone from Family, and I can't tell "
+                                        "whether someone took it off or a write of mine did, so I left it off rather "
+                                        "than make it twice.")),
+                                    self._named_line(s, MOVED_OFF_EVENT, (
+                                        "Copies from Gmail: the Gmail event of {} moved while its Family copy is off, "
+                                        "so Family doesn't show its new time.")),
                                     self._named_line(s, PURGED_EVENT, (
                                         "Copies from Gmail: Google no longer has the Gmail event of {} (it answers "
                                         "“not found”, which is what it says once a deleted event is purged), so I "
@@ -830,6 +1004,19 @@ class FamilyCopy:
             self._problem("Copies from Gmail: something went wrong on the last read, so Family may "
                           "be out of date.")
 
+    def _settle_approving(self, now: datetime) -> None:
+        """Round 1 of PR 76: an "approving" mark no card is settling (its removal cut off, or its answer lost) never
+        lapses: once SETTLE_APPROVING_AFTER has passed, the copy is read back and settled (settle_approving)."""
+        for r in self.ledger.db.execute("SELECT key, value FROM meta WHERE substr(key, 1, ?)=?",
+                                        (len(SUPPRESS), SUPPRESS)).fetchall():
+            try:
+                d = json.loads(r["value"])
+                if d.get("why") != "approving" or now - datetime.fromisoformat(d["at"]) < SETTLE_APPROVING_AFTER:
+                    continue
+            except (ValueError, TypeError, KeyError, AttributeError):
+                continue
+            settle_approving(self.ledger, self.client, r["key"][len(SUPPRESS):])
+
     def _gmail_feeds(self) -> list:
         return [res for res in self.calendar.snapshot.feeds.values() if res.window is not None
                 and res.window.calendar.casefold().endswith("@gmail.com")]
@@ -866,6 +1053,7 @@ class FamilyCopy:
             self._loud()
 
     def _sync_read(self, feed, family, now: datetime, until: datetime, name: str) -> None:
+        self._settle_approving(now)
         self._revive(family, now, until)
         self._tell_once(family)
         occ = feed.ahead.occurrences
@@ -984,6 +1172,7 @@ class FamilyCopy:
                 elif row["missing"]:
                     self._update(row, missing=0)
                 confirm(self.ledger, row["key"], item.etag)
+                seen_own(self.ledger, row["key"], item.etag)
                 if row["key"] in held:
                     self._unhold(row["key"])
                 continue
@@ -1014,6 +1203,8 @@ class FamilyCopy:
                     if tries >= MAX_FAILED_WRITES:
                         break
                 continue
+            if not row["hand"]:
+                seen_own(self.ledger, row["key"], item.etag)   # read as Harness's own: what an absence is judged by
             stale_times, stale_gone = held.get(row["key"], ((), False))
             if want is None:
                 if gmail_clean and not stale_gone:   # gone in a read from before his Undo: not gone
@@ -1104,7 +1295,11 @@ class FamilyCopy:
         if content_is(item.data, uid, *wrote):
             settle(self.ledger, key, item.etag, True)
             log.info("family copy: a %s copy's write undecided an hour, settled: landed", row["word"])
-            return self._as_held(row, wrote), False
+            held = self._as_held(row, wrote)
+            # Round 1 of PR 76: the destination settled, its source is checked against the revision the write was made
+            # from before anything queued is cleared: moved or cancelled since, it's queued for this read's work.
+            self._verify(held, Want(key, row["word"], wrote[0], wrote[1], wrote[2]), str(pending.get("src_rev") or ""))
+            return self.ledger.db.execute("SELECT * FROM family_copies WHERE key=?", (key,)).fetchone(), False
         if before is not None and item.etag and item.etag == pending.get("from") and content_is(item.data, uid, *before):
             decide(self.ledger, key, landed=False)
             log.info("family copy: a %s copy's write undecided an hour, settled: never landed", row["word"])
@@ -1160,16 +1355,42 @@ class FamilyCopy:
                 self._update(row, missing=row["missing"] + 1)
                 problem = ("Copies from Gmail: what Family listed doesn't match what's on it, so "
                            "I changed nothing. I'll try again.")
-            elif want is None and not row["hand"]:
+            elif row["hand"]:
+                if want is None:
+                    self._set(row, "cancelled")    # gone on both sides: nothing to learn
+                else:
+                    self._removed(row)
+            elif self._absence(row) != "household":
+                # Round 1 of PR 76: gone, but not last seen live as Harness's own, or a write of its own may explain it:
+                # uncertain, said once, never made again by itself, and followed again if it turns up as written.
+                self._absent_uncertain(row)
+            elif want is None:
                 # Gone from Family with no write of Harness's: someone took it off. Left alone and said once, and
                 # never made again by itself, even if its event comes back (round 5), and recorded so (round 4).
                 suppress(self.ledger, row["key"], "household")
                 self._leave(row, "gone")
-            elif want is None:
-                self._set(row, "cancelled")        # gone on both sides: nothing to learn
             else:
                 self._removed(row)
         return problem
+
+    def _absence(self, row) -> str:
+        """Round 1 of PR 76: "household" only when the copy was last seen live as Harness's own (seen_own) and no
+        record of Harness's own explains its going: no write of its own undecided (or a record that can't be read),
+        and no removal he approved being sent. Anything else is "uncertain"."""
+        key = row["key"]
+        if row["state"] != "live" or not version(self.ledger, key).get("seen_own"):
+            return "uncertain"
+        if pending_state(self.ledger, key)[0] != "none":
+            return "uncertain"
+        if (suppressed(self.ledger, key) or {}).get("why") in ("approving", "unreadable"):
+            return "uncertain"
+        return "household"
+
+    def _absent_uncertain(self, row) -> None:
+        self._set(row, "uncertain")
+        self._event_for(ABSENT_UNCERTAIN, row)
+        log.warning("family copy: a %s copy is gone from Family and nothing says who took it off: uncertain",
+                    row["word"])
 
     def _evidence(self, row) -> str:
         """Why a copy's Gmail event is out of the feed (round 3 of the second review): "deleted" only on affirmative
@@ -1189,13 +1410,28 @@ class FamilyCopy:
         if kind == "deleted":
             return "deleted"
         if kind == "missing":
-            return "purged"
+            return self._purge_check(row)
         if kind != "ok":
             return "unknown"
         occ = self._source_occurrence(row, e)
         if occ is None:
             return "unknown"
         return "behind" if word_for(occ) is not None or row["word"] == TRIP else "elsewhere"
+
+    def _purge_check(self, row) -> str:
+        """Round 1 of PR 76: a 404 for the copy's event is "purged" only once a lookup by its iCalUID across his
+        calendars (google_cal.purge_check) says no calendar he shares has it and his own answers as readable. Lost
+        access, a wrong scope, an answer short of whole, or the event found elsewhere: "unknown", never purged."""
+        check = getattr(self.google, "purge_check", None)
+        ident = source_of(self.ledger, row["key"])
+        if check is None or ident is None:
+            return "unknown"
+        try:
+            got = check((self.address_fn() if self.address_fn else "") or "", ident[0], ident[1])
+        except Exception as x:                    # a look is a help, never a stop
+            log.warning("family copy: its Gmail event couldn't be looked up by its iCalUID: %s", type(x).__name__)
+            return "unknown"
+        return "purged" if got == "purged" else "unknown"
 
     def _purged(self, row) -> None:
         """A copy left because Google no longer has its event: said once, with one card for his tap (purged_due)."""
@@ -1275,6 +1511,10 @@ class FamilyCopy:
         suppress(self.ledger, row["key"], "household")
         self._set(row, "removed")
         self._log("family_copy_removed", row["key"])
+        # Round 1 of PR 76: one card asks whether to put it back or leave it off, so a later change to its Gmail
+        # event isn't lost without a word (household_cards).
+        if self.ledger.get_meta(HOUSEHOLD + row["key"]) is None:
+            _set_meta(self.ledger, HOUSEHOLD + row["key"], "due")
 
     def _move(self, row, item, want: Want) -> str:
         if row["hand"]:
@@ -1287,8 +1527,8 @@ class FamilyCopy:
                 return self._write_problem(out)
             self.deleted.add(item.href)
             uid = _uid(row["key"])
-            verdict, out = self._create(row["key"], uid, want)
-            if verdict == "theirs":
+            verdict, out = self._create(row["key"], uid, want, takeover=True)
+            if verdict in ("theirs", "refused"):
                 self._leave(row, "changed")    # something at its address isn't Harness's: never written over
                 return ""
             if verdict == "uncertain":
@@ -1324,7 +1564,7 @@ class FamilyCopy:
             return ""
         if self._looks(row, want):
             queue(self.ledger, row["key"], "check", rev)   # saved before the write: checked after it, even cut off
-        verdict, out = self._guarded(row, etag, data, want, before)
+        verdict, out = self._guarded(row, etag, data, want, before, rev)
         if verdict == "ok":
             self._moved(row, uid, want)
             self._verify(row, want, rev)
@@ -1425,7 +1665,7 @@ class FamilyCopy:
         self._write_ours(row, item.etag, item.data, target, before=base)
         return True
 
-    def _guarded(self, row, etag: str, data: str, want: Want, before: tuple) -> tuple[str, caldav.Outcome]:
+    def _guarded(self, row, etag: str, data: str, want: Want, before: tuple, rev: str = "") -> tuple[str, caldav.Outcome]:
         """The one guarded change of a Harness copy (round 5): sent only with If-Match on the version that passed the
         ownership check, after its record (that version, the body it goes over, the body it sends) is saved. On a
         412 or a lost answer the copy is read again by its address and the allowlist run again (_judge_again):
@@ -1440,10 +1680,11 @@ class FamilyCopy:
         while True:
             body = caldav.build_copy_ics(uid, want.title, want.start, want.end, self.ledger.now())
             note_write(self.ledger, key, etag, landed=False, wrote=(want.title, want.start, want.end),
-                       before=before, prior_body=data, intended=body, op="put")
+                       before=before, prior_body=data, intended=body, op="put", src_rev=rev)
             out = self.client.copy_write(uid, body, etag)
             if out.kind == "ok":
                 note_write(self.ledger, key, etag, out.etag or "", landed=True)
+                seen_own(self.ledger, key, out.etag or "")
                 return "ok", out
             if out.kind not in ("changed", "unknown"):
                 return "failed", out
@@ -1491,11 +1732,13 @@ class FamilyCopy:
                 return "conflicts", out
             etag, body = back.etag, now_body
 
-    def _create(self, key: str, uid: str, want: Want) -> tuple[str, caldav.Outcome]:
+    def _create(self, key: str, uid: str, want: Want, *, takeover: bool = False,
+                rev: str = "") -> tuple[str, caldav.Outcome]:
         """A new copy, through the one guarded write: If-None-Match: *, so it never lands over anything, its record
         saved first. A refusal (something is at its address) or a lost answer is read again: exactly what was
         written is Harness's own (a lost answer's write found); anything else there is someone's, never written
-        over. Returns (ok | theirs | uncertain | failed, the answer).
+        over. Returns (ok | theirs | uncertain | failed | refused, the answer); "refused": nothing was sent, since the
+        copy's lifecycle isn't "never" (round 1 of PR 76). `takeover`: his own copy just taken off to be replaced.
 
         Round 3 of the second review: a create whose answer was lost, found absent when read again, is "uncertain":
         recorded, left absent and never sent again by itself (it may still turn up). Only a create known to have
@@ -1504,11 +1747,20 @@ class FamilyCopy:
         read (_settle_create) before anything is sent."""
         fields = (want.title, want.start, want.end)
         body = caldav.build_copy_ics(uid, *fields, self.ledger.now())
-        note_write(self.ledger, key, "", landed=False, wrote=fields, prior_body="", intended=body, op="create",
-                   uid=uid)
-        out = self.client.copy_write(uid, body, None)
+        with _CREATING:
+            # Round 1 of PR 76: the copy's lifecycle, read under the same lock as the create's pending record and its
+            # send: anything but "never" (live, held apart, asked off, someone's removal, uncertain) refuses the
+            # create, whatever the row's address says.
+            was = life(self.ledger, key)
+            if was != "never" and not takeover:
+                log.info("family copy: a %s copy's create refused: its lifecycle is %s", want.word, was)
+                return "refused", caldav.Outcome("failed")
+            note_write(self.ledger, key, "", landed=False, wrote=fields, prior_body="", intended=body, op="create",
+                       uid=uid, src_rev=rev)
+            out = self.client.copy_write(uid, body, None)
         if out.kind == "ok":
             note_write(self.ledger, key, "", out.etag or "", landed=True)
+            seen_own(self.ledger, key, out.etag or "")
             return "ok", out
         if out.kind not in ("exists", "unknown"):
             decide(self.ledger, key, landed=False)       # refused outright: nothing was made
@@ -1690,14 +1942,15 @@ class FamilyCopy:
         free = [i for i in family if caldav.href_path(i.href) not in claimed
                 and i.occ.uid not in claimed and i.href not in self.deleted]
         for key, want in sorted(wants.items(), key=lambda kv: _text(kv[1].start)):
-            row = self.ledger.db.execute("SELECT state, start FROM family_copies WHERE key=?",
+            row = self.ledger.db.execute("SELECT state, start, word FROM family_copies WHERE key=?",
                                          (key,)).fetchone()
+            if suppressed(self.ledger, key) is not None:
+                self._moved_while_off(key, want, row)
+                continue                       # he approved its removal, or someone took it off: never made again
             again = row is not None and row["state"] == "done" and row["start"] != _text(want.start)
             if want.word in stopped or want.quiet or (
                     row is not None and not again and row["state"] not in ("cancelled", "lost")):
                 continue
-            if suppressed(self.ledger, key) is not None:
-                continue                       # he approved its removal, or someone took it off: never made again
             match = match_on_family(want, sources.get(key, ""), free, name)
             if match is not None:
                 if _takeable(match.occ):
@@ -1717,6 +1970,7 @@ class FamilyCopy:
                 return CAPPED
             # A finished copy is still on Family, so its event needs a new one.
             uid = _uid(f"{key}:{_text(want.start)}") if again else _uid(key)
+            rev = ""
             if (cut := self._pending_create(key)) is not None:
                 # A create of it never decided (Harness stopped before its answer, or the read again failed): read at
                 # its address first, never sent again blind (round 3 of the second review).
@@ -1730,9 +1984,18 @@ class FamilyCopy:
             else:
                 if key in getattr(self, "_occ_by_key", {}):
                     remember_source(self.ledger, key, self._occ_by_key[key])   # so the write can be checked after
+                rev = ""
                 if self._looks_key(key, want):
-                    queue(self.ledger, key, "check")       # saved before the create: checked after it, even cut off
-                verdict, out = self._create(key, uid, want)
+                    # Round 1 of PR 76: the event read again by its id first, so the create is made from its newest
+                    # times and its revision is kept in the create's pending record.
+                    now_want, problem, rev = self._gmail_now({"key": key, "word": want.word}, want)
+                    if now_want is None:
+                        if problem:
+                            return problem
+                        continue                           # Google says it's gone: nothing to make
+                    want = now_want
+                    queue(self.ledger, key, "check", rev)  # saved before the create: checked after it, even cut off
+                verdict, out = self._create(key, uid, want, rev=rev)
             if verdict == "uncertain":
                 self._uncertain(key, want, uid)
                 unqueue(self.ledger, key)
@@ -1741,6 +2004,8 @@ class FamilyCopy:
                 return self._write_problem(caldav.Outcome("unknown"))
             if verdict != "ok":
                 unqueue(self.ledger, key)
+            if verdict == "refused":
+                continue                       # its lifecycle says it was made before: never made twice
             if verdict == "theirs":
                 # Something is at the copy's own address that isn't Harness's copy as written: someone's.
                 self._insert(key, want, uid, "", hand=0)
@@ -1754,8 +2019,79 @@ class FamilyCopy:
             self._log("family_copy_added", key)
             self.writes += 1
             self._verify(self.ledger.db.execute("SELECT * FROM family_copies WHERE key=?", (key,)).fetchone(),
-                         want, "")
+                         want, rev if cut is None else str(cut.get("src_rev") or ""))
         return ""
+
+    def _moved_while_off(self, key: str, want: Want, row) -> None:
+        """Round 1 of PR 76: a copy kept off (his approved removal, or someone's) whose Gmail event moved since: said
+        once per new time, so Family showing nothing for it isn't silent."""
+        if row is None or row["start"] == _text(want.start) or self.ledger.get_meta(MOVED_OFF + key) == _text(
+                want.start):
+            return
+        with self.ledger.tx() as db:
+            self.ledger.set_meta(MOVED_OFF + key, _text(want.start), db)
+            self.ledger.event(MOVED_OFF_EVENT, {"key": key, "word": row["word"] or want.word,
+                                                "start": _text(want.start)}, db=db)
+
+    # -- the household card (round 1 of PR 76) ----------------------------------------------------
+    def household_due(self) -> list[str]:
+        return [r["key"][len(HOUSEHOLD):] for r in self.ledger.db.execute(
+            "SELECT key FROM meta WHERE substr(key, 1, ?)=? AND value='due'", (len(HOUSEHOLD), HOUSEHOLD)).fetchall()]
+
+    def household_cards(self, chat_id: int | None) -> int:
+        """With the digest: one card for each copy someone took off Family, with Put it back and Leave it off. Fixed
+        words only: the copy's own title (Harness's) and its day."""
+        if chat_id is None:
+            return 0
+        from . import choices, render         # here: the copy's own tests don't need the card modules
+        sent = 0
+        for key in self.household_due():
+            row = self.ledger.db.execute("SELECT * FROM family_copies WHERE key=?", (key,)).fetchone()
+            if row is None or row["hand"] or row["state"] != "removed":
+                _set_meta(self.ledger, HOUSEHOLD + key, "off")
+                continue
+            day = _first_day(self._when(row["start"]), ZoneInfo(self.tz))
+            text = (f"Someone took the Family copy \u201c{render.escape(row['title'])}\u201d on {day:%a %b} {day.day} "
+                    "off Family. I won't make it again by itself, so later changes to its Gmail event won't show on "
+                    "Family. Put it back, or leave it off?")
+            with self.ledger.tx() as db:
+                buttons, binds = [], []
+                for label, kind in (("Put it back", "family_copy_back"), ("Leave it off", "family_copy_off")):
+                    nonce = choices.mint(self.ledger, kind=kind, target=key, chat_id=chat_id, ttl_s=7 * 24 * 3600,
+                                         db=db)
+                    buttons.append((label, choices.callback_data(nonce)))
+                    binds.append({"type": "choice", "nonce": nonce})
+                self.ledger.set_meta(HOUSEHOLD + key, "carded", db)
+                self.ledger.enqueue(chat_id=chat_id, kind="reply", text=render.fit(text), db=db, buttons=[buttons],
+                                    binds=binds)
+                self.ledger.event(HOUSEHOLD_EVENT, {"key": key, "word": row["word"], "start": row["start"]}, db=db)
+            sent += 1
+        return sent
+
+    def on_choice(self, kind: str, target: str) -> str:
+        """His tap on a household card. Put it back: the copy is made again at the next read, by the usual guarded
+        create (its lifecycle back to "never"); Leave it off: nothing more."""
+        key = target or ""
+        if self.ledger.get_meta(HOUSEHOLD + key) != "carded":
+            return "Already settled. Nothing changed."
+        row = self.ledger.db.execute("SELECT * FROM family_copies WHERE key=?", (key,)).fetchone()
+        if kind == "family_copy_off" or row is None:
+            _set_meta(self.ledger, HOUSEHOLD + key, "off")
+            return "Leaving it off. I won't make that Family copy again by itself."
+        if row["state"] != "removed" or (suppressed(self.ledger, key) or {}).get("why") != "household":
+            _set_meta(self.ledger, HOUSEHOLD + key, "off")
+            return "That Family copy has changed since the card, so nothing changed."
+        with self.ledger.tx() as db:
+            self.ledger.set_meta(HOUSEHOLD + key, "back", db)
+            db.execute("DELETE FROM meta WHERE key=?", (SUPPRESS + key,))
+            db.execute("UPDATE family_copies SET state='cancelled', updated_at=? WHERE key=?",
+                       (iso(self.ledger.now()), key))
+            sync_life(self.ledger, key, db)
+            self.ledger.event("family_copy_put_back", {"key": key}, db=db)
+        read_soon = getattr(self.calendar, "read_soon", None)
+        if read_soon is not None:
+            read_soon(CONFIRM_AFTER)
+        return "Putting that Family copy back at the next read, at its Gmail event's time then."
 
     def _write_problem(self, out: caldav.Outcome) -> str:
         log.warning("family copy: a write answered %s (%s)", out.kind, out.status)
@@ -1777,6 +2113,7 @@ class FamilyCopy:
                 (key, uid, href, hand, seen, want.word, want.title, _text(want.start),
                  _text(want.end),
                  now, now))
+            sync_life(self.ledger, key, db)
 
     def _set(self, row, state: str) -> None:
         self._update(row, state=state)
@@ -1873,7 +2210,8 @@ class FamilyCopy:
                     # Last seen as Harness's own and gone now: someone took it off. Said once, never made again
                     # by itself, and not waited on (round 5).
                     gone.add(row["key"])
-                    suppress(self.ledger, row["key"], "household")
+                    if self._absence(row) == "household":       # round 1 of PR 76: only when nothing else explains it
+                        suppress(self.ledger, row["key"], "household")
                     self._note(row, "gone")
                     continue
                 unseen = unseen or self._moment(start) < until
@@ -1914,6 +2252,8 @@ class FamilyCopy:
         with self.ledger.tx() as db:
             db.execute(f"UPDATE family_copies SET {cols}, updated_at=? WHERE key=?",
                        (*fields.values(), iso(self.ledger.now()), row["key"]))
+            if "state" in fields or "hand" in fields:
+                sync_life(self.ledger, row["key"], db)
 
     def _log(self, kind: str, key: str) -> None:
         with self.ledger.tx() as db:

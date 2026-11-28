@@ -218,6 +218,7 @@ class Controller:
                                              meaning_live=self.meaning_live)
         self.callbacks.migration_fn = self._migration_choice
         self.callbacks.reconfirm_fn = self._reconfirm_tap      # fifteenth round
+        self.callbacks.family_copy = self.family_copy          # the household card's taps (PR 76)
 
     def _still_his(self, p) -> tuple[str, str]:
         """At the moment a change goes through with no tap (calendar_change._execute): ("", the
@@ -3738,6 +3739,11 @@ class Controller:
                     self.family_gmail.send_drive_receipts()   # his own appointments' drives, with Undo
                 if self.family_copy is not None and self.calendar_change is not None:
                     self._purged_copy_cards()                  # the digest's take-it-off cards, his tap
+                if self.family_copy is not None:
+                    try:                                       # put back or leave off, his tap (PR 76)
+                        self.family_copy.household_cards(self.config.owner_user_id)
+                    except Exception as e:                     # noqa: BLE001: a card never stops the digest
+                        log.warning("a household copy card failed: %s", type(e).__name__)
 
     def _purged_copy_cards(self) -> int:
         """With the morning digest: one take-it-off card for each Family copy left because Google no longer has its

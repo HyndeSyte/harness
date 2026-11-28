@@ -15,6 +15,12 @@ written and, for each step, whether it read as the App's own and if not which li
 Those files hold the copy's address, its fixed title, its times and iCloud's own lines, nothing of his; read them
 before copying them into tests/fixtures/family_copy_icloud/ in a build, where the tests judge them like the
 modelled shapes. Prints one line per step and exits 0 only when every step read as the App's own.
+
+Round 1 of PR 76: the same run probes what the guarded writes rest on, against the real calendar, each its own step
+and kept under "probes" in summary.json: an untouched copy read twice keeps its ETag ("etag stable"); the copy is
+listed by the same window read the sync uses, at the version its own read gives ("listed"); a second create at its
+address with If-None-Match: * is refused and changes nothing ("if-none-match"); a write with If-Match on the version
+from before the move is refused and changes nothing ("if-match").
 """
 from __future__ import annotations
 
@@ -29,6 +35,8 @@ from zoneinfo import ZoneInfo
 from . import caldav
 
 TITLE = "Harness check - Copy"
+STEPS = ("create", "created read back", "etag stable", "listed", "if-none-match", "move", "moved read back",
+         "if-match", "delete", "deleted read back")
 
 
 def run(client, out_dir: str, now: datetime, tz: str) -> dict:
@@ -40,8 +48,9 @@ def run(client, out_dir: str, now: datetime, tz: str) -> dict:
     uid = "hx-firstday-" + secrets.token_hex(8)
     href = client.href_for(uid)
     steps: list[dict] = []
+    probes: dict = {}
     summary = {"uid": uid, "title": TITLE, "tz": tz, "created": {"start": start.isoformat(), "end": end.isoformat()},
-               "moved": {"start": later.isoformat(), "end": later_end.isoformat()}, "steps": steps}
+               "moved": {"start": later.isoformat(), "end": later_end.isoformat()}, "steps": steps, "probes": probes}
     os.makedirs(out_dir, exist_ok=True)
 
     def step(name: str, ok: bool, **more) -> bool:
@@ -63,22 +72,47 @@ def run(client, out_dir: str, now: datetime, tz: str) -> dict:
         step(name, not differs, differs=differs)
         return not differs, back.etag or ""
 
+    def untouched(name: str, etag: str, answer: str, expect: str) -> bool:
+        """A guarded write that must be refused (`expect`) and leave the copy at exactly `etag`."""
+        back, _ = client.fetch(href)
+        probes[name] = {"answer": answer, "expected": expect, "etag_after_same": back.kind == "ok" and
+                        bool(etag) and back.etag == etag}
+        return step(name, answer == expect and probes[name]["etag_after_same"], answer=answer)
+
+    def stable_and_listed(etag: str) -> bool:
+        back, body = client.fetch(href)
+        probes["etag stable"] = {"same": back.kind == "ok" and back.etag == etag}
+        ok = step("etag stable", probes["etag stable"]["same"], answer=back.kind)
+        read = client.items_between(start - timedelta(hours=2), end + timedelta(hours=2), tz)
+        item = next((i for i in (read.items if read is not None else []) if i.occ.uid == uid), None)
+        probes["listed"] = {"read": read is not None, "listed": item is not None,
+                            "etag_same": item is not None and item.etag == etag,
+                            "unreadable": read.unreadable if read is not None else None}
+        return step("listed", item is not None and item.etag == etag, answer="" if read is not None else "unread") \
+            and ok
+
     try:
         out = client.copy_write(uid, caldav.build_copy_ics(uid, TITLE, start, end, now), None)
         if step("create", out.kind == "ok", answer=out.kind):
             ok, etag = read_as("created read back", (TITLE, start, end))
             if ok and etag:
+                stable_and_listed(etag)
+                again = client.copy_write(uid, caldav.build_copy_ics(uid, TITLE, later, later_end, now), None)
+                untouched("if-none-match", etag, again.kind, "exists")
+                first = etag
                 out = client.copy_write(uid, caldav.build_copy_ics(uid, TITLE, later, later_end, now), etag)
                 if step("move", out.kind == "ok", answer=out.kind):
                     ok, etag = read_as("moved read back", (TITLE, later, later_end))
                     if etag:
+                        stale = client.copy_write(uid, caldav.build_copy_ics(uid, TITLE, start, end, now), first)
+                        untouched("if-match", etag, stale.kind, "changed")
                         out = client.copy_delete(uid, etag)
                         if step("delete", out.kind in ("ok", "gone"), answer=out.kind):
                             back, _ = client.fetch(href)
                             step("deleted read back", back.kind == "gone", answer=back.kind)
     finally:
         _clean(client, href, uid, steps)
-        summary["all_ok"] = bool(steps) and all(s["ok"] for s in steps) and len(steps) == 6
+        summary["all_ok"] = bool(steps) and all(s["ok"] for s in steps) and tuple(s["step"] for s in steps) == STEPS
         with open(os.path.join(out_dir, "summary.json"), "w", encoding="utf-8") as f:
             json.dump(summary, f, indent=1, sort_keys=True)
     return summary
