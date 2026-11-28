@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.24.5
+## 0.24.6
 
 - **Your calendar digest reads like the Today part of Cain's morning message**: one line per event with its start time in bold, and the all-day items on one small line.
 - **Each event is listed as its calendar has it, never joined with another.** The copy Harness keeps on Family of one of your events is marked "(Family copy)" on its own line, and never counts as clashing with your event.
@@ -10,6 +10,12 @@
 - An event that started yesterday and runs into today is listed, marked "since yesterday".
 - A very long day comes in parts marked "1 of 2" and "2 of 2", the first ending "continued below". A part that doesn't go through is tried again, and Cain is told which one.
 - No status line, counts, drive dry run or lists of other days on your digest any more. Cain still gets all of that.
+
+## 0.24.5
+
+- **School runs go on your Gmail only for this week and next.** Both runs go on every school day from this Monday through next Sunday, and each new week's runs are added as it comes.
+- **Runs already on your Gmail further out stay exactly as they are.** Harness doesn't move or remove them; the status page says how many there are, and Cain can take them off for you.
+- **School runs no longer get an *Added* card**, since Cain asks you about them each week. Your other blocks still get theirs.
 
 ## 0.24.4
 

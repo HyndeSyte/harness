@@ -1,4 +1,4 @@
-"""His calendar digest (0.24.5). Nov 27, 7:47 AM, about the digest that went out on its own at 7:40:
+"""His calendar digest (0.24.6). Nov 27, 7:47 AM, about the digest that went out on its own at 7:40:
 "This digest is not digestible." It now has the shape of the Today section of Cain's morning message,
 which he reads every day; the full digest is Cain's alone."""
 import re

@@ -635,7 +635,7 @@ class MeaningLive:
         return line
 
     def need_you(self) -> list[str]:
-        """0.24.5, third round: the automatic blocks that need his action, for one line of his own
+        """0.24.6, third round: the automatic blocks that need his action, for one line of his own
         digest: written to Gmail but not found as written by a read since (their card asks him to
         check). Each by its title and day; titles come from Family, so the digest escapes them."""
         zone = ZoneInfo(self.tz)
