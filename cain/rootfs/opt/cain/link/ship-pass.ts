@@ -408,6 +408,9 @@ export async function shipPass(d: PassDeps, body: any, depth = 0): Promise<PassA
 }
 
 export interface RegisterDeps {
+  // Cain 0.19.4: the Apps the keeper is asked to watch; main.ts passes none (Cain's own installs go through
+  // Home Assistant's update with its backup, by the Ship job), and WATCHED stays the default for tests
+  watched?: ReadonlySet<string>;
   api: MergeDeps["api"];
   post: (body: unknown) => Promise<{ status: number; body: any } | null>;   // POST /attempt on the keeper, Cain's token
   get?: (path: string) => Promise<{ status: number; body: any } | null>;    // (0.1.5) GET /attempt/<id>
@@ -442,7 +445,7 @@ export async function registerInstalls(d: RegisterDeps, token: string, c: Claim)
   if (!/^[0-9a-f]{40}$/.test(base)) { say(`pull request ${c.pr}'s base couldn't be read, so nothing was registered`); return { ok: false, said }; }
   const bumps = await bumpsAt(d, c.repo, base, c.head);
   if (!bumps) { say("what the tap installs couldn't be read, so nothing was registered"); return { ok: false, said }; }
-  const watched = bumps.filter((b) => APP_SLUGS[b.app] && WATCHED.has(APP_SLUGS[b.app]));
+  const watched = bumps.filter((b) => APP_SLUGS[b.app] && (d.watched ?? WATCHED).has(APP_SLUGS[b.app]));
   d.note?.({ apps: watched.length });
   if (!watched.length) return { ok: true, accepted, said };
   const fpFile = await fileAt(d, c.repo, FINGERPRINT_FILE, c.head);

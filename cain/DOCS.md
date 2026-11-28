@@ -640,6 +640,10 @@ bad one back from the backup taken just before it. Cain's part:
 - The two options: `keeper_url` (filled in) and `keeper_token`, the same token as the Keeper's
   `tokens` entry for Cain. Empty: no verdicts, and the rollback never reads as armed.
 
+### Since 0.19.4: Cain's own installs don't go through the keeper
+
+Cain's backup is cold, so the keeper's backup of him stopped and started him in the middle of his own install, and the restarted link called the install off (Nov 27). Since 0.19.4 the link asks the keeper about no App: a Ship tap for Cain lands, and the Ship job installs him through Home Assistant's update with a backup taken first, like every other App. The keeper no longer rolls back a bad Cain update by itself; the backup Home Assistant takes before the install can be restored by hand.
+
 ## What 0.15.0 does: Cain stays on Discord
 
 On Nov 20 two drills found gaps: when the Discord plugin's server stopped, nothing started it again,

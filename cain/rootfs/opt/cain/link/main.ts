@@ -437,6 +437,10 @@ const loopback = (ip: string) => ip === "127.0.0.1" || ip === "::1" || ip === ":
 const SHIP_PASSES = process.env.CAIN_SHIP_PASSES ?? `${TRUST_DIR}/ship-passes.json`;
 const ACCEPT_WAIT_MS = acceptWaitMs(process.env.KEEPER_ACCEPT_MIN);   // Keeper 0.1.15 item 6
 const keeperPost = (path: string, body: unknown) => KEEPER_TOKEN ? keeperCall(KEEPER_BASE, KEEPER_TOKEN, path, body) : Promise.resolve(null);
+// Cain 0.19.4: the keeper watches no install of Cain. Its backup of Cain is cold, so it restarted the link that waited
+// for it and every Cain install through the keeper failed (Nov 27). The Ship job installs through Home Assistant's
+// update with its backup, as for every other App.
+const KEEPER_WATCHES: ReadonlySet<string> = new Set<string>();
 const shipPassDeps: PassDeps = {
   pub: shipPub,
   now: Date.now,
@@ -446,7 +450,7 @@ const shipPassDeps: PassDeps = {
   // refused (ATTEMPT_WAIT_MS per App); the pass stays "pending" meanwhile (ship-pass.ts).
   register: (tok, claim, done, note) => {
     const pub = shipPub();
-    void registerInstalls({ api: githubApi, log: (l) => console.log(`[cain] link: ${l}`), note, enrollment, linkFp: pub ? keyFingerprint(pub) : null,
+    void registerInstalls({ api: githubApi, watched: KEEPER_WATCHES, log: (l) => console.log(`[cain] link: ${l}`), note, enrollment, linkFp: pub ? keyFingerprint(pub) : null,
       post: (body) => keeperPost("/attempt", body), drill, markPost: (attempt, body) => keeperPost(`/attempt/${attempt}/drill-mark`, body), waitMs: ACCEPT_WAIT_MS,
       noSpace: (pr, head, app, version) => { void link.spaceCard(pr, head, app, version).catch((e) => console.log(`[cain] link: couldn't post the free-space card: ${String(e).slice(0, 80)}`)); },
       get: (path) => KEEPER_TOKEN ? keeperCall(KEEPER_BASE, KEEPER_TOKEN, path) : Promise.resolve(null) }, tok, claim)
