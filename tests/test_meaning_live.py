@@ -1033,6 +1033,11 @@ def receipts(rig):
     return rig.ledger.db.execute("SELECT * FROM meaning_receipts").fetchall()
 
 
+def moved_on_gmail(rig, uid, start, end):
+    """The move landed on Gmail too: the card reads the block by its id just before it goes."""
+    rig.google.hand_edit(uid, start={"dateTime": start.isoformat()}, end={"dateTime": end.isoformat()})
+
+
 def test_a_block_moved_before_a_read_found_it_is_told_where_it_is(drives):
     """Written, then moved by us (a move whose answer came late), then found: one Added receipt,
     at the new time, never a false "not confirmed"."""
@@ -1045,6 +1050,7 @@ def test_a_block_moved_before_a_read_found_it_is_told_where_it_is(drives):
     later = when(drives, days=4, hour=13)
     drives.gm._moved(row, Want(row["key"], row["title"], later, later + timedelta(hours=1),
                                place=CLINIC, state="confirmed"))
+    moved_on_gmail(drives, row["event_id"], later, later + timedelta(hours=1))
     block = google_cal.Block(row["event_id"], '"9"', row["title"], later, later + timedelta(hours=1), True, CLINIC)
     drives.gm._read_back({row["event_id"]: block}, drives.clock(), later + timedelta(days=30))
     [r] = receipts(drives)
@@ -1101,6 +1107,7 @@ def test_a_block_not_confirmed_then_moved_is_read_again_where_it_is(drives):
     row, later = not_confirmed_then_moved(drives, sent=False)
     [r] = receipts(drives)
     assert r["state"] == "written" and r["reads"] == 0
+    moved_on_gmail(drives, row["event_id"], later, later + timedelta(hours=1))
     block = google_cal.Block(row["event_id"], '"9"', row["title"], later, later + timedelta(hours=1), True, CLINIC)
     drives.gm._read_back({row["event_id"]: block}, drives.clock(), later + timedelta(days=30))
     [r] = receipts(drives)

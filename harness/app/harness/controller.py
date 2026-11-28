@@ -3730,6 +3730,8 @@ class Controller:
                     except Exception as e:             # never at the cost of the receipts
                         log.warning("input watch: after the digest: %s", type(e).__name__)
                 if self.meaning_live:
+                    if self.family_gmail is not None:   # the fresh read's sync, cleanup first, then cards
+                        self.family_gmail.run(paused=paused)
                     self.meaning_live.send_receipts()  # each new block's card, with Undo
                 if self.family_gmail is not None:
                     self.family_gmail.send_drive_receipts()   # his own appointments' drives, with Undo

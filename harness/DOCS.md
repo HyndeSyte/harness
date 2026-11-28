@@ -1423,13 +1423,22 @@ how many blocks are on Gmail.
 - **Which school runs get a block ahead (`school_runs_ahead`):** you decide school runs week by week,
   so Harness blocks none ahead of time except what this setting names. It starts as `Friday pickup`
   (your rule of Nov 28: Friday pickups this term, while you teach the Friday elective). Put the term's
-  last day on it, like `Friday pickup until 2026-12-18`, and Friday pickups stop after that day. Empty
-  it and no school run is blocked at all. Several go with `;`, like `Friday pickup; Monday drop-off`.
-  A setting Harness can't read blocks nothing, and its status page says so.
+  last day on it, like `Friday pickup until 2026-12-18`, and Friday pickups stop after that day (the
+  day itself still counts). Empty it and no school run is blocked at all. Several go with `;`, like
+  `Friday pickup; Monday drop-off`. The grammar, any case: each part is a day, a run, and optionally
+  `until` and a date. A day is `Fri`, `Friday` or `Fridays` (any weekday the same way); a run is
+  `pickup`, `pick-up` or `pick up`, or `drop-off`, `dropoff` or `drop off`; the date is `YYYY-MM-DD`
+  and must be a real date. If any part can't be read, the whole setting can't be read: then no school
+  run is blocked ahead and nothing is taken off, and the status page and the digest say so. With no
+  options file at all, it is `Friday pickup`.
 - **School runs made ahead before:** the drop-off and pickup blocks Harness made earlier that the
-  setting doesn't allow come off your Gmail on their own, with no card each. Only its own blocks, and
-  only ones nobody changed: one you moved or edited stays, as yours. The next digest has one line with
-  how many came off and how many were left alone.
+  setting doesn't allow come off your Gmail on their own, with no card each, however far ahead. Never
+  one in progress or starting within the hour. Each is read again just before, and comes off only if
+  it is still exactly as Harness wrote it (title, times, place, no note, no guests, no reminders or
+  colour of its own, private, no repeat): one you changed in any way stays, as yours. If Gmail doesn't
+  answer, it is tried again at the next read, three times at most, then left. The cleanup uses at most
+  50 of the day's 100 writes. The next digest has one line with how many came off, and names each one
+  left alone by its day and time, like "Tue Dec 1 3:00 pickup, changed on Gmail".
   A real event of yours during the trip to school (the first 15 minutes of a block) removes that block, and it comes back if the event goes. A "Busy"
   hold, or an all-day event other than a stay, doesn't count. Enter the school's street address in `family_school_address`, and an event within three hours of a run counts too if you can't drive between it and the school in time. An event with no street address is taken as nearby, and the digest says so. If a drive time can't be looked up, the run stays and the digest says so. If your Gmail calendar can't be read,
   school runs don't change and the digest says so. If one event on it can't be read, blocks already
@@ -1450,7 +1459,8 @@ how many blocks are on Gmail.
   Each new block gets a card with Not mine, Wrong time and Not this time, once a later read of
   Gmail finds the block as written; if three reads don't, the card says it was written but not
   confirmed, with the same buttons. A card only ever comes for a block written in the last day that is
-  still on Gmail as written: never for one made days before, or one Harness can't find any more. More
+  still on Gmail as written, read again by its id just before the card, after that read's cleanup, and
+  still allowed by `school_runs_ahead`: never for one made days before, or one Harness can't find any more. More
   than five in one morning are named in the digest, not carded on a later day. Turn it off to go straight back to the title rules. All the
   limits and safety above still apply.
 - **Drive blocks (live):** an event you go to yourself, at a street address, gets its street address

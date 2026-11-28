@@ -320,6 +320,46 @@ def _ours(event: dict) -> bool:
     return bool(_ID_RE.fullmatch(str(event.get("id", "")))) and private.get("harness") == MARK["harness"]
 
 
+def as_written(event: dict, title: str, start: datetime, end: datetime, place: str = "") -> bool:
+    """One event read by its id is still exactly the block this code wrote (_body): its mark, of a
+    Family block's kind, not cancelled, and title, start, end (timed, never all-day), place, no note,
+    no guests, no reminders of its own, no colour, private, shown as written, and no repeat. Times
+    compare as instants and words trimmed, so only a real difference counts, never how it's written."""
+    if not (isinstance(event, dict) and _ours(event) and _kind(event) == ""
+            and event.get("status") != "cancelled"):
+        return False
+    try:
+        first, last = event.get("start") or {}, event.get("end") or {}
+        if "dateTime" not in first or "dateTime" not in last or first.get("date") or last.get("date"):
+            return False                       # made all-day: his now
+        if _when(first) != start or _when(last) != end:
+            return False
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+    reminders = event.get("reminders")
+    if not isinstance(reminders, dict) or reminders.get("useDefault") is not False or reminders.get("overrides"):
+        return False
+    if str(event.get("description") or "").strip() or any(
+            event.get(k) for k in ("attendees", "colorId", "recurrence", "recurringEventId")):
+        return False
+    shown_as = ("transparent",) if shown_free(title) else (None, "opaque")
+    return (str(event.get("summary") or "").strip() == title.strip()
+            and str(event.get("location") or "").strip() == (place or "").strip()
+            and event.get("visibility") == "private" and event.get("transparency") in shown_as)
+
+
+def shows(event: dict, title: str, start: datetime, end: datetime) -> bool:
+    """One event read by its id is there with the add-on's mark, not cancelled, and this title and these
+    times (as instants, the title trimmed): what a receipt names (family_gmail.receipt_ok)."""
+    if not (isinstance(event, dict) and _ours(event) and event.get("status") != "cancelled"):
+        return False
+    try:
+        return (_when(event.get("start") or {}) == start and _when(event.get("end") or {}) == end
+                and str(event.get("summary") or "").strip() == title.strip())
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+
+
 def _kind(event: dict) -> str:
     """What the mark says the block is for: OWN_DRIVE, or "" (a Family event's block or drive)."""
     private = (event.get("extendedProperties") or {}).get("private") or {}
@@ -827,6 +867,13 @@ class GoogleCalendar:
         except (KeyError, TypeError, ValueError):
             return False
         return start == block.start and end == block.end
+
+    def remove_as_read(self, address: str, uid: str, etag: str) -> Outcome:
+        """Taken off only as it was just read by its id: If-Match on that read's version, so a 412
+        ("changed") means it changed since and is left alone."""
+        if not _ID_RE.fullmatch(uid or "") or not etag:
+            return Outcome("failed")
+        return self.drop(address, uid, etag)
 
     def remove(self, address: str, block: Block) -> Outcome:
         """Only as it was just read."""

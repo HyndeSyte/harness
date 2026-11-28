@@ -360,6 +360,7 @@ class MeaningLive:
         self.on_fn = on_fn
         self.name_fn = name_fn
         self.chat_id: int | None = None
+        self.receipt_check = None          # (receipt id, Gmail key) -> its block read by id is there as named
         self._why: dict[str, dict] = {}    # Gmail key -> what the block is for (receipts)
         self._none_said: dict[str, str] = {}   # occurrence -> why it got no block, as last logged
         self._revive_tried: tuple = ()     # the read the one-time revive was last tried at
@@ -676,9 +677,10 @@ class MeaningLive:
             # digest only, never held for a later day, when it would be a block made earlier.
             self._receipt(r["id"], "past")
         rows = rows[:MAX_RECEIPTS]
+        sent = 0
         for r in rows:
             start = datetime.fromisoformat(r["start"]).astimezone(zone)
-            if datetime.fromisoformat(r["end"]) <= now:
+            if datetime.fromisoformat(r["end"]) <= now or not self._still_there(r):
                 self._receipt(r["id"], "past")
                 continue
             end = datetime.fromisoformat(r["end"]).astimezone(zone)
@@ -698,7 +700,19 @@ class MeaningLive:
                                     binds=[{"type": "choice", "nonce": n} for _, n in nonces])
                 db.execute("UPDATE meaning_receipts SET state='shown', updated_at=? WHERE id=?",
                            (iso(now), r["id"]))
-        return len(rows)
+            sent += 1
+        return sent
+
+    def _still_there(self, r) -> bool:
+        """Its block read by its id just now (family_gmail.receipt_ok): there with the mark, the same
+        generation, title and times, and still allowed. No check to ask, or one that fails: no card."""
+        if self.receipt_check is None:
+            return False
+        try:
+            return bool(self.receipt_check(r["id"], r["gmail_key"]))
+        except Exception as e:
+            log.warning("meaning live: a receipt's read by id failed: %s", type(e).__name__)
+            return False
 
     def _receipt(self, rid: str, state: str, action: str | None = None) -> None:
         with self.ledger.tx() as db:

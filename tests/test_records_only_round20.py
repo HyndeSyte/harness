@@ -316,6 +316,8 @@ def _meaning_undo(m, mp):
                    " created_at, updated_at, place, rewritten, seen) VALUES(?,?,0,'',?,?,?,'live',0,?,?,'',0,1)",
                    ("k" * 32, "e" * 26, "Busy (watching kids)", start.isoformat(),
                     (start + timedelta(hours=1)).isoformat(), now, now))
+    # No Gmail in this rig: the read by id just before the card (family_gmail.receipt_ok) finds it there.
+    live.receipt_check = lambda rid, gmail_key: True
     assert live.send_receipts() == 1                                   # mints meaning_undo per button
     target = minted(m, "meaning_undo", ending=":once")
     assert target == "k" * 24 + ".0:once"
