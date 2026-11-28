@@ -426,7 +426,7 @@ export interface RegisterDeps {
   markPost?: (attempt: string, body: unknown) => Promise<{ status: number; body: any } | null>;
   // (Cain 0.19.4) the used backup-first tap this token's claim stands for (backup-first.ts usedFor): its nonce and main commit go
   // with Cain's registration, and the Keeper uses the backup taken first only for that nonce
-  first?: (c: Claim) => { nonce: string; main: string } | null;
+  first?: (c: Claim) => { nonce: string; main: string; mark?: string | null } | null;   // (round 3) mark: the App's restore mark read now
 }
 // The registration of each watched App the tap installs (0.1.5: register, then poll): ok only when every one
 // is accepted (the keeper's answer "accepted" for that App and versions, with its attempt id and backup
@@ -474,10 +474,10 @@ export async function registerInstalls(d: RegisterDeps, token: string, c: Claim)
     // (Keeper 0.1.14) a drill that won't be a definitive acceptance: the install refused (by the caller's say), the owner paged once
     const notAccepted = (why: string) => { if (drill) { d.log(`keeper registration: the spent drill flag (${drill}) installs nothing: ${why}`); d.drill!.page("accept", `accept:${nonce}`, { version: b.version }); } };
     // (Cain 0.19.4) Cain's own install carries its tap's nonce and main commit; without one the Keeper refuses it (fail closed)
-    let tapFirst: { nonce: string; main: string } | null = null;
+    let tapFirst: { nonce: string; main: string; mark?: string | null } | null = null;
     if (!drill && slug === "0fcc2575_cain" && d.first) { try { tapFirst = d.first(c); } catch { tapFirst = null; } }
     const r = await d.post({ token, app: slug, pr: c.pr, head: c.head, from_version: from, to_version: b.version, kind: drill ? "drill" : "ship",
-      ...(drill ? { drill_mode: drill, drill_nonce: nonce } : {}), ...(tapFirst ? { first_nonce: tapFirst.nonce, first_main: tapFirst.main } : {}),
+      ...(drill ? { drill_mode: drill, drill_nonce: nonce } : {}), ...(tapFirst ? { first_nonce: tapFirst.nonce, first_main: tapFirst.main, ...(tapFirst.mark ? { first_mark: tapFirst.mark } : {}) } : {}),
       probe_hash: createHash("sha256").update(probe).digest("hex").slice(0, 16) }).catch(() => null);
     let j = r?.body ?? {};
     if (!r || r.status !== 202 || j.status !== "pending" || typeof j.id !== "string" || !ATTEMPT_ID.test(j.id)) {

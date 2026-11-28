@@ -17,6 +17,18 @@
 //   4. The Ship run's registration of Cain carries the same nonce and main commit (from the used list, matched to the token's
 //      claim), and the Keeper uses that backup only for that nonce, once; its claim checks main's commit again.
 // A Stop or a second tap gets a new nonce: the tap file holds only the newest, and the Keeper uses only the newest unconsumed.
+// Round 3 (reviews/2026-11-28-pr75-backup-first-r2):
+//   - The Keeper is the one authority for the active tap: the link asks it to mark the tap issuing (POST /backup-first/issue, a
+//     compare-and-set) right before it emits the token, and tells it of a Stop (POST /backup-first/stop), after which nothing is
+//     issued or claimed for that tap. The issue carries the link's own start time: only a link started after the backup's snapshot
+//     (the one that came back after it) gets the token, and the Keeper says ready only once Cain was seen stopped and started again.
+//   - What installs is pinned: the tap is offered only after landing, against main's head; while a self-install is pending (from the
+//     tap until its install ends or its token runs out) the link lands nothing else to main (selfPending); the authorized commit
+//     and version go into the Ship run's text and the Keeper's claim.
+//   - The restore generation the Keeper answers at the tap is kept with it and sent with the issue; the restore mark is sent again
+//     with the registration.
+//   - GET unknown on a fresh tap: the identical POST once more (idempotent), before discarding. At start, a tap whose nonce is used
+//     already is dropped first (dropUsedTap).
 // The tap and the used list are left out of Cain's backups (config.yaml backup_exclude); a Supervisor restore replaces the App's
 // data folder whole, so it deletes them (DOCS "An update of Cain himself"). The mark is in the backups on purpose: a restore of
 // any backup taken before the tap brings back a mark without this tap's nonce, which the link reads as a restore since the tap.
@@ -27,23 +39,29 @@ import { TAP_WINDOW_MS } from "./backup-first-timing";
 
 export { FIRST_BACKUP_MS, FIRST_PHASES_MS, RUN_START_MS, TAP_WINDOW_MS } from "./backup-first-timing";
 export const USED_MAX = 50;                          // the used taps kept
+export { FIRST_MARGIN_MS } from "./backup-first-timing";
 export const CAIN_SLUG = "0fcc2575_cain";
 
-export interface FirstTap { v: 2; pr: string; head: string; msg: string; at: number; nonce: string; request: string; main: string; version: string }
-export interface UsedTap { nonce: string; pr: string; head: string; exp: number; main: string; version: string; at: number }
+export interface FirstTap { v: 2; pr: string; head: string; msg: string; at: number; nonce: string; request: string; main: string; version: string;
+  restoreGen?: number;                               // (round 3) the Keeper's restore generation at the tap, sent back with the issue
+  reasked?: true }                                   // (round 3) the identical POST was sent once more after GET answered unknown
+// exp: the token's expiry, in seconds (0: never issued); request: the Keeper's request id; ended: the Keeper said its install ended
+export interface UsedTap { nonce: string; pr: string; head: string; exp: number; main: string; version: string; at: number; request?: string; ended?: true }
 export interface FirstStore {
   load: () => FirstTap | null | "unreadable";        // the recorded tap; null: none
   store: (t: FirstTap) => void;                      // written whole and synced (file and folder); throws when it can't be kept
   drop: () => void;                                  // removed and its folder synced; throws when it can't be
   used: () => UsedTap[] | null;                      // the used taps; null: unreadable
   markUsed: (u: UsedTap) => void;                    // appended, file and folder synced; throws when it can't be kept
+  markEnded: (nonce: string) => void;                // (round 3) its install ended: main is no longer held for it; throws when it can't be kept
   mark: () => string | null;                         // the restore mark: the nonce of the newest tap; null: none or unreadable
   setMark: (nonce: string) => void;                  // throws when it can't be kept
 }
-export type FirstAsk = { ok: true } | { ok: false; why: string };
+export type FirstAsk = { ok: true; restoreGen?: number } | { ok: false; why: string };
 // The Keeper's word on one request: making, ready (with verified), failed, consumed, unknown (it has no such request), none.
 export type FirstStatus = { status: "none" | "making" | "ready" | "failed" | "consumed" | "unknown"; request?: string; verified?: boolean;
-  why?: string; restoredAt?: number; windowMs?: number };
+  why?: string; restoredAt?: number; windowMs?: number;
+  phase?: "backup" | "restart" | "token"; installEnded?: boolean };   // (round 3) the phase it is in; a consumed one: its install ended
 export interface FirstDeps {
   store: FirstStore;
   // the version of Cain the tap installs (Cain bumped between the base and the head), false when it doesn't install Cain, null: can't tell
@@ -53,6 +71,10 @@ export interface FirstDeps {
   status: (request: string) => Promise<FirstStatus | null>;                               // GET /backup-first on the Keeper; null: no answer
   head: (ship: { pr: string; head: string }) => Promise<string | null>;                   // the pull request's head on GitHub now
   advertised?: () => Promise<boolean | null>;   // does the Keeper serve backup-first at all (an older Keeper answers 404); null: no answer
+  // (round 3) POST /backup-first/issue: the Keeper marks this tap issuing (once) before the token goes; linkStarted: this process's start
+  issue: (tap: FirstTap, linkStarted: number) => Promise<FirstAsk>;
+  // (round 3) POST /backup-first/stop: his Stop, or the link's end of a tap (nonce), so the Keeper refuses it from then on; false: no answer
+  stop: (nonce: string | null, why: string) => Promise<boolean>;
   booted: number;                                                                         // when this link process started
   random?: (bytes: number) => string;                                                     // hex; tests pass their own
 }
@@ -66,11 +88,13 @@ export function parseTap(text: string): FirstTap | "unreadable" {
     const j = JSON.parse(text);
     return j?.v === 2 && typeof j.pr === "string" && SHA.test(j.head) && typeof j.msg === "string" && Number.isFinite(j.at) && j.at > 0
       && HEX.test(j.nonce) && HEX.test(j.request) && SHA.test(j.main) && VERSION.test(j.version)
-      ? { v: 2, pr: j.pr, head: j.head, msg: j.msg, at: j.at, nonce: j.nonce, request: j.request, main: j.main, version: j.version } : "unreadable";
+      ? { v: 2, pr: j.pr, head: j.head, msg: j.msg, at: j.at, nonce: j.nonce, request: j.request, main: j.main, version: j.version,
+        ...(Number.isSafeInteger(j.restoreGen) ? { restoreGen: j.restoreGen } : {}), ...(j.reasked === true ? { reasked: true as const } : {}) } : "unreadable";
   } catch { return "unreadable"; }
 }
 const usedOf = (x: any): UsedTap | null => x && typeof x === "object" && HEX.test(x.nonce) && typeof x.pr === "string" && SHA.test(x.head)
-  && Number.isSafeInteger(x.exp) && SHA.test(x.main) && VERSION.test(x.version) ? { nonce: x.nonce, pr: x.pr, head: x.head, exp: x.exp, main: x.main, version: x.version, at: Number(x.at) || 0 } : null;
+  && Number.isSafeInteger(x.exp) && SHA.test(x.main) && VERSION.test(x.version) ? { nonce: x.nonce, pr: x.pr, head: x.head, exp: x.exp, main: x.main, version: x.version, at: Number(x.at) || 0,
+    ...(HEX.test(x.request ?? "") ? { request: x.request } : {}), ...(x.ended === true ? { ended: true as const } : {}) } : null;
 
 // The files: the tap in root's /data/trust, the used list and the mark in the link's own folder, each written whole and synced.
 export function fileFirstStore(tapPath: string, usedPath: string, markPath: string, write: (path: string, text: string) => void,
@@ -91,6 +115,7 @@ export function fileFirstStore(tapPath: string, usedPath: string, markPath: stri
     used,
     // an unreadable list is never written over: the consume fails, and the tap gets nothing
     markUsed: (u) => { const prior = used(); if (prior === null) throw new Error("the used list can't be read"); write(usedPath, JSON.stringify({ used: [...prior, u].slice(-USED_MAX) })); },
+    markEnded: (nonce) => { const prior = used(); if (prior === null) throw new Error("the used list can't be read"); write(usedPath, JSON.stringify({ used: prior.map((u) => (u.nonce === nonce ? { ...u, ended: true } : u)) })); },
     mark: () => { try { const t = read(markPath); if (t === null) return null; const j = JSON.parse(t); return HEX.test(j?.nonce) ? j.nonce : null; } catch { return null; } },
     setMark: (nonce) => write(markPath, JSON.stringify({ nonce })),
   };
@@ -100,7 +125,8 @@ export function fileFirstStore(tapPath: string, usedPath: string, markPath: stri
 // GET's word); anything else is why not.
 export function judgeAsk(r: { status: number; body: any } | null): FirstAsk {
   if (!r) return { ok: false, why: "the Keeper didn't answer" };
-  if ((r.status === 202 && r.body?.status === "pending") || (r.status === 200 && ["ready", "making"].includes(r.body?.status))) return { ok: true };
+  if ((r.status === 202 && r.body?.status === "pending") || (r.status === 200 && ["ready", "making"].includes(r.body?.status)))
+    return { ok: true, ...(Number.isSafeInteger(r.body?.restore_gen) ? { restoreGen: r.body.restore_gen } : {}) };
   if (r.status === 404) return { ok: false, why: "the Keeper doesn't back Cain up first (it is older than Keeper 0.1.19)" };
   return { ok: false, why: `the Keeper refused it${r.body?.why ? ` (${clean(r.body.why)})` : ""}` };
 }
@@ -113,7 +139,27 @@ export function judgeStatus(r: { status: number; body: any } | null): FirstStatu
   const at = typeof r.body.restored_at === "string" ? Date.parse(r.body.restored_at) : NaN;
   return { status: st, ...(typeof r.body.request === "string" ? { request: r.body.request } : {}), ...(r.body.verified === true ? { verified: true } : {}),
     ...(r.body.why ? { why: clean(r.body.why) } : {}), ...(Number.isFinite(at) ? { restoredAt: at } : {}),
-    ...(Number.isSafeInteger(r.body.window_ms) ? { windowMs: r.body.window_ms } : {}) };
+    ...(Number.isSafeInteger(r.body.window_ms) ? { windowMs: r.body.window_ms } : {}),
+    ...(["backup", "restart", "token"].includes(r.body.phase) ? { phase: r.body.phase } : {}), ...(typeof r.body.install_ended === "boolean" ? { installEnded: r.body.install_ended } : {}) };
+}
+// (round 3) The Keeper's answer to POST /backup-first/issue: only 200 "issuing" lets the token go.
+export function judgeIssue(r: { status: number; body: any } | null): FirstAsk {
+  if (!r) return { ok: false, why: "the Keeper didn't answer the token's issue" };
+  if (r.status === 200 && r.body?.status === "issuing") return { ok: true };
+  if (r.status === 404) return { ok: false, why: "the Keeper doesn't take the token's issue (it is older than this round of Keeper 0.1.19)" };
+  return { ok: false, why: `the Keeper refused the token's issue${r.body?.why ? ` (${clean(r.body.why)})` : ""}` };
+}
+// (round 3) item 2: while a self-install is pending (his recorded tap, or a used tap whose token is still good and whose install the
+// Keeper hasn't said ended), the link lands nothing else to main. Why it's held, or null. Can't read the store: held (fail closed).
+export function selfPending(store: FirstStore, nowMs: number, ship: { pr: string; head: string }): string | null {
+  let tap: FirstTap | null | "unreadable", used: UsedTap[] | null;
+  try { tap = store.load(); } catch { tap = "unreadable"; }
+  try { used = store.used(); } catch { used = null; }
+  if (tap === "unreadable" || used === null) return "the link's record of Cain's own install can't be read, so main is held for it";
+  const other = (x: { pr: string; head: string }) => x.pr !== ship.pr || x.head !== ship.head;
+  if (tap && other(tap) && nowMs - tap.at <= TAP_WINDOW_MS) return "Cain's own install is waiting on its backup first, and main is held for it until it installs";
+  const live = used.find((u) => u.exp * 1000 > nowMs && !u.ended && other(u));
+  return live ? "Cain's own install is under way, and main is held for it until it ends or its token runs out" : null;
 }
 // The used tap that a Ship token's claim stands for: same pull request number and head, and the token's expiry. The Ship pass reads
 // it to give Cain's registration the tap's nonce and main commit (ship-pass.ts registerInstalls).

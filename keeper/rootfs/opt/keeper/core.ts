@@ -180,8 +180,9 @@ export const BACKUP_DATE_SKEW_MS = 60_000;       // (0.1.4) the backup's date ma
 // link asks for the backup at the owner's Ship tap (POST /backup-first), before any token or registration. Cain's registration
 // that follows must use that backup (no fallback for Cain's own install), within FIRST_BACKUP_MS of its own snapshot time. The
 // window and its phases are one file shared with Cain's link (backup-first-timing.ts, the same bytes in both Apps).
-import { FIRST_BACKUP_MS, FIRST_PHASES_MS, TAP_WINDOW_MS } from "./backup-first-timing.ts";
-export { FIRST_BACKUP_MS, FIRST_PHASES_MS, TAP_WINDOW_MS };
+import { FIRST_BACKUP_MS, FIRST_MARGIN_MS, FIRST_PHASES_MS, FIRST_RETAIN_MS, TAP_WINDOW_MS } from "./backup-first-timing.ts";
+export { FIRST_BACKUP_MS, FIRST_MARGIN_MS, FIRST_PHASES_MS, FIRST_RETAIN_MS, TAP_WINDOW_MS };
+export const FIRST_SAMPLE_MS = 2_000;            // (0.1.19, round 3) how often the App's state is read while its backup first is made
 export const FIRST_ENDED_MAX = 50;               // (0.1.19) the ended backup-first requests kept, for GET's answer and replays
 const FIRST_REQ = /^[0-9a-f]{16,64}$/, FIRST_NONCE = /^[0-9a-f]{32,64}$/;
 // (0.1.19) item 7: the new Keeper and an older link (no backup first): Cain's own install is refused with this
@@ -572,6 +573,7 @@ export interface Attempt {
   abortAsked?: { at: number; why: string };
   firstMadeAt?: number;                          // (0.1.19) its backup is the one taken first, with that snapshot time
   firstMain?: string;                            // (0.1.19) main's commit recorded at the tap: its claim must name it again
+  firstNonce?: string;                           // (0.1.19, round 3) the tap it was backed up first for: its claim needs that tap still active
 }
 // (0.1.15) An install or update job of an App as the Supervisor's jobs list shows it (supervisor.ts installJobs).
 export interface InstallJob { uuid: string; created: number; done: boolean; errors: number; name: string }
@@ -592,9 +594,17 @@ export interface KeptRec { slug: string; name: string; attempt: string; gen: num
 // the name the attempt for them will have, used once by the registration that follows within FIRST_BACKUP_MS, then removed.
 export interface FirstBackup { app: string; pr: number; head: string; askedAt: number; status: "making" | "ready"; name: string; gen: number;
   slug?: string; madeAt?: number; version?: string; why?: string;
+  stopSeen?: number; startSeen?: number;          // (round 3) the App seen stopped (by its backup), then started again: only then ready
   request: string; nonce: string; main: string; to: string }   // the link's request id and tap nonce, and what installs: main and Cain's version there
 // (0.1.19) A backup-first request that ended: consumed by its registration, or failed (refused, discarded, expired, restored)
-export interface FirstEnded { app: string; request: string; nonce: string; status: "consumed" | "failed"; why: string; at: number }
+export interface FirstEnded { app: string; request: string; nonce: string; status: "consumed" | "failed"; why: string; at: number; attempt?: string }
+// (0.1.19, round 3) The one authority for an App's active tap: tap registration, Stop, replacement, readiness, the token's issue and
+// the install claim all read and move this one record, serialized in Keeper (firstSerial). Its generation moves on with every
+// change of state. "issuing": the link asked to emit the token (a compare-and-set from ready, once); "consumed": a registration
+// used it; "stopped", "replaced" and "failed" refuse every later issue, registration and claim.
+export type TapState = "making" | "ready" | "issuing" | "consumed" | "stopped" | "replaced" | "failed";
+export interface ActiveTap { nonce: string; request: string; state: TapState; gen: number; at: number; restoreGen: number; mark: string;
+  main: string; to: string; attempt?: string; why?: string }
 export interface Binding { protocol: number; probe_hash: string; keeper_version: string; options_hash: string; backup_scope: string }
 export interface DrillRec { attempt: string; kind: "fail-verdict" | "exits-on-start"; trigger: string; restoredAt: number; lineDeliveredAt: number; binding: Binding; at: number;
   mode?: DrillMode; markAt?: number; markHash?: string }   // (0.1.14) the evidence: the drill's mode and the mark the link confirmed
@@ -667,6 +677,9 @@ export interface State {
   keptBackups?: Record<string, KeptRec>;                 // (0.1.9) kept backups by slug, for the bounded cleanup
   firstBackup?: Record<string, FirstBackup>;             // (0.1.19) the backup taken first, by App (Cain's only): at most one
   firstEnded?: FirstEnded[];                              // (0.1.19) ended backup-first requests, newest last
+  firstActive?: Record<string, ActiveTap>;                // (0.1.19, round 3) the active tap, by App: the one authority for it
+  restoreGen?: Record<string, number>;                    // (0.1.19, round 3) per App, moved on at every restore Keeper sends or sees
+  restoreSeen?: Record<string, number>;                   // (0.1.19, round 3) the newest restore time already counted in restoreGen
   ops?: Record<string, OpRec>;                    // (0.1.11) operations whose write outlived their step, by operation name
   cleanupAt?: number;                             // (0.1.9) the cleanup's last run (the daily tick)
   lastBackupBytes?: number;                       // (0.1.9) the last backup's size: the projection for the next
@@ -712,6 +725,9 @@ export function loadState(raw: unknown): State {
     ...(Number(r.gen) > 0 ? { gen: Math.floor(Number(r.gen)) } : {}), ...(r.keptBackups && typeof r.keptBackups === "object" ? { keptBackups: obj(r.keptBackups) as any } : {}),
     ...(r.firstBackup && typeof r.firstBackup === "object" && !Array.isArray(r.firstBackup) ? { firstBackup: obj(r.firstBackup) as any } : {}),
     ...(Array.isArray(r.firstEnded) ? { firstEnded: r.firstEnded.filter((x: any) => x && typeof x.request === "string").slice(-FIRST_ENDED_MAX) } : {}),
+    ...(r.firstActive && typeof r.firstActive === "object" && !Array.isArray(r.firstActive) ? { firstActive: obj(r.firstActive) as any } : {}),
+    ...(r.restoreGen && typeof r.restoreGen === "object" && !Array.isArray(r.restoreGen) ? { restoreGen: obj(r.restoreGen) as any } : {}),
+    ...(r.restoreSeen && typeof r.restoreSeen === "object" && !Array.isArray(r.restoreSeen) ? { restoreSeen: obj(r.restoreSeen) as any } : {}),
     ...(Number(r.cleanupAt) > 0 ? { cleanupAt: Number(r.cleanupAt) } : {}), ...(r.ops && typeof r.ops === "object" && !Array.isArray(r.ops) ? { ops: obj(r.ops) as any } : {}), ...(Number(r.lastBackupBytes) > 0 ? { lastBackupBytes: Number(r.lastBackupBytes) } : {}),
     ...(r.backupCheck && Number(r.backupCheck.at) > 0 ? { backupCheck: r.backupCheck } : {}),
     ...(r.backupCheckRun && typeof r.backupCheckRun.name === "string" ? { backupCheckRun: r.backupCheckRun } : {}),
@@ -1653,6 +1669,8 @@ export class Keeper {
       this.d.log(`the backup first of ${rec.app} for pull request ${rec.pr} was interrupted by a restart: it isn't used ("${rec.name}")`);
       delete this.st.firstBackup![rec.app];
       this.firstEnd({ app: rec.app, request: rec.request, nonce: rec.nonce, status: "failed", why: "Keeper restarted while it was made", at: now });
+      const t = this.st.firstActive?.[rec.app];
+      if (t && t.nonce === rec.nonce && ["making", "ready", "issuing"].includes(t.state)) this.flipTap(t, "failed", "Keeper restarted while its backup was made");
       if (rec.slug && rec.name) { const m = KEEPER_BACKUP.exec(rec.name); (this.st.keptBackups ??= {})[rec.slug] = { slug: rec.slug, name: rec.name, attempt: m ? m[1] : "", gen: rec.gen, endedAt: now, reason: "a backup first interrupted by a restart", first: true, atOnce: true }; }
     }
     // (0.1.7) a drill that ran when Keeper stopped is interrupted: its code no longer counts
@@ -1895,10 +1913,18 @@ export class Keeper {
     // closed: never a backup made now, which would stop Cain under this registration). A refusal discards that backup first.
     let first: FirstBackup | undefined;
     if (app === this.selfApp && kind === "ship") {
-      const fw = await this.firstWhy(app, body, c.pr, c.head, from, to, now);
-      if (fw.why) { if (fw.rec) await this.discardFirst(fw.rec, `refused at the registration: ${fw.why}`); return refuse(`${fw.why}. Nothing installs: a fresh Ship tap installs it`); }
-      if (this.st.attempts[id] || this.open(app).length || this.st.spent.some((x) => x.auth === tid && x.app === app)) return refuse(`another registration for ${app} came first`);
-      first = fw.rec;
+      // (round 3) item 1: checked and consumed in the active tap's one chain, so a Stop or a newer tap can't slip in between
+      const got = await this.firstSerial(async () => {
+        const fw = await this.firstWhy(app, body, c.pr, c.head, from, to, now);
+        if (fw.why) { if (fw.rec) await this.discardFirst(fw.rec, `refused at the registration: ${fw.why}`); return { why: `${fw.why}. Nothing installs: a fresh Ship tap installs it` }; }
+        if (this.st.attempts[id] || this.open(app).length || this.st.spent.some((x) => x.auth === tid && x.app === app)) return { why: `another registration for ${app} came first` };
+        const t = this.st.firstActive![app];
+        this.flipTap(t, "consumed", `used by ${id}`);
+        t.attempt = id;
+        return { why: "", rec: fw.rec };
+      });
+      if (got.why) return refuse(got.why);
+      first = got.rec;
     }
     // (0.1.15) item 10: a drill's nonce goes to the spent list first, durably and exclusively; one that can't be recorded is refused
     if (kind === "drill") {
@@ -1919,8 +1945,8 @@ export class Keeper {
     if (first) {
       // consumed once, here: the request answers "consumed" from now on, and no other registration can use it
       delete this.st.firstBackup![app];
-      this.firstEnd({ app, request: first.request, nonce: first.nonce, status: "consumed", why: `used by ${id}`, at: now });
-      a.backup = first.slug!; a.backupName = first.name; a.gen = first.gen; a.firstMadeAt = first.madeAt; a.backupAsked = first.askedAt; a.firstMain = first.main;
+      this.firstEnd({ app, request: first.request, nonce: first.nonce, status: "consumed", why: `used by ${id}`, at: now, attempt: id });
+      a.backup = first.slug!; a.backupName = first.name; a.gen = first.gen; a.firstMadeAt = first.madeAt; a.backupAsked = first.askedAt; a.firstMain = first.main; a.firstNonce = first.nonce;
       this.d.log(`${id}: uses the backup Keeper took first, ${first.slug} (request ${first.request}): no second backup. backup first timing: tap to registration ${Math.round((now - first.askedAt) / 1000)} seconds, snapshot to registration ${Math.round((now - (first.madeAt ?? now)) / 1000)} seconds (window ${FIRST_BACKUP_MS / 1000})`);
     }
     this.st.probeHash[app] = probe;
@@ -1949,9 +1975,15 @@ export class Keeper {
   //     App's install, and drills, make their backup at the registration as before.
   //   - At most one backup first is outstanding: a new request, a refusal, a failure, a restore and the expiry (FIRST_BACKUP_MS
   //     after it was asked) each discard the older one, and its backup is deleted at once by the cleanup (atOnce), not kept.
-  async backupFirst(caller: string | null, body: any): Promise<Answer> {
+  // (round 3) every move of the active tap goes through this one chain, so a tap, a Stop, a replacement, the token's issue and the
+  // registration's consume never interleave
+  private firstChain: Promise<unknown> = Promise.resolve();
+  private firstSerial<T>(fn: () => Promise<T>): Promise<T> { const run = this.firstChain.then(fn, fn); this.firstChain = run.catch(() => undefined); return run; }
+  backupFirst(caller: string | null, body: any): Promise<Answer> { return this.firstSerial(() => this.backupFirstLocked(caller, body)); }
+  private async backupFirstLocked(caller: string | null, body: any): Promise<Answer> {
     const app = s(body?.app), pr = Number(body?.pr), head = s(body?.head).toLowerCase();
     const request = s(body?.request), nonce = s(body?.nonce), main = s(body?.main).toLowerCase(), to = s(body?.to_version);
+    const mark = s(body?.mark);
     const now = this.now();
     const no = (why: string, status = 409): Answer => {
       this.d.log(`refused to back ${SLUG.test(app) ? app : "an App"} up first: ${why}`);
@@ -1962,11 +1994,15 @@ export class Keeper {
     if (!this.opts.watch.includes(app)) return no(`${app} isn't in the keeper's watch list`);
     if (!Number.isSafeInteger(pr) || pr <= 0 || !HEAD.test(head)) return no("its pull request or head isn't one");
     if (!FIRST_REQ.test(request) || !FIRST_NONCE.test(nonce) || !HEAD.test(main) || !VERSION.test(to)) return no("its request id, tap nonce, main commit or version isn't one");
+    // (round 3) item 3: the App's restore mark at the tap (the link writes the tap's nonce there first), compared again at the registration
+    if (!FIRST_NONCE.test(mark)) return no("it carries no restore mark (a link older than this round)");
     const cur = this.st.firstBackup?.[app];
     // idempotent by request id: the same request again reads where it stands, and starts nothing
     if (cur && cur.request === request) {
-      if (cur.nonce !== nonce || cur.pr !== pr || cur.head !== head || cur.main !== main || cur.to !== to) return no("that request id was asked with other contents");
-      return cur.status === "making" ? { status: 202, body: { status: "pending", app, pr, head, request, backup_first: 1 } } : { status: 200, body: this.firstBody(cur) };
+      const act = this.st.firstActive?.[app];
+      if (cur.nonce !== nonce || cur.pr !== pr || cur.head !== head || cur.main !== main || cur.to !== to || (act && act.nonce === nonce && act.mark !== mark)) return no("that request id was asked with other contents");
+      const rg = act?.nonce === nonce ? { restore_gen: act.restoreGen } : {};
+      return cur.status === "making" ? { status: 202, body: { status: "pending", app, pr, head, request, backup_first: 1, ...rg } } : { status: 200, body: { ...this.firstBody(cur), ...rg } };
     }
     const ended = (this.st.firstEnded ?? []).find((x) => x.request === request || x.nonce === nonce);
     if (ended) return no(`that ${ended.request === request ? "request" : "tap nonce"} was ${ended.status} already${ended.why ? ` (${ended.why})` : ""}: a new Ship tap asks again`);
@@ -1978,37 +2014,142 @@ export class Keeper {
     if (this.open(app).length) return no(`another attempt for ${app} is open (${this.open(app)[0].id})`);
     const job = this.jobOpen(app);
     if (job) return no(`the install job ${job.job!.id} of ${job.id} has no recorded end yet (one installer at a time)`);
-    // the newest tap wins: an older backup first is discarded at once, whatever it was doing
-    if (cur) await this.discardFirst(cur, "replaced by a newer Ship tap");
+    // (round 3) item 3: the restore generation now, kept with the tap; a jobs list that can't be read refuses (a restore can't be ruled out)
+    const restoreGen = await this.restoreGenNow(app);
+    if (restoreGen === null) return no("the Supervisor's jobs list couldn't be read, so a restore of it can't be ruled out", 503);
+    // the newest tap wins: an older backup first is discarded at once, whatever it was doing, and the older tap's record is replaced
+    if (cur) await this.discardFirst(cur, "replaced by a newer Ship tap", "replaced");
+    const prev = this.st.firstActive?.[app];
+    if (prev && !["stopped", "replaced", "failed"].includes(prev.state)) this.flipTap(prev, "replaced", "a newer Ship tap came");
     const id = `ship-${pr}-${app.replace(/^[0-9a-f]{8}_/, "")}-${head.slice(0, 8)}`;
     // (0.1.19) item 9: refused when backup storage is low, before anything is made
     const room = await this.record((f) => this.roomWhy(app, id, f), (why) => `Keeper's free-space check failed (${why})`).catch((e) => `Keeper's free-space check failed (${String(e).slice(0, 80)})`);
     if (room) { this.firstEnd({ app, request, nonce, status: "failed", why: room.slice(0, 200), at: now }); this.save(); return no(room, 507); }
     const rec: FirstBackup = { app, pr, head, request, nonce, main, to, askedAt: now, status: "making", name: "", gen: 0 };
     (this.st.firstBackup ??= {})[app] = rec;
-    if (!this.save()) { delete this.st.firstBackup[app]; return no("Keeper couldn't save its state", 503); }
+    const tap: ActiveTap = { nonce, request, state: "making", gen: (prev?.gen ?? 0) + 1, at: now, restoreGen, mark, main, to };
+    (this.st.firstActive ??= {})[app] = tap;
+    if (!this.save()) { delete this.st.firstBackup[app]; if (prev) this.st.firstActive[app] = prev; else delete this.st.firstActive[app]; return no("Keeper couldn't save its state", 503); }
     this.d.log(`backing ${app} up first for pull request ${pr} at head ${head.slice(0, 12)} (request ${request}, main ${main.slice(0, 12)}, ${to}), at the owner's Ship tap: the backup stops and starts it; only the registration with that tap's nonce within ${FIRST_BACKUP_MS / 60_000} minutes of its snapshot uses it`);
     this.firstSettling.set(app, this.makeFirst(rec, id).catch((e) => this.failFirst(rec, `the backup failed (${String((e as Error)?.message ?? e).slice(0, 80)})`)).finally(() => this.firstSettling.delete(app)));
-    return { status: 202, body: { status: "pending", app, pr, head, request, backup_first: 1 } };
+    return { status: 202, body: { status: "pending", app, pr, head, request, backup_first: 1, restore_gen: restoreGen, tap_gen: tap.gen } };
   }
+  // (round 3) item 1: the active tap's state moves on, with its generation; saved by the caller
+  private flipTap(t: ActiveTap, state: TapState, why: string): void {
+    const was = t.state;
+    t.state = state; t.gen += 1; t.why = why.slice(0, 200);
+    this.d.log(`the active tap (request ${t.request}) is ${state}, was ${was} (generation ${t.gen}): ${why}`);
+  }
+  // (round 3) item 4: the App seen stopped (its cold backup) and then started again after the backup was made and verified; only
+  // then is the backup first ready, and the tap with it. Read while the backup is made, at every poll and at every GET.
+  private observeFirst(app: string, info: AppInfo | null): void {
+    const rec = this.st.firstBackup?.[app];
+    if (!rec || !info) return;
+    const now = this.now();
+    if (info.state !== "started") { if (!rec.stopSeen) { rec.stopSeen = now; this.d.log(`${app} is seen ${info.state || "not started"} during its backup first (request ${rec.request})`); this.save(); } return; }
+    if (rec.status !== "ready" || !rec.stopSeen || rec.startSeen) return;
+    rec.startSeen = now;
+    const t = this.st.firstActive?.[app];
+    if (t && t.nonce === rec.nonce && t.state === "making") t.state = "ready";
+    this.save();
+    this.d.log(`${app} is seen started again after its backup first (request ${rec.request}): ready. backup first timing: tap to restart seen ${Math.round((now - rec.askedAt) / 1000)} seconds`);
+  }
+  // (round 3) item 1 and 4: POST /backup-first/issue, Cain's link only, {app, request, nonce, restore_gen, link_started}. The link asks
+  // this right before it emits the Ship token: a compare-and-set of the active tap from ready to issuing, once. Refused unless the tap
+  // is the active one, ready (backed up, verified, and the App seen stopped and started again), inside its window, with no restore
+  // since its tap (the restore generation unchanged), and asked by a link process started after the backup's snapshot.
+  firstIssue(caller: string | null, body: any): Promise<Answer> { return this.firstSerial(() => this.firstIssueLocked(caller, body)); }
+  private async firstIssueLocked(caller: string | null, body: any): Promise<Answer> {
+    const app = s(body?.app), request = s(body?.request), nonce = s(body?.nonce);
+    const no = (why: string, status = 409): Answer => { this.d.log(`refused to issue the Ship token's tap for ${SLUG.test(app) ? app : "an App"}: ${why}`); return { status, body: { status: "refused", why, backup_first: 1 } }; };
+    if (caller !== REGISTRAR) return no(`only ${appName(REGISTRAR)}'s App asks it`, 403);
+    if (app !== this.selfApp) return no(`only ${appName(REGISTRAR)}'s own install backs up first`);
+    await this.expireFirst();
+    const t = this.st.firstActive?.[app], rec = this.st.firstBackup?.[app];
+    if (!t || t.nonce !== nonce || t.request !== request) return no("its tap isn't the active one (a Stop or a newer tap came since)");
+    if (t.state === "issuing" || t.state === "consumed") return no(`the token for that tap was issued already (${t.state})`);
+    if (t.state !== "ready") return no(`that tap is ${t.state}${t.why ? ` (${t.why})` : ""}, not ready`);
+    if (!rec || rec.nonce !== nonce || rec.status !== "ready" || !rec.startSeen || rec.madeAt === undefined) return no("its backup taken first isn't ready");
+    const now = this.now();
+    if (now - t.at > TAP_WINDOW_MS) return no(`that tap is over ${TAP_WINDOW_MS / 60_000} minutes old`);
+    const rg = await this.restoreGenNow(app);
+    if (rg === null) return no("the Supervisor's jobs list couldn't be read, so a restore since the tap can't be ruled out", 503);
+    if (rg !== t.restoreGen || (body?.restore_gen !== undefined && Number(body.restore_gen) !== t.restoreGen)) {
+      await this.discardFirst(rec, `a restore of ${appName(app)} since the tap (restore generation ${rg}, ${t.restoreGen} at the tap)`);
+      return no(`a restore of ${appName(app)} since the tap (restore generation ${rg}, ${t.restoreGen} at the tap)`);
+    }
+    const started = Number(body?.link_started);
+    if (!Number.isFinite(started) || started <= rec.madeAt) return no("the link asking was started before the backup's snapshot, so it isn't the link that came back after it");
+    if (this.st.firstActive?.[app] !== t || t.state !== "ready") return no("the tap moved meanwhile");
+    this.flipTap(t, "issuing", "the link emits its Ship token");
+    if (!this.save()) { t.state = "ready"; return no("Keeper couldn't save its state", 503); }
+    return { status: 200, body: { status: "issuing", app, request, tap_gen: t.gen, restore_gen: t.restoreGen, main: t.main, to_version: t.to, backup_first: 1 } };
+  }
+  // (round 3) item 1: POST /backup-first/stop, Cain's link only, {app, nonce?, why}: his Stop (or the link's end of a tap). The
+  // active tap is stopped (its nonce named, or whichever is active), its unconsumed backup deleted at once, and nothing is minted;
+  // after it, issue, registration and claim are refused for that tap.
+  firstStop(caller: string | null, body: any): Promise<Answer> { return this.firstSerial(() => this.firstStopLocked(caller, body)); }
+  private async firstStopLocked(caller: string | null, body: any): Promise<Answer> {
+    const app = s(body?.app), nonce = s(body?.nonce), why = s(body?.why).replace(/[^\x20-\x7e]/g, " ").slice(0, 160) || "Dane tapped Stop";
+    if (caller !== REGISTRAR) return { status: 403, body: { status: "refused", why: `only ${appName(REGISTRAR)}'s App asks it` } };
+    if (app !== this.selfApp) return { status: 409, body: { status: "refused", why: `only ${appName(REGISTRAR)}'s own install backs up first` } };
+    const t = this.st.firstActive?.[app], rec = this.st.firstBackup?.[app];
+    if (rec && (!nonce || rec.nonce === nonce)) await this.discardFirst(rec, `stopped: ${why}`, "stopped");
+    if (t && (!nonce || t.nonce === nonce) && !["stopped", "replaced", "failed"].includes(t.state)) {
+      const was = t.state;
+      this.flipTap(t, "stopped", why);
+      if (was === "consumed" && t.attempt) this.d.log(`${t.attempt}: its tap is stopped, so its claim is refused from now on`);
+      this.save();
+    }
+    const now = this.st.firstActive?.[app];
+    return { status: 200, body: { status: now && (!nonce || now.nonce === nonce) ? now.state : "none", app, backup_first: 1 } };
+  }
+  // (round 3) item 3: the App's restore generation, moved on whenever Keeper sends a restore of it or sees a newer restore job in the
+  // Supervisor's jobs list. Null when the jobs list can't be read.
+  private bumpRestoreGen(app: string, at: number, why: string): void {
+    const seen = (this.st.restoreSeen ??= {});
+    if (at <= (seen[app] ?? 0)) return;
+    seen[app] = at;
+    const g = (this.st.restoreGen ??= {});
+    g[app] = (g[app] ?? 0) + 1;
+    this.d.log(`${app}'s restore generation is ${g[app]}: ${why}`);
+  }
+  async restoreGenNow(app: string): Promise<number | null> {
+    const seen = this.d.restoreSeenAt ? await this.bounded(() => this.d.restoreSeenAt!(), "the Supervisor's jobs list").catch(() => null) : 0;
+    if (seen === null) return null;
+    const newest = Math.max(this.lastRestore(app), seen);
+    const before = this.st.restoreGen?.[app] ?? 0;
+    if (newest > 0) this.bumpRestoreGen(app, newest, "a restore seen in the Supervisor's jobs list or sent by Keeper");
+    if ((this.st.restoreGen?.[app] ?? 0) !== before) this.save();
+    return this.st.restoreGen?.[app] ?? 0;
+  }
+  // (round 3) item 4: "ready" only once the backup is verified and the App was seen stopped and started again; until then "making",
+  // with the phase it is in (backup, restart), so the link can say which one ran out of time
   private firstBody(r: FirstBackup): Record<string, unknown> {
-    return { status: r.status, app: r.app, pr: r.pr, head: r.head, request: r.request, verified: r.status === "ready" && !!r.slug && r.madeAt !== undefined,
-      ...(r.madeAt ? { made_at: new Date(r.madeAt).toISOString() } : {}), ...(r.why ? { why: r.why } : {}), backup_first: 1, window_ms: TAP_WINDOW_MS };
+    const ready = r.status === "ready" && !!r.slug && r.madeAt !== undefined && !!r.startSeen;
+    const t = this.st.firstActive?.[r.app];
+    return { status: ready ? "ready" : "making", phase: r.status === "making" ? "backup" : ready ? "token" : "restart", app: r.app, pr: r.pr, head: r.head, request: r.request, verified: ready,
+      ...(r.madeAt ? { made_at: new Date(r.madeAt).toISOString() } : {}), ...(r.why ? { why: r.why } : {}), backup_first: 1, window_ms: TAP_WINDOW_MS,
+      ...(t && t.nonce === r.nonce ? { tap_state: t.state, tap_gen: t.gen, restore_gen: t.restoreGen } : {}) };
   }
-  private firstEnd(e: FirstEnded): void { const l = (this.st.firstEnded ??= []); l.push(e); if (l.length > FIRST_ENDED_MAX) l.splice(0, l.length - FIRST_ENDED_MAX); }
+  private firstEnd(e: FirstEnded & { attempt?: string }): void { const l = (this.st.firstEnded ??= []); l.push(e); if (l.length > FIRST_ENDED_MAX) l.splice(0, l.length - FIRST_ENDED_MAX); }
   // (0.1.19) GET /backup-first?app=<slug>[&request=<id>], Cain's link only: where that request's backup taken first stands (making,
   // ready with verified, failed, consumed, or unknown), with the newest restore of the App Keeper can see. A restore since the ask
   // or the expiry discards it first, so the answer is never a stale "ready". "backup_first": 1 tells the link this Keeper has it.
   async firstView(caller: string | null, app: string, request = ""): Promise<Answer> {
     if (caller !== REGISTRAR) return { status: 403, body: { status: "refused", why: `only ${appName(REGISTRAR)}'s App reads it` } };
     await this.expireFirst();
+    if (this.st.firstBackup?.[app]) this.observeFirst(app, await this.d.appInfo(app).catch(() => null));
     const restored = await this.restoredAt(app);
     const extra = { backup_first: 1, window_ms: TAP_WINDOW_MS, ...(restored ? { restored_at: new Date(restored).toISOString() } : {}) };
     const r = this.st.firstBackup?.[app];
     if (!request) return { status: 200, body: r ? { ...this.firstBody(r), ...extra } : { status: "none", app, ...extra } };
     if (r && r.request === request) return { status: 200, body: { ...this.firstBody(r), ...extra } };
     const e = [...(this.st.firstEnded ?? [])].reverse().find((x) => x.request === request && x.app === app);
-    if (e) return { status: 200, body: { status: e.status, app, request, verified: false, why: e.why, ...extra } };
+    // (round 3) item 2: a consumed request says whether its install ended (its attempt closed), so the link stops holding main for it
+    const att = e?.attempt ? this.st.attempts[e.attempt] : undefined;
+    const ended = e?.status === "consumed" ? { install_ended: !att || !OPEN.includes(att.status) } : {};
+    if (e) return { status: 200, body: { status: e.status, app, request, verified: false, why: e.why, ...ended, ...extra } };
     return { status: 200, body: { status: "unknown", app, request, verified: false, why: "Keeper has no backup first for that request", ...extra } };
   }
   // (0.1.19) For tests and the server: resolves once the backup taken first settled.
@@ -2037,7 +2178,11 @@ export class Keeper {
     if (!keptKey) return this.failFirst(rec, `Keeper couldn't keep the key for its backup (${BACKUP_KEYS_DIR}), so no backup was made`);
     const timer = this.d.timer ?? ((ms: number) => new Promise<void>((r) => { const t = setTimeout(r, ms); (t as any)?.unref?.(); }));
     const made = Promise.resolve().then(() => this.d.makeBackup(rec.app, rec.name, password)).catch((e) => ({ why: String((e as Error)?.message ?? e).slice(0, 80) }));
+    // (round 3) item 4: the App's state read while the backup is made, so its stop is seen
+    let settled = false;
+    void (async () => { while (!settled && this.st.firstBackup?.[rec.app] === rec) { this.observeFirst(rec.app, await this.d.appInfo(rec.app).catch(() => null)); await timer(FIRST_SAMPLE_MS); } })();
     const res = await Promise.race([made, timer(REGISTER_WAIT_MS).then(() => ({ late: true as const }))]);
+    settled = true;
     if ("late" in res) {
       void made.then((r) => { if ("slug" in r && BACKUP.test(r.slug) && !rec.slug) { rec.slug = r.slug; void this.dropFirstBackup(rec, "it completed after its bound"); } });
       return this.failFirst(rec, `the backup didn't complete within ${REGISTER_WAIT_MS / 60_000} minutes`);
@@ -2062,6 +2207,7 @@ export class Keeper {
     if (this.st.firstBackup?.[rec.app] !== rec) { await this.dropFirstBackup(rec, "it was discarded while it was checked"); return; }
     rec.madeAt = madeAt; rec.status = "ready";
     this.save();
+    this.observeFirst(rec.app, await this.d.appInfo(rec.app).catch(() => null));
     this.d.log(`backed ${rec.app} up first: backup ${rec.slug} "${rec.name}" of ${rec.version}, its snapshot made ${new Date(madeAt).toISOString()}, verified; only the registration with request ${rec.request}'s tap nonce uses it. backup first timing: the backup took ${Math.round((this.now() - started) / 1000)} seconds (its phase is ${FIRST_PHASES_MS.backup / 1000})`);
   }
   private failFirst(rec: FirstBackup, why: string): Promise<void> {
@@ -2070,8 +2216,10 @@ export class Keeper {
   }
   // (0.1.19) item 9: a backup first that won't be used: its record ends (its request answers failed, or consumed for one a
   // registration used), and its backup is deleted at once by the cleanup, never kept for the bounded grace.
-  private async discardFirst(rec: FirstBackup, why: string): Promise<void> {
+  private async discardFirst(rec: FirstBackup, why: string, state: TapState = "failed"): Promise<void> {
     if (this.st.firstBackup?.[rec.app] === rec) delete this.st.firstBackup[rec.app];
+    const t = this.st.firstActive?.[rec.app];
+    if (t && t.nonce === rec.nonce && ["making", "ready", "issuing"].includes(t.state)) this.flipTap(t, state, why);
     if (!(this.st.firstEnded ?? []).some((x) => x.request === rec.request)) this.firstEnd({ app: rec.app, request: rec.request, nonce: rec.nonce, status: "failed", why: why.slice(0, 200), at: this.now() });
     this.save();
     this.d.log(`the backup first of ${rec.app} for request ${rec.request} is discarded: ${why}`);
@@ -2132,6 +2280,7 @@ export class Keeper {
     await this.expireFirst();
     const rec = this.st.firstBackup?.[app];
     const used = (this.st.firstEnded ?? []).find((x) => x.nonce === nonce);
+    if (!rec || rec.nonce !== nonce) { const t = this.st.firstActive?.[app]; if (t?.nonce === nonce && ["stopped", "replaced"].includes(t.state)) return { why: `its tap is ${t.state}${t.why ? ` (${t.why})` : ""}` }; }
     if (!rec) return { why: used ? `its backup taken first was ${used.status} already${used.why ? ` (${used.why})` : ""}` : "no backup taken first is waiting for it" };
     const restored = await this.restoredAt(app);
     const why = rec.nonce !== nonce ? "its tap isn't the newest one the Keeper backed up for (another tap, or a Stop, came since)"
@@ -2142,7 +2291,17 @@ export class Keeper {
       : rec.version !== from ? `its backup taken first holds ${rec.version}, not ${from}`
       : restored === null ? "the Supervisor's jobs list couldn't be read, so a restore since the tap can't be ruled out"
       : this.firstAgeWhy(app, rec.madeAt, now, restored);
-    return { why, rec };
+    if (why) return { why, rec };
+    // (round 3) item 1: the tap must be the active one, marked issuing by the link before it emitted the token
+    const t = this.st.firstActive?.[app];
+    if (!t || t.nonce !== nonce) return { why: "its tap isn't the active one (a Stop or a newer tap came since)", rec };
+    if (t.state !== "issuing") return { why: `its tap is ${t.state}${t.why ? ` (${t.why})` : ""}, not issued by the link`, rec };
+    // (round 3) item 3: the restore generation unchanged since the tap, and the App's restore mark, read again now, the one kept with the tap
+    const rg = await this.restoreGenNow(app);
+    if (rg === null) return { why: "the Supervisor's jobs list couldn't be read, so a restore since the tap can't be ruled out", rec };
+    if (rg !== t.restoreGen) return { why: `${appName(app)} was restored since the tap (restore generation ${rg}, ${t.restoreGen} at the tap)`, rec };
+    if (s(body?.first_mark) !== t.mark) return { why: `${appName(app)}'s restore mark isn't the one kept with the tap's backup (a restore of ${appName(app)} since the tap?)`, rec };
+    return { why: "", rec };
   }
   // (0.1.5) GET /attempt/<id>, Cain's link only: where a registration stands. "pending" while its backup
   // is made, "accepted" with its backup and until, "claimed" with its claim, else "refused" (unprotected)
@@ -2210,6 +2369,11 @@ export class Keeper {
       return no("its App, versions or backup aren't the acceptance's");
     if (!this.st.pinnedKey?.confirmed) return no("the pinned Ship key isn't confirmed");
     // (0.1.19) item 6: an install backed up first is claimed only for the main commit recorded at the tap, read again by the link now
+    // (0.1.19, round 3) item 1: and only while its tap is still the active one, consumed by this attempt: a Stop or a newer tap since
+    // flipped that record, and nothing is claimed
+    const tapNow = a.firstNonce ? this.st.firstActive?.[a.app] : undefined;
+    if (a.firstNonce && (!tapNow || tapNow.nonce !== a.firstNonce || tapNow.state !== "consumed" || tapNow.attempt !== a.id))
+      return no(`its tap isn't the active one any more (${!tapNow || tapNow.nonce !== a.firstNonce ? "a newer tap came since" : `it is ${tapNow.state}${tapNow.why ? `: ${tapNow.why}` : ""}`}), so nothing is claimed; a fresh Ship tap installs it`);
     if (a.firstMain && s(body?.main).toLowerCase() !== a.firstMain) return no(`main's commit ${HEAD.test(s(body?.main)) ? `(${s(body?.main).slice(0, 12)}) ` : ""}isn't the one recorded at the tap (${a.firstMain.slice(0, 12)}): what installs moved, so nothing is claimed; a fresh Ship tap installs it`);
     // (0.1.8) the deadline read again right before the claim commits
     if (this.now() > (a.acceptUntil ?? 0)) { this.abort(a, "its acceptance expired unclaimed (the link never claimed it)"); return no("its acceptance expired"); }
@@ -2540,7 +2704,9 @@ export class Keeper {
     const since = (r: KeptRec) => r.atOnce ? KEPT_GRACE_MS : now - (r.first ? r.endedAt : Math.max(r.endedAt, this.st.attempts[r.attempt]?.endedAt ?? Infinity));
     for (const r of Object.values(kept)) if (!mine(r) && this.st.attempts[r.attempt] && !ended(this.st.attempts[r.attempt]) && now - r.endedAt >= KEPT_MAX_MS)
       this.d.log(`kept backup ${r.slug} of ${r.attempt} stays past its limit: its attempt has no recorded end (a deadline alone never counts as one)`);
-    const past = Object.values(kept).filter((r) => mine(r) && since(r) >= KEPT_GRACE_MS).sort((p, q) => p.endedAt - q.endedAt);
+    // (0.1.19, round 3) item 6: a consumed backup taken first (its attempt's own backup) is kept FIRST_RETAIN_MS after its install ended
+    const grace = (r: KeptRec) => !r.first && this.st.attempts[r.attempt]?.firstMadeAt !== undefined && this.st.attempts[r.attempt]?.consumedAt ? Math.max(KEPT_GRACE_MS, FIRST_RETAIN_MS) : KEPT_GRACE_MS;
+    const past = Object.values(kept).filter((r) => mine(r) && since(r) >= grace(r)).sort((p, q) => p.endedAt - q.endedAt);
     const go = new Set(past.filter((r) => r.atOnce || since(r) >= KEPT_MAX_MS).map((r) => r.slug));   // (0.1.19) a discarded backup first: at once
     let left = Object.keys(kept).length - go.size;
     for (const r of past) { if (left <= KEPT_MAX_COUNT) break; if (!go.has(r.slug)) { go.add(r.slug); left--; } }
@@ -2693,6 +2859,7 @@ export class Keeper {
     const h = (this.appHealth[app] ??= []);
     h.push(live); if (h.length > 3) h.shift();
     if (info) this.appState[app] = info.state;
+    this.observeFirst(app, info);                         // (0.1.19, round 3) item 4: a backup first's stop and start seen at every poll
     const wasRestoring = this.open(app).filter((a) => a.status === "restoring");
     // (0.1.15) item 2: the Supervisor's install jobs of the App, read before the lock for each claimed attempt with no job bound yet,
     // and the state of every bound job with no recorded end
@@ -2768,7 +2935,10 @@ export class Keeper {
     }
     // (0.1.6) A version change during a live claim to a version other than the claimed one: uncertain.
     const wrong = recent.find((a) => live(a) && a.to !== v);
-    if (wrong) { this.d.log(`${app} is at ${v} (was ${was}) during claim ${wrong.claim!.id} of ${wrong.id}, which claimed ${wrong.to}`); return this.unprotected(wrong, `${appName(app)} moved to ${v}, not the claimed ${wrong.to}, during its live claim, so the install is uncertain`); }
+    if (wrong) { this.d.log(`${app} is at ${v} (was ${was}) during claim ${wrong.claim!.id} of ${wrong.id}, which claimed ${wrong.to}`); return this.unprotected(wrong, wrong.firstMain
+      // (0.1.19, round 3) item 2: an install backed up first installs only the version authorized at the tap, from main's commit then
+      ? `${appName(app)} moved to ${v}, not the claimed ${wrong.to}, during its live claim, so the install is uncertain: ${wrong.to} is the version authorized at his tap (main ${wrong.firstMain.slice(0, 12)}), so what installed isn't what he tapped`
+      : `${appName(app)} moved to ${v}, not the claimed ${wrong.to}, during its live claim, so the install is uncertain`); }
     const covered = recent.some((a) => (a.to === v && live(a)) || (a.from === v && ["restoring", "rolled back", "gave up", "unresolved"].includes(a.status)));
     if (covered) { this.d.log(`${app} is at ${v} (was ${was})`); return; }
     this.d.log(`unregistered change ${app} ${was} to ${v}: no attempt was registered for it, so nothing is restored`);
@@ -2793,6 +2963,8 @@ export class Keeper {
       this.claimEnd(a, "consumed by the install it covers");
       a.status = "watching"; a.firstSeenTo = now; a.watchEnd = now + WATCH_MS; a.consumedAt = now;
       this.d.log(`consumed ${a.id}: ${a.app} ${a.to} seen within claim ${a.claim!.id}; this acceptance is spent and covers no other install`);
+      // (0.1.19, round 3) item 2: the installed version checked against the one authorized at the tap
+      if (a.firstMain) this.d.log(`${a.id}: installed ${appName(a.app)} ${a.to}, the version authorized at his tap (main ${a.firstMain.slice(0, 12)})`);
       this.d.log(`watching ${a.id}: ${a.app} ${a.to} seen, 15 minutes from now`);
     }
     // (0.1.5) An acceptance unclaimed by its until, or a claim with no version change by its until, ends.
@@ -2881,6 +3053,7 @@ export class Keeper {
       const password = this.backupKey(a);
       if (!password) return this.unprotected(a, `its backup ${a.backup}'s key file is missing or unreadable, so it can't be restored`);
       r.inflight = true; r.tries++; r.sentAt = now; r.job = null; r.down = false; delete r.said;
+      this.bumpRestoreGen(a.app, now, `Keeper sends a restore of ${a.id}`);   // (0.1.19, round 3) before the call, in the same save
       this.save();                                         // the fence, before the call
       const res: RestoreResult = await this.d.restore(a.backup, a.app, password).catch((e) => ({ kind: "unknown" as const, why: String((e as Error)?.message ?? e).slice(0, 120) }));
       const t = this.now();

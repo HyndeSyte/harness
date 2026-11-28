@@ -6,8 +6,8 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type FirstDeps, type FirstStatus, type FirstTap, fileFirstStore, judgeAsk, judgeStatus, TAP_WINDOW_MS, usedFor } from "../rootfs/opt/cain/link/backup-first";
-import { FIRST_MISSING, FIRST_UNREAD } from "../rootfs/opt/cain/link/core";
+import { type FirstAsk, type FirstDeps, type FirstStatus, type FirstTap, fileFirstStore, judgeAsk, judgeIssue, judgeStatus, selfPending, TAP_WINDOW_MS, usedFor } from "../rootfs/opt/cain/link/backup-first";
+import { FIRST_MISSING, FIRST_UNREAD, STOP } from "../rootfs/opt/cain/link/core";
 import { registerInstalls } from "../rootfs/opt/cain/link/ship-pass";
 import { claimFor, findToken, publicKey, readToken } from "../rootfs/opt/cain/ship-token";
 import { FIRST_OLD_LINK_WHY, Keeper, keyFp } from "../../keeper/rootfs/opt/keeper/core.ts";
@@ -21,9 +21,10 @@ const MAIN = "c".repeat(40);
 // The recorded tap, its used list and the restore mark as files (the link's own store), and the Keeper and GitHub as the test sets
 // them. ops records every store write and folder sync in order; crash makes the next tap-file removal throw (a crash right there).
 function firstDeps(o: { cain?: string | false | null; head?: string | null; main?: { sha: string; version: string } | null; advertised?: boolean | null;
-    ask?: (body: any) => Promise<{ status: number; body: any } | null>; status?: (request: string) => FirstStatus | null } = {}) {
+    ask?: (body: any) => Promise<{ status: number; body: any } | null>; status?: (request: string) => FirstStatus | null;
+    issue?: (tap: FirstTap, started: number) => FirstAsk } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "backup-first-"));
-  const asked: any[] = [], ops: string[] = [];
+  const asked: any[] = [], ops: string[] = [], issued: { request: string; started: number }[] = [], stops: { nonce: string | null; why: string }[] = [];
   const st = { crash: false, status: o.status, main: o.main === undefined ? { sha: MAIN, version: "0.19.4" } : o.main, head: o.head === undefined ? SHA1 : o.head };
   const files = { tap: join(dir, "backup-first.json"), used: join(dir, "backup-first-used.json"), mark: join(dir, "backup-first-mark.json") };
   const name = (p: string) => p === files.tap ? "tap" : p === files.used ? "used" : "mark";
@@ -39,9 +40,11 @@ function firstDeps(o: { cain?: string | false | null; head?: string | null; main
     status: async (request) => (st.status ? st.status(request) : { status: "ready", verified: true, request }),
     head: async () => st.head,
     advertised: async () => (o.advertised === undefined ? true : o.advertised),
+    issue: async (tap, started) => { issued.push({ request: tap.request, started }); return o.issue ? o.issue(tap, started) : { ok: true }; },
+    stop: async (nonce, why) => { stops.push({ nonce, why }); return true; },
     random: (bytes) => (++n).toString(16).padStart(bytes * 2, "a"),
   };
-  return { fd, dir, asked, ops, st, files, tap: () => JSON.parse(readFileSync(files.tap, "utf8")) as FirstTap };
+  return { fd, dir, asked, ops, st, files, issued, stops, tap: () => JSON.parse(readFileSync(files.tap, "utf8")) as FirstTap };
 }
 async function tapShip(r: ReturnType<typeof rig>) {
   const id = ((await r.link.ship({ text: "Cain 0.19.4 ready.", item: "P41", pr: PR, head: SHA1 })) as any).message as string;
@@ -102,6 +105,7 @@ describe("backup first: Cain's Ship tap at the link", () => {
       const r = rig({ first: f.fd });
       const id = await tapShip(r);
       await r.link.sweep();
+      if (st.status === "unknown") { expect([r.relayed.length, f.asked.length]).toEqual([1, 2]); await r.link.sweep(); }   // (round 3) asked once more first
       expect([said, r.relayed.length]).toEqual([said, 2]);
       expect(r.relayed[1]).toContain(said);
       expect(r.relayed[1]).toContain("gets no Ship token");
@@ -132,7 +136,7 @@ describe("backup first: Cain's Ship tap at the link", () => {
     const id = await tapShip(r);
     await restart(r, f.fd, TAP_WINDOW_MS + MIN);
     expect(r.relayed).toHaveLength(2);
-    expect(r.relayed[1]).toContain(`over ${TAP_WINDOW_MS / MIN} minutes old`);
+    expect(r.relayed[1]).toContain(`ran past its ${TAP_WINDOW_MS / MIN} minutes in the Keeper's backup of Cain`);   // (round 3) the phase named
     expect(r.msg(id).content).toContain("Installing it needs a new Ship tap.");
     expect(f.fd.store.load()).toBeNull();
   });
@@ -161,8 +165,9 @@ describe("backup first: Cain's Ship tap at the link", () => {
     expect(f.fd.store.used()!.map((u) => u.nonce)).toEqual([f.asked[0].nonce]);
     await restart(r, f.fd, MIN);                               // the restarted link reads the tap again
     expect(tokens(r)).toEqual([]);
-    expect(r.relayed.at(-1)).toContain("that recorded tap was used before");
     expect(f.fd.store.load()).toBeNull();
+    // (round 3) item 6: at start, before anything else, a tap whose nonce is used already is dropped
+    expect(r.logs.some((l) => l.includes("was used already: dropped"))).toBe(true);
   });
   test("item 3 and 10: two taps for one head: each gets a new nonce and request; only the newest is kept and gets the token", async () => {
     const f = firstDeps({ status: (request) => ({ status: "ready", verified: true, request }) });
@@ -255,6 +260,116 @@ describe("backup first: Cain's Ship tap at the link", () => {
   });
 });
 
+// Round 3 (reviews/2026-11-28-pr75-backup-first-r2): the Keeper as the one authority for the active tap, what installs pinned,
+// the restore generation, ready only after the restart, mixed versions, and the follow-ups.
+describe("backup first, round 3: at the link", () => {
+  test("item 1 and 4: the token only after the Keeper marks the tap issuing, asked by this link process with its start time; a refused issue discards the tap and tells the Keeper", async () => {
+    const f = firstDeps();
+    const r = rig({ first: f.fd });
+    await tapShip(r);
+    await restart(r, f.fd);
+    expect(f.issued).toEqual([{ request: f.asked[0].request, started: f.fd.booted }]);
+    expect(tokens(r)).toHaveLength(1);
+    const g = firstDeps({ issue: () => ({ ok: false, why: "the Keeper refused the token's issue (that tap is stopped)" }) });
+    const r2 = rig({ first: g.fd });
+    await tapShip(r2);
+    await restart(r2, g.fd);
+    expect(tokens(r2)).toEqual([]);
+    expect(r2.relayed.at(-1)).toContain("that tap is stopped");
+    expect(g.fd.store.used()!.map((u) => u.nonce)).toEqual([g.asked[0].nonce]);   // that nonce never counts again
+    expect(g.stops.map((x) => x.nonce)).toEqual([g.asked[0].nonce]);              // and the Keeper hears the tap ended
+  });
+  test("item 1: his Stop deletes the recorded tap and tells the Keeper (nothing minted, even when the backup is ready)", async () => {
+    const f = firstDeps();
+    const r = rig({ first: f.fd });
+    await tapShip(r);
+    const morning = await r.link.morning("## Thu Nov 12");
+    await r.tap(snap(r.msg(morning)), STOP);
+    expect(f.fd.store.load()).toBeNull();
+    expect(f.stops.map((x) => x.nonce)).toEqual([f.asked[0].nonce, null]);      // the tap's own end, then his Stop of whatever is active
+    await restart(r, f.fd);
+    expect(f.issued).toEqual([]);
+    expect(tokens(r)).toEqual([]);
+  });
+  test("item 2: while a self-install is pending, the link lands nothing else to main; the Ship run's text carries the authorized commit and version", async () => {
+    const f = firstDeps({ status: () => ({ status: "making" }) });
+    const r = rig({ first: f.fd });
+    await tapShip(r);
+    const other = "https://github.com/HyndeSyte/harness/pull/6";
+    const id = ((await r.link.ship({ text: "Calendar fix ready.", item: "P42", pr: other, head: SHA2 })) as any).message as string;
+    await r.tap(snap(r.msg(id)), r.ids(id)[0]);
+    await r.link.whenLanded();
+    expect(r.github.main).toEqual([SHA1]);                              // only Cain's own landed
+    expect(String(r.msg(id).content)).not.toContain("Shipped");
+    // the token's line names what is authorized to install
+    f.st.status = (request) => ({ status: "ready", verified: true, request });
+    await restart(r, f.fd);
+    const line = tokens(r)[0];
+    expect(line).toContain(`Authorized: main ${MAIN}, Cain 0.19.4.`);
+    // pending until its token runs out, or until the Keeper says its install ended
+    const used = f.fd.store.used()!;
+    expect(selfPending(f.fd.store, r.t.now, { pr: other, head: SHA2 })).toContain("under way");
+    expect(selfPending(f.fd.store, used[0].exp * 1000 + 1, { pr: other, head: SHA2 })).toBeNull();
+    f.fd.store.markEnded(used[0].nonce);
+    expect(selfPending(f.fd.store, r.t.now, { pr: other, head: SHA2 })).toBeNull();
+    expect(selfPending(f.fd.store, r.t.now, { pr: PR, head: SHA1 })).toBeNull();
+  });
+  test("item 2: a used tap is marked ended once the Keeper says its install ended", async () => {
+    let ended = false;
+    const f = firstDeps({ status: (request) => (ended ? { status: "consumed", request, installEnded: true } : { status: "ready", verified: true, request }) });
+    const r = rig({ first: f.fd });
+    await tapShip(r);
+    await restart(r, f.fd);
+    expect(tokens(r)).toHaveLength(1);
+    ended = true;
+    r.t.now += 2 * MIN;
+    await r.link.sweep();
+    expect(f.fd.store.used()![0].ended).toBe(true);
+  });
+  test("item 3: the Keeper's restore generation at the tap is kept with it and sent back with the issue", async () => {
+    let seen: number | undefined;
+    const f = firstDeps({ ask: async () => ({ status: 202, body: { status: "pending", restore_gen: 4 } }), issue: (tap) => { seen = tap.restoreGen; return { ok: true }; } });
+    const r = rig({ first: f.fd });
+    await tapShip(r);
+    expect(f.tap().restoreGen).toBe(4);
+    await restart(r, f.fd);
+    expect(seen).toBe(4);
+  });
+  test("item 5: an old Keeper and the new link: no Ship button on Cain's card, and a tap anyway gets no self-install token", async () => {
+    const f = firstDeps({ advertised: false });
+    const r = rig({ first: f.fd });
+    const id = await tapShip(r);
+    expect(f.asked).toEqual([]);
+    expect(tokens(r)).toEqual([]);
+    expect(r.relayed[0]).toContain("the Keeper here doesn't back Cain up first");
+    expect(r.msg(id).content).toContain("Installing it needs a new Ship tap.");
+    expect(judgeIssue({ status: 404, body: null }).ok).toBe(false);
+  });
+  test("item 6: GET unknown on a fresh tap asks once more with the identical POST before discarding", async () => {
+    let n = 0;
+    const f = firstDeps({ status: (request) => (++n === 1 ? { status: "unknown" } : { status: "ready", verified: true, request }) });
+    const r = rig({ first: f.fd });
+    await tapShip(r);
+    await r.link.sweep();
+    expect(f.asked).toHaveLength(2);
+    expect(f.asked[1]).toEqual(f.asked[0]);                            // the identical request
+    expect(f.tap().reasked).toBe(true);
+    await restart(r, f.fd);
+    expect(tokens(r)).toHaveLength(1);
+  });
+  test("item 6: the card says which phase ran out of time", async () => {
+    for (const [st, words] of [[{ status: "making", phase: "restart" }, "Cain's restart after the backup"], [{ status: "ready", verified: true }, "the Ship token's issue"],
+        [null, "the wait for the Keeper's word"]] as const) {
+      const f = firstDeps({ status: () => (st as any), issue: () => ({ ok: false, why: "no" }) });
+      const r = rig({ first: f.fd });
+      const id = await tapShip(r);
+      r.t.now += TAP_WINDOW_MS + MIN;
+      await r.link.sweep();
+      expect([words, String(r.msg(id).content).includes(words)]).toEqual([words, true]);
+    }
+  });
+});
+
 describe("backup first: Cain's Ship card for himself checks the Keeper (item 7)", () => {
   const FACTS = { head: SHA1, commits: 1, files: 2, areas: ["Cain's link"], title: "", bumps: [{ app: "Cain", version: "0.19.4" }], merged: false };
   async function card(advertised: boolean | null, bumps = FACTS.bumps) {
@@ -262,13 +377,18 @@ describe("backup first: Cain's Ship card for himself checks the Keeper (item 7)"
     const r = rig({ facts: true, first: f.fd });
     r.github.facts = { ...structuredClone(FACTS), bumps } as any;
     const id = ((await r.link.ship({ text: "Cain backs up first.", item: "P41", pr: PR, head: SHA1 })) as any).message as string;
-    return String(r.msg(id).content);
+    return { text: String(r.msg(id).content), buttons: r.msg(id).components.flatMap((x: any) => x.components.map((b: any) => b.label)) };
   }
   test("a Keeper without backup first: the card says so; one that has it, or a change not installing Cain: no line", async () => {
-    expect(await card(false)).toContain(FIRST_MISSING);
-    expect(await card(null)).toContain(FIRST_UNREAD);
-    expect(await card(true)).not.toContain("backs Cain up first");
-    expect(await card(false, [{ app: "Harness", version: "0.31.0" }])).not.toContain("backs Cain up first");
+    // (round 3) item 5: no Ship button then, only the manual-install line
+    expect(await card(false)).toMatchObject({ buttons: ["Not now"] });
+    expect((await card(false)).text).toContain(FIRST_MISSING);
+    expect(await card(null)).toMatchObject({ buttons: ["Not now"] });
+    expect((await card(null)).text).toContain(FIRST_UNREAD);
+    expect(await card(true)).toMatchObject({ buttons: ["Ship", "Not now"] });
+    expect((await card(true)).text).not.toContain("backs Cain up first");
+    expect((await card(false, [{ app: "Harness", version: "0.31.0" }])).text).not.toContain("backs Cain up first");
+    expect((await card(false, [{ app: "Harness", version: "0.31.0" }])).buttons).toEqual(["Ship", "Not now"]);
   });
 });
 
@@ -300,12 +420,12 @@ describe("backup first: the registration carries the tap's nonce and main", () =
 describe("backup first: through the Keeper", () => {
   function keeper(nowRef: { now: number }) {
     const logs: string[] = [], made: string[] = [], keys = new Map<string, string>();
-    const app = { version: "0.19.3", state: "started" };
+    const app = { version: "0.19.3", state: "started" };   // (round 3) the backup stops Cain; the test's restart starts him again
     const k = new Keeper({
       now: () => nowRef.now, version: "0.1.19", self: "0fcc2575_keeper",
       appInfo: async (slug: string) => (slug === CAIN ? { ...app } : null),
       backupInfo: async () => ({ date: new Date(nowRef.now).toISOString(), homeassistant: null, addons: [{ slug: CAIN, version: "0.19.3" }], folders: [], protected: true } as any),
-      makeBackup: async (a: string) => { made.push(a); return { slug: `kb-${made.length}` }; },
+      makeBackup: async (a: string) => { made.push(a); app.state = "stopped"; return { slug: `kb-${made.length}` }; },
       restore: async () => ({ kind: "started", job: "j" } as any),
       backupKeys: { store: (n: string, v: string) => { keys.set(n, v); return true; }, load: (n: string) => keys.get(n) ?? null, drop: (n: string) => keys.delete(n), list: () => [...keys.keys()] },
       diskFree: async () => 10 * 1024 ** 3, backups: async () => [], activeJobs: async () => [], backupJobs: async () => [], installJobs: async () => [], restoreSeenAt: async () => 0,
@@ -321,14 +441,16 @@ describe("backup first: through the Keeper", () => {
     k.keyCode();
     const code = [...logs].reverse().map((l) => /^one-time code for key-confirm: ([0-9a-f]+) /.exec(l)).find(Boolean)![1];
     expect(k.keyConfirm(keyFp(SHIP_PUB), code).ok).toBe(true);
-    return { k, made, logs };
+    return { k, made, logs, app };
   }
   const body = (token: string, over: any = {}) => ({ token, app: CAIN, pr: 5, head: SHA1, from_version: "0.19.3", to_version: "0.19.4", probe_hash: "abcdef0123456789", kind: "ship", ...over });
   function wired() {
     const t = { now: 0 };
     let kp: ReturnType<typeof keeper> | null = null;
-    const f = firstDeps({ ask: async (b) => { const a = await kp!.k.backupFirst(CAIN, b); await kp!.k.whenFirst(CAIN); return a; } });
-    f.fd.status = async (request) => judgeStatus(await kp!.k.firstView(CAIN, CAIN, request));
+    const f = firstDeps({ ask: async (b) => { const a = await kp!.k.backupFirst(CAIN, { ...b, mark: f.fd.store.mark() }); await kp!.k.whenFirst(CAIN); return a; } });
+    f.fd.status = async (request) => { kp!.app.state = "started"; return judgeStatus(await kp!.k.firstView(CAIN, CAIN, request)); };   // Cain back by now
+    f.fd.issue = async (tap, started) => judgeIssue(await kp!.k.firstIssue(CAIN, { app: CAIN, request: tap.request, nonce: tap.nonce, link_started: started, restore_gen: tap.restoreGen }));
+    f.fd.stop = async (nonce, why) => (await kp!.k.firstStop(CAIN, { app: CAIN, ...(nonce ? { nonce } : {}), why })).status === 200;
     const r = rig({ first: f.fd });
     Object.defineProperty(t, "now", { get: () => r.t.now });
     kp = keeper(t as any);
@@ -343,7 +465,7 @@ describe("backup first: through the Keeper", () => {
     expect(token).toBeTruthy();
     const claim = (readToken(token, KEY, r.t.now) as any).claim;
     const u = usedFor(f.fd.store.used(), claim)!;
-    const ans = await kp.k.registerAttempt(CAIN, body(token, { first_nonce: u.nonce, first_main: u.main }));
+    const ans = await kp.k.registerAttempt(CAIN, body(token, { first_nonce: u.nonce, first_main: u.main, first_mark: f.fd.store.mark() }));
     expect(ans.status).toBe(202);
     await kp.k.whenSettled(String(ans.body.id));
     const v = kp.k.attemptView(CAIN, String(ans.body.id));
@@ -351,7 +473,7 @@ describe("backup first: through the Keeper", () => {
     expect(v.body.backup).toBe("kb-1");
     expect(kp.made).toEqual([CAIN]);                          // no second backup: nothing stops Cain under a registration
     // the same nonce again, under a fresh token, is refused: consumed once
-    const again = await kp.k.registerAttempt(CAIN, body(token.replace(/.$/, "A"), { pr: 5, first_nonce: u.nonce, first_main: u.main }));
+    const again = await kp.k.registerAttempt(CAIN, body(token.replace(/.$/, "A"), { pr: 5, first_nonce: u.nonce, first_main: u.main, first_mark: f.fd.store.mark() }));
     expect(again.status).toBe(409);
   });
   test("item 7 and 10: an old link against the new Keeper (no backup first): Cain's registration is refused with the clear message", async () => {

@@ -81,7 +81,7 @@
 //   Turn back on, the notice's own Stop is the one until it's out of reach; when the moving
 //   Stop then goes onto a newer message, the notice's comes off.
 import { createHash } from "node:crypto";
-import { type FirstDeps, type FirstTap, mintHex, tapAge, TAP_WINDOW_MS } from "./backup-first";
+import { type FirstDeps, type FirstStatus, type FirstTap, mintHex, selfPending, tapAge, TAP_WINDOW_MS } from "./backup-first";
 import { cainReasons, type CainHit, claimsReview, codesHits, mayHaveCode, recordItems, reviewedHits, shipWordsHits } from "../gate/cain";
 import { asksSomething, snowflakeTime } from "../gate/plugin";
 import { decideSend, type CardsView, type CardView, type Decision, type Writer } from "../gate/send";
@@ -857,8 +857,9 @@ export const MERGED_UNREAD = "Merged on GitHub; Ship checks main has it before a
 // The last line when Cain names no review: none is attached, which isn't to say none happened.
 export const NO_REVIEW = "No outside review attached.";
 // (Cain 0.19.4) Cain's Ship card for himself, when the Keeper doesn't back him up first (an older Keeper) or can't be asked
-export const FIRST_MISSING = "The Keeper here doesn't back Cain up first yet, so this tap won't install Cain: install the new Keeper first.";
-export const FIRST_UNREAD = "The Keeper didn't say whether it backs Cain up first: if it doesn't, this tap won't install Cain.";
+// (round 3) item 5: such a card has no Ship button, only this line on how Cain installs by hand
+export const FIRST_MISSING = "The Keeper here doesn't back Cain up first yet, so this card has no Ship button: install the new Keeper first, or install Cain by hand from Home Assistant's own page with its backup before updating on.";
+export const FIRST_UNREAD = "The Keeper didn't say whether it backs Cain up first, so this card has no Ship button: show the card again in a minute, or install Cain by hand from Home Assistant's own page with its backup before updating on.";
 
 // The link's line from GitHub (0.11.0): how much it changes and the parts that matter most,
 // then the checks. The pull request's title isn't shown: it's free text from whoever opened
@@ -877,6 +878,14 @@ function shipCard(top: string, own: string, rest: string[]): string {
   const mine = own.trimEnd();
   const cut = mine.length <= room ? mine : `${mine.slice(0, Math.max(0, room - 2)).trimEnd()} …`;
   return [top, cut, ...rest].join("\n");
+}
+
+// (round 3) item 6: which phase of the backup first ran out of time, from the Keeper's last word
+function phaseWords(st: FirstStatus | null): string {
+  if (!st) return "the wait for the Keeper's word";
+  if (st.status === "making") return st.phase === "restart" ? "Cain's restart after the backup" : "the Keeper's backup of Cain";
+  if (st.status === "ready") return "the Ship token's issue";
+  return `the Keeper's backup first (it is ${st.status})`;
 }
 
 // A promise's answer, or null once ms have passed.
@@ -966,6 +975,7 @@ export class Link {
   private limitedAt = -Infinity;                     // when Discord last rate-limited the link
   private rest: Rest;
   constructor(private d: Deps) {
+    this.dropUsedTap();                              // (round 3) item 6: before anything else
     // Every call to Discord, noting a rate limit: the moving Stop waits a minute after one.
     this.rest = async (...a) => {
       const [method, path, body, ...more] = a;
@@ -2475,10 +2485,11 @@ export class Link {
       const a = armedFor(null, this.d.armed?.() ?? null);
       if (!a.armed) throw new Refusal(`he chose to ship it with the risk named, which needs the App's rollback armed, and ${a.why}: no Ship card until it is`);
     }
-    const built = this.d.facts ? await this.shipText(pr, head, review, w.text, risk) : { text: w.text, own: undefined };
+    const built: { text: string; own?: string; noShip?: true } = this.d.facts ? await this.shipText(pr, head, review, w.text, risk) : { text: w.text, own: undefined };
     const text = built.text;
     const nonce = stableNonce("ship", pr, head, text, meta.replyTo ?? "");
-    const options = ["Ship", "Not now"];
+    // (round 3) item 5: an install of Cain beside a Keeper that doesn't back him up first gets no Ship button, only the manual-install line
+    const options = built.noShip ? ["Not now"] : ["Ship", "Not now"];
     const msg = await this.postCard(text, rows([options.map((o, i) => [o, `q:${nonce.slice(0, 10)}:${i}`] as [string, string])], "q:"),
       { replyTo: meta.replyTo, nonce });
     const now = this.d.now();
@@ -2507,7 +2518,7 @@ export class Link {
   // this head is in main already: the landing asks nothing of its checks, so neither does the
   // card. Anything else going wrong while the new lines are built gives the card as it was
   // before: "Ship it?", his line and the line from GitHub as it was. Never no card.
-  private async shipText(pr: string, head: string, review: string | null, words: string, risk = false): Promise<{ text: string; own: string }> {
+  private async shipText(pr: string, head: string, review: string | null, words: string, risk = false): Promise<{ text: string; own: string; noShip?: true }> {
     const own = words.trim();
     if (!own) throw new Refusal("a Ship card needs a line saying what he'll notice");
     let rev: Reviewed | null = null;
@@ -2592,7 +2603,7 @@ export class Link {
       const self = f?.bumps?.some((b) => b.app === "Cain") && this.d.backupFirst?.advertised
         ? await within(this.d.backupFirst.advertised().catch(() => null), wait) : true;
       const firstLine = self === false ? [FIRST_MISSING] : self === null ? [FIRST_UNREAD] : [];
-      return { text: shipCard(shipQuestion(f), own, [github, ...firstLine, rev ? `${rev.line} ${REVIEW_READ}` : NO_REVIEW]), own };
+      return { text: shipCard(shipQuestion(f), own, [github, ...firstLine, rev ? `${rev.line} ${REVIEW_READ}` : NO_REVIEW]), own, ...(self === true ? {} : { noShip: true as const }) };
     } catch (e) {
       if (e instanceof Refusal) throw e;
       this.log(`couldn't build a Ship card's new lines, so it goes as it was: ${reason(e)}`);
@@ -2867,6 +2878,7 @@ export class Link {
       this.setStop(true);
       const out = await this.stopTap(it, cid, msgId);
       await this.cancelLandings();                   // after his tap is answered, within Discord's 3 seconds
+      await this.stopFirst();                        // (round 3) item 1: the Keeper's active tap stopped, nothing minted
       return out;
     }
     // Turn back on undoes his Stop, so it counts only from a card this link posted and
@@ -3569,7 +3581,10 @@ export class Link {
       if (!m?.ship || m.shipping?.state !== "landing") return;
       const tapped = m.shipping.at;
       let r: Landed;
+      // (round 3) item 2: while Cain's own install is pending, the link lands nothing else to main
+      const held = this.d.backupFirst ? selfPending(this.d.backupFirst.store, this.d.now(), m.ship) : null;
       if (this.voided(tapped)) r = STOPPED_FIRST;
+      else if (held) r = { ok: false, why: held, again: true };
       else {
         try { r = await this.d.land!({ pr: m.ship.pr, head: m.ship.head, stopped: () => this.voided(tapped) }); }
         catch (e) { r = { ok: false, why: `the link hit an error (${String(e).slice(0, 80)})`, again: true }; }
@@ -3586,13 +3601,14 @@ export class Link {
     // (Cain 0.19.4) Does this tap install Cain, and what will actually install (main's commit and Cain's version there)? Read before
     // the state is, so nothing written meanwhile is lost. Can't tell: today's path, and the Keeper refuses Cain's install without a
     // backup first (fail closed), so only the other Apps' installs go.
-    let first: { version: string; main: { sha: string; version: string } | null } | null = null;
+    let first: { version: string; main: { sha: string; version: string } | null; adv: boolean | null } | null = null;
     if (r.ok && this.d.backupFirst && this.d.signShip) {
       const m0 = this.d.load().messages[msgId];
       if (m0?.ship && m0.shipping?.state === "landing" && !this.voided(m0.shipping.at) && this.d.now() - m0.shipping.at < LANDING_TRY_MS) {
         const need = await this.d.backupFirst.installsCain(m0.ship).catch(() => null);
         if (need === null) this.log("couldn't tell whether his Ship tap installs Cain: its token goes out as for any App (the Keeper refuses an install of Cain without its backup first)");
-        if (need) first = { version: need, main: await this.d.backupFirst.mainNow(m0.ship).catch(() => null) };
+        if (need) first = { version: need, main: await this.d.backupFirst.mainNow(m0.ship).catch(() => null),
+          adv: this.d.backupFirst.advertised ? await this.d.backupFirst.advertised().catch(() => null) : true };
       }
     }
     const s = this.d.load();
@@ -3628,7 +3644,9 @@ export class Link {
         const bf = this.d.backupFirst!;
         const hex = bf.random ?? mintHex;
         let tapRec: FirstTap | null = null, why = "";
-        if (!first.main) why = "main's commit couldn't be read, so what installs isn't known";
+        // (round 3) item 5: a self-install token only beside a Keeper that says it backs Cain up first
+        if (first.adv !== true) why = first.adv === false ? "the Keeper here doesn't back Cain up first (install the new Keeper first)" : "the Keeper didn't say whether it backs Cain up first";
+        else if (!first.main) why = "main's commit couldn't be read, so what installs isn't known";
         else if (first.main.version !== first.version) why = `main has Cain ${first.main.version}, not the ${first.version} his card installs`;
         else {
           tapRec = { v: 2, pr: m.ship.pr, head: m.ship.head, msg: msgId, at: now, nonce: hex(16), request: hex(8), main: first.main.sha, version: first.version };
@@ -3684,6 +3702,8 @@ export class Link {
   private async askFirst(msgId: string, ship: { pr: string; head: string }, tap: FirstTap): Promise<void> {
     const bf = this.d.backupFirst!;
     const ans = await bf.ask(ship, tap).catch(() => ({ ok: false as const, why: "the Keeper didn't answer" }));
+    // (round 3) item 3: the Keeper's restore generation at the tap, kept with it for the issue
+    if (ans.ok && ans.restoreGen !== undefined) { try { const cur = bf.store.load(); if (cur && cur !== "unreadable" && cur.nonce === tap.nonce) bf.store.store({ ...cur, restoreGen: ans.restoreGen }); } catch { /* the Keeper keeps its own */ } }
     if (ans.ok) { this.log(`asked the Keeper to back Cain up first for ${ship.pr} (request ${tap.request}); backup first timing: tap to ask answered ${tapAge(this.d.now(), tap.at)}`); return; }
     this.discardFirst(tap, `the Keeper couldn't back Cain up first: ${"why" in ans ? ans.why : "no reason"}`);
   }
@@ -3695,8 +3715,45 @@ export class Link {
     try { if ((bf.store.used() ?? []).every((u) => u.nonce !== tap.nonce)) bf.store.markUsed({ nonce: tap.nonce, pr: tap.pr, head: tap.head, exp: 0, main: tap.main, version: tap.version, at: this.d.now() }); }
     catch { /* the tap file goes anyway; the Keeper keeps the nonce's own record */ }
     try { const cur = bf.store.load(); if (cur === "unreadable" || cur?.nonce === tap.nonce) bf.store.drop(); } catch { /* its window ends it */ }
+    // (round 3) item 1: the Keeper hears it too, so that tap is refused there from now on and its backup goes
+    void bf.stop(tap.nonce, why).catch(() => false);
     this.firstWaitSaid = "";
     this.endFirst(tap.msg, why);
+  }
+  // (round 3) item 1: his Stop: the recorded tap is deleted (its nonce used), the Keeper stops the active tap (its backup deleted,
+  // nothing minted, a claim refused), and no token goes.
+  private async stopFirst(): Promise<void> {
+    const bf = this.d.backupFirst;
+    if (!bf) return;
+    let tap: FirstTap | null | "unreadable" = null;
+    try { tap = bf.store.load(); } catch { tap = "unreadable"; }
+    if (tap && tap !== "unreadable") this.discardFirst(tap, "he tapped Stop since");
+    else if (tap === "unreadable") { try { bf.store.drop(); } catch { /* tried at the next sweep */ } }
+    const ok = await bf.stop(null, "Dane tapped Stop").catch(() => false);
+    if (!ok) this.log("couldn't tell the Keeper of his Stop: no token goes anyway, and the Keeper refuses a tap the link never marked issuing");
+  }
+  // (round 3) item 6: at start, before anything else: a recorded tap whose nonce is used already is dropped
+  private dropUsedTap(): void {
+    const bf = this.d.backupFirst;
+    if (!bf) return;
+    try {
+      const tap = bf.store.load(), used = bf.store.used();
+      if (tap && tap !== "unreadable" && (used ?? []).some((u) => u.nonce === tap.nonce)) { bf.store.drop(); this.log(`at start: the recorded Ship tap (request ${tap.request}) was used already: dropped`); }
+    } catch (e) { this.log(`at start: couldn't check the recorded Ship tap against the used ones: ${String(e).slice(0, 80)}`); }
+  }
+  // (round 3) item 2: a used tap whose install the Keeper says ended no longer holds main (asked at most once a minute)
+  private endCheckedAt = 0;
+  private async endUsedTaps(): Promise<void> {
+    const bf = this.d.backupFirst!;
+    const now = this.d.now();
+    if (now - this.endCheckedAt < 60_000) return;
+    this.endCheckedAt = now;
+    let used: ReturnType<FirstDeps["store"]["used"]> = null;
+    try { used = bf.store.used(); } catch { used = null; }
+    for (const u of used ?? []) if (u.exp * 1000 > now && !u.ended && u.request) {
+      const st = await bf.status(u.request).catch(() => null);
+      if (st?.status === "consumed" && st.installEnded === true) { try { bf.store.markEnded(u.nonce); this.log(`Cain's own install for request ${u.request} ended: main is no longer held for it`); } catch { /* asked again later */ } }
+    }
   }
   private firstWaitSaid = "";
 
@@ -3724,7 +3781,7 @@ export class Link {
     if (!bf) return;
     let tap: FirstTap | null | "unreadable";
     try { tap = bf.store.load(); } catch { tap = "unreadable"; }
-    if (tap === null) return;
+    if (tap === null) return this.endUsedTaps();
     if (tap === "unreadable") {
       try { bf.store.drop(); } catch { /* tried again at the next sweep */ }
       this.log("the recorded Ship tap couldn't be read: removed, and no token");
@@ -3733,12 +3790,26 @@ export class Link {
     }
     const now = this.d.now();
     if (bf.store.mark() !== tap.nonce) return this.discardFirst(tap, "Cain was restored from a backup since his tap");
-    if (now - tap.at > TAP_WINDOW_MS) return this.discardFirst(tap, `his recorded tap is over ${TAP_WINDOW_MS / 60_000} minutes old`);
+    // (round 3) item 6: past the window, the card says which phase ran out of time
+    if (now - tap.at > TAP_WINDOW_MS) {
+      const late = await bf.status(tap.request).catch(() => null);
+      return this.discardFirst(tap, `his recorded tap ran past its ${TAP_WINDOW_MS / 60_000} minutes in ${phaseWords(late)}`);
+    }
     const m = this.d.load().messages[tap.msg];
     if (!m?.ship || m.ship.pr !== tap.pr || m.ship.head !== tap.head || m.shipping?.first !== tap.at) return this.discardFirst(tap, "the recorded tap isn't the one on his card");
     if (this.voided(tap.at)) return this.discardFirst(tap, "he tapped Stop since");
     const st = await bf.status(tap.request).catch(() => null);
     if (st?.restoredAt && st.restoredAt >= tap.at) return this.discardFirst(tap, "the Keeper saw a restore of Cain since his tap");
+    // (round 3) item 6: unknown on a fresh tap: the identical POST once more (idempotent by request id), before discarding
+    if (st?.status === "unknown" && !tap.reasked) {
+      const again = await bf.ask(m.ship, tap).catch(() => ({ ok: false as const, why: "the Keeper didn't answer" }));
+      if (again.ok) {
+        try { bf.store.store({ ...tap, reasked: true, ...(again.restoreGen !== undefined && tap.restoreGen === undefined ? { restoreGen: again.restoreGen } : {}) }); } catch { /* its window ends it */ }
+        this.log(`the Keeper didn't know the backup first for ${tap.pr} (request ${tap.request}): asked once more with the same request`);
+        return;
+      }
+      return this.discardFirst(tap, `the Keeper didn't know its backup first, and asking again failed: ${"why" in again ? again.why : "no reason"}`);
+    }
     if (st === null || st.status === "making") {
       const said = `${tap.request}:${st ? "making" : "none"}`;
       if (this.firstWaitSaid !== said) { this.firstWaitSaid = said; this.log(`the backup first for ${tap.pr} (request ${tap.request}) ${st ? "is still being made" : "has no word from the Keeper yet"}: waiting, within ${TAP_WINDOW_MS / 60_000} minutes of his tap`); }
@@ -3755,6 +3826,9 @@ export class Link {
     const at = this.d.now();
     const claim = claimFor(m.ship.pr, m.ship.head, at);
     if (!claim || !this.d.signShip) return this.discardFirst(tap, "the link has no Ship key");
+    // (round 3) items 1 and 4: the Keeper marks the tap issuing (once), from this link process, started after the backup's snapshot
+    const iss = await bf.issue(tap, bf.booted).catch(() => ({ ok: false as const, why: "the Keeper didn't answer the token's issue" }));
+    if (!iss.ok) return this.discardFirst(tap, "why" in iss ? iss.why : "the Keeper refused the token's issue");
     const used = this.useTap(tap, claim.exp);
     if (used !== "ok") { this.firstWaitSaid = ""; return this.endFirst(tap.msg, used); }
     let token: string | null = null;
@@ -3768,7 +3842,8 @@ export class Link {
       m2.digest = digest(withLine(m2.shipping.text, shown), []);
       this.d.save(s);
     }
-    this.d.relay(`${this.tapLine(m, "Ship", tap.msg)} Cain is back after the Keeper's backup, so the install can go. Ship token: ${token} (good for 2 hours): start the Ship job now to install it, with that token in its text as it is.`);
+    // (round 3) item 2: the authorized main commit and version go into the Ship run's text
+    this.d.relay(`${this.tapLine(m, "Ship", tap.msg)} Cain is back after the Keeper's backup, so the install can go. Ship token: ${token} (good for 2 hours): start the Ship job now to install it, with that token in its text as it is, and this line too: Authorized: main ${tap.main}, Cain ${tap.version}.`);
     this.log(`his recorded Ship tap on ${m.ship.pr} got its token after the backup first; backup first timing: tap to link start ${tapAge(bf.booted, tap.at)}, tap to token ${tapAge(at, tap.at)}`);
     this.firstWaitSaid = "";
     await this.showLanding(tap.msg);
@@ -3782,7 +3857,7 @@ export class Link {
     const before = (() => { try { return bf.store.used(); } catch { return null; } })();
     if (before === null) { try { bf.store.drop(); } catch { /* its window ends it */ } return "the link's list of used taps couldn't be read"; }
     if (before.some((u) => u.nonce === tap.nonce)) { try { bf.store.drop(); } catch { /* its window ends it */ } return "that recorded tap was used before"; }
-    try { bf.store.markUsed({ nonce: tap.nonce, pr: tap.pr, head: tap.head, exp, main: tap.main, version: tap.version, at: this.d.now() }); }
+    try { bf.store.markUsed({ nonce: tap.nonce, pr: tap.pr, head: tap.head, exp, main: tap.main, version: tap.version, at: this.d.now(), request: tap.request }); }
     catch (e) { this.log(`couldn't record the tap as used: ${String(e).slice(0, 80)}`); try { bf.store.drop(); } catch { /* its window ends it */ } return "the link couldn't record the tap as used"; }
     try { bf.store.drop(); } catch (e) { this.log(`couldn't remove the recorded Ship tap: ${String(e).slice(0, 80)}`); return "the link couldn't remove its record of the tap"; }
     return "ok";

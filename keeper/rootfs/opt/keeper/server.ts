@@ -17,6 +17,10 @@
 //                               for this accepted drill (mark: its SHA-256); a drill record needs it
 //   POST /backup-first  (0.1.19) Cain's App only: {app, pr, head, request, nonce, main, to_version}, idempotent by request; Cain's backup made now, at the owner's Ship tap, for the
 //                       registration of that pull request and head that follows (answered 202; the backup stops and starts Cain)
+//   POST /backup-first/issue  (0.1.19, round 3) Cain's App only: {app, request, nonce, restore_gen, link_started}: marks the active
+//                       tap issuing (compare-and-set, once) right before the link emits the Ship token; refused otherwise
+//   POST /backup-first/stop   (0.1.19, round 3) Cain's App only: {app, nonce?, why}: his Stop: the active tap stopped, its backup
+//                       deleted, nothing minted; issue, registration and claim refused after it
 //   GET  /backup-first  (0.1.19) Cain's App only: ?app=<slug>&request=<id>, where that request's backup stands (making, ready
 //                       with verified, failed, consumed or unknown), the newest restore Keeper can see, and backup_first: 1
 //   POST /verdict   {app, version, attempt, result: PASS|FAIL, reason}: the caller's App's probe verdict
@@ -104,6 +108,13 @@ export async function handle(k: Keeper, req: Request, ip: string, log: (m: strin
   }
   // (0.1.19) Cain's backup taken first, at the owner's Ship tap (core.ts backupFirst), and where it stands
   if (url.pathname === "/backup-first" && req.method === "GET") { const r = await k.firstView(caller, url.searchParams.get("app") || caller || "", url.searchParams.get("request") || ""); return json(r.body, r.status); }
+  // (0.1.19, round 3) the link's compare-and-set before it emits the Ship token, and its Stop of the active tap
+  if ((url.pathname === "/backup-first/issue" || url.pathname === "/backup-first/stop") && req.method === "POST") {
+    const b = await body(req);
+    if (b === undefined || !b || typeof b !== "object") return json({ status: "refused", why: "not JSON" }, 400);
+    const r = url.pathname.endsWith("/issue") ? await k.firstIssue(caller, b) : await k.firstStop(caller, b);
+    return json(r.body, r.status);
+  }
   if (url.pathname === "/backup-first" && req.method === "POST") {
     const b = await body(req);
     if (b === undefined || !b || typeof b !== "object") return json({ status: "refused", why: "not JSON" }, 400);

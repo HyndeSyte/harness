@@ -398,7 +398,7 @@ of Cain failed (Nov 27). Now the backup comes first, and one tap identity runs e
   synced), the tap file removed (folder synced), then the token.
 - Cain's registration carries `first_nonce` and `first_main`. Keeper uses the backup only for the newest
   unconsumed nonce, for the same pull request and head, main and version, at the version the install replaces,
-  with its own snapshot time (the backup's date as the Supervisor gives it) within `FIRST_BACKUP_MS` (15 minutes)
+  with its own snapshot time (the backup's date as the Supervisor gives it) within `FIRST_BACKUP_MS` (20 minutes)
   before the registration, after every restore Keeper can see and after Keeper's state was created. It is
   consumed once at the registration (its request answers `consumed`), and the claim must name the same main
   commit again, read by the link right before it claims.
@@ -418,9 +418,50 @@ of Cain failed (Nov 27). Now the backup comes first, and one tap identity runs e
   backup (the tap, the used list) are deleted, not kept (the Supervisor's restore code; not yet watched on the Pi).
 - Timing. One file, `backup-first-timing.ts`, the same bytes in Cain's link and in Keeper (both test suites check
   it): the tap's window is the backup (4 minutes, Keeper's backup bound) plus Cain's restart (3) plus his session's
-  return (3), 10 minutes; the registration may come up to 5 more minutes after. The restart and session phases are
-  estimates: each phase's measured time is logged on lines with `backup first timing`, so the first real install
-  shows them, and the numbers are set from it.
+  return (3) plus a margin of 5, 15 minutes; the registration may come up to 5 more minutes after, so a backup's
+  snapshot counts for 20 minutes. The restart and session phases are estimates: each phase's measured time is
+  logged on lines with `backup first timing`, so the first real install shows them, and the numbers are set from it.
+  When a tap runs out of time, Cain's card says which phase did (the backup, Cain's restart, or the token's issue).
+
+### The active tap (0.1.19, third round)
+
+- One authority. Keeper keeps one record per App of the active tap (its nonce, request, state and a generation
+  that moves on with every change: `making`, `ready`, `issuing`, `consumed`, or `stopped`, `replaced`, `failed`).
+  The tap's registration, Dane's Stop, a newer tap, the token's readiness, the token's issue and the install's
+  registration and claim all read and move that one record, one at a time.
+- Ready only after the restart. A backup first is `ready` only once it is made and verified and Cain was seen
+  stopped (his cold backup) and started again: Keeper reads Cain's state while the backup is made, at every poll
+  and at every GET. Until then GET answers `making` with its `phase` (`backup` or `restart`).
+- The token's issue. Right before it emits the Ship token, the link asks `POST /backup-first/issue {app, request,
+  nonce, restore_gen, link_started}`: a compare-and-set of the active tap from `ready` to `issuing`, once. It is
+  refused unless the tap is the active one, ready, inside its window, with no restore since the tap, and asked by a
+  link process started after the backup's snapshot (the link that came back after it). The registration of Cain's
+  install is accepted only for the active tap in `issuing`, and moves it to `consumed`.
+- Stop. `POST /backup-first/stop {app, nonce?, why}` (the link sends it at Dane's Stop, and whenever it ends a tap):
+  the active tap becomes `stopped`, its unconsumed backup is deleted at once, and nothing is minted; after it, the
+  issue, the registration and the claim are refused for that tap. A newer tap does the same to the older one
+  (`replaced`).
+- What installs is pinned. The tap is offered only after landing, against main's head (main is locked so only the
+  link lands). While a self-install is pending (from the tap until its install ends or its token runs out) the
+  link lands nothing else to main. The authorized main commit and Cain's version go into the Ship run's text and
+  the claim; once installed, Keeper logs that the installed version is the one authorized, and an install of any
+  other version during the claim is unprotected, logged and said to the owner. GET for a consumed request says
+  `install_ended` once its attempt has closed, so the link stops holding main for it.
+- The restore generation. Keeper keeps, in its own state (outside anything a restore of Cain brings back), a
+  restore generation per App, moved on at every restore Keeper sends and every newer restore job it sees in the
+  Supervisor's jobs list. It is recorded with the tap (and answered to the link, which sends it back with the
+  issue), and the issue and the registration are refused when it moved. The registration also carries Cain's
+  restore mark, read again then (`first_mark`), which must be the mark recorded with the tap's backup.
+- The hole left. After a Supervisor restart its jobs list is empty, so a restore done by hand through Home
+  Assistant then isn't seen. A hand restore of the tap's own snapshot (the backup Keeper took first) after a
+  Supervisor restart brings back a mark that matches the tap, so neither check catches it. The window bounds it:
+  the backup counts only for 20 minutes after its snapshot, and only for the one install the tap names.
+- Kept backups. Only an unconsumed backup first falls under "at most one outstanding". A consumed one is the
+  install's own backup: a passed install's backup stays as before, and one whose attempt ended is kept at least
+  `FIRST_RETAIN_MS` (24 hours) after its end before the cleanup may delete it.
+- Mixed versions. Cain's Ship card for himself shows no Ship button beside a Keeper that doesn't advertise backup
+  first (only the line on installing him by hand), and his link gives no self-install token then. This Keeper
+  refuses Cain's install from an older link (no tap nonce, no restore mark).
 
 ### Backup first, the one-time install
 

@@ -13,7 +13,7 @@ import { CONFIRM_MS, DELIVERY_MS, HC_HEARTBEAT_MS, Keeper, POLL_MS, RESTORE_LIMI
   ACCEPT_MS, CLAIM_MS, PAGE_ACK_MS, HC_READ_MS, judgeHc, HC_RW_WHY, KEY_CODE_MS, MHB_MAX_MS, MHB_CAP_MS, LIMITS_VERSION, PHONE_WINDOW_MS, DROP_TRIES,
   OLD_KEY_WHY, ENROLL_BEHIND, ENROLL_REFUSED, jobsWhy, CLEANUP_TICK_MS, KEPT_GRACE_MS, KEPT_MAX_MS, BACKUP_CHECK_WHY, OPTIONS_UNKNOWN_WHY, CODE_EPOCH,
   EXCLUDE_HASH, BACKUP_EXCLUDE, KEY_NAME, HOOK_BOUND_MS, SHIP_TTL_S, FIRST_BACKUP_BYTES, ROTATION_PROOF_TAP, revocation, BARE_401_WHY, excludedName, FOLLOWUPS_WHY, JOB_GRACE_MS, KEY_TMP_PREFIX,
-  OP_MOVES, LOCK_WRITES, OUTSIDE_LOCK, SUPERVISOR_CALL_MS, LOCK_STEP_MS, PENDING_CEILING_MS, FIRST_BACKUP_MS, FIRST_PHASES_MS, TAP_WINDOW_MS, FIRST_OLD_LINK_WHY, REGISTER_WAIT_MS,
+  OP_MOVES, LOCK_WRITES, OUTSIDE_LOCK, SUPERVISOR_CALL_MS, LOCK_STEP_MS, PENDING_CEILING_MS, FIRST_BACKUP_MS, FIRST_PHASES_MS, TAP_WINDOW_MS, FIRST_RETAIN_MS, FIRST_MARGIN_MS, FIRST_OLD_LINK_WHY, REGISTER_WAIT_MS,
   type AppInfo, type BackupInfo, type HcCheck, type JobState, type RestoreResult, type State, type InstallJob } from "../rootfs/opt/keeper/core.ts";
 import { backupKeys, drillSpent, hcChecks, hcKeyStore, healthUrl, keyFiles, liveUrl, writeWhole } from "../rootfs/opt/keeper/main.ts";
 import { supervisor } from "../rootfs/opt/keeper/supervisor.ts";
@@ -186,7 +186,10 @@ function rig(o: { today?: boolean; opts?: any; saved?: unknown; backup?: Partial
       if (body.app === CAIN && body.kind === "ship" && first !== false && caller === CAIN && k.selfApp === CAIN) {
         const tap = first && typeof first === "object" ? first : r.tapFirst({ head, to: body.to_version });
         if (!tap.reuse) { await k.backupFirst(CAIN, tap.body); await k.whenFirst(CAIN); }
-        body.first_nonce ??= tap.body.nonce; body.first_main ??= tap.body.main;
+        // (round 3) Cain seen stopped by that backup and started again, then the link marks the tap issuing before its token
+        if (!tap.reuse && !tap.noRestart) await r.restartSeen(tap.body.request);
+        if (!tap.noIssue) await k.firstIssue(CAIN, { app: CAIN, request: tap.body.request, nonce: tap.body.nonce, link_started: now + 1 });
+        body.first_nonce ??= tap.body.nonce; body.first_main ??= tap.body.main; body.first_mark ??= tap.body.mark;
       }
       const ans = await k.registerAttempt(caller, body);
       if (ans.status !== 202) return ans;
@@ -199,7 +202,14 @@ function rig(o: { today?: boolean; opts?: any; saved?: unknown; backup?: Partial
     // (0.1.19) The link's POST /backup-first body at a tap: a fresh request id and tap nonce, main and Cain's version there.
     tapFirst(o: { head?: string; pr?: number; to?: string; main?: string } = {}) {
       const n = (++nonces).toString(16);
-      return { body: { app: CAIN, pr: o.pr ?? 46, head: o.head ?? HEAD, request: n.padStart(16, "e"), nonce: n.padStart(32, "f"), main: o.main ?? MAIN, to_version: o.to ?? "0.17.0" }, reuse: false };
+      return { body: { app: CAIN, pr: o.pr ?? 46, head: o.head ?? HEAD, request: n.padStart(16, "e"), nonce: n.padStart(32, "f"), mark: n.padStart(32, "f"), main: o.main ?? MAIN, to_version: o.to ?? "0.17.0" },
+        reuse: false, noRestart: false, noIssue: false };
+    },
+    // (round 3) Cain seen stopped (his cold backup), then started again, as Keeper's GET /backup-first reads him
+    async restartSeen(request: string) {
+      const was = app.state;
+      app.state = "stopped"; await k.firstView(CAIN, CAIN, request);
+      app.state = was; await k.firstView(CAIN, CAIN, request);
     },
     // (0.1.5) The link's claim of an accepted attempt, as the Ship run starts (0.1.19: with main's commit read now, when backed up first).
     claim(id = ID, over: any = {}) {
@@ -496,10 +506,13 @@ describe("fix 4: registration over the keeper's own service, never an options wr
     k.useOptions(options); k.start(); k.keyCode(); k.keyConfirm(keyFp(PUB), codeIn(klogs, "key-confirm"));
     const poll = async (n: number) => { for (let i = 0; i < n; i++) { await k.poll(); now += POLL_MS; } };
     // (0.1.19) Cain's own install: the backup taken first at the tap, then the registration with that tap's nonce and main
-    const tap = { app: CAIN, pr: 46, head: HEAD, request: "a".repeat(16), nonce: "b".repeat(32), main: MAIN, to_version: "0.17.0" };
+    const tap = { app: CAIN, pr: 46, head: HEAD, request: "a".repeat(16), nonce: "b".repeat(32), mark: "b".repeat(32), main: MAIN, to_version: "0.17.0" };
     expect((await k.backupFirst(CAIN, tap)).status).toBe(202);
     await k.whenFirst(CAIN);
-    await k.registerAttempt(CAIN, { token: shipToken(), app: CAIN, pr: 46, head: HEAD, from_version: "0.16.0", to_version: "0.17.0", probe_hash: HASH, first_nonce: tap.nonce, first_main: MAIN });
+    // (round 3) Cain seen stopped by that backup and started again, then the link marks the tap issuing before its token
+    app.state = "stopped"; await k.firstView(CAIN, CAIN, tap.request); app.state = "started"; await k.firstView(CAIN, CAIN, tap.request);
+    expect((await k.firstIssue(CAIN, { app: CAIN, request: tap.request, nonce: tap.nonce, link_started: now + 1 })).status).toBe(200);
+    await k.registerAttempt(CAIN, { token: shipToken(), app: CAIN, pr: 46, head: HEAD, from_version: "0.16.0", to_version: "0.17.0", probe_hash: HASH, first_nonce: tap.nonce, first_main: MAIN, first_mark: tap.mark });
     await k.whenSettled(ID);
     await poll(2); expect(k.st.attempts[ID].status).toBe("accepted");
     expect(k.claimAttempt(CAIN, ID, { app: CAIN, from_version: "0.16.0", to_version: "0.17.0", backup: "kb1", main: MAIN }).status).toBe(200);
@@ -1535,7 +1548,7 @@ describe("0.1.6: the claim's deadline bounds the start, not the watch", () => {
     await r.register(); await r.poll(); r.claim();
     r.f.app.version = "0.18.0"; await r.poll();
     expect(r.a().status).toBe("unprotected");
-    expect(r.a().why).toBe("Cain moved to 0.18.0, not the claimed 0.17.0, during its live claim, so the install is uncertain");
+    expect(r.a().why).toBe(`Cain moved to 0.18.0, not the claimed 0.17.0, during its live claim, so the install is uncertain: 0.17.0 is the version authorized at his tap (main ${MAIN.slice(0, 12)}), so what installed isn't what he tapped`);
     expect(r.pings.some((p) => p.url.endsWith("/fail") && p.body.includes("not the claimed 0.17.0"))).toBe(true);
     await r.poll(10);
     expect(r.restores).toHaveLength(0);
@@ -4379,7 +4392,10 @@ describe("0.1.16 item 11: the device checks stay before drill_followups_open goe
 // it), so the link asks for it at the owner's Ship tap, and Cain's registration must use it: one tap identity (the nonce) end to
 // end, the Keeper's word gating the token, what installs (main) bound at the tap, the registration and the claim, and fail closed.
 describe("0.1.19: Cain backed up first, at the owner's Ship tap", () => {
-  const ask = async (r: ReturnType<typeof rig>, tap = r.tapFirst()) => { const ans = await r.k.backupFirst(CAIN, tap.body); await r.k.whenFirst(CAIN); return { ans, tap }; };
+  // the link's ask at the tap, and Cain seen stopped by the backup and started again (round 3: only then ready)
+  const ask = async (r: ReturnType<typeof rig>, tap = r.tapFirst(), restart = true) => {
+    const ans = await r.k.backupFirst(CAIN, tap.body); await r.k.whenFirst(CAIN); if (restart) await r.restartSeen(tap.body.request); return { ans, tap };
+  };
   const view = async (r: ReturnType<typeof rig>, request = "") => (await r.k.firstView(CAIN, CAIN, request)).body;
   test("item 3: a Cain install backed up first: named by the tap's nonce, verified, used once by the registration with that nonce, no second backup", async () => {
     const r = rig();
@@ -4567,12 +4583,138 @@ describe("0.1.19: Cain backed up first, at the owner's Ship tap", () => {
     expect(ans.status).toBe(409);
     expect(String(ans.body.why)).toContain("another attempt");
   });
+  // -- round 3 (reviews/2026-11-28-pr75-backup-first-r2) --------------------------------------------------------------------
+  const issue = (r: ReturnType<typeof rig>, tap: any, over: any = {}) =>
+    r.k.firstIssue(CAIN, { app: CAIN, request: tap.body.request, nonce: tap.body.nonce, link_started: r.now + 1, ...over });
+  test("round 3 item 1: one active tap: issue is a compare-and-set once; a Stop deletes the tap's backup, mints nothing, and refuses issue and registration", async () => {
+    const r = rig();
+    r.f.makeBackup = async () => ({ slug: "kb-first" });
+    const { tap } = await ask(r);
+    r.f.backupsList = [{ slug: "kb-first", name: r.k.st.firstBackup![CAIN].name }];
+    expect(r.k.st.firstActive![CAIN]).toMatchObject({ nonce: tap.body.nonce, state: "ready" });
+    const stop = await r.k.firstStop(CAIN, { app: CAIN, why: "Dane tapped Stop" });
+    expect(stop.body.status).toBe("stopped");
+    expect(r.deleted).toEqual(["kb-first"]);                          // its backup invalidated and deleted at once
+    expect((await issue(r, tap)).status).toBe(409);                   // nothing minted after it
+    const reg = await r.register({ first: { ...tap, reuse: true, noIssue: true } });
+    expect(reg.status).toBe(409);
+    expect(String(reg.body.why)).toContain("stopped");
+    // issue once: a second issue for the same tap is refused
+    const r2 = rig();
+    const b = await ask(r2);
+    expect((await issue(r2, b.tap)).body).toMatchObject({ status: "issuing", main: MAIN, to_version: "0.17.0" });
+    expect(String((await issue(r2, b.tap)).body.why)).toContain("issued already");
+    // a tap the link never marked issuing doesn't register
+    const r3 = rig();
+    const c = await ask(r3);
+    const notIssued = await r3.register({ first: { ...c.tap, reuse: true, noIssue: true } });
+    expect(String(notIssued.body.why)).toContain("not issued by the link");
+  });
+  test("round 3 item 1: a newer tap replaces an issued one (its registration refused); a Stop after the registration refuses the claim", async () => {
+    const r = rig();
+    const one = await ask(r);
+    expect((await issue(r, one.tap)).status).toBe(200);
+    await ask(r);                                                      // a newer tap before the first one's Ship run registered
+    const old = await r.register({ first: { ...one.tap, reuse: true, noIssue: true } });
+    expect(old.status).toBe(409);
+    const r2 = rig();
+    const b = await ask(r2);
+    expect((await r2.register({ first: { ...b.tap, reuse: true } })).status).toBe(200);
+    expect(r2.k.st.firstActive![CAIN]).toMatchObject({ state: "consumed", attempt: ID });
+    await r2.k.firstStop(CAIN, { app: CAIN, why: "Dane tapped Stop" });
+    const c = r2.claim();
+    expect(c.status).toBe(409);
+    expect(String(c.body.why)).toContain("its tap isn't the active one any more (it is stopped");
+  });
+  test("round 3 item 3: the restore generation lives in Keeper's state: a restore seen or sent since the tap refuses the issue; a changed restore mark refuses the registration", async () => {
+    const r = rig();
+    const { tap } = await ask(r);
+    const gen = r.k.st.firstActive![CAIN].restoreGen;
+    r.advance(60_000);
+    r.f.restoreAt = r.now - 120_000;                                  // a restore job first seen after the tap (dated before it): only the generation shows it
+    const ans = await issue(r, tap);
+    expect(ans.status).toBe(409);
+    expect(String(ans.body.why)).toContain(`restore generation ${gen + 1}, ${gen} at the tap`);
+    // the link's own copy of the generation, out of step, refuses too
+    const r2 = rig();
+    const b = await ask(r2);
+    expect((await issue(r2, b.tap, { restore_gen: 7 })).status).toBe(409);
+    // a restore Keeper sends moves the generation on
+    const r3 = rig();
+    await r3.register({ head: headN(9) }); await r3.poll(); r3.install(); await r3.poll(); r3.verdict("FAIL", { attempt: idOf(headN(9)) }); await r3.poll(4);
+    expect(r3.restores.length).toBe(1);
+    expect(r3.k.st.restoreGen![CAIN]).toBeGreaterThan(0);
+    // the App's restore mark at the registration must be the one kept with the tap
+    const r4 = rig();
+    const d = await ask(r4);
+    const reg = await r4.register({ first: { ...d.tap, reuse: true }, first_mark: "0".repeat(32) });
+    expect(reg.status).toBe(409);
+    expect(String(reg.body.why)).toContain("restore mark isn't the one kept with the tap's backup");
+  });
+  test("round 3 item 4: ready only after the backup and Cain seen stopped and started again; the token only from a link started after the snapshot", async () => {
+    const r = rig();
+    const { tap } = await ask(r, r.tapFirst(), false);
+    expect(await view(r, tap.body.request)).toMatchObject({ status: "making", phase: "restart", verified: false });
+    expect(String((await issue(r, tap)).body.why)).toContain("not ready");
+    r.f.app.state = "stopped"; await view(r, tap.body.request);
+    expect((await view(r, tap.body.request)).status).toBe("making");  // still stopped
+    r.f.app.state = "started";
+    expect(await view(r, tap.body.request)).toMatchObject({ status: "ready", phase: "token", verified: true });
+    const made = r.k.st.firstBackup![CAIN].madeAt!;
+    const early = await issue(r, tap, { link_started: made });
+    expect(String(early.body.why)).toContain("started before the backup's snapshot");
+    expect((await issue(r, tap, { link_started: made + 1 })).status).toBe(200);
+    // the stop seen at a poll while the backup runs counts as well
+    const r2 = rig();
+    r2.f.makeBackup = async () => { r2.f.app.state = "stopped"; return { slug: "kb-x" }; };
+    const b = await ask(r2, r2.tapFirst(), false);
+    expect(r2.k.st.firstBackup![CAIN].stopSeen).toBeGreaterThan(0);
+    r2.f.app.state = "started"; await r2.poll();
+    expect((await view(r2, b.tap.body.request)).status).toBe("ready");
+  });
+  test("round 3 items 2 and 6: a consumed request says when its install ended; a consumed backup is kept past the grace until its retention, and a new tap never deletes it", async () => {
+    const r = rig();
+    r.f.makeBackup = async () => ({ slug: "kb-used" });
+    const { tap } = await ask(r);
+    expect((await r.register({ first: { ...tap, reuse: true } })).status).toBe(200);
+    r.f.backupsList = [{ slug: "kb-used", name: r.a().backupName! }];
+    expect(await view(r, tap.body.request)).toMatchObject({ status: "consumed", install_ended: false });
+    r.install(); await r.poll(2);
+    r.verdict("PASS"); for (let i = 0; i < 40 && r.a().status === "watching"; i++) await r.poll();
+    expect(r.a().status).toBe("passed");
+    expect(await view(r, tap.body.request)).toMatchObject({ status: "consumed", install_ended: true });
+    r.f.makeBackup = async () => ({ slug: "kb-next" });
+    r.f.app.version = "0.17.0";
+    await ask(r, r.tapFirst({ head: headN(5), to: "0.18.0" }));       // a new tap: only an unconsumed backup falls under one outstanding
+    expect(r.deleted).not.toContain("kb-used");
+    r.advance(FIRST_RETAIN_MS + KEPT_GRACE_MS);
+    await r.k.record((f) => r.k.cleanup("the daily tick", f));
+    expect(r.deleted).not.toContain("kb-used");                     // a passed install's backup stays, the way back by hand
+    // a consumed backup whose attempt ended (kept for the cleanup): past the grace it is still kept, inside its retention
+    const r2 = rig();
+    r2.f.makeBackup = async () => ({ slug: "kb-c" });
+    const b = await ask(r2);
+    expect((await r2.register({ first: { ...b.tap, reuse: true } })).status).toBe(200);
+    await r2.k.cancel(CAIN, ID, { why: "gave up" });
+    expect(r2.k.st.keptBackups?.["kb-c"]).toBeTruthy();
+    r2.a().consumedAt = r2.now;                                       // as if an install had consumed it before it ended
+    r2.f.backupsList = [{ slug: "kb-c", name: r2.a().backupName! }];
+    // over the kept cap (two records of no attempt of this Keeper's, never deleted themselves): a backup past its grace would go now
+    for (const x of ["kb-y", "kb-z"]) { r2.k.st.keptBackups![x] = { slug: x, name: `Keeper ship-1-cain-${x} 00000000`, attempt: `gone-${x}`, gen: 1, endedAt: r2.now, reason: "test" }; r2.f.backupsList!.push({ slug: x, name: `Keeper ship-1-cain-${x} 00000000` }); }
+    r2.advance(KEPT_GRACE_MS + 60_000);
+    await r2.k.record((f) => r2.k.cleanup("the daily tick", f));
+    expect(r2.deleted).toEqual([]);                                   // inside its retention: kept, over the cap or not
+    r2.advance(FIRST_RETAIN_MS);
+    await r2.k.record((f) => r2.k.cleanup("the daily tick", f));
+    expect(r2.deleted).toEqual(["kb-c"]);                             // past it: the cap takes it
+  });
   test("item 8: one timing file, the same bytes in the link and the Keeper; the backup phase is Keeper's backup bound; production never sets selfApp", () => {
     const here = readFileSync(join(import.meta.dir, "..", "rootfs", "opt", "keeper", "backup-first-timing.ts"), "utf8");
     const link = readFileSync(join(import.meta.dir, "..", "..", "cain", "rootfs", "opt", "cain", "link", "backup-first-timing.ts"), "utf8");
     expect(here).toBe(link);
     expect(FIRST_PHASES_MS.backup).toBe(REGISTER_WAIT_MS);
-    expect(TAP_WINDOW_MS).toBe(FIRST_PHASES_MS.backup + FIRST_PHASES_MS.restart + FIRST_PHASES_MS.session);
+    expect(TAP_WINDOW_MS).toBe(FIRST_PHASES_MS.backup + FIRST_PHASES_MS.restart + FIRST_PHASES_MS.session + FIRST_MARGIN_MS);
+    expect([TAP_WINDOW_MS, FIRST_BACKUP_MS]).toEqual([15 * 60_000, 20 * 60_000]);   // (round 3) item 6: the margin
     expect(FIRST_BACKUP_MS).toBeGreaterThan(TAP_WINDOW_MS);
     const main = readFileSync(join(import.meta.dir, "..", "rootfs", "opt", "keeper", "main.ts"), "utf8");
     expect(main).not.toContain("selfApp");

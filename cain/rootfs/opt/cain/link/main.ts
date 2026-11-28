@@ -76,7 +76,7 @@ import { discordError, Link, Protocol, PULL, type Pull, type State } from "./cor
 import { loadDeployKey } from "./deploykey";
 import { keyStatus, makeGit, sshArgs, timeoutBin } from "./github";
 import { bumpsAt, facts, headChecks, inMain, land, type MergeDeps, versionAt } from "./merge";
-import { CAIN_SLUG, fileFirstStore, type FirstDeps, judgeAsk, judgeStatus, usedFor } from "./backup-first";
+import { CAIN_SLUG, fileFirstStore, type FirstDeps, judgeAsk, judgeIssue, judgeStatus, usedFor } from "./backup-first";
 import { gateHeadRead, gateState, WATCH_DIR } from "./shipgate";
 import { CARDS_DELAY_MS, CARDS_FILE, CardsWriter, readTranscripts, seedReplies, stateFile, TRANSCRIPTS, writeReplayReport } from "./publish";
 import { loadShipKey } from "./shipkey";
@@ -291,7 +291,17 @@ const backupFirst: FirstDeps = {
     if (!p) return { ok: false as const, why: "that isn't a pull request's address" };
     if (!KEEPER_TOKEN) return { ok: false as const, why: "no keeper_token is set" };
     return judgeAsk(await keeperCall(KEEPER_BASE, KEEPER_TOKEN, "/backup-first",
-      { app: CAIN_SLUG, pr: p.pr, head: ship.head, request: tap.request, nonce: tap.nonce, main: tap.main, to_version: tap.version }));
+      { app: CAIN_SLUG, pr: p.pr, head: ship.head, request: tap.request, nonce: tap.nonce, mark: firstStore.mark() ?? "", main: tap.main, to_version: tap.version }));
+  },
+  // (round 3) the Keeper's compare-and-set before the token, and his Stop of the active tap
+  issue: async (tap, linkStarted) => KEEPER_TOKEN
+    ? judgeIssue(await keeperCall(KEEPER_BASE, KEEPER_TOKEN, "/backup-first/issue",
+      { app: CAIN_SLUG, request: tap.request, nonce: tap.nonce, link_started: linkStarted, ...(tap.restoreGen !== undefined ? { restore_gen: tap.restoreGen } : {}) }))
+    : { ok: false as const, why: "no keeper_token is set" },
+  stop: async (nonce, why) => {
+    if (!KEEPER_TOKEN) return false;
+    const r = await keeperCall(KEEPER_BASE, KEEPER_TOKEN, "/backup-first/stop", { app: CAIN_SLUG, ...(nonce ? { nonce } : {}), why: why.slice(0, 160) }, 3_000);
+    return r?.status === 200;
   },
   status: async (request) => KEEPER_TOKEN ? judgeStatus(await keeperCall(KEEPER_BASE, KEEPER_TOKEN, `/backup-first?app=${CAIN_SLUG}&request=${encodeURIComponent(request)}`)) : null,
   advertised: async () => {
@@ -496,7 +506,7 @@ const shipPassDeps: PassDeps = {
   register: (tok, claim, done, note) => {
     const pub = shipPub();
     void registerInstalls({ api: githubApi, log: (l) => console.log(`[cain] link: ${l}`), note, enrollment, linkFp: pub ? keyFingerprint(pub) : null,
-      post: (body) => keeperPost("/attempt", body), drill, first: (c) => usedFor(firstStore.used(), c), markPost: (attempt, body) => keeperPost(`/attempt/${attempt}/drill-mark`, body), waitMs: ACCEPT_WAIT_MS,
+      post: (body) => keeperPost("/attempt", body), drill, first: (c) => { const u = usedFor(firstStore.used(), c); return u ? { ...u, mark: firstStore.mark() } : null; }, markPost: (attempt, body) => keeperPost(`/attempt/${attempt}/drill-mark`, body), waitMs: ACCEPT_WAIT_MS,
       noSpace: (pr, head, app, version) => { void link.spaceCard(pr, head, app, version).catch((e) => console.log(`[cain] link: couldn't post the free-space card: ${String(e).slice(0, 80)}`)); },
       get: (path) => KEEPER_TOKEN ? keeperCall(KEEPER_BASE, KEEPER_TOKEN, path) : Promise.resolve(null) }, tok, claim)
       .then(done)

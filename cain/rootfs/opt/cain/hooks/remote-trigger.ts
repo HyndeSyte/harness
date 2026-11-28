@@ -155,7 +155,11 @@ export function decide(call: any, holdsText: string | null, env: Env = {}): stri
   const c = checked.claim;
   // The job names one pull request and one head, the ones his tap was for, and nothing
   // else a Ship could merge: no other pull request link, no other full sha.
-  const rest = text.split(token).join(" ");
+  // (Cain 0.19.4, backup first round 3) an install of Cain backed up first also names, once, the main commit and the version
+  // authorized at his tap: "Authorized: main <full sha>, Cain <version>." That one sha is the run's to check against main.
+  const authorized = [...text.matchAll(AUTHORIZED)];
+  if (authorized.length > 1) return "A Ship job names its authorized main commit once, as the relayed line gave it.";
+  const rest = text.split(token).join(" ").replace(AUTHORIZED, " ");
   const pulls = new Set([...rest.matchAll(PR_ANY)].map((m) => `${m[1]}/${m[2]}/pull/${m[3]}`.toLowerCase()));
   const shas = new Set([...rest.matchAll(SHA_ANY)].map((m) => m[0].toLowerCase()));
   const want = pullOf(c).replace(/^https:\/\/github\.com\//, "").toLowerCase();
@@ -167,6 +171,7 @@ export function decide(call: any, holdsText: string | null, env: Env = {}): stri
   return "";
 }
 
+const AUTHORIZED = /Authorized: main [0-9a-f]{40}, Cain \d+\.\d+\.\d+\./g;
 const PR_ANY = /github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)(?!\d)/gi;
 const SHA_ANY = /(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])/gi;
 

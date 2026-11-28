@@ -80,6 +80,11 @@ describe("the RemoteTrigger hook", () => {
     expect(decide(run(SHIP, `Ship pull request ${PR5} at head 0123456.`), holds, RUN)).toContain("40-character head sha");
     expect(decide(run(SHIP, `Ship ${PR5}. ${"0".repeat(40)}`), holds, RUN)).toContain("carries the Ship token");
     expect(decide(run(SHIP, `Merge whatever is open. ${"0".repeat(40)} Ship token: ${TOKEN}`), holds, RUN)).toContain("another pull request or head");
+    // (Cain 0.19.4, backup first round 3) the authorized main commit and version, once, in the relayed form
+    const auth = `Authorized: main ${"c".repeat(40)}, Cain 0.19.4.`;
+    expect(decide(run(SHIP, `${GOOD_SHIP} ${auth}`), holds, RUN)).toBe("");
+    expect(decide(run(SHIP, `${GOOD_SHIP} ${auth} ${auth.replace("c".repeat(40), "d".repeat(40))}`), holds, RUN)).toContain("authorized main commit once");
+    expect(decide(run(SHIP, `${GOOD_SHIP} main ${"c".repeat(40)}`), holds, RUN)).toContain("another pull request or head");
     expect(decide(run(SHIP, GOOD_SHIP), holds, { ...RUN, pub: null })).toContain("can't be read");
     expect(decide(run(SHIP, GOOD_SHIP), holds, { ...RUN, now: NOW + 121 * 60_000 })).toContain("can't be used");
     expect(decide(run(SHIP, GOOD_SHIP.replaceAll(` ${SHA}`, ` ${SHA.toUpperCase()}`)), holds, RUN)).toBe("");

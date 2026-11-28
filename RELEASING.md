@@ -309,7 +309,10 @@ for 2 hours, without which Cain can't start the job.
 1. Check `main` contains that commit (`git fetch origin main`, then
    `git merge-base --is-ancestor <sha> origin/main`) and the pull request shows merged.
    If not, stop and report. Merge nothing and change no code. CI already passed on that
-   exact commit, so there's nothing more to wait for.
+   exact commit, so there's nothing more to wait for. When the text carries
+   `Authorized: main <commit>, Cain <version>.` (an install of Cain backed up first, Cain 0.19.4),
+   `origin/main` must be exactly that commit and Cain's `config.yaml` there that version; if not,
+   install nothing and end with `Authorized commit: main moved`. The report names the commit it installed.
 2. Check Home Assistant first: one read through its connector (the update entity of
    the App to install). If the connector is missing, asks to be signed in again, or
    doesn't answer, stop: install nothing, change nothing, and end with one line,
@@ -449,8 +452,14 @@ on Dane's word at the device:
 2. Then update Cain to 0.19.4 from Home Assistant's own page, with its backup before updating on, once Keeper's log
    shows no live claim. Keeper logs it as unprotected (no claim): nothing is rolled back for it, and that Home
    Assistant backup is the way back.
-3. From then on, Cain's updates go through the Ship tap. His Ship card says so when the Keeper can't back him up
-   first.
+3. From then on, Cain's updates go through the Ship tap. His Ship card has no Ship button when the Keeper can't
+   back him up first (only the line on installing him by hand), and his link gives no token then.
+
+The order, for an install of Cain (third round): the tap is offered only after landing, against main's head. Then
+the Keeper backs Cain up, sees him stop and start again, and the link asks it to mark the tap issuing before the
+token goes. While that self-install is pending (from the tap until its install ends or its token runs out) the link
+lands nothing else to main, and the authorized main commit and Cain's version go into the Ship run's text and the
+Keeper's claim. Dane's Stop reaches the Keeper too: nothing is issued or claimed for that tap afterwards.
 
 ## The Keeper's setup (Dane, once, and after its state is lost)
 

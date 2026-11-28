@@ -193,7 +193,7 @@ Cain the go for that tap, once, only when the Keeper says the backup for that ve
 and unused; it then marks the code used on disk before anything else, so a crash can never give the go
 twice. The install goes on as for any other App, and the Keeper lets only the install carrying that code
 use the backup, once. The card says this while it happens. Your tap gets no go, and a new Ship tap is
-needed, when it is over 10 minutes old, when the change or main moved on since, when you tapped Stop or
+needed, when it is over 15 minutes old, when the change or main moved on since, when you tapped Stop or
 tapped Ship again meanwhile (only the newest tap counts), when Cain was restored from a backup since, or
 when the Keeper couldn't make or check the backup: Cain tells you in one line and the card says so.
 
@@ -204,7 +204,16 @@ deleted by a restore, not kept, and a restored Cain has no tap to resume. Beside
 mark of the newest tap's code that is in the backups on purpose: a restore of a backup from before the tap
 brings back a mark without that code, and the App throws the tap away. The Keeper also refuses a backup
 from before any restore it can see. Changes that don't update Cain ship as before. When the Keeper here is
-older and can't back Cain up first, the Ship card for an update of Cain says so.
+older and can't back Cain up first, or doesn't say, the Ship card for an update of Cain has no Ship button,
+only a line on installing him by hand, and a tap anyway gets no go.
+
+Since the third round of fixes: the Keeper is the one judge of your tap. Before the App gives Cain the go,
+the Keeper must have seen Cain stop for the backup and start again, and it marks your tap as the one being
+given out, once; the App asking must be the one that started after that backup. Your Stop is told to the
+Keeper too: the tap's backup goes, and nothing is given out or installed for it afterwards. While Cain's
+own install is pending, from your tap until it ends or its go runs out, the App lands nothing else in main,
+and the go names the exact commit and version that may install. A tap now has 15 minutes, and when one runs
+out the card says which step took too long (the backup, Cain's restart, or the go).
 
 Both keys are kept by the App and left out of Home Assistant's backups. Cain's tools
 are barred from them, and once his session runs as its own user (the next step) he

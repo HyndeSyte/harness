@@ -806,7 +806,8 @@ create, update or run any other routine.
      one run: if the install must run again, show a new Ship card for the same pull request and head).
      When it changes Cain (since 0.19.4), the landed line has no token yet: the Keeper backs you up first,
      which restarts you, and the token comes in a line of its own once you're back ("Cain is back after the
-     Keeper's backup ... Ship token: ..."); start the run from that line, the same way. A line saying his tap
+     Keeper's backup ... Ship token: ..."); start the run from that line, the same way, and put its
+     "Authorized: main <commit>, Cain <version>." line in the run's text too. A line saying his tap
      "gets no Ship token" means nothing installs: tell him in one line and show a new Ship card.
      The run starts only once the Keeper has accepted his backup: while it
      works, the hook refuses with "This Ship run hasn't started yet: ... start the same Ship run again in
