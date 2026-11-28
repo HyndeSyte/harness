@@ -4,7 +4,7 @@
 # It also listens on 8100 for Family calendar pushes from Home Assistant, on
 # the internal add-on network only (no host port is mapped; see family.py).
 name: Harness
-version: "0.24.5"
+version: "0.24.6"
 slug: harness
 description: >-
   The calendar specialist behind Cain on Discord, with Claude and GPT as engines. A small
@@ -42,8 +42,8 @@ timeout: 30
 # Starts short, so the first run is a few days he can check; widen it once they look right.
 # Those drive blocks are only written to the log (day and time), never to Gmail, until he taps Turn on on
 # their card; no setting turns them on. drive_dry_run: on, they go back to the log and stay there until he
-# taps Turn on again. own_drive_dry_run, the old setting, is read once and carried over (only a plain false
-# keeps them live); it stays in the schema so that one read can find it.
+# taps Turn on again. own_drive_dry_run, the old setting, is read once: it never turns them on, and when it
+# and drive_dry_run were both false the Turn on card says they were on before; it stays in the schema for that.
 # remove_all_blocks: on, the drive blocks Harness made around his own appointments come off Gmail
 # (Family events' blocks stay; ones he edited stay) and nothing new is written while it stays on. For a
 # clean start; off again, blocks are written as before.
