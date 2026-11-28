@@ -229,21 +229,21 @@ for n in $names; do
 done
 # The test service, killed: s6 starts it again, and its finish says how it ended and when it starts again.
 p1="$(wait_up cain-test)" || die "the test service isn't up"
-docker exec "$sc" kill -9 "$p1"
+docker exec "$sc" sh -c "kill -9 $p1"
 p2="$(wait_up cain-test "$p1")" || die "the test service didn't come back after its process was killed"
 sleep 2
 docker logs "$sc" 2>&1 | grep -q "Cain's test service ended by signal 9 after [0-9]* seconds; s6 starts it again in 1 seconds" \
   || die "the test service's finish didn't log its end and back-off: $(docker logs "$sc" 2>&1 | tail -n 10 | tr '\n' ' ')"
 [ "$(docker exec "$sc" cat /run/cain-svc-test/cain-test/delay)" = 1 ] || die "the test service's back-off wasn't kept"
 # Killed again at once: the second quick end in a row waits twice as long.
-docker exec "$sc" kill -9 "$p2"
+docker exec "$sc" sh -c "kill -9 $p2"
 p3="$(wait_up cain-test "$p2")" || die "the test service didn't come back a second time"
 sleep 1
 docker logs "$sc" 2>&1 | grep -q "Cain's test service ended by signal 9 after [0-9]* seconds; s6 starts it again in 2 seconds" \
   || die "the second quick end didn't double the back-off: $(docker logs "$sc" 2>&1 | tail -n 10 | tr '\n' ' ')"
 # A real service (the link, waiting for Cain's start in svc/start.sh) killed: back too.
 l1="$(wait_up cain-link)" || die "the link's service isn't up"
-docker exec "$sc" kill -9 "$l1"
+docker exec "$sc" sh -c "kill -9 $l1"
 wait_up cain-link "$l1" >/dev/null || die "the link's service didn't come back after its process was killed"
 # The App's stop: every service stopped, within the grace (no kill at the end), and no back-off line for it.
 before="$(docker logs "$sc" 2>&1 | grep -c "s6 starts it again" || true)"
