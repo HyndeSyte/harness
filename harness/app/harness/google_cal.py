@@ -320,32 +320,42 @@ def _ours(event: dict) -> bool:
     return bool(_ID_RE.fullmatch(str(event.get("id", "")))) and private.get("harness") == MARK["harness"]
 
 
-def as_written(event: dict, title: str, start: datetime, end: datetime, place: str = "") -> bool:
-    """One event read by its id is still exactly the block this code wrote (_body): its mark, of a
-    Family block's kind, not cancelled, and title, start, end (timed, never all-day), place, no note,
-    no guests, no reminders of its own, no colour, private, shown as written, and no repeat. Times
-    compare as instants and words trimmed, so only a real difference counts, never how it's written."""
-    if not (isinstance(event, dict) and _ours(event) and _kind(event) == ""
+def block_body(uid: str, title: str, start: datetime, end: datetime, location: str = "", kind: str = "") -> dict:
+    """The exact body add and move send for a block (_body): what family_gmail keeps as a block's
+    baseline when it writes it, and rebuilds the same way for a row kept from before it did."""
+    return _body(uid, title, start, end, location, kind)
+
+
+# Every part of an event he can edit, each with what Google answers when it isn't set (an absent part
+# and its empty value are the same thing). The start and end are compared apart, as instants.
+_EDITABLE = (("summary", ""), ("location", ""), ("description", ""), ("attendees", []), ("reminders", None),
+             ("colorId", ""), ("visibility", "default"), ("transparency", "opaque"), ("recurrence", []),
+             ("recurringEventId", ""))
+
+
+def as_written(event: dict, baseline: dict) -> bool:
+    """One event read by its id equals its baseline, the exact body last sent for it (block_body), on
+    every part he can edit: title, start, end, all-day or not, place, note, guests, reminders, colour,
+    visibility, shown as, repeat, being one of a series, and the add-on's mark. Nothing is trimmed or
+    read loosely: only the times are compared as instants, since Google answers them in the calendar's
+    own offset. Not cancelled. Any difference at all makes it his (family_gmail._clear_runs)."""
+    if not (isinstance(event, dict) and isinstance(baseline, dict) and _ours(event)
             and event.get("status") != "cancelled"):
         return False
-    try:
-        first, last = event.get("start") or {}, event.get("end") or {}
-        if "dateTime" not in first or "dateTime" not in last or first.get("date") or last.get("date"):
-            return False                       # made all-day: his now
-        if _when(first) != start or _when(last) != end:
+    for side in ("start", "end"):
+        got, sent = event.get(side), baseline.get(side)
+        if not (isinstance(got, dict) and isinstance(sent, dict)) or "date" in got or "dateTime" not in got:
+            return False                       # made all-day, or no time: his now
+        try:
+            if _when(got) != _when(sent):
+                return False
+        except (KeyError, TypeError, ValueError, AttributeError):
             return False
-    except (KeyError, TypeError, ValueError, AttributeError):
-        return False
-    reminders = event.get("reminders")
-    if not isinstance(reminders, dict) or reminders.get("useDefault") is not False or reminders.get("overrides"):
-        return False
-    if str(event.get("description") or "").strip() or any(
-            event.get(k) for k in ("attendees", "colorId", "recurrence", "recurringEventId")):
-        return False
-    shown_as = ("transparent",) if shown_free(title) else (None, "opaque")
-    return (str(event.get("summary") or "").strip() == title.strip()
-            and str(event.get("location") or "").strip() == (place or "").strip()
-            and event.get("visibility") == "private" and event.get("transparency") in shown_as)
+    for name, unset in _EDITABLE:
+        if (event.get(name) or unset) != (baseline.get(name) or unset):
+            return False
+    marks = lambda e: {k: (e.get("extendedProperties") or {}).get(k) or {} for k in ("private", "shared")}
+    return marks(event) == marks(baseline)
 
 
 def shows(event: dict, title: str, start: datetime, end: datetime) -> bool:

@@ -104,6 +104,7 @@ class FakeGoogle:
         self.shared = True
         self.empty_first_page = False
         self.full_tombstones = False
+        self.page_size = 0        # 0: every listing on one page
         self.n = 0
 
     def _etag(self):
@@ -189,6 +190,11 @@ class FakeGoogle:
             return HttpResponse(200, {}, json.dumps({"kind": "calendar#events",
                                                      "nextPageToken": "more"}).encode())
         answer = {"kind": "calendar#events"}
+        if self.page_size:                         # a listing in pages of this many, each with the next's token
+            at = int(token or 0)
+            if at + self.page_size < len(items):
+                answer["nextPageToken"] = str(at + self.page_size)
+            items = items[at:at + self.page_size]
         if items:                                  # Google needn't send it when empty
             answer["items"] = items
         return HttpResponse(200, {}, json.dumps(answer).encode())

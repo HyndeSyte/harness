@@ -1050,6 +1050,7 @@ def test_a_block_moved_before_a_read_found_it_is_told_where_it_is(drives):
     later = when(drives, days=4, hour=13)
     drives.gm._moved(row, Want(row["key"], row["title"], later, later + timedelta(hours=1),
                                place=CLINIC, state="confirmed"))
+    family_moved(drives, row, later)
     moved_on_gmail(drives, row["event_id"], later, later + timedelta(hours=1))
     block = google_cal.Block(row["event_id"], '"9"', row["title"], later, later + timedelta(hours=1), True, CLINIC)
     drives.gm._read_back({row["event_id"]: block}, drives.clock(), later + timedelta(days=30))
@@ -1098,7 +1099,13 @@ def not_confirmed_then_moved(rig, *, sent: bool):
     later = when(rig, days=4, hour=13)
     rig.gm._moved(row, Want(row["key"], row["title"], later, later + timedelta(hours=1),
                             place=CLINIC, state="confirmed"))
+    family_moved(rig, row, later)
     return row, later
+
+
+def family_moved(rig, row, later):
+    """The read of Family that moved it: its event now means the block at the new time (receipt_ok)."""
+    rig.gm._wanted[row["key"]] = (row["title"], later, later + timedelta(hours=1))
 
 
 def test_a_block_not_confirmed_then_moved_is_read_again_where_it_is(drives):

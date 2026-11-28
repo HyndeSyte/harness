@@ -535,8 +535,13 @@ class Ledger:
             # once more, and whether a read ever found it there, so a later "never had" is his
             # removal, not a write to make again (family_gmail.py). Each block kept from before
             # counts as found there (below); each new one is written unseen.
+            # 0.24.5: a school run's kind ("drop" or "pick", "" for any other block) and its school day's
+            # local date, fixed when it's written, and the exact body last sent for it: what the cleanup
+            # of runs made ahead goes by (family_gmail._clear_runs), never the title or a model again. A
+            # row from before has NULL there (family_gmail._row_run says how that's read).
             "family_gmail": (("place", "TEXT NOT NULL DEFAULT ''"), ("rewritten", "INTEGER NOT NULL DEFAULT 0"),
-                             ("seen", "INTEGER NOT NULL DEFAULT 0")),
+                             ("seen", "INTEGER NOT NULL DEFAULT 0"), ("run", "TEXT"), ("run_day", "TEXT"),
+                             ("sent", "TEXT NOT NULL DEFAULT ''")),
             # 0.21.0: a timed appointment from his mail is busy, at the address an email gave:
             # who sent it, the address found, the one written, and whether it was written busy.
             # 0.22.0: what a read must still find before it's told ("added" or "moved", then
