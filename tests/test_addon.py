@@ -1750,7 +1750,7 @@ def _checkin(tmp_path, now, screen, runs=None, checked=True, after=None, day="20
     for k in ("STUB_AFTER", "CAIN_AS"):
         if k not in more:
             env.pop(k, None)
-    # The hold's files (Cain 0.19.4) and a stand-in for notice.sh say, kept in tmp_path.
+    # The hold's files (Cain 0.19.5) and a stand-in for notice.sh say, kept in tmp_path.
     told = tmp_path / "told.txt"
     say = tmp_path / "notice-say.sh"
     if not say.exists():
@@ -3429,7 +3429,7 @@ def test_an_answer_the_link_didnt_sign_is_no_answer():
         httpd.shutdown()
 
 
-# Cain 0.19.4: the hold. Nov 27, 6:20 to 9:04 AM, his prompt read as ready under a usage limit, and
+# Cain 0.19.5: the hold. Nov 27, 6:20 to 9:04 AM, his prompt read as ready under a usage limit, and
 # every line the App typed went into it, with no one told.
 # A reset far off, so no test depends on the time of day it runs at (a time of day already past is
 # taken as passed, and the App's check goes in at once).
@@ -3574,7 +3574,7 @@ def test_limit_words_are_read_only_from_claude_codes_own_lines():
     assert lim(IDLE) is None
 
 
-# Round 1 fixes to the hold (Cain 0.19.4), each with its test.
+# Round 1 fixes to the hold (Cain 0.19.5), each with its test.
 def _lim(screen, after=""):
     import shutil
     import subprocess

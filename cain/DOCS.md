@@ -125,7 +125,7 @@ the rules, the App reads back over your DM once with them, posting nothing, and 
 files what they found, the specialist's kept em dashes counted apart from what would be
 held back. Nothing for you to do.
 
-## When Cain is at his usage limit (since 0.19.4)
+## When Cain is at his usage limit (since 0.19.5)
 
 Before the App types anything into Cain's session (your taps, his check-ins, its own lines), it
 reads his whole screen. It types only when his screen shows his ready prompt, with no usage or spend
@@ -664,6 +664,10 @@ bad one back from the backup taken just before it. Cain's part:
     kept until one more poll after the deadline shows no version change.
 - The two options: `keeper_url` (filled in) and `keeper_token`, the same token as the Keeper's
   `tokens` entry for Cain. Empty: no verdicts, and the rollback never reads as armed.
+
+### Since 0.19.4: Cain's own installs don't go through the keeper
+
+Cain's backup is cold, so the keeper's backup of him stopped and started him in the middle of his own install, and the restarted link called the install off (Nov 27). Since 0.19.4 the link no longer asks the keeper about Cain (`KEEPER_WATCHES` is WATCHED minus Cain): a Ship tap for Cain lands, and the Ship job installs him through Home Assistant's update with a backup taken first, like every other App. The keeper no longer rolls back a bad Cain update by itself; the backup Home Assistant takes before the install can be restored by hand (Settings, System, Backups, the backup named for that update). Other Apps the keeper watches keep its registration and rollback; only Cain is left out. The one-time install of 0.19.4 itself is in RELEASING.md ("The one-time install of Cain 0.19.4"): his Ship tap lands it, the running 0.19.3 link's keeper pass fails as expected, and the laptop runs the Ship job once on that tap, installing with a backup.
 
 ## What 0.15.0 does: Cain stays on Discord
 

@@ -385,7 +385,7 @@ pending() {
   return 0
 }
 
-# The hold (Cain 0.19.4): before anything is typed, his screen is read for a usage or spend limit
+# The hold (Cain 0.19.5): before anything is typed, his screen is read for a usage or spend limit
 # (typing.sh, limit_on, over the whole visible pane), and for a screen that isn't his prompt and that
 # the App doesn't know. On Nov 27, 6:20 to 9:04 AM, his prompt read as ready under a limit, the App
 # typed every line into it, and none reached him, with no one told.
