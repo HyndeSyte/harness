@@ -42,6 +42,11 @@ jobs:
       - run: bun test cain/tests
       # The keeper App's tests (Keeper 0.1.0): the same Bun.
       - run: bun test keeper/tests
+      # The surface exporter's two mandatory gates (surface/README.md, Tests), in this required job so
+      # no merge passes without them: sanitise idempotent on its own output for every field and policy,
+      # and the strict-mode regression corpus (every fixture row as strict-corpus.json says).
+      - name: The surface's idempotence and strict-corpus gates
+        run: bun test surface/export/idempotence.test.ts surface/export/corpus.test.ts
       # Claude Code's own updater is off in Cain's image (DISABLE_AUTOUPDATER), so its fixes arrive
       # only with App releases. A note when a newer Claude Code than the image's pin exists: a warning
       # on the run, never a failure (the lookup needs the network; no answer says so and passes).
