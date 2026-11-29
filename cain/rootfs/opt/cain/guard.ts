@@ -7,8 +7,10 @@
 // reminders, the morning message), commitment (the owner's course first), necessary-fix (something
 // broken now) or other. A missing label is "other". The first three pass. "other" is refused while
 // either reading is below the reserve floor (the App's option `usage_reserve_percent`, default 25):
-//   - the plan: the week's allowance left (plan-usage.ts). Unknown, or read more than a day ago,
-//     counts as below the floor (it fails closed);
+//   - the plan: the week's allowance left (plan-usage.ts). Unknown, or read more than 2 hours ago,
+//     counts as below the floor (it fails closed). Since 0.20.0 the figure is advisory: it can hold
+//     "other" work, never release more than root's ordinary-work cap (other-cap.ts), which the link and
+//     the runner apply after this rule passes: at most 4 "other" starts in 24 hours;
 //   - each review seat: its month-to-date spend against its monthly cap (the runner's caps, from
 //     /data/review-settings.json; Codex in runs). Caps or spend that can't be read count as below.
 // There is no tap or flag that bypasses it. Every refusal is one line appended to
@@ -27,11 +29,14 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { readPlanUsage, type PlanReading } from "./plan-usage.ts";
 import { capPaths } from "./capfiles.ts";
 
-export const LINK_DECIDES_BUILDS = false;
+// Cain 0.20.0: true. The plan reader returns a real fraction now, so the Build hook asks the link first
+// for every "other" run and starts it only on the link's "passes" (hooks/remote-trigger.ts decideWithGuard);
+// the link passes it only when this rule passes and root's cap (other-cap.ts) has room, and counts it.
+export const LINK_DECIDES_BUILDS = true;
 export const LABELS = ["core", "commitment", "necessary-fix", "other"] as const;
 export type Label = typeof LABELS[number];
 export const DEFAULT_RESERVE_PERCENT = 25;
-export const STALE_MS = 24 * 3_600_000;
+export const STALE_MS = 2 * 3_600_000;           // 0.20.0: as plan-usage.ts PLAN_STALE_MS, which judges it first
 export const SETTINGS_FORMAT = 1;
 export const SEAT_NAMES = ["openai", "gemini", "perplexity", "claude"] as const;
 type Seat = typeof SEAT_NAMES[number];
@@ -91,7 +96,7 @@ export function decide(label: Label, r: Readings, now: Date): Verdict {
   const p = r.plan;
   const age = now.getTime() - Date.parse(p.at);
   if (p.fraction === null) return { ok: false, floor: "plan", why: `the plan's usage is unknown (${p.reason}), which counts as below the ${r.floor}% reserve floor` };
-  if (!Number.isFinite(age) || age > STALE_MS) return { ok: false, floor: "plan", why: `the plan's usage reading is more than a day old, which counts as below the ${r.floor}% reserve floor` };
+  if (!Number.isFinite(age) || age > STALE_MS) return { ok: false, floor: "plan", why: `the plan's usage reading is more than 2 hours old, which counts as below the ${r.floor}% reserve floor` };
   if (1 - p.fraction < floor) return { ok: false, floor: "plan", why: `the plan has ${Math.round((1 - p.fraction) * 100)}% of the week's allowance left, below the ${r.floor}% reserve floor` };
   if (!r.seats) return { ok: false, floor: "seats", why: `${r.seatsWhy ?? "the review seats' spend can't be read"}, which counts as below the ${r.floor}% reserve floor` };
   const low = r.seats.filter((s) => s.left === null || s.left < floor);
@@ -145,12 +150,14 @@ export function guard(label: Label, what: string, o: { settingsFile: string; spe
 // difference between the two readings.
 export const LINK_URL = "http://127.0.0.1:8097";
 export const CAIN_KEY_FILE = "/run/cain/keys/cain.key";
+// kind (0.20.0): "build" from the Build hook, whose "passes" starts the run, so the link takes a start
+// from the cap for it; a hold from review.sh is only reported (the runner takes the review's start).
 export async function postHold(label: Label, what: string, o: { url?: string; key?: string; keyFile?: string; ms?: number;
-    fetch?: typeof fetch } = {}): Promise<{ logged: true; why: string } | { logged: false; why: string; passes?: boolean }> {
+    fetch?: typeof fetch; kind?: "build" } = {}): Promise<{ logged: true; why: string } | { logged: false; why: string; passes?: boolean }> {
   let key = o.key ?? "";
   if (!key) { try { key = readFileSync(o.keyFile ?? CAIN_KEY_FILE, "utf8").trim(); } catch { return { logged: false, why: "this start has no key for the link" }; } }
   try {
-    const r = await (o.fetch ?? fetch)(`${o.url ?? LINK_URL}/guard-hold`, { method: "POST", body: JSON.stringify({ label, what: String(what).slice(0, 200) }),
+    const r = await (o.fetch ?? fetch)(`${o.url ?? LINK_URL}/guard-hold`, { method: "POST", body: JSON.stringify({ label, what: String(what).slice(0, 200), ...(o.kind ? { kind: o.kind } : {}) }),
       headers: { "content-type": "application/json", "x-harness-key": key }, signal: AbortSignal.timeout(o.ms ?? 5_000) });
     const j: any = await r.json().catch(() => ({}));
     if (r.ok && j?.status === "held") return { logged: true, why: String(j.why ?? "") };
@@ -159,8 +166,28 @@ export async function postHold(label: Label, what: string, o: { url?: string; ke
   } catch (e) { return { logged: false, why: `the link didn't answer (${String(e).slice(0, 60)})` }; }
 }
 
-// The guard's reading in two lines, for Cain's daily usage row (review.sh guard).
-export function guardLines(r: Readings, now: Date): [string, string] {
+// Round 2 of 0.20.0: root's start counts in the last 24 hours (GET-like POST /guard-count on the link's
+// port, Cain's key), for review.sh guard: ordinary (capped) and urgent (recorded, never capped).
+export type Counts = { other: number; urgent: number; urgentFull?: boolean } | { why: string };
+export async function fetchCounts(o: { url?: string; key?: string; keyFile?: string; ms?: number; fetch?: typeof fetch } = {}): Promise<Counts> {
+  let key = o.key ?? "";
+  if (!key) { try { key = readFileSync(o.keyFile ?? CAIN_KEY_FILE, "utf8").trim(); } catch { return { why: "no key for the link" }; } }
+  try {
+    const r = await (o.fetch ?? fetch)(`${o.url ?? LINK_URL}/guard-count`, { method: "POST", body: "{}",
+      headers: { "content-type": "application/json", "x-harness-key": key }, signal: AbortSignal.timeout(o.ms ?? 5_000) });
+    const j: any = await r.json().catch(() => ({}));
+    if (r.ok && j?.status === "ok" && Number.isInteger(j.other) && Number.isInteger(j.urgent)) return { other: j.other, urgent: j.urgent, urgentFull: j.urgent_full === true };
+    return { why: String(j?.why ?? `the link answered ${j?.status ?? r.status}`).slice(0, 200) };
+  } catch (e) { return { why: `the link didn't answer (${String(e).slice(0, 60)})` }; }
+}
+export function countsLine(c: Counts, max: number): string {
+  if ("why" in c) return `Starts in the last 24 hours: unknown (${c.why})`;
+  return `Starts in the last 24 hours: ${c.other} of ${max} ordinary; ${c.urgent}${c.urgentFull ? " or more" : ""} urgent (core, commitment, necessary-fix; never capped)`;
+}
+
+// The guard's reading in two lines, for Cain's daily usage row (review.sh guard). Round 2: with the
+// start counts, the second line shows the urgent count beside the ordinary one.
+export function guardLines(r: Readings, now: Date, counts?: Counts, max = 4): [string, string] {
   const p = r.plan;
   const plan = p.fraction === null
     ? `Plan: unknown (${p.reason}${p.tokens_week !== null ? `; ${p.tokens_week} tokens recorded in the last 7 days` : ""})`
@@ -169,5 +196,5 @@ export function guardLines(r: Readings, now: Date): [string, string] {
   const seats = r.seats
     ? `Seats: ${r.seats.map((s) => `${SEAT_LABEL[s.seat as Seat] ?? s.seat} ${s.left === null ? "?" : `${Math.round(s.left * 100)}%`} left`).join(", ") || "none capped"}`
     : `Seats: unknown (${r.seatsWhy ?? "can't be read"})`;
-  return [`${plan}.`, `${seats}. Floor ${r.floor}%: ${v.ok ? "other work may run" : `other work is held (${v.floor})`}; core, commitment and necessary-fix work always may.`];
+  return [`${plan}.`, `${seats}. Floor ${r.floor}%: ${v.ok ? "other work may run" : `other work is held (${v.floor})`}; core, commitment and necessary-fix work always may.${counts ? ` ${countsLine(counts, max)}.` : ""}`];
 }

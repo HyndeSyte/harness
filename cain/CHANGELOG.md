@@ -1,12 +1,20 @@
 # Changelog
 
-## 0.19.8
+## 0.20.1
 
 - A fix-only review round is still let through when the earlier findings hold a tool name ending in a date, but only that: a date written as eight digits on its own, or followed by more digits, now blocks the round, and the date has to be a real one (leap days included).
 - A card number written in groups with hyphens or spaces now blocks, in your brief and in the earlier findings.
 - The earlier findings sent with a fix-only round now come only from the seats' answers as the review runner kept them when they arrived; findings from rounds answered before this version aren't sent.
 - A review id can't be used twice: not for another change, not for the same change again, and not while a review with that id is queued.
 - A brief can't name a change key that looks like a pull request's.
+
+## 0.20.0
+
+- Ordinary work stops piling up behind the usage guard. The guard could never read how much of your weekly plan was used, so it held every job not marked urgent or for you, every time. It now reads Claude Code's own weekly figure, kept by Cain's status line, and holds ordinary work when less than a quarter of the week is left.
+- A hard limit sits under it: at most 4 ordinary builds and reviews start in any 24 hours, counted by the App itself where Cain can't change the count. The weekly figure can only hold work back, never let more than that through.
+- A missing, odd, past-reset, over 2 hours old or future-dated figure still holds ordinary work. Urgent work, fixes and work for you never count against the limit.
+- You can see the urgent work too. Every urgent, fix or for-you build and review is now recorded beside the limit, and Cain's daily usage line shows how many started in the last day next to the ordinary count, so ordinary work relabelled as urgent shows up.
+- The count can't be raced: only one part of the App writes it at a time, however slow, and one that stops can't block it.
 
 ## 0.19.7
 
