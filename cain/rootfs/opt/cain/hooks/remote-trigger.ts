@@ -40,7 +40,7 @@ import { readFileSync } from "node:fs";
 import { parseHolds } from "../link/core.ts";
 import { findToken, publicKey, pullOf, readToken, signedAt } from "../ship-token.ts";
 import { readStop, type StopState, stoppedWhy } from "../stop.ts";
-import { CAIN_KEY_FILE, decide as guardDecide, labelOf, LINK_URL, paths, postHold, readings, type Label, type Verdict } from "../guard.ts";
+import { CAIN_KEY_FILE, decide as guardDecide, labelOf, LINK_DECIDES_BUILDS, LINK_URL, paths, postHold, readings, type Label, type Verdict } from "../guard.ts";
 import { TEST_MODE_VAR, testMode } from "../capfiles.ts";
 
 export const BUILD = "trig_015FTxexzFDZyjYjzw39bPv8";
@@ -178,16 +178,24 @@ function read(path: string): string | null {
 // passes: decide() is synchronous, so the first finds whether the guard refuses, the link is asked, and
 // the second gives the reason with whether it was logged.
 export async function decideWithGuard(call: any, holdsText: string | null, env: Env,
-    reading: (label: Label, what: string) => Verdict, post: (label: Label, what: string) => Promise<{ logged: boolean; passes?: boolean }>): Promise<string> {
+    reading: (label: Label, what: string) => Verdict, post: (label: Label, what: string) => Promise<{ logged: boolean; passes?: boolean; why?: string }>): Promise<string> {
   let held: { label: Label; what: string; v: Extract<Verdict, { ok: false }> } | null = null;
   const first = decide(call, holdsText, { ...env, guard: (label, what) => {
-    const v = reading(label, what);
+    // Cain 0.20.0 (guard.ts LINK_DECIDES_BUILDS): an "other" run always goes to the link, which decides it
+    // from its own reading; the hook's reading only words a refusal when the link can't be asked.
+    const v: Verdict = LINK_DECIDES_BUILDS && label === "other" ? { ok: false, floor: "link", why: "the link decides ordinary work" } : reading(label, what);
     if (!v.ok) held = { label, what, v };
     return v;
   } });
   if (!held) return first;
   const h = held as { label: Label; what: string; v: Extract<Verdict, { ok: false }> };
   const sent = await post(h.label, h.what);
+  if (LINK_DECIDES_BUILDS && h.label === "other") {
+    if (sent.passes) return decide(call, holdsText, { ...env, guard: () => ({ ok: true }) });
+    const own = reading(h.label, h.what);
+    const why = sent.logged && sent.why ? sent.why : !own.ok ? own.why : "the link couldn't be asked, and ordinary work runs only on its say";
+    return decide(call, holdsText, { ...env, guard: () => ({ ok: false, floor: own.ok ? "link" : own.floor, why, logged: sent.logged }) });
+  }
   return decide(call, holdsText, { ...env, guard: () => ({ ...h.v, logged: sent.logged, ...(sent.passes ? { linkPasses: true } : {}) }) });
 }
 

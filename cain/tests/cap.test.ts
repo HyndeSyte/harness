@@ -459,7 +459,7 @@ describe("E: labels and the usage guard", () => {
 });
 
 describe("F: the plan-usage reader, and an unknown or stale reading fails closed", () => {
-  test("it reads the week's tokens from the transcripts, and says why the fraction is unknown", () => {
+  test("it reads the week's tokens from the transcripts; with no status line figure the fraction is unknown (0.20.0)", () => {
     const home = mkdtempSync(join(tmpdir(), "home-"));
     const proj = join(home, ".claude", "projects", "-data-work");
     mkdirSync(proj, { recursive: true });
@@ -467,10 +467,10 @@ describe("F: the plan-usage reader, and an unknown or stale reading fails closed
     writeFileSync(join(proj, "a.jsonl"), [line("2026-11-20T10:00:00Z", 100), line("2026-11-01T10:00:00Z", 999), "not json", "{}"].join("\n"));
     writeFileSync(join(proj, "old.jsonl"), line("2026-10-01T10:00:00Z", 5000));
     utimesSync(join(proj, "old.jsonl"), new Date("2026-10-01"), new Date("2026-10-01"));
-    const r = readPlanUsage({ dir: join(home, ".claude", "projects"), now: NOW });
+    const r = readPlanUsage({ dir: join(home, ".claude", "projects"), file: join(home, "plan-usage.json"), now: NOW });
     expect(r).toMatchObject({ fraction: null, tokens_week: 200, files: 1 });
-    expect(r.reason).toContain("not the plan's weekly allowance");
-    expect(readPlanUsage({ dir: join(home, "none"), now: NOW })).toMatchObject({ fraction: null, tokens_week: null });
+    expect(r.reason).toContain("hasn't written the week's usage yet");
+    expect(readPlanUsage({ dir: join(home, "none"), file: join(home, "plan-usage.json"), now: NOW })).toMatchObject({ fraction: null, tokens_week: null });
   });
   test("unknown, or older than a day, counts as below the floor for other work", () => {
     const seats = [{ seat: "gemini", left: 0.9 }];
@@ -925,18 +925,15 @@ describe("round 3, fix 4: the self-check's alarm says what it stops, and the che
 });
 
 
-describe("round 3, fix 6: the hook names its own reading when the link's passes", () => {
-  test("hook refuses, link passes: the refusal names the hook's reading and the difference", async () => {
+describe("round 3, fix 6 (0.20.0): the link decides an ordinary run, so its pass starts it", () => {
+  test("hook refuses, link passes: the run starts", async () => {
     const holds = keeperHolds({ P9: { holder: "cain", branches: ["claude/x"] } });
     const call = { tool_name: "RemoteTrigger", tool_input: { action: "run", trigger_id: BUILD, body: { text: "Branch: claude/x\nLabel: other\nDo it." } } };
     const reading = () => ({ ok: false as const, floor: "plan", why: "the plan's usage is unknown" });
     const fake = (async () => new Response(JSON.stringify({ status: "passes" }), { status: 200 })) as unknown as typeof fetch;
     const sent = await postHold("other", "Build on claude/x", { key: "k", fetch: fake });
     expect(sent).toMatchObject({ logged: false, passes: true });
-    const why = await decideWithGuard(call, holds, { stop: { stopped: false, at: null } }, reading, async () => sent);
-    expect(why).toContain("by the hook's own reading the plan's usage is unknown");
-    expect(why).toContain("the two readings differ");
-    expect(why).not.toContain("the link didn't take it");
+    expect(await decideWithGuard(call, holds, { stop: { stopped: false, at: null } }, reading, async () => sent)).toBe("");
     const why2 = await decideWithGuard(call, holds, { stop: { stopped: false, at: null } }, reading, async () => ({ logged: false }));
     expect(why2).toContain("the link didn't take it");
   });

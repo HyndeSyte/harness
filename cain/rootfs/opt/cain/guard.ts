@@ -27,7 +27,9 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { readPlanUsage, type PlanReading } from "./plan-usage.ts";
 import { capPaths } from "./capfiles.ts";
 
-export const LINK_DECIDES_BUILDS = false;
+// Cain 0.20.0: true. The plan reader returns a real fraction now, so the Build hook asks the link first
+// for every "other" run and starts it only on the link's "passes" (hooks/remote-trigger.ts decideWithGuard).
+export const LINK_DECIDES_BUILDS = true;
 export const LABELS = ["core", "commitment", "necessary-fix", "other"] as const;
 export type Label = typeof LABELS[number];
 export const DEFAULT_RESERVE_PERCENT = 25;

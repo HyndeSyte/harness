@@ -404,16 +404,25 @@ only in the tests' own mode (`CAIN_TEST_MODE`), which the App never sets, and th
 every run while that variable is set. `/opt/cain/review.sh guard` prints its reading in two lines, and the morning
 check-in hands Cain the same two lines for his daily usage row.
 
-What it reads for the plan: Cain's Claude Code transcripts under `/data/cain/.claude/projects` (each
-turn's token counts, the last 7 days). They record tokens used, not your plan's weekly allowance,
-and nothing else on the Pi records the allowance, so the plan reading is "unknown" today, and an
-unknown reading (or one older than a day) counts as below the floor. So for now every `other` job
-and review is held, and only `core`, `commitment` and `necessary-fix` work runs: that's on purpose,
-until there's a reliable reading. How to tell it's working: `review.sh guard`'s first line says
-"Plan: unknown" with the reason and the week's token count (a count that grows as Cain works shows it
-reads the transcripts; "no Claude Code transcripts found" means it can't), and its second line names
-each seat's share left and whether other work is held. `review.sh spend` shows the runner's own caps
-and each open change's round count.
+What it reads for the plan (since 0.20.0): Claude Code's own figure for the week. For a Pro or Max
+plan, Claude Code hands its status line the week's share used (`rate_limits.seven_day`, a percentage,
+and when the week resets). Cain's status line (`/opt/cain/statusline.ts`, set in his managed
+settings) keeps it in `/data/cain/plan-usage.json` on every refresh of his session, and shows "Cain,
+week N% used" at the foot of his screen. The guard reads that file: the share left against the
+reserve floor. A missing or unreadable file, or a reading over a day old, still counts as below the
+floor; his session refreshes it at least hourly, since the App's liveness probe is a turn. Once the
+week resets, a reading from before the reset counts as nothing used until the next turn writes the
+new week's figure. The file is Cain's, as the status line runs as him: his managed settings deny his
+tools any edit of it, and his Bash runs only the allowed scripts. The transcripts under
+`/data/cain/.claude/projects` still give the week's token count, for information.
+
+Because the reading can now let ordinary work through, the Build hook no longer decides an `other`
+run alone: it asks the link every time, and the run starts only on the link's own pass (a link that
+can't be asked holds it, failing closed). How to tell it's working: `review.sh guard`'s first line says
+"Plan: N% of the week's allowance left" with when it was read; "Plan: unknown" with "hasn't written the
+week's usage yet" means the status line hasn't run (an API key session gets no weekly figure). Its
+second line names each seat's share left and whether other work is held. `review.sh spend` shows the
+runner's own caps and each open change's round count.
 
 The sign-in, token and allowlist live in this add-on's private storage (`/data`),
 which is included in Home Assistant backups.
