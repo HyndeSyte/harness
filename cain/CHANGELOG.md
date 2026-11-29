@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.19.6
+## 0.19.7
 
 - The ChatGPT sign-in page no longer says you are signed in when ChatGPT has ended the sign-in. If the last OpenAI review or check failed on its sign-in, the page says "Your ChatGPT sign-in has expired. Get a new code." with a button that gets one.
 - When it does say "Signed in", there is now a smaller "Sign in again" button under it, so you can always get a fresh code.
@@ -10,6 +10,14 @@
 - A sign-in that ends with a file holding no usable sign-in is treated as failed, and your earlier sign-in is put back, at the end of a sign-in and after a restart.
 - A sign-in failure recorded before this update still counts after it, unless you signed in again since.
 - The copy of your sign-in kept while you sign in again is only ever readable by Cain, from the moment it is made.
+
+## 0.19.6
+
+- Several finished changes can ship one after another again. When one lands, the others fall behind and need the newest version merged in, and that used to need a new outside review, which a change at its last round couldn't get. Now the review of the version before still counts when the new version only takes in the newest main and nothing else, checked by the App with git on the card and again when you tap Ship.
+- That works when two changes are to the same App too: the second to land steps its version once more, above the first's, and keeps its own CHANGELOG notes on top, word for word. Those are the only edits allowed besides taking in main.
+- The Ship card then says in one line that the review was of an earlier version and this one only adds main.
+- The check is strict and fails safe: only the change's newest review counts, a conflict anywhere else, a changed file type, a tangled history or any git error means no, and settings in the repository can't change git's answer.
+- Anything more than that still needs its own review, and the checks must still pass on the new version. Still at most three review rounds per change.
 
 ## 0.19.5
 

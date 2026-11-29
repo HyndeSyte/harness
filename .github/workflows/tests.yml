@@ -5,8 +5,11 @@ name: tests
 # required check must run and report on every pull request. check_pr.py fails a
 # pull request that changes that. Every action is pinned to a commit (Dependabot proposes
 # updates). The weekly run and a manual run scan main's whole history for secrets (job secrets).
+# No push trigger (Nov 29): a push to a pull request's branch ran every job twice, once for the push
+# and once for the pull request, and ten builds pushed together queued for hours. The pull request run
+# reports on the head commit the link lands on main, the weekly run covers main, and a manual run
+# covers anything else. A branch with no pull request yet runs nothing until it has one.
 on:
-  push:
   pull_request:
   schedule:
     - cron: "17 6 * * 1"
@@ -213,18 +216,20 @@ jobs:
             pull_request) range="$BASE..$HEAD"; what="the pull request's commits ($range)" ;;
             push) if [ "$REF" = refs/heads/main ]; then range=""; what="main's whole history"
                   else range="origin/main..HEAD"; what="this branch's commits not in main"; fi ;;
-            *) range=""; what="the whole history of $REF" ;;
+            *) range=""; what="main's whole history" ;;
           esac
           echo "Scanning $what."
+          # The full-history path walks main alone (Nov 29), not gitleaks' default --all: a value on an
+          # unmerged branch must not fail main's scan, and tests.yml scans each pull request's own commits.
           if [ -n "$range" ]; then
             "$RUNNER_TEMP/gitleaks/gitleaks" git --no-banner --redact --exit-code 1 --gitleaks-ignore-path .gitleaksignore --log-opts="$range" .
           else
-            "$RUNNER_TEMP/gitleaks/gitleaks" git --no-banner --redact --exit-code 1 --gitleaks-ignore-path .gitleaksignore .
+            "$RUNNER_TEMP/gitleaks/gitleaks" git --no-banner --redact --exit-code 1 --gitleaks-ignore-path .gitleaksignore --log-opts="--full-history origin/main" .
           fi
 
   # The specialist's image, built as Home Assistant builds it, and its embedded build id compared with
   # the source tree's (0.24.0, tenth round): the install step keys its migration and the dry run to that
-  # id, so the image and the tree must agree. Not a required check; it reports on every push.
+  # id, so the image and the tree must agree. Not a required check; it reports on every pull request.
   # Twentieth round: built with --no-cache and plain progress, so every layer is built in this run and
   # the log shows each one (a CACHED layer fails the job), and stamped with this run's id as a label,
   # checked before the compare, so the image compared can only be the one built here.
