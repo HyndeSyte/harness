@@ -2512,25 +2512,15 @@ export class Link {
       throw new Refusal("Everything is stopped: Dane tapped Stop, so no Ship cards until he taps Turn back on. Only he can; don't ask him to.");
     noMachineText(said);
     this.mayAsk(meta.item);
-    // The review-round cap (0.16.0, cap.ts): at the cap with a serious finding left, his decision first.
-    let risk = false;
-    let cap: CapState = { state: "none" };
-    try { cap = this.d.capState?.(pr) ?? { state: "none" }; } catch (e) { cap = { state: "unknown", why: String(e).slice(0, 80) }; }
-    if (cap.state === "unknown") throw new Refusal(`where this pull request stands at the review-round cap is unknown (${cap.why}): no Ship card until it can be read`);
-    if (cap.state === "waiting") throw new Refusal("its last review round left something serious, so it's held by the owner's review rule: no Ship card for it. Tell him in one line it's held and why; a fix is new work, with its own item and a new change");
-    if (cap.state === "hold") throw new Refusal("it was held at the review-round cap: no Ship card for it. A fix is new work, with its own item and a new change");
-    if (cap.state === "pending") throw new Refusal(`${cap.why}: no Ship card until a granted round leaves nothing serious`);
-    // Cain 0.19.1: shipping with a risk named is retired, so an earlier "Ship it with that risk" tap no longer
-    // opens a Ship card: the change is held like any other with something serious left.
-    if (cap.state === "risk") throw new Refusal("its last review round left something serious, so it's held by the owner's review rule: no Ship card for it, whatever was tapped on the old card. A fix is new work, with its own item and a new change");
+    // Cain 0.19.5: the Ship card no longer reads the review-round cap. Since the owner changed his review
+    // rule (rules/R-013, Nov 28), a serious finding holds a change only when the change itself causes it,
+    // and that sort is Cain's judgment, not something code can count from the seats' verdicts. So Cain
+    // applies R-013, the card carries the review's Reviewed line as the service gave it, and the owner's
+    // Ship tap is the go. The rounds cap itself (at most three, in the review runner) is unchanged.
     const w = this.cainWords("ship", "Ship card", said, { rules: CARD_RULES, buttons: ["Ship", "Not now"], known: this.liveLabels() },
       { shipWords: true });
     // Without GitHub to read (only the tests' rig has none), the card is his words alone.
-    if (risk && !this.d.facts) {
-      const a = armedFor(null, this.d.armed?.() ?? null);
-      if (!a.armed) throw new Refusal(`he chose to ship it with the risk named, which needs the App's rollback armed, and ${a.why}: no Ship card until it is`);
-    }
-    const built = this.d.facts ? await this.shipText(pr, head, review, w.text, risk) : { text: w.text, own: undefined };
+    const built = this.d.facts ? await this.shipText(pr, head, review, w.text) : { text: w.text, own: undefined };
     const text = built.text;
     const nonce = stableNonce("ship", pr, head, text, meta.replyTo ?? "");
     const options = ["Ship", "Not now"];
