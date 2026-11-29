@@ -184,6 +184,15 @@ service recorded them, for a review of the change as it is now, with a note that
 reviewers read Cain's summary of it, not the code; or "No outside review attached." Cain's own line says only what you'll notice. Cards and Cain's messages never
 show item codes.
 
+A change that only takes in main (Cain 0.19.6). When another change lands first, a finished change
+falls behind main and needs main merged into it, which makes a new version of it. Its outside review,
+of the version before, still counts for its Ship card only when the new version adds main and nothing
+else: every new commit is a merge of main, each the merge git makes by itself with no conflict
+resolved by hand. The App checks that with git, on the card and again when your tap lands it, and the
+card then says in one line that the review was of an earlier version and this one only adds main.
+Anything more (a new commit, a conflict fixed by hand, another branch merged in) needs a review of its
+own, as before. Its checks must still pass on the new version itself.
+
 Both keys are kept by the App and left out of Home Assistant's backups. Cain's tools
 are barred from them, and once his session runs as its own user (the next step) he
 can't reach them at all. Once a day the App checks that GitHub still knows its deploy

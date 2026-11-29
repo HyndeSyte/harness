@@ -1,7 +1,7 @@
 // A fake Discord, record and clock around Cain's link (link/core.ts), for the tests.
 import { generateKeyPairSync, sign as edSign } from "node:crypto";
 import { emptyState, Link, type Pull, State } from "../rootfs/opt/cain/link/core";
-import { ACTIONS_APP, type Facts, type Landed } from "../rootfs/opt/cain/link/merge";
+import { ACTIONS_APP, type Facts, type Landed, type OnlyMain } from "../rootfs/opt/cain/link/merge";
 import type { Reviewed } from "../rootfs/opt/cain/reviewed";
 import { makeToken } from "../rootfs/opt/cain/ship-token";
 
@@ -37,13 +37,15 @@ export function keeperHolds(holds: Record<string, { holder: string; branches?: s
 }
 
 export function rig(opts: { paired?: string; now?: number; pending?: string | null; holds?: string | null; noKey?: boolean;
-    noDeployKey?: boolean; facts?: boolean; keyCheck?: boolean; factsMs?: number; gateWatch?: (pr: string) => string[] | { unknown: string } | { owed: string };
+    noDeployKey?: boolean; facts?: boolean; keyCheck?: boolean; factsMs?: number; onlyMain?: boolean; gateWatch?: (pr: string) => string[] | { unknown: string } | { owed: string };
     gateHead?: (pr: string, ms: number) => Promise<string | { unknown: string }> } = {}) {
   let state: State = emptyState();
   // GitHub, as the link's landings see it (merge.ts is tested on its own).
   const github = {
     main: [] as string[],                          // heads landed in main
-    landings: [] as { pr: string; head: string }[],
+    landings: [] as { pr: string; head: string; reviewed?: string }[],
+    // 0.19.6: what git's reading of a head that only adds main to its reviewed head answers (with onlyMain); null: no answer.
+    onlyMain: { ok: true } as OnlyMain | null,
     answers: [] as Landed[],                       // what the next landings answer; none left: it lands
     facts: null as Facts | null,
     key: "known" as "known" | "refused" | "host key" | null,   // what GitHub says to the deploy key
@@ -165,8 +167,8 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
       write: (stopped: boolean, at: number) => { stop.stopped = stopped; stop.at = at; },
     },
     signShip: opts.noKey ? undefined : (claim: any) => makeToken(claim, (d) => edSign(null, d, SHIP_KEYS.privateKey)),
-    land: opts.noDeployKey ? undefined : async (l: { pr: string; head: string; stopped: () => boolean }): Promise<Landed> => {
-      github.landings.push({ pr: l.pr, head: l.head });
+    land: opts.noDeployKey ? undefined : async (l: { pr: string; head: string; reviewed?: string; stopped: () => boolean }): Promise<Landed> => {
+      github.landings.push({ pr: l.pr, head: l.head, ...(l.reviewed ? { reviewed: l.reviewed } : {}) });
       if (github.hold) await new Promise<void>((ok) => landWaiting.push(ok));
       const next = github.answers.shift();
       if (next) { if (next.ok) github.main.push(l.head); return next; }
@@ -182,6 +184,7 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
     gateWatch: opts.gateWatch ?? ((pr: string) => (github.watched[pr] ? [github.watched[pr]] : [])),
     ...(opts.gateHead ? { gateHead: opts.gateHead } : {}),
     factsMs: opts.factsMs ?? 50,
+    ...(opts.onlyMain ? { onlyMain: async (pr: string, reviewed: string, head: string) => { github.asked.push(`only main ${reviewed} ${head}`); return copy(github.onlyMain); } } : {}),
     reviewed: () => (reviews.list ? copy(reviews.list) : null),
     keyKnown: opts.keyCheck ? async () => { github.keyAsked++; return github.key; } : undefined,
     report: (x: any) => { reports.push(copy(x)); },

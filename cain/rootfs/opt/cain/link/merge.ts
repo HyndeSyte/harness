@@ -8,6 +8,7 @@
 //     or it ran there (headChecks);
 //   - over SSH with the deploy key: the pull request's head is that commit, and main
 //     is an ancestor of it (so nothing on main is lost, and nothing is merged in);
+//   - when its review was of an earlier head (0.19.6): that this head only adds main to it (onlyMain);
 //   - right before the push: nothing is stopped.
 // The push itself is a plain fast-forward, never forced: if main moved meanwhile, git
 // refuses it. A push that fails ambiguously (a timeout) is settled by reading main
@@ -28,7 +29,9 @@ export interface MergeDeps {
   stopped: () => boolean;
   remote?: (repo: string) => string;   // where git fetches and pushes; GitHub over SSH unless a test says
 }
-export interface Landing { repo: string; pr: number; head: string }
+// reviewed (0.19.6): the earlier head of this pull request its review was of, when the card's head
+// only adds main to it (onlyMain); checked again here before anything is pushed.
+export interface Landing { repo: string; pr: number; head: string; reviewed?: string }
 export type Landed =
   | { ok: true; already: boolean }
   | { ok: false; why: string; again: boolean; stopped?: boolean };
@@ -336,6 +339,84 @@ export async function inMain(d: MergeDeps, repo: string, head: string): Promise<
   return ancestor(d, head, "refs/ship/main");
 }
 
+// A head that only adds main to its reviewed head (Cain 0.19.6). Outside reviews are capped at
+// three rounds a change, and a landing is a fast-forward of main: so when several finished pull
+// requests were at their last round, landing one left the others behind main, and the merge of
+// main each then needed made a head no round was left to review. A Ship card and a landing may
+// therefore take a head H whose review was of an earlier head R of the same pull request, only
+// when H differs from R by merges of main and nothing else:
+//   - R is on H's first-parent chain, and every commit from H back to R along it is a merge with
+//     exactly two parents, the second a commit on main (an ancestor of main's ref here);
+//   - each of those merges is the clean merge git makes of its parents (git merge-tree
+//     --write-tree gives exactly its tree, with no conflicts), so no conflict was resolved by hand
+//     and nothing was edited in the merge;
+//   - and H's tree is exactly the clean merge of R with the newest main it merged.
+// Nothing else (a commit that isn't such a merge, a merge of another branch, a hand-resolved
+// conflict, a tree that differs) passes: that head needs a review of its own, as before. Its
+// checks are judged on H itself, as for any head, and main must still be an ancestor of H.
+// null: it only adds main. Otherwise why not, in plain words; again: git itself failed, so
+// trying later may tell (the commits weren't all here, say).
+export type OnlyMain = { ok: true } | { ok: false; why: string; again?: boolean };
+export async function onlyMain(d: Pick<MergeDeps, "git">, reviewed: string, head: string, main: string): Promise<OnlyMain> {
+  const not = (why: string): OnlyMain => ({ ok: false, why });
+  const r = reviewed.toLowerCase(), h = head.toLowerCase();
+  if (!SHA.test(r) || !SHA.test(h)) return not("the reviewed head or this head isn't a full commit sha");
+  if (r === h) return { ok: true };
+  if ((await sha(d, r)) !== r) return not("the reviewed head isn't in this head's history");
+  if ((await sha(d, h)) !== h) return { ok: false, why: "the link doesn't have this head's commits", again: true };
+  if (!(await ancestor(d, r, h))) return not("the reviewed head isn't in this head's history");
+  const list = await d.git(["rev-list", "--first-parent", "--parents", `${r}..${h}`]);
+  if (list.code !== 0) return { ok: false, why: `git couldn't list the commits since the reviewed head (${first(list.err) || `git exit ${list.code}`})`, again: true };
+  const chain = list.out.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => l.split(/\s+/));
+  if (!chain.length) return not("the reviewed head isn't in this head's history");
+  for (let i = 0; i < chain.length; i++) {
+    const [c, p1, p2, ...more] = chain[i];
+    const down = i + 1 < chain.length ? chain[i + 1][0] : r;
+    if (!p2 || more.length) return not("it has a commit since the reviewed head that isn't a merge of main");
+    if (p1 !== down) return not("the reviewed head isn't on its first-parent line");
+    if (!(await ancestor(d, p2, main))) return not("it merges in a commit that isn't on main");
+    const clean = await mergedTree(d, p1, p2);
+    if (clean === "conflict") return not("a merge of main in it had conflicts, resolved by hand");
+    if (clean === null) return { ok: false, why: "git couldn't redo a merge of main in it", again: true };
+    if (clean !== (await treeOf(d, c))) return not("a merge of main in it isn't the merge git makes by itself");
+  }
+  // Everything since R that main doesn't have is that chain of merges, and nothing else.
+  const own = await d.git(["rev-list", h, `^${r}`, `^${main}`]);
+  if (own.code !== 0) return { ok: false, why: `git couldn't list the commits since the reviewed head (${first(own.err) || `git exit ${own.code}`})`, again: true };
+  const mine = new Set(chain.map((x) => x[0]));
+  if (own.out.split("\n").map((l) => l.trim()).filter(Boolean).some((c) => !mine.has(c)))
+    return not("it has a commit since the reviewed head that isn't a merge of main");
+  // And H's tree is the clean merge of R with the newest main it merged.
+  const whole = await mergedTree(d, r, chain[0][2]);
+  if (whole === "conflict") return not("merging main into the reviewed head has conflicts");
+  if (whole === null) return { ok: false, why: "git couldn't redo the merge of main into the reviewed head", again: true };
+  if (whole !== (await treeOf(d, h))) return not("its files aren't what merging main into the reviewed head gives");
+  return { ok: true };
+}
+// The tree git's own merge of two commits gives: its sha, "conflict", or null (git failed).
+async function mergedTree(d: Pick<MergeDeps, "git">, a: string, b: string): Promise<string | "conflict" | null> {
+  const m = await d.git(["merge-tree", "--write-tree", "--no-messages", a, b]);
+  const t = m.out.split("\n")[0]?.trim() ?? "";
+  if (m.code === 1 && SHA.test(t)) return "conflict";
+  if (m.code !== 0 || !SHA.test(t)) return null;
+  return t;
+}
+async function treeOf(d: Pick<MergeDeps, "git">, c: string): Promise<string> {
+  const r = await d.git(["rev-parse", "--verify", "--quiet", `${c}^{tree}`]);
+  return r.code === 0 ? r.out.trim() : "";
+}
+
+// The Ship card's reading of it (Cain 0.19.6): the pull request's head and main fetched over SSH
+// with the deploy key into refs of the card's own (the landing's stay its own), then onlyMain.
+// null: GitHub couldn't be read.
+export async function onlyMainAt(d: MergeDeps, repo: string, reviewed: string, head: string): Promise<OnlyMain | null> {
+  if (!SHA.test(head.toLowerCase())) return { ok: false, why: "this head isn't a full commit sha" };
+  const r = await d.git(["-c", "fetch.fsckObjects=true", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", where(d, repo),
+    `+${head.toLowerCase()}:refs/ship/card-head`, "+refs/heads/main:refs/ship/card-main"], { ssh: true, timeoutMs: 60_000 });
+  if (r.code !== 0) return null;
+  return onlyMain(d, reviewed, head, "refs/ship/card-main");
+}
+
 // The first check, in order, that keeps it from landing.
 export function failedChecks(h: HeadChecks): Landed | null {
   for (const c of judgeChecks(h.runs, h.windows)) {
@@ -371,6 +452,11 @@ export async function land(d: MergeDeps, l: Landing): Promise<Landed> {
   if ((await sha(d, "refs/ship/pull")) !== l.head) return no("GitHub sent something other than the commit his card was for");
   if (!(await ancestor(d, "refs/ship/main", l.head)))
     return no("main moved on since its branch was made: the branch needs main merged in, then a new Ship card");
+  if (l.reviewed && l.reviewed.toLowerCase() !== l.head) {
+    const only = await onlyMain(d, l.reviewed, l.head, "refs/ship/main");
+    if (!only.ok && only.again) return no(`its review was of an earlier head, and whether this head only adds main to it can't be told yet (${only.why})`, true);
+    if (!only.ok) return no(`its review was of an earlier head, and that review can't stand for this one (${only.why}): it needs a review of its own`);
+  }
   if (d.stopped()) return { ok: false, why: "everything is stopped", again: false, stopped: true };
   const push = await d.git(["push", "--porcelain", "--no-verify", where(d, l.repo), `${l.head}:refs/heads/main`], { ssh: true, timeoutMs: 90_000 });
   if (push.code === 0) return { ok: true, already: false };

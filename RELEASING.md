@@ -229,6 +229,18 @@ own account, laptop sessions, cloud jobs and Cain. Changing a ruleset or adding 
 deploy key takes admin rights on the repository, which cloud jobs don't have (the Claude
 GitHub app they use has administration read only).
 
+A review of an earlier head (Cain 0.19.6). A Ship card names the head it is for, and its review must
+be of that head, with one exception: a review of an earlier head R of the same pull request stands for
+a head H that differs from R by merges of `main` and nothing else. The link checks it with git
+(`merge.ts` `onlyMain`), on the card and again before the landing's push: every commit on H's
+first-parent line back to R is a two-parent merge whose second parent is on `main`, each merge's tree
+is exactly what `git merge-tree --write-tree` gives for its parents with no conflicts, and H's tree is
+the clean merge of R with the newest `main` it merged. A new non-merge commit, a hand-resolved
+conflict, a merge of another branch or any other tree needs a new review. Everything else holds for H
+itself: its checks, `main` an ancestor of it, his tap for it. The card adds one line saying the review
+was of an earlier head and this head only adds main. So after one change lands, the others at their
+last review round take in `main` (`git merge origin/main`, no edits) and can still ship.
+
 A pull request that changes `.github/workflows/tests.yml` changes what its own `pytest`
 and `bun` run, and the Claude GitHub app can write workflow files: read workflow diffs
 before Ship. A Ship card says when a change touches GitHub's workflows.

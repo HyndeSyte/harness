@@ -95,7 +95,7 @@ import { claimFor, type Claim, SHIP_REPOS } from "../ship-token";
 import { ROTATION_ID } from "./rotation";
 import { type DrillMode, type DrillPage, isDrillMode, VERSION as DRILL_VERSION } from "./drill";
 import type { StopState } from "../stop";
-import { judgeChecks, WINDOWS_CHECK, type Facts, type HeadChecks, type Landed } from "./merge";
+import { judgeChecks, WINDOWS_CHECK, type Facts, type HeadChecks, type Landed, type OnlyMain } from "./merge";
 
 export const STOP = "k:stop";
 export const RESUME = "k:resume";
@@ -362,7 +362,7 @@ export interface Shown {
   item?: string; question?: string;  // what the card is about: a PENDING id (or "none") and a question id
   posted?: number;
   expires?: number | null;           // when its buttons stop mattering; null: no time of its own
-  ship?: { pr: string; head: string };
+  ship?: { pr: string; head: string; reviewed?: string };   // reviewed (0.19.6): the earlier head its review was of, when this one only adds main
   own?: string;                      // a Ship card the link built: Cain's own line on it, the rest being the link's (0.11.0)
   buttons?: boolean;                 // it has buttons on Discord, as far as the link knows
   outcome?: "answered" | "expired" | "replaced";
@@ -740,7 +740,9 @@ export interface Deps {
   armDrill?: (mode: DrillMode, version: string) => { ok: boolean; why: string };   // (Keeper 0.1.14) bound to the version the card names
   clearDrill?: () => boolean;                                      // (Keeper 0.1.15) his Clear tap: the refused drill intent removed
   // His Ship tap, landed in main with the deploy key (merge.ts); absent: no key, nothing lands.
-  land?: (l: { pr: string; head: string; stopped: () => boolean }) => Promise<Landed>;
+  land?: (l: { pr: string; head: string; reviewed?: string; stopped: () => boolean }) => Promise<Landed>;
+  // 0.19.6: whether head only adds main to the earlier head its review was of (merge.ts onlyMain); null: can't be read.
+  onlyMain?: (pr: string, reviewed: string, head: string) => Promise<OnlyMain | null>;
   landed?: (ship: { pr: string; head: string }) => Promise<boolean | null>;   // that head in main now; null: can't tell
   facts?: (pr: string, head?: string) => Promise<Facts | null>;    // what GitHub says the pull request changes (its Apps' versions read at head)
   checkRuns?: (pr: string, head: string) => Promise<HeadChecks | "missing" | null>;
@@ -749,6 +751,7 @@ export interface Deps {
   // the head, or the gate's state unknown, named. Absent (the tests' rig): the facts' head is used, as before.
   gateHead?: (pr: string, ms: number) => Promise<string | { unknown: string }>;
   factsMs?: number;                                                // how long a Ship card waits for them (tests)
+  onlyMainMs?: number;                                             // how long it waits for onlyMain (tests)
   reviewed?: () => Reviewed[] | null;                              // the review service's lines (../reviewed.ts); null: can't be read
   // The review-round cap (0.16.0, cap.ts): where a pull request stands at it, the probe's record of the
   // rollback (its text; null: none), his tap on a decision card kept, the cap and the rounds now.
@@ -862,6 +865,9 @@ export function githubLine(f: Facts, checks: string): string {
 // Under the review service's line on a Ship card: what the reviewers read. The service sends
 // them Cain's written summary of the change, never the code, so the card says so.
 export const REVIEW_READ = "The reviewers read Cain's summary of the change, not the code.";
+// Under it, when the review was of an earlier head and this one only adds main to it (0.19.6, merge.ts onlyMain).
+export const REVIEW_EARLIER = "The review was of an earlier head of this change, and this head only adds main to it.";
+const ONLY_MAIN_MS = 60_000;              // how long a Ship card waits for git's reading of a head that only adds main
 
 // A Ship card's words: the question, Cain's line, then the link's lines. His line gives way,
 // so the link's are never cut off.
@@ -2458,7 +2464,7 @@ export class Link {
     const w = this.cainWords("ship", "Ship card", said, { rules: CARD_RULES, buttons: ["Ship", "Not now"], known: this.liveLabels() },
       { shipWords: true });
     // Without GitHub to read (only the tests' rig has none), the card is his words alone.
-    const built = this.d.facts ? await this.shipText(pr, head, review, w.text) : { text: w.text, own: undefined };
+    const built: { text: string; own?: string; reviewed?: string } = this.d.facts ? await this.shipText(pr, head, review, w.text) : { text: w.text, own: undefined };
     const text = built.text;
     const nonce = stableNonce("ship", pr, head, text, meta.replyTo ?? "");
     const options = ["Ship", "Not now"];
@@ -2467,7 +2473,7 @@ export class Link {
     const now = this.d.now();
     const s = this.d.load();
     this.remember(s, msg, { kind: "ship", item: meta.item, question: `ship:${m[3]}`, posted: now, expires: this.askExpiry(now),
-      ship: { pr, head }, ...(built.own !== undefined ? { own: built.own } : {}), buttons: true, labels: [...options],
+      ship: { pr, head, ...(built.reviewed ? { reviewed: built.reviewed } : {}) }, ...(built.own !== undefined ? { own: built.own } : {}), buttons: true, labels: [...options],
       q: { q: excerpt(text), options, used: false } });
     const replaced = this.markReplaced(s, String(msg.id));
     this.d.save(s);
@@ -2490,18 +2496,31 @@ export class Link {
   // this head is in main already: the landing asks nothing of its checks, so neither does the
   // card. Anything else going wrong while the new lines are built gives the card as it was
   // before: "Ship it?", his line and the line from GitHub as it was. Never no card.
-  private async shipText(pr: string, head: string, review: string | null, words: string, risk = false): Promise<{ text: string; own: string }> {
+  private async shipText(pr: string, head: string, review: string | null, words: string, risk = false): Promise<{ text: string; own: string; reviewed?: string }> {
     const own = words.trim();
     if (!own) throw new Refusal("a Ship card needs a line saying what he'll notice");
     let rev: Reviewed | null = null;
+    let earlier: string | undefined;
     if (review !== null) {
       const list = this.published();
       if (!list) throw new Refusal("reviews can't be read right now: try again in a minute, or leave --review out");
       rev = list.find((x) => x.id === review && x.line) ?? null;
       if (!rev) throw new Refusal(`review ${review} isn't finished, or has no answers: show the card once it's done, or leave --review out`);
       if (!rev.head) throw new Refusal(`review ${review} wasn't submitted for this pull request's head: submit it with pr and head`);
-      if (rev.head !== head || (rev.pr !== null && rev.pr.toLowerCase() !== pr.toLowerCase()))
+      if (rev.pr !== null && rev.pr.toLowerCase() !== pr.toLowerCase())
         throw new Refusal(`review ${review} was of another head or pull request: get a review of this head as it is now`);
+      // 0.19.6: a review of an earlier head of this same pull request stands for this head only when this head adds
+      // nothing but merges of main to it (merge.ts onlyMain): read with git, the landing reads it again.
+      if (rev.head !== head) {
+        if (rev.pr === null || !this.d.onlyMain)
+          throw new Refusal(`review ${review} was of another head or pull request: get a review of this head as it is now`);
+        const only = await within(this.d.onlyMain(pr, rev.head, head).catch(() => null), this.d.onlyMainMs ?? ONLY_MAIN_MS);
+        if (only === null || (!only.ok && only.again))
+          throw new Refusal(`review ${review} was of an earlier head, and whether this head only adds main to it can't be read right now: try again in a minute`);
+        if (!only.ok)
+          throw new Refusal(`review ${review} was of an earlier head, and this head doesn't only add main to it (${only.why}): get a review of this head as it is now`);
+        earlier = rev.head;
+      }
     }
     // A ship_gate watch of this pull request accepted another head (twentieth round: a watch binds to
     // the exact sha its pusher named, and its acceptance is kept by sha): a card for any other head is
@@ -2571,13 +2590,13 @@ export class Link {
       const said = merged ? (inMain ? IN_MAIN : MERGED_UNREAD)
         : !checks ? CHECKS_UNREAD : checks.some((c) => c.state === "running") ? CHECKS_RUNNING : CHECKS_PASSED;
       const github = this.ownWords("ship facts", "link", f ? githubLine(f, said) : factsLine(null));
-      return { text: shipCard(shipQuestion(f), own, [github, rev ? `${rev.line} ${REVIEW_READ}` : NO_REVIEW]), own };
+      return { text: shipCard(shipQuestion(f), own, [github, rev ? `${rev.line} ${REVIEW_READ}` : NO_REVIEW, ...(earlier ? [REVIEW_EARLIER] : [])]), own, ...(earlier ? { reviewed: earlier } : {}) };
     } catch (e) {
       if (e instanceof Refusal) throw e;
       this.log(`couldn't build a Ship card's new lines, so it goes as it was: ${reason(e)}`);
       let line: string;
       try { line = factsLine(f); } catch { line = factsLine(null); }
-      return { text: shipCard("Ship it?", own, [this.ownWords("ship facts", "link", line)]), own };
+      return { text: shipCard("Ship it?", own, [this.ownWords("ship facts", "link", line)]), own, ...(earlier ? { reviewed: earlier } : {}) };
     }
   }
 
@@ -3550,7 +3569,7 @@ export class Link {
       let r: Landed;
       if (this.voided(tapped)) r = STOPPED_FIRST;
       else {
-        try { r = await this.d.land!({ pr: m.ship.pr, head: m.ship.head, stopped: () => this.voided(tapped) }); }
+        try { r = await this.d.land!({ pr: m.ship.pr, head: m.ship.head, ...(m.ship.reviewed ? { reviewed: m.ship.reviewed } : {}), stopped: () => this.voided(tapped) }); }
         catch (e) { r = { ok: false, why: `the link hit an error (${String(e).slice(0, 80)})`, again: true }; }
       }
       await this.settleLanding(msgId, r);

@@ -792,7 +792,10 @@ create, update or run any other routine.
      and was re-run green (it must say refuse), and tell him what it said in your words. If the review found something worth fixing, run
      Build again on the same branch with the fixes first. A new head needs a new review
      of it and a new Ship card; the old card's buttons come off by themselves when the
-     head moves, and you're told.
+     head moves, and you're told. One exception (0.19.6): a head that only merges main into the
+     reviewed head (a pull request left behind main by another's landing, given `git merge
+     origin/main` with no edits) keeps that review: pass the same `--review` with the new head,
+     and the link checks it with git and says so on the card; it refuses anything more.
    - Failed or no pull request: say why in one line and what happens next. Retry once
      on your own if it wasn't about the job itself.
    Then delete its /data/jobs file and, unless another job of yours now runs on it,
