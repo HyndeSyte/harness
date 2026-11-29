@@ -338,7 +338,7 @@ for 2 hours, without which Cain can't start the job.
    inside the claim is watched its full 15 minutes even past the deadline. It goes through Cain's link because the Keeper's
    service is only on Home Assistant's internal App network: this cloud session can't reach it, and the
    Home Assistant connector speaks to Home Assistant, not to an App's port. Before each watched App's
-   install (Cain), step 4a:
+   install (Cain until 0.19.4; since Cain 0.19.4 no App, see 4b), step 4a:
    - 4a. Read two lines for this run's exact attempt id, `ship-<pr number>-<app>-<first 8 of the head sha>`
      (for Cain `ship-<pr number>-cain-<first 8 of the head sha>`), through the connector:
      - in the Keeper App's log, `accepting <id> <slug> <from> to <to> backup <backup slug> until <time>`,
@@ -363,6 +363,16 @@ for 2 hours, without which Cain can't start the job.
      until it has ended, and an unresolved one until its log says `rolled back` or `gave up`, or Dane says
      go. A broken Keeper is repaired by break glass (below). The token goes nowhere from here: not into the
      options, the report or any log. Never print it.
+   - 4b. Cain's own install (Cain 0.19.4). The keeper watches no install of Cain: the link registers with it
+     only the Apps in `KEEPER_WATCHES`, WATCHED minus Cain (`cain/rootfs/opt/cain/link/ship-pass.ts`, handed to
+     `registerInstalls` by `link/main.ts`), so for Cain there is no 4a, no step 6 and no keeper line to look for.
+     The hook still lets the run start only on a valid, unused Ship pass for that pull request and head (a missing,
+     invalid or replayed token, or a Stop since his tap, refuses it). Cain's install is Home Assistant's update of
+     the Cain App with `backup: true` (the update entity's install with its backup option on), and nothing else.
+     If the backup fails, or the update's answer doesn't show it was taken, the Ship job stops there and reports
+     `Cain: backup failed, nothing installed` with Home Assistant's answer, installing nothing (not Harness either);
+     it never runs the update again without the backup. A bad Cain update is rolled back by hand from that backup
+     (Settings, System, Backups), since the keeper no longer does it.
    In Home Assistant: check for App updates, then update only the App(s) the pull
    request changed, with a backup taken first. When it changed both, Cain first, then
    Harness (since Cain 0.12.0 and Harness 0.24.0: Cain's link answers the old Harness
@@ -383,6 +393,27 @@ for 2 hours, without which Cain can't start the job.
    rollback loses"). On a rollback, a give-up or an unresolved attempt the Keeper has already paged
    Dane through its own alert check; the report says what was rolled back and why, and installs nothing
    more. Never restore or reinstall around an unresolved attempt: report it.
+
+### The one-time install of Cain 0.19.4
+
+Cain 0.19.4 is installed by a Cain that is still 0.19.3, whose link still registers Cain with the keeper, so that
+one install can't go through Cain's Ship run. Exactly these steps, once:
+
+1. His Ship tap lands pull request 78 in main, as for every pull request (the link checks and pushes it).
+2. Cain starts the Ship run as usual; the running 0.19.3 link's keeper pass fails, as expected (the keeper's
+   backup of Cain restarts him and the pass is refused or cancelled). The hook refuses the run, and nothing is
+   installed. No new Ship card for 78: it would fail the same way.
+3. The laptop session then runs the Ship job for pull request 78 once, on that tap, while its token is good (2 hours
+   from the tap) and with no Stop since it. It follows the Ship steps above: 1 (main contains the head, the pull
+   request shows merged), 2 (Home Assistant's connector answers), then the Keeper App's log shows no live claim
+   for `ship-78-cain-<first 8 of the head sha>` (wait for it to end, at most 30 minutes), then 4b: Home
+   Assistant's update of the Cain App to 0.19.4 with `backup: true` and nothing else (no keeper, no options, no
+   other App, no service). If the backup fails it stops and reports, installing nothing. Then 5: 0.19.4 is
+   running, from the update result and Cain's log.
+4. His tap is the authorization: the laptop asks him nothing more, and runs this only once. If the token runs out
+   first, a new Ship card for the same pull request and head, and his tap on it, start again at step 3.
+
+From 0.19.4 on, Cain's own Ship runs install him by 4b, and this section is history.
 
 The job is a cloud session, not a process on the Pi: Home Assistant's Supervisor does
 each update, so replacing Cain's container doesn't stop the job before Harness. If the
