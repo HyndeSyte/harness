@@ -44,3 +44,18 @@ d2f0abe10986a02d14a1559d615c727ed022f463:keeper/tests/keeper.test.ts:generic-api
 315d49730d5d5fc528163eabb3445343c018afde:keeper/tests/scan-stream.test.ts:generic-api-key:158
 # Keeper 0.1.17's streaming scan test: the legacy temporary key file's name "hc-key.1.abcdefabcdef.tmp", a file name, not a key; built from its parts in the next commit.
 315d49730d5d5fc528163eabb3445343c018afde:keeper/tests/scan-stream.test.ts:generic-api-key:177
+# The following seven were found by secrets-main's first run (Nov 29): gitleaks scans every fetched branch, and these sit on branches not merged into main (all but the pcjobs one).
+# The same dummy review service key as in review.test.ts above (a made-up test value with counting digits), in the review seats test on claude/review-models-effort.
+7fd96ce1f52e053ddf0f73bcb105d3434e51e1ca:cain/tests/review-models-effort.test.ts:generic-api-key:16
+# Cain 0.19.4's services test: made-up fixture values, numbered, standing in for the Supervisor and other tokens, checked to be kept out of a service's context (claude/cain-services-longrun).
+c024a9406eece9839f9c65247ca21eeae54badc6:cain/tests/services-longrun.test.ts:generic-api-key:131
+# The model trials' test: a made-up Gemini key, marked as a test key, given to the provider against a fake fetch (claude/model-trials).
+edf0e0bb717b20c1d36f1e027df7fde04f76283f:cain/tests/trials.test.ts:generic-api-key:205
+# The model trials' test: the same made-up Gemini key in the cut-off stream test (claude/model-trials).
+edf0e0bb717b20c1d36f1e027df7fde04f76283f:cain/tests/trials.test.ts:generic-api-key:307
+# Cain 0.12.2's PC worker gate test: a made-up sentinel token planted in fake registry answers, checked never to appear in the output.
+926619781963a899fff910c09b3fd88f77c305fb:cain/tests/pcjobs.test.ts:generic-api-key:4256
+# RFC 6455's sample Sec-WebSocket-Key, as in owner-gate.test.ts above, in an earlier commit on claude/cain-owner-gate.
+77fc613c7145a8e95e8f7b77d70ed5819956452d:cain/tests/owner-gate.test.ts:generic-api-key:201
+# The HMAC test vector, as in test_watch.py above (computed from a token marked not real), in an earlier commit on claude/addon-watch.
+7dd8483e8c75cc6c8a5f3f5f819523226a59fbed:tests/test_watch.py:generic-api-key:501
