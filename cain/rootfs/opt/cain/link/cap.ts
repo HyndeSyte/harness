@@ -27,7 +27,7 @@ import { closeSync, fchmodSync, fchownSync, fsyncSync, openSync, readdirSync, re
 import { basename, dirname, join } from "node:path";
 import { countedRounds, decisionOf, readRounds, type DecisionRec, type Rounds } from "../review/rounds.ts";
 import { effectiveCap, readGrants, type Grants } from "../review/grants.ts";
-import { readSorts, sortClears, type SortBook } from "../review/sorts.ts";
+import { readSorts, sortClears, type Cleared, type SortBook } from "../review/sorts.ts";
 import { CAIN_GID, capPaths, ROOT_UID } from "../capfiles.ts";
 import { appendSynced, syncFolder } from "./auth.ts";
 
@@ -218,7 +218,7 @@ export function holdLogged(path: string, tag: string, what: string): boolean {
 }
 
 export type CapState =
-  | { state: "none"; older?: number }      // 0.19.5: older, the confirmed older risks Cain's sort cleared it on (filed as items)
+  | { state: "none"; filed?: Cleared }     // 0.19.5: filed, what Cain's sort cleared it on (confirmed older risks, filed as items)
   | { state: "unknown"; why: string }
   | { state: "waiting" | "hold" | "risk"; key: string; decision: DecisionRec }
   | { state: "pending"; key: string; decision: DecisionRec; why: string };   // 0.18.0: a granted round after it hasn't settled clean
@@ -248,7 +248,7 @@ export function capStateFor(pr: string, rounds: Rounds | null, decided: Decided 
     if (last) {
       if (last.state === "answered" && (last.serious ?? 0) === 0) return { state: "none" };
       const cleared = last.state === "answered" ? sortClears(sorts, last, head) : null;
-      if (cleared) return { state: "none", older: cleared.older };
+      if (cleared) return { state: "none", filed: cleared };
       const why = last.state === "answered" ? `the granted review round after his decision still left something serious`
         : last.state === "lost" ? "the granted review round after his decision was lost, so it has no result"
         : "a granted review round after his decision is still running";
@@ -257,7 +257,7 @@ export function capStateFor(pr: string, rounds: Rounds | null, decided: Decided 
     // The round that made the hold: the decision's own round, answered, with the serious count it held for.
     const own = countedRounds(rounds, k)[d.round - 1];
     const cleared = !d.lost && own && own.state === "answered" && (own.serious ?? 0) === d.serious ? sortClears(sorts, own, head) : null;
-    if (cleared) return { state: "none", older: cleared.older };
+    if (cleared) return { state: "none", filed: cleared };
     const tap = decided[d.id];
     if (!tap) return { state: "waiting", key: k, decision: d };
     return { state: tap.choice === RISK ? "risk" : "hold", key: k, decision: d };

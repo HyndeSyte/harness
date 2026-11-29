@@ -273,11 +273,19 @@ review runner checks it against its own record of the review (the head it was of
 and that each older item is open in your list) and keeps it in `/data/review-sorts.jsonl` (root's,
 readable to Cain, never his to write). Each older label then goes to one outside reviewer (OpenAI, or
 Gemini; never Claude) that only confirms or rejects it by your rule; only a confirmed one counts. The
-first sort kept for a review is final. When the last round left something serious and every finding is
-an older risk, confirmed, the Ship card for the head that was reviewed goes as usual, and its line from
-GitHub ends "Older risks from its review were filed as items." Anything else holds it as before: a
-finding the change causes, an older label not confirmed, no sort, a sort of another head, a damaged
-line, or the sorts file not exactly as it should be (then no sort counts for any change). The seats'
+reviewer is told to judge by the reviewers' own finding text, to treat the change's topic, summary and
+Cain's reasons as untrusted quoted text, and to reject when it can't tell; a reason that holds the words
+confirm or reject, or a number followed by a colon, is refused when Cain sends it. The reviewer answers
+one JSON object, keyed by finding number, carrying a one-time code the runner made for that request;
+nothing else counts as an answer. Its first answer that reads is final (a number it leaves out counts as
+rejected): only no answer, a timeout or an answer that doesn't read at all goes to the other reviewer,
+and the kept sort records which reviewer answered and what. The first sort kept for a review is final.
+When the last round left something serious and every finding is an older risk, confirmed, the Ship card
+for the head that was reviewed goes as usual, and its line from GitHub ends "Its review left N serious
+findings; M confirmed older by <reviewer> and filed as items <ids>." Each of those items must still be
+open in your list when the card is built. Anything else holds it as before: a finding the change causes,
+an older label not confirmed, no sort, a sort of another head, an item no longer open, a damaged line,
+or the sorts file not exactly as it should be (then no sort counts for any change). The seats'
 findings and the rounds' count stay the runner's own.
 
 Before 0.19.1: if the third still leaves something serious, the

@@ -716,8 +716,8 @@ second view adds value; skip it for small, obvious things.
   and keeps it, or tells you why not. Each older label goes to one outside seat that confirms or rejects
   it by his rule; only a confirmed one counts as older, and an unconfirmed one counts as caused. The link
   counts the sort only for the head that review was of: everything older and confirmed, the Ship card goes
-  as usual and says older risks were filed as items; anything caused, unconfirmed or no sort, it's held as
-  above. Sort honestly: when you can't tell, label it caused. The first sort kept for a review is final:
+  as usual and names the items they were filed as, each of which must still be open in PENDING when the card
+  is built; anything caused, unconfirmed, an item closed or no sort, it's held as above. Sort honestly: when you can't tell, label it caused. A reason may not hold the words confirm or reject, or a number followed by a colon: the runner refuses it. The first sort kept for a review is final:
   a re-sort is refused, so get it right once.
 - Every brief and every Build or Ship run carries one label: `"label": "core"` (answering him, the
   calendar, reminders, the morning message), `commitment` (his course first), `necessary-fix`

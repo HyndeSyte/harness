@@ -18,7 +18,7 @@ import type { SeatFn } from "./seats/common.ts";
 import { DEFAULT_ROUND_CAP, addRound, admit, countedRounds, decisionOf, readRounds, writeRounds, type DecisionRec, type Rounds } from "./rounds.ts";
 import { effectiveCap, readGrants, type Grants } from "./grants.ts";
 import { DEFAULT_RESERVE_PERCENT, SETTINGS_FORMAT, guard, labelOf } from "../guard.ts";
-import { appendSort, CONFIRM_SEATS, confirmBrief, confirmedBy, makeSort, parseSortRequest, readSorts, SORTS_OWNER, type Owner, type SortRec } from "./sorts.ts";
+import { answerOf, appendSort, CONFIRM_SEATS, confirmBrief, confirmedBy, makeSort, newNonce, parseSortRequest, readSorts, SORTS_OWNER, type Owner, type SortRec } from "./sorts.ts";
 import type { PlanReading } from "../plan-usage.ts";
 
 export type RunnerConfig = {
@@ -306,6 +306,10 @@ export class Runner {
   // Claude (no stand-in). Only a label it confirms counts as older; the sort is appended once, final, with
   // each label's outcome. A seat that keeps failing (6 tries, or a day) or a brief the privacy gate blocks
   // leaves every older label unconfirmed: the sort is kept so, and counts them as caused (held).
+  // Round 3: each request carries a fresh nonce and asks for one JSON object keyed by index (H); the first
+  // answer from either seat that parses is final (I), recorded with its seat, and an index it leaves out
+  // counts as REJECT. Only a transport failure, a timeout or an answer that doesn't parse at all is tried
+  // again, starting with the other seat.
   private async confirmSorts(): Promise<void> {
     const file = this.cfg.sortsFile;
     if (!file || this.capOff || this.isStopped()) return;
@@ -324,12 +328,15 @@ export class Runner {
       const give = (why: string) => this.finishSort(p, { seat: null, at: now.toISOString(), why }, new Set());
       if (!r?.brief) { give("the review's record can't be read"); continue; }
       const late = now.getTime() - Date.parse(p.accepted_at) > 24 * 3_600_000;
-      const brief = confirmBrief(p.rec, r.brief, seriousLeft(r).map((f) => f.problem));
+      const nonce = newNonce();
+      const brief = confirmBrief(p.rec, r.brief, seriousLeft(r).map((f) => f.problem), nonce);
       const asBrief: Brief = { id: `${p.rec.id}-sort`.slice(0, 64), ...brief, needs_facts: false, consequential: false };
       const g = privacyCheck(asBrief, this.terms());
       if (!g.ok) { give(`the confirmation brief was blocked: privacy (${g.why.join("; ")})`); continue; }
       const out = outbound(asBrief);
-      const seat = CONFIRM_SEATS.find((s) => !this.unavailable(s) && !this.capCheck(s, out, 0));
+      // After a failure the other seat goes first (I: retry or switch seats).
+      const order = p.last_failed === "openai" ? ["gemini", "openai"] as const : CONFIRM_SEATS;
+      const seat = order.find((s) => !this.unavailable(s) && !this.capCheck(s, out, 0));
       if (!seat) {
         if (late) { give("no outside seat could confirm it within a day"); continue; }
         this.savePendingSort({ ...p, next_at: new Date(now.getTime() + this.cfg.hourlyS * 1000).toISOString() });
@@ -342,13 +349,15 @@ export class Runner {
         const a = await Promise.race([this.fnFor(seat)!({ brief: out, role: "reviewer", signal: ctl.signal, maxOutputTokens: this.cfg.maxOut[seat], day: this.day() }),
           new Promise<never>((_, rej) => { timer = setTimeout(() => { ctl.abort(); rej(new SeatError("timeout", `no answer within ${ms / 1000} s`)); }, ms); })]);
         this.addSpend(seat, a.cost_usd, 0);
-        this.finishSort(p, { seat, at: this.now().toISOString() }, confirmedBy(a.findings, older));
+        const answer = answerOf(a.findings, older, nonce);
+        if (!answer) throw new SeatError("bad_output", "its answer wasn't the one JSON object asked for, with this request's nonce");
+        this.finishSort(p, { seat, at: this.now().toISOString(), answer }, confirmedBy(answer, older));
       } catch (e) {
         const err = e instanceof SeatError ? e : new SeatError("transient", String((e as Error)?.message ?? e).slice(0, 200));
         if (err.cost_usd) this.addSpend(seat, err.cost_usd, 0); else if (seat === "openai") this.addSpend("openai", 0, 0);
         const attempts = p.attempts + 1;
         if (attempts >= 6 || late) give(`${LABEL[seat]} didn't answer (${err.kind})`);
-        else this.savePendingSort({ ...p, attempts, next_at: new Date(now.getTime() + backoffMs(attempts, this.rand)).toISOString() });
+        else this.savePendingSort({ ...p, attempts, last_failed: seat, next_at: new Date(now.getTime() + backoffMs(attempts, this.rand)).toISOString() });
       } finally { clearTimeout(timer); }
     }
   }
@@ -729,5 +738,5 @@ export class Runner {
   }
 }
 
-export type PendingSort = { rec: SortRec; attempts: number; accepted_at: string; next_at?: string };
+export type PendingSort = { rec: SortRec; attempts: number; accepted_at: string; next_at?: string; last_failed?: string };
 export function existsReview(dir: string, id: string): boolean { return existsSync(reviewFile(dir, id)); }

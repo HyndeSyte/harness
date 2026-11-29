@@ -91,6 +91,7 @@ import { freshReviewed, type Reviewed } from "../reviewed";
 import { DECISION_OPTIONS, RISK, armedFor, decisionSummary, decisionText, DecisionsUnsaved, fallbackText, namesRoundPastCap, type CapState } from "./cap";
 import { holdLine, labelOf, logLine, type Label, type Verdict } from "../guard";
 import { countedRounds, decisionOf, type DecisionRec, type Rounds } from "../review/rounds";
+import { openItems, type Cleared } from "../review/sorts";
 import { claimFor, type Claim, SHIP_REPOS } from "../ship-token";
 import { ROTATION_ID } from "./rotation";
 import { type DrillMode, type DrillPage, isDrillMode, VERSION as DRILL_VERSION } from "./drill";
@@ -864,7 +865,11 @@ export function githubLine(f: Facts, checks: string): string {
 export const REVIEW_READ = "The reviewers read Cain's summary of the change, not the code.";
 // 0.19.5 (R-013 as changed Nov 28): on the link's line from GitHub when the hold at the review cap cleared on
 // Cain's sort, every serious finding an older risk, confirmed by an outside seat and filed as its own item.
-export const OLDER_FILED = "Older risks from its review were filed as items.";
+// Round 3 (J): the counts, the seat and the items, as the runner kept them.
+export function olderFiled(c: Cleared): string {
+  const seat = c.seat === "openai" ? "OpenAI" : c.seat === "gemini" ? "Gemini" : "an outside seat";
+  return `Its review left ${c.serious} serious finding${c.serious === 1 ? "" : "s"}; ${c.older} confirmed older by ${seat} and filed as item${c.items.length === 1 ? "" : "s"} ${c.items.join(", ")}.`;
+}
 
 // A Ship card's words: the question, Cain's line, then the link's lines. His line gives way,
 // so the link's are never cut off.
@@ -2471,8 +2476,17 @@ export class Link {
       const a = armedFor(null, this.d.armed?.() ?? null);
       if (!a.armed) throw new Refusal(`he chose to ship it with the risk named, which needs the App's rollback armed, and ${a.why}: no Ship card until it is`);
     }
-    const older = cap.state === "none" && (cap.older ?? 0) > 0;
-    const built = this.d.facts ? await this.shipText(pr, head, review, w.text, risk, older) : { text: older ? `${w.text}\n${OLDER_FILED}` : w.text, own: undefined };
+    const filed = cap.state === "none" && cap.filed ? cap.filed : null;
+    // Round 3 (K): each item the older risks were filed as must still be open in PENDING.md as the card is
+    // built; one that isn't (closed, gone, or the list unreadable) holds it.
+    if (filed) {
+      const pending = this.files().pending;
+      const open = pending === null ? null : openItems(pending);
+      const gone = open === null ? filed.items : filed.items.filter((i) => !open.has(i));
+      if (gone.length) throw new Refusal(`its last review round's older risks were filed as items that ${open === null ? "can't be read in PENDING.md" : "aren't open in PENDING.md any more"}, so it's held by the owner's review rule: no Ship card for it until each is open again`);
+    }
+    const olderLine = filed ? olderFiled(filed) : null;
+    const built = this.d.facts ? await this.shipText(pr, head, review, w.text, risk, olderLine) : { text: olderLine ? `${w.text}\n${olderLine}` : w.text, own: undefined };
     const text = built.text;
     const nonce = stableNonce("ship", pr, head, text, meta.replyTo ?? "");
     const options = ["Ship", "Not now"];
@@ -2504,8 +2518,8 @@ export class Link {
   // this head is in main already: the landing asks nothing of its checks, so neither does the
   // card. Anything else going wrong while the new lines are built gives the card as it was
   // before: "Ship it?", his line and the line from GitHub as it was. Never no card.
-  private async shipText(pr: string, head: string, review: string | null, words: string, risk = false, older = false): Promise<{ text: string; own: string }> {
-    const filed = (line: string) => older ? `${line} ${OLDER_FILED}` : line;
+  private async shipText(pr: string, head: string, review: string | null, words: string, risk = false, older: string | null = null): Promise<{ text: string; own: string }> {
+    const filed = (line: string) => older ? `${line} ${older}` : line;
     const own = words.trim();
     if (!own) throw new Refusal("a Ship card needs a line saying what he'll notice");
     let rev: Reviewed | null = null;
