@@ -13,6 +13,10 @@
 - The Chrome 158 component exception and the component check from the earlier, unshipped design are gone.
 - After installing this update, do the Edge setup steps in order (pc-jobs.md), then bind-profile, the probe and confirm-profile again.
 
+## 0.19.5
+
+- A change whose last review left something serious that the change itself didn't cause can get a Ship card again. Your review rule changed on Nov 28: only a serious finding the change itself causes holds it. Cain sorts the findings, the card shows the review's line as before, and your Ship tap is still the go. The code no longer counts the reviewers' findings to refuse the card, because a count can't tell what the change caused. Still at most three review rounds per change.
+
 ## 0.19.4
 
 - Your Ship tap installs Cain again. Cain's own updates now install the way every other App's do: through Home Assistant's update, with a backup taken first. The keeper no longer takes part in them, because its backup of Cain restarted him in the middle and cancelled the install every time. What this gives up: the keeper rolling back a bad Cain update by itself. The backup before every install stays, and it can be restored.

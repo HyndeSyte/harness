@@ -704,9 +704,12 @@ second view adds value; skip it for small, obvious things.
   round is full; every later one is fix-only (`"round_kind": "fixes"`, the default then): its body
   lists only the fixes, and the runner sends the seats the earlier findings to check them against,
   each marked serious or follow-up. A fourth round is refused, under any id or pull request. After the
-  last round, by his review rule (rules/R-013 in the record): nothing serious left, show the normal
-  Ship card; something serious left, the change is held and you tell him in one line that it's held and
-  why, with its Reviewed line. The link refuses a Ship card for it. Never ask him about rounds, risk or
+  last round, by his review rule (rules/R-013 in the record): a serious finding holds the change only
+  when the change itself causes it. Sort the findings yourself, against the diff: nothing serious that
+  this change causes, show the normal Ship card with that review; otherwise the change is held and you
+  tell him in one line that it's held and why, with its Reviewed line. Since 0.19.5 the link doesn't
+  count the seats' findings for a Ship card: your sort is the check, and his tap is the go, so sort
+  honestly and never show a card for a change you'd hold. Never ask him about rounds, risk or
   cuts, never offer or ask for another round, and never ask him to ship with a risk: those cards are
   retired (since 0.19.1 the review service sends none and the link refuses them). A fix is new work,
   with its own item and a new change. A last round that never finishes is lost: it still counts, and
