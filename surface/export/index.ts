@@ -8,7 +8,7 @@
 // bun run surface/export --record ... --dry-run [--key <private key PEM>] [--report [<file>]]
 //   (the private word list goes to <file>, mode 0600, outside any git work tree; with --key it prints
 //   the approval digest --put needs)
-// bun run surface/export --record ... --key ... --put <url> --made-at <time> --approve <digest>
+// bun run surface/export --record ... --key ... --put <url> --approved <signed-bytes file> --approve <digest>
 // bun run surface/export --verify <file> --pub <public key: PEM, raw base64, or a key list>
 // bun run surface/export --key-match --key <private key PEM> --pub <file or key list>
 // bun run surface/export --keygen <dir>   (writes surface.key, surface.pub, surface.pub.b64, surface.pub.entry)
@@ -18,11 +18,16 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { createPublicKey, randomBytes } from "node:crypto";
-import { isIsoTime, signedBytes } from "../shared/canonical";
+import { createHash } from "node:crypto";
+import { isIsoTime, isRevision, signedBytes } from "../shared/canonical";
 import { keyList, verifyVerdict, type KeyEntry } from "../shared/snapshot";
 import {
   buildSnapshot,
   configProblem,
+  diskSource,
+  fetchUpstream,
+  isAncestor,
+  treeSource,
   fold,
   gateForSigning,
   keyId,
@@ -79,11 +84,12 @@ const USAGE = `usage:
   bun run surface/export --record <record checkout> --private-terms <file> --out <file> --key <private key PEM>
       [--config <exporter config JSON>] [--strict] [--made-at <time>]
   bun run surface/export --record <record checkout> --private-terms <file> --key <private key PEM> --put <url>
-      --made-at <time> --approve <digest> [--out <file>] [--config <exporter config JSON>]
+      --approved <signed-bytes file> --approve <digest> [--out <file>] [--config <exporter config JSON>]
       (with SURFACE_PUT_HOST, SURFACE_ACCESS_CLIENT_ID, SURFACE_ACCESS_CLIENT_SECRET and
-      SURFACE_PUBLISHER_TOKEN set; --put implies --strict; the time and digest are the dry run's)
+      SURFACE_PUBLISHER_TOKEN set; --put implies --strict; the file and digest are the dry run's,
+      the time is the file's own made_at, and an approval is good for 24 hours)
   bun run surface/export --record <record checkout> --private-terms <file> --dry-run [--config <file>] [--strict]
-      [--key <private key PEM>]   (prints the approval digest --put needs)
+      [--key <private key PEM> --report [<file>]]   (prints the approval --put needs)
       [--report [<file>]]   (the private word list, mode 0600, outside any git work tree; without a
       file, ~/${DEFAULT_REPORT}; without --report, counts only)
   bun run surface/export --verify <file> --pub <public key: PEM, raw base64 or a key list>
@@ -95,7 +101,20 @@ export interface IO {
   env: Record<string, string | undefined>;
   // Waits between reconciling tries (tests pass one that doesn't wait).
   sleep?: (ms: number) => Promise<void>;
+  // The clock an approval's age is read against (tests pass their own).
+  now?: () => number;
+  // Called once the revision is resolved, before the record's files are read (a test edits the
+  // checkout here, to show what is signed is the resolved commit's tree).
+  afterRevision?: () => void;
 }
+
+// An approval is good for this long after its made_at (the Worker refuses an older made_at anyway).
+export const APPROVAL_MAX_AGE_MS = 24 * 60 * 60_000;
+// ... and refused when its made_at is this far ahead of the clock.
+export const APPROVAL_MAX_AHEAD_MS = 5 * 60_000;
+// The trusted machine's record of the last upload stored: beside the private key.
+export const LAST_UPLOAD = "surface.last-upload.json";
+export const lastUploadFile = (key: string) => join(dirname(resolve(key)), LAST_UPLOAD);
 
 const defaultIO: IO = { fetch: (url, init) => fetch(url, init), env: process.env, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) };
 
@@ -191,12 +210,54 @@ async function putOnce(url: string, body: string, id: string, io: IO): Promise<U
   return { kind: "rejected", status: res.status, message, ...(gotId ? { held: gotId } : {}) };
 }
 
+// The digest route beside the upload URL: its path with /digest after it (/snapshot/digest).
+export function digestUrl(url: string): string {
+  const u = new URL(url);
+  u.pathname = u.pathname.replace(/\/+$/, "") + "/digest";
+  return u.toString();
+}
+
+// Ninth round, review round 1: the stored snapshot's digest read back through the Worker's digest
+// route (GET /snapshot/digest, with the same Access service token and publisher header a PUT sends;
+// the full body stays the owner's), compared with this snapshot's. True when it is this snapshot,
+// false when it is another (or none is held), null when the read fails or its answer can't be read.
+export async function readBack(url: string, id: string, io: IO): Promise<boolean | null> {
+  let res: Response;
+  try {
+    res = await io.fetch(digestUrl(url), {
+      method: "GET",
+      redirect: "manual",
+      headers: {
+        "CF-Access-Client-Id": io.env.SURFACE_ACCESS_CLIENT_ID!,
+        "CF-Access-Client-Secret": io.env.SURFACE_ACCESS_CLIENT_SECRET!,
+        "x-surface-publisher": io.env.SURFACE_PUBLISHER_TOKEN!,
+      },
+    });
+  } catch {
+    return null;
+  }
+  if (res.status === 404) return false;
+  if (res.status !== 200 || res.redirected || res.type === "opaqueredirect") return null;
+  try {
+    const held = JSON.parse(await res.text());
+    if (!held || typeof held !== "object" || Array.isArray(held)) return null;
+    const digest = (held as { digest?: unknown }).digest;
+    if (typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest)) return null;
+    return digest === id;
+  } catch {
+    return null;
+  }
+}
+
 // Uploads, and on an unknown outcome (a lost response) reconciles by the signed identity: the same
 // body, byte for byte, is sent again, and the Worker answers with the identity it holds (the same
 // snapshot already stored is a 200 naming it). A refusal after an earlier try ended unknown doesn't
 // settle that earlier try (it may have been stored, then replaced): the outcome stays unknown, unless
-// the refusal is a 409 naming this snapshot's own identity as held, which is stored. Prints one line
-// per try and a last line naming the outcome.
+// the refusal is a 409 naming this snapshot's own identity as held, which is stored. Ninth round: an
+// outcome left unresolved (a refusal after an unknown try, or every try unknown) is settled by reading
+// the stored snapshot's digest back (readBack, the digest route): equal to this one is "already stored", exit 0; only
+// another digest, or a read that fails, leaves it unresolved. Prints one line per try and a last line
+// naming the outcome.
 export async function upload(url: string, body: string, id: string, io: IO): Promise<UploadOutcome> {
   const u = new URL(url);
   const where = `PUT ${u.origin}${u.pathname}`;
@@ -220,8 +281,10 @@ export async function upload(url: string, body: string, id: string, io: IO): Pro
     if (out.kind === "rejected") {
       console.error(`${where}: ${out.status}${out.message ? " " + out.message : ""}`);
       if (unresolved) {
+        const back = await settle(url, id, io);
+        if (back) return back;
         console.error(
-          `upload: unknown remote outcome: the first attempt's outcome is unresolved (it may have been stored before this refusal); snapshot ${id} may or may not have been stored.`,
+          `upload: unknown remote outcome: the first attempt's outcome is unresolved (it may have been stored before this refusal, and the read-back didn't find it held); snapshot ${id} may or may not have been stored.`,
         );
         return { kind: "unknown", why: `the first attempt's outcome is unresolved; a later try was refused (${out.status})` };
       }
@@ -231,10 +294,25 @@ export async function upload(url: string, body: string, id: string, io: IO): Pro
     unresolved = true;
     console.error(`${where}: ${out.kind === "unknown" ? out.why : "no outcome"}`);
   }
+  const back = await settle(url, id, io);
+  if (back) return back;
   console.error(
     `upload: unknown remote outcome: snapshot ${id} may or may not be stored. Run the same export again later; it reconciles by this identity.`,
   );
   return out;
+}
+
+// The read-back after an unresolved outcome: "already stored" when the held snapshot is this one,
+// else null (the caller reports it unresolved), naming what the read found.
+async function settle(url: string, id: string, io: IO): Promise<UploadOutcome | null> {
+  const u = new URL(digestUrl(url));
+  const back = await readBack(url, id, io);
+  if (back === true) {
+    console.log(`GET ${u.origin}${u.pathname}: the stored snapshot read back is this one: already stored (snapshot ${id})`);
+    return { kind: "stored", status: 200, message: "already stored", id };
+  }
+  console.error(`GET ${u.origin}${u.pathname}: ${back === false ? "the stored snapshot read back is another one" : "the read-back failed"}`);
+  return null;
 }
 
 // A flag's value, or undefined when the flag is missing; "" when it is there with no value.
@@ -281,17 +359,22 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   const reportFlag = flagValue(args, "--report");
   const madeAtFlag = flagValue(args, "--made-at");
   const approve = flagValue(args, "--approve");
+  const approvedFile = flagValue(args, "--approved");
   if (reportFlag !== undefined && !dryRun) return (console.error("--report goes only with --dry-run; nothing written.\n" + USAGE), 2);
   // --put implies --strict: nothing leaves with a malformed row, a capitalised word or an unknown word left.
   const strict = args.includes("--strict") || args.includes("--put");
   // A dry run writes and sends nothing, so --put and --out don't go with it.
   if (dryRun && args.includes("--put")) return (console.error("--put and --dry-run don't go together; nothing sent.\n" + USAGE), 2);
   if (dryRun && args.includes("--out")) return (console.error("--out and --dry-run don't go together; nothing written.\n" + USAGE), 2);
-  if (dryRun && approve !== undefined) return (console.error("--approve goes only with --put; nothing written.\n" + USAGE), 2);
+  if (dryRun && (approve !== undefined || approvedFile !== undefined))
+    return (console.error("--approve and --approved go only with --put; nothing written.\n" + USAGE), 2);
   if (args.includes("--put") && (!putUrl || putUrl.startsWith("--"))) return (console.error(USAGE), 2);
   if (!record || (!dryRun && (!key || (!out && !putUrl)))) return (console.error(USAGE), 2);
   if (madeAtFlag !== undefined && !isIsoTime(madeAtFlag))
     return (console.error("--made-at: not a time as the dry run prints it (like 2026-11-19T10:00:00.000Z); nothing written."), 2);
+  // With --put, the approved file's exact text and its made_at.
+  let approvedText: string | undefined;
+  let madeAt: string | undefined = madeAtFlag;
   if (putUrl) {
     // Every value the upload needs is checked before anything is read or sent.
     const bad = putUrlProblem(putUrl, io.env);
@@ -301,13 +384,22 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
       console.error(`--put needs ${missing.join(", ")} in the environment; upload: preflight rejection, nothing sent.`);
       return EXIT_PREFLIGHT;
     }
-    // The owner approves the exact bytes the dry run showed him: its time and its digest.
-    if (!approve || !/^[0-9a-f]{64}$/.test(approve) || !madeAtFlag) {
+    // The owner approves the exact bytes the dry run showed him: the signed-bytes file it wrote and
+    // that file's digest. The time is the file's own made_at, never the clock's or a flag's.
+    if (!approve || !/^[0-9a-f]{64}$/.test(approve) || !approvedFile) {
       console.error(
-        "--put needs --made-at <time> and --approve <digest>, both printed by a dry run with --key (the digest is the SHA-256 of the exact signed bytes); upload: preflight rejection, nothing sent.",
+        "--put needs --approved <signed-bytes file> and --approve <digest>, both printed by a dry run with --key and --report (the digest is the SHA-256 of that file, the exact signed bytes); upload: preflight rejection, nothing sent.",
       );
       return EXIT_PREFLIGHT;
     }
+    if (madeAtFlag !== undefined) {
+      console.error("--put takes made_at from the approved file, not --made-at; upload: preflight rejection, nothing sent.");
+      return EXIT_PREFLIGHT;
+    }
+    const a = approvedBytes(approvedFile, approve, (io.now ?? Date.now)());
+    if (typeof a === "string") return (console.error(`--put: ${a}; upload: preflight rejection, nothing sent.`), EXIT_PREFLIGHT);
+    approvedText = a.text;
+    madeAt = a.madeAt;
   }
   // The dry run's report path, checked before anything is read: never inside a git work tree.
   let report: string | undefined;
@@ -349,8 +441,16 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
       return (console.error(`${key}: not a readable Ed25519 private key; nothing written.`), 2);
     }
   }
-  // The record's revision, when git can say it for certain (it then orders uploads in the Worker).
-  const rev = recordRevision(record);
+  // Ninth round: the record's upstream is fetched first (a failed fetch fails --put closed), so a
+  // checkout behind it is not at its tip; then the revision, when git can say it for certain that every
+  // input is committed (it then orders uploads in the Worker).
+  let fetched: string | null = null;
+  if (putUrl || dryRun) fetched = fetchUpstream(record);
+  if (fetched && putUrl) return (console.error(`--put: ${fetched}; upload: preflight rejection, nothing sent.`), EXIT_PREFLIGHT);
+  const rev = fetched
+    ? { revision: null, why: fetched }
+    : recordRevision(record, { config: configFile, terms: termsFile, env: io.env });
+  io.afterRevision?.();
   if (!rev.revision && putUrl) {
     // The Worker refuses a snapshot without a revision once it holds one, and orders by revision: an
     // upload goes only with one.
@@ -358,10 +458,18 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     return EXIT_PREFLIGHT;
   }
   if (!rev.revision) console.error(`note: no record revision in the snapshot (${rev.why}); --put would refuse it.`);
-  // The whole pipeline runs before anything is printed, written or sent.
+  // Ninth round: the trusted machine keeps the last stored upload's commit; this one must descend
+  // from it (a rewritten history, or a checkout on another line, is refused before anything is sent).
+  if (putUrl && rev.revision) {
+    const last = lastUploadProblem(lastUploadFile(key!), record, rev.revision.commit);
+    if (last) return (console.error(`--put: ${last}; upload: preflight rejection, nothing sent.`), EXIT_PREFLIGHT);
+  }
+  // The whole pipeline runs before anything is printed, written or sent. A signed revision's files
+  // are read from that commit's tree, never the checkout.
   let built;
   try {
-    built = buildSnapshot(record, policy, madeAtFlag ? new Date(madeAtFlag) : new Date(), rev.revision);
+    const source = rev.revision ? treeSource(record, rev.revision.commit) : diskSource(record);
+    built = buildSnapshot(record, policy, madeAt ? new Date(madeAt) : new Date(), rev.revision, source);
   } catch (e) {
     // Never the record's text: only our own message about its shape, or that it couldn't be read.
     const msg = e instanceof Error ? e.message : String(e);
@@ -404,11 +512,13 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
       `Dry run: ${built.leftovers.length} capitalised word(s) replaced, ${built.unknowns.length} lower-case or uncased word(s) not in the word list.`,
     );
     if (gateRefusal) console.error(`Dry run: the gate would refuse to sign: ${gateRefusal}.`);
-    // The approval digest: the SHA-256 of exactly the canonical signed bytes, only when they can be
-    // uploaded (a key, the gate passes, and nothing fails --strict, which --put implies).
-    const uploadable = !!signingKey && !!gated && !problems.warnings.length && !problems.leftovers.length && !problems.unknown.length;
-    const signedText = uploadable && gated ? new TextDecoder().decode(signedBytes(gated)) : null;
-    const approval = uploadable && gated ? approvalLine(s.made_at, snapshotIdOf(gated)) : null;
+    // The approval: the signed-bytes file and the SHA-256 of exactly those canonical signed bytes, only
+    // when they can be uploaded (a key, a record revision, the gate passes, nothing fails --strict,
+    // which --put implies) and there is a report to write the file beside.
+    const uploadable =
+      !!signingKey && !!gated && !!rev.revision && !problems.warnings.length && !problems.leftovers.length && !problems.unknown.length;
+    const signedText = uploadable && gated && report ? new TextDecoder().decode(signedBytes(gated)) : null;
+    const approval = signedText && gated && report ? approvalLine(signedBytesFile(resolvedTarget(report)), snapshotIdOf(gated)) : null;
     // The words themselves never go to stderr or stdout: only to a private file, on request; beside
     // it, the exact signed bytes the approval digest is of.
     if (report) {
@@ -426,9 +536,11 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     } else if (built.leftovers.length || built.unknowns.length) {
       console.error("Dry run: pass --report [<file>] to write the words to a private file (mode 0600).");
     }
-    if (approval) console.error(`Dry run: to upload exactly these bytes once you have read them, add: ${approval}`);
+    if (approval) console.error(`Dry run: to upload exactly these bytes once you have read them (within 24 hours), add: ${approval}`);
     else if (!signingKey) console.error("Dry run: no approval digest without --key (the signed bytes hold the key id).");
-    else console.error("Dry run: no approval digest: these bytes can't be uploaded (the gate or --strict refuses them).");
+    else if (!rev.revision) console.error("Dry run: no approval digest: there is no record revision, so --put would refuse these bytes.");
+    else if (!uploadable) console.error("Dry run: no approval digest: these bytes can't be uploaded (the gate or --strict refuses them).");
+    else console.error("Dry run: no approval digest without --report: the approval is of the signed-bytes file written beside the report.");
     return 0;
   }
   if (built.leftovers.length)
@@ -441,7 +553,10 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   // Built once: the identity of exactly this object is compared with the approval, and this same
   // object is signed and uploaded as one serialization, sent byte for byte on every try.
   const identity = snapshotIdOf(gated);
-  if (putUrl && identity !== approve) {
+  // The approved file's bytes and these signed bytes, compared byte for byte (and so their digests).
+  const same =
+    approvedText !== undefined && Buffer.from(approvedText, "utf8").equals(Buffer.from(signedBytes(gated)));
+  if (putUrl && (identity !== approve || !same)) {
     console.error(
       "--put: these signed bytes are not the ones approved (the record, the config, the key or the time changed since the dry run); run the dry run again and read it. Upload: preflight rejection, nothing sent.",
     );
@@ -466,6 +581,14 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     const result = await upload(putUrl, body, identity, io);
     if (result.kind === "rejected") return EXIT_REJECTED;
     if (result.kind !== "stored") return EXIT_UNKNOWN;
+    // Kept on this (the trusted) machine: the next upload must descend from this commit.
+    if (rev.revision) {
+      try {
+        writeLastUpload(lastUploadFile(key!), { commit: rev.revision.commit, seq: rev.revision.seq, id: identity });
+      } catch {
+        console.error(`note: ${lastUploadFile(key!)} could not be written; the next --put will refuse until it can be.`);
+      }
+    }
   }
   if (out) {
     writeWhole(out, body);
@@ -474,14 +597,70 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   return 0;
 }
 
-// The flags that make --put sign exactly the bytes the dry run showed.
-export const approvalLine = (madeAt: string, digest: string) => `--made-at ${madeAt} --approve ${digest}`;
+// The flags that make --put sign exactly the bytes the dry run showed: the file it wrote them to, and
+// their digest.
+export const approvalLine = (file: string, digest: string) => `--approved ${file} --approve ${digest}`;
+
+// The approved file, checked before anything is read: it is the canonical signed bytes a dry run wrote,
+// its SHA-256 is the approval digest, and its made_at is under 24 hours old (and not ahead of the
+// clock). Returns its text and made_at, or the reason it is refused.
+export function approvedBytes(file: string, approve: string, now: number): { text: string; madeAt: string } | string {
+  let raw: Buffer;
+  try {
+    raw = readFileSync(file);
+  } catch {
+    return "the approved file can't be read";
+  }
+  if (raw.byteLength > PUT_MAX_BYTES) return "the approved file is too large to be a snapshot";
+  if (createHash("sha256").update(raw).digest("hex") !== approve) return "the approved file's SHA-256 is not the --approve digest";
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw.toString("utf8"));
+  } catch {
+    return "the approved file is not the signed bytes a dry run writes";
+  }
+  const madeAt = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as { made_at?: unknown }).made_at : undefined;
+  if (!isIsoTime(madeAt)) return "the approved file holds no made_at";
+  const at = Date.parse(madeAt);
+  if (now - at > APPROVAL_MAX_AGE_MS) return "the approval has expired (its made_at is more than 24 hours old); run the dry run again and read it";
+  if (at - now > APPROVAL_MAX_AHEAD_MS) return "the approved file's made_at is ahead of this machine's clock";
+  return { text: raw.toString("utf8"), madeAt };
+}
+
+// The last stored upload, kept on the trusted machine: {commit, seq, id, at}.
+export interface LastUpload {
+  commit: string;
+  seq: number;
+  id: string;
+  at: string;
+}
+// Refuses when the last stored upload's commit is not an ancestor of (or the same as) this one, or its
+// record can't be read. No file: the first upload from this machine.
+export function lastUploadProblem(file: string, record: string, commit: string): string | null {
+  if (!existsSync(file)) return null;
+  let last: Partial<LastUpload>;
+  try {
+    last = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    return `${file}, the last upload's record, can't be read (fix or remove it by hand once you know why)`;
+  }
+  if (!last || !isRevision({ seq: last.seq, commit: last.commit }))
+    return `${file}, the last upload's record, doesn't hold a commit (fix or remove it by hand once you know why)`;
+  if (!isAncestor(record, last.commit!, commit))
+    return `the last uploaded record commit (${last.commit!.slice(0, 12)}) is not an ancestor of this one (${commit.slice(0, 12)}): the record's history was rewritten, or this checkout is on another line or behind; see the publish runbook`;
+  return null;
+}
+export function writeLastUpload(file: string, r: { commit: string; seq: number; id: string }) {
+  const tmp = writeTemp(file, JSON.stringify({ ...r, at: new Date().toISOString() }) + "\n", 0o600);
+  renameOver(tmp, file);
+}
 
 const publicPem = (k: ReturnType<typeof privateKey>) => createPublicKey(k).export({ format: "pem", type: "spki" }).toString();
 
-// A key list, or one key (PEM or raw base64) as a one-entry list.
+// A key list, or one key (PEM or raw base64) as a one-entry list. A key-list file's # lines are notes
+// (surface/public-keys.txt).
 async function keysFrom(text: string): Promise<KeyEntry[] | null> {
-  const t = text.trim();
+  const t = text.includes("BEGIN") ? text.trim() : text.replace(/^\s*#.*$/gm, "").trim();
   if (t.includes("BEGIN") || /^[A-Za-z0-9+/]+={0,2}$/.test(t)) {
     try {
       const raw = rawPublicKey(t);

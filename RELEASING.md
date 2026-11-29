@@ -68,7 +68,9 @@ branch is up to date with `main` and these checks passed on it:
     baseline, `.gitleaksignore` at the repository's root (one finding's fingerprint a line, each
     under a `#` line with its reason), empty to start: the first full-history run after this lands
     on `main` may surface old findings, and they are triaged into it (a real secret is revoked and
-    replaced, never listed).
+    replaced, never listed). `tests.yml` has no push trigger (each pull request push runs it
+    once); `.github/workflows/secrets-main.yml` (job `main-history`, not required) runs the same
+    pinned, hash-checked scan over `main`'s whole history on each push to `main`, or by hand.
 
 `pcjobs-windows` is not a required check in the rulesets (making it one needs the
 repository's rulesets, which take admin rights no session has). The link enforces it
