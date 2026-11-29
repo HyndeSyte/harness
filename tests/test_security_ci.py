@@ -84,7 +84,9 @@ def test_workflows_and_dependabot_parse():
 def test_the_new_jobs_read_only_and_the_scan_sees_its_whole_range():
     tests = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_text())
     on = tests.get("on", tests.get(True))
-    assert "schedule" in on and "workflow_dispatch" in on and "push" in on      # main's whole history, weekly or by hand
+    # Each pull request push runs tests.yml once (Nov 29): no push trigger; main's whole history is
+    # scanned weekly or by hand here, and on each landing by secrets-main.yml (below).
+    assert "pull_request" in on and "schedule" in on and "workflow_dispatch" in on and "push" not in on
     for name in ("audit", "secrets"):
         assert tests["jobs"][name]["permissions"] == {"contents": "read"}
     sec = tests["jobs"]["secrets"]
@@ -93,6 +95,51 @@ def test_the_new_jobs_read_only_and_the_scan_sees_its_whole_range():
     scan = next(s for s in sec["steps"] if s.get("name") == "Scan")["run"]
     assert 'range="$BASE..$HEAD"' in scan and "refs/heads/main" in scan and "origin/main..HEAD" in scan
     assert not any("if" in s for s in sec["steps"])     # a required check: no step is skipped
+
+
+def test_each_landing_on_main_scans_its_whole_history():
+    tests = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_text())
+    wf = yaml.safe_load((ROOT / ".github/workflows/secrets-main.yml").read_text())
+    on = wf.get("on", wf.get(True))
+    assert set(on) == {"push", "workflow_dispatch"} and on["push"] == {"branches": ["main"]}
+    assert wf["permissions"] == {"contents": "read"}
+    assert list(wf["jobs"]) == ["main-history"]          # not a required check's name
+    job = wf["jobs"]["main-history"]
+    assert job["permissions"] == {"contents": "read"}
+    assert "if" not in job and "continue-on-error" not in job
+    assert not any("if" in s or "continue-on-error" in s for s in job["steps"])
+    # The same pinned, hash-checked gitleaks over the whole history, with the same baseline.
+    sec = tests["jobs"]["secrets"]
+    assert job["env"] == sec["env"] and len(job["env"]["GITLEAKS_SHA256"]) == 64
+    assert job["steps"] == sec["steps"]
+    checkout = next(s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/checkout@"))
+    assert checkout["with"]["fetch-depth"] == 0
+    assert any("sha256sum -c" in str(s.get("run", "")) for s in job["steps"])
+    scan = next(s for s in job["steps"] if s.get("name") == "Scan")["run"]
+    assert 'push) if [ "$REF" = refs/heads/main ]; then range=""' in scan
+    assert "--exit-code 1" in scan
+
+
+def _scan_commands(scan):
+    return [l.strip() for l in scan.splitlines() if "/gitleaks/gitleaks\" git " in l]
+
+
+def test_the_full_history_scans_walk_main_alone():
+    # Nov 29: the full-history path (push to main, the weekly run, a manual run) walks main only, not
+    # gitleaks' default --all, so a value on an unmerged branch can't fail main's scan; the pull request
+    # path keeps its BASE..HEAD range. Both workflows carry the same step.
+    tests = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_text())
+    wf = yaml.safe_load((ROOT / ".github/workflows/secrets-main.yml").read_text())
+    for steps in (tests["jobs"]["secrets"]["steps"], wf["jobs"]["main-history"]["steps"]):
+        scan = next(s for s in steps if s.get("name") == "Scan")["run"]
+        assert 'pull_request) range="$BASE..$HEAD"' in scan
+        assert '*) range=""; what="main\'s whole history"' in scan
+        ranged, full = _scan_commands(scan)
+        assert ranged.endswith('--gitleaks-ignore-path .gitleaksignore --log-opts="$range" .')
+        assert full.endswith('--gitleaks-ignore-path .gitleaksignore --log-opts="--full-history origin/main" .')
+        # Every scan passes a range, so none falls back to gitleaks' default of every ref.
+        assert all("--all" not in c and "--log-opts=" in c and "--exit-code 1" in c for c in (ranged, full))
+    assert tests["jobs"]["secrets"]["steps"] == wf["jobs"]["main-history"]["steps"]
 
 
 def test_every_action_is_pinned_to_a_commit():
