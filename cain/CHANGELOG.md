@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.21.0
+## 0.20.0
 
 - Cain now finds his own problems, so you don't have to push on them. Every night the review service looks at the last week: how often you had to chase something, items that sat still, checks that failed on change after change, rework, how long changes took to land, review rounds, and spend.
 - It keeps a scoreboard in the record (`state/scoreboard.md`): a few plain lines on top and one row per week, so you can see whether things get better.

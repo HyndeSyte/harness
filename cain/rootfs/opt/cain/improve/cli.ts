@@ -1,4 +1,4 @@
-// The problem-finder's dry run, for checking it on the laptop (Cain 0.21.0):
+// The problem-finder's dry run, for checking it on the laptop (Cain 0.20.0):
 //   bun cain/rootfs/opt/cain/improve/cli.ts --record <a clone of the record> [--days 7] [--no-model]
 //       [--terms <private-terms file>] [--gh-budget 25]
 // It reads the record clone from disk and GitHub's public API live, computes the signals and the

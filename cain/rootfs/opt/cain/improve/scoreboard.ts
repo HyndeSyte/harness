@@ -1,4 +1,4 @@
-// The scoreboard (Cain 0.21.0): state/scoreboard.md in the record, rewritten whole each day by the
+// The scoreboard (Cain 0.20.0): state/scoreboard.md in the record, rewritten whole each day by the
 // problem-finder. On top, a few plain lines for Dane (no item ids, pull request numbers or commit hashes:
 // he can't tell what those are); then a row per week, 8 weeks rolling; then today's signals and today's
 // causes with their evidence, where ids are fine because Cain reads them to write the Build job.

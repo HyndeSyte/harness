@@ -1,4 +1,4 @@
-// The daily problem-finder and scoreboard (Cain 0.21.0, rootfs/opt/cain/improve/): every signal on
+// The daily problem-finder and scoreboard (Cain 0.20.0, rootfs/opt/cain/improve/): every signal on
 // fixtures, the privacy redaction, filing once (and again when a closed cause comes back), the path for a
 // fix that loosens a limit, the cost bound, the once-a-day guard, the Stop, an answer out of shape filing
 // nothing, and relay lines that never carry model text. GitHub and the Claude seat are stubbed: nothing
@@ -205,6 +205,11 @@ describe("signals", () => {
     expect(s.stuck[1]).toMatchObject({ who: "Build", idleHours: 30 });
     expect(s.manyRuns).toEqual([{ id: "P15", item: "Many builds", runs: 3 }]);
     expect(s.reopened).toEqual(["P15"]);
+    expect(s.stale).toBe(0);
+    // A 3-day window: P10, quiet for 5 days, is backlog, counted apart; P15 is still stuck.
+    const short = stuckItems(p, parseLog(LOG), NOW, "2026-11-29", 3);
+    expect(short.stuck.map((x) => x.id)).toEqual(["P15"]);
+    expect(short.stale).toBe(1);
   });
   test("the next item id is one past every id the record and the finder used", () => {
     expect(nextItemId(PENDING(), parseLog(LOG), [])).toBe("P16");

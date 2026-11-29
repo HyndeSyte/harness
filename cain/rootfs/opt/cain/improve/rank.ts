@@ -1,4 +1,4 @@
-// The problem-finder's two Claude calls a day (Cain 0.21.0), on the Claude seat's key only (the
+// The problem-finder's two Claude calls a day (Cain 0.20.0), on the Claude seat's key only (the
 // review service's anthropic key; never another seat's):
 //   1. classify (claude-haiku-5-5): each of his messages in the window, a push or not, and which merged
 //      pull requests fix something a change merged in the 14 days before them shipped (escaped defects).

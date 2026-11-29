@@ -53,7 +53,7 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
   };
 }
 
-// The daily problem-finder's settings (Cain 0.21.0, ../improve/main.ts), beside the runner's: its own files
+// The daily problem-finder's settings (Cain 0.20.0, ../improve/main.ts), beside the runner's: its own files
 // in /data/improve, the record keeper's copy and queue, the runner's rounds, queue and day ledger, and the
 // models above. REVIEW_IMPROVE_AT is its time of day (after the 03:00 seat check), REVIEW_IMPROVE_USD the
 // most both of its calls may cost in a day, REVIEW_IMPROVE_GH_READS its GitHub reads a day.

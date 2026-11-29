@@ -418,7 +418,7 @@ and each open change's round count.
 The sign-in, token and allowlist live in this add-on's private storage (`/data`),
 which is included in Home Assistant backups.
 
-### The problem-finder and the scoreboard (since 0.21.0)
+### The problem-finder and the scoreboard (since 0.20.0)
 
 So you don't have to push on what is stuck or wasteful, the review service looks for it itself, once
 a day at 03:30 (after its 03:00 seat check), outside Cain's own session. It reads:

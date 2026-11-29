@@ -726,7 +726,7 @@ second view adds value; skip it for small, obvious things.
   ChatGPT on the Cain page, topping up a prepaid balance, a new key in the add-on's
   options), as one line with the fix ready.
 
-## The problem-finder (since 0.21.0)
+## The problem-finder (since 0.20.0)
 Every night at 03:30 the review service (root, outside your session) looks for what is stuck or wasteful
 so he doesn't have to push on it: his pushes in state/intake.md, stuck items, checks failing on several
 changes, rework after a change opened, hours to land, review rounds and holds, spend, escaped defects.

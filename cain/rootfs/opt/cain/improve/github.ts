@@ -1,4 +1,4 @@
-// GitHub, read for the problem-finder (Cain 0.21.0): HyndeSyte/harness is public, so these are plain
+// GitHub, read for the problem-finder (Cain 0.20.0): HyndeSyte/harness is public, so these are plain
 // unauthenticated REST reads. GitHub allows 60 of those an hour per address, and the Pi's Ship gate may
 // read from the same address without a token, so the finder keeps to a small budget a day (25 reads by
 // default), stops while fewer than 20 are left in the hour, stops at the first refusal (403 or 429), and

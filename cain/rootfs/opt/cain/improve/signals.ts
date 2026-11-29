@@ -1,4 +1,4 @@
-// The problem-finder's signals (Cain 0.21.0): what the record, GitHub and the review service's own files
+// The problem-finder's signals (Cain 0.20.0): what the record, GitHub and the review service's own files
 // show went wrong over the last days, as numbers and short evidence lines. Pure functions, no I/O, so
 // each is tested on fixtures (tests/improve.test.ts); main.ts reads the files and GitHub and hands them in.
 //
@@ -109,7 +109,10 @@ export function waitsYet(waits: string, open: Set<string>, today: string): boole
 
 export type StuckItem = { id: string; item: string; who: string; idleHours: number };
 export type ManyRuns = { id: string; item: string; runs: number };
-export type Stuck = { stuck: StuckItem[]; manyRuns: ManyRuns[]; reopened: string[] };
+// stale: open Build or Cain rows with no movement in the whole window, counted apart (the laptop, Nov 29:
+// on the first dry run 70 rows showed as stuck, most of them backlog untouched for weeks, which drowned the
+// few active items that had just stopped moving).
+export type Stuck = { stuck: StuckItem[]; stale: number; manyRuns: ManyRuns[]; reopened: string[] };
 // Rows Who Build or Cain whose last mention in the record's history is over 24 hours old (and that
 // aren't waiting on a date or another open item); items with 3 or more Build runs over their life, or
 // reopened in the window. A row never mentioned in the history counts from its Since date.
@@ -117,6 +120,7 @@ export function stuckItems(pending: PendingRow[], log: Commit[], now: Date, toda
   const open = new Set(pending.map((p) => p.id.toUpperCase()));
   const from = now.getTime() - days * DAY;
   const stuck: StuckItem[] = [], manyRuns: ManyRuns[] = [], reopened: string[] = [];
+  let stale = 0;
   for (const p of pending) {
     const re = namer(p.id);
     const mine = log.filter((c) => re.test(c.subject));
@@ -125,7 +129,8 @@ export function stuckItems(pending: PendingRow[], log: Commit[], now: Date, toda
       let last = mine.reduce((m, c) => Math.max(m, c.at), 0);
       if (!last) { const d = intakeDay(p.since, today); if (d) last = Date.parse(`${d}T12:00:00Z`); }
       const idle = last ? (now.getTime() - last) / HOUR : Infinity;
-      if (idle > 24) stuck.push({ id: p.id, item: p.item, who, idleHours: Number.isFinite(idle) ? Math.round(idle) : -1 });
+      if (idle > days * 24) stale++;
+      else if (idle > 24) stuck.push({ id: p.id, item: p.item, who, idleHours: Number.isFinite(idle) ? Math.round(idle) : -1 });
     }
     const runs = mine.filter((c) => BUILD_RUN.test(c.subject)).length;
     if (runs >= 3) manyRuns.push({ id: p.id, item: p.item, runs });
@@ -133,7 +138,7 @@ export function stuckItems(pending: PendingRow[], log: Commit[], now: Date, toda
   }
   stuck.sort((a, b) => (b.idleHours < 0 ? 1e9 : b.idleHours) - (a.idleHours < 0 ? 1e9 : a.idleHours));
   manyRuns.sort((a, b) => b.runs - a.runs);
-  return { stuck, manyRuns, reopened };
+  return { stuck, stale, manyRuns, reopened };
 }
 
 // The next free item id: one past the highest P number the open list, its Done table, the history or

@@ -64,7 +64,7 @@ if (import.meta.main) {
     }
   } catch (e) { log(`sign-in page didn't start: ${(e as Error).message}`); }
 
-  // The daily problem-finder (Cain 0.21.0, ../improve/main.ts): after the seat check, once a day, on the
+  // The daily problem-finder (Cain 0.20.0, ../improve/main.ts): after the seat check, once a day, on the
   // Claude seat's key only, its spend in this runner's ledger so the caps see it.
   const improver = new Improver(improveConfigFromEnv(cfg, env), {
     log: (m) => log(`problem-finder: ${m}`),

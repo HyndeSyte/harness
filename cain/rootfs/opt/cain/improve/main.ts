@@ -1,4 +1,4 @@
-// The daily problem-finder (Cain 0.21.0): the first piece of the harness improving itself, so Dane no
+// The daily problem-finder (Cain 0.20.0): the first piece of the harness improving itself, so Dane no
 // longer has to push on what is stuck or wasteful. Run by the review service (review/main.ts), as root,
 // outside Cain's own Claude Code session, once a day after REVIEW_IMPROVE_AT (03:30 in his zone):
 //   1. read the signals (signals.ts): his messages, the open list, the record's history, GitHub, the
@@ -148,7 +148,8 @@ export function computeSignals(i: Inputs): Signals {
   const spend = spendIn(i.dayLedger, i.today, i.days);
   const lines: string[] = [];
   lines.push(`His messages in the window (state/intake.md): ${msgs.length}.`);
-  lines.push(`Open items for Cain or a Build with no mention in the record's history for over a day: ${st.stuck.length}${st.stuck.length ? `: ${st.stuck.slice(0, 12).map((x) => `${x.id} (${x.who}, ${x.idleHours < 0 ? "never" : `${x.idleHours} h`})`).join(", ")}` : ""}.`);
+  if (st.stale) lines.push(`Open items for Cain or a Build untouched for the whole window (backlog, counted apart): ${st.stale}.`);
+  lines.push(`Open items for Cain or a Build that moved in the window but not for over a day: ${st.stuck.length}${st.stuck.length ? `: ${st.stuck.slice(0, 12).map((x) => `${x.id} (${x.who}, ${x.idleHours < 0 ? "never" : `${x.idleHours} h`})`).join(", ")}` : ""}.`);
   if (st.manyRuns.length) lines.push(`Open items with 3 or more Build runs (commit subjects "Build running"): ${st.manyRuns.slice(0, 10).map((x) => `${x.id} (${x.runs} runs: ${line(x.item, 60)})`).join(", ")}.`);
   if (st.reopened.length) lines.push(`Items reopened in the window: ${st.reopened.join(", ")}.`);
   if (i.gh.pulls) {

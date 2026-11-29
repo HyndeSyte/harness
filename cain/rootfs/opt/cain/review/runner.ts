@@ -33,7 +33,7 @@ export type RunnerConfig = {
   reviewLimit: number;
   timeoutS: Record<SeatName, number>;
   maxOut: Record<SeatName, number>;
-  // improveClassify and improveRank (Cain 0.21.0): the daily problem-finder's two calls, on the Claude seat's
+  // improveClassify and improveRank (Cain 0.20.0): the daily problem-finder's two calls, on the Claude seat's
   // key (../improve/rank.ts). Absent: the finder's own defaults.
   models: { gemini: string; geminiBig: string; perplexity: string; claude: string; improveClassify?: string; improveRank?: string };
   hourlyS: number; tz: string;
