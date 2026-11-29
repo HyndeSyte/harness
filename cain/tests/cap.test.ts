@@ -395,15 +395,12 @@ describe("D: shipping with the risk named needs the rollback armed", () => {
   };
   const ship = (r: ReturnType<typeof rig>) => r.link.ship({ text: "Rounds are capped in code.", item: "none", pr: PR, head: SHA1 });
 
-  test("refused while the change is held at the cap, in words that ask him nothing", async () => {
-    await expect(ship(shipRig("waiting", null))).rejects.toThrow("it's held by the owner's review rule: no Ship card for it");
-    await expect(ship(shipRig("hold", null))).rejects.toThrow("it was held at the review-round cap");
-    await expect(ship(shipRig("waiting", null))).rejects.not.toThrow("review-grant");
-  });
-  test("0.19.1: an earlier risk tap opens no Ship card, armed or not; a change not at the cap is as before", async () => {
-    await expect(ship(shipRig("risk", null))).rejects.toThrow("whatever was tapped on the old card");
-    await expect(ship(shipRig("risk", JSON.stringify({ armed: { cain: "2026-11-21T10:00:00Z" } })))).rejects.toThrow("held by the owner's review rule");
-    expect((await ship(shipRig("none", null))).status).toBe("posted");             // a change not at the cap: as before
+  test("0.19.5: the Ship card no longer reads the cap: Cain applies the review rule, his tap is the go", async () => {
+    for (const st of ["waiting", "hold", "risk", "none"] as const)
+      expect((await ship(shipRig(st, null))).status).toBe("posted");
+    const r = shipRig("waiting", null);
+    Object.assign((r.link as any).d, { capState: () => { throw new Error("unreadable"); } });
+    expect((await ship(r)).status).toBe("posted");                                // the cap's files aren't read for a card
   });
   test("the state is read from the runner's rounds and his own tap, never Cain's words", async () => {
     const rounds = emptyRounds();
