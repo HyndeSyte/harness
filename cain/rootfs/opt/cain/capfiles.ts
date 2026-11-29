@@ -33,6 +33,7 @@ export const FILES = {
   decisions: "/data/link/review-decisions.json",
   grants: "/data/review-grants.json",
   home: "/data/cain",
+  otherStarts: "/data/link/other-starts.json",   // 0.20.0: the ordinary-work cap, root's (other-cap.ts)
 } as const;
 
 export const capPaths = (env: Record<string, string | undefined> = process.env) => ({
@@ -43,10 +44,12 @@ export const capPaths = (env: Record<string, string | undefined> = process.env) 
   decisions: pathOf("CAIN_REVIEW_DECISIONS", FILES.decisions, env),
   grants: pathOf("REVIEW_GRANTS", FILES.grants, env),
   home: pathOf("CAIN_HOME", FILES.home, env),
+  otherStarts: pathOf("OTHER_STARTS", FILES.otherStarts, env),
 });
 
 export const ROOT_UID = 0;
 export const CAIN_GID = 1000;                    // the Dockerfile's groupadd -g 1000 cain
+export const CAIN_UID = 1000;                    // the Dockerfile's useradd -u 1000 cain
 
 // One file's rule: its owner, its group (undefined: any) and its exact mode, or for a file another
 // part writes only that no group or other may write it. optional: may be missing.

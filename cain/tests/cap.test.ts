@@ -472,12 +472,12 @@ describe("F: the plan-usage reader, and an unknown or stale reading fails closed
     expect(r.reason).toContain("hasn't written the week's usage yet");
     expect(readPlanUsage({ dir: join(home, "none"), file: join(home, "plan-usage.json"), now: NOW })).toMatchObject({ fraction: null, tokens_week: null });
   });
-  test("unknown, or older than a day, counts as below the floor for other work", () => {
+  test("unknown, or older than 2 hours (0.20.0), counts as below the floor for other work", () => {
     const seats = [{ seat: "gemini", left: 0.9 }];
     expect(guardDecide("other", { plan: { ...fresh(), fraction: null, reason: "no allowance" }, seats, floor: 25 }, NOW))
       .toMatchObject({ ok: false, floor: "plan" });
-    const stale = { ...fresh(), at: new Date(NOW.getTime() - 25 * 3_600_000).toISOString() };
-    expect((guardDecide("other", { plan: stale, seats, floor: 25 }, NOW) as any).why).toContain("more than a day old");
+    const stale = { ...fresh(), at: new Date(NOW.getTime() - 3 * 3_600_000).toISOString() };
+    expect((guardDecide("other", { plan: stale, seats, floor: 25 }, NOW) as any).why).toContain("more than 2 hours old");
     expect(guardDecide("other", { plan: fresh(), seats, floor: 25 }, NOW)).toEqual({ ok: true });
     expect(guardDecide("other", { plan: fresh(), seats: null, seatsWhy: "no caps", floor: 25 }, NOW)).toMatchObject({ ok: false, floor: "seats" });
     expect(seatsLeft({}, null, "2026-11").seats).toBeNull();

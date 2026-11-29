@@ -3,7 +3,8 @@
 // rate_limits.seven_day (used_percentage, resets_at). It keeps that week's figure in planFile() for the
 // usage guard (plan-usage.ts), written whole and then renamed into place, and prints a short line for
 // his screen. Anything it can't read leaves the file as it was: the guard then reads the last figure,
-// and one over a day old counts as below the floor.
+// and one over 2 hours old counts as below the floor. The figure is advisory: Cain's own user runs this, so it
+// can only hold ordinary work; root's cap (other-cap.ts) is what limits it.
 import { renameSync, writeFileSync } from "node:fs";
 import { planFile, planRecord } from "./plan-usage.ts";
 

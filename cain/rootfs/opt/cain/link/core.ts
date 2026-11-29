@@ -768,6 +768,8 @@ export interface Deps {
   // from its own readings and logs a refusal), and one line onto the guard's log (the open list's holds).
   capOff?: () => string | null;
   guardHold?: (label: Label, what: string) => Verdict;
+  // 0.20.0: one "other" Build start taken from root's ordinary-work cap (../other-cap.ts takeStart), or why not.
+  otherStart?: (what: string) => { ok: true } | { ok: false; why: string };
   holdLog?: (line: string) => boolean | void;                       // true: the log was rotated at its size cap (round 3)
   // Round 3: whether the guard's log already has a hold line (tag, what); the App's alarms (kind and
   // cause; a group cleared); and the cap's own work at each sweep (the self-check again, the decisions
@@ -2315,7 +2317,10 @@ export class Link {
   private holdCalls = new Map<string, number[]>();
   private holdSeen = new Map<string, number>();
   private holdAlarmAt: number | null = null;
-  guardHoldFor(b: { label?: unknown; what?: unknown }, caller = "cain"): { status: "held"; why: string; repeat?: true } | { status: "passes" } {
+  // 0.20.0: a Build hold (kind "build") that the guard passes is a start, so it passes only when root's
+  // ordinary-work cap has room, and takes one start from it; a full cap is a refusal like any other.
+  // The plan figure the guard reads is advisory (Cain could write it): it can hold, the cap limits.
+  guardHoldFor(b: { label?: unknown; what?: unknown; kind?: unknown }, caller = "cain"): { status: "held"; why: string; repeat?: true } | { status: "passes" } {
     const off = this.capOff();
     if (off) throw new Refusal(`the usage guard's files aren't right (${off}), so the hold can't be logged`);
     const now = this.d.now();
@@ -2332,8 +2337,14 @@ export class Link {
     if (!raw) throw new Refusal("a hold says what was refused");
     if (!this.d.guardHold) throw new Refusal("the link has no usage guard to log with");
     const what = this.cardGate("hold", "hold's description", raw) ?? `a build labelled ${label}`;
-    const v = this.d.guardHold(label, what);
-    if (v.ok) return { status: "passes" };
+    const first = this.d.guardHold(label, what);
+    let capWhy: string | null = null;
+    if (first.ok && label === "other" && b.kind === "build") {
+      const c: { ok: true } | { ok: false; why: string } = this.d.otherStart ? this.d.otherStart(what) : { ok: false, why: "the link has no ordinary-work cap to count with" };
+      if (!c.ok) capWhy = c.why;
+    }
+    if (first.ok && capWhy === null) return { status: "passes" };
+    const v: Extract<Verdict, { ok: false }> = first.ok ? { ok: false, floor: "cap", why: capWhy! } : first;
     for (const [k, t] of this.holdSeen) if (now - t >= HOLD_DEDUPE_MS) this.holdSeen.delete(k);
     const key = `${label}\t${what}`;
     if (this.holdSeen.has(key)) return { status: "held", why: v.why, repeat: true };

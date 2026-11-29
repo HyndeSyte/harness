@@ -711,7 +711,8 @@ second view adds value; skip it for small, obvious things.
   calendar, reminders, the morning message), `commitment` (his course first), `necessary-fix`
   (something broken now) or `other`; none counts as other. For a run, put `Label: <label>` on its own
   line in the job's text. The usage guard refuses other work while the plan or a review seat is below
-  its reserve floor, and an unknown plan reading counts as below: nothing bypasses it. Never label
+  its reserve floor, and an unknown plan reading counts as below; at most 4 other runs and reviews start in
+  any 24 hours, by the App's own count, whatever the reading says: nothing bypasses it. Never label
   work to get past it. Each refusal is a line in /data/review-guard.log (yours to read, not to
   write): list those as held on the open list, and so a refusal that says the hold could not be
   logged. `/opt/cain/review.sh guard` prints the guard's reading in two lines: put them in your

@@ -17,7 +17,8 @@ import {
 import type { SeatFn } from "./seats/common.ts";
 import { DEFAULT_ROUND_CAP, addRound, admit, countedRounds, decisionOf, readRounds, writeRounds, type DecisionRec, type Rounds } from "./rounds.ts";
 import { effectiveCap, readGrants, type Grants } from "./grants.ts";
-import { DEFAULT_RESERVE_PERCENT, SETTINGS_FORMAT, guard, labelOf } from "../guard.ts";
+import { DEFAULT_RESERVE_PERCENT, SETTINGS_FORMAT, guard, labelOf, logLine } from "../guard.ts";
+import { takeStart } from "../other-cap.ts";
 import type { PlanReading } from "../plan-usage.ts";
 
 export type RunnerConfig = {
@@ -39,7 +40,7 @@ export type RunnerConfig = {
   // where the rounds are kept, where the runner writes the settings it really uses (for review.sh and
   // the Build hook), and the guard's log. Absent files: the cap and guard aren't kept (tests that queue directly).
   roundCap?: number; reservePercent?: number;
-  roundsFile?: string; settingsFile?: string; guardLog?: string;
+  roundsFile?: string; settingsFile?: string; guardLog?: string; otherStartsFile?: string;
   // Cain 0.18.0: the owner's grants of extra rounds (grants.ts), written by the link on his tap only.
   // Absent: no grants count.
   grantsFile?: string;
@@ -280,6 +281,17 @@ export class Runner {
       const g = guard(label, `review ${b.id} (${a.key}, round ${a.round})`, { settingsFile: this.cfg.settingsFile, spendFile: this.cfg.spendFile,
         logFile: this.cfg.guardLog, tz: this.cfg.tz, now: this.now(), plan: this.deps.plan });
       if (!g.ok) return `held by the usage guard: it's labelled ${label}, and ${g.why}. Core, commitment and necessary-fix work still run; this is on the guard's log (review.sh guard). Nothing was queued.`;
+      // 0.20.0: the plan figure is advisory (Cain's status line writes it); an "other" review is queued only
+      // when root's ordinary-work cap, the one the link counts Build starts against, has room (../other-cap.ts).
+      if (label === "other") {
+        const what = `review ${b.id} (${a.key}, round ${a.round})`;
+        const c = this.cfg.otherStartsFile ? takeStart(this.cfg.otherStartsFile, "review", what, { now: () => this.now().getTime() })
+          : { ok: false as const, why: "the runner has no ordinary-work cap to count with" };
+        if (!c.ok) {
+          try { appendFileSync(this.cfg.guardLog, logLine(this.now(), label, what, { ok: false, floor: "cap", why: c.why })); } catch { /* the refusal stands either way */ }
+          return `held by the usage guard: it's labelled ${label}, and ${c.why}. Core, commitment and necessary-fix work still run; this is on the guard's log (review.sh guard). Nothing was queued.`;
+        }
+      }
     }
     const r = newReview(b, this.now());
     Object.assign(r, { change: a.key, round: a.round, cap: a.cap, round_kind: a.kind,

@@ -404,25 +404,42 @@ only in the tests' own mode (`CAIN_TEST_MODE`), which the App never sets, and th
 every run while that variable is set. `/opt/cain/review.sh guard` prints its reading in two lines, and the morning
 check-in hands Cain the same two lines for his daily usage row.
 
-What it reads for the plan (since 0.20.0): Claude Code's own figure for the week. For a Pro or Max
-plan, Claude Code hands its status line the week's share used (`rate_limits.seven_day`, a percentage,
-and when the week resets). Cain's status line (`/opt/cain/statusline.ts`, set in his managed
-settings) keeps it in `/data/cain/plan-usage.json` on every refresh of his session, and shows "Cain,
-week N% used" at the foot of his screen. The guard reads that file: the share left against the
-reserve floor. A missing or unreadable file, or a reading over a day old, still counts as below the
-floor; his session refreshes it at least hourly, since the App's liveness probe is a turn. Once the
-week resets, a reading from before the reset counts as nothing used until the next turn writes the
-new week's figure. The file is Cain's, as the status line runs as him: his managed settings deny his
-tools any edit of it, and his Bash runs only the allowed scripts. The transcripts under
-`/data/cain/.claude/projects` still give the week's token count, for information.
+What holds ordinary work, and what limits it (since 0.20.0). Two things decide an `other` Build run or
+review, and both must agree before it starts:
+
+- **The cap, the protection.** Root keeps its own count of `other` starts, Builds and reviews together, in
+  `/data/link/other-starts.json` (in the link's own folder, root:root, which Cain's user can't list, read or
+  write). Once 4 have started in the last 24 hours, every further `other` run or review is refused, whatever
+  the plan reading says, until the oldest is a day old. The link counts a Build when it lets one through;
+  the review runner counts a review when it queues one. `core`, `commitment` and `necessary-fix` work never
+  touch it. A count file that can't be read or doesn't parse refuses all `other` work and says so; removing
+  it on the Pi starts the count afresh.
+- **The plan reading, advisory.** For a Pro or Max plan, Claude Code hands its status line the week's share
+  used (`rate_limits.seven_day`: a percentage, and when the week resets). Cain's status line
+  (`/opt/cain/statusline.ts`, set in his managed settings) keeps it in `/data/cain/plan-usage.json` on every
+  refresh of his session, and shows "Cain, week N% used" at the foot of his screen. The guard reads the
+  share left against the reserve floor. That file is in Cain's own home and his status line runs as his
+  user, so his own session could write any figure there: Claude Code's permission rules are not the
+  boundary here (his managed settings deny his edit tool on the file, but that doesn't stop a shell
+  command). So the reading can only hold work, never release more than the cap: `other` passes only when
+  the reading says more than the floor is left and the cap has room. It counts as below the floor (holds)
+  when the file is missing, isn't a regular file owned by Cain's user (a symlink, a pipe or a device), is
+  over 4 KB, doesn't parse, is out of range, has a reset that isn't after its own time or is more than a
+  week and an hour after it, is past its reset (until a fresh reading of the new week arrives), or is more
+  than 2 hours old (by the file's modification time or its own time, the older). The guard, the link and
+  the review runner all read it through the one reader (`plan-usage.ts`); the link and the runner, as
+  root, open it without following a symlink and without blocking. His session refreshes it at least
+  hourly, since the App's liveness probe is a turn. The transcripts under `/data/cain/.claude/projects`
+  still give the week's token count, for information.
 
 Because the reading can now let ordinary work through, the Build hook no longer decides an `other`
 run alone: it asks the link every time, and the run starts only on the link's own pass (a link that
-can't be asked holds it, failing closed). How to tell it's working: `review.sh guard`'s first line says
-"Plan: N% of the week's allowance left" with when it was read; "Plan: unknown" with "hasn't written the
-week's usage yet" means the status line hasn't run (an API key session gets no weekly figure). Its
-second line names each seat's share left and whether other work is held. `review.sh spend` shows the
-runner's own caps and each open change's round count.
+can't be asked holds it, failing closed). A cap refusal is a hold like any other, on the guard's log
+with the floor "cap". How to tell it's working: `review.sh guard`'s first line says "Plan: N% of the
+week's allowance left" with when it was read; "Plan: unknown" with "hasn't written the week's usage yet"
+means the status line hasn't run (an API key session gets no weekly figure). Its second line names
+each seat's share left and whether other work is held. `review.sh spend` shows the runner's own caps
+and each open change's round count.
 
 The sign-in, token and allowlist live in this add-on's private storage (`/data`),
 which is included in Home Assistant backups.
