@@ -12,7 +12,9 @@ import { Miniflare } from "miniflare";
 import { buildSnapshot, makeKeyPair, makePolicy, privateKey, signSnapshot } from "../../export/lib";
 import { canonical, toBase64 } from "../../shared/canonical";
 import { snapshotId } from "../../shared/snapshot";
-import { REVISION_REQUIRED, SIGNATURE_REFUSED } from "../src/worker";
+import { REVISION_REQUIRED, SAME_REVISION, SIGNATURE_REFUSED } from "../src/worker";
+import { keysLine, keysOfFile } from "../../check-keys";
+import { verifyVerdict } from "../../shared/snapshot";
 
 // Made-up values only.
 const TEAM = "https://example-team.cloudflareaccess.com";
@@ -21,6 +23,7 @@ const OWNER = "owner@example.com";
 const CLIENT_ID = "client-id-example.access";
 const PUBLISHER = "publisher-value-example";
 const HOST = "https://surface.example.com/snapshot";
+const DIGEST = "https://surface.example.com/snapshot/digest";
 
 const FIX = join(import.meta.dir, "..", "..", "export", "fixtures");
 const policy = makePolicy(readFileSync(join(FIX, "private-terms.txt"), "utf8"), JSON.parse(readFileSync(join(FIX, "exporter.json"), "utf8")));
@@ -35,8 +38,8 @@ const snap = (ms: number, k: Pair = keys, revision: { seq: number; commit: strin
 let rsa: CryptoKeyPair;
 let jwk: JsonWebKey & { kid: string };
 const b64u = (b: Uint8Array | string) => Buffer.from(typeof b === "string" ? new TextEncoder().encode(b) : b).toString("base64url");
-async function jwt(claims: Record<string, unknown>) {
-  const head = b64u(JSON.stringify({ alg: "RS256", kid: "kid-1", typ: "JWT" }));
+async function jwt(claims: Record<string, unknown>, kid = "kid-1") {
+  const head = b64u(JSON.stringify({ alg: "RS256", kid, typ: "JWT" }));
   const body = b64u(JSON.stringify({ aud: [AUD], iss: TEAM, exp: Date.now() / 1000 + 3600, iat: Date.now() / 1000, ...claims }));
   const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", rsa.privateKey, new TextEncoder().encode(head + "." + body));
   return `${head}.${body}.${b64u(new Uint8Array(sig))}`;
@@ -267,4 +270,128 @@ describe("the Worker under workerd, with a real Durable Object", () => {
       expect(await (await get()).json()).toEqual(results.find((r) => r.status === 200)!.s);
     }
   }, 60_000);
+
+  // Ninth round: the runbooks (surface/README.md, Runbook) rehearsed against this runtime, each step as
+  // the runbook gives it. The key lists are built the way the deploys build them: one public-keys.txt
+  // text, its line passed to the Worker (SNAPSHOT_PUBLIC_KEYS) and to the app's check (verifyVerdict).
+  const listOf = async (...lines: string[]) => keysLine((await keysOfFile(["# the key list", ...lines].join("\n")))!);
+  test("runbook, key compromise: new pair, the old retired in the one list, redeploy, a replacement published", async () => {
+    const stolen = makeKeyPair();
+    // Before: the stolen key is listed and active, and its holder stores a snapshot numbered far ahead.
+    const before = await listOf(stolen.publicEntry);
+    await fresh("compromise", before);
+    const far = snap(4 * 60_000, stolen, { seq: 999_999_999, commit: "f".repeat(40) });
+    expect((await put(far)).status).toBe(200);
+    // Step 1: a new key pair. Step 2: the old entry retired and the new added, in the one list.
+    const fresh2 = makeKeyPair();
+    const after = await listOf(`${stolen.publicEntry}:retired`, fresh2.publicEntry);
+    // Step 3: redeploy (the same store, the new list): the Worker refuses the old key's uploads, and the
+    // app (the same list) refuses its snapshot.
+    await fresh("compromise", after);
+    const again = await put(snap(4 * 60_000 + 10_000, stolen, { seq: 1_000_000_000, commit: "e".repeat(40) }));
+    expect(again.status).toBe(403);
+    expect((await bodyOf(again)).error).toBe(SIGNATURE_REFUSED);
+    const parsedAfter = await keysOfFile(after.split(",").join("\n"));
+    expect(await verifyVerdict(await (await get()).json(), parsedAfter)).toBe("retired");
+    // Step 4: a replacement with the new key, at an ordinary revision, replaces whatever the old wrote.
+    const replacement = snap(-60_000, fresh2, { seq: 12, commit: "a".repeat(40) });
+    const res = await put(replacement);
+    expect(res.status).toBe(200);
+    expect((await bodyOf(res)).replaced_retired).toBe(true);
+    const held = await (await get()).json();
+    expect(held).toEqual(replacement);
+    expect(await verifyVerdict(held, parsedAfter)).toBe("ok");
+  }, 60_000);
+  test("runbook, replay into an emptied store: no credentials, 403; a day-old capture, 400; a fresh upload, then an older replay, 409", async () => {
+    // A snapshot the owner's GET returned, captured.
+    await fresh("replay-old", keys.publicEntry);
+    const captured = snap(-60_000, keys, { seq: 20, commit: "c".repeat(40) });
+    expect((await put(captured)).status).toBe(200);
+    const copy = await (await get()).json();
+    // The store emptied (a new STORE_NAME).
+    await fresh("replay-new", keys.publicEntry);
+    expect((await get()).status).toBe(404);
+    // Without both upload credentials: refused before the store sees it.
+    const noCreds = await mf.dispatchFetch(HOST, { method: "PUT", body: JSON.stringify(copy) });
+    expect(noCreds.status).toBe(403);
+    const ownerOnly = await mf.dispatchFetch(HOST, {
+      method: "PUT",
+      body: JSON.stringify(copy),
+      headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER }), "x-surface-publisher": PUBLISHER },
+    });
+    expect(ownerOnly.status).toBe(403);
+    const noHeader = await mf.dispatchFetch(HOST, { method: "PUT", body: JSON.stringify(copy), headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }) } });
+    expect(noHeader.status).toBe(403);
+    expect((await get()).status).toBe(404);
+    // With the credentials, a capture more than a day old: 400.
+    expect((await put(snap(-25 * 60 * 60_000, keys, { seq: 19, commit: "b".repeat(40) }))).status).toBe(400);
+    expect((await get()).status).toBe(404);
+    // The runbook's last step: a fresh snapshot at once; then the captured one (an older revision) is 409.
+    const fresher = snap(-10_000, keys, { seq: 21, commit: "d".repeat(40) });
+    expect((await put(fresher)).status).toBe(200);
+    const replay = await put(copy);
+    expect(replay.status).toBe(409);
+    expect((await bodyOf(replay)).id).toBe(await snapshotId(fresher));
+    expect(await (await get()).json()).toEqual(fresher);
+  }, 60_000);
+
+  test("ninth round: a wrong aud, a wrong iss, an expired token and an unknown kid are refused on GET and PUT", async () => {
+    await fresh("access-claims", keys.publicEntry);
+    const s = snap(-60_000);
+    expect((await put(s)).status).toBe(200);
+    const cases: [Record<string, unknown>, string][] = [
+      [{ aud: ["aud-of-another-application"] }, "kid-1"],
+      [{ iss: "https://another-team.cloudflareaccess.com" }, "kid-1"],
+      [{ exp: Date.now() / 1000 - 3600 }, "kid-1"],
+      [{}, "kid-nobody-has"],
+    ];
+    for (const [over, kid] of cases) {
+      const g = await mf.dispatchFetch(HOST, { headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER, ...over }, kid) } });
+      expect([over, kid, g.status]).toEqual([over, kid, 403]);
+      const p = await mf.dispatchFetch(HOST, {
+        method: "PUT",
+        body: JSON.stringify(snap(-30_000)),
+        headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID, ...over }, kid), "x-surface-publisher": PUBLISHER },
+      });
+      expect([over, kid, p.status]).toEqual([over, kid, 403]);
+    }
+    expect(await (await get()).json()).toEqual(s);
+  });
+
+  test("ninth round: one snapshot per revision, and the exporter's read-back", async () => {
+    await fresh("per-revision", keys.publicEntry);
+    const rev = { seq: 30, commit: "9".repeat(40) };
+    const first = snap(-120_000, keys, rev);
+    expect((await put(first)).status).toBe(200);
+    const other = await put(snap(-60_000, keys, rev));
+    expect(other.status).toBe(409);
+    expect((await bodyOf(other)).error).toBe(SAME_REVISION);
+    // Review round 1: the publisher's credentials can't read the full body; the read-back is the
+    // digest route, which returns the four fields and nothing else.
+    const asPublisher = { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER };
+    const full = await mf.dispatchFetch(HOST, { headers: asPublisher });
+    expect(full.status).toBe(403);
+    expect(await full.json()).toEqual({ error: "not the owner" });
+    const want = { digest: await snapshotId(first), seq: 30, commit: rev.commit, key_id: first.key_id };
+    for (const headers of [asPublisher, { "cf-access-jwt-assertion": await jwt({ email: OWNER }) }]) {
+      const back = await mf.dispatchFetch(DIGEST, { headers });
+      expect(back.status).toBe(200);
+      const text = await back.text();
+      expect(JSON.parse(text)).toEqual(want);
+      for (const t of first.threads) expect(text).not.toContain(t.title);
+    }
+    // The owner still reads the full body.
+    expect(await (await get()).json()).toEqual(first);
+    // A forged CF-Access-Client-Id with no valid assertion: refused on both routes.
+    for (const url of [HOST, DIGEST]) {
+      const forged = await mf.dispatchFetch(url, { headers: { "cf-access-client-id": CLIENT_ID, "x-surface-publisher": PUBLISHER } });
+      expect([url, forged.status]).toEqual([url, 403]);
+    }
+  });
+
+  test("review round 1: the digest route is 404 on an empty store", async () => {
+    await fresh("digest-empty", keys.publicEntry);
+    const none = await mf.dispatchFetch(DIGEST, { headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER } });
+    expect(none.status).toBe(404);
+  });
 });
