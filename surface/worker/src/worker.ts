@@ -1,6 +1,7 @@
 // The surface's Worker, everything but its entry (src/index.ts, which workerd loads and which may
 // export only the handler and the Durable Object class). PUT /snapshot stores a signed snapshot, GET /snapshot returns the latest,
-// GET /snapshot/digest returns only the latest's digest, revision and key id.
+// GET /snapshot/digest returns only the latest's digest, revision and key id, and DELETE /snapshot (the
+// owner only, tenth round) empties the store.
 // It sits on the app's own Pages hostname as a route, behind Cloudflare Access (surface/README.md,
 // Deploy), and checks Access's own assertion itself: GET only for the owner's identity, PUT only
 // for the exporter's service token carrying the publisher header, and a valid signature, and the
@@ -17,6 +18,7 @@ import { keyList, snapshotId, verifyVerdict, type Snapshot } from "../../shared/
 export interface DOStorage {
   get(key: string): Promise<unknown>;
   put(key: string, value: unknown): Promise<void>;
+  delete(key: string): Promise<boolean>;
 }
 export interface DOState {
   storage: DOStorage;
@@ -45,8 +47,10 @@ export interface Stored {
 // - the same identity again is "same" (nothing written; the uploader reconciling a lost response
 //   learns its snapshot is the one held);
 // - a held snapshot signed by a key that is no longer active (retired, or no longer listed) is
-//   replaced by any valid candidate, whatever its made_at or revision: a stolen key's far-future
-//   snapshot is cleared by retiring that key;
+//   replaced by any valid candidate signed by an active key, whatever its made_at or revision, the same
+//   seq and commit included (tenth round, follow-up 1: that is the one way past the same-revision rule):
+//   a stolen key's far-future snapshot is cleared by retiring that key. A candidate whose own key isn't
+//   active is refused whatever is held (the Worker checked it already; the store checks it again);
 // - once the held snapshot carries a revision, a candidate without one is "conflict" (a revision is
 //   required): it never falls back to made_at;
 // - when both carry a revision, the revision decides: a lower seq is "older", the same seq with
@@ -59,6 +63,7 @@ export type WriteResult =
   | { result: "stored"; id: string; made_at: string; received_at: string; replaced_retired: boolean }
   | { result: "same"; id: string; made_at: string; received_at: string }
   | { result: "older" | "conflict"; id: string; made_at: string; why: string }
+  | { result: "refused"; why: string }
   | { result: "unreadable" }
   | { result: "failed" };
 
@@ -71,6 +76,7 @@ export async function compareAndWrite(state: DOState, candidate: Stored, activeK
       return { result: "failed" } as const;
     }
     if (held !== undefined && !isStored(held)) return { result: "unreadable" } as const;
+    if (!activeKeys.includes(candidate.key_id)) return { result: "refused", why: CANDIDATE_RETIRED } as const;
     let replacedRetired = false;
     if (held) {
       if (held.id === candidate.id) return { result: "same", id: held.id, made_at: held.made_at, received_at: held.received_at } as const;
@@ -99,8 +105,9 @@ function order(held: Stored, candidate: Stored): { result: "older" | "conflict";
     if (c.seq > h.seq) return null;
     if (c.commit !== h.commit) return { result: "conflict", why: "another commit at the stored snapshot's record revision" };
     // Ninth round: the same revision is one export. Different bytes under it (the identity already
-    // differs: the same identity was "same" above) means something but the record shaped them.
-    return { result: "conflict", why: SAME_REVISION };
+    // differs: the same identity was "same" above) means something but the record shaped them. Tenth
+    // round: the policy digest says which: another policy, or the same policy at another time.
+    return { result: "conflict", why: c.policy !== h.policy ? SAME_REVISION : SAME_REVISION_TIME };
   }
   if (Date.parse(held.made_at) > Date.parse(candidate.made_at)) return { result: "older", why: "older than the stored snapshot" };
   return null;
@@ -113,13 +120,52 @@ export const REVISION_REQUIRED = "a revision is required once the store holds on
 // the private terms, the config or the exporter's code) or the approved time: the store keeps one
 // snapshot per revision, and a change of policy needs a new record commit to be uploaded.
 export const SAME_REVISION =
-  "the same record revision as the stored snapshot with different bytes: the export policy (allow list, names, private terms, config or exporter code) or the approved time changed since it was stored; commit a record change and upload under the new revision";
+  "the same record revision as the stored snapshot with another export policy (allow list, names, private terms, config or exporter code); commit a record change and upload under the new revision";
+// The same revision and the same policy digest, other bytes: only the approved time (made_at) differs.
+export const SAME_REVISION_TIME =
+  "the same record revision and export policy as the stored snapshot with different bytes: only the approved time changed; the stored snapshot already shows this revision";
+// The store's own check: a candidate signed by a key that isn't active.
+export const CANDIDATE_RETIRED = "the snapshot is not signed by an active key";
 export function isStored(v: unknown): v is Stored {
   if (!v || typeof v !== "object") return false;
   const s = v as Partial<Stored>;
   return typeof s.id === "string" && /^[0-9a-f]{64}$/.test(s.id) && isIsoTime(s.made_at) && isIsoTime(s.received_at) &&
     typeof s.key_id === "string" && (s.revision === null || isRevision(s.revision)) && !!s.snapshot && typeof s.snapshot === "object";
 }
+
+// The owner's reset (tenth round, follow-up 1): under the object's lock, the held snapshot is removed
+// only when it is the one the owner named (its identity), so a reset meant for one snapshot never
+// clears a newer one that landed meanwhile. The way out of a forged high sequence or a far-ahead
+// made_at from a key that is still active, without a deploy.
+export type ResetResult =
+  | { result: "reset"; id: string }
+  | { result: "empty" }
+  | { result: "moved"; id: string }
+  | { result: "unreadable" }
+  | { result: "failed" };
+export async function resetIf(state: DOState, expected: string): Promise<ResetResult> {
+  return state.blockConcurrencyWhile(async () => {
+    let held: unknown;
+    try {
+      held = await state.storage.get(STORE_KEY);
+    } catch {
+      return { result: "failed" } as const;
+    }
+    if (held === undefined) return { result: "empty" } as const;
+    // An unreadable value is cleared too when the owner names it by the store's own word for it.
+    if (!isStored(held)) {
+      if (expected !== UNREADABLE_ID) return { result: "unreadable" } as const;
+    } else if (held.id !== expected) return { result: "moved", id: held.id } as const;
+    try {
+      await state.storage.delete(STORE_KEY);
+    } catch {
+      return { result: "failed" } as const;
+    }
+    return { result: "reset", id: expected } as const;
+  });
+}
+// The identity the owner names to clear a stored value that doesn't parse (all zeros).
+export const UNREADABLE_ID = "0".repeat(64);
 
 // The Durable Object class (wrangler.toml binds it as STORE). Reached only through the Worker, which
 // has already checked Access, the publisher and the signature: GET reads what is held, PUT compares
@@ -149,6 +195,17 @@ export class SnapshotStore {
       if (!c || !isStored(c.candidate) || !Array.isArray(active) || !active.every((k) => typeof k === "string"))
         return Response.json({ result: "failed" });
       return Response.json(await compareAndWrite(this.state, c.candidate, active));
+    }
+    if (request.method === "DELETE") {
+      let body: unknown;
+      try {
+        body = await request.json();
+      } catch {
+        return Response.json({ result: "failed" });
+      }
+      const expected = (body as { expected?: unknown } | null)?.expected;
+      if (typeof expected !== "string" || !/^[0-9a-f]{64}$/.test(expected)) return Response.json({ result: "failed" });
+      return Response.json(await resetIf(this.state, expected));
     }
     return new Response(null, { status: 405 });
   }
@@ -324,6 +381,17 @@ function sameSecret(a: string, b: string): boolean {
   return diff === 0;
 }
 
+// Tenth round (follow-up 5): the key list's health. A list that doesn't parse, or holds no active key,
+// makes the Worker unhealthy: every route answers 503 naming it, GET and the digest included, so a
+// deploy that lost its keys is seen at once (the smoke test and the post-deploy check read it). Null
+// when healthy.
+export async function keysProblem(env: Pick<Env, "SNAPSHOT_PUBLIC_KEYS">): Promise<string | null> {
+  const keys = await keyList(env.SNAPSHOT_PUBLIC_KEYS || "");
+  if (!keys) return "unhealthy: the Worker's SNAPSHOT_PUBLIC_KEYS is malformed (each entry <key id>:<base64>[:retired], ids matching their keys)";
+  if (!keys.some((k) => !k.retired)) return "unhealthy: the Worker has no active public key configured";
+  return null;
+}
+
 // The Access settings the Worker can't run without, by name, so a blank one is named.
 export const ACCESS_SETTINGS = ["ACCESS_TEAM_DOMAIN", "ACCESS_AUD", "OWNER_EMAIL", "PUBLISHER_CLIENT_ID", "PUBLISHER_TOKEN"] as const;
 const missingSettings = (env: Env) =>
@@ -407,6 +475,7 @@ async function put(request: Request, env: Env, deps: Deps): Promise<Response> {
   if (r?.result === "stored") return json(200, { stored: body.made_at, id, received_at: r.received_at, ...(r.replaced_retired ? { replaced_retired: true } : {}) });
   if (r?.result === "same") return json(200, { stored: r.made_at, id: r.id, received_at: r.received_at, already: true });
   if (r?.result === "older" || r?.result === "conflict") return json(409, { error: r.why, id: r.id, made_at: r.made_at });
+  if (r?.result === "refused") return json(403, { error: SIGNATURE_REFUSED });
   if (r?.result === "unreadable") throw new Unavailable(`the stored snapshot is unreadable; ${RECOVER}`);
   throw new Unavailable("the store could not be written");
 }
@@ -457,6 +526,33 @@ async function getDigest(request: Request, env: Env, deps: Deps): Promise<Respon
 }
 
 export const DIGEST_PATH = "/snapshot/digest";
+// The owner's reset: DELETE /snapshot with this header naming the held snapshot's identity, and an
+// Origin header that is exactly the request's own origin (a write route: a custom header plus an exact
+// Origin check, beside Access; surface/README.md, Piece two's writes).
+export const RESET_HEADER = "x-surface-reset";
+
+// DELETE /snapshot: the owner only (Access's assertion naming the owner's email; the exporter's
+// credentials are refused), the custom header naming the identity to clear, and an exact Origin.
+async function reset(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const who = await accessClaims(request, env, deps);
+  if (typeof who === "string") return json(403, { error: who });
+  if (!isOwner(who, env)) return json(403, { error: "not the owner" });
+  if (request.headers.get("origin") !== new URL(request.url).origin) return json(403, { error: "the Origin header is missing or not this host" });
+  const expected = (request.headers.get(RESET_HEADER) ?? "").trim();
+  if (!/^[0-9a-f]{64}$/.test(expected)) return json(400, { error: `the ${RESET_HEADER} header must name the held snapshot's identity` });
+  let r: ResetResult | null;
+  try {
+    const res = await storeOf(env).fetch(new Request("https://store/latest", { method: "DELETE", body: JSON.stringify({ expected }) }));
+    r = await res.json();
+  } catch {
+    throw new Unavailable("the store could not be reached");
+  }
+  if (r?.result === "reset") return json(200, { reset: true, id: r.id });
+  if (r?.result === "empty") return json(404, { error: "no snapshot yet" });
+  if (r?.result === "moved") return json(409, { error: "the held snapshot is not the one named", id: r.id });
+  if (r?.result === "unreadable") throw new Unavailable(`the stored snapshot is unreadable; name it as ${UNREADABLE_ID} to clear it`);
+  throw new Unavailable("the store could not be reset");
+}
 
 export function createWorker(deps: Deps) {
   return {
@@ -464,13 +560,17 @@ export function createWorker(deps: Deps) {
       const url = new URL(request.url);
       const digest = url.pathname === DIGEST_PATH;
       if (url.pathname !== "/snapshot" && !digest) return json(404, { error: "not found" });
-      if (digest ? request.method !== "GET" : request.method !== "GET" && request.method !== "PUT")
-        return new Response(null, { status: 405, headers: { allow: digest ? "GET" : "GET, PUT", "cache-control": "no-store" } });
+      const methods = digest ? ["GET"] : ["GET", "PUT", "DELETE"];
+      if (!methods.includes(request.method))
+        return new Response(null, { status: 405, headers: { allow: methods.join(", "), "cache-control": "no-store" } });
       const missing = missingSettings(env);
       if (missing.length)
         return json(503, { error: `the Worker's Access settings are not configured: ${missing.join(", ")} ${missing.length > 1 ? "are" : "is"} blank` });
+      const unhealthy = await keysProblem(env);
+      if (unhealthy) return json(503, { error: unhealthy });
       try {
         if (digest) return await getDigest(request, env, deps);
+        if (request.method === "DELETE") return await reset(request, env, deps);
         return request.method === "PUT" ? await put(request, env, deps) : await get(request, env, deps);
       } catch (e) {
         if (e instanceof Unavailable) return json(503, { error: e.message });

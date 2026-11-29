@@ -1,7 +1,9 @@
-# The surface's Worker (surface/README.md, Deploy). Not deployed yet: no account exists.
-# Cain fills in the variables below when he sets it up; the secrets go
-# in with `wrangler secret put`, never in this file. It runs as a route on the app's own Pages
-# hostname, behind Cloudflare Access; the policy is in the README.
+# The surface's Worker (surface/README.md, Deploy). The surface workflow deploys it from main once the
+# setup has run: its routes on the app's hostname (the repository variable SURFACE_HOSTNAME), its key
+# list from surface/public-keys.txt, and its Access settings from the setup, each passed at deploy time,
+# none written here. Its secrets are set through the API (OWNER_EMAIL by the deploy job, the two
+# publisher secrets on the Pi), never in this file. It runs as a route on the app's own Pages hostname,
+# behind Cloudflare Access; the policy is in the README.
 name = "surface-snapshot"
 main = "src/index.ts"
 compatibility_date = "2026-11-01"
@@ -11,8 +13,9 @@ workers_dev = false
 preview_urls = false
 
 # The route sits on the app's own Pages hostname, so the app reads /snapshot from its own origin
-# (connect-src 'self', no CORS). /snapshot/digest is the exporter's digest-only read-back.
-# routes = [{ pattern = "<app hostname>/snapshot", zone_name = "<zone>" }, { pattern = "<app hostname>/snapshot/digest", zone_name = "<zone>" }]
+# (connect-src 'self', no CORS). /snapshot/digest is the exporter's digest-only read-back. Both are
+# given at deploy time (wrangler deploy --route <hostname>/snapshot --route <hostname>/snapshot/digest),
+# so the hostname is the one repository variable and nothing here changes when the domain is bought.
 
 # The store: one Durable Object (SQLite-backed, as the free plan needs), which compares and writes
 # atomically. CI (check-wrangler.ts) fails if the binding or its migration is missing, or if a KV
@@ -31,12 +34,11 @@ new_sqlite_classes = ["SnapshotStore"]
 # with --var (surface/check-keys.ts fails CI if this file sets it).
 # The store object's name. A new name starts an empty store (the recovery for a wedged one).
 STORE_NAME = "latest"
-# The Zero Trust team domain, like https://<team>.cloudflareaccess.com.
-ACCESS_TEAM_DOMAIN = "REPLACE_WITH_TEAM_DOMAIN"
-# The Access application's audience tag (AUD); comma-separated if more than one.
-ACCESS_AUD = "REPLACE_WITH_ACCESS_AUD"
+# ACCESS_TEAM_DOMAIN (https://<team>.cloudflareaccess.com) and ACCESS_AUD (the Access application's
+# audience tag) are not set here either: the deploy job passes the ones the setup read from the account
+# (surface/deploy/setup.ts), and a Worker without them answers 503 to everything.
 
-# Secrets, set with `wrangler secret put <NAME>` (never written here):
-#   OWNER_EMAIL          the one identity allowed to read
-#   PUBLISHER_CLIENT_ID  the exporter's service token Client ID
-#   PUBLISHER_TOKEN      the value the exporter sends in X-Surface-Publisher
+# Secrets, set through Cloudflare's API (never written here):
+#   OWNER_EMAIL          the one identity allowed to read (the deploy job, from the account's email)
+#   PUBLISHER_CLIENT_ID  the exporter's service token Client ID (the Pi, surface/deploy/pi.ts)
+#   PUBLISHER_TOKEN      the value the exporter sends in X-Surface-Publisher (made on the Pi)

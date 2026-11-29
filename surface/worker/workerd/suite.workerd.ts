@@ -12,7 +12,7 @@ import { Miniflare } from "miniflare";
 import { buildSnapshot, makeKeyPair, makePolicy, privateKey, signSnapshot } from "../../export/lib";
 import { canonical, toBase64 } from "../../shared/canonical";
 import { snapshotId } from "../../shared/snapshot";
-import { REVISION_REQUIRED, SAME_REVISION, SIGNATURE_REFUSED } from "../src/worker";
+import { REVISION_REQUIRED, SAME_REVISION, SAME_REVISION_TIME, SIGNATURE_REFUSED } from "../src/worker";
 import { keysLine, keysOfFile } from "../../check-keys";
 import { verifyVerdict } from "../../shared/snapshot";
 
@@ -32,8 +32,10 @@ const thief = makeKeyPair();
 type Pair = ReturnType<typeof makeKeyPair>;
 // A snapshot of the synthetic record (it passes --strict, so the signer takes it) signed by a key,
 // made `ms` from now (workerd reads the real clock).
-const snap = (ms: number, k: Pair = keys, revision: { seq: number; commit: string } | null = null) =>
-  signSnapshot(buildSnapshot(join(FIX, "synthetic"), policy, new Date(Date.now() + ms), revision).snapshot, privateKey(k.privatePem), policy);
+// A revision's policy digest (made up; tenth round: every revision carries one).
+const POLICY = "7".repeat(64);
+const snap = (ms: number, k: Pair = keys, revision: { seq: number; commit: string; policy?: string } | null = null) =>
+  signSnapshot(buildSnapshot(join(FIX, "synthetic"), policy, new Date(Date.now() + ms), revision ? { policy: POLICY, ...revision } : null).snapshot, privateKey(k.privatePem), policy);
 
 let rsa: CryptoKeyPair;
 let jwk: JsonWebKey & { kid: string };
@@ -365,7 +367,8 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     expect((await put(first)).status).toBe(200);
     const other = await put(snap(-60_000, keys, rev));
     expect(other.status).toBe(409);
-    expect((await bodyOf(other)).error).toBe(SAME_REVISION);
+    // Tenth round: the same policy digest at the same revision, other bytes: the message names the time.
+    expect((await bodyOf(other)).error).toBe(SAME_REVISION_TIME);
     // Review round 1: the publisher's credentials can't read the full body; the read-back is the
     // digest route, which returns the four fields and nothing else.
     const asPublisher = { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER };
@@ -393,5 +396,57 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     await fresh("digest-empty", keys.publicEntry);
     const none = await mf.dispatchFetch(DIGEST, { headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER } });
     expect(none.status).toBe(404);
+  });
+
+  test("tenth round, follow-up 1: the runbook for a forged high sequence from a key still active: the owner's reset, then a real upload", async () => {
+    await fresh("reset", keys.publicEntry);
+    const forged = snap(-120_000, keys, { seq: 999_999_999, commit: "f".repeat(40) });
+    expect((await put(forged)).status).toBe(200);
+    const real = snap(-60_000, keys, { seq: 40, commit: "4".repeat(40) });
+    expect((await put(real)).status).toBe(409);
+    const id = await snapshotId(forged);
+    const reset = async (headers: Record<string, string>) => mf.dispatchFetch(HOST, { method: "DELETE", headers });
+    const origin = new URL(HOST).origin;
+    // The publisher can't, nor the owner without the exact Origin, nor naming another snapshot.
+    expect((await reset({ "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER, origin, "x-surface-reset": id })).status).toBe(403);
+    expect((await reset({ "cf-access-jwt-assertion": await jwt({ email: OWNER }), origin: "https://evil.example.com", "x-surface-reset": id })).status).toBe(403);
+    expect((await reset({ "cf-access-jwt-assertion": await jwt({ email: OWNER }), origin, "x-surface-reset": "a".repeat(64) })).status).toBe(409);
+    expect(await (await get()).json()).toEqual(forged);
+    const ok = await reset({ "cf-access-jwt-assertion": await jwt({ email: OWNER }), origin, "x-surface-reset": id });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ reset: true, id });
+    expect((await get()).status).toBe(404);
+    expect((await put(real)).status).toBe(200);
+    expect(await (await get()).json()).toEqual(real);
+  });
+
+  test("tenth round, follow-up 1: the same seq and commit replaces the held snapshot only once its key is retired, from an active key", async () => {
+    await fresh("same-rev-retired", `${thief.publicEntry},${keys.publicEntry}`);
+    const rev = { seq: 50, commit: "5".repeat(40) };
+    expect((await put(snap(-120_000, thief, rev))).status).toBe(200);
+    const mine = snap(-60_000, keys, rev);
+    expect((await put(mine)).status).toBe(409);
+    await fresh("same-rev-retired", `${thief.publicEntry}:retired,${keys.publicEntry}`);
+    const res = await put(mine);
+    expect(res.status).toBe(200);
+    expect((await bodyOf(res)).replaced_retired).toBe(true);
+  });
+
+  test("tenth round, follow-up 9: the digest route's keys are exactly digest, seq, commit and key_id, in a bounded body", async () => {
+    await fresh("digest-keys", keys.publicEntry);
+    const s = snap(-60_000, keys, { seq: 60, commit: "6".repeat(40) });
+    expect((await put(s)).status).toBe(200);
+    const back = await mf.dispatchFetch(DIGEST, { headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER } });
+    const text = await back.text();
+    expect(Object.keys(JSON.parse(text)).sort()).toEqual(["commit", "digest", "key_id", "seq"]);
+    expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(512);
+  });
+
+  test("tenth round, follow-up 5: a Worker with no active key is unhealthy on every route", async () => {
+    await fresh("unhealthy", `${keys.publicEntry}:retired`);
+    for (const res of [await get(), await put(snap(-60_000)), await mf.dispatchFetch(DIGEST, { headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER }) } })]) {
+      expect(res.status).toBe(503);
+      expect(String((await bodyOf(res)).error)).toMatch(/^unhealthy: /);
+    }
   });
 });

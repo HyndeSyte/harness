@@ -2,15 +2,31 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { lastUploadFile, main as exporter, REDIRECTED } from "../export/index";
-import { gitIn, gitRecord, gitRecordFrom, tempRecord } from "../export/fixtures/temp-record";
+import { DIGEST_BODY_MAX, DIGEST_KEYS, lastUploadFile, main as exporter, parseDigest, REDIRECTED } from "../export/index";
+import { gitIn, gitRecord, gitRecordFrom, primeLastUpload, tempRecord } from "../export/fixtures/temp-record";
 import { execFileSync } from "node:child_process";
 import { wranglerProblems } from "./check-wrangler";
 import { buildSnapshot, makeKeyPair, makePolicy, privateKey, signSnapshot } from "../export/lib";
 import { canonical, signedBytes, toBase64 } from "../shared/canonical";
 import { snapshotId } from "../shared/snapshot";
 import { sign } from "node:crypto";
-import { createWorker, MAX_AGE_MS, MAX_BYTES, REVISION_REQUIRED, SAME_REVISION, SIGNATURE_REFUSED, SnapshotStore, teamOf, type Env, type Stored } from "./src/worker";
+import {
+  CANDIDATE_RETIRED,
+  compareAndWrite,
+  createWorker,
+  MAX_AGE_MS,
+  MAX_BYTES,
+  RESET_HEADER,
+  REVISION_REQUIRED,
+  SAME_REVISION,
+  SAME_REVISION_TIME,
+  SIGNATURE_REFUSED,
+  SnapshotStore,
+  teamOf,
+  UNREADABLE_ID,
+  type Env,
+  type Stored,
+} from "./src/worker";
 
 const noWait = async () => {};
 // The "--approved <signed-bytes file> --approve <digest>" a dry run with --key and --report prints.
@@ -32,7 +48,7 @@ const NOW = Date.parse("2026-11-18T12:00:00Z");
 
 // The Durable Object, in memory: one SnapshotStore per name, its storage a Map, and
 // blockConcurrencyWhile a real lock (events wait their turn), as the runtime gives it.
-type Storage = { get: (k: string) => Promise<unknown>; put: (k: string, v: unknown) => Promise<void> };
+type Storage = { get: (k: string) => Promise<unknown>; put: (k: string, v: unknown) => Promise<void>; delete: (k: string) => Promise<boolean> };
 function memoryStore(over: Partial<Storage> = {}, delay = async () => {}) {
   const maps = new Map<string, Map<string, unknown>>();
   const objects = new Map<string, SnapshotStore>();
@@ -44,6 +60,7 @@ function memoryStore(over: Partial<Storage> = {}, delay = async () => {}) {
       const storage: Storage = {
         get: async (k) => (await delay(), m.get(k)),
         put: async (k, v) => (await delay(), void m.set(k, structuredClone(v))),
+        delete: async (k) => (await delay(), m.delete(k)),
         ...over,
       };
       const state = {
@@ -67,8 +84,10 @@ const FIX = join(import.meta.dir, "..", "export", "fixtures");
 const policy = makePolicy(readFileSync(join(FIX, "private-terms.txt"), "utf8"), JSON.parse(readFileSync(join(FIX, "exporter.json"), "utf8")));
 // The synthetic record: since the eighth round the signer refuses an unknown word whatever the flags,
 // so the snapshots here are of a record that passes --strict.
-const snap = (when: string, k = keys, revision: { seq: number; commit: string } | null = null) =>
-  signSnapshot(buildSnapshot(join(FIX, "synthetic"), policy, new Date(when), revision).snapshot, privateKey(k.privatePem), policy);
+// A revision's policy digest (made up; tenth round: every revision carries one).
+const POLICY = "7".repeat(64);
+const snap = (when: string, k = keys, revision: { seq: number; commit: string; policy?: string } | null = null) =>
+  signSnapshot(buildSnapshot(join(FIX, "synthetic"), policy, new Date(when), revision ? { policy: POLICY, ...revision } : null).snapshot, privateKey(k.privatePem), policy);
 // A response's JSON body, untyped fields read as unknown.
 const bodyOf = async (res: Response): Promise<Record<string, unknown>> => (await res.json()) as Record<string, unknown>;
 function env(over: Partial<Storage> = {}, delay?: () => Promise<void>): Env & { store: ReturnType<typeof memoryStore> } {
@@ -122,6 +141,11 @@ const serviceJwt = (over: Record<string, unknown> = {}) => jwt({ ...base, common
 
 const get = async (headers: Record<string, string> = {}) =>
   new Request("https://surface.example.com/snapshot", { method: "GET", headers: { "cf-access-jwt-assertion": await ownerJwt(), ...headers } });
+const digestGet = async (headers: Record<string, string> = {}) =>
+  new Request("https://surface.example.com/snapshot/digest", {
+    method: "GET",
+    headers: { "cf-access-jwt-assertion": await serviceJwt(), "x-surface-publisher": PUBLISHER, ...headers },
+  });
 async function put(body: unknown, headers: Record<string, string> = {}) {
   return new Request("https://surface.example.com/snapshot", {
     method: "PUT",
@@ -195,16 +219,22 @@ describe("the store", () => {
     expect((await worker.fetch(await put(body), env())).status).toBe(413);
   });
 
-  test("no public key configured refuses", async () => {
+  test("no public key configured: unhealthy, every route 503 naming it (tenth round, follow-up 5)", async () => {
     const e = { ...env(), SNAPSHOT_PUBLIC_KEYS: "REPLACE_WITH_PUBLIC_KEY_BASE64" };
-    expect((await worker.fetch(await put(snap("2026-11-18T12:00:00Z")), e)).status).toBe(500);
+    for (const r of [await put(snap("2026-11-18T12:00:00Z")), await get(), await digestGet()]) {
+      const res = await worker.fetch(r, e);
+      expect(res.status).toBe(503);
+      expect(String((await bodyOf(res)).error)).toMatch(/^unhealthy: .*malformed/);
+    }
   });
 
   test("not JSON, other paths and methods", async () => {
     const e = env();
     expect((await worker.fetch(await put("{"), e)).status).toBe(400);
     expect((await worker.fetch(new Request("https://x/other"), e)).status).toBe(404);
-    expect((await worker.fetch(new Request("https://x/snapshot", { method: "DELETE" }), e)).status).toBe(405);
+    expect((await worker.fetch(new Request("https://x/snapshot", { method: "POST" }), e)).status).toBe(405);
+    expect((await worker.fetch(new Request("https://x/snapshot", { method: "POST" }), e)).headers.get("allow")).toBe("GET, PUT, DELETE");
+    expect((await worker.fetch(new Request("https://x/snapshot/digest", { method: "DELETE" }), e)).status).toBe(405);
   });
 });
 
@@ -490,8 +520,10 @@ describe("the exporter's --put, against this Worker in-process", () => {
   });
   const workerEnv = () => ({ ...env(), SNAPSHOT_PUBLIC_KEYS: readFileSync(join(dir, "surface.pub.entry"), "utf8").trim() });
   // The approval flags a dry run with the key prints for exactly these bytes (seventh round).
-  const approval = async (r = run, extra: string[] = []) =>
-    approvalOf((await capture(() => exporter([...r, "--dry-run", "--key", keyFile, "--report", reportPath(), ...extra]))).out);
+  const approval = async (r = run, extra: string[] = []) => {
+    primeLastUpload(keyFile, r[r.indexOf("--record") + 1]);
+    return approvalOf((await capture(() => exporter([...r, "--dry-run", "--key", keyFile, "--report", reportPath(), ...extra]))).out);
+  };
 
   test("a signed snapshot is stored: 200, exit 0, the status and the Worker's message printed", async () => {
     const e = workerEnv();
@@ -532,7 +564,9 @@ describe("the exporter's --put, against this Worker in-process", () => {
     const fixtureRun = ["--record", gitRecordFrom(join(FIX, "record")), ...run.slice(2)];
     // Another record's line: the last-upload file from the tests above would refuse it first (exit 2).
     rmSync(lastUploadFile(keyFile), { force: true });
-    const { code } = await capture(async () => exporter([...fixtureRun, "--key", keyFile, "--put", URL_, ...(await approval())], { fetch: h.fetch, env: putEnv }));
+    const flags = await approval();
+    primeLastUpload(keyFile, fixtureRun[1]);
+    const { code } = await capture(async () => exporter([...fixtureRun, "--key", keyFile, "--put", URL_, ...flags], { fetch: h.fetch, env: putEnv }));
     expect(code).toBe(1);
     expect(h.calls.length).toBe(0);
   });
@@ -767,11 +801,14 @@ describe("sixth round: key match and rotation", () => {
     const [id, raw] = keys.publicEntry.split(":");
     for (const list of ["nonsense, ,REPLACE_WITH_PUBLIC_KEY_BASE64", keys.publicRaw, `${"0".repeat(16)}:${raw}`, `${keys.publicEntry},${keys.publicEntry}`, `${keys.publicEntry},x`, `${id}:${raw}:old`, ""]) {
       const res = await worker.fetch(await put(snap("2026-11-18T12:00:00Z")), { ...env(), SNAPSHOT_PUBLIC_KEYS: list });
-      expect([list, res.status]).toEqual([list, 500]);
+      expect([list, res.status]).toEqual([list, 503]);
     }
-    // Every key retired: no active key.
-    const res = await worker.fetch(await put(snap("2026-11-18T12:00:00Z")), { ...env(), SNAPSHOT_PUBLIC_KEYS: `${keys.publicEntry}:retired` });
-    expect(res.status).toBe(500);
+    // Every key retired: no active key, and the Worker says it is unhealthy on every route.
+    for (const r of [await put(snap("2026-11-18T12:00:00Z")), await get()]) {
+      const res = await worker.fetch(r, { ...env(), SNAPSHOT_PUBLIC_KEYS: `${keys.publicEntry}:retired` });
+      expect(res.status).toBe(503);
+      expect((await bodyOf(res)).error).toBe("unhealthy: the Worker has no active public key configured");
+    }
   });
   test("an unknown version, app or purpose is refused even with a good key", async () => {
     for (const over of [{ version: 1 }, { app: "x" }, { purpose: "command" }]) {
@@ -799,7 +836,7 @@ describe("seventh round: the store's ordering", () => {
     const e = { ...env(), SNAPSHOT_PUBLIC_KEYS: `${thief.publicEntry},${keys.publicEntry}` };
     // While the stolen key is still active, its snapshot dated far ahead (from before the bound, or a
     // skewed Worker clock) and with a far-ahead revision holds the store: a valid key's newer one is 409.
-    e.store.raw().set("latest", heldAs({ key_id: kidOf(thief), made_at: "2999-01-01T00:00:00.000Z", revision: { seq: 999_999_999, commit: commit("a") } }));
+    e.store.raw().set("latest", heldAs({ key_id: kidOf(thief), made_at: "2999-01-01T00:00:00.000Z", revision: { seq: 999_999_999, commit: commit("a"), policy: POLICY } }));
     expect((await worker.fetch(await put(snap("2026-11-18T12:00:00Z")), e)).status).toBe(409);
     // Its key retired: any valid snapshot replaces it, whatever its made_at or revision.
     const retired = { ...e, SNAPSHOT_PUBLIC_KEYS: `${thief.publicEntry}:retired,${keys.publicEntry}` };
@@ -851,11 +888,11 @@ describe("seventh round: the store's ordering", () => {
     // A higher revision, though older by made_at: stored.
     expect((await worker.fetch(await put(snap("2026-11-18T10:00:00Z", keys, { seq: 6, commit: commit("e") })), e)).status).toBe(200);
     // The same commit again with other bytes, older or newer by made_at: 409 (ninth round: one snapshot
-    // per revision; the message names the policy change).
+    // per revision; tenth round: the same policy digest, so the message names the time).
     for (const when of ["2026-11-18T09:00:00Z", "2026-11-18T11:45:00Z"]) {
       const same = await worker.fetch(await put(snap(when, keys, { seq: 6, commit: commit("e") })), e);
       expect(same.status).toBe(409);
-      expect((await bodyOf(same)).error).toBe(SAME_REVISION);
+      expect((await bodyOf(same)).error).toBe(SAME_REVISION_TIME);
     }
     // Without a revision on either side, made_at decides.
     expect((await worker.fetch(await put(snap("2026-11-18T11:40:00Z")), e)).status).toBe(409);
@@ -942,11 +979,11 @@ describe("sixth round: the synthetic deployment, a lost response reconciled", ()
   const workerEnv = () => ({ ...env(), SNAPSHOT_PUBLIC_KEYS: readFileSync(join(dir, "surface.pub.entry"), "utf8").trim() });
   // The dry run's approval flags for the synthetic record, then the --put run with them.
   const dryRun = run.slice(0, run.indexOf("--key"));
-  const approved = async (extra: string[] = [], dry = dryRun, keyDir = dir) => [
+  const approved = async (extra: string[] = [], dry = dryRun, keyDir = dir) => (primeLastUpload(join(keyDir, "surface.key"), dry[dry.indexOf("--record") + 1]), [
     ...dry,
     "--key", join(keyDir, "surface.key"), "--put", URL_,
     ...approvalOf((await quiet(() => exporter([...dry, "--dry-run", "--key", join(keyDir, "surface.key"), "--report", reportPath(), ...extra]))).out),
-  ];
+  ]);
 
   test("the first response is lost; the second try finds the same identity held: stored, exit 0", async () => {
     const e = workerEnv();
@@ -987,7 +1024,7 @@ describe("sixth round: the synthetic deployment, a lost response reconciled", ()
     const r = await quiet(async () => exporter(await approved(), { fetch: f, env: putEnv, sleep: noWait }));
     expect(r.code).toBe(3);
   });
-  test("seventh round: a lost response, then a newer write: the reconciling try is refused; ninth round: the read-back finds another snapshot held, so it stays unresolved (exit 3)", async () => {
+  test("seventh round: a lost response, then a newer write: the reconciling try is refused; ninth round: the read-back finds another snapshot held, so it stays unresolved (tenth round: exit 4)", async () => {
     // The first run's first try is stored with its response lost; then a newer snapshot lands (another
     // checkout of the same record pushed a newer commit and uploaded it); the retry of the first run's
     // same bytes gets 409 naming the newer identity. The read-back finds the newer one held, not this
@@ -1029,7 +1066,7 @@ describe("sixth round: the synthetic deployment, a lost response reconciled", ()
     const r = await quiet(() => exporter(first, { fetch: g, env: putEnv, sleep: noWait }));
     expect(gets).toEqual(["https://surface.example.com/snapshot/digest"]);
     expect(landed).toBe(true);
-    expect(r.code).toBe(3);
+    expect(r.code).toBe(4);
     expect(r.out).toContain("409 an older record revision than the stored snapshot");
     expect(r.out).toContain("the stored snapshot read back is another one");
     expect(r.out).toContain("the first attempt's outcome is unresolved");
@@ -1140,7 +1177,7 @@ describe("eighth round: mixed revisions never fall back to made_at once the stor
     const res = await worker.fetch(await put(snap("2026-11-18T11:59:00Z")), e);
     expect(res.status).toBe(409);
     expect((await bodyOf(res)).error).toBe(REVISION_REQUIRED);
-    expect(e.store.held()!.revision).toEqual({ seq: 5, commit: commit("a") });
+    expect(e.store.held()!.revision).toEqual({ seq: 5, commit: commit("a"), policy: POLICY });
   });
   test("held without a revision, candidate with: made_at decides (newer stored, older 409), and from then a revision is required", async () => {
     const e = env();
@@ -1343,18 +1380,153 @@ describe("ninth round: one snapshot per record revision", () => {
       areas: ["harness", "garden"],
     });
     const other = signSnapshot(
-      buildSnapshot(join(FIX, "synthetic"), wider, new Date("2026-11-18T11:00:00Z"), { seq: 9, commit: commit("a") }).snapshot,
+      buildSnapshot(join(FIX, "synthetic"), wider, new Date("2026-11-18T11:00:00Z"), { seq: 9, commit: commit("a"), policy: "8".repeat(64) }).snapshot,
       privateKey(keys.privatePem),
       wider,
     );
-    for (const s of [other, snap("2026-11-18T11:30:00Z", keys, { seq: 9, commit: commit("a") })]) {
+    // Tenth round: the policy digest tells the two apart: another policy is named as one, the same
+    // policy at another time as that.
+    for (const [s, why] of [
+      [other, SAME_REVISION],
+      [snap("2026-11-18T11:30:00Z", keys, { seq: 9, commit: commit("a") }), SAME_REVISION_TIME],
+    ] as const) {
       const res = await worker.fetch(await put(s), e);
       expect(res.status).toBe(409);
       const b = await bodyOf(res);
-      expect(b.error).toBe(SAME_REVISION);
+      expect(b.error).toBe(why);
       expect(String(b.error)).toMatch(/export policy/);
       expect(b.id).toBe(await snapshotId(first));
     }
     expect(e.store.held()!.id).toBe(await snapshotId(first));
+  });
+});
+
+// Tenth round: the follow-ups from pull request 84 (surface/README.md, Tests).
+describe("tenth round: the store's way out, the digest's exact shape, and nothing of the body for the publisher", () => {
+  const SNAP = "https://surface.example.com/snapshot";
+  const ORIGIN = "https://surface.example.com";
+  const commit = (c: string) => c.repeat(40);
+  const asPublisher = async () => ({ "cf-access-jwt-assertion": await serviceJwt(), "x-surface-publisher": PUBLISHER });
+  const asOwner = async () => ({ "cf-access-jwt-assertion": await ownerJwt() });
+  const del = async (e: ReturnType<typeof env>, headers: Record<string, string>) =>
+    worker.fetch(new Request(SNAP, { method: "DELETE", headers }), e);
+  const texts = (v: unknown, out: string[] = []): string[] => {
+    if (typeof v === "string" && /\s/.test(v)) out.push(v);
+    else if (Array.isArray(v)) v.forEach((x) => texts(x, out));
+    else if (v && typeof v === "object") Object.values(v).forEach((x) => texts(x, out));
+    return out;
+  };
+
+  test("follow-up 1: the same seq and commit replaces the held snapshot only when its key is retired and the new one is active", async () => {
+    const thief = makeKeyPair();
+    const both = `${keys.publicEntry},${thief.publicEntry}`;
+    const e = { ...env(), SNAPSHOT_PUBLIC_KEYS: both };
+    const forged = snap("2026-11-18T11:00:00Z", thief, { seq: 9, commit: commit("a") });
+    expect((await worker.fetch(await put(forged), e)).status).toBe(200);
+    // Both keys active: the same revision with other bytes is 409.
+    const mine = snap("2026-11-18T11:30:00Z", keys, { seq: 9, commit: commit("a") });
+    expect((await worker.fetch(await put(mine), e)).status).toBe(409);
+    // The thief's key retired: the same revision from the active key replaces it.
+    const retired = { ...e, SNAPSHOT_PUBLIC_KEYS: `${keys.publicEntry},${thief.publicEntry}:retired` };
+    const res = await worker.fetch(await put(mine), retired);
+    expect(res.status).toBe(200);
+    expect((await bodyOf(res)).replaced_retired).toBe(true);
+    expect(e.store.held()!.id).toBe(await snapshotId(mine));
+  });
+
+  test("follow-up 1: the store itself refuses a candidate whose key is not active, whatever it holds", async () => {
+    const m = new Map<string, unknown>();
+    const state = {
+      storage: { get: async (k: string) => m.get(k), put: async (k: string, v: unknown) => void m.set(k, v), delete: async (k: string) => m.delete(k) },
+      blockConcurrencyWhile: <T,>(f: () => Promise<T>) => f(),
+    };
+    const s = snap("2026-11-18T12:00:00Z", keys, { seq: 3, commit: commit("b") });
+    const candidate: Stored = { id: await snapshotId(s), made_at: s.made_at, received_at: s.made_at, key_id: s.key_id, revision: s.revision, snapshot: { ...s } };
+    expect(await compareAndWrite(state, candidate, ["0".repeat(16)])).toEqual({ result: "refused", why: CANDIDATE_RETIRED });
+    expect(m.size).toBe(0);
+    expect((await compareAndWrite(state, candidate, [s.key_id])).result).toBe("stored");
+  });
+
+  test("follow-up 1: the owner resets a forged high sequence from an active key; the next upload at a real sequence is stored", async () => {
+    const e = env();
+    const forged = snap("2026-11-18T11:00:00Z", keys, { seq: 999_999_999, commit: commit("f") });
+    expect((await worker.fetch(await put(forged), e)).status).toBe(200);
+    const real = snap("2026-11-18T11:30:00Z", keys, { seq: 12, commit: commit("c") });
+    expect((await worker.fetch(await put(real), e)).status).toBe(409);
+    const id = await snapshotId(forged);
+    // Refused: the publisher, no Origin, another Origin, no header, a header naming another snapshot.
+    expect((await del(e, { ...(await asPublisher()), origin: ORIGIN, [RESET_HEADER]: id })).status).toBe(403);
+    expect((await del(e, { ...(await asOwner()), [RESET_HEADER]: id })).status).toBe(403);
+    expect((await del(e, { ...(await asOwner()), origin: "https://evil.example.com", [RESET_HEADER]: id })).status).toBe(403);
+    expect((await del(e, { ...(await asOwner()), origin: ORIGIN })).status).toBe(400);
+    const moved = await del(e, { ...(await asOwner()), origin: ORIGIN, [RESET_HEADER]: "a".repeat(64) });
+    expect(moved.status).toBe(409);
+    expect((await bodyOf(moved)).id).toBe(id);
+    expect(e.store.held()!.id).toBe(id);
+    // The owner, with the exact Origin and the held identity: reset.
+    const ok = await del(e, { ...(await asOwner()), origin: ORIGIN, [RESET_HEADER]: id });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ reset: true, id });
+    expect(e.store.held()).toBeUndefined();
+    expect((await del(e, { ...(await asOwner()), origin: ORIGIN, [RESET_HEADER]: id })).status).toBe(404);
+    expect((await worker.fetch(await put(real), e)).status).toBe(200);
+  });
+
+  test("follow-up 1: an unreadable stored value is cleared by naming it as all zeros", async () => {
+    const e = env();
+    e.store.raw().set("latest", "{garbled");
+    expect((await del(e, { ...(await asOwner()), origin: ORIGIN, [RESET_HEADER]: "b".repeat(64) })).status).toBe(503);
+    expect((await del(e, { ...(await asOwner()), origin: ORIGIN, [RESET_HEADER]: UNREADABLE_ID })).status).toBe(200);
+    expect(e.store.raw().has("latest")).toBe(false);
+  });
+
+  test("follow-up 9: the digest route's keys are exactly digest, seq, commit and key_id, in a bounded body", async () => {
+    for (const rev of [{ seq: 1, commit: commit("1") }, { seq: Number.MAX_SAFE_INTEGER, commit: "e".repeat(64) }, null]) {
+      const e = env();
+      const s = snap("2026-11-18T12:00:00Z", keys, rev);
+      expect((await worker.fetch(await put(s), e)).status).toBe(200);
+      const res = await worker.fetch(await digestGet(), e);
+      const text = await res.text();
+      expect(Object.keys(JSON.parse(text)).sort()).toEqual([...DIGEST_KEYS]);
+      expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(DIGEST_BODY_MAX);
+      expect(parseDigest(text)).toEqual({ digest: await snapshotId(s), seq: rev?.seq ?? null, commit: rev?.commit ?? null, key_id: s.key_id });
+    }
+  });
+
+  test("follow-up 10: no route the publisher reaches returns any of the snapshot's body", async () => {
+    const e = env();
+    const held = snap("2026-11-18T11:00:00Z", keys, { seq: 5, commit: commit("a") });
+    expect((await worker.fetch(await put(held), e)).status).toBe(200);
+    const forbidden = [...texts(held), held.sig, JSON.stringify("threads"), JSON.stringify("sig")];
+    const signedOther = snap("2026-11-18T11:30:00Z", keys, { seq: 4, commit: commit("b") });
+    const tampered = { ...held, excluded_rows: held.excluded_rows + 1 };
+    const pub = await asPublisher();
+    const cases: [string, string, string, string | undefined][] = [
+      ["PUT stored again (already)", "PUT", SNAP, JSON.stringify(held)],
+      ["PUT an older revision (409)", "PUT", SNAP, JSON.stringify(signedOther)],
+      ["PUT not JSON (400)", "PUT", SNAP, "{"],
+      ["PUT a bad signature (403)", "PUT", SNAP, JSON.stringify(tampered)],
+      ["PUT too large (413)", "PUT", SNAP, "x".repeat(MAX_BYTES + 1)],
+      ["GET the body (403)", "GET", SNAP, undefined],
+      ["HEAD /snapshot", "HEAD", SNAP, undefined],
+      ["HEAD the digest", "HEAD", `${SNAP}/digest`, undefined],
+      ["DELETE (not the owner)", "DELETE", SNAP, undefined],
+      ["OPTIONS", "OPTIONS", SNAP, undefined],
+      ["POST", "POST", SNAP, "{}"],
+      ["a trailing slash", "GET", `${SNAP}/`, undefined],
+      ["another case", "GET", "https://surface.example.com/Snapshot", undefined],
+      ["the digest with a trailing slash", "GET", `${SNAP}/digest/`, undefined],
+      ["a double slash", "GET", "https://surface.example.com//snapshot", undefined],
+      ["an encoded slash", "GET", "https://surface.example.com/snapshot%2Fdigest", undefined],
+      ["a dot segment", "GET", "https://surface.example.com/snapshot/digest/..", undefined],
+      ["a longer path", "GET", `${SNAP}/digest/x`, undefined],
+      ["a suffix", "GET", "https://surface.example.com/snapshot.json", undefined],
+      ["a query", "GET", `${SNAP}?full=1`, undefined],
+    ];
+    for (const [name, method, url, body] of cases) {
+      const res = await worker.fetch(new Request(url, { method, headers: pub, body }), e);
+      const text = await res.text();
+      for (const f of forbidden) expect([name, text.includes(f)]).toEqual([name, false]);
+    }
   });
 });

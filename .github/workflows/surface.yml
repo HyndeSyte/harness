@@ -3,7 +3,8 @@ name: surface
 # The surface's tests (surface/README.md): the exporter and the Worker under Bun, the Worker again
 # under workerd with a real Durable Object, the cast check, and the app's tests, typecheck and web
 # build. Not required checks; the required ones stay in tests.yml and pr.yml. Every action is pinned
-# to a commit, the same ones tests.yml uses. Both deploy jobs need every one of these jobs.
+# to a commit, the same ones tests.yml uses. The setup, both deploy jobs and the smoke test need every
+# one of these jobs, and run only on main once the repository variable SURFACE_HOSTNAME is set.
 # Pushes run here only on main, for the deploy jobs: a pull request's branch runs once, as a pull request
 # (Nov 29: each push ran every job twice and builds pushed together queued for hours).
 on:
@@ -11,6 +12,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      pi_box:
+        description: "Also seal a token for the hour to the Pi, for its publisher step (surface/README.md, Deploy)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -27,7 +33,7 @@ jobs:
           bun-version: "1.4.4"
       # The exporter's tests include the strict-mode regression corpus (surface/export/corpus.test.ts):
       # every fixture row, alone, must come out under --strict as fixtures/strict-corpus.json says.
-      - run: bun test surface/export surface/worker surface/app/scripts
+      - run: bun test surface/export surface/worker surface/app/scripts surface/deploy
       # No workers.dev host and no preview URLs for the Worker.
       - name: Worker config check
         run: bun surface/worker/check-wrangler.ts
@@ -104,14 +110,72 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Pages deploys the artifact CI built and checked above (surface/README.md, Deploy). Configured but
-  # off: it runs only on a push to main once the repository variable SURFACE_PAGES_DEPLOY is "true",
-  # with the Cloudflare secrets set. Until the owner has a Cloudflare account it never runs. It needs
-  # the workerd suite as well as the Bun and app jobs.
-  surface-pages-deploy:
+  # The Cloudflare setup (surface/README.md, Deploy), scripted and idempotent: the Pages project and its
+  # custom hostname, the DNS record, the Zero Trust team and its one-time PIN login, the one Access
+  # application and the owner's Allow policy, Access first. It runs on main only, once the repository
+  # variable SURFACE_HOSTNAME names the app's hostname, with the one token the owner made
+  # (CLOUDFLARE_SETUP_TOKEN, a secret of the surface-cloudflare environment, which only main may use).
+  # Only this repository's own scripts ever hold that token: each deploy job below mints its own token
+  # for the hour, allowed only what it needs, and revokes it after. Run by hand (workflow_dispatch on
+  # main) with pi_box on, it also seals a token for the Pi's publisher step to the Pi's own key.
+  surface-setup:
     needs: [surface-bun, surface-app, surface-workerd]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.SURFACE_PAGES_DEPLOY == 'true'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.SURFACE_HOSTNAME != ''
     runs-on: ubuntu-latest
+    environment: surface-cloudflare
+    permissions:
+      contents: read
+    concurrency:
+      group: surface-setup
+      cancel-in-progress: false
+    outputs:
+      account_id: ${{ steps.cf.outputs.account_id }}
+      zone_id: ${{ steps.cf.outputs.zone_id }}
+      team_domain: ${{ steps.cf.outputs.team_domain }}
+      aud: ${{ steps.cf.outputs.aud }}
+      app_id: ${{ steps.cf.outputs.app_id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+      - name: Set up Cloudflare (idempotent)
+        id: cf
+        env:
+          CLOUDFLARE_SETUP_TOKEN: ${{ secrets.CLOUDFLARE_SETUP_TOKEN }}
+          SURFACE_HOSTNAME: ${{ vars.SURFACE_HOSTNAME }}
+          SURFACE_TEAM: ${{ vars.SURFACE_TEAM }}
+        run: bun surface/deploy/setup.ts setup
+      # A token for the hour, for the Pi's publisher step only (pi.ts), sealed to the Pi's own key: the
+      # artifact is ciphertext, kept one day.
+      - name: A token for the Pi, sealed to it
+        if: github.event_name == 'workflow_dispatch' && inputs.pi_box && vars.SURFACE_PI_BOX_KEY != ''
+        env:
+          CLOUDFLARE_SETUP_TOKEN: ${{ secrets.CLOUDFLARE_SETUP_TOKEN }}
+          SURFACE_HOSTNAME: ${{ vars.SURFACE_HOSTNAME }}
+          SURFACE_PI_BOX_KEY: ${{ vars.SURFACE_PI_BOX_KEY }}
+          SURFACE_ACCOUNT_ID: ${{ steps.cf.outputs.account_id }}
+          SURFACE_APP_ID: ${{ steps.cf.outputs.app_id }}
+        run: bun surface/deploy/setup.ts mint pi "$RUNNER_TEMP/surface-pi-box.json"
+      - name: Keep the sealed box
+        if: github.event_name == 'workflow_dispatch' && inputs.pi_box && vars.SURFACE_PI_BOX_KEY != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: surface-pi-box
+          path: ${{ runner.temp }}/surface-pi-box.json
+          if-no-files-found: error
+          retention-days: 1
+
+  # Pages deploys the artifact CI built and checked above (surface/README.md, Deploy), after the setup,
+  # with a token minted for this job: Cloudflare Pages only, for the hour, revoked at the end. Wrangler
+  # never sees the setup token.
+  surface-pages-deploy:
+    needs: [surface-bun, surface-app, surface-workerd, surface-setup]
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.SURFACE_HOSTNAME != ''
+    runs-on: ubuntu-latest
+    environment: surface-cloudflare
     permissions:
       contents: read
     concurrency:
@@ -135,21 +199,32 @@ jobs:
       - name: Web export checks, on the artifact
         working-directory: surface/app
         run: bun scripts/check-dist.mjs
+      - name: A Pages token for this job
+        env:
+          CLOUDFLARE_SETUP_TOKEN: ${{ secrets.CLOUDFLARE_SETUP_TOKEN }}
+          SURFACE_ACCOUNT_ID: ${{ needs.surface-setup.outputs.account_id }}
+        run: bun surface/deploy/setup.ts mint pages
       - name: Deploy to Pages
         working-directory: surface/app
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ needs.surface-setup.outputs.account_id }}
         run: bunx wrangler@4.156.2 pages deploy dist --project-name surface --branch main
+      - name: Revoke the job's token
+        if: always() && env.SURFACE_MINTED_TOKEN_ID != ''
+        env:
+          CLOUDFLARE_SETUP_TOKEN: ${{ secrets.CLOUDFLARE_SETUP_TOKEN }}
+        run: bun surface/deploy/setup.ts revoke
 
-  # The Worker's deploy (surface/README.md, Deploy), gated the same way: configured but off. It runs
-  # only on a push to main once the repository variable SURFACE_WORKER_DEPLOY is "true", with its own
-  # token (Workers Scripts and routes only), and only after the Bun suite, the workerd suite and the
-  # app job passed on that commit. It refuses a wrangler.toml with a placeholder left in it.
+  # The Worker's deploy (surface/README.md, Deploy), after the setup, with its own token for the hour
+  # (Workers scripts on the account, routes on the zone), revoked at the end. It refuses a wrangler.toml
+  # with a placeholder left in it, takes the key list from surface/public-keys.txt and the Access
+  # settings from the setup, puts the Worker on its two routes on the app's hostname, sets OWNER_EMAIL,
+  # and then checks what was deployed (follow-up 5).
   surface-worker-deploy:
-    needs: [surface-bun, surface-app, surface-workerd]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.SURFACE_WORKER_DEPLOY == 'true'
+    needs: [surface-bun, surface-app, surface-workerd, surface-setup]
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.SURFACE_HOSTNAME != ''
     runs-on: ubuntu-latest
+    environment: surface-cloudflare
     permissions:
       contents: read
     concurrency:
@@ -169,12 +244,66 @@ jobs:
         run: bun check-wrangler.ts
       - name: No placeholder left
         run: "! grep -n 'REPLACE_WITH' wrangler.toml"
+      - name: A Workers token for this job
+        env:
+          CLOUDFLARE_SETUP_TOKEN: ${{ secrets.CLOUDFLARE_SETUP_TOKEN }}
+          SURFACE_ACCOUNT_ID: ${{ needs.surface-setup.outputs.account_id }}
+          SURFACE_ZONE_ID: ${{ needs.surface-setup.outputs.zone_id }}
+        run: bun ../deploy/setup.ts mint worker
       # SNAPSHOT_PUBLIC_KEYS from surface/public-keys.txt, the list the app was built with; no active key
       # there stops the deploy (the assignment fails the step).
       - name: Deploy the Worker
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ needs.surface-setup.outputs.account_id }}
+          SURFACE_HOSTNAME: ${{ vars.SURFACE_HOSTNAME }}
+          ACCESS_TEAM: ${{ needs.surface-setup.outputs.team_domain }}
+          ACCESS_AUD_TAG: ${{ needs.surface-setup.outputs.aud }}
         run: |
           keys="$(bun ../check-keys.ts --line --require-active)"
-          bunx wrangler@4.156.2 deploy --var "SNAPSHOT_PUBLIC_KEYS:$keys"
+          printf '%s' "$keys" > "$RUNNER_TEMP/surface-keys.line"
+          bunx wrangler@4.156.2 deploy --var "SNAPSHOT_PUBLIC_KEYS:$keys" --var "ACCESS_TEAM_DOMAIN:$ACCESS_TEAM" --var "ACCESS_AUD:$ACCESS_AUD_TAG" \
+            --route "$SURFACE_HOSTNAME/snapshot" --route "$SURFACE_HOSTNAME/snapshot/digest"
+      - name: OWNER_EMAIL, the account's email
+        env:
+          CLOUDFLARE_SETUP_TOKEN: ${{ secrets.CLOUDFLARE_SETUP_TOKEN }}
+          SURFACE_ACCOUNT_ID: ${{ needs.surface-setup.outputs.account_id }}
+        run: bun ../deploy/setup.ts owner-secret
+      # Follow-up 5: the deployed key list is surface/public-keys.txt's, entry for entry, and the Access
+      # settings are the account's.
+      - name: Check what was deployed
+        env:
+          CLOUDFLARE_SETUP_TOKEN: ${{ secrets.CLOUDFLARE_SETUP_TOKEN }}
+          SURFACE_ACCOUNT_ID: ${{ needs.surface-setup.outputs.account_id }}
+          SURFACE_TEAM_DOMAIN: ${{ needs.surface-setup.outputs.team_domain }}
+          SURFACE_AUD: ${{ needs.surface-setup.outputs.aud }}
+        run: SURFACE_KEYS_LINE_FILE="$RUNNER_TEMP/surface-keys.line" bun ../deploy/setup.ts check-deployed
+      - name: Revoke the job's token
+        if: always() && env.SURFACE_MINTED_TOKEN_ID != ''
+        env:
+          CLOUDFLARE_SETUP_TOKEN: ${{ secrets.CLOUDFLARE_SETUP_TOKEN }}
+        run: bun ../deploy/setup.ts revoke
+
+  # The smoke test (surface/README.md, Deploy, step 4), automated: anonymous requests to every hostname
+  # (a redirect to Access or a 403, never a 200; workers.dev never the Worker), the live Access
+  # application and its policies exactly as set up, the Worker's workers.dev and previews off, and the
+  # bun job a required check on main. The service token's own checks run on the Pi.
+  surface-smoke:
+    needs: [surface-setup, surface-pages-deploy, surface-worker-deploy]
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.SURFACE_HOSTNAME != ''
+    runs-on: ubuntu-latest
+    environment: surface-cloudflare
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+      - name: The smoke test
+        env:
+          CLOUDFLARE_SETUP_TOKEN: ${{ secrets.CLOUDFLARE_SETUP_TOKEN }}
+          SURFACE_HOSTNAME: ${{ vars.SURFACE_HOSTNAME }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bun surface/deploy/smoke.ts
