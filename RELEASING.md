@@ -276,12 +276,19 @@ before Ship. A Ship card says when a change touches GitHub's workflows.
    - Python: `python -m pytest -q -p no:cacheprovider` from the repo root.
    - Cain: `bun test cain/tests` (install Bun if missing).
    - Keeper: `bun test keeper/tests`.
-   - A change to Cain's managed settings (`cain/rootfs/opt/cain/settings.json`) also needs
-     the connector check, `cain/tools/connector-check.sh`, which CI can't run (no signed-in
-     account; `cain/docs/connector-check.md`). Cain runs it himself on the live server (the
-     Pi), signed in as the account, from the settings file at the pull request's head, before
-     he shows the Ship card, and puts its passing line in the description. A build session
-     doesn't run it: it says so under "Not verified". Nothing in it is Dane's to do.
+   - A change to Cain's managed settings (`cain/rootfs/opt/cain/settings.json`) is judged at Ship
+     (Ship, step 3). When it changes only keys that can't decide which MCP servers, plugins or
+     claude.ai connectors load (the allow list in `.github/scripts/settings_connector_same.py`:
+     `permissions` allow, deny and ask, `statusLine`, `hooks`, `promptSuggestionEnabled`,
+     `skillOverrides`), the Ship session's own check replaces the connector check and nothing more
+     is needed. Any other settings change needs the full connector check,
+     `cain/tools/connector-check.sh` (`cain/docs/connector-check.md`), which CI can't run (no
+     signed-in account), and its passing line for the exact head in the description. It can't run
+     on the Pi any more either: Cain runs as his own user, and a `claude mcp list` under his managed
+     settings starts a second Discord bridge, which takes Dane's Discord channel. So a build session
+     keeps connector-deciding keys out of a settings change unless the job says how that line will
+     be got, says under "Not verified" which kind of settings change it made, and can run the Ship
+     check itself on the pair (`python .github/scripts/settings_connector_same.py <old> <new>`).
 5. Commit as `HyndeSyte <HyndeSyte@users.noreply.github.com>` (GitHub rejects pushes
    that expose a private email). Message: `<App> <version>: <what, in a line>`.
 6. Push the branch and open a pull request into `main`. The description follows the
@@ -356,13 +363,28 @@ for 2 hours, without which Cain can't start the job.
    doesn't answer, stop: install nothing, change nothing, and end with one line,
    `Home Assistant connector: needs signing in again` (or `no answer`). main keeps
    the commit; only the install waits (If Home Assistant's connector lapses, below).
-3. When the pull request changes Cain's managed settings (`cain/rootfs/opt/cain/settings.json`),
-   its description must carry Cain's passing line from the connector check for the exact head
-   being installed, `Connector check passed at <that full sha>, settings sha256 <digest>: ...`,
-   and the SHA-256 of `cain/rootfs/opt/cain/settings.json` at that head
-   (`git show <sha>:cain/rootfs/opt/cain/settings.json | sha256sum`) must equal that digest.
-   Otherwise install nothing and end with
-   `Connector check: no passing line for this head and its settings`.
+3. When Cain is among the Apps to install, the Ship session compares Cain's managed settings
+   (`cain/rootfs/opt/cain/settings.json`) as installed with the settings at the head being
+   installed. Against what is installed, never the pull request's own diff, so a later pull
+   request can't carry an earlier unchecked settings change in with it.
+   - The old side: the settings file at the newest commit in `main` whose `cain/config.yaml`
+     carries the Cain version now installed, read from Cain's update entity (its installed
+     version) in step 2. The new side: the settings file at the head being installed. Run, from a
+     full clone (`git fetch --unshallow origin main` if it is shallow):
+     `python .github/scripts/settings_connector_same.py --installed <installed version> --head <full sha>`.
+     It also compares every other commit in `main` carrying that version, and anything it can't
+     decide (a shallow clone, no such commit, a file that doesn't parse, a duplicate key) counts
+     as changed.
+   - `connector rules unchanged` (the files are the same, or differ only inside the keys on its
+     allow list, none of which can change which MCP servers, plugins or claude.ai connectors load):
+     go on. No connector line is needed. The report says so, with both commits the check printed.
+   - `connector rules changed`: the existing rule stands, word for word. The pull request's
+     description must carry Cain's passing line from the connector check for the exact head
+     being installed, `Connector check passed at <that full sha>, settings sha256 <digest>: ...`,
+     and the SHA-256 of `cain/rootfs/opt/cain/settings.json` at that head
+     (`git show <sha>:cain/rootfs/opt/cain/settings.json | sha256sum`) must equal that digest.
+     Otherwise install nothing and end with
+     `Connector check: no passing line for this head and its settings`.
 4. The keeper's acceptance and claim (Keeper 0.1.5 and 0.1.6; no options write). The Ship run doesn't register
    anything and writes no Keeper options at all. Before Cain's RemoteTrigger hook let this run through,
    Cain's link registered each watched App the tap installs with the Keeper App over the Keeper's own
