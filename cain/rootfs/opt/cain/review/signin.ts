@@ -5,11 +5,11 @@
 // must first be turned on in ChatGPT's security settings; without it Codex falls
 // back to a browser login that can't finish on a headless box. Codes last 15 minutes.
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { classifyCodex, codexAuthValid, codexAuthVersion, codexStanding, type CodexStanding, type CodexStatus, type SeatHealthEntry } from "./seats/openai.ts";
 
-export type LoginPhase = "idle" | "starting" | "waiting" | "signed_in" | "expired" | "failed" | "needs_setting";
+export type LoginPhase = "idle" | "starting" | "waiting" | "signed_in" | "expired" | "attention" | "failed" | "needs_setting";
 export type LoginState = { phase: LoginPhase; url?: string; code?: string; until?: string; message?: string };
 
 export type Proc = { output: (cb: (chunk: string) => void) => void; exited: Promise<number>; kill: () => void };
@@ -98,8 +98,10 @@ export class CodexLogin {
   state(): LoginState {
     if (this.st.phase === "idle" || this.st.phase === "signed_in") {
       const s = this.standing(true);
-      if (s.signedIn) return this.st.message ? { phase: "signed_in", message: this.st.message } : { phase: "signed_in" };
       if (s.expired) return { phase: "expired", message: "Your ChatGPT sign-in has expired. Get a new code." };
+      // Round 2: an auth failure Codex worded otherwise never reads as working.
+      if (s.attention) return { phase: "attention", message: "Your ChatGPT sign-in may need attention. Get a new code." };
+      if (s.signedIn) return this.st.message ? { phase: "signed_in", message: this.st.message } : { phase: "signed_in" };
       return { phase: "idle" };
     }
     return { ...this.st };
@@ -116,7 +118,12 @@ export class CodexLogin {
     try {
       if (!existsSync(this.auth())) { rmSync(this.backup(), { force: true }); return; }
       const st = statSync(this.auth(), { bigint: true });
-      copyFileSync(this.auth(), this.backup()); chmodSync(this.backup(), 0o600);
+      const bytes = readFileSync(this.auth());
+      // Created exclusively with mode 0600 (round 2): never a moment with wider rights.
+      rmSync(this.backup(), { force: true });
+      const fd = openSync(this.backup(), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+      try { let off = 0; while (off < bytes.length) off += writeSync(fd, bytes, off, bytes.length - off); fsyncSync(fd); }
+      finally { closeSync(fd); }
       setTimes(this.backup(), st);
     } catch { /* none to keep */ }
   }
@@ -190,10 +197,14 @@ export class CodexLogin {
 }
 
 // The openai seat's availability for the runner: off, with the sign-in fix, while the sign-in is
-// missing or expired. It never starts a status check of its own.
+// missing, expired, or failed on its sign-in twice in a row (round 2). It never starts a status check
+// of its own. The fix line is the same sign-in fix in each case.
 export function openaiUnavailable(login: CodexLogin): { kind: "unconfigured"; detail: string } | null {
   const s = login.standing(false);
-  return s.signedIn ? null : { kind: "unconfigured", detail: s.expired ? "Codex's ChatGPT sign-in has expired or was revoked: it needs signing in again" : s.detail };
+  if (s.signedIn) return null;
+  if (s.expired) return { kind: "unconfigured", detail: "Codex's ChatGPT sign-in has expired or was revoked: it needs signing in again" };
+  if (s.attention) return { kind: "unconfigured", detail: "Codex's ChatGPT sign-in failed twice in a row: it may need signing in again" };
+  return { kind: "unconfigured", detail: s.detail };
 }
 
 function readOrNull(path: string): Buffer | null { try { return readFileSync(path); } catch { return null; } }
@@ -237,7 +248,7 @@ export const PAGE = `<!doctype html>
     } else if (s.phase === "starting") {
       box.innerHTML = '<p>Getting a code…</p>';
     } else {
-      box.innerHTML = (s.message ? '<p>' + esc(s.message) + '</p>' : '<p>Not signed in.</p>') + '<button id="go">' + (s.phase === "expired" ? "Get a new code" : "Start sign-in") + '</button>';
+      box.innerHTML = (s.message ? '<p>' + esc(s.message) + '</p>' : '<p>Not signed in.</p>') + '<button id="go">' + (s.phase === "expired" || s.phase === "attention" ? "Get a new code" : "Start sign-in") + '</button>';
       document.getElementById("go").onclick = start;
     }
   }

@@ -15,7 +15,7 @@ import {
   newReview, parseBrief, relayLine, reviewCheck, safeId, sayLine, seatName, seriousLeft, shownId, retryLimit, seatRun, type Brief, type ErrorKind, type Outbound, type Review, type SeatName, type SeatRun,
 } from "./core.ts";
 import type { SeatFn } from "./seats/common.ts";
-import { codexCredentialGone, type CredentialFailure } from "./seats/openai.ts";
+import { codexCredentialGone, failureOnFile, type AuthStreak, type CredentialFailure } from "./seats/openai.ts";
 import { DEFAULT_ROUND_CAP, addRound, admit, countedRounds, decisionOf, readRounds, writeRounds, type DecisionRec, type Rounds } from "./rounds.ts";
 import { effectiveCap, readGrants, type Grants } from "./grants.ts";
 import { DEFAULT_RESERVE_PERCENT, SETTINGS_FORMAT, guard, labelOf } from "../guard.ts";
@@ -82,9 +82,10 @@ export function atCap(ledger: Ledger, month: string, caps: RunnerConfig["caps"],
 export const daysFileOf = (cfg: Pick<RunnerConfig, "spendFile" | "spendDaysFile">) =>
   cfg.spendDaysFile ?? join(dirname(cfg.spendFile), "review-spend-days.json");
 // auth_version: the openai seat's auth.json version the run started with; credential: its last
-// credential-gone failure, kept through the seat being off for it (Cain 0.19.6, round 1).
+// credential-gone failure, kept through the seat being off for it (Cain 0.19.6, round 1); attention:
+// its run of other auth failures on one auth.json with no success between them (round 2).
 export type Health = Partial<Record<SeatName, { ok: boolean; at: string; kind?: ErrorKind; detail?: string; fix?: string;
-  auth_version?: string; credential?: CredentialFailure }>>;
+  auth_version?: string; credential?: CredentialFailure; attention?: AuthStreak }>>;
 
 const GROUNDING_FREE = 5_000, GROUNDING_USD = 0.014;   // Gemini 3+: 5,000 grounded searches a month free, then $14 / 1,000
 
@@ -586,10 +587,24 @@ export class Runner {
     // The last credential-gone failure stays in its own field: the seat being off for it (an
     // unconfigured entry) or a later failure of another kind doesn't overwrite it. A success
     // clears it, unless that run started on another auth.json than the failure.
-    let cred = prev?.credential;
-    if (err && err.kind === "auth" && version && codexCredentialGone(err.detail)) cred = { at, kind: "auth", detail: err.detail, auth_version: version };
-    else if (!err && cred && !(version && cred.auth_version !== version)) cred = undefined;
+    // Any other auth failure adds to a streak on that auth.json (round 2), which a success on it ends.
+    // An openai auth failure from before 0.19.6 (no version) is carried into those fields as it was,
+    // so the seat being off doesn't overwrite it; whether it counts is read against the file's time.
+    let cred = prev?.credential, att = prev?.attention;
+    if (seat === "openai" && prev && !prev.ok && prev.kind === "auth" && !prev.auth_version) {
+      if (codexCredentialGone(prev.detail)) cred ??= { at: prev.at, kind: "auth", detail: prev.detail };
+      else att ??= { at: prev.at, detail: prev.detail, count: 1 };
+    }
+    const clears = (f: { at?: string; auth_version?: string }) => !version || failureOnFile(f, version);
+    if (err && err.kind === "auth" && version) {
+      if (codexCredentialGone(err.detail)) cred = { at, kind: "auth", detail: err.detail, auth_version: version };
+      else att = { at, detail: err.detail, auth_version: version, count: att && failureOnFile(att, version) ? att.count + 1 : 1 };
+    } else if (!err) {
+      if (cred && clears(cred)) cred = undefined;
+      if (att && clears(att)) att = undefined;
+    }
     if (cred) entry.credential = cred;
+    if (att) entry.attention = att;
     h[seat] = entry;
     writeAtomic(this.cfg.healthFile, JSON.stringify(h, null, 1));
     if (quiet) return;

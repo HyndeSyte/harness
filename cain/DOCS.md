@@ -214,7 +214,10 @@ updates are shorter than 5 minutes and say nothing.
    Codex saying the sign-in itself ended, or Codex's own status check says so; a file left on
    disk doesn't count, nor does a review still running on an earlier sign-in), it shows **Your
    ChatGPT sign-in has expired. Get a new code.** with a **Get a new code** button, and the
-   OpenAI reviewer is off until you do. Signing in again keeps the old sign-in until the new
+   OpenAI reviewer is off until you do. When a review or check fails on its sign-in in other
+   words (Codex wording the list doesn't know), it shows **Your ChatGPT sign-in may need
+   attention. Get a new code.** with the same button; two such failures in a row on this
+   sign-in, with no good run between them, turn the OpenAI reviewer off too. Signing in again keeps the old sign-in until the new
    one works; if the new one fails or its code runs out, the old one is put back as it was,
    unless a working sign-in was written meanwhile, which is kept.
 2. Keys, in this add-on's Configuration (hidden fields, never shown or logged):

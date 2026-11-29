@@ -48,13 +48,18 @@ export function codexAuthVersion(home: string): string | null {
   } catch { return null; }
 }
 
-// A usable auth.json: JSON with a tokens or API key field. A half-written file is not.
+// A usable auth.json (round 2): a tokens object holding a non-empty refresh_token or access_token,
+// or a non-empty OPENAI_API_KEY string. A half-written file, {"tokens":null}, tokens:{} or a null
+// key is not.
 export function codexAuthValid(bytes: Buffer | null): boolean {
   if (!bytes) return false;
+  const filled = (v: unknown) => typeof v === "string" && v.length > 0;
   try {
     const j = JSON.parse(bytes.toString("utf8"));
     if (!j || typeof j !== "object" || Array.isArray(j)) return false;
-    return (j.tokens != null && j.tokens !== "" && j.tokens !== false) || (typeof j.OPENAI_API_KEY === "string" && j.OPENAI_API_KEY.length > 0);
+    const t = j.tokens;
+    const tokens = !!t && typeof t === "object" && !Array.isArray(t) && (filled(t.refresh_token) || filled(t.access_token));
+    return tokens || filled(j.OPENAI_API_KEY);
   } catch { return false; }
 }
 
@@ -67,32 +72,59 @@ export function codexCredentialGone(text: string | undefined): boolean {
 
 // Whether the ChatGPT sign-in works, not only whether its file is there (Cain 0.19.6). auth.json
 // stays in place after OpenAI revokes the refresh token, so a file alone read as signed in while
-// every review failed. Signed out: no file. Expired (round 1): a run that started on this very
-// auth.json (same version) failed with kind auth and a credential-gone message from Codex, or
-// Codex's own status check said so for this very file. An unconfigured failure never counts (it
-// is the seat being off), and a run that started on an earlier file never counts against a new
-// one. The last credential failure is kept in its own field (credential), so the seat being off
-// for it doesn't overwrite the evidence. "unknown" from the status check changes nothing.
+// every review failed. Signed out: no file. Expired: a run on this very auth.json failed with kind
+// auth and a credential-gone message from Codex, or Codex's own status check said so for this very
+// file. Needs attention (round 2): any other auth failure on this file; two in a row with no
+// success between them turn the seat off too, so wording Codex uses that the list doesn't know
+// never reads as working. An unconfigured failure never counts (it is the seat being off), and a
+// run that started on an earlier file never counts against a new one. A failure recorded before
+// 0.19.6 (no version) counts against this file when the file is not newer than the failure. The
+// last credential failure and the auth failure streak are kept in their own fields (credential,
+// attention), so the seat being off doesn't overwrite the evidence. "unknown" from the status
+// check changes nothing.
 export type CodexStatus = "ok" | "auth" | "unknown";
-export type CredentialFailure = { at: string; kind: string; detail?: string; auth_version: string };
-export type SeatHealthEntry = { ok: boolean; at: string; kind?: string; detail?: string; auth_version?: string; credential?: CredentialFailure } | undefined;
-export type CodexStanding = { signedIn: boolean; expired: boolean; detail: string };
+export type CredentialFailure = { at: string; kind: string; detail?: string; auth_version?: string };
+export type AuthStreak = { at: string; detail?: string; auth_version?: string; count: number };
+export type SeatHealthEntry = { ok: boolean; at: string; kind?: string; detail?: string; auth_version?: string;
+  credential?: CredentialFailure; attention?: AuthStreak } | undefined;
+export type CodexStanding = { signedIn: boolean; expired: boolean; attention: boolean; detail: string };
 export const EXPIRED_DETAIL = "the ChatGPT sign-in has expired or was revoked";
-export function credentialFailed(f: { kind?: string; detail?: string; auth_version?: string } | undefined, version: string | null): boolean {
-  return !!f && !!version && f.kind === "auth" && f.auth_version === version && codexCredentialGone(f.detail);
+export const ATTENTION_DETAIL = "the ChatGPT sign-in failed twice in a row and may need signing in again";
+
+// Whether a recorded failure is about this auth.json version: the same version, or, for one recorded
+// before 0.19.6 with none, a file whose modification time (carried in the version) is not newer.
+export function failureOnFile(f: { at?: string; auth_version?: string } | undefined, version: string | null | undefined): boolean {
+  if (!f || !version) return false;
+  if (f.auth_version) return f.auth_version === version;
+  const ns = version.split(":")[1], at = Date.parse(f.at ?? "");
+  if (!ns || !/^\d+$/.test(ns) || !Number.isFinite(at)) return false;
+  return BigInt(ns) <= BigInt(at) * 1_000_000n;
+}
+export function credentialFailed(f: { at?: string; kind?: string; detail?: string; auth_version?: string } | undefined, version: string | null): boolean {
+  return !!f && f.kind === "auth" && failureOnFile(f, version) && codexCredentialGone(f.detail);
+}
+// How many auth failures in a row, with no success between them, this auth.json has had.
+export function authStreak(h: SeatHealthEntry, version: string | null): number {
+  if (!h) return 0;
+  let n = h.attention && failureOnFile(h.attention, version) ? h.attention.count : 0;
+  if (!h.ok && h.kind === "auth" && failureOnFile(h, version)) n = Math.max(n, 1);
+  return n;
 }
 export function codexStanding(o: { present: boolean; version: string | null; health?: SeatHealthEntry; status?: CodexStatus }): CodexStanding {
-  if (!o.present) return { signedIn: false, expired: false, detail: "Codex isn't signed in to ChatGPT yet" };
+  if (!o.present) return { signedIn: false, expired: false, attention: false, detail: "Codex isn't signed in to ChatGPT yet" };
   const h = o.health;
   const failed = !!h && (credentialFailed(h.credential, o.version) || (!h.ok && credentialFailed(h, o.version)));
-  if (o.status === "auth" || failed) return { signedIn: false, expired: true, detail: EXPIRED_DETAIL };
-  return { signedIn: true, expired: false, detail: "" };
+  if (o.status === "auth" || failed) return { signedIn: false, expired: true, attention: false, detail: EXPIRED_DETAIL };
+  const streak = authStreak(h, o.version);
+  if (streak >= 2) return { signedIn: false, expired: false, attention: true, detail: ATTENTION_DETAIL };
+  return { signedIn: true, expired: false, attention: streak === 1, detail: "" };
 }
 
 // What went wrong, from Codex's own words.
 export function classifyCodex(text: string): "auth" | "quota" | "transient" {
   const t = text.toLowerCase();
-  if (/not logged in|log ?in again|please (re-?)?login|unauthori[sz]ed|\b401\b|refresh token|token (has )?expired|sign in/.test(t)) return "auth";
+  // Round 2: Codex's own codes too (refresh_token_reused, token_expired, invalid_grant), not only its prose.
+  if (/not logged in|log ?in again|log ?out|logged out|signed out|please (re-?)?login|unauthori[sz]ed|unauthenticated|\b401\b|refresh[ _-]?token|token[ _-](has )?expired|invalid[ _-]grant|sign(ing)? ?in/.test(t)) return "auth";
   if (/usage limit|rate limit|\b429\b|quota|too many requests|limit reached/.test(t)) return "quota";
   return "transient";
 }
