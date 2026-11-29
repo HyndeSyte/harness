@@ -107,7 +107,7 @@ export class CodexLogin {
 
   // A copy of the working auth.json is kept until the new sign-in ends, with the original's own
   // times (to the nanosecond), so putting it back is a single rename and its standing is what it
-  // was. When the sign-in ends, however it ends (Cain 0.19.5, round 1): a valid auth.json that
+  // was. When the sign-in ends, however it ends (Cain 0.19.6, round 1): a valid auth.json that
   // differs from the copy is kept and the copy dropped, whatever the exit code (Codex can write a
   // good file and still exit non-zero, and a review can refresh the token meanwhile, which
   // rotates it, so the copy may hold a used one). The copy goes back only when auth.json is

@@ -37,7 +37,7 @@ export function codexAuthAt(home: string): number | null {
   try { return statSync(join(home, "auth.json")).mtimeMs; } catch { return null; }
 }
 
-// Which auth.json a run used (Cain 0.19.5, round 1): its size, its modification time in
+// Which auth.json a run used (Cain 0.19.6, round 1): its size, its modification time in
 // nanoseconds and a short hash of its bytes. Never the token or the file's contents.
 export function codexAuthVersion(home: string): string | null {
   try {
@@ -65,7 +65,7 @@ export function codexCredentialGone(text: string | undefined): boolean {
   return /refresh[ _-]?token[^.]{0,60}?\b(revoked|invalidated|expired)\b|refresh_token_(revoked|invalidated|expired)|\bsigned out\b|\blogged out\b|(logged|signed) in (to|with|as|into) (a different|another) account/.test(t);
 }
 
-// Whether the ChatGPT sign-in works, not only whether its file is there (Cain 0.19.5). auth.json
+// Whether the ChatGPT sign-in works, not only whether its file is there (Cain 0.19.6). auth.json
 // stays in place after OpenAI revokes the refresh token, so a file alone read as signed in while
 // every review failed. Signed out: no file. Expired (round 1): a run that started on this very
 // auth.json (same version) failed with kind auth and a credential-gone message from Codex, or

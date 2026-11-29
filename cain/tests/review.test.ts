@@ -1016,7 +1016,7 @@ describe("ChatGPT sign-in standing (Cain 0.19.6)", () => {
   });
 });
 
-describe("ChatGPT sign-in, review round 1 (Cain 0.19.5)", () => {
+describe("ChatGPT sign-in, review round 1 (Cain 0.19.6)", () => {
   function fakeProc() {
     let emit: (c: string) => void = () => {}, done: (n: number) => void = () => {};
     const p: Proc = { output: (cb) => { emit = cb; }, exited: new Promise((r) => { done = r; }), kill: () => done(143) };

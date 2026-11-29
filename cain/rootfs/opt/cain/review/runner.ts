@@ -82,7 +82,7 @@ export function atCap(ledger: Ledger, month: string, caps: RunnerConfig["caps"],
 export const daysFileOf = (cfg: Pick<RunnerConfig, "spendFile" | "spendDaysFile">) =>
   cfg.spendDaysFile ?? join(dirname(cfg.spendFile), "review-spend-days.json");
 // auth_version: the openai seat's auth.json version the run started with; credential: its last
-// credential-gone failure, kept through the seat being off for it (Cain 0.19.5, round 1).
+// credential-gone failure, kept through the seat being off for it (Cain 0.19.6, round 1).
 export type Health = Partial<Record<SeatName, { ok: boolean; at: string; kind?: ErrorKind; detail?: string; fix?: string;
   auth_version?: string; credential?: CredentialFailure }>>;
 
