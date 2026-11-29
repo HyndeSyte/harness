@@ -159,3 +159,32 @@ def test_unrated_findings_go_to_a_file(tmp_path):
 def test_ci_requirements_are_pinned():
     lines = [l for l in (ROOT / ".github/ci/requirements.txt").read_text().splitlines() if l.strip() and not l.startswith("#")]
     assert lines and all("==" in l for l in lines)
+
+
+def test_builds_run_the_secrets_check_before_they_push():
+    # Nov 29, 2026: made-up test keys failed the secrets check seven times since Nov 10, each found
+    # only after a push and fixed by another Build. The Build steps run the same scan first.
+    import re
+    tests = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_text())
+    env = tests["jobs"]["secrets"]["env"]
+    script = (ROOT / ".github/scripts/secrets-scan.sh").read_text()
+    assert re.search(r'^VERSION="([^"]+)"$', script, re.M).group(1) == env["GITLEAKS_VERSION"]
+    assert re.search(r'^SHA256="([0-9a-f]{64})"$', script, re.M).group(1) == env["GITLEAKS_SHA256"]
+    scan = next(s for s in tests["jobs"]["secrets"]["steps"] if s.get("name") == "Scan")["run"]
+    flags = "git --no-banner --redact --exit-code 1 --gitleaks-ignore-path .gitleaksignore"
+    assert flags in scan and flags + ' --log-opts="$range" .' in script
+    assert 'range="${1:-origin/main..HEAD}"' in script and "sha256sum -c" in script
+    build = (ROOT / "RELEASING.md").read_text(encoding="utf-8").split("## Build (a branch")[1].split("\n## ")[0]
+    assert ".github/scripts/secrets-scan.sh` before every push" in build
+    assert "cain/tests/fake-secrets.ts" in build and "tests/fake_secrets.py" in build
+
+
+def test_the_shared_fakes_are_made_up_and_built_at_run_time():
+    import re
+    from fake_secrets import FAKE_KEY, FAKE_SECRET, FAKE_TOKEN, fake_secret
+    assert (FAKE_KEY, FAKE_TOKEN, FAKE_SECRET) == tuple(fake_secret(k) for k in ("key", "token", "secret"))
+    assert all(v.startswith("fake-") for v in (FAKE_KEY, FAKE_TOKEN, FAKE_SECRET))
+    for f in ("tests/fake_secrets.py", "cain/tests/fake-secrets.ts"):
+        text = (ROOT / f).read_text()
+        # no key, token or secret name assigned a quoted literal, the shape the scan's key rule flags
+        assert not re.search(r"""(?i)(key|token|secret)\w*\s*[:=]\s*["'`]""", text), f
