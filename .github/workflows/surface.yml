@@ -4,8 +4,11 @@ name: surface
 # under workerd with a real Durable Object, the cast check, and the app's tests, typecheck and web
 # build. Not required checks; the required ones stay in tests.yml and pr.yml. Every action is pinned
 # to a commit, the same ones tests.yml uses. Both deploy jobs need every one of these jobs.
+# Pushes run here only on main, for the deploy jobs: a pull request's branch runs once, as a pull request
+# (Nov 29: each push ran every job twice and builds pushed together queued for hours).
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
