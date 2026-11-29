@@ -44,3 +44,10 @@ d2f0abe10986a02d14a1559d615c727ed022f463:keeper/tests/keeper.test.ts:generic-api
 315d49730d5d5fc528163eabb3445343c018afde:keeper/tests/scan-stream.test.ts:generic-api-key:158
 # Keeper 0.1.17's streaming scan test: the legacy temporary key file's name "hc-key.1.abcdefabcdef.tmp", a file name, not a key; built from its parts in the next commit.
 315d49730d5d5fc528163eabb3445343c018afde:keeper/tests/scan-stream.test.ts:generic-api-key:177
+# The following three were found by secrets-main's first run (Nov 29), which then scanned every fetched branch; the full-history scans now walk main alone, so only the first is on main and the last two (on branches not merged into main) are kept but no longer seen there.
+# Cain 0.12.2's PC worker gate test: a made-up sentinel token planted in fake registry answers, checked never to appear in the output.
+926619781963a899fff910c09b3fd88f77c305fb:cain/tests/pcjobs.test.ts:generic-api-key:4256
+# RFC 6455's sample Sec-WebSocket-Key, as in owner-gate.test.ts above, in an earlier commit on claude/cain-owner-gate.
+77fc613c7145a8e95e8f7b77d70ed5819956452d:cain/tests/owner-gate.test.ts:generic-api-key:201
+# The HMAC test vector, as in test_watch.py above (computed from a token marked not real), in an earlier commit on claude/addon-watch.
+7dd8483e8c75cc6c8a5f3f5f819523226a59fbed:tests/test_watch.py:generic-api-key:501
