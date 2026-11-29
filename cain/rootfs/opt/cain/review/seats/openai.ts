@@ -36,7 +36,7 @@ export function codexAuthAt(home: string): number | null {
   try { return statSync(join(home, "auth.json")).mtimeMs; } catch { return null; }
 }
 
-// Whether the ChatGPT sign-in works, not only whether its file is there (Cain 0.19.5). auth.json
+// Whether the ChatGPT sign-in works, not only whether its file is there (Cain 0.19.6). auth.json
 // stays in place after OpenAI revokes the refresh token, so a file alone read as signed in while
 // every review failed. Signed out: no file. Expired: the seat's last health is an auth failure
 // newer than the file (a new sign-in rewrites the file, so it counts again until the next run

@@ -34,7 +34,7 @@ if (import.meta.main) {
   if (keys.anthropic) seats.claude = claudeSeat({ key: keys.anthropic, model: cfg.models.claude, selftestModel: "claude-haiku-5-5",
     version: env.ANTHROPIC_VERSION_HEADER || undefined });
 
-  // The sign-in page and the openai seat's availability read the same standing (Cain 0.19.5): a
+  // The sign-in page and the openai seat's availability read the same standing (Cain 0.19.6): a
   // sign-in whose last run or status check failed on its sign-in counts as signed out, not as on.
   const login = new CodexLogin({ home: codexHome, health: () => {
     try { return JSON.parse(readFileSync(cfg.healthFile, "utf8"))?.openai; } catch { return undefined; }

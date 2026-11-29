@@ -1,11 +1,15 @@
 # Changelog
 
-## 0.19.5
+## 0.19.6
 
 - The ChatGPT sign-in page no longer says you are signed in when ChatGPT has ended the sign-in. If the last OpenAI review or check failed on its sign-in, the page says "Your ChatGPT sign-in has expired. Get a new code." with a button that gets one.
 - When it does say "Signed in", there is now a smaller "Sign in again" button under it, so you can always get a fresh code.
 - Signing in again keeps your current sign-in until the new one works. If the new one fails or its code runs out, the old one is put back as it was.
 - An expired sign-in now turns the OpenAI reviewer off with the fix ("sign in to ChatGPT again"), instead of leaving it on and failing every review. After you sign in again it comes back on, and the next review or nightly check clears the signed-out notice.
+
+## 0.19.5
+
+- A change whose last review left something serious that the change itself didn't cause can get a Ship card again. Your review rule changed on Nov 28: only a serious finding the change itself causes holds it. Cain sorts the findings, the card shows the review's line as before, and your Ship tap is still the go. The code no longer counts the reviewers' findings to refuse the card, because a count can't tell what the change caused. Still at most three review rounds per change.
 
 ## 0.19.4
 
