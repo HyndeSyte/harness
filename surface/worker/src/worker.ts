@@ -48,7 +48,9 @@ export interface Stored {
 // - once the held snapshot carries a revision, a candidate without one is "conflict" (a revision is
 //   required): it never falls back to made_at;
 // - when both carry a revision, the revision decides: a lower seq is "older", the same seq with
-//   another commit is "conflict", a higher seq is written; the same commit falls through to made_at;
+//   another commit is "conflict", a higher seq is written, and the same commit with other bytes is
+//   "conflict" too (ninth round: one snapshot per revision; different bytes there mean the export
+//   policy changed);
 // - otherwise (the held snapshot has none) an older made_at is "older", and anything else is written
 //   (an equal made_at too).
 export type WriteResult =
@@ -94,6 +96,9 @@ function order(held: Stored, candidate: Stored): { result: "older" | "conflict";
     if (c.seq < h.seq) return { result: "older", why: "an older record revision than the stored snapshot" };
     if (c.seq > h.seq) return null;
     if (c.commit !== h.commit) return { result: "conflict", why: "another commit at the stored snapshot's record revision" };
+    // Ninth round: the same revision is one export. Different bytes under it (the identity already
+    // differs: the same identity was "same" above) means something but the record shaped them.
+    return { result: "conflict", why: SAME_REVISION };
   }
   if (Date.parse(held.made_at) > Date.parse(candidate.made_at)) return { result: "older", why: "older than the stored snapshot" };
   return null;
@@ -101,6 +106,12 @@ function order(held: Stored, candidate: Stored): { result: "older" | "conflict";
 
 const STORE_KEY = "latest";
 export const REVISION_REQUIRED = "a revision is required once the store holds one";
+// Ninth round: an upload at the held snapshot's own record revision (the same seq and commit) whose
+// bytes differ. The record didn't change, so what did is the export policy (the allow list, the names,
+// the private terms, the config or the exporter's code) or the approved time: the store keeps one
+// snapshot per revision, and a change of policy needs a new record commit to be uploaded.
+export const SAME_REVISION =
+  "the same record revision as the stored snapshot with different bytes: the export policy (allow list, names, private terms, config or exporter code) or the approved time changed since it was stored; commit a record change and upload under the new revision";
 export function isStored(v: unknown): v is Stored {
   if (!v || typeof v !== "object") return false;
   const s = v as Partial<Stored>;
@@ -398,11 +409,24 @@ async function put(request: Request, env: Env, deps: Deps): Promise<Response> {
   throw new Unavailable("the store could not be written");
 }
 
+// GET is the owner's (Access's assertion naming the owner's email), and (ninth round) the exporter's
+// own read-back: its service token's client id in the assertion with the right publisher header, the
+// same two checks a PUT needs, so an uploader whose first try's outcome is unknown can read what is
+// held and compare its digest. Anyone else is refused.
+function mayRead(request: Request, who: Identity, env: Env): boolean {
+  if (typeof who.email === "string" && who.email && who.email.trim().toLowerCase() === env.OWNER_EMAIL.trim().toLowerCase()) return true;
+  const client = publisherClient(who);
+  return (
+    client !== null &&
+    sameSecret(client, env.PUBLISHER_CLIENT_ID.trim()) &&
+    sameSecret(request.headers.get(PUBLISHER_HEADER) ?? "", env.PUBLISHER_TOKEN.trim())
+  );
+}
+
 async function get(request: Request, env: Env, deps: Deps): Promise<Response> {
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
-  if (typeof who.email !== "string" || !who.email || who.email.trim().toLowerCase() !== env.OWNER_EMAIL.trim().toLowerCase())
-    return json(403, { error: "not the owner" });
+  if (!mayRead(request, who, env)) return json(403, { error: "not the owner" });
   const current = await readStored(env);
   if (!current) return json(404, { error: "no snapshot yet" });
   return json(200, current.snapshot);

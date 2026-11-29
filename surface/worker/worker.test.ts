@@ -1,23 +1,27 @@
 import { beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { main as exporter, REDIRECTED } from "../export/index";
-import { gitRecord, gitRecordFrom, tempRecord } from "../export/fixtures/temp-record";
+import { lastUploadFile, main as exporter, REDIRECTED } from "../export/index";
+import { gitIn, gitRecord, gitRecordFrom, tempRecord } from "../export/fixtures/temp-record";
+import { execFileSync } from "node:child_process";
 import { wranglerProblems } from "./check-wrangler";
 import { buildSnapshot, makeKeyPair, makePolicy, privateKey, signSnapshot } from "../export/lib";
 import { canonical, signedBytes, toBase64 } from "../shared/canonical";
 import { snapshotId } from "../shared/snapshot";
 import { sign } from "node:crypto";
-import { createWorker, MAX_AGE_MS, MAX_BYTES, REVISION_REQUIRED, SIGNATURE_REFUSED, SnapshotStore, teamOf, type Env, type Stored } from "./src/worker";
+import { createWorker, MAX_AGE_MS, MAX_BYTES, REVISION_REQUIRED, SAME_REVISION, SIGNATURE_REFUSED, SnapshotStore, teamOf, type Env, type Stored } from "./src/worker";
 
 const noWait = async () => {};
-// The "--made-at <time> --approve <digest>" a dry run with --key prints.
+// The "--approved <signed-bytes file> --approve <digest>" a dry run with --key and --report prints.
 const approvalOf = (out: string): string[] => {
-  const m = out.match(/add: (--made-at \S+ --approve [0-9a-f]{64})/);
+  const m = out.match(/add: (--approved \S+ --approve [0-9a-f]{64})/);
   if (!m) throw new Error("no approval line in the dry run's output");
   return m[1].split(" ");
 };
+// A new report path outside any work tree for each dry run, so one approval's file is never another's.
+let reports = 0;
+const reportPath = () => join(mkdtempSync(join(tmpdir(), "surface-approval-")), `report-${reports++}.txt`);
 // Made-up values only.
 const TEAM = "https://example-team.cloudflareaccess.com";
 const AUD = "aud-tag-example-0001";
@@ -486,7 +490,8 @@ describe("the exporter's --put, against this Worker in-process", () => {
   });
   const workerEnv = () => ({ ...env(), SNAPSHOT_PUBLIC_KEYS: readFileSync(join(dir, "surface.pub.entry"), "utf8").trim() });
   // The approval flags a dry run with the key prints for exactly these bytes (seventh round).
-  const approval = async (r = run, extra: string[] = []) => approvalOf((await capture(() => exporter([...r, "--dry-run", "--key", keyFile, ...extra]))).out);
+  const approval = async (r = run, extra: string[] = []) =>
+    approvalOf((await capture(() => exporter([...r, "--dry-run", "--key", keyFile, "--report", reportPath(), ...extra]))).out);
 
   test("a signed snapshot is stored: 200, exit 0, the status and the Worker's message printed", async () => {
     const e = workerEnv();
@@ -525,6 +530,8 @@ describe("the exporter's --put, against this Worker in-process", () => {
   test("the fixture record, with its malformed rows and leftovers, is refused under --put before any request", async () => {
     const h = harness(workerEnv());
     const fixtureRun = ["--record", gitRecordFrom(join(FIX, "record")), ...run.slice(2)];
+    // Another record's line: the last-upload file from the tests above would refuse it first (exit 2).
+    rmSync(lastUploadFile(keyFile), { force: true });
     const { code } = await capture(async () => exporter([...fixtureRun, "--key", keyFile, "--put", URL_, ...(await approval())], { fetch: h.fetch, env: putEnv }));
     expect(code).toBe(1);
     expect(h.calls.length).toBe(0);
@@ -571,12 +578,14 @@ describe("the exporter's --put, against this Worker in-process", () => {
     }
   });
 
-  test("no answer at all is an unknown remote outcome: exit 3, after reconciling", async () => {
+  test("no answer at all is an unknown remote outcome: exit 3, after reconciling (and a read-back that fails too)", async () => {
     let tries = 0;
+    let reads = 0;
     const { code, out } = await capture(async () =>
       exporter([...run, "--key", keyFile, "--put", URL_, ...(await approval())], {
-        fetch: async () => {
-          tries++;
+        fetch: async (_url, init) => {
+          if (init.method === "GET") reads++;
+          else tries++;
           throw new Error("connection refused");
         },
         env: putEnv,
@@ -585,6 +594,8 @@ describe("the exporter's --put, against this Worker in-process", () => {
     );
     expect(code).toBe(3);
     expect(tries).toBe(3);
+    expect(reads).toBe(1);
+    expect(out).toContain("the read-back failed");
     expect(out).toContain("no answer");
     expect(out).toContain("upload: unknown remote outcome");
   });
@@ -839,9 +850,13 @@ describe("seventh round: the store's ordering", () => {
     expect((await bodyOf(other)).error).toMatch(/another commit/);
     // A higher revision, though older by made_at: stored.
     expect((await worker.fetch(await put(snap("2026-11-18T10:00:00Z", keys, { seq: 6, commit: commit("e") })), e)).status).toBe(200);
-    // The same commit again: made_at decides.
-    expect((await worker.fetch(await put(snap("2026-11-18T09:00:00Z", keys, { seq: 6, commit: commit("e") })), e)).status).toBe(409);
-    expect((await worker.fetch(await put(snap("2026-11-18T11:45:00Z", keys, { seq: 6, commit: commit("e") })), e)).status).toBe(200);
+    // The same commit again with other bytes, older or newer by made_at: 409 (ninth round: one snapshot
+    // per revision; the message names the policy change).
+    for (const when of ["2026-11-18T09:00:00Z", "2026-11-18T11:45:00Z"]) {
+      const same = await worker.fetch(await put(snap(when, keys, { seq: 6, commit: commit("e") })), e);
+      expect(same.status).toBe(409);
+      expect((await bodyOf(same)).error).toBe(SAME_REVISION);
+    }
     // Without a revision on either side, made_at decides.
     expect((await worker.fetch(await put(snap("2026-11-18T11:40:00Z")), e)).status).toBe(409);
   });
@@ -927,8 +942,11 @@ describe("sixth round: the synthetic deployment, a lost response reconciled", ()
   const workerEnv = () => ({ ...env(), SNAPSHOT_PUBLIC_KEYS: readFileSync(join(dir, "surface.pub.entry"), "utf8").trim() });
   // The dry run's approval flags for the synthetic record, then the --put run with them.
   const dryRun = run.slice(0, run.indexOf("--key"));
-  const approved = async (extra: string[] = []) =>
-    [...run, ...approvalOf((await quiet(() => exporter([...dryRun, "--dry-run", "--key", join(dir, "surface.key"), ...extra]))).out)];
+  const approved = async (extra: string[] = [], dry = dryRun, keyDir = dir) => [
+    ...dry,
+    "--key", join(keyDir, "surface.key"), "--put", URL_,
+    ...approvalOf((await quiet(() => exporter([...dry, "--dry-run", "--key", join(keyDir, "surface.key"), "--report", reportPath(), ...extra]))).out),
+  ];
 
   test("the first response is lost; the second try finds the same identity held: stored, exit 0", async () => {
     const e = workerEnv();
@@ -969,20 +987,34 @@ describe("sixth round: the synthetic deployment, a lost response reconciled", ()
     const r = await quiet(async () => exporter(await approved(), { fetch: f, env: putEnv, sleep: noWait }));
     expect(r.code).toBe(3);
   });
-  test("seventh round: a lost response, then a newer write: the reconciling try is refused, and the first try stays unresolved (eighth round: exit 3)", async () => {
-    // The first run's first try is stored with its response lost; then a newer snapshot lands; the
-    // retry of the first run's same bytes gets 409 naming the newer identity. The first try may have
-    // been stored (it was, then replaced): the outcome is unknown, exit 3, never "nothing stored".
-    const e = workerEnv();
-    const first = await approved();
-    const later = await approved(["--made-at", new Date(Date.now() + 2000).toISOString()]);
+  test("seventh round: a lost response, then a newer write: the reconciling try is refused; ninth round: the read-back finds another snapshot held, so it stays unresolved (exit 3)", async () => {
+    // The first run's first try is stored with its response lost; then a newer snapshot lands (another
+    // checkout of the same record pushed a newer commit and uploaded it); the retry of the first run's
+    // same bytes gets 409 naming the newer identity. The read-back finds the newer one held, not this
+    // one: the outcome is unknown, exit 3, never "nothing stored". Its own record and key, so the
+    // pushed commit and the last-upload file touch no other test.
+    const keyDir = mkdtempSync(join(tmpdir(), "surface-lost-newer-"));
+    await quiet(() => exporter(["--keygen", keyDir]));
+    const e = { ...env(), SNAPSHOT_PUBLIC_KEYS: readFileSync(join(keyDir, "surface.pub.entry"), "utf8").trim() };
+    const rec = gitRecordFrom(join(FIX, "synthetic"));
+    const dry = ["--record", rec, ...dryRun.slice(2)];
+    const first = await approved([], dry, keyDir);
     let landed = false;
     let n = 0;
     const v = via(e, () => false);
     const f = async (url: string, init: RequestInit) => {
       const res = await v.fetch(url, init);
       if (n++ === 0) {
-        // Lost on the way back; meanwhile the later run stores its newer snapshot.
+        // Lost on the way back; meanwhile the other checkout (a clone of the same upstream) commits,
+        // pushes, and its run stores the newer snapshot.
+        const upstream = execFileSync("git", ["-C", rec, "remote", "get-url", "origin"], { encoding: "utf8" }).trim();
+        const other = mkdtempSync(join(tmpdir(), "surface-other-checkout-"));
+        execFileSync("git", ["clone", "-q", upstream, other]);
+        const p = join(other, "state", "PENDING.md");
+        writeFileSync(p, readFileSync(p, "utf8").replace("Read it in the app.", "Read it in the app again."));
+        gitIn(other, "commit", "-qam", "a newer record");
+        gitIn(other, "push", "-q");
+        const later = await approved([], ["--record", other, ...dryRun.slice(2)], keyDir);
         const l = await quiet(() => exporter(later, { fetch: via(e, () => false).fetch, env: putEnv, sleep: noWait }));
         landed = l.code === 0;
         throw new Error("the connection reset after the request was sent");
@@ -992,9 +1024,43 @@ describe("sixth round: the synthetic deployment, a lost response reconciled", ()
     const r = await quiet(() => exporter(first, { fetch: f, env: putEnv, sleep: noWait }));
     expect(landed).toBe(true);
     expect(r.code).toBe(3);
-    expect(r.out).toContain("409 older than the stored snapshot");
+    expect(r.out).toContain("409 an older record revision than the stored snapshot");
+    expect(r.out).toContain("the stored snapshot read back is another one");
     expect(r.out).toContain("the first attempt's outcome is unresolved");
     expect(r.out).not.toContain("upload: server rejection");
+  });
+  test("ninth round: a lost response, then a refusal, and the read-back finds this snapshot held: already stored, exit 0", async () => {
+    // The first try is stored with its response lost; the retry is refused for a reason that names no
+    // identity (here the Worker's own 400); the read-back through the authenticated read path finds
+    // this snapshot's digest held.
+    const e = workerEnv();
+    const flags = await approved();
+    let n = 0;
+    const v = via(e, () => false);
+    const f = async (url: string, init: RequestInit) => {
+      const i = n++;
+      if (i === 0) {
+        await v.fetch(url, init);
+        throw new Error("the connection reset after the request was sent");
+      }
+      if (init.method === "PUT") return new Response(JSON.stringify({ error: "made_at is more than 24 hours old; export again" }), { status: 400 });
+      return v.fetch(url, init);
+    };
+    const r = await quiet(() => exporter(flags, { fetch: f, env: putEnv, sleep: noWait }));
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("already stored");
+    expect(r.out).toContain(`(snapshot ${flags[flags.length - 1]})`);
+    expect(e.store.held()!.id).toBe(flags[flags.length - 1]);
+    // A read-back that fails leaves it unresolved: exit 3.
+    let m = 0;
+    const g = async (url: string, init: RequestInit) => {
+      if (m++ === 0) throw new Error("the connection reset after the request was sent");
+      if (init.method === "PUT") return new Response(JSON.stringify({ error: "no" }), { status: 400 });
+      return new Response("bad gateway", { status: 502 });
+    };
+    const r2 = await quiet(() => exporter(flags, { fetch: g, env: putEnv, sleep: noWait }));
+    expect(r2.code).toBe(3);
+    expect(r2.out).toContain("the read-back failed");
   });
   test("eighth round: a lost response, then a 409 naming this snapshot's own identity as held: stored, exit 0", async () => {
     const flags = await approved();
@@ -1013,7 +1079,7 @@ describe("sixth round: the synthetic deployment, a lost response reconciled", ()
     const approve = flags[flags.length - 1];
     const bodies: string[] = [];
     const f = async (_url: string, init: RequestInit) => {
-      bodies.push(String(init.body));
+      if (init.method === "PUT") bodies.push(String(init.body));
       throw new Error("the connection reset after the request was sent");
     };
     const r = await quiet(() => exporter(flags, { fetch: f, env: putEnv, sleep: noWait }));
@@ -1022,22 +1088,22 @@ describe("sixth round: the synthetic deployment, a lost response reconciled", ()
     expect(new Set(bodies).size).toBe(1);
     expect(await snapshotId(JSON.parse(bodies[0]))).toBe(approve);
   });
-  test("seventh round: --put needs the dry run's approval: missing, malformed or for other bytes is exit 2 with nothing sent", async () => {
+  test("seventh round: --put needs the dry run's approval (ninth round: its signed-bytes file and digest): missing, malformed or for other bytes is exit 2 with nothing sent", async () => {
     const e = workerEnv();
     const v = via(e, () => false);
     const bare = run;
     const a = await quiet(() => exporter(bare, { fetch: v.fetch, env: putEnv, sleep: noWait }));
     expect(a.code).toBe(2);
-    expect(a.out).toMatch(/--put needs --made-at <time> and --approve <digest>/);
-    const flags = approvalOf((await quiet(() => exporter([...dryRun, "--dry-run", "--key", join(dir, "surface.key")]))).out);
+    expect(a.out).toMatch(/--put needs --approved <signed-bytes file> and --approve <digest>/);
+    const flags = approvalOf((await quiet(() => exporter([...dryRun, "--dry-run", "--key", join(dir, "surface.key"), "--report", reportPath()]))).out);
     const wrong = [...run, flags[0], flags[1], "--approve", "0".repeat(64)];
     const b = await quiet(() => exporter(wrong, { fetch: v.fetch, env: putEnv, sleep: noWait }));
     expect(b.code).toBe(2);
-    expect(b.out).toMatch(/not the ones approved/);
-    // The approved digest with another time: other bytes.
-    const otherTime = [...run, "--made-at", new Date(Date.parse(flags[1]) + 1000).toISOString(), flags[2], flags[3]];
-    const c = await quiet(() => exporter(otherTime, { fetch: v.fetch, env: putEnv, sleep: noWait }));
+    expect(b.out).toMatch(/the approved file's SHA-256 is not the --approve digest/);
+    // --made-at with --put: refused, the time is the file's.
+    const c = await quiet(() => exporter([...run, ...flags, "--made-at", new Date().toISOString()], { fetch: v.fetch, env: putEnv, sleep: noWait }));
     expect(c.code).toBe(2);
+    expect(c.out).toMatch(/takes made_at from the approved file/);
     expect(v.tries()).toBe(0);
     // The digest is the snapshot's identity: the one the Worker then holds.
     const ok = await quiet(() => exporter([...run, ...flags], { fetch: v.fetch, env: putEnv, sleep: noWait }));
@@ -1101,5 +1167,89 @@ describe("eighth round: one 403 for a retired key and a bad signature; the Acces
     // The real key reads.
     const ok = await worker.fetch(await get(), env());
     expect(ok.status).toBe(404);
+  });
+});
+
+describe("ninth round: the Access assertion, refused by name on GET and PUT", () => {
+  // Each bad assertion: a wrong audience, a wrong issuer, an expired token, and a key id the team's key
+  // set doesn't have. Each is 403 with its own reason, on GET (the owner's) and on PUT (the exporter's),
+  // and a refused PUT stores nothing.
+  const cases: [string, Record<string, unknown>, { kid?: string }, RegExp][] = [
+    ["a wrong aud", { aud: ["aud-of-another-application"] }, {}, /another application/],
+    ["a wrong aud (a string)", { aud: "aud-of-another-application" }, {}, /another application/],
+    ["a wrong iss", { iss: "https://another-team.cloudflareaccess.com" }, {}, /another team/],
+    ["an expired token", { exp: NOW / 1000 - 3600 }, {}, /expired/],
+    ["an unknown kid", {}, { kid: "kid-nobody-has" }, /unknown key/],
+  ];
+  for (const [name, over, opts, reason] of cases) {
+    test(`GET with ${name}: 403, the reason named`, async () => {
+      const e = env();
+      expect((await worker.fetch(await put(snap("2026-11-18T12:00:00Z")), e)).status).toBe(200);
+      const token = await jwt({ ...base, email: OWNER, ...over }, opts);
+      const res = await worker.fetch(new Request("https://surface.example.com/snapshot", { headers: { "cf-access-jwt-assertion": token } }), e);
+      expect(res.status).toBe(403);
+      expect(String((await bodyOf(res)).error)).toMatch(reason);
+    });
+    test(`PUT with ${name}: 403, the reason named, nothing stored`, async () => {
+      const e = env();
+      const token = await jwt({ ...base, common_name: CLIENT_ID, sub: "", ...over }, opts);
+      const res = await worker.fetch(await put(snap("2026-11-18T12:00:00Z"), { "cf-access-jwt-assertion": token }), e);
+      expect(res.status).toBe(403);
+      expect(String((await bodyOf(res)).error)).toMatch(reason);
+      expect(e.store.held()).toBeUndefined();
+    });
+  }
+  test("the same claims with the right aud, iss, a live exp and a known kid pass, so each case above fails on its one claim", async () => {
+    const e = env();
+    expect((await worker.fetch(await put(snap("2026-11-18T12:00:00Z")), e)).status).toBe(200);
+    expect((await worker.fetch(await get(), e)).status).toBe(200);
+  });
+});
+
+describe("ninth round: the exporter's read-back", () => {
+  const readAs = async (e: ReturnType<typeof env>, token: string, headers: Record<string, string> = {}) =>
+    worker.fetch(new Request("https://surface.example.com/snapshot", { headers: { "cf-access-jwt-assertion": token, ...headers } }), e);
+  test("the exporter's service token with the publisher header reads what is held; without the header, or a wrong one, 403", async () => {
+    const e = env();
+    const s = snap("2026-11-18T12:00:00Z");
+    expect((await worker.fetch(await put(s), e)).status).toBe(200);
+    const ok = await readAs(e, await serviceJwt(), { "x-surface-publisher": PUBLISHER });
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get("cache-control")).toBe("no-store");
+    expect(await ok.json()).toEqual(s);
+    expect((await readAs(e, await serviceJwt())).status).toBe(403);
+    expect((await readAs(e, await serviceJwt(), { "x-surface-publisher": "wrong" })).status).toBe(403);
+    // Another service token with the right header: 403.
+    expect((await readAs(e, await serviceJwt({ common_name: "another-client.access" }), { "x-surface-publisher": PUBLISHER })).status).toBe(403);
+  });
+});
+
+describe("ninth round: one snapshot per record revision", () => {
+  const commit = (c: string) => c.repeat(40);
+  test("the same seq and commit with different bytes is 409 naming the policy change; the same bytes again are 200 already", async () => {
+    const e = env();
+    const first = snap("2026-11-18T11:00:00Z", keys, { seq: 9, commit: commit("a") });
+    expect((await worker.fetch(await put(first), e)).status).toBe(200);
+    expect((await bodyOf(await worker.fetch(await put(first), e))).already).toBe(true);
+    // Another policy at the same revision (surface taken off the config's areas, so S1's area is
+    // other): other bytes, the same time.
+    const wider = makePolicy(readFileSync(join(FIX, "private-terms.txt"), "utf8"), {
+      ...JSON.parse(readFileSync(join(FIX, "exporter.json"), "utf8")),
+      areas: ["harness", "garden"],
+    });
+    const other = signSnapshot(
+      buildSnapshot(join(FIX, "synthetic"), wider, new Date("2026-11-18T11:00:00Z"), { seq: 9, commit: commit("a") }).snapshot,
+      privateKey(keys.privatePem),
+      wider,
+    );
+    for (const s of [other, snap("2026-11-18T11:30:00Z", keys, { seq: 9, commit: commit("a") })]) {
+      const res = await worker.fetch(await put(s), e);
+      expect(res.status).toBe(409);
+      const b = await bodyOf(res);
+      expect(b.error).toBe(SAME_REVISION);
+      expect(String(b.error)).toMatch(/export policy/);
+      expect(b.id).toBe(await snapshotId(first));
+    }
+    expect(e.store.held()!.id).toBe(await snapshotId(first));
   });
 });
