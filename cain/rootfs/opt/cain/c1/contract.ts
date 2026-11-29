@@ -56,7 +56,7 @@ const ROOT_FOR_HIM = [
   /^\/data\/review-grants\.json$/,                     // the owner's grants of extra review rounds (0.18.0): root:cain 0640, the link writes, he reads
   /^\/data\/review-guard\.log$/,                        // the usage guard's refusals (0.16.0): root:cain 0640, root writes (round 2), he reads
   /^\/data\/review-useful\.jsonl$/,
-  /^\/data\/review-sorts\.jsonl$/,                      // his sort of a review round (0.19.5): root:cain 0660, he appends, the link reads
+  /^\/data\/review-sorts\.jsonl$/,                      // his sorts of review rounds (0.19.5): root:cain 0640, the runner appends, he and the link read
   /^\/data\/review-private-terms\.txt$/,
   /^\/data\/gate\/[^/]+$/,
   /^\/data\/session\.log$/,

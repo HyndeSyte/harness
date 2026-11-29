@@ -12,12 +12,13 @@ import { CAIN_UID, readOwned } from "../owned.ts";
 import { keptReviewed, type Reviewed, writeReviewed } from "../reviewed.ts";
 import {
   FINAL, JUDGES, LABEL, SEATS, SeatError, backoffMs, checkBrief, earlierCheck, readMark, estimate, fixFor, independent, markBlocked, oneLine, outbound, recordRequest,
-  newReview, parseBrief, relayLine, reviewCheck, safeId, sayLine, seatName, seriousLeft, shownId, retryLimit, seatRun, type Brief, type ErrorKind, type Outbound, type Review, type SeatName, type SeatRun,
+  newReview, parseBrief, privacyCheck, relayLine, reviewCheck, safeId, sayLine, seatName, seriousLeft, shownId, retryLimit, seatRun, type Brief, type ErrorKind, type Outbound, type Review, type SeatName, type SeatRun,
 } from "./core.ts";
 import type { SeatFn } from "./seats/common.ts";
 import { DEFAULT_ROUND_CAP, addRound, admit, countedRounds, decisionOf, readRounds, writeRounds, type DecisionRec, type Rounds } from "./rounds.ts";
 import { effectiveCap, readGrants, type Grants } from "./grants.ts";
 import { DEFAULT_RESERVE_PERCENT, SETTINGS_FORMAT, guard, labelOf } from "../guard.ts";
+import { appendSort, CONFIRM_SEATS, confirmBrief, confirmedBy, makeSort, parseSortRequest, readSorts, SORTS_OWNER, type Owner, type SortRec } from "./sorts.ts";
 import type { PlanReading } from "../plan-usage.ts";
 
 export type RunnerConfig = {
@@ -43,6 +44,10 @@ export type RunnerConfig = {
   // Cain 0.18.0: the owner's grants of extra rounds (grants.ts), written by the link on his tap only.
   // Absent: no grants count.
   grantsFile?: string;
+  // Cain 0.19.5, round 2: Cain's sorts of review rounds (sorts.ts), appended here only, from his requests
+  // in the inbox; the sorts whose older labels wait on the outside seat's confirmation (root's own folder);
+  // the record keeper's PENDING.md, where each older risk's item must be open; the sorts file's owner.
+  sortsFile?: string; sortsPendingDir?: string; pendingFile?: string; sortsOwner?: Owner;
 };
 
 export const DEFAULTS: Omit<RunnerConfig, "queueDir" | "spendFile" | "healthFile" | "termsFile" | "recordQueue" | "relayFile"> = {
@@ -232,6 +237,7 @@ export class Runner {
     let names: string[];
     try { names = readdirSync(dir).filter((n) => n.endsWith(".json") && !n.startsWith(".")).sort(); }
     catch { return; }
+    this.ingestSorts(dir);
     for (const name of names) {
       const path = join(dir, name);
       const got = readOwned(path, this.cfg.inboxUid ?? CAIN_UID, 256 * 1024);
@@ -243,6 +249,117 @@ export class Runner {
       const why = this.admitAndQueue(p.brief);
       if (why) this.relay(`Review brief ${p.brief.id} wasn't taken: ${why} Nothing to tell him.`);
     }
+  }
+
+  // ---- Cain's sorts of review rounds (Cain 0.19.5, round 2; sorts.ts) ----
+  // His requests, from the inbox (`<review id>.sort`, left by review.sh sort as his user): each taken once
+  // and removed, read only as a plain file of his, checked against the runner's own record of that review
+  // (its change, round, head and serious findings) and PENDING.md (each older risk's item open), and
+  // refused when that review already has any line in the sorts file or a sort waiting on its confirmation
+  // (the first accepted sort is final). Accepted with no older label: appended at once. With one: kept in
+  // root's own folder until one outside seat confirms or rejects each older label (confirmSorts).
+  private ingestSorts(dir: string): void {
+    const file = this.cfg.sortsFile;
+    let names: string[];
+    try { names = readdirSync(dir).filter((n) => n.endsWith(".sort") && !n.startsWith(".")).sort(); } catch { return; }
+    for (const name of names) {
+      const path = join(dir, name);
+      const got = readOwned(path, this.cfg.inboxUid ?? CAIN_UID, 64 * 1024);
+      try { unlinkSync(path); } catch { /* already gone */ }
+      const say = (why: string) => this.relay(`Your sort ${name.slice(0, -5).slice(0, 80)} wasn't taken: ${why}. Nothing to tell him.`);
+      if (!file) { say("this runner keeps no sorts"); continue; }
+      if (this.capOff) { say(`the review cap's files aren't right (${this.capOff}), so no sort can be kept`); continue; }
+      if (!got.ok) { say(`it isn't a plain file of yours (${got.why})`); continue; }
+      const p = parseSortRequest(got.text);
+      if ("why" in p) { say(p.why); continue; }
+      if (`${p.req.id}.sort` !== name) { say("its file name isn't its review's id"); continue; }
+      const r = loadReview(this.cfg.queueDir, p.req.id);
+      if (!r) { say(`there's no review ${p.req.id}`); continue; }
+      const book = readSorts(file, this.cfg.sortsOwner ?? SORTS_OWNER);
+      if (!book) { say("the sorts file can't be trusted just now (its owner, mode or a line), so no sort can be kept: it's logged for a Build item"); continue; }
+      if (book.has(r.id) || this.pendingSort(r.id)) { say(`review ${r.id} is sorted already, and a sort is final: it can't be sorted again`); continue; }
+      const m = makeSort(r, seriousLeft(r).length, p.req, this.pending(), this.now().toISOString());
+      if ("why" in m) { say(m.why); continue; }
+      const rec = m.rec;
+      try {
+        if (rec.findings.some((f) => f.label === "older")) {
+          this.savePendingSort({ rec, attempts: 0, accepted_at: rec.at });
+          this.relay(`Your sort of review ${r.id} is taken: ${rec.findings.filter((f) => f.label === "older").length} older label(s) go to one outside seat to confirm by his rule first; until each is confirmed it counts as caused. Nothing to tell him.`);
+        } else {
+          appendSort(file, rec, this.cfg.sortsOwner ?? SORTS_OWNER);
+          this.relay(`Your sort of review ${r.id} is kept: the change causes all ${rec.serious} serious finding(s), so by his review rule they hold it when this is its last round. Nothing to tell him.`);
+        }
+      } catch (e) { say(`it couldn't be kept (${String((e as Error)?.message ?? e).slice(0, 120)})`); }
+    }
+  }
+  private pending(): string | null { try { return this.cfg.pendingFile ? readFileSync(this.cfg.pendingFile, "utf8") : null; } catch { return null; } }
+  private pendingSortFile(id: string): string { return join(this.cfg.sortsPendingDir ?? join(dirname(this.cfg.sortsFile!), "review-sorts-pending"), `${id}.json`); }
+  private pendingSort(id: string): boolean { return safeId(id) && existsSync(this.pendingSortFile(id)); }
+  private savePendingSort(p: PendingSort): void {
+    const f = this.pendingSortFile(p.rec.id);
+    mkdirSync(dirname(f), { recursive: true, mode: 0o700 });
+    const tmp = join(dirname(f), `.${p.rec.id}.${process.pid}.tmp`);
+    writeFileSync(tmp, JSON.stringify(p), { mode: 0o600 });
+    renameSync(tmp, f);
+  }
+  // The outside seat's pass over each waiting sort's older labels: one seat, OpenAI or else Gemini, never
+  // Claude (no stand-in). Only a label it confirms counts as older; the sort is appended once, final, with
+  // each label's outcome. A seat that keeps failing (6 tries, or a day) or a brief the privacy gate blocks
+  // leaves every older label unconfirmed: the sort is kept so, and counts them as caused (held).
+  private async confirmSorts(): Promise<void> {
+    const file = this.cfg.sortsFile;
+    if (!file || this.capOff || this.isStopped()) return;
+    const dir = this.cfg.sortsPendingDir ?? join(dirname(file), "review-sorts-pending");
+    let names: string[];
+    try { names = readdirSync(dir).filter((n) => n.endsWith(".json") && !n.startsWith(".")).sort(); } catch { return; }
+    for (const name of names) {
+      if (this.isStopped()) return;
+      let p: PendingSort;
+      try { p = JSON.parse(readFileSync(join(dir, name), "utf8")); } catch { continue; }
+      if (!p?.rec || `${p.rec.id}.json` !== name) continue;
+      const now = this.now();
+      if (p.next_at && p.next_at > now.toISOString()) continue;
+      const r = loadReview(this.cfg.queueDir, p.rec.id);
+      const older = p.rec.findings.filter((f) => f.label === "older").map((f) => f.index);
+      const give = (why: string) => this.finishSort(p, { seat: null, at: now.toISOString(), why }, new Set());
+      if (!r?.brief) { give("the review's record can't be read"); continue; }
+      const late = now.getTime() - Date.parse(p.accepted_at) > 24 * 3_600_000;
+      const brief = confirmBrief(p.rec, r.brief, seriousLeft(r).map((f) => f.problem));
+      const asBrief: Brief = { id: `${p.rec.id}-sort`.slice(0, 64), ...brief, needs_facts: false, consequential: false };
+      const g = privacyCheck(asBrief, this.terms());
+      if (!g.ok) { give(`the confirmation brief was blocked: privacy (${g.why.join("; ")})`); continue; }
+      const out = outbound(asBrief);
+      const seat = CONFIRM_SEATS.find((s) => !this.unavailable(s) && !this.capCheck(s, out, 0));
+      if (!seat) {
+        if (late) { give("no outside seat could confirm it within a day"); continue; }
+        this.savePendingSort({ ...p, next_at: new Date(now.getTime() + this.cfg.hourlyS * 1000).toISOString() });
+        continue;
+      }
+      const ms = this.cfg.timeoutS[seat] * 1000;
+      const ctl = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const a = await Promise.race([this.fnFor(seat)!({ brief: out, role: "reviewer", signal: ctl.signal, maxOutputTokens: this.cfg.maxOut[seat], day: this.day() }),
+          new Promise<never>((_, rej) => { timer = setTimeout(() => { ctl.abort(); rej(new SeatError("timeout", `no answer within ${ms / 1000} s`)); }, ms); })]);
+        this.addSpend(seat, a.cost_usd, 0);
+        this.finishSort(p, { seat, at: this.now().toISOString() }, confirmedBy(a.findings, older));
+      } catch (e) {
+        const err = e instanceof SeatError ? e : new SeatError("transient", String((e as Error)?.message ?? e).slice(0, 200));
+        if (err.cost_usd) this.addSpend(seat, err.cost_usd, 0); else if (seat === "openai") this.addSpend("openai", 0, 0);
+        const attempts = p.attempts + 1;
+        if (attempts >= 6 || late) give(`${LABEL[seat]} didn't answer (${err.kind})`);
+        else this.savePendingSort({ ...p, attempts, next_at: new Date(now.getTime() + backoffMs(attempts, this.rand)).toISOString() });
+      } finally { clearTimeout(timer); }
+    }
+  }
+  private finishSort(p: PendingSort, confirm: SortRec["confirm"], ok: Set<number>): void {
+    const rec: SortRec = { ...p.rec, confirm, findings: p.rec.findings.map((f) => f.label === "older" ? { ...f, confirmed: ok.has(f.index) } : f) };
+    try { appendSort(this.cfg.sortsFile!, rec, this.cfg.sortsOwner ?? SORTS_OWNER); }
+    catch (e) { this.log(`review ${p.rec.id}'s sort couldn't be kept yet; tried again next tick: ${String((e as Error)?.message ?? e).slice(0, 120)}`); return; }
+    try { unlinkSync(this.pendingSortFile(p.rec.id)); } catch { /* gone */ }
+    const older = rec.findings.filter((f) => f.label === "older");
+    const yes = older.filter((f) => f.confirmed);
+    this.relay(`Your sort of review ${rec.id} is kept: ${yes.length} of ${older.length} older label(s) confirmed${confirm?.seat ? ` by ${LABEL[confirm.seat as SeatName]}` : ` (none: ${confirm?.why})`}${yes.length < older.length ? "; each unconfirmed one counts as caused, so by his review rule it holds the change when this is its last round" : "; by his review rule none of them holds the change"}. Nothing to tell him.`);
   }
 
   // ---- the review-round cap and the usage guard (Cain 0.16.0; rounds.ts, ../guard.ts) ----
@@ -354,7 +471,7 @@ export class Runner {
     this.log(`${what}: the round cap is reached for ${key} ${d.lost ? "and its last round was lost" : `with ${d.serious} serious finding(s) left`}; held by the owner's review rule`);
     // Cain 0.19.1: no card to him (the owner's review rule, R-013): the change is held, and Cain tells him.
     // Relayed by the caller only after the rounds file holding the hold is written (heldOwed).
-    this.heldOwed.push(`The review cap is reached for ${key}: ${d.lost ? "its last round was lost (it never produced a result)" : `its last round left ${d.serious} serious finding${d.serious === 1 ? "" : "s"}`}, so by his review rule it's held: no Ship card for it.${d.lost ? "" : ` Sort them first, with review.sh sort for that review: if the change itself causes none of them (his rule since Nov 28), it isn't held, so show the Ship card as usual and log each older risk as its own item.`} Otherwise tell him in one line that it's held and why, with its Reviewed line, and ask him nothing about rounds, risk or cuts.`);
+    this.heldOwed.push(`The review cap is reached for ${key}: ${d.lost ? "its last round was lost (it never produced a result)" : `its last round left ${d.serious} serious finding${d.serious === 1 ? "" : "s"}`}, so by his review rule it's held: no Ship card for it.${d.lost ? "" : ` Sort them first, with review.sh sort for that review: if each is an older risk the change doesn't cause (his rule since Nov 28), filed as its own item and confirmed by the outside seat the runner asks, it isn't held, so show the Ship card as usual.`} Otherwise tell him in one line that it's held and why, with its Reviewed line, and ask him nothing about rounds, risk or cuts.`);
   }
   private heldOwed: string[] = [];
   private relayHeld(): void { for (const l of this.heldOwed.splice(0)) this.relay(l); }
@@ -385,7 +502,7 @@ export class Runner {
     this.relayHeld();
   }
   async tick(): Promise<void> {
-    try { this.recoverLost(); this.ingest(); await this.reviews(); }
+    try { this.recoverLost(); this.ingest(); await this.reviews(); await this.confirmSorts(); }
     finally {
       if (this.publishOwed) this.publishReviewed();
     }
@@ -612,4 +729,5 @@ export class Runner {
   }
 }
 
+export type PendingSort = { rec: SortRec; attempts: number; accepted_at: string; next_at?: string };
 export function existsReview(dir: string, id: string): boolean { return existsSync(reviewFile(dir, id)); }

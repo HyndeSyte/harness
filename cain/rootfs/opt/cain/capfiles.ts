@@ -11,7 +11,7 @@
 //   /data/review-settings.json          root:cain 0640   the runner writes, Cain reads
 //   /data/review-guard.log              root:cain 0640   the runner and the link append, Cain reads
 //   /data/review-grants.json            root:cain 0640   the link writes (his grant taps, 0.18.0), the runner and Cain read
-//   /data/review-sorts.jsonl            root:cain 0660   Cain appends his sort of a round (0.19.5, review/sorts.ts), the link reads
+//   /data/review-sorts.jsonl            root:cain 0640   the runner appends Cain's sorts (0.19.5, review/sorts.ts), the link and Cain read
 //   /data/link/review-decisions.json    root:root 0600   the link's own (when there)
 // (0.19.0: the rollback's armed state is no longer a file here: the link reads it from the keeper App,
 // link/cap.ts keeperArmed.)
@@ -62,8 +62,9 @@ export function capFileRules(p = capPaths()): FileRule[] {
     { path: p.guardLog, uid: ROOT_UID, gid: CAIN_GID, mode: 0o640 },
     { path: p.decisions, uid: ROOT_UID, gid: ROOT_UID, mode: 0o600, optional: true },
     { path: p.grants, uid: ROOT_UID, gid: CAIN_GID, mode: 0o640, optional: true },
-    // 0.19.5: Cain's sort of a round, his to append (0660); only its owner and group are checked.
-    { path: p.sorts, uid: ROOT_UID, gid: CAIN_GID, optional: true },
+    // 0.19.5, round 2: Cain's sorts, appended by the runner only (root:cain 0640, a plain file, no symlink);
+    // review/sorts.ts readSorts checks the same and counts no sort for any change otherwise.
+    { path: p.sorts, uid: ROOT_UID, gid: CAIN_GID, mode: 0o640, optional: true },
   ];
 }
 

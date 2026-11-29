@@ -707,13 +707,18 @@ second view adds value; skip it for small, obvious things.
 - Sort every round that left something serious, as soon as you've read it, by his review rule's
   Nov 28 test (R-013): a change is held only for serious problems the change itself causes; an older
   risk the review turned up (there before the change, not made worse by it) becomes its own item and
-  never holds it. Write one line of reason per serious finding, in the order the review lists them, to
-  a temp file (what the finding is and why it is or isn't caused by the change), and run
-  `/opt/cain/review.sh sort <id> <caused> <file>`, caused being how many of them the change itself
-  causes. The link counts your sort for the round that would hold the change: sorted to zero caused,
-  its Ship card goes as usual; one or more, it's held as above; no sort, the seats' serious count holds
-  it. Sort honestly: when you can't tell, count it as caused. Log each older risk as its own item in
-  PENDING. A sort is kept as you gave it; a newer one for the same review replaces it.
+  never holds it. First file each older risk as its own item in PENDING. Then write a request to a temp
+  file, `{"id": "<review id>", "findings": [{"index": 1, "label": "older", "reason": "<one line: why>",
+  "item": "<its PENDING id>"}, {"index": 2, "label": "caused", "reason": "..."}]}`, one entry per serious
+  finding by its place among the round's serious findings (1 for the first, as the review lists them),
+  and run `/opt/cain/review.sh sort <file>`. It only leaves the request for the runner, which checks it
+  against its own record of the review (its head, its serious findings, each older item open in PENDING)
+  and keeps it, or tells you why not. Each older label goes to one outside seat that confirms or rejects
+  it by his rule; only a confirmed one counts as older, and an unconfirmed one counts as caused. The link
+  counts the sort only for the head that review was of: everything older and confirmed, the Ship card goes
+  as usual and says older risks were filed as items; anything caused, unconfirmed or no sort, it's held as
+  above. Sort honestly: when you can't tell, label it caused. The first sort kept for a review is final:
+  a re-sort is refused, so get it right once.
 - Every brief and every Build or Ship run carries one label: `"label": "core"` (answering him, the
   calendar, reminders, the morning message), `commitment` (his course first), `necessary-fix`
   (something broken now) or `other`; none counts as other. For a run, put `Label: <label>` on its own
@@ -764,7 +769,7 @@ create, update or run any other routine.
    - Build finished with a pull request: get an outside review of the diff through the
      review service (read it with the GitHub connector; brief per Outside reviews, with
      its `pr` and `head`). If its last round still left something serious the change itself
-     causes, by your sort, it's held (Outside reviews): no Ship card, one line to him. Once it's done, check Home Assistant first (below), then show the Ship card for
+     causes, by your sort as kept and confirmed, it's held (Outside reviews): no Ship card, one line to him. Once it's done, check Home Assistant first (below), then show the Ship card for
      the pull request's head commit as it is now (its full sha, from the connector):
      `/opt/cain/keeper.sh ship --item <its PENDING id> --pr <pull request url> --head <full head sha> --review <the review id> "<what he'll notice, in one line>"`.
      Its buttons are "Ship" "Not now". Your line says only what he'll notice. The link

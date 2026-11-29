@@ -6,11 +6,10 @@
 //   status <id>            the review's state and each seat's state, one line each
 //   result <id>            result.json (what goes to the record), once finished
 //   useful <id> <seat> <n> how many of that seat's findings Cain adopted (cost per useful finding)
-//   sort <id> <caused> <reasons file>
-//                          Cain's sort of a round by the owner's review rule (R-013, Nov 28; 0.19.5): how
-//                          many of its serious findings the change itself causes, with one line of reason
-//                          per serious finding in the file, in the review's order. Kept in
-//                          /data/review-sorts.jsonl (sorts.ts); the newest sort for a review counts.
+//   sort <request.json>    Cain's sort of a round by the owner's review rule (R-013, Nov 28; 0.19.5): each
+//                          serious finding by its index, caused or older, with its reason (an older one names
+//                          its PENDING item). Left in the inbox; the runner checks it and keeps it in
+//                          /data/review-sorts.jsonl (sorts.ts). The first kept sort of a review is final.
 //   spend                  this month per seat: dollars, the runner's own cap, runs, findings, useful,
 //                          $ per useful; then the round count per open change against the round cap
 //   guard                  the usage guard's reading now, in two lines (the plan, the seats and the floor)
@@ -23,8 +22,7 @@ import { configFromEnv } from "./config.ts";
 import { atCap, existsReview, loadReview, type Ledger, type Health } from "./runner.ts";
 import { DEFAULT_ROUND_CAP, admit, countedRounds, decisionOf, groupOf, readRounds } from "./rounds.ts";
 import { capWords, grantsFor, grantWords, readGrants } from "./grants.ts";
-import { appendSort, makeSort } from "./sorts.ts";
-import { capPaths } from "../capfiles.ts";
+import { parseSortRequest, type SortRequest } from "./sorts.ts";
 import { guard, guardLines, labelOf, postHold, readSettings, readings } from "../guard.ts";
 
 const cfg = configFromEnv();
@@ -140,19 +138,27 @@ switch (cmd) {
     break;
   }
   case "sort": {
-    if (!a1 || a2 === undefined || !a3) fail("usage: review.sh sort <id> <caused> <reasons file, one line per serious finding>");
-    const r = loadReview(cfg.queueDir, a1);
-    if (!r) fail(`no review ${a1}`, 1);
-    let text = "";
-    try { text = readFileSync(a3, "utf8"); } catch { fail(`can't read ${a3}`); }
-    const serious = seriousLeft(r!).length;
-    const m = makeSort(r!, serious, a2, text.split("\n"), new Date().toISOString());
-    if ("why" in m) fail(m.why);
-    const rec = (m as any).rec;
-    appendSort(capPaths().sorts, rec);
-    out(`noted: ${rec.change} round ${rec.round}, ${rec.caused} of ${rec.serious} serious finding${rec.serious === 1 ? "" : "s"} caused by the change${rec.caused === 0
-      ? "; by his review rule none of them holds the change: log each older risk as its own item"
-      : "; by his review rule those hold the change when this is its last round"}`);
+    // Round 2 (0.19.5): he never writes the sorts file. His request goes in the inbox, and the runner
+    // (root) checks it against its own record of the review and keeps it (sorts.ts).
+    if (!a1) fail("usage: review.sh sort <request.json>, the request {\"id\": \"<review id>\", \"findings\": [{\"index\": 1, \"label\": \"caused\" or \"older\", \"reason\": \"...\", \"item\": \"<its PENDING id, for older>\"}]}");
+    let raw = "";
+    try { raw = readFileSync(a1, "utf8"); } catch { fail(`can't read ${a1}`); }
+    const p = parseSortRequest(raw);
+    if ("why" in p) fail(`not a sort request: ${p.why}`);
+    const req = (p as { req: SortRequest }).req;
+    const r = loadReview(cfg.queueDir, req.id);
+    if (!r) fail(`no review ${req.id}`, 1);
+    const n = seriousLeft(r!).length;
+    if (n < 1) fail(`review ${req.id} left nothing serious, so there's nothing to sort`);
+    if (req.findings.length !== n) fail(`label each serious finding once, by its index 1 to ${n}: review ${req.id} has ${n}`);
+    if (!cfg.inboxDir) fail("no inbox for sort requests");
+    const f = join(cfg.inboxDir!, `${req.id}.sort`);
+    if (existsSync(f)) fail(`a sort of review ${req.id} is already waiting for the runner`);
+    mkdirSync(cfg.inboxDir!, { recursive: true });
+    const tmp = join(cfg.inboxDir!, `.${req.id}.${process.pid}.tmp`);
+    writeFileSync(tmp, JSON.stringify(req), { mode: 0o640 });
+    renameSync(tmp, f);
+    out(`left for the runner: your sort of review ${req.id} (${req.findings.filter((x) => x.label === "older").length} older, ${req.findings.filter((x) => x.label === "caused").length} caused). It checks it against the review and your items within a minute, and you hear whether it's kept; older labels count only once an outside seat confirms them.`);
     break;
   }
   case "spend": {
@@ -216,5 +222,5 @@ switch (cmd) {
     break;
   }
   default:
-    fail("usage: review.sh submit <brief.json> | status <id> | result <id> | useful <id> <seat> <n> | sort <id> <caused> <reasons file> | spend | guard | health");
+    fail("usage: review.sh submit <brief.json> | status <id> | result <id> | useful <id> <seat> <n> | sort <request.json> | spend | guard | health");
 }

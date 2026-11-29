@@ -266,13 +266,19 @@ cards worked before 0.19.1; the code behind them goes in a later release.
 
 **Since 0.19.5** (your review rule as you changed it on Nov 28, 2026): a change is held only for
 serious problems the change itself causes. An older risk a review turns up becomes its own item and
-never holds the change. After each round Cain sorts its serious findings by that test and records how
-many the change causes, with one line of reason for each finding (`review.sh sort`, kept in
-`/data/review-sorts.jsonl`). His sort never changes what the reviewers said: their findings and the
-rounds' count stay the review runner's own. When the last round left something serious and Cain's
-sort says the change causes none of it, the Ship card goes as usual, just as if nothing serious was
-left. When his sort says the change causes one or more, or he hasn't recorded one, it's held as before.
-Only the sort of the round that would hold the change counts: a sort of an earlier round doesn't.
+never holds the change. After each round Cain sorts its serious findings, each one by its place in the
+round, as caused by the change or older, with one line of reason, and each older one names the item it
+was filed as. Cain never writes the sorts himself: `review.sh sort` only leaves his request, and the
+review runner checks it against its own record of the review (the head it was of, its serious findings,
+and that each older item is open in your list) and keeps it in `/data/review-sorts.jsonl` (root's,
+readable to Cain, never his to write). Each older label then goes to one outside reviewer (OpenAI, or
+Gemini; never Claude) that only confirms or rejects it by your rule; only a confirmed one counts. The
+first sort kept for a review is final. When the last round left something serious and every finding is
+an older risk, confirmed, the Ship card for the head that was reviewed goes as usual, and its line from
+GitHub ends "Older risks from its review were filed as items." Anything else holds it as before: a
+finding the change causes, an older label not confirmed, no sort, a sort of another head, a damaged
+line, or the sorts file not exactly as it should be (then no sort counts for any change). The seats'
+findings and the rounds' count stay the runner's own.
 
 Before 0.19.1: if the third still leaves something serious, the
 runner itself sends you one card: what the piece is, the serious finding in one line, and "Hold it"

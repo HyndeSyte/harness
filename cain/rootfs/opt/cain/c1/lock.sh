@@ -120,8 +120,14 @@ pc-jobs pc-jobs-queue pc-jobs-outcomes pc-jobs-reuse-used.jsonl.told.json"
   [ -L "$D/review-guard.log" ] && rm -f "$D/review-guard.log"
   [ -e "$D/review-guard.log" ] || : > "$D/review-guard.log"
   own "$D/review-guard.log" root:cain 0640
-  # His sort of a review round (0.19.5, review/sorts.ts): his to append, the link reads it.
-  for f in review-useful.jsonl review-sorts.jsonl review-private-terms.txt session.log; do
+  # His sorts of review rounds (0.19.5, round 2, review/sorts.ts): the runner appends them from his
+  # requests in the inbox, he and the link read: root:cain 0640, made here when missing, never a symlink.
+  [ -L "$D/review-sorts.jsonl" ] && rm -f "$D/review-sorts.jsonl"
+  [ -e "$D/review-sorts.jsonl" ] || : > "$D/review-sorts.jsonl"
+  own "$D/review-sorts.jsonl" root:cain 0640
+  # The sorts waiting on their outside confirmation: root's alone.
+  install -d -m 0700 -o root -g root "$D/review-sorts-pending"
+  for f in review-useful.jsonl review-private-terms.txt session.log; do
     [ -L "$D/$f" ] && rm -f "$D/$f"
     [ -e "$D/$f" ] || : > "$D/$f"
     own "$D/$f" root:cain 0660

@@ -292,7 +292,8 @@ const link = new Link({
   // Round 2: his tap kept durably before the card is marked used; a decisions file that doesn't parse
   // is moved aside, never overwritten, and the App's alarm names it. While the install-time self-check
   // found a file wrong, the cap's state is unknown (no Ship card at the cap) and nothing is kept.
-  capState: (pr) => capOff ? { state: "unknown", why: `the review cap's files aren't right (${capOff})` } : capState(pr, DECIDED),
+  // 0.19.5: with the head the card is for, so Cain's sort of a round counts only for the head it was of.
+  capState: (pr, head) => capOff ? { state: "unknown", why: `the review cap's files aren't right (${capOff})` } : capState(pr, DECIDED, head),
   // 0.19.0: from the keeper App (GET /armed, Cain's token), judged as the replies stand now (cap.ts keeperArmed).
   armed: () => keeperArmedText(keeperReplies, Date.now(), PROBE_HASH),
   // Round 3: the record as kept comes back, and drives the card, the relay and the hold line.

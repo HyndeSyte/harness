@@ -752,7 +752,7 @@ export interface Deps {
   reviewed?: () => Reviewed[] | null;                              // the review service's lines (../reviewed.ts); null: can't be read
   // The review-round cap (0.16.0, cap.ts): where a pull request stands at it, the probe's record of the
   // rollback (its text; null: none), his tap on a decision card kept, the cap and the rounds now.
-  capState?: (pr: string) => CapState;
+  capState?: (pr: string, head?: string) => CapState;   // 0.19.5: head, the head the card is for
   armed?: () => string | null;
   // Throws when his tap couldn't be kept (round 2: the card stays tappable). Round 3: returns the record
   // as kept (cap.ts recordDecision), whose choice drives the card, the relay and the hold line.
@@ -862,6 +862,9 @@ export function githubLine(f: Facts, checks: string): string {
 // Under the review service's line on a Ship card: what the reviewers read. The service sends
 // them Cain's written summary of the change, never the code, so the card says so.
 export const REVIEW_READ = "The reviewers read Cain's summary of the change, not the code.";
+// 0.19.5 (R-013 as changed Nov 28): on the link's line from GitHub when the hold at the review cap cleared on
+// Cain's sort, every serious finding an older risk, confirmed by an outside seat and filed as its own item.
+export const OLDER_FILED = "Older risks from its review were filed as items.";
 
 // A Ship card's words: the question, Cain's line, then the link's lines. His line gives way,
 // so the link's are never cut off.
@@ -2453,7 +2456,7 @@ export class Link {
     // The review-round cap (0.16.0, cap.ts): at the cap with a serious finding left, his decision first.
     let risk = false;
     let cap: CapState = { state: "none" };
-    try { cap = this.d.capState?.(pr) ?? { state: "none" }; } catch (e) { cap = { state: "unknown", why: String(e).slice(0, 80) }; }
+    try { cap = this.d.capState?.(pr, head) ?? { state: "none" }; } catch (e) { cap = { state: "unknown", why: String(e).slice(0, 80) }; }
     if (cap.state === "unknown") throw new Refusal(`where this pull request stands at the review-round cap is unknown (${cap.why}): no Ship card until it can be read`);
     if (cap.state === "waiting") throw new Refusal("its last review round left something serious, so it's held by the owner's review rule: no Ship card for it. Tell him in one line it's held and why; a fix is new work, with its own item and a new change");
     if (cap.state === "hold") throw new Refusal("it was held at the review-round cap: no Ship card for it. A fix is new work, with its own item and a new change");
@@ -2468,7 +2471,8 @@ export class Link {
       const a = armedFor(null, this.d.armed?.() ?? null);
       if (!a.armed) throw new Refusal(`he chose to ship it with the risk named, which needs the App's rollback armed, and ${a.why}: no Ship card until it is`);
     }
-    const built = this.d.facts ? await this.shipText(pr, head, review, w.text, risk) : { text: w.text, own: undefined };
+    const older = cap.state === "none" && (cap.older ?? 0) > 0;
+    const built = this.d.facts ? await this.shipText(pr, head, review, w.text, risk, older) : { text: older ? `${w.text}\n${OLDER_FILED}` : w.text, own: undefined };
     const text = built.text;
     const nonce = stableNonce("ship", pr, head, text, meta.replyTo ?? "");
     const options = ["Ship", "Not now"];
@@ -2500,7 +2504,8 @@ export class Link {
   // this head is in main already: the landing asks nothing of its checks, so neither does the
   // card. Anything else going wrong while the new lines are built gives the card as it was
   // before: "Ship it?", his line and the line from GitHub as it was. Never no card.
-  private async shipText(pr: string, head: string, review: string | null, words: string, risk = false): Promise<{ text: string; own: string }> {
+  private async shipText(pr: string, head: string, review: string | null, words: string, risk = false, older = false): Promise<{ text: string; own: string }> {
+    const filed = (line: string) => older ? `${line} ${OLDER_FILED}` : line;
     const own = words.trim();
     if (!own) throw new Refusal("a Ship card needs a line saying what he'll notice");
     let rev: Reviewed | null = null;
@@ -2580,14 +2585,14 @@ export class Link {
         throw new Refusal(`CI is still running ${WINDOWS_CHECK} on it: show the card once it has passed`);
       const said = merged ? (inMain ? IN_MAIN : MERGED_UNREAD)
         : !checks ? CHECKS_UNREAD : checks.some((c) => c.state === "running") ? CHECKS_RUNNING : CHECKS_PASSED;
-      const github = this.ownWords("ship facts", "link", f ? githubLine(f, said) : factsLine(null));
+      const github = this.ownWords("ship facts", "link", filed(f ? githubLine(f, said) : factsLine(null)));
       return { text: shipCard(shipQuestion(f), own, [github, rev ? `${rev.line} ${REVIEW_READ}` : NO_REVIEW]), own };
     } catch (e) {
       if (e instanceof Refusal) throw e;
       this.log(`couldn't build a Ship card's new lines, so it goes as it was: ${reason(e)}`);
       let line: string;
       try { line = factsLine(f); } catch { line = factsLine(null); }
-      return { text: shipCard("Ship it?", own, [this.ownWords("ship facts", "link", line)]), own };
+      return { text: shipCard("Ship it?", own, [this.ownWords("ship facts", "link", filed(line))]), own };
     }
   }
 

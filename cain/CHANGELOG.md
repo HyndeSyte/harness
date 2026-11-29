@@ -2,8 +2,9 @@
 
 ## 0.19.5
 
-- Your review rule from Nov 28 now reaches the Ship card: a change is held only for serious problems it causes itself. When the last review only turns up older risks, Cain records that, you get the Ship card as usual, and each older risk becomes its own item.
-- When Cain finds the change does cause a serious problem, or hasn't sorted the review yet, it's held as before.
+- Your review rule from Nov 28 now reaches the Ship card: a change is held only for serious problems it causes itself. When the last review only turns up older risks, each filed as its own item and confirmed as older by an outside reviewer, you get the Ship card as usual, and it says the older risks were filed as items.
+- Cain can't record that sort himself: the review service checks it against its own record of the review and keeps it, for the exact version reviewed. His first sort of a review is final.
+- When the change does cause a serious problem, an older risk isn't confirmed, or the review hasn't been sorted, it's held as before.
 
 ## 0.19.4
 

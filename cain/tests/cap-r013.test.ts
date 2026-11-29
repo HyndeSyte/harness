@@ -1,21 +1,32 @@
 // Cain 0.19.5: the review cap follows his review rule as changed on Nov 28 (R-013): a change is held only for
-// serious findings it causes itself. Cain records his sort of a round (review.sh sort, review/sorts.ts), and the
-// link's cap check (link/cap.ts capStateFor, behind the Ship card) counts it for the round that made the hold.
+// serious findings it causes itself. Round 2 (fix-only): Cain never writes the sorts file; review.sh sort leaves
+// a request in his inbox and the runner (root) checks it against its own record and appends it under flock (A);
+// each serious finding is labelled caused or older by its index, an older one naming its open PENDING item (B);
+// the sort is bound to the reviewed head (C); the first accepted sort is final and a damaged line holds (D); an
+// older label counts only once one outside seat (never Claude) confirms it (E). The tests for each (F).
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULTS, Runner, type RunnerConfig } from "../rootfs/opt/cain/review/runner.ts";
 import { decisionOf, emptyRounds, readRounds, type Rounds } from "../rootfs/opt/cain/review/rounds.ts";
-import { causedFor, makeSort, readSorts, type SortRec } from "../rootfs/opt/cain/review/sorts.ts";
-import type { SeatAnswer } from "../rootfs/opt/cain/review/seats/common.ts";
+import { appendSort, causedOf, confirmedBy, makeSort, openItems, parseSortRequest, readSorts, sortClears, type SortBook, type SortRec } from "../rootfs/opt/cain/review/sorts.ts";
+import type { SeatAnswer, SeatInput } from "../rootfs/opt/cain/review/seats/common.ts";
 import { capStateFor } from "../rootfs/opt/cain/link/cap.ts";
-import { capFileRules, capPaths } from "../rootfs/opt/cain/capfiles.ts";
+import { OLDER_FILED } from "../rootfs/opt/cain/link/core.ts";
+import { capFileRules, capPaths, checkFiles } from "../rootfs/opt/cain/capfiles.ts";
 import { keeperHolds, PR, rig, SHA1 } from "./link-rig";
 
 const NOW = new Date("2026-11-28T15:00:00Z");
 const PRN = (n: number) => `https://github.com/HyndeSyte/harness/pull/${n}`;
+const me = typeof process.getuid === "function" ? process.getuid() : 0;
+const myGid = typeof process.getgid === "function" ? process.getgid() : 0;
+const OWNER = { uid: me, gid: myGid };
+const SHA2 = "b".repeat(40);
+const onLinux = process.platform === "linux" ? test : test.skip;
+const asRoot = process.platform === "linux" && me === 0 ? test : test.skip;
+const PENDING = "# Pending\n\n## Open\n\n| Item | Who | Next step |\n|---|---|---|\n| P91 | Cain | older risk: the token refresh window |\n| P92 | Cain | older risk: log rotation |\n\n## Done\n\n| Item | Done | Evidence |\n|---|---|---|\n| P50 | 2026-11-01 | closed |\n";
 
 // pr-5 at the cap: three rounds, the third (r-3) left two serious findings, so the runner holds it (pr-5#3).
 function capped(serious = 2): Rounds {
@@ -31,150 +42,353 @@ function capped(serious = 2): Rounds {
   };
   return r;
 }
-const sort = (over: Partial<SortRec> = {}): SortRec => ({ id: "r-3", change: "pr-5", round: 3, serious: 2, caused: 0,
-  reasons: ["older: the token refresh already did this before the change", "older: the log rotation was there before"], at: "t", by: "cain", ...over });
+const older = (index: number, item: string, confirmed = true) => ({ index, label: "older" as const, reason: `older: there before the change (${index})`, item, confirmed });
+const caused = (index: number) => ({ index, label: "caused" as const, reason: `caused by the change (${index})` });
+const sort = (over: Partial<SortRec> = {}): SortRec => ({ format: 2, id: "r-3", change: "pr-5", round: 3, head: SHA1, serious: 2,
+  findings: [older(1, "P91"), older(2, "P92")], confirm: { seat: "openai", at: "t" }, at: "t", by: "runner", ...over });
 
-describe("capStateFor counts Cain's sort of the round that made the hold", () => {
-  test("a capped round with serious findings but a sort of zero caused clears the hold", () => {
-    expect(capStateFor(PR, capped(), {})).toMatchObject({ state: "waiting" });            // the seats' count holds it
-    expect(capStateFor(PR, capped(), {}, [sort()])).toEqual({ state: "none" });
+const tmp = () => mkdtempSync(join(tmpdir(), "sorts-"));
+// A sorts file as the runner keeps it (here owned by the test's own user, standing for root:cain), mode 0640.
+function file(lines: string[], mode = 0o640): string {
+  const f = join(tmp(), "sorts.jsonl");
+  writeFileSync(f, lines.map((l) => l + "\n").join(""));
+  chmodSync(f, mode);
+  return f;
+}
+const book = (...recs: (SortRec | string)[]): SortBook | null => readSorts(file(recs.map((r) => typeof r === "string" ? r : JSON.stringify(r))), OWNER);
+
+describe("C: capStateFor counts the sort only for the head the Ship card is for", () => {
+  test("a confirmed all-older sort of the holding round, for this head, clears the hold and says how many were filed", () => {
+    expect(capStateFor(PR, capped(), {}, null, SHA1)).toMatchObject({ state: "waiting" });
+    expect(capStateFor(PR, capped(), {}, book(sort()), SHA1)).toEqual({ state: "none", older: 2 });
   });
-  test("a sort of one or more caused holds it as before", () => {
-    expect(capStateFor(PR, capped(), {}, [sort({ caused: 1 })])).toMatchObject({ state: "waiting" });
-    expect(capStateFor(PR, capped(), {}, [sort({ caused: 2 })])).toMatchObject({ state: "waiting" });
+  test("a line for another head holds it, and so does a card that names no head", () => {
+    expect(capStateFor(PR, capped(), {}, book(sort()), SHA2)).toMatchObject({ state: "waiting" });
+    expect(capStateFor(PR, capped(), {}, book(sort({ head: SHA2 })), SHA1)).toMatchObject({ state: "waiting" });
+    expect(capStateFor(PR, capped(), {}, book(sort()), undefined)).toMatchObject({ state: "waiting" });
   });
-  test("with no sort recorded, or a sorts file that can't be read, nothing changes", () => {
-    expect(capStateFor(PR, capped(), {}, [])).toMatchObject({ state: "waiting" });
-    expect(capStateFor(PR, capped(), {}, null)).toMatchObject({ state: "waiting" });
-    expect(capStateFor(PR, capped(), null, [sort()])).toMatchObject({ state: "unknown" });   // his decisions unreadable: fails closed as before
-    expect(capStateFor(PR, null, {}, [sort()])).toMatchObject({ state: "unknown" });
+  test("a sort of another round, change or serious count doesn't clear it; another pull request is untouched", () => {
+    expect(capStateFor(PR, capped(), {}, book(sort({ id: "r-2", round: 2, serious: 1, findings: [older(1, "P91")] })), SHA1)).toMatchObject({ state: "waiting" });
+    expect(capStateFor(PR, capped(), {}, book(sort({ change: "pr-6" })), SHA1)).toMatchObject({ state: "waiting" });
+    expect(capStateFor(PR, capped(3), {}, book(sort()), SHA1)).toMatchObject({ state: "waiting" });
+    expect(capStateFor(PRN(6), capped(), {}, book(sort()), SHA1)).toEqual({ state: "none" });
   });
-  test("only the recorded round's sort counts", () => {
-    // A sort of an earlier round, or of another change, or one recorded for another serious count, doesn't clear it.
-    expect(capStateFor(PR, capped(), {}, [sort({ id: "r-2", round: 2, serious: 1, reasons: ["older"] })])).toMatchObject({ state: "waiting" });
-    expect(capStateFor(PR, capped(), {}, [sort({ change: "pr-6" })])).toMatchObject({ state: "waiting" });
-    expect(capStateFor(PR, capped(3), {}, [sort()])).toMatchObject({ state: "waiting" });
-    // The newest sort for the round counts: zero then one holds, one then zero clears.
-    expect(capStateFor(PR, capped(), {}, [sort(), sort({ caused: 1 })])).toMatchObject({ state: "waiting" });
-    expect(capStateFor(PR, capped(), {}, [sort({ caused: 1 }), sort()])).toEqual({ state: "none" });
-    // Another pull request is untouched.
-    expect(capStateFor(PRN(6), capped(), {}, [sort()])).toEqual({ state: "none" });
+  test("a granted round after the decision counts its own sort, at this head", () => {
+    const r = capped();
+    r.changes["pr-5"].rounds.push({ id: "r-4", at: "2026-11-28T12:00:00Z", kind: "fixes", state: "answered", done: true, serious: 1 });
+    expect(capStateFor(PR, r, {}, book(sort()), SHA1)).toMatchObject({ state: "pending" });
+    const r4 = sort({ id: "r-4", round: 4, serious: 1, findings: [older(1, "P91")] });
+    expect(capStateFor(PR, r, {}, book(r4), SHA1)).toEqual({ state: "none", older: 1 });
+    expect(capStateFor(PR, r, {}, book(r4), SHA2)).toMatchObject({ state: "pending" });
   });
-  test("a lost last round has nothing to sort and stays held", () => {
+  test("a lost last round has nothing to sort and stays held; unreadable rounds or decisions fail closed as before", () => {
     const r = capped();
     r.changes["pr-5"].rounds[2] = { id: "r-3", at: "2026-11-28T00:00:00Z", kind: "fixes", state: "lost", done: true };
     r.changes["pr-5"].decision = { ...r.changes["pr-5"].decision!, serious: 0, lost: true };
-    expect(capStateFor(PR, r, {}, [sort({ serious: 0 } as any)])).toMatchObject({ state: "waiting" });
-  });
-  test("a granted round after the decision counts its own sort", () => {
-    const r = capped();
-    r.changes["pr-5"].rounds.push({ id: "r-4", at: "2026-11-28T12:00:00Z", kind: "fixes", state: "answered", done: true, serious: 1 });
-    expect(capStateFor(PR, r, {})).toMatchObject({ state: "pending" });
-    expect(capStateFor(PR, r, {}, [sort()])).toMatchObject({ state: "pending" });     // the decision round's sort: not the last round
-    expect(capStateFor(PR, r, {}, [sort({ id: "r-4", round: 4, serious: 1, reasons: ["older"] })])).toEqual({ state: "none" });
+    expect(capStateFor(PR, r, {}, book(sort()), SHA1)).toMatchObject({ state: "waiting" });
+    expect(capStateFor(PR, capped(), null, book(sort()), SHA1)).toMatchObject({ state: "unknown" });
+    expect(capStateFor(PR, null, {}, book(sort()), SHA1)).toMatchObject({ state: "unknown" });
   });
 });
 
-describe("the sort record", () => {
-  test("bad lines are no sort; the reasons must be one per serious finding; caused within 0 to serious", () => {
-    const dir = mkdtempSync(join(tmpdir(), "sorts-"));
-    const f = join(dir, "s.jsonl");
-    expect(readSorts(f)).toEqual([]);
-    writeFileSync(f, ["not json", JSON.stringify(sort({ caused: 3 })), JSON.stringify(sort({ reasons: ["one"] })),
-      JSON.stringify({ ...sort(), by: "seat" }), JSON.stringify(sort())].join("\n") + "\n");
-    expect(readSorts(f)).toEqual([sort()]);
-    expect(causedFor(readSorts(f), { id: "r-3", key: "pr-5", serious: 2 })).toBe(0);
-    const rev = { id: "r-3", change: "pr-5", round: 3, round_kind: "fixes", status: "done" };
-    expect(makeSort(rev, 2, "0", ["a", "b"], "t")).toMatchObject({ rec: { caused: 0, reasons: ["a", "b"], serious: 2 } });
-    expect(makeSort(rev, 2, "3", ["a", "b"], "t")).toMatchObject({ why: expect.stringContaining("0 to 2") });
-    expect(makeSort(rev, 2, "x", ["a", "b"], "t")).toMatchObject({ why: expect.stringContaining("whole number") });
-    expect(makeSort(rev, 2, "0", ["a", "", "  "], "t")).toMatchObject({ why: expect.stringContaining("one line of reason per serious finding") });
-    expect(makeSort(rev, 0, "0", [], "t")).toMatchObject({ why: expect.stringContaining("nothing to sort") });
-    expect(makeSort({ ...rev, status: "running" }, 2, "0", ["a", "b"], "t")).toMatchObject({ why: expect.stringContaining("once it has a result") });
+describe("B and E: per finding, and only a confirmed older label counts", () => {
+  test("caused is derived from the labels: a caused label, or an older one not confirmed, holds", () => {
+    expect(causedOf(sort())).toBe(0);
+    expect(causedOf(sort({ findings: [older(1, "P91"), caused(2)] }))).toBe(1);
+    expect(causedOf(sort({ findings: [older(1, "P91"), older(2, "P92", false)] }))).toBe(1);
+    expect(capStateFor(PR, capped(), {}, book(sort({ findings: [older(1, "P91"), caused(2)] })), SHA1)).toMatchObject({ state: "waiting" });
+    // An unconfirmed older label holds.
+    expect(capStateFor(PR, capped(), {}, book(sort({ findings: [older(1, "P91"), older(2, "P92", false)] })), SHA1)).toMatchObject({ state: "waiting" });
+    // A line claiming confirmed labels with no seat named is no sort; a seat that isn't OpenAI or Gemini (Claude) isn't one either.
+    expect(book(sort({ confirm: { seat: null, at: "t", why: "none" } }))!.get("r-3")).toBe("damaged");
+    expect(book(sort({ confirm: { seat: "claude", at: "t" } }))!.get("r-3")).toBe("damaged");
+    // A caused count given in the line counts for nothing: it isn't part of the record.
+    expect(book({ ...sort({ findings: [older(1, "P91"), caused(2)] }), caused: 0 } as any)!.get("r-3")).toBe("damaged");
   });
-  test("its file is Cain's to append and the link's to read: owner and group checked, readable to him by the contract", () => {
-    expect(capPaths({}).sorts).toBe("/data/review-sorts.jsonl");
-    expect(capFileRules(capPaths({})).find((x) => x.path === "/data/review-sorts.jsonl")).toMatchObject({ uid: 0, gid: 1000, optional: true });
-    expect(readFileSync(join(import.meta.dir, "../rootfs/opt/cain/c1/contract.ts"), "utf8")).toContain("/^\\/data\\/review-sorts\\.jsonl$/,");
+  test("the request: each finding by its index, caused or older, an older one with its item", () => {
+    const req = (findings: any[], extra = {}) => JSON.stringify({ id: "r-3", findings, ...extra });
+    expect(parseSortRequest(req([{ index: 1, label: "older", reason: "was there", item: "p91" }, { index: 2, label: "caused", reason: "new" }])))
+      .toEqual({ req: { id: "r-3", findings: [{ index: 1, label: "older", reason: "was there", item: "P91" }, { index: 2, label: "caused", reason: "new" }] } });
+    // An older label without an item is refused.
+    expect(parseSortRequest(req([{ index: 1, label: "older", reason: "was there" }]))).toMatchObject({ why: expect.stringContaining("names the PENDING item") });
+    expect(parseSortRequest(req([{ index: 1, label: "maybe", reason: "?" }]))).toMatchObject({ why: expect.stringContaining("caused or older") });
+    expect(parseSortRequest(req([{ index: 1, label: "caused", reason: " " }]))).toMatchObject({ why: expect.stringContaining("reason") });
+    expect(parseSortRequest(req([{ index: 1, label: "caused", reason: "x" }], { caused: 0 }))).toMatchObject({ why: expect.stringContaining("only id and findings") });
+    expect(parseSortRequest(req([{ index: 1, label: "caused", reason: "x", confirmed: true }]))).toMatchObject({ why: expect.stringContaining("only index") });
+  });
+  test("checked against the runner's record: every serious finding once, its head, and each older item open in PENDING.md", () => {
+    const rev = { id: "r-3", change: "pr-5", round: 3, round_kind: "fixes", status: "done", brief: { head: SHA1 } };
+    const req = (findings: any[]) => ({ id: "r-3", findings });
+    const ok = makeSort(rev, 2, req([{ index: 2, label: "older", reason: "b", item: "P92" }, { index: 1, label: "caused", reason: "a" }]), PENDING, "t");
+    expect(ok).toMatchObject({ rec: { head: SHA1, serious: 2, confirm: null, findings: [{ index: 1, label: "caused" }, { index: 2, label: "older", item: "P92", confirmed: false }] } });
+    expect(makeSort(rev, 2, req([{ index: 1, label: "caused", reason: "a" }]), PENDING, "t")).toMatchObject({ why: expect.stringContaining("index 1 to 2") });
+    expect(makeSort(rev, 2, req([{ index: 1, label: "caused", reason: "a" }, { index: 1, label: "caused", reason: "b" }]), PENDING, "t")).toMatchObject({ why: expect.stringContaining("once") });
+    expect(makeSort(rev, 2, req([{ index: 1, label: "caused", reason: "a" }, { index: 3, label: "caused", reason: "b" }]), PENDING, "t")).toMatchObject({ why: expect.stringContaining("once") });
+    // An older label whose item isn't an open item (missing, or closed) is refused, and so is any while PENDING.md can't be read.
+    const two = (item: string) => req([{ index: 1, label: "older", reason: "a", item }, { index: 2, label: "caused", reason: "b" }]);
+    expect(makeSort(rev, 2, two("P99"), PENDING, "t")).toMatchObject({ why: expect.stringContaining("P99 isn't an open item") });
+    expect(makeSort(rev, 2, two("P50"), PENDING, "t")).toMatchObject({ why: expect.stringContaining("P50 isn't an open item") });
+    expect(makeSort(rev, 2, two("P91"), null, "t")).toMatchObject({ why: expect.stringContaining("can't be read") });
+    // The head comes from the runner's record: a review with none can't be sorted.
+    expect(makeSort({ ...rev, brief: {} }, 2, two("P91"), PENDING, "t")).toMatchObject({ why: expect.stringContaining("names no head") });
+    expect(makeSort({ ...rev, status: "running" }, 2, two("P91"), PENDING, "t")).toMatchObject({ why: expect.stringContaining("once it has a result") });
+    expect(openItems(PENDING)).toEqual(new Set(["P91", "P92"]));
+  });
+  test("the outside seat's answer: only a lone CONFIRM for a number confirms it", () => {
+    const f = (problem: string) => ({ problem });
+    expect(confirmedBy([f("CONFIRM 1: was there"), f("REJECT 2: the change widens it")], [1, 2])).toEqual(new Set([1]));
+    expect(confirmedBy([f("CONFIRM 1: a"), f("REJECT 1: b")], [1])).toEqual(new Set());
+    expect(confirmedBy([f("Looks older to me")], [1])).toEqual(new Set());
+    expect(confirmedBy([f("**CONFIRM 2**: yes"), f("CONFIRM 3: not asked")], [2])).toEqual(new Set([2]));
+  });
+});
+
+describe("D: fail closed and monotonic", () => {
+  test("the first sort of a review is final: a later line, even one that would clear, changes nothing", () => {
+    const held = sort({ findings: [older(1, "P91"), caused(2)] });
+    expect(capStateFor(PR, capped(), {}, book(held, sort()), SHA1)).toMatchObject({ state: "waiting" });
+    expect(capStateFor(PR, capped(), {}, book(sort(), held), SHA1)).toEqual({ state: "none", older: 2 });
+  });
+  test("a damaged line for that review holds it; a damaged line naming no review holds every one", () => {
+    expect(capStateFor(PR, capped(), {}, book(sort(), `{"id": "r-3", "format": 2, "findings": [`), SHA1)).toMatchObject({ state: "waiting" });
+    expect(capStateFor(PR, capped(), {}, book(sort(), JSON.stringify({ ...sort(), by: "cain" })), SHA1)).toMatchObject({ state: "waiting" });
+    // A damaged line for another review leaves this one's sort counting.
+    expect(capStateFor(PR, capped(), {}, book(sort(), `{"id": "r-9", "broken`), SHA1)).toEqual({ state: "none", older: 2 });
+    expect(book(sort(), "not json at all")).toBeNull();
+    expect(capStateFor(PR, capped(), {}, book(sort(), "not json at all"), SHA1)).toMatchObject({ state: "waiting" });
+    // A last line cut off mid-write: nothing can be told apart, so none counts.
+    const f = join(tmp(), "cut.jsonl");
+    writeFileSync(f, JSON.stringify(sort()) + "\n" + JSON.stringify(sort({ id: "r-9" })).slice(0, 30));
+    chmodSync(f, 0o640);
+    expect(readSorts(f, OWNER)).toBeNull();
+    expect(sortClears(null, { id: "r-3", key: "pr-5", serious: 2 }, SHA1)).toBeNull();
+  });
+});
+
+describe("A: the sorts file is root's to append, root:cain 0640, a plain file", () => {
+  onLinux("wrong mode, wrong owner or a symlink: no sort counts for any change, and the self-check names it", () => {
+    const good = file([JSON.stringify(sort())]);
+    expect(readSorts(good, OWNER)!.get("r-3")).toEqual(sort());
+    const loose = file([JSON.stringify(sort())], 0o660);
+    expect(readSorts(loose, OWNER)).toBeNull();
+    expect(capStateFor(PR, capped(), {}, readSorts(loose, OWNER), SHA1)).toMatchObject({ state: "waiting" });
+    expect(readSorts(file([JSON.stringify(sort())], 0o644), OWNER)).toBeNull();
+    // A file of another user's (as one Cain's user made would be): refused.
+    expect(readSorts(good, { uid: me + 1, gid: myGid })).toBeNull();
+    expect(readSorts(good, { uid: me, gid: myGid + 1 })).toBeNull();
+    const link = join(tmp(), "link.jsonl");
+    symlinkSync(good, link);
+    expect(readSorts(link, OWNER)).toBeNull();
+    expect(() => appendSort(link, sort(), OWNER)).toThrow("symlink");
+    expect(() => appendSort(loose, sort(), OWNER)).toThrow("mode 0660");
+    // The self-check covers the mode and the symlink too.
+    const rule = (path: string) => [{ ...capFileRules(capPaths({})).find((x) => x.path === "/data/review-sorts.jsonl")!, path, uid: me, gid: myGid }];
+    expect(capFileRules(capPaths({})).find((x) => x.path === "/data/review-sorts.jsonl")).toMatchObject({ uid: 0, gid: 1000, mode: 0o640, optional: true });
+    expect(checkFiles(rule(good))).toBeNull();
+    expect(checkFiles(rule(loose))).toContain("mode 0660");
+    expect(checkFiles(rule(link))).toContain("is a symlink");
+  });
+  onLinux("the runner's append: one line, whole, kept as written", () => {
+    const f = file([]);
+    appendSort(f, sort(), OWNER);
+    appendSort(f, sort({ id: "r-9" }), OWNER);
+    expect(readFileSync(f, "utf8").split("\n")).toEqual([JSON.stringify(sort()), JSON.stringify(sort({ id: "r-9" })), ""]);
+    expect([...readSorts(f, OWNER)!.keys()]).toEqual(["r-3", "r-9"]);
+  });
+  test("lock.sh makes it root:cain 0640 (not his to write), and the contract opens it to him to read only", () => {
     const lock = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/c1/lock.sh"), "utf8");
-    expect(lock).toContain("for f in review-useful.jsonl review-sorts.jsonl review-private-terms.txt session.log; do");
+    expect(lock).toContain('own "$D/review-sorts.jsonl" root:cain 0640');
+    expect(lock).toContain('[ -L "$D/review-sorts.jsonl" ] && rm -f "$D/review-sorts.jsonl"');
+    expect(lock).toContain("for f in review-useful.jsonl review-private-terms.txt session.log; do");
     expect(lock).toMatch(/his="[^"]*review-sorts\.jsonl/);
+    expect(lock).toContain('install -d -m 0700 -o root -g root "$D/review-sorts-pending"');
+    expect(readFileSync(join(import.meta.dir, "../rootfs/opt/cain/c1/contract.ts"), "utf8")).toContain("/^\\/data\\/review-sorts\\.jsonl$/,");
+  });
+  asRoot("a direct write by Cain's user is refused by the file's permissions", () => {
+    const f = file([]);
+    chownSync(f, 0, 1000);
+    chmodSync(f, 0o640);
+    chmodSync(join(f, ".."), 0o755);
+    // As uid 1000 (his user, in group 1000): the shell's append (O_APPEND, as a hand-written line would be) is refused.
+    const r = spawnSync("/bin/sh", ["-c", 'printf "x\\n" >> "$1"', "sh", f], { uid: 1000, gid: 1000, encoding: "utf8" });
+    expect(r.error).toBeUndefined();
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toMatch(/permission denied/i);
+    expect(readFileSync(f, "utf8")).toBe("");
+    // And he can read it.
+    const read = spawnSync("/bin/sh", ["-c", 'cat "$1"', "sh", f], { uid: 1000, gid: 1000, encoding: "utf8" });
+    expect(read.status).toBe(0);
   });
 });
 
-describe("end to end: the runner holds the capped round, Cain's review.sh sort records zero caused, the Ship card goes", () => {
+describe("end to end: review.sh sort leaves a request, the runner checks it, an outside seat confirms, the Ship card goes", () => {
   const PR40 = PRN(40);
-  const runnerRig = (problems: string[]) => {
+  const runnerRig = (problems: string[], confirm: (i: SeatInput) => string[]) => {
     const dir = mkdtempSync(join(tmpdir(), "r013-"));
     const cfg: RunnerConfig = { ...DEFAULTS, queueDir: join(dir, "q"), spendFile: join(dir, "spend.json"), healthFile: join(dir, "health.json"),
       termsFile: join(dir, "terms.txt"), recordQueue: join(dir, "record-queue"), relayFile: join(dir, "relay.queue"),
-      roundsFile: join(dir, "rounds.json"), roundCap: 3, settingsFile: join(dir, "settings.json") };
+      roundsFile: join(dir, "rounds.json"), roundCap: 3, settingsFile: join(dir, "settings.json"),
+      inboxDir: join(dir, "in"), inboxUid: me, sortsFile: join(dir, "sorts.jsonl"), sortsPendingDir: join(dir, "sorts-pending"),
+      pendingFile: join(dir, "PENDING.md"), sortsOwner: OWNER };
+    mkdirSync(cfg.inboxDir!, { recursive: true });
     writeFileSync(cfg.termsFile, "# terms\nAcme Corp\n");
+    writeFileSync(cfg.pendingFile!, PENDING);
+    writeFileSync(cfg.sortsFile!, "");
+    chmodSync(cfg.sortsFile!, 0o640);
+    const asked: { seat: string; input: SeatInput }[] = [];
     const seat = async (): Promise<SeatAnswer> => ({ verdict: "approve_with_changes", findings: problems.map((p) => ({ rank: 1, problem: p, fix: "fix it" })), model: "m", cost_usd: 0.01 });
-    const runner = new Runner(cfg, { seats: { gemini: seat }, now: () => NOW, rand: () => 0.5, log: () => {},
+    const openai = async (input: SeatInput): Promise<SeatAnswer> => {
+      asked.push({ seat: "openai", input });
+      return { verdict: "approve", findings: confirm(input).map((p, i) => ({ rank: i + 1, problem: p, fix: "-" })), model: "codex", cost_usd: 0 };
+    };
+    const claude = async (input: SeatInput): Promise<SeatAnswer> => { asked.push({ seat: "claude", input }); throw new Error("Claude is never the second party"); };
+    const runner = new Runner(cfg, { seats: { gemini: seat, openai, claude }, now: () => NOW, rand: () => 0.5, log: () => {},
       plan: () => ({ fraction: 0.1, at: NOW.toISOString(), reason: "test", tokens_week: 1, files: 1 }) });
     runner.writeSettings();
-    const sorts = join(dir, "sorts.jsonl");
-    const env = { ...process.env, REVIEW_QUEUE: cfg.queueDir, REVIEW_SPEND: cfg.spendFile, REVIEW_ROUNDS: cfg.roundsFile, REVIEW_SETTINGS: cfg.settingsFile,
-      REVIEW_SORTS: sorts, CAIN_HOME: join(dir, "home"), REVIEW_GUARD_LOG: join(dir, "guard.log"), CAIN_TEST_MODE: "1" };
+    const env = { ...process.env, REVIEW_QUEUE: cfg.queueDir, REVIEW_INBOX: cfg.inboxDir, REVIEW_SPEND: cfg.spendFile, REVIEW_ROUNDS: cfg.roundsFile,
+      REVIEW_SETTINGS: cfg.settingsFile, REVIEW_SORTS: cfg.sortsFile, CAIN_HOME: join(dir, "home"), REVIEW_GUARD_LOG: join(dir, "guard.log"), CAIN_TEST_MODE: "1" };
     mkdirSync(join(dir, "home"), { recursive: true });
     const cli = (...a: string[]) => spawnSync("bun", [join(import.meta.dir, "../rootfs/opt/cain/review/cli.ts"), ...a], { encoding: "utf8", env });
     const relays = () => existsSync(cfg.relayFile) ? readFileSync(cfg.relayFile, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l).text as string) : [];
-    return { dir, cfg, runner, sorts, cli, relays, rounds: () => readRounds(cfg.roundsFile!)! };
+    const request = (name: string, findings: any[], id = "e-3") => { const f = join(dir, name); writeFileSync(f, JSON.stringify({ id, findings })); return f; };
+    return { dir, cfg, runner, cli, relays, request, asked, sorts: () => readSorts(cfg.sortsFile!, OWNER), rounds: () => readRounds(cfg.roundsFile!)! };
   };
   const three = async (t: ReturnType<typeof runnerRig>) => {
     for (const id of ["e-1", "e-2", "e-3"]) {
       t.runner.admitAndQueue({ id, topic: "The cap follows the rule", question: "Is this sound?", body: "Count the sort.", needs_facts: false,
-        consequential: false, seats: ["gemini"], pr: PR40, label: "necessary-fix" } as any);
+        consequential: false, seats: ["gemini"], pr: PR40, head: SHA1, label: "necessary-fix" } as any);
       await t.runner.tick();
     }
   };
   const FACTS = { head: SHA1, commits: 1, files: 2, areas: ["Cain's link"], bumps: [{ app: "Cain", version: "0.19.5" }], merged: false };
-  const shipWith = async (rounds: Rounds, sorts: SortRec[] | null) => {
+  const shipWith = async (rounds: Rounds, sorts: SortBook | null, head = SHA1) => {
     const r = rig({ facts: true, holds: keeperHolds({}) });
-    r.github.facts = structuredClone(FACTS) as any;
-    Object.assign((r.link as any).d, { capState: (pr: string) => capStateFor(pr, rounds, {}, sorts) });
-    return r.link.ship({ text: "Older risks no longer hold a change.", item: "none", pr: PR40, head: SHA1 });
+    r.github.facts = structuredClone({ ...FACTS, head }) as any;
+    Object.assign((r.link as any).d, { capState: (pr: string, h?: string) => capStateFor(pr, rounds, {}, sorts, h) });
+    const res = await r.link.ship({ text: "Older risks no longer hold a change.", item: "none", pr: PR40, head });
+    return { res, text: String(r.msg(res.message).content) };
   };
+  const OLDER = [{ index: 1, label: "older", reason: "the token refresh had this window before the change", item: "P91" },
+    { index: 2, label: "older", reason: "the log rotation was there before", item: "P92" }];
 
-  test("sorted to zero caused: the Ship card is posted; sorted to one: held; not sorted: held", async () => {
-    const t = runnerRig(["SERIOUS: an older crash window in the token refresh", "SERIOUS: the old log rotation can drop a line"]);
+  onLinux("A to E together: held until the sort is confirmed, then the card goes for that head only, with its older risks named", async () => {
+    const t = runnerRig(["SERIOUS: an older crash window in the token refresh", "SERIOUS: the old log rotation can drop a line"],
+      () => ["CONFIRM 1: the window is in code the change doesn't touch", "CONFIRM 2: the rotation predates it"]);
     await three(t);
     expect(decisionOf(t.rounds(), "pr-40")).toMatchObject({ id: "pr-40#3", serious: 2 });
-    const held = t.relays().find((l) => l.includes("The review cap is reached for pr-40"))!;
-    expect(held).toContain("Sort them first, with review.sh sort for that review");
-    expect(held).toContain("ask him nothing about rounds, risk or cuts");
+    expect(t.relays().find((l) => l.includes("The review cap is reached for pr-40"))).toContain("confirmed by the outside seat");
+    await expect(shipWith(t.rounds(), t.sorts())).rejects.toThrow("held by the owner's review rule");
 
-    // Not sorted: held, as before.
-    await expect(shipWith(t.rounds(), readSorts(t.sorts))).rejects.toThrow("held by the owner's review rule");
-
-    // Cain's sort, as his user would record it: the reasons file must have one line per serious finding.
-    const reasons = join(t.dir, "reasons.txt");
-    writeFileSync(reasons, "older: the token refresh had this window before the change\n");
-    const bad = t.cli("sort", "e-3", "0", reasons);
+    // A: review.sh sort, run as his user, never writes the sorts file: it leaves a request in the inbox.
+    const bad = t.cli("sort", t.request("bad.json", [OLDER[0]]));
     expect(bad.status).not.toBe(0);
-    expect(bad.stderr).toContain("one line of reason per serious finding");
-    expect(existsSync(t.sorts)).toBe(false);
+    expect(bad.stderr).toContain("index 1 to 2");
+    const ok = t.cli("sort", t.request("req.json", OLDER));
+    expect(ok.status).toBe(0);
+    expect(ok.stdout).toContain("left for the runner");
+    expect(readdirSync(t.cfg.inboxDir!)).toEqual(["e-3.sort"]);
+    expect(readFileSync(t.cfg.sortsFile!, "utf8")).toBe("");
+    expect(t.cli("sort", t.request("req.json", OLDER)).stderr).toContain("already waiting");
 
-    writeFileSync(reasons, "older: the token refresh had this window before the change\nolder: the log rotation was there before\n");
-    // Only the recorded round's sort counts: the second round, sorted to zero, leaves the hold of the third.
-    expect(t.cli("sort", "e-2", "0", reasons).status).toBe(0);
-    await expect(shipWith(t.rounds(), readSorts(t.sorts))).rejects.toThrow("held by the owner's review rule");
+    // The runner takes it: checked, and kept waiting on the outside seat. Held meanwhile (E).
+    t.runner.ingest();
+    expect(readdirSync(t.cfg.inboxDir!)).toEqual([]);
+    expect(readFileSync(t.cfg.sortsFile!, "utf8")).toBe("");
+    expect(t.relays().at(-1)).toContain("go to one outside seat to confirm");
+    await expect(shipWith(t.rounds(), t.sorts())).rejects.toThrow("held by the owner's review rule");
 
-    const one = t.cli("sort", "e-3", "1", reasons);
-    expect(one.status).toBe(0);
-    expect(one.stdout).toContain("pr-40 round 3, 1 of 2 serious findings caused by the change");
-    await expect(shipWith(t.rounds(), readSorts(t.sorts))).rejects.toThrow("held by the owner's review rule");
+    // D: a re-sort while it waits is refused.
+    t.cli("sort", t.request("again.json", [{ ...OLDER[0], label: "caused", item: undefined }, OLDER[1]]));
+    t.runner.ingest();
+    expect(t.relays().at(-1)).toContain("a sort is final");
 
-    const zero = t.cli("sort", "e-3", "0", reasons);
-    expect(zero.status).toBe(0);
-    expect(zero.stdout).toContain("0 of 2 serious findings caused by the change");
-    expect(zero.stdout).toContain("log each older risk as its own item");
-    expect((await shipWith(t.rounds(), readSorts(t.sorts))).status).toBe("posted");
+    // E: one outside seat, OpenAI, never Claude, confirms each older label by R-013's test.
+    await t.runner.tick();
+    expect(t.asked.map((a) => a.seat)).toEqual(["openai"]);
+    expect(t.asked[0].input.brief.question).toContain("R-013");
+    expect(t.asked[0].input.brief.body).toContain("the token refresh had this window before the change");
+    expect(t.asked[0].input.brief.body).toContain("an older crash window in the token refresh");
+    const kept = t.sorts()!.get("e-3") as SortRec;
+    expect(kept).toMatchObject({ head: SHA1, change: "pr-40", round: 3, confirm: { seat: "openai" },
+      findings: [{ index: 1, label: "older", item: "P91", confirmed: true }, { index: 2, label: "older", item: "P92", confirmed: true }] });
+    expect(readFileSync(t.cfg.sortsFile!, "utf8").trim().split("\n")).toHaveLength(1);
 
-    // The seats' results are untouched: the round still says what the seats left.
+    // C: the card goes for the reviewed head, naming that older risks were filed; for another head it's held.
+    const shipped = await shipWith(t.rounds(), t.sorts());
+    expect(shipped.res.status).toBe("posted");
+    expect(shipped.text).toContain(OLDER_FILED);
+    expect(capStateFor(PR40, t.rounds(), {}, t.sorts(), SHA1)).toEqual({ state: "none", older: 2 });
+    await expect(shipWith(t.rounds(), t.sorts(), SHA2)).rejects.toThrow("held by the owner's review rule");
+
+    // D: the first kept sort is final: a new request is refused, and the file keeps one line.
+    t.cli("sort", t.request("third.json", [{ ...OLDER[0], label: "caused", item: undefined }, OLDER[1]]));
+    t.runner.ingest();
+    expect(t.relays().at(-1)).toContain("a sort is final");
+    expect(readFileSync(t.cfg.sortsFile!, "utf8").trim().split("\n")).toHaveLength(1);
+
+    // The seats' results are untouched.
     expect(t.rounds().changes["pr-40"].rounds[2]).toMatchObject({ id: "e-3", serious: 2, state: "answered" });
-    expect(decisionOf(t.rounds(), "pr-40")).toMatchObject({ serious: 2 });
+  });
 
+  onLinux("the card carries the link's line naming the filed older risks", async () => {
+    const r = rig({ facts: true, holds: keeperHolds({}) });
+    r.github.facts = structuredClone(FACTS) as any;
+    const rounds = capped();
+    rounds.changes["pr-40"] = { ...rounds.changes["pr-5"], pr: PR40, decision: { ...rounds.changes["pr-5"].decision!, key: "pr-40", id: "pr-40#3", pr: PR40 } };
+    delete rounds.changes["pr-5"];
+    const b = book(sort({ change: "pr-40" }));
+    Object.assign((r.link as any).d, { capState: (pr: string, h?: string) => capStateFor(pr, rounds, {}, b, h) });
+    const res = await r.link.ship({ text: "Older risks no longer hold a change.", item: "none", pr: PR40, head: SHA1 });
+    expect(res.status).toBe("posted");
+    const lines = String(r.msg(res.message).content).split("\n");
+    expect(lines.find((l) => l.startsWith("From GitHub:"))).toEndWith(OLDER_FILED);
+    // Without a sort that clears it, the line isn't there.
+    const r2 = rig({ facts: true, holds: keeperHolds({}) });
+    r2.github.facts = structuredClone(FACTS) as any;
+    const res2 = await r2.link.ship({ text: "Older risks no longer hold a change.", item: "none", pr: PR40, head: SHA1 });
+    expect(String(r2.msg(res2.message).content)).not.toContain(OLDER_FILED);
+  });
+
+  onLinux("an unconfirmed older label holds: the seat rejects one, and the sort is kept that way, final", async () => {
+    const t = runnerRig(["SERIOUS: an older crash window in the token refresh", "SERIOUS: the old log rotation can drop a line"],
+      () => ["CONFIRM 1: untouched code", "REJECT 2: the change writes more lines through the rotation"]);
+    await three(t);
+    expect(t.cli("sort", t.request("req.json", OLDER)).status).toBe(0);
+    await t.runner.tick();
+    expect(t.sorts()!.get("e-3")).toMatchObject({ findings: [{ confirmed: true }, { confirmed: false }] });
+    expect(t.relays().at(-1)).toContain("1 of 2 older label(s) confirmed by OpenAI");
+    await expect(shipWith(t.rounds(), t.sorts())).rejects.toThrow("held by the owner's review rule");
+  });
+
+  onLinux("an older label whose item isn't open in PENDING.md is refused; a seat that never answers leaves it unconfirmed", async () => {
+    const t = runnerRig(["SERIOUS: an older crash window", "SERIOUS: the old log rotation"], () => { throw new Error("down"); });
+    await three(t);
+    t.cli("sort", t.request("req.json", [OLDER[0], { ...OLDER[1], item: "P77" }]));
+    t.runner.ingest();
+    expect(t.relays().at(-1)).toContain("P77 isn't an open item in PENDING.md");
+    expect(readFileSync(t.cfg.sortsFile!, "utf8")).toBe("");
+    // Refused requests aren't sorts: a corrected one is taken. Then the seat fails every try: unconfirmed, held.
+    t.cli("sort", t.request("req.json", OLDER));
+    t.runner.ingest();
+    for (let i = 0; i < 6; i++) {
+      for (const n of readdirSync(t.cfg.sortsPendingDir!)) {
+        const f = join(t.cfg.sortsPendingDir!, n);
+        const p = JSON.parse(readFileSync(f, "utf8")); delete p.next_at; writeFileSync(f, JSON.stringify(p));
+      }
+      await t.runner.tick();
+    }
+    expect(t.asked.every((a) => a.seat === "openai")).toBe(true);
+    expect(t.sorts()!.get("e-3")).toMatchObject({ confirm: { seat: null }, findings: [{ confirmed: false }, { confirmed: false }] });
+    await expect(shipWith(t.rounds(), t.sorts())).rejects.toThrow("held by the owner's review rule");
+  });
+
+  onLinux("a sort with every finding caused is kept at once, with no seat asked, and holds", async () => {
+    const t = runnerRig(["SERIOUS: a new crash", "SERIOUS: a new leak"], () => []);
+    await three(t);
+    t.cli("sort", t.request("req.json", [{ index: 1, label: "caused", reason: "new code" }, { index: 2, label: "caused", reason: "new code" }]));
+    t.runner.ingest();
+    expect(t.asked).toEqual([]);
+    expect(t.sorts()!.get("e-3")).toMatchObject({ confirm: null });
+    await expect(shipWith(t.rounds(), t.sorts())).rejects.toThrow("held by the owner's review rule");
   });
 });

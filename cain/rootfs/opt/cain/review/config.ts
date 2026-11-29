@@ -47,5 +47,10 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
     settingsFile: capPaths(env).settings,
     guardLog: capPaths(env).guardLog,
     grantsFile: capPaths(env).grants,
+    // Cain 0.19.5, round 2: the sorts file (root's to append), the sorts waiting on their outside
+    // confirmation (root's own folder), and the record keeper's PENDING.md (the record the link reads).
+    sortsFile: capPaths(env).sorts,
+    sortsPendingDir: env.REVIEW_SORTS_PENDING ?? "/data/review-sorts-pending",
+    pendingFile: `${env.RECORD_DIR ?? "/data/record"}/state/PENDING.md`,
   };
 }
