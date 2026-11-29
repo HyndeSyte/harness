@@ -229,6 +229,37 @@ own account, laptop sessions, cloud jobs and Cain. Changing a ruleset or adding 
 deploy key takes admin rights on the repository, which cloud jobs don't have (the Claude
 GitHub app they use has administration read only).
 
+A review of an earlier head (Cain 0.19.6). A Ship card names the head it is for, and its review must
+be of that head, with one exception: the review of the pull request's newest reviewed head R (as the
+review service recorded it against that exact sha) stands for a head H that differs from R by merges of
+`main` and the release bookkeeping they need, and nothing else. The only edits allowed besides merging
+`main` are that bookkeeping: for each App whose version both R and the newest `main` H merged changed
+(two changes to the same App, this one landing second), its version stepped to exactly one step above
+`main`'s, the same kind of step R took (patch, minor or major), on the one `version:` line of
+`<app>/config.yaml` and the one `io.hass.version` label line of `<app>/Dockerfile` (only the version
+token changes), and `<app>/CHANGELOG.md` with R's own section, word for word, moved on top of `main`'s
+newer sections and its heading renamed to the new version. The link checks it with git (`merge.ts`
+`onlyMain`), on the card and again from its own fetch before the landing's push, which then goes only
+from the `main` it judged. It fails closed: only an explicit yes lets the review stand, and any git
+error, timeout, missing commit, shallow copy or answer in an unexpected shape refuses. What it checks
+(round 1 of its own review made each exact):
+- R is an ancestor of H and on H's first-parent line within 50 commits; each commit between is a merge
+  with exactly two parents, its second on `main`, or a one-parent commit, and at least one is a merge.
+- Every three-way merge uses the one base `git merge-base --all` gives; a criss-cross refuses.
+- The exempt paths come from the base, R and that `main` only (never from H): for each App above,
+  exactly `<app>/config.yaml`, `<app>/Dockerfile` and `<app>/CHANGELOG.md`. Any conflict
+  `git merge-tree` reports elsewhere (contents, rename/delete, modify/delete, mode, binary) refuses, on
+  every merge of the chain and on R merged with `main`.
+- Whole tree entries (mode, type, object) are compared: every other path in each merge equals git's own
+  merge of its parents, in each one-parent commit its parent's, and in H git's merge of R with `main`.
+  Each exempt path is a regular 100644 file holding exactly the computed bytes; a mode flip, symlink,
+  gitlink, rename or git's conflict markers there refuses.
+- Every git call runs with attributes from the empty tree and config pinned, so no `.gitattributes`
+  (a `merge=union` driver, say) or config can steer the result.
+Everything else holds for H itself: its checks, `main` an ancestor of it, his tap for it. The card adds
+one line saying the review was of an earlier head and this head only adds main. So after one change
+lands, the others at their last review round are caught up (Build step 10) and can still ship.
+
 A pull request that changes `.github/workflows/tests.yml` changes what its own `pytest`
 and `bun` run, and the Claude GitHub app can write workflow files: read workflow diffs
 before Ship. A Ship card says when a change touches GitHub's workflows.
@@ -269,6 +300,14 @@ before Ship. A Ship card says when a change touches GitHub's workflows.
    keeper tells Cain at once. Cain gets an outside review of the diff through his review
    service (only a service review's line goes on the card, whatever other reviews it
    had), then shows Dane the Ship card.
+10. A Build that catches a reviewed change up with `main` (another change landed first) does
+   exactly this and nothing more, so its last review still stands (Cain 0.19.6): `git merge
+   origin/main`; where `main` stepped the same App's version, step it once more to one step above
+   `main`'s, the same kind of step, on the `version:` line of its `config.yaml` and the
+   `io.hass.version` label of its `Dockerfile`, and resolve its `CHANGELOG.md` by putting the
+   change's own section, word for word, on top of `main`'s new ones with its heading renamed to
+   that version. No other edit, not even a typo. Then refresh the description's round line
+   (step 6: the heading is part of its hash) and wait for the checks.
 
 ## Ship (only after Dane's go)
 

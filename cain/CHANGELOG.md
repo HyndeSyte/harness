@@ -1,12 +1,20 @@
 # Changelog
 
-## 0.19.6
+## 0.19.7
 
 - A fix-only review round is still let through when the earlier findings hold a tool name ending in a date, but only that: a date written as eight digits on its own, or followed by more digits, now blocks the round, and the date has to be a real one (leap days included).
 - A card number written in groups with hyphens or spaces now blocks, in your brief and in the earlier findings.
 - The earlier findings sent with a fix-only round now come only from the seats' answers as the review runner kept them when they arrived; findings from rounds answered before this version aren't sent.
 - A review id can't be used twice: not for another change, not for the same change again, and not while a review with that id is queued.
 - A brief can't name a change key that looks like a pull request's.
+
+## 0.19.6
+
+- Several finished changes can ship one after another again. When one lands, the others fall behind and need the newest version merged in, and that used to need a new outside review, which a change at its last round couldn't get. Now the review of the version before still counts when the new version only takes in the newest main and nothing else, checked by the App with git on the card and again when you tap Ship.
+- That works when two changes are to the same App too: the second to land steps its version once more, above the first's, and keeps its own CHANGELOG notes on top, word for word. Those are the only edits allowed besides taking in main.
+- The Ship card then says in one line that the review was of an earlier version and this one only adds main.
+- The check is strict and fails safe: only the change's newest review counts, a conflict anywhere else, a changed file type, a tangled history or any git error means no, and settings in the repository can't change git's answer.
+- Anything more than that still needs its own review, and the checks must still pass on the new version. Still at most three review rounds per change.
 
 ## 0.19.5
 
