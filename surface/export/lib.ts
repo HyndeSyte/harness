@@ -4,8 +4,8 @@
 
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import {
   APP_ID,
   cutCodePoints,
@@ -806,18 +806,59 @@ export interface Hold {
   renewed?: string;
 }
 
-function readHolds(record: string): Record<string, Hold> {
-  const p = join(record, "state", "holds.json");
-  if (!existsSync(p)) return {};
-  const data = JSON.parse(readFileSync(p, "utf8"));
+// Where the exporter reads the record's files from: the checkout on disk, or (ninth round) the tree of
+// the one commit the revision names, so what is signed is that commit's content whatever happens to
+// the checkout meanwhile. Paths are relative to the record, with forward slashes ("state/PENDING.md").
+export interface RecordSource {
+  read(rel: string): string | undefined;
+}
+export function diskSource(record: string): RecordSource {
+  return {
+    read(rel) {
+      const p = join(record, ...rel.split("/"));
+      return existsSync(p) ? readFileSync(p, "utf8") : undefined;
+    },
+  };
+}
+// Every file under state/ in the commit's tree, read once (git ls-tree, then git cat-file --batch),
+// kept in memory: a later change to the checkout, its index or its branch changes nothing read.
+export function treeSource(record: string, commit: string): RecordSource {
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) throw new Error("treeSource: not a commit hash");
+  const opts = { stdio: ["pipe", "pipe", "ignore"] as ("pipe" | "ignore")[], timeout: 30_000, maxBuffer: 256 * 1024 * 1024 };
+  const listing = execFileSync("git", ["-C", record, "ls-tree", "-r", "-z", "--full-tree", commit, "--", "state"], { ...opts, encoding: "utf8" });
+  const blobs: { path: string; hash: string }[] = [];
+  for (const entry of listing.split("\0")) {
+    const m = /^\d+ blob ([0-9a-f]+)\t(.+)$/s.exec(entry);
+    if (m) blobs.push({ hash: m[1], path: m[2] });
+  }
+  const files = new Map<string, string>();
+  if (blobs.length) {
+    const out = execFileSync("git", ["-C", record, "cat-file", "--batch"], { ...opts, input: blobs.map((b) => b.hash).join("\n") + "\n" });
+    let at = 0;
+    for (const b of blobs) {
+      const nl = out.indexOf(10, at);
+      const head = out.subarray(at, nl).toString("utf8").split(" ");
+      if (head[0] !== b.hash || head[1] !== "blob") throw new Error("treeSource: git cat-file gave another object");
+      const size = Number(head[2]);
+      files.set(b.path, out.subarray(nl + 1, nl + 1 + size).toString("utf8"));
+      at = nl + 1 + size + 1;
+    }
+  }
+  return { read: (rel) => files.get(rel) };
+}
+
+function readHolds(source: RecordSource): Record<string, Hold> {
+  const text = source.read("state/holds.json");
+  if (text === undefined) return {};
+  const data = JSON.parse(text);
   return data && typeof data === "object" ? data : {};
 }
 
-function noteTimes(record: string, id: string): string[] {
-  const p = join(record, "state", "notes", `${id}.md`);
-  if (!existsSync(p)) return [];
+function noteTimes(source: RecordSource, id: string): string[] {
+  const text = source.read(`state/notes/${id}.md`);
+  if (text === undefined) return [];
   const times: string[] = [];
-  for (const t of tables(readFileSync(p, "utf8")))
+  for (const t of tables(text))
     for (const r of t.rows) if (r.cells["when"]) times.push(r.cells["when"].trim());
   return times;
 }
@@ -942,6 +983,35 @@ function freeTextProblem(v: unknown, policy: Policy, max?: number): string | nul
   }
   if (again.text !== v) return "a string that did not pass the sanitise pipeline";
   if (again.unknown.length) return "an unknown lower-case or uncased word (not in the word list)";
+  // Ninth round: the signer's own checks, beside the round trip. A capitalised word passes only on a
+  // list (capitalProblem), and the row gates run again on the text itself: a bare digit run, an
+  // amount, an account shape, a stem or a private term is refused whatever made the string.
+  if (capitalProblem(v, policy)) return "a capitalised word on no word list (not an allowed word, a date's month or day, or a name replacement)";
+  if (isExcluded(policy, v)) return "a number, an amount, an account shape, a stem or a private term";
+  return null;
+}
+
+// The words the name replacement writes, in any case: "you", "your", "someone", "someone's".
+const REPLACEMENT_WORDS = new Set(["you", "your", "someone", "someone's"]);
+
+// Ninth round: every capitalised token in a signed text is checked on its own, not only through the
+// sanitise round trip. One passes only when its lower-case form is on a word list (the allow words:
+// the bundled common words, I and OK, a.m. and p.m., and the config's allow_words), or it is a month
+// or weekday the gate keeps as a date (next to a number, no name signal), or it is a word the name
+// replacement writes. Anything else (an unknown word, a name word like "Will" or "May" with no date,
+// an initial) is refused. Returns the problem, or null.
+export function capitalProblem(text: string, policy: Pick<Policy, "allowWords">): string | null {
+  // The months and weekdays the gate would replace here (its neighbour rule: a name signal beside one).
+  const gatedWords = new Set(properNounGate(text, policy.allowWords).words);
+  for (const t of gateTokens(text)) {
+    if (!t.capital) continue;
+    if (knownIn(t, policy.allowWords)) continue;
+    if (t.forms.some((f) => REPLACEMENT_WORDS.has(f))) continue;
+    const base = t.forms[t.forms.length - 1];
+    if (!t.possessive && !t.initials && CALENDAR_WORDS.includes(base) && nextToNumber(text, t.at, t.text.length) && !gatedWords.has(t.text))
+      continue;
+    return "a capitalised word on no word list";
+  }
   return null;
 }
 
@@ -1217,10 +1287,13 @@ export function buildSnapshot(
   policy: Policy,
   now = new Date(),
   revision: { seq: number; commit: string } | null = null,
+  // Ninth round: a signed revision's files come from that commit's tree (main passes treeSource).
+  source: RecordSource = diskSource(record),
 ): Built {
   const path = join(record, "state", "PENDING.md");
-  const pending = readFileSync(path, "utf8");
-  const holds = readHolds(record);
+  const pending = source.read("state/PENDING.md");
+  if (pending === undefined) throw new Error("the record has no state/PENDING.md");
+  const holds = readHolds(source);
   const threads: ExportThread[] = [];
   const warnings: string[] = [];
   const leftovers: LeftoverAt[] = [];
@@ -1232,7 +1305,7 @@ export function buildSnapshot(
   for (const r of openTable(pending).rows) {
     const row = toOpenRow(r);
     const okId = ID_RE.test(row.id);
-    const out = threadOf(row, okId ? holds[row.id] : undefined, okId ? noteTimes(record, row.id) : [], policy);
+    const out = threadOf(row, okId ? holds[row.id] : undefined, okId ? noteTimes(source, row.id) : [], policy);
     const where = `${path}:${row.line}`;
     if (out.kind === "thread") {
       threads.push(out.thread);
@@ -1377,9 +1450,107 @@ export const READ_PATHS: readonly (readonly [string, string])[] = [
 // the upstream could be rewritten or counted again), and no path the exporter reads differs from that
 // commit (READ_PATHS). Then {seq: the commit's count of ancestors, itself included, which only grows
 // along a branch; commit: its hash}. Else null, with the reason (--put then refuses).
-export function recordRevision(record: string): { revision: { seq: number; commit: string } | null; why?: string } {
-  const git = (...args: string[]) =>
-    execFileSync("git", ["-C", record, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 }).trim();
+// Ninth round: the commit is resolved once (rev-parse HEAD), and everything else is derived from that
+// hash: its sequence (rev-list --count <commit>) and, in main, the files read (treeSource). Every input
+// that shapes the signed output must be committed too, not state/ alone: the exporter's own code and
+// word lists (surface/export and surface/shared, in the exporter's git work tree), and the config and
+// private terms files given (each in a git work tree, with no change there not committed); a policy
+// given in the environment (SURFACE_OWNER_NAMES, SURFACE_NAMES, SURFACE_EXCLUDE_STEMS) is committed
+// nowhere, so it means no revision. Then the same revision always comes with the same policy, and an
+// upload at a revision the store holds with other bytes is a change of policy (the store refuses it).
+export interface ExportInputs {
+  config?: string;
+  terms?: string;
+  env?: Record<string, string | undefined>;
+}
+export const POLICY_ENV = ["SURFACE_OWNER_NAMES", "SURFACE_NAMES", "SURFACE_EXCLUDE_STEMS"] as const;
+// The exporter's own folders, whose committed state shapes the output: the code, the word lists, the
+// name lists, the canonical form.
+export const EXPORTER_DIRS: readonly string[] = [import.meta.dir, join(import.meta.dir, "..", "shared")];
+// What in them never shapes the output: the tests and their fixtures.
+export const EXPORTER_SKIP: readonly string[] = ["**/*.test.ts", "fixtures/**"];
+
+const gitOut = (cwd: string, args: string[], timeout = 10_000) =>
+  execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout }).trim();
+
+// Whether a file or folder has changes not committed in its git work tree (untracked and ignored files
+// included). A path in no work tree, or git failing, is a problem too: its state can't be tied to a commit.
+export function uncommitted(path: string, name: string, exclude: readonly string[] = []): string | null {
+  let dir: string;
+  try {
+    dir = statSync(path).isDirectory() ? path : dirname(path);
+  } catch {
+    return `${name} can't be read`;
+  }
+  try {
+    if (gitOut(dir, ["rev-parse", "--is-inside-work-tree"]) !== "true") return `${name} is not in a git work tree, so its state can't be tied to a commit`;
+  } catch {
+    return `${name} is not in a git work tree, so its state can't be tied to a commit`;
+  }
+  try {
+    const at = resolvePath(path);
+    const skip = exclude.map((g) => `:(exclude,glob)${at}/${g}`);
+    if (gitOut(dir, ["status", "--porcelain", "--untracked-files=all", "--ignored", "--", at, ...skip]) !== "")
+      return `${name} has changes not committed`;
+  } catch {
+    return `git could not read the state of ${name}`;
+  }
+  return null;
+}
+
+// The inputs besides state/: a reason there is no revision, or null.
+export function inputsProblem(inputs: ExportInputs, dirs: readonly string[] = EXPORTER_DIRS): string | null {
+  for (const d of dirs) {
+    const p = uncommitted(d, `the exporter's code (${basename(dirname(d))}/${basename(d)})`, EXPORTER_SKIP);
+    if (p) return p;
+  }
+  for (const k of POLICY_ENV)
+    if ((inputs.env?.[k] ?? "").trim()) return `${k} in the environment shapes the snapshot and is committed nowhere`;
+  if (inputs.config) {
+    const p = uncommitted(inputs.config, "the config file");
+    if (p) return p;
+  }
+  if (inputs.terms) {
+    const p = uncommitted(inputs.terms, "the private terms file");
+    if (p) return p;
+  }
+  return null;
+}
+
+// Ninth round: the record's upstream is fetched before the revision is read, so a checkout behind its
+// upstream (another machine pushed since) is seen as not at the tip. Returns null when fetched (or when
+// the record has no upstream to fetch: then there is no revision anyway), else the reason.
+export function fetchUpstream(record: string): string | null {
+  try {
+    if (realpathSync(gitOut(record, ["rev-parse", "--show-toplevel"])) !== realpathSync(record)) return null;
+    gitOut(record, ["rev-parse", "--verify", "--quiet", "@{upstream}"]);
+  } catch {
+    return null;
+  }
+  try {
+    execFileSync("git", ["-C", record, "fetch", "--quiet", "--no-tags"], {
+      stdio: ["ignore", "ignore", "ignore"],
+      timeout: 60_000,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    });
+  } catch {
+    return "the record's upstream could not be fetched, so whether this checkout is at its tip is unknown";
+  }
+  return null;
+}
+
+// Whether `older` is an ancestor of (or the same as) `newer` in the record's history.
+export function isAncestor(record: string, older: string, newer: string): boolean {
+  try {
+    execFileSync("git", ["-C", record, "merge-base", "--is-ancestor", older, newer], { stdio: "ignore", timeout: 10_000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function recordRevision(record: string, inputs?: ExportInputs): { revision: { seq: number; commit: string } | null; why?: string } {
+  const git = (...args: string[]) => gitOut(record, args);
   let top: string;
   try {
     top = git("rev-parse", "--show-toplevel");
@@ -1400,7 +1571,10 @@ export function recordRevision(record: string): { revision: { seq: number; commi
     for (const [path, name] of READ_PATHS)
       if (git("status", "--porcelain", "--untracked-files=all", "--ignored", "--", path) !== "")
         return { revision: null, why: `${name} has changes not committed` };
-    const seq = Number(git("rev-list", "--count", "HEAD"));
+    const other = inputsProblem(inputs ?? {});
+    if (other) return { revision: null, why: other };
+    // Derived from the one resolved hash, never from HEAD again.
+    const seq = Number(git("rev-list", "--count", commit));
     const r = { seq, commit };
     return isRevision(r) ? { revision: r } : { revision: null, why: "git gave no usable revision" };
   } catch {
