@@ -4,10 +4,11 @@
 // Read 2026-11-08 (learn.chatgpt.com/docs/auth): device code sign-in is in beta and
 // must first be turned on in ChatGPT's security settings; without it Codex falls
 // back to a browser login that can't finish on a headless box. Codes last 15 minutes.
-import { mkdirSync, writeFileSync, existsSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { classifyCodex, codexAuthAt, codexStanding, type CodexStanding, type CodexStatus, type SeatHealthEntry } from "./seats/openai.ts";
 
-export type LoginPhase = "idle" | "starting" | "waiting" | "signed_in" | "failed" | "needs_setting";
+export type LoginPhase = "idle" | "starting" | "waiting" | "signed_in" | "expired" | "failed" | "needs_setting";
 export type LoginState = { phase: LoginPhase; url?: string; code?: string; until?: string; message?: string };
 
 export type Proc = { output: (cb: (chunk: string) => void) => void; exited: Promise<number>; kill: () => void };
@@ -35,17 +36,101 @@ export const bunSpawn: Spawn = (cmd, env) => {
   return { output: (cb) => listeners.push(cb), exited: p.exited, kill: () => { try { p.kill(); } catch { /* gone */ } } };
 };
 
+export type StatusCheck = { at: number; authAt: number | null; result: CodexStatus };
+const CHECK_EVERY_MS = 60_000;
+
 export class CodexLogin {
   private st: LoginState = { phase: "idle" };
   private proc?: Proc;
   private timer?: ReturnType<typeof setTimeout>;
-  constructor(private o: { bin?: string; home: string; spawn?: Spawn; now?: () => Date; limitMs?: number; signedIn?: () => boolean }) {}
+  private check?: StatusCheck;
+  private checking = false;
+  constructor(private o: { bin?: string; home: string; spawn?: Spawn; now?: () => Date; limitMs?: number; signedIn?: () => boolean;
+    health?: () => SeatHealthEntry; statusTimeoutMs?: number }) {
+    this.recover();
+  }
 
-  signedIn(): boolean { return this.o.signedIn?.() ?? existsSync(join(this.o.home, "auth.json")); }
+  private auth() { return join(this.o.home, "auth.json"); }
+  private backup() { return join(this.o.home, "auth.json.before-signin"); }
+  private ms() { return (this.o.now ?? (() => new Date()))().getTime(); }
+  private env() { return { PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin", CODEX_HOME: this.o.home, HOME: this.o.home, LANG: "C.UTF-8", NO_COLOR: "1" }; }
+
+  // The file is there (the raw fact; signedIn is its test hook).
+  signedIn(): boolean { return this.o.signedIn?.() ?? existsSync(this.auth()); }
+
+  // Whether the sign-in works: the file, the seat's latest health and Codex's own status check.
+  // refresh starts a status check in the background, at most one a minute; without it only a
+  // check already made counts (the runner's availability check never spawns one).
+  standing(refresh = false): CodexStanding {
+    const present = this.signedIn();
+    if (refresh && present) this.refresh();
+    const authAt = codexAuthAt(this.o.home);
+    const status = this.check && this.check.authAt === authAt ? this.check.result : "unknown";
+    let health: SeatHealthEntry;
+    try { health = this.o.health?.(); } catch { health = undefined; }
+    return codexStanding({ present, authAt, health, status });
+  }
+
+  private refresh() {
+    const now = this.ms();
+    if (this.checking || this.proc || (this.check && now - this.check.at < CHECK_EVERY_MS)) return;
+    this.checking = true;
+    const authAt = codexAuthAt(this.o.home);
+    let out = "", finished = false;
+    const done = (result: CodexStatus) => {
+      if (finished) return;
+      finished = true; clearTimeout(t); this.checking = false;
+      this.check = { at: now, authAt, result };
+    };
+    let p: Proc;
+    try { p = (this.o.spawn ?? bunSpawn)([this.o.bin ?? "codex", "login", "status"], this.env()); }
+    catch { this.checking = false; this.check = { at: now, authAt, result: "unknown" }; return; }
+    const t = setTimeout(() => { done("unknown"); p.kill(); }, this.o.statusTimeoutMs ?? 5_000);
+    p.output((c) => { out = (out + c).slice(-4_000); });
+    p.exited.then((code) => {
+      const text = out.replace(ANSI, "");
+      if (code === 0 && !/not logged in/i.test(text)) done("ok");
+      else done(classifyCodex(text) === "auth" ? "auth" : "unknown");
+    }, () => done("unknown"));
+  }
 
   state(): LoginState {
-    if (this.st.phase === "idle" && this.signedIn()) return { phase: "signed_in" };
+    if (this.st.phase === "idle" || this.st.phase === "signed_in") {
+      const s = this.standing(true);
+      if (s.signedIn) return this.st.message ? { phase: "signed_in", message: this.st.message } : { phase: "signed_in" };
+      if (s.expired) return { phase: "expired", message: "Your ChatGPT sign-in has expired. Get a new code." };
+      return { phase: "idle" };
+    }
     return { ...this.st };
+  }
+
+  // A copy of the working auth.json is kept until the new sign-in succeeds, and put back when it
+  // fails, times out or is refused, with its old time, so its standing is what it was.
+  private keep() {
+    try {
+      if (!existsSync(this.auth())) { rmSync(this.backup(), { force: true }); return; }
+      copyFileSync(this.auth(), this.backup()); chmodSync(this.backup(), 0o600);
+    } catch { /* none to keep */ }
+  }
+  private restore(): boolean {
+    const b = this.backup();
+    if (!existsSync(b)) return false;
+    try {
+      const old = statSync(b);
+      const same = existsSync(this.auth()) && readFileSync(this.auth()).equals(readFileSync(b));
+      if (!same) { renameSync(b, this.auth()); utimesSync(this.auth(), old.atime, old.mtime); }
+      else rmSync(b, { force: true });
+      return true;
+    } catch { return false; }
+  }
+  // After a restart in the middle of a sign-in: a kept copy with no auth.json goes back; a kept copy
+  // beside an auth.json is dropped (Codex writes auth.json only when a sign-in succeeds).
+  private recover() {
+    try {
+      if (!existsSync(this.backup())) return;
+      if (existsSync(this.auth())) rmSync(this.backup(), { force: true });
+      else this.restore();
+    } catch { /* leave it */ }
   }
 
   start(): LoginState {
@@ -53,13 +138,15 @@ export class CodexLogin {
     mkdirSync(this.o.home, { recursive: true, mode: 0o700 });
     // Credentials in a file under /data (Home Assistant's backups keep it), never a keyring.
     writeFileSync(join(this.o.home, "config.toml"), 'cli_auth_credentials_store = "file"\n', { mode: 0o600 });
-    const env = { PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin", CODEX_HOME: this.o.home, HOME: this.o.home, LANG: "C.UTF-8", NO_COLOR: "1" };
-    const now = (this.o.now ?? (() => new Date()))();
+    const before = readOrNull(this.auth());
+    this.keep();
+    const now = new Date(this.ms());
     const limit = this.o.limitMs ?? 15 * 60_000;
     this.st = { phase: "starting", until: new Date(now.getTime() + limit).toISOString() };
     let seen = "";
-    const p = (this.o.spawn ?? bunSpawn)([this.o.bin ?? "codex", "login", "--device-auth"], env);
+    const p = (this.o.spawn ?? bunSpawn)([this.o.bin ?? "codex", "login", "--device-auth"], this.env());
     this.proc = p;
+    const kept = " Nothing was changed: your earlier sign-in, if any, is as it was.";
     p.output((chunk) => {
       seen = (seen + chunk).slice(-8_000);
       const d = parseDeviceOutput(seen);
@@ -69,18 +156,37 @@ export class CodexLogin {
         p.kill();
       }
     });
-    this.timer = setTimeout(() => { if (this.proc === p) { p.kill(); this.st = { phase: "failed", message: "The code ran out after 15 minutes. Tap Start for a new one." }; } }, limit);
+    this.timer = setTimeout(() => {
+      if (this.proc === p) { p.kill(); this.restore(); this.st = { phase: "failed", message: "The code ran out after 15 minutes. Tap Start for a new one." + kept }; }
+    }, limit);
     p.exited.then((code) => {
       clearTimeout(this.timer);
       if (this.proc !== p) return;
       this.proc = undefined;
+      const after = readOrNull(this.auth());
+      const fresh = code === 0 && this.signedIn() && after !== null && (before === null || !after.equals(before));
+      if (fresh && this.st.phase !== "needs_setting" && this.st.phase !== "failed") {
+        rmSync(this.backup(), { force: true });
+        this.check = undefined;
+        this.st = { phase: "signed_in", message: "Signed in. Cain's OpenAI reviews use your ChatGPT plan now." };
+        return;
+      }
+      this.restore();
       if (this.st.phase === "needs_setting" || this.st.phase === "failed") return;
-      this.st = code === 0 && this.signedIn() ? { phase: "signed_in", message: "Signed in. Cain's OpenAI reviews use your ChatGPT plan now." }
-        : { phase: "failed", message: "The sign-in didn't finish. Tap Start for a new code." };
+      this.st = { phase: "failed", message: "The sign-in didn't finish. Tap Start for a new code." + kept };
     });
     return this.state();
   }
 }
+
+// The openai seat's availability for the runner: off, with the sign-in fix, while the sign-in is
+// missing or expired. It never starts a status check of its own.
+export function openaiUnavailable(login: CodexLogin): { kind: "unconfigured"; detail: string } | null {
+  const s = login.standing(false);
+  return s.signedIn ? null : { kind: "unconfigured", detail: s.expired ? "Codex's ChatGPT sign-in has expired or was revoked: it needs signing in again" : s.detail };
+}
+
+function readOrNull(path: string): Buffer | null { try { return readFileSync(path); } catch { return null; } }
 
 export const PAGE = `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -89,11 +195,11 @@ export const PAGE = `<!doctype html>
   body { margin: 0; padding: 18px; background: #111; color: #eee; font: 16px system-ui, sans-serif; max-width: 34em; }
   h1 { font-size: 1.25em; } .code { font: 700 2em ui-monospace, monospace; letter-spacing: .08em; margin: .4em 0; }
   a.btn, button { display: inline-block; padding: 12px 18px; border: 0; border-radius: 8px; background: #10a37f; color: #fff; font-weight: 600; font-size: 1em; text-decoration: none; }
-  .muted { color: #aaa; }
+  .muted { color: #aaa; } button.small { padding: 8px 14px; font-size: .9em; font-weight: 500; background: #333; }
 </style></head>
 <body>
 <h1>ChatGPT sign-in for Cain's reviews</h1>
-<p class="muted">Cain's OpenAI reviewer runs on your ChatGPT plan. Sign in once; it stays signed in.</p>
+<p class="muted">Cain's OpenAI reviewer runs on your ChatGPT plan. Sign in once; it stays signed in until ChatGPT ends it.</p>
 <div id="box"><p>Checking…</p></div>
 <script>
   const box = document.getElementById("box");
@@ -107,11 +213,13 @@ export const PAGE = `<!doctype html>
         + '<p>2. <a class="btn" target="_blank" rel="noopener" href="' + esc(s.url) + '">Open ChatGPT sign-in</a></p>'
         + '<p class="muted">Sign in, enter the code, and come back. This page updates by itself.</p>';
     } else if (s.phase === "signed_in") {
-      box.innerHTML = '<p>Signed in. Nothing else to do.</p>';
+      box.innerHTML = '<p>Signed in. Nothing else to do.</p>'
+        + '<p class="muted">Reviews say you are signed out, or you want a fresh code?</p><button class="small" id="again">Sign in again</button>';
+      document.getElementById("again").onclick = start;
     } else if (s.phase === "starting") {
       box.innerHTML = '<p>Getting a code…</p>';
     } else {
-      box.innerHTML = (s.message ? '<p>' + esc(s.message) + '</p>' : '<p>Not signed in.</p>') + '<button id="go">Start sign-in</button>';
+      box.innerHTML = (s.message ? '<p>' + esc(s.message) + '</p>' : '<p>Not signed in.</p>') + '<button id="go">' + (s.phase === "expired" ? "Get a new code" : "Start sign-in") + '</button>';
       document.getElementById("go").onclick = start;
     }
   }

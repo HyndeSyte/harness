@@ -6,7 +6,7 @@
 // config (web_search = "live" for current facts); auth in $CODEX_HOME/auth.json.
 // It runs in an empty folder with nothing of Cain's in its environment: no keys,
 // no record, no home.
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ANSWER_SCHEMA, SeatError, prompt, validateAnswer } from "../core.ts";
@@ -29,6 +29,30 @@ export type CodexOptions = { bin?: string; home: string; model?: string; exec?: 
 
 export function codexSignedIn(home: string): boolean {
   return existsSync(join(home, "auth.json"));
+}
+
+// When auth.json was last written (a new sign-in writes it), or null when there is none.
+export function codexAuthAt(home: string): number | null {
+  try { return statSync(join(home, "auth.json")).mtimeMs; } catch { return null; }
+}
+
+// Whether the ChatGPT sign-in works, not only whether its file is there (Cain 0.19.5). auth.json
+// stays in place after OpenAI revokes the refresh token, so a file alone read as signed in while
+// every review failed. Signed out: no file. Expired: the seat's last health is an auth failure
+// newer than the file (a new sign-in rewrites the file, so it counts again until the next run
+// says otherwise), or Codex's own status check said so for this very file. "unknown" from the
+// status check (it timed out or said something else) changes nothing.
+export type CodexStatus = "ok" | "auth" | "unknown";
+export type SeatHealthEntry = { ok: boolean; at: string; kind?: string } | undefined;
+export type CodexStanding = { signedIn: boolean; expired: boolean; detail: string };
+export const EXPIRED_DETAIL = "the ChatGPT sign-in has expired or was revoked";
+export function codexStanding(o: { present: boolean; authAt: number | null; health?: SeatHealthEntry; status?: CodexStatus }): CodexStanding {
+  if (!o.present) return { signedIn: false, expired: false, detail: "Codex isn't signed in to ChatGPT yet" };
+  const h = o.health;
+  const failedAt = h && !h.ok && (h.kind === "auth" || h.kind === "unconfigured") ? Date.parse(h.at) : NaN;
+  if (o.status === "auth" || (!Number.isNaN(failedAt) && failedAt >= (o.authAt ?? 0)))
+    return { signedIn: false, expired: true, detail: EXPIRED_DETAIL };
+  return { signedIn: true, expired: false, detail: "" };
 }
 
 // What went wrong, from Codex's own words.

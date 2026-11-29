@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.19.5
+
+- The ChatGPT sign-in page no longer says you are signed in when ChatGPT has ended the sign-in. If the last OpenAI review or check failed on its sign-in, the page says "Your ChatGPT sign-in has expired. Get a new code." with a button that gets one.
+- When it does say "Signed in", there is now a smaller "Sign in again" button under it, so you can always get a fresh code.
+- Signing in again keeps your current sign-in until the new one works. If the new one fails or its code runs out, the old one is put back as it was.
+- An expired sign-in now turns the OpenAI reviewer off with the fix ("sign in to ChatGPT again"), instead of leaving it on and failing every review. After you sign in again it comes back on, and the next review or nightly check clears the signed-out notice.
+
 ## 0.19.4
 
 - Your Ship tap installs Cain again. Cain's own updates now install the way every other App's do: through Home Assistant's update, with a backup taken first. The keeper no longer takes part in them, because its backup of Cain restarted him in the middle and cancelled the install every time. What this gives up: the keeper rolling back a bad Cain update by itself. The backup before every install stays, and it can be restored.

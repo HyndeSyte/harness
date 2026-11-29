@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -13,7 +13,7 @@ import { geminiSeat } from "../rootfs/opt/cain/review/seats/gemini.ts";
 import { perplexitySeat } from "../rootfs/opt/cain/review/seats/perplexity.ts";
 import { claudeSeat } from "../rootfs/opt/cain/review/seats/claude.ts";
 import { codexSeat, classifyCodex, type Exec } from "../rootfs/opt/cain/review/seats/openai.ts";
-import { CodexLogin, handle, parseDeviceOutput, type Proc } from "../rootfs/opt/cain/review/signin.ts";
+import { CodexLogin, PAGE, handle, openaiUnavailable, parseDeviceOutput, type Proc } from "../rootfs/opt/cain/review/signin.ts";
 import { plan } from "../rootfs/opt/cain/record/core.ts";
 
 const TERMS = "# Cain's private terms\nAcme Corp\nPat\ndiabetes\nre:\\bproject\\s+nightjar\\b\n";
@@ -845,6 +845,172 @@ describe("ChatGPT sign-in page", () => {
     f.emit("Starting local login server on http://localhost:1455.\n");
     expect(login.state()).toMatchObject({ phase: "needs_setting" });
     expect(login.state().message).toContain("Settings, Security");
+  });
+});
+
+describe("ChatGPT sign-in standing (Cain 0.19.5)", () => {
+  function fakeProc() {
+    let emit: (c: string) => void = () => {}, done: (n: number) => void = () => {};
+    const p: Proc = { output: (cb) => { emit = cb; }, exited: new Promise((r) => { done = r; }), kill: () => done(143) };
+    return { p, emit: (c: string) => emit(c), done: (n: number) => done(n) };
+  }
+  const T0 = new Date("2026-11-08T15:00:00Z");
+  function home(authAt = T0) {
+    const h = mkdtempSync(join(tmpdir(), "codex-standing-"));
+    writeFileSync(join(h, "auth.json"), '{"tokens":"old"}');
+    utimesSync(join(h, "auth.json"), authAt, authAt);
+    return h;
+  }
+  const revoked = { ok: false, at: "2026-11-09T03:00:00Z", kind: "auth", detail: "Codex: refresh token was revoked" };
+  // Status checks answer "logged in" at once unless a test says otherwise.
+  function statusSpawn(answer: () => Proc | null = () => null) {
+    const calls: string[][] = [];
+    const spawn = (c: string[]) => {
+      calls.push(c);
+      const a = answer(); if (a) return a;
+      const f = fakeProc(); queueMicrotask(() => { f.emit("Logged in using ChatGPT\n"); f.done(0); }); return f.p;
+    };
+    return { spawn, statusCalls: () => calls.filter((c) => c[1] === "login" && c[2] === "status").length, calls };
+  }
+
+  test("a revoked auth.json still on disk: not signed in, with the button, and the seat is off with the fix", async () => {
+    const h = home();
+    const sp = statusSpawn();
+    const login = new CodexLogin({ home: h, spawn: sp.spawn, now: () => T0, health: () => revoked });
+    const st = await (await handle(new Request("http://x/codex/state"), login)).json();
+    expect(st).toEqual({ phase: "expired", message: "Your ChatGPT sign-in has expired. Get a new code." });
+    expect(PAGE).toContain('s.phase === "expired" ? "Get a new code"');
+    expect(PAGE).toContain('<button id="go">');
+    const off = openaiUnavailable(login)!;
+    expect(off.kind).toBe("unconfigured");
+    expect(off.detail).toContain("signing in again");
+    // The runner reads it as unconfigured, with the sign-in fix line.
+    const t = rig({ openai: async () => answer() });
+    t.unavailable.openai = off;
+    const health = await t.runner.selftest();
+    expect(health.openai).toMatchObject({ ok: false, kind: "unconfigured" });
+    expect(health.openai!.fix).toContain("sign in to ChatGPT again");
+  });
+
+  test("Codex's own status check saying signed out counts too", async () => {
+    const h = home();
+    const sp = statusSpawn(() => { const f = fakeProc(); queueMicrotask(() => { f.emit("Not logged in\n"); f.done(1); }); return f.p; });
+    const login = new CodexLogin({ home: h, spawn: sp.spawn, now: () => T0 });
+    expect(login.state().phase).toBe("signed_in");          // no answer yet: the file and health decide
+    await Bun.sleep(5);
+    expect(login.state().phase).toBe("expired");
+    expect(openaiUnavailable(login)).toMatchObject({ kind: "unconfigured" });
+  });
+
+  test("a working sign-in: signed in, with Sign in again; the seat is on", async () => {
+    const h = home();
+    const sp = statusSpawn();
+    // An auth failure older than the file (the sign-in after it) doesn't count.
+    const login = new CodexLogin({ home: h, spawn: sp.spawn, now: () => T0, health: () => ({ ok: false, at: "2026-11-01T03:00:00Z", kind: "auth" }) });
+    expect(login.state()).toEqual({ phase: "signed_in" });
+    await Bun.sleep(5);
+    expect(login.state()).toEqual({ phase: "signed_in" });
+    expect(openaiUnavailable(login)).toBeNull();
+    expect(PAGE).toContain('<p>Signed in. Nothing else to do.</p>');
+    expect(PAGE).toContain('id="again">Sign in again</button>');
+    expect(PAGE).toContain('document.getElementById("again").onclick = start');
+    // No file at all: signed out, not expired.
+    rmSync(join(h, "auth.json"));
+    expect(login.state()).toEqual({ phase: "idle" });
+    expect(openaiUnavailable(login)!.detail).toBe("Codex isn't signed in to ChatGPT yet");
+  });
+
+  test("signing in again while signed in: the old auth.json stays until the new one lands, then the seat clears", async () => {
+    const h = home();
+    let health: any = revoked;
+    const f = fakeProc();
+    const sp = statusSpawn(() => null);
+    let clock = T0;
+    const login = new CodexLogin({ home: h, now: () => clock, health: () => health,
+      spawn: (c, e) => (c[2] === "--device-auth" ? f.p : sp.spawn(c)) });
+    expect(login.state().phase).toBe("expired");
+    login.start();
+    expect(readFileSync(join(h, "auth.json"), "utf8")).toBe('{"tokens":"old"}');   // not deleted
+    f.emit("https://auth.openai.com/codex/device\nABCD-12345\n");
+    expect(login.state()).toMatchObject({ phase: "waiting", code: "ABCD-12345" });
+    writeFileSync(join(h, "auth.json"), '{"tokens":"new"}');
+    f.done(0);
+    await Bun.sleep(5);
+    expect(login.state()).toMatchObject({ phase: "signed_in" });
+    expect(existsSync(join(h, "auth.json.before-signin"))).toBe(false);
+    expect(openaiUnavailable(login)).toBeNull();          // the seat runs again, so its next run or check clears health
+    // A runner whose seat now answers: its health clears and it says so once.
+    const t = rig({ openai: async () => answer() });
+    writeFileSync(t.cfg.healthFile, JSON.stringify({ openai: revoked }));
+    health = undefined;
+    const after = await t.runner.selftest();
+    expect(after.openai).toMatchObject({ ok: true });
+    expect(t.relays().some((l) => l.includes("OpenAI") && l.includes("passed its nightly check again"))).toBe(true);
+  });
+
+  test("a re-sign-in that fails puts the old auth.json back, as it was", async () => {
+    const h = home();
+    for (const end of ["exit", "timeout"] as const) {
+      writeFileSync(join(h, "auth.json"), '{"tokens":"old"}'); utimesSync(join(h, "auth.json"), T0, T0);
+      const f = fakeProc();
+      const login = new CodexLogin({ home: h, spawn: (c) => (c[2] === "--device-auth" ? f.p : statusSpawn().spawn(c)), now: () => T0, limitMs: end === "timeout" ? 10 : 60_000 });
+      login.start();
+      rmSync(join(h, "auth.json"));                      // Codex cleared it, then gave up
+      if (end === "exit") f.done(1);
+      await Bun.sleep(30);
+      expect(readFileSync(join(h, "auth.json"), "utf8")).toBe('{"tokens":"old"}');
+      expect(existsSync(join(h, "auth.json.before-signin"))).toBe(false);
+      const st = login.state();
+      expect(st.phase).toBe("failed");
+      expect(st.message).toContain("Nothing was changed");
+      expect(openaiUnavailable(login)).toBeNull();        // a working sign-in stays working
+    }
+    // A half-written file from a failed run is replaced by the kept one too.
+    const f = fakeProc();
+    const login = new CodexLogin({ home: h, spawn: (c) => (c[2] === "--device-auth" ? f.p : statusSpawn().spawn(c)), now: () => T0 });
+    login.start();
+    writeFileSync(join(h, "auth.json"), "{");
+    f.done(1);
+    await Bun.sleep(5);
+    expect(readFileSync(join(h, "auth.json"), "utf8")).toBe('{"tokens":"old"}');
+    // A restart in the middle: the kept copy goes back when auth.json is gone.
+    writeFileSync(join(h, "auth.json.before-signin"), '{"tokens":"old"}');
+    rmSync(join(h, "auth.json"));
+    new CodexLogin({ home: h, spawn: statusSpawn().spawn });
+    expect(readFileSync(join(h, "auth.json"), "utf8")).toBe('{"tokens":"old"}');
+  });
+
+  test("a status check that hangs is unknown: the page still offers a fresh code", async () => {
+    const h = home();
+    let killed = 0;
+    const sp = statusSpawn(() => { const f = fakeProc(); return { ...f.p, kill: () => { killed++; f.p.kill(); } }; });
+    const login = new CodexLogin({ home: h, spawn: sp.spawn, now: () => T0, statusTimeoutMs: 10 });
+    expect(login.state().phase).toBe("signed_in");
+    await Bun.sleep(30);
+    expect(killed).toBe(1);
+    expect(login.state().phase).toBe("signed_in");        // unknown changes nothing; Sign in again is on that view
+    expect(PAGE).toContain("Sign in again");
+    // With a revoked health it is still expired, button and all.
+    const l2 = new CodexLogin({ home: h, spawn: sp.spawn, now: () => T0, statusTimeoutMs: 10, health: () => revoked });
+    await Bun.sleep(30);
+    expect(l2.state().phase).toBe("expired");
+  });
+
+  test("the page's 3-second poll starts at most one status check a minute", async () => {
+    const h = home();
+    const sp = statusSpawn();
+    let clock = T0.getTime();
+    const login = new CodexLogin({ home: h, spawn: sp.spawn, now: () => new Date(clock) });
+    for (let i = 0; i < 20; i++) { await handle(new Request("http://x/codex/state"), login); await Bun.sleep(1); clock += 3_000; }   // 57 s
+    expect(sp.statusCalls()).toBe(1);
+    clock += 4_000;
+    await handle(new Request("http://x/codex/state"), login);
+    expect(sp.statusCalls()).toBe(2);
+    expect(sp.calls[0]).toEqual(["codex", "login", "status"]);
+    // The runner's availability check never starts one.
+    clock += 120_000;
+    for (let i = 0; i < 5; i++) openaiUnavailable(login);
+    expect(sp.statusCalls()).toBe(2);
   });
 });
 
