@@ -4,8 +4,14 @@
 // model "perplexity/sonar", tools [{type: "web_search"}], response_format
 // {type: "json_schema", json_schema: {name, schema}}; usage.cost.total_cost in USD
 // (docs.perplexity.ai agent-api quickstart, output-control and models pages).
+// No effort setting here, read 2026-11-29 (docs.perplexity.ai/docs/agent-api/effort.md and
+// /models): the Agent API's top-level "effort" picks one of its own preset setups (model, search
+// and tools), not a reasoning level for a model we name, and reasoning.effort is for reasoning
+// models; Sonar isn't listed as one. So a consequential brief runs Sonar as any other.
+// The models list, read 2026-11-29 (docs.perplexity.ai/api-reference/models-get.md): GET /v1/models,
+// {object: "list", data: [{id: "provider/model", ...}]}.
 import { ANSWER_SCHEMA, PERPLEXITY_SEARCH_USD, SeatError, prompt, tokenCost, validateAnswer } from "../core.ts";
-import { modelLabel, postJson, type Fetch, type SeatFn } from "./common.ts";
+import { getJson, modelLabel, postJson, type Fetch, type ListModels, type SeatFn } from "./common.ts";
 
 export type PerplexityOptions = { key: string; base?: string; model?: string; fetch?: Fetch };
 
@@ -37,5 +43,15 @@ export function perplexitySeat(o: PerplexityOptions): SeatFn {
     const v = validateAnswer(text, true);
     if (!v.answer) throw new SeatError("bad_output", v.error!, cost);
     return { ...v.answer, model: modelLabel(model, j?.model), cost_usd: cost, tokens: { input: inT, output: outT }, searches };
+  };
+}
+
+// The models the Agent API takes, for the monthly model check (runner.ts). Read only.
+export function perplexityModels(o: Pick<PerplexityOptions, "key" | "base" | "fetch">): ListModels {
+  const base = o.base ?? "https://api.perplexity.ai";
+  const fetcher = o.fetch ?? fetch;
+  return async (signal) => {
+    const j = await getJson(fetcher, `${base}/v1/models`, { authorization: `Bearer ${o.key}` }, signal, [o.key]);
+    return (Array.isArray(j?.data) ? j.data : []).filter((m: any) => typeof m?.id === "string").map((m: any) => ({ id: m.id }));
   };
 }

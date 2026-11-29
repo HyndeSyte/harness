@@ -4,8 +4,16 @@
 // Request shape read 2026-11-08 at aistudio.google.com/docs/structured-output
 // (REST: generationConfig.responseFormat.text {mimeType, schema}; the SDK name
 // responseJsonSchema is the same setting). GEMINI_SCHEMA_FIELD switches between them.
+// Thinking, read 2026-11-29 (aistudio.google.com/docs/thinking?generate-content=true, the
+// generateContent version of ai.google.dev/gemini-api/docs/thinking): generationConfig.thinkingConfig
+// .thinkingLevel; gemini-3.8-flash and gemini-4-argon both default to "medium" and take "low",
+// "medium" or "high" (thinkingBudget is deprecated on Gemini 4 and refused beside thinkingLevel).
+// A consequential brief sends "high"; thought tokens count toward maxOutputTokens, so the runner
+// gives that call a larger cap (runner.ts maxOutHigh).
+// The models list, read 2026-11-29 (aistudio.google.com/api-reference/models/list-models):
+// GET /v1beta/models, pageSize up to 1000, pageToken paging; each entry's name is "models/<id>".
 import { ANSWER_SCHEMA, SeatError, prompt, tokenCost, validateAnswer } from "../core.ts";
-import { modelLabel, postJson, type Fetch, type SeatFn } from "./common.ts";
+import { getJson, highEffort, modelLabel, postJson, type Fetch, type ListModels, type ModelInfo, type SeatFn } from "./common.ts";
 
 export type GeminiOptions = {
   key: string; base?: string; model?: string; bigModel?: string;
@@ -27,7 +35,8 @@ export function geminiSeat(o: GeminiOptions): SeatFn {
     const body: any = {
       systemInstruction: { parts: [{ text: p.system }] },
       contents: [{ role: "user", parts: [{ text: p.user }] }],
-      generationConfig: { maxOutputTokens: input.maxOutputTokens, ...schema },
+      generationConfig: { maxOutputTokens: input.maxOutputTokens, ...schema,
+        ...(highEffort(input) ? { thinkingConfig: { thinkingLevel: "high" } } : {}) },
     };
     if (b.needs_facts && !input.selftest) body.tools = [{ googleSearch: {} }];
     const j = await postJson(fetcher, `${base}/v1beta/models/${encodeURIComponent(model)}:generateContent`,
@@ -46,5 +55,25 @@ export function geminiSeat(o: GeminiOptions): SeatFn {
     const searches = (cand?.groundingMetadata?.webSearchQueries ?? []).length;
     return { ...v.answer, model: modelLabel(model, j?.modelVersion), cost_usd: cost,
       tokens: { input: input_t, output: output_t }, searches };
+  };
+}
+
+// The models the key can use, for the monthly model check (runner.ts). Read only; the key goes in
+// its header, never in the address.
+export function geminiModels(o: Pick<GeminiOptions, "key" | "base" | "fetch">): ListModels {
+  const base = o.base ?? "https://generativelanguage.googleapis.com";
+  const fetcher = o.fetch ?? fetch;
+  return async (signal) => {
+    const out: ModelInfo[] = [];
+    let token = "";
+    for (let page = 0; page < 10; page++) {
+      const j = await getJson(fetcher, `${base}/v1beta/models?pageSize=1000${token ? `&pageToken=${encodeURIComponent(token)}` : ""}`,
+        { "x-goog-api-key": o.key }, signal, [o.key]);
+      for (const m of Array.isArray(j?.models) ? j.models : [])
+        if (typeof m?.name === "string") out.push({ id: m.name.replace(/^models\//, "") });
+      if (typeof j?.nextPageToken !== "string" || !j.nextPageToken) break;
+      token = j.nextPageToken;
+    }
+    return out;
   };
 }

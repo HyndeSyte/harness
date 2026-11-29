@@ -8,10 +8,10 @@ import { readStop } from "../stop.ts";
 import { configFromEnv } from "./config.ts";
 import { Runner, type RunnerDeps } from "./runner.ts";
 import { selfCheck } from "../capfiles.ts";
-import { claudeSeat } from "./seats/claude.ts";
-import { geminiSeat } from "./seats/gemini.ts";
+import { claudeModels, claudeSeat } from "./seats/claude.ts";
+import { geminiModels, geminiSeat } from "./seats/gemini.ts";
 import { codexSeat, codexSignedIn } from "./seats/openai.ts";
-import { perplexitySeat } from "./seats/perplexity.ts";
+import { perplexityModels, perplexitySeat } from "./seats/perplexity.ts";
 import { CodexLogin, handle } from "./signin.ts";
 
 const log = (m: string) => console.log(`[review] ${m}`);
@@ -31,11 +31,16 @@ if (import.meta.main) {
   if (keys.gemini) seats.gemini = geminiSeat({ key: keys.gemini, model: cfg.models.gemini, bigModel: cfg.models.geminiBig,
     schemaField: env.GEMINI_SCHEMA_FIELD === "responseJsonSchema" ? "responseJsonSchema" : "responseFormat" });
   if (keys.perplexity) seats.perplexity = perplexitySeat({ key: keys.perplexity, model: cfg.models.perplexity });
-  if (keys.anthropic) seats.claude = claudeSeat({ key: keys.anthropic, model: cfg.models.claude, selftestModel: "claude-haiku-5-5",
+  if (keys.anthropic) seats.claude = claudeSeat({ key: keys.anthropic, model: cfg.models.claude, selftestModel: cfg.models.claudeSelftest,
     version: env.ANTHROPIC_VERSION_HEADER || undefined });
+  // The monthly model check's readers, one per seat with a key (Codex has no model list).
+  const listModels: RunnerDeps["listModels"] = {};
+  if (keys.gemini) listModels.gemini = geminiModels({ key: keys.gemini });
+  if (keys.perplexity) listModels.perplexity = perplexityModels({ key: keys.perplexity });
+  if (keys.anthropic) listModels.claude = claudeModels({ key: keys.anthropic, version: env.ANTHROPIC_VERSION_HEADER || undefined });
 
   const runner = new Runner(cfg, {
-    seats, log,
+    seats, log, listModels,
     stopped: () => readStop().stopped,
     unavailable: (s) => (s === "openai" && !codexSignedIn(codexHome) ? { kind: "unconfigured", detail: "Codex isn't signed in to ChatGPT yet" } : null),
   });
@@ -76,6 +81,9 @@ if (import.meta.main) {
       lastTry = Date.now();
       try { await runner.selftest(); lastCheck = day; log("nightly seat check done"); }
       catch (e) { log(`nightly seat check didn't finish: ${(e as Error).message}`); }
+      // The monthly model check: tried once a night, each seat's list read once every 30 days.
+      try { if (await runner.modelCheck()) log("the monthly model check had something to say; Cain was told"); }
+      catch (e) { log(`the monthly model check didn't finish: ${(e as Error).message.slice(0, 120)}`); }
     }
     await Bun.sleep(Number(env.REVIEW_INTERVAL_S ?? 15) * 1000);
   }

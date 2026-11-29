@@ -218,6 +218,26 @@ updates are shorter than 5 minutes and say nothing.
 
 A seat with no key or sign-in is simply off; Cain is told once, with the fix.
 
+### The seats' models
+
+The models are pinned in code. Claude uses `claude-opus-5-5`, and `claude-haiku-5-5` for the
+nightly check. Gemini uses `gemini-3.8-flash`, and `gemini-4-argon` for a consequential review.
+Perplexity uses `perplexity/sonar`. OpenAI runs Codex on your ChatGPT plan's default model.
+
+A consequential review (costly to undo) runs every seat at high reasoning effort. Claude gets
+effort high with adaptive thinking, Gemini gets thinking level high, and Codex gets reasoning effort
+high. Perplexity has no such setting for Sonar, so it runs as usual. Any other review keeps each
+vendor's default. Thinking counts toward a call's output limit, so those calls get a larger one,
+sized so the whole review still fits `review_limit_usd`. The runner checks that limit against every
+seat's worst case together, since the seats run at the same time.
+
+Once every 30 days, the runner reads the model lists of Claude, Gemini and Perplexity. Codex has no
+list to read. It keeps them in `/data/review-models.json`. When a pinned model is gone or deprecated,
+or a new model shows up in a pinned model's family (a newer Gemini Flash, a newer Claude Opus), Cain
+hears it in one line and makes it a Build item. The check changes nothing by itself. The first check
+only records the lists and reports pinned models that are missing. A list that can't be read is
+tried again the next night, with nothing said.
+
 ### The privacy backstop (since 0.18.1)
 
 Before anything goes to a seat, the review runner checks it in code and fails closed. Over the

@@ -6,8 +6,16 @@
 // (web_search_20250305, $10 per 1,000 searches) always cites, and citations can't
 // be combined with output_config.format, so a search run asks for JSON in text and
 // the answer is checked against the same schema.
+// Effort, read 2026-11-29 (platform.claude.com/docs/en/build-with-claude/effort and /thinking):
+// output_config.effort ("low" | "medium" | "high" | "xhigh" | "max"); claude-opus-5-5 defaults to
+// "medium" and its adaptive thinking is always on (thinking: {type: "adaptive"} is the default and
+// the only accepted mode). A consequential brief sends both explicitly at "high"; thinking counts
+// toward max_tokens, so the runner gives that call a larger max_tokens (runner.ts maxOutHigh).
+// Thinking blocks ("thinking", "redacted_thinking") can come before the answer's text block.
+// The models list, read 2026-11-29 (platform.claude.com/docs/en/api/models/list): GET /v1/models,
+// limit up to 1000, after_id paging while has_more; each entry has id, line, lifecycle, retires_at.
 import { ANSWER_SCHEMA, CLAUDE_SEARCH_USD, SeatError, prompt, tokenCost, validateAnswer } from "../core.ts";
-import { modelLabel, postJson, type Fetch, type SeatFn } from "./common.ts";
+import { getJson, highEffort, modelLabel, postJson, type Fetch, type ListModels, type ModelInfo, type SeatFn } from "./common.ts";
 
 export type ClaudeOptions = { key: string; base?: string; model?: string; selftestModel?: string; version?: string; fetch?: Fetch };
 
@@ -25,8 +33,13 @@ export function claudeSeat(o: ClaudeOptions): SeatFn {
     } else {
       body.output_config = { format: { type: "json_schema", schema: ANSWER_SCHEMA } };
     }
+    if (highEffort(input)) {
+      body.thinking = { type: "adaptive" };
+      body.output_config = { ...(body.output_config ?? {}), effort: "high" };
+    }
     const headers = { "x-api-key": o.key, "anthropic-version": o.version ?? "2026-10-21" };
     let inT = 0, outT = 0, searches = 0, text = "", answered = "", stop = "";
+    const texts: string[] = [];
     // A long search turn can pause; it continues by sending the turn back as is.
     for (let round = 0; round < 3; round++) {
       const j = await postJson(fetcher, `${base}/v1/messages`, headers, body, input.signal, [o.key]);
@@ -37,7 +50,8 @@ export function claudeSeat(o: ClaudeOptions): SeatFn {
       answered = j?.model ?? answered;
       stop = String(j?.stop_reason ?? "");
       const blocks = Array.isArray(j?.content) ? j.content : [];
-      text += blocks.filter((c: any) => c?.type === "text").map((c: any) => c.text).join("");
+      // Only text blocks are the answer: thinking blocks, which can come first, and tool blocks are not.
+      for (const c of blocks) if (c?.type === "text" && typeof c.text === "string") { texts.push(c.text); text += c.text; }
       if (stop !== "pause_turn") break;
       body.messages = [...body.messages, { role: "assistant", content: blocks }];
     }
@@ -45,8 +59,35 @@ export function claudeSeat(o: ClaudeOptions): SeatFn {
     if (stop === "refusal") throw new SeatError("refused", "Claude declined the brief", cost);
     if (stop === "max_tokens") throw new SeatError("bad_output", "the answer ran out of room before it finished", cost);
     if (!text.trim()) throw new SeatError("bad_output", "an empty answer", cost);
-    const v = validateAnswer(text, search);
+    // The whole text first (a search answer's text comes split around its citations); failing that,
+    // the last text block alone, which is the answer when a note came before it.
+    let v = validateAnswer(text, search);
+    const last = [...texts].reverse().find((t) => t.trim());
+    if (!v.answer && last && last !== text) { const w = validateAnswer(last, search); if (w.answer) v = w; }
     if (!v.answer) throw new SeatError("bad_output", v.error!, cost);
     return { ...v.answer, model: modelLabel(model, answered), cost_usd: cost, tokens: { input: inT, output: outT }, searches };
+  };
+}
+
+// The models the key can use, for the monthly model check (runner.ts). Read only.
+export function claudeModels(o: Pick<ClaudeOptions, "key" | "base" | "version" | "fetch">): ListModels {
+  const base = o.base ?? "https://api.anthropic.com";
+  const fetcher = o.fetch ?? fetch;
+  return async (signal) => {
+    const headers = { "x-api-key": o.key, "anthropic-version": o.version ?? "2026-10-21" };
+    const out: ModelInfo[] = [];
+    let after = "";
+    for (let page = 0; page < 10; page++) {
+      const j = await getJson(fetcher, `${base}/v1/models?limit=1000${after ? `&after_id=${encodeURIComponent(after)}` : ""}`, headers, signal, [o.key]);
+      for (const m of Array.isArray(j?.data) ? j.data : []) {
+        if (typeof m?.id !== "string") continue;
+        out.push({ id: m.id, ...(typeof m.line === "string" ? { family: `claude-${m.line}` } : {}),
+          ...(m.lifecycle === "deprecated" ? { deprecated: true } : {}),
+          ...(typeof m.retires_at === "string" ? { retires_at: m.retires_at.slice(0, 10) } : {}) });
+      }
+      if (!j?.has_more || typeof j?.last_id !== "string" || !j.last_id) break;
+      after = j.last_id;
+    }
+    return out;
   };
 }
