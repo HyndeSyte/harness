@@ -23,6 +23,7 @@ const OWNER = "owner@example.com";
 const CLIENT_ID = "client-id-example.access";
 const PUBLISHER = "publisher-value-example";
 const HOST = "https://surface.example.com/snapshot";
+const DIGEST = "https://surface.example.com/snapshot/digest";
 
 const FIX = join(import.meta.dir, "..", "..", "export", "fixtures");
 const policy = makePolicy(readFileSync(join(FIX, "private-terms.txt"), "utf8"), JSON.parse(readFileSync(join(FIX, "exporter.json"), "utf8")));
@@ -365,9 +366,32 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     const other = await put(snap(-60_000, keys, rev));
     expect(other.status).toBe(409);
     expect((await bodyOf(other)).error).toBe(SAME_REVISION);
-    // The read-back: the service token with the publisher header reads what is held.
-    const back = await mf.dispatchFetch(HOST, { headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER } });
-    expect(back.status).toBe(200);
-    expect(await snapshotId((await back.json()) as object)).toBe(await snapshotId(first));
+    // Review round 1: the publisher's credentials can't read the full body; the read-back is the
+    // digest route, which returns the four fields and nothing else.
+    const asPublisher = { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER };
+    const full = await mf.dispatchFetch(HOST, { headers: asPublisher });
+    expect(full.status).toBe(403);
+    expect(await full.json()).toEqual({ error: "not the owner" });
+    const want = { digest: await snapshotId(first), seq: 30, commit: rev.commit, key_id: first.key_id };
+    for (const headers of [asPublisher, { "cf-access-jwt-assertion": await jwt({ email: OWNER }) }]) {
+      const back = await mf.dispatchFetch(DIGEST, { headers });
+      expect(back.status).toBe(200);
+      const text = await back.text();
+      expect(JSON.parse(text)).toEqual(want);
+      for (const t of first.threads) expect(text).not.toContain(t.title);
+    }
+    // The owner still reads the full body.
+    expect(await (await get()).json()).toEqual(first);
+    // A forged CF-Access-Client-Id with no valid assertion: refused on both routes.
+    for (const url of [HOST, DIGEST]) {
+      const forged = await mf.dispatchFetch(url, { headers: { "cf-access-client-id": CLIENT_ID, "x-surface-publisher": PUBLISHER } });
+      expect([url, forged.status]).toEqual([url, 403]);
+    }
+  });
+
+  test("review round 1: the digest route is 404 on an empty store", async () => {
+    await fresh("digest-empty", keys.publicEntry);
+    const none = await mf.dispatchFetch(DIGEST, { headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER } });
+    expect(none.status).toBe(404);
   });
 });

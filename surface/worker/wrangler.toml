@@ -11,8 +11,8 @@ workers_dev = false
 preview_urls = false
 
 # The route sits on the app's own Pages hostname, so the app reads /snapshot from its own origin
-# (connect-src 'self', no CORS).
-# routes = [{ pattern = "<app hostname>/snapshot", zone_name = "<zone>" }]
+# (connect-src 'self', no CORS). /snapshot/digest is the exporter's digest-only read-back.
+# routes = [{ pattern = "<app hostname>/snapshot", zone_name = "<zone>" }, { pattern = "<app hostname>/snapshot/digest", zone_name = "<zone>" }]
 
 # The store: one Durable Object (SQLite-backed, as the free plan needs), which compares and writes
 # atomically. CI (check-wrangler.ts) fails if the binding or its migration is missing, or if a KV

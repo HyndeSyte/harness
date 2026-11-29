@@ -255,7 +255,7 @@ export async function readBack(url: string, id: string, io: IO): Promise<boolean
 // settle that earlier try (it may have been stored, then replaced): the outcome stays unknown, unless
 // the refusal is a 409 naming this snapshot's own identity as held, which is stored. Ninth round: an
 // outcome left unresolved (a refusal after an unknown try, or every try unknown) is settled by reading
-// the stored snapshot back (readBack): its digest equal to this one is "already stored", exit 0; only
+// the stored snapshot's digest back (readBack, the digest route): equal to this one is "already stored", exit 0; only
 // another digest, or a read that fails, leaves it unresolved. Prints one line per try and a last line
 // naming the outcome.
 export async function upload(url: string, body: string, id: string, io: IO): Promise<UploadOutcome> {

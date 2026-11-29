@@ -132,9 +132,10 @@ it. Ninth round:
   ended unknown and a later try is refused (a 409 because a newer snapshot landed since, or any other
   refusal), the first try's outcome is unresolved (it may have been stored, then replaced). A 409 that
   names this snapshot's own identity as the one held is stored, exit 0. Ninth round: an unresolved
-  outcome (that refusal, or every try unknown) is settled by reading the stored snapshot back through
-  the authenticated read path (a GET with the same service token and publisher header, which the Worker
-  lets read) and computing its digest here: equal to this snapshot's, it is **already stored**, exit 0;
+  outcome (that refusal, or every try unknown) is settled by reading the stored snapshot's digest
+  back through the Worker's digest route (`GET /snapshot/digest` with the same service token and
+  publisher header; review round 1: the full body stays the owner's) and comparing it with this
+  snapshot's: equal, it is **already stored**, exit 0; a 404 (nothing held) counts as another;
   only another digest, or a read that fails, leaves it unresolved, exit 3, and the last line says so.
 
 A 2xx counts as stored only when it names this snapshot's identity: success is reported only when the
@@ -516,7 +517,10 @@ bytes of the request body sent, `made_at` carried from it, a record change betwe
 nothing, and an approval refused after 24 hours; a checkout edited, committed to and pushed during an
 export changing nothing signed; a checkout behind its upstream refused after the fetch, a fetch that
 fails refusing, and the last upload's commit refusing a rewritten history; the read-back after an
-unresolved try ("already stored" when the digest matches, exit 3 when it differs or the read fails);
+unresolved try through the digest route ("already stored" when the digest matches, exit 3 when it
+differs or the read fails); the publisher's credentials refused on GET `/snapshot`, the digest route
+returning its four fields and nothing else, and a forged `CF-Access-Client-Id` with no valid
+assertion refused on both;
 the one key list and its wiring; a wrong `aud`, a wrong `iss`, an expired token and an unknown `kid`,
 each refused by name on GET and PUT (nothing stored). The workerd suite rehearses the key-compromise
 and replay runbooks step by step against the real runtime and Durable Object.
@@ -648,7 +652,8 @@ with a `REPLACE_WITH` placeholder left, and deploys with `wrangler deploy` (pinn
      `surface` workflow on `main` to deploy without a new commit. The snapshot URL defaults to
      `/snapshot`; `app/public/_headers` sets a strict content policy.
       - Give the Pages project its custom hostname, and deploy the Worker on the route
-     `<that hostname>/snapshot` (with `workers_dev = false` and `preview_urls = false`) from CI: make
+     `<that hostname>/snapshot` and its digest route `<that hostname>/snapshot/digest` (with
+     `workers_dev = false` and `preview_urls = false`) from CI: make
      a token allowed only to edit Workers scripts and routes, set the secret
      `CLOUDFLARE_WORKERS_API_TOKEN` and the variable `SURFACE_WORKER_DEPLOY=true`, fill in
      `wrangler.toml` (its route and variables; the deploy job refuses a placeholder), and push to
@@ -667,7 +672,11 @@ with a `REPLACE_WITH` placeholder left, and deploys with `wrangler deploy` (pinn
    an active key). Check it holds the exporter's key: `bun run surface/export --key-match --key
    <dir>/surface.key --pub surface/public-keys.txt` must say it is listed and active. In Zero Trust, create a service token for the exporter and add
    a Service Auth policy allowing only it on that same Access application, beside the owner's
-   Allow policy. The token's Client ID and secret and the publisher value live on the Pi with the
+   Allow policy. That token is for PUT `/snapshot` and the digest route `GET /snapshot/digest`
+   only, never GET `/snapshot` (review round 1 of the ninth round): where Access is set per path,
+   its Service Auth policy covers `/snapshot` and `/snapshot/digest` and nothing else, and since
+   Access can't tell GET from PUT on `/snapshot`, the Worker refuses the token's GET there with
+   403 and nothing returned. The token's Client ID and secret and the publisher value live on the Pi with the
    private key and nowhere else, in `SURFACE_ACCESS_CLIENT_ID`, `SURFACE_ACCESS_CLIENT_SECRET` and
    `SURFACE_PUBLISHER_TOKEN`, with `SURFACE_PUT_HOST` set to the custom hostname. Then upload the
    synthetic record (made-up rows only), so the Worker holds a synthetic snapshot, never a real
@@ -715,7 +724,9 @@ with a `REPLACE_WITH` placeholder left, and deploys with `wrangler deploy` (pinn
    step needs the owner's decision first on how later uploads are approved.
 
 **What protects what.** GET `/snapshot` is protected by Access (only the owner's identity gets
-through) and by the Worker's own check of Access's assertion (the owner's email, below). The public
+through) and by the Worker's own check of Access's assertion (the owner's email, below); the
+exporter's service token is refused there. The exporter reads only `GET /snapshot/digest`: the
+stored snapshot's digest, `seq`, `commit` and `key_id`, no text. The public
 key gates PUT only: it proves an upload was signed by the exporter's private key, and does nothing
 for who can read.
 
@@ -764,9 +775,11 @@ All from Worker variables and secrets; none is in the code.
   minute for unknown keys.
 - `ACCESS_AUD` (variable): the audience tag of the one Access application (comma-separated if
   more than one).
-- `OWNER_EMAIL` (secret): the one identity whose assertion may GET.
+- `OWNER_EMAIL` (secret): the one identity whose assertion may GET `/snapshot` (the full body).
 - `PUBLISHER_CLIENT_ID` (secret): the exporter's service token Client ID; Access puts it in the
-  assertion's `common_name` (or, on some assertions, `sub`), and only that may PUT. The Worker
+  assertion's `common_name` (or, on some assertions, `sub`), and only that may PUT. It (with the
+  publisher header) may also read `GET /snapshot/digest`, and never GET `/snapshot`: its Access
+  policy covers PUT `/snapshot` and the digest route only. The Worker
   compares whichever is a non-empty string, `common_name` first, in constant time, and refuses
   with 403 when neither is.
 - `PUBLISHER_TOKEN` (secret): the value `--put` sends in `X-Surface-Publisher` (the exporter's
@@ -777,11 +790,17 @@ What it checks:
 - **GET** needs a valid `Cf-Access-Jwt-Assertion`: signed by one of the team's keys (RS256; eighth
   round: the key is imported only when its JWK says `kty` RSA and `alg` RS256, else 403),
   for that audience, from that issuer, not expired and not before its start (each with 60 seconds
-  of leeway for clock skew), and the owner's email, or (ninth round, the exporter's read-back) the
-  exporter's client id with the right `X-Surface-Publisher` value, the same two checks a PUT needs.
+  of leeway for clock skew), and the owner's email: nobody else, the exporter's service token
+  included (review round 1 of the ninth round), gets the full body; they get 403 with nothing of it.
   Anything else, a header or payload that isn't a JSON object included, is 403. Tests refuse a wrong
   `aud`, a wrong `iss`, an expired token and an unknown `kid` by name, on GET and PUT, in Bun and under
   workerd.
+- **GET `/snapshot/digest`** (the exporter's read-back after an unresolved upload) needs the same
+  assertion check and either the owner's email or the two checks a PUT needs: the exporter's client
+  id read from the verified assertion (never from a request header such as `CF-Access-Client-Id`)
+  and the right `X-Surface-Publisher` value. It returns only `{digest, seq, commit, key_id}`: the
+  stored snapshot's SHA-256 identity, its revision (`null` without one) and its key id, never any
+  text or other field; 404 when nothing is stored. Any other method is 405.
 - **PUT** needs the same assertion check with the exporter's client id (`common_name` or `sub`), the right
   `X-Surface-Publisher` value, a body of at most 512 KiB counted in bytes (else 413), exactly the
   signed fields and `sig` with version 2, the app and the purpose, a signature that verifies under the

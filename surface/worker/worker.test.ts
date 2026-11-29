@@ -1021,7 +1021,13 @@ describe("sixth round: the synthetic deployment, a lost response reconciled", ()
       }
       return res;
     };
-    const r = await quiet(() => exporter(first, { fetch: f, env: putEnv, sleep: noWait }));
+    const gets: string[] = [];
+    const g = async (url: string, init: RequestInit) => {
+      if (init.method === "GET") gets.push(url);
+      return f(url, init);
+    };
+    const r = await quiet(() => exporter(first, { fetch: g, env: putEnv, sleep: noWait }));
+    expect(gets).toEqual(["https://surface.example.com/snapshot/digest"]);
     expect(landed).toBe(true);
     expect(r.code).toBe(3);
     expect(r.out).toContain("409 an older record revision than the stored snapshot");
@@ -1037,6 +1043,7 @@ describe("sixth round: the synthetic deployment, a lost response reconciled", ()
     const flags = await approved();
     let n = 0;
     const v = via(e, () => false);
+    const reads: { url: string; status: number; body: string }[] = [];
     const f = async (url: string, init: RequestInit) => {
       const i = n++;
       if (i === 0) {
@@ -1044,10 +1051,22 @@ describe("sixth round: the synthetic deployment, a lost response reconciled", ()
         throw new Error("the connection reset after the request was sent");
       }
       if (init.method === "PUT") return new Response(JSON.stringify({ error: "made_at is more than 24 hours old; export again" }), { status: 400 });
-      return v.fetch(url, init);
+      const res = await v.fetch(url, init);
+      const body = await res.clone().text();
+      reads.push({ url, status: res.status, body });
+      return res;
     };
     const r = await quiet(() => exporter(flags, { fetch: f, env: putEnv, sleep: noWait }));
     expect(r.code).toBe(0);
+    // Review round 1: the read-back is the digest route, and it carries the digest alone, no text.
+    expect(reads.map((x) => [x.url, x.status])).toEqual([["https://surface.example.com/snapshot/digest", 200]]);
+    expect(Object.keys(JSON.parse(reads[0].body)).sort()).toEqual(["commit", "digest", "key_id", "seq"]);
+    const titles = (e.store.held()!.snapshot.threads as { title: string }[]).map((t) => t.title);
+    expect(titles.length).toBeGreaterThan(0);
+    for (const t of titles) expect(reads[0].body).not.toContain(t);
+    // The same credentials on the full body: refused.
+    const full = await v.fetch(URL_, { method: "GET", headers: { "CF-Access-Client-Id": ID, "CF-Access-Client-Secret": SECRET, "x-surface-publisher": PUBLISHER } });
+    expect(full.status).toBe(403);
     expect(r.out).toContain("already stored");
     expect(r.out).toContain(`(snapshot ${flags[flags.length - 1]})`);
     expect(e.store.held()!.id).toBe(flags[flags.length - 1]);
@@ -1056,6 +1075,7 @@ describe("sixth round: the synthetic deployment, a lost response reconciled", ()
     const g = async (url: string, init: RequestInit) => {
       if (m++ === 0) throw new Error("the connection reset after the request was sent");
       if (init.method === "PUT") return new Response(JSON.stringify({ error: "no" }), { status: 400 });
+      expect(url).toBe("https://surface.example.com/snapshot/digest");
       return new Response("bad gateway", { status: 502 });
     };
     const r2 = await quiet(() => exporter(flags, { fetch: g, env: putEnv, sleep: noWait }));
