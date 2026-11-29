@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.21.0
+
+- Cain now finds his own problems, so you don't have to push on them. Every night the review service looks at the last week: how often you had to chase something, items that sat still, checks that failed on change after change, rework, how long changes took to land, review rounds, and spend.
+- It keeps a scoreboard in the record (`state/scoreboard.md`): a few plain lines on top and one row per week, so you can see whether things get better.
+- Each night it picks the biggest cause it hasn't filed yet and files it as one item for Cain to build, with the smallest fix that would stop it coming back. If a fix would loosen a limit, Cain asks you first instead.
+- It costs at most $0.50 a day, sends nothing private (the same privacy check as reviews), and does nothing while you have everything stopped.
+
 ## 0.19.5
 
 - A change whose last review left something serious that the change itself didn't cause can get a Ship card again. Your review rule changed on Nov 28: only a serious finding the change itself causes holds it. Cain sorts the findings, the card shows the review's line as before, and your Ship tap is still the go. The code no longer counts the reviewers' findings to refuse the card, because a count can't tell what the change caused. Still at most three review rounds per change.

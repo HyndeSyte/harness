@@ -33,7 +33,9 @@ export type RunnerConfig = {
   reviewLimit: number;
   timeoutS: Record<SeatName, number>;
   maxOut: Record<SeatName, number>;
-  models: { gemini: string; geminiBig: string; perplexity: string; claude: string };
+  // improveClassify and improveRank (Cain 0.21.0): the daily problem-finder's two calls, on the Claude seat's
+  // key (../improve/rank.ts). Absent: the finder's own defaults.
+  models: { gemini: string; geminiBig: string; perplexity: string; claude: string; improveClassify?: string; improveRank?: string };
   hourlyS: number; tz: string;
   // Cain 0.16.0: the review-round cap and the usage guard's reserve floor (the App's options, root's),
   // where the rounds are kept, where the runner writes the settings it really uses (for review.sh and
@@ -50,7 +52,8 @@ export const DEFAULTS: Omit<RunnerConfig, "queueDir" | "spendFile" | "healthFile
   reviewLimit: 1.5,
   timeoutS: { openai: 600, gemini: 240, perplexity: 180, claude: 420 },
   maxOut: { openai: 0, gemini: 8_192, perplexity: 4_000, claude: 16_000 },
-  models: { gemini: "gemini-3.8-flash", geminiBig: "gemini-4-argon", perplexity: "perplexity/sonar", claude: "claude-opus-5-5" },
+  models: { gemini: "gemini-3.8-flash", geminiBig: "gemini-4-argon", perplexity: "perplexity/sonar", claude: "claude-opus-5-5",
+    improveClassify: "claude-haiku-5-5", improveRank: "claude-opus-5-5" },
   hourlyS: 3_600, tz: "America/New_York",
   roundCap: DEFAULT_ROUND_CAP, reservePercent: DEFAULT_RESERVE_PERCENT,
 };

@@ -5,7 +5,9 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { pinSocket } from "../pinned.ts";
 import { readStop } from "../stop.ts";
-import { configFromEnv } from "./config.ts";
+import { configFromEnv, improveConfigFromEnv } from "./config.ts";
+import { Improver } from "../improve/main.ts";
+import { claudeCall } from "../improve/rank.ts";
 import { Runner, type RunnerDeps } from "./runner.ts";
 import { selfCheck } from "../capfiles.ts";
 import { claudeSeat } from "./seats/claude.ts";
@@ -62,6 +64,19 @@ if (import.meta.main) {
     }
   } catch (e) { log(`sign-in page didn't start: ${(e as Error).message}`); }
 
+  // The daily problem-finder (Cain 0.21.0, ../improve/main.ts): after the seat check, once a day, on the
+  // Claude seat's key only, its spend in this runner's ledger so the caps see it.
+  const improver = new Improver(improveConfigFromEnv(cfg, env), {
+    log: (m) => log(`problem-finder: ${m}`),
+    relay: (t) => runner.relay(t),
+    stopped: () => readStop().stopped,
+    claude: keys.anthropic ? claudeCall({ key: keys.anthropic, version: env.ANTHROPIC_VERSION_HEADER || undefined }) : undefined,
+    claudeSpent: () => runner.ledger()[runner.month()]?.claude?.usd ?? 0,
+    claudeCap: cfg.caps.claude,
+    addSpend: (usd) => { runner.addSpend("claude", usd, 0); },
+  });
+
+  let improving = false;
   const checkAt = env.REVIEW_CHECK_AT ?? "0300";
   let lastCheck = "", lastTry = 0;
   while (true) {
@@ -76,6 +91,12 @@ if (import.meta.main) {
       lastTry = Date.now();
       try { await runner.selftest(); lastCheck = day; log("nightly seat check done"); }
       catch (e) { log(`nightly seat check didn't finish: ${(e as Error).message}`); }
+    }
+    // Not awaited: its calls can take minutes, and the reviews keep moving meanwhile (one run at a time;
+    // the ledger's writes are synchronous, so the two never interleave inside one).
+    if (!improving) {
+      improving = true;
+      improver.maybeRun().catch((e) => log(`problem-finder error: ${(e as Error).message}`)).finally(() => { improving = false; });
     }
     await Bun.sleep(Number(env.REVIEW_INTERVAL_S ?? 15) * 1000);
   }

@@ -726,6 +726,28 @@ second view adds value; skip it for small, obvious things.
   ChatGPT on the Cain page, topping up a prepaid balance, a new key in the add-on's
   options), as one line with the fix ready.
 
+## The problem-finder (since 0.21.0)
+Every night at 03:30 the review service (root, outside your session) looks for what is stuck or wasteful
+so he doesn't have to push on it: his pushes in state/intake.md, stuck items, checks failing on several
+changes, rework after a change opened, hours to land, review rounds and holds, spend, escaped defects.
+It writes state/scoreboard.md in the record (rewritten whole each day; never edit it) and files at most
+one open item a day. You hear it as one of these lines:
+- "The daily problem-finder filed item <id> for cause <key>": the row is Who Build. Read the cause in
+  state/scoreboard.md (its evidence and smallest fix), check the evidence yourself, and write the Build job
+  from it: the smallest test, gate or code change that stops that kind of failure coming back. Start it
+  under the usual rules (its label, the guard, his tap for the run). If the evidence doesn't hold, close the
+  row with what you found instead. It's done when the cause's signal is gone from the scoreboard for a week.
+- "... came back after its item was closed": the earlier fix didn't hold. Say so in the Build job, and find
+  why the first fix missed it.
+- "The daily problem-finder's top cause today is <key>, and its smallest fix would loosen a limit": nothing
+  was filed. Put it to him as one question, in plain words with your recommendation (no cause key, item id
+  or pull request number), and file the Build only on his yes.
+- "The daily problem-finder didn't finish today: ...": nothing was filed and it runs again tomorrow. A
+  missing private-terms list is yours to fix; the rest needs nothing from you.
+Its record requests are named cain-improve-<date>-board and -file. One that conflicts (the scoreboard
+changed under it, or the item id was taken) is redone the next night: don't resend it. The scoreboard's top
+lines are written for him; quote them when he asks how things are going, and never ask him to read it.
+
 ## Cloud jobs (building, without his laptop)
 Build work on the Apps (HyndeSyte/harness) runs as a cloud session you start, never
 as a laptop session he has to book. Two routines, fired with the RemoteTrigger tool:

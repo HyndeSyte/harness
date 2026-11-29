@@ -418,6 +418,51 @@ and each open change's round count.
 The sign-in, token and allowlist live in this add-on's private storage (`/data`),
 which is included in Home Assistant backups.
 
+### The problem-finder and the scoreboard (since 0.21.0)
+
+So you don't have to push on what is stuck or wasteful, the review service looks for it itself, once
+a day at 03:30 (after its 03:00 seat check), outside Cain's own session. It reads:
+
+- your messages of the last 7 days (`state/intake.md` in the record), and whether each one was you
+  having to chase, correct or complain about something;
+- the open list (`state/PENDING.md`) against the record's history: items for Cain or a Build with no
+  movement for over a day (not counting ones waiting on a date or on another open item), items that
+  took 3 or more Build runs, items reopened;
+- GitHub (the repository is public, so plain reads, at most 25 a day): which checks failed on more than
+  one change, how many more commits each landed change needed after it opened (and how many of them
+  were taking main in again), and the hours from opened to landed in main (landed, not installed: the
+  install time isn't known there);
+- the review service's own files: rounds per change, changes held at the round cap or whose head moved
+  after their last round, the week's review spend per landed change, and the plan's week used when Cain's
+  status line records it;
+- escaped defects: a landed change that fixes what a change landed in the 14 days before it shipped, or
+  a cause that comes back after its item was closed.
+
+Two Claude calls a day, on the Claude seat's key only (Haiku to sort your messages and spot escaped
+defects, Opus to rank up to 3 causes, each with its evidence and the smallest test, gate or code change
+that would stop it coming back). Before any text leaves the Pi it passes the same privacy check as a
+review brief (the private-terms list and the email, phone and account patterns): a message that matches
+is counted but sent as "[private]", and with no list nothing goes out. Both calls together are
+estimated first and skipped above $0.50 a day or the Claude seat's monthly cap; what they cost goes in
+the review spend ledger like any review. The models are options of the runner's environment
+(`REVIEW_IMPROVE_CLASSIFY_MODEL`, `REVIEW_IMPROVE_RANK_MODEL`), beside the seats' models.
+
+What it writes, through the record keeper only: `state/scoreboard.md` (a few plain lines for you on top,
+a row per week for 8 weeks, then today's signals and causes for Cain), and at most one new open item a
+day: the top cause not filed yet, Who Build, for Cain to write and start as a Build under the usual
+rules. A cause already filed and still open isn't filed again; one that comes back after its item was
+closed is filed again, marked "came back", and counted as an escaped defect. A cause whose fix would
+loosen a limit or needs your OK is never filed as a Build: Cain brings it to you as one question.
+Cain hears each run's outcome in one fixed line (the item and the cause's key, never the model's
+words). While your Stop holds it does nothing. Any failure (no key, no terms list, an answer out of
+shape, over the cost bound) files nothing, and Cain hears at most one line about it a day. Its own
+files are root's, in `/data/improve` (the day it last ran, what it filed, the weekly rows, a cache of
+GitHub reads).
+
+Checking it from the laptop, with nothing written or sent:
+`bun cain/rootfs/opt/cain/improve/cli.ts --record <a clone of the record> --no-model` prints the
+signals, your messages it would sort, and the scoreboard as it would be written.
+
 ## Cain's own user (since 0.12.0)
 
 Cain's Claude Code session runs as its own user, `cain`, not as root. The App's keys, the

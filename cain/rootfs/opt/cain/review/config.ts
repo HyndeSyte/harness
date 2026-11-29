@@ -1,7 +1,8 @@
 // Where the review service keeps things, and its limits, from the environment the
 // run script gives it (the add-on's options). Shared by the runner and review.sh.
-import { DEFAULTS, type RunnerConfig } from "./runner.ts";
+import { DEFAULTS, daysFileOf, type RunnerConfig } from "./runner.ts";
 import { capPaths } from "../capfiles.ts";
+import { IMPROVE_DEFAULTS, type ImproveConfig } from "../improve/main.ts";
 
 const num = (v: string | undefined, d: number) => {
   const n = Number(v);
@@ -34,6 +35,8 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
       geminiBig: env.REVIEW_GEMINI_BIG_MODEL || d.models.geminiBig,
       perplexity: env.REVIEW_PERPLEXITY_MODEL || d.models.perplexity,
       claude: env.REVIEW_CLAUDE_MODEL || d.models.claude,
+      improveClassify: env.REVIEW_IMPROVE_CLASSIFY_MODEL || d.models.improveClassify,
+      improveRank: env.REVIEW_IMPROVE_RANK_MODEL || d.models.improveRank,
     },
     hourlyS: d.hourlyS,
     tz: env.CHECKIN_TZ ?? d.tz,
@@ -47,5 +50,26 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
     settingsFile: capPaths(env).settings,
     guardLog: capPaths(env).guardLog,
     grantsFile: capPaths(env).grants,
+  };
+}
+
+// The daily problem-finder's settings (Cain 0.21.0, ../improve/main.ts), beside the runner's: its own files
+// in /data/improve, the record keeper's copy and queue, the runner's rounds, queue and day ledger, and the
+// models above. REVIEW_IMPROVE_AT is its time of day (after the 03:00 seat check), REVIEW_IMPROVE_USD the
+// most both of its calls may cost in a day, REVIEW_IMPROVE_GH_READS its GitHub reads a day.
+export function improveConfigFromEnv(cfg: RunnerConfig, env: Record<string, string | undefined> = process.env): ImproveConfig {
+  const at = env.REVIEW_IMPROVE_AT ?? "";
+  return {
+    dir: env.IMPROVE_DIR ?? "/data/improve",
+    recordDir: env.RECORD_DIR ?? "/data/record",
+    recordQueue: cfg.recordQueue,
+    recordOutcomes: env.RECORD_OUTCOMES ?? "/data/record-outcomes",
+    roundsFile: cfg.roundsFile, queueDir: cfg.queueDir, spendDaysFile: daysFileOf(cfg), termsFile: cfg.termsFile,
+    planFile: env.IMPROVE_PLAN_FILE ?? "/data/cain/plan-usage.json",
+    tz: cfg.tz, days: IMPROVE_DEFAULTS.days, at: /^\d{4}$/.test(at) ? at : IMPROVE_DEFAULTS.at,
+    models: { classify: cfg.models.improveClassify || IMPROVE_DEFAULTS.models.classify, rank: cfg.models.improveRank || IMPROVE_DEFAULTS.models.rank },
+    dailyUsd: num(env.REVIEW_IMPROVE_USD, IMPROVE_DEFAULTS.dailyUsd),
+    roundCap: cfg.roundCap ?? DEFAULTS.roundCap!,
+    ghBudget: Math.floor(num(env.REVIEW_IMPROVE_GH_READS, IMPROVE_DEFAULTS.ghBudget)),
   };
 }
