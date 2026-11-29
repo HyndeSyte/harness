@@ -106,7 +106,7 @@ new_mark() {
 put_his() {   # put_his <name> <text>
   printf '%s\n' "$2" | as_him sh -c 'umask 077; mkdir -p "$1" && cat > "$1/.$2" && mv -f "$1/.$2" "$1/$2"' sh "$FROM_APP" "$1"
 }
-# Claude Code's own words when a usage or spend limit stops a turn (Cain 0.19.5), lower case, as an
+# Claude Code's own words when a usage or spend limit stops a turn (Cain 0.19.6), lower case, as an
 # awk pattern: "You've hit your limit · resets 3pm (America/New_York)", "You've hit your monthly
 # spend limit for <model> · /usage-credits to raise it", "Claude usage limit reached. Your limit will
 # reset at 3pm", "Claude AI usage limit reached|<epoch>", "5-hour limit reached ∙ resets 3pm",

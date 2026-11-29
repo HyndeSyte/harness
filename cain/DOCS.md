@@ -125,7 +125,7 @@ the rules, the App reads back over your DM once with them, posting nothing, and 
 files what they found, the specialist's kept em dashes counted apart from what would be
 held back. Nothing for you to do.
 
-## When Cain is at his usage limit (since 0.19.5)
+## When Cain is at his usage limit (since 0.19.6)
 
 Before the App types anything into Cain's session (your taps, his check-ins, its own lines), it
 reads his whole screen. It types only when his screen shows his ready prompt, with no usage or spend
