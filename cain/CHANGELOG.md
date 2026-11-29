@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.19.4
+
+- Your Ship tap installs Cain again. Cain's own updates now install the way every other App's do: through Home Assistant's update, with a backup taken first. The keeper no longer takes part in them, because its backup of Cain restarted him in the middle and cancelled the install every time. What this gives up: the keeper rolling back a bad Cain update by itself. The backup before every install stays, and it can be restored.
+
 ## 0.19.3
 
 - No change to what Cain does. This version carries 0.19.1 and 0.19.2 onto the Pi: 0.19.2 was tried once and the keeper refused it because 0.19.1 had never been installed, and the keeper never takes the same update twice, so it needs a new version to install.
