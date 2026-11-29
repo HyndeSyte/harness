@@ -681,7 +681,7 @@ if [ "$slot" = 0710 ]; then
   # The usage guard's reading (Cain 0.16.0, guard.ts), for his daily usage row: read only, the
   # runner and the Build hook keep the counts; this only reads them.
   usage=$(timeout 60 bun "${REVIEW_CLI:-/opt/cain/review/cli.ts}" guard 2>/dev/null \
-            | head -n 2 | tr -d '\000-\010\013\014\016-\037\177' | tr '\t\r\n' '   ' | cut -c1-700)
+            | head -n 2 | tr -d '\000-\010\013\014\016-\037\177' | tr '\t\r\n' '   ' | cut -c1-900)
   [ -n "$usage" ] && watch="$watch Usage guard: $usage"
 fi
 if [ "$slot" = 0710 ]; then
