@@ -4,9 +4,10 @@
 // Read 2026-11-08 (learn.chatgpt.com/docs/auth): device code sign-in is in beta and
 // must first be turned on in ChatGPT's security settings; without it Codex falls
 // back to a browser login that can't finish on a headless box. Codes last 15 minutes.
+import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { classifyCodex, codexAuthAt, codexStanding, type CodexStanding, type CodexStatus, type SeatHealthEntry } from "./seats/openai.ts";
+import { classifyCodex, codexAuthValid, codexAuthVersion, codexStanding, type CodexStanding, type CodexStatus, type SeatHealthEntry } from "./seats/openai.ts";
 
 export type LoginPhase = "idle" | "starting" | "waiting" | "signed_in" | "expired" | "failed" | "needs_setting";
 export type LoginState = { phase: LoginPhase; url?: string; code?: string; until?: string; message?: string };
@@ -36,7 +37,7 @@ export const bunSpawn: Spawn = (cmd, env) => {
   return { output: (cb) => listeners.push(cb), exited: p.exited, kill: () => { try { p.kill(); } catch { /* gone */ } } };
 };
 
-export type StatusCheck = { at: number; authAt: number | null; result: CodexStatus };
+export type StatusCheck = { at: number; version: string | null; result: CodexStatus };
 const CHECK_EVERY_MS = 60_000;
 
 export class CodexLogin {
@@ -64,27 +65,27 @@ export class CodexLogin {
   standing(refresh = false): CodexStanding {
     const present = this.signedIn();
     if (refresh && present) this.refresh();
-    const authAt = codexAuthAt(this.o.home);
-    const status = this.check && this.check.authAt === authAt ? this.check.result : "unknown";
+    const version = codexAuthVersion(this.o.home);
+    const status = this.check && this.check.version === version ? this.check.result : "unknown";
     let health: SeatHealthEntry;
     try { health = this.o.health?.(); } catch { health = undefined; }
-    return codexStanding({ present, authAt, health, status });
+    return codexStanding({ present, version, health, status });
   }
 
   private refresh() {
     const now = this.ms();
     if (this.checking || this.proc || (this.check && now - this.check.at < CHECK_EVERY_MS)) return;
     this.checking = true;
-    const authAt = codexAuthAt(this.o.home);
+    const version = codexAuthVersion(this.o.home);
     let out = "", finished = false;
     const done = (result: CodexStatus) => {
       if (finished) return;
       finished = true; clearTimeout(t); this.checking = false;
-      this.check = { at: now, authAt, result };
+      this.check = { at: now, version, result };
     };
     let p: Proc;
     try { p = (this.o.spawn ?? bunSpawn)([this.o.bin ?? "codex", "login", "status"], this.env()); }
-    catch { this.checking = false; this.check = { at: now, authAt, result: "unknown" }; return; }
+    catch { this.checking = false; this.check = { at: now, version, result: "unknown" }; return; }
     const t = setTimeout(() => { done("unknown"); p.kill(); }, this.o.statusTimeoutMs ?? 5_000);
     p.output((c) => { out = (out + c).slice(-4_000); });
     p.exited.then((code) => {
@@ -104,32 +105,41 @@ export class CodexLogin {
     return { ...this.st };
   }
 
-  // A copy of the working auth.json is kept until the new sign-in succeeds, and put back when it
-  // fails, times out or is refused, with its old time, so its standing is what it was.
+  // A copy of the working auth.json is kept until the new sign-in ends, with the original's own
+  // times (to the nanosecond), so putting it back is a single rename and its standing is what it
+  // was. When the sign-in ends, however it ends (Cain 0.19.5, round 1): a valid auth.json that
+  // differs from the copy is kept and the copy dropped, whatever the exit code (Codex can write a
+  // good file and still exit non-zero, and a review can refresh the token meanwhile, which
+  // rotates it, so the copy may hold a used one). The copy goes back only when auth.json is
+  // missing, not valid, or byte-equal to it.
   private keep() {
     try {
       if (!existsSync(this.auth())) { rmSync(this.backup(), { force: true }); return; }
+      const st = statSync(this.auth(), { bigint: true });
       copyFileSync(this.auth(), this.backup()); chmodSync(this.backup(), 0o600);
+      setTimes(this.backup(), st);
     } catch { /* none to keep */ }
   }
-  private restore(): boolean {
+  // "kept": auth.json is a valid new file (the copy, if any, is gone). "restored": the copy is back
+  // in place. "none": no copy, and auth.json isn't a valid new file.
+  private settle(): "kept" | "restored" | "none" {
     const b = this.backup();
-    if (!existsSync(b)) return false;
+    const cur = readOrNull(this.auth()), old = readOrNull(b);
     try {
-      const old = statSync(b);
-      const same = existsSync(this.auth()) && readFileSync(this.auth()).equals(readFileSync(b));
-      if (!same) { renameSync(b, this.auth()); utimesSync(this.auth(), old.atime, old.mtime); }
-      else rmSync(b, { force: true });
-      return true;
-    } catch { return false; }
+      if (codexAuthValid(cur) && (old === null || !cur!.equals(old))) { rmSync(b, { force: true }); return "kept"; }
+      if (old === null) return "none";
+      // The copy already carries the original's times, so this one rename is the whole restore.
+      renameSync(b, this.auth());
+      return "restored";
+    } catch { return "none"; }
   }
-  // After a restart in the middle of a sign-in: a kept copy with no auth.json goes back; a kept copy
-  // beside an auth.json is dropped (Codex writes auth.json only when a sign-in succeeds).
+  // After a restart in the middle of a sign-in: the copy is dropped only when auth.json is valid;
+  // otherwise (missing or half-written) the copy goes back.
   private recover() {
     try {
       if (!existsSync(this.backup())) return;
-      if (existsSync(this.auth())) rmSync(this.backup(), { force: true });
-      else this.restore();
+      if (codexAuthValid(readOrNull(this.auth()))) rmSync(this.backup(), { force: true });
+      else renameSync(this.backup(), this.auth());
     } catch { /* leave it */ }
   }
 
@@ -138,7 +148,6 @@ export class CodexLogin {
     mkdirSync(this.o.home, { recursive: true, mode: 0o700 });
     // Credentials in a file under /data (Home Assistant's backups keep it), never a keyring.
     writeFileSync(join(this.o.home, "config.toml"), 'cli_auth_credentials_store = "file"\n', { mode: 0o600 });
-    const before = readOrNull(this.auth());
     this.keep();
     const now = new Date(this.ms());
     const limit = this.o.limitMs ?? 15 * 60_000;
@@ -157,22 +166,23 @@ export class CodexLogin {
       }
     });
     this.timer = setTimeout(() => {
-      if (this.proc === p) { p.kill(); this.restore(); this.st = { phase: "failed", message: "The code ran out after 15 minutes. Tap Start for a new one." + kept }; }
+      if (this.proc !== p) return;
+      p.kill();
+      const r = this.settle();
+      this.st = { phase: "failed", message: "The code ran out after 15 minutes. Tap Start for a new one." + (r === "kept" ? " Your sign-in on file works and was kept." : kept) };
     }, limit);
-    p.exited.then((code) => {
+    p.exited.then(() => {
       clearTimeout(this.timer);
       if (this.proc !== p) return;
       this.proc = undefined;
-      const after = readOrNull(this.auth());
-      const fresh = code === 0 && this.signedIn() && after !== null && (before === null || !after.equals(before));
-      if (fresh && this.st.phase !== "needs_setting" && this.st.phase !== "failed") {
-        rmSync(this.backup(), { force: true });
-        this.check = undefined;
+      const r = this.settle();
+      if (r === "kept") this.check = undefined;
+      if (this.st.phase === "needs_setting" || this.st.phase === "failed") return;
+      // Kept means a valid auth.json new since the start: signed in, whatever the exit code.
+      if (r === "kept") {
         this.st = { phase: "signed_in", message: "Signed in. Cain's OpenAI reviews use your ChatGPT plan now." };
         return;
       }
-      this.restore();
-      if (this.st.phase === "needs_setting" || this.st.phase === "failed") return;
       this.st = { phase: "failed", message: "The sign-in didn't finish. Tap Start for a new code." + kept };
     });
     return this.state();
@@ -187,6 +197,14 @@ export function openaiUnavailable(login: CodexLogin): { kind: "unconfigured"; de
 }
 
 function readOrNull(path: string): Buffer | null { try { return readFileSync(path); } catch { return null; } }
+
+// The original's times (read before the copy) onto the copy, the modification time to the
+// nanosecond (GNU touch), so a rename back is exact; to the microsecond when touch fails.
+function setTimes(path: string, st: { atimeNs: bigint; mtimeNs: bigint }) {
+  const secs = (ns: bigint) => `${ns / 1_000_000_000n}.${String(ns % 1_000_000_000n).padStart(9, "0")}`;
+  utimesSync(path, Number(st.atimeNs) / 1e9, Number(st.mtimeNs) / 1e9);
+  spawnSync("touch", ["-m", "-d", `@${secs(st.mtimeNs)}`, path], { stdio: "ignore" });
+}
 
 export const PAGE = `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">

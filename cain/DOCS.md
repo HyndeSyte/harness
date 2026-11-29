@@ -210,11 +210,13 @@ updates are shorter than 5 minutes and say nothing.
    copy the code, open the link and enter it. It stays signed in until ChatGPT ends it.
    What the page shows: **Signed in. Nothing else to do.**, with a smaller **Sign in again**
    button under it for a fresh code whenever you want one. When the sign-in has expired or
-   was revoked (the last OpenAI review or nightly check failed on its sign-in, or Codex's own
-   status check says so; a file left on disk doesn't count), it shows **Your ChatGPT sign-in
-   has expired. Get a new code.** with a **Get a new code** button, and the OpenAI reviewer is
-   off until you do. Signing in again keeps the old sign-in until the new one works; if the
-   new one fails or its code runs out, the old one is put back as it was.
+   was revoked (an OpenAI review or nightly check that ran on this very sign-in failed with
+   Codex saying the sign-in itself ended, or Codex's own status check says so; a file left on
+   disk doesn't count, nor does a review still running on an earlier sign-in), it shows **Your
+   ChatGPT sign-in has expired. Get a new code.** with a **Get a new code** button, and the
+   OpenAI reviewer is off until you do. Signing in again keeps the old sign-in until the new
+   one works; if the new one fails or its code runs out, the old one is put back as it was,
+   unless a working sign-in was written meanwhile, which is kept.
 2. Keys, in this add-on's Configuration (hidden fields, never shown or logged):
    `gemini_api_key` (Google AI Studio, prepaid, auto-reload off),
    `perplexity_api_key` (Perplexity API, prepaid, auto-reload off),

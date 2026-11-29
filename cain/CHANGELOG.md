@@ -4,8 +4,8 @@
 
 - The ChatGPT sign-in page no longer says you are signed in when ChatGPT has ended the sign-in. If the last OpenAI review or check failed on its sign-in, the page says "Your ChatGPT sign-in has expired. Get a new code." with a button that gets one.
 - When it does say "Signed in", there is now a smaller "Sign in again" button under it, so you can always get a fresh code.
-- Signing in again keeps your current sign-in until the new one works. If the new one fails or its code runs out, the old one is put back as it was.
-- An expired sign-in now turns the OpenAI reviewer off with the fix ("sign in to ChatGPT again"), instead of leaving it on and failing every review. After you sign in again it comes back on, and the next review or nightly check clears the signed-out notice.
+- Signing in again keeps your current sign-in until the new one works. If the new one fails or its code runs out, the old one is put back as it was, unless a working sign-in was written meanwhile: a working one is never replaced by an older one.
+- An expired sign-in now turns the OpenAI reviewer off with the fix ("sign in to ChatGPT again"), instead of leaving it on and failing every review. Only ChatGPT saying the sign-in itself has ended counts, and only for the sign-in that review used, so a review still running on the old sign-in can't mark a fresh one expired. After you sign in again it comes back on, and the nightly check no longer turns it back on by itself or forgets why it went off.
 
 ## 0.19.5
 
