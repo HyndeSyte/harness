@@ -700,7 +700,7 @@ those tokens now lives an hour.
 - **`surface-worker-deploy`**: the Worker config check, no placeholder left, a token minted for the
   job (Workers Scripts Write on the account; Workers Routes Write and Zone Read on the zone; an hour),
   `wrangler deploy` (pinned) with `SNAPSHOT_PUBLIC_KEYS` from `surface/public-keys.txt`, the setup's
-  `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD`, and the routes `<hostname>/snapshot` and
+  `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD`, `APP_ORIGIN` (`https://<hostname>`), and the routes `<hostname>/snapshot` and
   `<hostname>/snapshot/digest` (none of them written in `wrangler.toml`), then `OWNER_EMAIL` set through
   the API, then the post-deploy check (follow-up 5): the deployed key list is the file's, entry for
   entry and so key id for key id, and the Access settings are the account's; then the token revoked.
@@ -918,7 +918,8 @@ What it checks:
   id, received_at, already: true}` for the same snapshot again, 409 `{error, id, made_at}`.
 - **DELETE `/snapshot`** (tenth round, follow-up 1: the owner's reset) needs the same assertion
   check and the owner's email (the exporter's credentials are refused), an `Origin` header that is
-  exactly the request's own origin, and `X-Surface-Reset` naming the held snapshot's identity. Under
+  exactly `APP_ORIGIN` (the variable the deploy job passes, `https://<SURFACE_HOSTNAME>`; blank, the
+  reset is off, 503), and `X-Surface-Reset` naming the held snapshot's identity. Under
   the store's lock the held snapshot is removed only when it is that one: another is 409 naming the
   one held (a reset never clears a newer snapshot that landed meanwhile), nothing held is 404, and a
   stored value that doesn't parse is cleared by naming it as 64 zeros. It is the way out of a forged

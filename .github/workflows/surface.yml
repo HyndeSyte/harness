@@ -262,7 +262,7 @@ jobs:
           keys="$(bun ../check-keys.ts --line --require-active)"
           printf '%s' "$keys" > "$RUNNER_TEMP/surface-keys.line"
           bunx wrangler@4.156.2 deploy --var "SNAPSHOT_PUBLIC_KEYS:$keys" --var "ACCESS_TEAM_DOMAIN:$ACCESS_TEAM" --var "ACCESS_AUD:$ACCESS_AUD_TAG" \
-            --route "$SURFACE_HOSTNAME/snapshot" --route "$SURFACE_HOSTNAME/snapshot/digest"
+            --var "APP_ORIGIN:https://$SURFACE_HOSTNAME" --route "$SURFACE_HOSTNAME/snapshot" --route "$SURFACE_HOSTNAME/snapshot/digest"
       - name: OWNER_EMAIL, the account's email
         env:
           CLOUDFLARE_SETUP_TOKEN: ${{ secrets.CLOUDFLARE_SETUP_TOKEN }}

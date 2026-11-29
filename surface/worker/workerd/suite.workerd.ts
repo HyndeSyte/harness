@@ -59,6 +59,7 @@ const bindings = (publicKeys: string) => ({
   OWNER_EMAIL: OWNER,
   PUBLISHER_CLIENT_ID: CLIENT_ID,
   PUBLISHER_TOKEN: PUBLISHER,
+  APP_ORIGIN: "https://surface.example.com",
 });
 const options = (publicKeys: string) => ({
   modules: [{ type: "ESModule" as const, path: "index.js", contents: script }],

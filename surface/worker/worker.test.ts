@@ -101,6 +101,7 @@ const envBase = () => ({
   OWNER_EMAIL: OWNER,
   PUBLISHER_CLIENT_ID: CLIENT_ID,
   PUBLISHER_TOKEN: PUBLISHER,
+  APP_ORIGIN: "https://surface.example.com",
 });
 
 // An Access signing key, and the team's certs URL serving it.
@@ -1470,6 +1471,14 @@ describe("tenth round: the store's way out, the digest's exact shape, and nothin
     expect(e.store.held()).toBeUndefined();
     expect((await del(e, { ...(await asOwner()), origin: ORIGIN, [RESET_HEADER]: id })).status).toBe(404);
     expect((await worker.fetch(await put(real), e)).status).toBe(200);
+  });
+
+  test("follow-up 1: without APP_ORIGIN the reset is off", async () => {
+    const e = { ...env(), APP_ORIGIN: "" };
+    expect((await worker.fetch(await put(snap("2026-11-18T12:00:00Z")), e)).status).toBe(200);
+    const id = await snapshotId(snap("2026-11-18T12:00:00Z"));
+    expect((await del(e, { ...(await asOwner()), origin: ORIGIN, [RESET_HEADER]: id })).status).toBe(503);
+    expect(e.store.held()).toBeDefined();
   });
 
   test("follow-up 1: an unreadable stored value is cleared by naming it as all zeros", async () => {

@@ -234,6 +234,9 @@ export interface Env {
   PUBLISHER_CLIENT_ID: string;
   // The value the exporter sends in X-Surface-Publisher with each PUT. A secret.
   PUBLISHER_TOKEN: string;
+  // The app's own origin, https://<hostname> (tenth round): the one Origin the owner's reset is taken
+  // from. The deploy job passes it from SURFACE_HOSTNAME. Blank: the reset is off. A variable.
+  APP_ORIGIN?: string;
 }
 
 export interface Deps {
@@ -527,7 +530,7 @@ async function getDigest(request: Request, env: Env, deps: Deps): Promise<Respon
 
 export const DIGEST_PATH = "/snapshot/digest";
 // The owner's reset: DELETE /snapshot with this header naming the held snapshot's identity, and an
-// Origin header that is exactly the request's own origin (a write route: a custom header plus an exact
+// Origin header that is exactly the app's own origin, APP_ORIGIN (a write route: a custom header plus an exact
 // Origin check, beside Access; surface/README.md, Piece two's writes).
 export const RESET_HEADER = "x-surface-reset";
 
@@ -537,7 +540,9 @@ async function reset(request: Request, env: Env, deps: Deps): Promise<Response> 
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
   if (!isOwner(who, env)) return json(403, { error: "not the owner" });
-  if (request.headers.get("origin") !== new URL(request.url).origin) return json(403, { error: "the Origin header is missing or not this host" });
+  const appOrigin = (env.APP_ORIGIN ?? "").trim();
+  if (!/^https:\/\/[a-z0-9.-]+$/.test(appOrigin)) return json(503, { error: "the Worker's APP_ORIGIN is not set, so the reset is off" });
+  if (request.headers.get("origin") !== appOrigin) return json(403, { error: "the Origin header is missing or not this host" });
   const expected = (request.headers.get(RESET_HEADER) ?? "").trim();
   if (!/^[0-9a-f]{64}$/.test(expected)) return json(400, { error: `the ${RESET_HEADER} header must name the held snapshot's identity` });
   let r: ResetResult | null;
