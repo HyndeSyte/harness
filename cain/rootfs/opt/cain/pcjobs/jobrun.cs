@@ -23,7 +23,7 @@
 //     The probe's read-back check (job_readback): prints "outer=<0|1> readback=<ok|failed>",
 //     whether it already ran inside an outer job and whether its own job, made, joined and
 //     read back as a run's is, held there. Starts nothing. Exit 0 when it held, 121 when not.
-//   pcw-jobrun.exe edge-launch <worker pid> <msedge.exe> [args...]   (Cain 0.20.0)
+//   pcw-jobrun.exe edge-launch <worker pid> <msedge.exe> [args...]   (Cain 0.21.0)
 //     Starts the jobs Edge with --remote-debugging-pipe's two pipes and no other handle. Both
 //     anonymous pipes are made non-inheritable; Edge's two ends (the read end of the worker-to-Edge
 //     pipe, the write end of the Edge-to-worker pipe) are made inheritable only for the one
@@ -36,7 +36,7 @@
 //     {"pid":<Edge's pid>,"read":<h>,"write":<h>,"edge_read":<h>,"edge_write":<h>}, the first two
 //     valid in the worker, the last two in Edge (what pipe-scan compares against), and exits 0;
 //     123 when Edge couldn't be started that way, 124 when the hand-off failed (Edge is ended).
-//   pcw-jobrun.exe pipe-scan <worker pid> <h> <h> <edge pid> <h> <h> -- <pid> [pid...]   (Cain 0.20.0)
+//   pcw-jobrun.exe pipe-scan <worker pid> <h> <h> <edge pid> <h> <h> -- <pid> [pid...]   (Cain 0.21.0)
 //     Every handle the system lists for the given processes (the claude.exe tree), duplicated into
 //     this helper and compared as an object (CompareObjectHandles) with the four pipe ends (the
 //     worker's two, duplicated from the worker, and Edge's two, from Edge). Prints

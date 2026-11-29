@@ -435,7 +435,7 @@ interface Browser { group: { id: number; url: string }[]; events: unknown[]; use
 // The worker's own environment in these tests: what a clean Windows or POSIX shell has, and nothing of Claude Code's.
 const TEST_ENV: Record<string, string> = { PATH: "/usr/bin", HOME: "/home/owner", SystemRoot: "C:\\Windows", TEMP: "C:\\Temp" };
 
-// ---- Cain 0.20.0: the jobs Edge, stood in for: its setup record, the registry as the setup leaves it, the pipe and the
+// ---- Cain 0.21.0: the jobs Edge, stood in for: its setup record, the registry as the setup leaves it, the pipe and the
 // policy page.
 const EDGE_EXE = "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe";
 const HOST_NAME_T = "com.anthropic.claude_browser_extension";
@@ -544,7 +544,7 @@ async function open(url: string) {
 
 // Cain 0.19.1, review round 4: a signer certificate's chain as Windows builds it for a publicly signed file.
 const CHAIN_OK = { issuer: "CN=DigiCert Trusted G4 Code Signing RSA4096 SHA384 2021 CA1, O=\"DigiCert, Inc.\", C=US", chain_length: 3, root_self_signed: true, root_trusted: true };
-// browser "chrome" (Cain 0.20.0): an install on Chrome, for the Chrome checks kept as diagnostics; jobs on it refuse (browser_not_edge).
+// browser "chrome" (Cain 0.21.0): an install on Chrome, for the Chrome checks kept as diagnostics; jobs on it refuse (browser_not_edge).
 function queueRig(o: { attributes?: string | false; confirmed?: boolean; browser?: "chrome" } = {}) {
   const root = mkdtempSync(join(tmpdir(), "pcjobs-"));
   const remote = join(root, "pc-jobs.git");
@@ -590,7 +590,7 @@ function queueRig(o: { attributes?: string | false; confirmed?: boolean; browser
   writeFileSync(join(udd, "Default", "Preferences"), JSON.stringify({ profile: { name: "Cain jobs" } }));
   writeFileSync(join(udd, "Default", "Secure Preferences"), JSON.stringify({ extensions: { settings: { [EXT]: { path: `${EXT}\\1.2.3_0`, state: 1, location: 1, manifest: { version: "1.2.3" } } } } }));
   writeFileSync(join(udd, "Last Version"), "131.0.6778.86");
-  // Cain 0.20.0: the jobs Edge's one profile, as Local State lists it.
+  // Cain 0.21.0: the jobs Edge's one profile, as Local State lists it.
   writeFileSync(join(udd, "Local State"), JSON.stringify({ profile: { info_cache: { Default: { name: "Cain jobs" } } } }));
   writeFileSync(join(udd, "lockfile"), "");
   // The profile, bound as bind-profile leaves it: its marker's hash in the worker folder,
@@ -648,7 +648,7 @@ function queueRig(o: { attributes?: string | false; confirmed?: boolean; browser
     : { outcome: "seen", facts: { signed_in: true, two_factor: "on", notes: token } };
   // The dedicated Chrome's browser process: the owner's restart (the probe's ask) starts a new one.
   let chromeProc = { pid: 4000, created: T0.getTime() - 3_600_000 };
-  // Cain 0.20.0: the jobs Edge, started by the worker on its pipe.
+  // Cain 0.21.0: the jobs Edge, started by the worker on its pipe.
   const dedicated = () => ({ pid: chromeProc.pid, ppid: 1, created: chromeProc.created, cmd: o.browser === "chrome" ? `"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" --user-data-dir="${udd}"`
     : `"${EDGE_EXE}" --user-data-dir="${udd}" --profile-directory=Default --disable-sync --remote-debugging-pipe` });
   let edgePage = () => policyPage(edgeRec(manifest).policies);
@@ -955,7 +955,7 @@ function queueRig(o: { attributes?: string | false; confirmed?: boolean; browser
       live_extension_version: over.live ?? true, deny_cli_version: over.cli ?? "2.1.0", cli_sha256: over.cliSha ?? "c".repeat(64), boundary_version: BOUNDARY_ENDED.version,
       ...wn, fragment_strip: over.fragment ?? false, ...ev }, null, 2));
   };
-  // Cain 0.20.0: the Edge setup record, as edge-setup leaves it.
+  // Cain 0.21.0: the Edge setup record, as edge-setup leaves it.
   const records = (over: Partial<EdgeSetup> = {}) => fileOk(join(home, "edge-setup.json"), JSON.stringify(edgeRec(manifest, over), null, 2));
   records();
   if (o.confirmed !== false) confirmNow();
@@ -2646,7 +2646,7 @@ describe("fifth review: addresses midway, the environment, the hook in Git Bash,
     // A command line Windows won't show (empty) is never a pass, wherever it is in the chain.
     expect(extensionElsewhere([chrome(10), { ...shell(11, 10), cmd: "" }, host(12, 11)], inst, bat)).toBe(true);
     expect(extensionElsewhere([{ ...chrome(10), cmd: "" }, shell(11, 10), host(12, 11)], inst, bat)).toBe(true);
-    // A Chrome or Brave parent is never the dedicated jobs Edge (Cain 0.20.0).
+    // A Chrome or Brave parent is never the dedicated jobs Edge (Cain 0.21.0).
     expect(extensionElsewhere([{ ...chrome(10), cmd: `"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" --user-data-dir="${q.udd}"` }, shell(11, 10), host(12, 11)], inst, bat)).toBe(true);
     // Orphans: a host whose browser is gone, or whose parent PID now belongs to a newer process: host_parent_gone, and nothing is ended.
     expect(orphanHosts([shell(11, 10), host(12, 11)], inst).map((p) => p.pid)).toEqual([11]);
@@ -3107,7 +3107,7 @@ describe("seventh review: the deny-alone check gates confirmation, address facts
     expect(() => checkHost(q.opts({ registry: () => [{ view: "HKCU", path: join(q.root, "elsewhere", "host.json") }] }))).toThrow("manifest_path_mismatch");
   });
 
-  test("bind-profile refuses a host registration that isn't the setup record's before any session (Cain 0.20.0: the Edge host, edge_host_mismatch)", async () => {
+  test("bind-profile refuses a host registration that isn't the setup record's before any session (Cain 0.21.0: the Edge host, edge_host_mismatch)", async () => {
     const q = queueRig({ confirmed: false });
     const elsewhere = edgeSysFor(q.edgeRec(), { procs: () => [q.dedicated()], reg: edgeReg(q.edgeRec(), { [`HKLM\\${EDGE_HOST_KEY}\\${HOST_NAME_T} /ve /reg:64`]: { status: 0, stdout: `    (Default)    REG_SZ    ${join(q.root, "elsewhere", "host.json")}\r\n` } }) });
     await expect(bindProfile(q.opts({ ...attended, edgeSys: elsewhere }))).rejects.toMatchObject({ code: "edge_host_mismatch", detail: { items: ["host_path@HKLM64"] } });
@@ -3609,7 +3609,7 @@ await runSession({ home, noIndex: () => {}, launch: async (_a, _c, _m, env) => {
     secure({});
     prefs({ extensions: { settings: { [EXT]: { location: 1, path: `${EXT}\\1.2.3_0`, state: 1, manifest: { version: "1.2.3" } } } } });
     expect(checkHost(q.opts())).toMatchObject({ extension_entry: { files: ["Preferences"], key: `extensions.settings.${EXT}` } });
-    expect(browserPreflight(q.opts(attended), q.inst)).toBeNull();   // Cain 0.20.0: Chrome runs no job; its gate is a diagnostic
+    expect(browserPreflight(q.opts(attended), q.inst)).toBeNull();   // Cain 0.21.0: Chrome runs no job; its gate is a diagnostic
     // Split between both: both named.
     secure({ extensions: { settings: { [EXT]: { state: 1 } } } });
     expect(extensionPrefs(q.inst).files).toEqual(["Secure Preferences", "Preferences"]);
@@ -3644,7 +3644,7 @@ await runSession({ home, noIndex: () => {}, launch: async (_a, _c, _m, env) => {
     expect(extensionPrefs(q.inst).others).toEqual([OTHER]);
     secure({ [OTHER]: { disable_reasons: [1] }, [COMPONENT]: { location: 5, state: 1, path: "C:\\Program Files\\Google\\Chrome\\Application\\157.0.0.0\\resources\\pdf" } });
     expect(extensionPrefs(q.inst).others).toEqual([]);
-    expect(browserPreflight(q.opts(attended), q.inst)).toBeNull();   // Cain 0.20.0: Chrome runs no job; its gate is a diagnostic
+    expect(browserPreflight(q.opts(attended), q.inst)).toBeNull();   // Cain 0.21.0: Chrome runs no job; its gate is a diagnostic
     // Sixth pass: a whole number (the old bitmask) is unrecognised, refused by name, zero included.
     secure({ [OTHER]: { disable_reasons: 1 | 4 } });
     expect(extensionPrefs(q.inst).others).toEqual([OTHER]);
@@ -3819,7 +3819,7 @@ describe("tenth review: the worker folder's second wall, the keep-list sweep, pr
     // The same entry in both, agreeing: fine.
     both({ [EXT]: mine }, { [EXT]: mine });
     expect(extensionPrefs(q.inst).disagree).toEqual([]);
-    expect(await run(q.opts(attended))).toMatchObject({ code: "browser_not_edge", job: null })   // Cain 0.20.0: a Chrome install runs no job;
+    expect(await run(q.opts(attended))).toMatchObject({ code: "browser_not_edge", job: null })   // Cain 0.21.0: a Chrome install runs no job;
     // State: on in one, off in the other.
     both({ [EXT]: mine }, { [EXT]: { ...mine, state: 0 } });
     expect(extensionPrefs(q.inst).disagree).toEqual([EXT]);
@@ -3885,7 +3885,7 @@ describe("tenth review: the worker folder's second wall, the keep-list sweep, pr
     try { checkHost(q.opts()); } catch (e) { err = e; }
     expect(err.detail.extensions).toContainEqual({ id: OTHER, name: "Policy helper", enabled: true, component: false, kind: "policy", status: "on", location: 7, state: 1,
       disable_reasons: null, path_kind: "absent", policy: [], unrecognised: ["disable_reasons"] });     // seventh pass: never filtered down to its numbers
-    // Cain 0.20.0: the probe runs in the jobs Edge only; on this Chrome install it refuses by name.
+    // Cain 0.21.0: the probe runs in the jobs Edge only; on this Chrome install it refuses by name.
     const p = queueRig({ confirmed: false, browser: "chrome" });
     await expect(probe(p.opts(attended))).rejects.toMatchObject({ code: "browser_not_edge" });
   });
@@ -3909,7 +3909,7 @@ describe("tenth review: the worker folder's second wall, the keep-list sweep, pr
     expect(extensionPrefs(q.inst).extensions.find((x) => x.id === PAYMENTS)).toMatchObject({ name: "Chrome Web Store Payments", enabled: true, component: true, location: 10, path_kind: "chrome_install" });
     expect(checkHost(q.opts()).extensions.map((x) => x.id)).toEqual([WEBSTORE, EXT, PAYMENTS].sort());
     expect(browserPreflight(q.opts(attended), q.inst)).toBeNull();
-    expect(await run(q.opts(attended))).toMatchObject({ code: "browser_not_edge", job: null })   // Cain 0.20.0: a Chrome install runs no job;
+    expect(await run(q.opts(attended))).toMatchObject({ code: "browser_not_edge", job: null })   // Cain 0.21.0: a Chrome install runs no job;
     // A known id at a user location (an unpacked extension can claim any id) is not Chrome's.
     write({ [PAYMENTS]: { ...payments, location: 4 } });
     expect(extensionPrefs(q.inst).others).toEqual([PAYMENTS]);
@@ -3972,7 +3972,7 @@ describe("tenth review: the worker folder's second wall, the keep-list sweep, pr
       expect(line(q, DOCS)).toMatchObject({ kind: "default_app", status: "present, off", location: 1 });
       expect(browserPreflight(q.opts(attended), q.inst)).toBeNull();
       expect(checkHost(q.opts())).toMatchObject({ host: "ok", extension_policy: { entries: [], unreadable: [] } });
-      expect(await run(q.opts(attended))).toMatchObject({ code: "browser_not_edge", job: null })   // Cain 0.20.0: a Chrome install runs no job;
+      expect(await run(q.opts(attended))).toMatchObject({ code: "browser_not_edge", job: null })   // Cain 0.21.0: a Chrome install runs no job;
       const log = readFileSync(join(q.home, "worker.log"), "utf8");
       expect(log).toContain(`extension=${REG1}:present_off`);
       expect(log).toContain(`extension=${DOCS}:present_off`);
@@ -4058,7 +4058,7 @@ describe("tenth review: the worker folder's second wall, the keep-list sweep, pr
       write(q, { ...reported(), [STORE]: store({ disable_reasons: [1] }) });
       expect(line(q, STORE)).toMatchObject({ kind: "foreign", status: "present, off", enabled: false, path_kind: "profile", policy: [] });
       expect(extensionPrefs(q.inst).others).toEqual([]);
-      expect(await run(q.opts(attended))).toMatchObject({ code: "browser_not_edge", job: null })   // Cain 0.20.0: a Chrome install runs no job;
+      expect(await run(q.opts(attended))).toMatchObject({ code: "browser_not_edge", job: null })   // Cain 0.21.0: a Chrome install runs no job;
       expect(readFileSync(join(q.home, "worker.log"), "utf8")).toContain(`extension=${STORE}:present_off`);
     });
 
@@ -7754,7 +7754,7 @@ setTimeout(() => say({ type: "result", subtype: "success", result: "{}" }), ${en
     let asked: string | null = null;
     const exe = (p: string) => { asked = p; return "131.0.6778.205"; };
     expect(chromeVersionRead(q.opts({ exeVersion: exe }), q.inst)).toEqual({ version: "131.0.6778.205", source: "chrome_exe" });
-    expect(asked).toBe(EDGE_EXE);   // Cain 0.20.0: the jobs Edge's own executable
+    expect(asked).toBe(EDGE_EXE);   // Cain 0.21.0: the jobs Edge's own executable
     expect(fingerprint(q.opts({ exeVersion: exe }), q.inst)?.chrome_version).toBe("131.0.6778.205");
     expect(chromeVersionRead(q.opts({ exeVersion: () => null }), q.inst)).toEqual({ version: "131.0.6778.86", source: "last_version_file" });
     expect(chromeVersionRead(q.opts({ exeVersion: () => "not a version" }), q.inst)).toEqual({ version: "131.0.6778.86", source: "last_version_file" });
@@ -8886,7 +8886,7 @@ describe("Cain 0.19.1, review round 1: the PC worker's fixes for Chrome 158 and 
       let at = text.indexOf(p), n = 0;
       expect(at).toBeGreaterThan(-1);
       while (at >= 0) { expect([p, text[at - 1], text[at + p.length]]).toEqual([p, '"', '"']); n++; at = text.indexOf(p, at + 1); }
-      expect(n).toBe(p === home ? 4 : 3);   // Cain 0.20.0: three calls (the component check is gone)
+      expect(n).toBe(p === home ? 4 : 3);   // Cain 0.21.0: three calls (the component check is gone)
     }
     expect(text).not.toContain("%");
     expect(/^[\x20-\x7e\r\n]*$/.test(text)).toBe(true);
@@ -9151,7 +9151,7 @@ describe("Cain 0.19.1, review round 4", () => {
 
 
   describe("2. an unreadable registry view or manifest fails closed at every entry point, naming the key", () => {
-    test("an unreadable manifest refuses check-host on Chrome (a diagnostic since Cain 0.20.0); bind-profile, the probe and a job on Chrome refuse as browser_not_edge", async () => {
+    test("an unreadable manifest refuses check-host on Chrome (a diagnostic since Cain 0.21.0); bind-profile, the probe and a job on Chrome refuse as browser_not_edge", async () => {
       const { q, id } = oneJob();
       q.install({ browser: undefined } as any);
       const unreadable = hostOf(q, null);
@@ -9233,8 +9233,8 @@ describe("Cain 0.19.1, review round 4", () => {
   });
 });
 
-// ==== Cain 0.20.0: the jobs browser is Edge (the second design, stage 1) ====================================================
-describe("Cain 0.20.0: the Edge jobs browser, the pre-launch gate, the pipe and the effective policy", () => {
+// ==== Cain 0.21.0: the jobs browser is Edge (the second design, stage 1) ====================================================
+describe("Cain 0.21.0: the Edge jobs browser, the pre-launch gate, the pipe and the effective policy", () => {
   const items = (q: any, over: Partial<Opts> = {}) => edgeGate(q.opts(over), q.inst).map((m) => m.item);
   const sysWith = (q: any, over: Partial<EdgeSys> = {}, rec?: EdgeSetup) => edgeSysFor(rec ?? q.edgeRec(), { procs: () => [q.dedicated()], ...over });
   const regWith = (q: any, over: Record<string, any>) => sysWith(q, { reg: edgeReg(q.edgeRec(), over) });
@@ -9548,7 +9548,7 @@ describe("Cain 0.20.0: the Edge jobs browser, the pre-launch gate, the pipe and 
       expect(CODES as readonly string[]).toContain(code);
     }
     const doc = readFileSync(join(REPO, "cain", "docs", "pc-jobs.md"), "utf8");
-    for (const code of Object.keys(EDGE_LINES)) expect(doc).toContain(`| \`${code}\` (Cain 0.20.0)`);
+    for (const code of Object.keys(EDGE_LINES)) expect(doc).toContain(`| \`${code}\` (Cain 0.21.0)`);
   });
 
   test("install.json takes browser edge only, and the setup record parses strictly", () => {
@@ -9567,7 +9567,7 @@ describe("Cain 0.20.0: the Edge jobs browser, the pre-launch gate, the pipe and 
 // The launch prototype and the helper on Windows (the pcjobs-windows job): a stand-in child reports the descriptors it got, and
 // writes to the handle value of a decoy inheritable pipe of the test's own: the test reads that pipe afterwards, so a leak is
 // seen by the object itself, never by a handle value that might mean something else in the child.
-describe.if(WIN)("Cain 0.20.0 on Windows: the pipe launch and the handle scan", () => {
+describe.if(WIN)("Cain 0.21.0 on Windows: the pipe launch and the handle scan", () => {
   const PROBE_CS = `using System; using System.Runtime.InteropServices; using System.Text;
 public static class FdProbe {
   [StructLayout(LayoutKind.Sequential)] struct SI { public int cb; public IntPtr r; public IntPtr d; public IntPtr t;

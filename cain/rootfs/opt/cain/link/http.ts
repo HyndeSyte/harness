@@ -57,6 +57,8 @@ export function linkRoutes(d: RouteDeps) {
         case "/review-grant": return json(await link.reviewGrant({ item: b.item, change: b.change, rounds: b.rounds, text: b.text, replyTo: b.reply_to }));
         // The usage guard's hold from a part of Cain's (round 2): the link decides again and logs it.
         case "/guard-hold": return json(link.guardHoldFor(b, caller));
+        // Round 2 of 0.20.0: the starts root counted in the last 24 hours, ordinary and urgent, for review.sh guard.
+        case "/guard-count": return json(link.guardCounts());
         case "/ship-pass": return json(d.shipPass ? await d.shipPass(b) : { status: "refused", said: "the link can't spend Ship tokens" });
         case "/stopped": {
           const st = link.stopped();

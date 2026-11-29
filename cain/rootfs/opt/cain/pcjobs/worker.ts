@@ -147,7 +147,7 @@ export interface Opts {
   csc?: (env: Record<string, string | undefined>) => string | null; // Windows: the compiler's path (cscPath unless a test stands in)
   holders?: (files: string[]) => Holder[];          // what holds files a sweep couldn't delete (fileHolders unless a test stands in)
   confirm?: (question: string) => Promise<boolean>; // a yes or no question to the owner at setup (askYesNo unless a test stands in)
-  edgeSys?: EdgeSys;                                // Cain 0.20.0: what the Edge gate reads from the registry and the system (realEdgeSys unless a test stands in)
+  edgeSys?: EdgeSys;                                // Cain 0.21.0: what the Edge gate reads from the registry and the system (realEdgeSys unless a test stands in)
   edgeDisk?: EdgeDiskReads;                         // the Edge gate's file reads (the real disk unless a test stands in)
   edgeExe?: string | null;                          // msedge.exe's path (edgeExe's search unless a test stands in; null: none)
   edgeLaunch?: EdgeLauncher;                        // starts Edge with the pipe (edgeLaunchHelper unless a test stands in)
@@ -192,7 +192,7 @@ const P = {
   hookMargin: (o: Opts) => join(o.home, "hook-margin.json"),
   hookWorst: (o: Opts) => join(o.home, "hook-worst.json"),
   versionHold: (o: Opts) => join(o.home, "version-hold.json"),
-  edgeSetup: (o: Opts) => join(o.home, "edge-setup.json"),            // Cain 0.20.0: the Edge setup record (edgeSetupRecord)
+  edgeSetup: (o: Opts) => join(o.home, "edge-setup.json"),            // Cain 0.21.0: the Edge setup record (edgeSetupRecord)
 };
 
 export const WORKER_FILE = fileURLToPath(import.meta.url);
@@ -242,7 +242,7 @@ export interface Install {
   profile: { user_data_dir: string; profile_directory: string; profile_name: string; extension_id: string };
   other_user_data_dirs: string[];
   default_app_ids?: string[];
-  browser?: "edge";                                 // Cain 0.20.0: the jobs browser; absent is Chrome, which runs no job (browser_not_edge)
+  browser?: "edge";                                 // Cain 0.21.0: the jobs browser; absent is Chrome, which runs no job (browser_not_edge)
 }
 const INSTALL_KEYS = ["v", "owner_fpr", "claude", "session_minutes", "unattended", "confirm_path", "diagnostics", "native_host_manifest", "profile", "other_user_data_dirs"];
 const PROFILE_KEYS = ["user_data_dir", "profile_directory", "profile_name", "extension_id"];
@@ -807,7 +807,7 @@ function segKind(segs: string[], env: Record<string, string | undefined>): "chro
 // list (Cain 0.19.1, review round 1): a folder's entry names, or null when it can't be read; a stand-in without it lists nothing.
 // Review round 2: cased, whether a path's folders are written exactly as their parents list them (directory entries, not a
 // canonical string); reparse, whether a path is a reparse point (a junction or a symbolic link: lstat), null when it can't be
-// read. Cain 0.20.0: the Edge gate checks the jobs user data folder and its Extensions folder with cased and reparse.
+// read. Cain 0.21.0: the Edge gate checks the jobs user data folder and its Extensions folder with cased and reparse.
 export interface Disk { real: (p: string) => string | null; chromeExe: (env: Record<string, string | undefined>) => string | null; env: Record<string, string | undefined>;
   list?: (dir: string) => string[] | null; cased?: (path: string) => boolean; reparse?: (path: string) => boolean | null }
 // Each segment of an absolute path (a drive path or a POSIX one) listed by its parent folder exactly as written.
@@ -882,7 +882,7 @@ export function pathKind(path: unknown, userDataDir: string, _profileDirectory?:
 // 0.12.2, fourth pass: a real path under Chrome's install folder is required; no path is foreign. Sixth pass: the same at
 // location 10 (external component); the fifth pass's user data folder branch is removed.
 export const EXTERNAL_COMPONENT_LOCATION = 10;
-// Cain 0.20.0: the Chrome 158 component exception (a component at location 5 whose path is missing) is gone with the
+// Cain 0.21.0: the Chrome 158 component exception (a component at location 5 whose path is missing) is gone with the
 // second design: Chrome is a diagnostic browser only, and the Edge gate (edgeProfileItems) has its own rule.
 export const chromeOwn = (id: string, location: number | null, pk: PathKind) =>
   CHROME_BUILTIN_IDS.includes(id) && location !== null && CHROME_LOCATIONS.includes(location) && pk === "chrome_install";
@@ -2080,7 +2080,7 @@ const manifestDetail = (m: ManifestViews) => `the native host manifest registere
   + (m.mismatched.some((x) => x.startsWith("desktop_host:")) ? " (a native host runs a program in the Claude desktop app's folder: see Troubleshooting)" : "")
   + (m.mismatched.includes("host_scan_failed") ? `; host_scan_failed: the worker couldn't read ${m.unread ?? "a registry view"}, so it can't tell whether another host answers Claude in Chrome: read that key with reg query, then remove or repair the entry (see Troubleshooting), then run check-host again` : "");
 
-// Cain 0.20.0: the native host scan is a diagnostic (check-host on Chrome): the jobs browser is Edge, whose host is
+// Cain 0.21.0: the native host scan is a diagnostic (check-host on Chrome): the jobs browser is Edge, whose host is
 // registered under HKLM only and compared with the setup record (edgeHostItems) at every gate.
 
 // The extension's hosts left behind by a browser that has gone: their parent is gone, or
@@ -2137,7 +2137,7 @@ export const askYesNo = (question: string) => new Promise<boolean>((ok) => {
   process.stdin.once("data", (d) => { process.stdin.pause(); ok(/^\s*y(es)?\s*$/i.test(String(d))); });
 });
 
-// ==== The Edge jobs browser (Cain 0.20.0, the second design, stage 1) ===========================================
+// ==== The Edge jobs browser (Cain 0.21.0, the second design, stage 1) ===========================================
 // The gate the Chrome builds had read state: the profile's Preferences and the registry's native hosts. A check that reads
 // state can't stop code the browser itself may load or launch, so enforcement is the browser's own policy, verified as
 // effective in the running browser before any job page opens; the reads stay, as verification layers. Browser policy on
@@ -2169,7 +2169,7 @@ export const LOC = { INTERNAL: 1, EXTERNAL_PREF: 2, EXTERNAL_REGISTRY: 3, UNPACK
 export const EDGE_COMPONENT_LOCATIONS: readonly number[] = [LOC.COMPONENT, LOC.EXTERNAL_COMPONENT];
 export type JobsBrowser = "edge" | "chrome";
 export const jobsBrowser = (inst: Install): JobsBrowser => inst.browser === "edge" ? "edge" : "chrome";
-export const BROWSER_NOT_EDGE_HINT = "jobs run in Microsoft Edge since Cain 0.20.0: Chrome is kept for check-host and dump-extensions only. Follow the Edge setup steps in pc-jobs.md (edge-setup first), then set \"browser\": \"edge\" in install.json";
+export const BROWSER_NOT_EDGE_HINT = "jobs run in Microsoft Edge since Cain 0.21.0: Chrome is kept for check-host and dump-extensions only. Follow the Edge setup steps in pc-jobs.md (edge-setup first), then set \"browser\": \"edge\" in install.json";
 
 // msedge.exe: a machine install only (Program Files, then Program Files (x86), Microsoft\Edge\Application). A per-user
 // install (LocalAppData) refuses by name: the machine policy and the admin-only host are the design, and a per-user
@@ -3049,7 +3049,7 @@ const HEX64 = /^[0-9a-f]{64}$/;
 // both hooks refuse at once when probe mode shows outside a bound probe session, and read-guard names
 // why a read is unplaced; 20: read-guard's address-field rule counts inside the placement-bearing answer
 // (tool_response) alone and folds keys by NFKC then ASCII lowercase; 21, 0.12.2: the worker file changed for the
-// extension check and the hook's entry points (nav-guard and read-guard themselves unchanged); 22, Cain 0.20.0: the worker
+// extension check and the hook's entry points (nav-guard and read-guard themselves unchanged); 22, Cain 0.21.0: the worker
 // file changed for the Edge jobs browser (its gate, its pipe and its policy read), the desktop app's processes and the
 // launcher (nav-guard and read-guard themselves unchanged)). The pull request check (check_pr.py) wants it above main's whenever the
 // guard changed against main, so a rebase over another pull request that touched the guard bumps it again.
@@ -3108,7 +3108,7 @@ export function readConfirmed(o: Opts): Confirmed | null {
 let gateSeen: { snap: string; version: string | null; udd: string } | null = null;
 const gateSnap = (prefs: ExtensionPrefs) => JSON.stringify({ files: prefs.files, disagree: prefs.disagree, refusals: prefs.refusals, policy: prefs.policy,
   extensions: prefs.extensions.map((x) => [x.id, x.kind, x.status, x.enabled, x.location, x.state, x.disable_reasons, x.path_kind, x.path ?? null]) });
-// Cain 0.20.0: on Edge the snapshot is edgeSnap's (each entry's id, location, path, state and disable reasons in both
+// Cain 0.21.0: on Edge the snapshot is edgeSnap's (each entry's id, location, path, state and disable reasons in both
 // preference files, and the Extensions folder's names), taken when the profile items passed.
 export function edgeSnap(o: Opts, inst: Install): string {
   const dr = o.edgeDisk ?? realEdgeDisk;
@@ -3174,7 +3174,7 @@ function preflightChecks(o: Opts, inst: Install, bypassConfirm: boolean): Code |
   const gateVersion = chromeVersionRead(o, inst)?.version ?? null;
   gateSeen = null;
   if (jobsBrowser(inst) === "edge") {
-    // Cain 0.20.0: the Edge profile's own strict rule (edgeProfileItems), never Chrome's built-in list.
+    // Cain 0.21.0: the Edge profile's own strict rule (edgeProfileItems), never Chrome's built-in list.
     const e = edgeExtensionGate(o, inst);
     if (e) return e;
   } else {
@@ -3531,7 +3531,7 @@ export async function next(o: Opts): Promise<NextOut> {
     let run: Job | null = null;
     let code: Heartbeat["code"] = "idle";
     if (candidate) {
-      // Cain 0.20.0: a job runs in the jobs Edge only. The pre-launch gate, the launch with the pipe, the handshake and the
+      // Cain 0.21.0: a job runs in the jobs Edge only. The pre-launch gate, the launch with the pipe, the handshake and the
       // effective policy read come first; Edge stays open, on the worker's pipe, until the run ends (run stops it).
       const edge = await edgeFirst(o, inst);
       const pre = edge ?? browserPreflight(o, inst, false, true) ?? await (o.selfTest ?? hookSelfTest)(o) ?? chromeBusy(o, inst) ?? await bridgeCheck(o, inst) ?? gateAgain(o, inst)
@@ -4122,7 +4122,7 @@ export function markerSession(dir: string, token: string): string | null {
 // hook_margin_low (0.12.0, twentieth round): the worker's own abort, never a hook's, for a real run whose
 // hook started so late that under HOOK_GAP_MARGIN_MS of the timeout was left past the budget (lateHook).
 export const ABORT_CODES = ["tool_inventory", "read_drift", "read_unplaced", "inventory_never_ready", "refusal_cap", "hook_margin_low", "nav_log_unset",
-  "edge_pipe_lost", "pipe_handle_leak"] as const;   // Cain 0.20.0: the jobs Edge's pipe lost, or a handle to it in the claude.exe tree
+  "edge_pipe_lost", "pipe_handle_leak"] as const;   // Cain 0.21.0: the jobs Edge's pipe lost, or a handle to it in the claude.exe tree
 export type AbortCode = typeof ABORT_CODES[number];
 export const ABORT_POLL_MS = 100;
 // read-guard's hold: with its input deadline (HOOK_MS), below the settings' hook timeout
@@ -5745,7 +5745,7 @@ export const launchSession: Launch = (argv, cwd, timeoutMs, env, stopFile, gate,
     const why = watchCalls(calls, log.starts, log.finished, now);
     if (why) { aborted = "hook_margin_low"; abortWhy = callWhy(calls, why, log.starts, now); if (child.pid) killing = escalateAbort(child.pid, killSteps(child)); }
   }, MARGIN_POLL_MS) : undefined;
-  // Cain 0.20.0: while the jobs Edge runs on the worker's pipe, a lost pipe or a gone Edge ends the session at once
+  // Cain 0.21.0: while the jobs Edge runs on the worker's pipe, a lost pipe or a gone Edge ends the session at once
   // (edge_pipe_lost), and the claude.exe tree's handles are scanned after the CLI is up and at its result
   // (pipe_handle_leak, edgeScan).
   const scan = edgeScan;
@@ -6782,7 +6782,7 @@ export async function run(o: Opts): Promise<RunOut> {
     // Review round 2: the extension gate once more, right before the session starts.
     const late = gateAgain(o, c.inst);
     if (late) throw new WorkerError(late, "the extension gate changed between the preflight and the session's start: run check-host");
-    // Cain 0.20.0: the pipe to the jobs Edge and its process, still there.
+    // Cain 0.21.0: the pipe to the jobs Edge and its process, still there.
     const lostBefore = edgeLostWhy(o);
     if (lostBefore) throw new WorkerError("edge_pipe_lost", lostBefore);
     const { s, stream, expected, log, canaryUrl, checks } = await session(o, c.inst, h, c.job, limit, leftovers, !!conf?.read_context, pinFor(c.job, c.allow));
@@ -7836,7 +7836,7 @@ export async function probe(o: Opts): Promise<Evidence> {
   const tools = h ? allowedTools(h.settings) : null;
   if (!h || !tools) throw new WorkerError("untrusted_config");
   const denied: string[] = h.settings.permissions.deny;
-  // Cain 0.20.0: the probe runs in the jobs Edge only (a Chrome install refuses, browser_not_edge); the pre-launch gate
+  // Cain 0.21.0: the probe runs in the jobs Edge only (a Chrome install refuses, browser_not_edge); the pre-launch gate
   // runs before the lock, and Edge itself starts once the sweep and the sign-in are checked.
   if (jobsBrowser(inst) !== "edge") throw new WorkerError("browser_not_edge", BROWSER_NOT_EDGE_HINT);
   edgeGateOrThrow(o, inst);
@@ -7924,7 +7924,7 @@ export async function probe(o: Opts): Promise<Evidence> {
     const psBefore = (o.procs ?? (() => listProcs(platform(o))))();
     const before = dedicatedChrome(psBefore, inst);
     const chain_before = chainTimes(psBefore, inst);
-    // Cain 0.20.0: the worker restarts the jobs Edge itself (it owns its start, on the pipe): shut down, then started again
+    // Cain 0.21.0: the worker restarts the jobs Edge itself (it owns its start, on the pipe): shut down, then started again
     // through the whole gate and the effective policy read.
     await stopJobsEdge();
     await (o.ask ?? askOwner)("The worker has closed the Cain jobs Edge to check the profile keeps its cookie; press Enter here and it starts it again.");
@@ -8164,7 +8164,7 @@ export async function bindProfile(o: Opts): Promise<{ bound: string }> {
   const h = sessionHashes(o);
   const tools = h ? allowedTools(h.settings) : null;
   if (!h || !tools) throw new WorkerError("untrusted_config");
-  // Cain 0.20.0: bind-profile binds the jobs Edge only, which the worker starts itself after the pre-launch gate and
+  // Cain 0.21.0: bind-profile binds the jobs Edge only, which the worker starts itself after the pre-launch gate and
   // shuts down when the bind is done.
   if (jobsBrowser(inst) !== "edge") throw new WorkerError("browser_not_edge", BROWSER_NOT_EDGE_HINT);
   if (startSweep(o).code) throw new WorkerError("session_cleanup_failed", cleanupHint(o));
@@ -8396,7 +8396,7 @@ export interface HostCheck { host: "ok"; extension_entry: { files: string[]; key
 // hive that can't be read), with the fix for each.
 export function checkHost(o: Opts): HostCheck {
   const inst = mustInstall(o);
-  // Cain 0.20.0: on the jobs Edge, check-host is the pre-launch gate itself, every item by name.
+  // Cain 0.21.0: on the jobs Edge, check-host is the pre-launch gate itself, every item by name.
   if (jobsBrowser(inst) === "edge") {
     edgeGateOrThrow(o, inst);
     const rec = readEdgeSetup(o)!;
@@ -8787,7 +8787,7 @@ if (isMain && process.argv[2] === "nav-guard") {
         extensions: (() => { const i = mustInstall(o); return extensionPrefs(i, forcelistOf(o), chromeVersionRead(o, i)?.version ?? null).extensions; })() });
     } else if (cmd === "check-host") say({ ...checkHost(o), cli: checkCli(o) });
     else if (cmd === "dump-extensions") { const inst = mustInstall(o); const d = dumpExtensions(inst, chromeVersionRead(o, inst), forcelistOf(o)); for (const l of dumpHead(d)) console.log(l);
-      // Cain 0.20.0: on the jobs Edge, the components it lists (record-builtins records them, on the owner's go).
+      // Cain 0.21.0: on the jobs Edge, the components it lists (record-builtins records them, on the owner's go).
       if (jobsBrowser(inst) === "edge") { const f = edgeExe(envOf(o)); say({ ...d, edge_components: edgeComponents(inst, "exe" in f ? pathWin32.dirname(f.exe) : null) }); } else say(d); }
     else if (cmd === "open-chrome") say(openChrome(o));
     else if (cmd === "check-cli") say({ cli: checkCli(o) });

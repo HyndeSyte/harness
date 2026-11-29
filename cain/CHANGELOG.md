@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.20.0
+## 0.21.0
 
 - PC jobs now run in Microsoft Edge, not Chrome: a Cain jobs Edge that the worker opens itself for each job and closes after it. Your own Chrome is left alone; Chrome stays only for check-host and dump-extensions, and a job set up on Chrome stops with "browser_not_edge".
 - Setup asks you once whether you use Edge for your own browsing. If you do, jobs don't run in Edge, because the jobs settings reach every Edge profile on the PC.
@@ -12,6 +12,14 @@
 - A new launcher on your desktop, Cain PC jobs, runs bind-profile, the probe or the queued jobs with a double click, and says in one line what stopped it.
 - The Chrome 158 component exception and the component check from the earlier, unshipped design are gone.
 - After installing this update, do the Edge setup steps in order (pc-jobs.md), then bind-profile, the probe and confirm-profile again.
+
+## 0.20.0
+
+- Ordinary work stops piling up behind the usage guard. The guard could never read how much of your weekly plan was used, so it held every job not marked urgent or for you, every time. It now reads Claude Code's own weekly figure, kept by Cain's status line, and holds ordinary work when less than a quarter of the week is left.
+- A hard limit sits under it: at most 4 ordinary builds and reviews start in any 24 hours, counted by the App itself where Cain can't change the count. The weekly figure can only hold work back, never let more than that through.
+- A missing, odd, past-reset, over 2 hours old or future-dated figure still holds ordinary work. Urgent work, fixes and work for you never count against the limit.
+- You can see the urgent work too. Every urgent, fix or for-you build and review is now recorded beside the limit, and Cain's daily usage line shows how many started in the last day next to the ordinary count, so ordinary work relabelled as urgent shows up.
+- The count can't be raced: only one part of the App writes it at a time, however slow, and one that stops can't block it.
 
 ## 0.19.7
 

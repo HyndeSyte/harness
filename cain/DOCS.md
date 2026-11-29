@@ -432,15 +432,54 @@ only in the tests' own mode (`CAIN_TEST_MODE`), which the App never sets, and th
 every run while that variable is set. `/opt/cain/review.sh guard` prints its reading in two lines, and the morning
 check-in hands Cain the same two lines for his daily usage row.
 
-What it reads for the plan: Cain's Claude Code transcripts under `/data/cain/.claude/projects` (each
-turn's token counts, the last 7 days). They record tokens used, not your plan's weekly allowance,
-and nothing else on the Pi records the allowance, so the plan reading is "unknown" today, and an
-unknown reading (or one older than a day) counts as below the floor. So for now every `other` job
-and review is held, and only `core`, `commitment` and `necessary-fix` work runs: that's on purpose,
-until there's a reliable reading. How to tell it's working: `review.sh guard`'s first line says
-"Plan: unknown" with the reason and the week's token count (a count that grows as Cain works shows it
-reads the transcripts; "no Claude Code transcripts found" means it can't), and its second line names
-each seat's share left and whether other work is held. `review.sh spend` shows the runner's own caps
+What holds ordinary work, and what limits it (since 0.20.0). Two things decide an `other` Build run or
+review, and both must agree before it starts:
+
+- **The cap, the protection.** Root keeps its own count of `other` starts, Builds and reviews together, in
+  `/data/link/other-starts.json` (in the link's own folder, root:root, which Cain's user can't list, read or
+  write). Once 4 have started in the last 24 hours, every further `other` run or review is refused, whatever
+  the plan reading says, until the oldest is a day old. The link counts a Build when it lets one through;
+  the review runner counts a review when it queues one. `core`, `commitment` and `necessary-fix` work never
+  touch it. A count file that can't be read or doesn't parse refuses all `other` work and says so; removing
+  it on the Pi starts the count afresh. Since the second round of fixes the count is kept under the kernel's
+  lock (`flock` on `/data/link/other-starts.json.lock`), held for the whole read, compare and write: only one
+  writer at a time, however long it takes, never taken over by age; a holder that dies lets it go by
+  itself. A lock that can't be taken within about a second holds the `other` start.
+- **What the cap bounds.** The cap bounds work labelled `other`, and nothing else. The label is Cain's to
+  set: `core`, `commitment` and `necessary-fix` work is not capped, so the cap can't stop work given one of
+  those labels. Since the second round of fixes every `core`, `commitment` and `necessary-fix` start (a Build
+  the link hears of, a review the runner queues) is recorded in the same root file, counted apart and never
+  capped, so you can see it: `review.sh guard`'s second line ends "Starts in the last 24 hours: N of 4
+  ordinary; M urgent". An urgent count that looks high for the day is the sign to ask Cain what those were.
+  A record that can't be kept never holds urgent work; the line then says unknown.
+- **The plan reading, advisory.** For a Pro or Max plan, Claude Code hands its status line the week's share
+  used (`rate_limits.seven_day`: a percentage, and when the week resets). Cain's status line
+  (`/opt/cain/statusline.ts`, set in his managed settings) keeps it in `/data/cain/plan-usage.json` on every
+  refresh of his session, and shows "Cain, week N% used" at the foot of his screen. The guard reads the
+  share left against the reserve floor. That file is in Cain's own home and his status line runs as his
+  user, so his own session could write any figure there: Claude Code's permission rules are not the
+  boundary here (his managed settings deny his edit tool on the file, but that doesn't stop a shell
+  command). So the reading can only hold work, never release more than the cap: `other` passes only when
+  the reading says more than the floor is left and the cap has room. It counts as below the floor (holds)
+  when the file is missing, isn't a regular file owned by Cain's user (a symlink, a pipe or a device), is
+  over 4 KB, doesn't parse, is out of range, has a reset that isn't after its own time or is more than a
+  week and an hour after it, is past its reset (until a fresh reading of the new week arrives), or is more
+  than 2 hours old (by the file's modification time or its own time, the older), or has either of those
+  times more than 5 minutes in the future. The guard, the link and
+  the review runner all read it through the one reader (`plan-usage.ts`); the link and the runner, as
+  root, open it without following a symlink and without blocking, judge the opened file itself (a regular
+  file, Cain's, at most 4 KB) and read at most 4 KB and one byte. His session refreshes it at least
+  hourly, since the App's liveness probe is a turn. The transcripts under `/data/cain/.claude/projects`
+  still give the week's token count, for information.
+
+Because the reading can now let ordinary work through, the Build hook no longer decides an `other`
+run alone: it asks the link every time, and the run starts only on the link's own pass (a link that
+can't be asked holds it, failing closed). A cap refusal is a hold like any other, on the guard's log
+with the floor "cap". How to tell it's working: `review.sh guard`'s first line says "Plan: N% of the
+week's allowance left" with when it was read; "Plan: unknown" with "hasn't written the week's usage yet"
+means the status line hasn't run (an API key session gets no weekly figure). Its second line names
+each seat's share left and whether other work is held, then the starts in the last 24 hours, ordinary
+and urgent (asked of the link, since Cain can't read root's file). `review.sh spend` shows the runner's own caps
 and each open change's round count.
 
 The sign-in, token and allowlist live in this add-on's private storage (`/data`),
