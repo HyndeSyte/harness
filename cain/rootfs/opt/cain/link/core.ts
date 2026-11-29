@@ -770,6 +770,10 @@ export interface Deps {
   guardHold?: (label: Label, what: string) => Verdict;
   // 0.20.0: one "other" Build start taken from root's ordinary-work cap (../other-cap.ts takeStart), or why not.
   otherStart?: (what: string) => { ok: true } | { ok: false; why: string };
+  // Round 2: a core, commitment or necessary-fix Build start recorded beside the cap (never capped;
+  // ../other-cap.ts recordUrgent), and both counts for review.sh guard (../other-cap.ts capCounts).
+  urgentStart?: (label: Label, what: string) => { ok: boolean; why?: string };
+  startCounts?: () => { other: number; urgent: number; urgentFull: boolean } | string;
   holdLog?: (line: string) => boolean | void;                       // true: the log was rotated at its size cap (round 3)
   // Round 3: whether the guard's log already has a hold line (tag, what); the App's alarms (kind and
   // cause; a group cleared); and the cap's own work at each sweep (the self-check again, the decisions
@@ -2324,13 +2328,16 @@ export class Link {
     const off = this.capOff();
     if (off) throw new Refusal(`the usage guard's files aren't right (${off}), so the hold can't be logged`);
     const now = this.d.now();
-    const calls = (this.holdCalls.get(caller) ?? []).filter((t) => now - t < 60_000);
+    // Round 2: an urgent Build's record has its own budget, so recording urgent starts never uses up the
+    // holds an ordinary run needs (and the other way round).
+    const bucket = b.kind === "build" && b.label !== undefined && String(b.label) !== "other" ? `${caller}:urgent` : caller;
+    const calls = (this.holdCalls.get(bucket) ?? []).filter((t) => now - t < 60_000);
     if (calls.length >= HOLDS_PER_MINUTE) {
       this.holdsCapHit(`more than ${HOLDS_PER_MINUTE} holds in a minute from ${caller}`);
       throw new Refusal(`more than ${HOLDS_PER_MINUTE} holds in a minute: this one isn't logged. Try again in a minute`);
     }
     calls.push(now);
-    this.holdCalls.set(caller, calls);
+    this.holdCalls.set(bucket, calls);
     const label = labelOf(b.label === undefined ? undefined : String(b.label));
     if (!label) throw new Refusal("a hold names its label: core, commitment, necessary-fix or other");
     const raw = String(b.what ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 160);
@@ -2342,6 +2349,12 @@ export class Link {
     if (first.ok && label === "other" && b.kind === "build") {
       const c: { ok: true } | { ok: false; why: string } = this.d.otherStart ? this.d.otherStart(what) : { ok: false, why: "the link has no ordinary-work cap to count with" };
       if (!c.ok) capWhy = c.why;
+    }
+    // Round 2: an urgent Build the hook let through is recorded, so relabelling shows; never held for it.
+    if (first.ok && label !== "other" && b.kind === "build") {
+      let u: { ok: boolean; why?: string } = { ok: false, why: "the link has nowhere to record it" };
+      try { if (this.d.urgentStart) u = this.d.urgentStart(label, what); } catch (e) { u = { ok: false, why: String(e).slice(0, 80) }; }
+      if (!u.ok) this.log(`couldn't record a ${label} Build start: ${String(u.why ?? "").slice(0, 80)}`);
     }
     if (first.ok && capWhy === null) return { status: "passes" };
     const v: Extract<Verdict, { ok: false }> = first.ok ? { ok: false, floor: "cap", why: capWhy! } : first;
@@ -2355,6 +2368,12 @@ export class Link {
     this.holdSeen.set(key, now);
     if (rotated === true) this.holdsCapHit("the guard's log reached its size cap, so the App rotated it, keeping one previous file");
     return { status: "held", why: v.why };
+  }
+  // Round 2: the starts in the last 24 hours, for review.sh guard (run as Cain, who can't read root's file).
+  guardCounts(): { status: "ok"; other: number; urgent: number; urgent_full: boolean } | { status: "unknown"; why: string } {
+    let c: ReturnType<NonNullable<Deps["startCounts"]>> = "the link has no cap to read";
+    try { if (this.d.startCounts) c = this.d.startCounts(); } catch (e) { c = `the cap's file couldn't be read (${String(e).slice(0, 60)})`; }
+    return typeof c === "string" ? { status: "unknown", why: c.slice(0, 200) } : { status: "ok", other: c.other, urgent: c.urgent, urgent_full: c.urgentFull };
   }
   // One alarm when a cap of the hold route is hit; cleared at a sweep once an hour passed without one.
   private holdsCapHit(cause: string): void {

@@ -13,8 +13,9 @@
 // ordinary-work cap (other-cap.ts), which the link and the review runner keep where he can't reach.
 // This one reader, used by the guard, the link and the review runner alike, fails closed: the reading
 // is "unknown" (held) when the file is missing, not a regular file owned by Cain's user, over MAX_PLAN_BYTES,
-// out of range, past its reset (until a fresh record arrives), or older than PLAN_STALE_MS (judged from
-// the file's modification time and its own `at`, the older of the two).
+// out of range, past its reset (until a fresh record arrives), older than PLAN_STALE_MS (judged from
+// the file's modification time and its own `at`, the older of the two), or (round 2) when either of those
+// is more than 5 minutes in the future.
 import { closeSync, constants, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { CAIN_UID, capPaths, testMode } from "./capfiles.ts";
@@ -65,6 +66,8 @@ export function planFraction(text: string | null, now: Date, mtimeMs?: number): 
   const at = Date.parse(String(r?.at ?? ""));
   if (!Number.isFinite(at)) return { fraction: null, reason: "the week's usage file holds no time it was read" };
   if (at > now.getTime() + FUTURE_SLACK_MS) return { fraction: null, reason: "the week's usage file is dated in the future" };
+  // Round 2: a modification time more than 5 minutes ahead is unknown too (a file touched forward can't look fresh).
+  if (Number.isFinite(mtimeMs) && mtimeMs! > now.getTime() + FUTURE_SLACK_MS) return { fraction: null, reason: "the week's usage file was modified in the future" };
   const rec = planRecord({ rate_limits: { seven_day: r } }, now, new Date(at));
   if (!rec) return { fraction: null, reason: "the week's usage file holds no reading in range (its reset must be after it was read and within a week and an hour)" };
   // A window past its reset is unknown until a fresh record arrives: nothing says how much of the new week is used.
@@ -78,6 +81,9 @@ export function planFraction(text: string | null, now: Date, mtimeMs?: number): 
 // The plan file, read defensively (the link and the runner read it as root): opened without following a
 // symlink and without blocking (a FIFO or a device can't hang the reader), and kept only when it is a
 // regular file owned by Cain's user (uid) and at most MAX_PLAN_BYTES. null: missing. A string: why not.
+// The regular-file, owner and size checks are on the opened descriptor (fstat), never the path, so a swap
+// after the open can't change what is judged; the read itself is bounded to MAX_PLAN_BYTES + 1 bytes, so a
+// file that grows after the fstat is still refused, never read whole.
 export function readPlanFile(path: string, uid: number): { text: string; mtimeMs: number } | null | string {
   let fd: number;
   try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | constants.O_NOCTTY); }

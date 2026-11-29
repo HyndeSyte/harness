@@ -413,7 +413,17 @@ review, and both must agree before it starts:
   the plan reading says, until the oldest is a day old. The link counts a Build when it lets one through;
   the review runner counts a review when it queues one. `core`, `commitment` and `necessary-fix` work never
   touch it. A count file that can't be read or doesn't parse refuses all `other` work and says so; removing
-  it on the Pi starts the count afresh.
+  it on the Pi starts the count afresh. Since the second round of fixes the count is kept under the kernel's
+  lock (`flock` on `/data/link/other-starts.json.lock`), held for the whole read, compare and write: only one
+  writer at a time, however long it takes, never taken over by age; a holder that dies lets it go by
+  itself. A lock that can't be taken within about a second holds the `other` start.
+- **What the cap bounds.** The cap bounds work labelled `other`, and nothing else. The label is Cain's to
+  set: `core`, `commitment` and `necessary-fix` work is not capped, so the cap can't stop work given one of
+  those labels. Since the second round of fixes every `core`, `commitment` and `necessary-fix` start (a Build
+  the link hears of, a review the runner queues) is recorded in the same root file, counted apart and never
+  capped, so you can see it: `review.sh guard`'s second line ends "Starts in the last 24 hours: N of 4
+  ordinary; M urgent". An urgent count that looks high for the day is the sign to ask Cain what those were.
+  A record that can't be kept never holds urgent work; the line then says unknown.
 - **The plan reading, advisory.** For a Pro or Max plan, Claude Code hands its status line the week's share
   used (`rate_limits.seven_day`: a percentage, and when the week resets). Cain's status line
   (`/opt/cain/statusline.ts`, set in his managed settings) keeps it in `/data/cain/plan-usage.json` on every
@@ -426,9 +436,11 @@ review, and both must agree before it starts:
   when the file is missing, isn't a regular file owned by Cain's user (a symlink, a pipe or a device), is
   over 4 KB, doesn't parse, is out of range, has a reset that isn't after its own time or is more than a
   week and an hour after it, is past its reset (until a fresh reading of the new week arrives), or is more
-  than 2 hours old (by the file's modification time or its own time, the older). The guard, the link and
+  than 2 hours old (by the file's modification time or its own time, the older), or has either of those
+  times more than 5 minutes in the future. The guard, the link and
   the review runner all read it through the one reader (`plan-usage.ts`); the link and the runner, as
-  root, open it without following a symlink and without blocking. His session refreshes it at least
+  root, open it without following a symlink and without blocking, judge the opened file itself (a regular
+  file, Cain's, at most 4 KB) and read at most 4 KB and one byte. His session refreshes it at least
   hourly, since the App's liveness probe is a turn. The transcripts under `/data/cain/.claude/projects`
   still give the week's token count, for information.
 
@@ -438,7 +450,8 @@ can't be asked holds it, failing closed). A cap refusal is a hold like any other
 with the floor "cap". How to tell it's working: `review.sh guard`'s first line says "Plan: N% of the
 week's allowance left" with when it was read; "Plan: unknown" with "hasn't written the week's usage yet"
 means the status line hasn't run (an API key session gets no weekly figure). Its second line names
-each seat's share left and whether other work is held. `review.sh spend` shows the runner's own caps
+each seat's share left and whether other work is held, then the starts in the last 24 hours, ordinary
+and urgent (asked of the link, since Cain can't read root's file). `review.sh spend` shows the runner's own caps
 and each open change's round count.
 
 The sign-in, token and allowlist live in this add-on's private storage (`/data`),

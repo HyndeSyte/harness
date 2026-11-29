@@ -18,7 +18,7 @@ import type { SeatFn } from "./seats/common.ts";
 import { DEFAULT_ROUND_CAP, addRound, admit, countedRounds, decisionOf, readRounds, writeRounds, type DecisionRec, type Rounds } from "./rounds.ts";
 import { effectiveCap, readGrants, type Grants } from "./grants.ts";
 import { DEFAULT_RESERVE_PERCENT, SETTINGS_FORMAT, guard, labelOf, logLine } from "../guard.ts";
-import { takeStart } from "../other-cap.ts";
+import { recordUrgent, takeStart } from "../other-cap.ts";
 import type { PlanReading } from "../plan-usage.ts";
 
 export type RunnerConfig = {
@@ -283,6 +283,12 @@ export class Runner {
       if (!g.ok) return `held by the usage guard: it's labelled ${label}, and ${g.why}. Core, commitment and necessary-fix work still run; this is on the guard's log (review.sh guard). Nothing was queued.`;
       // 0.20.0: the plan figure is advisory (Cain's status line writes it); an "other" review is queued only
       // when root's ordinary-work cap, the one the link counts Build starts against, has room (../other-cap.ts).
+      // Round 2: a core, commitment or necessary-fix review is recorded beside the cap, counted apart and
+      // never capped, so relabelling shows in review.sh guard's line; a record that can't be kept holds nothing.
+      if (label !== "other" && this.cfg.otherStartsFile) {
+        const u = recordUrgent(this.cfg.otherStartsFile, "review", label, `review ${b.id} (${a.key}, round ${a.round})`, { now: () => this.now().getTime() });
+        if (!u.ok) this.log(`couldn't record a ${label} review start: ${u.why}`);
+      }
       if (label === "other") {
         const what = `review ${b.id} (${a.key}, round ${a.round})`;
         const c = this.cfg.otherStartsFile ? takeStart(this.cfg.otherStartsFile, "review", what, { now: () => this.now().getTime() })

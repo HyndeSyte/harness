@@ -10,9 +10,9 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { decide as guardDecide, guard, LINK_DECIDES_BUILDS, postHold, type Verdict } from "../rootfs/opt/cain/guard.ts";
+import { decide as guardDecide, fetchCounts, guard, guardLines, LINK_DECIDES_BUILDS, postHold, type Verdict } from "../rootfs/opt/cain/guard.ts";
 import { MAX_PLAN_BYTES, planFraction, planRecord, readPlanFile, readPlanUsage } from "../rootfs/opt/cain/plan-usage.ts";
-import { OTHER_PER_DAY, capUsed, takeStart } from "../rootfs/opt/cain/other-cap.ts";
+import { OTHER_PER_DAY, capCounts, capUsed, recordUrgent, takeStart } from "../rootfs/opt/cain/other-cap.ts";
 import { keep } from "../rootfs/opt/cain/statusline.ts";
 import { BUILD, decideWithGuard } from "../rootfs/opt/cain/hooks/remote-trigger.ts";
 import { DEFAULTS, Runner, type RunnerConfig } from "../rootfs/opt/cain/review/runner.ts";
@@ -160,6 +160,8 @@ describe("a forged figure meets the cap (Builds and reviews together)", () => {
     Object.assign((r.link as any).d, {
       guardHold: (label: any, what: string) => guard(label, what, { ...o, now: new Date() }),
       otherStart: (what: string) => takeStart(capFile, "build", what),
+      urgentStart: (label: string, what: string) => recordUrgent(capFile, "build", label, what),
+      startCounts: () => capCounts(capFile),
       holdLog: (l: string) => { writeFileSync(log, readFileSync(log, "utf8") + l); },
     });
     const routes = linkRoutes({ link: r.link, toHarness: async () => true });
@@ -185,7 +187,7 @@ describe("a forged figure meets the cap (Builds and reviews together)", () => {
     };
     const brief = (id: string, label: Brief["label"], pr: number): Brief => ({ id, topic: "A change", question: "Is this sound?", body: "Keep it small.",
       needs_facts: false, consequential: false, seats: ["gemini"], pr: `https://github.com/HyndeSyte/harness/pull/${pr}`, label });
-    return { dir, home, plan, capFile, log, build, runner, brief, server, reader };
+    return { dir, home, plan, capFile, log, build, runner, brief, server, reader, url: `http://127.0.0.1:${server.port}` };
   }
   const forge = (file: string) => {
     const now = new Date();
@@ -240,15 +242,21 @@ describe("a forged figure meets the cap (Builds and reviews together)", () => {
     } finally { w.server.stop(true); }
   });
 
-  test("core and necessary-fix Builds never touch the cap, full or empty", async () => {
+  test("core and necessary-fix Builds never take from the cap, full or empty; round 2: each is recorded beside it", async () => {
     const w = world();
     try {
       forge(w.plan);
       for (const label of ["core", "commitment", "necessary-fix"]) expect(await w.build(label, 1)).toBe("");
-      expect(existsSync(w.capFile)).toBe(false);
-      for (let n = 1; n <= 4; n++) await w.build("other", n);
+      expect(capCounts(w.capFile)).toMatchObject({ other: 0, urgent: 3 });
+      for (let n = 1; n <= 4; n++) expect(await w.build("other", n)).toBe("");
       for (const label of ["core", "necessary-fix"]) expect(await w.build(label, 9)).toBe("");
-      expect(capUsed(w.capFile)).toBe(4);
+      expect(capCounts(w.capFile)).toMatchObject({ other: 4, urgent: 5 });
+      expect(await w.build("other", 5)).toContain("4 ordinary runs already started");
+      const kept = JSON.parse(readFileSync(w.capFile, "utf8"));
+      expect(kept.urgent.map((u: any) => `${u.by} ${u.label}`)).toEqual(["build core", "build commitment", "build necessary-fix", "build core", "build necessary-fix"]);
+      // A cap file that can't be read still lets urgent work start (nothing is recorded, nothing held).
+      writeFileSync(w.capFile, "{ broken");
+      expect(await w.build("core", 10)).toBe("");
     } finally { w.server.stop(true); }
   });
 
@@ -320,9 +328,16 @@ describe("the link decides every ordinary Build run", () => {
     expect(why).toContain("Held by the usage guard");
     expect(why).toContain("The hold could not be logged");
   });
-  test("core work never asks the link", async () => {
+  test("core work is only reported to the link (round 2: to be recorded); its answer never holds it", async () => {
     let asked = 0;
     expect(await decideWithGuard(call("core"), holds, env, () => passes, async () => { asked++; return { logged: true }; })).toBe("");
-    expect(asked).toBe(0);
+    expect(asked).toBe(1);
+    expect(await decideWithGuard(call("necessary-fix"), holds, env, () => passes, async () => { asked++; return { logged: false }; })).toBe("");
+    expect(await decideWithGuard(call("commitment"), holds, env, () => passes, async () => { asked++; throw new Error("down"); })).toBe("");
+    expect(asked).toBe(3);
+    // A core run refused for another reason (no branch of its own) is never reported as a start.
+    const noBranch = { tool_name: "RemoteTrigger", tool_input: { action: "run", trigger_id: BUILD, body: { text: "Branch: claude/other\nLabel: core" } } };
+    expect(await decideWithGuard(noBranch, holds, env, () => passes, async () => { asked++; return { logged: true }; })).not.toBe("");
+    expect(asked).toBe(3);
   });
 });

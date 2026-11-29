@@ -166,8 +166,28 @@ export async function postHold(label: Label, what: string, o: { url?: string; ke
   } catch (e) { return { logged: false, why: `the link didn't answer (${String(e).slice(0, 60)})` }; }
 }
 
-// The guard's reading in two lines, for Cain's daily usage row (review.sh guard).
-export function guardLines(r: Readings, now: Date): [string, string] {
+// Round 2 of 0.20.0: root's start counts in the last 24 hours (GET-like POST /guard-count on the link's
+// port, Cain's key), for review.sh guard: ordinary (capped) and urgent (recorded, never capped).
+export type Counts = { other: number; urgent: number; urgentFull?: boolean } | { why: string };
+export async function fetchCounts(o: { url?: string; key?: string; keyFile?: string; ms?: number; fetch?: typeof fetch } = {}): Promise<Counts> {
+  let key = o.key ?? "";
+  if (!key) { try { key = readFileSync(o.keyFile ?? CAIN_KEY_FILE, "utf8").trim(); } catch { return { why: "no key for the link" }; } }
+  try {
+    const r = await (o.fetch ?? fetch)(`${o.url ?? LINK_URL}/guard-count`, { method: "POST", body: "{}",
+      headers: { "content-type": "application/json", "x-harness-key": key }, signal: AbortSignal.timeout(o.ms ?? 5_000) });
+    const j: any = await r.json().catch(() => ({}));
+    if (r.ok && j?.status === "ok" && Number.isInteger(j.other) && Number.isInteger(j.urgent)) return { other: j.other, urgent: j.urgent, urgentFull: j.urgent_full === true };
+    return { why: String(j?.why ?? `the link answered ${j?.status ?? r.status}`).slice(0, 200) };
+  } catch (e) { return { why: `the link didn't answer (${String(e).slice(0, 60)})` }; }
+}
+export function countsLine(c: Counts, max: number): string {
+  if ("why" in c) return `Starts in the last 24 hours: unknown (${c.why})`;
+  return `Starts in the last 24 hours: ${c.other} of ${max} ordinary; ${c.urgent}${c.urgentFull ? " or more" : ""} urgent (core, commitment, necessary-fix; never capped)`;
+}
+
+// The guard's reading in two lines, for Cain's daily usage row (review.sh guard). Round 2: with the
+// start counts, the second line shows the urgent count beside the ordinary one.
+export function guardLines(r: Readings, now: Date, counts?: Counts, max = 4): [string, string] {
   const p = r.plan;
   const plan = p.fraction === null
     ? `Plan: unknown (${p.reason}${p.tokens_week !== null ? `; ${p.tokens_week} tokens recorded in the last 7 days` : ""})`
@@ -176,5 +196,5 @@ export function guardLines(r: Readings, now: Date): [string, string] {
   const seats = r.seats
     ? `Seats: ${r.seats.map((s) => `${SEAT_LABEL[s.seat as Seat] ?? s.seat} ${s.left === null ? "?" : `${Math.round(s.left * 100)}%`} left`).join(", ") || "none capped"}`
     : `Seats: unknown (${r.seatsWhy ?? "can't be read"})`;
-  return [`${plan}.`, `${seats}. Floor ${r.floor}%: ${v.ok ? "other work may run" : `other work is held (${v.floor})`}; core, commitment and necessary-fix work always may.`];
+  return [`${plan}.`, `${seats}. Floor ${r.floor}%: ${v.ok ? "other work may run" : `other work is held (${v.floor})`}; core, commitment and necessary-fix work always may.${counts ? ` ${countsLine(counts, max)}.` : ""}`];
 }
