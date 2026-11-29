@@ -1,12 +1,16 @@
 # Changelog
 
-## 0.19.4
+## 0.19.5
 
 - A fix-only review round is still let through when the earlier findings hold a tool name ending in a date, but only that: a date written as eight digits on its own, or followed by more digits, now blocks the round, and the date has to be a real one (leap days included).
 - A card number written in groups with hyphens or spaces now blocks, in your brief and in the earlier findings.
 - The earlier findings sent with a fix-only round now come only from the seats' answers as the review runner kept them when they arrived; findings from rounds answered before this version aren't sent.
 - A review id can't be used twice: not for another change, not for the same change again, and not while a review with that id is queued.
 - A brief can't name a change key that looks like a pull request's.
+
+## 0.19.4
+
+- Your Ship tap installs Cain again. Cain's own updates now install the way every other App's do: through Home Assistant's update, with a backup taken first. The keeper no longer takes part in them, because its backup of Cain restarted him in the middle and cancelled the install every time. What this gives up: the keeper rolling back a bad Cain update by itself. The backup before every install stays, and it can be restored.
 
 ## 0.19.3
 
