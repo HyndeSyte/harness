@@ -1206,21 +1206,106 @@ describe("ninth round: the Access assertion, refused by name on GET and PUT", ()
   });
 });
 
-describe("ninth round: the exporter's read-back", () => {
-  const readAs = async (e: ReturnType<typeof env>, token: string, headers: Record<string, string> = {}) =>
-    worker.fetch(new Request("https://surface.example.com/snapshot", { headers: { "cf-access-jwt-assertion": token, ...headers } }), e);
-  test("the exporter's service token with the publisher header reads what is held; without the header, or a wrong one, 403", async () => {
+describe("ninth round, review round 1: the full body is the owner's; the exporter reads only the digest", () => {
+  const SNAP = "https://surface.example.com/snapshot";
+  const DIGEST = "https://surface.example.com/snapshot/digest";
+  const ask = async (e: ReturnType<typeof env>, url: string, headers: Record<string, string>, method = "GET") =>
+    worker.fetch(new Request(url, { method, headers }), e);
+  const asPublisher = async () => ({ "cf-access-jwt-assertion": await serviceJwt(), "x-surface-publisher": PUBLISHER });
+  const asOwner = async () => ({ "cf-access-jwt-assertion": await ownerJwt() });
+  // Every free-text string in the fixture snapshot: none may come back from the digest route.
+  const texts = (v: unknown, out: string[] = []): string[] => {
+    if (typeof v === "string" && /\s/.test(v)) out.push(v);
+    else if (Array.isArray(v)) v.forEach((x) => texts(x, out));
+    else if (v && typeof v === "object") Object.values(v).forEach((x) => texts(x, out));
+    return out;
+  };
+
+  test("GET /snapshot with the publisher's credentials is 403 with nothing of the snapshot returned", async () => {
+    const e = env();
+    const s = snap("2026-11-18T12:00:00Z", keys, { seq: 4, commit: "e".repeat(40) });
+    expect((await worker.fetch(await put(s), e)).status).toBe(200);
+    const res = await ask(e, SNAP, await asPublisher());
+    expect(res.status).toBe(403);
+    const body = await res.text();
+    expect(JSON.parse(body)).toEqual({ error: "not the owner" });
+    for (const t of texts(s)) expect(body).not.toContain(t);
+    expect(body).not.toContain(await snapshotId(s));
+    // Without the header, a wrong one, or another service token: 403 too.
+    expect((await ask(e, SNAP, { "cf-access-jwt-assertion": await serviceJwt() })).status).toBe(403);
+    expect((await ask(e, SNAP, { "cf-access-jwt-assertion": await serviceJwt(), "x-surface-publisher": "wrong" })).status).toBe(403);
+  });
+
+  test("the owner still reads the full body", async () => {
     const e = env();
     const s = snap("2026-11-18T12:00:00Z");
     expect((await worker.fetch(await put(s), e)).status).toBe(200);
-    const ok = await readAs(e, await serviceJwt(), { "x-surface-publisher": PUBLISHER });
-    expect(ok.status).toBe(200);
-    expect(ok.headers.get("cache-control")).toBe("no-store");
-    expect(await ok.json()).toEqual(s);
-    expect((await readAs(e, await serviceJwt())).status).toBe(403);
-    expect((await readAs(e, await serviceJwt(), { "x-surface-publisher": "wrong" })).status).toBe(403);
-    // Another service token with the right header: 403.
-    expect((await readAs(e, await serviceJwt({ common_name: "another-client.access" }), { "x-surface-publisher": PUBLISHER })).status).toBe(403);
+    const res = await ask(e, SNAP, await asOwner());
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(await res.json()).toEqual(s);
+  });
+
+  test("GET /snapshot/digest returns only the digest, seq, commit and key_id, for the publisher and the owner", async () => {
+    const e = env();
+    const rev = { seq: 7, commit: "f".repeat(40) };
+    const s = snap("2026-11-18T12:00:00Z", keys, rev);
+    expect(texts(s).length).toBeGreaterThan(0);
+    expect((await worker.fetch(await put(s), e)).status).toBe(200);
+    const want = { digest: await snapshotId(s), seq: 7, commit: rev.commit, key_id: s.key_id };
+    for (const headers of [await asPublisher(), await asOwner()]) {
+      const res = await ask(e, DIGEST, headers);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      const text = await res.text();
+      const got = JSON.parse(text) as Record<string, unknown>;
+      expect(Object.keys(got).sort()).toEqual(["commit", "digest", "key_id", "seq"]);
+      expect(got).toEqual(want);
+      for (const t of texts(s)) expect(text).not.toContain(t);
+      expect(text).not.toContain(s.made_at);
+      expect(text).not.toContain(s.sig);
+    }
+  });
+
+  test("the digest of a snapshot without a revision: seq and commit null, still only the four fields", async () => {
+    const e = env();
+    const s = snap("2026-11-18T12:00:00Z");
+    expect((await worker.fetch(await put(s), e)).status).toBe(200);
+    const got = (await (await ask(e, DIGEST, await asPublisher())).json()) as Record<string, unknown>;
+    expect(got).toEqual({ digest: await snapshotId(s), seq: null, commit: null, key_id: s.key_id });
+  });
+
+  test("the digest route: 404 when nothing is stored; 403 without the header, with a wrong one or for another service token; GET only", async () => {
+    const e = env();
+    const none = await ask(e, DIGEST, await asPublisher());
+    expect(none.status).toBe(404);
+    expect(await none.json()).toEqual({ error: "no snapshot yet" });
+    expect((await worker.fetch(await put(snap("2026-11-18T12:00:00Z")), e)).status).toBe(200);
+    expect((await ask(e, DIGEST, { "cf-access-jwt-assertion": await serviceJwt() })).status).toBe(403);
+    expect((await ask(e, DIGEST, { "cf-access-jwt-assertion": await serviceJwt(), "x-surface-publisher": "wrong" })).status).toBe(403);
+    expect((await ask(e, DIGEST, { "cf-access-jwt-assertion": await serviceJwt({ common_name: "another-client.access" }), "x-surface-publisher": PUBLISHER })).status).toBe(403);
+    expect((await ask(e, DIGEST, { "cf-access-jwt-assertion": await ownerJwt({ email: "someone-else@example.com" }) })).status).toBe(403);
+    const p = await ask(e, DIGEST, await asPublisher(), "PUT");
+    expect(p.status).toBe(405);
+    expect(p.headers.get("allow")).toBe("GET");
+  });
+
+  test("a forged CF-Access-Client-Id header with no valid assertion is refused on both routes", async () => {
+    const e = env();
+    expect((await worker.fetch(await put(snap("2026-11-18T12:00:00Z")), e)).status).toBe(200);
+    const forged = { "cf-access-client-id": CLIENT_ID, "x-surface-publisher": PUBLISHER };
+    for (const url of [SNAP, DIGEST]) {
+      for (const headers of [
+        forged,
+        { ...forged, "cf-access-jwt-assertion": "not.a.token" },
+        // A valid assertion that names no client id: the header is never read in its place.
+        { ...forged, "cf-access-jwt-assertion": await jwt({ ...base }) },
+      ]) {
+        const res = await ask(e, url, headers);
+        expect([url, res.status]).toEqual([url, 403]);
+        expect(Object.keys((await res.json()) as object)).toEqual(["error"]);
+      }
+    }
   });
 });
 

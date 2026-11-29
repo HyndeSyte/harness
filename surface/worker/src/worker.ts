@@ -1,8 +1,10 @@
 // The surface's Worker, everything but its entry (src/index.ts, which workerd loads and which may
-// export only the handler and the Durable Object class). PUT /snapshot stores a signed snapshot, GET /snapshot returns the latest.
+// export only the handler and the Durable Object class). PUT /snapshot stores a signed snapshot, GET /snapshot returns the latest,
+// GET /snapshot/digest returns only the latest's digest, revision and key id.
 // It sits on the app's own Pages hostname as a route, behind Cloudflare Access (surface/README.md,
 // Deploy), and checks Access's own assertion itself: GET only for the owner's identity, PUT only
-// for the exporter's service token carrying the publisher header, and a valid signature. It holds
+// for the exporter's service token carrying the publisher header, and a valid signature, and the
+// digest for either. It holds
 // no GitHub token and no record access, and has no way into the home network: it only checks a
 // signature and keeps one JSON document in a Durable Object, which compares and writes atomically.
 
@@ -409,40 +411,66 @@ async function put(request: Request, env: Env, deps: Deps): Promise<Response> {
   throw new Unavailable("the store could not be written");
 }
 
-// GET is the owner's (Access's assertion naming the owner's email), and (ninth round) the exporter's
-// own read-back: its service token's client id in the assertion with the right publisher header, the
-// same two checks a PUT needs, so an uploader whose first try's outcome is unknown can read what is
-// held and compare its digest. Anyone else is refused.
-function mayRead(request: Request, who: Identity, env: Env): boolean {
-  if (typeof who.email === "string" && who.email && who.email.trim().toLowerCase() === env.OWNER_EMAIL.trim().toLowerCase()) return true;
+// GET /snapshot (the full body) is the owner's only: Access's assertion naming the owner's email.
+// The exporter's credentials can write but never read it (review round 1 of the ninth round).
+const isOwner = (who: Identity, env: Env) =>
+  typeof who.email === "string" && !!who.email && who.email.trim().toLowerCase() === env.OWNER_EMAIL.trim().toLowerCase();
+
+// The exporter: its service token's client id in the verified assertion (publisherClient, never a
+// request header) and the right publisher header, the same two checks a PUT needs.
+const isPublisher = (request: Request, who: Identity, env: Env) => {
   const client = publisherClient(who);
   return (
     client !== null &&
     sameSecret(client, env.PUBLISHER_CLIENT_ID.trim()) &&
     sameSecret(request.headers.get(PUBLISHER_HEADER) ?? "", env.PUBLISHER_TOKEN.trim())
   );
-}
+};
 
 async function get(request: Request, env: Env, deps: Deps): Promise<Response> {
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
-  if (!mayRead(request, who, env)) return json(403, { error: "not the owner" });
+  if (!isOwner(who, env)) return json(403, { error: "not the owner" });
   const current = await readStored(env);
   if (!current) return json(404, { error: "no snapshot yet" });
   return json(200, current.snapshot);
 }
 
+// The fields GET /snapshot/digest returns, and only these: what the exporter's read-back needs to
+// tell whether the stored snapshot is the one it sent, and nothing of its text.
+export const DIGEST_FIELDS = ["digest", "seq", "commit", "key_id"] as const;
+
+// GET /snapshot/digest: the stored snapshot's SHA-256 (its identity), its revision's seq and commit
+// (null without one) and its key id. For the exporter (the PUT's two checks) and the owner.
+async function getDigest(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const who = await accessClaims(request, env, deps);
+  if (typeof who === "string") return json(403, { error: who });
+  if (!isOwner(who, env) && !isPublisher(request, who, env)) return json(403, { error: "not the owner or the exporter" });
+  const current = await readStored(env);
+  if (!current) return json(404, { error: "no snapshot yet" });
+  return json(200, {
+    digest: current.id,
+    seq: current.revision ? current.revision.seq : null,
+    commit: current.revision ? current.revision.commit : null,
+    key_id: current.key_id,
+  });
+}
+
+export const DIGEST_PATH = "/snapshot/digest";
+
 export function createWorker(deps: Deps) {
   return {
     async fetch(request: Request, env: Env): Promise<Response> {
       const url = new URL(request.url);
-      if (url.pathname !== "/snapshot") return json(404, { error: "not found" });
-      if (request.method !== "GET" && request.method !== "PUT")
-        return new Response(null, { status: 405, headers: { allow: "GET, PUT", "cache-control": "no-store" } });
+      const digest = url.pathname === DIGEST_PATH;
+      if (url.pathname !== "/snapshot" && !digest) return json(404, { error: "not found" });
+      if (digest ? request.method !== "GET" : request.method !== "GET" && request.method !== "PUT")
+        return new Response(null, { status: 405, headers: { allow: digest ? "GET" : "GET, PUT", "cache-control": "no-store" } });
       const missing = missingSettings(env);
       if (missing.length)
         return json(503, { error: `the Worker's Access settings are not configured: ${missing.join(", ")} ${missing.length > 1 ? "are" : "is"} blank` });
       try {
+        if (digest) return await getDigest(request, env, deps);
         return request.method === "PUT" ? await put(request, env, deps) : await get(request, env, deps);
       } catch (e) {
         if (e instanceof Unavailable) return json(503, { error: e.message });

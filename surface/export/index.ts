@@ -20,7 +20,7 @@ import { execFileSync } from "node:child_process";
 import { createPublicKey, randomBytes } from "node:crypto";
 import { createHash } from "node:crypto";
 import { isIsoTime, isRevision, signedBytes } from "../shared/canonical";
-import { keyList, snapshotId, verifyVerdict, type KeyEntry } from "../shared/snapshot";
+import { keyList, verifyVerdict, type KeyEntry } from "../shared/snapshot";
 import {
   buildSnapshot,
   configProblem,
@@ -210,14 +210,21 @@ async function putOnce(url: string, body: string, id: string, io: IO): Promise<U
   return { kind: "rejected", status: res.status, message, ...(gotId ? { held: gotId } : {}) };
 }
 
-// Ninth round: the stored snapshot read back through the authenticated read path (GET with the same
-// Access service token and publisher header, which the Worker lets read), and its digest computed
-// here from the bytes it returns. True when it is this snapshot, false when it is another, null when
-// the read fails or its answer can't be read.
+// The digest route beside the upload URL: its path with /digest after it (/snapshot/digest).
+export function digestUrl(url: string): string {
+  const u = new URL(url);
+  u.pathname = u.pathname.replace(/\/+$/, "") + "/digest";
+  return u.toString();
+}
+
+// Ninth round, review round 1: the stored snapshot's digest read back through the Worker's digest
+// route (GET /snapshot/digest, with the same Access service token and publisher header a PUT sends;
+// the full body stays the owner's), compared with this snapshot's. True when it is this snapshot,
+// false when it is another (or none is held), null when the read fails or its answer can't be read.
 export async function readBack(url: string, id: string, io: IO): Promise<boolean | null> {
   let res: Response;
   try {
-    res = await io.fetch(url, {
+    res = await io.fetch(digestUrl(url), {
       method: "GET",
       redirect: "manual",
       headers: {
@@ -234,7 +241,9 @@ export async function readBack(url: string, id: string, io: IO): Promise<boolean
   try {
     const held = JSON.parse(await res.text());
     if (!held || typeof held !== "object" || Array.isArray(held)) return null;
-    return (await snapshotId(held)) === id;
+    const digest = (held as { digest?: unknown }).digest;
+    if (typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest)) return null;
+    return digest === id;
   } catch {
     return null;
   }
@@ -296,7 +305,7 @@ export async function upload(url: string, body: string, id: string, io: IO): Pro
 // The read-back after an unresolved outcome: "already stored" when the held snapshot is this one,
 // else null (the caller reports it unresolved), naming what the read found.
 async function settle(url: string, id: string, io: IO): Promise<UploadOutcome | null> {
-  const u = new URL(url);
+  const u = new URL(digestUrl(url));
   const back = await readBack(url, id, io);
   if (back === true) {
     console.log(`GET ${u.origin}${u.pathname}: the stored snapshot read back is this one: already stored (snapshot ${id})`);
