@@ -248,7 +248,19 @@ updates are shorter than 5 minutes and say nothing.
 
 1. ChatGPT, for the OpenAI reviewer: in ChatGPT, Settings, Security, turn on device
    code sign-in for Codex. Then on the Cain page tap **ChatGPT sign-in**, tap Start,
-   copy the code, open the link and enter it. It stays signed in.
+   copy the code, open the link and enter it. It stays signed in until ChatGPT ends it.
+   What the page shows: **Signed in. Nothing else to do.**, with a smaller **Sign in again**
+   button under it for a fresh code whenever you want one. When the sign-in has expired or
+   was revoked (an OpenAI review or nightly check that ran on this very sign-in failed with
+   Codex saying the sign-in itself ended, or Codex's own status check says so; a file left on
+   disk doesn't count, nor does a review still running on an earlier sign-in), it shows **Your
+   ChatGPT sign-in has expired. Get a new code.** with a **Get a new code** button, and the
+   OpenAI reviewer is off until you do. When a review or check fails on its sign-in in other
+   words (Codex wording the list doesn't know), it shows **Your ChatGPT sign-in may need
+   attention. Get a new code.** with the same button; two such failures in a row on this
+   sign-in, with no good run between them, turn the OpenAI reviewer off too. Signing in again keeps the old sign-in until the new
+   one works; if the new one fails or its code runs out, the old one is put back as it was,
+   unless a working sign-in was written meanwhile, which is kept.
 2. Keys, in this add-on's Configuration (hidden fields, never shown or logged):
    `gemini_api_key` (Google AI Studio, prepaid, auto-reload off),
    `perplexity_api_key` (Perplexity API, prepaid, auto-reload off),

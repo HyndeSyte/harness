@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.19.7
+## 0.19.8
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,17 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.19.7
+
+- The ChatGPT sign-in page no longer says you are signed in when ChatGPT has ended the sign-in. If the last OpenAI review or check failed on its sign-in, the page says "Your ChatGPT sign-in has expired. Get a new code." with a button that gets one.
+- When it does say "Signed in", there is now a smaller "Sign in again" button under it, so you can always get a fresh code.
+- Signing in again keeps your current sign-in until the new one works. If the new one fails or its code runs out, the old one is put back as it was, unless a working sign-in was written meanwhile: a working one is never replaced by an older one.
+- An expired sign-in now turns the OpenAI reviewer off with the fix ("sign in to ChatGPT again"), instead of leaving it on and failing every review. Only ChatGPT saying the sign-in itself has ended counts, and only for the sign-in that review used, so a review still running on the old sign-in can't mark a fresh one expired. After you sign in again it comes back on, and the nightly check no longer turns it back on by itself or forgets why it went off.
+- If an OpenAI review or check fails on its sign-in in words Cain doesn't know, the page no longer says "Signed in": it says "Your ChatGPT sign-in may need attention. Get a new code." with the same button. Two such failures in a row, with no good run between them, turn the OpenAI reviewer off with the same fix.
+- A sign-in that ends with a file holding no usable sign-in is treated as failed, and your earlier sign-in is put back, at the end of a sign-in and after a restart.
+- A sign-in failure recorded before this update still counts after it, unless you signed in again since.
+- The copy of your sign-in kept while you sign in again is only ever readable by Cain, from the moment it is made.
 
 ## 0.19.6
 

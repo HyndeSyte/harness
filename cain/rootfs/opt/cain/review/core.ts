@@ -415,6 +415,8 @@ export function prompt(b: Outbound, role: Role): { system: string; user: string 
 
 export type ErrorKind = "transient" | "timeout" | "quota" | "credit" | "auth" | "unconfigured" | "bad_output" | "refused" | "cap";
 export class SeatError extends Error {
+  // auth_version: the openai seat's auth.json version the run started with (Cain 0.19.6, round 1).
+  public auth_version?: string;
   constructor(public kind: ErrorKind, message: string, public cost_usd = 0) { super(message); }
 }
 
