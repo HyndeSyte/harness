@@ -75,7 +75,7 @@ import { appendGate, GATE_LOG, GATE_LOG_MAX } from "../gate/log";
 import { discordError, Link, Protocol, PULL, type Pull, type State } from "./core";
 import { loadDeployKey } from "./deploykey";
 import { keyStatus, makeGit, sshArgs, timeoutBin } from "./github";
-import { facts, headChecks, inMain, land, type MergeDeps } from "./merge";
+import { facts, headChecks, inMain, land, onlyMainAt, type MergeDeps } from "./merge";
 import { gateHeadRead, gateState, WATCH_DIR } from "./shipgate";
 import { CARDS_DELAY_MS, CARDS_FILE, CardsWriter, readTranscripts, seedReplies, stateFile, TRANSCRIPTS, writeReplayReport } from "./publish";
 import { loadShipKey } from "./shipkey";
@@ -297,11 +297,14 @@ const link = new Link({
     return attestFlow({ get: (path) => keeperCall(KEEPER_BASE, KEEPER_TOKEN, path), post: (path, body) => keeperCall(KEEPER_BASE, KEEPER_TOKEN, path, body, 20_000),
       sign: (data) => edSign(null, data, shipPriv), now: Date.now }, id);
   } : undefined,
-  land: deployKey ? async ({ pr, head, stopped }) => {
+  land: deployKey ? async ({ pr, head, reviewed, stopped }) => {
     const p = pullOf(pr);
     if (!p) return { ok: false, why: "that isn't a pull request's address", again: false };
-    return land({ ...github, stopped }, { repo: p.repo, pr: p.pr, head });
+    return land({ ...github, stopped }, { repo: p.repo, pr: p.pr, head, ...(reviewed ? { reviewed } : {}) });
   } : undefined,
+  // 0.19.6: a review of an earlier head stands for a head that only adds main to it, read with git over the deploy key
+  // (merge.ts onlyMainAt); without the key nothing could land, so no such card either.
+  onlyMain: deployKey ? async (pr, reviewed, head) => { const p = pullOf(pr); return p ? onlyMainAt(github, p.repo, reviewed, head) : null; } : undefined,
   landed: deployKey ? async ({ pr, head }) => { const p = pullOf(pr); return p ? inMain(github, p.repo, head) : null; } : undefined,
   facts: async (pr, head) => { const p = pullOf(pr); return p ? facts(github, p.repo, p.pr, head) : null; },
   // A Ship card reads the head's checks as the landing does (merge.ts headChecks, pcjobs-windows

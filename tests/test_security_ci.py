@@ -117,7 +117,29 @@ def test_each_landing_on_main_scans_its_whole_history():
     assert any("sha256sum -c" in str(s.get("run", "")) for s in job["steps"])
     scan = next(s for s in job["steps"] if s.get("name") == "Scan")["run"]
     assert 'push) if [ "$REF" = refs/heads/main ]; then range=""' in scan
-    assert "--gitleaks-ignore-path .gitleaksignore ." in scan and "--exit-code 1" in scan
+    assert "--exit-code 1" in scan
+
+
+def _scan_commands(scan):
+    return [l.strip() for l in scan.splitlines() if "/gitleaks/gitleaks\" git " in l]
+
+
+def test_the_full_history_scans_walk_main_alone():
+    # Nov 29: the full-history path (push to main, the weekly run, a manual run) walks main only, not
+    # gitleaks' default --all, so a value on an unmerged branch can't fail main's scan; the pull request
+    # path keeps its BASE..HEAD range. Both workflows carry the same step.
+    tests = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_text())
+    wf = yaml.safe_load((ROOT / ".github/workflows/secrets-main.yml").read_text())
+    for steps in (tests["jobs"]["secrets"]["steps"], wf["jobs"]["main-history"]["steps"]):
+        scan = next(s for s in steps if s.get("name") == "Scan")["run"]
+        assert 'pull_request) range="$BASE..$HEAD"' in scan
+        assert '*) range=""; what="main\'s whole history"' in scan
+        ranged, full = _scan_commands(scan)
+        assert ranged.endswith('--gitleaks-ignore-path .gitleaksignore --log-opts="$range" .')
+        assert full.endswith('--gitleaks-ignore-path .gitleaksignore --log-opts="--full-history origin/main" .')
+        # Every scan passes a range, so none falls back to gitleaks' default of every ref.
+        assert all("--all" not in c and "--log-opts=" in c and "--exit-code 1" in c for c in (ranged, full))
+    assert tests["jobs"]["secrets"]["steps"] == wf["jobs"]["main-history"]["steps"]
 
 
 def test_every_action_is_pinned_to_a_commit():
