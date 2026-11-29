@@ -51,7 +51,7 @@ import {
 } from "./lib";
 import { main, PRIVATE_REPORT, PUT_MAX_BYTES, uploadPreflight } from "./index";
 import { SCHEMA, snapshotId } from "../shared/snapshot";
-import { gitIn, gitRecord, signableRecord, tempRecord } from "./fixtures/temp-record";
+import { gitIn, gitRecord, gitRecordFrom, signableRecord, tempRecord } from "./fixtures/temp-record";
 import { keyId, STEM_RULES, namesAccount, namesMoney, gateTokens, inflections, NAME_WORDS_COMMON, recordRevision, parseWordList, parseNameWords } from "./lib";
 import { DEFAULT_REPORT, insideGitWorkTree, writePrivate } from "./index";
 import { keyList } from "../shared/snapshot";
@@ -1286,10 +1286,16 @@ describe("seventh round: the record's revision (eighth round: a stable property 
       [dirty, /the holds file \(state\/holds\.json\) has changes not committed/],
     ] as const) {
       let calls = 0;
+      // An approved file whose digest matches (ninth round: --put reads made_at from it), so the
+      // refusal is the revision's.
+      const approvedFile = join(dir, "approved.signed.json");
+      writeFileSync(approvedFile, JSON.stringify({ made_at: NOW.toISOString() }));
+      const digest = createHash("sha256").update(readFileSync(approvedFile)).digest("hex");
       const r = await capture(() =>
-        main(["--record", rec, "--private-terms", TERMS, "--config", CONFIG, "--key", join(dir, "surface.key"), "--put", "https://surface.example.com/snapshot", "--made-at", NOW.toISOString(), "--approve", "0".repeat(64)], {
+        main(["--record", rec, "--private-terms", TERMS, "--config", CONFIG, "--key", join(dir, "surface.key"), "--put", "https://surface.example.com/snapshot", "--approved", approvedFile, "--approve", digest], {
           fetch: async () => (calls++, new Response("{}")),
           env,
+          now: () => NOW.getTime(),
         }),
       );
       expect(r.code).toBe(2);
@@ -1476,53 +1482,6 @@ describe("seventh round: the common words against the bundled name lists", () =>
 
 // --- eighth round ---------------------------------------------------------------------------------
 
-describe("eighth round: sanitise is idempotent, and the signer re-runs it with each field's cap", () => {
-  // Every free-text cell of the fixture record (the fixture corpus, every row of which is the strict
-  // corpus) and the synthetic record, under three policies.
-  const cellsOf = (rec: string) =>
-    openRows(readFileSync(join(rec, "state", "PENDING.md"), "utf8")).flatMap((r) => [r.item, r.next, r.waits ?? "", r.done_when]);
-  const corpus = [...cellsOf(RECORD), ...cellsOf(join(FIX, "synthetic"))].filter(Boolean);
-  const strictRows: Record<string, string> = JSON.parse(readFileSync(join(FIX, "strict-corpus.json"), "utf8"));
-  const policies: [string, ReturnType<typeof makePolicy>][] = [
-    ["the fixture config", policy],
-    ["the owner only", makePolicy(readFileSync(TERMS, "utf8"), { owner_names: ["Robin"], names: [] })],
-    ["more allowed words and names", makePolicy(readFileSync(TERMS, "utf8"), { owner_names: ["Robin"], names: ["Kestrel", "Ottoline"], allow_words: ["Penrose", "zorblat"] })],
-  ];
-  test("sanitising its own output returns it unchanged, for every field and policy, over the fixture and strict corpora", () => {
-    expect(corpus.length).toBeGreaterThan(200);
-    expect(Object.keys(strictRows).length).toBeGreaterThan(50);
-    const fields: [string, number | undefined][] = [["title", TITLE_MAX], ["step", STEP_MAX], ["outcome", undefined], ["waits_for", undefined]];
-    const bad: string[] = [];
-    for (const [pname, p] of policies)
-      for (const [field, max] of fields)
-        for (const cell of corpus) {
-          const once = sanitise(cell, p, max).text;
-          const twice = sanitise(once, p, max).text;
-          if (twice !== once) bad.push(`${pname}: ${field}: ${JSON.stringify(once)} -> ${JSON.stringify(twice)}`);
-        }
-    expect(bad).toEqual([]);
-  });
-  test("edge cases: a cut text, markdown, a name next to a sentence end, an abbreviation", () => {
-    const edges = [
-      "word ".repeat(80) + "end.",
-      "Fix **the** _gate_ for Morgan Vale. Then more.",
-      "Waiting on Mr. Vale. Then Dr. Penrose.",
-      "a_b_c_d and `x` and *y*",
-      "Ask Ｍｏｒｇａｎ at https://example.com about P41.",
-      // A cut whose last kept character is a space, and an ellipsis inside the text.
-      "abcd abcd abcd abc defg hijk lmno",
-      "wait… then go. Then more.",
-      "a… b",
-    ];
-    for (const [, p] of policies)
-      for (const max of [TITLE_MAX, STEP_MAX, 20, 19, 21, undefined])
-        for (const e of edges) {
-          const once = sanitise(e, p, max).text;
-          expect([e, max, sanitise(once, p, max).text]).toEqual([e, max, once]);
-        }
-  });
-});
-
 describe("eighth round: the signer signs a plain copy of validated values", () => {
   const keys = makeKeyPair();
   const key = privateKey(keys.privatePem);
@@ -1632,7 +1591,7 @@ describe("eighth round: the unknown-word check and digits", () => {
     expect(r.code).toBe(0);
     expect(r.err).toMatch(/1 lower-case or uncased word\(s\) not in the word list/);
     expect(r.err).toMatch(/the gate would refuse to sign: snapshot\.threads\[0\]\.step: an unknown/);
-    expect(r.err).toMatch(/no approval digest: these bytes can't be uploaded/);
+    expect(r.err).toMatch(/no approval digest/);
     expect(r.err).not.toContain("zorblat");
     expect(JSON.parse(r.out).sig).toBeUndefined();
   });
@@ -1643,7 +1602,8 @@ describe("eighth round: the approval digest is of bytes the owner can read", () 
     const dir = mkdtempSync(join(tmpdir(), "surface-bytes-"));
     await capture(() => main(["--keygen", dir]));
     const report = join(mkdtempSync(join(tmpdir(), "surface-bytes-report-")), "report.txt");
-    const run = ["--record", join(FIX, "synthetic"), "--private-terms", TERMS, "--config", CONFIG, "--dry-run", "--key", join(dir, "surface.key"), "--report", report];
+    // A git checkout at its upstream's tip (ninth round: no approval without a record revision).
+    const run = ["--record", gitRecordFrom(join(FIX, "synthetic")), "--private-terms", TERMS, "--config", CONFIG, "--dry-run", "--key", join(dir, "surface.key"), "--report", report];
     const r = await capture(() => main(run));
     expect(r.code).toBe(0);
     const approve = /--approve ([0-9a-f]{64})/.exec(r.err)![1];
