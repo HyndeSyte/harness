@@ -5,7 +5,7 @@
 // (bound to both public keys), AES-256-GCM. The sealed box is public data: whoever carries it (the
 // job's artifact, an agent piping it to the Pi) sees only ciphertext, and what it holds expires within
 // the hour anyway.
-import { createCipheriv, createDecipheriv, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes, type KeyObject } from "node:crypto";
+import { createCipheriv, createDecipheriv, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes, scryptSync, type KeyObject } from "node:crypto";
 
 export const BOX_VERSION = 1;
 const INFO = "harness-surface pi box v1";
@@ -72,4 +72,18 @@ export function open(privatePem: string, sealed: unknown): string {
   } catch {
     throw new Error("the sealed box does not open with this key (sealed to another key, or changed)");
   }
+}
+
+// The deploy job's key (round 1, fix 1b), from one strong password the owner made: the secret
+// SURFACE_DEPLOY_BOX_SECRET of the surface-deploy environment, which only the deploy-key and deploy jobs
+// get. scrypt turns it into the X25519 private key; the public half is derived again at each run (the
+// deploy-key job's output), so nothing else needs setting. At least 20 characters.
+const DEPLOY_SALT = "harness-surface deploy box v1";
+export function keyFromSecret(secret: string): { privatePem: string; publicRaw: string } {
+  if (typeof secret !== "string" || secret.trim().length < 20 || /[\r\n]/.test(secret)) throw new Error("the deploy box secret must be one line of at least 20 characters");
+  const raw = scryptSync(secret.trim(), DEPLOY_SALT, 32, { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
+  // PKCS#8 for an X25519 private key: the fixed prefix, then the 32 raw bytes.
+  const der = Buffer.concat([Buffer.from("302e020100300506032b656e04220420", "hex"), raw]);
+  const priv = createPrivateKey({ key: der, format: "der", type: "pkcs8" });
+  return { privatePem: priv.export({ format: "pem", type: "pkcs8" }).toString(), publicRaw: rawPublic(createPublicKey(priv)) };
 }

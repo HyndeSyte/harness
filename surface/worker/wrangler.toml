@@ -1,8 +1,8 @@
 # The surface's Worker (surface/README.md, Deploy). The surface workflow deploys it from main once the
 # setup has run: its routes on the app's hostname (the repository variable SURFACE_HOSTNAME), its key
 # list from surface/public-keys.txt, and its Access settings from the setup, each passed at deploy time,
-# none written here. Its secrets are set through the API (OWNER_EMAIL by the deploy job, the two
-# publisher secrets on the Pi), never in this file. It runs as a route on the app's own Pages hostname,
+# none written here. Its secrets are set through the API (OWNER_EMAIL by the cleanup job, the two
+# publisher secrets by the attach run), never in this file. It runs as a route on the app's own Pages hostname,
 # behind Cloudflare Access; the policy is in the README.
 name = "surface-snapshot"
 main = "src/index.ts"
@@ -13,9 +13,11 @@ workers_dev = false
 preview_urls = false
 
 # The route sits on the app's own Pages hostname, so the app reads /snapshot from its own origin
-# (connect-src 'self', no CORS). /snapshot/digest is the exporter's digest-only read-back. Both are
-# given at deploy time (wrangler deploy --route <hostname>/snapshot --route <hostname>/snapshot/digest),
-# so the hostname is the one repository variable and nothing here changes when the domain is bought.
+# (connect-src 'self', no CORS). /snapshot/digest is the exporter's digest-only read-back. One pattern,
+# given at deploy time (wrangler deploy --route <hostname>/snapshot*), so a request with a query string
+# still reaches the Worker (a pattern without the * wouldn't match it) and the hostname is the one
+# repository variable. The Worker enforces the exact paths itself: anything but /snapshot and
+# /snapshot/digest is 404.
 
 # The store: one Durable Object (SQLite-backed, as the free plan needs), which compares and writes
 # atomically. CI (check-wrangler.ts) fails if the binding or its migration is missing, or if a KV
@@ -39,6 +41,6 @@ STORE_NAME = "latest"
 # (surface/deploy/setup.ts), and a Worker without them answers 503 to everything.
 
 # Secrets, set through Cloudflare's API (never written here):
-#   OWNER_EMAIL          the one identity allowed to read (the deploy job, from the account's email)
-#   PUBLISHER_CLIENT_ID  the exporter's service token Client ID (the Pi, surface/deploy/pi.ts)
-#   PUBLISHER_TOKEN      the value the exporter sends in X-Surface-Publisher (made on the Pi)
+#   OWNER_EMAIL          the one identity allowed to read (the cleanup job, from SURFACE_OWNER_EMAIL)
+#   PUBLISHER_CLIENT_ID  the exporter's service token Client ID (the attach run, from the id the Pi printed)
+#   PUBLISHER_TOKEN      the value the exporter sends in X-Surface-Publisher (the attach run, sealed to the Pi)

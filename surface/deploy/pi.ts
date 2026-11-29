@@ -1,19 +1,23 @@
 // The Pi's side of the surface's deploy (surface/README.md, Deploy). Every secret the exporter needs is
-// made here and stays here: the exporter's private key, the Access service token's client id and secret
-// (Cloudflare shows the secret once, to the call that makes it, which runs here), and the publisher
-// value (made here from the Pi's own random source). Nothing here prints a secret; each file holding one
-// is mode 0600 in a folder of mode 0700 that only root can read.
+// made here or opened here and stays here: the exporter's private key, the Access service token's
+// client id and secret (Cloudflare shows the secret once, to the call that makes it, which runs here),
+// and the publisher value (made by the attach job and sealed to this Pi's box key, so it never travels
+// in the clear). Nothing here prints a secret; each file holding one is mode 0600 in a folder of mode
+// 0700 that only root can read, and Cain's backups must leave each out (init refuses otherwise).
 //
 // It runs in Cain's App container as root (the folder is /data/surface, Cain's persistent storage):
 //   docker exec -i "$(docker ps --format '{{.Names}}' | grep 0fcc2575_cain)" \
 //     bun /data/surface/harness/surface/deploy/pi.ts <command>
 //
-//   init                 make the folder, the sealed-box key and the exporter's key pair (once; again
-//                        prints only the two public values)
-//   publisher < box      open the setup job's sealed box (a token for the hour), make the exporter's
-//                        service token here, attach it to the Access application by its own policy, make
-//                        the publisher value, set the Worker's two publisher secrets, and write the
-//                        upload environment (publisher.env)
+//   init                 refuse unless Cain's backup_exclude leaves out the box key, the exporter's
+//                        private key and publisher.env; then make the folder, the sealed-box key and the
+//                        exporter's key pair (once; again prints only the two public values)
+//   publisher < box      open the mint job's sealed box (a token for 15 minutes, Access service tokens
+//                        only), make the exporter's service token here, keep its secret here
+//                        (publisher.env.pending), and print only its client id and the Pi token's id, for
+//                        the attach run (surface workflow, by hand)
+//   finish < box         open the attach run's sealed box (the publisher value), write publisher.env
+//                        whole, and delete the box's private key
 //   synthetic            the synthetic record as a git checkout with an upstream, its dry run and its
 //                        first upload (checklist step 3's end)
 //   smoke [--empty-ok]   the service token's own checks (follow-up 12): 403 at GET /snapshot, the digest's
@@ -21,17 +25,21 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, cpSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { join, resolve } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { open as openBox, makeBoxKey, rawPublic } from "./box";
 import { cloudflare, type Cf, type Fetch } from "./cloudflare";
-import { EXPORTER_POLICY, ensurePolicy, putSecret, SERVICE_TOKEN, SESSION, hostnameProblem } from "./setup";
+import { BOX_KINDS, SERVICE_TOKEN, hostnameProblem } from "./setup";
 import { parseDigest } from "../export/index";
 import { createPrivateKey, createPublicKey } from "node:crypto";
 
 export const DEFAULT_DIR = "/data/surface";
+export const DATA_ROOT = "/data";
+// Cain's App config as installed: this checkout's (the Pi clones main, which is what is installed).
+export const CAIN_CONFIG = join(import.meta.dir, "..", "..", "cain", "config.yaml");
 export const BOX_KEY = "box.key";
 export const KEYS = "keys";
 export const PUBLISHER_ENV = "publisher.env";
+export const PENDING = "publisher.env.pending";
 export const SERVICE_TOKEN_DURATION = "8760h";
 
 function writeSecret(path: string, text: string) {
@@ -60,7 +68,55 @@ export function readEnv(path: string): Record<string, string> {
   return out;
 }
 
-export function init(dir: string, log: (l: string) => void): { box: string; entry: string } {
+// Cain's backup_exclude list, from his App's config.yaml (the block list under backup_exclude:).
+export function backupExcludes(yaml: string): string[] {
+  const lines = yaml.replace(/\r\n/g, "\n").split("\n");
+  const at = lines.findIndex((l) => /^backup_exclude:\s*(#.*)?$/.test(l));
+  if (at < 0) return [];
+  const out: string[] = [];
+  for (const l of lines.slice(at + 1)) {
+    const m = /^\s+-\s+(?:"([^"]*)"|'([^']*)'|(\S+))\s*(#.*)?$/.exec(l);
+    if (m) out.push(m[1] ?? m[2] ?? m[3]);
+    else if (/^\s*(#.*)?$/.test(l)) continue;
+    else break;
+  }
+  return out;
+}
+const globRe = (g: string) =>
+  new RegExp("^" + g.split(/(\*\*|\*|\?)/).map((t) => (t === "**" ? ".*" : t === "*" ? "[^/]*" : t === "?" ? "[^/]" : t.replace(/[.+^${}()|[\]\\]/g, "\\$&"))).join("") + "$");
+// What must be left out of every backup of Cain's data (fix 5), relative to his data folder: the box's
+// private key, the exporter's private key, and publisher.env, each with whatever follows its name (the
+// temporary files writeSecret makes, the pending file).
+export const MUST_EXCLUDE = ["box.key*", "keys/surface.key*", "publisher.env*"] as const;
+// The patterns not covered: a pattern covers one when it is the same text, or a glob matching the name
+// alone and with anything after it.
+export function uncovered(excludes: string[], prefix: string): string[] {
+  const norm = (p: string) => p.trim().replace(/^\/+/, "").replace(/^data\//, "");
+  const ex = excludes.map(norm);
+  return MUST_EXCLUDE.map((p) => `${prefix}${p}`).filter((want) => {
+    if (ex.includes(want)) return false;
+    const base = want.slice(0, -1);
+    const probes = [base, `${base}.tmp-1-abcd`, `${base}x`, `${base}.pending`];
+    return !ex.some((g) => probes.every((n) => globRe(g).test(n)));
+  });
+}
+export function backupProblem(dir: string, cainConfig: string, dataRoot = DATA_ROOT): string | null {
+  const rel = relative(resolve(dataRoot), resolve(dir));
+  if (!rel || rel.startsWith("..") || rel.startsWith(sep)) return `the folder ${dir} is not inside Cain's data folder ${dataRoot}, so his backup_exclude can't cover it`;
+  let yaml: string;
+  try {
+    yaml = readFileSync(cainConfig, "utf8");
+  } catch {
+    return `Cain's App config (${cainConfig}) can't be read, so whether his backups leave the surface's secrets out is unknown`;
+  }
+  const missing = uncovered(backupExcludes(yaml), rel.split(sep).join("/") + "/");
+  if (missing.length) return `Cain's backup_exclude doesn't leave out ${missing.join(", ")}: a backup would hold the surface's secrets. Cain's App needs those lines first (a Cain change)`;
+  return null;
+}
+
+export function init(dir: string, log: (l: string) => void, o: { cainConfig?: string; dataRoot?: string } = {}): { box: string; entry: string } {
+  const bad = backupProblem(dir, o.cainConfig ?? CAIN_CONFIG, o.dataRoot ?? DATA_ROOT);
+  if (bad) throw new Error(`init refused: ${bad}`);
   privateDir(dir);
   const boxFile = join(dir, BOX_KEY);
   if (!existsSync(boxFile)) writeSecret(boxFile, makeBoxKey().privatePem);
@@ -79,70 +135,93 @@ export function init(dir: string, log: (l: string) => void): { box: string; entr
 
 interface Payload {
   v: number;
+  kind: string;
   token: string;
   token_id: string;
   expires: string;
   account_id: string;
   host: string;
-  app_id: string;
 }
+const openJson = (dir: string, sealed: string) => {
+  let box: unknown;
+  try {
+    box = JSON.parse(sealed);
+  } catch {
+    throw new Error("the sealed box is not JSON");
+  }
+  if (!existsSync(join(dir, BOX_KEY))) throw new Error("this Pi has no box key (used and deleted once finish ran): run pi.ts init for a new one and set SURFACE_PI_BOX_KEY");
+  return JSON.parse(openBox(readFileSync(join(dir, BOX_KEY), "utf8"), box)) as Record<string, unknown>;
+};
 export function openPayload(dir: string, sealed: string, now = Date.now()): Payload {
-  const p = JSON.parse(openBox(readFileSync(join(dir, BOX_KEY), "utf8"), JSON.parse(sealed))) as Payload;
-  if (p.v !== 1 || !p.token || !/^[0-9a-f]{32}$/.test(p.account_id) || hostnameProblem(p.host) || !p.app_id) throw new Error("the sealed box holds no publisher setup");
-  if (Date.parse(p.expires) <= now) throw new Error("the sealed box's token has expired: run the setup workflow again for a fresh one");
+  const o = openJson(dir, sealed);
+  const str = (k: string) => (typeof o[k] === "string" ? (o[k] as string) : "");
+  const p: Payload = { v: Number(o.v), kind: str("kind"), token: str("token"), token_id: str("token_id"), expires: str("expires"), account_id: str("account_id"), host: str("host") };
+  if (p.v !== 2 || p.kind !== BOX_KINDS.pi || !p.token || !/^[0-9a-f]{32}$/.test(p.token_id) || !/^[0-9a-f]{32}$/.test(p.account_id) || hostnameProblem(p.host))
+    throw new Error("the sealed box holds no token for the publisher step");
+  if (!(Date.parse(p.expires) > now)) throw new Error("the sealed box's token has expired: run the surface workflow with pi_box again for a fresh one");
   return p;
 }
 
-// The exporter's service token, made here so its secret never leaves the Pi: a new one each time this
-// runs without a working one (publisher.env missing, or naming a token Cloudflare no longer has), the
-// older ones of that name deleted once the new one is attached and set. Then its own Access policy,
-// attached to the application second (after the owner's), the publisher value, and the Worker's two
-// secrets. publisher.env is written last, whole.
-export async function publisher(cf: Cf, dir: string, p: Payload, log: (l: string) => void, rotate = false): Promise<void> {
+// The exporter's service token, made here so its secret never leaves the Pi (the Pi's token may do
+// nothing else, fix 4). Its client id and secret wait in publisher.env.pending until finish; a second
+// run while that token still exists makes nothing and prints the same ids. --rotate makes a new one
+// even while publisher.env works; the attach run deletes the older ones once the new one is attached.
+export async function publisher(cf: Cf, dir: string, p: Payload, log: (l: string) => void, rotate = false): Promise<{ clientId: string; piTokenId: string }> {
   const acct = p.account_id;
   const envFile = join(dir, PUBLISHER_ENV);
+  const pendingFile = join(dir, PENDING);
   const tokens = await cf.list<{ id: string; name: string; client_id: string }>(`/accounts/${acct}/access/service_tokens`);
   const named = tokens.filter((t) => t.name === SERVICE_TOKEN);
+  const say = (clientId: string) => {
+    log(`the exporter's client id (for the attach run's exporter_client_id): ${clientId}`);
+    log(`the Pi's token id (for the attach run's pi_token_id): ${p.token_id}`);
+    return { clientId, piTokenId: p.token_id };
+  };
+  const pending = existsSync(pendingFile) ? readEnv(pendingFile) : null;
+  if (pending && pending.SURFACE_PUT_HOST === p.host && named.some((t) => t.client_id === pending.SURFACE_ACCESS_CLIENT_ID)) {
+    log("the exporter's service token is made and waiting for the attach run; nothing to make");
+    return say(pending.SURFACE_ACCESS_CLIENT_ID);
+  }
   const current = existsSync(envFile) ? readEnv(envFile) : null;
-  const working = current && named.find((t) => t.client_id === current.SURFACE_ACCESS_CLIENT_ID);
-  if (working && !rotate && current!.SURFACE_PUT_HOST === p.host) {
-    log(`the exporter's service token is there and publisher.env names it; nothing to make (pass --rotate for new credentials)`);
-    return;
+  if (!rotate && current && current.SURFACE_PUT_HOST === p.host && named.some((t) => t.client_id === current.SURFACE_ACCESS_CLIENT_ID)) {
+    log("the exporter's service token is there and publisher.env names it; nothing to make (pass --rotate for new credentials)");
+    return say(current.SURFACE_ACCESS_CLIENT_ID);
   }
   const made = await cf.post<{ id: string; client_id: string; client_secret: string }>(`/accounts/${acct}/access/service_tokens`, {
     name: SERVICE_TOKEN,
     duration: SERVICE_TOKEN_DURATION,
   });
-  if (!made?.id || !made.client_id || !made.client_secret) throw new Error("Cloudflare made no service token");
-  log("the exporter's service token: made here (its client id and secret are not shown)");
-  const policy = await ensurePolicy(cf, acct, EXPORTER_POLICY, "non_identity", [{ service_token: { token_id: made.id } }], log);
-  await attachSecond(cf, acct, p.app_id, policy, log);
-  const publisherValue = randomBytes(32).toString("base64url");
-  await putSecret(cf, acct, "PUBLISHER_CLIENT_ID", made.client_id);
-  await putSecret(cf, acct, "PUBLISHER_TOKEN", publisherValue);
-  log("the Worker's PUBLISHER_CLIENT_ID and PUBLISHER_TOKEN: set (not shown)");
-  writeSecret(
-    envFile,
-    envText({ SURFACE_PUT_HOST: p.host, SURFACE_ACCESS_CLIENT_ID: made.client_id, SURFACE_ACCESS_CLIENT_SECRET: made.client_secret, SURFACE_PUBLISHER_TOKEN: publisherValue }),
-  );
-  log(`publisher.env: written (mode 0600)`);
-  for (const old of named) {
-    await cf.del(`/accounts/${acct}/access/service_tokens/${old.id}`);
-    log("an older exporter service token: deleted");
-  }
+  if (!made?.id || !/^[0-9a-f]{32}\.access$/.test(String(made.client_id)) || !made.client_secret) throw new Error("Cloudflare made no service token");
+  writeSecret(pendingFile, pendingText({ SURFACE_PUT_HOST: p.host, SURFACE_ACCESS_CLIENT_ID: made.client_id, SURFACE_ACCESS_CLIENT_SECRET: made.client_secret }));
+  log("the exporter's service token: made here (its secret is not shown; it waits in publisher.env.pending, mode 0600)");
+  return say(made.client_id);
+}
+const PENDING_KEYS = ["SURFACE_PUT_HOST", "SURFACE_ACCESS_CLIENT_ID", "SURFACE_ACCESS_CLIENT_SECRET"] as const;
+function pendingText(v: Record<(typeof PENDING_KEYS)[number], string>): string {
+  for (const k of PENDING_KEYS) if (!v[k] || /[\s'"\\$`]/.test(v[k])) throw new Error(`${k}: empty or not a plain value`);
+  return PENDING_KEYS.map((k) => `${k}=${v[k]}`).join("\n") + "\n";
 }
 
-// The application's policies become [its first (the owner's), this one]; nothing else of it changes.
-export async function attachSecond(cf: Cf, acct: string, appId: string, policyId: string, log: (l: string) => void): Promise<void> {
-  const app = await cf.get<Record<string, unknown> & { policies?: { id: string; precedence?: number }[]; session_duration?: string }>(`/accounts/${acct}/access/apps/${appId}`);
-  const sorted = (app.policies ?? []).slice().sort((a, b) => (a.precedence ?? 0) - (b.precedence ?? 0));
-  if (!sorted.length) throw new Error("the Access application has no owner policy; run the setup workflow first");
-  const want = [{ id: sorted[0].id, precedence: 1 }, { id: policyId, precedence: 2 }];
-  if (JSON.stringify(sorted.map((x) => x.id)) === JSON.stringify(want.map((x) => x.id))) return log(`Access policy "${EXPORTER_POLICY}": attached`);
-  if (app.session_duration !== SESSION) throw new Error("the Access application isn't the one the setup made; run the setup workflow first");
-  const { id: _id, aud: _aud, created_at: _c, updated_at: _u, ...rest } = app as Record<string, unknown>;
-  await cf.put(`/accounts/${acct}/access/apps/${appId}`, { ...rest, policies: want });
-  log(`Access policy "${EXPORTER_POLICY}": attached second, after the owner's`);
+// The attach run's box: the publisher value for exactly the pending client id and host. publisher.env
+// is written whole, the pending file removed, and the box's private key deleted (fix 5): nothing sealed
+// to it again opens, and a new publisher step starts with init.
+export function finish(dir: string, sealed: string, log: (l: string) => void, now = Date.now()): void {
+  const pendingFile = join(dir, PENDING);
+  if (!existsSync(pendingFile)) throw new Error("no publisher.env.pending: run pi.ts publisher first");
+  const pending = readEnv(pendingFile);
+  const p = openJson(dir, sealed);
+  if (p.v !== 2 || p.kind !== BOX_KINDS.publisher || typeof p.publisher !== "string" || p.publisher.length < 43) throw new Error("the sealed box holds no publisher value");
+  if (p.client_id !== pending.SURFACE_ACCESS_CLIENT_ID || p.host !== pending.SURFACE_PUT_HOST)
+    throw new Error("the sealed box is for another service token or host than the one waiting here; run the attach again with this Pi's client id");
+  if (!(Date.parse(String(p.expires)) > now)) throw new Error("the sealed publisher box has expired: run the attach again");
+  writeSecret(
+    join(dir, PUBLISHER_ENV),
+    envText({ SURFACE_PUT_HOST: pending.SURFACE_PUT_HOST, SURFACE_ACCESS_CLIENT_ID: pending.SURFACE_ACCESS_CLIENT_ID, SURFACE_ACCESS_CLIENT_SECRET: pending.SURFACE_ACCESS_CLIENT_SECRET, SURFACE_PUBLISHER_TOKEN: p.publisher }),
+  );
+  rmSync(pendingFile, { force: true });
+  log("publisher.env: written (mode 0600)");
+  rmSync(join(dir, BOX_KEY), { force: true });
+  log("the box's private key: deleted (run pi.ts init for a new one before the next publisher step)");
 }
 
 // Follow-up 12: the service token, live. GET /snapshot is the Worker's own 403 ("not the owner"), never
@@ -261,6 +340,7 @@ export async function cli(args: string[], stdin: () => Promise<string>): Promise
     await publisher(cloudflare(p.token), dir, p, log, args.includes("--rotate"));
     return 0;
   }
+  if (cmd === "finish") return (finish(dir, await stdin(), log), 0);
   const envFile = join(dir, PUBLISHER_ENV);
   if (!existsSync(envFile)) return (console.error(`${envFile} is missing: run publisher first`), 2);
   const env = readEnv(envFile);
@@ -271,7 +351,7 @@ export async function cli(args: string[], stdin: () => Promise<string>): Promise
     return 0;
   }
   if (cmd === "synthetic") return synthetic(dir, env, log);
-  console.error("usage: pi.ts init | publisher [--rotate] < sealed box | synthetic | smoke [--empty-ok]   [--dir <folder>]");
+  console.error("usage: pi.ts init | publisher [--rotate] < sealed box | finish < sealed box | synthetic | smoke [--empty-ok]   [--dir <folder>]");
   return 2;
 }
 

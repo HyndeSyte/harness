@@ -1,43 +1,63 @@
-// The surface's smoke test, automated (surface/README.md, Deploy, step 4). Three parts:
+// The surface's smoke test, automated (surface/README.md, Deploy, step 4), in the cleanup job (a clean
+// runner that installs nothing and reads nothing the deploy job wrote). Three parts:
 // - anonymous requests to every hostname, each at / and /snapshot (and the digest on the custom one):
-//   each must get a redirect to Access (to <team>.cloudflareaccess.com) or a 403, never a 200, never
-//   anything else; the Worker's workers.dev host must not answer as the Worker at all;
-// - the live account read through the API (follow-up 7, and the workers.dev follow-up): the one Access
-//   application exactly as the setup made it, its owner policy exactly the owner's email, its exporter
-//   policy (once there) exactly the one exporter service token and nothing else, no other application
-//   on these hosts, and the deployed Worker with workers.dev and preview URLs off;
+//   each must get a 302 to this team's Access login carrying this application's audience, or a 403
+//   that Access itself served (round 1, fix 2); a 403 from the Worker or Pages, a 404, a 5xx, a 200 or
+//   anything else fails. The Worker's workers.dev host must not answer as the Worker at all;
+// - the live account read through the API (protectionProblems, the same check the mint job ran before
+//   the deploy), now with the Worker deployed;
 // - GitHub (follow-up 7): the bun job, with pytest and pr, a required check on main, from GitHub Actions.
 // The service token's own checks (follow-up 12: 403 at GET /snapshot, the digest's fields only at the
 // digest route) run on the Pi, where its secret lives (pi.ts smoke).
 //
-// Run: bun surface/deploy/smoke.ts   (CLOUDFLARE_SETUP_TOKEN, SURFACE_HOSTNAME, GITHUB_TOKEN, GITHUB_REPOSITORY)
+// Run: bun --no-install surface/deploy/smoke.ts   (CLOUDFLARE_SETUP_TOKEN, SURFACE_HOSTNAME,
+//      SURFACE_OWNER_EMAIL, SURFACE_AUD, GITHUB_TOKEN, GITHUB_REPOSITORY)
 import { cloudflare, type Cf, type Fetch } from "./cloudflare";
-import { accountId, APP_NAME, EXPORTER_POLICY, OWNER_POLICY, ownerEmail, PROJECT, SERVICE_TOKEN, SESSION, WORKER, hostnameProblem, touches } from "./setup";
+import { accountId, ownerEmailOf, PROJECT, WORKER, hostnameProblem, protectionProblems, teamOf } from "./setup";
 
-export type Verdict = { url: string; ok: boolean; what: string };
+export type Verdict = { url: string; ok: boolean; what: string; retry?: boolean };
+
+// What marks a 403 as Access's own (not the Worker's or Pages'): Access's own response header naming
+// this team, or its block page, which links to the team's domain under /cdn-cgi/access/. Unverified
+// against the live service (README, Not verified): a 403 with neither fails closed.
+export function accessServed403(headers: Headers, body: string, team: string, url: string): boolean {
+  const teamHost = team.replace(/^https:\/\//, "");
+  let host = "";
+  try {
+    host = new URL(url).host.toLowerCase();
+  } catch {}
+  const domain = (headers.get("cf-access-domain") ?? "").trim().toLowerCase();
+  if (domain && (domain === teamHost || domain === host)) return true;
+  if (/^\s*[{[]/.test(body)) return false; // a JSON body is the Worker's
+  return body.includes(teamHost) && body.includes("/cdn-cgi/access/");
+}
 
 // One anonymous request, no credentials, no redirect followed.
-export async function anonymous(fetchFn: Fetch, url: string, team: string): Promise<Verdict> {
+export async function anonymous(fetchFn: Fetch, url: string, team: string, aud: string): Promise<Verdict> {
   let res: Response;
   try {
     res = await fetchFn(url, { method: "GET", redirect: "manual", headers: { "user-agent": "surface-smoke" } });
   } catch {
-    return { url, ok: false, what: "no answer (an Access-covered host must answer with a redirect or a 403)" };
+    return { url, ok: false, retry: true, what: "no answer (an Access-covered host must answer with a redirect or Access's 403)" };
   }
-  await res.body?.cancel().catch(() => {});
-  if (res.status === 403) return { url, ok: true, what: "403" };
-  if ([301, 302, 303, 307, 308].includes(res.status)) {
+  const body = res.status === 403 ? await res.text().catch(() => "") : (await res.body?.cancel().catch(() => {}), "");
+  if (res.status === 302) {
     const loc = res.headers.get("location") ?? "";
-    let host = "";
+    let u: URL | null = null;
     try {
-      host = new URL(loc, url).host.toLowerCase();
+      u = new URL(loc, url);
     } catch {}
-    if (`https://${host}` === team || host.endsWith(".cloudflareaccess.com")) {
-      if (`https://${host}` !== team) return { url, ok: false, what: `a redirect to another team's Access (${host})` };
-      return { url, ok: true, what: `${res.status} to Access` };
-    }
-    return { url, ok: false, what: `${res.status} to somewhere other than Access (${host || "no location"})` };
+    if (!u || u.protocol !== "https:") return { url, ok: false, what: "302 with no usable location" };
+    if (`https://${u.host.toLowerCase()}` !== team) return { url, ok: false, what: `302 to somewhere other than this team's Access (${u.host || "no host"})` };
+    if (!u.pathname.startsWith("/cdn-cgi/access/login/")) return { url, ok: false, what: "302 to this team, but not to its Access login" };
+    if (u.searchParams.get("kid") !== aud) return { url, ok: false, what: "302 to an Access login for another application (its audience is not this one's)" };
+    return { url, ok: true, what: "302 to this application's Access login" };
   }
+  if (res.status === 403) {
+    if (accessServed403(res.headers, body, team, url)) return { url, ok: true, what: "403 from Access" };
+    return { url, ok: false, what: "403, but not one Access served (the Worker's or Pages' own)" };
+  }
+  if (res.status >= 500) return { url, ok: false, retry: true, what: `${res.status}` };
   return { url, ok: false, what: `${res.status}${res.status === 200 ? ": served without Access" : ""}` };
 }
 
@@ -67,7 +87,7 @@ export async function notTheWorker(fetchFn: Fetch, url: string): Promise<Verdict
 export async function hostsOf(cf: Cf, acct: string, host: string): Promise<{ covered: string[]; workersDev: string | null }> {
   const project = await cf.get<{ subdomain: string }>(`/accounts/${acct}/pages/projects/${PROJECT}`);
   const covered = [host, project.subdomain];
-  const deployments = await cf.get<{ url?: string }[]>(`/accounts/${acct}/pages/projects/${PROJECT}/deployments`);
+  const deployments = await cf.rows<{ url?: string }>(`/accounts/${acct}/pages/projects/${PROJECT}/deployments`);
   const one = (deployments ?? []).map((d) => {
     try {
       return new URL(String(d.url)).host;
@@ -91,80 +111,6 @@ export function urlsFor(covered: string[], host: string): string[] {
     if (h === host) out.push(`https://${h}/snapshot/digest`);
   }
   return out;
-}
-
-interface App {
-  id: string;
-  name: string;
-  type: string;
-  destinations?: { uri: string }[];
-  self_hosted_domains?: string[];
-  session_duration?: string;
-  allowed_idps?: string[];
-  policies?: { id: string; precedence?: number }[];
-}
-interface Policy {
-  id: string;
-  name: string;
-  decision: string;
-  include?: unknown[];
-  exclude?: unknown[];
-  require?: unknown[];
-}
-
-// Follow-up 7 and the workers.dev follow-up: the live account, read. Problems, or none.
-export async function accountProblems(cf: Cf, acct: string, host: string, pages: string, owner: string): Promise<string[]> {
-  const problems: string[] = [];
-  const apps = await cf.list<App>(`/accounts/${acct}/access/apps`);
-  const hosts = [host, pages, `*.${pages}`];
-  const destinations = (a: App) => (a.destinations?.map((d) => d.uri) ?? a.self_hosted_domains ?? []).slice().sort();
-  const mine = apps.filter((a) => a.name === APP_NAME);
-  if (mine.length !== 1) return [`${mine.length} Access applications named ${APP_NAME}; there must be exactly one`];
-  const app = mine[0];
-  if (app.type !== "self_hosted") problems.push("the Access application is not self-hosted");
-  if (JSON.stringify(destinations(app)) !== JSON.stringify(hosts.slice().sort())) problems.push("the Access application doesn't cover exactly the custom hostname, the Pages host and its previews");
-  if (app.session_duration !== SESSION) problems.push(`the Access application's session is not ${SESSION}`);
-  const idps = await cf.get<{ id: string; type: string }[]>(`/accounts/${acct}/access/identity_providers`);
-  const otp = (idps ?? []).filter((i) => i.type === "onetimepin").map((i) => i.id);
-  if ((app.allowed_idps ?? []).length !== 1 || !otp.includes(app.allowed_idps![0])) problems.push("the Access application allows a login other than the one-time PIN");
-  for (const other of apps.filter((a) => a !== app))
-    if (destinations(other).some((d) => touches(d, hosts)))
-      problems.push(`another Access application (${other.name}) covers a surface host`);
-  // Its policies: the owner's first, then (once there) the exporter's; nothing else.
-  const attached = (app.policies ?? []).slice().sort((a, b) => (a.precedence ?? 0) - (b.precedence ?? 0));
-  const all = await cf.list<Policy>(`/accounts/${acct}/access/policies`);
-  const byId = new Map(all.map((p) => [p.id, p]));
-  const names = attached.map((p) => byId.get(p.id)?.name ?? "an unknown policy");
-  if (!(names.length === 1 && names[0] === OWNER_POLICY) && !(names.length === 2 && names[0] === OWNER_POLICY && names[1] === EXPORTER_POLICY))
-    problems.push(`the Access application's policies are not exactly "${OWNER_POLICY}" (then "${EXPORTER_POLICY}"): ${names.join(", ") || "none"}`);
-  const ownerP = attached.map((p) => byId.get(p.id)).find((p) => p?.name === OWNER_POLICY);
-  if (ownerP) {
-    const inc = JSON.stringify(ownerP.include ?? []);
-    if (ownerP.decision !== "allow" || inc !== JSON.stringify([{ email: { email: owner } }]) || (ownerP.exclude ?? []).length || (ownerP.require ?? []).length)
-      problems.push(`the "${OWNER_POLICY}" policy is not Allow for exactly the owner's email`);
-  }
-  const exporterP = attached.map((p) => byId.get(p.id)).find((p) => p?.name === EXPORTER_POLICY);
-  const tokens = await cf.list<{ id: string; name: string }>(`/accounts/${acct}/access/service_tokens`);
-  const exporter = tokens.filter((t) => t.name === SERVICE_TOKEN);
-  if (exporterP) {
-    // Follow-up 7: the service token's policy lets in exactly the one exporter token, no identity, no
-    // other token, no "any service token". Access can't tell methods or paths apart inside one
-    // application; the Worker refuses the token everywhere but PUT /snapshot and GET /snapshot/digest
-    // (the Pi's smoke test proves that live).
-    const want = exporter.length === 1 ? JSON.stringify([{ service_token: { token_id: exporter[0].id } }]) : null;
-    if (exporterP.decision !== "non_identity" || JSON.stringify(exporterP.include ?? []) !== want || (exporterP.exclude ?? []).length || (exporterP.require ?? []).length)
-      problems.push(`the "${EXPORTER_POLICY}" policy is not Service Auth for exactly the one ${SERVICE_TOKEN} token`);
-  }
-  if (exporter.length > 1) problems.push(`${exporter.length} service tokens are named ${SERVICE_TOKEN}; there must be one`);
-  // The deployed Worker: no workers.dev host and no preview URLs, whatever the dashboard did.
-  try {
-    const sub = await cf.get<{ enabled?: boolean; previews_enabled?: boolean }>(`/accounts/${acct}/workers/scripts/${WORKER}/subdomain`);
-    if (sub?.enabled !== false) problems.push("the Worker's workers.dev host is on");
-    if (sub?.previews_enabled !== false) problems.push("the Worker's preview URLs are on");
-  } catch (e) {
-    problems.push(`the Worker's workers.dev setting could not be read (${e instanceof Error ? e.message : String(e)})`);
-  }
-  return problems;
 }
 
 // Follow-up 7: the bun job is a required check on main (with pytest and pr), from GitHub Actions.
@@ -191,27 +137,28 @@ export async function requiredCheckProblems(fetchFn: Fetch, repo: string, token:
 
 export async function smoke(
   cf: Cf,
-  host: string,
+  want: { host: string; owner: string; aud: string },
   fetchFn: Fetch,
   github: { repo: string; token: string } | null,
   log: (l: string) => void,
   retries = 10,
   wait: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
 ): Promise<string[]> {
+  const { host } = want;
   const bad = hostnameProblem(host);
   if (bad) return [bad];
+  if (!want.aud) return ["SURFACE_AUD is not set (the setup's audience tag)"];
   const acct = await accountId(cf);
-  const org = await cf.get<{ auth_domain: string }>(`/accounts/${acct}/access/organizations`);
-  const team = `https://${String(org.auth_domain).toLowerCase()}`;
+  const team = teamOf(await cf.get<{ auth_domain?: string }>(`/accounts/${acct}/access/organizations`));
   const { covered, workersDev } = await hostsOf(cf, acct, host);
   const problems: string[] = [];
   for (const url of urlsFor(covered, host)) {
-    // A new custom hostname takes a few minutes for its certificate: anything but a 200 (served without
-    // Access, never retried) or a pass is tried again, every 30 seconds for up to 5 minutes.
-    let v = await anonymous(fetchFn, url, team);
-    for (let i = 0; !v.ok && !v.what.startsWith("200") && i < retries; i++) {
+    // A new custom hostname takes a few minutes for its certificate: no answer or a 5xx is tried again,
+    // every 30 seconds for up to 5 minutes; anything else is the verdict.
+    let v = await anonymous(fetchFn, url, team, want.aud);
+    for (let i = 0; !v.ok && v.retry && i < retries; i++) {
       await wait(30_000);
-      v = await anonymous(fetchFn, url, team);
+      v = await anonymous(fetchFn, url, team, want.aud);
     }
     log(`${v.ok ? "ok  " : "FAIL"} anonymous ${url}: ${v.what}`);
     if (!v.ok) problems.push(`anonymous ${url}: ${v.what}`);
@@ -222,8 +169,7 @@ export async function smoke(
     log(`${v.ok ? "ok  " : "FAIL"} workers.dev ${v.url}: ${v.what}`);
     if (!v.ok) problems.push(`workers.dev: ${v.what}`);
   }
-  const pages = covered[1];
-  for (const p of await accountProblems(cf, acct, host, pages, await ownerEmail(cf))) {
+  for (const p of await protectionProblems(cf, acct, { host, pages: covered[1], owner: want.owner, aud: want.aud, workerMayBeAbsent: false })) {
     log(`FAIL account: ${p}`);
     problems.push(p);
   }
@@ -241,7 +187,8 @@ if (import.meta.main) {
   (async () => {
     const cf = cloudflare(env("CLOUDFLARE_SETUP_TOKEN"));
     const gh = env("GITHUB_TOKEN") && env("GITHUB_REPOSITORY") ? { repo: env("GITHUB_REPOSITORY"), token: env("GITHUB_TOKEN") } : null;
-    const problems = await smoke(cf, env("SURFACE_HOSTNAME"), (u, i) => fetch(u, i), gh, (l) => console.log(l));
+    const want = { host: env("SURFACE_HOSTNAME"), owner: ownerEmailOf(process.env.SURFACE_OWNER_EMAIL), aud: env("SURFACE_AUD") };
+    const problems = await smoke(cf, want, (u, i) => fetch(u, i), gh, (l) => console.log(l));
     if (problems.length) {
       console.error(`smoke: ${problems.length} check(s) failed; nothing real is uploaded until every one passes`);
       return 1;

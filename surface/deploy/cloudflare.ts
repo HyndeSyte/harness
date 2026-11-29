@@ -21,6 +21,8 @@ export class CfError extends Error {
 export interface Cf {
   get<T = unknown>(path: string): Promise<T>;
   list<T = unknown>(path: string): Promise<T[]>;
+  // One GET whose result must be a list (not paged); anything else throws.
+  rows<T = unknown>(path: string): Promise<T[]>;
   post<T = unknown>(path: string, body: unknown): Promise<T>;
   put<T = unknown>(path: string, body: unknown): Promise<T>;
   patch<T = unknown>(path: string, body: unknown): Promise<T>;
@@ -67,11 +69,18 @@ export function cloudflare(token: string, fetchFn: Fetch = (u, i) => fetch(u, i)
       for (let page = 1; page <= 50; page++) {
         const sep = p.includes("?") ? "&" : "?";
         const r = await call<T[]>("GET", `${p}${sep}page=${page}&per_page=50`);
-        out.push(...(Array.isArray(r.result) ? r.result : []));
+        // A list that isn't a list is an answer this can't read: never taken as "none there".
+        if (!Array.isArray(r.result)) throw new Error(`Cloudflare GET ${p.split("?")[0]}: the answer is not a list`);
+        out.push(...r.result);
         const pages = r.info?.total_pages ?? 1;
-        if (page >= pages || !Array.isArray(r.result) || r.result.length === 0) return out;
+        if (page >= pages || r.result.length === 0) return out;
       }
       throw new Error(`Cloudflare GET ${p.split("?")[0]}: more than 50 pages`);
+    },
+    async rows<T>(p: string): Promise<T[]> {
+      const r = (await call<T[]>("GET", p)).result;
+      if (!Array.isArray(r)) throw new Error(`Cloudflare GET ${p.split("?")[0]}: the answer is not a list`);
+      return r;
     },
     post: async (p, b) => (await call<never>("POST", p, b)).result,
     put: async (p, b) => (await call<never>("PUT", p, b)).result,

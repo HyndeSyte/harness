@@ -10,7 +10,7 @@ type Row = Record<string, unknown> & { id: string };
 let counter = 0;
 const newId = () => (++counter).toString(16).padStart(32, "0");
 
-export function fakeCloudflare(opts: { zoneName?: string; zoneStatus?: string; org?: boolean } = {}) {
+export function fakeCloudflare(opts: { zoneName?: string; zoneStatus?: string; org?: boolean; pagesMakesCname?: boolean; noScript?: boolean } = {}) {
   const state = {
     zones: [{ id: ZONE, name: opts.zoneName ?? "example.com", status: opts.zoneStatus ?? "active", account: { id: ACCOUNT } }] as Row[],
     projects: [] as Row[],
@@ -26,14 +26,20 @@ export function fakeCloudflare(opts: { zoneName?: string; zoneStatus?: string; o
     settings: { bindings: [] as Record<string, unknown>[] },
     scriptSubdomain: { enabled: false, previews_enabled: false },
     deployments: [] as Row[],
-    groups: [
-      "Pages Write",
-      "Workers Scripts Write",
-      "Workers Routes Write",
-      "Zone Read",
-      "Access: Service Tokens Write",
-      "Access: Apps and Policies Write",
-    ].map((name, i) => ({ id: `${i}`.repeat(32).slice(0, 32), name })),
+    scriptExists: !opts.noScript,
+    // Cloudflare's permission groups as the account's token API lists them, each with its scopes; one
+    // name ("Access: Apps and Policies Write") at both the account and the zone, as on the live list.
+    groups: (
+      [
+        ["Pages Write", "com.cloudflare.api.account"],
+        ["Workers Scripts Write", "com.cloudflare.api.account"],
+        ["Workers Routes Write", "com.cloudflare.api.account.zone"],
+        ["Zone Read", "com.cloudflare.api.account.zone"],
+        ["Access: Service Tokens Write", "com.cloudflare.api.account"],
+        ["Access: Apps and Policies Write", "com.cloudflare.api.account"],
+        ["Access: Apps and Policies Write", "com.cloudflare.api.account.zone"],
+      ] as const
+    ).map(([name, scope], i) => ({ id: `a${i}`.padEnd(32, "0"), name, scopes: [scope] as string[] })),
   };
   const writes: string[] = [];
   const ok = (result: unknown, status = 200) =>
@@ -50,7 +56,6 @@ export function fakeCloudflare(opts: { zoneName?: string; zoneStatus?: string; o
     const A = `/accounts/${ACCOUNT}`;
     const m = (re: RegExp) => re.exec(path);
     if (method === "GET" && path === "/accounts") return ok([{ id: ACCOUNT, name: "example" }]);
-    if (method === "GET" && path === "/user") return ok({ email: OWNER });
     if (method === "GET" && path === "/zones") return ok(state.zones.filter((z) => z.name === u.searchParams.get("name")));
     if (path === `${A}/pages/projects/surface`) {
       const p = state.projects[0];
@@ -65,6 +70,9 @@ export function fakeCloudflare(opts: { zoneName?: string; zoneStatus?: string; o
       if (method === "GET") return ok(state.domains);
       const d = { id: newId(), name: body.name };
       state.domains.push(d);
+      // With the zone in the same account, Pages makes the custom domain's CNAME itself (fix 7).
+      if (opts.pagesMakesCname && !state.dns.some((r) => r.name === body.name))
+        state.dns.push({ id: newId(), type: "CNAME", name: body.name, content: state.projects[0]?.subdomain ?? "surface-x1.pages.dev", proxied: true });
       return ok(d);
     }
     if (path === `${A}/pages/projects/surface/deployments`) return ok(state.deployments);
@@ -118,27 +126,36 @@ export function fakeCloudflare(opts: { zoneName?: string; zoneStatus?: string; o
     }
     if (path === `${A}/access/service_tokens`) {
       if (method === "GET") return ok(state.serviceTokens.map(({ client_secret: _s, ...t }) => t));
-      const t = { id: newId(), name: body.name, client_id: `${newId().slice(-12)}.access`, client_secret: newId() + newId(), duration: body.duration };
+      const t = { id: newId(), name: body.name, client_id: `${newId()}.access`, client_secret: newId() + newId(), duration: body.duration };
       state.serviceTokens.push(t);
       return ok(t);
     }
     r = m(new RegExp(`^${A}/access/service_tokens/([0-9a-f]{32})$`));
     if (r) return one(state.serviceTokens, r[1]);
-    if (method === "GET" && path === "/user/tokens/permission_groups") return ok(state.groups);
-    if (method === "POST" && path === "/user/tokens") {
+    // Account-owned tokens (fix 1a): the user-level token API is never called.
+    if (method === "GET" && path === `${A}/tokens/permission_groups`) return ok(state.groups);
+    if (method === "POST" && path === `${A}/tokens`) {
       const t = { id: newId(), ...body, value: "minted-" + newId() };
       state.tokens.push(t);
       return ok(t);
     }
-    r = m(/^\/user\/tokens\/([0-9a-f]{32})$/);
-    if (r) return one(state.tokens, r[1]);
+    r = m(new RegExp(`^${A}/tokens/([0-9a-f]{32})$`));
+    if (r) {
+      if (method === "GET") {
+        const t = state.tokens.find((x) => x.id === r![1]);
+        if (!t) return nope(404);
+        const { value: _v, ...rest } = t;
+        return ok(rest);
+      }
+      return one(state.tokens, r[1]);
+    }
     if (method === "PUT" && path === `${A}/workers/scripts/surface-snapshot/secrets`) {
       state.secrets.set(body.name, body.text);
       return ok({ name: body.name, type: "secret_text" });
     }
     if (method === "GET" && path === `${A}/workers/scripts/surface-snapshot/settings`)
       return ok({ bindings: [...state.settings.bindings, ...[...state.secrets.keys()].map((name) => ({ name, type: "secret_text" }))] });
-    if (method === "GET" && path === `${A}/workers/scripts/surface-snapshot/subdomain`) return ok(state.scriptSubdomain);
+    if (method === "GET" && path === `${A}/workers/scripts/surface-snapshot/subdomain`) return state.scriptExists ? ok(state.scriptSubdomain) : nope(404, 10007);
     if (method === "GET" && path === `${A}/workers/subdomain`) return ok({ subdomain: "example-sub" });
     return nope(404, 7003);
   };

@@ -5,13 +5,19 @@
 // changes only what differs, so a second run changes nothing. It refuses, naming the thing, rather than
 // overwrite anything it didn't make (a DNS record pointing elsewhere, a second application on the host).
 //
-// It runs in the surface workflow's setup job with the one token the owner made (CLOUDFLARE_SETUP_TOKEN,
-// in the protected surface-cloudflare environment). Wrangler never gets that token: each deploy job
-// mints its own token for the hour, allowed only what it needs (mint, below), and revokes it after. The
-// exporter's service token is made on the Pi (pi.ts), where its secret lives.
+// It runs only in jobs that install nothing (round 1, fix 1): the surface workflow's mint job, its
+// cleanup job and its attach job, with the one account-owned token the owner made
+// (CLOUDFLARE_SETUP_TOKEN, in the protected surface-cloudflare environment). No npm code ever runs
+// beside that token. The mint job mints the deploy's narrow tokens through the account's own token API
+// (POST /accounts/<id>/tokens, so every token stays in that one account) and hands them to the deploy
+// job only sealed to the deploy job's key (box.ts). Before anything is minted it reads Access back and
+// fails closed on any mismatch (protectionProblems, fix 3). The exporter's service token is made on the
+// Pi (pi.ts), where its secret lives.
 //
-// Run: bun surface/deploy/setup.ts setup | mint <pages|worker> | mint pi <out file> | revoke | owner-secret | check-deployed
+// Run: bun --no-install surface/deploy/setup.ts setup | verify | mint deploy | mint pi <out file> |
+//      revoke | owner-secret | check-deployed | attach <out file>
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { cloudflare, CfError, type Cf } from "./cloudflare";
 import { seal } from "./box";
@@ -23,10 +29,14 @@ export const OWNER_POLICY = "surface owner";
 export const EXPORTER_POLICY = "surface exporter";
 export const SERVICE_TOKEN = "surface-exporter";
 export const SESSION = "720h";
-// The routes the Worker answers on the app's own hostname.
-export const ROUTES = ["/snapshot", "/snapshot/digest"] as const;
-// How long a minted token lives.
+// The Worker's routes on the app's own hostname (fix 8): one pattern per path, each ending in * so a
+// query string still reaches the Worker, which enforces the exact paths itself (anything else is 404).
+export const ROUTE_PATTERNS = ["/snapshot*"] as const;
+// How long a minted token lives: the deploy's for the hour, the Pi's for 15 minutes (fix 4).
 export const MINT_TTL_MS = 60 * 60_000;
+export const PI_TTL_MS = 15 * 60_000;
+// What every box this file seals says it is, so one kind is never taken for another.
+export const BOX_KINDS = { deploy: "surface deploy tokens", pi: "surface pi token", publisher: "surface publisher value" } as const;
 
 export type Log = (line: string) => void;
 
@@ -42,11 +52,19 @@ export function hostnameProblem(host: string | undefined): string | null {
   return null;
 }
 
+// The owner's email (the environment secret SURFACE_OWNER_EMAIL): the one identity Access lets in and
+// the Worker's OWNER_EMAIL. The setup token is account-owned, so it can't read a user's email (fix 1a).
+export function ownerEmailOf(value: string | undefined): string {
+  const v = (value ?? "").trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) throw new Error("SURFACE_OWNER_EMAIL is not set to one email address (a secret of the surface-cloudflare environment)");
+  return v;
+}
+
 // --- reading the account ------------------------------------------------------------------------
 
 export async function accountId(cf: Cf): Promise<string> {
-  const accounts = await cf.get<{ id: string }[]>("/accounts");
-  if (!Array.isArray(accounts) || accounts.length !== 1) throw new Error(`the token sees ${Array.isArray(accounts) ? accounts.length : 0} accounts; it must see exactly one`);
+  const accounts = await cf.rows<{ id: string }>("/accounts");
+  if (accounts.length !== 1 || !/^[0-9a-f]{32}$/.test(String(accounts[0]?.id))) throw new Error(`the token sees ${accounts.length} accounts; it must see exactly one`);
   return accounts[0].id;
 }
 
@@ -55,8 +73,8 @@ export async function zoneOf(cf: Cf, acct: string, host: string): Promise<{ id: 
   const labels = host.split(".");
   for (let i = 0; i < labels.length - 1; i++) {
     const name = labels.slice(i).join(".");
-    const zones = await cf.get<{ id: string; name: string; status: string; account?: { id?: string } }[]>(`/zones?name=${encodeURIComponent(name)}`);
-    const z = (zones ?? []).find((x) => x.name === name && (!x.account?.id || x.account.id === acct));
+    const zones = await cf.rows<{ id: string; name: string; status: string; account?: { id?: string } }>(`/zones?name=${encodeURIComponent(name)}`);
+    const z = zones.find((x) => x.name === name && x.account?.id === acct);
     if (z) {
       if (z.status !== "active") throw new Error(`the zone ${name} is ${z.status}, not active yet (a new domain's zone is active once its registration completes)`);
       return { id: z.id, name: z.name };
@@ -82,26 +100,45 @@ export async function ensurePages(cf: Cf, acct: string, log: Log): Promise<{ sub
 }
 
 export async function ensurePagesDomain(cf: Cf, acct: string, host: string, log: Log): Promise<void> {
-  const domains = await cf.get<{ name: string }[]>(`/accounts/${acct}/pages/projects/${PROJECT}/domains`);
-  if ((domains ?? []).some((d) => d.name === host)) return log(`Pages custom hostname ${host}: there`);
+  const domains = await cf.rows<{ name: string }>(`/accounts/${acct}/pages/projects/${PROJECT}/domains`);
+  if (domains.some((d) => d.name === host)) return log(`Pages custom hostname ${host}: there`);
   await cf.post(`/accounts/${acct}/pages/projects/${PROJECT}/domains`, { name: host });
   log(`Pages custom hostname ${host}: added`);
 }
 
-// The hostname's DNS record: a proxied CNAME to the project's pages.dev name. One already there that
-// points elsewhere, or isn't proxied, is refused, never changed.
-export async function ensureDns(cf: Cf, zone: string, host: string, target: string, log: Log): Promise<void> {
-  const records = await cf.get<{ id: string; type: string; name: string; content: string; proxied?: boolean }[]>(
-    `/zones/${zone}/dns_records?name=${encodeURIComponent(host)}`,
-  );
-  const mine = (records ?? []).filter((r) => r.name === host);
-  if (!mine.length) {
-    await cf.post(`/zones/${zone}/dns_records`, { type: "CNAME", name: host, content: target, proxied: true, ttl: 1, comment: "surface: the app (Pages)" });
-    return log(`DNS ${host}: CNAME to ${target}, proxied, created`);
+type DnsRecord = { id: string; type: string; name: string; content: string; proxied?: boolean };
+const sameName = (a: string, b: string) => a.toLowerCase().replace(/\.$/, "") === b.toLowerCase().replace(/\.$/, "");
+
+// What the hostname's records say: "none", "ok" (exactly one proxied CNAME to the project's pages.dev
+// host, whoever made it: the setup, or Pages itself when it added the custom domain, fix 7), or the
+// problem.
+export function dnsVerdict(records: DnsRecord[], host: string, target: string): "none" | "ok" | string {
+  const mine = records.filter((r) => sameName(r.name, host));
+  if (!mine.length) return "none";
+  if (mine.length === 1 && mine[0].type === "CNAME" && sameName(mine[0].content, target)) {
+    if (mine[0].proxied !== true) return `DNS ${host} is a CNAME to ${target} that is not proxied; turn the proxy on for it (orange cloud), then run the setup again`;
+    return "ok";
   }
-  const ok = mine.length === 1 && mine[0].type === "CNAME" && mine[0].content === target && mine[0].proxied === true;
-  if (!ok) throw new Error(`DNS ${host} already has a record that is not a proxied CNAME to ${target}; remove or fix it by hand, then run the setup again`);
-  log(`DNS ${host}: there`);
+  return `DNS ${host} already has a record that is not a proxied CNAME to ${target}; remove or fix it by hand, then run the setup again`;
+}
+
+// The hostname's DNS record: a proxied CNAME to the project's pages.dev name. One that points elsewhere
+// is refused, never changed. When the record appears between the read and the write (Pages making its
+// own), the write's refusal is read again and a CNAME to the project is taken as there.
+export async function ensureDns(cf: Cf, zone: string, host: string, target: string, log: Log): Promise<void> {
+  const read = () => cf.rows<DnsRecord>(`/zones/${zone}/dns_records?name=${encodeURIComponent(host)}`);
+  const v = dnsVerdict(await read(), host, target);
+  if (v === "ok") return log(`DNS ${host}: there`);
+  if (v !== "none") throw new Error(v);
+  try {
+    await cf.post(`/zones/${zone}/dns_records`, { type: "CNAME", name: host, content: target, proxied: true, ttl: 1, comment: "surface: the app (Pages)" });
+  } catch (e) {
+    const again = dnsVerdict(await read(), host, target);
+    if (again === "ok") return log(`DNS ${host}: there (made meanwhile, a CNAME to ${target})`);
+    if (again !== "none") throw new Error(again);
+    throw e;
+  }
+  log(`DNS ${host}: CNAME to ${target}, proxied, created`);
 }
 
 // --- Zero Trust ---------------------------------------------------------------------------------
@@ -127,12 +164,17 @@ export async function ensureOrg(cf: Cf, acct: string, team: string | undefined, 
     }
     log(`Zero Trust team: made`);
   } else log(`Zero Trust team: there`);
-  return `https://${String(org!.auth_domain).toLowerCase()}`;
+  return teamOf(org);
+}
+export function teamOf(org: { auth_domain?: unknown } | null): string {
+  const d = String(org?.auth_domain ?? "").toLowerCase();
+  if (!/^[a-z0-9][a-z0-9-]*\.cloudflareaccess\.com$/.test(d)) throw new Error("the Zero Trust team's domain could not be read");
+  return `https://${d}`;
 }
 
 export async function ensureOtp(cf: Cf, acct: string, log: Log): Promise<string> {
-  const idps = await cf.get<{ id: string; type: string }[]>(`/accounts/${acct}/access/identity_providers`);
-  const otp = (idps ?? []).find((i) => i.type === "onetimepin");
+  const idps = await cf.rows<{ id: string; type: string }>(`/accounts/${acct}/access/identity_providers`);
+  const otp = idps.find((i) => i.type === "onetimepin");
   if (otp) {
     log("Access login: one-time PIN there");
     return otp.id;
@@ -142,23 +184,16 @@ export async function ensureOtp(cf: Cf, acct: string, log: Log): Promise<string>
   return made.id;
 }
 
-// The owner's email: the account's own (the token reads it with User Details Read). Never printed.
-export async function ownerEmail(cf: Cf): Promise<string> {
-  const u = await cf.get<{ email?: string }>("/user");
-  if (!u?.email || !/^[^\s@]+@[^\s@]+$/.test(u.email)) throw new Error("the token can't read the account's email (it needs User Details Read)");
-  return u.email.toLowerCase();
-}
-
 type Include = { email?: { email: string }; service_token?: { token_id: string } };
 interface Policy {
   id: string;
   name: string;
   decision: string;
-  include: Include[];
+  include?: unknown[];
   exclude?: unknown[];
   require?: unknown[];
 }
-const sameInclude = (a: Include[], b: Include[]) => JSON.stringify(a) === JSON.stringify(b);
+const sameInclude = (a: unknown[], b: unknown[]) => JSON.stringify(a) === JSON.stringify(b);
 
 // A reusable Access policy by name: made, or set to exactly this decision and include (and no exclude
 // or require) when it differs.
@@ -180,12 +215,11 @@ export async function ensurePolicy(cf: Cf, acct: string, name: string, decision:
   return p.id;
 }
 
-// The exporter's service token, by name: its id, or null while the Pi hasn't made it.
-export async function exporterTokenId(cf: Cf, acct: string): Promise<string | null> {
-  const tokens = await cf.list<{ id: string; name: string }>(`/accounts/${acct}/access/service_tokens`);
-  const mine = tokens.filter((t) => t.name === SERVICE_TOKEN);
-  if (mine.length > 1) throw new Error(`more than one service token is named ${SERVICE_TOKEN}; the Pi's publisher step keeps one`);
-  return mine[0]?.id ?? null;
+// The exporter's policy as it stands, by name (made only by the attach step): its id, or null.
+export async function exporterPolicyId(cf: Cf, acct: string): Promise<string | null> {
+  const named = (await cf.list<Policy>(`/accounts/${acct}/access/policies`)).filter((p) => p.name === EXPORTER_POLICY);
+  if (named.length > 1) throw new Error(`more than one Access policy is named "${EXPORTER_POLICY}"; remove the extra by hand`);
+  return named[0]?.id ?? null;
 }
 
 interface App {
@@ -211,7 +245,7 @@ export function wantedApp(host: string, pages: string, idp: string, policies: st
     name: APP_NAME,
     type: "self_hosted",
     domain: host,
-    destinations: [host, pages, `*.${pages}`].map((uri) => ({ type: "public", uri })),
+    destinations: coveredHosts(host, pages).map((uri) => ({ type: "public", uri })),
     session_duration: SESSION,
     allowed_idps: [idp],
     auto_redirect_to_identity: true,
@@ -219,6 +253,7 @@ export function wantedApp(host: string, pages: string, idp: string, policies: st
     policies: policies.map((id, i) => ({ id, precedence: i + 1 })),
   };
 }
+export const coveredHosts = (host: string, pages: string) => [host, pages, `*.${pages}`];
 // Whether an application's destination covers one of these hosts: the same host, a host below one of
 // them, or a wildcard (or a path) that covers one.
 export function touches(destination: string, hosts: string[]): boolean {
@@ -278,20 +313,23 @@ export interface SetupResult {
 
 // The whole setup, in order: Access first, so no host answers before it is behind Access (the Pages
 // project's hosts exist from the project's creation; nothing is deployed to it until the deploy job).
-export async function setup(cf: Cf, host: string, team: string | undefined, log: Log): Promise<SetupResult> {
+// The exporter's policy is the attach step's (fix 4): given its token id, the setup makes the policy
+// exactly that token and attaches it second; without, a policy already there stays attached as it is
+// (and protectionProblems checks it).
+export async function setup(cf: Cf, host: string, team: string | undefined, owner: string, log: Log, exporterTokenId?: string): Promise<SetupResult> {
   const bad = hostnameProblem(host);
   if (bad) throw new Error(bad);
   const acct = await accountId(cf);
   const zone = await zoneOf(cf, acct, host);
   const teamDomain = await ensureOrg(cf, acct, team, log);
   const idp = await ensureOtp(cf, acct, log);
-  const owner = await ownerEmail(cf);
   const ownerPolicy = await ensurePolicy(cf, acct, OWNER_POLICY, "allow", [{ email: { email: owner } }], log);
-  // The exporter's policy, once the Pi has made its token: exactly that token.
-  const token = await exporterTokenId(cf, acct);
   const policies = [ownerPolicy];
-  if (token) policies.push(await ensurePolicy(cf, acct, EXPORTER_POLICY, "non_identity", [{ service_token: { token_id: token } }], log));
-  else log("Access policy for the exporter: none yet (the Pi makes the service token; until then no upload can pass Access)");
+  const exporter = exporterTokenId
+    ? await ensurePolicy(cf, acct, EXPORTER_POLICY, "non_identity", [{ service_token: { token_id: exporterTokenId } }], log)
+    : await exporterPolicyId(cf, acct);
+  if (exporter) policies.push(exporter);
+  else log("Access policy for the exporter: none yet (the attach step makes it once the Pi has made its service token)");
   const { subdomain } = await ensurePages(cf, acct, log);
   const app = await ensureApp(cf, acct, wantedApp(host, subdomain, idp, policies), log);
   await ensurePagesDomain(cf, acct, host, log);
@@ -299,49 +337,152 @@ export async function setup(cf: Cf, host: string, team: string | undefined, log:
   return { accountId: acct, zoneId: zone.id, teamDomain, aud: app.aud, pages: subdomain, appId: app.id };
 }
 
-// --- tokens for the hour --------------------------------------------------------------------------
+// --- reading protection back (fix 3) --------------------------------------------------------------
+
+// Everything that keeps the surface behind Access, read back from the API: the one application named
+// surface, covering exactly the custom hostname, the pages.dev host and its previews, one-time PIN only,
+// 30-day sessions, this audience; no other application touching those hosts; its policies exactly the
+// owner's (Allow, exactly the owner's email) and, once there, the exporter's (Service Auth, exactly one
+// surface-exporter service token), nothing else; the Pages project Direct Upload; and the Worker with
+// workers.dev and previews off. Any answer it can't read is a problem too. The mint job runs it before
+// it mints anything (so nothing is uploaded or deployed unless it passes), and the cleanup job again
+// after the deploy. workerMayBeAbsent: before the first deploy there is no Worker to read, which is
+// safe (nothing is served); after a deploy it must be there.
+export async function protectionProblems(
+  cf: Cf,
+  acct: string,
+  want: { host: string; pages: string; owner: string; aud?: string; workerMayBeAbsent: boolean },
+): Promise<string[]> {
+  const problems: string[] = [];
+  const read = async <T>(what: string, f: () => Promise<T>): Promise<T | null> => {
+    try {
+      return await f();
+    } catch (e) {
+      problems.push(`${what} could not be read (${e instanceof Error ? e.message : String(e)})`);
+      return null;
+    }
+  };
+  const hosts = coveredHosts(want.host, want.pages);
+  const apps = await read("the Access applications", () => cf.list<App>(`/accounts/${acct}/access/apps`));
+  if (!apps) return problems;
+  const mine = apps.filter((a) => a.name === APP_NAME);
+  if (mine.length !== 1) return [...problems, `${mine.length} Access applications named ${APP_NAME}; there must be exactly one`];
+  const app = mine[0];
+  if (app.type !== "self_hosted") problems.push("the Access application is not self-hosted");
+  if (JSON.stringify(destinationsOf(app)) !== JSON.stringify(hosts.slice().sort()))
+    problems.push("the Access application doesn't cover exactly the custom hostname, the Pages host and its previews");
+  if (app.session_duration !== SESSION) problems.push(`the Access application's session is not ${SESSION}`);
+  if (typeof app.aud !== "string" || !app.aud) problems.push("the Access application has no audience tag");
+  else if (want.aud !== undefined && app.aud !== want.aud) problems.push("the Access application's audience tag is not the one the setup read");
+  const idps = await read("the Access logins", () => cf.rows<{ id: string; type: string }>(`/accounts/${acct}/access/identity_providers`));
+  if (idps) {
+    const otp = idps.filter((i) => i.type === "onetimepin").map((i) => i.id);
+    if ((app.allowed_idps ?? []).length !== 1 || !otp.includes(app.allowed_idps![0])) problems.push("the Access application allows a login other than the one-time PIN");
+  }
+  for (const other of apps.filter((a) => a !== app))
+    if (destinationsOf(other).some((d) => touches(d, hosts))) problems.push(`another Access application (${other.name}) covers a surface host`);
+  // Its policies: the owner's first, then (once there) the exporter's; nothing else.
+  const attached = (app.policies ?? []).slice().sort((a, b) => (a.precedence ?? 0) - (b.precedence ?? 0));
+  const all = await read("the Access policies", () => cf.list<Policy>(`/accounts/${acct}/access/policies`));
+  if (all) {
+    const byId = new Map(all.map((p) => [p.id, p]));
+    const names = attached.map((p) => byId.get(p.id)?.name ?? "an unknown policy");
+    if (!(names.length === 1 && names[0] === OWNER_POLICY) && !(names.length === 2 && names[0] === OWNER_POLICY && names[1] === EXPORTER_POLICY))
+      problems.push(`the Access application's policies are not exactly "${OWNER_POLICY}" (then "${EXPORTER_POLICY}"): ${names.join(", ") || "none"}`);
+    const plain = (p: Policy) => !(p.exclude ?? []).length && !(p.require ?? []).length;
+    const ownerP = attached.map((p) => byId.get(p.id)).find((p) => p?.name === OWNER_POLICY);
+    if (ownerP && (ownerP.decision !== "allow" || !sameInclude(ownerP.include ?? [], [{ email: { email: want.owner } }]) || !plain(ownerP)))
+      problems.push(`the "${OWNER_POLICY}" policy is not Allow for exactly the owner's email`);
+    const exporterP = attached.map((p) => byId.get(p.id)).find((p) => p?.name === EXPORTER_POLICY);
+    if (exporterP) {
+      // Follow-up 7: exactly one surface-exporter service token, no identity, no other token, no "any
+      // service token". Access can't tell methods or paths apart inside one application; the Worker
+      // refuses the token everywhere but PUT /snapshot and GET /snapshot/digest.
+      const tokens = await read("the Access service tokens", () => cf.list<{ id: string; name: string }>(`/accounts/${acct}/access/service_tokens`));
+      const inc = (exporterP.include ?? []) as Include[];
+      const id = inc.length === 1 && Object.keys(inc[0]).length === 1 ? inc[0].service_token?.token_id : undefined;
+      const known = !!tokens && !!id && tokens.some((t) => t.id === id && t.name === SERVICE_TOKEN);
+      if (tokens && (exporterP.decision !== "non_identity" || !known || !plain(exporterP)))
+        problems.push(`the "${EXPORTER_POLICY}" policy is not Service Auth for exactly one ${SERVICE_TOKEN} token`);
+    }
+  }
+  // The Pages project: Direct Upload only.
+  const project = await read("the Pages project", () => cf.get<{ subdomain?: string; source?: unknown }>(`/accounts/${acct}/pages/projects/${PROJECT}`));
+  if (project && (project.subdomain !== want.pages || project.source)) problems.push("the Pages project is not the Direct Upload project the setup made");
+  // The Worker: no workers.dev host and no preview URLs, whatever the dashboard did.
+  let sub: { enabled?: unknown; previews_enabled?: unknown } | null = null;
+  try {
+    sub = await cf.get(`/accounts/${acct}/workers/scripts/${WORKER}/subdomain`);
+  } catch (e) {
+    if (!(e instanceof CfError && e.status === 404 && want.workerMayBeAbsent))
+      problems.push(`the Worker's workers.dev setting could not be read (${e instanceof Error ? e.message : String(e)})`);
+  }
+  if (sub) {
+    if (sub.enabled !== false) problems.push(sub.enabled === true ? "the Worker's workers.dev host is on" : "the Worker's workers.dev setting is not a plain off");
+    if (sub.previews_enabled !== false) problems.push(sub.previews_enabled === true ? "the Worker's preview URLs are on" : "the Worker's preview setting is not a plain off");
+  }
+  return problems;
+}
+
+// --- tokens for the hour (fix 1a, fix 6) -----------------------------------------------------------
+
+export const SCOPE = { account: "com.cloudflare.api.account", zone: "com.cloudflare.api.account.zone" } as const;
+type Scope = keyof typeof SCOPE;
 
 // What each minted token may do, by Cloudflare's permission group names, on the account or the zone.
 export const MINTS = {
   // The Pages deploy: Pages only.
   pages: { account: ["Pages Write"], zone: [] as string[] },
-  // The Worker deploy: its script (and its secrets and settings) and its routes on the zone.
+  // The Worker deploy: its script and settings on the account, its routes on the zone.
   worker: { account: ["Workers Scripts Write"], zone: ["Workers Routes Write", "Zone Read"] },
-  // The Pi's publisher step: the exporter's service token, its policy on the application, and the
-  // Worker's two publisher secrets.
-  pi: { account: ["Access: Service Tokens Write", "Access: Apps and Policies Write", "Workers Scripts Write"], zone: [] as string[] },
+  // The Pi's publisher step: only the exporter's service token (fix 4).
+  pi: { account: ["Access: Service Tokens Write"], zone: [] as string[] },
 } as const;
 export type MintKind = keyof typeof MINTS;
 
 const whole = (iso: string) => iso.replace(/\.\d{3}Z$/, "Z");
 
+type Group = { id: string; name: string; scopes?: string[] };
+// A permission group by its name at the scope it is used at: "Access: Apps and Policies Write", for
+// one, exists at the account and the zone. None, or more than one at that scope, fails.
+export function groupAt(groups: Group[], name: string, scope: Scope): { id: string } {
+  const g = groups.filter((x) => x.name === name && Array.isArray(x.scopes) && x.scopes.includes(SCOPE[scope]));
+  if (g.length !== 1) throw new Error(`Cloudflare has ${g.length ? "more than one" : "no"} permission group named "${name}" at the ${scope} scope`);
+  return { id: g[0].id };
+}
+
 export async function mint(cf: Cf, kind: MintKind, acct: string, zone: string | null, now: number, run: string): Promise<{ id: string; value: string; expires: string }> {
-  const groups = await cf.get<{ id: string; name: string }[]>("/user/tokens/permission_groups");
-  const idOf = (name: string) => {
-    const g = (groups ?? []).filter((x) => x.name === name);
-    if (g.length !== 1) throw new Error(`Cloudflare has no single permission group named "${name}"`);
-    return { id: g[0].id };
-  };
+  const groups = await cf.rows<Group>(`/accounts/${acct}/tokens/permission_groups`);
   const spec = MINTS[kind];
-  const policies: unknown[] = [{ effect: "allow", resources: { [`com.cloudflare.api.account.${acct}`]: "*" }, permission_groups: spec.account.map(idOf) }];
+  const policies: unknown[] = [{ effect: "allow", resources: { [`${SCOPE.account}.${acct}`]: "*" }, permission_groups: spec.account.map((n) => groupAt(groups, n, "account")) }];
   if (spec.zone.length) {
     if (!zone) throw new Error("a zone is needed for this token");
-    policies.push({ effect: "allow", resources: { [`com.cloudflare.api.account.zone.${zone}`]: "*" }, permission_groups: spec.zone.map(idOf) });
+    policies.push({ effect: "allow", resources: { [`${SCOPE.zone}.${zone}`]: "*" }, permission_groups: spec.zone.map((n) => groupAt(groups, n, "zone")) });
   }
-  const expires = whole(new Date(now + MINT_TTL_MS).toISOString());
-  const made = await cf.post<{ id: string; value: string }>("/user/tokens", {
+  const expires = whole(new Date(now + (kind === "pi" ? PI_TTL_MS : MINT_TTL_MS)).toISOString());
+  const made = await cf.post<{ id: string; value: string }>(`/accounts/${acct}/tokens`, {
     name: `surface ${kind} ${run}`.slice(0, 120),
     policies,
     not_before: whole(new Date(now - 60_000).toISOString()),
     expires_on: expires,
   });
-  if (!made?.id || typeof made.value !== "string" || !made.value) throw new Error("Cloudflare made no token");
+  if (!made?.id || !/^[0-9a-f]{32}$/.test(made.id) || typeof made.value !== "string" || !made.value) throw new Error("Cloudflare made no token");
   return { id: made.id, value: made.value, expires };
 }
 
-export async function revoke(cf: Cf, id: string): Promise<void> {
+// A minted token, revoked by id. Only one this file minted (its name starts "surface "), so a wrong id
+// can never revoke the owner's own token.
+export async function revoke(cf: Cf, acct: string, id: string, kind?: MintKind): Promise<void> {
   if (!/^[0-9a-f]{32}$/.test(id)) throw new Error("not a token id");
-  await cf.del(`/user/tokens/${id}`);
+  let t: { name?: string } | null = null;
+  try {
+    t = await cf.get(`/accounts/${acct}/tokens/${id}`);
+  } catch (e) {
+    if (e instanceof CfError && e.status === 404) return; // gone already (expired and cleaned, or revoked)
+    throw e;
+  }
+  if (!String(t?.name ?? "").startsWith(kind ? `surface ${kind} ` : "surface ")) throw new Error(`the token ${id} is not one the surface minted${kind ? ` for ${kind}` : ""}; not revoked`);
+  await cf.del(`/accounts/${acct}/tokens/${id}`);
 }
 
 // --- the Worker, after its deploy ----------------------------------------------------------------
@@ -377,6 +518,42 @@ export async function deployedProblems(
   return { problems, missingSecrets };
 }
 
+// --- the attach step (fix 4) ----------------------------------------------------------------------
+
+// After the Pi has made the exporter's service token (pi.ts publisher printed its client id), with the
+// setup token, in a job that installs nothing: the exporter's Service Auth policy exactly that token,
+// attached second; the Worker's PUBLISHER_CLIENT_ID and PUBLISHER_TOKEN set (the publisher value made
+// here, from this runner's random source, and handed to the Pi only sealed to its box key, so it never
+// travels in the clear and the Pi's narrow token never needs Workers access); older surface-exporter
+// tokens deleted once the new one is attached; then Access read back. The caller revokes the Pi's
+// token (cli, in a finally).
+export async function attach(
+  cf: Cf,
+  o: { host: string; team?: string; owner: string; clientId: string; piBoxKey: string; now: number },
+  log: Log,
+): Promise<{ sealed: string; result: SetupResult }> {
+  if (!/^[0-9a-f]{32}\.access$/.test(o.clientId)) throw new Error("the exporter's client id is not one (32 hex digits, then .access)");
+  const acct = await accountId(cf);
+  const tokens = await cf.list<{ id: string; name: string; client_id: string }>(`/accounts/${acct}/access/service_tokens`);
+  const match = tokens.filter((t) => t.client_id === o.clientId);
+  if (match.length !== 1 || match[0].name !== SERVICE_TOKEN) throw new Error(`no single ${SERVICE_TOKEN} service token has that client id; run pi.ts publisher again`);
+  const result = await setup(cf, o.host, o.team, o.owner, log, match[0].id);
+  const publisherValue = randomBytes(32).toString("base64url");
+  await putSecret(cf, acct, "PUBLISHER_CLIENT_ID", o.clientId);
+  await putSecret(cf, acct, "PUBLISHER_TOKEN", publisherValue);
+  log("the Worker's PUBLISHER_CLIENT_ID and PUBLISHER_TOKEN: set (not shown)");
+  const sealed = JSON.stringify(
+    seal(o.piBoxKey, JSON.stringify({ v: 2, kind: BOX_KINDS.publisher, client_id: o.clientId, host: o.host, publisher: publisherValue, expires: whole(new Date(o.now + 24 * 3_600_000).toISOString()) })),
+  );
+  for (const old of tokens.filter((t) => t.name === SERVICE_TOKEN && t.id !== match[0].id)) {
+    await cf.del(`/accounts/${acct}/access/service_tokens/${old.id}`);
+    log("an older exporter service token: deleted");
+  }
+  const problems = await protectionProblems(cf, acct, { host: o.host, pages: result.pages, owner: o.owner, aud: result.aud, workerMayBeAbsent: false });
+  if (problems.length) throw new Error(`Access read back wrong after the attach: ${problems.join("; ")}`);
+  return { sealed, result };
+}
+
 // --- the command line (the workflow's steps) ------------------------------------------------------
 
 const env = (k: string) => (process.env[k] ?? "").trim();
@@ -395,23 +572,54 @@ function ghFile(k: "GITHUB_ENV" | "GITHUB_OUTPUT", name: string, value: string) 
 // Hidden in the job's log from here on (GitHub's own masking command; the line itself is never shown).
 const mask = (value: string) => process.stdout.write(`::add-mask::${value}\n`);
 
+// The deploy's box: both narrow tokens, sealed to the deploy job's key, bound to this run and attempt
+// (the deploy job refuses a box from another attempt, so a re-run of the deploy job alone can't skip
+// this job's protection check, fix 3).
+export function deployPayload(t: { pages: { id: string; value: string }; worker: { id: string; value: string }; expires: string; run: string; attempt: string }) {
+  return JSON.stringify({ v: 2, kind: BOX_KINDS.deploy, run_id: t.run, run_attempt: t.attempt, expires: t.expires, pages: t.pages.value, worker: t.worker.value });
+}
+
 export async function cli(args: string[]): Promise<number> {
   const [cmd, kind, out] = args;
   const cf = cloudflare(need("CLOUDFLARE_SETUP_TOKEN"));
   const log: Log = (l) => console.log(l);
+  const run = env("GITHUB_RUN_ID") || "local";
+  const owner = () => ownerEmailOf(process.env.SURFACE_OWNER_EMAIL);
   if (cmd === "setup") {
-    const r = await setup(cf, need("SURFACE_HOSTNAME"), env("SURFACE_TEAM") || undefined, log);
+    const r = await setup(cf, need("SURFACE_HOSTNAME"), env("SURFACE_TEAM") || undefined, owner(), log);
     for (const [k, v] of Object.entries({ account_id: r.accountId, zone_id: r.zoneId, team_domain: r.teamDomain, aud: r.aud, pages: r.pages, app_id: r.appId }))
       ghFile("GITHUB_OUTPUT", k, v);
     console.log("setup: done; a second run changes nothing");
     return 0;
   }
-  if (cmd === "mint" && (kind === "pages" || kind === "worker")) {
-    const t = await mint(cf, kind, need("SURFACE_ACCOUNT_ID"), env("SURFACE_ZONE_ID") || null, Date.now(), env("GITHUB_RUN_ID") || "local");
-    mask(t.value);
-    ghFile("GITHUB_ENV", "CLOUDFLARE_API_TOKEN", t.value);
-    ghFile("GITHUB_ENV", "SURFACE_MINTED_TOKEN_ID", t.id);
-    console.log(`mint: a ${kind} token for this job, until ${t.expires}`);
+  if (cmd === "verify") {
+    const problems = await protectionProblems(cf, need("SURFACE_ACCOUNT_ID"), {
+      host: need("SURFACE_HOSTNAME"),
+      pages: need("SURFACE_PAGES"),
+      owner: owner(),
+      aud: need("SURFACE_AUD"),
+      workerMayBeAbsent: kind === "--before-deploy",
+    });
+    for (const p of problems) console.error(`verify: ${p}`);
+    if (problems.length) {
+      console.error("verify: Access is not as the setup made it; nothing is minted, uploaded or deployed");
+      return 1;
+    }
+    console.log("verify: one Access application covers every host, its policies are exactly as made, and the Worker has workers.dev and previews off");
+    return 0;
+  }
+  if (cmd === "mint" && kind === "deploy") {
+    const acct = need("SURFACE_ACCOUNT_ID");
+    const now = Date.now();
+    const pages = await mint(cf, "pages", acct, null, now, run);
+    ghFile("GITHUB_OUTPUT", "pages_token_id", pages.id);
+    const worker = await mint(cf, "worker", acct, need("SURFACE_ZONE_ID"), now, run);
+    ghFile("GITHUB_OUTPUT", "worker_token_id", worker.id);
+    mask(pages.value);
+    mask(worker.value);
+    const box = seal(need("SURFACE_DEPLOY_BOX_KEY"), deployPayload({ pages, worker, expires: pages.expires, run, attempt: need("GITHUB_RUN_ATTEMPT") }));
+    ghFile("GITHUB_OUTPUT", "box", JSON.stringify(box));
+    console.log(`mint: the Pages and Worker tokens, until ${pages.expires}, sealed to the deploy job's key`);
     return 0;
   }
   if (cmd === "mint" && kind === "pi") {
@@ -419,23 +627,26 @@ export async function cli(args: string[]): Promise<number> {
     const box = need("SURFACE_PI_BOX_KEY");
     const host = need("SURFACE_HOSTNAME");
     const acct = need("SURFACE_ACCOUNT_ID");
-    const t = await mint(cf, "pi", acct, null, Date.now(), env("GITHUB_RUN_ID") || "local");
+    const t = await mint(cf, "pi", acct, null, Date.now(), run);
     mask(t.value);
-    const payload = JSON.stringify({ v: 1, token: t.value, token_id: t.id, expires: t.expires, account_id: acct, host, app_id: need("SURFACE_APP_ID") });
+    const payload = JSON.stringify({ v: 2, kind: BOX_KINDS.pi, token: t.value, token_id: t.id, expires: t.expires, account_id: acct, host });
     writeFileSync(out, JSON.stringify(seal(box, payload)) + "\n");
-    console.log(`mint: a token for the Pi's publisher step, sealed to SURFACE_PI_BOX_KEY, until ${t.expires}`);
+    console.log(`mint: a token for the Pi's publisher step (Access service tokens only), sealed to SURFACE_PI_BOX_KEY, until ${t.expires}`);
     return 0;
   }
   if (cmd === "revoke") {
-    await revoke(cf, need("SURFACE_MINTED_TOKEN_ID"));
-    console.log("revoke: the job's token is revoked");
+    // revoke <kind> <id>...: each a token this file minted for that kind.
+    if (kind !== "pages" && kind !== "worker" && kind !== "pi") throw new Error("revoke needs pages, worker or pi");
+    const acct = need("SURFACE_ACCOUNT_ID");
+    const ids = args.slice(2).filter(Boolean);
+    if (!ids.length) return (console.log(`revoke: no ${kind} token to revoke`), 0);
+    for (const id of ids) await revoke(cf, acct, id, kind);
+    console.log(`revoke: the ${kind} token is revoked`);
     return 0;
   }
   if (cmd === "owner-secret") {
-    const email = await ownerEmail(cf);
-    mask(email);
-    await putSecret(cf, need("SURFACE_ACCOUNT_ID"), "OWNER_EMAIL", email);
-    console.log("owner-secret: OWNER_EMAIL set on the Worker (the account's email; not shown)");
+    await putSecret(cf, need("SURFACE_ACCOUNT_ID"), "OWNER_EMAIL", owner());
+    console.log("owner-secret: OWNER_EMAIL set on the Worker (not shown)");
     return 0;
   }
   if (cmd === "check-deployed") {
@@ -447,7 +658,29 @@ export async function cli(args: string[]): Promise<number> {
     console.log("check-deployed: the deployed key list is surface/public-keys.txt's, and the Access settings are the account's");
     return 0;
   }
-  console.error("usage: bun surface/deploy/setup.ts setup | mint <pages|worker> | mint pi <out file> | revoke | owner-secret | check-deployed");
+  if (cmd === "attach") {
+    if (!kind) throw new Error("attach needs the sealed publisher box's output file");
+    const piToken = env("SURFACE_PI_TOKEN_ID");
+    if (!/^[0-9a-f]{32}$/.test(piToken)) throw new Error("SURFACE_PI_TOKEN_ID is not a token id (pi.ts publisher printed it)");
+    let acct = "";
+    try {
+      acct = await accountId(cf);
+      const { sealed } = await attach(
+        cf,
+        { host: need("SURFACE_HOSTNAME"), team: env("SURFACE_TEAM") || undefined, owner: owner(), clientId: need("SURFACE_EXPORTER_CLIENT_ID"), piBoxKey: need("SURFACE_PI_BOX_KEY"), now: Date.now() },
+        log,
+      );
+      writeFileSync(kind, sealed + "\n");
+      console.log("attach: the exporter's policy attached, the Worker's publisher secrets set, the publisher value sealed to the Pi");
+    } finally {
+      if (acct) {
+        await revoke(cf, acct, piToken, "pi");
+        console.log("attach: the Pi's token is revoked");
+      }
+    }
+    return 0;
+  }
+  console.error("usage: bun --no-install surface/deploy/setup.ts setup | verify [--before-deploy] | mint deploy | mint pi <out file> | revoke <pages|worker|pi> <id>... | owner-secret | check-deployed | attach <out file>");
   return 2;
 }
 

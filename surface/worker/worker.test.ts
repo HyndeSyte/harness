@@ -1325,6 +1325,38 @@ describe("ninth round, review round 1: the full body is the owner's; the exporte
     }
   });
 
+  // Round 1 of the tenth round's review, fix 8: the route is host/snapshot* (a query string reaches the
+  // Worker), and the Worker enforces the exact paths: /snapshot and /snapshot/digest, with or without a
+  // query string, answer as themselves; any other path the pattern matches is 404.
+  test("fix 8: /snapshot and /snapshot/digest, with and without a query string; other paths under the route 404", async () => {
+    const e = env();
+    const s = snap("2026-11-18T12:00:00Z", keys, { seq: 2, commit: "a".repeat(40) });
+    expect((await worker.fetch(await put(s), e)).status).toBe(200);
+    const want = { digest: await snapshotId(s), seq: 2, commit: "a".repeat(40), key_id: s.key_id };
+    for (const q of ["", "?", "?x=1", "?cache=bust&y"]) {
+      const full = await ask(e, SNAP + q, await asOwner());
+      expect([q, full.status]).toEqual([q, 200]);
+      expect(await full.json()).toEqual(s);
+      expect((await ask(e, SNAP + q, await asPublisher())).status).toBe(403);
+      for (const headers of [await asPublisher(), await asOwner()]) {
+        const d = await ask(e, DIGEST + q, headers);
+        expect([q, d.status]).toEqual([q, 200]);
+        expect(await d.json()).toEqual(want);
+      }
+      expect((await ask(e, DIGEST + q, await asOwner(), "PUT")).status).toBe(405);
+    }
+    // A PUT with a query string is the same PUT.
+    const later = snap("2026-11-18T12:01:00Z", keys, { seq: 3, commit: "b".repeat(40) });
+    const r = await put(later);
+    const withQuery = new Request(SNAP + "?x=1", { method: "PUT", headers: r.headers, body: await r.arrayBuffer() });
+    expect((await worker.fetch(withQuery, e)).status).toBe(200);
+    for (const other of ["/snapshotx", "/snapshot/", "/snapshot/digest/", "/snapshot/digestx", "/snapshot/other", "/snapshots?x=1", "/snapshot/digest/x?y=1"]) {
+      const res = await ask(e, "https://surface.example.com" + other, await asOwner());
+      expect([other, res.status]).toEqual([other, 404]);
+      expect(JSON.stringify(await res.json())).not.toContain(s.sig);
+    }
+  });
+
   test("the digest of a snapshot without a revision: seq and commit null, still only the four fields", async () => {
     const e = env();
     const s = snap("2026-11-18T12:00:00Z");
