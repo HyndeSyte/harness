@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.20.0
+
+- Ordinary work stops piling up behind the usage guard. The guard could never read how much of your weekly plan was used, so it held every job not marked urgent or for you, every time. It now reads Claude Code's own weekly figure, kept by Cain's status line, and holds ordinary work when less than a quarter of the week is left.
+- A hard limit sits under it: at most 4 ordinary builds and reviews start in any 24 hours, counted by the App itself where Cain can't change the count. The weekly figure can only hold work back, never let more than that through.
+- A missing, odd, past-reset, over 2 hours old or future-dated figure still holds ordinary work. Urgent work, fixes and work for you never count against the limit.
+- You can see the urgent work too. Every urgent, fix or for-you build and review is now recorded beside the limit, and Cain's daily usage line shows how many started in the last day next to the ordinary count, so ordinary work relabelled as urgent shows up.
+- The count can't be raced: only one part of the App writes it at a time, however slow, and one that stops can't block it.
+
 ## 0.19.7
 
 - The ChatGPT sign-in page no longer says you are signed in when ChatGPT has ended the sign-in. If the last OpenAI review or check failed on its sign-in, the page says "Your ChatGPT sign-in has expired. Get a new code." with a button that gets one.
