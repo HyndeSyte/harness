@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.19.5
+
+- Your review rule from Nov 28 now reaches the Ship card: a change is held only for serious problems it causes itself. When the last review only turns up older risks, Cain records that, you get the Ship card as usual, and each older risk becomes its own item.
+- When Cain finds the change does cause a serious problem, or hasn't sorted the review yet, it's held as before.
+
 ## 0.19.4
 
 - Your Ship tap installs Cain again. Cain's own updates now install the way every other App's do: through Home Assistant's update, with a backup taken first. The keeper no longer takes part in them, because its backup of Cain restarted him in the middle and cancelled the install every time. What this gives up: the keeper rolling back a bad Cain update by itself. The backup before every install stays, and it can be restored.

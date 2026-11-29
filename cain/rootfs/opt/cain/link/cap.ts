@@ -27,6 +27,7 @@ import { closeSync, fchmodSync, fchownSync, fsyncSync, openSync, readdirSync, re
 import { basename, dirname, join } from "node:path";
 import { countedRounds, decisionOf, readRounds, type DecisionRec, type Rounds } from "../review/rounds.ts";
 import { effectiveCap, readGrants, type Grants } from "../review/grants.ts";
+import { causedFor, readSorts, type SortRec } from "../review/sorts.ts";
 import { CAIN_GID, capPaths, ROOT_UID } from "../capfiles.ts";
 import { appendSynced, syncFolder } from "./auth.ts";
 
@@ -39,6 +40,7 @@ export const ROUNDS_FILE = P.rounds;
 export const SETTINGS_FILE = P.settings;
 export const DECISIONS_FILE = P.decisions;
 export const GRANTS_FILE = P.grants;
+export const SORTS_FILE = P.sorts;
 export const GUARD_LOG = P.guardLog;
 
 const WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
@@ -222,7 +224,12 @@ export type CapState =
   | { state: "pending"; key: string; decision: DecisionRec; why: string };   // 0.18.0: a granted round after it hasn't settled clean
 
 // Where a pull request stands at the cap: its change group's decision, if any, and his tap on it.
-export function capStateFor(pr: string, rounds: Rounds | null, decided: Decided | null): CapState {
+// 0.19.5 (his review rule R-013, Nov 28): a change is held only for serious findings it causes itself.
+// sorts: Cain's sort of each round (../review/sorts.ts). For the round that made the hold (and for a
+// granted round after it), his recorded caused count counts where one is recorded for that very round;
+// sorted to zero caused, the hold clears like a round that left nothing serious. No sort for it, or a
+// sorts file that can't be read: the seats' serious count, as before.
+export function capStateFor(pr: string, rounds: Rounds | null, decided: Decided | null, sorts: SortRec[] | null = null): CapState {
   const m = /\/pull\/(\d+)$/.exec(pr);
   if (!m) return { state: "none" };
   if (!rounds) return { state: "unknown", why: "the review rounds file can't be read" };
@@ -238,12 +245,15 @@ export function capStateFor(pr: string, rounds: Rounds | null, decided: Decided 
     const later = countedRounds(rounds, k).slice(d.round);
     const last = later[later.length - 1];
     if (last) {
-      if (last.state === "answered" && (last.serious ?? 0) === 0) return { state: "none" };
+      if (last.state === "answered" && ((last.serious ?? 0) === 0 || causedFor(sorts, last) === 0)) return { state: "none" };
       const why = last.state === "answered" ? `the granted review round after his decision still left something serious`
         : last.state === "lost" ? "the granted review round after his decision was lost, so it has no result"
         : "a granted review round after his decision is still running";
       return { state: "pending", key: k, decision: d, why };
     }
+    // The round that made the hold: the decision's own round, answered, with the serious count it held for.
+    const own = countedRounds(rounds, k)[d.round - 1];
+    if (!d.lost && own && own.state === "answered" && (own.serious ?? 0) === d.serious && causedFor(sorts, own) === 0) return { state: "none" };
     const tap = decided[d.id];
     if (!tap) return { state: "waiting", key: k, decision: d };
     return { state: tap.choice === RISK ? "risk" : "hold", key: k, decision: d };
@@ -251,7 +261,7 @@ export function capStateFor(pr: string, rounds: Rounds | null, decided: Decided 
   return { state: "none" };
 }
 export function capState(pr: string, decidedFile: string = DECISIONS_FILE): CapState {
-  return capStateFor(pr, readRounds(ROUNDS_FILE), readDecided(decidedFile));
+  return capStateFor(pr, readRounds(ROUNDS_FILE), readDecided(decidedFile), readSorts(SORTS_FILE));
 }
 
 // Whether the rollback of a bad install is armed for every App the pull request installs (apps:

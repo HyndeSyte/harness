@@ -77,7 +77,7 @@ data)
   # What section 3.2 opens to him by name; any other entry is root's alone.
   his="cain work trust record record-queue record-outcomes record-holds.json review-inbox review-queue
 review-spend.json review-health.json review-useful.jsonl review-private-terms.txt review-rounds.json
-review-settings.json review-grants.json review-guard.log jobs gate session.log
+review-settings.json review-grants.json review-sorts.jsonl review-guard.log jobs gate session.log
 pc-jobs pc-jobs-queue pc-jobs-outcomes pc-jobs-reuse-used.jsonl.told.json"
   for e in "$D"/* "$D"/.[!.]* "$D"/..?*; do
     { [ -e "$e" ] && [ ! -L "$e" ]; } || continue
@@ -120,7 +120,8 @@ pc-jobs pc-jobs-queue pc-jobs-outcomes pc-jobs-reuse-used.jsonl.told.json"
   [ -L "$D/review-guard.log" ] && rm -f "$D/review-guard.log"
   [ -e "$D/review-guard.log" ] || : > "$D/review-guard.log"
   own "$D/review-guard.log" root:cain 0640
-  for f in review-useful.jsonl review-private-terms.txt session.log; do
+  # His sort of a review round (0.19.5, review/sorts.ts): his to append, the link reads it.
+  for f in review-useful.jsonl review-sorts.jsonl review-private-terms.txt session.log; do
     [ -L "$D/$f" ] && rm -f "$D/$f"
     [ -e "$D/$f" ] || : > "$D/$f"
     own "$D/$f" root:cain 0660

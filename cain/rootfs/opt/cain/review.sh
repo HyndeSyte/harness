@@ -4,6 +4,8 @@
 #   review.sh status <id>             the review and each seat, with any fix
 #   review.sh result <id>             the machine-readable result, once finished
 #   review.sh useful <id> <seat> <n>  how many of a seat's findings were adopted
+#   review.sh sort <id> <caused> <file>  his sort of a round: how many serious findings the change
+#                                     itself causes, one line of reason per serious finding in the file
 #   review.sh spend | health          this month's spend per seat against the runner's caps, and the
 #                                     round count per open change; the nightly seat check
 #   review.sh guard                   the usage guard's reading, in two lines

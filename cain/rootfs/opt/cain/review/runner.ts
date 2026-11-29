@@ -354,7 +354,7 @@ export class Runner {
     this.log(`${what}: the round cap is reached for ${key} ${d.lost ? "and its last round was lost" : `with ${d.serious} serious finding(s) left`}; held by the owner's review rule`);
     // Cain 0.19.1: no card to him (the owner's review rule, R-013): the change is held, and Cain tells him.
     // Relayed by the caller only after the rounds file holding the hold is written (heldOwed).
-    this.heldOwed.push(`The review cap is reached for ${key}: ${d.lost ? "its last round was lost (it never produced a result)" : `its last round left ${d.serious} serious finding${d.serious === 1 ? "" : "s"}`}, so by his review rule it's held: no Ship card for it. Tell him in one line that it's held and why, with its Reviewed line, and ask him nothing about rounds, risk or cuts.`);
+    this.heldOwed.push(`The review cap is reached for ${key}: ${d.lost ? "its last round was lost (it never produced a result)" : `its last round left ${d.serious} serious finding${d.serious === 1 ? "" : "s"}`}, so by his review rule it's held: no Ship card for it.${d.lost ? "" : ` Sort them first, with review.sh sort for that review: if the change itself causes none of them (his rule since Nov 28), it isn't held, so show the Ship card as usual and log each older risk as its own item.`} Otherwise tell him in one line that it's held and why, with its Reviewed line, and ask him nothing about rounds, risk or cuts.`);
   }
   private heldOwed: string[] = [];
   private relayHeld(): void { for (const l of this.heldOwed.splice(0)) this.relay(l); }

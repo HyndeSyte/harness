@@ -6,6 +6,11 @@
 //   status <id>            the review's state and each seat's state, one line each
 //   result <id>            result.json (what goes to the record), once finished
 //   useful <id> <seat> <n> how many of that seat's findings Cain adopted (cost per useful finding)
+//   sort <id> <caused> <reasons file>
+//                          Cain's sort of a round by the owner's review rule (R-013, Nov 28; 0.19.5): how
+//                          many of its serious findings the change itself causes, with one line of reason
+//                          per serious finding in the file, in the review's order. Kept in
+//                          /data/review-sorts.jsonl (sorts.ts); the newest sort for a review counts.
 //   spend                  this month per seat: dollars, the runner's own cap, runs, findings, useful,
 //                          $ per useful; then the round count per open change against the round cap
 //   guard                  the usage guard's reading now, in two lines (the plan, the seats and the floor)
@@ -13,11 +18,13 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readStop, stoppedWhy } from "../stop.ts";
-import { FINAL, LABEL, SEATS, newReview, parseBrief, privacyCheck, resultJson, safeId, shownId, type Brief, type SeatName } from "./core.ts";
+import { FINAL, LABEL, SEATS, newReview, parseBrief, privacyCheck, resultJson, safeId, seriousLeft, shownId, type Brief, type SeatName } from "./core.ts";
 import { configFromEnv } from "./config.ts";
 import { atCap, existsReview, loadReview, type Ledger, type Health } from "./runner.ts";
 import { DEFAULT_ROUND_CAP, admit, countedRounds, decisionOf, groupOf, readRounds } from "./rounds.ts";
 import { capWords, grantsFor, grantWords, readGrants } from "./grants.ts";
+import { appendSort, makeSort } from "./sorts.ts";
+import { capPaths } from "../capfiles.ts";
 import { guard, guardLines, labelOf, postHold, readSettings, readings } from "../guard.ts";
 
 const cfg = configFromEnv();
@@ -132,6 +139,22 @@ switch (cmd) {
     out("noted");
     break;
   }
+  case "sort": {
+    if (!a1 || a2 === undefined || !a3) fail("usage: review.sh sort <id> <caused> <reasons file, one line per serious finding>");
+    const r = loadReview(cfg.queueDir, a1);
+    if (!r) fail(`no review ${a1}`, 1);
+    let text = "";
+    try { text = readFileSync(a3, "utf8"); } catch { fail(`can't read ${a3}`); }
+    const serious = seriousLeft(r!).length;
+    const m = makeSort(r!, serious, a2, text.split("\n"), new Date().toISOString());
+    if ("why" in m) fail(m.why);
+    const rec = (m as any).rec;
+    appendSort(capPaths().sorts, rec);
+    out(`noted: ${rec.change} round ${rec.round}, ${rec.caused} of ${rec.serious} serious finding${rec.serious === 1 ? "" : "s"} caused by the change${rec.caused === 0
+      ? "; by his review rule none of them holds the change: log each older risk as its own item"
+      : "; by his review rule those hold the change when this is its last round"}`);
+    break;
+  }
   case "spend": {
     let l: Ledger = {};
     try { l = JSON.parse(readFileSync(cfg.spendFile, "utf8")); } catch { /* none yet */ }
@@ -193,5 +216,5 @@ switch (cmd) {
     break;
   }
   default:
-    fail("usage: review.sh submit <brief.json> | status <id> | result <id> | useful <id> <seat> <n> | spend | guard | health");
+    fail("usage: review.sh submit <brief.json> | status <id> | result <id> | useful <id> <seat> <n> | sort <id> <caused> <reasons file> | spend | guard | health");
 }

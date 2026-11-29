@@ -264,6 +264,16 @@ writes nothing: its buttons come off with one line saying it's retired. A Ship c
 is refused. The rest of this section, and "More rounds, granted by your tap" below, describe how those
 cards worked before 0.19.1; the code behind them goes in a later release.
 
+**Since 0.19.5** (your review rule as you changed it on Nov 28, 2026): a change is held only for
+serious problems the change itself causes. An older risk a review turns up becomes its own item and
+never holds the change. After each round Cain sorts its serious findings by that test and records how
+many the change causes, with one line of reason for each finding (`review.sh sort`, kept in
+`/data/review-sorts.jsonl`). His sort never changes what the reviewers said: their findings and the
+rounds' count stay the review runner's own. When the last round left something serious and Cain's
+sort says the change causes none of it, the Ship card goes as usual, just as if nothing serious was
+left. When his sort says the change causes one or more, or he hasn't recorded one, it's held as before.
+Only the sort of the round that would hold the change counts: a sort of an earlier round doesn't.
+
 Before 0.19.1: if the third still leaves something serious, the
 runner itself sends you one card: what the piece is, the serious finding in one line, and "Hold it"
 or "Ship it with that risk", holding recommended. Cain can't send that card or ask for another
