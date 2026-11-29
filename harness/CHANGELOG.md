@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.5
+
+- **School runs go on your Gmail only for this week and next.** Both runs go on every school day from this Monday through next Sunday, and each new week's runs are added as it comes.
+- **Runs already on your Gmail further out stay exactly as they are.** Harness doesn't move or remove them; the status page says how many there are, and Cain can take them off for you.
+- **School runs no longer get an *Added* card**, since Cain asks you about them each week. Your other blocks still get theirs.
+
 ## 0.24.4
 
 - **A tap Harness crosses off stays crossed off**, even when it can't lock its tap journal at that moment, and it never writes the journal without that lock.
