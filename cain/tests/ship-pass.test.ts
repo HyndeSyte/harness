@@ -195,6 +195,21 @@ describe("the registration with the keeper App (Keeper 0.1.5: register, then pol
       get: async (p: string) => { got.push(p); const a = polls.length > 1 ? polls.shift() : polls[0]; return a === null ? null : { status: 200, body: a }; } };
     return { deps, posted, got, notes, get enrolled() { return enrolled; }, get now() { return now; } };
   }
+  test("Cain 0.19.4: with no App watched, a Cain install asks the keeper nothing and the pass goes ahead", async () => {
+    const k = keeper([acceptance]);
+    const c = (claimFor(PR, SHA, NOW))!;
+    const r = await registerInstalls({ ...k.deps, watched: new Set<string>() }, TOKEN, c);
+    expect(k.posted).toEqual([]);
+    expect(k.got).toEqual([]);
+    expect(r).toEqual({ ok: true, accepted: [], said: [] });
+  });
+  test("Cain 0.19.4: the link itself hands the keeper WATCHED minus Cain", () => {
+    const main = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/link/main.ts"), "utf8");
+    const pass = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/link/ship-pass.ts"), "utf8");
+    expect(pass).toContain('export const KEEPER_WATCHES: ReadonlySet<string> = new Set([...WATCHED].filter((slug) => slug !== "0fcc2575_cain"));');
+    expect(main).toContain("reconcilePasses, KEEPER_WATCHES } from \"./ship-pass\";");
+    expect(main).toContain("registerInstalls({ api: githubApi, watched: KEEPER_WATCHES,");
+  });
   test("each watched App: POST /attempt (202), then GET /attempt/<id> polled until accepted; ok with its backup slug and versions", async () => {
     const k = keeper([{ status: "pending" }, { status: "pending" }, acceptance]);
     const c = (claimFor(PR, SHA, NOW))!;
