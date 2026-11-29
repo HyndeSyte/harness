@@ -51,5 +51,5 @@ d2f0abe10986a02d14a1559d615c727ed022f463:keeper/tests/keeper.test.ts:generic-api
 77fc613c7145a8e95e8f7b77d70ed5819956452d:cain/tests/owner-gate.test.ts:generic-api-key:201
 # The HMAC test vector, as in test_watch.py above (computed from a token marked not real), in an earlier commit on claude/addon-watch.
 7dd8483e8c75cc6c8a5f3f5f819523226a59fbed:tests/test_watch.py:generic-api-key:501
-# The surface's deploy box test: a made-up deploy password (four common words and a digit, joined by hyphens), checked to derive the same key twice; built from its parts in the next commit.
+# not a test file: wrong for this one, which is a test, kept beside the deploy scripts in surface/deploy rather than in a tests folder. Its value is a made-up deploy password (four common words and a digit, joined by hyphens), checked to derive the same key twice; built from its parts in the next commit.
 f69463f55cccd2c91d1620f65d6284e9c8f3abd4:surface/deploy/deploy.test.ts:generic-api-key:300
