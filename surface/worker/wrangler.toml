@@ -11,8 +11,8 @@ workers_dev = false
 preview_urls = false
 
 # The route sits on the app's own Pages hostname, so the app reads /snapshot from its own origin
-# (connect-src 'self', no CORS).
-# routes = [{ pattern = "<app hostname>/snapshot", zone_name = "<zone>" }]
+# (connect-src 'self', no CORS). /snapshot/digest is the exporter's digest-only read-back.
+# routes = [{ pattern = "<app hostname>/snapshot", zone_name = "<zone>" }, { pattern = "<app hostname>/snapshot/digest", zone_name = "<zone>" }]
 
 # The store: one Durable Object (SQLite-backed, as the free plan needs), which compares and writes
 # atomically. CI (check-wrangler.ts) fails if the binding or its migration is missing, or if a KV
@@ -26,10 +26,9 @@ tag = "v1"
 new_sqlite_classes = ["SnapshotStore"]
 
 [vars]
-# The exporter's Ed25519 public keys, comma-separated, each `<key id>:<raw key, base64>` (bun run
-# surface/export --keygen prints one; it is surface.pub.entry), with `:retired` after a key that may
-# no longer sign: the new key goes in beside the old before a rotation, and the old is retired after.
-SNAPSHOT_PUBLIC_KEYS = "REPLACE_WITH_KEY_ID:REPLACE_WITH_PUBLIC_KEY_BASE64"
+# SNAPSHOT_PUBLIC_KEYS, the exporter's public keys, is not set here: it comes only from
+# surface/public-keys.txt, the one key list the app's build reads too, and the deploy job passes it
+# with --var (surface/check-keys.ts fails CI if this file sets it).
 # The store object's name. A new name starts an empty store (the recovery for a wedged one).
 STORE_NAME = "latest"
 # The Zero Trust team domain, like https://<team>.cloudflareaccess.com.
