@@ -3,7 +3,8 @@
 // change, and the link lands only a fast-forward of main: so a finished pull request left
 // behind main by another's landing needs a merge of main, and that new head needs a review no
 // round is left for. A review of an earlier head R of the same pull request now stands for a
-// head H that differs from R by clean merges of main and nothing else. Real git, in a temp dir.
+// head H that differs from R by merges of main and the version step and CHANGELOG order they need,
+// and nothing else. Real git, in a temp dir.
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -72,11 +73,11 @@ describe("onlyMain: a head that differs from its reviewed head only by merges of
     g.merge("main");
     g.put("feature.txt", "f2\n");
     const H = g.commit("more");
-    expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ ok: false, why: "it has a commit since the reviewed head that isn't a merge of main" });
+    expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ ok: false, why: "it has a commit since the reviewed head that isn't a merge of main or its version step" });
     const h = repo();
     ok(h.dir, ["checkout", "--quiet", "feature"]); h.put("feature.txt", "f2\n"); h.commit("before");
     const H2 = h.merge("main");
-    expect(await onlyMain(h.d, h.R, H2, "main")).toEqual({ ok: false, why: "it has a commit since the reviewed head that isn't a merge of main" });
+    expect(await onlyMain(h.d, h.R, H2, "main")).toEqual({ ok: false, why: "it has a commit since the reviewed head that isn't a merge of main or its version step" });
   });
 
   test("a merge of a branch that isn't main is refused", async () => {
@@ -150,7 +151,7 @@ describe("the landing of a head whose review was of an earlier one", () => {
     const H = g.commit("more");
     const l = landRig(g, H);
     expect(await land(l.d, { ...l.L, reviewed: g.R })).toEqual({ ok: false, again: false,
-      why: "its review was of an earlier head, and that review can't stand for this one (it has a commit since the reviewed head that isn't a merge of main): it needs a review of its own" });
+      why: "its review was of an earlier head, and that review can't stand for this one (it has a commit since the reviewed head that isn't a merge of main or its version step): it needs a review of its own" });
     expect(l.main()).toBe(g.M2);
   });
 
@@ -222,8 +223,8 @@ describe("a Ship card on a review of an earlier head", () => {
 
   test("refused: more than main, git can't tell, a review naming no pull request, and checks still required on the head", async () => {
     const r = cardRig();
-    r.github.onlyMain = { ok: false, why: "it has a commit since the reviewed head that isn't a merge of main" };
-    await expect(card(r)).rejects.toThrow(`review ${EARLIER.id} was of an earlier head, and this head doesn't only add main to it (it has a commit since the reviewed head that isn't a merge of main): get a review of this head as it is now`);
+    r.github.onlyMain = { ok: false, why: "it has a commit since the reviewed head that isn't a merge of main or its version step" };
+    await expect(card(r)).rejects.toThrow(`review ${EARLIER.id} was of an earlier head, and this head doesn't only add main to it (it has a commit since the reviewed head that isn't a merge of main or its version step): get a review of this head as it is now`);
     r.github.onlyMain = null;
     await expect(card(r)).rejects.toThrow(`review ${EARLIER.id} was of an earlier head, and whether this head only adds main to it can't be read right now: try again in a minute`);
     r.github.onlyMain = { ok: false, why: "git couldn't redo a merge of main in it", again: true };
@@ -244,5 +245,140 @@ describe("a Ship card on a review of an earlier head", () => {
     r.github.facts = structuredClone(FACTS) as any;
     r.reviews.list = [EARLIER];
     await expect(card(r)).rejects.toThrow(`review ${EARLIER.id} was of another head or pull request`);
+  });
+});
+
+// Release bookkeeping (0.19.6, its second fix): two changes to the same App, the second landing
+// after the first. main at A has Cain 0.19.5; the branch's reviewed head R steps it to 0.19.6
+// with a CHANGELOG section of its own; then main takes another change to Cain, also 0.19.6. To
+// catch up, R merges main (its CHANGELOG clashes), keeps its own section on top headed 0.19.7,
+// and steps the version to 0.19.7: one step above main's, as R stepped.
+const CFG = (v: string, extra = "") => `name: Cain\nslug: cain\nversion: "${v}"\n${extra}arch:\n  - aarch64\n`;
+const DOCK = (v: string) => `FROM base\nLABEL \\\n    io.hass.name="Cain" \\\n    io.hass.version="${v}" \\\n    io.hass.type="addon"\n`;
+const OLD = "## 0.19.5\n\n- Old things.\n";
+const LOG = (...sections: string[]) => `# Changelog\n\n${sections.join("\n")}`;
+const MINE = "- Several changes can ship one after another.\n- The card says so.\n";
+const THEIRS = "- Main's own change.\n";
+function appRepo(rStep = "0.19.6") {
+  const dir = mkdtempSync(join(tmpdir(), "only-main-app-"));
+  ok(dir, ["init", "--quiet", "-b", "main"]);
+  ok(dir, ["config", "core.autocrlf", "false"]);
+  const put = (f: string, s: string) => { spawnSync("mkdir", ["-p", join(dir, f, "..")]); writeFileSync(join(dir, f), s); };
+  const commit = (msg: string) => { ok(dir, ["add", "-A"]); ok(dir, ["commit", "--quiet", "-m", msg]); return ok(dir, ["rev-parse", "HEAD"]); };
+  const cain = (v: string, log: string) => { put("cain/config.yaml", CFG(v)); put("cain/Dockerfile", DOCK(v)); put("cain/CHANGELOG.md", log); };
+  cain("0.19.5", LOG(OLD)); put("cain/code.ts", "one\n"); put("harness/config.yaml", CFG("0.24.5")); put("harness/CHANGELOG.md", LOG("## 0.24.5\n\n- h\n"));
+  const A = commit("A");
+  ok(dir, ["checkout", "--quiet", "-b", "feature"]);
+  cain(rStep, LOG(`## ${rStep}\n\n${MINE}`, OLD)); put("cain/code.ts", "ONE\n");
+  const R = commit("R");
+  ok(dir, ["checkout", "--quiet", "main"]);
+  cain("0.19.6", LOG(`## 0.19.6\n\n${THEIRS}`, OLD)); put("cain/other.ts", "o\n");
+  const M2 = commit("M2");
+  ok(dir, ["checkout", "--quiet", "feature"]);
+  // git merge main, which stops on the CHANGELOG (and on the version lines, when they clash).
+  const merge = () => run(dir, ["merge", "--quiet", "--no-edit", "main"]);
+  const caughtUp = (v = "0.19.7", mine = MINE) => LOG(`## ${v}\n\n${mine}`, `## 0.19.6\n\n${THEIRS}`, OLD);
+  return { dir, put, commit, cain, merge, caughtUp, A, R, M2, d: { git: gitIn(dir) } };
+}
+
+describe("onlyMain: a second change to the same App, caught up with its version step", () => {
+  test("merged with the CHANGELOG clash resolved by the rule and the version stepped in the merge: accepted", async () => {
+    const g = appRepo();
+    expect(g.merge().code).not.toBe(0);                     // the CHANGELOG clashes
+    g.cain("0.19.7", g.caughtUp());
+    ok(g.dir, ["add", "-A"]); ok(g.dir, ["commit", "--quiet", "--no-edit"]);
+    const H = ok(g.dir, ["rev-parse", "HEAD"]);
+    expect(ok(g.dir, ["rev-list", "--parents", "-n", "1", H]).split(" ")).toHaveLength(3);
+    expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ ok: true });
+  });
+
+  test("the version step as its own commit after the merge: accepted; and a later main taken in the same way", async () => {
+    const g = appRepo();
+    g.merge();
+    g.put("cain/CHANGELOG.md", g.caughtUp("0.19.6"));       // the clash resolved, the heading not yet renamed
+    ok(g.dir, ["add", "-A"]); ok(g.dir, ["commit", "--quiet", "--no-edit"]);
+    g.cain("0.19.7", g.caughtUp());
+    const H = g.commit("Cain 0.19.7: step the version above main's");
+    expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ ok: true });
+    // main takes a third Cain change, 0.19.7: the branch catches up again, now 0.19.8.
+    ok(g.dir, ["checkout", "--quiet", "main"]);
+    g.cain("0.19.7", LOG("## 0.19.7\n\n- A third change.\n", `## 0.19.6\n\n${THEIRS}`, OLD)); g.commit("M3");
+    ok(g.dir, ["checkout", "--quiet", "feature"]);
+    g.merge();
+    g.cain("0.19.8", LOG(`## 0.19.8\n\n${MINE}`, "## 0.19.7\n\n- A third change.\n", `## 0.19.6\n\n${THEIRS}`, OLD));
+    ok(g.dir, ["add", "-A"]); ok(g.dir, ["commit", "--quiet", "--no-edit"]);
+    expect(await onlyMain(g.d, g.R, ok(g.dir, ["rev-parse", "HEAD"]), "main")).toEqual({ ok: true });
+  });
+
+  test("a minor step stays a minor step above main's: 0.20.0 over main's 0.19.6", async () => {
+    const g = appRepo("0.20.0");
+    g.merge();
+    g.cain("0.20.0", g.caughtUp("0.20.0"));
+    ok(g.dir, ["add", "-A"]); ok(g.dir, ["commit", "--quiet", "--no-edit"]);
+    expect(await onlyMain(g.d, g.R, ok(g.dir, ["rev-parse", "HEAD"]), "main")).toEqual({ ok: true });
+  });
+
+  const caughtUpWith = async (edit: (g: ReturnType<typeof appRepo>) => void) => {
+    const g = appRepo();
+    g.merge();
+    g.cain("0.19.7", g.caughtUp());
+    edit(g);
+    ok(g.dir, ["add", "-A"]); ok(g.dir, ["commit", "--quiet", "--no-edit"]);
+    return onlyMain(g.d, g.R, ok(g.dir, ["rev-parse", "HEAD"]), "main");
+  };
+  const LOG_WHY = "cain/CHANGELOG.md isn't the reviewed head's own section, word for word, on top of main's, headed 0.19.7";
+  const STEP_WHY = "cain's version isn't 0.19.7, one step above main's 0.19.6 as the reviewed head stepped, on its version line alone";
+
+  test("refused: extra text in its CHANGELOG section, a section left below main's, or main's text changed", async () => {
+    expect(await caughtUpWith((g) => g.put("cain/CHANGELOG.md", g.caughtUp("0.19.7", MINE + "- One more thing.\n"))))
+      .toEqual({ ok: false, why: LOG_WHY });
+    expect(await caughtUpWith((g) => g.put("cain/CHANGELOG.md", LOG(`## 0.19.6\n\n${THEIRS}`, `## 0.19.7\n\n${MINE}`, OLD))))
+      .toEqual({ ok: false, why: LOG_WHY });
+    expect(await caughtUpWith((g) => g.put("cain/CHANGELOG.md", LOG(`## 0.19.7\n\n${MINE}`, "## 0.19.6\n\n- Main's change, reworded.\n", OLD))))
+      .toEqual({ ok: false, why: LOG_WHY });
+  });
+
+  test("refused: a version that isn't one step above main's, or left at main's", async () => {
+    expect(await caughtUpWith((g) => g.cain("0.19.8", g.caughtUp("0.19.8")))).toEqual({ ok: false, why: STEP_WHY });
+    expect(await caughtUpWith((g) => g.cain("0.20.0", g.caughtUp("0.20.0")))).toEqual({ ok: false, why: STEP_WHY });
+    expect(await caughtUpWith((g) => g.put("cain/Dockerfile", DOCK("0.19.6")))).toEqual({ ok: false, why: STEP_WHY });
+    // the clean merge alone, its versions both 0.19.6: no step at all
+    const g = appRepo();
+    g.merge();
+    g.put("cain/CHANGELOG.md", g.caughtUp("0.19.6"));
+    ok(g.dir, ["add", "-A"]); ok(g.dir, ["commit", "--quiet", "--no-edit"]);
+    expect((await onlyMain(g.d, g.R, ok(g.dir, ["rev-parse", "HEAD"]), "main")).ok).toBe(false);
+  });
+
+  test("refused: any other changed line, in those files or anywhere else", async () => {
+    expect(await caughtUpWith((g) => g.put("cain/config.yaml", CFG("0.19.7", "init: false\n")))).toEqual({ ok: false, why: STEP_WHY });
+    expect(await caughtUpWith((g) => g.put("cain/code.ts", "ONE, and more\n")))
+      .toEqual({ ok: false, why: "a merge of main in it isn't the merge git makes by itself" });
+    expect(await caughtUpWith((g) => g.put("harness/CHANGELOG.md", LOG("## 0.24.5\n\n- h, edited\n"))))
+      .toEqual({ ok: false, why: "a merge of main in it isn't the merge git makes by itself" });
+    // a one-parent commit after the merge that touches more than the bookkeeping files
+    const g = appRepo();
+    g.merge(); g.cain("0.19.7", g.caughtUp());
+    ok(g.dir, ["add", "-A"]); ok(g.dir, ["commit", "--quiet", "--no-edit"]);
+    g.put("cain/code.ts", "ONE!\n"); g.put("cain/config.yaml", CFG("0.19.7"));
+    expect(await onlyMain(g.d, g.R, g.commit("more"), "main"))
+      .toEqual({ ok: false, why: "it has a commit since the reviewed head that isn't a merge of main or its version step" });
+  });
+
+  test("an App only the reviewed head stepped needs no bookkeeping: its clean merge is accepted, and a step on it is refused", async () => {
+    const g = repo();
+    // repo() has no Apps; one stepped only on the branch takes in main with no conflict and no step.
+    ok(g.dir, ["checkout", "--quiet", "main"]); g.put("x.txt", "x\n"); g.commit("M3");
+    const H = g.merge("main");
+    expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ ok: true });
+    const h = appRepo();
+    ok(h.dir, ["checkout", "--quiet", "main"]); ok(h.dir, ["reset", "--quiet", "--hard", h.A]);
+    h.put("harness/other.ts", "o\n"); h.commit("M2 elsewhere");
+    ok(h.dir, ["checkout", "--quiet", "feature"]);
+    expect(h.merge().code).toBe(0);
+    const clean = ok(h.dir, ["rev-parse", "HEAD"]);
+    expect(await onlyMain(h.d, h.R, clean, "main")).toEqual({ ok: true });
+    h.cain("0.19.7", LOG(`## 0.19.7\n\n${MINE}`, OLD));
+    expect((await onlyMain(h.d, h.R, h.commit("step anyway"), "main")).ok).toBe(false);
   });
 });

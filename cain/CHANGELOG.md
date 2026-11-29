@@ -3,6 +3,7 @@
 ## 0.19.6
 
 - Several finished changes can ship one after another again. When one lands, the others fall behind and need the newest version merged in, and that used to need a new outside review, which a change at its last round couldn't get. Now the review of the version before still counts when the new version only takes in the newest main and nothing else, checked by the App with git on the card and again when you tap Ship.
+- That works when two changes are to the same App too: the second to land steps its version once more, above the first's, and keeps its own CHANGELOG notes on top, word for word. Those are the only edits allowed besides taking in main.
 - The Ship card then says in one line that the review was of an earlier version and this one only adds main.
 - Anything more than that still needs its own review, and the checks must still pass on the new version. Still at most three review rounds per change.
 

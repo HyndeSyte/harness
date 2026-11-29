@@ -231,15 +231,23 @@ GitHub app they use has administration read only).
 
 A review of an earlier head (Cain 0.19.6). A Ship card names the head it is for, and its review must
 be of that head, with one exception: a review of an earlier head R of the same pull request stands for
-a head H that differs from R by merges of `main` and nothing else. The link checks it with git
-(`merge.ts` `onlyMain`), on the card and again before the landing's push: every commit on H's
-first-parent line back to R is a two-parent merge whose second parent is on `main`, each merge's tree
-is exactly what `git merge-tree --write-tree` gives for its parents with no conflicts, and H's tree is
-the clean merge of R with the newest `main` it merged. A new non-merge commit, a hand-resolved
-conflict, a merge of another branch or any other tree needs a new review. Everything else holds for H
-itself: its checks, `main` an ancestor of it, his tap for it. The card adds one line saying the review
-was of an earlier head and this head only adds main. So after one change lands, the others at their
-last review round take in `main` (`git merge origin/main`, no edits) and can still ship.
+a head H that differs from R by merges of `main` and the release bookkeeping they need, and nothing
+else. The only edits allowed besides merging `main` are that bookkeeping: for each App whose version R
+changed while `main` changed it too (two changes to the same App, this one landing second), its version
+stepped to exactly one step above `main`'s, the same kind of step R took (patch, minor or major), on the
+`version:` line of `<app>/config.yaml` and the `io.hass.version` label line of `<app>/Dockerfile`, and
+`<app>/CHANGELOG.md` with R's own section, word for word, moved on top of `main`'s newer sections and
+its heading renamed to the new version. The link checks it with git (`merge.ts` `onlyMain`), on the
+card and again before the landing's push: every commit on H's first-parent line back to R is either a
+two-parent merge whose second parent is on `main` or a one-parent commit, and at least one is a merge;
+each merge is what `git merge-tree --write-tree` gives for its parents except in those files (a
+conflict elsewhere, or a file elsewhere that differs, refuses), and each one-parent commit changes
+those files only; and H's tree is exactly the merge of R with the newest `main` it merged, those files
+resolved by the rule, byte for byte. Another file or line, CHANGELOG text that differs, a version that
+isn't one step above `main`'s, a merge of another branch or any other tree needs a new review.
+Everything else holds for H itself: its checks, `main` an ancestor of it, his tap for it. The card adds
+one line saying the review was of an earlier head and this head only adds main. So after one change
+lands, the others at their last review round are caught up (Build step 10) and can still ship.
 
 A pull request that changes `.github/workflows/tests.yml` changes what its own `pytest`
 and `bun` run, and the Claude GitHub app can write workflow files: read workflow diffs
@@ -281,6 +289,14 @@ before Ship. A Ship card says when a change touches GitHub's workflows.
    keeper tells Cain at once. Cain gets an outside review of the diff through his review
    service (only a service review's line goes on the card, whatever other reviews it
    had), then shows Dane the Ship card.
+10. A Build that catches a reviewed change up with `main` (another change landed first) does
+   exactly this and nothing more, so its last review still stands (Cain 0.19.6): `git merge
+   origin/main`; where `main` stepped the same App's version, step it once more to one step above
+   `main`'s, the same kind of step, on the `version:` line of its `config.yaml` and the
+   `io.hass.version` label of its `Dockerfile`, and resolve its `CHANGELOG.md` by putting the
+   change's own section, word for word, on top of `main`'s new ones with its heading renamed to
+   that version. No other edit, not even a typo. Then refresh the description's round line
+   (step 6: the heading is part of its hash) and wait for the checks.
 
 ## Ship (only after Dane's go)
 

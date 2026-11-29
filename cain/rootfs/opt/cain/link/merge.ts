@@ -8,11 +8,16 @@
 //     or it ran there (headChecks);
 //   - over SSH with the deploy key: the pull request's head is that commit, and main
 //     is an ancestor of it (so nothing on main is lost, and nothing is merged in);
-//   - when its review was of an earlier head (0.19.6): that this head only adds main to it (onlyMain);
+//   - when its review was of an earlier head (0.19.6): that this head only adds main to it, with the
+//     version step and CHANGELOG order that needs (onlyMain);
 //   - right before the push: nothing is stopped.
 // The push itself is a plain fast-forward, never forced: if main moved meanwhile, git
 // refuses it. A push that fails ambiguously (a timeout) is settled by reading main
 // again. Nothing here retries a push.
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 export const ACTIONS_APP = 15368;               // GitHub Actions, the source of the required checks
 export const CHECKS = ["pytest", "bun", "pr"] as const;
 // The Windows run of the PC worker's tests (tests.yml). No ruleset requires it (that takes
@@ -344,19 +349,31 @@ export async function inMain(d: MergeDeps, repo: string, head: string): Promise<
 // requests were at their last round, landing one left the others behind main, and the merge of
 // main each then needed made a head no round was left to review. A Ship card and a landing may
 // therefore take a head H whose review was of an earlier head R of the same pull request, only
-// when H differs from R by merges of main and nothing else:
-//   - R is on H's first-parent chain, and every commit from H back to R along it is a merge with
-//     exactly two parents, the second a commit on main (an ancestor of main's ref here);
-//   - each of those merges is the clean merge git makes of its parents (git merge-tree
-//     --write-tree gives exactly its tree, with no conflicts), so no conflict was resolved by hand
-//     and nothing was edited in the merge;
-//   - and H's tree is exactly the clean merge of R with the newest main it merged.
-// Nothing else (a commit that isn't such a merge, a merge of another branch, a hand-resolved
-// conflict, a tree that differs) passes: that head needs a review of its own, as before. Its
-// checks are judged on H itself, as for any head, and main must still be an ancestor of H.
-// null: it only adds main. Otherwise why not, in plain words; again: git itself failed, so
-// trying later may tell (the commits weren't all here, say).
+// when H differs from R by merges of main and the release bookkeeping they need, and nothing else:
+//   - R is on H's first-parent chain, every commit from H back to R along it is either a merge
+//     with exactly two parents, the second a commit on main (an ancestor of main's ref here), or a
+//     one-parent commit, and at least one is such a merge;
+//   - the release bookkeeping (releaseBook): for each App whose version R changed while the newest
+//     main H merged changed it too, its version stepped once more, exactly one step above that
+//     main's, the same kind of step R took (patch, minor or major), and its CHANGELOG with R's own
+//     section, word for word, on top of main's newer ones under the new version's heading. Only
+//     three files of each such App may carry it: the `version:` line of config.yaml, the
+//     io.hass.version label line of the Dockerfile, and CHANGELOG.md;
+//   - each merge is the merge git makes of its parents by itself (git merge-tree --write-tree)
+//     except in those files: a conflict anywhere else was resolved by hand, and a file anywhere
+//     else that differs from git's merge was edited. Each one-parent commit changes those files
+//     only, and at least one of them;
+//   - and H's tree is exactly the clean merge of R with the newest main it merged, those files
+//     resolved by the rule above: each of them byte for byte what releaseBook gives, and nothing
+//     else differs.
+// Nothing else (another file or line, a CHANGELOG whose text differs, a version that isn't one
+// step above main's, a merge of another branch, a hand-resolved conflict elsewhere) passes: that
+// head needs a review of its own, as before. Its checks are judged on H itself, as for any head,
+// and main must still be an ancestor of H.
+// ok: it only adds main and its bookkeeping. Otherwise why not, in plain words; again: git itself
+// failed, so trying later may tell (the commits weren't all here, say).
 export type OnlyMain = { ok: true } | { ok: false; why: string; again?: boolean };
+const NOT_MAIN = "it has a commit since the reviewed head that isn't a merge of main or its version step";
 export async function onlyMain(d: Pick<MergeDeps, "git">, reviewed: string, head: string, main: string): Promise<OnlyMain> {
   const not = (why: string): OnlyMain => ({ ok: false, why });
   const r = reviewed.toLowerCase(), h = head.toLowerCase();
@@ -369,41 +386,194 @@ export async function onlyMain(d: Pick<MergeDeps, "git">, reviewed: string, head
   if (list.code !== 0) return { ok: false, why: `git couldn't list the commits since the reviewed head (${first(list.err) || `git exit ${list.code}`})`, again: true };
   const chain = list.out.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => l.split(/\s+/));
   if (!chain.length) return not("the reviewed head isn't in this head's history");
+  // The chain's shape first: merges of main and one-parent commits, back to R.
   for (let i = 0; i < chain.length; i++) {
-    const [c, p1, p2, ...more] = chain[i];
+    const [, p1, p2, ...more] = chain[i];
     const down = i + 1 < chain.length ? chain[i + 1][0] : r;
-    if (!p2 || more.length) return not("it has a commit since the reviewed head that isn't a merge of main");
+    if (!p1 || more.length) return not(NOT_MAIN);
     if (p1 !== down) return not("the reviewed head isn't on its first-parent line");
-    if (!(await ancestor(d, p2, main))) return not("it merges in a commit that isn't on main");
-    const clean = await mergedTree(d, p1, p2);
-    if (clean === "conflict") return not("a merge of main in it had conflicts, resolved by hand");
-    if (clean === null) return { ok: false, why: "git couldn't redo a merge of main in it", again: true };
-    if (clean !== (await treeOf(d, c))) return not("a merge of main in it isn't the merge git makes by itself");
+    if (p2 && !(await ancestor(d, p2, main))) return not("it merges in a commit that isn't on main");
   }
-  // Everything since R that main doesn't have is that chain of merges, and nothing else.
+  const newest = chain.find((x) => x.length === 3)?.[2];
+  if (!newest) return not(NOT_MAIN);
+  // Everything since R that main doesn't have is that chain, and nothing else.
   const own = await d.git(["rev-list", h, `^${r}`, `^${main}`]);
   if (own.code !== 0) return { ok: false, why: `git couldn't list the commits since the reviewed head (${first(own.err) || `git exit ${own.code}`})`, again: true };
   const mine = new Set(chain.map((x) => x[0]));
-  if (own.out.split("\n").map((l) => l.trim()).filter(Boolean).some((c) => !mine.has(c)))
-    return not("it has a commit since the reviewed head that isn't a merge of main");
-  // And H's tree is the clean merge of R with the newest main it merged.
-  const whole = await mergedTree(d, r, chain[0][2]);
-  if (whole === "conflict") return not("merging main into the reviewed head has conflicts");
-  if (whole === null) return { ok: false, why: "git couldn't redo the merge of main into the reviewed head", again: true };
-  if (whole !== (await treeOf(d, h))) return not("its files aren't what merging main into the reviewed head gives");
+  if (own.out.split("\n").map((l) => l.trim()).filter(Boolean).some((c) => !mine.has(c))) return not(NOT_MAIN);
+  // The bookkeeping the newest main asks of R: the files it may touch, and what each must hold.
+  const book = await releaseBook(d, r, newest);
+  if (!book.ok) return book;
+  const outside = (paths: string[]) => paths.some((p) => !book.want.has(p));
+  for (const [c, p1, p2] of chain) {
+    if (p2) {
+      const m = await mergeTree(d, p1, p2);
+      if (!m) return { ok: false, why: "git couldn't redo a merge of main in it", again: true };
+      if (outside(m.conflicts)) return not("a merge of main in it had conflicts, resolved by hand");
+      const diff = await changed(d, m.tree, c);
+      if (!diff) return { ok: false, why: "git couldn't compare a merge of main in it", again: true };
+      if (outside(diff)) return not("a merge of main in it isn't the merge git makes by itself");
+    } else {
+      const diff = await changed(d, p1, c);
+      if (!diff) return { ok: false, why: "git couldn't compare a commit in it", again: true };
+      if (!diff.length || outside(diff)) return not(NOT_MAIN);
+    }
+  }
+  // And H's tree is the clean merge of R with the newest main it merged, its bookkeeping files as
+  // releaseBook says, byte for byte.
+  const whole = await mergeTree(d, r, newest);
+  if (!whole) return { ok: false, why: "git couldn't redo the merge of main into the reviewed head", again: true };
+  if (outside(whole.conflicts)) return not("merging main into the reviewed head has conflicts");
+  const diff = await changed(d, whole.tree, h);
+  if (!diff) return { ok: false, why: "git couldn't compare this head with the merge of main into the reviewed head", again: true };
+  if (outside(diff)) return not("its files aren't what merging main into the reviewed head gives");
+  for (const [path, want] of book.want) {
+    const [got, mode, was] = [await blobAt(d, h, path), await modeAt(d, h, path), await modeAt(d, r, path)];
+    if (got !== want.text || mode !== was) return not(want.why);
+  }
   return { ok: true };
 }
-// The tree git's own merge of two commits gives: its sha, "conflict", or null (git failed).
-async function mergedTree(d: Pick<MergeDeps, "git">, a: string, b: string): Promise<string | "conflict" | null> {
-  const m = await d.git(["merge-tree", "--write-tree", "--no-messages", a, b]);
-  const t = m.out.split("\n")[0]?.trim() ?? "";
-  if (m.code === 1 && SHA.test(t)) return "conflict";
-  if (m.code !== 0 || !SHA.test(t)) return null;
-  return t;
+
+// The release bookkeeping a head that catches up with main carries (Cain 0.19.6): for each App
+// (a top-level folder with a config.yaml) whose version R changed from the main it came from (the
+// merge base of R and M) while M changed it too, exactly what three of its files must hold.
+//   - <app>/config.yaml and <app>/Dockerfile: the three-way merge of the base's, R's and M's
+//     with their one version line (`version:`; the io.hass.version label) set aside, clean, then
+//     that line carrying the new version: M's version stepped once, as R stepped from the base's.
+//     A Dockerfile without that label line on all three sides isn't bookkeeping: it must merge
+//     cleanly as any file.
+//   - <app>/CHANGELOG.md: R's must be the base's with one section added on top of the base's first,
+//     headed with R's version; the new one is M's with that section, word for word, on top of M's
+//     first, its heading line the new version's.
+// want maps each path to the exact text H must have there, and what to say when it doesn't.
+type Book = { ok: true; want: Map<string, { text: string; why: string }> } | { ok: false; why: string; again?: boolean };
+async function releaseBook(d: Pick<MergeDeps, "git">, r: string, m: string): Promise<Book> {
+  const not = (why: string): Book => ({ ok: false, why });
+  const want = new Map<string, { text: string; why: string }>();
+  const mb = await d.git(["merge-base", r, m]);
+  const base = mb.out.trim();
+  if (mb.code !== 0 || !SHA.test(base)) return { ok: false, why: "git couldn't find where the reviewed head left main", again: true };
+  const tree = await d.git(["ls-tree", "-r", "-z", "--name-only", r]);
+  if (tree.code !== 0) return { ok: false, why: "git couldn't read the reviewed head's files", again: true };
+  const apps = tree.out.split("\0").filter((p) => /^[^/]+\/config\.yaml$/.test(p)).map((p) => p.slice(0, -"/config.yaml".length));
+  for (const app of apps) {
+    const cfg = `${app}/config.yaml`;
+    const texts = [await blobAt(d, base, cfg), await blobAt(d, r, cfg), await blobAt(d, m, cfg)];
+    if (texts.some((t) => t === null)) continue;          // an App new on one side: nothing to step
+    const [vb, vr, vm] = texts.map((t) => versionLine(t!, "config.yaml")?.version ?? null);
+    if (!vb || !vr || !vm || vr === vb || vm === vb) continue;   // R didn't step it, or main didn't: plain merge
+    const kind = stepOf(vb, vr);
+    if (kind === null) return not(`${app}'s version on the reviewed head isn't one step above the main it came from`);
+    const next = stepUp(vm, kind);
+    const stepped = `${app}'s version isn't ${next}, one step above main's ${vm} as the reviewed head stepped, on its version line alone`;
+    const c = await bumped(d, texts as string[], "config.yaml", next);
+    if (c === null) return { ok: false, why: "git couldn't redo the merge of a version line", again: true };
+    if (c === false) return not(`${cfg} can't take in main by its version line alone`);
+    want.set(cfg, { text: c, why: stepped });
+    const dock = `${app}/Dockerfile`;
+    const files = [await blobAt(d, base, dock), await blobAt(d, r, dock), await blobAt(d, m, dock)];
+    if (files.every((t) => t !== null && versionLine(t, "Dockerfile"))) {
+      const f = await bumped(d, files as string[], "Dockerfile", next);
+      if (f === null) return { ok: false, why: "git couldn't redo the merge of a version line", again: true };
+      if (f === false) return not(`${dock} can't take in main by its version label alone`);
+      want.set(dock, { text: f, why: stepped });
+    }
+    const log = `${app}/CHANGELOG.md`;
+    const [lb, lr, lm] = [await blobAt(d, base, log), await blobAt(d, r, log), await blobAt(d, m, log)];
+    const own = lb !== null && lr !== null ? ownSection(lb, lr, vr) : null;
+    if (own === null || lm === null) return not(`${log} on the reviewed head isn't main's with one section of its own on top`);
+    const top = sections(lm);
+    want.set(log, { text: top.head + `## ${next}${own.eol}` + own.body + top.rest,
+      why: `${log} isn't the reviewed head's own section, word for word, on top of main's, headed ${next}` });
+  }
+  return { ok: true, want };
 }
-async function treeOf(d: Pick<MergeDeps, "git">, c: string): Promise<string> {
-  const r = await d.git(["rev-parse", "--verify", "--quiet", `${c}^{tree}`]);
-  return r.code === 0 ? r.out.trim() : "";
+
+// One version line of an App's file: its index among the file's lines, the version, and the line
+// with the version taken out. Exactly one such line, or null.
+const VERSION_LINES = {
+  "config.yaml": /^(version:[ \t]*["']?)(\d+\.\d+\.\d+)(["']?[ \t]*\r?)$/,
+  "Dockerfile": /^([ \t]*io\.hass\.version=")(\d+\.\d+\.\d+)(".*)$/,
+} as const;
+const HOLE = "@@only-main version line@@";
+function versionLine(text: string, kind: keyof typeof VERSION_LINES): { version: string; holed: string } | null {
+  const lines = text.split("\n");
+  const at = lines.map((l, i) => (VERSION_LINES[kind].test(l) ? i : -1)).filter((i) => i >= 0);
+  if (at.length !== 1) return null;
+  const mm = VERSION_LINES[kind].exec(lines[at[0]])!;
+  lines[at[0]] = mm[1] + HOLE + mm[3];
+  return { version: mm[2], holed: lines.join("\n") };
+}
+// The three-way merge (base, R, M) of a file with its version line set aside, that line then given
+// the new version: the text, false when it doesn't merge cleanly or has no single version line,
+// null when git failed.
+async function bumped(d: Pick<MergeDeps, "git">, [b, r, m]: string[], kind: keyof typeof VERSION_LINES, next: string): Promise<string | false | null> {
+  const holed = [b, r, m].map((t) => versionLine(t, kind)?.holed ?? null);
+  if (holed.some((t) => t === null)) return false;
+  const dir = mkdtempSync(join(tmpdir(), "only-main-"));
+  try {
+    const [pb, pr, pm] = ["base", "ours", "theirs"].map((n) => join(dir, n));
+    writeFileSync(pb, holed[0]!); writeFileSync(pr, holed[1]!); writeFileSync(pm, holed[2]!);
+    const g = await d.git(["merge-file", "-p", "-q", pr, pb, pm]);
+    if (g.code > 0 && g.code < 128) return false;
+    if (g.code !== 0) return null;
+    if (g.out.split(HOLE).length !== 2) return false;
+    return g.out.replace(HOLE, next);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+// A CHANGELOG cut at its first "## " heading: what comes before it, and the rest from it on.
+function sections(text: string): { head: string; rest: string } {
+  const at = text.startsWith("## ") ? 0 : text.indexOf("\n## ") + 1;
+  return at > 0 || text.startsWith("## ") ? { head: text.slice(0, at), rest: text.slice(at) } : { head: text, rest: "" };
+}
+// R's own CHANGELOG section: R's must be the base's with exactly one section put before the
+// base's first, headed "## <R's version>". Its body (everything after its heading line, through
+// the line before the base's first heading) and the heading's line end; null otherwise.
+function ownSection(base: string, r: string, version: string): { body: string; eol: string } | null {
+  const b = sections(base), x = sections(r);
+  if (x.head !== b.head || !x.rest.startsWith("## ")) return null;
+  const nl = x.rest.indexOf("\n");
+  if (nl < 0) return null;
+  const heading = x.rest.slice(0, nl);
+  const eol = heading.endsWith("\r") ? "\r\n" : "\n";
+  if (heading.slice(3).trim() !== version) return null;
+  const after = x.rest.slice(nl + 1);
+  const next = after.startsWith("## ") ? 0 : after.indexOf("\n## ") + 1;
+  const body = next > 0 || after.startsWith("## ") ? after.slice(0, next) : after;
+  if (body + b.rest !== after) return null;     // below its own section, R's is the base's, untouched
+  return { body, eol };
+}
+// Version steps, as the pr check counts them (.github/scripts/check_pr.py next_steps).
+type Kind = "major" | "minor" | "patch";
+function stepOf(from: string, to: string): Kind | null {
+  for (const k of ["patch", "minor", "major"] as Kind[]) if (stepUp(from, k) === to) return k;
+  return null;
+}
+function stepUp(v: string, k: Kind): string {
+  const [a, b, c] = v.split(".").map(Number);
+  return k === "major" ? `${a + 1}.0.0` : k === "minor" ? `${a}.${b + 1}.0` : `${a}.${b}.${c + 1}`;
+}
+
+// git's own merge of two commits: its tree's sha and the files it left in conflict, or null (git failed).
+async function mergeTree(d: Pick<MergeDeps, "git">, a: string, b: string): Promise<{ tree: string; conflicts: string[] } | null> {
+  const m = await d.git(["merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", a, b]);
+  const [t, ...files] = m.out.split("\0").filter(Boolean);
+  if ((m.code !== 0 && m.code !== 1) || !SHA.test(t ?? "")) return null;
+  return { tree: t, conflicts: m.code === 1 ? [...new Set(files)] : [] };
+}
+// The paths that differ between two trees (or commits), or null (git failed).
+async function changed(d: Pick<MergeDeps, "git">, a: string, b: string): Promise<string[] | null> {
+  const r = await d.git(["diff-tree", "-r", "-z", "--no-renames", "--name-only", a, b]);
+  return r.code === 0 ? r.out.split("\0").filter(Boolean) : null;
+}
+// A file's text at a commit, or null when it has none there.
+async function blobAt(d: Pick<MergeDeps, "git">, c: string, path: string): Promise<string | null> {
+  const r = await d.git(["cat-file", "blob", `${c}:${path}`]);
+  return r.code === 0 ? r.out : null;
+}
+async function modeAt(d: Pick<MergeDeps, "git">, c: string, path: string): Promise<string | null> {
+  const r = await d.git(["ls-tree", "-z", c, "--", path]);
+  return r.code === 0 ? r.out.split(" ")[0] || null : null;
 }
 
 // The Ship card's reading of it (Cain 0.19.6): the pull request's head and main fetched over SSH

@@ -187,11 +187,15 @@ show item codes.
 A change that only takes in main (Cain 0.19.6). When another change lands first, a finished change
 falls behind main and needs main merged into it, which makes a new version of it. Its outside review,
 of the version before, still counts for its Ship card only when the new version adds main and nothing
-else: every new commit is a merge of main, each the merge git makes by itself with no conflict
-resolved by hand. The App checks that with git, on the card and again when your tap lands it, and the
-card then says in one line that the review was of an earlier version and this one only adds main.
-Anything more (a new commit, a conflict fixed by hand, another branch merged in) needs a review of its
-own, as before. Its checks must still pass on the new version itself.
+else: every new commit is a merge of main, each the merge git makes by itself. The only edits allowed
+besides merging main are a version step and the CHANGELOG reordering: when the change that landed first
+was to the same App, the version goes one step above main's (the same kind of step as before), and the
+change's own CHANGELOG section, word for word, moves on top of main's new one under that version. The
+Build that catches a change up does exactly that and nothing more. The App checks it with git, on the
+card and again when your tap lands it, and the card then says in one line that the review was of an
+earlier version and this one only adds main. Anything more (another edit, CHANGELOG text that differs,
+a version that isn't one step above main's, another branch merged in) needs a review of its own, as
+before. Its checks must still pass on the new version itself.
 
 Both keys are kept by the App and left out of Home Assistant's backups. Cain's tools
 are barred from them, and once his session runs as its own user (the next step) he
