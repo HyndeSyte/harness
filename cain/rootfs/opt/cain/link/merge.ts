@@ -12,9 +12,10 @@
 //     version step and CHANGELOG order that needs (onlyMain);
 //   - right before the push: nothing is stopped.
 // The push itself is a plain fast-forward, never forced: if main moved meanwhile, git
-// refuses it. A push that fails ambiguously (a timeout) is settled by reading main
+// refuses it (on a review of an earlier head, its lease names the main it judged, so it goes
+// only from that one). A push that fails ambiguously (a timeout) is settled by reading main
 // again. Nothing here retries a push.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -30,7 +31,7 @@ const TESTS_YML = ".github/workflows/tests.yml";
 export interface Git { code: number; out: string; err: string }
 export interface MergeDeps {
   api: (path: string) => Promise<{ status: number; body: any; headers?: Record<string, string> }>;     // GET https://api.github.com<path> (headers lower-cased, where read)
-  git: (args: string[], o?: { ssh?: boolean; timeoutMs?: number }) => Promise<Git>;
+  git: (args: string[], o?: { ssh?: boolean; timeoutMs?: number; env?: Record<string, string> }) => Promise<Git>;   // env: added to its own (onlyMain's PINNED_ENV)
   stopped: () => boolean;
   remote?: (repo: string) => string;   // where git fetches and pushes; GitHub over SSH unless a test says
 }
@@ -349,186 +350,336 @@ export async function inMain(d: MergeDeps, repo: string, head: string): Promise<
 // requests were at their last round, landing one left the others behind main, and the merge of
 // main each then needed made a head no round was left to review. A Ship card and a landing may
 // therefore take a head H whose review was of an earlier head R of the same pull request, only
-// when H differs from R by merges of main and the release bookkeeping they need, and nothing else:
-//   - R is on H's first-parent chain, every commit from H back to R along it is either a merge
-//     with exactly two parents, the second a commit on main (an ancestor of main's ref here), or a
-//     one-parent commit, and at least one is such a merge;
-//   - the release bookkeeping (releaseBook): for each App whose version R changed while the newest
-//     main H merged changed it too, its version stepped once more, exactly one step above that
-//     main's, the same kind of step R took (patch, minor or major), and its CHANGELOG with R's own
-//     section, word for word, on top of main's newer ones under the new version's heading. Only
-//     three files of each such App may carry it: the `version:` line of config.yaml, the
-//     io.hass.version label line of the Dockerfile, and CHANGELOG.md;
-//   - each merge is the merge git makes of its parents by itself (git merge-tree --write-tree)
-//     except in those files: a conflict anywhere else was resolved by hand, and a file anywhere
-//     else that differs from git's merge was edited. Each one-parent commit changes those files
-//     only, and at least one of them;
-//   - and H's tree is exactly the clean merge of R with the newest main it merged, those files
-//     resolved by the rule above: each of them byte for byte what releaseBook gives, and nothing
-//     else differs.
+// when H differs from R by merges of main and the release bookkeeping they need, and nothing else.
+// Its first outside review (round 1) made each of these exact:
+//   - the copy first: it isn't shallow, it has no info/attributes of its own, and R, H and main
+//     are all commits in it (cat-file -e); R is an ancestor of H;
+//   - the walk: R is on H's first-parent chain within WALK_MAX commits; each commit from H back to
+//     R along it has one parent or two, at least one has two, and each merge's second parent is a
+//     commit of main (an ancestor of the main read here) that the newest main merged also has;
+//   - one merge base: every three-way merge (each one on the chain, and R with the newest main N)
+//     and the test of which versions R changed use the one base merge-base --all gives; two or
+//     more (a criss-cross) refuses;
+//   - the exempt paths, from the base B of R and N, R and N alone (never from H): for each App
+//     folder at the repo root whose config.yaml version both R and N changed from B, exactly its
+//     config.yaml, Dockerfile and CHANGELOG.md, case and all. Nothing else is exempt;
+//   - conflicts: every path git's merge-tree leaves in conflict (its staged entries and each
+//     CONFLICT message's paths: contents, rename/delete, modify/delete, mode, binary, file and
+//     directory) outside the exempt paths refuses, on every merge of the chain and on R with N;
+//   - entries: every path but the exempt ones has, in each merge on the chain, exactly the tree
+//     entry (mode, type, object) of git's own merge of its parents; in each one-parent commit,
+//     exactly its parent's (and the commit changes an exempt path); in H, exactly that of git's
+//     merge of R with N. Each exempt path, in every commit of the chain, is a regular 100644 file;
+//     in H it holds exactly the bytes releaseBook computes. A mode flip, a symlink, a gitlink, a
+//     rename to or from an exempt path, or git's own conflict markers left in one, refuses;
+//   - git can't be steered: each merge-tree, merge-file, ls-tree, hash-object and the rest runs
+//     with attributes from the empty tree (--attr-source and GIT_ATTR_SOURCE, no system file, no
+//     core.attributesFile) and config pinned (no system or global config, merge.renames,
+//     merge.directoryRenames, merge.renormalize=false, merge.conflictStyle, core.autocrlf), the
+//     same invocation on the card and at the landing (PINNED);
+//   - fail closed: every git call's exit code and the shape of its output are checked. Anything
+//     unexpected is an error, and only an explicit "yes" lets the review stand.
 // Nothing else (another file or line, a CHANGELOG whose text differs, a version that isn't one
 // step above main's, a merge of another branch, a hand-resolved conflict elsewhere) passes: that
 // head needs a review of its own, as before. Its checks are judged on H itself, as for any head,
 // and main must still be an ancestor of H.
-// ok: it only adds main and its bookkeeping. Otherwise why not, in plain words; again: git itself
-// failed, so trying later may tell (the commits weren't all here, say).
-export type OnlyMain = { ok: true } | { ok: false; why: string; again?: boolean };
+// "yes": it only adds main and its bookkeeping. "no": it doesn't, why in plain words. "error": git
+// failed or answered in a shape it never should, so it can't be told (trying later may: the
+// commits weren't all here, say). Only "yes" counts.
+export type OnlyMain = { result: "yes" } | { result: "no"; why: string } | { result: "error"; why: string };
+export const WALK_MAX = 50;
 const NOT_MAIN = "it has a commit since the reviewed head that isn't a merge of main or its version step";
-export async function onlyMain(d: Pick<MergeDeps, "git">, reviewed: string, head: string, main: string): Promise<OnlyMain> {
-  const not = (why: string): OnlyMain => ({ ok: false, why });
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+// Every git call onlyMain makes: attributes from the empty tree and config pinned, whatever the copy says.
+export const PINNED_ENV: Record<string, string> = { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ATTR_NOSYSTEM: "1",
+  GIT_ATTR_SOURCE: EMPTY_TREE };
+export const PINNED = [`--attr-source=${EMPTY_TREE}`, "-c", "core.attributesFile=/dev/null", "-c", "merge.renames=true",
+  "-c", "merge.directoryRenames=conflict", "-c", "merge.renormalize=false", "-c", "merge.conflictStyle=merge",
+  "-c", "diff.renames=false", "-c", "core.autocrlf=false", "-c", "core.ignoreCase=false", "-c", "core.precomposeUnicode=false",
+  "-c", "core.quotePath=false"];
+class Verdict extends Error { constructor(readonly kind: "no" | "error", why: string) { super(why); } }
+const refuse = (why: string): never => { throw new Verdict("no", why); };
+const broke = (why: string): never => { throw new Verdict("error", why); };
+type G = Pick<MergeDeps, "git">;
+async function pinned(d: G, args: string[]): Promise<Git> {
+  return d.git([...PINNED, ...args], { env: PINNED_ENV, timeoutMs: 60_000 });
+}
+// A pinned git call that must exit 0 (or one of codes), or it's an error.
+async function must(d: G, args: string[], what: string, codes = [0]): Promise<Git> {
+  const r = await pinned(d, args);
+  if (!codes.includes(r.code)) broke(`git couldn't ${what} (${first(r.err) || `git exit ${r.code}`})`);
+  return r;
+}
+
+export async function onlyMain(d: G, reviewed: string, head: string, main: string): Promise<OnlyMain> {
+  try { await judgeOnlyMain(d, reviewed, head, main); return { result: "yes" }; }
+  catch (e) {
+    if (e instanceof Verdict) return e.kind === "no" ? { result: "no", why: e.message } : { result: "error", why: e.message };
+    return { result: "error", why: `the link hit an error (${String(e).slice(0, 80)})` };
+  }
+}
+
+async function judgeOnlyMain(d: G, reviewed: string, head: string, mainRef: string): Promise<void> {
   const r = reviewed.toLowerCase(), h = head.toLowerCase();
-  if (!SHA.test(r) || !SHA.test(h)) return not("the reviewed head or this head isn't a full commit sha");
-  if (r === h) return { ok: true };
-  if ((await sha(d, r)) !== r) return not("the reviewed head isn't in this head's history");
-  if ((await sha(d, h)) !== h) return { ok: false, why: "the link doesn't have this head's commits", again: true };
-  if (!(await ancestor(d, r, h))) return not("the reviewed head isn't in this head's history");
-  const list = await d.git(["rev-list", "--first-parent", "--parents", `${r}..${h}`]);
-  if (list.code !== 0) return { ok: false, why: `git couldn't list the commits since the reviewed head (${first(list.err) || `git exit ${list.code}`})`, again: true };
-  const chain = list.out.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => l.split(/\s+/));
-  if (!chain.length) return not("the reviewed head isn't in this head's history");
-  // The chain's shape first: merges of main and one-parent commits, back to R.
+  if (!SHA.test(r) || !SHA.test(h)) refuse("the reviewed head or this head isn't a full commit sha");
+  // The copy: whole, with no attributes of its own.
+  const shallow = (await must(d, ["rev-parse", "--is-shallow-repository"], "tell whether its copy is whole")).out.trim();
+  if (shallow === "true") broke("the link's copy of the repository is shallow");
+  if (shallow !== "false") broke("git couldn't tell whether its copy is whole");
+  const gitDir = (await must(d, ["rev-parse", "--absolute-git-dir"], "find its copy")).out.trim();
+  if (!gitDir.startsWith("/") || gitDir.includes("\n")) broke("git couldn't find its copy");
+  if (existsSync(join(gitDir, "info", "attributes"))) broke("the link's copy has an attributes file of its own (info/attributes)");
+  // main, read once: everything below is judged against this one commit.
+  const mr = await must(d, ["rev-parse", "--verify", "--quiet", `${mainRef}^{commit}`], "read main", [0, 1]);
+  const m = mr.out.trim();
+  if (mr.code !== 0 || !SHA.test(m)) broke("the link doesn't have main");
+  for (const [c, what] of [[r, "the reviewed head"], [h, "this head"], [m, "main"]] as const)
+    if ((await pinned(d, ["cat-file", "-e", `${c}^{commit}`])).code !== 0) broke(`the link doesn't have ${what}'s commit`);
+  if (r === h) return;
+  if (!(await isAncestor(d, r, h))) refuse("the reviewed head isn't in this head's history");
+
+  // The walk: H's first-parent chain back to R, at most WALK_MAX commits.
+  const w = await must(d, ["rev-list", "--first-parent", "--parents", `--max-count=${WALK_MAX + 1}`, h], "list this head's commits");
+  const lines = w.out.split("\n").filter(Boolean).map((l) => l.split(" "));
+  if (!lines.length || lines[0][0] !== h || lines.some((l) => l.some((x) => !SHA.test(x))))
+    broke("git listed this head's commits in a shape it never should");
+  const at = lines.findIndex((l) => l[0] === r);
+  if (at < 0) refuse(`the reviewed head isn't on this head's first-parent line within ${WALK_MAX} commits`);
+  const chain = lines.slice(0, at);
   for (let i = 0; i < chain.length; i++) {
     const [, p1, p2, ...more] = chain[i];
-    const down = i + 1 < chain.length ? chain[i + 1][0] : r;
-    if (!p1 || more.length) return not(NOT_MAIN);
-    if (p1 !== down) return not("the reviewed head isn't on its first-parent line");
-    if (p2 && !(await ancestor(d, p2, main))) return not("it merges in a commit that isn't on main");
+    if (!p1 || more.length) refuse(NOT_MAIN);                       // a root commit, or a merge of more than two
+    if (p1 !== lines[i + 1][0]) broke("git listed this head's commits in a shape it never should");
+    void p2;
   }
-  const newest = chain.find((x) => x.length === 3)?.[2];
-  if (!newest) return not(NOT_MAIN);
+  const merges = chain.filter((x) => x.length === 3);
+  if (!merges.length) refuse(NOT_MAIN);
+  const newest = merges[0][2];
+  for (const [, , p2] of merges) {
+    if (!(await isAncestor(d, p2, m))) refuse("it merges in a commit that isn't on main");
+    if (!(await isAncestor(d, p2, newest))) refuse("it merges in a main newer than the newest it merged");
+  }
   // Everything since R that main doesn't have is that chain, and nothing else.
-  const own = await d.git(["rev-list", h, `^${r}`, `^${main}`]);
-  if (own.code !== 0) return { ok: false, why: `git couldn't list the commits since the reviewed head (${first(own.err) || `git exit ${own.code}`})`, again: true };
+  const own = await must(d, ["rev-list", h, `^${r}`, `^${m}`], "list the commits since the reviewed head");
   const mine = new Set(chain.map((x) => x[0]));
-  if (own.out.split("\n").map((l) => l.trim()).filter(Boolean).some((c) => !mine.has(c))) return not(NOT_MAIN);
-  // The bookkeeping the newest main asks of R: the files it may touch, and what each must hold.
-  const book = await releaseBook(d, r, newest);
-  if (!book.ok) return book;
-  const outside = (paths: string[]) => paths.some((p) => !book.want.has(p));
+  const ownList = own.out.split("\n").map((l) => l.trim()).filter(Boolean);
+  if (!ownList.length || ownList.some((c) => !SHA.test(c))) broke("git listed the commits since the reviewed head in a shape it never should");
+  if (ownList.some((c) => !mine.has(c))) refuse(NOT_MAIN);
+
+  // The bookkeeping the newest main asks of R: the exempt paths, and what H must hold at each.
+  const base = await oneBase(d, r, newest);
+  const book = await releaseBook(d, base, r, newest);
+  const plainAt = (e: Map<string, string>) => {
+    for (const p of book.exempt) if (!e.get(p)?.startsWith("100644 blob ")) refuse(`${p} isn't a plain file in it`);
+  };
   for (const [c, p1, p2] of chain) {
+    const got = await entries(d, c);
+    plainAt(got);
     if (p2) {
-      const m = await mergeTree(d, p1, p2);
-      if (!m) return { ok: false, why: "git couldn't redo a merge of main in it", again: true };
-      if (outside(m.conflicts)) return not("a merge of main in it had conflicts, resolved by hand");
-      const diff = await changed(d, m.tree, c);
-      if (!diff) return { ok: false, why: "git couldn't compare a merge of main in it", again: true };
-      if (outside(diff)) return not("a merge of main in it isn't the merge git makes by itself");
+      const mt = await mergeTree(d, await oneBase(d, p1, p2), p1, p2);
+      if ([...mt.conflicted].some((p) => !book.exempt.has(p))) refuse("a merge of main in it had conflicts, resolved by hand");
+      sameOutside(await entries(d, mt.tree), got, book.exempt, "a merge of main in it isn't the merge git makes by itself");
     } else {
-      const diff = await changed(d, p1, c);
-      if (!diff) return { ok: false, why: "git couldn't compare a commit in it", again: true };
-      if (!diff.length || outside(diff)) return not(NOT_MAIN);
+      const before = await entries(d, p1);
+      sameOutside(before, got, book.exempt, NOT_MAIN);
+      if (![...book.exempt].some((p) => before.get(p) !== got.get(p))) refuse(NOT_MAIN);
     }
   }
-  // And H's tree is the clean merge of R with the newest main it merged, its bookkeeping files as
-  // releaseBook says, byte for byte.
-  const whole = await mergeTree(d, r, newest);
-  if (!whole) return { ok: false, why: "git couldn't redo the merge of main into the reviewed head", again: true };
-  if (outside(whole.conflicts)) return not("merging main into the reviewed head has conflicts");
-  const diff = await changed(d, whole.tree, h);
-  if (!diff) return { ok: false, why: "git couldn't compare this head with the merge of main into the reviewed head", again: true };
-  if (outside(diff)) return not("its files aren't what merging main into the reviewed head gives");
-  for (const [path, want] of book.want) {
-    const [got, mode, was] = [await blobAt(d, h, path), await modeAt(d, h, path), await modeAt(d, r, path)];
-    if (got !== want.text || mode !== was) return not(want.why);
-  }
-  return { ok: true };
+  // And H is the clean merge of R with the newest main it merged, its exempt paths byte for byte
+  // what releaseBook gives.
+  const whole = await mergeTree(d, base, r, newest);
+  if ([...whole.conflicted].some((p) => !book.exempt.has(p))) refuse("merging main into the reviewed head has conflicts");
+  const final = await entries(d, h);
+  sameOutside(await entries(d, whole.tree), final, book.exempt, "its files aren't what merging main into the reviewed head gives");
+  for (const [p, want] of book.want) if (final.get(p) !== `100644 blob ${want.oid}`) refuse(want.why);
 }
 
-// The release bookkeeping a head that catches up with main carries (Cain 0.19.6): for each App
-// (a top-level folder with a config.yaml) whose version R changed from the main it came from (the
-// merge base of R and M) while M changed it too, exactly what three of its files must hold.
-//   - <app>/config.yaml and <app>/Dockerfile: the three-way merge of the base's, R's and M's
-//     with their one version line (`version:`; the io.hass.version label) set aside, clean, then
-//     that line carrying the new version: M's version stepped once, as R stepped from the base's.
-//     A Dockerfile without that label line on all three sides isn't bookkeeping: it must merge
-//     cleanly as any file.
-//   - <app>/CHANGELOG.md: R's must be the base's with one section added on top of the base's first,
-//     headed with R's version; the new one is M's with that section, word for word, on top of M's
-//     first, its heading line the new version's.
-// want maps each path to the exact text H must have there, and what to say when it doesn't.
-type Book = { ok: true; want: Map<string, { text: string; why: string }> } | { ok: false; why: string; again?: boolean };
-async function releaseBook(d: Pick<MergeDeps, "git">, r: string, m: string): Promise<Book> {
-  const not = (why: string): Book => ({ ok: false, why });
-  const want = new Map<string, { text: string; why: string }>();
-  const mb = await d.git(["merge-base", r, m]);
-  const base = mb.out.trim();
-  if (mb.code !== 0 || !SHA.test(base)) return { ok: false, why: "git couldn't find where the reviewed head left main", again: true };
-  const tree = await d.git(["ls-tree", "-r", "-z", "--name-only", r]);
-  if (tree.code !== 0) return { ok: false, why: "git couldn't read the reviewed head's files", again: true };
-  const apps = tree.out.split("\0").filter((p) => /^[^/]+\/config\.yaml$/.test(p)).map((p) => p.slice(0, -"/config.yaml".length));
-  for (const app of apps) {
-    const cfg = `${app}/config.yaml`;
-    const texts = [await blobAt(d, base, cfg), await blobAt(d, r, cfg), await blobAt(d, m, cfg)];
-    if (texts.some((t) => t === null)) continue;          // an App new on one side: nothing to step
-    const [vb, vr, vm] = texts.map((t) => versionLine(t!, "config.yaml")?.version ?? null);
-    if (!vb || !vr || !vm || vr === vb || vm === vb) continue;   // R didn't step it, or main didn't: plain merge
-    const kind = stepOf(vb, vr);
-    if (kind === null) return not(`${app}'s version on the reviewed head isn't one step above the main it came from`);
-    const next = stepUp(vm, kind);
-    const stepped = `${app}'s version isn't ${next}, one step above main's ${vm} as the reviewed head stepped, on its version line alone`;
-    const c = await bumped(d, texts as string[], "config.yaml", next);
-    if (c === null) return { ok: false, why: "git couldn't redo the merge of a version line", again: true };
-    if (c === false) return not(`${cfg} can't take in main by its version line alone`);
-    want.set(cfg, { text: c, why: stepped });
-    const dock = `${app}/Dockerfile`;
-    const files = [await blobAt(d, base, dock), await blobAt(d, r, dock), await blobAt(d, m, dock)];
-    if (files.every((t) => t !== null && versionLine(t, "Dockerfile"))) {
-      const f = await bumped(d, files as string[], "Dockerfile", next);
-      if (f === null) return { ok: false, why: "git couldn't redo the merge of a version line", again: true };
-      if (f === false) return not(`${dock} can't take in main by its version label alone`);
-      want.set(dock, { text: f, why: stepped });
+async function isAncestor(d: G, a: string, b: string): Promise<boolean> {
+  const r = await must(d, ["merge-base", "--is-ancestor", a, b], "tell which commit comes first", [0, 1]);
+  return r.code === 0;
+}
+// The one merge base of two commits; none, or more than one (a criss-cross), refuses.
+async function oneBase(d: G, a: string, b: string): Promise<string> {
+  const r = await must(d, ["merge-base", "--all", a, b], "find a merge base", [0, 1]);
+  const bases = r.out.split("\n").map((l) => l.trim()).filter(Boolean);
+  if (r.code === 1 && !bases.length) refuse("a merge in it has no common base");
+  if (r.code !== 0 || !bases.length || bases.some((x) => !SHA.test(x))) broke("git found a merge base in a shape it never should");
+  if (bases.length > 1) refuse("a merge in it has more than one merge base (a criss-cross)");
+  return bases[0];
+}
+// git's own merge of a and b on base: its tree, and every path it left in conflict (staged
+// entries and the paths of each CONFLICT message). Exit 0 clean, 1 conflicts, anything else an error.
+async function mergeTree(d: G, base: string, a: string, b: string): Promise<{ tree: string; conflicted: Set<string> }> {
+  const m = await must(d, ["merge-tree", "--write-tree", "-z", `--merge-base=${base}`, a, b], "redo a merge of main", [0, 1]);
+  const bad = () => broke("git redid a merge in a shape it never should");
+  const tok = m.out.split("\0");
+  if (tok.length < 2 || tok[tok.length - 1] !== "") bad();
+  tok.pop();
+  const tree = tok[0];
+  if (!SHA.test(tree)) bad();
+  const conflicted = new Set<string>();
+  let i = 1;
+  for (; i < tok.length && tok[i] !== ""; i++) {
+    const e = /^\d{6} [0-9a-f]{40} [123]\t(.+)$/s.exec(tok[i]);
+    if (!e) bad();
+    conflicted.add(e![1]);
+  }
+  if (i < tok.length) {
+    i++;                                                               // the blank before the messages
+    while (i < tok.length) {
+      if (!/^\d+$/.test(tok[i])) bad();
+      const n = Number(tok[i]);
+      if (n < 1 || i + n + 2 >= tok.length) bad();
+      if (tok[i + n + 1].startsWith("CONFLICT")) for (const p of tok.slice(i + 1, i + n + 1)) conflicted.add(p);
+      i += n + 3;
     }
-    const log = `${app}/CHANGELOG.md`;
-    const [lb, lr, lm] = [await blobAt(d, base, log), await blobAt(d, r, log), await blobAt(d, m, log)];
-    const own = lb !== null && lr !== null ? ownSection(lb, lr, vr) : null;
-    if (own === null || lm === null) return not(`${log} on the reviewed head isn't main's with one section of its own on top`);
-    const top = sections(lm);
-    want.set(log, { text: top.head + `## ${next}${own.eol}` + own.body + top.rest,
-      why: `${log} isn't the reviewed head's own section, word for word, on top of main's, headed ${next}` });
   }
-  return { ok: true, want };
+  if (m.code === 0 && conflicted.size) bad();
+  if (m.code === 1 && !conflicted.size) bad();
+  return { tree, conflicted };
 }
-
-// One version line of an App's file: its index among the file's lines, the version, and the line
-// with the version taken out. Exactly one such line, or null.
-const VERSION_LINES = {
-  "config.yaml": /^(version:[ \t]*["']?)(\d+\.\d+\.\d+)(["']?[ \t]*\r?)$/,
-  "Dockerfile": /^([ \t]*io\.hass\.version=")(\d+\.\d+\.\d+)(".*)$/,
-} as const;
-const HOLE = "@@only-main version line@@";
-function versionLine(text: string, kind: keyof typeof VERSION_LINES): { version: string; holed: string } | null {
-  const lines = text.split("\n");
-  const at = lines.map((l, i) => (VERSION_LINES[kind].test(l) ? i : -1)).filter((i) => i >= 0);
-  if (at.length !== 1) return null;
-  const mm = VERSION_LINES[kind].exec(lines[at[0]])!;
-  lines[at[0]] = mm[1] + HOLE + mm[3];
-  return { version: mm[2], holed: lines.join("\n") };
+// Every tree entry of a commit or tree, by path: "mode type object".
+async function entries(d: G, treeish: string): Promise<Map<string, string>> {
+  const r = await must(d, ["ls-tree", "-r", "-z", "--full-tree", treeish], "read a tree");
+  const out = new Map<string, string>();
+  for (const rec of r.out.split("\0").filter(Boolean)) {
+    const e = /^(\d{6}) (blob|commit) ([0-9a-f]{40})\t(.+)$/s.exec(rec);
+    if (!e || out.has(e[4])) broke("git read a tree in a shape it never should");
+    out.set(e![4], `${e![1]} ${e![2]} ${e![3]}`);
+  }
+  if (!out.size) broke("git read a tree with nothing in it");
+  return out;
 }
-// The three-way merge (base, R, M) of a file with its version line set aside, that line then given
-// the new version: the text, false when it doesn't merge cleanly or has no single version line,
-// null when git failed.
-async function bumped(d: Pick<MergeDeps, "git">, [b, r, m]: string[], kind: keyof typeof VERSION_LINES, next: string): Promise<string | false | null> {
-  const holed = [b, r, m].map((t) => versionLine(t, kind)?.holed ?? null);
-  if (holed.some((t) => t === null)) return false;
+function sameOutside(want: Map<string, string>, got: Map<string, string>, exempt: Set<string>, why: string): void {
+  for (const p of new Set([...want.keys(), ...got.keys()])) if (!exempt.has(p) && want.get(p) !== got.get(p)) refuse(why);
+}
+// A blob's text, checked byte for byte: the text hashed again must be that very blob.
+async function blobText(d: G, oid: string, path: string): Promise<string> {
+  const r = await must(d, ["cat-file", "blob", oid], "read a file");
+  if ((await hashText(d, r.out)) !== oid) refuse(`${path} isn't plain text`);
+  return r.out;
+}
+async function hashText(d: G, text: string): Promise<string> {
   const dir = mkdtempSync(join(tmpdir(), "only-main-"));
   try {
-    const [pb, pr, pm] = ["base", "ours", "theirs"].map((n) => join(dir, n));
-    writeFileSync(pb, holed[0]!); writeFileSync(pr, holed[1]!); writeFileSync(pm, holed[2]!);
-    const g = await d.git(["merge-file", "-p", "-q", pr, pb, pm]);
-    if (g.code > 0 && g.code < 128) return false;
-    if (g.code !== 0) return null;
-    if (g.out.split(HOLE).length !== 2) return false;
-    return g.out.replace(HOLE, next);
+    const f = join(dir, "blob");
+    writeFileSync(f, text);
+    const out = (await must(d, ["hash-object", "--no-filters", "-t", "blob", f], "hash a file")).out.trim();
+    if (!SHA.test(out)) broke("git hashed a file in a shape it never should");
+    return out;
   } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+// The release bookkeeping a head that catches up with main carries (Cain 0.19.6), from the base
+// B, R and the newest main N alone: for each App (a repo-root folder with a config.yaml in all
+// three) whose version R changed from B while N changed it too, the exempt paths and exactly what
+// H must hold at each.
+//   - <app>/config.yaml and <app>/Dockerfile: each with exactly one strictly anchored version line
+//     (`version:`; the io.hass.version label) in B, R and N, the rest of that line the same in all
+//     three; the three-way merge (git merge-file: 0 clean, more than 0 conflicts, less an error)
+//     with that line set aside must be clean, then the line carries the new version: N's stepped
+//     once, as R stepped from B's;
+//   - <app>/CHANGELOG.md: R's must be B's with one section inserted on top, headed with R's
+//     version, and nothing else changed; the new one is N's with that section, word for word, on
+//     top of N's first, its heading the new version's.
+type Book = { exempt: Set<string>; want: Map<string, { oid: string; why: string }> };
+async function releaseBook(d: G, base: string, r: string, n: string): Promise<Book> {
+  const exempt = new Set<string>();
+  const want = new Map<string, { oid: string; why: string }>();
+  const [eb, er, en] = [await entries(d, base), await entries(d, r), await entries(d, n)];
+  const apps = [...er.keys()].filter((p) => /^[^/]+\/config\.yaml$/.test(p)).map((p) => p.slice(0, -"/config.yaml".length));
+  const plain = async (path: string): Promise<[string, string, string]> => {
+    const es = [eb.get(path), er.get(path), en.get(path)];
+    if (es.some((e) => !e?.startsWith("100644 blob "))) refuse(`${path} isn't a plain file on the main it came from, the reviewed head and main`);
+    const out: string[] = [];
+    for (const e of es) out.push(await blobText(d, e!.slice(-40), path));
+    return out as [string, string, string];
+  };
+  for (const app of apps) {
+    const cfg = `${app}/config.yaml`;
+    if (!eb.has(cfg) || !en.has(cfg)) continue;                         // an App new on one side: nothing to step
+    if (er.get(cfg) === eb.get(cfg) || en.get(cfg) === eb.get(cfg)) continue;   // one side didn't touch it
+    const texts = await plain(cfg);
+    const lines = texts.map((t) => versionLine(t, "config.yaml"));
+    if (lines.some((l) => l === null)) refuse(`${cfg} doesn't have exactly one version line`);
+    const [vb, vr, vn] = lines.map((l) => l!.version);
+    if (vr === vb || vn === vb) continue;                               // R didn't step it, or main didn't: plain merge
+    for (const f of ["config.yaml", "Dockerfile", "CHANGELOG.md"]) exempt.add(`${app}/${f}`);
+    const kind = stepOf(vb, vr);
+    if (kind === null) refuse(`${app}'s version on the reviewed head isn't one step above the main it came from`);
+    const next = stepUp(vn, kind!);
+    const stepped = `${app}'s version isn't ${next}, one step above main's ${vn} as the reviewed head stepped, on its version line alone`;
+    want.set(cfg, { oid: await hashText(d, await bumped(d, texts, "config.yaml", next, cfg)), why: stepped });
+    const dock = `${app}/Dockerfile`;
+    want.set(dock, { oid: await hashText(d, await bumped(d, await plain(dock), "Dockerfile", next, dock)), why: stepped });
+    const log = `${app}/CHANGELOG.md`;
+    const [lb, lr, lm] = await plain(log);
+    const mine = ownSection(lb, lr, vr);
+    if (mine === null) refuse(`${log} on the reviewed head isn't the main it came from with one section of its own on top`);
+    const top = sections(lm);
+    if (!top.rest.startsWith("## ")) refuse(`${log} on main has no section to go on top of`);
+    want.set(log, { oid: await hashText(d, top.head + `## ${next}${mine!.eol}` + mine!.body + top.rest),
+      why: `${log} isn't the reviewed head's own section, word for word, on top of main's, headed ${next}` });
+  }
+  return { exempt, want };
+}
+
+// One version line of an App's file. Exactly one line may mention it (LOOSE), and that line must
+// match STRICT: the version, and the line with the version taken out. null otherwise.
+const VERSION_LINES = {
+  "config.yaml": { loose: /^\s*["']?version["']?\s*:/, strict: /^(version: ?"?)(\d+\.\d+\.\d+)("?\r?)$/ },
+  "Dockerfile": { loose: /io\.hass\.version/, strict: /^([ \t]*io\.hass\.version=")(\d+\.\d+\.\d+)("[ \t]*\\?\r?)$/ },
+} as const;
+const HOLE = "@@only-main version line@@";
+function versionLine(text: string, kind: keyof typeof VERSION_LINES): { version: string; line: string; holed: string } | null {
+  if (text.includes(HOLE)) return null;
+  const lines = text.split("\n");
+  const at = lines.map((l, i) => (VERSION_LINES[kind].loose.test(l) ? i : -1)).filter((i) => i >= 0);
+  if (at.length !== 1) return null;
+  const mm = VERSION_LINES[kind].strict.exec(lines[at[0]]);
+  if (!mm) return null;
+  const line = mm[1] + HOLE + mm[3];
+  lines[at[0]] = line;
+  return { version: mm[2], line, holed: lines.join("\n") };
+}
+// The three-way merge (B, R, N) of a file with its version line set aside, that line then given
+// the new version. git merge-file: 0 is clean, more than 0 the number of conflicts, less (255 as
+// an exit code) an error; only a clean merge counts.
+async function bumped(d: G, [b, r, n]: string[], kind: keyof typeof VERSION_LINES, next: string, path: string): Promise<string> {
+  const vs = [b, r, n].map((t) => versionLine(t, kind));
+  if (vs.some((v) => v === null)) refuse(`${path} doesn't have exactly one version line`);
+  if (vs.some((v) => v!.line !== vs[0]!.line)) refuse(`${path}'s version line changed beyond its version`);
+  const dir = mkdtempSync(join(tmpdir(), "only-main-"));
+  let out: string;
+  try {
+    const [pb, pr, pn] = ["base", "ours", "theirs"].map((x) => join(dir, x));
+    writeFileSync(pb, vs[0]!.holed); writeFileSync(pr, vs[1]!.holed); writeFileSync(pn, vs[2]!.holed);
+    const g = await pinned(d, ["merge-file", "-p", "-q", pr, pb, pn]);
+    const merged = mergeFileResult(g.code);
+    if (merged === "error") broke(`git couldn't redo the merge of ${path} (${first(g.err) || `git exit ${g.code}`})`);
+    if (merged === "conflict") refuse(`${path} can't take in main by its version line alone`);
+    out = g.out;
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+  if (out!.split(HOLE).length !== 2) refuse(`${path} can't take in main by its version line alone`);
+  const text = out!.replace(HOLE, next);
+  if (versionLine(text, kind)?.version !== next) refuse(`${path} can't take in main by its version line alone`);
+  return text;
+}
+// git merge-file's exit: 0 clean; 1 to 127 its count of conflicts (124 is timeout(1)'s, so an
+// error); anything else (a negative count, 255; a signal) an error.
+export function mergeFileResult(code: number): "clean" | "conflict" | "error" {
+  return code === 0 ? "clean" : code > 0 && code < 128 && code !== 124 ? "conflict" : "error";
 }
 // A CHANGELOG cut at its first "## " heading: what comes before it, and the rest from it on.
 function sections(text: string): { head: string; rest: string } {
-  const at = text.startsWith("## ") ? 0 : text.indexOf("\n## ") + 1;
-  return at > 0 || text.startsWith("## ") ? { head: text.slice(0, at), rest: text.slice(at) } : { head: text, rest: "" };
+  if (text.startsWith("## ")) return { head: "", rest: text };
+  const at = text.indexOf("\n## ");
+  return at < 0 ? { head: text, rest: "" } : { head: text.slice(0, at + 1), rest: text.slice(at + 1) };
 }
-// R's own CHANGELOG section: R's must be the base's with exactly one section put before the
-// base's first, headed "## <R's version>". Its body (everything after its heading line, through
-// the line before the base's first heading) and the heading's line end; null otherwise.
+// R's own CHANGELOG section: R's must be the base's with exactly one section inserted before the
+// base's first, its heading line exactly "## <R's version>", and nothing else changed. Its body
+// (everything after its heading line, through the line before the base's first heading) and the
+// heading's line end; null otherwise.
 function ownSection(base: string, r: string, version: string): { body: string; eol: string } | null {
   const b = sections(base), x = sections(r);
   if (x.head !== b.head || !x.rest.startsWith("## ")) return null;
@@ -536,10 +687,9 @@ function ownSection(base: string, r: string, version: string): { body: string; e
   if (nl < 0) return null;
   const heading = x.rest.slice(0, nl);
   const eol = heading.endsWith("\r") ? "\r\n" : "\n";
-  if (heading.slice(3).trim() !== version) return null;
+  if (heading !== `## ${version}${eol === "\r\n" ? "\r" : ""}`) return null;
   const after = x.rest.slice(nl + 1);
-  const next = after.startsWith("## ") ? 0 : after.indexOf("\n## ") + 1;
-  const body = next > 0 || after.startsWith("## ") ? after.slice(0, next) : after;
+  const body = after.startsWith("## ") ? "" : after.indexOf("\n## ") < 0 ? after : after.slice(0, after.indexOf("\n## ") + 1);
   if (body + b.rest !== after) return null;     // below its own section, R's is the base's, untouched
   return { body, eol };
 }
@@ -554,37 +704,17 @@ function stepUp(v: string, k: Kind): string {
   return k === "major" ? `${a + 1}.0.0` : k === "minor" ? `${a}.${b + 1}.0` : `${a}.${b}.${c + 1}`;
 }
 
-// git's own merge of two commits: its tree's sha and the files it left in conflict, or null (git failed).
-async function mergeTree(d: Pick<MergeDeps, "git">, a: string, b: string): Promise<{ tree: string; conflicts: string[] } | null> {
-  const m = await d.git(["merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", a, b]);
-  const [t, ...files] = m.out.split("\0").filter(Boolean);
-  if ((m.code !== 0 && m.code !== 1) || !SHA.test(t ?? "")) return null;
-  return { tree: t, conflicts: m.code === 1 ? [...new Set(files)] : [] };
-}
-// The paths that differ between two trees (or commits), or null (git failed).
-async function changed(d: Pick<MergeDeps, "git">, a: string, b: string): Promise<string[] | null> {
-  const r = await d.git(["diff-tree", "-r", "-z", "--no-renames", "--name-only", a, b]);
-  return r.code === 0 ? r.out.split("\0").filter(Boolean) : null;
-}
-// A file's text at a commit, or null when it has none there.
-async function blobAt(d: Pick<MergeDeps, "git">, c: string, path: string): Promise<string | null> {
-  const r = await d.git(["cat-file", "blob", `${c}:${path}`]);
-  return r.code === 0 ? r.out : null;
-}
-async function modeAt(d: Pick<MergeDeps, "git">, c: string, path: string): Promise<string | null> {
-  const r = await d.git(["ls-tree", "-z", c, "--", path]);
-  return r.code === 0 ? r.out.split(" ")[0] || null : null;
-}
-
 // The Ship card's reading of it (Cain 0.19.6): the pull request's head and main fetched over SSH
-// with the deploy key into refs of the card's own (the landing's stay its own), then onlyMain.
-// null: GitHub couldn't be read.
-export async function onlyMainAt(d: MergeDeps, repo: string, reviewed: string, head: string): Promise<OnlyMain | null> {
-  if (!SHA.test(head.toLowerCase())) return { ok: false, why: "this head isn't a full commit sha" };
+// with the deploy key into refs of the card's own (the landing's stay its own, and it reads it all
+// again from its own fetch), then onlyMain. A fetch that fails is an error: no "yes".
+export async function onlyMainAt(d: MergeDeps, repo: string, reviewed: string, head: string): Promise<OnlyMain> {
+  const h = head.toLowerCase();
+  if (!SHA.test(h)) return { result: "no", why: "this head isn't a full commit sha" };
   const r = await d.git(["-c", "fetch.fsckObjects=true", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", where(d, repo),
-    `+${head.toLowerCase()}:refs/ship/card-head`, "+refs/heads/main:refs/ship/card-main"], { ssh: true, timeoutMs: 60_000 });
-  if (r.code !== 0) return null;
-  return onlyMain(d, reviewed, head, "refs/ship/card-main");
+    `+${h}:refs/ship/card-head`, "+refs/heads/main:refs/ship/card-main"], { ssh: true, timeoutMs: 60_000 });
+  if (r.code !== 0) return { result: "error", why: `the link couldn't fetch from GitHub (${first(r.err) || `git exit ${r.code}`})` };
+  if ((await sha(d, "refs/ship/card-head")) !== h) return { result: "error", why: "GitHub sent something other than this head" };
+  return onlyMain(d, reviewed, h, "refs/ship/card-main");
 }
 
 // The first check, in order, that keeps it from landing.
@@ -622,13 +752,19 @@ export async function land(d: MergeDeps, l: Landing): Promise<Landed> {
   if ((await sha(d, "refs/ship/pull")) !== l.head) return no("GitHub sent something other than the commit his card was for");
   if (!(await ancestor(d, "refs/ship/main", l.head)))
     return no("main moved on since its branch was made: the branch needs main merged in, then a new Ship card");
+  // A review of an earlier head (0.19.6): judged here from the refs this landing fetched itself, never
+  // the card's reading, against the one main sha it read, and the push then goes only from that main.
+  let lease: string[] = [];
   if (l.reviewed && l.reviewed.toLowerCase() !== l.head) {
-    const only = await onlyMain(d, l.reviewed, l.head, "refs/ship/main");
-    if (!only.ok && only.again) return no(`its review was of an earlier head, and whether this head only adds main to it can't be told yet (${only.why})`, true);
-    if (!only.ok) return no(`its review was of an earlier head, and that review can't stand for this one (${only.why}): it needs a review of its own`);
+    const main = await sha(d, "refs/ship/main");
+    if (!SHA.test(main)) return no("the link couldn't read the main it fetched", true);
+    const only = await onlyMain(d, l.reviewed, l.head, main);
+    if (only.result === "no") return no(`its review was of an earlier head, and that review can't stand for this one (${only.why}): it needs a review of its own`);
+    if (only.result !== "yes") return no(`its review was of an earlier head, and whether this head only adds main to it can't be told yet (${"why" in only ? only.why : "no answer"})`, true);
+    lease = [`--force-with-lease=refs/heads/main:${main}`];   // still a fast-forward (main is an ancestor of the head): only from the main judged
   }
   if (d.stopped()) return { ok: false, why: "everything is stopped", again: false, stopped: true };
-  const push = await d.git(["push", "--porcelain", "--no-verify", where(d, l.repo), `${l.head}:refs/heads/main`], { ssh: true, timeoutMs: 90_000 });
+  const push = await d.git(["push", "--porcelain", "--no-verify", ...lease, where(d, l.repo), `${l.head}:refs/heads/main`], { ssh: true, timeoutMs: 90_000 });
   if (push.code === 0) return { ok: true, already: false };
   // Did it land anyway (the answer was lost)? main says.
   if ((await inMain(d, l.repo, l.head)) === true) return { ok: true, already: false };

@@ -798,8 +798,8 @@ create, update or run any other routine.
      edits allowed besides merging main: where main stepped the same App, its version one step
      above main's and its own CHANGELOG section, word for word, on top under that version; a
      Build that catches a change up does exactly that (RELEASING.md, Build step 10). Pass the same
-     `--review` with the new head, and the link checks it with git and says so on the card; it
-     refuses anything more.
+     `--review` (the pull request's newest review) with the new head, and the link checks it with
+     git and says so on the card; it refuses anything more.
    - Failed or no pull request: say why in one line and what happens next. Retry once
      on your own if it wasn't about the job itself.
    Then delete its /data/jobs file and, unless another job of yours now runs on it,

@@ -230,21 +230,32 @@ deploy key takes admin rights on the repository, which cloud jobs don't have (th
 GitHub app they use has administration read only).
 
 A review of an earlier head (Cain 0.19.6). A Ship card names the head it is for, and its review must
-be of that head, with one exception: a review of an earlier head R of the same pull request stands for
-a head H that differs from R by merges of `main` and the release bookkeeping they need, and nothing
-else. The only edits allowed besides merging `main` are that bookkeeping: for each App whose version R
-changed while `main` changed it too (two changes to the same App, this one landing second), its version
-stepped to exactly one step above `main`'s, the same kind of step R took (patch, minor or major), on the
-`version:` line of `<app>/config.yaml` and the `io.hass.version` label line of `<app>/Dockerfile`, and
-`<app>/CHANGELOG.md` with R's own section, word for word, moved on top of `main`'s newer sections and
-its heading renamed to the new version. The link checks it with git (`merge.ts` `onlyMain`), on the
-card and again before the landing's push: every commit on H's first-parent line back to R is either a
-two-parent merge whose second parent is on `main` or a one-parent commit, and at least one is a merge;
-each merge is what `git merge-tree --write-tree` gives for its parents except in those files (a
-conflict elsewhere, or a file elsewhere that differs, refuses), and each one-parent commit changes
-those files only; and H's tree is exactly the merge of R with the newest `main` it merged, those files
-resolved by the rule, byte for byte. Another file or line, CHANGELOG text that differs, a version that
-isn't one step above `main`'s, a merge of another branch or any other tree needs a new review.
+be of that head, with one exception: the review of the pull request's newest reviewed head R (as the
+review service recorded it against that exact sha) stands for a head H that differs from R by merges of
+`main` and the release bookkeeping they need, and nothing else. The only edits allowed besides merging
+`main` are that bookkeeping: for each App whose version both R and the newest `main` H merged changed
+(two changes to the same App, this one landing second), its version stepped to exactly one step above
+`main`'s, the same kind of step R took (patch, minor or major), on the one `version:` line of
+`<app>/config.yaml` and the one `io.hass.version` label line of `<app>/Dockerfile` (only the version
+token changes), and `<app>/CHANGELOG.md` with R's own section, word for word, moved on top of `main`'s
+newer sections and its heading renamed to the new version. The link checks it with git (`merge.ts`
+`onlyMain`), on the card and again from its own fetch before the landing's push, which then goes only
+from the `main` it judged. It fails closed: only an explicit yes lets the review stand, and any git
+error, timeout, missing commit, shallow copy or answer in an unexpected shape refuses. What it checks
+(round 1 of its own review made each exact):
+- R is an ancestor of H and on H's first-parent line within 50 commits; each commit between is a merge
+  with exactly two parents, its second on `main`, or a one-parent commit, and at least one is a merge.
+- Every three-way merge uses the one base `git merge-base --all` gives; a criss-cross refuses.
+- The exempt paths come from the base, R and that `main` only (never from H): for each App above,
+  exactly `<app>/config.yaml`, `<app>/Dockerfile` and `<app>/CHANGELOG.md`. Any conflict
+  `git merge-tree` reports elsewhere (contents, rename/delete, modify/delete, mode, binary) refuses, on
+  every merge of the chain and on R merged with `main`.
+- Whole tree entries (mode, type, object) are compared: every other path in each merge equals git's own
+  merge of its parents, in each one-parent commit its parent's, and in H git's merge of R with `main`.
+  Each exempt path is a regular 100644 file holding exactly the computed bytes; a mode flip, symlink,
+  gitlink, rename or git's conflict markers there refuses.
+- Every git call runs with attributes from the empty tree and config pinned, so no `.gitattributes`
+  (a `merge=union` driver, say) or config can steer the result.
 Everything else holds for H itself: its checks, `main` an ancestor of it, his tap for it. The card adds
 one line saying the review was of an earlier head and this head only adds main. So after one change
 lands, the others at their last review round are caught up (Build step 10) and can still ship.

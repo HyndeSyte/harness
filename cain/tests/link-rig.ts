@@ -45,7 +45,7 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
     main: [] as string[],                          // heads landed in main
     landings: [] as { pr: string; head: string; reviewed?: string }[],
     // 0.19.6: what git's reading of a head that only adds main to its reviewed head answers (with onlyMain); null: no answer.
-    onlyMain: { ok: true } as OnlyMain | null,
+    onlyMain: { result: "yes" } as OnlyMain | null,
     answers: [] as Landed[],                       // what the next landings answer; none left: it lands
     facts: null as Facts | null,
     key: "known" as "known" | "refused" | "host key" | null,   // what GitHub says to the deploy key

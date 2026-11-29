@@ -868,6 +868,14 @@ export const REVIEW_READ = "The reviewers read Cain's summary of the change, not
 // Under it, when the review was of an earlier head and this one only adds main to it (0.19.6, merge.ts onlyMain).
 export const REVIEW_EARLIER = "The review was of an earlier head of this change, and this head only adds main to it.";
 const ONLY_MAIN_MS = 60_000;              // how long a Ship card waits for git's reading of a head that only adds main
+// The head of a pull request's newest review (by finished_at) that names it and a head; null when
+// there is none, or two finished at that same time name different heads.
+export function newestReviewedHead(list: Reviewed[], pr: string): string | null {
+  const mine = list.filter((x) => x.line && x.head && x.pr !== null && x.pr.toLowerCase() === pr.toLowerCase());
+  const at = Math.max(...mine.map((x) => Date.parse(x.finished_at)).filter(Number.isFinite));
+  const heads = new Set(mine.filter((x) => Date.parse(x.finished_at) === at).map((x) => x.head));
+  return heads.size === 1 ? [...heads][0] : null;
+}
 
 // A Ship card's words: the question, Cain's line, then the link's lines. His line gives way,
 // so the link's are never cut off.
@@ -2514,11 +2522,15 @@ export class Link {
       if (rev.head !== head) {
         if (rev.pr === null || !this.d.onlyMain)
           throw new Refusal(`review ${review} was of another head or pull request: get a review of this head as it is now`);
+        // Round 1: only the pull request's newest reviewed head, as the review service recorded it against
+        // that sha, may stand for a later one (never a head that was itself let through this way).
+        if (newestReviewedHead(list, pr) !== rev.head)
+          throw new Refusal(`review ${review} isn't of this pull request's newest reviewed head: show the card on its newest review, or get a review of this head`);
         const only = await within(this.d.onlyMain(pr, rev.head, head).catch(() => null), this.d.onlyMainMs ?? ONLY_MAIN_MS);
-        if (only === null || (!only.ok && only.again))
-          throw new Refusal(`review ${review} was of an earlier head, and whether this head only adds main to it can't be read right now: try again in a minute`);
-        if (!only.ok)
+        if (only?.result === "no")
           throw new Refusal(`review ${review} was of an earlier head, and this head doesn't only add main to it (${only.why}): get a review of this head as it is now`);
+        if (only?.result !== "yes")
+          throw new Refusal(`review ${review} was of an earlier head, and whether this head only adds main to it can't be read right now: try again in a minute`);
         earlier = rev.head;
       }
     }

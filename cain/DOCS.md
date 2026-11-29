@@ -195,7 +195,10 @@ Build that catches a change up does exactly that and nothing more. The App check
 card and again when your tap lands it, and the card then says in one line that the review was of an
 earlier version and this one only adds main. Anything more (another edit, CHANGELOG text that differs,
 a version that isn't one step above main's, another branch merged in) needs a review of its own, as
-before. Its checks must still pass on the new version itself.
+before. Only the change's newest review can stand this way, and the check fails safe: a conflict
+anywhere else, a changed file type, a criss-cross or very long history, or any git error means no, and
+nothing in the repository (a `.gitattributes` merge driver, say) can change git's answer. Its checks
+must still pass on the new version itself.
 
 Both keys are kept by the App and left out of Home Assistant's backups. Cain's tools
 are barred from them, and once his session runs as its own user (the next step) he
