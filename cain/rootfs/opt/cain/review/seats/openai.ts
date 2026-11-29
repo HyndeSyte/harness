@@ -6,11 +6,18 @@
 // config (web_search = "live" for current facts); auth in $CODEX_HOME/auth.json.
 // It runs in an empty folder with nothing of Cain's in its environment: no keys,
 // no record, no home.
+// Effort, read 2026-11-29 (learn.chatgpt.com/docs/config-file/config-reference, where
+// developers.openai.com/codex/config-reference now lands, and /codex/developer-commands):
+// the config key model_reasoning_effort ("low", "medium", "high", "xhigh", ... as the model offers),
+// set for one run with -c key=value (the value parsed as TOML). A consequential brief adds
+// -c model_reasoning_effort="high"; any other keeps the model's default.
+// No model list: Codex runs on the ChatGPT plan's default model and has no list endpoint to read,
+// so the monthly model check (runner.ts) skips this seat.
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ANSWER_SCHEMA, SeatError, prompt, validateAnswer } from "../core.ts";
-import { type SeatFn } from "./common.ts";
+import { highEffort, type SeatFn } from "./common.ts";
 
 export type Exec = (cmd: string[], o: { env: Record<string, string>; signal: AbortSignal }) =>
   Promise<{ code: number; stdout: string; stderr: string }>;
@@ -55,6 +62,7 @@ export function codexSeat(o: CodexOptions): SeatFn {
         "--output-schema", schema, "-o", out, "--json"];
       if (o.model) cmd.push("-m", o.model);
       if (input.brief.needs_facts && !input.selftest) cmd.push("-c", 'web_search="live"');
+      if (highEffort(input)) cmd.push("-c", 'model_reasoning_effort="high"');
       cmd.push(`${p.system}\n\n${p.user}`);
       const env = { PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin", CODEX_HOME: o.home, HOME: home, LANG: "C.UTF-8" };
       let r;

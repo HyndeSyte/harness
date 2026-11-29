@@ -15,6 +15,7 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
     inboxDir: env.REVIEW_INBOX ?? "/data/review-inbox",
     spendFile: env.REVIEW_SPEND ?? "/data/review-spend.json",
     spendDaysFile: env.REVIEW_SPEND_DAYS || undefined,
+    modelsFile: env.REVIEW_MODELS || undefined,          // the monthly model check's lists (runner.ts modelsFileOf)
     healthFile: env.REVIEW_HEALTH ?? "/data/review-health.json",
     termsFile: env.REVIEW_TERMS ?? "/data/review-private-terms.txt",
     recordQueue: env.RECORD_QUEUE ?? "/data/record-queue",
@@ -29,11 +30,13 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
     reviewLimit: num(env.REVIEW_LIMIT_USD, d.reviewLimit),
     timeoutS: { ...d.timeoutS },
     maxOut: { ...d.maxOut },
+    maxOutHigh: { ...d.maxOutHigh },
     models: {
       gemini: env.REVIEW_GEMINI_MODEL || d.models.gemini,
       geminiBig: env.REVIEW_GEMINI_BIG_MODEL || d.models.geminiBig,
       perplexity: env.REVIEW_PERPLEXITY_MODEL || d.models.perplexity,
       claude: env.REVIEW_CLAUDE_MODEL || d.models.claude,
+      claudeSelftest: d.models.claudeSelftest,
     },
     hourlyS: d.hourlyS,
     tz: env.CHECKIN_TZ ?? d.tz,

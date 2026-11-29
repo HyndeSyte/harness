@@ -14,7 +14,8 @@ import {
   FINAL, JUDGES, LABEL, SEATS, SeatError, backoffMs, checkBrief, earlierCheck, readMark, estimate, fixFor, independent, markBlocked, oneLine, outbound, recordRequest,
   newReview, parseBrief, relayLine, reviewCheck, safeId, sayLine, seatName, seriousLeft, shownId, retryLimit, seatRun, type Brief, type ErrorKind, type Outbound, type Review, type SeatName, type SeatRun,
 } from "./core.ts";
-import type { SeatFn } from "./seats/common.ts";
+import type { ListModels, ModelInfo, SeatFn } from "./seats/common.ts";
+import { CHECK_EVERY_DAYS, LISTED, modelNotes, modelsLine, type ModelsFile } from "./models.ts";
 import { DEFAULT_ROUND_CAP, addRound, admit, countedRounds, decisionOf, readRounds, writeRounds, type DecisionRec, type Rounds } from "./rounds.ts";
 import { effectiveCap, readGrants, type Grants } from "./grants.ts";
 import { DEFAULT_RESERVE_PERCENT, SETTINGS_FORMAT, guard, labelOf } from "../guard.ts";
@@ -33,7 +34,12 @@ export type RunnerConfig = {
   reviewLimit: number;
   timeoutS: Record<SeatName, number>;
   maxOut: Record<SeatName, number>;
-  models: { gemini: string; geminiBig: string; perplexity: string; claude: string };
+  // The output cap for a consequential brief's call, which runs at high reasoning effort (seats/common.ts
+  // highEffort): thinking counts toward it. A seat not named keeps maxOut. Cost estimates use the same cap.
+  maxOutHigh?: Partial<Record<SeatName, number>>;
+  // claudeSelftest: the nightly self-test's Claude model (main.ts); pinned too, so the monthly check looks for it.
+  models: { gemini: string; geminiBig: string; perplexity: string; claude: string; claudeSelftest?: string };
+  modelsFile?: string;               // the monthly model check's last lists (none: beside spendFile)
   hourlyS: number; tz: string;
   // Cain 0.16.0: the review-round cap and the usage guard's reserve floor (the App's options, root's),
   // where the rounds are kept, where the runner writes the settings it really uses (for review.sh and
@@ -50,7 +56,11 @@ export const DEFAULTS: Omit<RunnerConfig, "queueDir" | "spendFile" | "healthFile
   reviewLimit: 1.5,
   timeoutS: { openai: 600, gemini: 240, perplexity: 180, claude: 420 },
   maxOut: { openai: 0, gemini: 8_192, perplexity: 4_000, claude: 16_000 },
-  models: { gemini: "gemini-3.8-flash", geminiBig: "gemini-4-argon", perplexity: "perplexity/sonar", claude: "claude-opus-5-5" },
+  // Sized so a consequential brief at the longest body, with facts, fits the per-review limit with every
+  // seat's worst case counted together (gemini-4-argon at its December price): about $1.38 of $1.50.
+  maxOutHigh: { gemini: 24_576, claude: 32_000 },
+  models: { gemini: "gemini-3.8-flash", geminiBig: "gemini-4-argon", perplexity: "perplexity/sonar", claude: "claude-opus-5-5",
+    claudeSelftest: "claude-haiku-5-5" },
   hourlyS: 3_600, tz: "America/New_York",
   roundCap: DEFAULT_ROUND_CAP, reservePercent: DEFAULT_RESERVE_PERCENT,
 };
@@ -62,6 +72,7 @@ export type RunnerDeps = {
   now?: () => Date; rand?: () => number; log?: (m: string) => void;
   stopped?: () => boolean;                         // Dane's Stop (../stop.ts): nothing is sent while it holds
   plan?: () => PlanReading;                        // the plan-usage reading (../plan-usage.ts), for the guard
+  listModels?: Partial<Record<SeatName, ListModels>>;  // the monthly model check's readers (seats/*.ts)
 };
 
 export type SpendRow = { usd: number; runs: number; findings: number; searches: number };
@@ -80,6 +91,12 @@ export function atCap(ledger: Ledger, month: string, caps: RunnerConfig["caps"],
 }
 export const daysFileOf = (cfg: Pick<RunnerConfig, "spendFile" | "spendDaysFile">) =>
   cfg.spendDaysFile ?? join(dirname(cfg.spendFile), "review-spend-days.json");
+export const modelsFileOf = (cfg: Pick<RunnerConfig, "spendFile" | "modelsFile">) =>
+  cfg.modelsFile ?? join(dirname(cfg.spendFile), "review-models.json");
+// The output cap a call gets: larger for a consequential brief, which runs at high effort.
+export function outCap(cfg: Pick<RunnerConfig, "maxOut" | "maxOutHigh">, seat: SeatName, b: Pick<Outbound, "consequential">): number {
+  return b.consequential ? (cfg.maxOutHigh?.[seat] ?? cfg.maxOut[seat]) : cfg.maxOut[seat];
+}
 export type Health = Partial<Record<SeatName, { ok: boolean; at: string; kind?: ErrorKind; detail?: string; fix?: string }>>;
 
 const GROUNDING_FREE = 5_000, GROUNDING_USD = 0.014;   // Gemini 3+: 5,000 grounded searches a month free, then $14 / 1,000
@@ -164,13 +181,18 @@ export class Runner {
     const m = this.cfg.models;
     return seat === "gemini" ? (b.consequential ? m.geminiBig : m.gemini) : seat === "perplexity" ? m.perplexity : m.claude;
   }
-  // Monthly caps per seat, and the per-review limit, checked before every call.
+  // The most a call could cost, at the output cap it really gets.
+  estFor(seat: SeatName, b: Outbound, selftest = false): number {
+    return seat === "openai" ? 0 : estimate(seat, this.estModel(seat, b), b, selftest ? 2_048 : outCap(this.cfg, seat, b), this.day());
+  }
+  // Monthly caps per seat, and the per-review limit, checked before every call. spentThisReview counts
+  // what the review spent and the worst case of its calls still out (runSeat), since seats run at once.
   capCheck(seat: SeatName, b: Outbound, spentThisReview: number, selftest = false): Unavailable {
     const row = this.ledger()[this.month()]?.[seat];
     if (seat === "openai") {
       return (row?.runs ?? 0) >= this.cfg.caps.openaiRuns ? { kind: "cap", detail: `the monthly cap of ${this.cfg.caps.openaiRuns} Codex runs is reached` } : null;
     }
-    const est = estimate(seat, this.estModel(seat, b), b, selftest ? 2_048 : this.cfg.maxOut[seat], this.day());
+    const est = this.estFor(seat, b, selftest);
     const cap = this.cfg.caps[seat];
     if ((row?.usd ?? 0) + est > cap) return { kind: "cap", detail: `the monthly cap of $${cap} for ${LABEL[seat]} is reached` };
     if (!selftest && spentThisReview + est > this.cfg.reviewLimit) return { kind: "cap", detail: `over the per-review limit of $${this.cfg.reviewLimit}` };
@@ -451,13 +473,18 @@ export class Runner {
       && r.consequential && JUDGES.includes(s.seat) && !s.stands_in_for;
   }
 
+  // The worst case of each review's calls still out. Seats start together (advance), so each one's check
+  // counts the others' worst case too: the per-review limit holds for the calls together, not one by one.
+  private outstanding = new Map<string, number>();
   async runSeat(r: Review, s: SeatRun): Promise<void> {
     const hourly = s.state !== "queued";
     const fn = this.fnFor(s.seat);
     const b = r.brief!;
     const out = outbound(b, r.round_kind === "fixes" ? { earlier: r.earlier ?? [] } : undefined);   // throws on a wrong kind: nothing is sent
-    const down = this.unavailable(s.seat) ?? this.capCheck(s.seat, out, r.cost_usd);
+    const held = this.outstanding.get(r.id) ?? 0;
+    const down = this.unavailable(s.seat) ?? this.capCheck(s.seat, out, r.cost_usd + held);
     if (down || !fn) return this.fail(r, s, down?.kind ?? "unconfigured", down?.detail ?? "not set up", hourly, 0);
+    const est = this.estFor(s.seat, out);
     s.started_at = this.now().toISOString();
     s.attempts++;
     const prev = s.state;
@@ -467,8 +494,9 @@ export class Runner {
     const ctl = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_, rej) => { timer = setTimeout(() => { ctl.abort(); rej(new SeatError("timeout", `no answer within ${ms / 1000} s`)); }, ms); });
+    this.outstanding.set(r.id, (this.outstanding.get(r.id) ?? 0) + est);
     try {
-      const a = await Promise.race([fn({ brief: out, role: s.role, signal: ctl.signal, maxOutputTokens: this.cfg.maxOut[s.seat], day: this.day() }), deadline]);
+      const a = await Promise.race([fn({ brief: out, role: s.role, signal: ctl.signal, maxOutputTokens: outCap(this.cfg, s.seat, out), day: this.day() }), deadline]);
       const cost = this.addSpend(s.seat, a.cost_usd, a.findings.length, a.searches ?? 0);
       // A fix-only round's finding a seat didn't mark counts as serious: it fails safe.
       if (r.round_kind === "fixes") a.findings = a.findings.map((f) => { const m = readMark(f); return m.severity ? m : { ...m, severity: "serious" as const }; });
@@ -483,7 +511,11 @@ export class Runner {
       else if (s.seat === "openai") this.addSpend("openai", 0, 0);   // a Codex run counts against the run cap either way
       s.state = prev;
       this.fail(r, s, err.kind, err.message, hourly, s.attempts);
-    } finally { clearTimeout(timer); }
+    } finally {
+      clearTimeout(timer);
+      const left = (this.outstanding.get(r.id) ?? est) - est;
+      if (left > 1e-9) this.outstanding.set(r.id, left); else this.outstanding.delete(r.id);
+    }
   }
 
   private fail(r: Review, s: SeatRun, kind: ErrorKind, detail: string, hourly: boolean, attempts: number) {
@@ -609,6 +641,54 @@ export class Runner {
       } finally { clearTimeout(timer); }
     }
     return this.health();
+  }
+
+  // ---- the monthly model check (models.ts) ----
+  // The models pinned in code (and the App's options) for a seat.
+  pinned(seat: SeatName): string[] {
+    const m = this.cfg.models;
+    const list = seat === "claude" ? [m.claude, m.claudeSelftest] : seat === "gemini" ? [m.gemini, m.geminiBig] : seat === "perplexity" ? [m.perplexity] : [];
+    return [...new Set(list.filter((x): x is string => typeof x === "string" && x.length > 0))];
+  }
+  // Tried at most once a night (main.ts calls it after the nightly self-test); each seat's list is read at
+  // most once every 30 days. A listing that fails is logged and tried again the next night, with nothing
+  // relayed. One line goes to Cain only when there is something to say. It changes nothing by itself.
+  private modelTried = "";
+  async modelCheck(timeoutMs = 60_000): Promise<string | null> {
+    const readers = this.deps.listModels ?? {};
+    const day = this.day();
+    if (this.modelTried === day || this.isStopped()) return null;
+    this.modelTried = day;
+    const file = modelsFileOf(this.cfg);
+    let kept = readJson<ModelsFile>(file, { format: 1, seats: {} });
+    if (!kept || typeof kept !== "object" || !kept.seats || typeof kept.seats !== "object") kept = { format: 1, seats: {} };
+    const now = this.now();
+    const notes: string[] = [];
+    let read = false;
+    for (const seat of LISTED) {
+      const list = readers[seat];
+      if (!list) continue;
+      const prev = kept.seats[seat];
+      const at = prev?.at ? Date.parse(prev.at) : NaN;
+      if (Number.isFinite(at) && now.getTime() - at < CHECK_EVERY_DAYS * 86_400_000) continue;
+      let got: ModelInfo[];
+      try { got = await list(AbortSignal.timeout(timeoutMs)); }
+      catch (e) { this.log(`the monthly model check couldn't list ${LABEL[seat]}'s models (${String((e as Error)?.message ?? e).slice(0, 120)}); tried again next night`); continue; }
+      // An empty list would make every pinned model look gone: it's taken as a failed listing.
+      if (!got.length) { this.log(`the monthly model check got an empty list from ${LABEL[seat]}; tried again next night`); continue; }
+      notes.push(...modelNotes(seat, this.pinned(seat), got, Array.isArray(prev?.models) ? prev!.models : undefined));
+      kept.seats[seat] = { at: now.toISOString(), models: [...new Set(got.map((m) => m.id))].sort() };
+      read = true;
+    }
+    if (!read) return null;
+    kept.format = 1; kept.checked_at = now.toISOString();
+    // Kept before Cain hears it: a write that fails says nothing now, and the check runs again next night.
+    try { writeAtomic(file, JSON.stringify(kept, null, 1)); }
+    catch (e) { this.log(`couldn't keep the model check's lists; tried again next night: ${(e as Error).message.slice(0, 80)}`); return null; }
+    if (!notes.length) return null;
+    const line = modelsLine(notes);
+    this.relay(line);
+    return line;
   }
 }
 

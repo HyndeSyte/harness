@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.19.6
+
+- The outside reviewers think harder on decisions that are costly to undo: Claude, Gemini and OpenAI each run at high effort for those, and as before for everything else. Perplexity, the fact checker, stays as it was. A review still stays inside its spending limit.
+- Once a month the review service reads each company's list of models and tells Cain when a model it uses is going away or a newer one of the same kind has come out. Nothing changes by itself: Cain makes it a build.
+
 ## 0.19.5
 
 - A change whose last review left something serious that the change itself didn't cause can get a Ship card again. Your review rule changed on Nov 28: only a serious finding the change itself causes holds it. Cain sorts the findings, the card shows the review's line as before, and your Ship tap is still the go. The code no longer counts the reviewers' findings to refuse the card, because a count can't tell what the change caused. Still at most three review rounds per change.
