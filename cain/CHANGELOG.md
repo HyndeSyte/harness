@@ -10,6 +10,10 @@
 - The card asking you to grant more review rounds, and the card asking you to ship with a risk or hold, are gone. One still up loses its buttons and says Expired, and tapping an old one does nothing. Rounds already granted lapse.
 - Why: the grant became a loop, and shipping with a risk could never be used, since it needed a rollback switch that stays off. Normal Ship installs are already backed up, watched and rolled back by the Keeper. Cutting out only the parts a serious finding is about, with one outside check of the cut, is the rule's other branch and comes in a later version.
 
+## 0.19.4
+
+- Your Ship tap installs Cain again. Cain's own updates now install the way every other App's do: through Home Assistant's update, with a backup taken first. The keeper no longer takes part in them, because its backup of Cain restarted him in the middle and cancelled the install every time. What this gives up: the keeper rolling back a bad Cain update by itself. The backup before every install stays, and it can be restored.
+
 ## 0.19.3
 
 - No change to what Cain does. This version carries 0.19.1 and 0.19.2 onto the Pi: 0.19.2 was tried once and the keeper refused it because 0.19.1 had never been installed, and the keeper never takes the same update twice, so it needs a new version to install.
