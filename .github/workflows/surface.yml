@@ -33,6 +33,10 @@ jobs:
       # content; comments and strings don't count.
       - name: Cast check
         run: bun surface/check-casts.ts
+      # One key list for the Worker and the app (surface/public-keys.txt): it parses, wrangler.toml sets
+      # none of its own, and both deploys below take theirs from it.
+      - name: Key list check
+        run: bun surface/check-keys.ts
 
   # The Worker bundled as it deploys, run by Miniflare in workerd (the runtime Cloudflare uses) with
   # the real SQLite-backed Durable Object bound as STORE: the store's ordering, retired keys, the clock
@@ -59,9 +63,9 @@ jobs:
     env:
       # The build needs nothing from Expo's servers.
       EXPO_OFFLINE: "1"
-      # The app's public settings, from repository variables (blank until the deploy; the app then
-      # says no key is set). Public values only: no secret goes into a web build.
-      EXPO_PUBLIC_SURFACE_PUBLIC_KEY: ${{ vars.SURFACE_PUBLIC_KEYS }}
+      # The talk link, from a repository variable (blank until the deploy). The key list comes from
+      # surface/public-keys.txt (the step below), the same file the Worker's deploy reads. Public values
+      # only: no secret goes into a web build.
       EXPO_PUBLIC_SURFACE_TALK_URL: ${{ vars.SURFACE_TALK_URL }}
     defaults:
       run:
@@ -74,6 +78,9 @@ jobs:
         with:
           bun-version: "1.4.4"
       - run: bun install --frozen-lockfile --ignore-scripts
+      # The app's key list, from the one file (empty until the deploy; the app then says no key is set).
+      - name: The key list, from surface/public-keys.txt
+        run: echo "EXPO_PUBLIC_SURFACE_PUBLIC_KEY=$(bun ../check-keys.ts --line)" >> "$GITHUB_ENV"
       # The lockfile's expo, react, react-dom and react-native are one documented SDK 58 set
       # (expo's own bundledNativeModules.json), checked offline.
       - name: SDK 58 set
@@ -118,6 +125,9 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.4"
+      # The key list the build took holds an active key (the artifact was built from this commit's file).
+      - name: An active key in surface/public-keys.txt
+        run: bun surface/check-keys.ts --line --require-active > /dev/null
       # The same checks again, on the downloaded bytes about to be served.
       - name: Web export checks, on the artifact
         working-directory: surface/app
@@ -156,8 +166,12 @@ jobs:
         run: bun check-wrangler.ts
       - name: No placeholder left
         run: "! grep -n 'REPLACE_WITH' wrangler.toml"
+      # SNAPSHOT_PUBLIC_KEYS from surface/public-keys.txt, the list the app was built with; no active key
+      # there stops the deploy (the assignment fails the step).
       - name: Deploy the Worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: bunx wrangler@4.156.2 deploy
+        run: |
+          keys="$(bun ../check-keys.ts --line --require-active)"
+          bunx wrangler@4.156.2 deploy --var "SNAPSHOT_PUBLIC_KEYS:$keys"
