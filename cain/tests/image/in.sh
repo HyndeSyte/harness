@@ -403,6 +403,7 @@ alarm)
   srv=$!
   # Every command line while the alarms go out, to show the hook is on none of them.
   ( while kill -0 "$srv" 2>/dev/null; do cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\0' ' ' >> /fp/cmdlines; sleep 0.05; done ) &
+  watcher=$!
   sleep 1
   export NOTICE_URL=http://127.0.0.1:18123
   # One try, as the start makes its first four: not yet, nothing written. Then the start's fifth.
@@ -429,6 +430,8 @@ alarm)
   "$OPT/notice.sh" probe >/dev/null 2>&1 || fail "the probe didn't go"
   grep -q "\"state\":\"test\",\"group\":\"probe\",\"alarm\":\"probe\"" /fp/hook.log && [ -s $D/c1/notice-probed ] || fail "the probe isn't in Home Assistant's log or on record"
   sleep 0.2; kill "$srv" 2>/dev/null; wait "$srv" 2>/dev/null
+  # The watcher's last pass has ended before the search, so it can't record the search's own command line.
+  wait "$watcher" 2>/dev/null
   ! grep -qF "$hook" /fp/cmdlines || fail "the hook was on a command line"
   grep -q "18123" /fp/cmdlines || fail "the command lines weren't watched"
   # While it's set, the hook is a secret value like the App's keys: uid 1000 can read it nowhere,
