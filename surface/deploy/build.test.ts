@@ -4,7 +4,7 @@
 // changed without its manifest, and each Pages control file in the build.
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -14,6 +14,7 @@ import {
   bundleWorker,
   HEADERS_FILE,
   MACROS_OFF,
+  BUN_VERSION,
   parseManifest,
   parseWebPin,
   pinProblem,
@@ -213,6 +214,31 @@ describe("item 5: the web app, bundled in the trusted job from source and the ve
     const clean = { repo: REPO_DIR, cwd: REPO_DIR, env: {} };
     expect(runProblems({ ...clean, execArgv: ["--no-install", "--config=surface/deploy/pinned.bunfig.toml"] })).toContain("Bun was started without --no-macros");
     expect(runProblems({ ...clean, execArgv: ["--no-install", "--no-macros", "--config=surface/deploy/pinned.bunfig.toml"] })).toEqual([]);
+  });
+  test("review round 3, item 8: a real macro import fails with \"Macros are disabled\" and leaves no marker, in Bun.build and in a Bun started as the workflow starts it; only the pinned Bun runs", async () => {
+    expect(Bun.version).toBe(BUN_VERSION);
+    const root = tmp();
+    const marker = join(root, "macro-ran.marker");
+    // The macro writes a file when it runs: its absence shows it never ran.
+    writeFileSync(join(root, "m.ts"), `import { writeFileSync } from "node:fs";\nexport function hi() { writeFileSync(${JSON.stringify(marker)}, "ran"); return "MACRO_RAN"; }\n`);
+    writeFileSync(join(root, "index.ts"), 'import { hi } from "./m.ts" with { type: "macro" };\nconsole.log(hi());\nexport default { x: 1 };\n');
+    const e = await sealedBuild({ entry: join(root, "index.ts"), roots: [root], exts: WORKER_EXTS, bare: () => null }).catch((x: Error) => x);
+    expect(String((e as Error).message)).toContain("Macros are disabled");
+    expect(existsSync(marker)).toBe(false);
+    // The process the workflow starts: the pinned flags, from the repository's root.
+    const run = Bun.spawnSync([process.execPath, "--no-install", "--no-macros", "--config=surface/deploy/pinned.bunfig.toml", join(root, "index.ts")], { cwd: REPO_DIR, env: { PATH: process.env.PATH ?? "" }, stdout: "pipe", stderr: "pipe" });
+    expect(run.exitCode).not.toBe(0);
+    expect(run.stderr.toString()).toContain("Macros are disabled");
+    expect(run.stdout.toString()).not.toContain("MACRO_RAN");
+    expect(existsSync(marker)).toBe(false);
+    // The same file without the flag would run the macro (Bun's default): the flag is what stops it.
+    const loose = Bun.spawnSync([process.execPath, "--no-install", join(root, "index.ts")], { cwd: root, env: { PATH: process.env.PATH ?? "" }, stdout: "pipe", stderr: "pipe" });
+    expect(loose.stdout.toString()).toContain("MACRO_RAN");
+    expect(existsSync(marker)).toBe(true);
+    // Another Bun refuses the run's own conditions.
+    const clean = { repo: REPO_DIR, cwd: REPO_DIR, env: {}, execArgv: ["--no-macros"] };
+    expect(runProblems({ ...clean, bunVersion: "1.4.3" })).toEqual([`Bun 1.4.3 is running, not the pinned ${BUN_VERSION}`]);
+    expect(runProblems({ ...clean, bunVersion: BUN_VERSION })).toEqual([]);
   });
   test("an unsafe talk link or a setting over two lines is refused", async () => {
     await expect(buildWeb({ keys: "", talkUrl: "javascript:alert(1)" })).rejects.toThrow(/not an https link/);

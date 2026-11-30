@@ -28,6 +28,7 @@ import { ATTACH_PATH as WORKER_ATTACH_PATH, ATTACH_TTL_MS as WORKER_ATTACH_TTL_M
 import { join } from "node:path";
 import { cloudflare, CfError, type Cf, type Fetch } from "./cloudflare";
 import { seal } from "./box";
+import type { OutsideRecord } from "./record";
 
 export const PROJECT = "surface";
 export const WORKER = "surface-snapshot";
@@ -102,6 +103,9 @@ export interface Changed {
   id: string;
   name: string;
   prior: Record<string, unknown>;
+  // What this run wrote over it (review round 3 of pull request 97, item 3): a restore first reads the
+  // object and compares it with this; an object someone changed since is left as it is.
+  wrote: Record<string, unknown>;
 }
 export type Change_ = (c: Changed) => void;
 // A plain copy of an object the API answered (what a restore sends back).
@@ -317,7 +321,7 @@ export async function ensurePolicy(
   }
   const p = named[0];
   if (p.decision !== decision || !sameInclude(p.include ?? [], include) || (p.exclude ?? []).length || (p.require ?? []).length) {
-    change({ kind: "access policy", id: p.id, name, prior: plainOf(p) });
+    change({ kind: "access policy", id: p.id, name, prior: plainOf(p), wrote: plainOf(body) });
     await cf.put(`/accounts/${acct}/access/policies/${p.id}`, body);
     log(`Access policy "${name}": set`);
   } else log(`Access policy "${name}": there`);
@@ -451,7 +455,7 @@ export async function ensureApp(
   }
   const diff = appDiffers(named[0], want);
   if (diff.length) {
-    change({ kind: "access app", id: named[0].id, name: want.name, prior: plainOf(named[0]) });
+    change({ kind: "access app", id: named[0].id, name: want.name, prior: plainOf(named[0]), wrote: plainOf(want) });
     const set = await cf.put<App>(`/accounts/${acct}/access/apps/${named[0].id}`, want);
     log(`Access application ${want.name}: set (${diff.join(", ")})`);
     return { id: set.id ?? named[0].id, aud: set.aud ?? named[0].aud };
@@ -557,10 +561,21 @@ function restorable(c: Changed): Record<string, unknown> {
       .map((p, i) => ({ id: p.id, precedence: i + 1 }));
   return out;
 }
-function comparable(kind: ChangedKind, v: Record<string, unknown>): string {
-  const o = restorable({ kind, id: "", name: "", prior: v });
+function comparable(kind: ChangedKind, v: Record<string, unknown>, only?: string[]): string {
+  const o = restorable({ kind, id: "", name: "", prior: v, wrote: {} });
   if (Array.isArray(o.destinations)) o.destinations = (o.destinations as { uri?: string }[]).map((d) => d.uri ?? d).sort();
-  return JSON.stringify(Object.keys(o).sort().map((k) => [k, o[k]]));
+  return JSON.stringify(
+    Object.keys(o)
+      .filter((k) => !only || only.includes(k))
+      .sort()
+      .map((k) => [k, o[k]]),
+  );
+}
+// Whether an object as it reads now is still what this run wrote: each field this run wrote, compared
+// (a field Cloudflare adds of its own, like self_hosted_domains, isn't one this run wrote).
+export function stillAsWritten(kind: ChangedKind, now: Record<string, unknown>, wrote: Record<string, unknown>): boolean {
+  const fields = Object.keys(restorable({ kind, id: "", name: "", prior: wrote, wrote: {} }));
+  return comparable(kind, now, fields) === comparable(kind, wrote, fields);
 }
 export function changeList() {
   const list: Changed[] = [];
@@ -573,13 +588,21 @@ export function changeList() {
   };
 }
 
-// Each changed object put back to its recorded value, newest first, and read back. The problems, empty
-// when every one reads back exactly as it was.
+// Each changed object put back to its recorded value, newest first, and read back. Before each restore
+// the object is read and compared with what this run wrote (review round 3 of pull request 97, item 3):
+// if it differs, someone else changed it since, so it is left as it is, restoring stops there, and the
+// problem names it (the caller fails as incomplete containment). The problems, empty when every one
+// reads back exactly as it was.
 export async function restoreChanged(cf: Cf, acct: string, changes: Changed[], log: Log): Promise<string[]> {
   const problems: string[] = [];
   for (const c of [...changes].reverse()) {
     const path = `/accounts/${acct}/access/${c.kind === "access policy" ? "policies" : "apps"}/${c.id}`;
     try {
+      const now = await cf.get<Record<string, unknown>>(path);
+      if (!stillAsWritten(c.kind, now ?? {}, c.wrote)) {
+        problems.push(`${c.kind} ${c.name} (${c.id}) is no longer what this run wrote (changed by someone else since); left as it is, and restoring stopped there`);
+        break;
+      }
       await cf.put(path, restorable(c));
       const back = await cf.get<Record<string, unknown>>(path);
       if (comparable(c.kind, back ?? {}) !== comparable(c.kind, c.prior)) throw new Error("it reads back otherwise");
@@ -894,26 +917,45 @@ export async function deleteSecret(cf: Cf, acct: string, name: string): Promise<
   }
 }
 
-// The candidate service token as Access holds it (review round 2 of pull request 97, item 3): when its
-// secret last changed, when it expires, and any grace period a rotation left for its previous secret.
-// Read before the nonce is made and again after the receipt is consumed: any change between the two
-// (a rotation, a refresh, a new expiry) or a grace period still running refuses the attach, so the
-// receipt can only have come from the one secret the token held throughout.
-export type CandidateState = { updated_at: string; expires_at: string; grace: string | null };
+// The candidate service token as Access holds it (review round 2 of pull request 97, item 3; review round
+// 3, item 4): its client id, its secret's version, when its secret last changed, when it expires, and any
+// grace period a rotation left for its previous secret. Read before the nonce is made and again after
+// the receipt is consumed: every one of those fields must be there in both reads and equal (a rotation,
+// a refresh, a new expiry or a new secret version refuses), and a grace period still running refuses, so
+// the receipt can only have come from the one secret the token held throughout.
+export type CandidateState = { client_id: string; client_secret_version: string; updated_at: string; expires_at: string; grace: string | null };
+export const CANDIDATE_FIELDS = ["client_id", "client_secret_version", "updated_at", "expires_at", "grace"] as const;
 export async function candidateState(cf: Cf, acct: string, id: string, now: number): Promise<CandidateState> {
-  const t = await cf.get<{ client_id?: unknown; updated_at?: unknown; expires_at?: unknown; previous_client_secret_expires_at?: unknown }>(`/accounts/${acct}/access/service_tokens/${id}`);
-  const updated = typeof t?.updated_at === "string" ? t.updated_at : "";
-  const expires = typeof t?.expires_at === "string" ? t.expires_at : "";
+  const t = await cf.get<Record<string, unknown>>(`/accounts/${acct}/access/service_tokens/${id}`);
+  const text = (k: string) => (typeof t?.[k] === "string" && t[k] ? String(t[k]) : typeof t?.[k] === "number" && Number.isFinite(t[k]) ? String(t[k]) : "");
+  const missing = ["client_id", "client_secret_version", "updated_at", "expires_at"].filter((k) => !text(k));
+  if (missing.length) throw new Error(`the candidate service token's ${missing.join(", ")} could not be read; nothing is attached`);
+  const updated = text("updated_at");
+  const expires = text("expires_at");
   if (!Number.isFinite(Date.parse(updated)) || !Number.isFinite(Date.parse(expires))) throw new Error("the candidate service token's updated_at and expires_at could not be read; nothing is attached");
   const g = t?.previous_client_secret_expires_at;
+  if (g !== undefined && g !== null && g !== "" && (typeof g !== "string" || !Number.isFinite(Date.parse(g)))) throw new Error("the candidate service token's previous-secret grace could not be read; nothing is attached");
   const grace = typeof g === "string" && g ? g : null;
-  if (g !== undefined && g !== null && g !== "" && !Number.isFinite(Date.parse(String(g)))) throw new Error("the candidate service token's previous-secret grace could not be read; nothing is attached");
   if (grace && Date.parse(grace) > now) throw new Error(`the candidate service token was rotated with a grace period for its previous secret, still running until ${grace}; nothing is attached (wait for it to end, or rotate without one)`);
   if (Date.parse(expires) <= now) throw new Error("the candidate service token has expired; nothing is attached");
-  return { updated_at: updated, expires_at: expires, grace };
+  return { client_id: text("client_id"), client_secret_version: text("client_secret_version"), updated_at: updated, expires_at: expires, grace };
 }
 export function candidateChange(a: CandidateState, b: CandidateState): string | null {
-  for (const k of ["updated_at", "expires_at", "grace"] as const) if (a[k] !== b[k]) return `the candidate service token's ${k} changed during the attach (${a[k] ?? "none"} to ${b[k] ?? "none"})`;
+  for (const k of CANDIDATE_FIELDS) if (a[k] !== b[k]) return `the candidate service token's ${k} changed during the attach (${a[k] ?? "none"} to ${b[k] ?? "none"})`;
+  return null;
+}
+
+// The attach run's own throwaway service token (review round 3 of pull request 97, item 4): made for the
+// shortest time that covers the attach's whole bound (the challenge's 30 minutes, then its close), not
+// an hour. Its expiry is read back from the answer; a token that would outlive this is refused. The live
+// self-test makes its own service token with the same duration first, so a duration Access won't take
+// stops the deploy's gate by name before any attach.
+export const THROWAWAY_TOKEN_MINUTES = 35;
+export const THROWAWAY_TOKEN_DURATION = `${THROWAWAY_TOKEN_MINUTES}m`;
+export function throwawayExpiryProblem(t: { expires_at?: unknown }, madeAt: number): string | null {
+  const exp = Date.parse(String(t?.expires_at ?? ""));
+  if (!Number.isFinite(exp)) return "its expiry could not be read";
+  if (exp > madeAt + (THROWAWAY_TOKEN_MINUTES + 2) * 60_000) return `it expires at ${String(t.expires_at)}, later than ${THROWAWAY_TOKEN_DURATION} from now`;
   return null;
 }
 
@@ -937,6 +979,10 @@ export interface AttachInput {
   mask?: (value: string) => void;
   // The probes after the attach: Access and workers.dev, the full set.
   probe: (r: SetupResult) => Promise<string[]>;
+  // The run's record outside the runner (review round 3 of pull request 97, item 7): each created id and
+  // each prior Access value written there before the next Cloudflare write; the earlier records read
+  // first, and a policy beyond the attach application's recorded baseline refuses the run.
+  outside: OutsideRecord;
 }
 
 // The attach run (fix 5; review round 1 of pull request 97, item 3; review round 2, item 3), one job run,
@@ -964,22 +1010,52 @@ export interface AttachInput {
 // and read back, the throwaway policy and token deleted and read back gone; on a failure each other
 // changed object restored and read back, and the account compared with the baseline ("incomplete
 // containment" by name on any difference); then Access read back and the full probe set run.
-export async function attachRun(cf: Cf, o: AttachInput, log: Log): Promise<{ sealed: string; result: SetupResult; challenge: string }> {
+export async function attachRun(owner: Cf, o: AttachInput, log: Log): Promise<{ sealed: string; result: SetupResult; challenge: string }> {
+  const { outsideRecorder, fenced, attachBaselineProblem } = await import("./record");
+  const out = outsideRecorder(o.outside, { job: "attach", run: o.run, attempt: o.attempt });
+  try {
+    return await attachWhole(fenced(owner, out.flush), o, log, out, attachBaselineProblem);
+  } finally {
+    await out.flush();
+  }
+}
+
+async function attachWhole(
+  cf: Cf,
+  o: AttachInput,
+  log: Log,
+  out: { created: (c: Created) => void; changed: (cs: Changed[]) => void; baseline: (ids: string[]) => void },
+  attachBaselineProblem: (cf: Cf, acct: string, earlier: Awaited<ReturnType<OutsideRecord["earlier"]>>) => Promise<string | null>,
+): Promise<{ sealed: string; result: SetupResult; challenge: string }> {
   const { inventory, differences } = await import("./inventory");
   const rec = o.record ?? (() => {});
   const made: Created[] = [];
   const record: Record_ = (c) => {
     made.push(c);
+    out.created(c);
     rec(c);
   };
   const acct = await accountId(cf);
   const zone = await zoneOf(cf, acct, o.host);
   const baseline = await inventory(cf, acct, zone.id, consumerName(o.run, o.attempt));
+  const stale = await attachBaselineProblem(cf, acct, await o.outside.earlier());
+  if (stale) throw new Error(stale);
   const token = await exporterToken(cf, acct, o.clientId, o.piTokenId);
   const first = await candidateState(cf, acct, token.id, o.now());
   const changes = changeList();
-  const result = await setup(cf, o.host, o.team, o.owner, log, { exporterTokenId: token.id, wait: o.wait, record, change: changes.add });
+  const result = await setup(cf, o.host, o.team, o.owner, log, {
+    exporterTokenId: token.id,
+    wait: o.wait,
+    record,
+    change: (c) => {
+      changes.add(c);
+      out.changed(changes.list);
+    },
+  });
   await exporterPolicyReadBack(cf, acct, token, log);
+  // The attach application's policies as the setup left them: the baseline the next run holds it to.
+  const attachNow = (await cf.list<App>(`/accounts/${acct}/access/apps`)).find((a) => a.name === ATTACH_APP);
+  out.baseline(attachNow ? policiesOf(attachNow) : []);
   const nonce = randomBytes(32).toString("hex");
   const hash = createHash("sha256").update(nonce).digest("hex");
   const challenge = randomBytes(16).toString("hex");
@@ -1000,17 +1076,27 @@ export async function attachRun(cf: Cf, o: AttachInput, log: Log): Promise<{ sea
     });
   const answer = async (res: Response) => ((await res.json().catch(() => null)) as Record<string, unknown> | null) ?? {};
   try {
-    const made_ = await cf.post<{ id?: string; client_id?: string; client_secret?: string }>(`/accounts/${acct}/access/service_tokens`, { name, duration: "1h" });
+    const askedAt = o.now();
+    const made_ = await cf.post<{ id?: string; client_id?: string; client_secret?: string; expires_at?: string }>(`/accounts/${acct}/access/service_tokens`, { name, duration: THROWAWAY_TOKEN_DURATION });
     if (!made_?.id || !made_.client_id || !made_.client_secret) throw new Error("Cloudflare made no service token for the attach run");
     consumer = { id: made_.id, client_id: made_.client_id, client_secret: made_.client_secret };
     (o.mask ?? mask)(consumer.client_secret);
     record({ kind: "access service token", id: consumer.id, name, lasting: false });
+    const tooLong = throwawayExpiryProblem(made_, askedAt);
+    if (tooLong) throw new Error(`the attach run's own service token: ${tooLong}; nothing is attached`);
     consumerPolicy = await ensurePolicy(cf, acct, name, "non_identity", [{ service_token: { token_id: consumer.id } }], log, record, false);
     const attachApp = (await cf.list<App>(`/accounts/${acct}/access/apps`)).filter((a) => a.name === ATTACH_APP);
     if (attachApp.length !== 1) throw new Error(`${attachApp.length} Access applications named ${ATTACH_APP}; there must be exactly one`);
-    attachPrior = { kind: "access app", id: attachApp[0].id, name: ATTACH_APP, prior: plainOf(attachApp[0]) };
-    const policies = [...policiesOf(attachApp[0]), consumerPolicy];
-    await cf.put(`/accounts/${acct}/access/apps/${attachApp[0].id}`, { ...attachApp[0], policies: policies.map((id, i) => ({ id, precedence: i + 1 })) });
+    // Review round 3, item 4: before the challenge opens, the attach application holds exactly its
+    // baseline policy set (the owner's policy alone, as the setup made it); anything else refuses.
+    const ownerId = (await cf.list<Policy>(`/accounts/${acct}/access/policies`)).filter((p) => p.name === OWNER_POLICY).map((p) => p.id);
+    if (ownerId.length !== 1 || JSON.stringify(policiesOf(attachApp[0])) !== JSON.stringify(ownerId))
+      throw new Error(`the ${ATTACH_APP} application holds ${JSON.stringify(policiesOf(attachApp[0]))}, not exactly its baseline (the "${OWNER_POLICY}" policy alone); nothing is opened`);
+    const policies = [...ownerId, consumerPolicy];
+    const body = { ...attachApp[0], policies: policies.map((id, i) => ({ id, precedence: i + 1 })) };
+    attachPrior = { kind: "access app", id: attachApp[0].id, name: ATTACH_APP, prior: plainOf(attachApp[0]), wrote: plainOf(body) };
+    out.changed([...changes.list, attachPrior]);
+    await cf.put(`/accounts/${acct}/access/apps/${attachApp[0].id}`, body);
     const back = await cf.get<App>(`/accounts/${acct}/access/apps/${attachApp[0].id}`);
     if (JSON.stringify(policiesOf(back)) !== JSON.stringify(policies)) throw new Error(`the ${ATTACH_APP} application did not read back with the run's own policy`);
     log(`the run's own throwaway service token and its Service Auth policy: on ${ATTACH_APP} only (${PUBLISH_APP} unchanged)`);
@@ -1085,8 +1171,24 @@ export async function attachRun(cf: Cf, o: AttachInput, log: Log): Promise<{ sea
     // Item 5: each other changed object restored and read back, then the account compared with the
     // baseline (what this run made and meant to last, like a first exporter policy, aside).
     problems.push(...(await restoreChanged(cf, acct, changes.list, log)));
+    // Review round 3, item 4: the policy that admits the candidate's prove is the "surface exporter"
+    // Service Auth policy on the publish application, naming exactly the candidate. Once the publish
+    // application is restored (it no longer carries it), a policy this run made for it is deleted and read
+    // back gone; one that was there before was restored to its prior value above.
+    for (const c of made.filter((x) => x.kind === "access policy" && x.name === EXPORTER_POLICY)) {
+      if (problems.length) break;
+      try {
+        await cf.del(`/accounts/${acct}/access/policies/${c.id}`).catch((e) => {
+          if (!(e instanceof CfError && e.status === 404)) throw e;
+        });
+        if (await cf.exists(`/accounts/${acct}/access/policies/${c.id}`)) throw new Error("it is still there");
+        log(`the policy that admitted the candidate's prove ("${EXPORTER_POLICY}", made by this run): deleted and read back gone`);
+      } catch (e) {
+        problems.push(`the "${EXPORTER_POLICY}" policy this run made (${c.id}) could not be shown deleted: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
     const after = await inventory(cf, acct, zone.id, consumerName(o.run, o.attempt));
-    const mine = new Set(made.filter((c) => c.lasting).map((c) => `${c.kind} ${c.id}`));
+    const mine = new Set(made.filter((c) => c.lasting && !(c.kind === "access policy" && c.name === EXPORTER_POLICY)).map((c) => `${c.kind} ${c.id}`));
     const diff = differences(baseline, after, { host: o.host, pages: result.pages, owner: o.owner, deployments: [] }).filter((d) => ![...mine].some((k) => d.startsWith(`${k}:`)));
     diff.push(...[...changes.list, ...(attachPrior ? [attachPrior] : [])].filter((c) => after[`${c.kind} ${c.id}`] !== baseline[`${c.kind} ${c.id}`]).map((c) => `${c.kind} ${c.name} (${c.id}) is not as it was before the run`));
     if (problems.length || diff.length) throw new Error(`INCOMPLETE CONTAINMENT: ${[...problems, ...new Set(diff)].join("; ")}; the attach failed first: ${failure instanceof Error ? failure.message : String(failure)}`);
@@ -1140,6 +1242,7 @@ export async function cli(args: string[]): Promise<number> {
     if (!/^[0-9a-f]{32}$/.test(piToken)) throw new Error("SURFACE_PI_TOKEN_ID is not a token id (pi.ts publisher printed it)");
     let acct = "";
     const { probeSet } = await import("./smoke");
+    const { githubRecord } = await import("./record");
     const fetchFn: Fetch = (u, i) => fetch(u, i);
     const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
     try {
@@ -1159,6 +1262,7 @@ export async function cli(args: string[]): Promise<number> {
           wait,
           fetch: fetchFn,
           probe: (r) => probeSet(cf, r, fetchFn, log, { wait, retries: 6 }),
+          outside: githubRecord({ api: env("GITHUB_API_URL") || undefined, repo: need("GITHUB_REPOSITORY"), token: need("GITHUB_TOKEN"), sha: need("GITHUB_SHA"), job: "attach", run: need("GITHUB_RUN_ID"), attempt: need("GITHUB_RUN_ATTEMPT"), fetch: fetchFn }),
         },
         log,
       );

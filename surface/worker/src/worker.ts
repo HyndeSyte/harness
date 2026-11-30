@@ -601,7 +601,7 @@ async function reset(request: Request, env: Env, deps: Deps): Promise<Response> 
 // - the Pi's prove (pi.ts prove: GET /snapshot/digest with x-surface-attach: prove and the candidate's
 //   service token) reaches here only through the publish application; the Worker takes only a verified
 //   assertion for exactly the publish application's audience, naming exactly the candidate and no
-//   email, issued after the challenge was created and within the last few minutes, and the Durable
+//   email, issued strictly after the second the challenge was created in and within the last few minutes, and the Durable
 //   Object records a receipt once. The answer names the current challenge id, so the Pi's operator can
 //   see it is the run's;
 // - the run completes only by consuming that receipt, atomically, for its own nonce and challenge id
@@ -742,7 +742,9 @@ export async function attachOp(state: DOState, path: string, b: Op): Promise<Op>
         if (!cur || cur.closed || cur.consumed) return { result: "none" };
         if (now >= cur.expires) return { result: "expired" };
         if (b.client_id !== cur.client) return { result: "other" };
-        if (typeof b.iat !== "number" || b.iat * 1000 < Math.floor(cur.created / 1000) * 1000) return { result: "early" };
+        // Review round 3 of pull request 97, item 4: issued strictly after the second the challenge was
+        // created in (an assertion from that same second could predate the challenge).
+        if (typeof b.iat !== "number" || !Number.isInteger(b.iat) || b.iat <= Math.floor(cur.created / 1000)) return { result: "early" };
         if (cur.receipt) return { result: "already" };
         await state.storage.put(ATTACH_KEY, { ...cur, receipt: { client_id: cur.client, iat: b.iat } });
         return { result: "recorded", id: cur.id };

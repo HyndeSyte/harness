@@ -675,8 +675,16 @@ could still move under a failure: no ordinary deploy changes the Durable Object'
 rollback always works), every failure after the real upload ends in one closing fallback, the attach's
 challenge lives in the Durable Object (the live Worker never changes during an attach), the cleanup
 deletes only exact ids the run recorded, a changed object is restored and read back, the live gate also
-runs the recovery path on throwaways, and the browser bundle is pinned to a reviewed digest. The owner's
-steps are unchanged.
+runs the recovery path on throwaways, and the browser bundle is pinned to a reviewed digest. Review
+round 3 of pull request 97 closes what a failure could still leave open: a rollback never depends on
+deleting the failed Pages deployment (Pages won't delete the latest on a branch; it stays as named
+residue under Access), the closing closes the Worker itself (its `workers.dev` and previews off, then a
+committed closed Worker answering 503 everywhere, then the route), a restore or a route removal touches
+only what this run wrote and still reads as written, the attach checks every field of the candidate and
+its own application's baseline, the closed files are pinned by their own digest, the live gate covers a
+first upload's closing and the attach's two audiences, the run's record survives a dead runner (a check
+run written through GitHub's API before each next write), and the browser code's pins have a code owner.
+The owner's steps are unchanged.
 
 **The trust boundary.** The trusted deploy job (and the cleanup and attach jobs beside it) holds the
 owner's setup token, which can edit Access, tokens and scripts on the account: it is inside the
@@ -796,9 +804,20 @@ by its item number there ("round 2, item N" for the second).
      host it answers on, old ones included, and the project with the self-test's record).
   5. **The setup** (`setup.ts`). Each object it creates is recorded by kind and exact id as soon as it
      exists (item 8; round 2, item 4), in the job's outputs (`created`) and in the run's record file,
-     written whole and flushed after each object and kept as the run artifact `surface-record` whatever
-     happens. Before it changes an existing Access policy or application it records the prior value
-     (round 2, item 5; the values stay in the job's memory, the ids go to the outputs as `changed`).
+     written whole and flushed after each object and kept as the run artifact `surface-record` (an
+     `always()` step). Neither survives a runner that dies outright: the outputs and the artifact are
+     written by the runner itself. So (round 3, item 7) each created id and each prior Access value is
+     also written outside the runner, through GitHub's API, before the run's next Cloudflare write: a
+     check run named `surface-record` on the run's commit, its output text the record as JSON (ids, names
+     and Access values only, no secret, every email replaced by its sha256: the repository is public).
+     A record that can't be written stops the run before its next write. Before it changes an existing
+     Access policy or application it records the prior value and what it writes over it (round 2, item 5;
+     round 3, item 3).
+     Before anything is written, the next run reads the records of `main`'s 20 newest commits (any it
+     can't read, or GitHub not answering, refuses) and refuses to start while the `surface attach`
+     application holds any policy beyond the newest recorded baseline (its policies as a run read them
+     before adding its own; with no record, the owner's policy alone), naming each such policy and the
+     run that recorded it. The deploy and the attach jobs alone hold `checks: write`, for this.
      The exporter's policy, where there is one, must be Service Auth: one set to Allow is refused by
      name (Access ignores a service token on a plain Allow policy, item 3). The setup now makes a fourth
      application, `surface attach`, on exactly `<hostname>/snapshot/attach`, the owner's policy only
@@ -813,12 +832,21 @@ by its item number there ("round 2, item N" for the second).
      Durable Object binding's namespace id read back and listed by `GET /workers/durable_objects/namespaces`;
      the subdomain and preview read-back (and no setting for a script that doesn't exist); a Worker
      secret set and deleted; an Access Service Auth policy passing a service token's request to a Worker
-     with the headers the attach uses (and the same path without credentials challenged); a seeded
+     with the headers the attach uses (and the same path without credentials challenged); round 3,
+     item 6: a first upload with no prior version (the throwaway Worker's first upload and the throwaway
+     project's first deployment) contained as a failed first deploy is, so closed: the closed page
+     production, the Worker's `workers.dev` and previews off, the committed closed Worker live, the
+     project's hosts challenged and the first version's `workers.dev` and preview off; a service token
+     made with the attach's throwaway duration, read back expiring within it; the attach's two audiences
+     (two path-scoped applications, as the publish and the attach applications are, each with its own
+     Service Auth policy and token): each token reaches the Worker with exactly its own application's
+     audience, and Access refuses each on the other's path; after the Pages rollback, the delete of the
+     newer deployment (still the latest on the production branch) refused; a seeded
      Durable Object value kept across a code deploy with no migration, the namespace unchanged; a Worker
      rollback to its first version, read back; the throwaway project behind a throwaway Access
      application, two production deployments and the older one's own host and aliases challenged
      unauthenticated; a Pages rollback, read back; the forced delete of a non-production deployment, read
-     back gone; the closing fallback itself (below) on the throwaways, then their hosts, the Worker's path
+     back gone; the closing fallback itself (below, the closed Worker included) on the throwaways, then their hosts, the Worker's path
      and its `workers.dev` probed closed; each surface host challenged; and every throwaway deleted and
      read back gone. Each result is logged; any live answer that differs from the fake's stops the run
      by name. Once all pass, the account keeps a record (the Pages project's production variable
@@ -858,21 +886,36 @@ by its item number there ("round 2, item N" for the second).
       post-upload probe or read-back fails (or the upload itself stops), what is live is read again
       (an upload with no clear answer counts as changed), then the strict rollback: Pages back to the kept
       deployment, read back as production; the Worker back to the kept version, read back; a route this
-      run made removed; and only once production has moved off it, the failed deployment force-deleted
-      and read back gone. If any of those fails, or there is nothing to go back to (a first deploy), the
-      closing: the committed closed page (`deploy/closed/index.html`, with the app's `_headers`) made
-      production on Pages and read back, and the Worker's route removed and read back gone (the Durable
-      Object and its data untouched); only then the failed deployment force-deleted (one that still
-      can't be deleted is residue, named by id, its hosts still under Access). Then the custom host, the
-      `pages.dev` hosts and `workers.dev` are probed to show them closed, and the run fails by name
+      run made removed (read and compared with what this run wrote first). The rollback deletes nothing
+      (round 3, item 1): Pages refuses to delete the latest deployment on a branch, and after a rollback
+      the failed one still is, so it stays as named residue (Access covers `*.<project>.pages.dev`, so its
+      own host and aliases are challenged), and a refused delete can never turn a good rollback into the
+      closing. If any step of the rollback fails, or there is nothing to go back to (a first deploy), the
+      closing (round 3, item 2: the Worker itself, not only its route): the committed closed page
+      (`deploy/closed/index.html`, with the app's `_headers`) made production on Pages and read back;
+      then the Worker's `workers.dev` and previews set off and both read back; then the committed closed
+      Worker (`deploy/closed/worker.js`: 503 on every route, the store's class exported, no migration,
+      the secrets kept) deployed at 100% and read back as a new version; only then the route this run
+      made removed, read and compared with what this run wrote first and read back gone. A route that
+      was there before the run stays: it reaches the closed Worker. The Durable Object and its data are
+      untouched. The closed page and the closed Worker are each pinned by their own digest in
+      `deploy/closed/closed.pin.json` (round 3, item 5), checked by the uploader before it sends them:
+      other bytes are refused and the closing fails as incomplete containment. Only after the closing
+      the failed deployment is force-deleted (no longer the latest: the closed page is; one that still
+      can't be deleted is residue, named by id). Then the custom host, the `pages.dev` hosts and
+      `workers.dev` (the failed version's own preview URL among them) are probed to show them closed,
+      and the run fails by name
       ("rolled back", "CLOSED by the closing fallback", "STILL OPEN after it", or, when the closing
       itself can't be shown done, "INCOMPLETE CONTAINMENT").
   15. **The narrow token revoked**, in a `finally`, whatever happened.
   16. **Changed objects restored** (round 2, item 5): a run that fails after changing an existing Access
       object first closes traffic (as above, unless the containment already did), then puts each changed
       object back to its recorded value, reads it back, and compares the account with the pre-write
-      baseline (and each changed object exactly as it was). Any difference fails as "INCOMPLETE
-      CONTAINMENT", by name. Routes are never changed in place (only made or removed).
+      baseline (and each changed object exactly as it was). Before each restore (round 3, item 3) the
+      object is read and compared with the value this run wrote: one someone changed since is left as it
+      is, restoring stops there, and the run fails as incomplete containment naming it. Any difference
+      fails as "INCOMPLETE CONTAINMENT", by name. Routes are never changed in place (only made or
+      removed, and only a route this run made, once it reads as this run wrote it).
   **`workers.dev`, decided by the API** (item 2): Cloudflare documents error 1042 for more than a
   disabled `workers.dev` URL (a same-zone Worker fetch, a name with no Worker at all), so the answer
   proves nothing alone. On every deploy, for the real Worker and the canary, the script's subdomain is
@@ -900,13 +943,18 @@ by its item number there ("round 2, item N" for the second).
   job holds the setup token, inside the trust boundary above; what the check guards against is a stale,
   wrong or leaked candidate. The check is a fresh, single-use receipt only Access can let the Pi make:
   - the account's inventory first (the baseline); the service token looked up by its client id and
-    checked against the Pi's token (as before), and its state read: `updated_at`, `expires_at` and any
-    previous-secret grace (`previous_client_secret_expires_at`); a grace period still running refuses;
+    checked against the Pi's token (as before), and its state read: its `client_id`, `client_secret_version`,
+    `updated_at`, `expires_at` and any previous-secret grace (`previous_client_secret_expires_at`); any of
+    the first four missing refuses (round 3, item 4), and so does a grace period still running;
   - the setup (each changed object's prior value recorded), and the exporter's Service Auth policy for
     exactly that token, on the publish application only, read back;
   - a random 256-bit nonce and a random challenge id made in the run, the nonce kept only in its memory;
   - the run's own throwaway service token (`surface attach-consumer run <id> attempt <n>`, its secret
-    only in the run, masked) on a Service Auth policy of its own, added to the `surface attach`
+    only in the run, masked), made for 35 minutes (round 3, item 4: the shortest that covers the attach's
+    30-minute bound and its close; one that would outlive that is refused, and the live self-test makes
+    one with the same duration first), on a Service Auth policy of its own. Before the challenge opens,
+    the `surface attach` application must hold exactly its baseline, the owner's policy alone; anything
+    else refuses. The run's policy is then added to the `surface attach`
     application alone (its prior value recorded first, read back after): the publish application's
     policies never change during the attach;
   - the challenge opened in the Durable Object, `POST /snapshot/attach` (op `open`: the challenge id,
@@ -919,21 +967,26 @@ by its item number there ("round 2, item N" for the second).
   - **on the Pi, `pi.ts prove`** while the run waits: `GET /snapshot/digest` with the pending service
     token and `X-Surface-Attach: prove`. Access lets it through only with the token's secret; the
     Worker takes only a verified assertion for exactly the publish application's audience, naming
-    exactly the candidate's client id and no email, issued after the challenge was created and within
-    the last five minutes, and the Durable Object records a receipt once (a second prove gets nothing).
+    exactly the candidate's client id and no email, issued strictly after the second the challenge was
+    created in (round 3, item 4: one from that same second could predate it) and within the last five
+    minutes, and the Durable Object records a receipt once (a second prove gets nothing). What admits
+    this prove at Access is the `surface exporter` Service Auth policy on the publish application,
+    naming exactly the candidate.
     The answer names the current challenge id, which `prove` prints: it must be the one in the attach
     run's log;
   - the run completes only by consuming that receipt, atomically, for its own nonce and challenge id (op
     `consume`, as its throwaway token): a nonce whose hash isn't the challenge's, another challenge id or
     another consumer finds nothing, and a receipt is consumed once (two at once: one wins); then the
-    candidate's state is read again, and any change (a rotation, a refresh, a new expiry, a grace)
-    refuses: a rotate-then-prove never attaches;
+    candidate's state is read again, and any change (a new secret version, a rotation, a refresh, a new
+    expiry, a grace) refuses: a rotate-then-prove never attaches;
   - then the Worker's `PUBLISHER_CLIENT_ID` and `PUBLISHER_TOKEN`, the publisher value sealed to the
     Pi's box key (the artifact `surface-publisher-box`, a day), older exporter tokens deleted;
   - whatever happened: the challenge closed (op `close`), the attach application restored to its
     recorded value and read back, the throwaway policy and token deleted and read back gone, the Pi's
-    token revoked; on a failure each other changed object restored and read back and the account compared
-    with the baseline ("INCOMPLETE CONTAINMENT" by name on any difference); then Access read back and the
+    token revoked; on a failure each other changed object restored and read back, the `surface exporter`
+    policy that admitted the prove deleted and read back gone when this run made it (restored to its
+    prior value when it was there before), and the account compared with the baseline ("INCOMPLETE
+    CONTAINMENT" by name on any difference); then Access read back and the
     full Access and `workers.dev` probe set run.
 - **On the Pi** (`surface/deploy/pi.ts`), as before; `prove` records the receipt above and prints the
   challenge id it answered, to compare with the attach run's log.

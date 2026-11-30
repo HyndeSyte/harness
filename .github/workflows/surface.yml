@@ -20,6 +20,11 @@ name: surface
 #   with their live probes and rollback.
 # - surface-cleanup (always) downloads nothing and takes everything from the deploy job's outputs.
 # - surface-attach (by hand, one run that waits for the Pi's prove) attaches the exporter's service token.
+# The deploy and the attach keep their record outside the runner too (review round 3 of pull request 97,
+# item 7): each created id and each prior Access value (no secrets, emails as digests) is written to a
+# check run named surface-record on the run's commit before the run's next Cloudflare write, so a runner
+# that dies outright still leaves it; the job's outputs and its artifact do not survive that. Those two
+# jobs alone hold checks: write, for that.
 # Every bun here runs with --no-macros, and every bundle is built with macros off (review round 2 of pull
 # request 97, item 7); the web build must also equal the reviewed digest committed in
 # surface/app/web.pin.json (the build jobs and the deploy refuse any other bytes), and the talk link is
@@ -248,8 +253,11 @@ jobs:
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.SURFACE_HOSTNAME != '' && !inputs.exporter_client_id
     runs-on: ubuntu-latest
     environment: surface-cloudflare
+    # checks: write only to keep the run's record outside the runner (a check run named surface-record on
+    # this commit: surface/deploy/record.ts, review round 3 of pull request 97, item 7).
     permissions:
       contents: read
+      checks: write
     outputs:
       account_id: ${{ steps.deploy.outputs.account_id }}
       inventory: ${{ steps.deploy.outputs.inventory }}
@@ -287,6 +295,8 @@ jobs:
           # The run's record of what it made and changed, each exact id written as soon as it exists
           # (review round 2 of pull request 97, item 4); kept as a run artifact whatever happens.
           SURFACE_RECORD_FILE: ${{ runner.temp }}/surface-record.json
+          # The run's record outside the runner, written through GitHub's API after each write (item 7).
+          GITHUB_TOKEN: ${{ github.token }}
         run: bun --no-install --no-macros --config=surface/deploy/pinned.bunfig.toml surface/deploy/deploy.ts deploy
       - name: Keep the run's record of what it made
         if: always()
@@ -367,8 +377,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: surface-cloudflare
+    # checks: write only for the run's record outside the runner (surface/deploy/record.ts).
     permissions:
       contents: read
+      checks: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -387,6 +399,7 @@ jobs:
           SURFACE_PI_BOX_KEY: ${{ vars.SURFACE_PI_BOX_KEY }}
           SURFACE_EXPORTER_CLIENT_ID: ${{ inputs.exporter_client_id }}
           SURFACE_PI_TOKEN_ID: ${{ inputs.pi_token_id }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: bun --no-install --no-macros --config=surface/deploy/pinned.bunfig.toml surface/deploy/setup.ts attach "$RUNNER_TEMP/surface-publisher-box.json"
       - name: Keep the sealed publisher box
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

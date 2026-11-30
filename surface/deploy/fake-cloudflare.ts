@@ -82,6 +82,8 @@ function newVersion(s: Script): string {
 }
 export const currentVersion = (s: Script) => s.deployments[0]?.version_id;
 export const ROLLBACK_ACROSS_MIGRATION = 10220;
+// Pages refusing to delete the latest deployment on the production branch (the fake's own code).
+export const LATEST_ON_BRANCH = 8000099;
 
 export function fakeCloudflare(opts: FakeOptions = {}) {
   const now = opts.now ?? (() => Date.now());
@@ -284,6 +286,12 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
         if (!dm[2] && method === "DELETE") {
           // The live production deployment can't be deleted; a preview needs force when it has aliases.
           if (p.canonical === d.id) return nope(400, 8000034);
+          // Review round 3 of pull request 97, item 1: nor the latest deployment on the production branch,
+          // even once a rollback moved production off it (force or not). Modelled with the fake's own
+          // code; the live self-test checks the refusal on a throwaway.
+          const branchOf = (x: Row) => (x.deployment_trigger as { metadata?: { branch?: string } } | undefined)?.metadata?.branch;
+          const latest = [...mine()].reverse().find((x) => branchOf(x) === branchOf(d));
+          if (branchOf(d) === String(p.production_branch) && latest?.id === d.id) return nope(400, LATEST_ON_BRANCH);
           if ((d.aliases as string[]).length && u.searchParams.get("force") !== "true") return nope(400, 8000035);
           state.deployments.splice(at, 1);
           return ok(null);
@@ -344,13 +352,16 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
     if (path === `${A}/access/service_tokens`) {
       if (method === "GET") return ok(state.serviceTokens.map(({ client_secret: _s, ...t }) => { const { previous_client_secret: _p, ...shown } = t as Record<string, unknown>; return shown; }));
       const made = now();
-      const hours = Number(/^(\d+)h$/.exec(String(body.duration))?.[1] ?? 8760);
+      // A Go-style duration of hours and minutes (Access's own format); the default is a year.
+      const dm = /^(?:(\d+)h)?(?:(\d+)m)?$/.exec(String(body.duration ?? ""));
+      const hours = body.duration && dm && (dm[1] || dm[2]) ? Number(dm[1] ?? 0) + Number(dm[2] ?? 0) / 60 : 8760;
       const t = {
         id: newId(),
         name: body.name,
         client_id: `${newId()}.access`,
         client_secret: newId() + newId(),
         duration: body.duration,
+        client_secret_version: 1,
         created_at: new Date(made).toISOString(),
         updated_at: new Date(made).toISOString(),
         expires_at: new Date(made + hours * 3_600_000).toISOString(),
@@ -368,6 +379,7 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
       if (grace) Object.assign(t, { previous_client_secret: t.client_secret, previous_client_secret_expires_at: grace });
       else delete (t as Record<string, unknown>).previous_client_secret_expires_at;
       t.client_secret = newId() + newId();
+      (t as Record<string, unknown>).client_secret_version = Number((t as Record<string, unknown>).client_secret_version ?? 1) + 1;
       t.updated_at = new Date(now()).toISOString();
       const { previous_client_secret: _p, ...shown } = t as Record<string, unknown>;
       return ok(shown);
@@ -622,13 +634,18 @@ export function fakeEdge(f: Fake, o: EdgeOptions = {}): Fetch {
     const s = f.state.scripts.get(name)!;
     const canaryLine = /surface canary [0-9a-f]+/.exec(s.module);
     if (canaryLine) return new Response(canaryLine[0], { status: 200 });
+    // The committed closed Worker (surface/deploy/closed/worker.js): 503 on every route.
+    if (s.module.includes("// surface closed worker")) return new Response("Not available.\n", { status: 503 });
+    // A test's Worker whose assertion check is broken: it serves data to anyone.
+    if (s.module.includes("// surface broken worker")) return new Response(JSON.stringify({ records: "open" }), { status: 200, headers: { "content-type": "application/json" } });
     if (s.module.includes("surface live self-test")) {
       // The self-test's Worker: it echoes what Access gave it (the assertion's client id) and the
       // attach header, and keeps one seeded value in its Durable Object: the data lives in the
       // binding's namespace, so it survives a code deploy and is gone with the namespace.
       const a = req.headers.get("cf-access-jwt-assertion");
       let cn: unknown = null;
-      if (a) cn = JSON.parse(Buffer.from(a.split(".")[1], "base64url").toString()).common_name;
+      let aud: unknown = null;
+      if (a) ({ common_name: cn, aud } = JSON.parse(Buffer.from(a.split(".")[1], "base64url").toString()));
       const op = req.headers.get("x-surface-selftest");
       const bound = ((s.metadata.bindings as { type: string; class_name?: string }[]) ?? []).find((b) => b.type === "durable_object_namespace");
       const ns = bound ? f.state.namespaces.find((n) => n.script === name && n.class === bound.class_name) : undefined;
@@ -639,7 +656,7 @@ export function fakeEdge(f: Fake, o: EdgeOptions = {}): Fetch {
         seed = doData.get(ns.id)!.get("seed") ?? "";
       }
       const version = /surface self-test version (\w+)/.exec(s.module)?.[1] ?? null;
-      return new Response(JSON.stringify({ selftest: true, version, common_name: cn, attach: req.headers.get("x-surface-attach"), seed }), { status: 200, headers: { "content-type": "application/json" } });
+      return new Response(JSON.stringify({ selftest: true, version, common_name: cn, aud, attach: req.headers.get("x-surface-attach"), seed }), { status: 200, headers: { "content-type": "application/json" } });
     }
     if (!stores.has(name)) stores.set(name, memoryNamespace());
     const env: Env = { STORE: stores.get(name)!.ns, SNAPSHOT_PUBLIC_KEYS: "", ACCESS_TEAM_DOMAIN: "", ACCESS_AUD: "", OWNER_EMAIL: "", PUBLISHER_CLIENT_ID: "", PUBLISHER_TOKEN: "" };

@@ -1734,7 +1734,7 @@ describe("review round 2 of pull request 97, item 3: the attach's challenge in t
     side({ op: "open", id: ID, hash: await sha256Hex(NONCE), client_id: CANDIDATE, created: NOW, expires: NOW + ATTACH_TTL_MS, ...o }, token);
   const consume = async (o: Record<string, unknown> = {}, token: string | null = null) => side({ op: "consume", id: ID, nonce: NONCE, ...o }, token);
   const prove = async (over: Record<string, unknown> = {}) =>
-    new Request("https://surface.example.com/snapshot/digest", { method: "GET", headers: { "cf-access-jwt-assertion": await serviceJwt({ common_name: CANDIDATE, ...over }), [ATTACH_HEADER]: "prove" } });
+    new Request("https://surface.example.com/snapshot/digest", { method: "GET", headers: { "cf-access-jwt-assertion": await serviceJwt({ common_name: CANDIDATE, iat: S + 1, ...over }), [ATTACH_HEADER]: "prove" } });
   const status = async (req: Request, e: Env, w = worker) => {
     const res = await w.fetch(req, e);
     return [res.status, (await res.json()) as Record<string, unknown>] as const;
@@ -1746,7 +1746,7 @@ describe("review round 2 of pull request 97, item 3: the attach's challenge in t
     expect((e.store.raw().get("attach:current") as { id: string; consumer: string }).consumer).toBe(CONSUMER);
     expect(await status(await consume(), e)).toEqual([404, { error: "no receipt: the Pi hasn't proved yet" }]);
     expect(await status(await prove(), e)).toEqual([200, { recorded: true, challenge: ID }]);
-    expect(await status(await consume(), e)).toEqual([200, { consumed: true, challenge: ID, client_id: CANDIDATE, iat: S }]);
+    expect(await status(await consume(), e)).toEqual([200, { consumed: true, challenge: ID, client_id: CANDIDATE, iat: S + 1 }]);
     expect((await status(await consume(), e))[0]).toBe(409);
     // A second prove after it: nothing is waiting.
     expect((await status(await prove(), e))[0]).toBe(404);
@@ -1766,6 +1766,10 @@ describe("review round 2 of pull request 97, item 3: the attach's challenge in t
     const e = attachEnv();
     await worker.fetch(await open(), e);
     expect(await status(await prove({ iat: S - 1 }), e)).toEqual([403, { error: "an assertion issued before the challenge was created" }]);
+    // Review round 3, item 4: one from the challenge's own second is refused too (it could predate it).
+    expect(Number.isInteger(S)).toBe(true);
+    expect(await status(await prove({ iat: S }), e)).toEqual([403, { error: "an assertion issued before the challenge was created" }]);
+    expect(await status(await prove({ iat: S + 0.5 }), e)).toEqual([403, { error: "an assertion issued before the challenge was created" }]);
     expect((await status(await prove({ iat: undefined }), e))[0]).toBe(403);
     // Later in the challenge's life, an assertion from before it is too old anyway; a fresh one passes.
     const later = at(NOW + 10 * 60_000);

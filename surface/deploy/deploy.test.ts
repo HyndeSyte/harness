@@ -13,13 +13,16 @@ import { blake3Hex } from "./blake3";
 import { makeBoxKey, open, seal } from "./box";
 import { cloudflare, CfError, type Fetch } from "./cloudflare";
 import { bundleWorker, cleanup, deploy, deployCodeHash, deploymentHosts, type DeployDeps, type DeployInput } from "./deploy";
-import { ACCOUNT, currentVersion, FAKE_TEAM, fakeCloudflare, fakeEdge, OWNER, ROLLBACK_ACROSS_MIGRATION, scriptOf, SETUP_TOKEN, ZONE, type EdgeOptions } from "./fake-cloudflare";
+import { ACCOUNT, currentVersion, FAKE_TEAM, fakeCloudflare, fakeEdge, LATEST_ON_BRANCH, OWNER, ROLLBACK_ACROSS_MIGRATION, scriptOf, SETUP_TOKEN, ZONE, type EdgeOptions } from "./fake-cloudflare";
 import { differences, inventory, standingProblems } from "./inventory";
 import { BOX_KEY, backupExcludes, backupProblem, envText, existingKeys, finish, init, newBox, openPayload, PENDING, prove, publisher, PUBLISHER_ENV, readEnv, tokenSmoke, uncovered } from "./pi";
 import {
   APP_NAME,
   ATTACH_APP,
   attachRun,
+  candidateState,
+  THROWAWAY_TOKEN_DURATION,
+  throwawayExpiryProblem,
   consumerName,
   digestOf,
   SESSION,
@@ -48,12 +51,17 @@ import {
 } from "./setup";
 import { accessServed403, accountSubdomain, anonymous, probeSet, probesFor, scriptSubdomain, requiredCheckProblems, smoke, workersDevGate, workersDevOff } from "./smoke";
 import { selfTestRecord } from "./selftest";
+import { attachBaselineProblem, fenced, githubRecord, memoryRecord, outsideRecorder, RECORD_CHECK, redacted, type RecordBody } from "./record";
 import {
   afterUploadProblems,
   canary,
   canaryName,
   checkedWeb,
   CLOSED_PAGE,
+  closedBytes,
+  closedFiles,
+  closedPin,
+  closeTraffic,
   deleteCanaryWorker,
   migrationProblem,
   classProblems,
@@ -622,6 +630,7 @@ async function deployed(o: { f?: ReturnType<typeof fakeCloudflare>; cf?: ReturnT
     bundle: async () => BUNDLE,
     webBuild: async () => WEB(),
     runCheck: () => [],
+    outside: memoryRecord(),
     ...o.deps,
   }).then(
     () => null,
@@ -808,47 +817,66 @@ describe("the trusted deploy, whole (review round 1 of pull request 97)", () => 
     expect(uncoveredBy([`${HOST}/snapshot`, PAGES, `*.${PAGES}`], HOST, PAGES)).toEqual([HOST, `${HOST}/snapshot*`]);
   });
 
-  test("item 1c: a failing probe after the upload rolls Pages and the Worker back to the kept ids, deletes the new deployment only after, and fails by name", async () => {
+  test("item 1c, review round 3 item 1: a failing probe after the upload rolls Pages and the Worker back to the kept ids; the failed deployment, the latest on its branch, stays as named residue and a good rollback stays rolled back", async () => {
     const first = await deployed();
     expect(first.err).toBeNull();
     const f = first.f;
     const keptPages = first.outputs.deployment_real;
     const keptVersion = currentVersion(f.state.scripts.get(WORKER)!);
-    // The new production deployment's own host left open, once it exists.
-    const open = (h: string) => f.state.deployments.some((d) => d.environment === "production" && d.id !== keptPages && new URL(String(d.url)).host === h);
+    // The new production deployment's own host served without Access while it is production.
+    const open = (h: string) => f.state.deployments.some((d) => d.id === f.state.projects[0].canonical && d.id !== keptPages && new URL(String(d.url)).host === h);
     const again = await deployed({ f, edge: { open }, input: { run: "45" }, deps: { bundle: async () => BUNDLE + "// a newer build\n" } });
     expect(String(again.err?.message)).toMatch(
-      /^the real deployment failed and was rolled back \(Pages rolled back to [0-9a-f-]+; the Worker rolled back to version [0-9a-f-]+; the failed deployment [0-9a-f-]+: force-deleted, after production moved off it\); the custom host, the pages\.dev hosts and workers\.dev probe closed: anonymous https:\/\/[0-9a-f]{8}\.surface-x1\.pages\.dev\/: 200/,
+      /^the real deployment failed and was rolled back \(Pages rolled back to [0-9a-f-]+; the Worker rolled back to version [0-9a-f-]+; the failed deployment [0-9a-f-]+: left as named residue \(the latest on its branch, which Pages won't delete; Access covers its hosts\)\); residue, left alone: pages deployment [0-9a-f-]+; the custom host, the pages\.dev hosts and workers\.dev probe closed: anonymous https:\/\/[0-9a-f]{8}\.surface-x1\.pages\.dev\/: 200/,
     );
-    // The previous ids are live again; the failed deployment is gone; the Worker serves the kept bytes.
+    // The previous ids are live again; the Worker serves the kept bytes; the failed deployment is still
+    // there, its hosts challenged.
     expect(f.state.projects[0].canonical).toBe(keptPages);
     expect(currentVersion(f.state.scripts.get(WORKER)!)).toBe(keptVersion);
     expect(f.state.scripts.get(WORKER)!.module).toBe(BUNDLE);
-    expect(f.state.deployments.some((d) => d.id === again.outputs.deployment_real)).toBe(false);
-    // Pages deletes only after the rollback moved production off the deployment.
-    const rb = f.log.findIndex((c) => c.method === "POST" && c.path.endsWith(`/deployments/${keptPages}/rollback`));
-    const del = f.log.findIndex((c) => c.method === "DELETE" && c.path.endsWith(`/deployments/${again.outputs.deployment_real}`));
-    expect(rb).toBeGreaterThan(-1);
-    expect(del).toBeGreaterThan(rb);
+    const failed = f.state.deployments.find((d) => d.id === again.outputs.deployment_real)!;
+    expect(failed).toBeDefined();
+    const own = new URL(String(failed.url)).host;
+    expect((await edge(f, { open })(`https://${own}/`, {})).status).toBe(302);
+    // Pages refuses that delete (modelled): the rollback never tries it, so the refusal can't turn it into
+    // the closing.
+    const tried = await cloudflare(SETUP_TOKEN, f.fetch).del(`/accounts/${ACCOUNT}/pages/projects/surface/deployments/${failed.id}?force=true`).catch((e: CfError) => e);
+    expect((tried as CfError).codes).toEqual([LATEST_ON_BRANCH]);
+    expect(f.log.some((c) => c.method === "DELETE" && c.path.endsWith(`/deployments/${failed.id}`) && c.by !== "setup")).toBe(false);
     expect(f.state.tokens).toEqual([]);
     expect(again.outputs.kept_pages).toBe(keptPages);
     expect(again.outputs.kept_worker).toBe(keptVersion);
     expect(again.outputs.closed).toBeUndefined();
-    // The cleanup names nothing beyond the plan.
+    // The failed Worker version's own preview URL was probed too (review round 3, item 2).
+    expect(again.lines.some((l) => /^ok   workers\.dev https:\/\/[0-9a-f]{8}-surface-snapshot\.example-sub\.workers\.dev\//.test(l))).toBe(true);
+    // The cleanup names nothing beyond the plan: the residue is the run's own recorded deployment.
     expect(await cleanupOf(again.cf, again.outputs, "45", { f, passed: false })).toEqual([]);
+    // Even with every delete of a Pages deployment refused outright, a good rollback stays rolled back.
+    const g = (await deployed()).f;
+    const kept = String(g.state.projects[0].canonical);
+    const open2 = (h: string) => g.state.deployments.some((d) => d.id === g.state.projects[0].canonical && d.id !== kept && new URL(String(d.url)).host === h);
+    const prod = (p: string) => g.state.deployments.some((d) => d.environment === "production" && p.includes(String(d.id)));
+    g.state.refuse = (m, p) => (m === "DELETE" && /\/pages\/projects\/surface\/deployments\//.test(p) && prod(p) ? 400 : null);
+    const third = await deployed({ f: g, edge: { open: open2 }, input: { run: "46" } });
+    g.state.refuse = null;
+    expect(String(third.err?.message)).toMatch(/^the real deployment failed and was rolled back \(/);
+    expect(g.state.projects[0].canonical).toBe(kept);
   });
 
-  test("item 1c, review round 2 item 2: a first deploy that fails after its upload has nothing to go back to: the committed closed page is production and the route is removed", async () => {
+  test("item 1c, review round 2 item 2: a first deploy that fails after its upload has nothing to go back to: the committed closed page is production, the closed Worker live and the route removed", async () => {
     const f = fakeCloudflare({ org: true });
     const open = (h: string) => f.state.deployments.some((d) => d.project === "surface" && d.environment === "production" && new URL(String(d.url)).host === h && String(f.state.assets.get((d.manifest as Record<string, string>)["/index.html"])?.value ?? "") !== Buffer.from(CLOSED_PAGE).toString("base64"));
     const r = await deployed({ f, edge: { open } });
-    expect(String(r.err?.message)).toMatch(/^the real deployment failed and was CLOSED by the closing fallback \(the rollback: Pages had no earlier production deployment to go back to; closed: production serves the committed closed page \([0-9a-f-]+\); the Worker's route removed \(1\); the Durable Object untouched; the failed deployment [0-9a-f-]+: force-deleted, after production moved to the closed page\); the custom host, the pages\.dev hosts and workers\.dev probe closed/);
+    expect(String(r.err?.message)).toMatch(
+      /^the real deployment failed and was CLOSED by the closing fallback \(the rollback: Pages had no earlier production deployment to go back to; closed: production serves the committed closed page \([0-9a-f-]+\); the Worker's workers\.dev and previews off and the committed closed Worker live \([0-9a-f-]+\); the route this run made removed \(1\); the Durable Object untouched; the failed deployment [0-9a-f-]+: force-deleted, after production moved to the closed page\); the custom host, the pages\.dev hosts and workers\.dev probe closed/,
+    );
     const live = f.state.deployments.find((d) => d.id === f.state.projects[0].canonical)!;
     expect(Buffer.from(f.state.assets.get((live.manifest as Record<string, string>)["/index.html"])!.value, "base64").toString()).toBe(readFileSync(join(import.meta.dir, "closed", "index.html"), "utf8"));
     expect(live.headers).toBe(HEADERS);
     expect(r.outputs.closed).toBe(String(live.id));
     expect(f.state.routes).toEqual([]);
     expect(f.state.deployments.map((d) => d.id)).toEqual([live.id]);
+    expect(f.state.scripts.get(WORKER)!.module).toBe(readFileSync(join(import.meta.dir, "closed", "worker.js"), "utf8"));
     // The closed page is recorded as the run's, so the cleanup's plan holds it.
     expect(JSON.parse(r.outputs.created).some((c: { name: string }) => /the closed page/.test(c.name))).toBe(true);
     expect(await cleanupOf(r.cf, r.outputs, "41", { f, passed: false })).toEqual([]);
@@ -861,6 +889,7 @@ describe("the trusted deploy, whole (review round 1 of pull request 97)", () => 
       // The Worker's store holds data before the second deploy.
       const ns = f.state.namespaces.find((n) => n.script === WORKER)!.id;
       const keptPages = first.outputs.deployment_real;
+      const routes = JSON.stringify(f.state.routes);
       const open = (h: string) => f.state.deployments.some((d) => d.environment === "production" && d.id !== keptPages && !String(d.headers ?? "").includes("closed") && new URL(String(d.url)).host === h && String(f.state.assets.get((d.manifest as Record<string, string>)["/index.html"])?.value ?? "") !== Buffer.from(CLOSED_PAGE).toString("base64"));
       f.state.refuse = (m, p) => (m === "POST" && refused.test(p) ? 500 : null);
       const again = await deployed({ f, edge: { open }, input: { run: "45" } });
@@ -869,7 +898,11 @@ describe("the trusted deploy, whole (review round 1 of pull request 97)", () => 
       expect(String(again.err?.message)).toMatch(/the custom host, the pages\.dev hosts and workers\.dev probe closed/);
       const live = f.state.deployments.find((d) => d.id === f.state.projects[0].canonical)!;
       expect(Buffer.from(f.state.assets.get((live.manifest as Record<string, string>)["/index.html"])!.value, "base64").toString()).toContain("Not available.");
-      expect(f.state.routes).toEqual([]);
+      // Review round 3, items 2 and 3: the route was there before this run, so it stays, and the closed
+      // Worker answers 503 on it.
+      expect(JSON.stringify(f.state.routes)).toBe(routes);
+      expect(f.state.scripts.get(WORKER)!.module).toContain("// surface closed worker");
+      expect((await edge(f)(`https://${HOST}/snapshot`, { headers: { "CF-Access-Client-Id": "x", "CF-Access-Client-Secret": "y" } })).status).toBe(403);
       // The failed deployment is gone (production moved to the closed page first); the store untouched.
       expect(f.state.deployments.some((d) => d.id === again.outputs.deployment_real)).toBe(false);
       expect(f.state.namespaces.find((n) => n.script === WORKER)!.id).toBe(ns);
@@ -878,25 +911,77 @@ describe("the trusted deploy, whole (review round 1 of pull request 97)", () => 
     }
   });
 
-  test("review round 2, item 2: a failed forced delete ends closed; a deployment that can't be deleted even then is residue, named by id", async () => {
-    // The narrow token's delete fails: the rollback can't be shown done, so the run closes, and the
-    // owner's token deletes the failed deployment once production is on the closed page.
+  test("review round 3, item 2: the rollback fails and the Worker's assertion check is broken: the closing closes the Worker itself, and every host still ends closed", async () => {
     const first = await deployed();
     const f = first.f;
     const keptPages = first.outputs.deployment_real;
-    const open = (h: string) => f.state.deployments.some((d) => d.environment === "production" && d.id !== keptPages && new URL(String(d.url)).host === h && String(f.state.assets.get((d.manifest as Record<string, string>)["/index.html"])?.value ?? "") !== Buffer.from(CLOSED_PAGE).toString("base64"));
-    const production = (p: string) => f.state.deployments.some((d) => d.environment === "production" && p.includes(String(d.id)));
-    f.state.refuse = (m, p, by) => (m === "DELETE" && /\/pages\/projects\/surface\/deployments\//.test(p) && production(p) && by.startsWith("surface deploy run 45") ? 500 : null);
-    const again = await deployed({ f, edge: { open }, input: { run: "45" } });
-    expect(String(again.err?.message)).toMatch(/CLOSED by the closing fallback \(the rollback: Cloudflare DELETE \S+: 500.*the failed deployment [0-9a-f-]+: force-deleted, after production moved to the closed page/);
-    expect(f.state.routes).toEqual([]);
-    expect(f.state.deployments.some((d) => d.id === again.outputs.deployment_real)).toBe(false);
-    // Every delete fails: closed all the same, the failed deployment named as residue (Access still
-    // covers its hosts).
+    const BROKEN = "export class SnapshotStore {}\n// surface broken worker\nexport default { fetch() {} };\n";
+    const open = (h: string) => f.state.deployments.some((d) => d.id === f.state.projects[0].canonical && d.id !== keptPages && new URL(String(d.url)).host === h && String(f.state.assets.get((d.manifest as Record<string, string>)["/index.html"])?.value ?? "") !== Buffer.from(CLOSED_PAGE).toString("base64"));
+    // The Worker rollback is refused, so the run closes; the uploaded Worker serves data to anyone.
+    f.state.refuse = (m, p) => (m === "POST" && new RegExp(`/workers/scripts/${WORKER}/deployments$`).test(p) ? 500 : null);
+    let seenBroken = 0;
+    const watch: EdgeOptions["open"] = (h) => {
+      if (f.state.scripts.get(WORKER)!.module === BROKEN) seenBroken++;
+      return open(h);
+    };
+    const again = await deployed({ f, edge: { open: watch }, input: { run: "47" }, deps: { bundle: async () => BROKEN } });
+    f.state.refuse = null;
+    expect(seenBroken).toBeGreaterThan(0);
+    expect(String(again.err?.message)).toMatch(/CLOSED by the closing fallback .*the committed closed Worker live \([0-9a-f-]+\)/);
+    expect(String(again.err?.message)).toMatch(/the custom host, the pages\.dev hosts and workers\.dev probe closed/);
+    const s = f.state.scripts.get(WORKER)!;
+    expect(s.module).toBe(readFileSync(join(import.meta.dir, "closed", "worker.js"), "utf8"));
+    expect(s.sub).toEqual({ enabled: false, previews_enabled: false });
+    // Every way in ends closed: the route (there before the run) reaches the closed Worker, even past
+    // Access; workers.dev and every preview of the script (the broken version's too) give 1042; the
+    // Pages hosts are challenged.
+    const past = fakeEdge(f, { uncover: [PUBLISH_APP, APP_NAME] });
+    expect((await past(`https://${HOST}/snapshot`, {})).status).toBe(503);
+    expect((await past(`https://${HOST}/snapshot/digest`, {})).status).toBe(503);
+    for (const v of s.versions) {
+      const res = await edge(f)(`https://${v.id.replace(/-/g, "").slice(0, 8)}-${WORKER}.example-sub.workers.dev/`, {});
+      expect([v.id, await res.text()]).toEqual([v.id, "error code: 1042"]);
+    }
+    expect((await edge(f)(`https://${WORKER}.example-sub.workers.dev/`, {})).status).toBe(404);
+    for (const h of [HOST, PAGES, `x.${PAGES}`]) expect([h, (await edge(f)(`https://${h}/`, {})).status]).toEqual([h, 302]);
+    // The Durable Object's data is left as it was: no migration, the same namespace.
+    expect(f.state.destroyed.filter((x) => x.startsWith(`${WORKER} `))).toEqual([]);
+    // And with the route removal refused too (a route this run made, on a first deploy), the Worker is
+    // already closed before the route step, so the closing fails as incomplete containment but nothing
+    // serves data.
+    const g = fakeCloudflare({ org: true });
+    const openG = (h: string) => g.state.deployments.some((d) => d.project === "surface" && d.id === g.state.projects[0].canonical && new URL(String(d.url)).host === h && String(g.state.assets.get((d.manifest as Record<string, string>)["/index.html"])?.value ?? "") !== Buffer.from(CLOSED_PAGE).toString("base64"));
+    const real = (p: string) => g.state.routes.some((x) => String(x.pattern) === `${HOST}/snapshot*` && p.endsWith(`/${x.id}`));
+    g.state.refuse = (m, p) => (m === "DELETE" && /\/workers\/routes\//.test(p) && real(p) ? 500 : null);
+    const r = await deployed({ f: g, edge: { open: openG }, deps: { bundle: async () => BROKEN } });
+    g.state.refuse = null;
+    expect(String(r.err?.message)).toMatch(/^INCOMPLETE CONTAINMENT: the closing fallback failed \(Cloudflare DELETE \S+: 500/);
+    expect(g.state.scripts.get(WORKER)!.module).toContain("// surface closed worker");
+    expect((await fakeEdge(g, { uncover: [PUBLISH_APP, APP_NAME] })(`https://${HOST}/snapshot`, {})).status).toBe(503);
+  });
+
+  test("review round 3, item 3: a route this run made that someone changed since is left as it is, and the containment fails as incomplete, by name", async () => {
+    const f = fakeCloudflare({ org: true });
+    const openF = (h: string) => f.state.deployments.some((d) => d.project === "surface" && d.id === f.state.projects[0].canonical && new URL(String(d.url)).host === h && String(f.state.assets.get((d.manifest as Record<string, string>)["/index.html"])?.value ?? "") !== Buffer.from(CLOSED_PAGE).toString("base64"));
+    // Someone points the route the run made at another script once it exists.
+    const moving = (h: string) => {
+      for (const r of f.state.routes) if (String(r.pattern) === `${HOST}/snapshot*` && r.script === WORKER && f.state.scripts.get(WORKER)?.module === BUNDLE) r.script = "someone-else";
+      return openF(h);
+    };
+    const r = await deployed({ f, edge: { open: moving } });
+    expect(String(r.err?.message)).toMatch(/^INCOMPLETE CONTAINMENT: the closing fallback failed \(the route [0-9a-f]{32} reads surface\.example\.com\/snapshot\* to someone-else, not surface\.example\.com\/snapshot\* to surface-snapshot as this run wrote it; left as it is\)/);
+    expect(f.state.routes.map((x) => x.script)).toEqual(["someone-else"]);
+    expect(f.state.scripts.get(WORKER)!.module).toContain("// surface closed worker");
+  });
+
+  test("review round 2, item 2: a closing's delete of the failed deployment that fails is residue, named by id", async () => {
+    // The rollback is refused, so the run closes; then every delete of a Pages deployment fails: closed all
+    // the same, the failed deployment named as residue (Access still covers its hosts).
     const g = (await deployed()).f;
     const kept = g.state.projects[0].canonical;
     const open2 = (h: string) => g.state.deployments.some((d) => d.environment === "production" && d.id !== kept && new URL(String(d.url)).host === h && String(g.state.assets.get((d.manifest as Record<string, string>)["/index.html"])?.value ?? "") !== Buffer.from(CLOSED_PAGE).toString("base64"));
-    g.state.refuse = (m, p) => (m === "DELETE" && /\/pages\/projects\/surface\/deployments\//.test(p) && g.state.deployments.some((d) => d.environment === "production" && p.includes(String(d.id))) ? 500 : null);
+    const prod = (p: string) => g.state.deployments.some((d) => d.environment === "production" && p.includes(String(d.id)));
+    g.state.refuse = (m, p) => ((m === "DELETE" && /\/pages\/projects\/surface\/deployments\//.test(p) && prod(p)) || (m === "POST" && /\/rollback$/.test(p)) ? 500 : null);
     const third = await deployed({ f: g, edge: { open: open2 }, input: { run: "46" } });
     g.state.refuse = null;
     expect(String(third.err?.message)).toMatch(/CLOSED by the closing fallback .*could not be deleted .*residue, Access still covers its hosts\); residue, left alone: pages deployment [0-9a-f-]+/);
@@ -925,17 +1010,19 @@ describe("the trusted deploy, whole (review round 1 of pull request 97)", () => 
     // preflight fails (the custom host served without Access).
     const r = await deployed({ f, input: { run: "48" }, uncover: [APP_NAME] });
     expect(String(r.err?.message)).toMatch(
-      /^the preflight probes failed; nothing is uploaded: .*; contained: traffic closed \(the committed closed page [0-9a-f-]+, the Worker's route removed\), each changed Access object restored and read back, and the account matches the baseline$/,
+      /^the preflight probes failed; nothing is uploaded: .*; contained: traffic closed \(the committed closed page [0-9a-f-]+, the committed closed Worker, the route this run made removed\), each changed Access object restored and read back, and the account matches the baseline$/,
     );
     expect(r.lines).toContain("restored: access app surface, read back as it was");
     expect(JSON.stringify(f.state.apps.find((a) => a.name === APP_NAME))).toBe(prior);
     expect(JSON.parse(r.outputs.changed)).toEqual([{ kind: "access app", id: app.id, name: APP_NAME }]);
-    // Traffic was closed before the restore: the closed page is production, the route gone.
-    const closeAt = f.log.findIndex((c) => c.method === "DELETE" && /\/workers\/routes\//.test(c.path) && c.by === "setup");
+    // Traffic was closed before the restore: the closed page is production and the closed Worker live
+    // (review round 3, item 2); the route, there before this run, stays (item 3), reaching the closed Worker.
+    const closeAt = f.log.findIndex((c) => c.method === "PUT" && c.path.endsWith(`/workers/scripts/${WORKER}`) && c.by === "setup");
     const restoreAt = f.log.findLastIndex((c) => c.method === "PUT" && c.path.endsWith(`/access/apps/${app.id}`));
     expect(closeAt).toBeGreaterThan(-1);
     expect(restoreAt).toBeGreaterThan(closeAt);
-    expect(f.state.routes).toEqual([]);
+    expect(f.state.routes.map((x) => x.script)).toEqual([WORKER]);
+    expect(f.state.scripts.get(WORKER)!.module).toContain("// surface closed worker");
     expect(r.outputs.closed).toBe(String(f.state.projects[0].canonical));
     // The cleanup names the change and finds nothing beyond the plan but what the owner must fix (the
     // restored session is not the setup's).
@@ -1159,15 +1246,19 @@ describe("the trusted deploy, whole (review round 1 of pull request 97)", () => 
       "ok   self-test 10061",
       "ok   self-test upload",
       "ok   self-test binding",
+      "ok   self-test throwaway token",
+      "ok   self-test first closing",
       "ok   self-test 10064",
       "ok   self-test subdomain",
       "ok   self-test secret",
       "ok   self-test service auth",
       "ok   self-test service auth",
+      "ok   self-test two audiences",
       "ok   self-test seed",
       "ok   self-test worker rollback",
       "ok   self-test pages alias",
       "ok   self-test pages rollback",
+      "ok   self-test latest delete",
       "ok   self-test delete",
       "ok   self-test closing",
       "ok   self-test challenge",
@@ -1194,15 +1285,22 @@ describe("the trusted deploy, whole (review round 1 of pull request 97)", () => 
     expect(f.log.some((c) => c.method === "POST" && c.path.endsWith(`/workers/scripts/${st}/deployments`))).toBe(true);
     expect(f.log.some((c) => c.method === "DELETE" && /\/workers\/routes\//.test(c.path))).toBe(true);
     expect(ok.lines.some((l) => /^ok   self-test seed: seeded ok; a code deploy taken; the namespace kept; read back .*"version":"2".*"seed":"[0-9a-f]{16}"/.test(l))).toBe(true);
-    expect(ok.lines.some((l) => /^ok   self-test closing: production serves the closed page [0-9a-f-]+; the route is removed; its hosts, its Worker's path and its workers\.dev probe closed/.test(l))).toBe(true);
+    expect(ok.lines.some((l) => /^ok   self-test closing: production serves the closed page [0-9a-f-]+; the closed Worker [0-9a-f-]+ live; the route is removed; its hosts, its Worker's path and its workers\.dev probe closed/.test(l))).toBe(true);
     expect(ok.lines.some((l) => new RegExp(`^ok   anonymous https://[0-9a-f]{8}\\.${st}-x1\\.pages\\.dev/`).test(l))).toBe(true);
+    // Review round 3, item 6: a first upload with no prior version, closed (the closed Worker live on the
+    // throwaway); the two attach audiences, each refused on the other's path; the latest deployment on
+    // the production branch refused its delete.
+    expect(ok.lines.some((l) => /^ok   self-test first closing: closed: the rollback: Pages had no earlier production deployment to go back to; closed: .*the committed closed Worker live \([0-9a-f-]+\).*the project's hosts challenged, the first version's workers\.dev and preview off$/.test(l))).toBe(true);
+    expect(ok.lines.some((l) => /^ok   self-test two audiences: the prove path's token reached the Worker with \["aud[0-9a-f]{8}"\], the attach path's with \["aud[0-9a-f]{8}"\]; across, Access answered 403 and 403$/.test(l))).toBe(true);
+    expect(ok.lines.some((l) => new RegExp(`^ok   self-test latest delete: Pages refused to delete [0-9a-f-]+, the latest on main though not production \\(400 \\(codes ${LATEST_ON_BRANCH}\\)\\)$`).test(l))).toBe(true);
+    expect(ok.lines.some((l) => /^ok   self-test throwaway token: a service token asked for 35m was taken and expires within it$/.test(l))).toBe(true);
     // A second deploy of the same code on the same account: not again.
     const again = await deployed({ f, input: { run: "44" } });
     expect(again.lines.some((l) => /^ok   self-test /.test(l))).toBe(false);
     // Another deploy code's hash: the self-test runs again before any upload; so does another account's record.
     const other = await deployed({ f, input: { run: "47", codeHash: "e".repeat(64) } });
     expect(other.err).toBeNull();
-    expect(other.lines.filter((l) => /^ok   self-test /.test(l)).length).toBe(16);
+    expect(other.lines.filter((l) => /^ok   self-test /.test(l)).length).toBe(20);
     expect(await selfTestRecord(other.cf, ACCOUNT, "e".repeat(64))).toMatch(/^v2 /);
     expect(await selfTestRecord(other.cf, ACCOUNT, deployCodeHash())).toBeNull();
     const vars = (f.state.projects[0].deployment_configs as { production: { env_vars: Record<string, { value: string }> } }).production.env_vars;
@@ -1221,11 +1319,42 @@ describe("the trusted deploy, whole (review round 1 of pull request 97)", () => 
     let puts = 0;
     const forget: Fetch = async (url, i) => {
       const res = await h.fetch(url, i);
-      if (String(i.method) === "PUT" && /\/workers\/scripts\/surface-selftest-[\d-]+$/.test(new URL(url).pathname) && ++puts === 4) for (const n of h.state.namespaces) n.id = `${n.id.slice(0, 31)}f`;
+      if (String(i.method) === "PUT" && /\/workers\/scripts\/surface-selftest-[\d-]+$/.test(new URL(url).pathname) && ++puts === 6) for (const n of h.state.namespaces) n.id = `${n.id.slice(0, 31)}f`;
       return res;
     };
     const t = await deployed({ f: h, cf: cloudflare(SETUP_TOKEN, forget) });
     expect(String(t.err?.message)).toMatch(/^the live self-test's seed step: .*the namespace now /);
+    // Review round 3, item 1: a live Pages that deletes the latest deployment on the production branch
+    // differs from the fake: the run stops by name before anything real is uploaded.
+    const k = fakeCloudflare({ org: true });
+    const lets: Fetch = async (url, i) => {
+      const u = new URL(url);
+      if (String(i.method) === "DELETE" && /\/pages\/projects\/surface-selftest-[\d-]+\/deployments\/[0-9a-f-]+$/.test(u.pathname)) {
+        const id = u.pathname.split("/").pop();
+        k.state.deployments = k.state.deployments.filter((d) => d.id !== id);
+        return new Response(JSON.stringify({ success: true, errors: [], result: null }));
+      }
+      return k.fetch(url, i);
+    };
+    const l = await deployed({ f: k, cf: cloudflare(SETUP_TOKEN, lets) });
+    expect(String(l.err?.message)).toMatch(/^the live self-test's latest delete step: Pages deleted [0-9a-f-]+, the latest on main, and it is gone, where the fake answers otherwise/);
+    expect(k.state.scripts.has(WORKER)).toBe(false);
+    // And a live Access that lets one attach audience's token through on the other's path differs too.
+    const m = fakeCloudflare({ org: true });
+    const leaky: Fetch = async (url, i) => {
+      const u = new URL(url);
+      if (u.pathname.endsWith("/access/apps") && String(i.method) === "POST") {
+        const body = JSON.parse(String(i.body));
+        // The attach path's application gets both throwaway policies.
+        if (/\/surface-selftest-[\d-]+\/attach$/.test(String(body.domain))) {
+          const both = m.state.policies.filter((p) => /^surface selftest run/.test(String(p.name))).map((p, n) => ({ id: p.id, precedence: n + 1 }));
+          return m.fetch(url, { ...i, body: JSON.stringify({ ...body, policies: both }) });
+        }
+      }
+      return m.fetch(url, i);
+    };
+    const n2 = await deployed({ f: m, cf: cloudflare(SETUP_TOKEN, leaky) });
+    expect(String(n2.err?.message)).toMatch(/^the live self-test's two audiences step: .*across, Access answered 200 and 403/);
   });
 });
 
@@ -1351,7 +1480,7 @@ describe("fix 2: the inventory, and the cleanup's comparison", () => {
       return g.fetch(url, i);
     };
     const out: Record<string, string> = {};
-    const err = await deploy(cloudflare(SETUP_TOKEN, sneaky), { host: HOST, owner: OWNER, run: "47", attempt: "1", ...(await artifacts()) }, { output: (k, v) => void (out[k] = v), log: () => {}, fetch: edge(g), apiFetch: g.fetch, now: Date.now, wait: noWait, canaryRetries: 1, narrow: (t) => cloudflare(t, g.fetch), mask: () => {}, bundle: async () => BUNDLE, webBuild: async () => WEB(), runCheck: () => [] }).then(() => null, (e) => e);
+    const err = await deploy(cloudflare(SETUP_TOKEN, sneaky), { host: HOST, owner: OWNER, run: "47", attempt: "1", ...(await artifacts()) }, { output: (k, v) => void (out[k] = v), log: () => {}, fetch: edge(g), apiFetch: g.fetch, now: Date.now, wait: noWait, canaryRetries: 1, narrow: (t) => cloudflare(t, g.fetch), mask: () => {}, bundle: async () => BUNDLE, webBuild: async () => WEB(), runCheck: () => [], outside: memoryRecord() }).then(() => null, (e) => e);
     expect(err).toBeNull();
     const p = await cleanupOf(cloudflare(SETUP_TOKEN, g.fetch), out, "47");
     expect(p).toEqual([expect.stringMatching(new RegExp(`the account differs beyond this run's plan: access policy ${"7".repeat(32)}: changed`))]);
@@ -1451,6 +1580,9 @@ describe("the Pi's init: Cain's backups leave its secrets out, and its keys are 
 
 
 describe("fix 5, and item 3 of review rounds 1 and 2 of pull request 97: the Pi's publisher step, the attach run (a single-use receipt only the Pi can make) and finish", () => {
+  // The Pi proves a moment after the challenge opened: Access's assertion is issued in a later second
+  // (review round 3, item 4: one from the challenge's own second is refused).
+  const later = (f: ReturnType<typeof fakeCloudflare>, o: EdgeOptions = {}) => edge(f, { now: () => Date.now() + 1_500, ...o });
   async function onPi() {
     const first = await deployed();
     const { f, cf } = first;
@@ -1463,7 +1595,7 @@ describe("fix 5, and item 3 of review rounds 1 and 2 of pull request 97: the Pi'
     const piCf = cloudflare(piToken.value, f.fetch);
     // The attach run, with a clock of its own: each wait moves it a minute on. onWait stands for Cain
     // running pi.ts prove while the run waits (or doing nothing).
-    const att = async (clientId: string, o: { piTokenId?: string; onWait?: (n: number) => Promise<void>; run?: string } = {}) => {
+    const att = async (clientId: string, o: { piTokenId?: string; onWait?: (n: number) => Promise<void>; run?: string; outside?: ReturnType<typeof memoryRecord> } = {}) => {
       let t = Date.now();
       let n = 0;
       const q = quiet();
@@ -1480,12 +1612,13 @@ describe("fix 5, and item 3 of review rounds 1 and 2 of pull request 97: the Pi'
           now: () => t,
           wait: async () => {
             t += 60_000;
-            await (o.onWait ?? (async (i: number) => (i === 1 ? prove(edge(f), dir, quiet().log) : undefined)))(++n);
+            await (o.onWait ?? (async (i: number) => (i === 1 ? prove(later(f), dir, quiet().log) : undefined)))(++n);
           },
           fetch: edge(f),
           pollMs: 0,
           mask: () => {},
           probe: (res) => probeSet(cf, res, edge(f), q.log, { wait: noWait, retries: 0 }),
+          outside: o.outside ?? memoryRecord(),
         },
         q.log,
       );
@@ -1516,7 +1649,7 @@ describe("fix 5, and item 3 of review rounds 1 and 2 of pull request 97: the Pi'
       onWait: async (n) => {
         if (n !== 1) return;
         const pq = quiet();
-        await prove(edge(t.f), t.dir, pq.log);
+        await prove(later(t.f), t.dir, pq.log);
         during = { version: currentVersion(t.f.state.scripts.get(WORKER)!), publish: pol(t.f, PUBLISH_APP), attach: pol(t.f, ATTACH_APP), proveLines: pq.lines };
       },
     });
@@ -1566,6 +1699,7 @@ describe("fix 5, and item 3 of review rounds 1 and 2 of pull request 97: the Pi'
     const ids = await publisher(t.piCf, t.dir, openPayload(t.dir, t.sealed), quiet().log);
     const owner = t.f.state.policies.find((p) => p.name === OWNER_POLICY)!.id;
     const before = await inventory(t.cf, ACCOUNT, ZONE, "x");
+    const q = quiet();
     await expect(t.att(ids.clientId, { onWait: async () => {} })).rejects.toThrow(/the Pi did not prove within the attach's time.*nothing is attached/);
     const s = t.f.state.scripts.get(WORKER)!;
     expect(s.secrets.has("PUBLISHER_CLIENT_ID")).toBe(false);
@@ -1575,9 +1709,14 @@ describe("fix 5, and item 3 of review rounds 1 and 2 of pull request 97: the Pi'
     expect(pol(t.f, ATTACH_APP)).toEqual([owner]);
     const after = await inventory(t.cf, ACCOUNT, ZONE, "x");
     const added = Object.keys(after).filter((k) => !(k in before));
-    // Only the exporter's policy (made by this run, meant to last, on no application now) is new.
-    expect(added.map((k) => JSON.parse(after[k]).name)).toEqual([EXPORTER_POLICY]);
+    // Review round 3, item 4: the policy that admitted the candidate's prove (the exporter's Service Auth
+    // policy, made by this run) is deleted and read back gone once the publish application is restored:
+    // nothing is new.
+    expect(added).toEqual([]);
+    expect(t.f.state.policies.some((p) => p.name === EXPORTER_POLICY)).toBe(false);
+    expect(t.f.log.some((c) => c.method === "DELETE" && /\/access\/policies\/[0-9a-f]{32}$/.test(c.path))).toBe(true);
     for (const k of Object.keys(before)) expect([k, after[k]]).toEqual([k, before[k]]);
+    void q;
   });
   test("review round 2, item 3: rotate-then-prove fails; a grace period on the candidate refuses before anything is made", async () => {
     // The candidate rotated while the run waits (the Pi proves with the new secret): the second read of
@@ -1592,11 +1731,11 @@ describe("fix 5, and item 3 of review rounds 1 and 2 of pull request 97: the Pi'
           const rotated = await t.cf.post<{ client_secret: string }>(`/accounts/${ACCOUNT}/access/service_tokens/${tok.id}/rotate`, {});
           const pending = join(t.dir, PENDING);
           writeFileSync(pending, readFileSync(pending, "utf8").replace(/SURFACE_ACCESS_CLIENT_SECRET=.*/, `SURFACE_ACCESS_CLIENT_SECRET=${rotated.client_secret}`));
-          await prove(edge(t.f), t.dir, quiet().log);
+          await prove(later(t.f), t.dir, quiet().log);
         },
       })
       .catch((x: Error) => x);
-    expect(String(e?.message)).toMatch(/the candidate service token's updated_at changed during the attach .*; nothing is attached/);
+    expect(String(e?.message)).toMatch(/the candidate service token's client_secret_version changed during the attach \(1 to 2\); nothing is attached/);
     expect(t.f.state.scripts.get(WORKER)!.secrets.has("PUBLISHER_CLIENT_ID")).toBe(false);
     expect(consumerGone(t.f)).toBe(true);
     // A rotation with a grace period still running (the old secret still lets the token in): refused
@@ -1613,6 +1752,95 @@ describe("fix 5, and item 3 of review rounds 1 and 2 of pull request 97: the Pi'
     expect(typeof read.previous_client_secret_expires_at).toBe("string");
     expect(JSON.stringify(read)).not.toMatch(/client_secret"/);
   });
+  test("review round 3, item 4: each compared field of the candidate must be there in both reads; a missing one refuses before anything is made", async () => {
+    const t = await onPi();
+    const ids = await publisher(t.piCf, t.dir, openPayload(t.dir, t.sealed), quiet().log);
+    const tok = t.f.state.serviceTokens[0];
+    // The candidate's own read, with one field left out of Access's answer.
+    const without = (field: string): Fetch => async (url, i) => {
+      const res = await t.f.fetch(url, i);
+      if (String(i.method ?? "GET") !== "GET" || !new URL(url).pathname.endsWith(`/access/service_tokens/${tok.id}`)) return res;
+      const b = await res.json();
+      delete b.result[field];
+      return new Response(JSON.stringify(b), { status: res.status });
+    };
+    expect(await candidateState(t.cf, ACCOUNT, tok.id, Date.now())).toMatchObject({ client_id: ids.clientId, client_secret_version: "1", grace: null });
+    for (const field of ["client_id", "client_secret_version", "updated_at", "expires_at"])
+      await expect(candidateState(cloudflare(SETUP_TOKEN, without(field)), ACCOUNT, tok.id, Date.now())).rejects.toThrow(new RegExp(`the candidate service token's ${field} could not be read; nothing is attached`));
+    // A whole attach run against an answer without the secret's version: refused before anything is written.
+    const writes = t.f.writes.length;
+    const e = await attachRun(
+      cloudflare(SETUP_TOKEN, without("client_secret_version")),
+      { host: HOST, owner: OWNER, clientId: ids.clientId, piTokenId: t.piToken.id, run: "63", attempt: "1", piBoxKey: t.box.publicRaw, now: () => Date.now(), wait: noWait, fetch: edge(t.f), pollMs: 0, mask: () => {}, probe: async () => [], outside: memoryRecord() },
+      quiet().log,
+    ).catch((x: Error) => x);
+    expect(String((e as Error).message)).toBe("the candidate service token's client_secret_version could not be read; nothing is attached");
+    expect(t.f.writes.length).toBe(writes);
+  });
+  test("review round 3, item 4: the attach application must hold exactly its baseline before a challenge opens; the run's own token is the shortest that covers the attach", async () => {
+    const t = await onPi();
+    const ids = await publisher(t.piCf, t.dir, openPayload(t.dir, t.sealed), quiet().log);
+    // A policy beyond the baseline on the attach application (one a dead earlier run left there): the setup
+    // would set it back, so it is added after the setup's write, while the run makes its own token.
+    const stray = (await t.cf.post<{ id: string }>(`/accounts/${ACCOUNT}/access/policies`, { name: "stray", decision: "non_identity", include: [], exclude: [], require: [], session_duration: "720h" })).id;
+    const real = t.f.fetch;
+    const sneak: Fetch = async (url, i) => {
+      const res = await real(url, i);
+      if (String(i.method) === "POST" && new URL(url).pathname.endsWith("/access/service_tokens")) {
+        const app = t.f.state.apps.find((a) => a.name === ATTACH_APP)!;
+        app.policies = [...(app.policies as { id: string }[]), { id: stray, precedence: 2 }];
+      }
+      return res;
+    };
+    const g = cloudflare(SETUP_TOKEN, sneak);
+    let t0 = Date.now();
+    const lq = quiet();
+    const e = await attachRun(
+      g,
+      { host: HOST, owner: OWNER, clientId: ids.clientId, piTokenId: t.piToken.id, run: "61", attempt: "1", piBoxKey: t.box.publicRaw, now: () => t0, wait: async () => void (t0 += 60_000), fetch: edge(t.f), pollMs: 0, mask: () => {}, probe: async () => [], outside: memoryRecord() },
+      lq.log,
+    ).catch((x: Error) => x);
+    expect(String((e as Error).message)).toMatch(/the surface attach application holds \[.*\], not exactly its baseline \(the "surface owner" policy alone\); nothing is opened/);
+    // Nothing was opened in the Durable Object; the run's own token and policy are gone.
+    expect(lq.lines.some((l) => /the attach is waiting/.test(l))).toBe(false);
+    expect(consumerGone(t.f)).toBe(true);
+    // The throwaway token: asked for the attach's bound (35 minutes), not an hour; one that would outlive it
+    // is refused.
+    expect(THROWAWAY_TOKEN_DURATION).toBe("35m");
+    expect(throwawayExpiryProblem({ expires_at: new Date(1_000_000 + 35 * 60_000).toISOString() }, 1_000_000)).toBeNull();
+    expect(throwawayExpiryProblem({ expires_at: new Date(1_000_000 + 60 * 60_000).toISOString() }, 1_000_000)).toMatch(/later than 35m from now/);
+    expect(throwawayExpiryProblem({}, 1_000_000)).toBe("its expiry could not be read");
+    const u = await onPi();
+    const ids2 = await publisher(u.piCf, u.dir, openPayload(u.dir, u.sealed), quiet().log);
+    const asked: unknown[] = [];
+    const watch: Fetch = async (url, i) => {
+      if (String(i.method) === "POST" && new URL(url).pathname.endsWith("/access/service_tokens")) asked.push(JSON.parse(String(i.body)).duration);
+      return u.f.fetch(url, i);
+    };
+    await attachRun(
+      cloudflare(SETUP_TOKEN, watch),
+      { host: HOST, owner: OWNER, clientId: ids2.clientId, piTokenId: u.piToken.id, run: "62", attempt: "1", piBoxKey: u.box.publicRaw, now: () => Date.now(), wait: async () => void (await prove(later(u.f), u.dir, quiet().log).catch(() => {})), fetch: edge(u.f), pollMs: 0, mask: () => {}, probe: async () => [], outside: memoryRecord() },
+      quiet().log,
+    );
+    expect(asked).toEqual(["35m"]);
+  });
+  test("review round 3, item 3: an object someone changed after this run wrote it is left as it is; restoring stops and the attach fails as incomplete containment", async () => {
+    const t = await onPi();
+    const ids = await publisher(t.piCf, t.dir, openPayload(t.dir, t.sealed), quiet().log);
+    const attach = t.f.state.apps.find((a) => a.name === ATTACH_APP)!;
+    const e = await t
+      .att(ids.clientId, {
+        onWait: async () => {
+          // Someone else changes the attach application while the run waits.
+          attach.session_duration = "1h";
+        },
+      })
+      .catch((x: Error) => x);
+    expect(String((e as Error).message)).toMatch(/^INCOMPLETE CONTAINMENT: access app surface attach \([0-9a-f]{32}\) is no longer what this run wrote \(changed by someone else since\); left as it is, and restoring stopped there/);
+    // Left exactly as the other writer left it: the run's own policy still on it, the session theirs.
+    expect(attach.session_duration).toBe("1h");
+    expect((attach.policies as unknown[]).length).toBe(2);
+  });
   test("review round 2, item 5: a restore that doesn't read back fails the attach as incomplete containment, by name", async () => {
     const t = await onPi();
     const ids = await publisher(t.piCf, t.dir, openPayload(t.dir, t.sealed), quiet().log);
@@ -1626,7 +1854,7 @@ describe("fix 5, and item 3 of review rounds 1 and 2 of pull request 97: the Pi'
     const t = await onPi();
     const ids = await publisher(t.piCf, t.dir, openPayload(t.dir, t.sealed), quiet().log);
     // Nothing waiting yet.
-    await expect(prove(edge(t.f), t.dir, quiet().log)).rejects.toThrow(/Access refused the service token \(403\)|no attach is waiting/);
+    await expect(prove(later(t.f), t.dir, quiet().log)).rejects.toThrow(/Access refused the service token \(403\)|no attach is waiting/);
     const pending = join(t.dir, PENDING);
     const good = readFileSync(pending, "utf8");
     writeFileSync(pending, good.replace(/SURFACE_ACCESS_CLIENT_SECRET=.*/, "SURFACE_ACCESS_CLIENT_SECRET=wrong"));
@@ -1634,7 +1862,7 @@ describe("fix 5, and item 3 of review rounds 1 and 2 of pull request 97: the Pi'
     await expect(
       t.att(ids.clientId, {
         onWait: async (n) => {
-          if (n === 1) refused = await prove(edge(t.f), t.dir, quiet().log).then(() => "", (e: Error) => e.message);
+          if (n === 1) refused = await prove(later(t.f), t.dir, quiet().log).then(() => "", (e: Error) => e.message);
         },
       }),
     ).rejects.toThrow(/did not prove/);
@@ -1649,8 +1877,8 @@ describe("fix 5, and item 3 of review rounds 1 and 2 of pull request 97: the Pi'
     await t.att(ids.clientId, {
       onWait: async (n) => {
         if (n !== 1) return;
-        await prove(edge(t.f), t.dir, quiet().log);
-        second = await prove(edge(t.f), t.dir, quiet().log).then(() => "", (e: Error) => e.message);
+        await prove(later(t.f), t.dir, quiet().log);
+        second = await prove(later(t.f), t.dir, quiet().log).then(() => "", (e: Error) => e.message);
       },
     });
     expect(second).toMatch(/recorded no receipt \(409: this challenge was answered already\)/);
@@ -1828,5 +2056,215 @@ describe("the smoke test's checks", () => {
     expect(other.problems.join("\n")).toMatch(/SNAPSHOT_PUBLIC_KEYS/);
     expect(other.problems.join("\n")).toMatch(/ACCESS_AUD/);
     expect(other.problems.join("\n")).toMatch(/APP_ORIGIN/);
+  });
+});
+
+describe("review round 3 of pull request 97: restoring only what this run wrote, and the closed files' own digest", () => {
+  test("item 3: an Access object someone changed after the setup wrote it is left as it is; restoring stops and the run fails as incomplete containment, by name", async () => {
+    const first = await deployed();
+    const f = first.f;
+    const app = f.state.apps.find((a) => a.name === APP_NAME)!;
+    app.session_duration = "24h";
+    // After the setup sets it back (this run's write), someone else changes it again while the preflight
+    // runs; then the preflight fails (the custom host served without Access).
+    const meddle = () => {
+      if (app.session_duration === "720h") app.session_duration = "2h";
+      return false;
+    };
+    const r = await deployed({ f, input: { run: "50" }, uncover: [APP_NAME], edge: { open: meddle } });
+    expect(String(r.err?.message)).toMatch(/^INCOMPLETE CONTAINMENT: access app surface \([0-9a-f]{32}\) is no longer what this run wrote \(changed by someone else since\); left as it is, and restoring stopped there.*; the run failed first: the preflight probes failed/);
+    expect(app.session_duration).toBe("2h");
+    expect(r.lines.some((l) => /^restored: /.test(l))).toBe(false);
+  });
+
+  test("item 5: the closed page and the closed Worker are each pinned by their own committed digest; the uploader refuses one changed byte, and the closing fails as incomplete containment", async () => {
+    const pin = closedPin();
+    expect(Object.keys(pin).sort()).toEqual(["index.html", "worker.js"]);
+    for (const n of ["index.html", "worker.js"] as const) expect(sha256Hex(readFileSync(join(import.meta.dir, "closed", n)))).toBe(pin[n]);
+    expect(closedBytes("index.html")).toEqual(new Uint8Array(readFileSync(join(import.meta.dir, "closed", "index.html"))));
+    // One byte changed in a copy of the folder: refused by name, for each file.
+    const dir = mkdtempSync(join(tmpdir(), "surface-closed-"));
+    for (const n of ["index.html", "worker.js"]) writeFileSync(join(dir, n), readFileSync(join(import.meta.dir, "closed", n)));
+    expect(() => closedFiles({ dir })).not.toThrow();
+    writeFileSync(join(dir, "index.html"), readFileSync(join(import.meta.dir, "closed", "index.html"), "utf8").replace("Not available.", "Not available!"));
+    expect(() => closedFiles({ dir })).toThrow(/^the closed index\.html \([0-9a-f]{64}\) is not the one pinned in surface\/deploy\/closed\/closed\.pin\.json \([0-9a-f]{64}\); not sent$/);
+    writeFileSync(join(dir, "index.html"), readFileSync(join(import.meta.dir, "closed", "index.html")));
+    writeFileSync(join(dir, "worker.js"), readFileSync(join(import.meta.dir, "closed", "worker.js"), "utf8").replace("503", "200"));
+    expect(() => closedBytes("worker.js", { dir })).toThrow(/^the closed worker\.js .* is not the one pinned/);
+    // A pin naming another file, or missing one, is refused.
+    expect(() => closedPin(JSON.stringify({ sha256: { "index.html": pin["index.html"] } }))).toThrow(/has no sha256 for worker\.js/);
+    expect(() => closedPin(JSON.stringify({ sha256: { ...pin, "x.js": pin["index.html"] } }))).toThrow(/pins a file the closing doesn't send/);
+    // The closing with the changed Worker: nothing of it is sent, and the run names incomplete containment.
+    const f = fakeCloudflare({ org: true });
+    const open = (h: string) => f.state.deployments.some((d) => d.project === "surface" && d.id === f.state.projects[0].canonical && new URL(String(d.url)).host === h && String(f.state.assets.get((d.manifest as Record<string, string>)["/index.html"])?.value ?? "") !== Buffer.from(CLOSED_PAGE).toString("base64"));
+    const cf = cloudflare(SETUP_TOKEN, f.fetch);
+    const r = await deployed({ f, edge: { open } });
+    expect(r.err).not.toBeNull();
+    const before = f.state.scripts.get(WORKER)!.versions.length;
+    const e = await closeTraffic(cf, ACCOUNT, { project: "surface", worker: WORKER, zone: ZONE, routePatterns: [`${HOST}/snapshot*`], commit: "b".repeat(40), fetchFn: f.fetch, closedWorker: { compatibilityDate: "2026-11-01", durableObjects: [{ name: "STORE", class_name: "SnapshotStore" }] }, closedDir: dir }).catch((x: Error) => x);
+    expect(String((e as Error).message)).toMatch(/^the closed worker\.js .* is not the one pinned in surface\/deploy\/closed\/closed\.pin\.json/);
+    expect(f.state.scripts.get(WORKER)!.versions.length).toBe(before);
+    // The committed closed Worker exports the store's class and answers 503 to everything.
+    const mod = readFileSync(join(import.meta.dir, "closed", "worker.js"), "utf8");
+    expect(exportedClasses(mod)).toEqual(["SnapshotStore"]);
+    const m = (await import(join(import.meta.dir, "closed", "worker.js"))) as { default: { fetch: () => Promise<Response> }; SnapshotStore: new () => { fetch: () => Promise<Response> } };
+    expect((await m.default.fetch()).status).toBe(503);
+    expect((await new m.SnapshotStore().fetch()).status).toBe(503);
+    // Changing a closed file is a reviewed change: its digest is in deployCodeHash's sources.
+    expect(readFileSync(join(import.meta.dir, "deploy.ts"), "utf8")).toMatch(/"closed\/index\.html", "closed\/worker\.js", "closed\/closed\.pin\.json"/);
+  });
+});
+
+describe("review round 3 of pull request 97, item 7: the run's record outside the runner", () => {
+  test("each created id and each changed object's prior value are out of the runner before the run's next Cloudflare write", async () => {
+    const f = fakeCloudflare({ org: true });
+    const out = memoryRecord();
+    let created: string[] = [];
+    const late: string[] = [];
+    const check = (fetchFn: Fetch): Fetch => async (url, i) => {
+      const path = new URL(url).pathname;
+      if (String(i.method ?? "GET") !== "GET" && !path.includes("/pages/assets/")) {
+        const have = new Set((out.writes.at(-1)?.created ?? []).map((c) => c.id));
+        for (const id of created) if (!have.has(id)) late.push(`${i.method} ${path} before ${id} was recorded`);
+      }
+      return fetchFn(url, i);
+    };
+    const r = await deployed({
+      f,
+      cf: cloudflare(SETUP_TOKEN, check(f.fetch)),
+      deps: {
+        outside: out,
+        narrow: (t) => cloudflare(t, check(f.fetch)),
+        output: (k, v) => {
+          if (k === "created") created = (JSON.parse(v) as { id: string }[]).map((c) => c.id);
+        },
+      },
+    });
+    expect(r.err).toBeNull();
+    expect(late).toEqual([]);
+    const last = out.writes.at(-1)!;
+    expect(last.created.map((c) => c.id).sort()).toEqual(created.slice().sort());
+    expect(last.job).toBe("deploy");
+    expect(last.attach_baseline).toEqual([f.state.policies.find((p) => p.name === OWNER_POLICY)!.id]);
+    // The record holds no secret and no email (this repository is public).
+    expect(JSON.stringify(out.writes)).not.toContain(OWNER);
+    expect(JSON.stringify(out.writes)).not.toMatch(/minted-|client_secret/);
+  });
+
+  test("a changed Access object's prior value is recorded, its email replaced by a digest", async () => {
+    const first = await deployed();
+    const f = first.f;
+    const pol = f.state.policies.find((p) => p.name === OWNER_POLICY)!;
+    pol.include = [{ email: { email: "earlier@example.com" } }];
+    const out = memoryRecord();
+    await deployed({ f, input: { run: "52" }, deps: { outside: out } });
+    const changed = out.writes.at(-1)!.changed;
+    expect(changed.map((c) => [c.kind, c.id])).toEqual([["access policy", pol.id]]);
+    const text = JSON.stringify(changed);
+    expect(text).toContain('"decision":"allow"');
+    expect(text).not.toContain(OWNER);
+    expect(text).not.toContain("earlier@example.com");
+    expect(text).toContain(`sha256:${sha256Hex("earlier@example.com")}`);
+    expect(text).toMatch(/"email":"sha256:[0-9a-f]{64}"/);
+    expect(redacted({ a: ["x@y.example", { client_secret: "s", ok: "plain" }] })).toEqual({ a: [`sha256:${sha256Hex("x@y.example")}`, { ok: "plain" }] });
+  });
+
+  test("a record that can't be written stops the run before its next write", async () => {
+    const f = fakeCloudflare({ org: true });
+    const base = memoryRecord();
+    let n = 0;
+    const flaky = { ...base, write: async (b: RecordBody) => (++n === 3 ? Promise.reject(new Error("GitHub POST /repos/x/check-runs: 502")) : base.write(b)) };
+    const r = await deployed({ f, deps: { outside: flaky } });
+    expect(String(r.err?.message)).toMatch(/the run's record could not be kept outside the runner \(GitHub POST \/repos\/x\/check-runs: 502\); nothing more is written/);
+    // Nothing real was uploaded.
+    expect(f.state.scripts.has(WORKER)).toBe(false);
+  });
+
+  test("the next run refuses to start while the attach application holds a policy beyond the recorded baseline, naming it and the run that recorded it; it writes nothing", async () => {
+    const first = await deployed();
+    const f = first.f;
+    const owner = f.state.policies.find((p) => p.name === OWNER_POLICY)!.id;
+    // A dead attach run: its throwaway policy left on the attach application, its record outside.
+    const cf = cloudflare(SETUP_TOKEN, f.fetch);
+    const left = (await cf.post<{ id: string }>(`/accounts/${ACCOUNT}/access/policies`, { name: "surface attach-consumer run 70 attempt 1", decision: "non_identity", include: [], exclude: [], require: [], session_duration: "720h" })).id;
+    const app = f.state.apps.find((a) => a.name === ATTACH_APP)!;
+    app.policies = [{ id: owner, precedence: 1 }, { id: left, precedence: 2 }];
+    const out = memoryRecord();
+    out.past.push({
+      at: "2026-11-30T10:00:00Z",
+      body: { v: 1, job: "attach", run: "70", attempt: "1", created: [{ kind: "access policy", id: left, name: "surface attach-consumer run 70 attempt 1", lasting: false }], changed: [], attach_baseline: [owner] },
+    });
+    const writes = f.writes.length;
+    const r = await deployed({ f, input: { run: "71" }, deps: { outside: out } });
+    expect(String(r.err?.message)).toBe(
+      `the surface attach application holds a policy beyond its recorded baseline (["${owner}"]): ${left} (surface attach-consumer run 70 attempt 1, recorded by attach run 70 attempt 1). An earlier run may have died mid-attach; remove it from the application by hand, then run again. Refusing to start`,
+    );
+    expect(f.writes.length).toBe(writes);
+    expect(out.writes).toEqual([]);
+    // With no record at all, the baseline is the owner's policy alone: refused the same, "in no record".
+    const none = await deployed({ f, input: { run: "72" } });
+    expect(String(none.err?.message)).toMatch(new RegExp(`${left} \\(in no record\\)\\. An earlier run may have died mid-attach`));
+    // The attach run refuses to start the same way.
+    expect(await attachBaselineProblem(cf, ACCOUNT, out.past)).toMatch(/^the surface attach application holds a policy beyond its recorded baseline/);
+    app.policies = [{ id: owner, precedence: 1 }];
+    expect(await attachBaselineProblem(cf, ACCOUNT, out.past)).toBeNull();
+  });
+
+  test("the record through GitHub's API: one check run on the run's commit, written whole each time; the earlier records of main's commits read back; any failure refuses", async () => {
+    const SHA = "a".repeat(40);
+    const runs: { id: number; head_sha: string; name: string; started_at: string; output: { text?: string } }[] = [];
+    const calls: string[] = [];
+    let down = false;
+    const gh: Fetch = async (url, i) => {
+      const u = new URL(url);
+      calls.push(`${i.method} ${u.pathname}`);
+      expect(new Headers(i.headers).get("authorization")).toBe("Bearer gh-token");
+      if (down) return new Response("{}", { status: 502 });
+      const body = i.body ? JSON.parse(String(i.body)) : null;
+      if (i.method === "POST" && u.pathname === "/repos/o/r/check-runs") {
+        runs.push({ id: runs.length + 1, head_sha: body.head_sha, name: body.name, started_at: `2026-11-30T1${runs.length}:00:00Z`, output: body.output });
+        return new Response(JSON.stringify({ id: runs.length }), { status: 201 });
+      }
+      const m = /^\/repos\/o\/r\/check-runs\/(\d+)$/.exec(u.pathname);
+      if (i.method === "PATCH" && m) {
+        runs[Number(m[1]) - 1].output = body.output;
+        return new Response("{}");
+      }
+      if (u.pathname === "/repos/o/r/commits") return new Response(JSON.stringify([{ sha: SHA }, { sha: "b".repeat(40) }]));
+      const c = /^\/repos\/o\/r\/commits\/([0-9a-f]{40})\/check-runs$/.exec(u.pathname);
+      if (c) return new Response(JSON.stringify({ check_runs: runs.filter((x) => x.head_sha === c[1] && x.name === u.searchParams.get("check_name")) }));
+      return new Response("{}", { status: 404 });
+    };
+    const rec = githubRecord({ repo: "o/r", token: "gh-token", sha: SHA, job: "deploy", run: "80", attempt: "1", fetch: gh });
+    const out = outsideRecorder(rec, { job: "deploy", run: "80", attempt: "1" });
+    out.created({ kind: "token", id: "1".repeat(32), name: "surface deploy run 80 attempt 1", lasting: false });
+    out.baseline(["2".repeat(32)]);
+    await out.flush();
+    expect(calls.filter((c) => !c.startsWith("GET"))).toEqual(["POST /repos/o/r/check-runs", "PATCH /repos/o/r/check-runs/1"]);
+    expect(runs.map((x) => x.name)).toEqual([RECORD_CHECK]);
+    const back = await githubRecord({ repo: "o/r", token: "gh-token", sha: "b".repeat(40), job: "attach", run: "81", attempt: "1", fetch: gh }).earlier();
+    expect(back.length).toBe(1);
+    expect(back[0].body.created.map((c) => c.id)).toEqual(["1".repeat(32)]);
+    expect(back[0].body.attach_baseline).toEqual(["2".repeat(32)]);
+    // A record this can't read, or GitHub not answering: refused, never taken as "none there".
+    runs[0].output.text = "not json";
+    await expect(rec.earlier()).rejects.toThrow(/holds no record this can read; refusing to start/);
+    down = true;
+    await expect(rec.earlier()).rejects.toThrow(/^GitHub GET \/repos\/o\/r\/commits: 502$/);
+    const r = await deployed({ deps: { outside: { write: async () => {}, earlier: () => rec.earlier() } } });
+    expect(String(r.err?.message)).toMatch(/^GitHub GET \/repos\/o\/r\/commits: 502$/);
+    expect(r.f.writes).toEqual([]);
+    // A deploy with no record outside at all is refused before anything is sent.
+    const nothing = await deployed({ deps: { outside: undefined } });
+    expect(String(nothing.err?.message)).toMatch(/^the deploy needs its record outside the runner/);
+    expect(nothing.f.writes).toEqual([]);
+    // The fence: a write waits for the record; a failed record stops it.
+    const f = fakeCloudflare({ org: true });
+    const stop = fenced(cloudflare(SETUP_TOKEN, f.fetch), async () => {
+      throw new Error("not recorded");
+    });
+    await expect(stop.post(`/accounts/${ACCOUNT}/access/policies`, {})).rejects.toThrow("not recorded");
+    expect(f.writes).toEqual([]);
+    expect(await stop.get("/accounts")).toBeTruthy();
   });
 });

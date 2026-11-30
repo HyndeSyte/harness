@@ -18,8 +18,10 @@
 //             namespace); the real uploads (no migration but a first deploy's initial one), read back and
 //             probed where they take traffic; on any failure after them the rollback through the API, or,
 //             if any step of it fails or there is nothing to go back to, the closing (the committed
-//             closed page as production, the Worker's route removed), then the probes that show it
-//             closed; a failed run that changed an existing Access object closes, restores each and
+//             closed page as production, the Worker's workers.dev and previews off, the committed closed
+//             Worker live, the route this run made removed), then the probes that show it closed; each
+//             created id and prior Access value also written outside the runner (a GitHub check run)
+//             before the next write, and the earlier runs' records read first (record.ts); a failed run that changed an existing Access object closes, restores each and
 //             compares the account with the baseline; the token revoked in a finally.
 //   cleanup   (surface-cleanup: always; the deploy job's outputs only) the run's token revoked; the
 //             run's canary script and every other object it recorded and didn't mean to last removed by
@@ -35,6 +37,7 @@ import { cloudflare, CfError, type Cf, type Fetch } from "./cloudflare";
 import { deploymentHostsOf, differences, inventory, parseInventory, standingProblems, type Inventory } from "./inventory";
 import {
   accountId,
+  ATTACH_APP,
   audsOf,
   changeList,
   deployedProblems,
@@ -89,10 +92,12 @@ import {
   workerConfig,
   workerDeploy,
   type Kept,
+  type MadeRoute,
 } from "./upload";
 import { liveSelfTest, selfTestRecord, SELFTEST_PATTERN } from "./selftest";
 import { keysOfFile, keysLine } from "../check-keys";
 import { seal } from "./box";
+import { attachBaselineProblem, fenced, githubRecord, outsideRecorder, type OutsideRecord } from "./record";
 import { BOX_KINDS } from "./setup";
 
 export const WRANGLER_TOML = join(import.meta.dir, "..", "worker", "wrangler.toml");
@@ -149,8 +154,12 @@ export interface DeployDeps {
   // The run's own conditions (build.ts runProblems); the tests check them in their own file.
   runCheck?: () => string[];
   // The file the run's record of what it made is written to after each object (the workflow uploads it
-  // as a run artifact whatever happens).
+  // as a run artifact whatever happens, while the runner lives).
   recordFile?: string;
+  // The run's record outside the runner (review round 3 of pull request 97, item 7: a check run through
+  // GitHub's API in the job; the tests keep it in memory). Each created id and each prior Access value
+  // is written there before the run's next Cloudflare write, and the earlier records are read first.
+  outside?: OutsideRecord;
 }
 
 // The run's record of what it made (item 8; review round 2 of pull request 97, item 4): each object's
@@ -158,7 +167,7 @@ export interface DeployDeps {
 // artifact whatever happens (written whole and flushed after each object), so a run that dies anywhere
 // leaves its list for the cleanup and for the owner. And the ids of each existing object it changed
 // (item 5; the prior values stay in the job's memory only: they can hold the owner's email).
-export function runObjects(output: (name: string, value: string) => void, file?: string) {
+export function runObjects(output: (name: string, value: string) => void, file?: string, rec?: ReturnType<typeof outsideRecorder>) {
   const list: Created[] = [];
   let changed: { kind: string; id: string; name: string }[] = [];
   const flush = () => {
@@ -176,11 +185,13 @@ export function runObjects(output: (name: string, value: string) => void, file?:
     record(c: Created) {
       if (list.some((x) => x.kind === c.kind && x.id === c.id)) return;
       list.push(c);
+      rec?.created(c);
       output("created", JSON.stringify(list));
       flush();
     },
     changed(cs: Changed[]) {
       changed = cs.map(({ kind, id, name }) => ({ kind, id, name }));
+      rec?.changed(cs);
       output("changed", JSON.stringify(changed));
       flush();
     },
@@ -189,12 +200,14 @@ export function runObjects(output: (name: string, value: string) => void, file?:
 
 // The deploy code's own hash (item 6): the sha256 of every deploy source file the trusted job runs, by
 // name, so the live self-test's record is for exactly this code.
-export const DEPLOY_SOURCES = ["blake3.ts", "box.ts", "build.ts", "cloudflare.ts", "deploy.ts", "inventory.ts", "selftest.ts", "setup.ts", "smoke.ts", "upload.ts", "closed/index.html", "pinned.bunfig.toml"] as const;
+export const DEPLOY_SOURCES = ["blake3.ts", "box.ts", "build.ts", "cloudflare.ts", "deploy.ts", "inventory.ts", "selftest.ts", "setup.ts", "smoke.ts", "upload.ts", "closed/index.html", "closed/worker.js", "closed/closed.pin.json", "pinned.bunfig.toml"] as const;
 export function deployCodeHash(dir = import.meta.dir): string {
   return sha256Hex(DEPLOY_SOURCES.map((f) => `${sha256Hex(readFileSync(join(dir, f)))}  ${f}\n`).join(""));
 }
 
-type RunState = { closed: string | null; real: boolean };
+type RunState = { closed: string | null; real: boolean; route: MadeRoute | null };
+// How the closed Worker goes up in place of the real one: wrangler.toml's date and store binding.
+const closedWorkerOf = (cfg: ReturnType<typeof workerConfig>) => ({ compatibilityDate: cfg.compatibilityDate, durableObjects: cfg.durableObjects });
 
 // The trusted job, whole. Nothing is sent to Cloudflare until the run's own conditions hold, the web
 // app built here is the reviewed one pinned in the repository, equals both build runners' and passes its
@@ -204,7 +217,7 @@ type RunState = { closed: string | null; real: boolean };
 // probed live and contained if anything fails (rolled back, or closed); the narrow token is revoked
 // whatever happened; and a failed run that changed an existing Access object closes traffic, restores
 // each one, reads it back and compares the account with the baseline (item 5).
-export async function deploy(cf: Cf, i: DeployInput, d: DeployDeps): Promise<void> {
+export async function deploy(owner: Cf, i: DeployInput, d: DeployDeps): Promise<void> {
   const cond = (d.runCheck ?? (() => runProblems()))();
   if (cond.length) throw new Error(`the run's own conditions fail; nothing is built or sent: ${cond.join("; ")}`);
   const web = checkedWeb(await (d.webBuild ?? buildWeb)(i.web), { runnerDigests: i.runnerDigests, headersText: i.headersText, pinned: i.webPin });
@@ -221,19 +234,41 @@ export async function deploy(cf: Cf, i: DeployInput, d: DeployDeps): Promise<voi
   // The baseline, before anything is written (reads only: the account, the zone, the inventory).
   const bad = hostnameProblem(i.host);
   if (bad) throw new Error(bad);
+  if (!d.outside) throw new Error("the deploy needs its record outside the runner (a GitHub check run); nothing is sent");
+  const rec = outsideRecorder(d.outside, { job: "deploy", run: i.run, attempt: i.attempt });
+  // Every write waits for the record of what came before it to be out of the runner.
+  const cf = fenced(owner, rec.flush);
   const acct = await accountId(cf);
   const zone = await zoneOf(cf, acct, i.host);
   const runName = tokenName("deploy", i.run, i.attempt);
   const inv = await inventory(cf, acct, zone.id, runName);
   if (Object.keys(inv).some((k) => k.startsWith("token "))) throw new Error(`a token named ${runName} is already there; re-run the whole workflow, not this job`);
+  // Item 7: the earlier runs' records, read before anything is written; a policy beyond the attach
+  // application's recorded baseline refuses the run.
+  const stale = await attachBaselineProblem(cf, acct, await d.outside.earlier());
+  if (stale) throw new Error(stale);
   d.output("inventory", JSON.stringify(inv));
   d.log(`the account's inventory, before the setup writes anything: ${Object.keys(inv).length} things, in this job's outputs`);
-  const made = runObjects(d.output, d.recordFile);
+  const made = runObjects(d.output, d.recordFile, rec);
+  try {
+    await deployWhole(cf, i, d, { web, cfg, bundle, keys: keysLine(keys), inv, acct, zone, runName, made, rec });
+  } finally {
+    await rec.flush();
+  }
+}
+
+async function deployWhole(
+  cf: Cf,
+  i: DeployInput,
+  d: DeployDeps,
+  o: { web: Map<string, Uint8Array>; cfg: ReturnType<typeof workerConfig>; bundle: string; keys: string; inv: Inventory; acct: string; zone: { id: string }; runName: string; made: ReturnType<typeof runObjects>; rec: ReturnType<typeof outsideRecorder> },
+): Promise<void> {
+  const { web, cfg, bundle, inv, acct, zone, runName, made } = o;
   const changes = changeList();
-  const state: RunState = { closed: null, real: false };
+  const state: RunState = { closed: null, real: false, route: null };
   const api = d.apiFetch ?? d.fetch;
   try {
-    await deployed(cf, i, d, { web, bundle, cfg, keys: keysLine(keys), acct, made, changes, state });
+    await deployed(cf, i, d, { web, bundle, cfg, keys: o.keys, acct, made, changes, state, rec: o.rec });
   } catch (e) {
     const first = e instanceof Error ? e.message : String(e);
     if (!changes.list.length) throw e;
@@ -242,7 +277,7 @@ export async function deploy(cf: Cf, i: DeployInput, d: DeployDeps): Promise<voi
     d.log(`the run failed after changing ${changes.list.length} existing Access object(s): closing traffic, then restoring each`);
     if (!state.closed) {
       try {
-        const c = await closeTraffic(cf, acct, { project: PROJECT, worker: WORKER, zone: zone.id, routePatterns: ROUTE_PATTERNS.map((p) => `${i.host}${p}`), commit: i.commit, fetchFn: api });
+        const c = await closeTraffic(cf, acct, { project: PROJECT, worker: WORKER, zone: zone.id, routePatterns: ROUTE_PATTERNS.map((p) => `${i.host}${p}`), commit: i.commit, fetchFn: api, closedWorker: closedWorkerOf(cfg), route: state.route });
         state.closed = c.closed || "(no Pages project: nothing served)";
         if (c.closed) {
           made.record({ kind: "pages deployment", id: c.closed, name: `the closed page ${c.closed}`, lasting: true });
@@ -260,7 +295,7 @@ export async function deploy(cf: Cf, i: DeployInput, d: DeployDeps): Promise<voi
       ...changes.list.filter((c) => after[`${c.kind} ${c.id}`] !== inv[`${c.kind} ${c.id}`]).map((c) => `${c.kind} ${c.name} (${c.id}) is not as it was before the run`),
     ];
     if (restored.length || diff.length) throw new Error(`INCOMPLETE CONTAINMENT: ${[...restored, ...diff].join("; ")}; the run failed first: ${first}`);
-    throw new Error(`${first}; contained: traffic closed (the committed closed page ${state.closed}, the Worker's route removed), each changed Access object restored and read back, and the account matches the baseline`);
+    throw new Error(`${first}; contained: traffic closed (the committed closed page ${state.closed}, the committed closed Worker, the route this run made removed), each changed Access object restored and read back, and the account matches the baseline`);
   }
 }
 
@@ -270,7 +305,7 @@ async function deployed(
   cf: Cf,
   i: DeployInput,
   d: DeployDeps,
-  x: { web: Map<string, Uint8Array>; bundle: string; cfg: ReturnType<typeof workerConfig>; keys: string; acct: string; made: ReturnType<typeof runObjects>; changes: ReturnType<typeof changeList>; state: RunState },
+  x: { web: Map<string, Uint8Array>; bundle: string; cfg: ReturnType<typeof workerConfig>; keys: string; acct: string; made: ReturnType<typeof runObjects>; changes: ReturnType<typeof changeList>; state: RunState; rec: ReturnType<typeof outsideRecorder> },
 ): Promise<void> {
   const { acct, made } = x;
   const r: SetupResult = await setup(cf, i.host, i.team, i.owner, d.log, {
@@ -283,6 +318,9 @@ async function deployed(
     },
   });
   d.output("account_id", r.accountId);
+  // Item 7: the attach application's policies as the setup left them, the baseline the next run holds
+  // it to (a run that dies mid-attach leaves its own policy beyond it).
+  x.rec.baseline(((await cf.list<{ name: string; policies?: { id: string }[] }>(`/accounts/${acct}/access/apps`)).find((a) => a.name === ATTACH_APP)?.policies ?? []).map((p) => p.id));
   const retries = d.canaryRetries ?? 6;
   const want = { host: i.host, pages: r.pages, owner: i.owner, zone: r.zoneId, auds: r.auds };
   const before = await protectionProblems(cf, r.accountId, { ...want, workerMayBeAbsent: true });
@@ -337,7 +375,7 @@ async function deployed(
   d.output("token_id", token.id);
   d.log(`the narrow token ${token.name}: minted until ${token.expires}`);
   try {
-    const narrow = (d.narrow ?? ((t: string) => cloudflare(t, d.apiFetch ?? d.fetch)))(token.value);
+    const narrow = fenced((d.narrow ?? ((t: string) => cloudflare(t, d.apiFetch ?? d.fetch)))(token.value), x.rec.flush);
     await uploads(narrow, cf, r, i, d, { web: x.web, bundle: x.bundle, cfg: x.cfg, keys: x.keys, canaryWorker, record: made.record, retries, state: x.state });
   } finally {
     await revoke(cf, r.accountId, token.id, "deploy");
@@ -448,7 +486,7 @@ async function uploads(
   d.output("kept_worker", kept.worker.version ?? "");
   d.log(`kept before the upload: Pages ${kept.pages ?? "(no production deployment yet)"}, the Worker's version ${kept.worker.version ?? "(no Worker yet)"}, its migration tag ${kept.worker.tag ?? "(none)"}`);
   let real: Awaited<ReturnType<typeof pagesDeploy>> | null = null;
-  let route: { made: boolean; id: string } | null = null;
+  let route: MadeRoute | null = null;
   let problems: string[] = [];
   let answered = "";
   a.state.real = true;
@@ -467,6 +505,7 @@ async function uploads(
       kept.worker,
     );
     route = await ensureRoute(narrow, r.zoneId, pattern, WORKER);
+    a.state.route = route;
     if (route.made) a.record({ kind: "worker route", id: route.id, name: pattern, lasting: true });
     await putSecret(narrow, acct, "OWNER_EMAIL", i.owner);
     d.log("the real web build and Worker: uploaded; OWNER_EMAIL set (not shown)");
@@ -497,7 +536,7 @@ async function uploads(
   // Item 1c, review round 2 item 2: put back what was live through the API, or close; then probe the
   // custom host, the pages.dev hosts and workers.dev to show them closed, and fail by name.
   d.log(`the real deployment failed: ${problems.join("; ")}; containing`);
-  const target = { project: PROJECT, worker: WORKER, zone: r.zoneId, routePatterns: ROUTE_PATTERNS.map((p) => `${i.host}${p}`), commit: i.commit, fetchFn: api };
+  const target = { project: PROJECT, worker: WORKER, zone: r.zoneId, routePatterns: ROUTE_PATTERNS.map((p) => `${i.host}${p}`), commit: i.commit, fetchFn: api, closedWorker: closedWorkerOf(a.cfg) };
   const done = await contain(narrow, cf, acct, { ...target, kept, made: { pages: real?.id ?? null, route } }, d.log);
   if (done.closed) {
     a.state.closed = done.closed;
@@ -509,11 +548,15 @@ async function uploads(
     wait: d.wait,
     retries: a.retries,
     extraHosts: real ? deploymentHosts(r.pages, real) : [],
-    scripts: [{ name: WORKER, absentOk: !kept.worker.exists, version: after?.version ?? null }],
+    // Review round 3, item 2: the failed version's own preview URL is probed too.
+    scripts: [
+      { name: WORKER, absentOk: !kept.worker.exists, version: after?.version ?? null },
+      ...(done.failedVersion && done.failedVersion !== after?.version ? [{ name: WORKER, absentOk: !kept.worker.exists, version: done.failedVersion }] : []),
+    ],
   });
   const how =
     done.how === "rolled back"
-      ? `rolled back (${done.lines.join("; ") || "nothing had changed"})`
+      ? `rolled back (${done.lines.join("; ") || "nothing had changed"})${done.residue.length ? `; residue, left alone: ${done.residue.join(", ")}` : ""}`
       : `CLOSED by the closing fallback (${done.lines.join("; ")})${done.residue.length ? `; residue, left alone: ${done.residue.join(", ")}` : ""}`;
   throw new Error(`the real deployment failed and was ${how}; ${open.length ? `STILL OPEN after it: ${open.join("; ")}` : "the custom host, the pages.dev hosts and workers.dev probe closed"}: ${problems.join("; ")}`);
 }
@@ -767,7 +810,15 @@ export async function cli(args: string[]): Promise<number> {
         wranglerToml: readFileSync(WRANGLER_TOML, "utf8"),
         ...(piKey ? { piBox: { key: piKey, out: need("SURFACE_PI_BOX_OUT") } } : {}),
       },
-      { output: ghOutput, log, fetch: fetchFn, now: () => Date.now(), wait, recordFile: env("SURFACE_RECORD_FILE") || undefined },
+      {
+        output: ghOutput,
+        log,
+        fetch: fetchFn,
+        now: () => Date.now(),
+        wait,
+        recordFile: env("SURFACE_RECORD_FILE") || undefined,
+        outside: githubRecord({ api: env("GITHUB_API_URL") || undefined, repo: need("GITHUB_REPOSITORY"), token: need("GITHUB_TOKEN"), sha: need("GITHUB_SHA"), job: "deploy", run: need("GITHUB_RUN_ID"), attempt: need("GITHUB_RUN_ATTEMPT"), fetch: fetchFn }),
+      },
     );
     console.log("deploy: done");
     return 0;

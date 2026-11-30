@@ -21,6 +21,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tokenName } from "./setup";
+import { BUN_VERSION } from "./build";
 
 type Step = { name?: string; id?: string; uses?: string; run?: string; with?: Record<string, unknown>; env?: Record<string, string>; "working-directory"?: string; if?: string };
 type Job = { needs?: string[]; if?: string; environment?: string; permissions?: Record<string, string> | string; outputs?: Record<string, string>; env?: Record<string, string>; steps: Step[] };
@@ -60,7 +61,7 @@ describe("fix 1: no npm code next to any Cloudflare token", () => {
   });
   test("item 4: no deploy source starts a process but git (the bundler's ls-files); none names wrangler, npx or bunx as a command", () => {
     const dir = import.meta.dir;
-    for (const f of ["deploy.ts", "upload.ts", "setup.ts", "smoke.ts", "inventory.ts", "cloudflare.ts", "selftest.ts", "build.ts", "blake3.ts", "box.ts"]) {
+    for (const f of ["deploy.ts", "upload.ts", "setup.ts", "smoke.ts", "inventory.ts", "cloudflare.ts", "selftest.ts", "build.ts", "blake3.ts", "box.ts", "record.ts"]) {
       const src = readFileSync(join(dir, f), "utf8");
       const spawns = [...src.matchAll(/(?<![\w.])(execFileSync|execFile|spawnSync|spawn|execSync|exec|Bun\.spawn|Bun\.spawnSync|Bun\.\$)\s*\(\s*([^,)]*)/g)].map((m) => `${m[1]}(${m[2].trim()}`);
       expect([f, spawns]).toEqual([f, f === "build.ts" ? ['execFileSync("git"'] : []]);
@@ -142,14 +143,37 @@ describe("fix 1: no npm code next to any Cloudflare token", () => {
 });
 
 describe("fix 6: isolation between jobs", () => {
-  test("least permissions: contents read at most, at the top and in every job", () => {
+  test("least permissions: contents read at most, at the top and in every job; checks write only where the run's record goes outside the runner", () => {
     expect(wf.permissions).toEqual({ contents: "read" });
+    // Review round 3 of pull request 97, item 7: the deploy and the attach keep their record in a check
+    // run (surface/deploy/record.ts); nothing else writes anything.
+    const RECORDERS = ["surface-attach", "surface-deploy"];
     for (const [n, j] of jobs) {
       expect([n, typeof j.permissions === "object"]).toEqual([n, true]);
       const p = j.permissions as Record<string, string>;
-      expect([n, Object.entries(p).every(([k, v]) => k === "contents" && v === "read")]).toEqual([n, true]);
+      expect([n, p]).toEqual([n, RECORDERS.includes(n) ? { contents: "read", checks: "write" } : { contents: "read" }]);
     }
-    expect(TEXT).not.toMatch(/write-all|read-all|id-token|: write\b/);
+    expect(TEXT).not.toMatch(/write-all|read-all|id-token/);
+    expect([...TEXT.matchAll(/^\s+[\w-]+: write\s*$/gm)].length).toBe(RECORDERS.length);
+    // The job's own token reaches only the steps that write the record (and the smoke test's read).
+    for (const [n, j] of jobs)
+      for (const st of j.steps.filter((x) => JSON.stringify(x).includes("github.token")))
+        expect([n, st.run ?? ""]).toEqual([n, expect.stringMatching(n === "surface-cleanup" ? /smoke\.ts$/ : n === "surface-deploy" ? /deploy\.ts deploy$/ : /setup\.ts attach /)]);
+    expect(jobs.filter(([, j]) => JSON.stringify(j).includes("github.token")).map(([n]) => n).sort()).toEqual(["surface-attach", "surface-cleanup", "surface-deploy"]);
+    // The record's check run has one fixed name, never a required check's, and record.ts writes nothing else.
+    const rec = readFileSync(join(import.meta.dir, "record.ts"), "utf8");
+    expect(rec).toContain('export const RECORD_CHECK = "surface-record";');
+    expect([...rec.matchAll(/call(?:<[^>]*>)?\("(POST|PATCH|PUT|DELETE)", `([^`]*)`/g)].map((m) => `${m[1]} ${m[2]}`)).toEqual(["POST /repos/${o.repo}/check-runs", "PATCH /repos/${o.repo}/check-runs/${id}"]);
+    expect([...rec.matchAll(/\bname: ([^,]+), head_sha/g)].map((m) => m[1])).toEqual(["RECORD_CHECK"]);
+    expect([...rec.matchAll(/head_sha/g)].length).toBe(1);
+  });
+  test("review round 3 of pull request 97, item 8: every job runs exactly the one pinned Bun, the version the deploy's own conditions require", () => {
+    const steps = jobs.flatMap(([n, j]) => j.steps.filter((x) => x.uses?.startsWith("oven-sh/setup-bun")).map((x) => [n, x.with?.["bun-version"]]));
+    expect(steps.length).toBe(jobs.length);
+    for (const [n, v] of steps) expect([n, v]).toEqual([n, BUN_VERSION]);
+    const tests = readFileSync(join(import.meta.dir, "..", "..", ".github", "workflows", "tests.yml"), "utf8");
+    for (const m of tests.matchAll(/bun-version:\s*"?([^"\s]+)"?/g)) expect(m[1]).toBe(BUN_VERSION);
+    expect(BUN_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
   });
   test("held round 3, item 5: no cache saved or restored: no cache action, setup-bun with no-cache true, no cache input, no other action", () => {
     // Only these actions, so no setup action with a cache of its own on by default comes in unseen.
@@ -209,5 +233,22 @@ describe("fix 6: isolation between jobs", () => {
     expect(c?.group).toBe("${{ github.ref == 'refs/heads/main' && 'surface-cloudflare' || format('surface-run-{0}', github.run_id) }}");
     expect(c?.["cancel-in-progress"]).toBe(false);
     for (const [n, j] of jobs) expect([n, "concurrency" in j]).toEqual([n, false]);
+  });
+});
+
+describe("review round 3 of pull request 97, item 8: CODEOWNERS", () => {
+  test("the vendored folder, its manifest and both pins (the web build's and the closed files') have the owner as code owner", () => {
+    const text = readFileSync(join(import.meta.dir, "..", "..", ".github", "CODEOWNERS"), "utf8");
+    const rules = text.split("\n").filter((l) => l.trim() && !l.startsWith("#")).map((l) => l.trim().split(/\s+/));
+    expect(rules).toEqual([
+      ["/surface/app/vendor/", "@HyndeSyte"],
+      ["/surface/app/vendor.manifest.json", "@HyndeSyte"],
+      ["/surface/app/web.pin.json", "@HyndeSyte"],
+      ["/surface/deploy/closed/", "@HyndeSyte"],
+    ]);
+    // Each names a path that exists, and the closed folder holds the closed files' pin.
+    const { existsSync } = require("node:fs") as typeof import("node:fs");
+    for (const [p] of rules) expect([p, existsSync(join(import.meta.dir, "..", "..", p))]).toEqual([p, true]);
+    expect(existsSync(join(import.meta.dir, "closed", "closed.pin.json"))).toBe(true);
   });
 });

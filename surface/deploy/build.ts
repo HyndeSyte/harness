@@ -91,7 +91,11 @@ export function trackedFiles(repo: string, under_: string): { mode: string; path
 // link tracked under surface/ (or one on disk there, tracked or not), a bunfig.toml in the checkout or
 // the working folder that preloads, the pinned config not empty, a preload in Bun's own arguments or in
 // BUN_OPTIONS. Empty when none.
-export function runProblems(o: { repo?: string; cwd?: string; execArgv?: string[]; env?: Record<string, string | undefined> } = {}): string[] {
+// The one Bun every surface job runs (review round 3 of pull request 97, item 8): the workflow pins it
+// exactly (workflow.test.ts keeps every setup-bun at this version), and the run refuses any other, so
+// "macros off" is known for exactly the Bun that ran it.
+export const BUN_VERSION = "1.4.4";
+export function runProblems(o: { repo?: string; cwd?: string; execArgv?: string[]; env?: Record<string, string | undefined>; bunVersion?: string } = {}): string[] {
   const repo = o.repo ?? REPO_DIR;
   const problems: string[] = [];
   for (const f of trackedFiles(repo, "surface")) if (f.mode === "120000") problems.push(`${f.path} is a symbolic link (git mode 120000); nothing under surface/ may be one`);
@@ -117,6 +121,8 @@ export function runProblems(o: { repo?: string; cwd?: string; execArgv?: string[
   const argv = o.execArgv ?? process.execArgv;
   if (argv.some((a) => /^(--preload|-r)(=|$)/.test(a))) problems.push("Bun was started with a preload");
   if (!argv.includes("--no-macros")) problems.push("Bun was started without --no-macros");
+  const version = o.bunVersion ?? Bun.version;
+  if (version !== BUN_VERSION) problems.push(`Bun ${version} is running, not the pinned ${BUN_VERSION}`);
   const env = o.env ?? process.env;
   if ((env.BUN_OPTIONS ?? "").trim()) problems.push("BUN_OPTIONS is set; the trusted job's Bun takes no options from the environment");
   return problems;
