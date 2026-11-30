@@ -28,6 +28,10 @@
 //              with exactly that application's audience and its own client id as common_name;
 //   seed       an object seeded in the throwaway's Durable Object through that path keeps its data across
 //              a code deploy (no migration), and the binding's namespace reads back the same;
+//   version    a version uploaded without deploying it (a secret in its own metadata) and put in the
+//   override   deployment at 0%: only a request naming it in Cloudflare-Workers-Version-Overrides reaches
+//              it, any other reaches the live one, and every version URL the API lists is refused (review
+//              round 2 of pull request 98, items 1 and 2);
 //   pages      the throwaway project behind a throwaway Access application on its pages.dev hosts; two
 //   alias      production deployments, and an unauthenticated request to the older one's own host and
 //              aliases gets Access's challenge (a failed deploy's deployment stays as residue under it);
@@ -43,7 +47,7 @@ import { randomBytes } from "node:crypto";
 import { CfError, type Cf, type Fetch } from "./cloudflare";
 import { SELFTEST_VAR, SELFTEST_VERSION } from "./inventory";
 import { ensurePolicy, PROJECT, THROWAWAY_TOKEN_DURATION, throwawayExpiryProblem, type AppKind, type Created, type Log } from "./setup";
-import { anonymous, probeAll, probeSet, scriptSubdomain, workersDevGate } from "./smoke";
+import { anonymous, OVERRIDE_HEADER, probeAll, probeSet, scriptSubdomain, workersDevGate } from "./smoke";
 import { deletePreviewDeployment, deploymentGone, liveWorker, pagesDeploy } from "./upload";
 
 export const SELFTEST_PATTERN = /^surface-selftest-\d+-\d+$/;
@@ -196,12 +200,12 @@ export async function liveSelfTest(cf: Cf, i: SelfTestInput): Promise<Step[]> {
   };
   type Echo = { selftest?: unknown; version?: unknown; common_name?: unknown; aud?: unknown; seed?: unknown };
   type Tok = { client_id: string; client_secret: string };
-  const once = async (tok: Tok, sub: string, op: string | null): Promise<{ echo: Echo | null; status: number }> => {
+  const once = async (tok: Tok, sub: string, op: string | null, extra: Record<string, string> = {}): Promise<{ echo: Echo | null; status: number }> => {
     try {
       const res = await i.fetch(`https://${i.host}${sub}`, {
         method: "GET",
         redirect: "manual",
-        headers: { "CF-Access-Client-Id": tok.client_id, "CF-Access-Client-Secret": tok.client_secret, ...(op ? { [SELFTEST_HEADER]: op } : {}), "user-agent": "surface-selftest" },
+        headers: { "CF-Access-Client-Id": tok.client_id, "CF-Access-Client-Secret": tok.client_secret, ...(op ? { [SELFTEST_HEADER]: op } : {}), "user-agent": "surface-selftest", ...extra },
       });
       return { status: res.status, echo: res.status === 200 ? ((await res.json().catch(() => null)) as Echo | null) : null };
     } catch {
@@ -227,9 +231,12 @@ export async function liveSelfTest(cf: Cf, i: SelfTestInput): Promise<Step[]> {
       i.record({ kind: "worker script", id: script, name: script, lasting: false });
     }
     say("10061", !!codes?.includes(10061), codes === null ? "the upload was taken" : `Cloudflare refused with ${codes.join(", ") || "no code"}`);
-    made.script = true;
-    i.record({ kind: "worker script", id: script, name: script, lasting: false });
+    // Review round 2 of pull request 98, item 3: recorded only once a create returned.
     const ok = await upload(selfTestModule(true, "1"), { ...store, ...migration });
+    if (ok === null) {
+      made.script = true;
+      i.record({ kind: "worker script", id: script, name: script, lasting: false });
+    }
     say("upload", ok === null, ok === null ? "a first upload, with no prior version, with its class and migration was taken" : `refused with ${ok.join(", ")}`);
     const ns = await namespaceOf();
     const listed = ns ? (await cf.list<{ id: string; class?: string; script?: string }>(`${A}/workers/durable_objects/namespaces`)).find((n) => n.id === ns) : undefined;
@@ -334,6 +341,34 @@ export async function liveSelfTest(cf: Cf, i: SelfTestInput): Promise<Step[]> {
       "seed",
       seeded.echo?.seed === value && again === null && nsAfter === ns && read.echo?.version === "2" && read.echo?.seed === value,
       `seeded ${seeded.echo?.seed === value ? "ok" : JSON.stringify(seeded.echo)}; a code deploy ${again === null ? "taken" : `refused with ${again.join(", ")}`}; the namespace ${nsAfter === ns ? "kept" : `now ${nsAfter}`}; read back ${JSON.stringify(read.echo)}`,
+    );
+    // Review round 2 of pull request 98, item 1: a version uploaded without deploying it (with a secret in
+    // its own metadata, the others kept), put in the deployment at 0% beside the live one: only a request
+    // naming it in Cloudflare-Workers-Version-Overrides reaches it; every other request still reaches the
+    // live one; and every version URL the API lists is refused with 1042.
+    const live2 = (await liveWorker(cf, i.acct, script)).version;
+    const vform = new FormData();
+    vform.append("metadata", JSON.stringify({ main_module: "index.js", compatibility_date: i.compatibilityDate, ...store, bindings: [...store.bindings, { type: "secret_text", name: "SELFTEST_V", text: randomBytes(8).toString("hex") }], keep_bindings: ["secret_text"] }));
+    vform.append("index.js", new File([selfTestModule(true, "3")], "index.js", { type: "application/javascript+module" }));
+    const v3 = await cf.form<{ id?: unknown }>("POST", `${A}/workers/scripts/${script}/versions`, vform).then((x) => (typeof x?.id === "string" ? x.id : ""), () => "");
+    let overridden: { echo: Echo | null; status: number } = { echo: null, status: 0 };
+    let plainAsk: { echo: Echo | null; status: number } = { echo: null, status: 0 };
+    let versionUrls: string[] = ["not probed"];
+    if (v3 && live2) {
+      await cf.post(`${A}/workers/scripts/${script}/deployments`, { strategy: "percentage", versions: [{ version_id: live2, percentage: 100 }, { version_id: v3, percentage: 0 }] });
+      const header = { [OVERRIDE_HEADER]: `${script}="${v3}"` };
+      overridden = await once(tok, path, null, header);
+      for (let n = 1; n <= i.retries && overridden.echo?.version !== "3"; n++) {
+        await i.wait(30_000);
+        overridden = await once(tok, path, null, header);
+      }
+      plainAsk = await once(tok, path, null);
+      versionUrls = await workersDevGate(cf, i.acct, script, i.fetch, { version: live2, wait: i.wait, log: i.log });
+    }
+    say(
+      "version override",
+      !!v3 && overridden.echo?.version === "3" && plainAsk.echo?.version === "2" && !versionUrls.length,
+      `${v3 ? `the version ${v3} uploaded without deploying` : "the version upload was refused"}; with the override it answered as ${JSON.stringify(overridden.echo?.version ?? overridden.status)}, without as ${JSON.stringify(plainAsk.echo?.version ?? plainAsk.status)}; ${versionUrls.length ? versionUrls.join("; ") : "every listed version URL refused with 1042"}`,
     );
     const depA = await deployTo("a", "main");
     await deployTo("b", "main");

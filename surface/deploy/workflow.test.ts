@@ -38,8 +38,8 @@ const TOKENS = ["secrets.CLOUDFLARE_SETUP_TOKEN"];
 const PINNED = "bun --no-install --no-macros --config=surface/deploy/pinned.bunfig.toml surface/deploy/";
 describe("fix 1: no npm code next to any Cloudflare token", () => {
   const holders = jobs.filter(([, j]) => TOKENS.some((t) => textOf(j).includes(t)));
-  test("the jobs holding the setup token are exactly the deploy, the cleanup and the attach, all on the protected environment", () => {
-    expect(holders.map(([n]) => n).sort()).toEqual(["surface-attach", "surface-cleanup", "surface-deploy"]);
+  test("the jobs holding the setup token are exactly the deploy, the cleanup, the attach and the owner's clean leftovers, all on the protected environment", () => {
+    expect(holders.map(([n]) => n).sort()).toEqual(["surface-attach", "surface-clean-leftovers", "surface-cleanup", "surface-deploy"]);
     for (const [n, j] of holders) expect([n, j.environment]).toEqual([n, "surface-cloudflare"]);
     // No other job names a Cloudflare secret, a token, or the environment.
     for (const [n, j] of jobs.filter(([, j]) => !holders.some(([, h]) => h === j))) {
@@ -83,8 +83,9 @@ describe("fix 1: no npm code next to any Cloudflare token", () => {
     for (const j of [b, c]) {
       expect(j.environment).toBeUndefined();
       expect(textOf(j)).not.toMatch(/secrets\.|CLOUDFLARE/);
-      expect(Object.keys(j.outputs ?? {})).toEqual(["web_sha256"]);
+      expect(Object.keys(j.outputs ?? {})).toEqual(["web_sha256", "worker_sha256"]);
       expect(j.outputs!.web_sha256).toBe("${{ steps.web.outputs.web_sha256 }}");
+      expect(j.outputs!.worker_sha256).toBe("${{ steps.web.outputs.worker_sha256 }}");
       expect(runs(j)).not.toMatch(/bun install|expo/);
       expect(j.steps.find((s) => s.id === "web")!.run).toBe(`${PINNED}build.ts web-digest`);
       expect(j.steps.some((s) => s.uses?.startsWith("actions/upload-artifact"))).toBe(false);
@@ -97,8 +98,13 @@ describe("fix 1: no npm code next to any Cloudflare token", () => {
     expect(m.needs).toEqual(["surface-web", "surface-web-check"]);
     expect(m.if).toBeUndefined();
     const step = m.steps.find((s) => s.env?.A)!;
-    expect(step.env).toEqual({ A: "${{ needs.surface-web.outputs.web_sha256 }}", B: "${{ needs.surface-web-check.outputs.web_sha256 }}" });
-    expect(step.run).toBe('test -n "$A" && test "$A" = "$B"');
+    expect(step.env).toEqual({
+      A: "${{ needs.surface-web.outputs.web_sha256 }}",
+      B: "${{ needs.surface-web-check.outputs.web_sha256 }}",
+      WA: "${{ needs.surface-web.outputs.worker_sha256 }}",
+      WB: "${{ needs.surface-web-check.outputs.worker_sha256 }}",
+    });
+    expect(step.run).toBe('test -n "$A" && test "$A" = "$B" && test -n "$WA" && test "$WA" = "$WB"');
   });
   test("item 5: the Metro export is advisory: nothing needs it, it gives nothing, and no job uploads or downloads a build", () => {
     for (const [n, j] of jobs) expect([n, (j.needs ?? []).includes("surface-metro")]).toEqual([n, false]);
@@ -108,21 +114,24 @@ describe("fix 1: no npm code next to any Cloudflare token", () => {
       for (const s of j.steps.filter((s) => s.uses?.startsWith("actions/upload-artifact"))) expect([n, s.with?.name]).toEqual([n, expect.stringMatching(/^surface-(pi|publisher)-box$/)]);
     }
   });
-  test("the deploy job takes only the two web digests from the build jobs, and builds both bundles itself", () => {
+  test("the deploy job takes only the two web digests and the two Worker digests from the build jobs, and builds both bundles itself", () => {
     const d = wf.jobs["surface-deploy"];
     expect(d.needs).toEqual(["surface-web", "surface-web-check", "surface-web-match"]);
     const step = d.steps.find((s) => s.id === "deploy")!;
     expect(step.run).toBe(`${PINNED}deploy.ts deploy`);
     expect(step.env!.SURFACE_WEB_SHA256).toBe("${{ needs.surface-web.outputs.web_sha256 }}");
     expect(step.env!.SURFACE_WEB_CHECK_SHA256).toBe("${{ needs.surface-web-check.outputs.web_sha256 }}");
+    // Review round 2 of pull request 98, item 5: the Worker module's digest from both build runners.
+    expect(step.env!.SURFACE_WORKER_SHA256).toBe("${{ needs.surface-web.outputs.worker_sha256 }}");
+    expect(step.env!.SURFACE_WORKER_CHECK_SHA256).toBe("${{ needs.surface-web-check.outputs.worker_sha256 }}");
     const fromBuilds = [...textOf(d).matchAll(/needs\.(surface-web[a-z-]*)\.outputs\.([a-z0-9_]+)/g)].map((m) => `${m[1]} ${m[2]}`);
-    expect(fromBuilds.sort()).toEqual(["surface-web web_sha256", "surface-web-check web_sha256"]);
+    expect(fromBuilds.sort()).toEqual(["surface-web web_sha256", "surface-web worker_sha256", "surface-web-check web_sha256", "surface-web-check worker_sha256"]);
     const src = readFileSync(join(import.meta.dir, "deploy.ts"), "utf8");
     expect(src).toContain("const bundle = await (d.bundle ?? (() => bundleWorker()))();");
     expect(src).toContain("const web = checkedWeb(await (d.webBuild ?? buildWeb)(i.web)");
     // Fix 5: the Pi's box key only in jobs on the protected environment.
     for (const [n, j] of jobs.filter(([, j]) => textOf(j).includes("SURFACE_PI_BOX_KEY"))) expect([n, j.environment]).toEqual([n, "surface-cloudflare"]);
-    expect(Object.keys(d.outputs ?? {}).sort()).toEqual(["account_id", "canary_worker", "deployment_real", "inventory", "kept_pages", "kept_worker", "token_id"]);
+    expect(Object.keys(d.outputs ?? {}).sort()).toEqual(["account_id", "canary_worker", "deployment_real", "inventory", "kept_pages", "kept_worker", "worker_version"]);
     // Review round 1 of pull request 98, item 2: no record kept outside Cloudflare (no record file, no
     // record artifact, no check run): the cleanup reads Cloudflare back for the run's own names.
     const step2 = d.steps.find((s) => s.id === "deploy")!;
@@ -130,6 +139,29 @@ describe("fix 1: no npm code next to any Cloudflare token", () => {
     expect(Object.keys(step2.env!)).not.toContain("GITHUB_TOKEN");
     expect(d.steps.some((s) => s.with?.name === "surface-record")).toBe(false);
     expect(existsSync(join(import.meta.dir, "record.ts"))).toBe(false);
+  });
+  test("review round 2 of pull request 98, item 3: the deploy and attach jobs each end with an always() step deleting exactly their own step's ids; the owner's clean leftovers runs alone, by hand", () => {
+    for (const [job, id] of [["surface-deploy", "deploy"], ["surface-attach", "attach"]] as const) {
+      const j = wf.jobs[job];
+      const at = j.steps.findIndex((s) => s.id === id);
+      const clean = j.steps.findIndex((s) => /deploy\.ts remove-made$/.test(s.run ?? ""));
+      expect([job, at > -1 && clean === at + 1]).toEqual([job, true]);
+      const step = j.steps[clean] as Job["steps"][number] & { if?: string };
+      expect(step.if).toBe("always()");
+      expect(step.run).toBe(`${PINNED}deploy.ts remove-made`);
+      expect(step.env).toEqual({ CLOUDFLARE_SETUP_TOKEN: "${{ secrets.CLOUDFLARE_SETUP_TOKEN }}", SURFACE_HOSTNAME: "${{ vars.SURFACE_HOSTNAME }}", SURFACE_MADE: `\${{ steps.${id}.outputs.made }}` });
+      expect([job, j.if]).toEqual([job, expect.stringContaining("!inputs.clean_leftovers")]);
+    }
+    const c = wf.jobs["surface-clean-leftovers"];
+    expect(c.if).toBe("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.SURFACE_HOSTNAME != '' && inputs.clean_leftovers");
+    expect(c.environment).toBe("surface-cloudflare");
+    expect(runs(c).trim()).toBe(`${PINNED}deploy.ts clean-leftovers`);
+    expect(TEXT).toContain("      clean_leftovers:\n        description:");
+    // Only the clean-leftovers job deletes by prefix: the cleanup job deletes nothing.
+    expect(runs(wf.jobs["surface-cleanup"])).not.toMatch(/remove-made|clean-leftovers/);
+    const src = readFileSync(join(import.meta.dir, "deploy.ts"), "utf8");
+    const cleanupSrc = src.slice(src.indexOf("export async function cleanup("), src.indexOf("export async function cleanLeftoversStep("));
+    expect(cleanupSrc).not.toMatch(/\.del\(|revoke\(|removeMade|cleanLeftovers\(/);
   });
   test("item 3: the attach is one run that waits for the Pi; no proof input; its publisher box kept", () => {
     const a = wf.jobs["surface-attach"] as Job & { "timeout-minutes"?: number };
@@ -188,13 +220,13 @@ describe("fix 6: isolation between jobs", () => {
       }
     for (const [n, j] of jobs) expect([n, j.steps[0].uses?.startsWith("actions/checkout")]).toEqual([n, true]);
   });
-  test("the cleanup takes the deploy job's outputs only, and finds what the run made on Cloudflare", () => {
+  test("the cleanup takes the deploy job's outputs only, and reports leftovers on Cloudflare by id", () => {
     const c = wf.jobs["surface-cleanup"];
     expect(c.needs).toEqual(["surface-deploy"]);
     expect(c.if).toMatch(/^always\(\) && needs\.surface-deploy\.result != 'skipped'$/);
     const step = c.steps.find((s) => /deploy\.ts cleanup/.test(s.run ?? ""))!;
     expect(step.run).toBe(`${PINNED}deploy.ts cleanup`);
-    expect(step.env!.SURFACE_TOKEN_ID).toBe("${{ needs.surface-deploy.outputs.token_id }}");
+    expect(Object.keys(step.env!)).not.toContain("SURFACE_TOKEN_ID");
     expect(step.env!.SURFACE_INVENTORY).toBe("${{ needs.surface-deploy.outputs.inventory }}");
     for (const gone of ["SURFACE_CANARY_WORKER", "SURFACE_CREATED", "SURFACE_CHANGED", "SURFACE_CLOSED"]) expect(Object.keys(step.env!)).not.toContain(gone);
     expect(step.env!.DEPLOY_RESULT).toBe("${{ needs.surface-deploy.result }}");
@@ -231,10 +263,10 @@ describe("review round 3 of pull request 97, item 8: CODEOWNERS", () => {
       ["/surface/app/vendor/", "@HyndeSyte"],
       ["/surface/app/vendor.manifest.json", "@HyndeSyte"],
       ["/surface/app/web.pin.json", "@HyndeSyte"],
-      ["/surface/deploy/closed/", "@HyndeSyte"],
     ]);
-    // Each names a path that exists, but the closed folder: review round 1 of pull request 98, item 1
-    // deleted it, and CODEOWNERS is left alone in this change (its line names nothing now).
-    for (const [p] of rules) expect([p, existsSync(join(import.meta.dir, "..", "..", p))]).toEqual([p, p !== "/surface/deploy/closed/"]);
+    // Each names a path that exists (review round 2 of pull request 98, item 8: the stale line for the
+    // deleted closed folder is gone).
+    for (const [p] of rules) expect([p, existsSync(join(import.meta.dir, "..", "..", p))]).toEqual([p, true]);
+    expect(text).not.toContain("closed");
   });
 });

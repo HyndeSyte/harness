@@ -19,9 +19,18 @@ name: surface
 #   setup, the live self-test on a first deploy, the preflight probes, the canary, and the real uploads
 #   with their live probes; a failure after the uploads stops the run by name (nothing rolled back, closed
 #   or restored by the run: the README's Deploy says why the records stay safe).
-# - surface-cleanup (always) downloads nothing; it finds what the run made by reading Cloudflare back for
-#   the run's own names and run id, and takes the inventory and the token id from the deploy job's outputs.
-# - surface-attach (by hand, one run that waits for the Pi's prove) attaches the exporter's service token.
+#   Every object the deploy makes is held by its exact id in the process (the ledger, review round 2 of
+#   pull request 98, item 3) and written to the step's outputs as each create returns; the ones not meant
+#   to last are deleted by id in the process's finally, and again by the job's always() step from those
+#   outputs (the Service Auth policy before its token). Nothing is ever deleted by searching.
+# - surface-cleanup (always) downloads nothing and deletes nothing: it reports the pipeline's leftovers by
+#   id (anything named like the pipeline's throwaways, any run), and compares the account with the deploy
+#   job's inventory.
+# - surface-attach (by hand, one run that waits for the Pi's prove) attaches the exporter's service token,
+#   with the same ledger and always() step.
+# - surface-clean-leftovers (by hand, the clean_leftovers input only) lists the pipeline's leftovers by
+#   prefix and deletes them: the owner's way out after a crashed run, since a deploy or an attach refuses
+#   to start while one is there.
 # Every bun here runs with --no-macros, and every bundle is built with macros off (review round 2 of pull
 # request 97, item 7); the web build must also equal the reviewed digest committed in
 # surface/app/web.pin.json (the build jobs and the deploy refuse any other bytes), and the talk link is
@@ -49,6 +58,10 @@ on:
         description: "The attach run: the Pi token id pi.ts publisher printed (checked against the service token, revoked by the run)"
         type: string
         default: ""
+      clean_leftovers:
+        description: "Clean leftovers: list the pipeline's leftovers from crashed runs by prefix and delete them (nothing else runs)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -152,6 +165,7 @@ jobs:
       contents: read
     outputs:
       web_sha256: ${{ steps.web.outputs.web_sha256 }}
+      worker_sha256: ${{ steps.web.outputs.worker_sha256 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -174,6 +188,7 @@ jobs:
       contents: read
     outputs:
       web_sha256: ${{ steps.web.outputs.web_sha256 }}
+      worker_sha256: ${{ steps.web.outputs.worker_sha256 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -206,7 +221,9 @@ jobs:
         env:
           A: ${{ needs.surface-web.outputs.web_sha256 }}
           B: ${{ needs.surface-web-check.outputs.web_sha256 }}
-        run: test -n "$A" && test "$A" = "$B"
+          WA: ${{ needs.surface-web.outputs.worker_sha256 }}
+          WB: ${{ needs.surface-web-check.outputs.worker_sha256 }}
+        run: test -n "$A" && test "$A" = "$B" && test -n "$WA" && test "$WA" = "$WB"
 
   # Advisory only (item 5): the Expo/Metro web export from the committed lockfile, built and checked as a
   # comparison. Nothing depends on it and its bytes go nowhere.
@@ -248,7 +265,7 @@ jobs:
   # one narrow token, revoked in a finally.
   surface-deploy:
     needs: [surface-web, surface-web-check, surface-web-match]
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.SURFACE_HOSTNAME != '' && !inputs.exporter_client_id
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.SURFACE_HOSTNAME != '' && !inputs.exporter_client_id && !inputs.clean_leftovers
     runs-on: ubuntu-latest
     environment: surface-cloudflare
     permissions:
@@ -256,11 +273,11 @@ jobs:
     outputs:
       account_id: ${{ steps.deploy.outputs.account_id }}
       inventory: ${{ steps.deploy.outputs.inventory }}
-      token_id: ${{ steps.deploy.outputs.token_id }}
       deployment_real: ${{ steps.deploy.outputs.deployment_real }}
       canary_worker: ${{ steps.deploy.outputs.canary_worker }}
       kept_pages: ${{ steps.deploy.outputs.kept_pages }}
       kept_worker: ${{ steps.deploy.outputs.kept_worker }}
+      worker_version: ${{ steps.deploy.outputs.worker_version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -279,11 +296,22 @@ jobs:
           SURFACE_TEAM: ${{ vars.SURFACE_TEAM }}
           SURFACE_WEB_SHA256: ${{ needs.surface-web.outputs.web_sha256 }}
           SURFACE_WEB_CHECK_SHA256: ${{ needs.surface-web-check.outputs.web_sha256 }}
+          SURFACE_WORKER_SHA256: ${{ needs.surface-web.outputs.worker_sha256 }}
+          SURFACE_WORKER_CHECK_SHA256: ${{ needs.surface-web-check.outputs.worker_sha256 }}
           # The Pi's box key: a variable of this protected environment (fix 5), never a repository one.
           SURFACE_PI_BOX: ${{ github.event_name == 'workflow_dispatch' && inputs.pi_box }}
           SURFACE_PI_BOX_KEY: ${{ vars.SURFACE_PI_BOX_KEY }}
           SURFACE_PI_BOX_OUT: ${{ runner.temp }}/surface-pi-box.json
         run: bun --no-install --no-macros --config=surface/deploy/pinned.bunfig.toml surface/deploy/deploy.ts deploy
+      # Whatever happened: exactly the ids this attempt's deploy step wrote as each create returned,
+      # deleted (the Service Auth policy before its token). Nothing is searched for.
+      - name: Delete what this attempt made and didn't mean to last
+        if: always()
+        env:
+          CLOUDFLARE_SETUP_TOKEN: ${{ secrets.CLOUDFLARE_SETUP_TOKEN }}
+          SURFACE_HOSTNAME: ${{ vars.SURFACE_HOSTNAME }}
+          SURFACE_MADE: ${{ steps.deploy.outputs.made }}
+        run: bun --no-install --no-macros --config=surface/deploy/pinned.bunfig.toml surface/deploy/deploy.ts remove-made
       - name: Keep the Pi's sealed box
         if: github.event_name == 'workflow_dispatch' && inputs.pi_box
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -293,15 +321,12 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # The cleanup (fix 2, fix 6; review round 1 of pull request 97, items 1d, 7 and 8; review round 1 of
-  # pull request 98, item 2), always once the deploy job ran: it downloads nothing. The run's token revoked
-  # by the id the deploy job gave, and any deploy token of this run still live; every object this run made
-  # and didn't mean to last found by reading Cloudflare back for the run's own name prefix and run id, and
-  # deleted (never the production script, the production Pages project, the custom-host or pages.dev
-  # Access applications, or a deployment on the production branch); the account listed again and
-  # compared with the deploy job's inventory, every Pages deployment and alias probed for Access's
-  # challenge; Access, the CNAME and the Worker read back again. Then, after a deploy that passed, the
-  # smoke test.
+  # The cleanup (fix 2, fix 6; review round 1 of pull request 97, items 1d, 7 and 8; review round 2 of
+  # pull request 98, item 3), always once the deploy job ran: it downloads nothing and deletes nothing.
+  # The pipeline's leftovers (anything named like a run's throwaway, any run) reported by id; the account
+  # listed again and compared with the deploy job's inventory, every Pages deployment and alias probed
+  # for Access's challenge; Access, the CNAME and the Worker read back again. Then, after a deploy that
+  # passed, the smoke test.
   surface-cleanup:
     needs: [surface-deploy]
     if: always() && needs.surface-deploy.result != 'skipped'
@@ -322,9 +347,8 @@ jobs:
         with:
           bun-version: "1.4.4"
           no-cache: true
-      - name: Revoke the run's token, delete what the run made and didn't mean to last, compare the account with the inventory
+      - name: Report leftovers by id, compare the account with the inventory
         env:
-          SURFACE_TOKEN_ID: ${{ needs.surface-deploy.outputs.token_id }}
           SURFACE_INVENTORY: ${{ needs.surface-deploy.outputs.inventory }}
           SURFACE_DEPLOYMENT_REAL: ${{ needs.surface-deploy.outputs.deployment_real }}
           DEPLOY_RESULT: ${{ needs.surface-deploy.result }}
@@ -349,7 +373,7 @@ jobs:
   # Access and workers.dev probe set run.
   surface-attach:
     needs: [surface-bun, surface-app, surface-workerd]
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.SURFACE_HOSTNAME != '' && inputs.exporter_client_id
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.SURFACE_HOSTNAME != '' && inputs.exporter_client_id && !inputs.clean_leftovers
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: surface-cloudflare
@@ -365,6 +389,7 @@ jobs:
           bun-version: "1.4.4"
           no-cache: true
       - name: Attach the exporter once the Pi's receipt is consumed
+        id: attach
         env:
           CLOUDFLARE_SETUP_TOKEN: ${{ secrets.CLOUDFLARE_SETUP_TOKEN }}
           SURFACE_OWNER_EMAIL: ${{ secrets.SURFACE_OWNER_EMAIL }}
@@ -374,6 +399,15 @@ jobs:
           SURFACE_EXPORTER_CLIENT_ID: ${{ inputs.exporter_client_id }}
           SURFACE_PI_TOKEN_ID: ${{ inputs.pi_token_id }}
         run: bun --no-install --no-macros --config=surface/deploy/pinned.bunfig.toml surface/deploy/setup.ts attach "$RUNNER_TEMP/surface-publisher-box.json"
+      # Whatever happened: exactly the ids this attempt's attach step wrote as each create returned,
+      # deleted, its Service Auth policy (taken off the attach application first) before its token.
+      - name: Delete what this attempt made and didn't mean to last
+        if: always()
+        env:
+          CLOUDFLARE_SETUP_TOKEN: ${{ secrets.CLOUDFLARE_SETUP_TOKEN }}
+          SURFACE_HOSTNAME: ${{ vars.SURFACE_HOSTNAME }}
+          SURFACE_MADE: ${{ steps.attach.outputs.made }}
+        run: bun --no-install --no-macros --config=surface/deploy/pinned.bunfig.toml surface/deploy/deploy.ts remove-made
       - name: Keep the sealed publisher box
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -381,3 +415,29 @@ jobs:
           path: ${{ runner.temp }}/surface-publisher-box.json
           if-no-files-found: error
           retention-days: 1
+
+  # Clean leftovers (review round 2 of pull request 98, item 3), by hand only: the owner's explicit run with
+  # the clean_leftovers input. It lists the pipeline's leftovers by prefix (a crashed run's throwaway
+  # scripts, projects, canary previews, Access objects and deploy tokens) and deletes them, then lists
+  # again. Nothing else runs in that workflow run.
+  surface-clean-leftovers:
+    needs: [surface-bun, surface-app, surface-workerd]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.SURFACE_HOSTNAME != '' && inputs.clean_leftovers
+    runs-on: ubuntu-latest
+    environment: surface-cloudflare
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+          no-cache: true
+      - name: List the pipeline's leftovers by prefix and delete them
+        env:
+          CLOUDFLARE_SETUP_TOKEN: ${{ secrets.CLOUDFLARE_SETUP_TOKEN }}
+          SURFACE_HOSTNAME: ${{ vars.SURFACE_HOSTNAME }}
+        run: bun --no-install --no-macros --config=surface/deploy/pinned.bunfig.toml surface/deploy/deploy.ts clean-leftovers

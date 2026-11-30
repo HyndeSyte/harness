@@ -21,7 +21,7 @@
 import { randomBytes } from "node:crypto";
 import { cloudflare, CfError, type Cf, type Fetch } from "./cloudflare";
 import { accountId, audsOf, ownerEmailOf, PROJECT, WORKER, hostnameProblem, protectionProblems, teamOf, zoneOf, type AppKind } from "./setup";
-import { liveWorker } from "./upload";
+import { listVersions, liveWorker } from "./upload";
 
 export type Verdict = { url: string; ok: boolean; what: string; retry?: boolean };
 
@@ -40,11 +40,11 @@ export function accessServed403(headers: Headers, body: string, team: string, ur
   return body.includes(teamHost) && body.includes("/cdn-cgi/access/");
 }
 
-// One anonymous request, no credentials, no redirect followed.
-export async function anonymous(fetchFn: Fetch, url: string, team: string, aud: string): Promise<Verdict> {
+// One anonymous request, no credentials, no redirect followed (extra headers: a version override only).
+export async function anonymous(fetchFn: Fetch, url: string, team: string, aud: string, extra: Record<string, string> = {}, method = "GET"): Promise<Verdict> {
   let res: Response;
   try {
-    res = await fetchFn(url, { method: "GET", redirect: "manual", headers: { "user-agent": "surface-smoke" } });
+    res = await fetchFn(url, { method, redirect: "manual", credentials: "omit", headers: { "user-agent": "surface-smoke", ...extra } });
   } catch {
     return { url, ok: false, retry: true, what: "no answer (an Access-covered host must answer with a redirect or Access's 403)" };
   }
@@ -186,24 +186,40 @@ export async function workersDevGate(cf: Cf, acct: string, script: string, fetch
     o.log("ok   workers.dev: the account has no workers.dev subdomain (the API's 404), so there is no such host");
     return problems;
   }
-  // Review round 1 of pull request 98, item 4: a script that is there has its live version's own URL
-  // probed anonymously (previews_enabled off covers version URLs too; the probe shows it). A version not
-  // given is read from the script's deployments; one that can't be read fails, never a stand-in.
-  let version = o.version ?? null;
-  if (state && !version) {
+  // Review round 2 of pull request 98, item 2: a script that is there has every version URL and alias the
+  // API lists probed anonymously, not only the live one's (previews_enabled off covers them all; the
+  // probes show it), and the live version's (or a given one's) too. A list that can't be read, or a
+  // script with no version to probe, fails, never a stand-in.
+  const labels: string[] = [];
+  if (state) {
+    let versions: { id: string; alias: string | null }[] = [];
     try {
-      version = (await liveWorker(cf, acct, script)).version;
+      versions = await listVersions(cf, acct, script);
     } catch (e) {
-      version = null;
-      o.log(`FAIL workers.dev ${script}: its live version could not be read (${e instanceof Error ? e.message : String(e)})`);
+      problems.push(`workers.dev of ${script}: its versions could not be read (${e instanceof Error ? e.message : String(e)}), so their URLs can't be probed`);
+      return problems;
     }
-  }
-  const prefix = (version ?? "").replace(/-/g, "").slice(0, 8);
-  if (state && !/^[0-9a-f]{8}$/.test(prefix)) {
-    problems.push(`workers.dev of ${script}: the live version's id could not be read, so its own version URL can't be probed`);
-    return problems;
-  }
-  const hosts = [`https://${script}.${sub}.workers.dev/`, `https://${/^[0-9a-f]{8}$/.test(prefix) ? prefix : "00000000"}-${script}.${sub}.workers.dev/`];
+    let live = o.version ?? null;
+    if (!live) {
+      try {
+        live = (await liveWorker(cf, acct, script)).version;
+      } catch (e) {
+        o.log(`FAIL workers.dev ${script}: its live version could not be read (${e instanceof Error ? e.message : String(e)})`);
+        problems.push(`workers.dev of ${script}: the live version's id could not be read, so its own version URL can't be probed`);
+        return problems;
+      }
+    }
+    for (const id of [...versions.map((v) => v.id), ...(live ? [live] : [])]) {
+      const prefix = id.replace(/-/g, "").slice(0, 8);
+      if (/^[0-9a-f]{8}$/.test(prefix) && !labels.includes(prefix)) labels.push(prefix);
+    }
+    for (const v of versions) if (v.alias && !labels.includes(v.alias)) labels.push(v.alias);
+    if (!labels.length) {
+      problems.push(`workers.dev of ${script}: the API lists no version, so no version URL can be probed`);
+      return problems;
+    }
+  } else labels.push("00000000");
+  const hosts = [`https://${script}.${sub}.workers.dev/`, ...labels.map((l) => `https://${l}-${script}.${sub}.workers.dev/`)];
   for (let round = 0; round < 2; round++) {
     if (round) await o.wait(o.delayMs ?? 5_000);
     for (const url of hosts) {
@@ -213,6 +229,101 @@ export async function workersDevGate(cf: Cf, acct: string, script: string, fetch
     }
   }
   return [...new Set(problems)];
+}
+
+// --- the data-route checks of a version before it takes traffic (review round 2 of pull request 98, item 1)
+
+// The new Worker version sits in the script's deployment at 0% beside the live one at 100%: no request
+// reaches it but one naming it in Cloudflare-Workers-Version-Overrides. Each check names it so, and each
+// answer from the Worker must carry the version's own deploy mark (an override Cloudflare didn't apply is
+// answered by the live version, which carries another mark or none, and fails the check):
+// - anonymous refused: GET /snapshot, GET /snapshot/digest and POST /snapshot/attach with no credentials
+//   get Access's challenge for their own application;
+// - wrong audience refused: the run's own throwaway service token, which only the attach application
+//   admits (the run's own Service Auth policy there), gets no data from GET /snapshot or
+//   GET /snapshot/digest: Access refuses it, or the version does (401 or 403), never a 2xx;
+// - right audience accepted: the same token's POST /snapshot/attach (op close, a fresh random challenge
+//   id: it changes nothing) is let through by Access with the attach application's assertion, and the
+//   version verifies it and accepts it: a 200 with closed true and the version's mark.
+// The problems, empty when every check passed. A check that fails while Access or the override settle is
+// tried again, up to `retries` times.
+export const OVERRIDE_HEADER = "Cloudflare-Workers-Version-Overrides";
+export const MARK_HEADER = "x-surface-deploy-mark";
+export async function versionChecks(
+  fetchFn: Fetch,
+  o: {
+    host: string;
+    team: string;
+    auds: Record<AppKind, string>;
+    script: string;
+    version: string;
+    mark: string;
+    token: { client_id: string; client_secret: string };
+    retries: number;
+    wait: (ms: number) => Promise<void>;
+    log: (l: string) => void;
+  },
+): Promise<string[]> {
+  if (!/^[0-9a-f-]{36}$/.test(o.version)) return [`the version id ${o.version} is not one`];
+  const override = { [OVERRIDE_HEADER]: `${o.script}="${o.version}"` };
+  const base = `https://${o.host}`;
+  const problems: string[] = [];
+  const retry = async (what: string, f: () => Promise<string | null>) => {
+    let why = await f();
+    for (let n = 0; why && n < o.retries; n++) {
+      await o.wait(30_000);
+      why = await f();
+    }
+    o.log(`${why ? "FAIL" : "ok  "} version ${o.version.slice(0, 8)} ${what}${why ? `: ${why}` : ""}`);
+    if (why) problems.push(`the new Worker version ${o.version}, ${what}: ${why}`);
+  };
+  for (const [path, method, app] of [
+    ["/snapshot", "GET", "publish"],
+    ["/snapshot/digest", "GET", "publish"],
+    ["/snapshot/attach", "POST", "attach"],
+  ] as const)
+    await retry(`anonymous ${method} ${path} refused`, async () => {
+      const v = await anonymous(fetchFn, `${base}${path}`, o.team, o.auds[app], override, method);
+      return v.ok ? null : v.what;
+    });
+  const asToken = (method: string, body?: unknown): RequestInit => ({
+    method,
+    redirect: "manual",
+    credentials: "omit",
+    headers: { ...override, "CF-Access-Client-Id": o.token.client_id, "CF-Access-Client-Secret": o.token.client_secret, "user-agent": "surface-deploy-check", ...(body ? { "content-type": "application/json" } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  for (const path of ["/snapshot", "/snapshot/digest"])
+    await retry(`another application's token refused at GET ${path}`, async () => {
+      let res: Response;
+      try {
+        res = await fetchFn(`${base}${path}`, asToken("GET"));
+      } catch {
+        return "no answer";
+      }
+      const text = await res.text().catch(() => "");
+      if (res.status >= 200 && res.status < 300) return `${res.status}: answered with data`;
+      if (res.status === 403 && accessServed403(res.headers, text, o.team, `${base}${path}`)) return null;
+      if (res.status === 401 || res.status === 403) {
+        const mark = res.headers.get(MARK_HEADER);
+        return mark === o.mark ? null : `${res.status} from a Worker version without this version's mark (${mark ?? "none"})`;
+      }
+      return `${res.status}, not a refusal`;
+    });
+  await retry("the attach application's token accepted at POST /snapshot/attach", async () => {
+    let res: Response;
+    try {
+      res = await fetchFn(`${base}/snapshot/attach`, asToken("POST", { op: "close", id: randomBytes(16).toString("hex") }));
+    } catch {
+      return "no answer";
+    }
+    const body = (await res.json().catch(() => null)) as { closed?: unknown; error?: unknown } | null;
+    const mark = res.headers.get(MARK_HEADER);
+    if (res.status !== 200 || body?.closed !== true) return `${res.status}${typeof body?.error === "string" ? ` (${body.error})` : ""}, not the version's acceptance`;
+    if (mark !== o.mark) return `answered without this version's mark (${mark ?? "none"}): the override did not reach it`;
+    return null;
+  });
+  return problems;
 }
 
 // Every probe, each tried again on a failure the retry rule allows (no answer or a 5xx; a canary that

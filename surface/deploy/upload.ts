@@ -237,6 +237,10 @@ export function workerConfig(toml: string): WorkerConfig {
   const date = c.compatibility_date;
   if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("wrangler.toml has no compatibility_date");
   if (c.main !== "src/index.ts") throw new Error("wrangler.toml's main is not src/index.ts, the module the build bundles");
+  // Review round 2 of pull request 98, item 2: wrangler.toml keeps workers.dev and preview URLs off; the
+  // deploy reads it and refuses anything else (the API settings are set off and read back before any
+  // upload, and the upload's metadata carries nothing that could turn them on).
+  if (c.workers_dev !== false || c.preview_urls !== false) throw new Error("wrangler.toml must say workers_dev = false and preview_urls = false");
   const migrations = ((c.migrations ?? []) as Record<string, unknown>[]).map((m) => {
     const keys = Object.keys(m).filter((k) => k !== "tag" && k !== "new_sqlite_classes");
     if (typeof m.tag !== "string" || !Array.isArray(m.new_sqlite_classes) || keys.length) throw new Error("wrangler.toml has a migration this deploy can't send (only tag and new_sqlite_classes)");
@@ -269,17 +273,25 @@ export function initialMigration(cfg: WorkerConfig): { tag: string; new_sqlite_c
   return cfg.migrations[0];
 }
 
-type Binding = { type: "plain_text"; name: string; text: string } | { type: "durable_object_namespace"; name: string; class_name: string };
+type Binding =
+  | { type: "plain_text"; name: string; text: string }
+  | { type: "durable_object_namespace"; name: string; class_name: string }
+  | { type: "secret_text"; name: string; text: string };
 export const METADATA_KEYS = ["main_module", "compatibility_date", "bindings", "keep_bindings", "migrations"] as const;
+// The one secret a version upload carries itself (review round 2 of pull request 98, item 1): the owner's
+// email, so no secret write after the upload makes and deploys a version nothing checked. The publisher
+// secrets are kept as they are (keep_bindings).
+export const UPLOAD_SECRETS = ["OWNER_EMAIL"] as const;
 
 // The upload's metadata: the module, the compatibility date, every binding (the store, wrangler.toml's
-// variables, and the deploy's own), the secrets kept as they are (they are set through the secrets API
-// only), and the initial migration on a first deploy only.
-export function workerMetadata(cfg: WorkerConfig, plain: Record<string, string>, live: Pick<LiveWorker, "exists" | "tag">) {
+// variables, the deploy's own, and the owner's email as a secret), the other secrets kept as they are,
+// and the initial migration on a first upload only.
+export function workerMetadata(cfg: WorkerConfig, plain: Record<string, string>, live: Pick<LiveWorker, "exists" | "tag">, secrets: Record<string, string> = {}) {
   const init = initialMigration(cfg);
   const bindings: Binding[] = [
     ...cfg.durableObjects.map((d) => ({ type: "durable_object_namespace" as const, name: d.name, class_name: d.class_name })),
     ...Object.entries({ ...cfg.vars, ...plain }).map(([name, text]) => ({ type: "plain_text" as const, name, text })),
+    ...Object.entries(secrets).map(([name, text]) => ({ type: "secret_text" as const, name, text })),
   ];
   return {
     main_module: "index.js",
@@ -308,7 +320,9 @@ export function metadataProblems(meta: Record<string, unknown>, cfg: WorkerConfi
   const bindings = Array.isArray(meta.bindings) ? (meta.bindings as Record<string, unknown>[]) : null;
   if (!bindings) out.push("the upload's metadata has no bindings list");
   else {
-    if (bindings.some((b) => b.type !== "plain_text" && b.type !== "durable_object_namespace")) out.push("the upload's metadata has a binding of a kind this deploy never sends");
+    if (bindings.some((b) => b.type !== "plain_text" && b.type !== "durable_object_namespace" && b.type !== "secret_text")) out.push("the upload's metadata has a binding of a kind this deploy never sends");
+    if (bindings.some((b) => b.type === "secret_text" && !(UPLOAD_SECRETS as readonly string[]).includes(String(b.name)))) out.push(`the upload's metadata carries a secret other than ${UPLOAD_SECRETS.join(", ")}`);
+    if (/workers_dev|preview_urls|previews_enabled|subdomain/.test(JSON.stringify(Object.keys(meta)))) out.push("the upload's metadata carries a workers.dev or preview setting");
     const dos = bindings.filter((b) => b.type === "durable_object_namespace").map((b) => ({ name: b.name, class_name: b.class_name }));
     if (JSON.stringify(dos) !== JSON.stringify(cfg.durableObjects)) out.push("the upload's Durable Object bindings are not exactly wrangler.toml's");
     if (bindings.some((b) => b.type === "durable_object_namespace" && Object.keys(b).sort().join(",") !== "class_name,name,type")) out.push("a Durable Object binding names a script or namespace of its own");
@@ -404,24 +418,120 @@ export function afterUploadProblems(cfg: WorkerConfig, before: LiveWorker, after
   return out;
 }
 
-// The Worker: its script (one ES module), then workers.dev and previews off and read back. A read back
-// that isn't a plain off fails. Returns the script's name as the upload's answer gives it (the
-// workers.dev gate builds its host from that, never from config).
-export async function workerDeploy(cf: Cf, acct: string, name: string, bundle: string, cfg: WorkerConfig, plain: Record<string, string>, live?: LiveWorker): Promise<string> {
-  const missing = classProblems(bundle, cfg);
+// --- the Worker by versions (review round 2 of pull request 98, items 1, 2 and 5) --------------------
+
+// A first deploy's placeholder: the script made with the store's class and its initial migration (a
+// migration goes only with a script upload, never with a version), answering 503 to every request and
+// touching no data. It exists so workers.dev and previews can be set off and read back, and the route
+// made, before any version of the app is uploaded; the app's first version is then checked at 0% like
+// any other. It is committed code, the same bytes every time.
+export const PLACEHOLDER = [
+  "// The surface placeholder (surface/deploy/upload.ts): a first deploy's inert script. No data, no secrets.",
+  "export class SnapshotStore {",
+  "  async fetch() {",
+  '    return new Response(JSON.stringify({ error: "the surface placeholder: nothing is served yet" }), { status: 503, headers: { "content-type": "application/json", "cache-control": "no-store" } });',
+  "  }",
+  "}",
+  "export default {",
+  "  async fetch() {",
+  '    return new Response(JSON.stringify({ error: "the surface placeholder: nothing is served yet" }), { status: 503, headers: { "content-type": "application/json", "cache-control": "no-store" } });',
+  "  },",
+  "};",
+  "",
+].join("\n");
+// The placeholder's upload must answer with the script's own name.
+export async function placeholderDeploy(cf: Cf, acct: string, name: string, cfg: WorkerConfig): Promise<void> {
+  const missing = classProblems(PLACEHOLDER, cfg);
   if (missing.length) throw new Error(missing.join("; "));
-  const now = live ?? (await liveWorker(cf, acct, name));
-  const bad = migrationProblem(cfg, now);
+  if ((await cf.rows<ScriptRow>(`/accounts/${acct}/workers/scripts`)).some((r) => r.id === name)) throw new Error(`the Worker ${name} is there already; a placeholder goes only on a first deploy`);
+  const meta = workerMetadata(cfg, {}, { exists: false, tag: null });
+  const problems = metadataProblems(meta, cfg, { exists: false, tag: null });
+  if (problems.length) throw new Error(`the placeholder's upload is refused before it is sent: ${problems.join("; ")}`);
+  const form = new FormData();
+  form.append("metadata", JSON.stringify(meta));
+  form.append("index.js", new File([PLACEHOLDER], "index.js", { type: "application/javascript+module" }));
+  const answer = await cf.form<{ id?: unknown }>("PUT", `/accounts/${acct}/workers/scripts/${name}`, form);
+  if (answer?.id !== name) throw new Error(`the placeholder's upload answered the name ${JSON.stringify(answer?.id ?? null)}, not ${name}`);
+  await workersDevOff(cf, acct, name);
+}
+
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+// Item 5: the exact module bytes the uploader sends, their sha256 compared with the build job's digest
+// for the same bundle first; a mismatch refuses, nothing sent. The same buffer goes in the form.
+export function moduleBytes(bundle: string, expected: string): Uint8Array {
+  if (!/^[0-9a-f]{64}$/.test(expected)) throw new Error("the build job's Worker digest is not a sha256; nothing uploaded");
+  const bytes = new TextEncoder().encode(bundle);
+  const got = sha256Hex(bytes);
+  if (got !== expected) throw new Error(`the Worker module about to be sent (sha256 ${got}) is not the one the build jobs bundled (${expected}); nothing uploaded`);
+  return bytes;
+}
+
+// Item 1: the new Worker uploaded as a version, not deployed: its bytes checked against the build's
+// digest, its metadata checked (no migrations: the live tag must already be the store's initial one),
+// and the version id read from the answer. Nothing takes traffic.
+export async function uploadVersion(
+  cf: Cf,
+  acct: string,
+  name: string,
+  bytes: Uint8Array,
+  expected: string,
+  cfg: WorkerConfig,
+  plain: Record<string, string>,
+  secrets: Record<string, string>,
+  live: LiveWorker,
+): Promise<string> {
+  if (sha256Hex(bytes) !== expected) throw new Error(`the Worker module about to be sent is not the one the build jobs bundled (${expected}); nothing uploaded`);
+  const missing = classProblems(new TextDecoder().decode(bytes), cfg);
+  if (missing.length) throw new Error(missing.join("; "));
+  if (!live.exists) throw new Error(`the Worker ${name} is not there; a version goes only onto a script that exists`);
+  const bad = migrationProblem(cfg, live);
   if (bad) throw new Error(bad);
-  const meta = workerMetadata(cfg, plain, now);
-  const problems = metadataProblems(meta, cfg, now);
+  const meta = workerMetadata(cfg, plain, live, secrets);
+  const problems = metadataProblems(meta, cfg, live);
   if (problems.length) throw new Error(`the Worker's upload is refused before it is sent: ${problems.join("; ")}`);
   const form = new FormData();
   form.append("metadata", JSON.stringify(meta));
-  form.append("index.js", new File([bundle], "index.js", { type: "application/javascript+module" }));
-  const answer = await cf.form<{ id?: unknown }>("PUT", `/accounts/${acct}/workers/scripts/${name}`, form);
-  await workersDevOff(cf, acct, name);
-  return typeof answer?.id === "string" ? answer.id : "";
+  form.append("index.js", new File([bytes], "index.js", { type: "application/javascript+module" }));
+  const answer = await cf.form<{ id?: unknown }>("POST", `/accounts/${acct}/workers/scripts/${name}/versions`, form);
+  const id = typeof answer?.id === "string" ? answer.id : "";
+  if (!UUID.test(id)) throw new Error("Cloudflare's answer to the version upload names no version id");
+  return id;
+}
+
+// Every version of a script the API lists, with each one's alias when it has one (an empty list for a
+// script that isn't there). A list this can't read throws.
+export async function listVersions(cf: Cf, acct: string, name: string): Promise<{ id: string; alias: string | null }[]> {
+  let r: unknown;
+  try {
+    r = await cf.get(`/accounts/${acct}/workers/scripts/${name}/versions`);
+  } catch (e) {
+    if (e instanceof CfError && e.status === 404) return [];
+    throw e;
+  }
+  const items = Array.isArray(r) ? r : Array.isArray((r as { items?: unknown })?.items) ? (r as { items: unknown[] }).items : null;
+  if (!items) throw new Error(`the versions of ${name} could not be read`);
+  return items.map((v) => {
+    const x = v as { id?: unknown; annotations?: Record<string, unknown>; metadata?: { annotations?: Record<string, unknown> } };
+    if (typeof x?.id !== "string" || !UUID.test(x.id)) throw new Error(`a version of ${name} has no id this can read`);
+    const alias = x.annotations?.["workers/alias"] ?? x.metadata?.annotations?.["workers/alias"];
+    return { id: x.id, alias: typeof alias === "string" && /^[a-z0-9-]{1,63}$/.test(alias) ? alias : null };
+  });
+}
+
+// A deployment of the script: the given versions at the given percentages, read back as exactly that.
+export async function deployVersions(cf: Cf, acct: string, name: string, versions: { version_id: string; percentage: number }[]): Promise<void> {
+  await cf.post(`/accounts/${acct}/workers/scripts/${name}/deployments`, { strategy: "percentage", versions });
+  const deps = await cf.get<{ deployments?: { versions?: { version_id?: string; percentage?: number }[] }[] }>(`/accounts/${acct}/workers/scripts/${name}/deployments`);
+  const got = (deps?.deployments?.[0]?.versions ?? []).map((v) => `${v.version_id}@${v.percentage}`).sort();
+  const want = versions.map((v) => `${v.version_id}@${v.percentage}`).sort();
+  if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`the Worker ${name}'s deployment did not read back as ${want.join(", ")} (it reads ${got.join(", ") || "nothing"})`);
+}
+
+// Whether a version is still there to deploy (item 7: a one-tap rollback needs it).
+export async function versionExists(cf: Cf, acct: string, name: string, id: string): Promise<boolean> {
+  if (!UUID.test(id)) return false;
+  return cf.exists(`/accounts/${acct}/workers/scripts/${name}/versions/${id}`);
 }
 
 export async function workersDevOff(cf: Cf, acct: string, name: string): Promise<void> {
@@ -508,6 +618,8 @@ export interface Kept {
 // named and left alone. Its finally, and the cleanup, delete only the exact recorded name, and only a
 // script of that pattern with no bindings, routes or custom domains; anything else is refused by name.
 export const CANARY_PREFIX = "surface-canary-";
+// The canary's preview branch (never the production one): its alias is canary.<project>.pages.dev.
+export const CANARY_BRANCH_NAME = "canary";
 export const CANARY_PATTERN = /^surface-canary-\d+-\d+$/;
 export function canaryName(run: string, attempt: string): string {
   if (!/^\d+$/.test(run) || !/^\d+$/.test(attempt)) throw new Error("the run id and attempt must be numbers");

@@ -412,6 +412,9 @@ export async function bundleWeb(s: WebSettings, o: { vendorDir?: string; manifes
 
 // A folder's (or a build's) digest: the sha256 of its listing, one line a file, "<sha256>  <path>\n",
 // sorted by path (the shape sha256sum prints).
+// The Worker module's digest: the sha256 of its UTF-8 bytes, the exact buffer the uploader sends.
+export const workerDigest = (bundle: string) => createHash("sha256").update(new TextEncoder().encode(bundle)).digest("hex");
+
 export function treeDigest(files: Map<string, Uint8Array>): string {
   return sha256([...files.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([p, b]) => `${sha256(b)}  ${p}\n`).join(""));
 }
@@ -436,13 +439,16 @@ if (import.meta.main) {
       const digest = treeDigest(files);
       const off = pinProblem(digest, pin);
       if (off) throw new Error(off);
+      // Review round 2 of pull request 98, item 5: the Worker module's digest too, of its UTF-8 bytes,
+      // exactly the bytes the trusted job's uploader sends (it refuses another digest).
+      const worker = workerDigest(await bundleWorker());
       const out = process.env.GITHUB_OUTPUT;
-      if (out) (await import("node:fs")).appendFileSync(out, `web_sha256=${digest}\n`);
-      console.log(`web-digest: the web app bundled from source and the vendored packages, ${files.size} files, sha256 ${digest}`);
+      if (out) (await import("node:fs")).appendFileSync(out, `web_sha256=${digest}\nworker_sha256=${worker}\n`);
+      console.log(`web-digest: the web app bundled from source and the vendored packages, ${files.size} files, sha256 ${digest}; the Worker module, sha256 ${worker}`);
       return 0;
     }
     if (cmd === "worker-digest") {
-      console.log(`worker-digest: ${sha256(await bundleWorker())}`);
+      console.log(`worker-digest: ${workerDigest(await bundleWorker())}`);
       return 0;
     }
     console.error("usage: bun --no-install --no-macros --config=surface/deploy/pinned.bunfig.toml surface/deploy/build.ts web-digest | worker-digest");

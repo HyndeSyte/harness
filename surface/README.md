@@ -617,7 +617,8 @@ Metro export is advisory (nothing needs it); the deploy job takes only the two d
 job downloads an artifact; one concurrency group serializes every run on `main`; every job has
 `contents: read` at most, checks out `github.sha` only without keeping credentials, restores no cache
 and uses only three pinned actions, each pinned by its commit; the cleanup takes everything only from
-the deploy job's outputs; the Pi's box key is read only on the protected environment; the attach is
+the deploy job's outputs and deletes nothing; the deploy and attach jobs end with an always() step that
+deletes exactly their own step's ids; the "clean leftovers" job runs only by hand; the Pi's box key is read only on the protected environment; the attach is
 one run with no proof input; no job writes to GitHub (`contents: read` everywhere, no `checks: write`,
 no record artifact: review round 1 of pull request 98). **Review round 1 of pull request 97's tests** (`deploy/build.test.ts`, new
 cases in `deploy/deploy.test.ts` and `worker/worker.test.ts`) pin each fix with a case that fails
@@ -631,6 +632,21 @@ another name; the canary deleted only by its rule, an unknown migration tag, a m
 failed run's objects found by their names and removed; a self-test answer that differs from the fake; the attach's
 replay, two completions at once, an expired challenge, the wrong audience, the job without the Pi, a
 wrong secret, and the exporter's policy set to Allow.
+**Review round 2 of pull request 98's tests** (`deploy/round3.test.ts`, with cases in
+`deploy/deploy.test.ts`, `deploy/workflow.test.ts` and `worker/worker.test.ts`) pin each fix with a case
+that fails without it: the version's checks at 0% through the override, before the live one moves; a
+version that answers another application's token with data, an override the edge doesn't apply and a
+refused acceptance, each leaving the live version alone at 100% and Pages untouched; a first deploy's
+placeholder, set off and routed before any version; the subdomain set off before the upload; a new
+version's own URL served stopping the run before anything is deployed, and every listed version and
+alias probed; the ledger, the always() step taking a crashed attempt's policy off and deleting it
+before its token, leftovers reported by id and refusing a deploy until the owner's clean deletes them;
+the candidate changed right after the exporter policy's write (made and moved), a missing `enabled`, a
+policy slipped onto the publish application, the prover's headers; an assertion from the challenge's own
+second taken; a Worker digest mismatch refusing before anything is sent, and the bytes Cloudflare got;
+Access objects with extra unknown fields and another order compared equal, a named field not; a kept
+version no longer listed, a moved migration tag or namespace and a gone Pages deployment each named as
+no rollback.
 **Eighth round's tests.** `sanitise` run on its own output for every field and three policies over the
 fixture and strict corpora (and edge cases: a cut, markdown, an ellipsis); the signer refusing an
 accessor-backed field, an accessor on an array index (before any read), a string reused across fields,
@@ -691,7 +707,15 @@ rollback, the closing, the closed page and Worker, the restore of changed object
 the runner are gone. A failed deploy stops and fails by name, naming what is live and the previous good
 Pages deployment and Worker version for a one-tap rollback in Cloudflare's dashboard (below); the setup
 only creates or verifies; the cleanup finds what a run made by reading Cloudflare back for the run's own
-names. The owner's steps are unchanged.
+names. Review round 2 of pull request 98 (the third and last round) makes each remaining step fail
+closed without new recovery machinery: the new Worker is uploaded as a version and checked at 0% before
+it takes any traffic, `workers.dev` and every version URL are set off before any upload and probed for
+every version the API lists, an attempt deletes only the exact ids its own creates returned (anything
+else that looks like the pipeline's is reported by id, and only the owner's "clean leftovers" run
+deletes it), the attach re-reads the candidate right after the exporter policy's write and checks the
+publish application's whole policy set, the uploader sends exactly the bytes whose digest the build
+jobs gave, Access objects are compared by named fields only, and a failure names a previous version only
+where a one-tap rollback to it can work. The owner's steps are unchanged.
 
 **Why the records stay safe without automatic recovery** (review round 1 of pull request 98). Every data
 route is decided by the Worker itself: it checks Access's signed assertion on every request (`GET
@@ -831,6 +855,13 @@ by its item number there ("round 2, item N" for the second).
      the surface's applications must cover the custom host, the production `<project>.pages.dev`,
      `*.<project>.pages.dev` (every preview, branch alias and deployment hash host), the publish paths,
      the attach path and the Worker's route.
+  4b. **No leftovers** (review round 2 of pull request 98, item 3): anything on the account named like
+     one of the pipeline's throwaways, whatever run made it (`surface-canary-*` and `surface-selftest-*`
+     scripts and their routes, `surface-selftest-*` projects, canary-branch previews carrying a
+     `surface-run-*` tag, Access objects named `surface selftest`, `surface attach-consumer` or
+     `surface deploy-check run <id> attempt <n>`, `surface deploy run` tokens), stops the run before the
+     setup writes anything, each named by id. A deploy never deletes them; the owner's "clean leftovers"
+     run does (below).
   7. **The live self-test** (item 9; round 2, item 6; review round 1 of pull request 98, item 6), on
      throwaway names (a Worker and a Pages project both named `surface-selftest-<run id>-<attempt>`,
      Access objects named `surface selftest run <id> attempt <n>`), before anything real. It keeps only
@@ -846,7 +877,11 @@ by its item number there ("round 2, item N" for the second).
      one Service Auth policy naming two tokens, as the attach run's own policy names its throwaway token
      and the candidate: each reaches the Worker with that application's audience and its own client id as
      `common_name`; a seeded Durable Object value kept across a code deploy with no migration, the
-     namespace unchanged; the throwaway project behind a throwaway Access application, two production
+     namespace unchanged; a version uploaded without deploying it (a secret in its own metadata, the
+     others kept) and put in the deployment at 0% beside the live one, reached only by a request naming
+     it in `Cloudflare-Workers-Version-Overrides` (any other request still reaches the live one), with
+     every version URL the API lists refused (review round 2 of pull request 98, items 1 and 2); the
+     throwaway project behind a throwaway Access application, two production
      deployments and the older one's own host and aliases challenged unauthenticated (a failed deploy's
      deployment stays as residue under it); the forced delete of a non-production deployment (the canary
      preview's), read back gone; each surface host challenged; and every throwaway deleted and read back
@@ -861,74 +896,114 @@ by its item number there ("round 2, item N" for the second).
      (`preflight-<random>.<project>.pages.dev`), the canary alias, and `workers.dev` of both scripts. Any
      failure stops the run here, before any token or upload.
   9. **One narrow token** minted for the hour, named for the run and attempt.
-  10. **The canary** (items 1d and 7): a one-page Pages preview on the `canary` branch, its commit
-      message carrying the run's tag (`surface-run-<run id>-<attempt>`), probed at its own hash host and
-      the canary alias for Access's challenge, and deleted by the id its creation returned in a
-      `finally`, read back gone (a preview's delete is forced, its aliases with it; never one on the
-      production branch, item 5); and a Worker named for this run and attempt,
-      `surface-canary-<run id>-<run attempt>` (a script already there under that name is not this
-      attempt's: residue, refused and left alone), tagged with the run, its `workers.dev` checked (below),
-      deleted by that name in a `finally` (only with no bindings, routes or custom domains). Whatever a
-      creation with no clear answer may have made carries the run's tag or name, so the cleanup finds it.
-      The canary proves Access and the account's settings on a throwaway script; it does not cover the
-      real deploy.
-  11. **What is live, kept** (items 1c and 7): the production deployment's id (the project's
+  10. **The canary** (items 1d and 7; review round 2 of pull request 98, item 1): a Pages preview of the
+      real web build (the same files the production deployment will carry) on the `canary` branch, its
+      commit message carrying the run's tag (`surface-run-<run id>-<attempt>`), probed at its own hash
+      host and the canary alias for Access's challenge before anything reaches the production branch
+      (Pages has no API that promotes a preview, so this is the check before it), and deleted by the id
+      its creation returned, read back gone (a preview's delete is forced, its aliases with it; never one
+      on the production branch, item 5); and a Worker named for this run and attempt,
+      `surface-canary-<run id>-<run attempt>`, tagged with the run, its `workers.dev` checked (below),
+      deleted by that name (only with no bindings, routes or custom domains).
+  11. **`workers.dev` and previews off before any upload** (review round 2 of pull request 98, item 2):
+      `wrangler.toml` must say `workers_dev = false` and `preview_urls = false` (the deploy reads it and
+      refuses anything else), the upload's metadata may carry no `workers.dev` or preview setting, and
+      the real script's subdomain is set to `enabled: false, previews_enabled: false` and read back before
+      its version is uploaded. On a first deploy there is no script to set yet, so it is first made as
+      the **inert placeholder** (committed code: it answers 503 to everything and touches no data), with
+      the store's initial migration (a migration goes only with a script upload, never with a version);
+      its subdomain set off and read back at once, and its route made. The placeholder is then the live
+      version every check below compares against.
+  12. **What is live, kept** (items 1c and 7): the production deployment's id (the project's
       `canonical_deployment`), the Worker's live version (its one deployment at 100%), its migration tag
       and its store's namespace id.
-  12. **No Durable Object migration in an ordinary deploy** (round 2, item 1), so the owner's one-tap
-      rollback to the previous version always works (Cloudflare refuses a Worker rollback across a
-      migration; the fake models it). `wrangler.toml`
-      holds exactly the store's initial migration. The first deploy on an account (no script yet, so no
-      data yet) sends it; every later deploy sends no migrations at all, leaving the live tag as it is,
+  13. **No Durable Object migration in an ordinary deploy** (round 2, item 1), so the owner's one-tap
+      rollback to the previous version can work (Cloudflare refuses a Worker rollback across a
+      migration; the fake models it). `wrangler.toml` holds exactly the store's initial migration, which
+      only the first deploy's placeholder sends; every version sends none, leaving the live tag as it is,
       and the live tag must be that initial one. The exact upload metadata is checked before it is sent
       (only the known keys, the store's binding exactly `wrangler.toml`'s, no class deleted, renamed or
-      transferred, migrations as above); anything else is refused before the upload. Changing migrations
-      is out of this pipeline entirely: a later, separate owner-approved change.
-  13. **The real uploads**, then the read-back: the deployed settings (the attach application's audience
-      as `ATTACH_AUD` among them), the migration tag unchanged, the store binding on the same namespace
-      as before, `workers.dev` and previews off, Access again; then the full probe set plus the new
-      deployment's own hosts, and the Worker's `workers.dev`, previews and the live version's own URL
-      (below), by the name its upload answered.
-  14. **A failure stops the deploy by name** (review round 1 of pull request 98, item 1). If any
-      post-upload probe or read-back fails, or the upload itself stops, nothing is rolled back, closed,
-      restored or deleted: no Pages rollback, no Worker rollback, no closed page, no closed Worker, no
-      route removal, no forced delete. The run reads what is live again (an upload that stopped may still
-      have changed it) and fails with one message: what failed; which Pages deployment and Worker version
-      are live now; and the previous good Pages deployment and Worker version, both by id, each put back
-      with one tap in Cloudflare's dashboard (the Pages project's deployment, "Rollback to this
-      deployment"; the Worker's Deployments, that version deployed). On a first deploy there is nothing to
-      put back, and the message says so. The records stay safe meanwhile, as above.
-  15. **The narrow token revoked**, in a `finally`, whatever happened.
+      transferred, no secret but the owner's email, migrations as above); anything else is refused
+      before the upload. Changing migrations is out of this pipeline entirely: a later, separate
+      owner-approved change.
+  14. **The new Worker as a version, not deployed** (review round 2 of pull request 98, items 1 and 5).
+      The uploader computes the sha256 of the exact module bytes it is about to send, compares it with
+      the digest both build runners gave for the same bundle (`build.ts web-digest` gives `worker_sha256`
+      beside `web_sha256`; `surface-web-match` needs the two runners to agree), refuses on a mismatch, and
+      sends those same bytes, as a version (`POST .../workers/scripts/<name>/versions`), with the owner's
+      email as a secret in its own metadata (so no secret write after it makes and deploys a version
+      nothing checked; the publisher secrets are kept) and a per-upload `DEPLOY_MARK` variable that the
+      Worker puts on every answer (`X-Surface-Deploy-Mark`). Then every version URL and alias the API
+      lists, the new one's among them, is probed (below); any served stops the run, nothing deployed.
+  15. **Checked at 0% before any traffic moves.** The version is put in the deployment at 0% beside the
+      live one at 100% (no request reaches it but one naming it in `Cloudflare-Workers-Version-Overrides`;
+      Cloudflare's documentation says an override reaches a version only while it is in the deployment,
+      and falls back silently otherwise, hence the mark). The deploy then makes its own throwaway service
+      token and a Service Auth policy of its own naming it, `surface deploy-check run <id> attempt <n>`,
+      on the attach application only (which must hold exactly the owner's policy alone first; the publish
+      application is never touched), and checks the version's data routes through the override:
+      anonymous `GET /snapshot`, `GET /snapshot/digest` and `POST /snapshot/attach` get Access's
+      challenge; the throwaway token, which only the attach application admits, gets no data from
+      `GET /snapshot` or `GET /snapshot/digest` (Access's refusal or the version's own 401 or 403 with its
+      mark, never a 2xx); and the same token's `POST /snapshot/attach` (op `close` of a fresh random
+      challenge id: it changes nothing) is accepted by the version, a 200 with its mark. Then the policy
+      comes off the attach application and is deleted, then the token, each read back. If any check
+      fails, nothing is deployed: the deployment is set back to the live version alone at 100% and the
+      run stops by name.
+  16. **Only then** the Pages production deployment and the version at 100%, read back: the live version
+      is the new one, the deployed settings (`ATTACH_AUD` and `OWNER_EMAIL` among them), the migration tag
+      unchanged, the store binding on the same namespace as before, `workers.dev` and previews off,
+      Access again; then the full probe set plus the new deployment's own hash host and aliases, and the
+      Worker's `workers.dev`, previews and every version URL (below).
+  17. **A failure after that stops the deploy by name** (review round 1 of pull request 98, item 1;
+      review round 2, item 7). Nothing is rolled back, closed, restored or deleted (a version that never
+      reached 100% is only taken back out of the deployment). The run reads what is live again and fails
+      with one message: what failed; which Pages deployment and Worker version are live now; and what
+      can be put back with one tap in Cloudflare's dashboard, but only where that can work: the previous
+      Pages deployment only while it still reads back, the previous Worker version only while the API
+      still lists it and no Durable Object lifecycle change happened between (the migration tag and each
+      binding's namespace read as they did before). Otherwise the message says there is none, and why.
+      On a first deploy the previous Worker version is the inert placeholder, named as such. The records
+      stay safe meanwhile, as above.
+  18. **Everything the attempt made, by its exact id** (review round 2 of pull request 98, item 3). Each
+      create's returned id is held in the process (the ledger) and written to the step's outputs
+      (`made`) as it returns; every object a run makes is named for its run id and attempt. The narrow
+      token is revoked in a `finally`, and every object in the ledger not meant to last is deleted by its
+      id in the process's own `finally` (routes first, then previews and projects, then Access
+      applications, then each Service Auth policy, taken off any application that lists it, before its
+      token, then scripts, then tokens), and again by the job's `if: always()` step from those outputs
+      (`deploy.ts remove-made`), so a process that died leaves nothing it had an id for. Nothing is ever
+      deleted by searching: a create whose answer was lost has no id, so it is a leftover (above).
   **`workers.dev`, previews and version URLs, decided by the API** (item 2; review round 1 of pull
-  request 98, item 4): Cloudflare documents error 1042 for more than a disabled `workers.dev` URL (a
-  same-zone Worker fetch, a name with no Worker at all), so the answer proves nothing alone. On every
-  deploy, for the real Worker and the canary, the script's subdomain is set to `enabled: false,
-  previews_enabled: false` and read back (`GET .../workers/scripts/<name>/subdomain`): `enabled` turns
-  the `workers.dev` host off, and `previews_enabled` turns off preview URLs, version URLs among them. That
-  read-back is the gate, and a script with no setting there fails. The probe's host is built from what
-  the API read (the script's name as its upload answered, the account's subdomain from `GET
-  /workers/subdomain`), never from config; the script's `workers.dev` host and the live version's own
-  version URL (`<first 8 of the version id>-<script>.<subdomain>.workers.dev`, the version read from the
-  script's deployments) are each probed anonymously, twice with a short wait between, and must be
-  refused with 1042. A script that is there whose live version can't be read fails: no stand-in host is
-  probed in its place.
+  request 98, item 4; review round 2, item 2): Cloudflare documents error 1042 for more than a disabled
+  `workers.dev` URL (a same-zone Worker fetch, a name with no Worker at all), so the answer proves
+  nothing alone. On every deploy, for the real Worker and the canary, the script's subdomain is set to
+  `enabled: false, previews_enabled: false` and read back (`GET .../workers/scripts/<name>/subdomain`):
+  `enabled` turns the `workers.dev` host off, and `previews_enabled` turns off preview URLs, version URLs
+  among them. That read-back is the gate, and a script with no setting there fails. The probe's host is
+  built from what the API read (the script's name, the account's subdomain from `GET
+  /workers/subdomain`), never from config; the script's `workers.dev` host, every version URL the API
+  lists (`<first 8 of the version id>-<script>.<subdomain>.workers.dev`, from `GET
+  .../workers/scripts/<name>/versions`), each listed alias (`<alias>-<script>...`) and the live version's
+  own are each probed anonymously, twice with a short wait between, and must be refused with 1042. A
+  script that is there whose versions or live version can't be read fails: no stand-in host is probed in
+  their place.
   Run by hand with `pi_box`, it then mints the Pi's token and seals it to the Pi.
 - **`surface-cleanup`** (environment `surface-cloudflare`, always once the deploy job ran, nothing
-  downloaded; review round 1 of pull request 98, item 2): the run's token revoked by the id the deploy
-  job gave, and any deploy token of this run still live (any attempt); then every object this run made
-  and didn't mean to last, found by reading Cloudflare back: its own name must carry the run's own
-  prefix and this run's id (`surface-canary-<run id>-<n>` and `surface-selftest-<run id>-<n>` scripts,
-  the `surface-selftest-<run id>-<n>` project and route, Access applications, policies and service
-  tokens named `surface selftest run <run id> attempt <n>` or `surface attach-consumer run <run id>
-  attempt <n>`, and canary-branch previews whose commit message carries `surface-run-<run id>-<n>`),
-  deleted (routes first, then projects and previews, then Access, then scripts), each named. Never the
-  production script, the production Pages project, the custom-host or `pages.dev` Access applications,
-  or a deployment on the production branch: a failed run's production deployment is named as residue
-  under Access. Another run's objects are never deleted: they show as differences. Then the account
-  listed again and compared with the inventory, with the plan's standing rules (Access covering
-  everything above, the exporter's policy Service Auth); every Pages deployment's hosts and aliases, old
-  ones included, probed for Access's challenge; then Access, the CNAME and the Worker read back again;
-  then, after a deploy that passed, the smoke test.
+  downloaded; review round 2 of pull request 98, item 3): it deletes nothing. The pipeline's leftovers
+  (as in step 4b, any run's, this run's other attempts' included) are reported by kind, name and id and
+  fail it; a failed run's production deployment is named as residue under Access (never deleted). Then
+  the account listed again and compared with the inventory, with the plan's standing rules (Access
+  covering everything above, the exporter's policy Service Auth); every Pages deployment's hosts and
+  aliases, old ones included, probed for Access's challenge; then Access, the CNAME and the Worker read
+  back again; then, after a deploy that passed, the smoke test.
+- **`surface-clean-leftovers`** (environment `surface-cloudflare`, by hand only, the workflow's "clean
+  leftovers" input; nothing else runs in that run): the owner's way out after a crashed run, since a
+  deploy or an attach refuses to start while a leftover is there. It lists the leftovers by prefix
+  (step 4b), deletes each by its kind's own rule in the same order as step 18 (a canary script only with
+  no bindings, routes or custom domains; a preview never on the production branch; a policy taken off
+  any application first and deleted before any token), and lists again. Never the production script or
+  project, the surface's own applications or policies, or the exporter's tokens.
 - **`surface-attach`** (environment `surface-cloudflare`, by hand with `exporter_client_id` and
   `pi_token_id`, nothing installed, one run that waits up to 30 minutes; item 3, round 2 item 3, review
   round 1 of pull request 98 item 3). The job holds the setup token, inside the trust boundary above.
@@ -959,7 +1034,8 @@ by its item number there ("round 2, item N" for the second).
     pending service token, through the attach application (the run's policy names it). The Worker takes
     the prove only when the assertion verifies, its `aud` is exactly the attach application's audience,
     its `common_name` equals the candidate's client id the challenge names (with no email), and it was
-    issued strictly after the second the challenge was created in and within the last five minutes; the
+    issued in or after the second the challenge was created in (review round 2 of pull request 98, item
+    4: the challenge is single use, so the same second is safe) and within the last five minutes; the
     Durable Object records a receipt once (a second prove gets nothing). The answer names the current
     challenge id, which `prove` prints: it must be the one in the attach run's log;
   - the run completes only by consuming that receipt, atomically, for its own nonce and challenge id (op
@@ -971,14 +1047,28 @@ by its item number there ("round 2, item N" for the second).
     read in every field, the grace included, and read `enabled: true`: a rotate-then-prove never attaches;
   - only then the `surface exporter` Service Auth policy pointed at the candidate: made and added after
     the owner's on the publish application when there is none (the application read first and compared),
-    or, when there is one naming exactly one other token, moved to the candidate; read back on the publish
-    application alone. Then the Worker's `PUBLISHER_CLIENT_ID` and `PUBLISHER_TOKEN`, the publisher value
+    or, when there is one naming exactly one other token, moved to the candidate; its include names only
+    the candidate. Review round 2 of pull request 98, item 4: immediately after that write the candidate
+    is read a third time, and if anything changed (its id, its secret's version, `enabled`, which must be
+    there and `true`, or the previous secret's expiry) the candidate is taken back off the policy (a policy
+    the run made is taken off the publish application and deleted; one it moved names the token it named
+    before again) and the run stops by name. The publish application's whole policy set (the application's
+    own named fields, and each policy it carries by id, name and named fields) is read before the write
+    and after it: after, it must be exactly the owner's policy as it was, then the exporter's naming the
+    candidate only. Then the policy is read back on the publish application alone. **This guard is
+    point-in-time**: it shows the candidate unchanged at those reads, not that it stays so after the run
+    (a later rotation or a leak is outside it, as the trust boundary above says). Then the Worker's `PUBLISHER_CLIENT_ID` and `PUBLISHER_TOKEN`, the publisher value
     sealed to the Pi's box key (the artifact `surface-publisher-box`, a day), older exporter tokens
     deleted, and Access read back and the full Access and `workers.dev` probe set run;
   - on any failure the run stops and fails by name, saying what it left (for one, the exporter policy
     already moved with the Worker's publisher secrets unchanged, so the candidate can't publish: run the
-    attach again). Nothing is restored: the run only ever takes its own policy and token back off, and
-    the cleanup deletes any left by the run's name. The Pi's token is revoked whatever happened.
+    attach again). Nothing is restored: the run only ever takes its own policy and token back off (and,
+    above, the candidate off the exporter policy). Its creates are in the same ledger as the deploy's, and
+    the job's `if: always()` step deletes exactly those ids, the run's own policy (taken off the attach
+    application first) before its token. A leftover of an earlier attach stops it before anything is made.
+    The Pi's token is revoked whatever happened.
+- **On the Pi** `pi.ts prove` sends no cookies (`credentials: "omit"`), only the service token's two
+  headers.
 - **On the Pi** (`surface/deploy/pi.ts`), as before; `prove` records the receipt above and prints the
   challenge id it answered, to compare with the attach run's log.
 
@@ -1189,8 +1279,8 @@ All from Worker variables and secrets; none is in the code.
   no receipt yet, 409 once used, 410 expired, 403 for another nonce, challenge or token), op `close`, and
   (review round 1 of pull request 98, item 3) op `prove`, the Pi's: taken only when the assertion's
   `common_name` equals the open challenge's candidate client id, its `aud` is exactly `ATTACH_AUD`, it
-  carries no email and it was issued strictly after the second the challenge was created in and within
-  the last five minutes; it records the receipt once (200 `{recorded, challenge}`, then 409), 410 when
+  carries no email and it was issued in or after the second the challenge was created in (review round 2
+  of pull request 98, item 4: the challenge is single use) and within the last five minutes; it records the receipt once (200 `{recorded, challenge}`, then 409), 410 when
   expired, 404 when no challenge is open. The path answers before the check for blank settings (on a
   first attach the publisher secrets are still blank). The old prove on `GET /snapshot/digest` with
   `X-Surface-Attach: prove` is gone: that request is the usual digest route. Every other route refuses an

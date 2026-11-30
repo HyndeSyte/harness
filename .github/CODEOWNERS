@@ -1,8 +1,7 @@
-# The surface's browser code and the closing's committed bytes (review round 3 of pull request 97,
-# item 8): the vendored browser packages, their manifest, the reviewed web build's pin and the closed
-# files' pin. A change to any of them asks for the owner's review. GitHub enforces this only where a
-# ruleset requires code owners' review, which takes admin rights (the owner, once).
+# The surface's browser code (review round 3 of pull request 97, item 8): the vendored browser packages,
+# their manifest and the reviewed web build's pin. A change to any of them asks for the owner's review.
+# GitHub enforces this only where a ruleset requires code owners' review, which takes admin rights (the
+# owner, once).
 /surface/app/vendor/ @HyndeSyte
 /surface/app/vendor.manifest.json @HyndeSyte
 /surface/app/web.pin.json @HyndeSyte
-/surface/deploy/closed/ @HyndeSyte

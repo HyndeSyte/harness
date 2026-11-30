@@ -7,7 +7,7 @@
 // thing. It holds names, ids, flags and digests, never a secret and never the owner's email: an Access
 // policy's rules are kept as their sha256 only. Fields that move on their own (times, last seen, a
 // domain's status) are left out.
-import { APP_KINDS, APP_NAMES, appDestinations, digestOf, EXPORTER_POLICY, OWNER_POLICY, PROJECT, ROUTE_PATTERNS, SESSION, uncoveredBy, WORKER, type Log } from "./setup";
+import { APP_KINDS, APP_NAMES, appDestinations, digestOf, EXPORTER_POLICY, OWNER_POLICY, PROJECT, ROUTE_PATTERNS, rulesOf, SESSION, uncoveredBy, WORKER, type Log } from "./setup";
 import { CfError, type Cf } from "./cloudflare";
 
 export type Inventory = Record<string, string>;
@@ -55,10 +55,10 @@ export async function inventory(cf: Cf, acct: string, zone: string, runTokenName
   for (const a of await cf.list<{ id: string; name: string; type?: string; aud?: string; destinations?: { uri: string }[]; self_hosted_domains?: string[]; domain?: string; allowed_idps?: string[]; session_duration?: string; policies?: { id: string; precedence?: number }[] }>(`/accounts/${acct}/access/apps`)) {
     const dest = sorted(a.destinations?.map((d) => d.uri) ?? a.self_hosted_domains ?? (a.domain ? [a.domain] : []));
     const pol = (a.policies ?? []).slice().sort((x, y) => (x.precedence ?? 0) - (y.precedence ?? 0)).map((p) => p.id);
-    put(`access app ${a.id}`, JSON.stringify({ name: a.name, type: a.type, aud: a.aud, destinations: dest, logins: a.allowed_idps ?? [], session: a.session_duration, policies: pol }));
+    put(`access app ${a.id}`, JSON.stringify({ name: a.name, type: a.type, aud: a.aud, destinations: dest, logins: sorted(a.allowed_idps ?? []), session: a.session_duration, policies: pol }));
   }
   for (const p of await cf.list<{ id: string; name: string; decision?: string; include?: unknown; exclude?: unknown; require?: unknown; session_duration?: string }>(`/accounts/${acct}/access/policies`))
-    put(`access policy ${p.id}`, JSON.stringify({ name: p.name, decision: p.decision, rules: digestOf([p.include ?? [], p.exclude ?? [], p.require ?? []]), session: p.session_duration }));
+    put(`access policy ${p.id}`, JSON.stringify({ name: p.name, decision: p.decision, rules: digestOf([rulesOf(p.include), rulesOf(p.exclude), rulesOf(p.require)]), session: p.session_duration }));
   for (const t of await cf.list<{ id: string; name: string; client_id?: string; expires_at?: string }>(`/accounts/${acct}/access/service_tokens`))
     put(`access service token ${t.id}`, JSON.stringify({ name: t.name, client_id: t.client_id, expires: t.expires_at }));
   // Account tokens named for this run (its deploy token; the cleanup revokes any still live).
@@ -104,7 +104,7 @@ export function differences(before: Inventory, after: Inventory, plan: Plan): st
   const out: string[] = [];
   const route = ROUTE_PATTERNS.map((p) => `route ${plan.host}${p}`);
   const deployment = new Set(plan.deployments.map((id) => `pages ${PROJECT} deployment ${id}`));
-  const ownerRules = digestOf([[{ email: { email: plan.owner } }], [], []]);
+  const ownerRules = digestOf([rulesOf([{ email: { email: plan.owner } }]), [], []]);
   const policyName = (id: unknown) => parsed(after[`access policy ${String(id)}`])?.name;
   const ownerPolicy = (a: Record<string, unknown> | null) =>
     !!a && a.name === OWNER_POLICY && a.decision === "allow" && a.rules === ownerRules && a.session === SESSION;

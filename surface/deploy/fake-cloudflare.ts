@@ -11,7 +11,7 @@
 // meets it, with Access in front (an Allow policy never lets a service token through: only a Service
 // Auth one does), the real Worker behind its route (its own code, its secrets and an in-memory Durable
 // Object), workers.dev's error 1042, and Pages serving each deployment on its hosts.
-import { generateKeyPairSync, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import type { Fetch } from "./cloudflare";
 import { createWorker, SnapshotStore, type Env } from "../worker/src/worker";
 
@@ -55,7 +55,11 @@ export interface FakeOptions {
 // Each version keeps the migration tag the script had when it was made: Cloudflare refuses a rollback to
 // a version across a Durable Object migration (review round 2 of pull request 97, item 1), modelled here
 // as code 10220 (the fake's number; the live self-test checks the rollback itself on a throwaway).
-export type Version = { id: string; metadata: Record<string, unknown>; module: string; secrets: Map<string, string>; tag?: string };
+export type Version = { id: string; number?: number; metadata: Record<string, unknown>; module: string; secrets: Map<string, string>; tag?: string; annotations?: Record<string, string> };
+// A deployment: one version at 100%, or (review round 2 of pull request 98, item 1) a new version at 0%
+// beside the live one at 100%, which only a request naming it in Cloudflare-Workers-Version-Overrides
+// reaches.
+export type Deployment = { id: string; versions: { version_id: string; percentage: number }[]; created_on: string };
 export interface Script {
   metadata: Record<string, unknown>;
   module: string;
@@ -65,7 +69,7 @@ export interface Script {
   sub: { enabled: unknown; previews_enabled: unknown };
   schedules: { cron: string }[];
   versions: Version[];
-  deployments: { id: string; version_id: string; created_on: string }[];
+  deployments: Deployment[];
 }
 // A script as a test adds it by hand (no versions yet: one is made from what it is given).
 export function scriptOf(o: Partial<Script> = {}): Script {
@@ -76,12 +80,23 @@ export function scriptOf(o: Partial<Script> = {}): Script {
 // A new version of a script from what it holds now, deployed at 100%.
 function newVersion(s: Script): string {
   const id = uuid();
-  s.versions.push({ id, metadata: structuredClone(s.metadata), module: s.module, secrets: new Map(s.secrets), tag: s.migration_tag });
-  s.deployments.unshift({ id: uuid(), version_id: id, created_on: new Date().toISOString() });
+  s.versions.push({ id, number: s.versions.length + 1, metadata: structuredClone(s.metadata), module: s.module, secrets: new Map(s.secrets), tag: s.migration_tag });
+  s.deployments.unshift({ id: uuid(), versions: [{ version_id: id, percentage: 100 }], created_on: new Date().toISOString() });
   return id;
 }
-export const currentVersion = (s: Script) => s.deployments[0]?.version_id;
+// The version taking the script's traffic: the one at 100% of its newest deployment.
+export const currentVersion = (s: Script) => s.deployments[0]?.versions.find((v) => v.percentage === 100)?.version_id;
+// What a script serves as: its version at 100% (or, with an override naming a version in the current
+// deployment, that one).
+export function servedVersion(s: Script, override?: string | null): Version | undefined {
+  const dep = s.deployments[0];
+  const id = override && dep?.versions.some((v) => v.version_id === override) ? override : currentVersion(s);
+  return s.versions.find((v) => v.id === id);
+}
 export const ROLLBACK_ACROSS_MIGRATION = 10220;
+// A versions upload carrying migrations (the fake's own code: Cloudflare takes migrations only on a
+// script upload).
+export const VERSION_WITH_MIGRATION = 10211;
 // Pages refusing to delete the latest deployment on the production branch (the fake's own code).
 export const LATEST_ON_BRANCH = 8000099;
 // A forced delete sent for a production-branch deployment (the fake's own code: the surface sends none).
@@ -113,6 +128,11 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
     destroyed: [] as string[],
     deployments: [] as Row[],
     forcedProductionDeletes: [] as string[],
+    // The sha256 of each Worker module the API was sent, by script, in order (review round 2 of pull
+    // request 98, item 5).
+    // Every deployment a script was sent (POST .../deployments), in order.
+    workerDeployments: [] as { script: string; versions: { version_id: string; percentage: number }[] }[],
+    moduleDigests: [] as { script: string; via: "script" | "version"; sha256: string }[],
     // Pages' asset store: hash to its base64 and content type; the upload tokens it gave.
     assets: new Map<string, { value: string; contentType: string }>(),
     uploadJwts: new Set<string>(),
@@ -443,6 +463,7 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
         const tag = migrations?.new_tag ?? s?.migration_tag;
         if (bindings.some((b) => b.type === "durable_object_namespace") && !tag) return nope(400, 10074);
         const text = await mod.text();
+        state.moduleDigests.push({ script: name, via: "script", sha256: createHash("sha256").update(new Uint8Array(await mod.arrayBuffer())).digest("hex") });
         const exported = exportsOf(text);
         // A Durable Object binding to a class the module doesn't export (10061).
         if (bindings.some((b) => b.type === "durable_object_namespace" && !exported.has(String(b.class_name)))) return nope(400, 10061);
@@ -459,12 +480,14 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
         // A namespace for each class made; a deleted class's namespace goes.
         for (const c of classes) if (!state.namespaces.some((n) => n.script === name && n.class === c)) state.namespaces.push({ id: newId(), name: `${name}_${c}`, script: name, class: c });
         state.namespaces = state.namespaces.filter((n) => n.script !== name || classes.has(n.class));
+        const secrets = new Map(keep && s ? s.secrets : []);
+        for (const b of (meta.bindings as { type: string; name?: string; text?: string }[]) ?? []) if (b.type === "secret_text" && b.name) secrets.set(b.name, String(b.text ?? ""));
         const next: Script = {
-          metadata: meta,
+          metadata: { ...meta, bindings: ((meta.bindings as { type: string }[]) ?? []).filter((b) => b.type !== "secret_text") },
           module: text,
           migration_tag: tag,
           classes,
-          secrets: keep && s ? s.secrets : new Map(),
+          secrets,
           sub: s?.sub ?? { enabled: true, previews_enabled: true },
           schedules: s?.schedules ?? [],
           versions: s?.versions ?? [],
@@ -487,18 +510,59 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
         newVersion(s);
         return ok(null);
       }
+      // Review round 2 of pull request 98, item 1: a version uploaded without deploying it (Cloudflare's
+      // versions upload: no migrations, the script must be there already), listed and read by id.
+      if (rest === "/versions" && method === "POST") {
+        if (!isForm) return nope(400);
+        const f = init.body as FormData;
+        const meta = JSON.parse(String(f.get("metadata"))) as Record<string, unknown>;
+        if ("migrations" in meta) return nope(400, VERSION_WITH_MIGRATION);
+        const mod = f.get(String(meta.main_module));
+        if (!(mod instanceof Blob) || mod.type !== "application/javascript+module") return nope(400, 10021);
+        const text = await mod.text();
+        state.moduleDigests.push({ script: name, via: "version", sha256: createHash("sha256").update(new Uint8Array(await mod.arrayBuffer())).digest("hex") });
+        const bindings = (meta.bindings as { type: string; class_name?: string; name?: string; text?: string }[]) ?? [];
+        const exported = exportsOf(text);
+        if (bindings.some((b) => b.type === "durable_object_namespace" && !exported.has(String(b.class_name)))) return nope(400, 10061);
+        if ([...s.classes].some((c) => !exported.has(c))) return nope(400, 10064);
+        const keep = ((meta.keep_bindings as string[]) ?? []).includes("secret_text");
+        const secrets = new Map(keep ? s.secrets : []);
+        for (const b of bindings) if (b.type === "secret_text" && b.name) secrets.set(b.name, String(b.text ?? ""));
+        const id = uuid();
+        const annotations = (meta.annotations ?? {}) as Record<string, string>;
+        s.versions.push({ id, number: s.versions.length + 1, metadata: { ...meta, bindings: bindings.filter((b) => b.type !== "secret_text") }, module: text, secrets, tag: s.migration_tag, annotations });
+        return ok({ id, number: s.versions.length, metadata: { main_module: meta.main_module }, annotations });
+      }
+      if (rest === "/versions" && method === "GET")
+        return ok({ items: s.versions.map((v) => ({ id: v.id, number: v.number, metadata: { created_on: new Date().toISOString() }, annotations: v.annotations ?? {} })) });
+      const vm = /^\/versions\/([0-9a-f-]{36})$/.exec(rest);
+      if (vm && method === "GET") {
+        const v = s.versions.find((x) => x.id === vm[1]);
+        if (!v) return nope(404, 10007);
+        return ok({ id: v.id, number: v.number, annotations: v.annotations ?? {}, resources: { bindings: v.metadata.bindings ?? [] }, metadata: { main_module: v.metadata.main_module } });
+      }
       if (rest === "/deployments") {
-        if (method === "GET") return ok({ deployments: s.deployments.map((d) => ({ id: d.id, created_on: d.created_on, strategy: "percentage", versions: [{ version_id: d.version_id, percentage: 100 }] })) });
+        if (method === "GET") return ok({ deployments: s.deployments.map((d) => ({ id: d.id, created_on: d.created_on, strategy: "percentage", versions: d.versions.map((v) => ({ ...v })) })) });
         if (method === "POST") {
-          // A rollback: one kept version at 100%; the script is what that version held.
+          // A deployment: one version at 100%, or two whose percentages add up to 100 (a 0% one among
+          // them reached only by an override). The script is what its 100% version holds.
           const vs = (body?.versions ?? []) as { version_id?: string; percentage?: number }[];
-          const v = vs.length === 1 && vs[0].percentage === 100 ? s.versions.find((x) => x.id === vs[0].version_id) : undefined;
-          if (!v) return nope(400, 10200);
-          if ((v.tag ?? undefined) !== (s.migration_tag ?? undefined)) return nope(400, ROLLBACK_ACROSS_MIGRATION);
-          s.metadata = structuredClone(v.metadata);
-          s.module = v.module;
-          s.secrets = new Map(v.secrets);
-          s.deployments.unshift({ id: uuid(), version_id: v.id, created_on: new Date().toISOString() });
+          const known = vs.every((x) => typeof x.version_id === "string" && typeof x.percentage === "number" && x.percentage >= 0 && x.percentage <= 100 && s.versions.some((v) => v.id === x.version_id));
+          const sum = vs.reduce((a, x) => a + Number(x.percentage ?? 0), 0);
+          if (!vs.length || vs.length > 2 || !known || sum !== 100 || new Set(vs.map((x) => x.version_id)).size !== vs.length) return nope(400, 10200);
+          for (const x of vs) {
+            const v = s.versions.find((y) => y.id === x.version_id)!;
+            if ((v.tag ?? undefined) !== (s.migration_tag ?? undefined)) return nope(400, ROLLBACK_ACROSS_MIGRATION);
+          }
+          const top = vs.find((x) => x.percentage === 100);
+          if (top) {
+            const v = s.versions.find((x) => x.id === top.version_id)!;
+            s.metadata = structuredClone(v.metadata);
+            s.module = v.module;
+            s.secrets = new Map(v.secrets);
+          }
+          s.deployments.unshift({ id: uuid(), versions: vs.map((x) => ({ version_id: String(x.version_id), percentage: Number(x.percentage) })), created_on: new Date().toISOString() });
+          state.workerDeployments.push({ script: name, versions: s.deployments[0].versions.map((x) => ({ ...x })) });
           return ok({ id: s.deployments[0].id });
         }
       }
@@ -557,6 +621,10 @@ export interface EdgeOptions {
   silentWorkersDev?: boolean;
   // Hosts served with no Access at all.
   open?: (host: string) => boolean;
+  // The edge not applying Cloudflare-Workers-Version-Overrides (as while a deployment propagates).
+  ignoreOverrides?: boolean;
+  // A version's own answer in place of its code's (a broken build, for the tests): null lets it run.
+  serve?: (script: string, version: string, req: Request) => Response | null;
   now?: () => number;
 }
 
@@ -584,11 +652,15 @@ export function fakeEdge(f: Fake, o: EdgeOptions = {}): Fetch {
     if (u.host.endsWith(".workers.dev")) {
       if (o.silentWorkersDev) throw new Error("no answer");
       const label = u.host.split(".")[0];
-      const preview = /^[0-9a-f]{8}-(.+)$/.exec(label);
-      const s = f.state.scripts.get(preview ? preview[1] : label);
-      const on = s && (preview ? s.sub.previews_enabled === true : s.sub.enabled === true);
+      // <script>, or a preview host: <first 8 of a version id>-<script> or <alias>-<script>.
+      const direct = f.state.scripts.has(label) ? label : null;
+      const scriptName = direct ?? [...f.state.scripts.keys()].find((n) => label.endsWith(`-${n}`));
+      const s = scriptName ? f.state.scripts.get(scriptName) : undefined;
+      const prefix = scriptName && !direct ? label.slice(0, -scriptName.length - 1) : "";
+      const version = s && prefix ? s.versions.find((v) => v.id.replace(/-/g, "").startsWith(prefix) || v.annotations?.["workers/alias"] === prefix) : undefined;
+      const on = s && (prefix ? !!version && s.sub.previews_enabled === true : s.sub.enabled === true);
       if (!s || !on) return new Response("error code: 1042", { status: 404, headers: { "content-type": "text/plain" } });
-      return run(preview ? preview[1] : label, new Request(url, { method: init.method ?? "GET", headers: h }));
+      return run(scriptName!, new Request(url, { method: init.method ?? "GET", headers: h }), version?.id);
     }
     if (o.open?.(u.host)) return new Response("<html>served</html>", { status: 200 });
     const covering = f.state.apps
@@ -626,7 +698,10 @@ export function fakeEdge(f: Fake, o: EdgeOptions = {}): Fetch {
       const fwd = new Headers(h);
       fwd.delete("CF-Access-Client-Secret");
       if (jwt) fwd.set("cf-access-jwt-assertion", jwt);
-      return run(String(route.script), new Request(url, { method: init.method ?? "GET", headers: fwd, ...(init.body ? { body: init.body } : {}) }));
+      // Cloudflare-Workers-Version-Overrides: <script>="<version id>" reaches that version only while
+      // it is in the script's current deployment (at 0% too); otherwise the request goes by percentage.
+      const over = o.ignoreOverrides ? null : (new RegExp(`(?:^|,)\\s*${String(route.script)}="([0-9a-f-]{36})"`).exec(h.get("cloudflare-workers-version-overrides") ?? "")?.[1] ?? null);
+      return run(String(route.script), new Request(url, { method: init.method ?? "GET", headers: fwd, ...(init.body ? { body: init.body } : {}) }), over);
     }
     const ds = f.state.deployments as { id: string; project: string; url: string; aliases: string[]; manifest: Record<string, string>; environment: string }[];
     const hostOf = (x: string) => new URL(x).host;
@@ -640,8 +715,13 @@ export function fakeEdge(f: Fake, o: EdgeOptions = {}): Fetch {
     if (!hash) return new Response("<html>nothing here</html>", { status: 404 });
     return new Response(Buffer.from(f.state.assets.get(hash)!.value, "base64"), { status: 200 });
   };
-  async function run(name: string, req: Request): Promise<Response> {
-    const s = f.state.scripts.get(name)!;
+  async function run(name: string, req: Request, override?: string | null): Promise<Response> {
+    const script = f.state.scripts.get(name)!;
+    const served = servedVersion(script, override) ?? { id: "", metadata: script.metadata, module: script.module, secrets: script.secrets };
+    const s = { ...script, metadata: served.metadata, module: served.module, secrets: served.secrets };
+    const replaced = served.id ? o.serve?.(name, served.id, req) : null;
+    if (replaced) return replaced;
+    if (s.module.includes("surface placeholder")) return new Response(JSON.stringify({ error: "the surface's placeholder: nothing is served yet" }), { status: 503, headers: { "content-type": "application/json" } });
     const canaryLine = /surface canary [0-9a-f]+/.exec(s.module);
     if (canaryLine) return new Response(canaryLine[0], { status: 200 });
     if (s.module.includes("surface live self-test")) {

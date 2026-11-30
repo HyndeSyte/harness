@@ -1762,19 +1762,25 @@ describe("review round 2 of pull request 97, item 3, and review round 1 of pull 
     // Once consumed (or closed, or expired), a new challenge may open.
     expect((await status(await open({ id: "b".repeat(32) }), e))[0]).toBe(200);
   });
-  test("the prove takes only an assertion issued after the challenge was created, and in the last few minutes", async () => {
+  test("the prove takes only an assertion issued in or after the challenge's creation second, and in the last few minutes", async () => {
     const e = attachEnv();
     await worker.fetch(await open(), e);
     expect(await status(await prove({ iat: S - 1 }), e)).toEqual([403, { error: "an assertion issued before the challenge was created" }]);
-    // Review round 3, item 4: one from the challenge's own second is refused too (it could predate it).
     expect(Number.isInteger(S)).toBe(true);
-    expect(await status(await prove({ iat: S }), e)).toEqual([403, { error: "an assertion issued before the challenge was created" }]);
     expect(await status(await prove({ iat: S + 0.5 }), e)).toEqual([403, { error: "an assertion issued before the challenge was created" }]);
     expect((await status(await prove({ iat: undefined }), e))[0]).toBe(403);
     // Later in the challenge's life, an assertion from before it is too old anyway; a fresh one passes.
     const later = at(NOW + 10 * 60_000);
     expect((await status(await prove({ iat: S + 10 * 60 - ATTACH_IAT_MAX_S - 1 }), e, later))[0]).toBe(403);
     expect(await status(await prove({ iat: S + 10 * 60 - 5 }), e, later)).toEqual([200, { recorded: true, challenge: ID }]);
+  });
+  test("review round 2 of pull request 98, item 4: an assertion from the challenge's own second is taken (the challenge is single use)", async () => {
+    const e = attachEnv();
+    await worker.fetch(await open(), e);
+    expect(Number.isInteger(S)).toBe(true);
+    expect(await status(await prove({ iat: S }), e)).toEqual([200, { recorded: true, challenge: ID }]);
+    // Single use: a second prove of the same challenge, from the same second, records nothing.
+    expect((await status(await prove({ iat: S }), e))[0]).toBe(409);
   });
   test("the job can't complete it without the Pi: the consumer can't prove, the candidate can't consume, the nonce must be the run's", async () => {
     const e = attachEnv();

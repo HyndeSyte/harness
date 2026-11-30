@@ -253,6 +253,11 @@ export interface Env {
   // assertions are taken there only, and refused on every other route. A variable set at deploy time
   // (never during an attach: the live Worker version doesn't change while one runs).
   ATTACH_AUD?: string;
+  // The deploy's mark for this version (review round 2 of pull request 98, item 1): a per-upload value the
+  // deploy sets as a variable of the version it uploads; every answer carries it in X-Surface-Deploy-Mark,
+  // so the deploy's checks of a version before it takes traffic know that version answered (an override
+  // Cloudflare didn't apply would be answered by the live one). Not a secret; blank: no header.
+  DEPLOY_MARK?: string;
 }
 
 export interface Deps {
@@ -601,8 +606,9 @@ async function reset(request: Request, env: Env, deps: Deps): Promise<Response> 
 //   Worker secret or variable changes, so the live Worker version stays the same throughout;
 // - the Pi's prove (pi.ts prove: op "prove" with the candidate's service token) is taken only when the
 //   assertion verifies, its aud is exactly the attach application's audience, its common_name equals the
-//   candidate's client id the challenge names (and it carries no email), and it was issued strictly after
-//   the second the challenge was created in and within the last ATTACH_IAT_MAX_S seconds; the Durable
+//   candidate's client id the challenge names (and it carries no email), and it was issued in or after the
+//   second the challenge was created in (review round 2 of pull request 98, item 4: the challenge is single
+//   use, so the same second is safe) and within the last ATTACH_IAT_MAX_S seconds; the Durable
 //   Object records a receipt once. The answer names the current challenge id, so the Pi's operator can
 //   see it is the run's;
 // - the run completes only by consuming that receipt, atomically, for its own nonce and challenge id
@@ -735,7 +741,7 @@ export async function attachOp(state: DOState, path: string, b: Op): Promise<Op>
         if (b.client_id !== cur.client) return { result: "other" };
         // Review round 3 of pull request 97, item 4: issued strictly after the second the challenge was
         // created in (an assertion from that same second could predate the challenge).
-        if (typeof b.iat !== "number" || !Number.isInteger(b.iat) || b.iat <= Math.floor(cur.created / 1000)) return { result: "early" };
+        if (typeof b.iat !== "number" || !Number.isInteger(b.iat) || b.iat < Math.floor(cur.created / 1000)) return { result: "early" };
         if (cur.receipt) return { result: "already" };
         await state.storage.put(ATTACH_KEY, { ...cur, receipt: { client_id: cur.client, iat: b.iat } });
         return { result: "recorded", id: cur.id };
@@ -762,7 +768,24 @@ export async function attachOp(state: DOState, path: string, b: Op): Promise<Op>
   });
 }
 
+export const DEPLOY_MARK_HEADER = "x-surface-deploy-mark";
+export const DEPLOY_MARK = /^[A-Za-z0-9._-]{1,128}$/;
+
 export function createWorker(deps: Deps) {
+  const inner = innerWorker(deps);
+  return {
+    async fetch(request: Request, env: Env): Promise<Response> {
+      const res = await inner.fetch(request, env);
+      const mark = (env.DEPLOY_MARK ?? "").trim();
+      if (!DEPLOY_MARK.test(mark)) return res;
+      const headers = new Headers(res.headers);
+      headers.set(DEPLOY_MARK_HEADER, mark);
+      return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+    },
+  };
+}
+
+function innerWorker(deps: Deps) {
   return {
     async fetch(request: Request, env: Env): Promise<Response> {
       const url = new URL(request.url);

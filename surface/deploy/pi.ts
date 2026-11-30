@@ -257,9 +257,12 @@ export async function prove(fetchFn: Fetch, dir: string, log: (l: string) => voi
   if (hostnameProblem(p.SURFACE_PUT_HOST) || !p.SURFACE_ACCESS_CLIENT_ID || !p.SURFACE_ACCESS_CLIENT_SECRET) throw new Error("publisher.env.pending is not whole: run pi.ts publisher again");
   let res: Response;
   try {
+    // Review round 2 of pull request 98, item 4: the prover sends no cookies (no CF_Authorization or any
+    // other): only the service token's two headers decide what Access lets through.
     res = await fetchFn(`https://${p.SURFACE_PUT_HOST}${ATTACH_PATH}`, {
       method: "POST",
       redirect: "manual",
+      credentials: "omit",
       headers: {
         "CF-Access-Client-Id": p.SURFACE_ACCESS_CLIENT_ID,
         "CF-Access-Client-Secret": p.SURFACE_ACCESS_CLIENT_SECRET,
