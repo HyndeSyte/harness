@@ -243,9 +243,11 @@ export async function deploy(cf: Cf, i: DeployInput, d: DeployDeps): Promise<voi
     if (!state.closed) {
       try {
         const c = await closeTraffic(cf, acct, { project: PROJECT, worker: WORKER, zone: zone.id, routePatterns: ROUTE_PATTERNS.map((p) => `${i.host}${p}`), commit: i.commit, fetchFn: api });
-        state.closed = c.closed;
-        made.record({ kind: "pages deployment", id: c.closed, name: `the closed page ${c.closed}`, lasting: true });
-        d.output("closed", c.closed);
+        state.closed = c.closed || "(no Pages project: nothing served)";
+        if (c.closed) {
+          made.record({ kind: "pages deployment", id: c.closed, name: `the closed page ${c.closed}`, lasting: true });
+          d.output("closed", c.closed);
+        }
       } catch (x) {
         throw new Error(`INCOMPLETE CONTAINMENT: traffic could not be closed (${x instanceof Error ? x.message : String(x)}); nothing restored yet; the run failed first: ${first}`);
       }

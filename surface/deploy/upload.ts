@@ -507,9 +507,13 @@ export interface ContainTarget {
 // deployment; then every route of the Worker on those patterns removed and read back gone. The Durable
 // Object and its data are untouched. Throws, naming the step, when either can't be shown done: the
 // caller names that "incomplete containment".
+// A project that isn't there serves nothing: only the route is then removed (closed is "").
 export async function closeTraffic(cf: Cf, acct: string, t: ContainTarget): Promise<{ closed: string; routes: string[] }> {
-  const closed = await pagesDeploy(cf, acct, t.project, closedFiles(), { branch: "main", commit: t.commit, message: "surface closed" }, t.fetchFn);
-  if ((await liveProduction(cf, acct, t.project)) !== closed.id) throw new Error(`Pages did not read back serving the closed page ${closed.id} as production`);
+  let closed = { id: "" };
+  if (await cf.exists(`/accounts/${acct}/pages/projects/${t.project}`)) {
+    closed = await pagesDeploy(cf, acct, t.project, closedFiles(), { branch: "main", commit: t.commit, message: "surface closed" }, t.fetchFn);
+    if ((await liveProduction(cf, acct, t.project)) !== closed.id) throw new Error(`Pages did not read back serving the closed page ${closed.id} as production`);
+  }
   const routes = (await cf.list<{ id: string; pattern: string; script?: string }>(`/zones/${t.zone}/workers/routes`)).filter((r) => t.routePatterns.includes(r.pattern) && r.script === t.worker);
   for (const r of routes) await cf.del(`/zones/${t.zone}/workers/routes/${r.id}`);
   const left = (await cf.list<{ id: string; pattern: string; script?: string }>(`/zones/${t.zone}/workers/routes`)).filter((r) => t.routePatterns.includes(r.pattern));
