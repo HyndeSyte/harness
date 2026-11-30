@@ -69,6 +69,11 @@ def test_a_weak_version_on_a_protected_calendar_is_labelled_unprotected(m):
     m.tap("Approve")
     m.c.tick()
     m.c.outbox.flush()
+    # 0.25.0: the first card didn't say Unprotected, so nothing is sent: it comes back on a card that does.
+    assert "Unprotected" in m.seen()[-1] and "offered no version to guard it" in "\n".join(m.seen())
+    m.tap("Approve")
+    m.c.tick()
+    m.c.outbox.flush()
     assert swim_at(m) is None
     done = [t for t in m.seen() if t.startswith("Done")]
     assert done and "Unprotected: Family was changed without the calendar's version check, since it gives only " \

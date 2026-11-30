@@ -279,12 +279,19 @@ def test_a_weak_version_is_compared_weakly_and_the_write_goes_as_read_compare_wr
     pid = card_for(m, "no swim today", ask(DROP_SWIM))
     m.tap("Approve")
     m.c.tick()
+    m.c.outbox.flush()
+    # 0.25.0: the first card didn't say Unprotected, so nothing is sent: it comes back on a card that does.
+    assert "Unprotected" in m.seen()[-1] and "offered no version to guard it" in "\n".join(m.seen())
+    m.tap("Approve")
+    m.c.tick()
     assert swim_at(m) is None
     sent = [h.get("If-Match") for meth, path, h, _ in m.icloud.log if meth == "DELETE" and path == SWIM_PATH]
     assert sent == [None]
     assert "read-compare-write (it gives only a weak version)" in caplog.text
     assert m.ledger.db.execute("SELECT state FROM calendar_changes WHERE proposal_id=?", (pid,)).fetchone()[0] \
-        == "done"
+        == "unprotected"
+    assert m.ledger.db.execute("SELECT state FROM calendar_changes ORDER BY created_at DESC, rowid DESC LIMIT 1"
+                               ).fetchone()[0] == "done"
 
 
 def test_etags_compare_weakly_for_reads():

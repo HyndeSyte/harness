@@ -743,6 +743,11 @@ def test_an_icloud_weak_etag_is_kept_byte_for_byte_and_never_sent_as_if_match(m,
     pid = card_for(m, "no swim today", ask(DROP_SWIM))
     assert [b["etag"] for b in m.cc.bound_of(pid)["bound"]] == [weak]
     m.tap("Approve")
+    m.c.tick()
+    m.c.outbox.flush()
+    # 0.25.0: the first card didn't say Unprotected, so nothing is sent: it comes back on a card that does.
+    assert "Unprotected" in m.seen()[-1] and "offered no version to guard it" in "\n".join(m.seen())
+    m.tap("Approve")
     sent = [h.get("If-Match") for meth, path, h, _ in m.icloud.log if meth == "DELETE" and path == SWIM_PATH]
     # Eleventh round: a weak version never matches under If-Match, so the write is a read-compare-write.
     assert sent == [None] and swim_at(m) is None
@@ -761,6 +766,11 @@ def test_a_google_weak_etag_is_compared_not_sent_and_the_answer_is_logged(m, mon
     real = m.gmail.change
     monkeypatch.setattr(m.gmail, "change", lambda a, uid, f, etag: sent.append(etag) or real(a, uid, f, etag))
     card_for(m, "haircut moved to 10:30 today", ask(MOVE_HAIRCUT))
+    m.tap("Approve")
+    m.c.tick()
+    m.c.outbox.flush()
+    # 0.25.0: the first card didn't say Unprotected, so nothing is sent: it comes back on a card that does.
+    assert "Unprotected" in m.seen()[-1] and "offered no version to guard it" in "\n".join(m.seen())
     m.tap("Approve")
     assert sent == [None] and haircut_at(m) == "10:30"
     assert 'read-compare-write (it gives only a weak version): the read just before the write gave version W/"MTcz"' \
