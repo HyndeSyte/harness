@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.20.0
+
+- Ordinary work stops piling up behind the usage guard. The guard could never read how much of your weekly plan was used, so it held every job not marked urgent or for you, every time. It now reads Claude Code's own weekly figure, kept by Cain's status line, and holds ordinary work when less than a quarter of the week is left.
+- A hard limit sits under it: at most 4 ordinary builds and reviews start in any 24 hours, counted by the App itself where Cain can't change the count. The weekly figure can only hold work back, never let more than that through.
+- A missing, odd, past-reset, over 2 hours old or future-dated figure still holds ordinary work. Urgent work, fixes and work for you never count against the limit.
+- You can see the urgent work too. Every urgent, fix or for-you build and review is now recorded beside the limit, and Cain's daily usage line shows how many started in the last day next to the ordinary count, so ordinary work relabelled as urgent shows up.
+- The count can't be raced: only one part of the App writes it at a time, however slow, and one that stops can't block it.
+
+## 0.19.7
+
+- The ChatGPT sign-in page no longer says you are signed in when ChatGPT has ended the sign-in. If the last OpenAI review or check failed on its sign-in, the page says "Your ChatGPT sign-in has expired. Get a new code." with a button that gets one.
+- When it does say "Signed in", there is now a smaller "Sign in again" button under it, so you can always get a fresh code.
+- Signing in again keeps your current sign-in until the new one works. If the new one fails or its code runs out, the old one is put back as it was, unless a working sign-in was written meanwhile: a working one is never replaced by an older one.
+- An expired sign-in now turns the OpenAI reviewer off with the fix ("sign in to ChatGPT again"), instead of leaving it on and failing every review. Only ChatGPT saying the sign-in itself has ended counts, and only for the sign-in that review used, so a review still running on the old sign-in can't mark a fresh one expired. After you sign in again it comes back on, and the nightly check no longer turns it back on by itself or forgets why it went off.
+- If an OpenAI review or check fails on its sign-in in words Cain doesn't know, the page no longer says "Signed in": it says "Your ChatGPT sign-in may need attention. Get a new code." with the same button. Two such failures in a row, with no good run between them, turn the OpenAI reviewer off with the same fix.
+- A sign-in that ends with a file holding no usable sign-in is treated as failed, and your earlier sign-in is put back, at the end of a sign-in and after a restart.
+- A sign-in failure recorded before this update still counts after it, unless you signed in again since.
+- The copy of your sign-in kept while you sign in again is only ever readable by Cain, from the moment it is made.
+
+## 0.19.6
+
+- Several finished changes can ship one after another again. When one lands, the others fall behind and need the newest version merged in, and that used to need a new outside review, which a change at its last round couldn't get. Now the review of the version before still counts when the new version only takes in the newest main and nothing else, checked by the App with git on the card and again when you tap Ship.
+- That works when two changes are to the same App too: the second to land steps its version once more, above the first's, and keeps its own CHANGELOG notes on top, word for word. Those are the only edits allowed besides taking in main.
+- The Ship card then says in one line that the review was of an earlier version and this one only adds main.
+- The check is strict and fails safe: only the change's newest review counts, a conflict anywhere else, a changed file type, a tangled history or any git error means no, and settings in the repository can't change git's answer.
+- Anything more than that still needs its own review, and the checks must still pass on the new version. Still at most three review rounds per change.
+
 ## 0.19.5
 
 - A change whose last review left something serious that the change itself didn't cause can get a Ship card again. Your review rule changed on Nov 28: only a serious finding the change itself causes holds it. Cain sorts the findings, the card shows the review's line as before, and your Ship tap is still the go. The code no longer counts the reviewers' findings to refuse the card, because a count can't tell what the change caused. Still at most three review rounds per change.
