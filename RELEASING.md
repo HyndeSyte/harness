@@ -421,6 +421,14 @@ for 2 hours, without which Cain can't start the job.
    new version is skipped. Nothing else in Home Assistant: no options, no other Apps,
    no services. Never read Cain's App info (`ha_get_app`): it holds his GitHub token.
 5. Confirm the new version is running from the update result and the App's log.
+   5a. (Harness 0.25.0) After a Harness install, the install isn't over until its check after installing
+   has run: Harness runs it by itself on each calendar, with no card and no tap (Harness DOCS, "After every
+   install"). Read the Harness App's log through the connector, about every 2 minutes for up to 30 minutes
+   from the new version's first line, for lines starting `check after install <new version>:`, and report
+   them: `passed on every calendar ...` is a pass; `<Calendar> failed at the <step> step: ...` is a failure
+   (that calendar stays held and Harness has already sent Cain its one line); `didn't answer ... not a pass`
+   with no later pass by then is "still retrying by itself", never a pass. Install nothing more and change
+   nothing for it, and nothing about it goes to Dane: the report goes to Cain only.
 6. After each watched install, read the Keeper App's log through the connector until the attempt
    ends (about 15 minutes after the new version first shows, about 5 more after a rollback):
    `<id>: passed (...)`, `<id>: rolled back (...)`, `<id>: gave up (...)`, `<id>: unresolved (...)` or

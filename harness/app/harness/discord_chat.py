@@ -108,6 +108,14 @@ class LinkChat:
         except LinkError as e:
             raise _err(e) from None
 
+    def relay(self, text: str) -> None:
+        """A line for Cain alone, through the link (0.25.0, the check after installing)."""
+        import hashlib
+        try:
+            self.link.relay(text, op="self-check-" + hashlib.sha256(text.encode()).hexdigest()[:24])
+        except LinkError as e:
+            raise _err(e) from None
+
     def edit_reply_markup(self, chat_id: int, message_id: int, buttons) -> None:
         try:
             self.link.buttons(int(message_id), self._rows(buttons, None) if buttons else [])

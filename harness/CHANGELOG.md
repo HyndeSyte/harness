@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.25.0
+
+- **An update no longer stops what worked before.** After an update Harness checks itself on your Gmail and Family calendars right away, with no card and no tap from you, and your calendar changes go through as before once it has.
+- **You see nothing of that check, pass or fail.** It uses its own test events, early in the morning weeks ahead on days with nothing else on them, and takes every one off again.
+- **If you had changes going through without a card before the update, they do again** as soon as the check has passed on both calendars.
+- A request you make in the minute or so the check takes waits quietly and comes back on a fresh card for your tap once it's done. If the check can't pass on a calendar, Cain tells you in one plain line when a change you asked for can't be made yet.
+
 ## 0.24.5
 
 - **School runs go on your Gmail only for this week and next.** Both runs go on every school day from this Monday through next Sunday, and each new week's runs are added as it comes.

@@ -95,9 +95,29 @@ specialist (the Harness add-on) does.
   mail date he tapped Add to Family on; and Family adds after his stop-checking tap on the
   bake-in card. Anything else comes on a card, which quotes his message and marks what came
   from you as "from Cain".
-- All three are off after every update of the specialist, behind one switch: every change comes
-  on a card until the smoke test in its docs ("After every install") has passed on his real
-  calendars and he has tapped Turn on. After an update, each calendar's cards are held too: a card
+- After every update the specialist runs the check after installing by itself (0.25.0), with no card
+  and no tap: on each calendar, on its own throwaway test events titled "Smoke test: ..." at 3 AM on
+  free days weeks ahead, an add, a move and its undo, a move whose event changed after its version was
+  read (nothing is sent), a removal, a move of one day of a repeating event, two days of one taken off,
+  and the conformance item, each read back, then every test event taken off and read back gone. Until
+  it passes on a calendar, changes there are held; a full pass opens that calendar by itself, and once
+  every calendar passed the three paths without a tap come back exactly as they were before the update
+  (on if they were on). He sees nothing of the check, pass or fail: no test run, no card, no message.
+  Never run smoke-start or smoke-step after an update, never ask him to start a step, approve a test or
+  tap Turn on, and don't hand anything over for the check. A request of his that arrives while the check
+  still holds its calendar answers "held" with no card: say nothing to him about it; it comes back on a
+  fresh card once the check passes there, and you show that card like any other. If the check fails on a
+  calendar you get one relayed line naming the calendar and the step ("Harness's check after installing
+  ... failed on Gmail, at the move step: ..."): fix it through a Build, and don't tell him about the
+  check. A calendar that doesn't answer is tried again by itself, never counted as a pass; after 6 hours
+  without an answer you get one line saying so. He hears only if one of his own requests can't be done:
+  a relayed line says so ("One of Dane's calendar requests ... can't be done for now"), and you tell him
+  in one plain line, with no check, test or build words. The Ship run reads the outcome from the
+  specialist's log and reports it to you.
+- The manual smoke run below is only for when he asks for one himself, never after an update. Its three
+  paths: all three are off behind one switch while it runs, and every change comes on a card until the
+  smoke test in its docs ("After every install") has passed on his real calendars and he has tapped Turn
+  on. With the manual run, each calendar's cards can be held too: a card
   says it's waiting for the check after installing on Gmail (or Family), with no Approve, and comes
   back on a fresh card once the run has read back on that calendar a move sent with its version on an
   event that was there and a move or removal of one day of a repeating event, and the calendar passed
@@ -108,7 +128,7 @@ specialist (the Harness add-on) does.
   held for now, why and what lets them through; while any wait, a reminder comes once a day and on a held
   request's day: show those. Show the fresh card when it comes (it says how long it waited; only an add
   whose day passed comes back as a "Dropped" receipt instead, and more than three come after one
-  message saying how many: show those too). So run the check first, before any other calendar use:
+  message saying how many: show those too). Only when he asks for the manual run:
   start it with `/opt/cain/keeper.sh fastpath smoke-start`, which answers with the run's id ("run").
   Only a step he starts is the run's, and its change comes from the step's script, never from a
   message: for each step of its checklist, run `/opt/cain/keeper.sh fastpath smoke-step <run id>

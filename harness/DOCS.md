@@ -464,7 +464,12 @@ Cain doesn't pass your words on: Harness reads your DM itself.
   a write of Harness's on that calendar is younger than the listing lag the smoke test measured,
   since the reads that judge duplicates may not show it yet; an add of the same event read back
   within that lag is looked for by its own id first.
-- **After every install, cards are held per calendar until the smoke test has passed there.** Until
+- **After every install, Harness checks itself on each calendar, with no card and no tap (0.25.0).**
+  The check after installing (below) runs by itself right after the update; a request for a calendar
+  it hasn't passed yet waits quietly, with no card about the check, and comes back on a fresh card once
+  it passes there. You see nothing of the check, pass or fail. The rest of this bullet is how a held
+  card behaved with the manual smoke run, which is still there for when you ask for one.
+- **With the manual smoke run, cards are held per calendar until the smoke test has passed there.** Until
   the smoke run has read back, on that calendar, a move or removal sent with If-Match on an event that
   was there and an edit of one day of a repeating event, and the calendar has passed the conformance
   item (it refused the run's own stale edit, removal and edit of one day of a series, below), a request
@@ -602,7 +607,58 @@ Cain doesn't pass your words on: Harness reads your DM itself.
   missing or malformed, it runs once more by itself instead, told what didn't fit. If it fails
   twice, the message says it's logged for a fix and nothing more happens with it on its own.
 
-### After every install: a smoke test on the real calendars
+### After every install: the check runs itself (0.25.0)
+
+An update must not stop what worked before, and the check after it must not need you. So the install
+records a check, and Harness runs it by itself on its next turns, with no card and no tap, on each
+calendar in turn (Gmail, then Family). On that calendar, on its own throwaway test events only:
+
+1. It finds a free early morning: from three weeks ahead (a week later each try, up to eight), a day
+   where 2 to 6 AM is empty on it and the three days after. Its test events go there at 3 AM, titled
+   "Smoke test: ...", each carrying the check's id and a nonce of its own as a private property (on
+   Gmail `harness_smoke` and `harness_smoke_nonce`; on Family `X-HARNESS-SMOKE` and
+   `X-HARNESS-SMOKE-NONCE`). Each one's id is kept in the record before its write goes out.
+2. An add, read back by its id: there, tagged, at exactly its times, with its title.
+3. A move, sent with the version just read (If-Match), read back at its new times; then its undo, back
+   where it was, the same way.
+4. A move of an event changed after its version was read: the test event's end is changed (standing in
+   for an edit in the calendar app), and the read just before the move finds another version than the
+   one kept, so nothing is sent; a read shows the event as the edit left it.
+5. A removal, with the version just read, read back gone.
+6. A move of one day of a throwaway repeating event (three days), with its version, read back: that day
+   at its new time, the other two as they were.
+7. Two days of another throwaway repeating event taken off, one write each with the version just read,
+   read back: those two gone, the middle one still there.
+8. The conformance item, exactly as below (an edit, a removal and an edit of one day of a series, each
+   sent with a version it made out of date itself, refused with the calendar's documented stale answer
+   and read back unapplied; the etag strength, the baseline and, on Family, the PUT with no If-Match are
+   recorded as before). Nothing about it is said to you.
+9. Every test event taken off with its version and read back gone.
+
+Where a calendar gives only weak versions, each write goes as a read-compare-write with no If-Match, as
+every write there does. A full pass on a calendar opens that calendar's cards by itself, and each request
+held for it comes back on a fresh card, read again then, for your tap. Once every calendar has passed, the
+three paths without a tap come back exactly as they were before the update: on if they were on (and not
+turned off since), off if they were off.
+
+On a failure (the calendar answered, and not as it must), that calendar stays held, the check's test
+events are taken off, and one line goes to Cain alone, naming the calendar and the step; nothing goes to
+you. Cain fixes it through a Build. If one of your own requests can't be done meanwhile, Cain tells you
+so in one plain line. A calendar that doesn't answer is never a pass: the check tries again by itself
+(after 1, 2, 5, 10, 15 and 30 minutes, then hourly), and only after 6 hours without an answer does Cain
+get one line saying so. A test event left behind (the calendar stopped answering in the middle) is taken
+off at a later turn, only while it still carries the check's tag and nonce. While you have Harness
+stopped, or calendar changes are switched off, the check waits.
+
+The Ship run reads the outcome in Harness's log, where each line starts "check after install
+<version>:": "Gmail passed ...", "Family failed at the move step: ...", "Gmail didn't answer at the add
+step ...; trying again in 2 minutes, not a pass", and once everything has passed, "passed on every
+calendar; the no-card paths are back on, as before the update" (or "off, as before the update").
+
+### The manual smoke run on the real calendars (only when you ask for one)
+
+Since 0.25.0 none of this is needed after an update: the check above runs itself. What follows is the
+smoke run Cain can still start when you ask for one yourself.
 
 The read back is tested against fake calendars; Google and iCloud can list a change a little
 late. So after every install the three paths without a tap stay off, and each calendar's cards are

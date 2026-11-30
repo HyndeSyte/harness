@@ -1064,7 +1064,9 @@ def install(ledger: Ledger, cc, version: str | None = None, build: str | None = 
     a smoke run started before ends (its id gives no Turn on), every Turn on card still open comes off,
     and the card path's gate is set: each calendar's cards are held until the smoke run has read back a
     fenced edit and a series-day edit there (calendar_change.closed_providers). {} when this build was
-    already installed here."""
+    already installed here. 0.25.0: the check after installing is recorded too, and the specialist runs
+    it by itself on the next ticks (self_check.py), with what the no-card paths were, so a full pass on
+    every calendar puts them back as they were."""
     from . import calendar_change as cal
     version = version or cal.app_version()
     build = build or cal.app_build()
@@ -1084,8 +1086,9 @@ def install(ledger: Ledger, cc, version: str | None = None, build: str | None = 
         if got:
             _install_log(ledger, got)
         return got
-    if cal.fast_path(ledger).get("on") is True:
-        cal.set_fast_path(ledger, False, cal.fast_path(ledger).get("smoke", ""), by="install", db=db)
+    before = cal.fast_path(ledger)
+    if before.get("on") is True:
+        cal.set_fast_path(ledger, False, before.get("smoke", ""), by="install", db=db)
         out["fast_path_off"] = True
     run = cal.smoke_run(ledger)
     if run.get("id") and not run.get("closed"):
@@ -1099,6 +1102,10 @@ def install(ledger: Ledger, cc, version: str | None = None, build: str | None = 
                                                "seen": {}, "blocked": {}, "override": {}}), db)
     ledger.set_meta(cal.INSTALLED, json.dumps({"version": version, "build": build, "schema": schema(ledger),
                                                "at": now}), db)
+    # 0.25.0: the check after installing runs itself (self_check.py), with no card and no tap; a full pass on a
+    # calendar opens its gate, and once every calendar passed the no-card paths on before the update come back.
+    from . import self_check
+    out["self_check"] = self_check.start(ledger, version, build, before, db)["id"]
     ledger.event("calendar_install", out, db=db)
     return out
 
@@ -1108,9 +1115,11 @@ def _install_log(ledger: Ledger, out: dict) -> None:
     version, build = out["version"], out["build"]
     dry = dry_run_for(ledger, build)
     latest = cal._meta_json(ledger, DRY_RUN_LATEST)
-    log.info("installed %s (build %s): no-card paths %s, smoke run %s, %d Turn on button(s) off; cards are held "
-             "for the smoke run", version, build, "off" if out["fast_path_off"] else "unchanged",
+    log.info("installed %s (build %s): no-card paths %s until the check after installing passes, smoke run %s, "
+             "%d Turn on button(s) off; cards are held per calendar until the check, which runs by itself, passes "
+             "there", version, build, "off" if out["fast_path_off"] else "unchanged",
              "ended" if out["run_closed"] else "none open", out["cards_retired"])
+    log.info("check after install %s: started on Gmail and Family", version)
     # Ninth round: whether a migration dry run was recorded in this ledger for this very build.
     if out["dry_run"]:
         log.info("a migration dry run was recorded for build %s (ledger copy checksum %s, %s)", build,

@@ -668,6 +668,14 @@ class Runner:
                                                      job_id=job["id"]) if change else []
             if held:
                 self.calendar_change.note_held(pid, job["id"], held, db)
+                from . import self_check
+                if self_check.governs(self.ledger):
+                    # 0.25.0: the check after installing runs itself; while it holds this calendar the request
+                    # waits with no card about the check, and comes back on a fresh card once it passes there.
+                    self.calendar_change.self_check.hold_quietly(pid, job["id"], held, db)
+                    self.ledger.event("proposal", {"job": job["id"], "proposal": pid, "receipt": receipt,
+                                                   "held": held, "quiet": True}, db=db)
+                    return
                 self.calendar_change.tell_held(held, db)      # tenth round: once per calendar, why and what unblocks
                 from .calendar_change import provider_name
                 names = " and ".join(provider_name(x) for x in held)

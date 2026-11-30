@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.20.1
+
+- **No more test steps to tap after a calendar update.** Cain no longer starts a check of your calendars after Harness updates or asks you to start steps, approve test changes or turn anything back on: Harness checks itself.
+- If a change you ask for can't be made yet because that check didn't pass, Cain tells you in one plain line.
+
 ## 0.20.0
 
 - Ordinary work stops piling up behind the usage guard. The guard could never read how much of your weekly plan was used, so it held every job not marked urgent or for you, every time. It now reads Claude Code's own weekly figure, kept by Cain's status line, and holds ordinary work when less than a quarter of the week is left.

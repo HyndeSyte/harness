@@ -138,6 +138,11 @@ class CainLink:
     def answer(self, callback: str, text: str) -> None:
         self._call("POST", "/answer", {"callback": callback, "text": text})
 
+    def relay(self, text: str, op: str | None = None) -> None:
+        """A line for Cain alone (the link's /relay): never shown to Dane as it is (0.25.0: the check
+        after installing reports a failure here). `op` keeps one id across its retries."""
+        self._call("POST", "/relay", {"text": text}, op=op)
+
     def card_of(self, message_id: str) -> int | None:
         try:
             out = self._call("GET", f"/card-of?m={quote(str(message_id))}")

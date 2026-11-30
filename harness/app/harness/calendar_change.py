@@ -1104,6 +1104,9 @@ class CalendarChange:
         self.start_again: Callable[[Any, list, str], str] | None = None
         # Tenth round: a smoke step's change, from its own script, on a card (runner.script_card).
         self.script_card: Callable[..., str] | None = None
+        # 0.25.0: the check after installing, run by the specialist itself (self_check.py).
+        from .self_check import SelfCheck
+        self.self_check = SelfCheck(ledger, self)
 
     def bind(self, owner: int) -> None:
         self.chat_id = owner
@@ -1859,7 +1862,8 @@ class CalendarChange:
         return [x for x in got if isinstance(x, dict)]
 
     # -- the conformance item (ninth and tenth rounds) ---------------------------------------------
-    def conformance(self, run: dict, provider: str) -> tuple[str, str, dict]:
+    def conformance(self, run: dict, provider: str, *, quiet: bool = False,
+                    at: datetime | None = None) -> tuple[str, str, dict]:
         """Whether the calendar refuses every write kind the specialist sends with a stale version (ninth and
         tenth rounds). The run makes its own test events and writes only to them: an edit of a one-off with
         the version it had just read (the fresh edit, which must go through), then an edit sent with the
@@ -1869,12 +1873,16 @@ class CalendarChange:
         answer (412, or Gmail's 409 for that case) and a read afterwards shows the stale write wasn't
         applied; any other answer is unknown (CONFORMANCE_KINDS). The gate opens only when all three are
         enforced. A refused fresh edit means the specialist and the calendar don't agree on versions:
-        said plainly, with Test again, and no override (open_gate). (status, said, extra)."""
+        said plainly, with Test again, and no override (open_gate). (status, said, extra).
+        0.25.0: quiet, for the check after installing the specialist runs itself (self_check.py): the
+        result is kept on the gate as ever, but no smoke run is written, no gate opens here and nothing
+        is said to him; the check decides what follows. `at`: where its test events go (the check's free
+        early morning), else tomorrow at 3 AM as before."""
         run_id = run["id"]
         name = provider_name(provider)
         zone = ZoneInfo(self.tz)
-        start = (self.ledger.now().astimezone(zone) + timedelta(days=1)).replace(hour=3, minute=0, second=0,
-                                                                                 microsecond=0)
+        start = at or (self.ledger.now().astimezone(zone) + timedelta(days=1)).replace(hour=3, minute=0, second=0,
+                                                                                       microsecond=0)
         end = start + timedelta(minutes=15)
         title = SMOKE_PREFIX + "safety check"
         import secrets
@@ -1903,14 +1911,15 @@ class CalendarChange:
         run.setdefault("conformance", {})[provider] = record
         opened = False
         with self.ledger.tx() as db:
-            self.ledger.set_meta(SMOKE_RUN, json.dumps(run), db)
+            if not quiet:
+                self.ledger.set_meta(SMOKE_RUN, json.dumps(run), db)
             if gate:
                 gate.setdefault("conformance", {})[provider] = record
-                opened = result == "enforced" and self._maybe_open(gate, provider, now)
+                opened = result == "enforced" and not quiet and self._maybe_open(gate, provider, now)
                 self.ledger.set_meta(CARD_GATE, json.dumps(gate), db)
             self.ledger.event("calendar_smoke_conformance", {"run": run_id, "calendar": provider, "result": result,
-                                                             "kinds": kinds}, db=db)
-            waiting = gate and not (gate.get("verified") or {}).get(provider) \
+                                                             "kinds": kinds, "quiet": quiet}, db=db)
+            waiting = gate and not quiet and not (gate.get("verified") or {}).get(provider) \
                 and not (gate.get("override") or {}).get(provider)
             if waiting and result in ("ignored", "partial"):
                 self._tell_unprotected(db, provider, result)
@@ -2758,6 +2767,9 @@ class CalendarChange:
         gate = card_gate(self.ledger)
         if not rows or not gate:
             return
+        from . import self_check
+        if self_check.governs(self.ledger):
+            return                     # 0.25.0: the check runs itself, and nothing about it reaches him
         today = self._today()
         lines = []
         due_today = []
@@ -3308,6 +3320,7 @@ class CalendarChange:
         self.expire_runs()
         self._fail_orphans()
         self._drain_late()
+        self.self_check.tend(paused=paused)      # 0.25.0: before held requests are let go
         if not paused:
             self._resume_paused()
             self.release_held()
