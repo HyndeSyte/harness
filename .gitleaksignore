@@ -53,3 +53,5 @@ d2f0abe10986a02d14a1559d615c727ed022f463:keeper/tests/keeper.test.ts:generic-api
 7dd8483e8c75cc6c8a5f3f5f819523226a59fbed:tests/test_watch.py:generic-api-key:501
 # not a test file: wrong for this one, which is a test, kept beside the deploy scripts in surface/deploy rather than in a tests folder. Its value is a made-up deploy password (four common words and a digit, joined by hyphens), checked to derive the same key twice; built from its parts in the next commit.
 f69463f55cccd2c91d1620f65d6284e9c8f3abd4:surface/deploy/deploy.test.ts:generic-api-key:300
+# Not a secret: the sha256 of the vendored file @babel/runtime/helpers/toPropertyKey.js in surface/app/vendor.manifest.json (the "Key" in the file name reads as a key name). If the manifest is remade and this line moves, its new fingerprint is listed the same way.
+3b10c580b385adfc6b6de2223eceb549f66dba8f:surface/app/vendor.manifest.json:generic-api-key:68
