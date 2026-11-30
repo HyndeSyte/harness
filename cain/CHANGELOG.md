@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.20.1
+
+- A Ship card shown again for a change that already landed but never installed no longer says it "can't be read right now" forever. When that change only took in newer main on top of what was reviewed, its review still stands and the card works; any other change in it is still refused, by name.
+
 ## 0.20.0
 
 - Ordinary work stops piling up behind the usage guard. The guard could never read how much of your weekly plan was used, so it held every job not marked urgent or for you, every time. It now reads Claude Code's own weekly figure, kept by Cain's status line, and holds ordinary work when less than a quarter of the week is left.

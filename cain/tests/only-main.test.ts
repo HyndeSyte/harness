@@ -689,3 +689,60 @@ describe("round 1, point 8: a walk bound, and only two-parent merges", () => {
     expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "no", why: "it has a commit since the reviewed head that isn't a merge of main or its version step" });
   });
 });
+
+// A head already in main (Cain 0.20.1): it landed but never installed, so its Ship card is shown
+// again on the review of its pre-merge head. main has all its commits now, so they are listed
+// against the newest main it merged, and judged by the same rule.
+describe("onlyMain: a head that already landed in main, carded again on its earlier review", () => {
+  const land = (g: { dir: string }, H: string) => { ok(g.dir, ["checkout", "--quiet", "main"]); ok(g.dir, ["merge", "--quiet", "--ff-only", H]); };
+
+  test("one that only merged main stands, and still does once main moves on past it", async () => {
+    const g = repo();
+    const H = g.merge("main");
+    land(g, H);
+    expect(ok(g.dir, ["rev-parse", "main"])).toBe(H);
+    expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "yes" });
+    g.put("later.txt", "l\n"); g.commit("M3, after it landed");
+    expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "yes" });
+  });
+
+  test("one caught up with its version step and CHANGELOG order stands", async () => {
+    const g = appRepo();
+    expect(g.merge().code).not.toBe(0);
+    g.cain("0.19.7", g.caughtUp());
+    ok(g.dir, ["add", "-A"]); ok(g.dir, ["commit", "--quiet", "--no-edit"]);
+    const H = ok(g.dir, ["rev-parse", "HEAD"]);
+    land(g, H);
+    expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "yes" });
+  });
+
+  test("one with any other change is refused by name, never \"can't be read\"", async () => {
+    const g = repo();
+    g.merge("main");
+    g.put("feature.txt", "f2\n");
+    const H = g.commit("more");
+    land(g, H);
+    expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "no", why: "it has a commit since the reviewed head that isn't a merge of main or its version step" });
+    const h = repo();
+    h.merge("main");
+    h.put("feature.txt", "slipped in\n");
+    ok(h.dir, ["add", "-A"]); ok(h.dir, ["commit", "--quiet", "--amend", "--no-edit"]);
+    const H2 = ok(h.dir, ["rev-parse", "HEAD"]);
+    land(h, H2);
+    expect(await onlyMain(h.d, h.R, H2, "main")).toEqual({ result: "no", why: "a merge of main in it isn't the merge git makes by itself" });
+    const k = appRepo();
+    k.merge(); k.cain("0.19.8", k.caughtUp("0.19.8"));
+    ok(k.dir, ["add", "-A"]); ok(k.dir, ["commit", "--quiet", "--no-edit"]);
+    const H3 = ok(k.dir, ["rev-parse", "HEAD"]);
+    land(k, H3);
+    expect(await onlyMain(k.d, k.R, H3, "main")).toEqual({ result: "no", why: "cain's version isn't 0.19.7, one step above main's 0.19.6 as the reviewed head stepped, on its version line alone" });
+  });
+
+  test("one that never merged main, landed as it is, is refused as before", async () => {
+    const g = repo();
+    ok(g.dir, ["checkout", "--quiet", "feature"]); g.put("feature.txt", "f2\n");
+    const H = g.commit("more, no merge");
+    ok(g.dir, ["checkout", "--quiet", "main"]); ok(g.dir, ["reset", "--quiet", "--hard", H]);
+    expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "no", why: "it has a commit since the reviewed head that isn't a merge of main or its version step" });
+  });
+});

@@ -382,7 +382,9 @@ export async function inMain(d: MergeDeps, repo: string, head: string): Promise<
 // Nothing else (another file or line, a CHANGELOG whose text differs, a version that isn't one
 // step above main's, a merge of another branch, a hand-resolved conflict elsewhere) passes: that
 // head needs a review of its own, as before. Its checks are judged on H itself, as for any head,
-// and main must still be an ancestor of H.
+// and main must still be an ancestor of H. A head already in main (it landed but never installed,
+// so its card is shown again) is judged the same way, its own commits listed against the newest
+// main it merged rather than main now, which has them all (Cain 0.20.1).
 // "yes": it only adds main and its bookkeeping. "no": it doesn't, why in plain words. "error": git
 // failed or answered in a shape it never should, so it can't be told (trying later may: the
 // commits weren't all here, say). Only "yes" counts.
@@ -459,8 +461,11 @@ async function judgeOnlyMain(d: G, reviewed: string, head: string, mainRef: stri
     if (!(await isAncestor(d, p2, m))) refuse("it merges in a commit that isn't on main");
     if (!(await isAncestor(d, p2, newest))) refuse("it merges in a main newer than the newest it merged");
   }
-  // Everything since R that main doesn't have is that chain, and nothing else.
-  const own = await must(d, ["rev-list", h, `^${r}`, `^${m}`], "list the commits since the reviewed head");
+  // Everything since R that main doesn't have is that chain, and nothing else. A head already in
+  // main (it landed, and its card is shown again to install it) has nothing main doesn't: its own
+  // commits are then those the newest main it merged doesn't have, judged by the same rule.
+  const landed = await isAncestor(d, h, m);
+  const own = await must(d, ["rev-list", h, `^${r}`, `^${landed ? newest : m}`], "list the commits since the reviewed head");
   const mine = new Set(chain.map((x) => x[0]));
   const ownList = own.out.split("\n").map((l) => l.trim()).filter(Boolean);
   if (!ownList.length || ownList.some((c) => !SHA.test(c))) broke("git listed the commits since the reviewed head in a shape it never should");
