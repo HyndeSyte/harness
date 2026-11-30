@@ -1,11 +1,17 @@
 # Changelog
 
-## 0.20.2
+## 0.20.3
 
 - Store prices work on Shopify stores now. The first version was turned away by most stores at its very first request, because of how it introduced itself. It now asks the way Shopify's own pages do, still naming itself honestly and never pretending to be a browser.
 - Prices from a product's quick catalog now show with their currency. The reader asks the same store which currency its prices are in, one more request that counts toward the same daily limit, and never guesses one from the store's address.
 - Trousers listed by waist and inseam as two separate choices now match a size like 32x32 and show it that way, instead of matching nothing.
 - When a store turns a read away, the row now says the store refused it, and while the store is being left alone for a while it says that is because the store refused an earlier read.
+
+## 0.20.2
+
+- A Ship card shown again for a change that already landed but never installed no longer says it "can't be read right now" forever. The link now keeps a note of what main was just before each landing, and judges such a change against that note: if it only took in main and its version step, the card stands as before; anything else is refused by name.
+- A change that landed before this version has no such note, so its card shown again on an earlier review is refused, saying it needs a fresh review of the change as it is.
+- Nothing lands if the link can't keep that note first.
 
 ## 0.20.1
 

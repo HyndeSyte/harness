@@ -10,14 +10,16 @@
 //     is an ancestor of it (so nothing on main is lost, and nothing is merged in);
 //   - when its review was of an earlier head (0.19.6): that this head only adds main to it, with the
 //     version step and CHANGELOG order that needs (onlyMain);
-//   - right before the push: nothing is stopped.
+//   - right before the push: nothing is stopped, and the main it lands on is kept in the link's own
+//     landing record (landingLog), durably, before main is changed (Cain 0.20.2).
 // The push itself is a plain fast-forward, never forced: if main moved meanwhile, git
 // refuses it (on a review of an earlier head, its lease names the main it judged, so it goes
 // only from that one). A push that fails ambiguously (a timeout) is settled by reading main
 // again. Nothing here retries a push.
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { syncFolder } from "./auth";
 
 export const ACTIONS_APP = 15368;               // GitHub Actions, the source of the required checks
 export const CHECKS = ["pytest", "bun", "pr"] as const;
@@ -34,6 +36,56 @@ export interface MergeDeps {
   git: (args: string[], o?: { ssh?: boolean; timeoutMs?: number; env?: Record<string, string> }) => Promise<Git>;   // env: added to its own (onlyMain's PINNED_ENV)
   stopped: () => boolean;
   remote?: (repo: string) => string;   // where git fetches and pushes; GitHub over SSH unless a test says
+  landings?: Landings;                 // the link's own landing record (Cain 0.20.2): without it nothing lands
+}
+// The link's landing record (Cain 0.20.2). main is locked so that only the link lands pull requests, so
+// the main each head landed on is known only here: kept at each landing, before main is changed, and
+// read back when that head's Ship card is shown again (onlyMain). History after the landing is never
+// used for it: a fast-forward can put a side branch on main's first-parent line and hide a real main.
+// keep: throws when the record can't be kept durably (then nothing lands). before: the main the head
+// landed on, null when none was kept, "unreadable" when the record can't be read.
+export interface Landings {
+  keep: (head: string, before: string) => void;
+  before: (head: string) => string | null | "unreadable";
+}
+// The record as a file of the link's own (root's, in its 0700 folder, the file 0600): one JSON line per
+// landing, {"head", "before", "at"}, appended and synced (and its folder synced when it is new). Read
+// back, the newest line for a head wins (an earlier push of it that failed is followed by the one that
+// landed). A last line with no line end is a write cut off before its push, which never went: it is
+// left out, and cut away at the next keep. Any other line that doesn't read as a landing makes the whole
+// record unreadable.
+export function landingLog(path: string, sync: (dir: string) => void = syncFolder): Landings {
+  return {
+    keep: (head, before) => {
+      const h = head.toLowerCase(), b = before.toLowerCase();
+      if (!SHA.test(h) || !SHA.test(b)) throw new Error("a landing is kept only by full commit shas");
+      let made = false;
+      try {
+        // A write cut off at the end (its push never went) is cut away first, so the line below starts clean.
+        const text = statSync(path).size > 0 ? readFileSync(path, "utf8") : "";
+        if (text && !text.endsWith("\n")) truncateSync(path, Buffer.byteLength(text.slice(0, text.lastIndexOf("\n") + 1)));
+      } catch (e: any) { if (e?.code === "ENOENT") made = true; else throw e; }
+      const fd = openSync(path, "a", 0o600);
+      try { writeSync(fd, `${JSON.stringify({ head: h, before: b, at: new Date().toISOString() })}\n`); fsyncSync(fd); }
+      finally { closeSync(fd); }
+      if (made) sync(dirname(path));
+    },
+    before: (head) => {
+      let text: string;
+      try { text = readFileSync(path, "utf8"); } catch (e: any) { return e?.code === "ENOENT" ? null : "unreadable"; }
+      const lines = text.split("\n");
+      lines.pop();                                    // after the last line end: empty, or a write cut off
+      let found: string | null = null;
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        let x: any;
+        try { x = JSON.parse(line); } catch { return "unreadable"; }
+        if (typeof x?.head !== "string" || typeof x?.before !== "string" || !SHA.test(x.head) || !SHA.test(x.before)) return "unreadable";
+        if (x.head.toLowerCase() === head.toLowerCase()) found = x.before.toLowerCase();
+      }
+      return found;
+    },
+  };
 }
 // reviewed (0.19.6): the earlier head of this pull request its review was of, when the card's head
 // only adds main to it (onlyMain); checked again here before anything is pushed.
@@ -383,12 +435,18 @@ export async function inMain(d: MergeDeps, repo: string, head: string): Promise<
 // step above main's, a merge of another branch, a hand-resolved conflict elsewhere) passes: that
 // head needs a review of its own, as before. Its checks are judged on H itself, as for any head,
 // and main must still be an ancestor of H.
+// A head already in main (it landed but never installed, so its card is shown again, Cain 0.20.2) is
+// judged the same way against the main it landed on, as the link recorded it at that landing
+// (Landings), never against main now and never from history: commits that main had are main, and
+// everything else since R is checked by these rules. A head in main with no recorded landing (one that
+// landed before the record was kept) is refused by name: only a fresh review of it can card it again.
 // "yes": it only adds main and its bookkeeping. "no": it doesn't, why in plain words. "error": git
 // failed or answered in a shape it never should, so it can't be told (trying later may: the
 // commits weren't all here, say). Only "yes" counts.
 export type OnlyMain = { result: "yes" } | { result: "no"; why: string } | { result: "error"; why: string };
 export const WALK_MAX = 50;
 const NOT_MAIN = "it has a commit since the reviewed head that isn't a merge of main or its version step";
+export const NO_LANDING = "it is already in main, and the link kept no record of the main it landed on (it landed before Cain 0.20.2), so only a fresh review of this head can card it again";
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 // Every git call onlyMain makes: attributes from the empty tree and config pinned, whatever the copy says.
 export const PINNED_ENV: Record<string, string> = { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ATTR_NOSYSTEM: "1",
@@ -411,15 +469,15 @@ async function must(d: G, args: string[], what: string, codes = [0]): Promise<Gi
   return r;
 }
 
-export async function onlyMain(d: G, reviewed: string, head: string, main: string): Promise<OnlyMain> {
-  try { await judgeOnlyMain(d, reviewed, head, main); return { result: "yes" }; }
+export async function onlyMain(d: G, reviewed: string, head: string, main: string, landings?: Landings): Promise<OnlyMain> {
+  try { await judgeOnlyMain(d, reviewed, head, main, landings); return { result: "yes" }; }
   catch (e) {
     if (e instanceof Verdict) return e.kind === "no" ? { result: "no", why: e.message } : { result: "error", why: e.message };
     return { result: "error", why: `the link hit an error (${String(e).slice(0, 80)})` };
   }
 }
 
-async function judgeOnlyMain(d: G, reviewed: string, head: string, mainRef: string): Promise<void> {
+async function judgeOnlyMain(d: G, reviewed: string, head: string, mainRef: string, landings?: Landings): Promise<void> {
   const r = reviewed.toLowerCase(), h = head.toLowerCase();
   if (!SHA.test(r) || !SHA.test(h)) refuse("the reviewed head or this head isn't a full commit sha");
   // The copy: whole, with no attributes of its own.
@@ -431,12 +489,14 @@ async function judgeOnlyMain(d: G, reviewed: string, head: string, mainRef: stri
   if (existsSync(join(gitDir, "info", "attributes"))) broke("the link's copy has an attributes file of its own (info/attributes)");
   // main, read once: everything below is judged against this one commit.
   const mr = await must(d, ["rev-parse", "--verify", "--quiet", `${mainRef}^{commit}`], "read main", [0, 1]);
-  const m = mr.out.trim();
+  let m = mr.out.trim();
   if (mr.code !== 0 || !SHA.test(m)) broke("the link doesn't have main");
   for (const [c, what] of [[r, "the reviewed head"], [h, "this head"], [m, "main"]] as const)
     if ((await pinned(d, ["cat-file", "-e", `${c}^{commit}`])).code !== 0) broke(`the link doesn't have ${what}'s commit`);
   if (r === h) return;
   if (!(await isAncestor(d, r, h))) refuse("the reviewed head isn't in this head's history");
+  // Already in main (Cain 0.20.2): judged against the main the link recorded at its landing, and only that.
+  if (await isAncestor(d, h, m)) m = await landedOn(d, h, m, landings);
 
   // The walk: H's first-parent chain back to R, at most WALK_MAX commits.
   const w = await must(d, ["rev-list", "--first-parent", "--parents", `--max-count=${WALK_MAX + 1}`, h], "list this head's commits");
@@ -494,6 +554,22 @@ async function judgeOnlyMain(d: G, reviewed: string, head: string, mainRef: stri
   for (const [p, want] of book.want) if (final.get(p) !== `100644 blob ${want.oid}`) refuse(want.why);
 }
 
+// The main a head already in main landed on, as the link's landing record has it, checked against the
+// copy: a commit here, in main's history now, behind the head and not already holding it. No record
+// refuses by name (NO_LANDING); a record that can't be read, or doesn't fit, is an error.
+async function landedOn(d: G, h: string, m: string, landings?: Landings): Promise<string> {
+  let got: string | null | "unreadable";
+  try { got = landings ? landings.before(h) : null; } catch { got = "unreadable"; }
+  if (got === "unreadable") broke("the link's record of its landings can't be read");
+  if (got === null) refuse(NO_LANDING);
+  const b = String(got).toLowerCase();
+  if (!SHA.test(b)) broke("the link's record of its landings can't be read");
+  if ((await pinned(d, ["cat-file", "-e", `${b}^{commit}`])).code !== 0) broke("the link doesn't have the main this head landed on");
+  if (!(await isAncestor(d, b, m))) broke("the main the link recorded for this head's landing isn't in main's history");
+  if (b === h || (await isAncestor(d, h, b)) || !(await isAncestor(d, b, h)))
+    broke("the main the link recorded for this head's landing isn't the one it landed on");
+  return b;
+}
 async function isAncestor(d: G, a: string, b: string): Promise<boolean> {
   const r = await must(d, ["merge-base", "--is-ancestor", a, b], "tell which commit comes first", [0, 1]);
   return r.code === 0;
@@ -714,7 +790,7 @@ export async function onlyMainAt(d: MergeDeps, repo: string, reviewed: string, h
     `+${h}:refs/ship/card-head`, "+refs/heads/main:refs/ship/card-main"], { ssh: true, timeoutMs: 60_000 });
   if (r.code !== 0) return { result: "error", why: `the link couldn't fetch from GitHub (${first(r.err) || `git exit ${r.code}`})` };
   if ((await sha(d, "refs/ship/card-head")) !== h) return { result: "error", why: "GitHub sent something other than this head" };
-  return onlyMain(d, reviewed, h, "refs/ship/card-main");
+  return onlyMain(d, reviewed, h, "refs/ship/card-main", d.landings);
 }
 
 // The first check, in order, that keeps it from landing.
@@ -754,16 +830,20 @@ export async function land(d: MergeDeps, l: Landing): Promise<Landed> {
     return no("main moved on since its branch was made: the branch needs main merged in, then a new Ship card");
   // A review of an earlier head (0.19.6): judged here from the refs this landing fetched itself, never
   // the card's reading, against the one main sha it read, and the push then goes only from that main.
+  if (!d.landings) return no("the link has no landing record to keep, so it lands nothing");
+  const main = await sha(d, "refs/ship/main");
+  if (!SHA.test(main)) return no("the link couldn't read the main it fetched", true);
   let lease: string[] = [];
   if (l.reviewed && l.reviewed.toLowerCase() !== l.head) {
-    const main = await sha(d, "refs/ship/main");
-    if (!SHA.test(main)) return no("the link couldn't read the main it fetched", true);
     const only = await onlyMain(d, l.reviewed, l.head, main);
     if (only.result === "no") return no(`its review was of an earlier head, and that review can't stand for this one (${only.why}): it needs a review of its own`);
     if (only.result !== "yes") return no(`its review was of an earlier head, and whether this head only adds main to it can't be told yet (${"why" in only ? only.why : "no answer"})`, true);
     lease = [`--force-with-lease=refs/heads/main:${main}`];   // still a fast-forward (main is an ancestor of the head): only from the main judged
   }
   if (d.stopped()) return { ok: false, why: "everything is stopped", again: false, stopped: true };
+  // The main it lands on, kept before main is changed (Cain 0.20.2): its card shown again is judged against it.
+  try { d.landings.keep(l.head, main); }
+  catch (e) { return no(`the link couldn't keep its record of this landing (${String(e).slice(0, 80)}), so it didn't land it`, true); }
   const push = await d.git(["push", "--porcelain", "--no-verify", ...lease, where(d, l.repo), `${l.head}:refs/heads/main`], { ssh: true, timeoutMs: 90_000 });
   if (push.code === 0) return { ok: true, already: false };
   // Did it land anyway (the answer was lost)? main says.

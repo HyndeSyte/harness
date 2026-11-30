@@ -1,4 +1,4 @@
-// The store price and stock reader's pure parts (Cain 0.20.1, fixed in 0.20.2): the address, the allowed stores, the
+// The store price and stock reader's pure parts (Cain 0.20.1, fixed in 0.20.3): the address, the allowed stores, the
 // strict facts read from a Shopify store's own catalog JSON, the comparison step that decides what is
 // shown, and the one output row. No network and no files here: read.ts does those.
 //
@@ -218,7 +218,7 @@ export function sizeToken(v: unknown): string | null {
   const tok = t in SIZE_WORDS ? SIZE_WORDS[t] : /^\d{1,2}(\.5)?$/.test(t) ? String(Number(t)) : /^\d{2}\s?x\s?\d{2}$/.test(t) ? t.replace(/\s/g, "") : null;
   return tok !== null && SIZES.has(tok) ? tok : null;
 }
-// Waist and inseam as two options (Cain 0.20.2): a store may list them apart ("Waist" 32, "Inseam" 32). They
+// Waist and inseam as two options (Cain 0.20.3): a store may list them apart ("Waist" 32, "Inseam" 32). They
 // are joined into the one WxL token when the catalog's option names say which is which (a closed list of
 // names, matched and never shown), or, with no names, when the two whole numbers can be told apart by range
 // (waist 24 to 50, inseam 26 to 38). Two numbers that could be either way round and differ give no size.
@@ -262,7 +262,7 @@ type RawProduct = { id: unknown; handle: unknown; variants: unknown; options?: u
 type Money = (v: unknown) => string | null | undefined;
 type Parser = { money: Money; find: (body: unknown, handle: string) => { found: RawProduct | null; shape: boolean }; currency: (variant: any) => string | null };
 
-// The currency a store's cart.js states (Cain 0.20.2): its top-level "currency", from the closed list, and
+// The currency a store's cart.js states (Cain 0.20.3): its top-level "currency", from the closed list, and
 // nothing else of the cart is looked at. Anything else is not stated.
 export function cartCurrency(body: unknown): string | null {
   const b = body as any;
@@ -304,7 +304,7 @@ export function findProduct(body: unknown, endpoint: Endpoint, handle: string): 
 }
 
 // The facts for every variant of the product read, or the reason the whole read is refused.
-// storeCurrency (Cain 0.20.2): the currency the same store stated for the same visitor in its own cart.js, read
+// storeCurrency (Cain 0.20.3): the currency the same store stated for the same visitor in its own cart.js, read
 // in the same call. It applies only to product.js, whose prices are in that visitor's currency and which
 // states none of its own; a variant that states its own currency keeps it. Never guessed from the domain.
 export function factsFrom(p: RawProduct, endpoint: Endpoint, host: string, readAt: Date, storeCurrency: string | null = null): { ok: true; facts: Facts[] } | Refusal {

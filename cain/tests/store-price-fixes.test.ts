@@ -1,4 +1,4 @@
-// The store reader's fixes in Cain 0.20.2: what it sends (it was turned away at the first request), the
+// The store reader's fixes in Cain 0.20.3: what it sends (it was turned away at the first request), the
 // currency read from the store's own cart.js for product.js prices, and waist and inseam listed as two options.
 // Recorded fixtures of made-up stores only (tests/store-fixtures); no request reaches any real host.
 import { describe, expect, test } from "bun:test";

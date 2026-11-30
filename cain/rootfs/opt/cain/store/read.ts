@@ -19,9 +19,9 @@ import {
   type Endpoint, type Expected, type Facts, type Shown,
 } from "./core.ts";
 
-export const VERSION = "0.20.2";
+export const VERSION = "0.20.3";
 
-// What every request sends (Cain 0.20.2). The first version's "accept: application/json" with a user agent of its
+// What every request sends (Cain 0.20.3). The first version's "accept: application/json" with a user agent of its
 // own invented form was turned away (HTTP 429) by Shopify's edge at the first request. This is still honest:
 // the user agent names the reader in the "compatible" form well-behaved crawlers use, with where it comes from,
 // and never claims to be a browser. The accept header is the one Shopify's own storefront scripts send for its
@@ -137,7 +137,7 @@ export type ReadOutcome =
 // The fixed reasons a store's refusal or failure is reported with (round 2): never a guess, never filled in.
 export const NOT_READ = {
   refused: "not read: refused",
-  // The store turned the read away (Cain 0.20.2): said as the store's refusal, not as a limit of the reader's.
+  // The store turned the read away (Cain 0.20.3): said as the store's refusal, not as a limit of the reader's.
   rateLimited: "not read: the store refused the read (rate limited)",
   challenge: "not read: challenge",
   notFound: "not read: not found",
@@ -264,7 +264,7 @@ export async function readStore(address: string, o: { variant?: string | null; p
       if (!facts.ok) return { kind: "refused", expected: e, why: facts.why, requests };
       hs.strikes = 0; hs.held_until = null; hs.endpoint = step.ep;
       save();
-      // product.js states no currency (Cain 0.20.2). The same store's cart.js states the currency its prices are
+      // product.js states no currency (Cain 0.20.3). The same store's cart.js states the currency its prices are
       // in for this visitor: one more request to the same host, inside the same caps and checks. Nothing of the
       // cart but its currency is read. If it can't be read, the prices stay unshown, with the reason.
       let currencyFrom: "cart.js" | null = null, currencyWhy: string | null = null;
