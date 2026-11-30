@@ -14,7 +14,7 @@ up; and duplicate or conflicting schema step numbers are refused. All names and 
 """
 import json
 import pathlib
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -27,7 +27,7 @@ from test_plain_commands import (FAMILY_PATH, GMAIL, TZ, Morning, at, ask, chang
 from test_handover_round4 import DENTIST
 from test_handover_round5 import (DROP_SWIM, HAIRCUT, MOVE_HAIRCUT, SWIM_PATH, haircut_at, seed_haircut,
                                   swim_at, swim_ics)
-from test_handover_round6 import card_for, last_pid
+from test_handover_round6 import card_for
 from test_handover_round9 import _gmail_takes_any_if_match
 from test_handover_round10 import _weak_etags, conform, seen_both, start, told
 from fake_caldav import no_network  # noqa: F401  (autouse)
@@ -295,34 +295,6 @@ def test_etags_compare_weakly_for_reads():
 
 @pytest.mark.card_only
 @pytest.mark.install_gate
-def test_a_calendar_that_ignores_versions_is_told_once_passes_back_held_requests_and_opens_unprotected(
-        m, monkeypatch):
-    seed_haircut(m)
-    run = start(m)
-    out = m.tells("add the dentist at 3 today", ask(DENTIST))
-    assert out["status"] != "refused"
-    held = last_pid(m)
-    assert m.ledger.get_meta(f"{calendar_change.HELD}{held}")
-    seen_both(m, "gmail")
-    _gmail_takes_any_if_match(m, monkeypatch)
-    assert conform(m, run, "gmail")["result"] == "ignored"
-    msg = told(m, "Harness can't change Gmail safely.")
-    assert len(msg) == 1 and "by hand in the calendar app" in msg[0]
-    assert "ready to copy" in msg[0] and "Gmail | Add | “Dentist”" in msg[0] and "15:00 to 16:00" in msg[0]
-    assert "Open without protection" in m.labels()
-    assert m.ledger.get_meta(f"{calendar_change.HELD}{held}")             # still held, so it can come back
-    conform(m, run, "gmail")
-    assert len(told(m, "Harness can't change Gmail safely.")) == 1        # told once
-    # Held later: passed back at once, ready to copy.
-    m.tells("haircut moved to 10:30 today", ask(MOVE_HAIRCUT))
-    assert told(m, "Waiting for Gmail") and "Gmail | Move | “Haircut”" in told(m, "Waiting for Gmail")[-1]
-    m.tap("Open without protection")
-    assert "gmail" not in calendar_change.closed_providers(m.ledger)
-    assert "open without protection" in m.seen()[-1] or any("open without protection" in t for t in m.seen())
-
-
-@pytest.mark.card_only
-@pytest.mark.install_gate
 def test_writes_on_a_calendar_opened_without_protection_go_unguarded_and_every_receipt_says_so(m, monkeypatch):
     seed_haircut(m)
     run = start(m)
@@ -470,18 +442,6 @@ def test_a_ledger_that_did_another_step_under_this_number_waits(ledger):
 
 
 # -- 8. what Cain is told, and the docs ------------------------------------------------------------------------
-
-def test_cains_rules_keeper_and_docs_name_this_rounds_behaviour():
-    rules = (ROOT / "cain" / "rootfs" / "opt" / "cain" / "CLAUDE.md").read_text()
-    keeper = (ROOT / "cain" / "rootfs" / "opt" / "cain" / "keeper.sh").read_text()
-    docs = (ROOT / "harness" / "DOCS.md").read_text()
-    for text in (rules, docs):
-        for words in ("Run check", "Open without protection", "Unprotected", "ready to copy"):
-            assert words in text, words
-    assert "posts him a card" in keeper and "migrate-override" in keeper
-    log = harness_changelog_section("0.24.4")
-    assert "rehears" in log
-
 
 def harness_changelog_section(version):
     """The Harness CHANGELOG section headed "## <version>", through the line before the next heading."""

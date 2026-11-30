@@ -19,11 +19,10 @@ from harness.ledger import Ledger
 from test_discord_keeper import OWNER  # noqa: F401
 from test_plain_commands import (FAMILY_PATH, GMAIL, TZ, Morning, at, ask, change,  # noqa: F401
                                  nothing_he_shouldnt_see, plain_prompt)  # noqa: F401  (autouse)
-from test_handover_round4 import DENTIST, dentists
-from test_handover_round5 import (DROP_SWIM, HAIRCUT, MOVE_HAIRCUT, SWIM_PATH, haircut_at, seed_haircut, settle,
-                                  swim_ics)
+from test_handover_round4 import dentists
+from test_handover_round5 import (DROP_SWIM, HAIRCUT, MOVE_HAIRCUT, SWIM_PATH, haircut_at, seed_haircut, swim_ics)
 from test_handover_round6 import (MOVE_POOL, MOVE_YOGA, POOL_PATH, card_for, correct_haircut, last_pid,
-                                  pool_ics, seed_yoga, smoke_step, state, step_card, yoga_at)
+                                  pool_ics, seed_yoga, state, step_card, yoga_at)
 from test_handover_round7 import (_declined_add_lands, _gmail_refuses_every_fence, _icloud_refuses_every_fence,
                                   fresh_cards, not_applied)
 from fake_caldav import no_network  # noqa: F401  (autouse)
@@ -173,74 +172,6 @@ def _gate_seen(m):
 
 @pytest.mark.card_only
 @pytest.mark.install_gate
-def test_a_request_during_the_gate_is_held_with_no_approve_then_offered_again_once_its_calendar_opens(m):
-    seed_haircut(m)
-    seed_yoga(m)
-    assert calendar_change.closed_providers(m.ledger) == ["gmail", "family"]
-    m.tells("add the dentist at 3 today", ask(DENTIST))
-    card = last_card(m)
-    assert card["text"].startswith("**Waiting for the check after installing on Gmail.**")
-    assert "Approve" not in labels_of(card) and not dentists(m)
-    held = last_pid(m)
-    assert not m.ledger.db.execute("SELECT 1 FROM approvals WHERE proposal_id=?", (held,)).fetchone()
-    m.clock.t += calendar_change.timedelta(hours=30)   # a held card doesn't run out
-    m.c.tick()
-    assert m.ledger.db.execute("SELECT state FROM proposals WHERE id=?", (held,)).fetchone()[0] == "proposed"
-    m.clock.t -= calendar_change.timedelta(hours=30)
-    # The smoke run: on Gmail a fenced move of an event that was there, then a move of one day of a series,
-    # each a step of the run (ninth round), then the conformance item.
-    run = m.send(Handover(kind="fastpath", state="smoke-start"))["run"]
-    assert run
-    step_card(m, run, "gmail-move", "haircut moved to 10:30 today", ask(MOVE_HAIRCUT))
-    m.tap("Approve")
-    assert _gate_seen(m)["gmail"].get("fenced") and not _gate_seen(m)["gmail"].get("series")
-    assert "gmail" in calendar_change.closed_providers(m.ledger)
-    step_card(m, run, "gmail-series", "yoga at 6:30 today", ask(MOVE_YOGA))
-    m.tap("Approve")
-    assert yoga_at(m) == "18:30"
-    assert "gmail" in calendar_change.closed_providers(m.ledger)              # the conformance item still to come
-    smoke_step(m, run, "conformance-gmail")
-    assert calendar_change.closed_providers(m.ledger) == ["family"]          # Gmail open, Family still held
-    m.c.tick()
-    again = last_card(m)
-    assert "for the check after installing, which is done on Gmail" in again["text"]
-    assert "Approve" in labels_of(again)
-    assert m.ledger.db.execute("SELECT state FROM proposals WHERE id=?", (held,)).fetchone()[0] == "superseded"
-    m.tap("Approve")
-    m.cc.join_abandoned()                              # the run's first add: its answer let go, read back
-    settle(m)
-    assert m.seen()[-1].startswith("Done.") and "Dentist" in m.seen()[-1]
-    assert "Smoke test" not in m.seen()[-1]          # his own request, never the live run's (ninth round)
-    # Once the run is over: a Gmail card is a normal card, a Family one is held.
-    m.clock.t += calendar_change.timedelta(hours=25)
-    m.c.tick()
-    card_for(m, "add the vet at 6 today", ask(change("gmail", "add", "Vet", dates="", start=at(18, day=12).isoformat(),
-                                                     end=at(19, day=12).isoformat())))
-    assert "Approve" in labels_of(last_card(m))
-    m.icloud.seed(SWIM_PATH, swim_ics("20261112T210000Z", "20261112T220000Z"))
-    m.tells("no swim today", ask(change("family", "remove", "Swim", dates="2026-11-12")))
-    family = last_card(m)
-    assert family["text"].startswith("**Waiting for the check after installing on Family.**")
-    assert "Approve" not in labels_of(family)
-
-
-@pytest.mark.card_only
-@pytest.mark.install_gate
-def test_a_card_from_before_the_install_tapped_during_the_gate_is_held_not_applied(m):
-    seed_haircut(m)
-    with m.ledger.tx() as db:                          # as if no gate yet: the card is offered normally
-        db.execute("DELETE FROM meta WHERE key=?", (calendar_change.CARD_GATE,))
-    pid = card_for(m, "haircut moved to 10:30 today", ask(MOVE_HAIRCUT))
-    migrate.install(m.ledger, m.cc, build="a-newer-build")
-    m.tap("Approve")
-    assert haircut_at(m) == "10:00" and state(m, pid) is None
-    card = last_card(m)
-    assert card["text"].startswith("**Waiting for the check after installing on Gmail.**")
-    assert "Approve" not in labels_of(card)
-
-
-@pytest.mark.card_only
-@pytest.mark.install_gate
 def test_a_refused_safety_check_during_the_run_keeps_that_calendar_held_and_says_so_with_the_override(m):
     m.icloud.seed(SWIM_PATH, swim_ics("20261111T210000Z", "20261111T220000Z"))
     _icloud_refuses_every_fence(m)
@@ -265,42 +196,7 @@ def test_a_refused_safety_check_during_the_run_keeps_that_calendar_held_and_says
     assert not calendar_change.fast_path_on(m.ledger)                  # the override opens cards, nothing more
 
 
-@pytest.mark.card_only
-@pytest.mark.install_gate
-def test_keeper_gate_open_opens_one_calendar_and_its_held_change_comes_back(m):
-    m.icloud.seed(SWIM_PATH, swim_ics("20261111T210000Z", "20261111T220000Z"))
-    m.tells("no swim today", ask(DROP_SWIM))
-    held = last_pid(m)
-    assert "Approve" not in labels_of(last_card(m))
-    refused = m.send(Handover(kind="fastpath", state="gate-open"))
-    assert refused["status"] == "refused" and calendar_change.closed_providers(m.ledger) == ["gmail", "family"]
-    out = m.send(Handover(kind="fastpath", state="gate-open", calendar="family"))
-    assert out["status"] == "ok" and "1 waiting change came back on a fresh card" in out["said"]
-    assert calendar_change.closed_providers(m.ledger) == ["gmail"]
-    assert calendar_change.card_gate(m.ledger)["override"]["family"]["by"] == "cain"
-    again = last_card(m)
-    assert "Approve" in labels_of(again) and last_pid(m) != held
-    m.tap("Approve")
-    assert SWIM_PATH not in m.icloud.events
-    out = m.send(Handover(kind="fastpath", state="gate-open", calendar="family"))
-    assert "aren't waiting for the check" in out["said"]
-
-
 # -- 4. the install step is keyed to a build ------------------------------------------------------------------
-
-def test_an_install_runs_again_for_another_build_of_the_same_version(m):
-    kept = json.loads(m.ledger.get_meta(calendar_change.INSTALLED))
-    assert kept["version"] == calendar_change.app_version() and kept["build"] == calendar_change.app_build()
-    assert migrate.install(m.ledger, m.cc) == {}
-    with m.ledger.tx() as db:                          # the same version, shipped from another build
-        m.ledger.set_meta(calendar_change.INSTALLED, json.dumps({**kept, "build": "an-earlier-build"}), db)
-    out = migrate.install(m.ledger, m.cc)
-    assert out["from"] == out["version"] == calendar_change.app_version()
-    assert out["from_build"] == "an-earlier-build" and out["build"] == calendar_change.app_build()
-    gate = calendar_change.card_gate(m.ledger)
-    assert gate["build"] == calendar_change.app_build() and gate["verified"] == {}
-    assert migrate.install(m.ledger, m.cc) == {}       # once per build
-
 
 @pytest.mark.card_only
 def test_a_smoke_run_from_another_build_is_refused(m):
@@ -402,15 +298,15 @@ def _old_ledger(path, clock):
     led.db.close()
 
 
-@pytest.mark.install_gate
 def test_the_migration_dry_run_works_on_a_copy_and_never_touches_the_ledger(tmp_path, clock):
     path = tmp_path / "live.sqlite"
     _old_ledger(path, clock)
     got = migrate.dry_run(str(path))
     assert got["ok"] is True and got["schema"] == migrate.HANDOVER
-    assert got["fast_path_on"] is False and got["gate_set"] is True and got["gate_closed"] == ["gmail", "family"]
+    # 0.25.0: the install leaves the no-card paths as they were and sets no gate.
+    assert got["fast_path_on"] is True and got["gate_set"] is False and got["gate_closed"] == []
     assert got["open_turn_on_cards"] == 0 and got["rows_touched"] > 0
-    assert got["install"]["fast_path_off"] is True and got["install"]["cards_retired"] == 1
+    assert got["install"]["fast_path_off"] is False and got["install"]["cards_retired"] == 1
     led = Ledger(str(path), clock=clock)             # the file itself, as it was
     assert calendar_change.fast_path(led).get("on") is True
     assert json.loads(led.get_meta(calendar_change.INSTALLED))["version"] == "0.23.0"
@@ -426,19 +322,9 @@ def test_keeper_migrate_check_runs_the_dry_run_on_the_path_it_names(m, tmp_path,
     _old_ledger(path, clock)
     out = m.send(Handover(kind="fastpath", state="migrate-check", path=str(path)))
     assert out["status"] == "ok" and "the ledger itself wasn't touched" in out["said"]
-    assert out["result"]["open_turn_on_cards"] == 0 and out["result"]["fast_path_on"] is False
+    assert out["result"]["open_turn_on_cards"] == 0 and out["result"]["fast_path_on"] is True
     live = m.send(Handover(kind="fastpath", state="migrate-check"))          # the live ledger, copied
     assert live["status"] == "ok" and live["result"]["copy_of"] == m.ledger.path
 
 
 # -- 7. the docs say it -----------------------------------------------------------------------------------------------
-
-def test_the_docs_and_cains_rules_name_the_eighth_round():
-    from pathlib import Path
-    root = Path(__file__).resolve().parents[1]
-    docs = (root / "harness" / "DOCS.md").read_text()
-    rules = (root / "cain" / "rootfs" / "opt" / "cain" / "CLAUDE.md").read_text()
-    for words in ("Open cards without the check", "keeper.sh fastpath gate-open", "keeper.sh fastpath migrate-check",
-                  "Try again", "Start again from now"):
-        assert words in docs, words
-        assert words in rules, words

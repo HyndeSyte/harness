@@ -23,7 +23,6 @@ from harness.handover import Handover
 from test_discord_keeper import OWNER  # noqa: F401
 from test_plain_commands import (FAMILY_PATH, GMAIL, TZ, Morning, at, ask, change,  # noqa: F401
                                  nothing_he_shouldnt_see, plain_prompt)  # noqa: F401  (autouse)
-from test_handover_round4 import DENTIST, dentists
 from test_handover_round5 import MOVE_HAIRCUT, haircut_at, seed_haircut, settle
 from test_handover_round6 import card_for, last_pid, script_of, state, step_card
 from test_handover_round7 import _gmail_refuses_every_fence
@@ -148,26 +147,6 @@ def test_python_m_harness_migrate_takes_a_candidate(tmp_path, ledger):
 
 @pytest.mark.card_only
 @pytest.mark.install_gate
-def test_a_handover_naming_the_run_that_cites_a_real_request_is_held_with_his_title_never_the_runs(m):
-    run = start(m)
-    m.send(Handover(kind="fastpath", state="smoke-step", run=run, step="gmail-add", script=script_of(PIANO)))
-    out = m.tells("add the dentist at 3 today", ask(DENTIST), smoke_run=run)
-    assert out["status"] != "refused"
-    pid = last_pid(m)
-    job = m.ledger.db.execute("SELECT job_id FROM proposals WHERE id=?", (pid,)).fetchone()[0]
-    assert m.cc.owned_run(job) == ""                              # never tagged as the run's
-    assert m.ledger.get_meta(f"{calendar_change.HELD}{pid}")       # held like any other request
-    assert "Start step 1" in m.labels()                          # the offered step is still his to start
-    m.send(Handover(kind="fastpath", state="gate-open", calendar="gmail"))
-    m.tap("Approve")
-    m.c.tick()
-    got = dentists(m)
-    assert len(got) == 1 and got[0]["summary"] == "Dentist" and "extendedProperties" not in got[0]
-    assert not m.cc.created_by(run)
-
-
-@pytest.mark.card_only
-@pytest.mark.install_gate
 def test_the_start_step_card_shows_the_script_and_a_bad_script_is_refused(m):
     run = start(m)
     bad = m.send(Handover(kind="fastpath", state="smoke-step", run=run, step="gmail-add",
@@ -238,28 +217,6 @@ def test_gmails_409_for_a_stale_write_counts_as_its_stale_answer(m, monkeypatch)
     _gmail_stale(m, monkeypatch, on="drop", answer=caldav.Outcome("exists", 409))
     out = conform(m, run, "gmail")
     assert out["result"] == "enforced" and "gmail" not in calendar_change.closed_providers(m.ledger)
-
-
-@pytest.mark.card_only
-@pytest.mark.install_gate
-def test_a_stale_removal_taken_keeps_removals_held_even_after_an_override(m, monkeypatch):
-    run = start(m)
-    seen_both(m, "gmail")
-    _gmail_stale(m, monkeypatch, on="drop", answer=None, apply=True)
-    out = conform(m, run, "gmail")
-    assert out["result"] == "partial" and out["kinds"] == {"edit": "enforced", "remove": "ignored",
-                                                           "instance": "enforced"}
-    assert "gmail" in calendar_change.closed_providers(m.ledger)
-    msg = told(m, "Gmail doesn't protect removals against edits made at the same time.")
-    assert len(msg) == 1 and "removals on Gmail stay waiting even then" in msg[0]
-    m.tap("Open cards without the check")
-    assert "gmail" not in calendar_change.closed_providers(m.ledger)
-    assert "Removals on Gmail still wait" in m.seen()[-1]
-    seed_haircut(m)
-    m.tells("no haircut today", ask(change("gmail", "remove", "Haircut")))
-    assert m.ledger.get_meta(f"{calendar_change.HELD}{last_pid(m)}")      # a removal there is still held
-    card_for(m, "haircut moved to 10:30 today", ask(MOVE_HAIRCUT))         # a move goes to a card
-    assert not m.ledger.get_meta(f"{calendar_change.HELD}{last_pid(m)}")
 
 
 @pytest.mark.card_only
@@ -375,52 +332,6 @@ def test_an_event_not_found_by_its_id_is_found_by_its_exact_nonce_never_by_tag_a
 
 # -- 6. held requests are told at hold time ----------------------------------------------------------------------
 
-@pytest.mark.card_only
-@pytest.mark.install_gate
-def test_held_requests_get_one_message_per_calendar_saying_why_and_what_unblocks(m):
-    m.tells("add the dentist at 3 today", ask(DENTIST))
-    m.tells("add the vet at 6 today", ask(change("gmail", "add", "Vet", dates="", start=at(18).isoformat(),
-                                                 end=at(19).isoformat())))
-    msg = told(m, "Calendar changes on Gmail are held for now.")
-    assert len(msg) == 1
-    assert "the check after installing hasn't finished there yet" in msg[0]
-    assert "What lets them through: Cain finishing the check after installing for Gmail" in msg[0]
-    m.tells("add piano at 1 today to family", ask(change("family", "add", "Piano", dates="",
-                                                         start=at(13).isoformat(), end=at(14).isoformat())))
-    assert len(told(m, "Calendar changes on Family are held for now.")) == 1
-
-
-@pytest.mark.card_only
-@pytest.mark.install_gate
-def test_a_daily_reminder_counts_what_is_still_held_and_a_held_requests_day_gets_one(m):
-    m.tells("add the vet tomorrow at 6", ask(change("gmail", "add", "Vet", dates="", start=at(18, day=12).isoformat(),
-                                                    end=at(19, day=12).isoformat())))
-    m.c.tick()
-    assert not told(m, "1 calendar request still held")              # not again the day it was told
-    m.clock.t += calendar_change.timedelta(days=1)
-    m.c.tick()
-    got = told(m, "1 calendar request still held")
-    assert len(got) == 1 and "1 for Gmail" in got[0] and "Held, and for today:" in got[0]
-    assert "add the vet tomorrow at 6" in got[0] and "dropped with a receipt" in got[0]
-    m.c.tick()
-    assert len(told(m, "1 calendar request still held")) == 1        # once a day
-
-
-@pytest.mark.card_only
-@pytest.mark.install_gate
-def test_a_held_move_of_a_past_event_is_offered_again_not_dropped(m):
-    seed_haircut(m)
-    m.tells("haircut moved to 10:30 today", ask(MOVE_HAIRCUT))
-    held = last_pid(m)
-    m.clock.t += calendar_change.timedelta(days=2)
-    m.send(Handover(kind="fastpath", state="gate-open", calendar="gmail"))
-    m.c.outbox.flush()
-    assert not [t for t in m.seen() if t.startswith("Dropped.")]
-    assert m.ledger.db.execute("SELECT state FROM proposals WHERE id=?", (held,)).fetchone()[0] == "superseded"
-    assert not m.ledger.db.execute("SELECT 1 FROM events WHERE kind='calendar_change_held_dropped'").fetchone()
-    assert last_pid(m) != held                                       # a fresh card was made for it
-
-
 # -- 7. an overridden calendar, and a calendar that stops enforcing ---------------------------------------------
 
 @pytest.mark.card_only
@@ -489,16 +400,3 @@ def test_ci_builds_the_image_and_compares_its_build_id_with_the_trees():
 
 
 # -- 9. the docs say it ------------------------------------------------------------------------------------------
-
-def test_the_docs_and_cains_rules_name_the_tenth_round():
-    docs = (ROOT / "harness" / "DOCS.md").read_text()
-    rules = (ROOT / "cain" / "rootfs" / "opt" / "cain" / "CLAUDE.md").read_text()
-    keeper = (ROOT / "cain" / "rootfs" / "opt" / "cain" / "keeper.sh").read_text()
-    for words in ("Start step", "--candidate", "migrate-override", "harness-before-", "held for now",
-                  "Test again", "a removal and an edit of one day of a series"):
-        assert words in docs, words
-    for words in ("Start step", "--candidate", "migrate-override", "held for now", "Test again"):
-        assert words in rules, words
-    for words in ("fastpath smoke-step <run id> <step> <gmail|family> <add|move|remove> <YYYY-MM-DD> <title>",
-                  "migrate-check [path] [--candidate <path>]", "fastpath migrate-override"):
-        assert words in keeper, words

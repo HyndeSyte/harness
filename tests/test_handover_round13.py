@@ -30,7 +30,6 @@ from harness.handover import Handover
 from harness.ledger import Ledger
 from test_discord_keeper import OWNER  # noqa: F401
 from test_plain_commands import (TZ, Morning, ask, nothing_he_shouldnt_see, plain_prompt)  # noqa: F401  (autouse)
-from test_handover_round4 import DENTIST
 from test_handover_round5 import HAIRCUT, MOVE_HAIRCUT, haircut_at, seed_haircut
 from test_handover_round6 import card_for
 from test_handover_round9 import _gmail_takes_any_if_match
@@ -341,47 +340,6 @@ def test_the_outbox_poster_and_the_run_check_notice_write_only_on_the_holding_th
 
 
 # -- 5. a staged restore fences writes and asks for a restart ------------------------------------------------------
-
-@pytest.mark.migrate_gate
-@pytest.mark.card_only
-@pytest.mark.install_gate
-def test_a_staged_restore_fences_writes_asks_for_a_restart_and_the_held_requests_come_back(m, clock):
-    migrate.run_live(m.ledger, m.cc, OWNER, version="0.24.0", build="bfence")     # a backup at schema 2
-    clock.advance(minutes=5)
-    seed_haircut(m)
-    out = m.tells("haircut moved to 10:30 today", ask(MOVE_HAIRCUT))              # held: the gate is closed
-    assert m.ledger.db.execute("SELECT COUNT(*) FROM meta WHERE key LIKE ?",
-                               (calendar_change.HELD + "%",)).fetchone()[0] == 1, out
-    m.send(Handover(kind="fastpath", state="migrate-restore", restore="2 bfence"))
-    m.c.outbox.flush()
-    try:
-        m.tap("Put them back")
-        assert migrate.restore_staged(m.ledger.path) and m.ledger.fenced          # fourteenth round: a mode flag
-        m.c.tick()
-        m.c.outbox.flush()
-        card = [t for t in m.seen() if t.startswith("Restart Harness now")]
-        assert len(card) == 1
-        assert "taken 5 minutes ago" in card[0] and "1 held request " in card[0]
-        for words in ("buttons not tapped yet", "still being confirmed", "you could still undo"):
-            assert words in card[0], words
-        said = m.tells("add the dentist at 3 today", ask(DENTIST))
-        assert said["status"] == "refused" and said["said"] == m.c.FENCED
-        assert m.c.status_box["migration"]["restore_staged"] is True
-        assert m.c.handovers.health()["migration"]["restore_staged"] is True
-    finally:
-        m.ledger.unfence()
-    m.ledger.close()
-    got = migrate.apply_staged_restore(m.ledger.path)                               # the restart
-    assert got["ok"]
-    led = Ledger(m.ledger.path, clock=clock)
-    assert not led.db.execute("SELECT 1 FROM meta WHERE key LIKE ?", (calendar_change.HELD + "%",)).fetchone()
-    back = migrate.after_restore(led, OWNER, TZ)
-    assert back["held"] >= 1
-    text = led.db.execute("SELECT text FROM outbox ORDER BY id DESC LIMIT 1").fetchone()[0]
-    assert "ready to copy" in text and "Haircut" in text
-    assert migrate.after_restore(led, OWNER, TZ) == {}                              # once
-    led.db.close()
-
 
 # -- 6. no start that can't recover --------------------------------------------------------------------------------
 

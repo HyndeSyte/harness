@@ -15,15 +15,15 @@ import shutil
 
 import pytest
 
-from harness import buildid, caldav, calendar_change, migrate
+from harness import buildid, calendar_change, migrate
 from harness.calendar_change import _print, _print_same
 from harness.handover import Handover
 from test_discord_keeper import OWNER  # noqa: F401
 from test_plain_commands import (FAMILY_PATH, GMAIL, TZ, Morning, at, ask, change,  # noqa: F401
                                  nothing_he_shouldnt_see, plain_prompt)  # noqa: F401  (autouse)
 from test_handover_round4 import DENTIST, dentists
-from test_handover_round5 import HAIRCUT, MOVE_HAIRCUT, haircut_at, seed_haircut, settle
-from test_handover_round6 import card_for, last_pid, smoke_step, state, step_card
+from test_handover_round5 import HAIRCUT, MOVE_HAIRCUT, haircut_at, seed_haircut
+from test_handover_round6 import card_for, last_pid, state
 from test_handover_round7 import _gmail_refuses_every_fence
 from fake_caldav import no_network  # noqa: F401  (autouse)
 
@@ -62,42 +62,6 @@ def live_gmail(m, title):
 
 
 # -- 1. the smoke run owns only its own items --------------------------------------------------------------------
-
-@pytest.mark.card_only
-@pytest.mark.install_gate
-def test_a_real_add_during_a_live_run_is_held_untagged_survives_the_cleanup_and_comes_back(m):
-    run = start(m)
-    m.tells("add the dentist at 3 today", ask(DENTIST))             # his own request, while the run is live
-    m.c.outbox.flush()
-    held = next(m.link.cards[c] for c in sorted(m.link.cards, reverse=True)
-                if m.link.cards[c]["text"].startswith("**Waiting for the check"))
-    assert held["text"].startswith("**Waiting for the check after installing on Gmail.**")
-    assert "Approve" not in labels_of(held)
-    # A step of the run: its add is tagged and let go at once, as the run's.
-    step_card(m, run, "gmail-add", "add piano at 1 today", ask(PIANO))
-    assert "Smoke test step 1" in approve_card(m)["text"] or "Piano" in approve_card(m)["text"]
-    m.tap("Approve")
-    m.cc.join_abandoned()
-    settle(m)
-    piano = live_gmail(m, "Smoke test: Piano")
-    assert piano and piano[0]["extendedProperties"]["private"]["harness_smoke"] == run
-    assert not dentists(m)                                          # still held
-    # The gate opens on Gmail: his request comes back on a fresh card, his title untouched.
-    m.send(Handover(kind="fastpath", state="gate-open", calendar="gmail"))
-    again = last_card(m)
-    assert "Approve" in labels_of(again) and "for the check after installing" in again["text"]
-    m.tap("Approve")
-    m.c.tick()
-    got = dentists(m)
-    assert len(got) == 1 and "extendedProperties" not in got[0]
-    assert not live_gmail(m, "Smoke test: Dentist")
-    # The leftover cleanup lists and takes off only what the run itself created, by id.
-    assert [x["title"] for x in m.cc.smoke_leftovers(run)] == ["Smoke test: Piano"]
-    m.cc.post_leftovers(run, "the test is over")
-    m.c.outbox.flush()
-    m.tap("Take them off")
-    assert not live_gmail(m, "Smoke test: Piano") and len(dentists(m)) == 1
-
 
 @pytest.mark.card_only
 @pytest.mark.install_gate
@@ -153,16 +117,6 @@ def test_a_step_offer_runs_out_after_thirty_minutes(m):
     m.tap("Start step 1")
     m.c.outbox.flush()
     assert not any("Approve" in labels_of(m.link.cards[c]) for c in sorted(m.link.cards)[cards:])
-
-
-def test_held_by_gate_holds_every_request_but_the_runs_own(m, monkeypatch):
-    monkeypatch.setattr(calendar_change, "closed_providers", lambda ledger: ["gmail"])
-    monkeypatch.setattr(m.cc, "live_run", lambda: {"id": "abc123"})
-    params = {"changes": [DENTIST]}
-    assert m.cc.held_by_gate(params, None, job_id="job-not-owned") == ["gmail"]
-    with m.ledger.tx() as db:
-        m.ledger.set_meta(calendar_change.SMOKE_OWN + "job-owned", json.dumps({"run": "abc123", "step": "x"}), db)
-    assert m.cc.held_by_gate(params, None, job_id="job-owned") == []
 
 
 # -- 2. the conformance item ---------------------------------------------------------------------------------
@@ -329,49 +283,6 @@ def test_the_print_is_one_shape_whichever_read_gave_it():
 
 # -- 5. held requests come back with how long they waited ---------------------------------------------------------
 
-@pytest.mark.card_only
-@pytest.mark.install_gate
-def test_a_held_request_comes_back_saying_how_long_it_waited_and_quoting_his_message(m):
-    m.tells("add the dentist at 3 today", ask(DENTIST))
-    m.clock.t += calendar_change.timedelta(hours=3)
-    m.send(Handover(kind="fastpath", state="gate-open", calendar="gmail"))
-    card = last_card(m)
-    assert "it waited 3 hours for the check after installing" in card["text"]
-    assert "add the dentist at 3 today" in card["text"] and "Approve" in labels_of(card)
-
-
-@pytest.mark.card_only
-@pytest.mark.install_gate
-def test_a_held_request_whose_day_has_passed_is_dropped_with_a_receipt(m):
-    m.tells("add the dentist at 3 today", ask(DENTIST))
-    held = last_pid(m)
-    m.clock.t += calendar_change.timedelta(days=2)
-    cards = len(m.link.cards)
-    m.send(Handover(kind="fastpath", state="gate-open", calendar="gmail"))
-    m.c.outbox.flush()
-    new = [m.link.cards[c] for c in sorted(m.link.cards)[cards:]]
-    assert len(new) == 1 and "Approve" not in labels_of(new[0])
-    said = m.seen()[-1]
-    assert said.startswith("Dropped.") and "its day has passed" in said and "waited 2 days" in said
-    assert m.ledger.db.execute("SELECT state FROM proposals WHERE id=?", (held,)).fetchone()[0] == "superseded"
-    assert not dentists(m)
-
-
-@pytest.mark.card_only
-@pytest.mark.install_gate
-def test_more_than_three_held_requests_come_back_after_one_summary(m):
-    for i, title in enumerate(("Dentist", "Vet", "Cat", "Piano")):
-        m.tells(f"add the {title.lower()} today", ask(change("gmail", "add", title, dates="",
-                                                             start=at(15 + i).isoformat(), end=at(16 + i).isoformat())))
-    cards = len(m.link.cards)
-    out = m.send(Handover(kind="fastpath", state="gate-open", calendar="gmail"))
-    assert "4 waiting changes came back" in out["said"]
-    m.c.outbox.flush()
-    new = [m.link.cards[c] for c in sorted(m.link.cards)[cards:]]
-    assert new[0]["text"].startswith("**4 changes waited for the check after installing**")
-    assert [("Approve" in labels_of(c)) for c in new[1:]] == [True] * 4
-
-
 # -- 6. the migration dry run is kept by build ---------------------------------------------------------------------
 
 def test_migrate_check_is_kept_in_the_live_ledger_by_build_and_the_install_logs_it(m, caplog):
@@ -421,14 +332,3 @@ def test_the_image_keeps_the_build_id_from_every_shipped_file():
 
 
 # -- 8. the docs say it ------------------------------------------------------------------------------------------------
-
-def test_the_docs_and_cains_rules_name_the_ninth_round():
-    docs = (ROOT / "harness" / "DOCS.md").read_text()
-    rules = (ROOT / "cain" / "rootfs" / "opt" / "cain" / "CLAUDE.md").read_text()
-    keeper = (ROOT / "cain" / "rootfs" / "opt" / "cain" / "keeper.sh").read_text()
-    for words in ("keeper.sh fastpath smoke-step", "--smoke", "conformance-gmail", "conformance-family",
-                  "a closed gate holds every request", "harness-migrate-check.json"):
-        assert words in docs, words
-        assert words in rules, words
-    for words in ("fastpath smoke-step <run id> <step>", "--smoke <run id>", "harness-migrate-check.json"):
-        assert words in keeper, words

@@ -10,7 +10,6 @@ the live re-read; and the card gate after an install. All names and ids invented
 """
 import json
 import logging
-import threading
 from datetime import timedelta
 
 import pytest
@@ -21,11 +20,11 @@ from harness.handover import Handover
 from test_discord_keeper import OWNER  # noqa: F401
 from test_plain_commands import (FAMILY_PATH, GMAIL, TZ, Morning, at, ask, change,  # noqa: F401
                                  nothing_he_shouldnt_see, plain_prompt)  # noqa: F401  (autouse)
-from test_handover_round2 import card_with, press
+from test_handover_round2 import card_with
 from test_handover_round4 import DENTIST, dentists, hang_first_insert
 from test_handover_round5 import (DROP_SWIM, HAIRCUT, MOVE_HAIRCUT, SWIM_PATH, haircut_at, seed_haircut, settle,
                                   swim_ics)
-from test_handover_round6 import (MOVE_POOL, MOVE_YOGA, POOL_PATH, SWIM, YOGA, _gmail_lapse, _lapse, _wait_for,
+from test_handover_round6 import (MOVE_POOL, MOVE_YOGA, POOL_PATH, YOGA, _gmail_lapse, _lapse, _wait_for,
                                   card_for, dones, last_pid, pool_ics, run_smoke, seed_yoga, state, yoga_at,
                                   yoga_id, step_card)
 from fake_caldav import no_network  # noqa: F401  (autouse)
@@ -556,34 +555,4 @@ def test_the_docs_give_the_manual_step_for_the_refused_item_on_each_calendar():
 # Eighth round: the gate holds cards per calendar instead of refusing them (test_handover_round8.py).
 
 
-def test_a_restart_on_the_same_version_keeps_the_gate_and_doesnt_install_again(m):
-    assert migrate.install(m.ledger, m.cc) == {}
-    gate = calendar_change.card_gate(m.ledger)
-    assert gate["version"] == calendar_change.app_version()
-
-
 # -- 9. the migration from a ledger with an open Turn on card or a live run ------------------------------------
-
-@pytest.mark.card_only
-def test_an_install_over_a_live_run_ends_it_and_sets_the_gate(m):
-    run = m.send(Handover(kind="fastpath", state="smoke-start"))["run"]
-    out = migrate.install(m.ledger, m.cc, "0.24.1")
-    assert out["run_closed"] is True and out["from"] == calendar_change.app_version()
-    kept = calendar_change.smoke_run(m.ledger)
-    assert kept["closed_why"] == "install"
-    gate = calendar_change.card_gate(m.ledger)
-    assert gate["version"] == "0.24.1" and gate["verified"] == {}
-    refused = m.send(Handover(kind="fastpath", state="on", run=run))
-    assert refused["status"] == "refused" and "an update was installed since" in refused["said"]
-
-
-@pytest.mark.card_only
-def test_an_install_turns_the_no_card_paths_off_and_takes_the_turn_off_card_with_them(m):
-    run = run_smoke(m)
-    m.send(Handover(kind="fastpath", state="on", run=run))
-    m.tap("Turn on")
-    assert calendar_change.fast_path_on(m.ledger)
-    out = migrate.run(m.ledger, m.cc, 1, version="0.24.1")
-    assert out["install"]["fast_path_off"] is True
-    assert not calendar_change.fast_path_on(m.ledger)
-    assert migrate.run(m.ledger, m.cc, 1, version="0.24.1") == {}          # once per version

@@ -714,7 +714,7 @@ def test_turn_off_sends_a_fast_path_write_in_flight_back_to_a_card(m, monkeypatc
     monkeypatch.setattr(m.cc, "auto_approve", then_off)
     m.tells("add the dentist at 3 today", ask(DENTIST))
     assert not dentists(m) and "Approve" in m.labels()
-    assert any("only once the check after installing has passed" in t for t in m.seen())
+    assert any("only while that's switched on" in t for t in m.seen())
 
 
 @pytest.mark.card_only

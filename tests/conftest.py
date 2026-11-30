@@ -242,6 +242,37 @@ def card_path_verified(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def legacy_gate(request, monkeypatch):
+    """0.25.0: an install sets no gate and nothing is held. Tests of the records a gate keeps (the conformance item,
+    Open without protection, the baselines real writes are compared with), marked install_gate, see the ledger as
+    an earlier version left it: a gate with its records, which holds nothing now."""
+    if not request.node.get_closest_marker("install_gate"):
+        return
+    import json
+    from harness import calendar_change, migrate
+    real = migrate.install
+
+    def install(ledger, cc, version=None, build=None, db=None):
+        out = real(ledger, cc, version, build, db=db)
+        if out and db is not None:
+            ledger.set_meta(calendar_change.CARD_GATE, json.dumps({
+                "version": out["version"], "build": out["build"], "at": ledger.now().isoformat(), "verified": {},
+                "seen": {}, "blocked": {}, "override": {}}), db)
+        return out
+    monkeypatch.setattr(migrate, "install", install)
+
+    def closed(ledger):
+        """The gate as 0.24.x read it, so the manual smoke run's records (conformance, Open without protection)
+        can still be reached and tested; 0.25.0's own closed_providers is always empty."""
+        gate = calendar_change.card_gate(ledger)
+        if not gate:
+            return []
+        verified, override = gate.get("verified") or {}, gate.get("override") or {}
+        return [p for p in calendar_change.SMOKE_PROVIDERS if not verified.get(p) and not override.get(p)]
+    monkeypatch.setattr(calendar_change, "closed_providers", closed)
+
+
+@pytest.fixture(autouse=True)
 def self_check_off(request, monkeypatch):
     """0.25.0: after an install the specialist runs its check in the background, on a thread. Tests written before
     that run as on a Pi where it doesn't start; a test marked self_check sees it run."""
