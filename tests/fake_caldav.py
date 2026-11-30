@@ -108,6 +108,11 @@ class FakeICloud:
         self.drop_response_next = False  # the next write lands, then its answer is lost
         self.status_after_write = None   # the next write lands, then answers this
         self.before_write = None         # called just before a write is decided
+        # 0.25.0, the check after installing's own test calendar:
+        self.mkcalendar_status = None    # MKCALENDAR answers this and makes nothing
+        self.ignore_if_match = ()        # collections where If-Match is ignored (a server that takes stale writes)
+        self.hang = None                 # a threading.Event: requests under self.hang_under wait on it
+        self.hang_under = ""
 
     # -- what the tests look at ---------------------------------------------------
     def methods(self) -> list[str]:
@@ -134,14 +139,26 @@ class FakeICloud:
         headers = dict(headers or {})
         path = unquote(urlsplit(url).path)
         self.log.append((method, path, headers, body))
+        if self.hang is not None and self.hang_under and path.startswith(self.hang_under):
+            self.hang.wait()
         if self.down:
             raise TransportError("network", "OSError")
         expected = "Basic " + base64.b64encode(f"{APPLE_ID}:{APP_PASSWORD}".encode()).decode()
         if headers.get("Authorization") != expected:
             return HttpResponse(401)
+        if method == "MKCALENDAR":
+            if self.mkcalendar_status:
+                return HttpResponse(self.mkcalendar_status)
+            if path in self.names:
+                return HttpResponse(405)
+            name = re.search(r"<D:displayname>([^<]*)</D:displayname>", (body or b"").decode())
+            self.names[path] = name.group(1) if name else ""
+            return HttpResponse(201)
         cal = next((c for c in self.names if path.startswith(c)), None)
         if cal is None:
             return HttpResponse(404)
+        if cal in self.ignore_if_match:
+            headers.pop("If-Match", None)
         if method == "PROPFIND":
             if path != cal:
                 return HttpResponse(404)

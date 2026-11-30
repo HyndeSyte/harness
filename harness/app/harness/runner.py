@@ -651,9 +651,9 @@ class Runner:
                     # so the first write landing just before or after this one's can't make two. Not
                     # for the fresh card after a refused write: that one is bound to the event as it is.
                     self.calendar_change.inherit_versions(pid, olds, db)
-            # The no-card paths only once the smoke test is recorded as passed (keeper.sh fastpath
-            # on, 0.24.0 fourth round); until then this is a normal card.
-            if change and not warnings and self.calendar_change.fast_path_ok():
+            # The no-card paths only while they're on (0.24.0 fourth round), and (0.25.0) not on a calendar
+            # whose check after installing failed: then this is a normal card.
+            if change and not warnings and self.calendar_change.fast_path_ok(params):
                 self.calendar_change.auto_approve(pid, job["id"], db)
                 self.ledger.event("proposal", {"job": job["id"], "proposal": pid,
                                                "receipt": receipt}, db=db)
@@ -662,34 +662,6 @@ class Runner:
                 self.ledger.event("proposal", {"job": job["id"], "proposal": pid,
                                                "receipt": receipt}, db=db)
                 return                      # the controller writes it this tick
-            # Eighth round: after an install, a card for a calendar whose check hasn't finished is held:
-            # it says so, with no Approve, and comes back on a fresh card once that calendar's gate opens.
-            held = self.calendar_change.held_by_gate(params, seen.bound if seen is not None else None,
-                                                     job_id=job["id"]) if change else []
-            if held:
-                self.calendar_change.note_held(pid, job["id"], held, db)
-                from . import self_check
-                if self_check.governs(self.ledger):
-                    # 0.25.0: the check after installing runs itself; while it holds this calendar the request
-                    # waits with no card about the check, and comes back on a fresh card once it passes there.
-                    self.calendar_change.self_check.hold_quietly(pid, job["id"], held, db)
-                    self.ledger.event("proposal", {"job": job["id"], "proposal": pid, "receipt": receipt,
-                                                   "held": held, "quiet": True}, db=db)
-                    return
-                self.calendar_change.tell_held(held, db)      # tenth round: once per calendar, why and what unblocks
-                from .calendar_change import provider_name
-                names = " and ".join(provider_name(x) for x in held)
-                body = lines or [render.change_line(c, self.config.timezone, self.ledger.now())
-                                 for c in params["changes"]]
-                text = (f"<b>Waiting for the check after installing on {names}.</b> Harness was updated, and "
-                        f"calendar changes on {names} wait until that check has finished there, so this has no "
-                        "Approve yet. Nothing has changed. Once it's done, this comes back on a fresh card, read "
-                        "again then, for your tap.\n" + "\n".join(top + [render.escape(x) for x in head] + body))
-                self.ledger.event("proposal", {"job": job["id"], "proposal": pid, "receipt": receipt,
-                                               "held": held}, db=db)
-                self.ledger.enqueue(chat_id=job["chat_id"], kind="card", text=render.fit(text), job_id=job["id"],
-                                    db=db)
-                return
             loose = bool(change and seen is not None and seen.loose and len(params["changes"]) == 1)
             nonce = approvals.mint(self.ledger, proposal_id=pid,
                                    owner_user_id=self.config.owner_user_id,

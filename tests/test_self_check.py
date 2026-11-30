@@ -1,32 +1,44 @@
-"""0.25.0: the check after every install runs by itself (self_check.py).
+"""0.25.0, round 1 fixes: the check after every install runs by itself in the background (self_check.py).
 
-After an update the specialist runs the whole post-install check on each calendar with no card and no tap, on its
-own throwaway test events: an add, a move and its undo, a move of an event changed after its version was read
-(nothing sent), a removal, a move of one day of a repeating event, two days of one taken off, and the conformance
-item, each read back; then every test event is taken off and read back gone. A full pass opens that calendar's gate
-by itself and, once every calendar passed, puts the no-card paths back as they were before the update. A failure
-keeps the calendar held and sends exactly one line to Cain; he sees nothing. A calendar that doesn't answer is
-tried again, never counted as a pass. All names and ids invented.
+Nothing is held after an update: no gate closes, no request waits, the no-card paths stay as he set them, and requests
+an earlier version held come back on fresh cards. The check never writes to his calendars or the shared Family
+calendar: on Family it makes a test calendar of its own (a separate collection on the Family account) and runs the
+conformance item there; on Gmail, whose key can't make a calendar, it only reads. It runs on a worker thread with a
+hard limit per call and per run, so a hanging server never stalls the main loop. Only a failure changes anything:
+that calendar's changes come on cards, and Cain gets one line. All names and ids invented.
 """
+import json
 import pathlib
+import threading
+import time
 from datetime import timedelta
 
 import pytest
 
-from harness import calendar_change, migrate, self_check
+from harness import caldav, calendar_change, migrate, self_check
 from test_plain_commands import Morning, at, ask, change, nothing_he_shouldnt_see, plain_prompt  # noqa: F401
-from fake_caldav import no_network  # noqa: F401  (autouse)
+from fake_caldav import FAMILY_PATH, no_network  # noqa: F401  (autouse)
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+TEST_PATH = "/1000001/calendars/harness-self-check/"
 DENTIST = change("gmail", "add", "Dentist", dates="", start=at(15).isoformat(), end=at(16).isoformat())
 
-pytestmark = [pytest.mark.card_only, pytest.mark.install_gate, pytest.mark.self_check]
+pytestmark = [pytest.mark.card_only, pytest.mark.self_check]
 
 
 @pytest.fixture
 def m(ledger, tmp_path, clock):
     got = Morning(ledger, tmp_path, clock)
+    assert got.cc.self_check.wait(10)                   # the check its own first start ran, back
+    got.c.tick()
     got.c.outbox.flush()
+    # Then as on a Pi where no test calendar was made yet: each test starts from its own update.
+    got.icloud.names.pop(TEST_PATH, None)
+    for path in [x for x in got.icloud.events if x.startswith(TEST_PATH)]:
+        del got.icloud.events[path]
+    got.icloud.log.clear()
+    got.cc.self_check = self_check.SelfCheck(ledger, got.cc)
+    got.cc.self_check._swept = True
     return got
 
 
@@ -34,236 +46,305 @@ def relayed(m):
     return list(getattr(m.link, "relayed", []))
 
 
-def test_events_left(m):
-    """Every test event still on either calendar: Gmail events (or days) carrying the check's tag and not taken
-    off, and Family events carrying it."""
-    gmail = [i for i, e in m.gmail.events.items() if e.get("status") != "cancelled"
-             and calendar_change.SMOKE_PROP in ((e.get("extendedProperties") or {}).get("private") or {})]
-    family = [p for p, (_, ics) in m.icloud.events.items() if "X-HARNESS-SMOKE" in ics]
-    return gmail + family
-
-
-test_events_left.__test__ = False
-
-
-def ticks(m, n=2):
-    for _ in range(n):
-        m.c.tick()
+_BUILDS = iter(range(1, 10_000))
 
 
 def update(m):
-    """A later build installed over this one: the gate closes on both calendars and the check is recorded."""
-    out = migrate.install(m.ledger, m.cc, build=f"a-later-build-{len(relayed(m))}-{m.clock.t.timestamp()}")
+    out = migrate.install(m.ledger, m.cc, build=f"a-later-build-{next(_BUILDS)}")
     assert out and out["self_check"]
-    assert calendar_change.closed_providers(m.ledger) == ["gmail", "family"]
     return out
 
 
+def run(m):
+    """One tick starts the run on its thread; once it's back, the next tick reads what it left."""
+    m.c.tick()
+    assert m.cc.self_check.wait(10)
+    m.c.tick()
+
+
 def state(m, provider):
-    return (self_check.record(m.ledger).get("calendars") or {}).get(provider) or {}
+    return (self_check.record(m.ledger).get("providers") or {}).get(provider) or {}
 
 
-# -- a pass ------------------------------------------------------------------------------------------------------
+def writes_to(m, prefix):
+    return [(meth, path) for meth, path, _, _ in m.icloud.log if meth in ("PUT", "DELETE") and path.startswith(prefix)]
 
-def test_a_pass_opens_the_gate_with_no_card_and_restores_the_earlier_no_card_paths(m):
-    calendar_change.set_fast_path(m.ledger, True, {"run": "an-earlier-run"}, by="424242")
+
+def tagged_left(m):
+    return [p for p, (_, ics) in m.icloud.events.items() if p.startswith(TEST_PATH) and "X-HARNESS-SMOKE:" in ics]
+
+
+# -- 1. nothing is held after an update -------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("on", [True, False])
+def test_an_update_leaves_the_no_card_paths_as_he_set_them_and_closes_no_gate(m, on):
+    calendar_change.set_fast_path(m.ledger, on, {"run": "an-earlier-run"}, by="424242")
+    update(m)
+    assert calendar_change.fast_path_on(m.ledger) is on
+    assert calendar_change.closed_providers(m.ledger) == []
+    run(m)
+    assert calendar_change.fast_path_on(m.ledger) is on           # a pass changes nothing either
+    assert calendar_change.fast_path(m.ledger)["by"] == "424242"
+
+
+def test_a_request_right_after_an_update_gets_its_ordinary_card(m, plain_prompt):
+    update(m)
+    cards = len(m.link.cards)
+    m.tells("add the dentist at 3 today", ask(DENTIST))
+    m.c.outbox.flush()
+    assert len(m.link.cards) == cards + 1
+    card = m.link.cards[sorted(m.link.cards)[-1]]
+    assert "Dentist" in card["text"] and "check after installing" not in card["text"]
+    assert "Approve" in [c["label"] for r in card["rows"] for c in r["components"]]
+    assert m.ledger.db.execute("SELECT COUNT(*) FROM meta WHERE key LIKE 'calendar_change_held:%'").fetchone()[0] == 0
+
+
+def test_requests_an_earlier_version_held_come_back_on_fresh_cards(m, plain_prompt):
+    m.tells("add the dentist at 3 today", ask(DENTIST))
+    m.c.outbox.flush()
+    pid = m.ledger.db.execute("SELECT id FROM proposals WHERE state='proposed' ORDER BY rowid DESC").fetchone()[0]
+    with m.ledger.tx() as db:                                     # as 0.24.x left it: held for its gate
+        m.ledger.set_meta(f"{calendar_change.HELD}{pid}", json.dumps(
+            {"job": "j", "providers": ["gmail"], "at": (m.clock() - timedelta(hours=2)).isoformat()}), db)
     cards = len(m.link.cards)
     update(m)
-    assert not calendar_change.fast_path_on(m.ledger)          # off while the check runs
-    m.c.tick()                                                 # one calendar a tick
-    assert calendar_change.closed_providers(m.ledger) == ["family"]
     m.c.tick()
     m.c.outbox.flush()
-    assert calendar_change.closed_providers(m.ledger) == []
-    assert state(m, "gmail")["state"] == "passed" and state(m, "family")["state"] == "passed"
-    assert calendar_change.fast_path_on(m.ledger)              # back as it was before the update
-    assert calendar_change.fast_path(m.ledger)["by"] == "self_check"
-    assert calendar_change.fast_path(m.ledger)["smoke"] == {"run": "an-earlier-run"}
-    assert calendar_change.conformance_of(m.ledger, "gmail") == "enforced"
-    assert calendar_change.conformance_of(m.ledger, "family") == "enforced"
-    assert len(m.link.cards) == cards                          # no card, no message for the check
-    assert relayed(m) == []                                    # and nothing for Cain on a pass
-    assert not self_check.governs(m.ledger)
-    assert test_events_left(m) == []
-    assert self_check.SelfCheck(m.ledger, m.cc)._left() == []
+    assert m.ledger.db.execute("SELECT state FROM proposals WHERE id=?", (pid,)).fetchone()[0] != "proposed"
+    assert len(m.link.cards) == cards + 1
+    assert m.ledger.get_meta(f"{calendar_change.HELD}{pid}") is None
 
 
-def test_paths_that_were_off_before_the_update_stay_off_after_a_pass(m):
-    calendar_change.set_fast_path(m.ledger, False, "", by="424242")
+def test_the_hold_and_its_queue_are_gone():
+    cc = calendar_change.CalendarChange
+    for name in ("held_by_gate", "note_held", "tell_held", "remind_held", "_held_why", "_removal_held"):
+        assert not hasattr(cc, name), name
+    for name in ("governs", "hold_quietly", "quiet_hold"):
+        assert not hasattr(self_check, name) and not hasattr(self_check.SelfCheck, name), name
+    assert "fast_path_before" not in (ROOT / "harness/app/harness/self_check.py").read_text()
+
+
+# -- 2. never his calendars, only its own test calendar ---------------------------------------------------------------
+
+def test_a_pass_writes_only_to_its_own_test_calendar_and_leaves_no_test_event(m):
+    g = len(m.gmail.log)
+    family = dict(m.icloud.family())
     update(m)
-    ticks(m)
-    assert calendar_change.closed_providers(m.ledger) == []
-    assert not calendar_change.fast_path_on(m.ledger)
-
-
-def test_each_step_writes_with_the_version_just_read_and_only_to_its_own_test_events(m):
-    his_gmail = {i for i, e in m.gmail.events.items()
-                 if calendar_change.SMOKE_PROP not in ((e.get("extendedProperties") or {}).get("private") or {})}
-    his_family = set(m.icloud.events)
-    g, f = len(m.gmail.log), len(m.icloud.log)
-    update(m)
-    ticks(m)
-    writes = [x for x in m.gmail.log[g:] if x[0] in ("change", "drop")]
-    assert writes and all(x[1].split("_")[0] not in his_gmail for x in writes)    # never one of his events
-    sent = [(meth, path, h) for meth, path, h, _ in m.icloud.log[f:] if meth in ("PUT", "DELETE")]
-    assert sent and all(path not in his_family for _, path, _ in sent)
-    assert any(h.get("If-Match") for meth, _, h in sent if meth == "DELETE")   # removals carry the version
-    assert test_events_left(m) == []
-
-
-def test_a_request_held_while_the_check_runs_has_no_card_and_comes_back_on_a_fresh_card_after_it_passes(m):
-    down = {"on": True}
-    real = m.gmail.events_between
-    m.gmail.events_between = lambda *a, **k: None if down["on"] else real(*a, **k)
-    update(m)
-    m.c.tick()
-    assert state(m, "gmail")["state"] == "waiting"
-    cards = len(m.link.cards)
-    out = m.tells("add the dentist at 3 today", ask(DENTIST))
-    assert out["status"] == "held"
-    m.c.outbox.flush()
-    assert len(m.link.cards) == cards                          # no card about the check
-    down["on"] = False
-    m.clock.t += timedelta(minutes=2)
-    m.c.tick()
-    m.c.outbox.flush()
-    assert calendar_change.closed_providers(m.ledger) == []
-    fresh = [m.link.cards[c] for c in sorted(m.link.cards)[cards:]]
-    assert len(fresh) == 1 and "Dentist" in fresh[0]["text"]
-    assert "Approve" in [c["label"] for r in fresh[0]["rows"] for c in r["components"]]
+    run(m)
+    assert state(m, "family") == {**state(m, "family"), "state": "passed", "mode": "conformance"}
+    assert state(m, "gmail") == {**state(m, "gmail"), "state": "passed", "mode": "read-only"}
+    assert m.icloud.names[TEST_PATH] == caldav.TEST_NAME           # made once, beside Family
+    assert writes_to(m, TEST_PATH)                                 # its writes went there
+    assert writes_to(m, FAMILY_PATH) == [] and m.icloud.family() == family   # and none to Family
+    assert [x for x in m.gmail.log[g:] if x[0] in ("insert", "change", "drop")] == []
+    puts = [b.decode() for meth, path, _, b in m.icloud.log if meth == "PUT" and path.startswith(TEST_PATH)]
+    assert puts and all("BEGIN:VALARM" not in b and "X-HARNESS-SMOKE:sc-" in b for b in puts)
+    assert tagged_left(m) == []
     assert relayed(m) == []
+    assert self_check.report(m.ledger)[0] == "passed"
 
 
-def test_a_calendar_that_isnt_set_up_is_skipped_and_doesnt_keep_the_paths_off(m):
-    calendar_change.set_fast_path(m.ledger, True, {"run": "an-earlier-run"}, by="424242")
+def test_the_test_calendar_is_made_once(m):
     update(m)
-    m.client.configured = lambda: False                          # no Family sign-in on the Harness page
-    ticks(m)
-    assert state(m, "gmail")["state"] == "passed" and state(m, "family")["state"] == "skipped"
-    assert calendar_change.closed_providers(m.ledger) == ["family"]   # nothing can be written there anyway
-    assert calendar_change.fast_path_on(m.ledger)
-    assert relayed(m) == []
+    run(m)
+    update(m)
+    run(m)
+    assert [x for x in m.icloud.methods() if x == "MKCALENDAR"] == ["MKCALENDAR"]
 
 
-# -- a failure ---------------------------------------------------------------------------------------------------
-
-def _moves_ignored(m):
-    """Gmail says yes to a move of the check's test event and changes nothing."""
-    real = m.gmail.change
-
-    def change_(address, uid, fields, etag):
-        if "start" in fields and uid.startswith("cm") and uid not in ("cm",):
-            from harness import caldav
-            return caldav.Outcome("ok")
-        return real(address, uid, fields, etag)
-    m.gmail.change = change_
+def test_where_no_test_calendar_can_be_made_family_gets_read_only_probes(m):
+    m.icloud.mkcalendar_status = 403
+    update(m)
+    run(m)
+    assert state(m, "family")["state"] == "passed" and state(m, "family")["mode"] == "read-only"
+    assert [x for x in m.icloud.log if x[0] in ("PUT", "DELETE")] == []
+    assert self_check.report(m.ledger)[1].count("read-only probes only") == 2
 
 
-def test_a_failure_keeps_the_calendar_held_and_sends_exactly_one_line_to_cain_and_nothing_to_him(m):
-    _moves_ignored(m)
+def test_something_else_at_the_test_calendars_address_is_never_written(m):
+    m.icloud.names[TEST_PATH] = "Someone's calendar"
+    update(m)
+    run(m)
+    assert state(m, "family")["mode"] == "read-only"
+    assert [x for x in m.icloud.log if x[0] in ("PUT", "DELETE", "MKCALENDAR")] == []
+
+
+def test_a_startup_sweep_removes_test_events_an_earlier_run_left_by_their_run_id_only(m):
+    update(m)
+    run(m)
+    old = TEST_PATH + "hm-left.ics"
+    untagged = TEST_PATH + "hm-titled.ics"
+    body = calendar_change.ics_edit.build("hm-left", "Smoke test: safety check", at(3), at(4), "", "",
+                                          "America/New_York", m.clock())
+    m.icloud.seed(old, body.replace("END:VEVENT", "X-HARNESS-SMOKE:sc-earlier-run\r\nEND:VEVENT", 1))
+    m.icloud.seed(untagged, body.replace("hm-left", "hm-titled"))  # the same title, with no run id
+    fresh = self_check.SelfCheck(m.ledger, m.cc)                    # as after a restart
+    m.cc.self_check = fresh
+    m.c.tick()
+    assert fresh.wait(10)
+    m.c.tick()
+    assert old not in m.icloud.events
+    assert untagged in m.icloud.events                              # never by title
+
+
+# -- 3. only a failure changes behaviour ------------------------------------------------------------------------------
+
+def test_a_server_that_takes_a_stale_write_sends_that_calendars_changes_to_cards_and_tells_cain_once(m):
+    calendar_change.set_fast_path(m.ledger, True, {}, by="424242")
+    m.icloud.ignore_if_match = (TEST_PATH,)
+    update(m)
+    run(m)
+    st = state(m, "family")
+    assert st["state"] == "failed" and st["step"] == "conformance" and "out of date" in st["why"]
+    assert self_check.failed_providers(m.ledger) == ["family"]
+    assert not m.cc.fast_path_ok({"changes": [{"calendar": "family"}]})
+    assert m.cc.fast_path_ok({"changes": [{"calendar": "gmail"}]})        # the other calendar as before
+    assert "family" in m.cc.unprotected_calendars({"changes": [{"calendar": "family", "op": "add"}]})
+    lines = relayed(m)
+    assert len(lines) == 1 and "Family" in lines[0] and "conformance item step" in lines[0]
+    m.c.tick()
+    m.c.tick()
+    assert len(relayed(m)) == 1                                           # one line, not one a tick
+    assert tagged_left(m) == []
+    state_, line = self_check.report(m.ledger)
+    assert state_ == "failed" and "Family failed at the conformance step" in line
+
+
+def test_a_pass_changes_nothing_and_says_nothing(m):
+    before = {k: m.ledger.get_meta(k) for k in (calendar_change.FAST_PATH, calendar_change.CARD_GATE)}
     cards = len(m.link.cards)
     update(m)
-    for _ in range(4):
-        m.c.tick()
-        m.clock.t += timedelta(minutes=20)
-    m.c.outbox.flush()
-    assert calendar_change.closed_providers(m.ledger) == ["gmail"]          # Family passed and opened
-    assert state(m, "gmail")["state"] == "failed" and state(m, "gmail")["step"] == "move"
-    lines = relayed(m)
-    assert len(lines) == 1
-    assert "failed on Gmail, at the move step" in lines[0] and "Nothing went to Dane" in lines[0]
-    assert len(m.link.cards) == cards                          # he sees nothing of it
-    assert not calendar_change.fast_path_on(m.ledger)
-    assert test_events_left(m) == []                           # its test events were taken off
+    run(m)
+    assert {k: m.ledger.get_meta(k) for k in before} == before
+    assert len(m.link.cards) == cards and relayed(m) == []
 
 
-def test_his_request_for_a_calendar_whose_check_failed_gets_cain_one_plain_line(m):
-    _moves_ignored(m)
+def test_an_update_during_a_run_throws_that_run_away(m):
+    m.icloud.hang, m.icloud.hang_under = threading.Event(), TEST_PATH
+    update(m)
+    m.c.tick()                                                     # the run waits on the server
+    second = update(m)
+    m.icloud.hang.set()
+    assert m.cc.self_check.wait(10)
+    m.c.tick()
+    rec = self_check.record(m.ledger)
+    assert rec["id"] == second["self_check"]
+    assert state(m, "family")["state"] == "pending" and not state(m, "family").get("step")   # not from the old run
+
+
+def test_a_restart_starts_the_run_over(m):
+    m.icloud.hang, m.icloud.hang_under = threading.Event(), TEST_PATH
     update(m)
     m.c.tick()
-    cards = len(m.link.cards)
-    out = m.tells("add the dentist at 3 today", ask(DENTIST))
-    assert out["status"] == "held"
-    m.c.tick()
-    m.c.outbox.flush()
-    assert len(m.link.cards) == cards
-    lines = relayed(m)
-    assert len(lines) == 2 and "can't be done for now" in lines[1] and "one plain line" in lines[1]
-
-
-# -- no answer -----------------------------------------------------------------------------------------------------
-
-def test_a_calendar_that_does_not_answer_is_retried_and_never_counted_as_a_pass(m):
-    down = {"on": True}
-    real = m.gmail.events_between
-    m.gmail.events_between = lambda *a, **k: None if down["on"] else real(*a, **k)
-    update(m)
-    ticks(m)
-    assert state(m, "gmail")["state"] == "waiting" and state(m, "gmail")["tries"] == 1
-    assert "gmail" in calendar_change.closed_providers(m.ledger)
+    old = m.cc.self_check
+    m.cc.self_check = self_check.SelfCheck(m.ledger, m.cc)          # a new process: the old run is gone
+    m.icloud.hang.set()
+    assert old.wait(10)
+    run(m)
     assert state(m, "family")["state"] == "passed"
-    m.clock.t += timedelta(seconds=30)
-    m.c.tick()
-    assert state(m, "gmail")["tries"] == 1                     # not due yet
-    m.clock.t += timedelta(seconds=31)
-    m.c.tick()
-    assert state(m, "gmail")["tries"] == 2                     # tried again by itself
-    assert "gmail" in calendar_change.closed_providers(m.ledger)
-    assert self_check.governs(m.ledger) and relayed(m) == []
-    down["on"] = False
-    m.clock.t += timedelta(minutes=3)
-    m.c.tick()
-    assert state(m, "gmail")["state"] == "passed"
-    assert calendar_change.closed_providers(m.ledger) == []
-    assert relayed(m) == []
 
 
-def test_a_calendar_silent_for_hours_gets_cain_one_line_and_the_check_keeps_trying(m):
-    m.gmail.events_between = lambda *a, **k: None
-    cards = len(m.link.cards)
+# -- 4. background, with hard limits ------------------------------------------------------------------------------------
+
+def test_a_hanging_server_leaves_the_main_loop_serving_requests(m, monkeypatch, plain_prompt):
+    monkeypatch.setattr(self_check, "RUN_S", 0.3)
+    monkeypatch.setattr(self_check, "CALL_S", 0.2)
+    m.icloud.hang, m.icloud.hang_under = threading.Event(), TEST_PATH
+    try:
+        update(m)
+        t0 = time.monotonic()
+        m.c.tick()                                                 # starts the run; the server never answers
+        cards = len(m.link.cards)
+        m.tells("add the dentist at 3 today", ask(DENTIST))
+        m.c.outbox.flush()
+        assert time.monotonic() - t0 < 2
+        assert len(m.link.cards) == cards + 1                      # his request was served meanwhile
+        time.sleep(0.6)
+        m.c.tick()                                                 # past the run's end: thrown away, not waited on
+        assert time.monotonic() - t0 < 3
+        st = state(m, "family")
+        assert st["state"] == "pending" and st["tries"] == 1 and st["next"]
+        assert self_check.report(m.ledger)[0] == "pending"
+    finally:
+        m.icloud.hang.set()
+
+
+def test_every_call_is_bounded(m):
+    seen = []
+    real = m.icloud.request
+
+    def request(method, url, **kw):
+        seen.append(kw.get("timeout"))
+        return real(method, url, **kw)
+    m.icloud.request = request
     update(m)
-    for _ in range(10):
-        m.c.tick()
-        m.clock.t += timedelta(hours=1)
-    m.c.tick()
-    m.c.outbox.flush()
-    lines = relayed(m)
-    assert len(lines) == 1 and "no answer from Gmail" in lines[0] and "keeps trying" in lines[0]
-    assert state(m, "gmail")["state"] == "waiting"
-    assert len(m.link.cards) == cards
+    run(m)
+    assert seen and all(t is not None and t <= self_check.CALL_S for t in seen)
 
 
-def test_a_test_event_left_when_the_calendar_stops_answering_mid_check_is_taken_off_later(m):
-    real = m.gmail.drop
-    gone = {"on": True}
+# -- 5. "not set up" is no configuration at all ------------------------------------------------------------------------
 
-    def drop(address, uid, etag):
-        if gone["on"]:
-            from harness import caldav
-            return caldav.Outcome("unknown")
-        return real(address, uid, etag)
-    m.gmail.drop = drop
+def test_a_configured_calendar_that_errors_is_retried_never_skipped_or_passed(m):
+    m.icloud.down = True
     update(m)
+    run(m)
+    st = state(m, "family")
+    assert st["state"] == "pending" and st["tries"] == 1
+    state_, line = self_check.report(m.ledger)
+    assert state_ == "pending" and "next try at" in line and "Family" in line
     m.c.tick()
-    assert state(m, "gmail")["state"] == "waiting"
-    assert test_events_left(m)
-    gone["on"] = False
-    for _ in range(3):
-        m.clock.t += timedelta(minutes=15)
-        m.c.tick()
-    assert state(m, "gmail")["state"] == "passed"
-    assert test_events_left(m) == []
+    assert m.cc.self_check._run is None                            # not due yet
+    m.icloud.down = False
+    m.clock.t += timedelta(seconds=self_check.RETRY_S[0] + 1)
+    run(m)
+    assert state(m, "family")["state"] == "passed"
 
 
-# -- the docs say it ------------------------------------------------------------------------------------------------
+def test_a_calendar_with_no_configuration_is_not_set_up(m):
+    m.client.credentials = lambda: ("", "", "")          # nothing on the Harness page for Family
+    update(m)
+    run(m)
+    assert state(m, "family")["state"] == "not set up"
+    assert self_check.report(m.ledger)[0] == "passed"
 
-def test_the_docs_and_cains_rules_describe_the_self_run_check():
+
+def test_a_half_configured_calendar_is_retried(m):
+    real = m.client.credentials
+    m.client.credentials = lambda: (real()[0], "", real()[2])
+    update(m)
+    run(m)
+    assert state(m, "family")["state"] == "pending" and state(m, "family")["step"] == "settings"
+
+
+# -- 6. the install report ----------------------------------------------------------------------------------------------
+
+def test_the_install_report_has_three_states(m, caplog):
+    caplog.set_level("INFO", logger="harness.self_check")
+    m.icloud.down = True
+    update(m)
+    run(m)
+    assert "check after install" in caplog.text and "pending, not a pass" in caplog.text
+    m.icloud.down = False
+    m.clock.t += timedelta(minutes=2)
+    run(m)
+    assert self_check.report(m.ledger)[1].startswith(f"check after install {calendar_change.app_version()}: passed")
+
+
+def test_while_stopped_nothing_runs(m):
+    update(m)
+    m.cc.self_check.tend(paused=True)
+    assert m.cc.self_check._run is None and state(m, "family")["state"] == "pending"
+
+
+# -- 7. the docs and Cain's rules -----------------------------------------------------------------------------------------
+
+def test_the_docs_and_cains_rules_say_nothing_is_held_after_an_update():
     docs = (ROOT / "harness" / "DOCS.md").read_text()
     rules = (ROOT / "cain" / "rootfs" / "opt" / "cain" / "CLAUDE.md").read_text()
     releasing = (ROOT / "RELEASING.md").read_text()
-    for words in ("runs it by itself", "no card and no tap", "check after install"):
-        assert words in docs, words
-    calendars = rules[rules.index("## Calendars"):]
-    calendars = calendars[:calendars.index("\n## ", 5)]
-    assert "runs the check after installing by itself" in calendars and "Never run smoke-start or smoke-step after an update" in calendars
-    assert "check after install" in releasing
+    assert "Nothing is held after an update" in rules
+    for gone in ("fastpath smoke-start`", "fastpath smoke-step <run id>", "he has tapped Turn on", "held for now",
+                 "Open cards without the check", "the no-card paths off, the gate set", "Smoke test: ..."):
+        assert gone not in rules, gone
+    assert "test calendar" in docs and "Nothing is held after an update" in docs
+    assert "passed" in releasing and "pending" in releasing and "check after install" in releasing

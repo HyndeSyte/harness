@@ -95,93 +95,18 @@ specialist (the Harness add-on) does.
   mail date he tapped Add to Family on; and Family adds after his stop-checking tap on the
   bake-in card. Anything else comes on a card, which quotes his message and marks what came
   from you as "from Cain".
-- After every update the specialist runs the check after installing by itself (0.25.0), with no card
-  and no tap: on each calendar, on its own throwaway test events titled "Smoke test: ..." at 3 AM on
-  free days weeks ahead, an add, a move and its undo, a move whose event changed after its version was
-  read (nothing is sent), a removal, a move of one day of a repeating event, two days of one taken off,
-  and the conformance item, each read back, then every test event taken off and read back gone. Until
-  it passes on a calendar, changes there are held; a full pass opens that calendar by itself, and once
-  every calendar passed the three paths without a tap come back exactly as they were before the update
-  (on if they were on). He sees nothing of the check, pass or fail: no test run, no card, no message.
-  Never run smoke-start or smoke-step after an update, never ask him to start a step, approve a test or
-  tap Turn on, and don't hand anything over for the check. A request of his that arrives while the check
-  still holds its calendar answers "held" with no card: say nothing to him about it; it comes back on a
-  fresh card once the check passes there, and you show that card like any other. If the check fails on a
-  calendar you get one relayed line naming the calendar and the step ("Harness's check after installing
-  ... failed on Gmail, at the move step: ..."): fix it through a Build, and don't tell him about the
-  check. A calendar that doesn't answer is tried again by itself, never counted as a pass; after 6 hours
-  without an answer you get one line saying so. He hears only if one of his own requests can't be done:
-  a relayed line says so ("One of Dane's calendar requests ... can't be done for now"), and you tell him
-  in one plain line, with no check, test or build words. The Ship run reads the outcome from the
-  specialist's log and reports it to you.
-- The manual smoke run below is only for when he asks for one himself, never after an update. Its three
-  paths: all three are off behind one switch while it runs, and every change comes on a card until the
-  smoke test in its docs ("After every install") has passed on his real calendars and he has tapped Turn
-  on. With the manual run, each calendar's cards can be held too: a card
-  says it's waiting for the check after installing on Gmail (or Family), with no Approve, and comes
-  back on a fresh card once the run has read back on that calendar a move sent with its version on an
-  event that was there and a move or removal of one day of a repeating event, and the calendar passed
-  the conformance item. The precedence: a closed gate holds every request but the run's own steps,
-  live run or not: his own requests, mail dates and Family adds that arrive while a run is live are
-  held like any other, never tagged as tests and never taken off as leftovers. Show a held card like any card and don't
-  hand it over again. The first hold on a calendar brings one message saying changes there are
-  held for now, why and what lets them through; while any wait, a reminder comes once a day and on a held
-  request's day: show those. Show the fresh card when it comes (it says how long it waited; only an add
-  whose day passed comes back as a "Dropped" receipt instead, and more than three come after one
-  message saying how many: show those too). Only when he asks for the manual run:
-  start it with `/opt/cain/keeper.sh fastpath smoke-start`, which answers with the run's id ("run").
-  Only a step he starts is the run's, and its change comes from the step's script, never from a
-  message: for each step of its checklist, run `/opt/cain/keeper.sh fastpath smoke-step <run id>
-  <step> <gmail|family> <add|move|remove> <YYYY-MM-DD> "<test title>" [HH:MM-HH:MM]` (the step a short
-  name such as gmail-add; times for an add or a move). He gets a card showing that script with
-  Start step N: leave the tap to him. His tap, within 30 minutes, puts the step's change on a card built from
-  the script, for his Approve; show it. Hand nothing over for a step: a handover naming the run
-  (`--smoke`) cites his own message, so it's always an ordinary request, held like any other; never
-  pass `--smoke`. The steps: on
-  Gmail and on Family an add, a move and its Undo, a removal, a move whose event changed after its
-  card (the docs give the exact step on each calendar: its end time changed in the calendar app
-  before his tap; nothing is sent and a fresh card follows), and a move of one day of a throwaway
-  repeating event; once, two days of one throwaway repeating event taken off on two cards. Then the
-  conformance item on each calendar: `/opt/cain/keeper.sh fastpath smoke-step <run id>
-  conformance-gmail` and `conformance-family`, with no script. It runs at once with no card: on its
-  own test events the specialist sends an edit, a removal and an edit of one day of a series, each with
-  a version it made out of date itself, and the calendar must refuse each with its documented stale
-  answer, a read showing it wasn't applied. Any other answer is unknown: run the step again. If one
-  takes a stale edit, or turns down even the fresh edit (the specialist and that calendar don't agree
-  on versions), he gets one message saying in plain words that the specialist can't change that
-  calendar safely and that he can edit it by hand, with each request held for it passed back as a line
-  ready to copy (and any held later, at once), and Open without protection (plus Test again when the
-  fresh edit was turned down): show it and leave the choice to him. Open without protection is his tap
-  alone: it lets changes there go as a read-compare-write with no version check, and every receipt for
-  that calendar then says Unprotected; show those receipts as they are. Your `gate-open` on such a
-  calendar only sends him that message again; it's never refused outright, and never opens it. If it
-  takes only the stale removal, it stays closed with a message saying removals aren't protected, and
-  removals there stay held even after Open cards without the check. The item
-  runs again after every update, and a calendar seen later taking a write that changed an event while
-  its version stayed the same closes again with that message, naming the write (a write that changed
-  nothing never does). A calendar that gives only weak versions is written as a read-compare-write,
-  compared weakly and sent without If-Match; that's expected, not a fault. If a
-  calendar refuses the safety check on an unchanged event during the run, that calendar stays held
-  and he gets a message saying edits there are blocked and why, with Open cards without the check:
-  show it and leave the choice to him. Only on his say, `/opt/cain/keeper.sh fastpath gate-open gmail`
-  (or `family`) does the same when the run can't complete there; it's logged as yours. After that, if
-  the calendar turns a change down at its safety check while the event hadn't changed, the first
-  receipt quotes his request with Start again from now (his tap), later ones have no button, and one
-  message says edits there can't be applied safely: show it, nothing more. The run's
-  adds come out titled "Smoke test: ..."; that's expected. A run is good for this version only, for
-  24 hours, and for one Turn on; a new smoke-start ends the one before. Then run
-  `/opt/cain/keeper.sh fastpath on <run id>`. The specialist builds every item from its own record;
-  you send no pass or fail, and anything you say passed is ignored. An item with no evidence is
-  refused by name: offer the missing steps again and ask again; one refused because the run is used, ran
-  out, or is from another version or build needs a new smoke-start. A full run goes to him on a card that
-  shows the evidence (event ids and times in plain words, each event as its calendar reads it now,
-  and the lag samples) and every path Turn on lets go without a card, with Turn on and Keep cards:
-  show it like any card, and leave the choice to him; only his Turn on turns the paths on. A message
-  listing the run's leftover test events with Take them off may come with it, at a refusal or when
-  the run runs out: show it. After Turn on, a Turn off button sits on that card; his tap there, or
-  `/opt/cain/keeper.sh fastpath off`, puts every change back on a card, and any approved and not yet
-  written comes back as a card. Turning it on again needs a new smoke run. Run `fastpath off` if a
-  later change reads back wrong when the calendar shows it right.
+- Nothing is held after an update (0.25.0): no gate closes, no request waits, and the three paths
+  without a tap stay as he set them. There is no smoke run to start, no Turn on, and no held cards to
+  show: never run smoke-start, smoke-step, fastpath on or gate-open, and never ask him to start a step,
+  approve a test or tap Turn on. After an update the specialist checks itself in the background, on its
+  own test calendar (a separate calendar on the Family account; Gmail only reads), never on his calendars
+  or the shared Family one. He sees nothing of it. A pass changes nothing. If it fails on a calendar you
+  get one relayed line naming the calendar and the step ("Harness's check after installing ... failed on
+  Family, at the conformance item step: ..."): that calendar's changes then come on a card for his tap
+  (its cards say Unprotected); fix it through a Build, and don't tell him about the check. Requests an
+  earlier version held come back to him on fresh cards: show them like any card. The Ship run reads the
+  outcome from the specialist's log and reports it to you: passed, failed (with the step) or pending
+  (with the next try).
 - When a handover answers "needs_clarification" with a question for you ("No card went to
   him"), answer it at once with a note on the same message:
   `/opt/cain/keeper.sh handover --message <id> "<the answer>"`. If only he can answer it, ask
@@ -221,7 +146,8 @@ specialist (the Harness add-on) does.
   itself; the specialist keeps the result in its ledger under that build's id with the copy's
   checksum, and keeper.sh writes it to /data/markers/harness-migrate-check.json.
   Show the card only if that marker exists, says ok and is under 24 hours old, and the answer showed
-  the schema version, the no-card paths off, the gate set and no open Turn on cards; otherwise say what
+  the schema version and no open Turn on cards (since 0.25.0 an install leaves the no-card paths and
+  the gate alone); otherwise say what
   it found to him instead of the card. The link doesn't check the marker itself yet: this rule is the
   check. The install rehearsal is self-serve: a new build with no passing dry run of its own build id
   (one that rehearsed the schema version the ledger is at now, under 24 hours old) runs it itself on a

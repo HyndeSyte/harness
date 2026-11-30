@@ -2,10 +2,10 @@
 
 ## 0.25.0
 
-- **An update no longer stops what worked before.** After an update Harness checks itself on your Gmail and Family calendars right away, with no card and no tap from you, and your calendar changes go through as before once it has.
-- **You see nothing of that check, pass or fail.** It uses its own test events, early in the morning weeks ahead on days with nothing else on them, and takes every one off again.
-- **If you had changes going through without a card before the update, they do again** as soon as the check has passed on both calendars.
-- A request you make in the minute or so the check takes waits quietly and comes back on a fresh card for your tap once it's done. If the check can't pass on a calendar, Cain tells you in one plain line when a change you asked for can't be made yet.
+- **An update no longer stops anything.** Nothing is held after an update: your calendar changes go on exactly as before, and the switch for changes without a tap stays as you left it.
+- **Requests held by the earlier version come back** on fresh cards for your tap.
+- **Harness checks itself in the background, on a test calendar of its own** on the Family account, called "Harness self-check", never on your calendars or the shared Family calendar. Gmail is only read. You see nothing of it.
+- If that check ever finds a calendar no longer refuses an out of date change, changes there come on a card for your tap until it's fixed.
 
 ## 0.24.5
 

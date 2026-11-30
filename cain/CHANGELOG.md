@@ -2,8 +2,7 @@
 
 ## 0.20.1
 
-- **No more test steps to tap after a calendar update.** Cain no longer starts a check of your calendars after Harness updates or asks you to start steps, approve test changes or turn anything back on: Harness checks itself.
-- If a change you ask for can't be made yet because that check didn't pass, Cain tells you in one plain line.
+- **Nothing to tap after a calendar update.** Cain no longer starts a check of your calendars after Harness updates, asks you to start steps, approve test changes or turn anything back on, and nothing is held: Harness checks itself in the background.
 
 ## 0.20.0
 

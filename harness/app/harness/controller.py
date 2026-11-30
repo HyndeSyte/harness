@@ -33,8 +33,8 @@ from typing import Callable
 from zoneinfo import ZoneInfo
 
 from . import (approvals, callbacks, choices, commands, daily, effects, ingress_filter, integrity, migrate,
-               handover, policy, provenance, render, rules, scrub, vault, watch, self_check)
-from .calendar_change import CalendarChange, provider_name
+               handover, policy, provenance, render, rules, scrub, vault, watch)
+from .calendar_change import CalendarChange
 from .chat import Decision, Incoming
 from .config import Config
 from .discord_api import DiscordError, escape
@@ -435,7 +435,7 @@ class Controller:
                                         held=not self._proactive_ok())
             self._family_note()
         if self.calendar_change is not None:
-            # 0.25.0: the check after installing tells Cain alone, through his link (self_check.py).
+            # 0.25.0: a failed check after installing tells Cain alone, through his link (self_check.py).
             self.calendar_change.self_check.relay = getattr(self.discord_chat, "relay", None)
             self.calendar_change.run_pending(paused=commands.is_paused(self.ledger))
             if self.calendar_change.touched and self.calendar is not None:
@@ -3623,13 +3623,6 @@ class Controller:
             if parts and "proposed" in states:
                 status = "waiting for his tap"
             words = to_cain or "\n\n".join(said) or "Done."
-            quiet = self_check.quiet_hold(self.ledger, ids) if not sent else {}
-            if quiet:
-                # 0.25.0: held quietly while the check after installing holds its calendar: no card went to him.
-                names = " and ".join(provider_name(p) for p in quiet.get("providers") or [])
-                status = "held"
-                words = (f"Held for now, with no card: Harness's check after installing hasn't passed on {names or 'that calendar'} "
-                         "yet. It comes back to him on a fresh card once the check passes there. Nothing to show now.")
             cards = [int(r["message_id"]) for r in sent if r["message_id"]]
             for h in waiting:
                 h.finish(status, words, cards=cards)

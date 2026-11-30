@@ -206,7 +206,6 @@ INSTALLED = "calendar_installed"       # {"version", "build", "schema", "at"}: t
 CARD_GATE = "calendar_card_gate"       # {"version", "build", "at", "verified", "seen", "blocked", "override"}
 HELD = "calendar_change_held:"          # + proposal: a card held for the check after installing (eighth round)
 PASSED_BACK = "calendar_change_passed_back:"   # + proposal: its ready-to-copy summary went to him (eleventh round)
-HELD_DAY_TOLD = "calendar_change_held_day:"   # + proposal: told on its day while held (tenth round)
 RELEASE_SUMMARY = 3                     # more held changes than this coming back at once: one message first
 LEFTOVERS = "calendar_smoke_leftovers:"  # + run id: what its one-tap removal takes off
 # Ninth round: the smoke run owns only its own items. Cain opens one step at a time (keeper.sh fastpath
@@ -286,11 +285,7 @@ def closed_providers(ledger: Ledger) -> list[str]:
     edit of one day of a series, and the calendar refused the run's own stale write (the conformance item),
     or until his logged Open cards without the check (or keeper.sh fastpath gate-open) for it. [] when
     there's no gate."""
-    gate = card_gate(ledger)
-    if not gate:
-        return []
-    verified, override = gate.get("verified") or {}, gate.get("override") or {}
-    return [p for p in SMOKE_PROVIDERS if not verified.get(p) and not override.get(p)]
+    return []                  # 0.25.0: nothing is held after an update; the gate keeps only its records
 
 
 def conformance_of(ledger: Ledger, provider: str) -> str:
@@ -1104,7 +1099,7 @@ class CalendarChange:
         self.start_again: Callable[[Any, list, str], str] | None = None
         # Tenth round: a smoke step's change, from its own script, on a card (runner.script_card).
         self.script_card: Callable[..., str] | None = None
-        # 0.25.0: the check after installing, run by the specialist itself (self_check.py).
+        # 0.25.0: the check after installing, run by the specialist itself in the background (self_check.py).
         from .self_check import SelfCheck
         self.self_check = SelfCheck(ledger, self)
 
@@ -1862,8 +1857,7 @@ class CalendarChange:
         return [x for x in got if isinstance(x, dict)]
 
     # -- the conformance item (ninth and tenth rounds) ---------------------------------------------
-    def conformance(self, run: dict, provider: str, *, quiet: bool = False,
-                    at: datetime | None = None) -> tuple[str, str, dict]:
+    def conformance(self, run: dict, provider: str) -> tuple[str, str, dict]:
         """Whether the calendar refuses every write kind the specialist sends with a stale version (ninth and
         tenth rounds). The run makes its own test events and writes only to them: an edit of a one-off with
         the version it had just read (the fresh edit, which must go through), then an edit sent with the
@@ -1873,16 +1867,12 @@ class CalendarChange:
         answer (412, or Gmail's 409 for that case) and a read afterwards shows the stale write wasn't
         applied; any other answer is unknown (CONFORMANCE_KINDS). The gate opens only when all three are
         enforced. A refused fresh edit means the specialist and the calendar don't agree on versions:
-        said plainly, with Test again, and no override (open_gate). (status, said, extra).
-        0.25.0: quiet, for the check after installing the specialist runs itself (self_check.py): the
-        result is kept on the gate as ever, but no smoke run is written, no gate opens here and nothing
-        is said to him; the check decides what follows. `at`: where its test events go (the check's free
-        early morning), else tomorrow at 3 AM as before."""
+        said plainly, with Test again, and no override (open_gate). (status, said, extra)."""
         run_id = run["id"]
         name = provider_name(provider)
         zone = ZoneInfo(self.tz)
-        start = at or (self.ledger.now().astimezone(zone) + timedelta(days=1)).replace(hour=3, minute=0, second=0,
-                                                                                       microsecond=0)
+        start = (self.ledger.now().astimezone(zone) + timedelta(days=1)).replace(hour=3, minute=0, second=0,
+                                                                                 microsecond=0)
         end = start + timedelta(minutes=15)
         title = SMOKE_PREFIX + "safety check"
         import secrets
@@ -1911,15 +1901,14 @@ class CalendarChange:
         run.setdefault("conformance", {})[provider] = record
         opened = False
         with self.ledger.tx() as db:
-            if not quiet:
-                self.ledger.set_meta(SMOKE_RUN, json.dumps(run), db)
+            self.ledger.set_meta(SMOKE_RUN, json.dumps(run), db)
             if gate:
                 gate.setdefault("conformance", {})[provider] = record
-                opened = result == "enforced" and not quiet and self._maybe_open(gate, provider, now)
+                opened = result == "enforced" and self._maybe_open(gate, provider, now)
                 self.ledger.set_meta(CARD_GATE, json.dumps(gate), db)
             self.ledger.event("calendar_smoke_conformance", {"run": run_id, "calendar": provider, "result": result,
-                                                             "kinds": kinds, "quiet": quiet}, db=db)
-            waiting = gate and not quiet and not (gate.get("verified") or {}).get(provider) \
+                                                             "kinds": kinds}, db=db)
+            waiting = gate and not (gate.get("verified") or {}).get(provider) \
                 and not (gate.get("override") or {}).get(provider)
             if waiting and result in ("ignored", "partial"):
                 self._tell_unprotected(db, provider, result)
@@ -2156,20 +2145,26 @@ class CalendarChange:
                     cleared = self.google.drop(address, ident, ev.get("etag")).kind == "ok" and cleared
             got["cleared"] = cleared
 
-    def _conform_family(self, run_id: str, nonce: str, title: str, start: datetime, end: datetime) -> dict:
+    def _conform_family(self, run_id: str, nonce: str, title: str, start: datetime, end: datetime, *,
+                        client=None, quiet: bool = False) -> dict:
+        """0.25.0: `client`, the check after installing's own test collection (self_check.py), with `quiet`: from its
+        worker thread, so nothing here touches the ledger, and only the three stale write kinds are tried (no PUT
+        with no If-Match, no baseline: those are the manual smoke run's records)."""
         import secrets
+        client = client or self.client
         uid, sid = "hm-" + secrets.token_hex(16), "hm-" + secrets.token_hex(16)
-        href, shref = self.client.href_for(uid), self.client.href_for(sid)
+        href, shref = client.href_for(uid), client.href_for(sid)
         tag = f"X-HARNESS-SMOKE:{run_id}\r\nX-HARNESS-SMOKE-NONCE:{nonce}\r\nEND:VEVENT"
-        one = ics_edit.build(uid, title, start, end, "", "", self.tz, self.ledger.now()).replace("END:VEVENT", tag, 1)
-        series = ics_edit.build(sid, title, start, end, "", "FREQ=DAILY;COUNT=3", self.tz,
-                                self.ledger.now()).replace("END:VEVENT", tag, 1)
+        one = _no_alarm(ics_edit.build(uid, title, start, end, "", "", self.tz,
+                                       self.ledger.now())).replace("END:VEVENT", tag, 1)
+        series = _no_alarm(ics_edit.build(sid, title, start, end, "", "FREQ=DAILY;COUNT=3", self.tz,
+                                          self.ledger.now())).replace("END:VEVENT", tag, 1)
         kinds: dict = {}
         answers: dict = {}
         got: dict = {"id": href, "kinds": kinds, "answers": answers}
         day2 = start.astimezone(timezone.utc) + timedelta(days=1)
         etags: list = got.setdefault("etags", [])   # twelfth round: each version read, for its strength
-        fetch_ = self.client.fetch
+        fetch_ = client.fetch
 
         def fetch(at: str):
             back, body = fetch_(at)
@@ -2196,7 +2191,7 @@ class CalendarChange:
                 kinds[label] = "unknown"
                 answers[label] = "its test event couldn't be read back"
                 return ""
-            out = self.client.replace(at, old, fresh(body))
+            out = client.replace(at, old, fresh(body))
             if out.kind != "ok":
                 kinds[label] = "incompatible"
                 answers[label] = _out_words(out, "the fresh edit")
@@ -2206,7 +2201,7 @@ class CalendarChange:
                 kinds[label] = "ignored"
                 answers[label] = "the event's version didn't change when it was edited"
                 return old
-            out = self.client.replace(at, old, stale(body))
+            out = client.replace(at, old, stale(body))
             back, now = fetch(at)
             applied = back.kind == "ok" and mark in (now or "")
             kinds[label] = _classify("family", out, applied, back.kind == "ok")
@@ -2215,35 +2210,39 @@ class CalendarChange:
 
         day = start.date().isoformat()
         pid_ = "hm-" + secrets.token_hex(16)
-        phref = self.client.href_for(pid_)
+        phref = client.href_for(pid_)
         # Thirteenth round: the PUT with no If-Match goes to a test event of its own far in the past, with no
         # alarm and a title that says what it is, so it can't remind anyone or sit in the week ahead.
         past = UNGUARDED_AT
         plain = _no_alarm(ics_edit.build(pid_, UNGUARDED_TITLE, past, past + timedelta(minutes=15), "", "", self.tz,
                                          self.ledger.now())).replace("END:VEVENT", tag, 1)
-        self._note_created(run_id, {"cal": "family", "href": phref, "nonce": nonce, "day": past.date().isoformat()})
-        self._note_created(run_id, {"cal": "family", "href": href, "nonce": nonce, "day": day})   # before sending
-        self._note_created(run_id, {"cal": "family", "href": shref, "nonce": nonce, "day": day,
-                                    "until": (start + timedelta(days=2)).date().isoformat()})
+        if not quiet:
+            self._note_created(run_id, {"cal": "family", "href": phref, "nonce": nonce,
+                                        "day": past.date().isoformat()})
+            self._note_created(run_id, {"cal": "family", "href": href, "nonce": nonce, "day": day})   # before sending
+            self._note_created(run_id, {"cal": "family", "href": shref, "nonce": nonce, "day": day,
+                                        "until": (start + timedelta(days=2)).date().isoformat()})
         try:
-            # Twelfth round: a PUT with no If-Match, on a test event of its own, as a write opened without
-            # protection (or on a weak version) sends it: recorded as taken or refused.
-            got["unguarded_put"], answers["unguarded_put"] = self._unguarded_put(phref, plain, fetch,
-                                                                                run_id=run_id, nonce=nonce)
-            out = self.client.put_new(href, one)
+            if not quiet:
+                # Twelfth round: a PUT with no If-Match, on a test event of its own, as a write opened without
+                # protection (or on a weak version) sends it: recorded as taken or refused.
+                got["unguarded_put"], answers["unguarded_put"] = self._unguarded_put(phref, plain, fetch,
+                                                                                    run_id=run_id, nonce=nonce)
+            out = client.put_new(href, one)
             if out.kind != "ok":
                 return {**got, "why": "its test event couldn't be added"}
-            self._zone_form = None
-            got["baseline"] = self._baseline_family(href, fetch)             # thirteenth round
-            got["zone_form"] = self._zone_form
+            if not quiet:
+                self._zone_form = None
+                got["baseline"] = self._baseline_family(href, fetch)             # thirteenth round
+                got["zone_form"] = self._zone_form
             old = stale_kind("edit", href, lambda b: note(b, f"{CONFORM_MARK} 1"),
                              lambda b: note(b, f"{CONFORM_MARK} 2"), f"{CONFORM_MARK} 2")
             if kinds.get("edit") in ("enforced", "ignored") and old:
-                out = self.client.remove_at(href, old)
+                out = client.remove_at(href, old)
                 back, _ = fetch(href)
                 kinds["remove"] = _classify("family", out, back.kind == "gone", back.kind in ("ok", "gone"))
                 answers["remove"] = _out_words(out, "the out of date removal")
-            out = self.client.put_new(shref, series)
+            out = client.put_new(shref, series)
             if out.kind != "ok":
                 kinds.setdefault("instance", "unknown")
                 answers["instance"] = "its test series couldn't be added"
@@ -2253,13 +2252,16 @@ class CalendarChange:
             return got
         finally:
             cleared = True
-            for at in (href, shref, phref):
+            for at in ((href, shref) if quiet else (href, shref, phref)):
                 back, body = fetch(at)
                 flat = (body or "").replace("\r\n", "\n")
                 if back.kind == "ok" and f"X-HARNESS-SMOKE:{run_id}\n" in flat + "\n" \
                         and f"X-HARNESS-SMOKE-NONCE:{nonce}" in flat:
-                    cleared = self.client.remove_at(at, back.etag or "").kind == "ok" and cleared
-            self._settle_test(phref, fetch)
+                    cleared = client.remove_at(at, back.etag or "").kind == "ok" and cleared
+                elif quiet and back.kind not in ("ok", "gone"):
+                    cleared = False                  # 0.25.0: not shown gone is not cleared
+            if not quiet:
+                self._settle_test(phref, fetch)
             got["cleared"] = cleared
 
     def _unguarded_put(self, href: str, ics: str, fetch, run_id: str = "", nonce: str = "") -> tuple[str, str]:
@@ -2567,51 +2569,10 @@ class CalendarChange:
                 out.append(b["calendar"])
         return out
 
-    def held_by_gate(self, params: dict, bound: list | None = None, job_id: str = "") -> list[str]:
-        """The calendars a new card would be held for (eighth and ninth rounds): those of its change whose
-        gate is closed. Only a request a step of the live smoke run took (owned_run) goes through; a closed
-        gate holds every other request, live run or not."""
-        closed = closed_providers(self.ledger)
-        removals = [p for p in SMOKE_PROVIDERS if removals_unprotected(self.ledger, p)]
-        if not closed and not removals:
-            return []
-        run = self.live_run()
-        if run and job_id and self.owned_run(job_id) == run["id"]:
-            return []
-        out = [p for p in self.providers_of(params, bound) if p in closed]
-        for c in params.get("changes") or []:     # tenth round: removals where stale removals weren't refused
-            if c.get("op") == "remove" and c.get("calendar") in removals and c["calendar"] not in out:
-                out.append(c["calendar"])
-        return out
-
-    def note_held(self, pid: str, job_id: str, providers: list[str], db) -> None:
-        self.ledger.set_meta(f"{HELD}{pid}", json.dumps({"job": job_id, "providers": providers,
-                                                        "at": iso(self.ledger.now())}), db)
-        self.ledger.event("calendar_change_held", {"proposal": pid, "calendars": providers}, db=db)
-        # Eleventh round: held for a calendar the specialist can't change safely, and he's been told so: this
-        # one is passed back at once, ready to copy, rather than left to wait.
-        told = card_gate(self.ledger).get("cannot_told") or {}
-        for provider in providers:
-            if told.get(provider) and self.cannot_protect(provider):
-                lines = self._pass_back_lines(provider, db, [pid])
-                if lines:
-                    self._say(db, self.chat_id, job_id,
-                              f"<b>Waiting for {provider_name(provider)}</b>, which Harness can't change safely "
-                              "for now (the earlier message says why, with Open without protection). Ready to copy "
-                              "into the calendar app:\n" + "\n".join(lines))
-        # Tenth round: one held on its own day was told so at hold time (its card and the calendar's message
-        # say what happens when the day passes), so no second reminder that same day.
-        row = db.execute("SELECT params_json FROM proposals WHERE id=?", (pid,)).fetchone()
-        try:
-            changes = json.loads(row[0])["changes"] if row else []
-        except (ValueError, KeyError, TypeError):
-            changes = []
-        if any(_first_day(c) == self._today() for c in changes):
-            self.ledger.set_meta(f"{HELD_DAY_TOLD}{pid}", iso(self.ledger.now()), db)
-
     def release_held(self) -> int:
-        """Each change held for the check after installing whose calendars are all open now comes back on a
-        fresh card, read anew, through the normal stale and version checks (eighth round). One whose card
+        """Each change held for the check after installing comes back on a fresh card, read anew, through the
+        normal stale and version checks (eighth round). 0.25.0: nothing is held after an update any more, so
+        this only lets go, at this version's first ticks, the requests an earlier version held. One whose card
         was replaced meanwhile (a correction) is dropped. Ninth round: the fresh card says how long it was
         held and quotes his message as every card does; one whose day has passed is dropped with a receipt
         instead of offered again; and when more than RELEASE_SUMMARY come back together, one message
@@ -2619,7 +2580,7 @@ class CalendarChange:
         rows = self.ledger.db.execute("SELECT key, value FROM meta WHERE key LIKE ?", (f"{HELD}%",)).fetchall()
         if not rows:
             return 0
-        closed = closed_providers(self.ledger)
+        closed: list[str] = []
         from . import approvals
         due = []
         for key, value in rows:
@@ -2629,8 +2590,6 @@ class CalendarChange:
                 held = {}
             pid = key[len(HELD):]
             row = self.ledger.db.execute("SELECT * FROM proposals WHERE id=?", (pid,)).fetchone()
-            if any(p in closed for p in held.get("providers") or []) or self._removal_held(row):
-                continue
             due.append((key, pid, held, row))
         due.sort(key=lambda d: d[2].get("at") or "")
         today = self._today()
@@ -2691,62 +2650,7 @@ class CalendarChange:
                 log.warning("offering a held change again failed: %s", type(e).__name__)
         return n
 
-    # -- held requests are told at hold time (tenth round) ---------------------------------------
-    def _held_why(self, provider: str) -> tuple[str, str]:
-        """Why a calendar's changes are held, and what unblocks it, in his words."""
-        gate = card_gate(self.ledger)
-        name = provider_name(provider)
-        rec = (gate.get("conformance") or {}).get(provider) or {}
-        if provider not in closed_providers(self.ledger) and removals_unprotected(self.ledger, provider):
-            return (f"during the check after installing, {name} took a removal sent with an out of date version",
-                    f"nothing on the specialist's side for removals: they need making in the calendar app, or a "
-                    f"later check passing for {name}")
-        if rec.get("fresh_failed"):
-            return (f"{name} turned down the check's own edit sent with the version it had just given",
-                    "Open without protection or Test again, on the message about it")
-        if rec.get("result") == "ignored":
-            return (f"{name} takes a change sent with an out of date version, so Harness can't change it safely",
-                    "Open without protection, on the message about it; or make the change by hand there")
-        if rec.get("result") == "partial":
-            return (f"during the check after installing, {name} took a write sent with an out of date version",
-                    "your Open cards without the check, from the message about it, which is kept in the log")
-        if (gate.get("blocked") or {}).get(provider):
-            return (f"{name} turned down the safety check during the check after installing, on an unchanged event",
-                    "your Open cards without the check, from the message about it, or a later check passing")
-        return ("the check after installing hasn't finished there yet",
-                f"Cain finishing the check after installing for {name}, usually within the hour; each held request then comes back "
-                "on a fresh card for your tap")
-
-    def tell_held(self, providers: list[str], db) -> None:
-        """At hold time: one message per calendar (tenth round), the first time a request is held there
-        after this install, saying changes there are held, why, and what unblocks it. Further requests held
-        there are counted in the daily reminder, not told one by one."""
-        gate = card_gate(self.ledger)
-        if not gate:
-            return
-        told = gate.setdefault("held_told", {})
-        cannot = gate.get("cannot_told") or {}
-        for p in providers:                 # eleventh round: passed back instead (note_held)
-            if cannot.get(p) and self.cannot_protect(p):
-                told.setdefault(p, iso(self.ledger.now()))
-        new = [p for p in dict.fromkeys(providers) if not told.get(p)]
-        if not new:
-            return
-        now = iso(self.ledger.now())
-        for provider in new:
-            told[provider] = now
-            why, unblock = self._held_why(provider)
-            name = provider_name(provider)
-            self._say(db, self.chat_id, None,
-                      f"<b>Calendar changes on {name} are held for now.</b> Harness was updated, and {why}, so "
-                      f"requests for {name} wait with no Approve. Nothing has changed. What lets them through: "
-                      f"{unblock}. While any wait you get one reminder a day, and one before a held request's "
-                      "day comes; an add whose day passes is dropped with a receipt, and a move or removal comes "
-                      "back on a card either way.")
-        gate["held_reminded"] = self._today().isoformat()
-        self.ledger.set_meta(CARD_GATE, json.dumps(gate), db)
-        self.ledger.event("calendar_change_held_told", {"calendars": new}, db=db)
-
+    # -- requests an earlier version held ------------------------------------------------------------------
     def _held_rows(self) -> list[tuple[str, dict, Any]]:
         out = []
         for key, value in self.ledger.db.execute("SELECT key, value FROM meta WHERE key LIKE ?", (f"{HELD}%",)):
@@ -2759,67 +2663,6 @@ class CalendarChange:
             if p is not None and p["state"] == "proposed":
                 out.append((pid, held, p))
         return out
-
-    def remind_held(self) -> None:
-        """Tenth round: while any request is held, one reminder a day with the count per calendar; and a
-        held request whose day is today gets a reminder that day, not a silent drop later."""
-        rows = self._held_rows()
-        gate = card_gate(self.ledger)
-        if not rows or not gate:
-            return
-        from . import self_check
-        if self_check.governs(self.ledger):
-            return                     # 0.25.0: the check runs itself, and nothing about it reaches him
-        today = self._today()
-        lines = []
-        due_today = []
-        for pid, held, p in rows:
-            if self.ledger.get_meta(f"{HELD_DAY_TOLD}{pid}") is not None:
-                continue
-            try:
-                changes = json.loads(p["params_json"])["changes"]
-            except (ValueError, KeyError, TypeError):
-                continue
-            if any(_first_day(c) == today for c in changes):
-                due_today.append((pid, p, changes))
-        daily = gate.get("held_reminded") != today.isoformat()
-        if not daily and not due_today:
-            return
-        with self.ledger.tx() as db:
-            if daily:
-                counts: dict = {}
-                for _, held, _p in rows:
-                    for prov in held.get("providers") or []:
-                        counts[prov] = counts.get(prov, 0) + 1
-                parts = [f"{n} for {provider_name(x)}" for x, n in counts.items()]
-                why = "; ".join(f"{provider_name(x)}: {self._held_why(x)[0]}, and what lets them through is "
-                                f"{self._held_why(x)[1]}" for x in counts)
-                lines.append(f"<b>{len(rows)} calendar request{'s' * (len(rows) != 1)} still held</b> "
-                             f"({', '.join(parts)}). {why}. Nothing has changed.")
-                gate["held_reminded"] = today.isoformat()
-                self.ledger.set_meta(CARD_GATE, json.dumps(gate), db)
-            if due_today:
-                lines.append("<b>Held, and for today:</b>")
-                for pid, p, changes in due_today:
-                    self.ledger.set_meta(f"{HELD_DAY_TOLD}{pid}", iso(self.ledger.now()), db)
-                    what = "; ".join(render.change_line(c, self.tz, self.ledger.now()) for c in changes)
-                    asked = self._request_words(p)
-                    lines.append(f"• {render.escape(what)}" + (f" ({asked})" if asked else ""))
-                lines.append("An add still held when its day has passed is dropped with a receipt; ask Cain to "
-                             "make it some other way if it can't wait.")
-            self._say(db, self.chat_id, None, "\n".join(lines))
-            self.ledger.event("calendar_change_held_reminded", {"held": len(rows), "today": len(due_today)}, db=db)
-
-    def _removal_held(self, p) -> bool:
-        """Tenth round: a held removal on a calendar whose stale removals weren't refused stays held."""
-        if p is None:
-            return False
-        try:
-            changes = json.loads(p["params_json"])["changes"]
-        except (ValueError, KeyError, TypeError):
-            return False
-        return any(c.get("op") == "remove" and removals_unprotected(self.ledger, c.get("calendar", ""))
-                   for c in changes)
 
     def _held_for(self, held: dict) -> str:
         """How long a held change waited, in words (ninth round)."""
@@ -3293,12 +3136,20 @@ class CalendarChange:
         return ("Turned off: every calendar change comes on a card for your tap again, including any approved "
                 "a moment ago and not written yet. Turning it on again takes a new check after installing.")
 
-    def fast_path_ok(self) -> bool:
-        """Whether a change may go through with no card at all (FAST_PATH)."""
+    def fast_path_ok(self, params: dict | None = None) -> bool:
+        """Whether a change may go through with no card at all (FAST_PATH). 0.25.0: never on a calendar where
+        the check after installing found stale writes taken (self_check.failed_providers): a card instead."""
         on = fast_path_on(self.ledger)
         if not on:
-            log.info("no-card path is off until the smoke test is recorded: a card instead")
-        return on
+            log.info("no-card path is off: a card instead")
+            return False
+        from . import self_check
+        failed = self_check.failed_providers(self.ledger)
+        if failed and (params is None or set(self.providers_of(params)) & set(failed)):
+            log.info("no-card path is off on %s, where the check after installing failed: a card instead",
+                     " and ".join(provider_name(x) for x in failed))
+            return False
+        return True
 
     def auto_approve(self, proposal_id: str, job_id: str, db) -> None:
         db.execute("UPDATE proposals SET state='auto_approved' WHERE id=? AND state='proposed'",
@@ -3320,11 +3171,10 @@ class CalendarChange:
         self.expire_runs()
         self._fail_orphans()
         self._drain_late()
-        self.self_check.tend(paused=paused)      # 0.25.0: before held requests are let go
+        self.self_check.tend(paused=paused)      # 0.25.0: starts or reads its worker, never waits on it
         if not paused:
             self._resume_paused()
             self.release_held()
-            self.remind_held()
         for p in self._approved():
             self._execute(p, paused)
         if not paused:
@@ -3676,11 +3526,17 @@ class CalendarChange:
         if p["state"] != "auto_approved":
             return ""
         if not fast_path_on(self.ledger):
-            return "changes go through without a tap only once the check after installing has passed"
+            return "changes go through without a tap only while that's switched on"
         try:
             cals = {c["calendar"] for c in json.loads(p["params_json"])["changes"]}
         except (ValueError, KeyError, TypeError):
             cals = set(SMOKE_PROVIDERS)
+        from . import self_check
+        failed = [x for x in self_check.failed_providers(self.ledger) if x in cals]
+        if failed:
+            # 0.25.0: the check after installing found this calendar takes a write sent with an out of date version.
+            return (f"{' and '.join(provider_name(x) for x in failed)} didn't refuse an out of date write in the "
+                    "check after installing, so changes there come on a card for your tap")
         if self._recent_write_on(cals):
             # Seventh round: a write of ours on that calendar is younger than the listing lag the smoke run
             # measured, so the reads that judge duplicates may not show it yet.
@@ -3719,22 +3575,6 @@ class CalendarChange:
             checked = None
         if checked != params or canonical_hash(params) != p["params_hash"]:
             self._refused(p, "changed", "That changed after you saw it, so nothing changed.")
-            return
-        # Seventh and eighth rounds: after an install, a calendar's cards are held until the smoke run has
-        # read back a fenced edit and a series-day edit there (closed_providers). A card from before that
-        # (offered before the install) isn't applied: it's held the same way, with no Approve, and comes
-        # back on a fresh card once that calendar's gate opens (release_held).
-        closed = [x for x in self.providers_of(params, (self.bound_of(p["id"]) or {}).get("bound"))
-                  if x in closed_providers(self.ledger)]
-        if closed and not self._smoke_tag(p):
-            names = " and ".join(provider_name(x) for x in closed)
-            log.info("calendar change job %s: held, the card path waits for the smoke run (%s)",
-                     render.short(p["job_id"]), names)
-            if self.to_card is not None:
-                self.to_card(p, f"the check after installing hasn't finished on {names} yet")
-            else:
-                self._refused(p, "gated", "Nothing changed: after an update, calendar changes wait until the check "
-                                          f"after installing has finished on {names}. Cain starts that check.")
             return
         # The fast path, checked again at the moment of the write (0.24.0, third round): his message
         # still his newest and fresh (a read of the DM just now), and, in the same transaction that
@@ -6605,11 +6445,15 @@ class CalendarChange:
             cals = self.providers_of(params, bound)
         except (ValueError, KeyError, TypeError, AttributeError):
             cals = []
+        from . import self_check
+        failed = self_check.failed_providers(self.ledger)
         for x in cals:
             if self._unprotected(x):
                 out[x] = "opened"
             elif etag_strength(self.ledger, x) == "weak":
                 out[x] = "weak"
+            elif x in failed:
+                out[x] = "check"          # 0.25.0: its check after installing found stale writes taken
         return out
 
     def unprotected_note(self, params: dict, bound: list | None = None) -> str:

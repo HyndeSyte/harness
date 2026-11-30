@@ -1064,9 +1064,10 @@ def install(ledger: Ledger, cc, version: str | None = None, build: str | None = 
     a smoke run started before ends (its id gives no Turn on), every Turn on card still open comes off,
     and the card path's gate is set: each calendar's cards are held until the smoke run has read back a
     fenced edit and a series-day edit there (calendar_change.closed_providers). {} when this build was
-    already installed here. 0.25.0: the check after installing is recorded too, and the specialist runs
-    it by itself on the next ticks (self_check.py), with what the no-card paths were, so a full pass on
-    every calendar puts them back as they were."""
+    already installed here. 0.25.0: nothing is held after an update: the no-card paths stay as he set them, no
+    gate is set (calendar_change.closed_providers is always empty, and a gate an earlier version left keeps only
+    its records), and requests an earlier version held come back on fresh cards (release_held). The check after
+    installing is recorded, and runs by itself in the background (self_check.py)."""
     from . import calendar_change as cal
     version = version or cal.app_version()
     build = build or cal.app_build()
@@ -1086,10 +1087,6 @@ def install(ledger: Ledger, cc, version: str | None = None, build: str | None = 
         if got:
             _install_log(ledger, got)
         return got
-    before = cal.fast_path(ledger)
-    if before.get("on") is True:
-        cal.set_fast_path(ledger, False, before.get("smoke", ""), by="install", db=db)
-        out["fast_path_off"] = True
     run = cal.smoke_run(ledger)
     if run.get("id") and not run.get("closed"):
         run.update(closed=now, closed_why="install")
@@ -1098,14 +1095,10 @@ def install(ledger: Ledger, cc, version: str | None = None, build: str | None = 
         ledger.set_meta(cal.SMOKE_RUN, json.dumps(run), db)
         out["run_closed"] = True
     out["cards_retired"] = cal.retire_turn_on(ledger, db)
-    ledger.set_meta(cal.CARD_GATE, json.dumps({"version": version, "build": build, "at": now, "verified": {},
-                                               "seen": {}, "blocked": {}, "override": {}}), db)
     ledger.set_meta(cal.INSTALLED, json.dumps({"version": version, "build": build, "schema": schema(ledger),
                                                "at": now}), db)
-    # 0.25.0: the check after installing runs itself (self_check.py), with no card and no tap; a full pass on a
-    # calendar opens its gate, and once every calendar passed the no-card paths on before the update come back.
     from . import self_check
-    out["self_check"] = self_check.start(ledger, version, build, before, db)["id"]
+    out["self_check"] = self_check.start(ledger, version, build, db)["id"]
     ledger.event("calendar_install", out, db=db)
     return out
 
@@ -1115,11 +1108,10 @@ def _install_log(ledger: Ledger, out: dict) -> None:
     version, build = out["version"], out["build"]
     dry = dry_run_for(ledger, build)
     latest = cal._meta_json(ledger, DRY_RUN_LATEST)
-    log.info("installed %s (build %s): no-card paths %s until the check after installing passes, smoke run %s, "
-             "%d Turn on button(s) off; cards are held per calendar until the check, which runs by itself, passes "
-             "there", version, build, "off" if out["fast_path_off"] else "unchanged",
-             "ended" if out["run_closed"] else "none open", out["cards_retired"])
-    log.info("check after install %s: started on Gmail and Family", version)
+    log.info("installed %s (build %s): nothing held, no-card paths as they were, smoke run %s, %d Turn on button(s) "
+             "off", version, build, "ended" if out["run_closed"] else "none open", out["cards_retired"])
+    log.info("check after install %s: pending, it runs by itself in the background on its own test calendar",
+             version)
     # Ninth round: whether a migration dry run was recorded in this ledger for this very build.
     if out["dry_run"]:
         log.info("a migration dry run was recorded for build %s (ledger copy checksum %s, %s)", build,
