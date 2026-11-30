@@ -15,11 +15,22 @@ import { isIP } from "node:net";
 import { dirname } from "node:path";
 import {
   BACKOFF_FIRST_MS, BACKOFF_MAX_MS, DAILY_READS_PER_STORE, HEADER, MAX_READS_PER_CALL, PRODUCTS_PAGES,
-  askedSize, choose, factsFrom, findProduct, isAmazonHost, isPublicAddress, parseAddress, plainHost, readStoreList, row,
+  askedSize, cartCurrency, choose, factsFrom, findProduct, isAmazonHost, isPublicAddress, parseAddress, plainHost, readStoreList, row,
   type Endpoint, type Expected, type Facts, type Shown,
 } from "./core.ts";
 
-export const VERSION = "0.20.1";
+export const VERSION = "0.20.2";
+
+// What every request sends (Cain 0.20.2). The first version's "accept: application/json" with a user agent of its
+// own invented form was turned away (HTTP 429) by Shopify's edge at the first request. This is still honest:
+// the user agent names the reader in the "compatible" form well-behaved crawlers use, with where it comes from,
+// and never claims to be a browser. The accept header is the one Shopify's own storefront scripts send for its
+// .js endpoints, which suits the .json ones too.
+export const REQUEST_HEADERS: Readonly<Record<string, string>> = Object.freeze({
+  accept: "application/json, text/javascript, */*; q=0.01",
+  "accept-language": "en-US,en;q=0.8",
+  "user-agent": `Mozilla/5.0 (compatible; CainStoreReader/${VERSION}; +https://github.com/HyndeSyte/harness)`,
+});
 export const MAX_BODY = 8 * 1024 * 1024;
 export const PATHS = (env: Record<string, string | undefined> = process.env) => ({
   // The allowed stores live beside Cain's other list, the gate's cited hosts (/data/work/link-hosts.txt).
@@ -120,13 +131,14 @@ type Got =
   | { kind: "stop"; why: string };
 
 export type ReadOutcome =
-  | { kind: "read"; expected: Expected; facts: Facts[]; endpoint: Endpoint; requests: number }
+  | { kind: "read"; expected: Expected; facts: Facts[]; endpoint: Endpoint; requests: number; currencyFrom: "cart.js" | null; currencyWhy: string | null }
   | { kind: "refused"; expected?: Expected; why: string; requests: number };
 
 // The fixed reasons a store's refusal or failure is reported with (round 2): never a guess, never filled in.
 export const NOT_READ = {
   refused: "not read: refused",
-  rateLimited: "not read: rate limited",
+  // The store turned the read away (Cain 0.20.2): said as the store's refusal, not as a limit of the reader's.
+  rateLimited: "not read: the store refused the read (rate limited)",
   challenge: "not read: challenge",
   notFound: "not read: not found",
   badAnswer: "not read: bad answer",
@@ -168,7 +180,7 @@ export async function readStore(address: string, o: { variant?: string | null; p
   state.hosts[e.host] = hs;
   const save = () => { try { writeState(paths.state, state); } catch { /* the read still answers */ } };
   if (hs.held_until && Date.parse(hs.held_until) > now().getTime()) {
-    return { kind: "refused", expected: e, why: `not read: the store refused the read earlier, so it's left alone until ${new Date(hs.held_until).toLocaleTimeString("en-US", { timeZone: paths.tz, hour: "numeric", minute: "2-digit" })}`, requests: 0 };
+    return { kind: "refused", expected: e, why: `not read: the store refused an earlier read, so the reader leaves it alone until ${new Date(hs.held_until).toLocaleTimeString("en-US", { timeZone: paths.tz, hour: "numeric", minute: "2-digit" })}`, requests: 0 };
   }
 
   let requests = 0;
@@ -191,7 +203,7 @@ export async function readStore(address: string, o: { variant?: string | null; p
       let r: Answer;
       try {
         r = await transport({ host, path: `${u.pathname}${u.search}`, addrs, timeoutMs: deps.timeoutMs ?? 15_000,
-          headers: { accept: "application/json", "user-agent": `cain-store-reader/${VERSION} (one product, one read)` } });
+          headers: { ...REQUEST_HEADERS } });
       } catch (err) {
         if (err instanceof TransportError && err.kind === "address") return { kind: "stop", why: "not read: the connection went to an address that wasn't checked" };
         return { kind: "stop", why: NOT_READ.noAnswer };
@@ -248,11 +260,26 @@ export async function readStore(address: string, o: { variant?: string | null; p
         if (Array.isArray(list) && list.length >= 250) continue;   // the next page
         break;
       }
-      const facts = factsFrom(f.found, step.ep, g.host, now());
+      let facts = factsFrom(f.found, step.ep, g.host, now());
       if (!facts.ok) return { kind: "refused", expected: e, why: facts.why, requests };
       hs.strikes = 0; hs.held_until = null; hs.endpoint = step.ep;
       save();
-      return { kind: "read", expected: e, facts: facts.facts, endpoint: step.ep, requests };
+      // product.js states no currency (Cain 0.20.2). The same store's cart.js states the currency its prices are
+      // in for this visitor: one more request to the same host, inside the same caps and checks. Nothing of the
+      // cart but its currency is read. If it can't be read, the prices stay unshown, with the reason.
+      let currencyFrom: "cart.js" | null = null, currencyWhy: string | null = null;
+      if (step.ep === "product.js" && facts.facts.some((x) => x.currency === null)) {
+        const c = await get("/cart.js");
+        const cur = c.kind === "ok" ? cartCurrency(c.body) : null;
+        if (c.kind === "refused" && c.hold) hold(c.retryAfterS);
+        if (cur) {
+          const again = factsFrom(f.found, step.ep, g.host, now(), cur);
+          if (again.ok) { facts = again; currencyFrom = "cart.js"; }
+        } else {
+          currencyWhy = c.kind === "ok" ? "the store's cart.js didn't state a currency on the list" : `the store's cart.js wasn't read (${c.why.replace(/^not read: /, "")})`;
+        }
+      }
+      return { kind: "read", expected: e, facts: facts.facts, endpoint: step.ep, requests, currencyFrom, currencyWhy };
     }
   }
   return { kind: "refused", expected: e, why: NOT_READ.notFound, requests };
@@ -288,8 +315,9 @@ export async function main(argv: string[], deps: ReadDeps = {}): Promise<{ code:
   if (r.kind === "read") {
     const c = choose(r.expected, r.facts, size);
     lines.push(HEADER, ...c.rows.map((s: Shown) => row(r.expected, s, now(), paths.tz)));
-    lines.push("", `Chose ${c.chose}. Read from the store's ${r.endpoint} in ${r.requests} request${r.requests === 1 ? "" : "s"}. Stock is what the store's website says it can ship; pickup and in-store stock aren't in the catalog.`);
-    json = { status: "read", chose: c.chose, endpoint: r.endpoint, rows: c.rows };
+    const cur = r.currencyFrom ? ` Currency as the store's ${r.currencyFrom} states it.` : r.currencyWhy ? ` No currency: ${r.currencyWhy}.` : "";
+    lines.push("", `Chose ${c.chose}. Read from the store's ${r.endpoint} in ${r.requests} request${r.requests === 1 ? "" : "s"}.${cur} Stock is what the store's website says it can ship; pickup and in-store stock aren't in the catalog.`);
+    json = { status: "read", chose: c.chose, endpoint: r.endpoint, currency_from: r.currencyFrom, rows: c.rows };
   } else {
     lines.push(HEADER, `${r.expected ? `${r.expected.handle}${r.expected.variant_id ? ` variant ${r.expected.variant_id}` : ""}` : "(address)"} | ${r.expected?.host ?? ""} | ${r.why} | | | `);
     json = { status: "not read", why: r.why };

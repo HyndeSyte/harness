@@ -1,4 +1,4 @@
-// The store price and stock reader's pure parts (Cain 0.20.1): the address, the allowed stores, the
+// The store price and stock reader's pure parts (Cain 0.20.1, fixed in 0.20.2): the address, the allowed stores, the
 // strict facts read from a Shopify store's own catalog JSON, the comparison step that decides what is
 // shown, and the one output row. No network and no files here: read.ts does those.
 //
@@ -218,14 +218,57 @@ export function sizeToken(v: unknown): string | null {
   const tok = t in SIZE_WORDS ? SIZE_WORDS[t] : /^\d{1,2}(\.5)?$/.test(t) ? String(Number(t)) : /^\d{2}\s?x\s?\d{2}$/.test(t) ? t.replace(/\s/g, "") : null;
   return tok !== null && SIZES.has(tok) ? tok : null;
 }
+// Waist and inseam as two options (Cain 0.20.2): a store may list them apart ("Waist" 32, "Inseam" 32). They
+// are joined into the one WxL token when the catalog's option names say which is which (a closed list of
+// names, matched and never shown), or, with no names, when the two whole numbers can be told apart by range
+// (waist 24 to 50, inseam 26 to 38). Two numbers that could be either way round and differ give no size.
+const WAIST_NAMES = /^(waist|waist size|size|w)$/;
+const LENGTH_NAMES = /^(inseam|length|leg|leg length|inseam length|l)$/;
+const WHOLE = (v: unknown): number | null => (typeof v === "string" && /^\d{2}$/.test(v.trim()) ? Number(v.trim()) : typeof v === "number" && Number.isInteger(v) ? v : null);
+const isWaist = (n: number) => n >= 24 && n <= 50;
+const isLength = (n: number) => n >= 26 && n <= 38;
+// The option names a product lists, in order: product.js gives strings, the .json endpoints objects with a name.
+export function optionNames(options: unknown): (string | null)[] {
+  if (!Array.isArray(options)) return [];
+  return options.slice(0, 3).map((o: any) => {
+    const n = typeof o === "string" ? o : typeof o?.name === "string" ? o.name : null;
+    return n && n.length <= 40 ? n.trim().toLowerCase() : null;
+  });
+}
+export function waistInseam(values: unknown[], names: (string | null)[]): string | null {
+  const vals = values.slice(0, 3);
+  const tok = (w: number | null, l: number | null) => (w !== null && l !== null && isWaist(w) && isLength(l) && SIZES.has(`${w}x${l}`) ? `${w}x${l}` : null);
+  if (names.some((n) => n !== null)) {
+    const wi = names.findIndex((n) => n !== null && WAIST_NAMES.test(n));
+    const li = names.findIndex((n) => n !== null && LENGTH_NAMES.test(n));
+    if (wi < 0 || li < 0 || wi === li) return null;
+    return tok(WHOLE(vals[wi]), WHOLE(vals[li]));
+  }
+  const nums = vals.map(WHOLE);
+  const idx = nums.map((n, i) => (n !== null ? i : -1)).filter((i) => i >= 0);
+  if (idx.length !== 2) return null;
+  const [a, b] = [nums[idx[0]]!, nums[idx[1]]!];
+  const ab = tok(a, b), ba = tok(b, a);
+  if (ab && ba) return ab === ba ? ab : null;
+  return ab ?? ba;
+}
+
 export function askedSize(v: string | null | undefined): string | null | undefined {
   if (v === null || v === undefined) return null;
   return sizeToken(v) ?? undefined;
 }
 
-type RawProduct = { id: unknown; handle: unknown; variants: unknown };
+type RawProduct = { id: unknown; handle: unknown; variants: unknown; options?: unknown };
 type Money = (v: unknown) => string | null | undefined;
 type Parser = { money: Money; find: (body: unknown, handle: string) => { found: RawProduct | null; shape: boolean }; currency: (variant: any) => string | null };
+
+// The currency a store's cart.js states (Cain 0.20.2): its top-level "currency", from the closed list, and
+// nothing else of the cart is looked at. Anything else is not stated.
+export function cartCurrency(body: unknown): string | null {
+  const b = body as any;
+  if (!b || typeof b !== "object" || Array.isArray(b)) return null;
+  return typeof b.currency === "string" && CURRENCIES.has(b.currency) ? b.currency : null;
+}
 
 // The currency an answer states for a variant (round 2): the variant's own price_currency, from the closed list.
 // The .json endpoints carry it; Shopify's product.js usually doesn't, and then no price is shown. Nothing is
@@ -261,8 +304,12 @@ export function findProduct(body: unknown, endpoint: Endpoint, handle: string): 
 }
 
 // The facts for every variant of the product read, or the reason the whole read is refused.
-export function factsFrom(p: RawProduct, endpoint: Endpoint, host: string, readAt: Date): { ok: true; facts: Facts[] } | Refusal {
+// storeCurrency (Cain 0.20.2): the currency the same store stated for the same visitor in its own cart.js, read
+// in the same call. It applies only to product.js, whose prices are in that visitor's currency and which
+// states none of its own; a variant that states its own currency keeps it. Never guessed from the domain.
+export function factsFrom(p: RawProduct, endpoint: Endpoint, host: string, readAt: Date, storeCurrency: string | null = null): { ok: true; facts: Facts[] } | Refusal {
   const parser = PARSERS[endpoint];
+  const names = optionNames(p.options);
   const pid = idOf(p.id);
   const handle = typeof p.handle === "string" ? p.handle : "";
   if (!pid) return { ok: false, why: "not read: the product id breaks its pattern" };
@@ -279,8 +326,10 @@ export function factsFrom(p: RawProduct, endpoint: Endpoint, host: string, readA
     if (cmp === undefined) return { ok: false, why: `not read: variant ${vid}'s compare-at price breaks its pattern` };
     // Only a true or false says orderable or not (round 2); missing, null or anything else is "orderable: unknown".
     const stock: Stock = v.available === true ? "in_stock" : v.available === false ? "out_of_stock" : "unknown";
-    const currency = parser.currency(v);
-    const sizes = [v.option1, v.option2, v.option3, ...(Array.isArray(v.options) ? v.options : [])].map(sizeToken).filter(Boolean) as string[];
+    const currency = parser.currency(v) ?? (endpoint === "product.js" && storeCurrency !== null && CURRENCIES.has(storeCurrency) ? storeCurrency : null);
+    const opts = [v.option1, v.option2, v.option3];
+    const wl = waistInseam(opts, names);
+    const sizes = wl ? [wl] : [...opts, ...(Array.isArray(v.options) ? v.options : [])].map(sizeToken).filter(Boolean) as string[];
     const f: Facts = {
       observed_product_id: pid, observed_handle: handle, observed_variant_id: vid, observed_host: host,
       price, was_price: cmp && wasCurrencyOk(v, currency) && cents(cmp) > cents(price) ? cmp : null, currency,

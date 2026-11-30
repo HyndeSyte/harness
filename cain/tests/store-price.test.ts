@@ -167,7 +167,7 @@ describe("the direct read", () => {
     expect(Date.parse(st.held_until!)).toBeGreaterThanOrEqual(NOW.getTime() + 15 * 60_000);
     t.calls.length = 0;
     const again = await t.run([ADDR]);
-    expect(again.out).toContain("not read: the store refused the read earlier");
+    expect(again.out).toContain("not read: the store refused an earlier read, so the reader leaves it alone until");
     expect(t.calls).toHaveLength(0);
   });
   test("a challenge page backs off too", async () => {

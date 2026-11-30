@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.20.2
+
+- Store prices work on Shopify stores now. The first version was turned away by most stores at its very first request, because of how it introduced itself. It now asks the way Shopify's own pages do, still naming itself honestly and never pretending to be a browser.
+- Prices from a product's quick catalog now show with their currency. The reader asks the same store which currency its prices are in, one more request that counts toward the same daily limit, and never guesses one from the store's address.
+- Trousers listed by waist and inseam as two separate choices now match a size like 32x32 and show it that way, instead of matching nothing.
+- When a store turns a read away, the row now says the store refused it, and while the store is being left alone for a while it says that is because the store refused an earlier read.
+
 ## 0.20.1
 
 - Cain can answer "what does this cost at that store right now, is it on sale, can I order it" for stores that run on Shopify. He reads the store's own public catalog for one product, with no browser, no sign-in and no key, and shows one row: the price, the was price when it is on sale, whether the store's site takes an order for it, and when it was read.
