@@ -1,15 +1,23 @@
 # Changelog
 
-## 0.24.6
+## 0.24.7
 
 - **Your calendar digest reads like the Today part of Cain's morning message**: one line per event with its start time in bold, and the all-day items on one small line.
 - **Each event is listed as its calendar has it, never joined with another.** The copy Harness keeps on Family of one of your events is marked "(Family copy)" on its own line, and never counts as clashing with your event.
 - **A clash is any overlap of two busy things you attend**: your own events, your "Dane - ..." events on Family and busy all-day items. Only a run-over of 10 minutes or less, where neither event sits inside the other, is left out.
-- **One line for anything before 9 AM tomorrow**, and one for automatic blocks that need you to check their card.
+- **One line for anything before 9 AM tomorrow.**
 - A change you asked for that didn't go through, or a calendar that couldn't be read, is always said. When there are more than three problem lines, the overlaps share one line.
 - An event that started yesterday and runs into today is listed, marked "since yesterday".
 - A very long day comes in parts marked "1 of 2" and "2 of 2", the first ending "continued below". A part that doesn't go through is tried again, and Cain is told which one.
 - No status line, counts, drive dry run or lists of other days on your digest any more. Cain still gets all of that.
+
+## 0.24.6
+
+- **No more *Added to your Gmail* cards** for the blocks Harness makes from what your Family events mean: no card, no buttons, and no line about them in the morning digest. Cards that were still waiting to go out are dropped, never sent.
+- **To take one of those blocks off, delete it on your Gmail by hand.** It stays off. A button on an older card now does nothing and says so.
+- **Those blocks, and their drives, go on your Gmail only up to the end of next week** (the Sunday that ends it). Each new week's are added as it comes.
+- **A block already on your Gmail further out stays exactly as it is** until its day comes inside that window, as long as its Family event doesn't change. School runs and your own appointments' drives are unchanged.
+- **If that Family event is cancelled, deleted or moved, the far-out block comes off** (with its drives) instead of sitting there for weeks. A moved one goes back on only once its new day is inside the window. One you deleted by hand stays off.
 
 ## 0.24.5
 

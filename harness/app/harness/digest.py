@@ -17,11 +17,12 @@ overlaps marked. A calendar not read today is said to be unread, never
 shown as an empty day.
 
 That full text is Cain's (Digest.text, "detail" on keeper.sh digest). What
-he sees on his phone is Digest.owner (0.24.6, Nov 27: "This digest is not
+he sees on his phone is Digest.owner (0.24.7, Nov 27: "This digest is not
 digestible"): the shape of Cain's Today section and nothing else. One line
 per timed event, its start in bold, as each calendar has it (Harness's Family
 copy of his own event marked "(Family copy)"); all-day items on one small line;
-a line for early tomorrow and one for automatic blocks that need him; then a
+a line for early tomorrow (and one for automatic blocks that need him, when a
+source gives any: none does since 0.24.6's no-cards rule); then a
 plain line for each real problem (a clash, a change that didn't go through, a
 calendar not read), past three the clashes on one line, and a long day in
 parts marked "1 of 2", "2 of 2".
@@ -230,7 +231,7 @@ def agenda_lines(a: Agenda, *, now: datetime, local: ZoneInfo) -> list[str]:
     return [head] + lines                  # all of the day, never "and N more"
 
 
-# -- his digest (0.24.6) -------------------------------------------------------------------------
+# -- his digest (0.24.7) -------------------------------------------------------------------------
 # Nov 27, 7:47 AM, about the digest that went out on its own at 7:40: "This digest is not
 # digestible." What he reads every day is Cain's Today section, so his digest is that shape:
 #

@@ -35,18 +35,18 @@ until you turn it on: adding an event to the iCloud Family calendar.
   them, including any still waiting.
 - Sends a short digest every morning (from the configured start date): today's calendar,
   one line per timed event with its start time in bold (one that started yesterday marked
-  so), as each calendar has it, never two joined; the copy Harness keeps on Family of one of
-  your events is marked "(Family copy)". The all-day items go on one small line, then one
-  line for anything before 9 AM tomorrow ("Early tomorrow: ...") and one for automatic
-  blocks that need you. After it, a plain line for each real problem: two busy events you
-  attend that overlap (your own, your "Name - ..." events on Family, a busy all-day item),
-  unless one only runs into the next by 10 minutes or less; a change you asked for that
-  didn't go through; a calendar that couldn't be read. Past three lines the overlaps share
-  one line; nothing else is ever dropped. A day too long for one message comes in parts
-  marked "1 of 2" and "2 of 2", the first ending "continued below". It never shows an
-  unread day as empty. Cain gets the full digest (*Clear*, *Decision needed* or *Attention
-  needed*, the counts, the blocks, the dry run, and any part of the last digest that didn't
-  reach you) to fold into his morning message.
+  so), as each calendar has it, never two joined; the copy Harness keeps on Family of one
+  of your events is marked "(Family copy)". The all-day items go on one small line, then
+  one line for anything before 9 AM tomorrow ("Early tomorrow: ..."). After it, a plain
+  line for each real problem: two busy events you attend that overlap (your own, your
+  "Name - ..." events on Family, a busy all-day item), unless one only runs into the next
+  by 10 minutes or less; a change you asked for that didn't go through; a calendar that
+  couldn't be read. Past three lines the overlaps share one line; nothing else is ever
+  dropped. A day too long for one message comes in parts marked "1 of 2" and "2 of 2", the
+  first ending "continued below". It never shows an unread day as empty. Cain gets the
+  full digest (*Clear*, *Decision needed* or *Attention needed*, the counts, the blocks,
+  the dry run, and any part of the last digest that didn't reach you) to fold into his
+  morning message.
 - Before the start date the digest is still written every morning, just not sent.
   The last one is shown on this add-on's page, so you can check it against your
   calendar.
@@ -1439,7 +1439,7 @@ how many blocks are on Gmail.
   you do both, and nothing further out. Each Monday the new week's runs are added. Runs already on
   your Gmail further out are left exactly as they are: Harness doesn't move or remove them, and the
   status page says how many there are. Cain asks you about the runs each week and can take them off
-  for you. School runs get no *Added* card; your other blocks still do.
+  for you. School runs get no *Added* card, and since 0.24.6 no other block does either.
 - **Limit:** 100 changes a day. Past that, the digest says so and the rest go the next day.
 - **What it can touch:** only blocks it wrote. Your share lets it do more than that, so to end it for
   good, remove the service account from the calendar's sharing.
@@ -1453,10 +1453,17 @@ how many blocks are on Gmail.
   the two title settings. A block backed by your own answer is "Busy (...)"; kids or driving in the
   next 48 hours that it isn't sure of is "Maybe busy (...)", shown free so it never reaches work.
   When it can't tell and it matters in the next two weeks, Cain shows you one question with buttons.
-  Each new block gets a card with Not mine, Wrong time and Not this time, once a later read of
-  Gmail finds the block as written; if three reads don't, the card says it was written but not
-  confirmed, with the same buttons. Turn it off to go straight back to the title rules. All the
-  limits and safety above still apply.
+  These blocks, and their drives, go on Gmail only up to the end of next week (the Sunday that
+  ends it, in your time zone), and each new week's are added as it comes. A block already on
+  Gmail further out is left exactly as it is, not moved or removed, until its day comes inside
+  that window; then it follows its event as usual. If its Family event is cancelled, deleted or
+  moved meanwhile, the block and its drives come off; a moved one goes back on once its new day is
+  inside the window, and one you deleted by hand stays off. The school runs keep their own rule above, and
+  your own appointments' drives aren't limited by it. A new block gets no card and no line in the digest (since 0.24.6):
+  to take one off, delete it on Gmail by hand, and it stays off. Receipt cards still waiting to go
+  out when 0.24.6 started were dropped unsent; a button on an older card does nothing and says
+  so. Turn it off to go straight back to the title rules. All the limits and safety above still
+  apply.
 - **Drive blocks (live):** an event you go to yourself, at a street address, gets its street address
   on its block (only that, never a name or note from Family, so it opens in Maps) and, with
   `home_location` set ("lat, lon" or a street address), separate "Busy (drive there)" and

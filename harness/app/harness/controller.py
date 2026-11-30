@@ -136,7 +136,7 @@ class Controller:
         self.family_gmail = family_gmail   # Gmail kept true to Family (family_gmail.py), or None
         self.mail_dates = mail_dates       # dates from his mail onto Gmail (mail_dates.py), or None
         self.meaning = meaning             # the shadow judging of Family events (meaning.py), or None
-        self.meaning_live = meaning_live   # his answers, receipts and Undo (meaning_live.py), or None
+        self.meaning_live = meaning_live   # his answers (meaning_live.py), or None
         self.ledger = ledger
         self.vault = vault
         self.api = api
@@ -3390,7 +3390,7 @@ class Controller:
             h.finish("none", "No calendar digest is waiting. Today's was already posted, "
                              "or it isn't 7:00 AM yet.")
             return
-        # 0.24.6: "said" is his digest as he'd see it (Today, one line per event, its problems), ready
+        # 0.24.7: "said" is his digest as he'd see it (Today, one line per event, its problems), ready
         # to fold in, each message marked "1 of 2" when a long day takes two; "parts" one by one.
         # "detail" is the full digest, for Cain only, never posted.
         detail = render.plain(self.ledger.get_meta("last_digest_text") or "")
@@ -3584,7 +3584,7 @@ class Controller:
             return
         with self.ledger.tx() as db:
             self.ledger.set_meta("digest_held_at", "", db)
-            # 0.24.6: his digest alone, the shape he reads every morning, one message or two in
+            # 0.24.7: his digest alone, the shape he reads every morning, one message or two in
             # order, each marked; the full text stays Cain's. The next digest names to Cain any
             # that didn't reach him (daily.unsent).
             daily.sent_parts(self.ledger, [self.ledger.enqueue(chat_id=self.config.owner_user_id, kind="alert",
@@ -3739,8 +3739,6 @@ class Controller:
                         self.inputs.digest_sent(d.named)
                     except Exception as e:             # never at the cost of the receipts
                         log.warning("input watch: after the digest: %s", type(e).__name__)
-                if self.meaning_live:
-                    self.meaning_live.send_receipts()  # each new block's card, with Undo
                 if self.family_gmail is not None:
                     self.family_gmail.send_drive_receipts()   # his own appointments' drives, with Undo
 
@@ -3755,12 +3753,10 @@ class Controller:
                                 self.family_copy.digest_line() if self.family_copy else "",
                                 self.family_gmail.digest_line() if self.family_gmail else "",
                                 self.calendar_change.digest_line() if self.calendar_change else "",
-                                self.mail_dates.digest_line() if self.mail_dates else "",
-                                self.meaning_live.digest_line() if self.meaning_live else "")
+                                self.mail_dates.digest_line() if self.mail_dates else "")
                                 if x), watch=self.inputs,
                             copies=getattr(self.family_copy, "copies", None),
-                            name=self.family_copy.name() if hasattr(self.family_copy, "name") else "",
-                            blocks=getattr(self.meaning_live, "need_you", None))
+                            name=self.family_copy.name() if hasattr(self.family_copy, "name") else "")
 
     # -- status ------------------------------------------------------------------------------
     def status_text(self) -> str:

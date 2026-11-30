@@ -1,7 +1,8 @@
-"""His calendar digest (0.24.6). Nov 27, 7:47 AM, about the digest that went out on its own at 7:40:
+"""His calendar digest (0.24.7). Nov 27, 7:47 AM, about the digest that went out on its own at 7:40:
 "This digest is not digestible." It now has the shape of the Today section of Cain's morning message,
 which he reads every day; the full digest is Cain's alone."""
 import re
+from pathlib import Path
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -546,16 +547,11 @@ def test_gather_reads_tomorrow_morning_and_the_blocks_that_need_him(ledger, cloc
     assert "• **1:00** Haircut" in shown(d) and "Early" not in shown(d)
 
 
-def test_the_blocks_that_need_him_are_the_ones_written_but_not_confirmed(ledger):
+def test_no_source_feeds_the_blocks_line_since_his_no_cards_rule():
+    # Harness 0.24.6 (his rule): no card and no digest line for the blocks made from what Family events
+    # mean, and their receipts are dropped. So nothing feeds the line: the controller passes no blocks.
     from harness.meaning_live import MeaningLive
-    live = MeaningLive.__new__(MeaningLive)
-    live.ledger, live.tz = ledger, TZ
-    cols = [r["name"] for r in ledger.db.execute("PRAGMA table_info(meaning_receipts)")]
-    for rid, title, state in (("r1", "Sam pickup", "unconfirmed"), ("r2", "Kids at home", "new"),
-                              ("r3", "Pat dropoff", "shown")):
-        row = {c: "" for c in cols} | {"id": rid, "title": title, "state": state,
-                                       "start": datetime(2026, 11, 28, 15, 0, tzinfo=NY).isoformat()}
-        row = {c: (0 if c in ("reads",) else v) for c, v in row.items()}
-        ledger.db.execute(f"INSERT INTO meaning_receipts({', '.join(row)}) VALUES({', '.join('?' * len(row))})",
-                          tuple(row.values()))
-    assert live.need_you() == ["Sam pickup Sat Nov 28"]
+    assert not hasattr(MeaningLive, "need_you")
+    src = (Path(__file__).resolve().parents[1] / "harness" / "app" / "harness" / "controller.py").read_text()
+    body = src[src.index("def _compose_digest"):src.index("def status_text")]
+    assert "blocks=" not in body
