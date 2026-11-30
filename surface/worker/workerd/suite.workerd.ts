@@ -118,7 +118,7 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     expect(res.status).toBe(200);
     expect((await bodyOf(res)).id).toBe(await snapshotId(s));
     const g = await get();
-    expect(g.headers.get("cache-control")).toBe("no-store");
+    expect(g.headers.get("cache-control")).toBe("private, no-store");
     expect(await g.json()).toEqual(s);
   });
 

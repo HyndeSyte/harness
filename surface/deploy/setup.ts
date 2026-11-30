@@ -581,6 +581,9 @@ export interface ProtectionWant {
   zone: string;
   auds?: Record<AppKind, string>;
   workerMayBeAbsent: boolean;
+  // The deploy's own check before its upload: the Worker's workers.dev and preview flags are left to the
+  // deploy, which sets them off and reads them back right after, before anything is uploaded (every run).
+  workerFlagsSetNext?: boolean;
 }
 
 // Everything that keeps the surface behind Access, read back from the API: the three applications, each
@@ -674,7 +677,7 @@ export async function protectionProblems(cf: Cf, acct: string, want: ProtectionW
     if (!(e instanceof CfError && e.status === 404 && want.workerMayBeAbsent))
       problems.push(`the Worker's workers.dev setting could not be read (${e instanceof Error ? e.message : String(e)})`);
   }
-  if (sub) {
+  if (sub && !want.workerFlagsSetNext) {
     if (sub.enabled !== false) problems.push(sub.enabled === true ? "the Worker's workers.dev host is on" : "the Worker's workers.dev setting is not a plain off");
     if (sub.previews_enabled !== false) problems.push(sub.previews_enabled === true ? "the Worker's preview URLs are on" : "the Worker's preview setting is not a plain off");
   }
@@ -877,7 +880,8 @@ export async function deleteSecret(cf: Cf, acct: string, name: string): Promise<
 // the exporter policy's write; any change there takes the candidate back off the policy and stops.
 export type CandidateState = { id: string; enabled: string; client_id: string; client_secret_version: string; updated_at: string; expires_at: string; grace: string | null };
 export const CANDIDATE_FIELDS = ["id", "enabled", "client_id", "client_secret_version", "updated_at", "expires_at", "grace"] as const;
-export async function candidateState(cf: Cf, acct: string, id: string, now: number): Promise<CandidateState> {
+export async function candidateState(cf: Cf, acct: string, id: string, now: number, clientId?: string): Promise<CandidateState> {
+  if (!/^[0-9a-f-]{8,64}$/.test(id)) throw new Error("the candidate service token's id is not one; nothing is attached");
   const t = await cf.get<Record<string, unknown>>(`/accounts/${acct}/access/service_tokens/${id}`);
   if (!t || typeof t !== "object" || !("enabled" in t)) throw new Error("the candidate service token reads back with no enabled field; nothing is attached");
   if (t.enabled !== true) throw new Error(`the candidate service token does not read back enabled (enabled ${JSON.stringify(t.enabled)}); nothing is attached`);
@@ -885,6 +889,7 @@ export async function candidateState(cf: Cf, acct: string, id: string, now: numb
   const text = (k: string) => (typeof t?.[k] === "string" && t[k] ? String(t[k]) : typeof t?.[k] === "number" && Number.isFinite(t[k]) ? String(t[k]) : "");
   const missing = ["client_id", "client_secret_version", "updated_at", "expires_at"].filter((k) => !text(k));
   if (missing.length) throw new Error(`the candidate service token's ${missing.join(", ")} could not be read; nothing is attached`);
+  if (clientId !== undefined && text("client_id") !== clientId) throw new Error("the candidate service token's id now reads with another client id; nothing is attached");
   const updated = text("updated_at");
   const expires = text("expires_at");
   if (!Number.isFinite(Date.parse(updated)) || !Number.isFinite(Date.parse(expires))) throw new Error("the candidate service token's updated_at and expires_at could not be read; nothing is attached");
@@ -892,7 +897,8 @@ export async function candidateState(cf: Cf, acct: string, id: string, now: numb
   // Null or absent: never rotated. Present: a time, and in the past.
   if (g !== undefined && g !== null && (typeof g !== "string" || !Number.isFinite(Date.parse(g)))) throw new Error("the candidate service token's previous-secret grace could not be read; nothing is attached");
   const grace = typeof g === "string" ? g : null;
-  if (grace && Date.parse(grace) >= now) throw new Error(`the candidate service token was rotated with a grace period for its previous secret, still running until ${grace}; nothing is attached (wait for it to end, or rotate without one)`);
+  if (grace && Date.parse(grace) >= now)
+    throw new Error(`the candidate service token still accepts its previous secret (its grace period runs until ${grace}); nothing is attached. Run the attach again once the grace period ends`);
   if (Date.parse(expires) <= now) throw new Error("the candidate service token has expired; nothing is attached");
   return { id, enabled: "true", client_id: text("client_id"), client_secret_version: text("client_secret_version"), updated_at: updated, expires_at: expires, grace };
 }
@@ -903,9 +909,9 @@ export function candidateChange(a: CandidateState, b: CandidateState): string | 
 
 // The attach run's own throwaway service token (review round 3 of pull request 97, item 4): made for the
 // shortest time that covers the attach's whole bound (the challenge's 30 minutes, then its close), not
-// an hour. Its expiry is read back from the answer; a token that would outlive this is refused. The live
-// self-test makes its own service token with the same duration first, so a duration Access won't take
-// stops the deploy's gate by name before any attach. It is deleted as soon as the run no longer needs it.
+// an hour. Its expiry is read back from the answer; a token that would outlive this is refused. It is
+// deleted as soon as the run no longer needs it (its policy first), and the job's always() step deletes
+// exactly these two ids again, whatever happened.
 export const THROWAWAY_TOKEN_MINUTES = 35;
 export const THROWAWAY_TOKEN_DURATION = `${THROWAWAY_TOKEN_MINUTES}m`;
 export function throwawayExpiryProblem(t: { expires_at?: unknown }, madeAt: number): string | null {
@@ -950,89 +956,6 @@ async function setAppPolicies(cf: Cf, acct: string, app: App, from: string[], to
   await cf.put(`/accounts/${acct}/access/apps/${app.id}`, { ...plainOf(fresh), policies: to.map((id, i) => ({ id, precedence: i + 1 })) });
   const back = await attachAppPolicies(cf, acct, app.id);
   if (JSON.stringify(back) !== JSON.stringify(to)) throw new Error(`the ${app.name} application did not read back with ${JSON.stringify(to)}`);
-}
-
-// --- the deploy's own check token (review round 2 of pull request 98, item 1) ----------------------------
-
-// The deploy checks a new Worker version's data routes before it takes traffic as a throwaway service
-// token of its own, admitted by a Service Auth policy of its own on the attach application only, named in
-// the attempt's namespace ("surface deploy-check run <run> attempt <attempt>"). The attach application must
-// hold exactly the owner's policy alone first; the publish application is never touched. Each create is
-// recorded in the attempt's ledger as it returns; afterwards (whatever happened) the policy is taken off
-// the application and deleted, then the token deleted, each read back. Problems in that are thrown after
-// the check's own result.
-export const checkName = (run: string, attempt: string) => {
-  if (!/^\d+$/.test(run) || !/^\d+$/.test(attempt)) throw new Error("the run id and attempt must be numbers");
-  return `surface deploy-check run ${run} attempt ${attempt}`;
-};
-export async function withCheckToken<T>(
-  cf: Cf,
-  acct: string,
-  o: { run: string; attempt: string; now: () => number; record: Record_; log: Log; mask?: (v: string) => void },
-  fn: (t: { client_id: string; client_secret: string }) => Promise<T>,
-): Promise<T> {
-  const name = checkName(o.run, o.attempt);
-  const A = `/accounts/${acct}`;
-  const apps = (await cf.list<App>(`${A}/access/apps`)).filter((a) => a.name === ATTACH_APP);
-  if (apps.length !== 1) throw new Error(`${apps.length} Access applications named ${ATTACH_APP}; there must be exactly one`);
-  const app = apps[0];
-  const policies = await cf.list<Policy>(`${A}/access/policies`);
-  const owners = policies.filter((p) => p.name === OWNER_POLICY).map((p) => p.id);
-  if (owners.length !== 1) throw new Error(`${owners.length} Access policies named "${OWNER_POLICY}"; there must be exactly one`);
-  if (policies.some((p) => p.name === name) || (await cf.list<{ name: string }>(`${A}/access/service_tokens`)).some((t) => t.name === name))
-    throw new Error(`an Access policy or service token named "${name}" is there before this attempt made one: not this attempt's, left alone`);
-  const before = await attachAppPolicies(cf, acct, app.id);
-  if (JSON.stringify(before) !== JSON.stringify(owners)) throw new Error(`the ${ATTACH_APP} application holds ${JSON.stringify(before)}, not exactly the "${OWNER_POLICY}" policy alone; nothing is made`);
-  let token: { id: string; client_id: string; client_secret: string } | null = null;
-  let policy: string | null = null;
-  let on = false;
-  let result: T;
-  let failure: unknown = null;
-  try {
-    const askedAt = o.now();
-    const t = await cf.post<{ id?: string; client_id?: string; client_secret?: string; expires_at?: string }>(`${A}/access/service_tokens`, { name, duration: THROWAWAY_TOKEN_DURATION });
-    if (!t?.id || !t.client_id || !t.client_secret) throw new Error("Cloudflare made no service token for the deploy's checks");
-    token = { id: t.id, client_id: t.client_id, client_secret: t.client_secret };
-    o.record({ kind: "access service token", id: t.id, name, lasting: false });
-    (o.mask ?? mask)(t.client_secret);
-    const long = throwawayExpiryProblem(t, askedAt);
-    if (long) throw new Error(`the deploy's check token: ${long}`);
-    const p = await cf.post<{ id?: string }>(`${A}/access/policies`, { name, decision: "non_identity", include: [{ service_token: { token_id: t.id } }], exclude: [], require: [], session_duration: SESSION });
-    if (!p?.id) throw new Error("Cloudflare made no policy for the deploy's checks");
-    policy = p.id;
-    o.record({ kind: "access policy", id: p.id, name, lasting: false });
-    await setAppPolicies(cf, acct, app, owners, [...owners, p.id]);
-    on = true;
-    o.log(`the deploy's own check token and its Service Auth policy: on ${ATTACH_APP} only (${PUBLISH_APP} untouched)`);
-    result = await fn({ client_id: token.client_id, client_secret: token.client_secret });
-  } catch (e) {
-    failure = e;
-  }
-  const left: string[] = [];
-  if (on && policy) {
-    try {
-      const now = await attachAppPolicies(cf, acct, app.id);
-      if (now.includes(policy)) await setAppPolicies(cf, acct, app, now, now.filter((x) => x !== policy));
-    } catch (e) {
-      left.push(`the check policy could not be taken off ${ATTACH_APP} (${e instanceof Error ? e.message : String(e)})`);
-    }
-  }
-  if (policy && !left.length) {
-    await cf.del(`${A}/access/policies/${policy}`).catch((e) => {
-      if (!(e instanceof CfError && e.status === 404)) left.push(`the check policy could not be deleted (${e instanceof Error ? e.message : String(e)})`);
-    });
-    if (await cf.exists(`${A}/access/policies/${policy}`)) left.push(`the check policy ${policy} did not read back gone`);
-  }
-  if (token && !left.length) {
-    await cf.del(`${A}/access/service_tokens/${token.id}`).catch((e) => {
-      if (!(e instanceof CfError && e.status === 404)) left.push(`the check token could not be deleted (${e instanceof Error ? e.message : String(e)})`);
-    });
-    if ((await cf.list<{ id: string }>(`${A}/access/service_tokens`)).some((x) => x.id === token!.id)) left.push(`the check token ${token.id} did not read back gone`);
-  }
-  if (!left.length && token) o.log("the deploy's check policy: off the attach application and deleted; its token deleted; each read back");
-  if (failure) throw left.length ? new Error(`${failure instanceof Error ? failure.message : String(failure)}; and ${left.join("; ")}`) : failure;
-  if (left.length) throw new Error(left.join("; "));
-  return result!;
 }
 
 // The publish application's whole policy set (review round 2 of pull request 98, item 4): the application's
@@ -1101,8 +1024,13 @@ export function publishSetProblems(before: PolicySet, after: PolicySet, exporter
 export async function attachRun(cf: Cf, o: AttachInput, log: Log): Promise<{ sealed: string; result: SetupResult; challenge: string }> {
   const record: Record_ = o.record ?? ((c) => log(`made: ${c.kind} ${c.name} (${c.id})`));
   const acct = await accountId(cf);
+  // Item 6 of the simple deploy: the attach is bound to the one account the setup token sees (the one
+  // holding the app's zone and the Pi's token) and to the candidate's immutable token id, found once from
+  // the client id the Pi printed; every later read and write names that id, and each read must still
+  // give that client id.
   const token = await exporterToken(cf, acct, o.clientId, o.piTokenId);
-  const first = await candidateState(cf, acct, token.id, o.now());
+  await zoneOf(cf, acct, o.host);
+  const first = await candidateState(cf, acct, token.id, o.now(), o.clientId);
   const result = await setup(cf, o.host, o.team, o.owner, log, { wait: o.wait, record });
   const nonce = randomBytes(32).toString("hex");
   const hash = createHash("sha256").update(nonce).digest("hex");
@@ -1222,7 +1150,7 @@ export async function attachRun(cf: Cf, o: AttachInput, log: Log): Promise<{ sea
     // The throwaway token and its policy are no longer needed: off at once.
     const gone = await letGo();
     if (gone.length) throw new Error(`${gone.join("; ")}; nothing is attached`);
-    const second = await candidateState(cf, acct, token.id, o.now());
+    const second = await candidateState(cf, acct, token.id, o.now(), o.clientId);
     const moved = candidateChange(first, second);
     if (moved) throw new Error(`${moved}; nothing is attached`);
     log(`the receipt: consumed for this run's nonce and challenge ${challenge} (the Pi passed Access as the candidate's service token, unchanged throughout)`);
@@ -1274,7 +1202,7 @@ export async function attachRun(cf: Cf, o: AttachInput, log: Log): Promise<{ sea
     let third: CandidateState | null = null;
     let changed: string | null = null;
     try {
-      third = await candidateState(cf, acct, token.id, o.now());
+      third = await candidateState(cf, acct, token.id, o.now(), o.clientId);
       changed = candidateChange(second, third);
     } catch (e) {
       changed = e instanceof Error ? e.message : String(e);
@@ -1369,13 +1297,12 @@ export async function cli(args: string[]): Promise<number> {
     const { probeSet } = await import("./smoke");
     const fetchFn: Fetch = (u, i) => fetch(u, i);
     const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-    const { Ledger, refuseLeftovers } = await import("./ledger");
-    // Review round 2 of pull request 98, item 3: the attempt's creates held by exact id, written to the
-    // step's outputs as each returns, for the job's always() step.
+    const { Ledger } = await import("./ledger");
+    // The attempt's own throwaway token and its policy held by exact id, written to the step's outputs as
+    // each create returns, for the job's always() step (the only thing a cleanup ever deletes).
     const ledger = new Ledger((json) => ghOutput("made", json));
     try {
       acct = await accountId(cf);
-      await refuseLeftovers(cf, acct, (await zoneOf(cf, acct, need("SURFACE_HOSTNAME"))).id);
       const { sealed } = await attachRun(
         cf,
         {

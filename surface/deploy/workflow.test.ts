@@ -38,8 +38,8 @@ const TOKENS = ["secrets.CLOUDFLARE_SETUP_TOKEN"];
 const PINNED = "bun --no-install --no-macros --config=surface/deploy/pinned.bunfig.toml surface/deploy/";
 describe("fix 1: no npm code next to any Cloudflare token", () => {
   const holders = jobs.filter(([, j]) => TOKENS.some((t) => textOf(j).includes(t)));
-  test("the jobs holding the setup token are exactly the deploy, the cleanup, the attach and the owner's clean leftovers, all on the protected environment", () => {
-    expect(holders.map(([n]) => n).sort()).toEqual(["surface-attach", "surface-clean-leftovers", "surface-cleanup", "surface-deploy"]);
+  test("the jobs holding the setup token are exactly the deploy, the cleanup and the attach, all on the protected environment", () => {
+    expect(holders.map(([n]) => n).sort()).toEqual(["surface-attach", "surface-cleanup", "surface-deploy"]);
     for (const [n, j] of holders) expect([n, j.environment]).toEqual([n, "surface-cloudflare"]);
     // No other job names a Cloudflare secret, a token, or the environment.
     for (const [n, j] of jobs.filter(([, j]) => !holders.some(([, h]) => h === j))) {
@@ -61,7 +61,7 @@ describe("fix 1: no npm code next to any Cloudflare token", () => {
   });
   test("item 4: no deploy source starts a process but git (the bundler's ls-files); none names wrangler, npx or bunx as a command", () => {
     const dir = import.meta.dir;
-    for (const f of ["deploy.ts", "upload.ts", "setup.ts", "smoke.ts", "inventory.ts", "cloudflare.ts", "selftest.ts", "build.ts", "blake3.ts", "box.ts"]) {
+    for (const f of ["deploy.ts", "upload.ts", "setup.ts", "smoke.ts", "inventory.ts", "ledger.ts", "cloudflare.ts", "build.ts", "blake3.ts", "box.ts"]) {
       const src = readFileSync(join(dir, f), "utf8");
       const spawns = [...src.matchAll(/(?<![\w.])(execFileSync|execFile|spawnSync|spawn|execSync|exec|Bun\.spawn|Bun\.spawnSync|Bun\.\$)\s*\(\s*([^,)]*)/g)].map((m) => `${m[1]}(${m[2].trim()}`);
       expect([f, spawns]).toEqual([f, f === "build.ts" ? ['execFileSync("git"'] : []]);
@@ -131,7 +131,7 @@ describe("fix 1: no npm code next to any Cloudflare token", () => {
     expect(src).toContain("const web = checkedWeb(await (d.webBuild ?? buildWeb)(i.web)");
     // Fix 5: the Pi's box key only in jobs on the protected environment.
     for (const [n, j] of jobs.filter(([, j]) => textOf(j).includes("SURFACE_PI_BOX_KEY"))) expect([n, j.environment]).toEqual([n, "surface-cloudflare"]);
-    expect(Object.keys(d.outputs ?? {}).sort()).toEqual(["account_id", "canary_worker", "deployment_real", "inventory", "kept_pages", "kept_worker", "worker_version"]);
+    expect(Object.keys(d.outputs ?? {}).sort()).toEqual(["account_id", "deployment_real", "inventory", "kept_pages", "kept_worker", "worker_version"]);
     // Review round 1 of pull request 98, item 2: no record kept outside Cloudflare (no record file, no
     // record artifact, no check run): the cleanup reads Cloudflare back for the run's own names.
     const step2 = d.steps.find((s) => s.id === "deploy")!;
@@ -140,28 +140,25 @@ describe("fix 1: no npm code next to any Cloudflare token", () => {
     expect(d.steps.some((s) => s.with?.name === "surface-record")).toBe(false);
     expect(existsSync(join(import.meta.dir, "record.ts"))).toBe(false);
   });
-  test("review round 2 of pull request 98, item 3: the deploy and attach jobs each end with an always() step deleting exactly their own step's ids; the owner's clean leftovers runs alone, by hand", () => {
-    for (const [job, id] of [["surface-deploy", "deploy"], ["surface-attach", "attach"]] as const) {
-      const j = wf.jobs[job];
-      const at = j.steps.findIndex((s) => s.id === id);
-      const clean = j.steps.findIndex((s) => /deploy\.ts remove-made$/.test(s.run ?? ""));
-      expect([job, at > -1 && clean === at + 1]).toEqual([job, true]);
-      const step = j.steps[clean] as Job["steps"][number] & { if?: string };
-      expect(step.if).toBe("always()");
-      expect(step.run).toBe(`${PINNED}deploy.ts remove-made`);
-      expect(step.env).toEqual({ CLOUDFLARE_SETUP_TOKEN: "${{ secrets.CLOUDFLARE_SETUP_TOKEN }}", SURFACE_HOSTNAME: "${{ vars.SURFACE_HOSTNAME }}", SURFACE_MADE: `\${{ steps.${id}.outputs.made }}` });
-      expect([job, j.if]).toEqual([job, expect.stringContaining("!inputs.clean_leftovers")]);
-    }
-    const c = wf.jobs["surface-clean-leftovers"];
-    expect(c.if).toBe("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.SURFACE_HOSTNAME != '' && inputs.clean_leftovers");
-    expect(c.environment).toBe("surface-cloudflare");
-    expect(runs(c).trim()).toBe(`${PINNED}deploy.ts clean-leftovers`);
-    expect(TEXT).toContain("      clean_leftovers:\n        description:");
-    // Only the clean-leftovers job deletes by prefix: the cleanup job deletes nothing.
-    expect(runs(wf.jobs["surface-cleanup"])).not.toMatch(/remove-made|clean-leftovers/);
+  test("the simple deploy, item 7: only the attach job ends with an always() step deleting exactly its own step's ids; the deploy and the cleanup delete nothing; no clean-leftovers input or job", () => {
+    const j = wf.jobs["surface-attach"];
+    const at = j.steps.findIndex((s) => s.id === "attach");
+    const clean = j.steps.findIndex((s) => /deploy\.ts remove-made$/.test(s.run ?? ""));
+    expect(at > -1 && clean === at + 1).toBe(true);
+    const step = j.steps[clean] as Job["steps"][number] & { if?: string };
+    expect(step.if).toBe("always()");
+    expect(step.run).toBe(`${PINNED}deploy.ts remove-made`);
+    expect(step.env).toEqual({ CLOUDFLARE_SETUP_TOKEN: "${{ secrets.CLOUDFLARE_SETUP_TOKEN }}", SURFACE_MADE: "${{ steps.attach.outputs.made }}" });
+    for (const job of ["surface-deploy", "surface-cleanup"]) expect([job, runs(wf.jobs[job])]).toEqual([job, expect.not.stringMatching(/remove-made|clean-leftovers/)]);
+    expect(wf.jobs["surface-clean-leftovers"]).toBeUndefined();
+    expect(TEXT).not.toMatch(/clean_leftovers|clean-leftovers/);
     const src = readFileSync(join(import.meta.dir, "deploy.ts"), "utf8");
-    const cleanupSrc = src.slice(src.indexOf("export async function cleanup("), src.indexOf("export async function cleanLeftoversStep("));
-    expect(cleanupSrc).not.toMatch(/\.del\(|revoke\(|removeMade|cleanLeftovers\(/);
+    const cleanupSrc = src.slice(src.indexOf("export async function cleanup("), src.indexOf("// --- the command line"));
+    expect(cleanupSrc).not.toMatch(/\.del\(|revoke\(|removeMade/);
+    // The deploy itself deletes nothing but its own narrow token (revoked in a finally).
+    const deploySrc = src.slice(src.indexOf("export async function deploy("), src.indexOf("// --- the always() step"));
+    expect(deploySrc).not.toMatch(/\.del\(|removeMade/);
+    expect([...deploySrc.matchAll(/revoke\(/g)].length).toBe(1);
   });
   test("item 3: the attach is one run that waits for the Pi; no proof input; its publisher box kept", () => {
     const a = wf.jobs["surface-attach"] as Job & { "timeout-minutes"?: number };
@@ -184,9 +181,9 @@ describe("fix 6: isolation between jobs", () => {
     }
     expect(TEXT).not.toMatch(/write-all|read-all|id-token/);
     expect([...TEXT.matchAll(/^\s+[\w-]+: write\s*$/gm)].length).toBe(0);
-    // The job's own token reaches only the smoke test's read.
+    // The job's own token reaches only the required-checks read.
     for (const [n, j] of jobs)
-      for (const st of j.steps.filter((x) => JSON.stringify(x).includes("github.token"))) expect([n, st.run ?? ""]).toEqual(["surface-cleanup", expect.stringMatching(/smoke\.ts$/)]);
+      for (const st of j.steps.filter((x) => JSON.stringify(x).includes("github.token"))) expect([n, st.run ?? ""]).toEqual(["surface-cleanup", expect.stringMatching(/smoke\.ts required-checks$/)]);
     expect(jobs.filter(([, j]) => JSON.stringify(j).includes("github.token")).map(([n]) => n)).toEqual(["surface-cleanup"]);
   });
   test("review round 3 of pull request 97, item 8: every job runs exactly the one pinned Bun, the version the deploy's own conditions require", () => {

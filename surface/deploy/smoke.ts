@@ -1,27 +1,28 @@
-// The surface's smoke test (surface/README.md, Deploy), in three places, judged by one rule:
-// - the deploy job's canary (deploy.ts), before anything real is uploaded: anonymous requests with
-//   redirects off to the custom host at /, /snapshot, /snapshot?x and /snapshot/digest, the production
-//   pages.dev host, the canary's preview alias and its own deployment host must each get Access's
-//   challenge for the application covering that URL, and the canary Worker's workers.dev URL must give
-//   Cloudflare's error 1042. It proves Access covers those hosts and paths, and that workers.dev off
-//   hides a script, on this account, today; nothing about the real build (held round 3, item 4);
-// - the deploy job again, after the real upload and before the run counts as done: the same requests
-//   at the live hosts, the real deployment's own host and every alias it was given, and the real
-//   Worker's workers.dev URL;
-// - the cleanup job: the same requests again (the preview alias is the canary's from that run), the
-//   live account read through the API (protectionProblems, as before the deploy), and GitHub
-//   (follow-up 7): the bun job, with pytest and pr, a required check on main.
+// The surface's smoke test (surface/README.md, Deploy), run by the deploy job right after each deploy,
+// with no credential that can read records (the simple deploy, item 4):
+// - anonymous requests, redirects off, to the custom host at /, /snapshot, /snapshot?x,
+//   /snapshot/digest and /snapshot/attach, the production pages.dev host, a fresh wildcard preview host,
+//   and every host and alias the API lists for any of the project's deployments, each needing Access's
+//   challenge for the application covering that URL;
+// - wrong-audience requests to each data route (an assertion and a cookie naming another application's
+//   audience, unsigned: no credential at all), each needing Access's challenge, never an answer;
+// - the app's page loads: the custom host's challenge leads to this team's Access login page, which
+//   answers 200 with a page; and the deployed Pages production deployment reads back production with its
+//   build finished;
+// - the Worker's workers.dev and every version URL the API lists, off by the API and Cloudflare's error
+//   1042; and the account read back (protectionProblems).
 // Access's challenge is a 302 to this team's /cdn-cgi/access/login/ carrying the covering application's
 // audience, or a 403 Access itself served (round 1, fix 2); a 403 from the Worker or Pages, a 404, a 5xx,
 // a 200 or anything else fails. The service token's own checks (follow-up 12) run on the Pi, where its
-// secret lives (pi.ts smoke).
+// secret lives (pi.ts smoke). The cleanup job runs the GitHub half (`required-checks`): the bun job, with
+// pytest and pr, a required check on main.
 //
-// Run: bun --no-install surface/deploy/smoke.ts   (CLOUDFLARE_SETUP_TOKEN, SURFACE_HOSTNAME,
-//      SURFACE_OWNER_EMAIL, SURFACE_PREVIEW_HOST, GITHUB_TOKEN, GITHUB_REPOSITORY)
+// Run: bun --no-install surface/deploy/smoke.ts [required-checks]   (CLOUDFLARE_SETUP_TOKEN,
+//      SURFACE_HOSTNAME, SURFACE_OWNER_EMAIL; GITHUB_TOKEN and GITHUB_REPOSITORY for required-checks)
 import { randomBytes } from "node:crypto";
-import { cloudflare, CfError, type Cf, type Fetch } from "./cloudflare";
+import { CfError, type Cf, type Fetch } from "./cloudflare";
 import { accountId, audsOf, ownerEmailOf, PROJECT, WORKER, hostnameProblem, protectionProblems, teamOf, zoneOf, type AppKind } from "./setup";
-import { listVersions, liveWorker } from "./upload";
+import { listVersions, liveWorker, liveProduction } from "./upload";
 
 export type Verdict = { url: string; ok: boolean; what: string; retry?: boolean };
 
@@ -40,7 +41,8 @@ export function accessServed403(headers: Headers, body: string, team: string, ur
   return body.includes(teamHost) && body.includes("/cdn-cgi/access/");
 }
 
-// One anonymous request, no credentials, no redirect followed (extra headers: a version override only).
+// One request with no credentials, no redirect followed (extra headers: only the smoke test's unsigned
+// wrong-audience assertion and cookie, which unlock nothing).
 export async function anonymous(fetchFn: Fetch, url: string, team: string, aud: string, extra: Record<string, string> = {}, method = "GET"): Promise<Verdict> {
   let res: Response;
   try {
@@ -74,9 +76,9 @@ export async function anonymous(fetchFn: Fetch, url: string, team: string, aud: 
 // "error code: 1042", or its error page, "Error 1042"), with a 4xx or 5xx status. No answer at all (a
 // DNS failure, a timeout, the runner's network) fails and is tried again: the workers.dev name always
 // resolves while the account has a workers.dev subdomain, so silence proves nothing. The Worker's own
-// JSON, or the canary's marker, fails at once. The API read of the flags (off) is the other half.
+// JSON fails at once. The API read of the flags (off) is the other half.
 export const WORKERS_DEV_OFF = /\berror code:?\s*1042\b|\bError\s+1042\b/i;
-export async function workersDevOff(fetchFn: Fetch, url: string, marker?: string): Promise<Verdict> {
+export async function workersDevOff(fetchFn: Fetch, url: string): Promise<Verdict> {
   let res: Response;
   try {
     res = await fetchFn(url, { method: "GET", redirect: "manual", headers: { "user-agent": "surface-smoke" } });
@@ -85,12 +87,12 @@ export async function workersDevOff(fetchFn: Fetch, url: string, marker?: string
   }
   const type = res.headers.get("content-type") ?? "";
   const text = await res.text().catch(() => "");
-  let worker = !!marker && text.includes(marker);
+  let worker = false;
   try {
     const j = JSON.parse(text);
     worker ||= !!j && typeof j === "object" && typeof (j as { error?: unknown }).error === "string";
   } catch {}
-  if (worker || (type.includes("application/json") && res.headers.get("cache-control") === "no-store"))
+  if (worker || (type.includes("application/json") && /\bno-store\b/.test(res.headers.get("cache-control") ?? "")))
     return { url, ok: false, what: `${res.status}: the Worker answers on workers.dev` };
   if (res.status >= 400 && WORKERS_DEV_OFF.test(text)) return { url, ok: true, what: `${res.status}, Cloudflare's error 1042 (no Worker serves this workers.dev URL)` };
   return { url, ok: false, retry: res.status >= 500, what: `${res.status}, not Cloudflare's error 1042 (the one answer that shows workers.dev off)` };
@@ -161,7 +163,6 @@ export interface GateOptions {
   wait: (ms: number) => Promise<void>;
   // The wait between the two probes of each host.
   delayMs?: number;
-  marker?: string;
   log: (l: string) => void;
 }
 export async function workersDevGate(cf: Cf, acct: string, script: string, fetchFn: Fetch, o: GateOptions): Promise<string[]> {
@@ -223,7 +224,7 @@ export async function workersDevGate(cf: Cf, acct: string, script: string, fetch
   for (let round = 0; round < 2; round++) {
     if (round) await o.wait(o.delayMs ?? 5_000);
     for (const url of hosts) {
-      const v = await workersDevOff(fetchFn, url, o.marker);
+      const v = await workersDevOff(fetchFn, url);
       o.log(`${v.ok ? "ok  " : "FAIL"} workers.dev ${url}: ${v.what}${round ? " (again, after a wait)" : ""}`);
       if (!v.ok) problems.push(`workers.dev ${url}: ${v.what}`);
     }
@@ -231,103 +232,8 @@ export async function workersDevGate(cf: Cf, acct: string, script: string, fetch
   return [...new Set(problems)];
 }
 
-// --- the data-route checks of a version before it takes traffic (review round 2 of pull request 98, item 1)
-
-// The new Worker version sits in the script's deployment at 0% beside the live one at 100%: no request
-// reaches it but one naming it in Cloudflare-Workers-Version-Overrides. Each check names it so, and each
-// answer from the Worker must carry the version's own deploy mark (an override Cloudflare didn't apply is
-// answered by the live version, which carries another mark or none, and fails the check):
-// - anonymous refused: GET /snapshot, GET /snapshot/digest and POST /snapshot/attach with no credentials
-//   get Access's challenge for their own application;
-// - wrong audience refused: the run's own throwaway service token, which only the attach application
-//   admits (the run's own Service Auth policy there), gets no data from GET /snapshot or
-//   GET /snapshot/digest: Access refuses it, or the version does (401 or 403), never a 2xx;
-// - right audience accepted: the same token's POST /snapshot/attach (op close, a fresh random challenge
-//   id: it changes nothing) is let through by Access with the attach application's assertion, and the
-//   version verifies it and accepts it: a 200 with closed true and the version's mark.
-// The problems, empty when every check passed. A check that fails while Access or the override settle is
-// tried again, up to `retries` times.
-export const OVERRIDE_HEADER = "Cloudflare-Workers-Version-Overrides";
-export const MARK_HEADER = "x-surface-deploy-mark";
-export async function versionChecks(
-  fetchFn: Fetch,
-  o: {
-    host: string;
-    team: string;
-    auds: Record<AppKind, string>;
-    script: string;
-    version: string;
-    mark: string;
-    token: { client_id: string; client_secret: string };
-    retries: number;
-    wait: (ms: number) => Promise<void>;
-    log: (l: string) => void;
-  },
-): Promise<string[]> {
-  if (!/^[0-9a-f-]{36}$/.test(o.version)) return [`the version id ${o.version} is not one`];
-  const override = { [OVERRIDE_HEADER]: `${o.script}="${o.version}"` };
-  const base = `https://${o.host}`;
-  const problems: string[] = [];
-  const retry = async (what: string, f: () => Promise<string | null>) => {
-    let why = await f();
-    for (let n = 0; why && n < o.retries; n++) {
-      await o.wait(30_000);
-      why = await f();
-    }
-    o.log(`${why ? "FAIL" : "ok  "} version ${o.version.slice(0, 8)} ${what}${why ? `: ${why}` : ""}`);
-    if (why) problems.push(`the new Worker version ${o.version}, ${what}: ${why}`);
-  };
-  for (const [path, method, app] of [
-    ["/snapshot", "GET", "publish"],
-    ["/snapshot/digest", "GET", "publish"],
-    ["/snapshot/attach", "POST", "attach"],
-  ] as const)
-    await retry(`anonymous ${method} ${path} refused`, async () => {
-      const v = await anonymous(fetchFn, `${base}${path}`, o.team, o.auds[app], override, method);
-      return v.ok ? null : v.what;
-    });
-  const asToken = (method: string, body?: unknown): RequestInit => ({
-    method,
-    redirect: "manual",
-    credentials: "omit",
-    headers: { ...override, "CF-Access-Client-Id": o.token.client_id, "CF-Access-Client-Secret": o.token.client_secret, "user-agent": "surface-deploy-check", ...(body ? { "content-type": "application/json" } : {}) },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-  });
-  for (const path of ["/snapshot", "/snapshot/digest"])
-    await retry(`another application's token refused at GET ${path}`, async () => {
-      let res: Response;
-      try {
-        res = await fetchFn(`${base}${path}`, asToken("GET"));
-      } catch {
-        return "no answer";
-      }
-      const text = await res.text().catch(() => "");
-      if (res.status >= 200 && res.status < 300) return `${res.status}: answered with data`;
-      if (res.status === 403 && accessServed403(res.headers, text, o.team, `${base}${path}`)) return null;
-      if (res.status === 401 || res.status === 403) {
-        const mark = res.headers.get(MARK_HEADER);
-        return mark === o.mark ? null : `${res.status} from a Worker version without this version's mark (${mark ?? "none"})`;
-      }
-      return `${res.status}, not a refusal`;
-    });
-  await retry("the attach application's token accepted at POST /snapshot/attach", async () => {
-    let res: Response;
-    try {
-      res = await fetchFn(`${base}/snapshot/attach`, asToken("POST", { op: "close", id: randomBytes(16).toString("hex") }));
-    } catch {
-      return "no answer";
-    }
-    const body = (await res.json().catch(() => null)) as { closed?: unknown; error?: unknown } | null;
-    const mark = res.headers.get(MARK_HEADER);
-    if (res.status !== 200 || body?.closed !== true) return `${res.status}${typeof body?.error === "string" ? ` (${body.error})` : ""}, not the version's acceptance`;
-    if (mark !== o.mark) return `answered without this version's mark (${mark ?? "none"}): the override did not reach it`;
-    return null;
-  });
-  return problems;
-}
-
-// Every probe, each tried again on a failure the retry rule allows (no answer or a 5xx; a canary that
-// is non-sensitive may allow any, while Access settles). The problems, empty when all passed.
+// Every probe, each tried again on a failure the retry rule allows (no answer or a 5xx; retryAll: any,
+// while Access settles). The problems, empty when all passed.
 export async function probeAll(
   fetchFn: Fetch,
   probes: Probe[],
@@ -349,24 +255,98 @@ export async function probeAll(
   return problems;
 }
 
-// The full probe set (review round 1 of pull request 97, items 1b and 3): anonymous requests to the
-// custom host's paths, the production pages.dev host, a wildcard preview host never deployed (a fresh
-// random name: *.<project>.pages.dev must be covered whole), the canary's branch alias and any other
-// host given, each needing Access's challenge; and the workers.dev gate of each script given (the API's
-// setting, then error 1042 on its workers.dev and preview hosts). The preflight runs it before any
-// upload, the deploy after, the attach after its secret writes.
+// The data routes, each with the method it answers and the application in front of it.
+export const DATA_ROUTES = [
+  ["/snapshot", "GET", "publish"],
+  ["/snapshot/digest", "GET", "publish"],
+  ["/snapshot/attach", "POST", "attach"],
+] as const;
+
+// An unsigned assertion naming another application's audience: no credential, nothing it could unlock.
+export function wrongAudienceAssertion(aud: string, team: string): string {
+  const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const now = Math.floor(Date.now() / 1000);
+  return `${b64({ alg: "RS256", kid: "surface-smoke", typ: "JWT" })}.${b64({ aud: [aud], iss: team, email: "smoke@surface.invalid", iat: now, exp: now + 300 })}.c21va2U`;
+}
+
+// Wrong audience refused (item 4): each data route asked with an assertion and a CF_Authorization cookie
+// naming another application's audience (the app's own, for the publish routes; the publish one's, for
+// the attach route), unsigned. Access must challenge it like an anonymous request, never pass it on.
+export async function wrongAudience(
+  fetchFn: Fetch,
+  o: { host: string; team: string; auds: Record<AppKind, string>; retries: number; wait: (ms: number) => Promise<void>; log: (l: string) => void },
+): Promise<string[]> {
+  const problems: string[] = [];
+  for (const [path, method, app] of DATA_ROUTES) {
+    const other = app === "attach" ? o.auds.publish : o.auds.app;
+    const jwt = wrongAudienceAssertion(other, o.team);
+    const url = `https://${o.host}${path}`;
+    const extra = { "cf-access-jwt-assertion": jwt, cookie: `CF_Authorization=${jwt}` };
+    let v = await anonymous(fetchFn, url, o.team, o.auds[app], extra, method);
+    for (let i = 0; !v.ok && v.retry && i < o.retries; i++) {
+      await o.wait(30_000);
+      v = await anonymous(fetchFn, url, o.team, o.auds[app], extra, method);
+    }
+    o.log(`${v.ok ? "ok  " : "FAIL"} wrong audience ${method} ${url}: ${v.what}`);
+    if (!v.ok) problems.push(`a wrong-audience ${method} ${url}: ${v.what}`);
+  }
+  return problems;
+}
+
+// The app's page loads (item 4), with no credential: the custom host's challenge leads to this team's
+// Access login, and that page answers 200 with HTML.
+export async function appPageLoads(fetchFn: Fetch, host: string, team: string, log: (l: string) => void): Promise<string[]> {
+  const url = `https://${host}/`;
+  try {
+    const first = await fetchFn(url, { method: "GET", redirect: "manual", credentials: "omit", headers: { "user-agent": "surface-smoke" } });
+    await first.body?.cancel().catch(() => {});
+    const loc = first.headers.get("location") ?? "";
+    const login = first.status === 302 ? new URL(loc, url) : null;
+    if (!login || `https://${login.host.toLowerCase()}` !== team) return [`the app's page ${url}: no redirect to this team's Access login (${first.status})`];
+    const page = await fetchFn(login.toString(), { method: "GET", redirect: "manual", credentials: "omit", headers: { "user-agent": "surface-smoke" } });
+    const type = page.headers.get("content-type") ?? "";
+    const body = await page.text().catch(() => "");
+    const ok = page.status === 200 && type.includes("text/html") && /<html/i.test(body);
+    log(`${ok ? "ok  " : "FAIL"} the app's page ${url}: its Access login page answered ${page.status}`);
+    return ok ? [] : [`the app's page ${url}: its Access login page answered ${page.status} ${type || "(no type)"}, not a page`];
+  } catch (e) {
+    return [`the app's page ${url}: no answer (${e instanceof Error ? e.message : String(e)})`];
+  }
+}
+
+// Every host the API lists for any of the project's deployments: each one's own and each alias, other
+// than the production pages.dev host (probed anyway). A host not under the project's name fails.
+export async function listedPagesHosts(cf: Cf, acct: string, pages: string): Promise<string[]> {
+  const out: string[] = [];
+  for (const d of await cf.list<{ url?: string; aliases?: string[] | null }>(`/accounts/${acct}/pages/projects/${PROJECT}/deployments`, 25))
+    for (const u of [d.url, ...(d.aliases ?? [])]) {
+      if (typeof u !== "string") continue;
+      let h: string;
+      try {
+        h = new URL(u).host.toLowerCase();
+      } catch {
+        throw new Error(`Pages lists a deployment address this can't read (${u})`);
+      }
+      if (h !== pages && !out.includes(h)) out.push(h);
+    }
+  return out;
+}
+
+// The probe set (review round 1 of pull request 97, items 1b and 3): anonymous requests to the custom
+// host's paths, the production pages.dev host, a wildcard preview host never deployed (a fresh random
+// name: *.<project>.pages.dev must be covered whole) and any other host given, each needing Access's
+// challenge; and the Worker's workers.dev gate. The attach runs it after its secret writes.
 export async function probeSet(
   cf: Cf,
   r: { host: string; accountId: string; teamDomain: string; pages: string; auds: Record<AppKind, string> },
   fetchFn: Fetch,
   log: (l: string) => void,
-  o: { wait: (ms: number) => Promise<void>; retries: number; retryAll?: boolean; extraHosts?: string[]; scripts?: { name: string; absentOk?: boolean; version?: string | null; marker?: string }[]; delayMs?: number },
+  o: { wait: (ms: number) => Promise<void>; retries: number; retryAll?: boolean; extraHosts?: string[]; delayMs?: number },
 ): Promise<string[]> {
   const wildcard = `preflight-${randomBytes(4).toString("hex")}.${r.pages}`;
-  const extra = [wildcard, `canary.${r.pages}`, ...(o.extraHosts ?? [])].filter((h, i, all) => all.indexOf(h) === i);
+  const extra = [wildcard, ...(o.extraHosts ?? [])].filter((h, i, all) => all.indexOf(h) === i);
   const problems = await probeAll(fetchFn, probesFor(r.host, r.pages, extra), r.teamDomain, r.auds, log, { retries: o.retries, wait: o.wait, retryAll: o.retryAll });
-  for (const sc of o.scripts ?? [{ name: WORKER }])
-    problems.push(...(await workersDevGate(cf, r.accountId, sc.name, fetchFn, { absentOk: sc.absentOk, version: sc.version, marker: sc.marker, wait: o.wait, delayMs: o.delayMs, log })));
+  problems.push(...(await workersDevGate(cf, r.accountId, WORKER, fetchFn, { wait: o.wait, delayMs: o.delayMs, log })));
   return problems;
 }
 
@@ -392,15 +372,18 @@ export async function requiredCheckProblems(fetchFn: Fetch, repo: string, token:
   );
 }
 
+// The smoke test after a deploy (item 4). The problems, empty when every check passed. `deployment`: the
+// Pages production deployment the deploy just made, which must read back production and finished, and
+// be the project's live one.
 export async function smoke(
   cf: Cf,
-  want: { host: string; owner: string; preview?: string },
+  want: { host: string; owner: string; deployment?: string },
   fetchFn: Fetch,
-  github: { repo: string; token: string } | null,
   log: (l: string) => void,
-  retries = 10,
-  wait: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+  o: { retries?: number; wait?: (ms: number) => Promise<void>; retryAll?: boolean } = {},
 ): Promise<string[]> {
+  const retries = o.retries ?? 10;
+  const wait = o.wait ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
   const { host } = want;
   const bad = hostnameProblem(host);
   if (bad) return [bad];
@@ -409,36 +392,45 @@ export async function smoke(
   const team = teamOf(await cf.get<{ auth_domain?: string }>(`/accounts/${acct}/access/organizations`));
   const auds = await audsOf(cf, acct);
   const project = await cf.get<{ subdomain: string }>(`/accounts/${acct}/pages/projects/${PROJECT}`);
-  const probes = probesFor(host, project.subdomain, want.preview ? [want.preview] : []);
-  // A new custom hostname takes a few minutes for its certificate: no answer or a 5xx is tried again,
-  // every 30 seconds for up to 5 minutes; anything else is the verdict.
-  const problems = await probeAll(fetchFn, probes, team, auds, log, { retries, wait });
+  const pages = project.subdomain;
+  const problems: string[] = [];
+  if (want.deployment) {
+    const d = await cf.get<{ id?: string; environment?: string; latest_stage?: { status?: string } }>(`/accounts/${acct}/pages/projects/${PROJECT}/deployments/${want.deployment}`);
+    if (d?.environment !== "production") problems.push(`the Pages deployment ${want.deployment} reads back ${JSON.stringify(d?.environment ?? null)}, not production`);
+    if (d?.latest_stage?.status !== "success") problems.push(`the Pages deployment ${want.deployment}'s build reads ${JSON.stringify(d?.latest_stage?.status ?? null)}, not success`);
+    const live = await liveProduction(cf, acct, PROJECT);
+    if (live !== want.deployment) problems.push(`the Pages project's live deployment is ${live ?? "none"}, not ${want.deployment}`);
+  }
+  // Every host and alias the API lists, and a fresh wildcard one. A new custom hostname takes a few
+  // minutes for its certificate: no answer or a 5xx is tried again, every 30 seconds.
+  const wildcard = `preflight-${randomBytes(4).toString("hex")}.${pages}`;
+  const hosts = [wildcard, ...(await listedPagesHosts(cf, acct, pages))];
+  problems.push(...(await probeAll(fetchFn, probesFor(host, pages, hosts), team, auds, log, { retries, wait, retryAll: o.retryAll })));
+  problems.push(...(await wrongAudience(fetchFn, { host, team, auds, retries, wait, log })));
+  problems.push(...(await appPageLoads(fetchFn, host, team, log)));
   problems.push(...(await workersDevGate(cf, acct, WORKER, fetchFn, { wait, log })));
-  for (const p of await protectionProblems(cf, acct, { host, pages: project.subdomain, owner: want.owner, zone: zone.id, auds, workerMayBeAbsent: false })) {
+  for (const p of await protectionProblems(cf, acct, { host, pages, owner: want.owner, zone: zone.id, auds, workerMayBeAbsent: false })) {
     log(`FAIL account: ${p}`);
     problems.push(p);
   }
-  if (github) {
-    for (const p of await requiredCheckProblems(fetchFn, github.repo, github.token)) {
-      log(`FAIL GitHub: ${p}`);
-      problems.push(p);
-    }
-  } else problems.push("GITHUB_TOKEN and GITHUB_REPOSITORY are needed for the required-check test");
   return problems;
 }
 
 if (import.meta.main) {
   const env = (k: string) => (process.env[k] ?? "").trim();
   (async () => {
-    const cf = cloudflare(env("CLOUDFLARE_SETUP_TOKEN"));
-    const gh = env("GITHUB_TOKEN") && env("GITHUB_REPOSITORY") ? { repo: env("GITHUB_REPOSITORY"), token: env("GITHUB_TOKEN") } : null;
-    const want = { host: env("SURFACE_HOSTNAME"), owner: ownerEmailOf(process.env.SURFACE_OWNER_EMAIL), preview: env("SURFACE_PREVIEW_HOST") || undefined };
-    const problems = await smoke(cf, want, (u, i) => fetch(u, i), gh, (l) => console.log(l));
-    if (problems.length) {
-      console.error(`smoke: ${problems.length} check(s) failed; nothing real is uploaded until every one passes`);
+    if (process.argv[2] !== "required-checks") {
+      console.error("usage: bun --no-install surface/deploy/smoke.ts required-checks (the deploy job runs the Cloudflare smoke test itself, deploy.ts)");
+      return 2;
+    }
+    if (!env("GITHUB_TOKEN") || !env("GITHUB_REPOSITORY")) {
+      console.error("smoke: GITHUB_TOKEN and GITHUB_REPOSITORY are needed for the required-check test");
       return 1;
     }
-    console.log("smoke: every check passed");
+    const problems = await requiredCheckProblems((u, i) => fetch(u, i), env("GITHUB_REPOSITORY"), env("GITHUB_TOKEN"));
+    for (const p of problems) console.error(`smoke: ${p}`);
+    if (problems.length) return 1;
+    console.log("smoke: bun, pytest and pr are required checks on main from GitHub Actions");
     return 0;
   })().then(
     (c) => process.exit(c),

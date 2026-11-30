@@ -253,11 +253,6 @@ export interface Env {
   // assertions are taken there only, and refused on every other route. A variable set at deploy time
   // (never during an attach: the live Worker version doesn't change while one runs).
   ATTACH_AUD?: string;
-  // The deploy's mark for this version (review round 2 of pull request 98, item 1): a per-upload value the
-  // deploy sets as a variable of the version it uploads; every answer carries it in X-Surface-Deploy-Mark,
-  // so the deploy's checks of a version before it takes traffic know that version answered (an override
-  // Cloudflare didn't apply would be answered by the live one). Not a secret; blank: no header.
-  DEPLOY_MARK?: string;
 }
 
 export interface Deps {
@@ -281,10 +276,13 @@ export const PUBLISHER_HEADER = "x-surface-publisher";
 export const SIGNATURE_REFUSED =
   "signature does not verify under an active key (or an unknown version, app, purpose or key id, or a field outside the signed ones)";
 
+// Every answer the Worker gives, data or refusal, is private to the one caller and never stored by a
+// browser or any cache on the way (createWorker sets it on every response, whatever made it).
+export const CACHE_CONTROL = "private, no-store";
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), {
     status,
-    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": CACHE_CONTROL },
   });
 
 class Unavailable extends Error {}
@@ -768,18 +766,14 @@ export async function attachOp(state: DOState, path: string, b: Op): Promise<Op>
   });
 }
 
-export const DEPLOY_MARK_HEADER = "x-surface-deploy-mark";
-export const DEPLOY_MARK = /^[A-Za-z0-9._-]{1,128}$/;
-
 export function createWorker(deps: Deps) {
   const inner = innerWorker(deps);
   return {
     async fetch(request: Request, env: Env): Promise<Response> {
       const res = await inner.fetch(request, env);
-      const mark = (env.DEPLOY_MARK ?? "").trim();
-      if (!DEPLOY_MARK.test(mark)) return res;
+      if (res.headers.get("cache-control") === CACHE_CONTROL) return res;
       const headers = new Headers(res.headers);
-      headers.set(DEPLOY_MARK_HEADER, mark);
+      headers.set("cache-control", CACHE_CONTROL);
       return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
     },
   };
@@ -798,7 +792,7 @@ function innerWorker(deps: Deps) {
       if (url.pathname !== "/snapshot" && !digest && !attach) return json(404, { error: "not found" });
       const methods = digest ? ["GET"] : attach ? ["POST"] : ["GET", "PUT", "DELETE"];
       if (!methods.includes(request.method))
-        return new Response(null, { status: 405, headers: { allow: methods.join(", "), "cache-control": "no-store" } });
+        return new Response(null, { status: 405, headers: { allow: methods.join(", "), "cache-control": CACHE_CONTROL } });
       // The attach comes before the settings check: on a first attach the publisher secrets are still
       // blank (it is what sets them).
       if (attach) {

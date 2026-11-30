@@ -168,7 +168,7 @@ describe("the store", () => {
     const s = snap("2026-11-18T12:00:00Z");
     expect((await worker.fetch(await put(s), e)).status).toBe(200);
     const res = await worker.fetch(await get(), e);
-    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
     expect(await res.json()).toEqual(s);
   });
 
@@ -242,6 +242,27 @@ describe("the store", () => {
   });
 });
 
+describe("every answer is private, no-store (Cache-Control)", () => {
+  test("data, refusals, a 404 and a 405 all carry it", async () => {
+    const e = env();
+    const s = snap("2026-11-18T12:00:00Z");
+    const answers = [
+      await worker.fetch(await put(s), e),
+      await worker.fetch(await get(), e),
+      await worker.fetch(await digestGet(), e),
+      await worker.fetch(new Request("https://surface.example.com/snapshot", { method: "GET" }), e),
+      await worker.fetch(await get({ "cf-access-jwt-assertion": await ownerJwt({ aud: ["another-application"] }) }), e),
+      await worker.fetch(new Request("https://surface.example.com/elsewhere", { method: "GET" }), e),
+      await worker.fetch(new Request("https://surface.example.com/snapshot/digest", { method: "POST" }), e),
+    ];
+    expect(answers.slice(0, 3).map((r) => r.status)).toEqual([200, 200, 200]);
+    // Anonymous and wrong audience: refused, never data.
+    for (const r of answers.slice(3, 5)) expect([401, 403]).toContain(r.status);
+    expect(answers.slice(5).map((r) => r.status)).toEqual([404, 405]);
+    for (const r of answers) expect(r.headers.get("cache-control")).toBe("private, no-store");
+  });
+});
+
 describe("store faults are 503, never cached", () => {
   const broken = (over: Partial<Storage>) => env(over);
   const fail = async () => {
@@ -252,13 +273,13 @@ describe("store faults are 503, never cached", () => {
     for (const r of [await get(), await put(snap("2026-11-18T12:00:00Z"))]) {
       const res = await worker.fetch(r, e);
       expect(res.status).toBe(503);
-      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(res.headers.get("cache-control")).toBe("private, no-store");
     }
   });
   test("a failed write", async () => {
     const res = await worker.fetch(await put(snap("2026-11-18T12:00:00Z")), broken({ put: fail }));
     expect(res.status).toBe(503);
-    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
   });
   test("a garbled stored value names the recovery", async () => {
     const e = env();
@@ -316,7 +337,7 @@ describe("Access on GET", () => {
       for (const r of [await get(), await put(snap("2026-11-18T12:00:00Z"))]) {
         const res = await worker.fetch(r, { ...env(), [name]: " " });
         expect(res.status).toBe(503);
-        expect(res.headers.get("cache-control")).toBe("no-store");
+        expect(res.headers.get("cache-control")).toBe("private, no-store");
         expect((await bodyOf(res)).error).toContain(name);
       }
     }
@@ -1303,7 +1324,7 @@ describe("ninth round, review round 1: the full body is the owner's; the exporte
     expect((await worker.fetch(await put(s), e)).status).toBe(200);
     const res = await ask(e, SNAP, await asOwner());
     expect(res.status).toBe(200);
-    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
     expect(await res.json()).toEqual(s);
   });
 
@@ -1317,7 +1338,7 @@ describe("ninth round, review round 1: the full body is the owner's; the exporte
     for (const headers of [await asPublisher(), await asOwner()]) {
       const res = await ask(e, DIGEST, headers);
       expect(res.status).toBe(200);
-      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(res.headers.get("cache-control")).toBe("private, no-store");
       const text = await res.text();
       const got = JSON.parse(text) as Record<string, unknown>;
       expect(Object.keys(got).sort()).toEqual(["commit", "digest", "key_id", "seq"]);

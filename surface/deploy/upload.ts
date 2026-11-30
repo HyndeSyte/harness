@@ -1,17 +1,19 @@
 // The uploads, straight through Cloudflare's API (round 2, fix 1): no wrangler, no npm code, in the
 // trusted deploy job only (surface/README.md, Deploy). Pages by Direct Upload (an upload token, the
-// missing assets, the deployment with its manifest and _headers), the Worker's script with its bindings,
-// compatibility date and Durable Object migration, its workers.dev and preview URLs switched off and
-// read back, and its one route. Also: the web export checked against two clean builds' digests and the
-// committed content rules (held round 3, item 2; the Worker is bundled in the trusted job itself, item
-// 1), and the non-sensitive canary, a Pages preview and a Worker of its own, never the live script
-// (item 3).
-import { createHash, randomBytes } from "node:crypto";
+// missing assets, the deployment with its manifest and _headers) straight to the project's production
+// branch, and the Worker's script deployed at 100% with its full metadata (every binding, its secrets
+// kept, its Durable Object namespace), its workers.dev and preview URLs switched off and read back before
+// each upload, and its one route. Targets are pinned: only the surface's own script and Pages project;
+// any other name is refused before anything is sent. Also: the web export checked against two clean
+// builds' digests and the committed content rules (held round 3, item 2; the Worker is bundled in the
+// trusted job itself, item 1).
+import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { blake3Hex } from "./blake3";
 import { HEADERS_FILE, treeDigest } from "./build";
 import { cloudflare, CfError, type Cf, type Fetch } from "./cloudflare";
+import { PROJECT, WORKER } from "./setup";
 // The export checks the build job runs, run again here on the bytes the trusted job holds.
 import { cspProblems, inlineScripts } from "../app/scripts/check-dist.mjs";
 
@@ -112,6 +114,19 @@ export function checkedWeb(files: Map<string, Uint8Array>, o: { runnerDigests: s
   return files;
 }
 
+// --- the pinned targets -------------------------------------------------------------------------
+
+// The only things the deploy ever uploads to: the surface's own Worker script and its own Pages project
+// (review of pull request 98, the simple deploy, item 1). Any other name is refused by name, nothing sent.
+export function pinnedScript(name: string): string {
+  if (name !== WORKER) throw new Error(`the deploy uploads only to the Worker ${WORKER}, never to ${JSON.stringify(name)}; nothing sent`);
+  return name;
+}
+export function pinnedProject(project: string): string {
+  if (project !== PROJECT) throw new Error(`the deploy uploads only to the Pages project ${PROJECT}, never to ${JSON.stringify(project)}; nothing sent`);
+  return project;
+}
+
 // --- Pages, by Direct Upload --------------------------------------------------------------------
 
 // The one file Pages takes as settings, not an asset: sent as a form part of its own.
@@ -156,17 +171,20 @@ export interface PagesDeployment {
   environment: string;
 }
 
-// One Direct Upload deployment of files to a branch (the production branch, main, or a preview one).
-// The narrow token reads the project's upload token; the assets go with that token, only the missing
-// ones, base64 in buckets; then the deployment, with the manifest of path to hash and _headers.
+// One Direct Upload deployment of files straight to production (item 2): the branch sent is the
+// project's own production branch as the API reads it, and the answer must say production (a preview
+// answer fails the run). The narrow token reads the project's upload token; the assets go with that
+// token, only the missing ones, base64 in buckets; then the deployment, with the manifest of path to hash
+// and _headers.
 export async function pagesDeploy(
   cf: Cf,
   acct: string,
   project: string,
   files: Map<string, Uint8Array>,
-  o: { branch: string; commit: string; message: string },
+  o: { commit: string; message: string },
   fetchFn: Fetch,
 ): Promise<PagesDeployment> {
+  pinnedProject(project);
   const manifest: Record<string, string> = {};
   const assets = new Map<string, { path: string; bytes: Uint8Array }>();
   let headers: Uint8Array | null = null;
@@ -183,6 +201,9 @@ export async function pagesDeploy(
     assets.set(hash, { path, bytes });
   }
   if (!Object.keys(manifest).length) throw new Error("the build has no files to deploy");
+  const proj = await cf.get<{ production_branch?: unknown }>(`/accounts/${acct}/pages/projects/${project}`);
+  const branch = proj?.production_branch;
+  if (typeof branch !== "string" || !/^[A-Za-z0-9._/-]{1,100}$/.test(branch)) throw new Error(`the Pages project ${project}'s production branch could not be read; nothing uploaded`);
   const { jwt } = await cf.get<{ jwt: string }>(`/accounts/${acct}/pages/projects/${project}/upload-token`);
   if (typeof jwt !== "string" || !jwt) throw new Error("Pages gave no upload token");
   const store = cloudflare(jwt, fetchFn);
@@ -208,14 +229,16 @@ export async function pagesDeploy(
   await store.post("/pages/assets/upsert-hashes", { hashes });
   const form = new FormData();
   form.append("manifest", JSON.stringify(manifest));
-  form.append("branch", o.branch);
+  form.append("branch", branch);
   form.append("commit_hash", o.commit);
   form.append("commit_message", o.message);
   form.append("commit_dirty", "false");
   if (headers) form.append("_headers", new File([headers], "_headers"));
   const d = await cf.form<{ id?: string; url?: string; aliases?: string[] | null; environment?: string }>("POST", `/accounts/${acct}/pages/projects/${project}/deployments`, form);
   if (!d?.id || !/^[0-9a-f-]{8,64}$/.test(d.id) || typeof d.url !== "string") throw new Error("Pages made no deployment");
-  return { id: d.id, url: d.url, aliases: Array.isArray(d.aliases) ? d.aliases.filter((a) => typeof a === "string") : [], environment: String(d.environment ?? "") };
+  const out = { id: d.id, url: d.url, aliases: Array.isArray(d.aliases) ? d.aliases.filter((a) => typeof a === "string") : [], environment: String(d.environment ?? "") };
+  if (out.environment !== "production") throw new Error(`Pages answered the deployment ${out.id} as ${JSON.stringify(out.environment || null)}, not production (sent to the production branch ${branch}); the run fails`);
+  return out;
 }
 
 // --- the Worker ---------------------------------------------------------------------------------
@@ -278,9 +301,8 @@ type Binding =
   | { type: "durable_object_namespace"; name: string; class_name: string }
   | { type: "secret_text"; name: string; text: string };
 export const METADATA_KEYS = ["main_module", "compatibility_date", "bindings", "keep_bindings", "migrations"] as const;
-// The one secret a version upload carries itself (review round 2 of pull request 98, item 1): the owner's
-// email, so no secret write after the upload makes and deploys a version nothing checked. The publisher
-// secrets are kept as they are (keep_bindings).
+// The one secret the upload carries itself: the owner's email, so the script and its secrets go live in
+// one upload. Every other secret (the publisher's, set by the attach) is kept as it is (keep_bindings).
 export const UPLOAD_SECRETS = ["OWNER_EMAIL"] as const;
 
 // The upload's metadata: the module, the compatibility date, every binding (the store, wrangler.toml's
@@ -418,47 +440,54 @@ export function afterUploadProblems(cfg: WorkerConfig, before: LiveWorker, after
   return out;
 }
 
-// --- the Worker by versions (review round 2 of pull request 98, items 1, 2 and 5) --------------------
+// --- the Worker, deployed at 100% ----------------------------------------------------------------
 
-// A first deploy's placeholder: the script made with the store's class and its initial migration (a
-// migration goes only with a script upload, never with a version), answering 503 to every request and
-// touching no data. It exists so workers.dev and previews can be set off and read back, and the route
-// made, before any version of the app is uploaded; the app's first version is then checked at 0% like
-// any other. It is committed code, the same bytes every time.
+// A first deploy's placeholder: the script made with the store's class and its initial migration,
+// answering 503 to every request and touching no data. It exists so workers.dev and previews can be set
+// off and read back, and the route made, before the app's code is uploaded, on a first deploy as on every
+// other. It is committed code, the same bytes every time.
 export const PLACEHOLDER = [
   "// The surface placeholder (surface/deploy/upload.ts): a first deploy's inert script. No data, no secrets.",
   "export class SnapshotStore {",
   "  async fetch() {",
-  '    return new Response(JSON.stringify({ error: "the surface placeholder: nothing is served yet" }), { status: 503, headers: { "content-type": "application/json", "cache-control": "no-store" } });',
+  '    return new Response(JSON.stringify({ error: "the surface placeholder: nothing is served yet" }), { status: 503, headers: { "content-type": "application/json", "cache-control": "private, no-store" } });',
   "  }",
   "}",
   "export default {",
   "  async fetch() {",
-  '    return new Response(JSON.stringify({ error: "the surface placeholder: nothing is served yet" }), { status: 503, headers: { "content-type": "application/json", "cache-control": "no-store" } });',
+  '    return new Response(JSON.stringify({ error: "the surface placeholder: nothing is served yet" }), { status: 503, headers: { "content-type": "application/json", "cache-control": "private, no-store" } });',
   "  },",
   "};",
   "",
 ].join("\n");
-// The placeholder's upload must answer with the script's own name.
+
+// One script upload (PUT .../workers/scripts/<name>): deployed at 100% as it lands. The answer must name
+// the script itself.
+async function putScript(cf: Cf, acct: string, name: string, meta: object, module: Uint8Array | string): Promise<void> {
+  pinnedScript(name);
+  const form = new FormData();
+  form.append("metadata", JSON.stringify(meta));
+  form.append("index.js", new File([module], "index.js", { type: "application/javascript+module" }));
+  const answer = await cf.form<{ id?: unknown }>("PUT", `/accounts/${acct}/workers/scripts/${name}`, form);
+  if (answer?.id !== name) throw new Error(`the upload answered the name ${JSON.stringify(answer?.id ?? null)}, not ${name}`);
+}
+
 export async function placeholderDeploy(cf: Cf, acct: string, name: string, cfg: WorkerConfig): Promise<void> {
+  pinnedScript(name);
   const missing = classProblems(PLACEHOLDER, cfg);
   if (missing.length) throw new Error(missing.join("; "));
   if ((await cf.rows<ScriptRow>(`/accounts/${acct}/workers/scripts`)).some((r) => r.id === name)) throw new Error(`the Worker ${name} is there already; a placeholder goes only on a first deploy`);
   const meta = workerMetadata(cfg, {}, { exists: false, tag: null });
   const problems = metadataProblems(meta, cfg, { exists: false, tag: null });
   if (problems.length) throw new Error(`the placeholder's upload is refused before it is sent: ${problems.join("; ")}`);
-  const form = new FormData();
-  form.append("metadata", JSON.stringify(meta));
-  form.append("index.js", new File([PLACEHOLDER], "index.js", { type: "application/javascript+module" }));
-  const answer = await cf.form<{ id?: unknown }>("PUT", `/accounts/${acct}/workers/scripts/${name}`, form);
-  if (answer?.id !== name) throw new Error(`the placeholder's upload answered the name ${JSON.stringify(answer?.id ?? null)}, not ${name}`);
-  await workersDevOff(cf, acct, name);
+  await putScript(cf, acct, name, meta, PLACEHOLDER);
 }
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-// Item 5: the exact module bytes the uploader sends, their sha256 compared with the build job's digest
-// for the same bundle first; a mismatch refuses, nothing sent. The same buffer goes in the form.
+// Item 5 of review round 2 of pull request 98: the exact module bytes the uploader sends, their sha256
+// compared with the build job's digest for the same bundle first; a mismatch refuses, nothing sent. The
+// same buffer goes in the form.
 export function moduleBytes(bundle: string, expected: string): Uint8Array {
   if (!/^[0-9a-f]{64}$/.test(expected)) throw new Error("the build job's Worker digest is not a sha256; nothing uploaded");
   const bytes = new TextEncoder().encode(bundle);
@@ -467,10 +496,42 @@ export function moduleBytes(bundle: string, expected: string): Uint8Array {
   return bytes;
 }
 
-// Item 1: the new Worker uploaded as a version, not deployed: its bytes checked against the build's
-// digest, its metadata checked (no migrations: the live tag must already be the store's initial one),
-// and the version id read from the answer. Nothing takes traffic.
-export async function uploadVersion(
+// The script's bindings as the API reads them now (settings), by name and type.
+export type LiveBinding = { name: string; type: string; class_name?: string; namespace_id?: string };
+export async function liveBindings(cf: Cf, acct: string, name: string): Promise<LiveBinding[]> {
+  const settings = await cf.get<{ bindings?: unknown }>(`/accounts/${acct}/workers/scripts/${name}/settings`);
+  if (!Array.isArray(settings?.bindings)) throw new Error(`the Worker ${name}'s bindings could not be read; nothing uploaded`);
+  return (settings.bindings as Record<string, unknown>[]).map((b) => {
+    if (typeof b?.name !== "string" || typeof b?.type !== "string") throw new Error(`the Worker ${name} has a binding this can't read; nothing uploaded`);
+    return { name: b.name, type: b.type, ...(typeof b.class_name === "string" ? { class_name: b.class_name } : {}), ...(typeof b.namespace_id === "string" ? { namespace_id: b.namespace_id } : {}) };
+  });
+}
+
+// Item 1: an upload never drops a binding. Each binding the live script has must be in the upload's
+// metadata by the same name and type (a Durable Object binding with the same class, so its namespace
+// stays), or be a secret kept as it is (keep_bindings). The problems, empty when nothing would be lost.
+export function droppedBindings(live: LiveBinding[], meta: { bindings?: { type: string; name: string; class_name?: string }[]; keep_bindings?: string[] }): string[] {
+  const out: string[] = [];
+  const sent = meta.bindings ?? [];
+  const kept = new Set(meta.keep_bindings ?? []);
+  for (const b of live) {
+    const s = sent.find((x) => x.name === b.name);
+    if (s) {
+      if (s.type !== b.type) out.push(`the upload would turn the ${b.name} binding from ${b.type} into ${s.type}`);
+      else if (b.type === "durable_object_namespace" && s.class_name !== b.class_name) out.push(`the upload would point the ${b.name} binding at the class ${s.class_name ?? "none"}, not ${b.class_name ?? "none"} (its namespace holds the store's data)`);
+      continue;
+    }
+    if (kept.has(b.type)) continue;
+    out.push(`the upload would drop the ${b.name} binding (${b.type})`);
+  }
+  return out;
+}
+
+// The real Worker, uploaded as a script and so deployed at 100% at once (item 1): its bytes checked
+// against the build's digest, its metadata checked (no migrations: the live tag must already be the
+// store's initial one), and every binding the live script has kept. The full metadata is sent as before:
+// every binding, the owner's email as a secret, the other secrets kept.
+export async function uploadWorker(
   cf: Cf,
   acct: string,
   name: string,
@@ -480,27 +541,23 @@ export async function uploadVersion(
   plain: Record<string, string>,
   secrets: Record<string, string>,
   live: LiveWorker,
-): Promise<string> {
+): Promise<void> {
+  pinnedScript(name);
   if (sha256Hex(bytes) !== expected) throw new Error(`the Worker module about to be sent is not the one the build jobs bundled (${expected}); nothing uploaded`);
   const missing = classProblems(new TextDecoder().decode(bytes), cfg);
   if (missing.length) throw new Error(missing.join("; "));
-  if (!live.exists) throw new Error(`the Worker ${name} is not there; a version goes only onto a script that exists`);
+  if (!live.exists) throw new Error(`the Worker ${name} is not there; the app's code goes only onto a script that exists (a first deploy makes the placeholder first)`);
   const bad = migrationProblem(cfg, live);
   if (bad) throw new Error(bad);
   const meta = workerMetadata(cfg, plain, live, secrets);
-  const problems = metadataProblems(meta, cfg, live);
+  const problems = [...metadataProblems(meta, cfg, live), ...droppedBindings(await liveBindings(cf, acct, name), meta)];
   if (problems.length) throw new Error(`the Worker's upload is refused before it is sent: ${problems.join("; ")}`);
-  const form = new FormData();
-  form.append("metadata", JSON.stringify(meta));
-  form.append("index.js", new File([bytes], "index.js", { type: "application/javascript+module" }));
-  const answer = await cf.form<{ id?: unknown }>("POST", `/accounts/${acct}/workers/scripts/${name}/versions`, form);
-  const id = typeof answer?.id === "string" ? answer.id : "";
-  if (!UUID.test(id)) throw new Error("Cloudflare's answer to the version upload names no version id");
-  return id;
+  await putScript(cf, acct, name, meta, bytes);
 }
 
 // Every version of a script the API lists, with each one's alias when it has one (an empty list for a
-// script that isn't there). A list this can't read throws.
+// script that isn't there). Read only: the smoke test probes each one's URL. A list this can't read
+// throws.
 export async function listVersions(cf: Cf, acct: string, name: string): Promise<{ id: string; alias: string | null }[]> {
   let r: unknown;
   try {
@@ -519,30 +576,33 @@ export async function listVersions(cf: Cf, acct: string, name: string): Promise<
   });
 }
 
-// A deployment of the script: the given versions at the given percentages, read back as exactly that.
-export async function deployVersions(cf: Cf, acct: string, name: string, versions: { version_id: string; percentage: number }[]): Promise<void> {
-  await cf.post(`/accounts/${acct}/workers/scripts/${name}/deployments`, { strategy: "percentage", versions });
-  const deps = await cf.get<{ deployments?: { versions?: { version_id?: string; percentage?: number }[] }[] }>(`/accounts/${acct}/workers/scripts/${name}/deployments`);
-  const got = (deps?.deployments?.[0]?.versions ?? []).map((v) => `${v.version_id}@${v.percentage}`).sort();
-  const want = versions.map((v) => `${v.version_id}@${v.percentage}`).sort();
-  if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`the Worker ${name}'s deployment did not read back as ${want.join(", ")} (it reads ${got.join(", ") || "nothing"})`);
-}
-
-// Whether a version is still there to deploy (item 7: a one-tap rollback needs it).
-export async function versionExists(cf: Cf, acct: string, name: string, id: string): Promise<boolean> {
-  if (!UUID.test(id)) return false;
-  return cf.exists(`/accounts/${acct}/workers/scripts/${name}/versions/${id}`);
-}
-
+// Item 3: before each upload, every run, the script's workers.dev and preview URLs set off and read back
+// off; and no other way in for previews: no Workers custom domain serves the script, and no route on the
+// zone names it but its one pattern.
 export async function workersDevOff(cf: Cf, acct: string, name: string): Promise<void> {
+  pinnedScript(name);
   await cf.post(`/accounts/${acct}/workers/scripts/${name}/subdomain`, { enabled: false, previews_enabled: false });
   const sub = await cf.get<{ enabled?: unknown; previews_enabled?: unknown }>(`/accounts/${acct}/workers/scripts/${name}/subdomain`);
   if (sub?.enabled !== false || sub?.previews_enabled !== false) throw new Error(`the Worker ${name}'s workers.dev or preview URLs did not read back off`);
+}
+export async function otherWaysIn(cf: Cf, acct: string, zone: string, name: string, pattern: string): Promise<string[]> {
+  const out: string[] = [];
+  for (const d of await cf.list<{ hostname?: string; service?: string }>(`/accounts/${acct}/workers/domains`))
+    if (d.service === name) out.push(`the Workers custom domain ${d.hostname ?? "(unnamed)"} serves ${name} (and its previews); remove it by hand`);
+  for (const r of await cf.list<{ pattern: string; script?: string }>(`/zones/${zone}/workers/routes`))
+    if (r.script === name && r.pattern !== pattern) out.push(`the route ${r.pattern} also serves ${name} (and its previews); remove it by hand`);
+  return out;
+}
+export async function scriptOff(cf: Cf, acct: string, zone: string, name: string, pattern: string): Promise<void> {
+  await workersDevOff(cf, acct, name);
+  const other = await otherWaysIn(cf, acct, zone, name, pattern);
+  if (other.length) throw new Error(`nothing uploaded: ${other.join("; ")}`);
 }
 
 // The Worker's one route on the zone: made, or there already for this script; the same pattern on
 // another script is refused. Read back after. Returns whether it made the route (and its id).
 export async function ensureRoute(cf: Cf, zone: string, pattern: string, script: string): Promise<{ made: boolean; id: string; pattern: string; script: string }> {
+  pinnedScript(script);
   const routes = await cf.list<{ id: string; pattern: string; script?: string }>(`/zones/${zone}/workers/routes`);
   const same = routes.filter((r) => r.pattern === pattern);
   if (same.length > 1 || (same[0] && same[0].script !== script)) throw new Error(`the route ${pattern} is held by another Worker (${same.map((r) => r.script ?? "none").join(", ")}); remove it by hand`);
@@ -556,7 +616,7 @@ export async function ensureRoute(cf: Cf, zone: string, pattern: string, script:
   return { made, id: back[0].id, pattern, script };
 }
 
-// --- what is live, and deleting a preview deployment ----------------------------------------------
+// --- what is live -------------------------------------------------------------------------------
 
 // Pages' live production deployment: the project's canonical one (null before the first).
 export async function liveProduction(cf: Cf, acct: string, project: string): Promise<string | null> {
@@ -567,126 +627,13 @@ export async function liveProduction(cf: Cf, acct: string, project: string): Pro
   return id;
 }
 
-// A preview deployment deleted by its exact id (force: its aliases with it); gone already is fine
-// (false). Review round 1 of pull request 98, item 5: a delete with force=true is never sent for a
-// deployment on the production branch, nor for one that is production. The deployment is read first,
-// and one that is production, on the project's production branch, or whose branch or environment can't
-// be read is refused by name and nothing is sent: a failed production deployment stays as named residue,
-// under Access (*.<project>.pages.dev).
-export async function deletePreviewDeployment(cf: Cf, acct: string, project: string, id: string): Promise<boolean> {
-  if (!/^[0-9a-f-]{8,64}$/.test(id)) throw new Error(`${id} is not a Pages deployment id`);
-  const P = `/accounts/${acct}/pages/projects/${project}`;
-  let dep: { environment?: unknown; deployment_trigger?: { metadata?: { branch?: unknown } } } | null;
-  try {
-    dep = await cf.get(`${P}/deployments/${id}`);
-  } catch (e) {
-    if (e instanceof CfError && e.status === 404) return false;
-    throw e;
-  }
-  const proj = await cf.get<{ production_branch?: unknown }>(P);
-  const branch = dep?.deployment_trigger?.metadata?.branch;
-  const production = proj?.production_branch;
-  if (typeof branch !== "string" || !branch || typeof production !== "string" || !production || typeof dep?.environment !== "string")
-    throw new Error(`the Pages deployment ${id}'s branch or environment could not be read; not deleted`);
-  if (dep.environment === "production" || branch === production) throw new Error(`the Pages deployment ${id} is on the production branch (${production}); never deleted, left as named residue under Access`);
-  try {
-    await cf.del(`${P}/deployments/${id}?force=true`);
-    return true;
-  } catch (e) {
-    if (e instanceof CfError && e.status === 404) return false;
-    throw e;
-  }
-}
-
-// The deleted deployment, read back gone: its GET is a 404.
-export async function deploymentGone(cf: Cf, acct: string, project: string, id: string): Promise<boolean> {
-  return !(await cf.exists(`/accounts/${acct}/pages/projects/${project}/deployments/${id}`));
-}
-
-// What was live before the real upload: the production deployment and the Worker's version. A failed
-// deploy names both ids, so the owner puts them back with one tap in Cloudflare's dashboard.
+// What was live before the deploy: the production deployment and the Worker's version. A failed deploy
+// names both ids, so the owner can put them back with one tap in Cloudflare's dashboard while Cloudflare
+// still keeps them.
 export interface Kept {
   pages: string | null;
   worker: LiveWorker;
 }
 
-// --- the canary (held round 3, item 3; review round 1 of pull request 97, items 1d and 7) -----------
-
-// Each run's canary Worker has a name of its own, surface-canary-<run id>-<run attempt> (review round 2
-// of pull request 97, item 4), recorded before its upload: never the live script, never another run's
-// and never another attempt's. A script of that name already there is not this attempt's: it is residue,
-// named and left alone. Its finally, and the cleanup, delete only the exact recorded name, and only a
-// script of that pattern with no bindings, routes or custom domains; anything else is refused by name.
-export const CANARY_PREFIX = "surface-canary-";
-// The canary's preview branch (never the production one): its alias is canary.<project>.pages.dev.
-export const CANARY_BRANCH_NAME = "canary";
-export const CANARY_PATTERN = /^surface-canary-\d+-\d+$/;
-export function canaryName(run: string, attempt: string): string {
-  if (!/^\d+$/.test(run) || !/^\d+$/.test(attempt)) throw new Error("the run id and attempt must be numbers");
-  return `${CANARY_PREFIX}${run}-${attempt}`;
-}
-// The tag every object a run makes carries where Cloudflare's API takes one (a Worker script's tags, a
-// Pages deployment's commit message), so a leftover is traced to its run by the object itself.
+// The tag a run's production deployment carries in its commit message, so it is traced to its run.
 export const runTag = (run: string, attempt: string) => `surface-run-${run}-${attempt}`;
-
-// What the canary serves: one page (a Pages preview deployment, never the production branch), and the
-// canary Worker answering every request with the same line. Its marker is random per run, so a probe
-// seeing it knows the canary itself answered. It holds nothing of the app or any record.
-export function canary(marker = randomBytes(12).toString("hex")) {
-  const line = `surface canary ${marker}`;
-  const page = new TextEncoder().encode(`<!doctype html>\n<meta charset="utf-8">\n<title>surface canary</title>\n<p>${line}</p>\n`);
-  const worker = [
-    "// The surface's canary Worker (surface/deploy/upload.ts): nothing of the app or any record, no bindings.",
-    "export default {",
-    "  async fetch() {",
-    `    return new Response(${JSON.stringify(line)}, { status: 200, headers: { "content-type": "text/plain", "cache-control": "no-store" } });`,
-    "  },",
-    "};",
-    "",
-  ].join("\n");
-  return { marker, line, files: new Map([["index.html", page]]), worker };
-}
-
-// The canary Worker's upload: its module and compatibility date only, then workers.dev and previews off
-// and read back, exactly as the real Worker's. Returns its name as the upload answered.
-// Before the canary Worker is made: no script of its name may be there (one that is was not made by this
-// attempt: residue, left alone).
-export async function canaryNameFree(cf: Cf, acct: string, name: string): Promise<void> {
-  if (!CANARY_PATTERN.test(name)) throw new Error(`${name} is not a canary name (${CANARY_PREFIX}<run id>-<attempt>)`);
-  if ((await cf.rows<{ id: string }>(`/accounts/${acct}/workers/scripts`)).some((s) => s.id === name))
-    throw new Error(`a Worker named ${name} is already there before this attempt made it: residue, left alone (not this attempt's to delete)`);
-}
-export async function canaryWorkerDeploy(cf: Cf, acct: string, name: string, module: string, compatibilityDate: string, tag: string): Promise<string> {
-  if (!CANARY_PATTERN.test(name)) throw new Error(`${name} is not a canary name (${CANARY_PREFIX}<run id>-<attempt>)`);
-  const form = new FormData();
-  form.append("metadata", JSON.stringify({ main_module: "index.js", compatibility_date: compatibilityDate, bindings: [], tags: [tag] }));
-  form.append("index.js", new File([module], "index.js", { type: "application/javascript+module" }));
-  const answer = await cf.form<{ id?: unknown }>("PUT", `/accounts/${acct}/workers/scripts/${name}`, form);
-  await workersDevOff(cf, acct, name);
-  return typeof answer?.id === "string" ? answer.id : "";
-}
-
-// Why a canary script may not be deleted, or null: its name must be a canary's, and it must have no
-// bindings, no route on the zone and no custom domain (so it can't be anything that matters).
-export async function canaryDeleteProblem(cf: Cf, acct: string, zone: string | null, name: string): Promise<string | null> {
-  if (!CANARY_PATTERN.test(name)) return `${name} is not a canary script's name (${CANARY_PREFIX}<run id>-<attempt>); not deleted`;
-  const settings = await cf.get<{ bindings?: unknown[] }>(`/accounts/${acct}/workers/scripts/${name}/settings`);
-  if ((settings?.bindings ?? []).length) return `the script ${name} has bindings; it is not a canary, not deleted`;
-  if (zone && (await cf.list<{ script?: string }>(`/zones/${zone}/workers/routes`)).some((r) => r.script === name)) return `the script ${name} has a route; it is not a canary, not deleted`;
-  if ((await cf.list<{ service?: string }>(`/accounts/${acct}/workers/domains`)).some((d) => d.service === name)) return `the script ${name} has a custom domain; it is not a canary, not deleted`;
-  return null;
-}
-
-// The canary Worker, deleted when it is safe to (above); gone already is fine. Refused otherwise, by name.
-export async function deleteCanaryWorker(cf: Cf, acct: string, zone: string | null, name: string): Promise<boolean> {
-  if (!(await cf.rows<{ id: string }>(`/accounts/${acct}/workers/scripts`)).some((s) => s.id === name)) return false;
-  const why = await canaryDeleteProblem(cf, acct, zone, name);
-  if (why) throw new Error(why);
-  try {
-    await cf.del(`/accounts/${acct}/workers/scripts/${name}`);
-    return true;
-  } catch (e) {
-    if (e instanceof CfError && e.status === 404) return false;
-    throw e;
-  }
-}

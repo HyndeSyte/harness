@@ -12,13 +12,6 @@ import { CfError, type Cf } from "./cloudflare";
 
 export type Inventory = Record<string, string>;
 
-// The live self-test's record (review round 1 of pull request 97, item 9; review round 2, item 6): a
-// variable of the Pages project's production environment, "<version> <account> <deploy code sha256>
-// <time> run <id>", written once every live check passed on this account for that deploy code. The
-// inventory keeps its version only.
-export const SELFTEST_VAR = "SURFACE_LIVE_SELFTEST";
-export const SELFTEST_VERSION = "v2";
-
 const sorted = (xs: string[]) => xs.slice().sort();
 
 export async function inventory(cf: Cf, acct: string, zone: string, runTokenName: string): Promise<Inventory> {
@@ -40,9 +33,8 @@ export async function inventory(cf: Cf, acct: string, zone: string, runTokenName
   // Routes on the app's zone.
   for (const r of await cf.list<{ id: string; pattern: string; script?: string }>(`/zones/${zone}/workers/routes`)) put(`route ${r.pattern}`, String(r.script ?? "none"));
   // Pages projects: each with its source, its deployments and its custom domains.
-  for (const p of await cf.list<{ name: string; subdomain?: string; source?: unknown; production_branch?: string; deployment_configs?: { production?: { env_vars?: Record<string, { value?: unknown }> } } }>(`/accounts/${acct}/pages/projects`, 10)) {
-    const st = p.deployment_configs?.production?.env_vars?.[SELFTEST_VAR]?.value;
-    put(`pages ${p.name}`, `${p.subdomain ?? ""} production=${p.production_branch ?? ""} source=${p.source ? "git" : "none"}${st === undefined ? "" : ` selftest=${String(st).split(" ")[0]}`}`);
+  for (const p of await cf.list<{ name: string; subdomain?: string; source?: unknown; production_branch?: string }>(`/accounts/${acct}/pages/projects`, 10)) {
+    put(`pages ${p.name}`, `${p.subdomain ?? ""} production=${p.production_branch ?? ""} source=${p.source ? "git" : "none"}`);
     // Every deployment, old ones included, with each host it answers on (its own and its aliases):
     // the cleanup probes each one for Access's challenge (review round 1 of pull request 97, item 1d).
     for (const d of await cf.list<{ id: string; url?: string; aliases?: string[] | null; environment?: string; deployment_trigger?: { metadata?: { branch?: string } } }>(`/accounts/${acct}/pages/projects/${p.name}/deployments`, 25)) {
@@ -79,8 +71,7 @@ export async function inventory(cf: Cf, acct: string, zone: string, runTokenName
 // and the deploy's: the Worker with workers.dev and previews off; its one route; the Pages deployments
 // the run made on the production branch (by id: the deploy job's output, and those carrying the run's tag
 // as Cloudflare reads them back); the Worker's OWNER_EMAIL secret. Nothing else may
-// differ: not another application, policy, token, Worker (the canary Worker is deleted before the
-// comparison), route, project, domain, deployment or secret.
+// differ: not another application, policy, token, Worker, route, project, domain, deployment or secret.
 export interface Plan {
   host: string;
   // The project's pages.dev name, as the account reads it now (blank when there is no project).
@@ -128,11 +119,8 @@ export function differences(before: Inventory, after: Inventory, plan: Plan): st
     if (route.includes(k)) return b === undefined && a === WORKER;
     if (deployment.has(k)) return b === undefined && a !== undefined;
     if (k === `secret ${WORKER} OWNER_EMAIL`) return b === undefined && a === "secret_text";
-    if (k === `pages ${PROJECT}`) {
-      const shape = (x: string | undefined) => x === `${plan.pages} production=main source=none` || x === `${plan.pages} production=main source=none selftest=${SELFTEST_VERSION}`;
-      // Made by the setup, or given the self-test's record this run: nothing else.
-      return !!plan.pages && shape(a) && (b === undefined || (shape(b) && !b.includes("selftest=") && a.includes("selftest=")));
-    }
+    // Made by the setup: nothing else.
+    if (k === `pages ${PROJECT}`) return !!plan.pages && b === undefined && a === `${plan.pages} production=main source=none`;
     if (k === `pages ${PROJECT} domain ${plan.host}`) return b === undefined && a === "there";
     if (k.startsWith("access policy ")) return ownerPolicy(parsed(a)) && (b === undefined || parsed(b)?.name === OWNER_POLICY);
     if (k.startsWith("access app ")) return ourApp(parsed(a)) && (b === undefined || parsed(b)?.name === parsed(a)?.name);

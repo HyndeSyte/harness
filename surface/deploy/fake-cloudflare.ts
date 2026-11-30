@@ -49,6 +49,10 @@ export interface FakeOptions {
   refuseDomainUnderAccess?: boolean;
   // The name a script's upload answers with, by script (Cloudflare's own: the script's name).
   uploadAnswerNames?: Record<string, string>;
+  // A Pages deployment's build stage as the API reads it (Cloudflare's: success once it is live).
+  pagesStage?: string;
+  // Pages answering a deployment to the production branch as a preview (a wrong answer, for the tests).
+  pagesAnswersPreview?: boolean;
   now?: () => number;
 }
 
@@ -285,6 +289,7 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
           url: `https://${id.slice(0, 8)}.${sub}`,
           aliases: production ? [`https://${sub}`] : [`https://${branch}.${sub}`],
           environment: production ? "production" : "preview",
+          latest_stage: { name: "deploy", status: opts.pagesStage ?? "success" },
           deployment_trigger: { metadata: { branch, commit_message: String(f.get("commit_message") ?? "") } },
           manifest,
           headers: headers instanceof Blob ? await headers.text() : null,
@@ -292,7 +297,7 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
         state.deployments.push(d);
         if (production) p.canonical = id;
         const { project: _p, ...shown } = d;
-        return ok(shown);
+        return ok(opts.pagesAnswersPreview ? { ...shown, environment: "preview" } : shown);
       }
       const dm = /^\/deployments\/([0-9a-f-]{36})(\/rollback)?$/.exec(prest);
       if (dm) {
@@ -623,6 +628,8 @@ export interface EdgeOptions {
   open?: (host: string) => boolean;
   // The edge not applying Cloudflare-Workers-Version-Overrides (as while a deployment propagates).
   ignoreOverrides?: boolean;
+  // The team's Access login page not answering.
+  loginDown?: boolean;
   // A version's own answer in place of its code's (a broken build, for the tests): null lets it run.
   serve?: (script: string, version: string, req: Request) => Response | null;
   now?: () => number;
@@ -649,6 +656,9 @@ export function fakeEdge(f: Fake, o: EdgeOptions = {}): Fetch {
     const team = `https://${String(f.state.org?.auth_domain ?? "")}`;
     if (`https://${u.host}` === team && u.pathname === "/cdn-cgi/access/certs")
       return new Response(JSON.stringify({ keys: [{ ...TEAM_KEY.publicKey.export({ format: "jwk" }), kid: TEAM_KID, alg: "RS256", use: "sig" }] }));
+    // This team's Access login page, as an anonymous visitor sees it.
+    if (`https://${u.host}` === team && u.pathname.startsWith("/cdn-cgi/access/login/"))
+      return o.loginDown ? new Response("down", { status: 502 }) : new Response("<!doctype html><html><title>Sign in</title></html>", { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
     if (u.host.endsWith(".workers.dev")) {
       if (o.silentWorkersDev) throw new Error("no answer");
       const label = u.host.split(".")[0];
