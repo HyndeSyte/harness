@@ -1,8 +1,10 @@
-# The surface's Worker (surface/README.md, Deploy). The surface workflow deploys it from main once the
-# setup has run: its routes on the app's hostname (the repository variable SURFACE_HOSTNAME), its key
-# list from surface/public-keys.txt, and its Access settings from the setup, each passed at deploy time,
-# none written here. Its secrets are set through the API (OWNER_EMAIL by the cleanup job, the two
-# publisher secrets by the attach run), never in this file. It runs as a route on the app's own Pages hostname,
+# The surface's Worker (surface/README.md, Deploy). The surface workflow's deploy job uploads it from
+# main through Cloudflare's API (surface/deploy/upload.ts reads this file for the compatibility date,
+# the store's binding and migration, and [vars]; wrangler reads it for local development only): its
+# route on the app's hostname (the repository variable SURFACE_HOSTNAME), its key list from
+# surface/public-keys.txt, and its Access settings from the setup, each passed at deploy time, none
+# written here. Its secrets are set through the API (OWNER_EMAIL by the deploy job, the two publisher
+# secrets by the attach run), never in this file. It runs as a route on the app's own Pages hostname,
 # behind Cloudflare Access; the policy is in the README.
 name = "surface-snapshot"
 main = "src/index.ts"
@@ -14,7 +16,7 @@ preview_urls = false
 
 # The route sits on the app's own Pages hostname, so the app reads /snapshot from its own origin
 # (connect-src 'self', no CORS). /snapshot/digest is the exporter's digest-only read-back. One pattern,
-# given at deploy time (wrangler deploy --route <hostname>/snapshot*), so a request with a query string
+# made at deploy time (<hostname>/snapshot*, surface/deploy/upload.ts), so a request with a query string
 # still reaches the Worker (a pattern without the * wouldn't match it) and the hostname is the one
 # repository variable. The Worker enforces the exact paths itself: anything but /snapshot and
 # /snapshot/digest is 404.
@@ -32,8 +34,8 @@ new_sqlite_classes = ["SnapshotStore"]
 
 [vars]
 # SNAPSHOT_PUBLIC_KEYS, the exporter's public keys, is not set here: it comes only from
-# surface/public-keys.txt, the one key list the app's build reads too, and the deploy job passes it
-# with --var (surface/check-keys.ts fails CI if this file sets it).
+# surface/public-keys.txt, the one key list the app's build reads too, and the deploy job sends it
+# with the upload (surface/check-keys.ts fails CI if this file sets it).
 # The store object's name. A new name starts an empty store (the recovery for a wedged one).
 STORE_NAME = "latest"
 # ACCESS_TEAM_DOMAIN (https://<team>.cloudflareaccess.com) and ACCESS_AUD (the Access application's
@@ -41,6 +43,6 @@ STORE_NAME = "latest"
 # (surface/deploy/setup.ts), and a Worker without them answers 503 to everything.
 
 # Secrets, set through Cloudflare's API (never written here):
-#   OWNER_EMAIL          the one identity allowed to read (the cleanup job, from SURFACE_OWNER_EMAIL)
+#   OWNER_EMAIL          the one identity allowed to read (the deploy job, from SURFACE_OWNER_EMAIL)
 #   PUBLISHER_CLIENT_ID  the exporter's service token Client ID (the attach run, from the id the Pi printed)
 #   PUBLISHER_TOKEN      the value the exporter sends in X-Surface-Publisher (the attach run, sealed to the Pi)

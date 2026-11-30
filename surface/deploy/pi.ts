@@ -10,8 +10,11 @@
 //     bun /data/surface/harness/surface/deploy/pi.ts <command>
 //
 //   init                 refuse unless Cain's backup_exclude leaves out the box key, the exporter's
-//                        private key and publisher.env; then make the folder, the sealed-box key and the
-//                        exporter's key pair (once; again prints only the two public values)
+//                        private key and publisher.env, and refuse if the folder already holds any key
+//                        material (round 2, fix 9); then make the folder and fresh keys: the sealed-box
+//                        key and the exporter's key pair, printing only the two public values
+//   new-box              a fresh sealed-box key alone (for a later publisher step, after finish deleted the
+//                        last one); refuses while one is there
 //   publisher < box      open the mint job's sealed box (a token for 15 minutes, Access service tokens
 //                        only), make the exporter's service token here, keep its secret here
 //                        (publisher.env.pending), and print only its client id and the Pi token's id, for
@@ -22,13 +25,13 @@
 //                        first upload (checklist step 3's end)
 //   smoke [--empty-ok]   the service token's own checks (follow-up 12): 403 at GET /snapshot, the digest's
 //                        four fields only at GET /snapshot/digest, nothing of a snapshot at /
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, cpSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync, cpSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { join, relative, resolve, sep } from "node:path";
 import { open as openBox, makeBoxKey, rawPublic } from "./box";
 import { cloudflare, type Cf, type Fetch } from "./cloudflare";
-import { BOX_KINDS, SERVICE_TOKEN, hostnameProblem } from "./setup";
+import { BOX_KINDS, SERVICE_TOKEN, SERVICE_TOKEN_DURATION, exporterNameFor, hostnameProblem, isExporterTokenName } from "./setup";
 import { parseDigest } from "../export/index";
 import { createPrivateKey, createPublicKey } from "node:crypto";
 
@@ -40,7 +43,6 @@ export const BOX_KEY = "box.key";
 export const KEYS = "keys";
 export const PUBLISHER_ENV = "publisher.env";
 export const PENDING = "publisher.env.pending";
-export const SERVICE_TOKEN_DURATION = "8760h";
 
 function writeSecret(path: string, text: string) {
   const tmp = `${path}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
@@ -114,23 +116,49 @@ export function backupProblem(dir: string, cainConfig: string, dataRoot = DATA_R
   return null;
 }
 
+// Key material already in the folder (fix 9): the box key, anything under keys/, publisher.env or its
+// pending file, or a temporary file of any of them. Init never reuses or overwrites one.
+export function existingKeys(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  const out: string[] = [];
+  for (const name of readdirSync(dir)) {
+    if (name.startsWith(BOX_KEY) || name.startsWith(PUBLISHER_ENV)) out.push(name);
+    if (name === KEYS) for (const k of readdirSync(join(dir, KEYS))) out.push(`${KEYS}/${k}`);
+  }
+  return out.sort();
+}
+
 export function init(dir: string, log: (l: string) => void, o: { cainConfig?: string; dataRoot?: string } = {}): { box: string; entry: string } {
   const bad = backupProblem(dir, o.cainConfig ?? CAIN_CONFIG, o.dataRoot ?? DATA_ROOT);
   if (bad) throw new Error(`init refused: ${bad}`);
+  const there = existingKeys(dir);
+  if (there.length)
+    throw new Error(`init refused: ${dir} already holds key material (${there.join(", ")}); init makes fresh keys only. Move the folder aside (or use new-box for a new box key alone), then run init again`);
   privateDir(dir);
   const boxFile = join(dir, BOX_KEY);
-  if (!existsSync(boxFile)) writeSecret(boxFile, makeBoxKey().privatePem);
+  writeSecret(boxFile, makeBoxKey().privatePem);
   const box = rawPublic(createPublicKey(createPrivateKey(readFileSync(boxFile, "utf8"))));
   const keys = join(dir, KEYS);
-  if (!existsSync(join(keys, "surface.key"))) {
-    privateDir(keys);
-    execFileSync("bun", [join(import.meta.dir, "..", "export", "index.ts"), "--keygen", keys], { stdio: ["ignore", "ignore", "inherit"] });
-  }
+  privateDir(keys);
+  execFileSync("bun", [join(import.meta.dir, "..", "export", "index.ts"), "--keygen", keys], { stdio: ["ignore", "ignore", "inherit"] });
   chmodSync(join(keys, "surface.key"), 0o600);
   const entry = readFileSync(join(keys, "surface.pub.entry"), "utf8").trim();
-  log(`the sealed-box key (the repository variable SURFACE_PI_BOX_KEY): ${box}`);
+  log(`the sealed-box key (the surface-cloudflare environment's variable SURFACE_PI_BOX_KEY): ${box}`);
   log(`the exporter's key-list entry (its own line in surface/public-keys.txt): ${entry}`);
   return { box, entry };
+}
+
+// A fresh box key alone, for a publisher step after finish deleted the last one. Refuses while one is
+// there (or a temporary one), so a key is never reused or overwritten.
+export function newBox(dir: string, log: (l: string) => void): string {
+  if (!existsSync(dir)) throw new Error(`${dir} is missing: run pi.ts init first`);
+  const there = existingKeys(dir).filter((n) => n.startsWith(BOX_KEY));
+  if (there.length) throw new Error(`new-box refused: ${there.join(", ")} is there already`);
+  const boxFile = join(dir, BOX_KEY);
+  writeSecret(boxFile, makeBoxKey().privatePem);
+  const box = rawPublic(createPublicKey(createPrivateKey(readFileSync(boxFile, "utf8"))));
+  log(`the sealed-box key (the surface-cloudflare environment's variable SURFACE_PI_BOX_KEY): ${box}`);
+  return box;
 }
 
 interface Payload {
@@ -138,6 +166,7 @@ interface Payload {
   kind: string;
   token: string;
   token_id: string;
+  token_name: string;
   expires: string;
   account_id: string;
   host: string;
@@ -149,14 +178,20 @@ const openJson = (dir: string, sealed: string) => {
   } catch {
     throw new Error("the sealed box is not JSON");
   }
-  if (!existsSync(join(dir, BOX_KEY))) throw new Error("this Pi has no box key (used and deleted once finish ran): run pi.ts init for a new one and set SURFACE_PI_BOX_KEY");
+  if (!existsSync(join(dir, BOX_KEY))) throw new Error("this Pi has no box key (used and deleted once finish ran): run pi.ts new-box for a new one and set SURFACE_PI_BOX_KEY");
   return JSON.parse(openBox(readFileSync(join(dir, BOX_KEY), "utf8"), box)) as Record<string, unknown>;
 };
 export function openPayload(dir: string, sealed: string, now = Date.now()): Payload {
   const o = openJson(dir, sealed);
   const str = (k: string) => (typeof o[k] === "string" ? (o[k] as string) : "");
-  const p: Payload = { v: Number(o.v), kind: str("kind"), token: str("token"), token_id: str("token_id"), expires: str("expires"), account_id: str("account_id"), host: str("host") };
-  if (p.v !== 2 || p.kind !== BOX_KINDS.pi || !p.token || !/^[0-9a-f]{32}$/.test(p.token_id) || !/^[0-9a-f]{32}$/.test(p.account_id) || hostnameProblem(p.host))
+  const p: Payload = { v: Number(o.v), kind: str("kind"), token: str("token"), token_id: str("token_id"), token_name: str("token_name"), expires: str("expires"), account_id: str("account_id"), host: str("host") };
+  let named = true;
+  try {
+    exporterNameFor(p.token_name);
+  } catch {
+    named = false;
+  }
+  if (p.v !== 3 || p.kind !== BOX_KINDS.pi || !p.token || !named || !/^[0-9a-f]{32}$/.test(p.token_id) || !/^[0-9a-f]{32}$/.test(p.account_id) || hostnameProblem(p.host))
     throw new Error("the sealed box holds no token for the publisher step");
   if (!(Date.parse(p.expires) > now)) throw new Error("the sealed box's token has expired: run the surface workflow with pi_box again for a fresh one");
   return p;
@@ -171,7 +206,7 @@ export async function publisher(cf: Cf, dir: string, p: Payload, log: (l: string
   const envFile = join(dir, PUBLISHER_ENV);
   const pendingFile = join(dir, PENDING);
   const tokens = await cf.list<{ id: string; name: string; client_id: string }>(`/accounts/${acct}/access/service_tokens`);
-  const named = tokens.filter((t) => t.name === SERVICE_TOKEN);
+  const named = tokens.filter((t) => t.name === SERVICE_TOKEN || isExporterTokenName(t.name));
   const say = (clientId: string) => {
     log(`the exporter's client id (for the attach run's exporter_client_id): ${clientId}`);
     log(`the Pi's token id (for the attach run's pi_token_id): ${p.token_id}`);
@@ -188,7 +223,8 @@ export async function publisher(cf: Cf, dir: string, p: Payload, log: (l: string
     return say(current.SURFACE_ACCESS_CLIENT_ID);
   }
   const made = await cf.post<{ id: string; client_id: string; client_secret: string }>(`/accounts/${acct}/access/service_tokens`, {
-    name: SERVICE_TOKEN,
+    // Named for the run whose token made it (fix 5): the attach run checks this name.
+    name: exporterNameFor(p.token_name),
     duration: SERVICE_TOKEN_DURATION,
   });
   if (!made?.id || !/^[0-9a-f]{32}\.access$/.test(String(made.client_id)) || !made.client_secret) throw new Error("Cloudflare made no service token");
@@ -221,7 +257,7 @@ export function finish(dir: string, sealed: string, log: (l: string) => void, no
   rmSync(pendingFile, { force: true });
   log("publisher.env: written (mode 0600)");
   rmSync(join(dir, BOX_KEY), { force: true });
-  log("the box's private key: deleted (run pi.ts init for a new one before the next publisher step)");
+  log("the box's private key: deleted (run pi.ts new-box for a new one before the next publisher step)");
 }
 
 // Follow-up 12: the service token, live. GET /snapshot is the Worker's own 403 ("not the owner"), never
@@ -335,6 +371,7 @@ export async function cli(args: string[], stdin: () => Promise<string>): Promise
   const log = (l: string) => console.log(l);
   const cmd = args[0];
   if (cmd === "init") return (init(dir, log), 0);
+  if (cmd === "new-box") return (newBox(dir, log), 0);
   if (cmd === "publisher") {
     const p = openPayload(dir, await stdin());
     await publisher(cloudflare(p.token), dir, p, log, args.includes("--rotate"));
@@ -351,7 +388,7 @@ export async function cli(args: string[], stdin: () => Promise<string>): Promise
     return 0;
   }
   if (cmd === "synthetic") return synthetic(dir, env, log);
-  console.error("usage: pi.ts init | publisher [--rotate] < sealed box | finish < sealed box | synthetic | smoke [--empty-ok]   [--dir <folder>]");
+  console.error("usage: pi.ts init | new-box | publisher [--rotate] < sealed box | finish < sealed box | synthetic | smoke [--empty-ok]   [--dir <folder>]");
   return 2;
 }
 

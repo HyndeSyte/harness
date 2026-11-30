@@ -20,13 +20,16 @@ export class CfError extends Error {
 
 export interface Cf {
   get<T = unknown>(path: string): Promise<T>;
-  list<T = unknown>(path: string): Promise<T[]>;
+  // Every page of a list (perPage a page, 50 unless the endpoint takes fewer); a non-list throws.
+  list<T = unknown>(path: string, perPage?: number): Promise<T[]>;
   // One GET whose result must be a list (not paged); anything else throws.
   rows<T = unknown>(path: string): Promise<T[]>;
   post<T = unknown>(path: string, body: unknown): Promise<T>;
   put<T = unknown>(path: string, body: unknown): Promise<T>;
   patch<T = unknown>(path: string, body: unknown): Promise<T>;
   del<T = unknown>(path: string): Promise<T>;
+  // A multipart upload (a Pages deployment, a Worker script): the form goes as the body, as is.
+  form<T = unknown>(method: "POST" | "PUT", path: string, body: FormData): Promise<T>;
   // Whether the path answers (a 404 is false; any other failure throws).
   exists(path: string): Promise<boolean>;
   // Every call made, as "METHOD path": the tests read it, and a dry plan prints it.
@@ -40,13 +43,14 @@ export function cloudflare(token: string, fetchFn: Fetch = (u, i) => fetch(u, i)
   async function call<T>(method: string, path: string, body?: unknown): Promise<{ status: number; result: T; info?: { total_pages?: number } }> {
     if (!path.startsWith("/") || path.includes("://")) throw new Error(`not an API path: ${path}`);
     calls.push(`${method} ${path.split("?")[0]}`);
+    const isForm = body instanceof FormData;
     let res: Response;
     try {
       res = await fetchFn(API + path, {
         method,
         redirect: "manual",
-        headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        headers: { authorization: `Bearer ${token}`, ...(body === undefined || isForm ? {} : { "content-type": "application/json" }) },
+        ...(body === undefined ? {} : { body: isForm ? body : JSON.stringify(body) }),
       });
     } catch {
       throw new CfError(method, path.split("?")[0], 0, []);
@@ -64,11 +68,11 @@ export function cloudflare(token: string, fetchFn: Fetch = (u, i) => fetch(u, i)
   return {
     calls,
     get: async (p) => (await call<never>("GET", p)).result,
-    async list<T>(p: string): Promise<T[]> {
+    async list<T>(p: string, perPage = 50): Promise<T[]> {
       const out: T[] = [];
       for (let page = 1; page <= 50; page++) {
         const sep = p.includes("?") ? "&" : "?";
-        const r = await call<T[]>("GET", `${p}${sep}page=${page}&per_page=50`);
+        const r = await call<T[]>("GET", `${p}${sep}page=${page}&per_page=${perPage}`);
         // A list that isn't a list is an answer this can't read: never taken as "none there".
         if (!Array.isArray(r.result)) throw new Error(`Cloudflare GET ${p.split("?")[0]}: the answer is not a list`);
         out.push(...r.result);
@@ -86,6 +90,7 @@ export function cloudflare(token: string, fetchFn: Fetch = (u, i) => fetch(u, i)
     put: async (p, b) => (await call<never>("PUT", p, b)).result,
     patch: async (p, b) => (await call<never>("PATCH", p, b)).result,
     del: async (p) => (await call<never>("DELETE", p)).result,
+    form: async (m, p, b) => (await call<never>(m, p, b)).result,
     async exists(p) {
       try {
         await call("GET", p);

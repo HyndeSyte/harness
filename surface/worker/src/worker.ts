@@ -483,10 +483,19 @@ async function put(request: Request, env: Env, deps: Deps): Promise<Response> {
   throw new Unavailable("the store could not be written");
 }
 
-// GET /snapshot (the full body) is the owner's only: Access's assertion naming the owner's email.
-// The exporter's credentials can write but never read it (review round 1 of the ninth round).
+// The identity rules (round 2 of the surface deploy, fix 7), every one from the verified assertion
+// (accessClaims: the team's signature, aud equal to this application's, iss, exp), never from a request
+// header such as Cf-Access-Authenticated-User-Email:
+// - GET /snapshot and DELETE /snapshot are the owner's only: the assertion's email is the owner's and it
+//   carries no service token identity (a common_name): a service token is refused there, whatever else
+//   its assertion says;
+// - the publisher (its service token's client id, and the publisher header) may only PUT /snapshot and
+//   GET /snapshot/digest;
+// - the reset also needs the exact Origin and its own header, and no Access-Control-Allow-* header is
+//   ever sent (OPTIONS answers 405), so no other site's page can make or read one.
+export const isServiceToken = (who: Identity) => typeof who.common_name === "string" && who.common_name !== "";
 const isOwner = (who: Identity, env: Env) =>
-  typeof who.email === "string" && !!who.email && who.email.trim().toLowerCase() === env.OWNER_EMAIL.trim().toLowerCase();
+  !isServiceToken(who) && typeof who.email === "string" && !!who.email && who.email.trim().toLowerCase() === env.OWNER_EMAIL.trim().toLowerCase();
 
 // The exporter: its service token's client id in the verified assertion (publisherClient, never a
 // request header) and the right publisher header, the same two checks a PUT needs.
@@ -563,6 +572,9 @@ export function createWorker(deps: Deps) {
   return {
     async fetch(request: Request, env: Env): Promise<Response> {
       const url = new URL(request.url);
+      // Exactly /snapshot and /snapshot/digest (fix 8): every other path, an encoded one, one with a
+      // suffix or a trailing slash included, is this Worker's own 404, with nothing fetched from the
+      // origin (the Worker never forwards a request).
       const digest = url.pathname === DIGEST_PATH;
       if (url.pathname !== "/snapshot" && !digest) return json(404, { error: "not found" });
       const methods = digest ? ["GET"] : ["GET", "PUT", "DELETE"];

@@ -1571,3 +1571,143 @@ describe("tenth round: the store's way out, the digest's exact shape, and nothin
     }
   });
 });
+
+describe("the surface deploy's round 2: the Worker's identity rules (fix 7) and exact paths (fix 8)", () => {
+  const SNAP = "https://surface.example.com/snapshot";
+  const DIG = "https://surface.example.com/snapshot/digest";
+  const ORIGIN = "https://surface.example.com";
+  const commit = (c: string) => c.repeat(40);
+  // A Worker whose every outbound fetch is counted: only the team's certs may be fetched, never the origin.
+  const counted = () => {
+    const urls: string[] = [];
+    const w = createWorker({ now: () => NOW, fetch: async (u: string) => (urls.push(u), deps.fetch(u)) });
+    return { w, urls };
+  };
+  const stored = async () => {
+    const e = env();
+    const s = snap("2026-11-18T11:00:00Z", keys, { seq: 4, commit: commit("c") });
+    expect((await worker.fetch(await put(s), e)).status).toBe(200);
+    return { e, id: await snapshotId(s) };
+  };
+  const noCors = (res: Response) => [...res.headers.keys()].filter((k) => k.toLowerCase().startsWith("access-control-"));
+
+  test("the assertion is verified against the team's certs: signature, aud equal to this application's, iss and exp", async () => {
+    const { e } = await stored();
+    const other = (await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign"])) as CryptoKeyPair;
+    const cases: [string, string, string][] = [
+      ["signed by another key", await ownerJwt().then(async () => jwt({ ...base, email: OWNER }, { key: other.privateKey })), "does not verify"],
+      ["another application's aud", await ownerJwt({ aud: ["aud-of-another-application"] }), "another application"],
+      ["no aud", await ownerJwt({ aud: undefined }), "another application"],
+      ["another team's iss", await ownerJwt({ iss: "https://other-team.cloudflareaccess.com" }), "another team"],
+      ["expired", await ownerJwt({ exp: NOW / 1000 - 3600 }), "expired"],
+      ["no exp", await ownerJwt({ exp: undefined }), "expired"],
+    ];
+    for (const [name, token, why] of cases) {
+      const res = await worker.fetch(new Request(SNAP, { headers: { "cf-access-jwt-assertion": token } }), e);
+      expect([name, res.status, String((await bodyOf(res)).error)]).toEqual([name, 403, expect.stringContaining(why)]);
+    }
+    expect((await worker.fetch(await get(), e)).status).toBe(200);
+  });
+
+  test("a forged email header is never an identity: Cf-Access-Authenticated-User-Email alone, or beside another's assertion, is refused", async () => {
+    const { e } = await stored();
+    const forged = { "cf-access-authenticated-user-email": OWNER };
+    expect((await worker.fetch(new Request(SNAP, { headers: forged }), e)).status).toBe(403);
+    const other = await jwt({ ...base, email: "someone-else@example.com" });
+    const res = await worker.fetch(new Request(SNAP, { headers: { ...forged, "cf-access-jwt-assertion": other } }), e);
+    expect(res.status).toBe(403);
+    expect(await bodyOf(res)).toEqual({ error: "not the owner" });
+    const reset = await worker.fetch(new Request(SNAP, { method: "DELETE", headers: { ...forged, "cf-access-jwt-assertion": other, origin: ORIGIN, [RESET_HEADER]: "a".repeat(64) } }), e);
+    expect(reset.status).toBe(403);
+  });
+
+  test("a service token's assertion is refused on GET and on DELETE, even one also carrying the owner's email", async () => {
+    const { e, id } = await stored();
+    for (const token of [await serviceJwt(), await serviceJwt({ email: OWNER }), await jwt({ ...base, email: OWNER, common_name: "another-client.access" })]) {
+      const g = await worker.fetch(new Request(SNAP, { headers: { "cf-access-jwt-assertion": token, "x-surface-publisher": PUBLISHER } }), e);
+      expect(g.status).toBe(403);
+      expect(await bodyOf(g)).toEqual({ error: "not the owner" });
+      const d = await worker.fetch(new Request(SNAP, { method: "DELETE", headers: { "cf-access-jwt-assertion": token, "x-surface-publisher": PUBLISHER, origin: ORIGIN, [RESET_HEADER]: id } }), e);
+      expect(d.status).toBe(403);
+      expect(e.store.held()!.id).toBe(id);
+    }
+  });
+
+  test("the publisher may only PUT /snapshot and GET /snapshot/digest", async () => {
+    const { e } = await stored();
+    const as = async () => ({ "cf-access-jwt-assertion": await serviceJwt(), "x-surface-publisher": PUBLISHER });
+    expect((await worker.fetch(new Request(DIG, { headers: await as() }), e)).status).toBe(200);
+    expect((await worker.fetch(new Request(SNAP, { headers: await as() }), e)).status).toBe(403);
+    expect((await worker.fetch(new Request(SNAP, { method: "DELETE", headers: { ...(await as()), origin: ORIGIN, [RESET_HEADER]: "a".repeat(64) } }), e)).status).toBe(403);
+    for (const method of ["PUT", "POST", "DELETE", "PATCH", "OPTIONS"]) expect([method, (await worker.fetch(new Request(DIG, { method, headers: await as() }), e)).status]).toEqual([method, 405]);
+    for (const method of ["POST", "PATCH", "OPTIONS", "HEAD"]) expect([method, (await worker.fetch(new Request(SNAP, { method, headers: await as() }), e)).status]).toEqual([method, 405]);
+  });
+
+  test("the reset needs the exact Origin and its header; a cross-site simple request gets nothing, and no answer carries Access-Control-Allow-*", async () => {
+    const { e, id } = await stored();
+    const owner = async () => ({ "cf-access-jwt-assertion": await ownerJwt() });
+    // A cross-site page's simple request (a form POST, text/plain) and its preflight: 405, no CORS.
+    const simple = await worker.fetch(new Request(SNAP, { method: "POST", body: "x", headers: { ...(await owner()), origin: "https://evil.example.com", "content-type": "text/plain" } }), e);
+    expect(simple.status).toBe(405);
+    const pre = await worker.fetch(new Request(SNAP, { method: "OPTIONS", headers: { origin: "https://evil.example.com", "access-control-request-method": "DELETE", "access-control-request-headers": RESET_HEADER } }), e);
+    expect(pre.status).toBe(405);
+    // A cross-site GET (the browser would send the owner's cookies): the answer names no origin it may be read from.
+    const xget = await worker.fetch(new Request(SNAP, { headers: { ...(await owner()), origin: "https://evil.example.com" } }), e);
+    for (const res of [simple, pre, xget]) expect(noCors(res)).toEqual([]);
+    // The reset: another Origin, no Origin, "null", a near miss, or no header: refused; held as it was.
+    for (const origin of ["https://evil.example.com", "null", `${ORIGIN}/`, `${ORIGIN}.evil.example`, "http://surface.example.com"]) {
+      const r = await worker.fetch(new Request(SNAP, { method: "DELETE", headers: { ...(await owner()), origin, [RESET_HEADER]: id } }), e);
+      expect([origin, r.status, noCors(r)]).toEqual([origin, 403, []]);
+    }
+    expect((await worker.fetch(new Request(SNAP, { method: "DELETE", headers: { ...(await owner()), [RESET_HEADER]: id } }), e)).status).toBe(403);
+    expect((await worker.fetch(new Request(SNAP, { method: "DELETE", headers: { ...(await owner()), origin: ORIGIN } }), e)).status).toBe(400);
+    expect(e.store.held()!.id).toBe(id);
+    const ok = await worker.fetch(new Request(SNAP, { method: "DELETE", headers: { ...(await owner()), origin: ORIGIN, [RESET_HEADER]: id } }), e);
+    expect(ok.status).toBe(200);
+    expect(noCors(ok)).toEqual([]);
+  });
+
+  test("fix 8: every path but exactly /snapshot and /snapshot/digest is the Worker's own 404, fetching nothing", async () => {
+    const { e } = await stored();
+    const paths = [
+      "/snapshots",
+      "/snapshot.json",
+      "/snapshot/digest/x",
+      "/snapshot/digest/",
+      "/snapshot/",
+      "/snapshotx",
+      "/snapshot/other",
+      "//snapshot",
+      "/Snapshot",
+      "/SNAPSHOT/DIGEST",
+      "/%73napshot",
+      "/snapshot%2Fdigest",
+      "/snapshot%2fdigest",
+      "/snapshot/%64igest",
+      "/snapshot%00",
+      "/snapshot%20",
+      "/snapshot/digest%2F",
+      "/snapshot/digest%00",
+      "/snapshot;x",
+      "/snapshot/digest;x",
+      "/./snapshot/x",
+      "/",
+      "/index.html",
+    ];
+    for (const p of paths) {
+      const { w, urls } = counted();
+      for (const method of ["GET", "PUT", "DELETE"]) {
+        const headers = method === "PUT" ? { "cf-access-jwt-assertion": await serviceJwt(), "x-surface-publisher": PUBLISHER } : { "cf-access-jwt-assertion": await ownerJwt(), origin: ORIGIN };
+        const res = await w.fetch(new Request(`https://surface.example.com${p}`, { method, headers, ...(method === "PUT" ? { body: "{}" } : {}) }), e);
+        const pathname = new URL(`https://surface.example.com${p}`).pathname;
+        expect([p, pathname, method, res.status, await res.json()]).toEqual([p, pathname, method, 404, { error: "not found" }]);
+      }
+      expect([p, urls]).toEqual([p, []]);
+    }
+    // The two exact paths, with a query string, still reach the Worker's own checks.
+    for (const q of ["", "?", "?x", "?x=1"]) {
+      expect([q, (await worker.fetch(await get().then((r) => new Request(SNAP + q, r)), e)).status]).toEqual([q, 200]);
+      expect([q, (await worker.fetch(await digestGet().then((r) => new Request(DIG + q, r)), e)).status]).toEqual([q, 200]);
+    }
+  });
+});

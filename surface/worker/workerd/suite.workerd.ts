@@ -1,5 +1,5 @@
 // The Worker's suite under workerd, the runtime Cloudflare runs it on (surface/README.md, Tests):
-// the Worker bundled as it deploys, run by Miniflare with a real SQLite-backed Durable Object bound as
+// the Worker bundled as it deploys (surface/deploy/deploy.ts's bundleWorker), run by Miniflare with a real SQLite-backed Durable Object bound as
 // STORE, Access's certs served by an outbound stub. CI runs it before any deploy job, and the Pages
 // and Worker deploy jobs need it.
 // Run: cd surface/worker/workerd && bun install --frozen-lockfile && bun test ./suite.workerd.ts
@@ -15,6 +15,7 @@ import { snapshotId } from "../../shared/snapshot";
 import { REVISION_REQUIRED, SAME_REVISION, SAME_REVISION_TIME, SIGNATURE_REFUSED } from "../src/worker";
 import { keysLine, keysOfFile } from "../../check-keys";
 import { verifyVerdict } from "../../shared/snapshot";
+import { bundleWorker } from "../../deploy/deploy";
 
 // Made-up values only.
 const TEAM = "https://example-team.cloudflareaccess.com";
@@ -82,10 +83,8 @@ beforeAll(async () => {
     ["sign", "verify"],
   )) as CryptoKeyPair;
   jwk = { ...((await crypto.subtle.exportKey("jwk", rsa.publicKey)) as JsonWebKey), kid: "kid-1" };
-  // The Worker bundled as one ES module, as wrangler deploys it.
-  const built = await Bun.build({ entrypoints: [join(import.meta.dir, "..", "src", "index.ts")], target: "browser", format: "esm" });
-  if (!built.success) throw new Error("the Worker did not bundle");
-  script = await built.outputs[0].text();
+  // The Worker bundled as one ES module, exactly as the build job bundles it for the deploy.
+  script = await bundleWorker();
   mf = new Miniflare(options(`${thief.publicEntry},${keys.publicEntry}`));
   await mf.ready;
 }, 60_000);

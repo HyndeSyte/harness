@@ -1,7 +1,7 @@
 // CI: the exporter's public keys come from one file, surface/public-keys.txt, for both the Worker and
 // the app (surface/README.md, Key lists), so the two lists can't differ. Checks that the file is a key
 // list (every entry well formed, its id matching its key, no id twice), that wrangler.toml sets no
-// SNAPSHOT_PUBLIC_KEYS of its own (the Worker's deploy passes the file's list with --var), and that the
+// SNAPSHOT_PUBLIC_KEYS of its own (the Worker's deploy, surface/deploy/deploy.ts, reads the file), and that the
 // surface workflow wires both from the file (no repository variable for either).
 // Run: bun surface/check-keys.ts                 the checks
 //      bun surface/check-keys.ts --line          the list as one comma-separated line (for the builds)
@@ -47,8 +47,10 @@ export async function keyWiringProblems(keysText: string, wranglerText: string, 
   if (/vars\.SURFACE_PUBLIC_KEYS/.test(workflowText)) problems.push("surface.yml reads the repository variable SURFACE_PUBLIC_KEYS; the keys come only from surface/public-keys.txt");
   if (!/EXPO_PUBLIC_SURFACE_PUBLIC_KEY=\$\(bun \.\.\/check-keys\.ts --line\)/.test(workflowText))
     problems.push("surface.yml's app build doesn't take EXPO_PUBLIC_SURFACE_PUBLIC_KEY from surface/check-keys.ts --line");
-  if (!/keys="\$\(bun \.\.\/check-keys\.ts --line --require-active\)"/.test(workflowText) || !/--var "SNAPSHOT_PUBLIC_KEYS:\$keys"/.test(workflowText))
-    problems.push("surface.yml's Worker deploy doesn't pass SNAPSHOT_PUBLIC_KEYS from surface/check-keys.ts --line --require-active");
+  // The Worker's deploy (surface/deploy/deploy.ts) reads surface/public-keys.txt itself and refuses a
+  // list with no active key; the workflow must run it, and pass no key list of its own.
+  if (!/bun --no-install surface\/deploy\/deploy\.ts deploy/.test(workflowText) || /SNAPSHOT_PUBLIC_KEYS/.test(workflowText))
+    problems.push("surface.yml's Worker deploy isn't surface/deploy/deploy.ts deploy, which takes SNAPSHOT_PUBLIC_KEYS from surface/public-keys.txt alone");
   return problems;
 }
 

@@ -1,8 +1,0 @@
-{
-  "name": "surface-deploy-wrangler",
-  "private": true,
-  "description": "Wrangler for the surface's deploy job only, installed from bun.lock with --frozen-lockfile --ignore-scripts (surface/README.md, Deploy). Nothing else here.",
-  "devDependencies": {
-    "wrangler": "4.156.2"
-  }
-}

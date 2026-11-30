@@ -1,19 +1,21 @@
-// The surface's smoke test, automated (surface/README.md, Deploy, step 4), in the cleanup job (a clean
-// runner that installs nothing and reads nothing the deploy job wrote). Three parts:
-// - anonymous requests to every hostname, each at / and /snapshot (and the digest on the custom one):
-//   each must get a 302 to this team's Access login carrying this application's audience, or a 403
-//   that Access itself served (round 1, fix 2); a 403 from the Worker or Pages, a 404, a 5xx, a 200 or
-//   anything else fails. The Worker's workers.dev host must not answer as the Worker at all;
-// - the live account read through the API (protectionProblems, the same check the mint job ran before
-//   the deploy), now with the Worker deployed;
-// - GitHub (follow-up 7): the bun job, with pytest and pr, a required check on main, from GitHub Actions.
-// The service token's own checks (follow-up 12: 403 at GET /snapshot, the digest's fields only at the
-// digest route) run on the Pi, where its secret lives (pi.ts smoke).
+// The surface's smoke test (surface/README.md, Deploy), in two places, judged by one rule:
+// - the deploy job's canary (round 2, fix 3, deploy.ts): before anything real is uploaded, anonymous
+//   requests with redirects off to the custom host at /, /snapshot and /snapshot?x, the production
+//   pages.dev host, a preview alias and the canary's own deployment host must each get Access's
+//   challenge for the application covering that URL, and the Worker's workers.dev URL must not answer
+//   as the Worker;
+// - the cleanup job, after the real upload: the same requests again (the preview alias is the canary's
+//   from that run), the live account read through the API (protectionProblems, as before the deploy),
+//   and GitHub (follow-up 7): the bun job, with pytest and pr, a required check on main.
+// Access's challenge is a 302 to this team's /cdn-cgi/access/login/ carrying the covering application's
+// audience, or a 403 Access itself served (round 1, fix 2); a 403 from the Worker or Pages, a 404, a 5xx,
+// a 200 or anything else fails. The service token's own checks (follow-up 12) run on the Pi, where its
+// secret lives (pi.ts smoke).
 //
 // Run: bun --no-install surface/deploy/smoke.ts   (CLOUDFLARE_SETUP_TOKEN, SURFACE_HOSTNAME,
-//      SURFACE_OWNER_EMAIL, SURFACE_AUD, GITHUB_TOKEN, GITHUB_REPOSITORY)
+//      SURFACE_OWNER_EMAIL, SURFACE_PREVIEW_HOST, GITHUB_TOKEN, GITHUB_REPOSITORY)
 import { cloudflare, type Cf, type Fetch } from "./cloudflare";
-import { accountId, ownerEmailOf, PROJECT, WORKER, hostnameProblem, protectionProblems, teamOf } from "./setup";
+import { accountId, audsOf, ownerEmailOf, PROJECT, WORKER, hostnameProblem, protectionProblems, teamOf, zoneOf, type AppKind } from "./setup";
 
 export type Verdict = { url: string; ok: boolean; what: string; retry?: boolean };
 
@@ -63,7 +65,7 @@ export async function anonymous(fetchFn: Fetch, url: string, team: string, aud: 
 
 // The Worker's workers.dev host: no such host, or Cloudflare's own page, never the Worker (whose every
 // answer is JSON with cache-control no-store).
-export async function notTheWorker(fetchFn: Fetch, url: string): Promise<Verdict> {
+export async function notTheWorker(fetchFn: Fetch, url: string, marker?: string): Promise<Verdict> {
   let res: Response;
   try {
     res = await fetchFn(url, { method: "GET", redirect: "manual", headers: { "user-agent": "surface-smoke" } });
@@ -72,45 +74,76 @@ export async function notTheWorker(fetchFn: Fetch, url: string): Promise<Verdict
   }
   const type = res.headers.get("content-type") ?? "";
   const text = await res.text().catch(() => "");
-  let worker = false;
+  let worker = !!marker && text.includes(marker);
   try {
     const j = JSON.parse(text);
-    worker = !!j && typeof j === "object" && typeof (j as { error?: unknown }).error === "string";
+    worker ||= !!j && typeof j === "object" && typeof (j as { error?: unknown }).error === "string";
   } catch {}
   if (worker || (type.includes("application/json") && res.headers.get("cache-control") === "no-store"))
     return { url, ok: false, what: `${res.status}: the Worker answers on workers.dev` };
   return { url, ok: true, what: `${res.status}, not the Worker` };
 }
 
-// The hosts to probe: the custom hostname, the Pages production host, one deployment's own host (a
-// preview-style <hash>.<project>.pages.dev), and the Worker's workers.dev host.
-export async function hostsOf(cf: Cf, acct: string, host: string): Promise<{ covered: string[]; workersDev: string | null }> {
-  const project = await cf.get<{ subdomain: string }>(`/accounts/${acct}/pages/projects/${PROJECT}`);
-  const covered = [host, project.subdomain];
-  const deployments = await cf.rows<{ url?: string }>(`/accounts/${acct}/pages/projects/${PROJECT}/deployments`);
-  const one = (deployments ?? []).map((d) => {
-    try {
-      return new URL(String(d.url)).host;
-    } catch {
-      return "";
-    }
-  }).find((h) => h.endsWith("." + project.subdomain));
-  if (one) covered.push(one);
-  let workersDev: string | null = null;
-  try {
-    const sub = await cf.get<{ subdomain?: string }>(`/accounts/${acct}/workers/subdomain`);
-    if (sub?.subdomain) workersDev = `${WORKER}.${sub.subdomain}.workers.dev`;
-  } catch {}
-  return { covered, workersDev };
+// The requests every probe makes, each with the application whose challenge it must get: the custom
+// host at /, /snapshot and /snapshot?x (and the digest), the production pages.dev host, a preview alias
+// and one deployment's own host when given.
+export interface Probe {
+  url: string;
+  app: AppKind;
 }
-
-export function urlsFor(covered: string[], host: string): string[] {
-  const out: string[] = [];
-  for (const h of covered) {
-    out.push(`https://${h}/`, `https://${h}/snapshot`);
-    if (h === host) out.push(`https://${h}/snapshot/digest`);
+export function probesFor(host: string, pages: string, extra: string[] = []): Probe[] {
+  const out: Probe[] = [
+    { url: `https://${host}/`, app: "app" },
+    { url: `https://${host}/snapshot`, app: "publish" },
+    { url: `https://${host}/snapshot?x`, app: "publish" },
+    { url: `https://${host}/snapshot/digest`, app: "publish" },
+    { url: `https://${pages}/`, app: "pages" },
+  ];
+  for (const h of extra) {
+    if (!h.endsWith(`.${pages}`) || !/^[a-z0-9-]+\.[a-z0-9-]+\.pages\.dev$/.test(h)) throw new Error(`${h} is not a preview host of ${pages}`);
+    out.push({ url: `https://${h}/`, app: "pages" });
   }
   return out;
+}
+
+// The Worker's workers.dev URL: <script>.<account subdomain>.workers.dev, or null when the account has
+// no workers.dev subdomain at all (then there is no such host).
+export async function workersDevUrl(cf: Cf, acct: string): Promise<string | null> {
+  try {
+    const sub = await cf.get<{ subdomain?: string }>(`/accounts/${acct}/workers/subdomain`);
+    return sub?.subdomain ? `https://${WORKER}.${sub.subdomain}.workers.dev/snapshot` : null;
+  } catch {
+    return null;
+  }
+}
+
+// Every probe, each tried again on a failure the retry rule allows (no answer or a 5xx; a canary that
+// is non-sensitive may allow any, while Access settles). The problems, empty when all passed.
+export async function probeAll(
+  fetchFn: Fetch,
+  probes: Probe[],
+  team: string,
+  auds: Record<AppKind, string>,
+  workersDev: string | null,
+  log: (l: string) => void,
+  o: { retries: number; wait: (ms: number) => Promise<void>; retryAll?: boolean; marker?: string },
+): Promise<string[]> {
+  const problems: string[] = [];
+  for (const p of probes) {
+    let v = await anonymous(fetchFn, p.url, team, auds[p.app]);
+    for (let i = 0; !v.ok && (v.retry || o.retryAll) && i < o.retries; i++) {
+      await o.wait(30_000);
+      v = await anonymous(fetchFn, p.url, team, auds[p.app]);
+    }
+    log(`${v.ok ? "ok  " : "FAIL"} anonymous ${p.url}: ${v.what}`);
+    if (!v.ok) problems.push(`anonymous ${p.url}: ${v.what}`);
+  }
+  if (workersDev) {
+    const v = await notTheWorker(fetchFn, workersDev, o.marker);
+    log(`${v.ok ? "ok  " : "FAIL"} workers.dev ${v.url}: ${v.what}`);
+    if (!v.ok) problems.push(`workers.dev: ${v.what}`);
+  } else log("ok   workers.dev: the account has no workers.dev subdomain, so there is no such host");
+  return problems;
 }
 
 // Follow-up 7: the bun job is a required check on main (with pytest and pr), from GitHub Actions.
@@ -137,7 +170,7 @@ export async function requiredCheckProblems(fetchFn: Fetch, repo: string, token:
 
 export async function smoke(
   cf: Cf,
-  want: { host: string; owner: string; aud: string },
+  want: { host: string; owner: string; preview?: string },
   fetchFn: Fetch,
   github: { repo: string; token: string } | null,
   log: (l: string) => void,
@@ -147,29 +180,16 @@ export async function smoke(
   const { host } = want;
   const bad = hostnameProblem(host);
   if (bad) return [bad];
-  if (!want.aud) return ["SURFACE_AUD is not set (the setup's audience tag)"];
   const acct = await accountId(cf);
+  const zone = await zoneOf(cf, acct, host);
   const team = teamOf(await cf.get<{ auth_domain?: string }>(`/accounts/${acct}/access/organizations`));
-  const { covered, workersDev } = await hostsOf(cf, acct, host);
-  const problems: string[] = [];
-  for (const url of urlsFor(covered, host)) {
-    // A new custom hostname takes a few minutes for its certificate: no answer or a 5xx is tried again,
-    // every 30 seconds for up to 5 minutes; anything else is the verdict.
-    let v = await anonymous(fetchFn, url, team, want.aud);
-    for (let i = 0; !v.ok && v.retry && i < retries; i++) {
-      await wait(30_000);
-      v = await anonymous(fetchFn, url, team, want.aud);
-    }
-    log(`${v.ok ? "ok  " : "FAIL"} anonymous ${url}: ${v.what}`);
-    if (!v.ok) problems.push(`anonymous ${url}: ${v.what}`);
-  }
-  if (!workersDev) problems.push("the account's workers.dev subdomain could not be read");
-  else {
-    const v = await notTheWorker(fetchFn, `https://${workersDev}/snapshot`);
-    log(`${v.ok ? "ok  " : "FAIL"} workers.dev ${v.url}: ${v.what}`);
-    if (!v.ok) problems.push(`workers.dev: ${v.what}`);
-  }
-  for (const p of await protectionProblems(cf, acct, { host, pages: covered[1], owner: want.owner, aud: want.aud, workerMayBeAbsent: false })) {
+  const auds = await audsOf(cf, acct);
+  const project = await cf.get<{ subdomain: string }>(`/accounts/${acct}/pages/projects/${PROJECT}`);
+  const probes = probesFor(host, project.subdomain, want.preview ? [want.preview] : []);
+  // A new custom hostname takes a few minutes for its certificate: no answer or a 5xx is tried again,
+  // every 30 seconds for up to 5 minutes; anything else is the verdict.
+  const problems = await probeAll(fetchFn, probes, team, auds, await workersDevUrl(cf, acct), log, { retries, wait });
+  for (const p of await protectionProblems(cf, acct, { host, pages: project.subdomain, owner: want.owner, zone: zone.id, auds, workerMayBeAbsent: false })) {
     log(`FAIL account: ${p}`);
     problems.push(p);
   }
@@ -187,7 +207,7 @@ if (import.meta.main) {
   (async () => {
     const cf = cloudflare(env("CLOUDFLARE_SETUP_TOKEN"));
     const gh = env("GITHUB_TOKEN") && env("GITHUB_REPOSITORY") ? { repo: env("GITHUB_REPOSITORY"), token: env("GITHUB_TOKEN") } : null;
-    const want = { host: env("SURFACE_HOSTNAME"), owner: ownerEmailOf(process.env.SURFACE_OWNER_EMAIL), aud: env("SURFACE_AUD") };
+    const want = { host: env("SURFACE_HOSTNAME"), owner: ownerEmailOf(process.env.SURFACE_OWNER_EMAIL), preview: env("SURFACE_PREVIEW_HOST") || undefined };
     const problems = await smoke(cf, want, (u, i) => fetch(u, i), gh, (l) => console.log(l));
     if (problems.length) {
       console.error(`smoke: ${problems.length} check(s) failed; nothing real is uploaded until every one passes`);

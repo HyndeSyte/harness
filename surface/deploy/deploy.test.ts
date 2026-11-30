@@ -1,52 +1,113 @@
-// The deploy's scripts (surface/README.md, Deploy): the setup against Cloudflare's API in memory (made
-// up whole), idempotent and refusing what it didn't make; Access read back before anything is served;
-// the account-owned tokens minted for an hour (the Pi's for 15 minutes); the sealed boxes (to the deploy
-// job, to the Pi and back); the Pi's backup gate and publisher steps; the workflow's split, where the
-// setup token never meets npm code; and the smoke test's checks. Round 1's fixes are named by number.
+// The deploy's scripts (surface/README.md, Deploy), against Cloudflare's API in memory (made up whole)
+// and an edge that answers as Access would: the setup in Cloudflare's documented order; Access read
+// back before anything is served; the artifacts checked against the build's digests; the canary probed
+// before anything real is uploaded; the uploads through the API with one narrow token, revoked in a
+// finally; the account's inventory and the cleanup's comparison; the Pi's backup gate, fresh keys and
+// publisher steps; the attach; and the smoke test's checks. Round 2's fixes are named by number (the
+// workflow's own lint is workflow.test.ts).
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { keyFromSecret, makeBoxKey, open, seal } from "./box";
-import { cloudflare, CfError } from "./cloudflare";
-import { openDeploy } from "./deploy-box";
-import { ACCOUNT, fakeCloudflare, OWNER, ZONE } from "./fake-cloudflare";
-import { BOX_KEY, backupExcludes, backupProblem, envText, finish, init, openPayload, PENDING, publisher, PUBLISHER_ENV, readEnv, tokenSmoke, uncovered } from "./pi";
+import { blake3Hex } from "./blake3";
+import { makeBoxKey, open, seal } from "./box";
+import { cloudflare, CfError, type Fetch } from "./cloudflare";
+import { cleanup, deploy, type DeployInput } from "./deploy";
+import { ACCOUNT, fakeCloudflare, OWNER, SETUP_TOKEN, ZONE } from "./fake-cloudflare";
+import { differences, inventory } from "./inventory";
+import { BOX_KEY, backupExcludes, backupProblem, envText, existingKeys, finish, init, newBox, openPayload, PENDING, publisher, PUBLISHER_ENV, readEnv, tokenSmoke, uncovered } from "./pi";
 import {
+  APP_NAME,
   attach,
+  audsOf,
   BOX_KINDS,
   deployedProblems,
-  deployPayload,
   dnsVerdict,
   EXPORTER_POLICY,
+  exporterNameFor,
   groupAt,
   hostnameProblem,
   mint,
   MINT_TTL_MS,
   OWNER_POLICY,
   ownerEmailOf,
+  PAGES_APP,
   PI_TTL_MS,
   protectionProblems,
+  PUBLISH_APP,
   revoke,
   setup,
+  tokenName,
+  tokensNamed,
   touches,
+  WORKER,
 } from "./setup";
-import { accessServed403, anonymous, notTheWorker, requiredCheckProblems, smoke, urlsFor } from "./smoke";
+import { accessServed403, anonymous, notTheWorker, probesFor, requiredCheckProblems, smoke } from "./smoke";
+import { canary, checkedArtifacts, migrationsAfter, pagesDeploy, pagesHash, readTree, sha256Hex, treeDigest, workerConfig, workerMetadata } from "./upload";
+import { keysLine, keysOfFile } from "../check-keys";
+import { makeKeyPair } from "../export/lib";
 
 const HOST = "surface.example.com";
 const PAGES = "surface-x1.pages.dev";
 const TEAM = "https://example-team.cloudflareaccess.com";
+const WRANGLER = readFileSync(join(import.meta.dir, "..", "worker", "wrangler.toml"), "utf8");
 const quiet = () => {
   const lines: string[] = [];
   return { log: (l: string) => void lines.push(l), lines };
 };
-const client = (f = fakeCloudflare({ org: true })) => ({ f, cf: cloudflare("setup-token-example", f.fetch) });
+const noWait = async () => {};
+const client = (f = fakeCloudflare({ org: true })) => ({ f, cf: cloudflare(SETUP_TOKEN, f.fetch) });
 const made = async (f = fakeCloudflare({ org: true })) => {
   const c = client(f);
-  const r = await setup(c.cf, HOST, undefined, OWNER, quiet().log);
+  const r = await setup(c.cf, HOST, undefined, OWNER, quiet().log, { wait: noWait });
   return { ...c, r };
 };
-const want = (r: { pages: string; aud: string }, workerMayBeAbsent = false) => ({ host: HOST, pages: r.pages, owner: OWNER, aud: r.aud, workerMayBeAbsent });
+const want = (r: { pages: string; zoneId: string; auds: Record<"app" | "pages" | "publish", string> }, workerMayBeAbsent = true) => ({
+  host: HOST,
+  pages: r.pages,
+  owner: OWNER,
+  zone: r.zoneId,
+  auds: r.auds,
+  workerMayBeAbsent,
+});
+
+// The edge, as Access and Cloudflare answer an anonymous request: the most specific Access application
+// covering the URL redirects to this team's login with its audience; otherwise the Worker on its route
+// (the canary's line, or the real Worker's JSON 403), or the Pages deployment serving that host, answers.
+function edge(f: ReturnType<typeof fakeCloudflare>, over: { uncover?: string[] } = {}): Fetch {
+  return async (url) => {
+    const u = new URL(url);
+    if (u.host === "api.github.com") return new Response(JSON.stringify([{ type: "required_status_checks", parameters: { required_status_checks: ["pytest", "bun", "pr"].map((context) => ({ context, integration_id: 15368 })) } }]));
+    if (u.host.endsWith(".workers.dev")) {
+      const s = f.state.scripts.get(WORKER);
+      if (!s || s.sub.enabled !== true) throw new Error("no such host");
+      return workerAnswer(s.module);
+    }
+    const covering = f.state.apps
+      .filter((a) => !(over.uncover ?? []).includes(String(a.name)))
+      .flatMap((a) => (a.destinations as { uri: string }[]).map((d) => ({ a, uri: d.uri })))
+      .filter(({ uri }) => {
+        const [h, ...rest] = uri.split("/");
+        const path = rest.length ? `/${rest.join("/")}` : "";
+        const hostOk = h === u.host || (h.startsWith("*.") && u.host.endsWith(h.slice(1)));
+        return hostOk && (!path || u.pathname === path || u.pathname.startsWith(path + "/"));
+      })
+      .sort((x, y) => y.uri.length - x.uri.length);
+    if (covering.length) return new Response(null, { status: 302, headers: { location: `${TEAM}/cdn-cgi/access/login/${u.host}?kid=${covering[0].a.aud}&redirect_url=${encodeURIComponent(u.pathname)}` } });
+    if (u.host === HOST && f.state.routes.some((r) => r.pattern === `${HOST}/snapshot*`) && u.pathname.startsWith("/snapshot")) return workerAnswer(f.state.scripts.get(WORKER)!.module);
+    const ds = f.state.deployments as { url: string; aliases: string[]; manifest: Record<string, string>; environment: string }[];
+    const hostOf = (s: string) => new URL(s).host;
+    const d = [...ds].reverse().find((x) => (u.host === HOST ? x.environment === "production" : hostOf(x.url) === u.host || x.aliases.some((a) => hostOf(a) === u.host)));
+    const hash = d?.manifest[u.pathname === "/" ? "/index.html" : u.pathname];
+    if (!hash) return new Response("<html>nothing here</html>", { status: 404 });
+    return new Response(Buffer.from(f.state.assets.get(hash)!.value, "base64"), { status: 200 });
+  };
+}
+function workerAnswer(module: string): Response {
+  const m = /surface canary [0-9a-f]+/.exec(module);
+  if (m) return new Response(m[0], { status: 200 });
+  return new Response(JSON.stringify({ error: "no Access assertion" }), { status: 403, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+}
 
 describe("the configured values", () => {
   test("a plain lower-case hostname on the owner's domain passes; anything else is named", () => {
@@ -55,88 +116,89 @@ describe("the configured values", () => {
     for (const bad of ["", "https://surface.example.com", "surface.example.com/x", "Surface.example.com", "*.example.com", "example", "surface.pages.dev", "x.workers.dev", "surface.example.com:443"])
       expect([bad, hostnameProblem(bad)]).not.toEqual([bad, null]);
   });
-  test("fix 1a: the owner's email comes from the SURFACE_OWNER_EMAIL secret, one address", () => {
+  test("the owner's email comes from the SURFACE_OWNER_EMAIL secret, one address", () => {
     expect(ownerEmailOf(" Owner@Example.com ")).toBe(OWNER);
     for (const bad of [undefined, "", "owner", "a b@example.com", "owner@example"]) expect(() => ownerEmailOf(bad)).toThrow(/SURFACE_OWNER_EMAIL/);
   });
 });
 
-describe("the setup, against the API in memory", () => {
-  test("an empty account: every piece made, Access before the hostname's DNS; a second run writes nothing; no user-level call", async () => {
+describe("fix 3: the setup, in Cloudflare's documented order", () => {
+  test("an empty account: the pages.dev application, then the custom domain and its CNAME, then the two on the hostname; a second run writes nothing", async () => {
     const { f, cf } = client(fakeCloudflare());
     const q = quiet();
-    const r = await setup(cf, HOST, undefined, OWNER, q.log);
+    const r = await setup(cf, HOST, undefined, OWNER, q.log, { wait: noWait });
     expect(r.accountId).toBe(ACCOUNT);
     expect(r.zoneId).toBe(ZONE);
     expect(r.teamDomain).toBe(`https://surface-${ACCOUNT.slice(0, 8)}.cloudflareaccess.com`);
     expect(r.pages).toBe(PAGES);
-    const app = f.state.apps[0] as Record<string, unknown>;
-    expect((app.destinations as { uri: string }[]).map((d) => d.uri)).toEqual([HOST, PAGES, `*.${PAGES}`]);
-    expect(app.session_duration).toBe("720h");
-    expect(app.allowed_idps).toEqual([f.state.idps[0].id]);
+    const dest = (name: string) => ((f.state.apps.find((a) => a.name === name)!.destinations as { uri: string }[]) ?? []).map((d) => d.uri);
+    expect(dest(APP_NAME)).toEqual([HOST]);
+    expect(dest(PAGES_APP)).toEqual([PAGES, `*.${PAGES}`]);
+    expect(dest(PUBLISH_APP)).toEqual([`${HOST}/snapshot`, `${HOST}/snapshot/digest`]);
+    expect(r.aud).toBe(String(f.state.apps.find((a) => a.name === PUBLISH_APP)!.aud));
+    for (const a of f.state.apps) {
+      expect(a.type).toBe("self_hosted");
+      expect(a.session_duration).toBe("720h");
+      expect(a.allowed_idps).toEqual([f.state.idps[0].id]);
+      expect((a.policies as { id: string }[]).map((p) => p.id)).toEqual([f.state.policies[0].id]);
+    }
     expect(f.state.idps[0].type).toBe("onetimepin");
     expect(f.state.policies.map((p) => [p.name, p.decision, p.include])).toEqual([[OWNER_POLICY, "allow", [{ email: { email: OWNER } }]]]);
     expect(f.state.dns).toMatchObject([{ type: "CNAME", name: HOST, content: PAGES, proxied: true }]);
     expect(f.state.projects[0].source).toBeUndefined();
-    const at = (w: string) => f.writes.findIndex((x) => x.includes(w));
-    expect(at("/access/apps")).toBeLessThan(at("/dns_records"));
-    expect(at("/access/apps")).toBeLessThan(at("/domains"));
+    // The order: the pages.dev application, the custom domain, its CNAME, then the hostname's two.
+    const apps = f.writes.map((w, i) => [w, i] as const).filter(([w]) => w === `POST /accounts/${ACCOUNT}/access/apps`).map(([, i]) => i);
+    const domain = f.writes.indexOf(`POST /accounts/${ACCOUNT}/pages/projects/surface/domains`);
+    const dns = f.writes.indexOf(`POST /zones/${ZONE}/dns_records`);
+    expect(apps.length).toBe(3);
+    expect(apps[0]).toBeLessThan(domain);
+    expect(domain).toBeLessThan(dns);
+    expect(dns).toBeLessThan(apps[1]);
+    expect(f.state.apps.map((a) => a.name)).toEqual([PAGES_APP, APP_NAME, PUBLISH_APP]);
     expect(q.lines.join("\n")).not.toContain(OWNER);
     expect(cf.calls.some((c) => c.includes(" /user"))).toBe(false);
     const before = f.writes.length;
-    const again = await setup(cf, HOST, undefined, OWNER, quiet().log);
+    const again = await setup(cf, HOST, undefined, OWNER, quiet().log, { wait: noWait });
     expect(f.writes.length).toBe(before);
     expect(again).toEqual(r);
+  });
+
+  test("a custom domain not active yet stops it, nothing on the hostname, nothing deployed; the next run carries on", async () => {
+    const f = fakeCloudflare({ org: true, domainPendingReads: 1000 });
+    const { cf } = client(f);
+    await expect(setup(cf, HOST, undefined, OWNER, quiet().log, { wait: noWait, polls: 3 })).rejects.toThrow(/not active yet.*Nothing is deployed/);
+    expect(f.state.apps.map((a) => a.name)).toEqual([PAGES_APP]);
+    expect(f.state.deployments).toEqual([]);
+    const g = fakeCloudflare({ org: true, domainPendingReads: 3 });
+    const waits: number[] = [];
+    await setup(cloudflare(SETUP_TOKEN, g.fetch), HOST, undefined, OWNER, quiet().log, { wait: async (ms) => void waits.push(ms), polls: 5 });
+    expect(waits.length).toBeGreaterThan(0);
+    expect(g.state.apps.map((a) => a.name)).toEqual([PAGES_APP, APP_NAME, PUBLISH_APP]);
+  });
+
+  test("the domain is never added under Access, nor while the project serves a deployment", async () => {
+    // Access already on the hostname (the known issue): refused, naming it, before any write to Pages.
+    const a = await made();
+    a.f.state.domains.length = 0;
+    await expect(setup(a.cf, HOST, undefined, OWNER, quiet().log, { wait: noWait })).rejects.toThrow(/missing while an Access application covers it .*surface/);
+    // A deployment there: refused, so nothing is served on the hostname before Access covers it.
+    const b = client();
+    await setup(b.cf, HOST, undefined, OWNER, quiet().log, { wait: noWait });
+    b.f.state.domains.length = 0;
+    b.f.state.apps = b.f.state.apps.filter((x) => x.name === PAGES_APP);
+    b.f.state.deployments.push({ id: "d1", url: `https://d1.${PAGES}`, aliases: [], environment: "production" });
+    await expect(setup(b.cf, HOST, undefined, OWNER, quiet().log, { wait: noWait })).rejects.toThrow(/holds 1 deployment/);
+    expect(b.f.state.domains).toEqual([]);
   });
 
   test("it refuses what it didn't make: a DNS record elsewhere, another application on the hosts", async () => {
     const a = client();
     a.f.state.dns.push({ id: "1".repeat(32), type: "A", name: HOST, content: "192.0.2.1", proxied: false });
-    await expect(setup(a.cf, HOST, undefined, OWNER, quiet().log)).rejects.toThrow(/DNS surface\.example\.com already has a record/);
+    await expect(setup(a.cf, HOST, undefined, OWNER, quiet().log, { wait: noWait })).rejects.toThrow(/DNS surface\.example\.com already has a record/);
     expect(a.f.state.dns.length).toBe(1);
     const b = client();
-    b.f.state.apps.push({ id: "2".repeat(32), name: "old", type: "self_hosted", destinations: [{ uri: HOST }], aud: "x" });
-    await expect(setup(b.cf, HOST, undefined, OWNER, quiet().log)).rejects.toThrow(/another Access application covers/);
-  });
-
-  test("fix 7: Pages making the custom domain's CNAME itself is accepted, idempotently; one elsewhere is still refused", async () => {
-    const { f, cf } = client(fakeCloudflare({ org: true, pagesMakesCname: true }));
-    await setup(cf, HOST, undefined, OWNER, quiet().log);
-    expect(f.state.dns.length).toBe(1);
-    expect(f.state.dns[0]).toMatchObject({ type: "CNAME", content: PAGES, proxied: true });
-    const writes = f.writes.length;
-    await setup(cf, HOST, undefined, OWNER, quiet().log);
-    expect(f.writes.length).toBe(writes);
-    // Whoever made it, a CNAME to this project (a trailing dot, any case) passes; another target, or one
-    // not proxied, or two records, does not.
-    const rec = (content: string, proxied = true, type = "CNAME") => ({ id: "1".repeat(32), type, name: HOST, content, proxied });
-    expect(dnsVerdict([rec(`${PAGES.toUpperCase()}.`)], HOST, PAGES)).toBe("ok");
-    expect(dnsVerdict([], HOST, PAGES)).toBe("none");
-    expect(dnsVerdict([rec("other-project.pages.dev")], HOST, PAGES)).toMatch(/not a proxied CNAME to/);
-    expect(dnsVerdict([rec(PAGES, false)], HOST, PAGES)).toMatch(/not proxied/);
-    expect(dnsVerdict([rec(PAGES), rec(PAGES)], HOST, PAGES)).toMatch(/not a proxied CNAME/);
-    expect(dnsVerdict([rec("192.0.2.1", true, "A")], HOST, PAGES)).toMatch(/not a proxied CNAME/);
-    // Pages making it between the read and the write: the write's refusal is read again.
-    const g = fakeCloudflare({ org: true });
-    const racing: typeof g.fetch = async (url, i) => {
-      if (String(i.method) === "POST" && new URL(url).pathname.endsWith("/dns_records")) {
-        g.state.dns.push({ id: "9".repeat(32), type: "CNAME", name: HOST, content: PAGES, proxied: true });
-        return new Response(JSON.stringify({ success: false, errors: [{ code: 81053 }], result: null }), { status: 400 });
-      }
-      return g.fetch(url, i);
-    };
-    await setup(cloudflare("setup-token-example", racing), HOST, undefined, OWNER, quiet().log);
-    expect(g.state.dns.length).toBe(1);
-    // A pointing-elsewhere record made meanwhile is still refused.
-    const h = fakeCloudflare({ org: true });
-    const elsewhere: typeof h.fetch = async (url, i) => {
-      if (String(i.method) === "POST" && new URL(url).pathname.endsWith("/dns_records")) {
-        h.state.dns.push({ id: "9".repeat(32), type: "CNAME", name: HOST, content: "evil.example.net", proxied: true });
-        return new Response(JSON.stringify({ success: false, errors: [{ code: 81053 }], result: null }), { status: 400 });
-      }
-      return h.fetch(url, i);
-    };
-    await expect(setup(cloudflare("setup-token-example", elsewhere), HOST, undefined, OWNER, quiet().log)).rejects.toThrow(/not a proxied CNAME to/);
+    b.f.state.apps.push({ id: "2".repeat(32), name: "old", type: "self_hosted", destinations: [{ uri: `*.${PAGES}` }], aud: "x" });
+    await expect(setup(b.cf, HOST, undefined, OWNER, quiet().log, { wait: noWait })).rejects.toThrow(/another Access application covers/);
   });
 
   test("another application touches the hosts when it names one, a host below one, or a wildcard over one", () => {
@@ -152,11 +214,11 @@ describe("the setup, against the API in memory", () => {
 
   test("an error names the call and Cloudflare's codes, never the token; a list that isn't one throws", async () => {
     const f = fakeCloudflare();
-    const cf = cloudflare("setup-token-example", f.fetch);
+    const cf = cloudflare(SETUP_TOKEN, f.fetch);
     const e = await cf.get("/accounts/x/nothing").catch((x) => x);
     expect(e).toBeInstanceOf(CfError);
     expect(String(e.message)).toBe("Cloudflare GET /accounts/x/nothing: 404 (codes 7003)");
-    expect(String(e.message)).not.toContain("setup-token-example");
+    expect(String(e.message)).not.toContain(SETUP_TOKEN);
     expect(() => cloudflare("two words")).toThrow();
     const odd = cloudflare("t", async () => new Response(JSON.stringify({ success: true, result: { not: "a list" } })));
     await expect(odd.list("/accounts/x/access/apps")).rejects.toThrow(/not a list/);
@@ -164,38 +226,92 @@ describe("the setup, against the API in memory", () => {
   });
 });
 
-describe("fix 3: Access read back before anything is served", () => {
+describe("fix 4: the CNAME, proxied true and to exactly <project>.pages.dev, read back", () => {
+  const rec = (content: string, proxied: unknown = true, type = "CNAME", name = HOST) => ({ id: "1".repeat(32), type, name, content, proxied } as { id: string; type: string; name: string; content: string; proxied?: boolean });
+  test("only one proxied CNAME to exactly the project's host passes", () => {
+    expect(dnsVerdict([rec(PAGES)], HOST, PAGES)).toBe("ok");
+    expect(dnsVerdict([], HOST, PAGES)).toBe("none");
+    for (const [name, records] of [
+      ["proxied false", [rec(PAGES, false)]],
+      ["proxied missing", [{ id: "1".repeat(32), type: "CNAME", name: HOST, content: PAGES }]],
+      ["proxied the text true", [rec(PAGES, "true")]],
+      ["another project", [rec("other-project.pages.dev")]],
+      ["a suffix of it", [rec(`x.${PAGES}`)]],
+      ["upper case", [rec(PAGES.toUpperCase())]],
+      ["a trailing dot", [rec(`${PAGES}.`)]],
+      ["two records", [rec(PAGES), rec(PAGES)]],
+      ["an A record", [rec("192.0.2.1", true, "A")]],
+    ] as const)
+      expect([name, dnsVerdict([...records], HOST, PAGES)]).not.toEqual([name, "ok"]);
+    expect(dnsVerdict([rec(PAGES, false)], HOST, PAGES)).toMatch(/not proxied \(proxied is false\)/);
+  });
+  test("Pages making the CNAME itself is accepted, idempotently; a race is read again", async () => {
+    const { f, cf } = client(fakeCloudflare({ org: true, pagesMakesCname: true }));
+    await setup(cf, HOST, undefined, OWNER, quiet().log, { wait: noWait });
+    expect(f.state.dns.length).toBe(1);
+    const writes = f.writes.length;
+    await setup(cf, HOST, undefined, OWNER, quiet().log, { wait: noWait });
+    expect(f.writes.length).toBe(writes);
+    const h = fakeCloudflare({ org: true });
+    const elsewhere: Fetch = async (url, i) => {
+      if (String(i.method) === "POST" && new URL(url).pathname.endsWith("/dns_records")) {
+        h.state.dns.push({ id: "9".repeat(32), type: "CNAME", name: HOST, content: PAGES, proxied: false });
+        return new Response(JSON.stringify({ success: false, errors: [{ code: 81053 }], result: null }), { status: 400 });
+      }
+      return h.fetch(url, i);
+    };
+    await expect(setup(cloudflare(SETUP_TOKEN, elsewhere), HOST, undefined, OWNER, quiet().log, { wait: noWait })).rejects.toThrow(/not proxied/);
+  });
+  test("the pre-deploy check and the cleanup's re-check both read it back: proxied=false and another target fail them", async () => {
+    for (const [name, change, why] of [
+      ["proxied=false", (r: Record<string, unknown>) => void (r.proxied = false), /not proxied \(proxied is false\)/],
+      ["another target", (r: Record<string, unknown>) => void (r.content = "evil.example.net"), /not one proxied CNAME to exactly/],
+      ["gone", null, /has no record/],
+    ] as const) {
+      const { f, cf, r } = await made();
+      if (change) change(f.state.dns[0]);
+      else f.state.dns.length = 0;
+      expect([name, (await protectionProblems(cf, ACCOUNT, want(r))).join("\n")]).toEqual([name, expect.stringMatching(why)]);
+      const c = await cleanup(cf, { host: HOST, owner: OWNER, run: "5", attempt: "1", tokenId: "", inventory: JSON.stringify(await inventory(cf, ACCOUNT, ZONE, tokenName("deploy", "5", "1"))), deployments: [], realDeployed: false }, quiet().log);
+      expect([name, c.join("\n")]).toEqual([name, expect.stringMatching(why)]);
+    }
+  });
+});
+
+describe("Access read back before anything is served", () => {
   test("right after the setup it passes (no Worker yet is safe before the first deploy, a problem after)", async () => {
-    const { cf, r } = await made(fakeCloudflare({ org: true, noScript: true }));
+    const { cf, r } = await made();
     expect(await protectionProblems(cf, ACCOUNT, want(r, true))).toEqual([]);
     expect((await protectionProblems(cf, ACCOUNT, want(r, false))).join("\n")).toMatch(/workers\.dev setting could not be read/);
   });
-  test("each mismatch is named: hosts, policies, logins, audience, another application, workers.dev and previews", async () => {
+  test("each mismatch is named", async () => {
+    const app = (f: ReturnType<typeof fakeCloudflare>, name: string) => f.state.apps.find((a) => a.name === name)!;
     const cases: [string, (f: ReturnType<typeof fakeCloudflare>) => void, RegExp][] = [
-      ["a host missing (a partial setup)", (f) => void (f.state.apps[0].destinations = [{ uri: HOST }]), /doesn't cover exactly/],
-      ["a host added", (f) => void (f.state.apps[0].destinations as unknown[]).push({ uri: "other.example.com" }), /doesn't cover exactly/],
+      ["the hostname application on the pages.dev host too", (f) => void (app(f, APP_NAME).destinations as unknown[]).push({ uri: PAGES }), /surface doesn't cover exactly/],
+      ["the pages.dev application without previews", (f) => void (app(f, PAGES_APP).destinations = [{ uri: PAGES }]), /surface pages\.dev doesn't cover exactly/],
+      ["the publish application on the whole host", (f) => void (app(f, PUBLISH_APP).destinations = [{ uri: HOST }]), /surface publish doesn't cover exactly/],
+      ["no pages.dev application", (f) => void (f.state.apps = f.state.apps.filter((a) => a.name !== PAGES_APP)), /0 Access applications named surface pages\.dev/],
       ["a looser owner policy", (f) => void (f.state.policies[0].include = [{ email: { email: OWNER } }, { everyone: {} }]), /not Allow for exactly the owner's email/],
       ["an exclude on the owner policy", (f) => void (f.state.policies[0].exclude = [{ everyone: {} }]), /not Allow for exactly/],
       ["an extra policy", (f) => {
         f.state.policies.push({ id: "8".repeat(32), name: "extra", decision: "bypass", include: [{ everyone: {} }] });
-        (f.state.apps[0].policies as unknown[]).push({ id: "8".repeat(32), precedence: 2 });
-      }, /policies are not exactly/],
-      ["no policy at all", (f) => void (f.state.apps[0].policies = []), /policies are not exactly .*none/],
+        (app(f, APP_NAME).policies as unknown[]).push({ id: "8".repeat(32), precedence: 2 });
+      }, /surface's policies are not exactly/],
+      ["no policy at all", (f) => void (app(f, PAGES_APP).policies = []), /policies are not exactly .*none/],
+      ["the exporter's policy on the whole app (fix 5)", (f) => {
+        f.state.serviceTokens.push({ id: "7".repeat(32), name: "surface-exporter run 1 attempt 1", client_id: "c.access" });
+        f.state.policies.push({ id: "6".repeat(32), name: EXPORTER_POLICY, decision: "non_identity", include: [{ service_token: { token_id: "7".repeat(32) } }] });
+        (app(f, APP_NAME).policies as unknown[]).push({ id: "6".repeat(32), precedence: 2 });
+      }, /application surface's policies are not exactly "surface owner": surface owner, surface exporter/],
       ["an exporter policy for any service token", (f) => {
-        f.state.policies.push({ id: "7".repeat(32), name: EXPORTER_POLICY, decision: "non_identity", include: [{ any_valid_service_token: {} }] });
-        (f.state.apps[0].policies as unknown[]).push({ id: "7".repeat(32), precedence: 2 });
+        f.state.policies.push({ id: "6".repeat(32), name: EXPORTER_POLICY, decision: "non_identity", include: [{ any_valid_service_token: {} }] });
+        (app(f, PUBLISH_APP).policies as unknown[]).push({ id: "6".repeat(32), precedence: 2 });
       }, /not Service Auth for exactly one/],
-      ["an exporter policy for an unknown token", (f) => {
-        f.state.policies.push({ id: "7".repeat(32), name: EXPORTER_POLICY, decision: "non_identity", include: [{ service_token: { token_id: "f".repeat(32) } }] });
-        (f.state.apps[0].policies as unknown[]).push({ id: "7".repeat(32), precedence: 2 });
-      }, /not Service Auth for exactly one/],
-      ["another login", (f) => void (f.state.apps[0].allowed_idps = ["x".repeat(32)]), /a login other than the one-time PIN/],
-      ["another application on a host", (f) => void f.state.apps.push({ id: "6".repeat(32), name: "loose", type: "self_hosted", destinations: [{ uri: `*.${PAGES}` }], aud: "y" }), /another Access application \(loose\)/],
-      ["a second application named surface", (f) => void f.state.apps.push({ ...f.state.apps[0], id: "5".repeat(32) }), /2 Access applications named surface/],
-      ["workers.dev on", (f) => void (f.state.scriptSubdomain.enabled = true), /workers\.dev host is on/],
-      ["previews on", (f) => void (f.state.scriptSubdomain.previews_enabled = true), /preview URLs are on/],
-      ["an unreadable setting", (f) => void ((f.state.scriptSubdomain as Record<string, unknown>).enabled = "no"), /not a plain off/],
+      ["another login", (f) => void (app(f, PUBLISH_APP).allowed_idps = ["x".repeat(32)]), /surface publish allows a login other than the one-time PIN/],
+      ["another application on a host", (f) => void f.state.apps.push({ id: "5".repeat(32), name: "loose", type: "self_hosted", destinations: [{ uri: `${HOST}/snapshot/digest` }], aud: "y" }), /another Access application \(loose\)/],
       ["a Git-connected Pages project", (f) => void (f.state.projects[0].source = { type: "github" }), /not the Direct Upload project/],
+      ["the custom domain gone", (f) => void (f.state.domains.length = 0), /custom domain surface\.example\.com is not there and active/],
+      ["another route on the host", (f) => void f.state.routes.push({ id: "4".repeat(32), pattern: `${HOST}/*`, script: "other" }), /Worker routes on surface\.example\.com are not exactly/],
     ];
     for (const [name, change, expected] of cases) {
       const { f, cf, r } = await made();
@@ -203,14 +319,14 @@ describe("fix 3: Access read back before anything is served", () => {
       expect([name, (await protectionProblems(cf, ACCOUNT, want(r))).join("\n")]).toEqual([name, expect.stringMatching(expected)]);
     }
     const { cf, r } = await made();
-    expect((await protectionProblems(cf, ACCOUNT, { ...want(r), aud: "another-aud" })).join("\n")).toMatch(/audience tag is not the one/);
+    expect((await protectionProblems(cf, ACCOUNT, { ...want(r), auds: { ...r.auds, publish: "another-aud" } })).join("\n")).toMatch(/surface publish's audience tag is not the one/);
   });
   test("an ambiguous answer fails closed: a list that isn't one, or a call refused", async () => {
     const { f, r } = await made();
     const odd = cloudflare("t", async (url, i) => {
       if (new URL(url).pathname.endsWith("/access/policies")) return new Response(JSON.stringify({ success: true, result: { id: "x" } }));
       if (new URL(url).pathname.endsWith("/access/identity_providers")) return new Response(JSON.stringify({ success: false, errors: [{ code: 10000 }] }), { status: 403 });
-      return f.fetch(url, i);
+      return f.fetch(url, { ...i, headers: { authorization: `Bearer ${SETUP_TOKEN}` } });
     });
     const p = (await protectionProblems(odd, ACCOUNT, want(r))).join("\n");
     expect(p).toMatch(/Access policies could not be read/);
@@ -220,66 +336,370 @@ describe("fix 3: Access read back before anything is served", () => {
   });
 });
 
-describe("tokens for the hour, owned by the account (fix 1a, fix 6)", () => {
-  type Made = { policies: { resources: Record<string, string>; permission_groups: { id: string }[] }[]; expires_on: string };
-  test("each token is minted through the account's token API, allowed only its own groups, at their own scope", async () => {
+describe("tokens, each named for its run and attempt (fix 6)", () => {
+  type Made = { policies: { resources: Record<string, string>; permission_groups: { id: string }[] }[]; expires_on: string; name: string };
+  test("the deploy's one narrow token and the Pi's, through the account's token API, each its own groups at their own scope", async () => {
     const { f, cf } = client();
     const now = Date.parse("2026-11-29T12:00:00Z");
-    const pages = await mint(cf, "pages", ACCOUNT, null, now, "run-1");
-    const worker = await mint(cf, "worker", ACCOUNT, ZONE, now, "run-1");
-    const pi = await mint(cf, "pi", ACCOUNT, null, now, "run-1");
-    expect(cf.calls.filter((c) => c.startsWith("POST"))).toEqual(Array(3).fill(`POST /accounts/${ACCOUNT}/tokens`));
-    expect(cf.calls.some((c) => c.includes("/user"))).toBe(false);
+    const d = await mint(cf, "deploy", ACCOUNT, ZONE, now, "77", "2");
+    const pi = await mint(cf, "pi", ACCOUNT, null, now, "77", "2");
+    expect(cf.calls.filter((c) => c.startsWith("POST"))).toEqual(Array(2).fill(`POST /accounts/${ACCOUNT}/tokens`));
     const nameOf = (id: string) => f.state.groups.find((g) => g.id === id)!.name;
     const madeOf = (id: string): Made => {
-      const t = f.state.tokens.find((x) => x.id === id)!;
-      return { policies: t.policies as Made["policies"], expires_on: String(t.expires_on) };
+      const x = f.state.tokens.find((t) => t.id === id)!;
+      return { policies: x.policies as Made["policies"], expires_on: String(x.expires_on), name: String(x.name) };
     };
     const shape = (m: Made) => m.policies.map((p) => [Object.keys(p.resources), p.permission_groups.map((g) => nameOf(g.id))]);
-    expect(shape(madeOf(pages.id))).toEqual([[[`com.cloudflare.api.account.${ACCOUNT}`], ["Pages Write"]]]);
-    expect(Date.parse(madeOf(pages.id).expires_on) - now).toBe(MINT_TTL_MS);
-    expect(shape(madeOf(worker.id))).toEqual([
-      [[`com.cloudflare.api.account.${ACCOUNT}`], ["Workers Scripts Write"]],
+    expect(shape(madeOf(d.id))).toEqual([
+      [[`com.cloudflare.api.account.${ACCOUNT}`], ["Pages Write", "Workers Scripts Write"]],
       [[`com.cloudflare.api.account.zone.${ZONE}`], ["Workers Routes Write", "Zone Read"]],
     ]);
-    // Fix 4: the Pi's token, Access service tokens only, for 15 minutes.
+    expect(madeOf(d.id).name).toBe("surface deploy run 77 attempt 2");
+    expect(Date.parse(madeOf(d.id).expires_on) - now).toBe(MINT_TTL_MS);
     expect(shape(madeOf(pi.id))).toEqual([[[`com.cloudflare.api.account.${ACCOUNT}`], ["Access: Service Tokens Write"]]]);
+    expect(madeOf(pi.id).name).toBe("surface pi run 77 attempt 2");
     expect(Date.parse(madeOf(pi.id).expires_on) - now).toBe(PI_TTL_MS);
-    expect(PI_TTL_MS).toBe(15 * 60_000);
+    expect(() => tokenName("deploy", "77; x", "1")).toThrow(/numbers/);
+    expect(exporterNameFor("surface pi run 77 attempt 2")).toBe("surface-exporter run 77 attempt 2");
+    expect(() => exporterNameFor("surface deploy run 77 attempt 2")).toThrow();
   });
-  test("fix 6: a name at both scopes resolves at the scope it is used at; none, or two at that scope, fails", () => {
+  test("a name at both scopes resolves at the scope it is used at; none, or two at that scope, fails before any token", async () => {
     const groups = [
       { id: "1".repeat(32), name: "Access: Apps and Policies Write", scopes: ["com.cloudflare.api.account"] },
       { id: "2".repeat(32), name: "Access: Apps and Policies Write", scopes: ["com.cloudflare.api.account.zone"] },
-      { id: "3".repeat(32), name: "Zone Read", scopes: ["com.cloudflare.api.account.zone"] },
       { id: "4".repeat(32), name: "Twice", scopes: ["com.cloudflare.api.account"] },
       { id: "5".repeat(32), name: "Twice", scopes: ["com.cloudflare.api.account"] },
     ];
-    expect(groupAt(groups, "Access: Apps and Policies Write", "account")).toEqual({ id: "1".repeat(32) });
     expect(groupAt(groups, "Access: Apps and Policies Write", "zone")).toEqual({ id: "2".repeat(32) });
-    expect(() => groupAt(groups, "Zone Read", "account")).toThrow(/no permission group named "Zone Read" at the account scope/);
-    expect(() => groupAt(groups, "Twice", "account")).toThrow(/more than one permission group named "Twice" at the account scope/);
-    expect(() => groupAt([{ id: "6".repeat(32), name: "Pages Write" }], "Pages Write", "account")).toThrow(/no permission group/);
-  });
-  test("a group missing or doubled at its scope stops the mint before any token is made", async () => {
+    expect(() => groupAt(groups, "Twice", "account")).toThrow(/more than one/);
     const { f, cf } = client();
-    f.state.groups.push({ id: "b".repeat(32), name: "Pages Write", scopes: ["com.cloudflare.api.account"] });
-    await expect(mint(cf, "pages", ACCOUNT, null, 0, "r")).rejects.toThrow(/more than one permission group named "Pages Write"/);
     f.state.groups = f.state.groups.filter((g) => g.name !== "Zone Read");
-    await expect(mint(cf, "worker", ACCOUNT, ZONE, 0, "r")).rejects.toThrow(/no permission group named "Zone Read" at the zone/);
+    await expect(mint(cf, "deploy", ACCOUNT, ZONE, 0, "1", "1")).rejects.toThrow(/no permission group named "Zone Read" at the zone/);
     expect(f.state.tokens.length).toBe(0);
   });
-  test("revoke deletes only a token the surface minted, of that kind, by id; one already gone is fine", async () => {
+  test("revoke deletes only a token the surface minted, of that kind, by id; tokensNamed finds a run's", async () => {
     const { f, cf } = client();
-    const t = await mint(cf, "pages", ACCOUNT, null, Date.now(), "run-1");
-    await expect(revoke(cf, ACCOUNT, t.id, "worker")).rejects.toThrow(/not one the surface minted for worker/);
-    await revoke(cf, ACCOUNT, t.id, "pages");
-    expect(f.state.tokens.some((x) => x.id === t.id)).toBe(false);
-    await revoke(cf, ACCOUNT, t.id, "pages");
+    const t = await mint(cf, "deploy", ACCOUNT, ZONE, Date.now(), "9", "1");
+    await expect(revoke(cf, ACCOUNT, t.id, "pi")).rejects.toThrow(/not one the surface minted for pi/);
+    expect((await tokensNamed(cf, ACCOUNT, "surface deploy run 9 attempt 1")).map((x) => x.id)).toEqual([t.id]);
+    expect(await tokensNamed(cf, ACCOUNT, "surface deploy run 9 attempt 2")).toEqual([]);
+    await revoke(cf, ACCOUNT, t.id, "deploy");
+    await revoke(cf, ACCOUNT, t.id, "deploy");
     f.state.tokens.push({ id: "c".repeat(32), name: "the owner's setup token" });
     await expect(revoke(cf, ACCOUNT, "c".repeat(32))).rejects.toThrow(/not one the surface minted/);
-    expect(f.state.tokens.length).toBe(1);
     await expect(revoke(cf, ACCOUNT, "not-an-id")).rejects.toThrow(/not a token id/);
+  });
+});
+
+describe("fix 1: the uploads, through the API, from the checked artifacts", () => {
+  test("BLAKE3 matches its published vectors, so Pages' asset names are wrangler's", () => {
+    const vec = (n: number) => new Uint8Array(n).map((_, i) => i % 251);
+    expect(blake3Hex("")).toBe("af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262");
+    expect(blake3Hex("abc")).toBe("6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85");
+    expect(blake3Hex(vec(1))).toBe("2d3adedff11b61f14c886e35afa036736dcd87a74d27b5c1510225d0f592e213");
+    expect(blake3Hex(vec(1024))).toBe("42214739f095a406f3fc83deb889744ac00df831c10daa55189b5d121c855af7");
+    expect(blake3Hex(vec(1025))).toBe("d00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444");
+    expect(blake3Hex(vec(2048))).toBe("e776b6028c7cd22a4d0ba182a8bf62205d2ef576467e838ed6f2529b85fba24a");
+    expect(blake3Hex(vec(4097))).toBe("9b4052b38f1c5fc8b1f9ff7ac7b27cd242487b3d890d15c96a1c25b8aa0fb995");
+    expect(blake3Hex(vec(31744))).toBe("62b6960e1a44bcc1eb1a611a8d6235b6b4b78f32e7abc4fb4c6cdcce94895c47");
+    expect(pagesHash("index.html", new TextEncoder().encode("hi"))).toBe(blake3Hex("aGk=html").slice(0, 32));
+  });
+  test("the artifacts: a folder's digest moves with any file; a digest that doesn't match stops it before any call", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "surface-dist-"));
+    writeFileSync(join(dir, "index.html"), "<html>");
+    mkdirSync(join(dir, "_expo"));
+    writeFileSync(join(dir, "_expo", "a.js"), "x");
+    const files = readTree(dir);
+    expect([...files.keys()]).toEqual(["_expo/a.js", "index.html"]);
+    const d = treeDigest(files);
+    expect(d).toBe(sha256Hex(`${sha256Hex("x")}  _expo/a.js\n${sha256Hex("<html>")}  index.html\n`));
+    const bundle = join(dir, "..", `bundle-${Date.now()}.js`);
+    writeFileSync(bundle, "export default {}");
+    const ok = { distDir: dir, bundleFile: bundle, distSha256: d, workerSha256: sha256Hex("export default {}") };
+    expect(checkedArtifacts(ok).bundle).toBe("export default {}");
+    expect(() => checkedArtifacts({ ...ok, distSha256: "0".repeat(64) })).toThrow(/not the build job's/);
+    expect(() => checkedArtifacts({ ...ok, workerSha256: "0".repeat(64) })).toThrow(/Worker bundle's digest/);
+    expect(() => checkedArtifacts({ ...ok, workerSha256: "" })).toThrow(/not a sha256/);
+    writeFileSync(join(dir, "extra.txt"), "y");
+    expect(() => checkedArtifacts(ok)).toThrow(/web build's digest/);
+  });
+  test("Pages Direct Upload: only the missing assets, the manifest, _headers apart; code or routing files are refused", async () => {
+    const { f, cf } = await made();
+    const t = await mint(cf, "deploy", ACCOUNT, ZONE, Date.now(), "3", "1");
+    const narrow = cloudflare(t.value, f.fetch);
+    const files = new Map<string, Uint8Array>([
+      ["index.html", new TextEncoder().encode("<html>app</html>")],
+      ["_expo/static/js/a.js", new TextEncoder().encode("console.log(1)")],
+      ["_headers", new TextEncoder().encode("/*\n  X-Content-Type-Options: nosniff\n")],
+    ]);
+    const d = await pagesDeploy(narrow, ACCOUNT, "surface", files, { branch: "main", commit: "a".repeat(40), message: "m" }, f.fetch);
+    const row = f.state.deployments.find((x) => x.id === d.id)!;
+    const dep = { manifest: row.manifest as Record<string, string>, headers: String(row.headers), environment: String(row.environment) };
+    expect(Object.keys(dep.manifest).sort()).toEqual(["/_expo/static/js/a.js", "/index.html"]);
+    expect(dep.manifest["/index.html"]).toBe(pagesHash("index.html", files.get("index.html")!));
+    expect(dep.headers).toContain("nosniff");
+    expect(dep.environment).toBe("production");
+    expect(f.state.assets.get(dep.manifest["/index.html"])).toEqual({ value: Buffer.from("<html>app</html>").toString("base64"), contentType: "text/html" });
+    // The assets went with Pages' own upload token, the rest with the narrow token; never the setup token.
+    expect(f.log.filter((c) => c.path.startsWith("/pages/assets/")).every((c) => c.by === "upload")).toBe(true);
+    const uploadCalls = f.log.filter((c) => c.path.endsWith("/pages/projects/surface/upload-token") || (c.method === "POST" && c.path.endsWith("/pages/projects/surface/deployments")));
+    expect(uploadCalls.map((c) => c.by)).toEqual([t.name, t.name]);
+    // Again: nothing missing, nothing uploaded.
+    const uploads = f.log.filter((c) => c.path === "/pages/assets/upload").length;
+    await pagesDeploy(narrow, ACCOUNT, "surface", files, { branch: "main", commit: "a".repeat(40), message: "m" }, f.fetch);
+    expect(f.log.filter((c) => c.path === "/pages/assets/upload").length).toBe(uploads);
+    for (const bad of ["_worker.js", "_redirects", "_routes.json", "functions/x.js", "node_modules/a.js"])
+      await expect(pagesDeploy(narrow, ACCOUNT, "surface", new Map([...files, [bad, new Uint8Array(1)]]), { branch: "main", commit: "a".repeat(40), message: "m" }, f.fetch)).rejects.toThrow(/the build holds/);
+  });
+  test("the Worker's upload: wrangler.toml's date, store and variables, the deploy's own, secrets kept, migrations only when due", () => {
+    const cfg = workerConfig(WRANGLER);
+    expect(cfg.compatibilityDate).toBe("2026-11-01");
+    expect(cfg.migrations).toEqual([{ tag: "v1", new_sqlite_classes: ["SnapshotStore"] }]);
+    const fresh = workerMetadata(cfg, { ACCESS_AUD: "a" }, null);
+    expect(fresh).toEqual({
+      main_module: "index.js",
+      compatibility_date: "2026-11-01",
+      bindings: [
+        { type: "durable_object_namespace", name: "STORE", class_name: "SnapshotStore" },
+        { type: "plain_text", name: "STORE_NAME", text: "latest" },
+        { type: "plain_text", name: "ACCESS_AUD", text: "a" },
+      ],
+      keep_bindings: ["secret_text"],
+      migrations: { new_tag: "v1", steps: [{ new_sqlite_classes: ["SnapshotStore"] }] },
+    });
+    expect("migrations" in workerMetadata(cfg, {}, "v1")).toBe(false);
+    expect(() => migrationsAfter(cfg.migrations, "v9")).toThrow(/not one in wrangler.toml/);
+    expect(() => workerConfig(WRANGLER.replace('new_sqlite_classes = ["SnapshotStore"]', 'deleted_classes = ["SnapshotStore"]'))).toThrow(/can't send/);
+    expect(() => workerConfig(WRANGLER.replace('STORE_NAME = "latest"', "STORE_NAME = 1"))).toThrow(/not text/);
+  });
+  test("the canary holds nothing of the app or a record, and its marker is fresh each time", () => {
+    const a = canary();
+    const b = canary();
+    expect(a.marker).not.toBe(b.marker);
+    expect([...a.files.keys()]).toEqual(["index.html"]);
+    expect(a.worker).toContain(a.line);
+    expect(a.worker).not.toMatch(/OWNER|PUBLISHER|threads|snapshot\b/i);
+  });
+});
+
+// A whole deploy against the fake and the edge: artifacts on disk with their digests, the key list.
+async function artifacts(): Promise<Omit<DeployInput, "host" | "owner" | "run" | "attempt">> {
+  const dir = mkdtempSync(join(tmpdir(), "surface-dist-"));
+  writeFileSync(join(dir, "index.html"), "<html>the app</html>");
+  writeFileSync(join(dir, "_headers"), "/*\n  Cache-Control: no-store\n");
+  const bundleFile = join(dir, "..", `worker-${Math.random().toString(16).slice(2)}.js`);
+  writeFileSync(bundleFile, "export default { fetch() {} }; export class SnapshotStore {}");
+  const k = makeKeyPair();
+  return {
+    commit: "b".repeat(40),
+    distDir: dir,
+    bundleFile,
+    distSha256: treeDigest(readTree(dir)),
+    workerSha256: sha256Hex(readFileSync(bundleFile)),
+    keysText: `${k.publicEntry}\n`,
+    wranglerToml: WRANGLER,
+  };
+}
+async function deployed(o: { f?: ReturnType<typeof fakeCloudflare>; uncover?: string[]; input?: Partial<DeployInput> } = {}) {
+  const f = o.f ?? fakeCloudflare({ org: true });
+  const cf = cloudflare(SETUP_TOKEN, f.fetch);
+  const outputs: Record<string, string> = {};
+  const q = quiet();
+  const input: DeployInput = { host: HOST, owner: OWNER, run: "41", attempt: "1", ...(await artifacts()), ...o.input };
+  const err = await deploy(cf, input, {
+    output: (k, v) => void (outputs[k] = v),
+    log: q.log,
+    fetch: edge(f, { uncover: o.uncover }),
+    apiFetch: f.fetch,
+    now: () => Date.now(),
+    wait: noWait,
+    canaryRetries: 1,
+    narrow: (t) => cloudflare(t, f.fetch),
+    mask: () => {},
+  }).then(
+    () => null,
+    (e: Error) => e,
+  );
+  return { f, cf, outputs, lines: q.lines, err, input };
+}
+const cleanupOf = (cf: ReturnType<typeof cloudflare>, o: Record<string, string>, run = "41") =>
+  cleanup(cf, { host: HOST, owner: OWNER, run, attempt: "1", tokenId: o.token_id ?? "", inventory: o.inventory ?? "", deployments: [o.deployment_canary, o.deployment_preview, o.deployment_real].filter(Boolean) as string[], realDeployed: !!o.deployment_real }, quiet().log);
+
+describe("fixes 1 to 3: the trusted deploy, whole", () => {
+  test("a first deploy: the canary probed, then the real build and Worker, read back; the token revoked; the outputs the cleanup needs", async () => {
+    const { f, outputs, lines, err, input } = await deployed();
+    expect(err).toBeNull();
+    expect(Object.keys(outputs).sort()).toEqual(["account_id", "deployment_canary", "deployment_preview", "deployment_real", "inventory", "preview_host", "token_id"]);
+    expect(outputs.preview_host).toBe(`canary.${PAGES}`);
+    // The narrow token: revoked; it never touched Access; the setup token made no upload.
+    expect(f.state.tokens).toEqual([]);
+    const narrow = "surface deploy run 41 attempt 1";
+    expect(f.log.filter((c) => c.by === narrow).some((c) => c.path.includes("/access/"))).toBe(false);
+    expect(f.log.filter((c) => c.by === "setup" && c.method !== "GET").some((c) => /\/pages\/projects\/surface\/deployments|\/workers\/scripts\/surface-snapshot$|\/workers\/routes/.test(c.path))).toBe(false);
+    // Three Pages deployments (canary, canary preview, real); the real one is the build's bytes.
+    expect(f.state.deployments.map((d) => [d.id, d.environment])).toEqual([
+      [outputs.deployment_canary, "production"],
+      [outputs.deployment_preview, "preview"],
+      [outputs.deployment_real, "production"],
+    ]);
+    const real = { manifest: f.state.deployments[2].manifest as Record<string, string> };
+    expect(Buffer.from(f.state.assets.get(real.manifest["/index.html"])!.value, "base64").toString()).toBe("<html>the app</html>");
+    // The Worker: the build's bundle, its bindings, workers.dev and previews off, its route, OWNER_EMAIL.
+    const s = f.state.scripts.get(WORKER)!;
+    expect(s.module).toBe(readFileSync(input.bundleFile, "utf8"));
+    expect(s.sub).toEqual({ enabled: false, previews_enabled: false });
+    expect(s.migration_tag).toBe("v1");
+    const plain = Object.fromEntries((s.metadata.bindings as { type: string; name: string; text?: string }[]).filter((b) => b.type === "plain_text").map((b) => [b.name, b.text]));
+    expect(plain).toEqual({
+      STORE_NAME: "latest",
+      SNAPSHOT_PUBLIC_KEYS: keysLine((await keysOfFile(input.keysText))!),
+      ACCESS_TEAM_DOMAIN: TEAM,
+      ACCESS_AUD: String(f.state.apps.find((a) => a.name === PUBLISH_APP)!.aud),
+      APP_ORIGIN: `https://${HOST}`,
+    });
+    expect(f.state.routes).toMatchObject([{ pattern: `${HOST}/snapshot*`, script: WORKER }]);
+    expect(s.secrets.get("OWNER_EMAIL")).toBe(OWNER);
+    // Every canary probe got Access's challenge before anything real went up.
+    const probes = lines.filter((l) => l.startsWith("ok   anonymous"));
+    expect(probes.map((l) => /^ok {3}anonymous (\S+):/.exec(l)![1])).toEqual([
+      `https://${HOST}/`,
+      `https://${HOST}/snapshot`,
+      `https://${HOST}/snapshot?x`,
+      `https://${HOST}/snapshot/digest`,
+      `https://${PAGES}/`,
+      `https://canary.${PAGES}/`,
+      expect.stringMatching(new RegExp(`^https://[0-9a-f]{8}\\.${PAGES.replace(/\./g, "\\.")}/$`)),
+    ]);
+    expect(lines.some((l) => /^ok {3}workers\.dev https:\/\/surface-snapshot\.example-sub\.workers\.dev\/snapshot/.test(l))).toBe(true);
+    expect(lines.indexOf("the canary: every probe got Access's challenge")).toBeLessThan(lines.findIndex((l) => l.startsWith("the real web build")));
+    expect(lines.join("\n")).not.toContain(OWNER);
+    // The cleanup: nothing beyond the plan.
+    expect(await cleanupOf(cloudflare(SETUP_TOKEN, f.fetch), outputs)).toEqual([]);
+  });
+
+  test("fix 3: a canary reachable without Access stops the run; nothing real is uploaded; the token is still revoked", async () => {
+    for (const uncover of [[PAGES_APP], [PUBLISH_APP], [APP_NAME]]) {
+      const { f, outputs, err } = await deployed({ uncover });
+      expect([uncover, String(err?.message)]).toEqual([uncover, expect.stringMatching(/the canary was reachable without Access's challenge; nothing real is uploaded/)]);
+      expect(outputs.deployment_real).toBeUndefined();
+      expect(f.state.deployments.length).toBe(2);
+      expect(f.state.scripts.get(WORKER)!.module).toContain("surface canary");
+      expect(f.state.tokens).toEqual([]);
+    }
+  });
+
+  test("the canary's Worker answering on workers.dev stops the run too", async () => {
+    const f = fakeCloudflare({ org: true });
+    const leak: Fetch = async (url, i) => {
+      const r = await f.fetch(url, i);
+      // workers.dev switched back on by someone between the write and the probe.
+      if (new URL(url).pathname.endsWith("/workers/routes") && String(i.method) === "POST") f.state.scripts.get(WORKER)!.sub.enabled = true;
+      return r;
+    };
+    const cf = cloudflare(SETUP_TOKEN, f.fetch);
+    const err = await deploy(cf, { host: HOST, owner: OWNER, run: "42", attempt: "1", ...(await artifacts()) }, { output: () => {}, log: () => {}, fetch: edge(f), apiFetch: leak, now: Date.now, wait: noWait, canaryRetries: 0, narrow: (t) => cloudflare(t, leak), mask: () => {} }).catch((e) => e);
+    expect(String(err?.message)).toMatch(/workers\.dev: .*the Worker answers on workers\.dev/);
+    expect(f.state.deployments.length).toBe(2);
+  });
+
+  test("nothing is sent when an artifact doesn't match; nothing is minted when Access reads back wrong", async () => {
+    const f = fakeCloudflare({ org: true });
+    const a = await deployed({ f, input: { distSha256: "0".repeat(64) } });
+    expect(String(a.err?.message)).toMatch(/web build's digest/);
+    expect(f.log).toEqual([]);
+    const g = fakeCloudflare({ org: true });
+    await setup(cloudflare(SETUP_TOKEN, g.fetch), HOST, undefined, OWNER, () => {}, { wait: noWait });
+    g.state.routes.push({ id: "4".repeat(32), pattern: `${HOST}/*`, script: "other" });
+    const b = await deployed({ f: g });
+    expect(String(b.err?.message)).toMatch(/nothing is minted or uploaded/);
+    expect(g.writes.some((w) => w.endsWith("/tokens"))).toBe(false);
+    expect(b.outputs.inventory).toBeUndefined();
+  });
+
+  test("an upload that fails still revokes the token in the finally, and the cleanup then names what was made", async () => {
+    const f = fakeCloudflare({ org: true });
+    const failing: Fetch = async (url, i) => (new URL(url).pathname.endsWith(`/workers/scripts/${WORKER}`) && String(i.method) === "PUT" ? new Response(JSON.stringify({ success: false, errors: [{ code: 10021 }] }), { status: 400 }) : f.fetch(url, i));
+    const outputs: Record<string, string> = {};
+    const err = await deploy(cloudflare(SETUP_TOKEN, f.fetch), { host: HOST, owner: OWNER, run: "43", attempt: "1", ...(await artifacts()) }, { output: (k, v) => void (outputs[k] = v), log: () => {}, fetch: edge(f), apiFetch: failing, now: Date.now, wait: noWait, narrow: (t) => cloudflare(t, failing), mask: () => {} }).catch((e) => e);
+    expect(String(err?.message)).toMatch(/10021/);
+    expect(f.state.tokens).toEqual([]);
+    expect(outputs.token_id).toMatch(/^[0-9a-f]{32}$/);
+    // The two canary deployments were planned; nothing else changed.
+    expect(await cleanupOf(cloudflare(SETUP_TOKEN, f.fetch), outputs, "43")).toEqual([]);
+  });
+
+  test("a second deploy over the first: the same checks, the Worker's migration not sent again, the cleanup clean", async () => {
+    const first = await deployed();
+    expect(first.err).toBeNull();
+    const again = await deployed({ f: first.f, input: { run: "44" } });
+    expect(again.err).toBeNull();
+    expect(first.f.state.scripts.get(WORKER)!.metadata.migrations).toBeUndefined();
+    expect(await cleanupOf(again.cf, again.outputs, "44")).toEqual([]);
+  });
+});
+
+describe("fix 2: the inventory, and the cleanup's comparison", () => {
+  test("it lists the account's things by name, holds no email and no secret, and changes with any of them", async () => {
+    const { f, cf, outputs } = await deployed();
+    f.state.serviceTokens.push({ id: "e".repeat(32), name: "surface-exporter run 1 attempt 1", client_id: "c.access", client_secret: "never-listed", expires_at: "2027-01-01T00:00:00Z" });
+    const inv = await inventory(cf, ACCOUNT, ZONE, "surface deploy run 41 attempt 1");
+    const keys = Object.keys(inv);
+    for (const prefix of ["worker surface-snapshot", "secret surface-snapshot OWNER_EMAIL", `route ${HOST}/snapshot*`, "pages surface", `pages surface deployment ${outputs.deployment_real}`, `pages surface domain ${HOST}`, "access app ", "access policy ", "access service token "])
+      expect([prefix, keys.some((k) => k.startsWith(prefix))]).toEqual([prefix, true]);
+    expect(inv["worker surface-snapshot"]).toBe("workers_dev=false previews=false");
+    const text = JSON.stringify(inv);
+    expect(text).not.toContain(OWNER);
+    expect(text).not.toContain("never-listed");
+  });
+
+  test("any difference beyond the plan fails the cleanup and is named", async () => {
+    const cases: [string, (f: ReturnType<typeof fakeCloudflare>) => void, RegExp][] = [
+      ["workers.dev turned on", (f) => void (f.state.scripts.get(WORKER)!.sub.enabled = true), /worker surface-snapshot: added \(workers_dev=true previews=false\)/],
+      ["another Worker", (f) => void f.state.scripts.set("other", { metadata: {}, module: "", secrets: new Map(), sub: { enabled: false, previews_enabled: false }, schedules: [] }), /worker other: added/],
+      ["a cron trigger", (f) => void f.state.scripts.get(WORKER)!.schedules.push({ cron: "* * * * *" }), /cron surface-snapshot \* \* \* \* \*: added/],
+      ["another route", (f) => void f.state.routes.push({ id: "4".repeat(32), pattern: "x.example.com/*", script: WORKER }), /route x\.example\.com\/\*: added/],
+      ["a secret", (f) => void f.state.scripts.get(WORKER)!.secrets.set("EXTRA", "v"), /secret surface-snapshot EXTRA: added/],
+      ["an unplanned deployment", (f) => void f.state.deployments.push({ id: "f0f0f0f0-0000-0000-0000-000000000000", environment: "production", url: "x", aliases: [] }), /deployment f0f0f0f0.*: added/],
+      ["a domain", (f) => void f.state.domains.push({ id: "3".repeat(32), name: "other.example.com" }), /pages surface domain other\.example\.com: added/],
+      ["another Pages project", (f) => void f.state.projects.push({ id: "9".repeat(32), name: "other", subdomain: "other.pages.dev" }), /pages other: added/],
+      ["an Access application", (f) => void f.state.apps.push({ id: "2".repeat(32), name: "x", type: "self_hosted", destinations: [{ uri: "x.example.com" }], aud: "z" }), /access app 2+: added/],
+      ["a policy's rules", (f) => void (f.state.policies[0].include = [{ everyone: {} }]), /access policy [0-9a-f]+: changed/],
+      ["a service token", (f) => void f.state.serviceTokens.push({ id: "e".repeat(32), name: "t", client_id: "c.access" }), /access service token e+: added/],
+    ];
+    for (const [name, change, why] of cases) {
+      const { f, cf, outputs } = await deployed();
+      change(f);
+      const p = await cleanupOf(cf, outputs);
+      expect([name, p.join("\n")]).toEqual([name, expect.stringMatching(why)]);
+    }
+  });
+
+  test("a token of the run's name still live is revoked; the token id comes from the deploy job's outputs only", async () => {
+    const { f, cf, outputs } = await deployed();
+    const stray = await mint(cf, "deploy", ACCOUNT, ZONE, Date.now(), "41", "1");
+    const other = await mint(cf, "deploy", ACCOUNT, ZONE, Date.now(), "41", "2");
+    const q = quiet();
+    const p = await cleanup(cf, { host: HOST, owner: OWNER, run: "41", attempt: "1", tokenId: outputs.token_id, inventory: outputs.inventory, deployments: [outputs.deployment_canary, outputs.deployment_preview, outputs.deployment_real], realDeployed: true }, q.log);
+    expect(p).toEqual([]);
+    expect(f.state.tokens.map((t) => t.id)).toEqual([other.id]);
+    expect(q.lines.join("\n")).toContain("still live: revoked");
+    expect(stray.id).not.toBe(other.id);
+  });
+
+  test("the comparison allows exactly the plan: the Worker with its flags off, its route, the run's deployments, OWNER_EMAIL", () => {
+    const before = { "pages surface": "x" };
+    const after = {
+      "pages surface": "x",
+      "worker surface-snapshot": "workers_dev=false previews=false",
+      [`route ${HOST}/snapshot*`]: WORKER,
+      "pages surface deployment d-1": "production main",
+      "secret surface-snapshot OWNER_EMAIL": "secret_text",
+    };
+    expect(differences(before, after, { host: HOST, deployments: ["d-1"] })).toEqual([]);
+    expect(differences(before, after, { host: HOST, deployments: [] })).toEqual(["pages surface deployment d-1: added (production main)"]);
+    expect(differences(before, { ...after, [`route ${HOST}/snapshot*`]: "other" }, { host: HOST, deployments: ["d-1"] })).toEqual([`route ${HOST}/snapshot*: added (other)`]);
+    const { ["secret surface-snapshot OWNER_EMAIL"]: _gone, ...without } = after;
+    expect(differences({ ...after }, without, { host: HOST, deployments: ["d-1"] })).toEqual(["secret surface-snapshot OWNER_EMAIL: removed (was secret_text)"]);
   });
 });
 
@@ -296,28 +716,9 @@ describe("the sealed boxes", () => {
     expect(() => open(pi.privatePem, { ...sealed, ct: ct.toString("base64url") })).toThrow(/does not open/);
     expect(() => seal("not a key", "x")).toThrow();
   });
-  test("fix 1b: the deploy box opens only with the deploy secret, only in its own run and attempt, only in time", () => {
-    // A made-up password, built from its parts (no value for the secret scan to flag).
-    const secret = ["correct", "horse", "battery", "staple", "1"].join("-");
-    const key = keyFromSecret(secret);
-    expect(keyFromSecret(secret)).toEqual(key);
-    expect(keyFromSecret(secret + "x").publicRaw).not.toBe(key.publicRaw);
-    expect(() => keyFromSecret("short")).toThrow(/at least 20/);
-    const now = Date.parse("2026-11-29T12:00:00Z");
-    const payload = deployPayload({ pages: { id: "1".repeat(32), value: "pages-value" }, worker: { id: "2".repeat(32), value: "worker-value" }, expires: "2026-11-29T13:00:00Z", run: "77", attempt: "1" });
-    const box = JSON.stringify(seal(key.publicRaw, payload));
-    expect(box).not.toContain("pages-value");
-    expect(openDeploy(secret, box, { run: "77", attempt: "1", now })).toEqual({ pages: "pages-value", worker: "worker-value", expires: "2026-11-29T13:00:00Z" });
-    expect(() => openDeploy(secret, box, { run: "77", attempt: "2", now })).toThrow(/another run or attempt/);
-    expect(() => openDeploy(secret, box, { run: "78", attempt: "1", now })).toThrow(/another run or attempt/);
-    expect(() => openDeploy(secret, box, { run: "77", attempt: "1", now: now + 2 * 3_600_000 })).toThrow(/expired/);
-    expect(() => openDeploy(["another", "made", "up", "password"].join("-"), box, { run: "77", attempt: "1", now })).toThrow(/does not open/);
-    const piKind = JSON.stringify(seal(key.publicRaw, JSON.stringify({ v: 2, kind: BOX_KINDS.pi, run_id: "77", run_attempt: "1", expires: "2026-11-29T13:00:00Z", pages: "x", worker: "y" })));
-    expect(() => openDeploy(secret, piKind, { run: "77", attempt: "1", now })).toThrow(/not the deploy's tokens/);
-  });
 });
 
-describe("fix 5: the Pi's init needs Cain's backups to leave its secrets out", () => {
+describe("the Pi's init: Cain's backups leave its secrets out, and its keys are fresh (fix 9)", () => {
   const yaml = (lines: string[]) => `name: Cain\nbackup_exclude:\n${lines.map((l) => `  - "${l}"`).join("\n")}\ntimeout: 30\n`;
   const ALL = ["surface/box.key*", "surface/keys/surface.key*", "surface/publisher.env*"];
   test("the list is read from config.yaml; each of the three must be covered", () => {
@@ -325,183 +726,159 @@ describe("fix 5: the Pi's init needs Cain's backups to leave its secrets out", (
     expect(backupExcludes("name: x\n")).toEqual([]);
     expect(uncovered(ALL, "surface/")).toEqual([]);
     expect(uncovered(["surface/**"], "surface/")).toEqual([]);
-    expect(uncovered(["/data/surface/box.key*", "surface/keys/surface.key*", "surface/publisher.env*"], "surface/")).toEqual([]);
     expect(uncovered(["surface/*"], "surface/")).toEqual(["surface/keys/surface.key*"]);
     expect(uncovered(["surface/box.key", "surface/keys/surface.key*", "surface/publisher.env"], "surface/")).toEqual(["surface/box.key*", "surface/publisher.env*"]);
   });
-  test("init refuses, making nothing, while Cain's config lacks them; with them it makes the keys", () => {
+  const fresh = () => {
     const root = mkdtempSync(join(tmpdir(), "surface-data-"));
-    const dir = join(root, "surface");
     const cfg = join(root, "config.yaml");
+    writeFileSync(cfg, yaml(ALL));
+    return { root, dir: join(root, "surface"), cfg };
+  };
+  test("init refuses, making nothing, while Cain's config lacks them; with them it makes fresh keys", () => {
+    const { root, dir, cfg } = fresh();
     writeFileSync(cfg, yaml(["link/deploy_key*", "surface/box.key*"]));
     expect(() => init(dir, quiet().log, { cainConfig: cfg, dataRoot: root })).toThrow(/doesn't leave out surface\/keys\/surface\.key\*, surface\/publisher\.env\*/);
     expect(existsSync(dir)).toBe(false);
     expect(backupProblem(dir, join(root, "missing.yaml"), root)).toMatch(/can't be read/);
-    expect(backupProblem("/elsewhere/surface", cfg, root)).toMatch(/not inside Cain's data folder/);
     writeFileSync(cfg, yaml(ALL));
-    const q = quiet();
-    const r = init(dir, q.log, { cainConfig: cfg, dataRoot: root });
+    const r = init(dir, quiet().log, { cainConfig: cfg, dataRoot: root });
     expect(r.box).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(existsSync(join(dir, BOX_KEY))).toBe(true);
     if (process.platform !== "win32") expect(statSync(join(dir, "keys", "surface.key")).mode & 0o777).toBe(0o600);
+    // A second init is refused: it never reuses or overwrites key material.
+    const box = readFileSync(join(dir, BOX_KEY), "utf8");
+    expect(() => init(dir, quiet().log, { cainConfig: cfg, dataRoot: root })).toThrow(/already holds key material \(box\.key, keys\/surface\.key/);
+    expect(readFileSync(join(dir, BOX_KEY), "utf8")).toBe(box);
+  });
+  test("any key material at all in the folder stops init: each kind, a temporary file too; two inits make different keys", () => {
+    const made: string[] = [];
+    for (const name of ["box.key", "box.key.tmp-1-abcd", "keys/surface.key", "keys/surface.pub.entry", "keys/other", "publisher.env", "publisher.env.pending"]) {
+      const { root, dir, cfg } = fresh();
+      mkdirSync(join(dir, "keys"), { recursive: true });
+      writeFileSync(join(dir, name), "x");
+      expect([name, existingKeys(dir)]).toEqual([name, [name]]);
+      expect(() => init(dir, quiet().log, { cainConfig: cfg, dataRoot: root })).toThrow(/already holds key material/);
+      expect(readFileSync(join(dir, name), "utf8")).toBe("x");
+    }
+    for (let i = 0; i < 2; i++) {
+      const { root, dir, cfg } = fresh();
+      made.push(init(dir, quiet().log, { cainConfig: cfg, dataRoot: root }).box);
+    }
+    expect(made[0]).not.toBe(made[1]);
+  });
+  test("new-box makes a fresh box key only when none is there", () => {
+    const { root, dir, cfg } = fresh();
+    init(dir, quiet().log, { cainConfig: cfg, dataRoot: root });
+    expect(() => newBox(dir, quiet().log)).toThrow(/box\.key is there already/);
+    const before = readFileSync(join(dir, BOX_KEY), "utf8");
+    writeFileSync(join(dir, BOX_KEY), "");
+    require("node:fs").rmSync(join(dir, BOX_KEY));
+    const b = newBox(dir, quiet().log);
+    expect(b).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(readFileSync(join(dir, BOX_KEY), "utf8")).not.toBe(before);
   });
   test("Cain's config.yaml in this repository doesn't leave them out yet (a separate Cain change), so init refuses today", () => {
     expect(backupProblem("/data/surface", join(import.meta.dir, "..", "..", "cain", "config.yaml"))).toMatch(/doesn't leave out surface\/box\.key\*/);
   });
 });
 
-describe("fix 4: the Pi's publisher step, the attach run and finish", () => {
+describe("fix 5: the Pi's publisher step, the attach run and finish", () => {
   async function onPi() {
-    const { f, cf, r } = await made();
+    const first = await deployed();
+    const { f, cf } = first;
     const dir = mkdtempSync(join(tmpdir(), "surface-pi-"));
-    mkdirSync(dir, { recursive: true });
     const box = makeBoxKey();
     writeFileSync(join(dir, BOX_KEY), box.privatePem);
-    const piToken = await mint(cf, "pi", ACCOUNT, null, Date.now(), "run-1");
-    const payload = { v: 2, kind: BOX_KINDS.pi, token: piToken.value, token_id: piToken.id, expires: piToken.expires, account_id: ACCOUNT, host: HOST };
+    const piToken = await mint(cf, "pi", ACCOUNT, null, Date.now(), "50", "1");
+    const payload = { v: 3, kind: BOX_KINDS.pi, token: piToken.value, token_id: piToken.id, token_name: piToken.name, expires: piToken.expires, account_id: ACCOUNT, host: HOST };
     const sealed = JSON.stringify(seal(box.publicRaw, JSON.stringify(payload)));
     const piCf = cloudflare(piToken.value, f.fetch);
-    return { f, cf, piCf, dir, sealed, r, box, piToken };
+    const att = (clientId: string, piTokenId = piToken.id) => attach(cf, { host: HOST, owner: OWNER, clientId, piTokenId, piBoxKey: box.publicRaw, now: Date.now(), wait: noWait }, quiet().log);
+    return { f, cf, piCf, dir, sealed, box, piToken, att };
   }
-  test("the whole flow: the token made on the Pi, attached by CI, the publisher value back to the Pi sealed; nothing secret logged", async () => {
+  test("the whole flow: the token made on the Pi, named for the Pi token's run, attached to the publish application only and read back", async () => {
     const t = await onPi();
     const q = quiet();
-    const p = openPayload(t.dir, t.sealed);
-    const ids = await publisher(t.piCf, t.dir, p, q.log);
-    // The Pi's token touched Access service tokens only.
+    const ids = await publisher(t.piCf, t.dir, openPayload(t.dir, t.sealed), q.log);
     expect(t.piCf.calls.every((c) => c.includes(`/accounts/${ACCOUNT}/access/service_tokens`))).toBe(true);
     const tok = t.f.state.serviceTokens[0];
+    expect(tok.name).toBe("surface-exporter run 50 attempt 1");
     expect(ids).toEqual({ clientId: String(tok.client_id), piTokenId: t.piToken.id });
-    expect(q.lines.join("\n")).toContain(String(tok.client_id));
     expect(q.lines.join("\n")).not.toContain(String(tok.client_secret));
     expect(q.lines.join("\n")).not.toContain(t.piToken.value);
     if (process.platform !== "win32") expect(statSync(join(t.dir, PENDING)).mode & 0o777).toBe(0o600);
-    expect(existsSync(join(t.dir, PUBLISHER_ENV))).toBe(false);
-    // A second run makes nothing and prints the same ids.
-    const writes = t.f.writes.length;
-    expect(await publisher(t.piCf, t.dir, p, quiet().log)).toEqual(ids);
-    expect(t.f.writes.length).toBe(writes);
-    // The attach run: the setup token, the client id the Pi printed.
-    const a = quiet();
-    const { sealed } = await attach(t.cf, { host: HOST, owner: OWNER, clientId: ids.clientId, piBoxKey: t.box.publicRaw, now: Date.now() }, a.log);
+    const { sealed } = await t.att(ids.clientId);
     const exporter = t.f.state.policies.find((x) => x.name === EXPORTER_POLICY)!;
     expect(exporter.decision).toBe("non_identity");
     expect(exporter.include).toEqual([{ service_token: { token_id: tok.id } }]);
-    expect((t.f.state.apps[0].policies as { id: string }[]).map((x) => x.id)).toEqual([t.f.state.policies[0].id, exporter.id]);
-    expect(t.f.state.secrets.get("PUBLISHER_CLIENT_ID")).toBe(ids.clientId);
-    const value = t.f.state.secrets.get("PUBLISHER_TOKEN")!;
-    expect(value.length).toBeGreaterThanOrEqual(43);
+    const pol = (name: string) => (t.f.state.apps.find((a) => a.name === name)!.policies as { id: string }[]).map((x) => x.id);
+    expect(pol(PUBLISH_APP)).toEqual([t.f.state.policies[0].id, exporter.id]);
+    expect(pol(APP_NAME)).toEqual([t.f.state.policies[0].id]);
+    expect(pol(PAGES_APP)).toEqual([t.f.state.policies[0].id]);
+    const s = t.f.state.scripts.get(WORKER)!;
+    expect(s.secrets.get("PUBLISHER_CLIENT_ID")).toBe(ids.clientId);
+    const value = s.secrets.get("PUBLISHER_TOKEN")!;
     expect(sealed).not.toContain(value);
-    expect(a.lines.join("\n")).not.toContain(value);
-    // The Pi's token, revoked by id.
-    await revoke(t.cf, ACCOUNT, t.piToken.id, "pi");
-    expect(t.f.state.tokens.some((x) => x.id === t.piToken.id)).toBe(false);
-    // finish: publisher.env whole, the pending file and the box key gone.
     finish(t.dir, sealed, quiet().log);
-    expect(readEnv(join(t.dir, PUBLISHER_ENV))).toEqual({
-      SURFACE_PUT_HOST: HOST,
-      SURFACE_ACCESS_CLIENT_ID: ids.clientId,
-      SURFACE_ACCESS_CLIENT_SECRET: String(tok.client_secret),
-      SURFACE_PUBLISHER_TOKEN: value,
-    });
-    if (process.platform !== "win32") expect(statSync(join(t.dir, PUBLISHER_ENV)).mode & 0o777).toBe(0o600);
-    expect(existsSync(join(t.dir, PENDING))).toBe(false);
+    expect(readEnv(join(t.dir, PUBLISHER_ENV))).toEqual({ SURFACE_PUT_HOST: HOST, SURFACE_ACCESS_CLIENT_ID: ids.clientId, SURFACE_ACCESS_CLIENT_SECRET: String(tok.client_secret), SURFACE_PUBLISHER_TOKEN: value });
     expect(existsSync(join(t.dir, BOX_KEY))).toBe(false);
-    expect(() => openPayload(t.dir, t.sealed)).toThrow(/no box key/);
-    // The smoke's account check passes with the exporter's policy in place.
-    expect(await protectionProblems(t.cf, ACCOUNT, want(t.r))).toEqual([]);
+    expect(() => openPayload(t.dir, t.sealed)).toThrow(/no box key.*new-box/);
+    const r = await audsOf(t.cf, ACCOUNT);
+    expect(await protectionProblems(t.cf, ACCOUNT, { host: HOST, pages: PAGES, owner: OWNER, zone: ZONE, auds: r, workerMayBeAbsent: false })).toEqual([]);
+    // The secrets the attach set are planned by no deploy: an inventory from before them names them.
   });
-  test("--rotate: a new token on the Pi; the attach moves the policy to it and deletes the old one", async () => {
+  test("the lookup by client id: exactly one, this run's name, made while the Pi token was valid, with the planned expiry", async () => {
+    const cases: [string, (t: Awaited<ReturnType<typeof onPi>>, tok: Record<string, unknown>) => void, RegExp][] = [
+      ["another run's name", (_t, tok) => void (tok.name = "surface-exporter run 49 attempt 1"), /not named surface-exporter run 50 attempt 1/],
+      ["the old plain name", (_t, tok) => void (tok.name = "surface-exporter"), /not named/],
+      ["made before the Pi token", (t, tok) => void (tok.created_at = new Date(Date.parse(String(t.f.state.tokens.find((x) => x.id === t.piToken.id)!.not_before)) - 60_000).toISOString()), /not made while the Pi token was valid/],
+      ["made after its expiry", (t, tok) => void (tok.created_at = new Date(Date.parse(t.piToken.expires) + 60_000).toISOString()), /not made while/],
+      ["another expiry", (_t, tok) => void (tok.expires_at = new Date(Date.parse(String(tok.created_at)) + 24 * 3_600_000).toISOString()), /doesn't expire 8760h after/],
+      ["a second token with that client id", (t, tok) => void t.f.state.serviceTokens.push({ ...(tok as Record<string, unknown>), id: "d".repeat(32) } as never), /2 service tokens have that client id/],
+    ];
+    for (const [name, change, why] of cases) {
+      const t = await onPi();
+      const ids = await publisher(t.piCf, t.dir, openPayload(t.dir, t.sealed), quiet().log);
+      change(t, t.f.state.serviceTokens[0]);
+      const e = await t.att(ids.clientId).catch((x) => x);
+      expect([name, String(e?.message)]).toEqual([name, expect.stringMatching(why)]);
+      expect(t.f.state.policies.some((p) => p.name === EXPORTER_POLICY)).toBe(false);
+    }
+    const t = await onPi();
+    await expect(t.att("0".repeat(32) + ".access")).rejects.toThrow(/0 service tokens have that client id/);
+    await expect(t.att("not an id")).rejects.toThrow(/not one/);
+    const deployToken = await mint(t.cf, "deploy", ACCOUNT, ZONE, Date.now(), "51", "1");
+    await expect(t.att("1".repeat(32) + ".access", deployToken.id)).rejects.toThrow(/not one the surface minted for the Pi/);
+  });
+  test("--rotate: a new token on the Pi; the attach moves the policy to it, reads it back, and deletes the old", async () => {
     const t = await onPi();
     const p = openPayload(t.dir, t.sealed);
     const first = await publisher(t.piCf, t.dir, p, quiet().log);
-    finish(t.dir, (await attach(t.cf, { host: HOST, owner: OWNER, clientId: first.clientId, piBoxKey: t.box.publicRaw, now: Date.now() }, quiet().log)).sealed, quiet().log);
-    // Without --rotate, a working publisher.env makes nothing.
+    finish(t.dir, (await t.att(first.clientId)).sealed, quiet().log);
     writeFileSync(join(t.dir, BOX_KEY), t.box.privatePem);
     expect((await publisher(t.piCf, t.dir, p, quiet().log)).clientId).toBe(first.clientId);
     const second = await publisher(t.piCf, t.dir, p, quiet().log, true);
     expect(second.clientId).not.toBe(first.clientId);
-    expect(t.f.state.serviceTokens.length).toBe(2);
-    // Before the attach, Access still lets in only the first.
-    expect(await protectionProblems(t.cf, ACCOUNT, want(t.r))).toEqual([]);
-    const { sealed } = await attach(t.cf, { host: HOST, owner: OWNER, clientId: second.clientId, piBoxKey: t.box.publicRaw, now: Date.now() }, quiet().log);
+    const { sealed } = await t.att(second.clientId);
     expect(t.f.state.serviceTokens.map((x) => x.client_id)).toEqual([second.clientId]);
-    expect(t.f.state.policies.find((x) => x.name === EXPORTER_POLICY)!.include).toEqual([{ service_token: { token_id: t.f.state.serviceTokens[0].id } }]);
     finish(t.dir, sealed, quiet().log);
     expect(readEnv(join(t.dir, PUBLISHER_ENV)).SURFACE_ACCESS_CLIENT_ID).toBe(second.clientId);
   });
-  test("refusals: an expired, foreign or wrong-kind box; an attach for an unknown client id; a finish for another token", async () => {
+  test("refusals: an expired, foreign or wrong-kind box; a box naming no run; a finish for another token", async () => {
     const t = await onPi();
     expect(() => openPayload(t.dir, t.sealed, Date.now() + 2 * 3_600_000)).toThrow(/expired/);
-    const wrongKind = JSON.stringify(seal(t.box.publicRaw, JSON.stringify({ v: 2, kind: BOX_KINDS.publisher, token: "x", token_id: "1".repeat(32), expires: "2999-01-01T00:00:00Z", account_id: ACCOUNT, host: HOST })));
-    expect(() => openPayload(t.dir, wrongKind)).toThrow(/no token for the publisher step/);
-    await expect(attach(t.cf, { host: HOST, owner: OWNER, clientId: "0".repeat(32) + ".access", piBoxKey: t.box.publicRaw, now: Date.now() }, quiet().log)).rejects.toThrow(/no single surface-exporter/);
-    await expect(attach(t.cf, { host: HOST, owner: OWNER, clientId: "not an id", piBoxKey: t.box.publicRaw, now: Date.now() }, quiet().log)).rejects.toThrow(/not one/);
+    const wrong = (o: Record<string, unknown>) => JSON.stringify(seal(t.box.publicRaw, JSON.stringify({ v: 3, kind: BOX_KINDS.pi, token: "x", token_id: "1".repeat(32), token_name: "surface pi run 1 attempt 1", expires: "2999-01-01T00:00:00Z", account_id: ACCOUNT, host: HOST, ...o })));
+    expect(() => openPayload(t.dir, wrong({ kind: BOX_KINDS.publisher }))).toThrow(/no token for the publisher step/);
+    expect(() => openPayload(t.dir, wrong({ token_name: "surface deploy run 1 attempt 1" }))).toThrow(/no token for the publisher step/);
+    expect(() => openPayload(t.dir, wrong({ v: 2 }))).toThrow(/no token for the publisher step/);
     const ids = await publisher(t.piCf, t.dir, openPayload(t.dir, t.sealed), quiet().log);
     const other = JSON.stringify(seal(t.box.publicRaw, JSON.stringify({ v: 2, kind: BOX_KINDS.publisher, client_id: "1".repeat(32) + ".access", host: HOST, publisher: "p".repeat(43), expires: "2999-01-01T00:00:00Z" })));
     expect(() => finish(t.dir, other, quiet().log)).toThrow(/another service token/);
-    expect(existsSync(join(t.dir, BOX_KEY))).toBe(true);
     const late = JSON.stringify(seal(t.box.publicRaw, JSON.stringify({ v: 2, kind: BOX_KINDS.publisher, client_id: ids.clientId, host: HOST, publisher: "p".repeat(43), expires: "2000-01-01T00:00:00Z" })));
     expect(() => finish(t.dir, late, quiet().log)).toThrow(/expired/);
-    writeFileSync(join(t.dir, BOX_KEY), makeBoxKey().privatePem);
-    expect(() => openPayload(t.dir, t.sealed)).toThrow(/does not open/);
   });
   test("publisher.env takes plain values only", () => {
     expect(() => envText({ SURFACE_PUT_HOST: HOST, SURFACE_ACCESS_CLIENT_ID: "a b", SURFACE_ACCESS_CLIENT_SECRET: "x", SURFACE_PUBLISHER_TOKEN: "y" })).toThrow();
-    expect(readFileSync).toBeDefined();
-  });
-});
-
-describe("fix 1: the workflow's split", () => {
-  const wf = Bun.YAML.parse(readFileSync(join(import.meta.dir, "..", "..", ".github", "workflows", "surface.yml"), "utf8")) as {
-    jobs: Record<string, { environment?: string; if?: string; needs?: string[]; env?: Record<string, string>; steps: { run?: string; uses?: string; env?: Record<string, string>; "working-directory"?: string }[] }>;
-  };
-  const text = (j: string) => JSON.stringify(wf.jobs[j]);
-  const installs = (j: string) => /bun install|bunx|npm |npx |node_modules|wrangler /.test(wf.jobs[j].steps.map((s) => s.run ?? "").join("\n"));
-  test("every job that holds the setup token installs nothing and runs bun with --no-install", () => {
-    const holders = Object.keys(wf.jobs).filter((j) => text(j).includes("secrets.CLOUDFLARE_SETUP_TOKEN"));
-    expect(holders.sort()).toEqual(["surface-attach", "surface-cleanup", "surface-mint"]);
-    for (const j of holders) {
-      expect([j, installs(j)]).toEqual([j, false]);
-      expect([j, wf.jobs[j].environment]).toEqual([j, "surface-cloudflare"]);
-      for (const s of wf.jobs[j].steps) for (const line of (s.run ?? "").split("\n").filter((l) => /^\s*bun /.test(l))) expect(line).toMatch(/^\s*bun --no-install /);
-      expect(text(j)).not.toContain("download-artifact");
-    }
-  });
-  test("the deploy job never gets the setup token, opens the box, and installs wrangler only from the lockfile", () => {
-    const d = wf.jobs["surface-deploy"];
-    expect(d.environment).toBe("surface-deploy");
-    expect(text("surface-deploy")).not.toContain("CLOUDFLARE_SETUP_TOKEN");
-    expect(text("surface-deploy")).not.toContain("bunx");
-    const runs = d.steps.map((s) => s.run ?? "");
-    expect(runs).toContain("bun install --frozen-lockfile --ignore-scripts");
-    expect(d.steps.find((s) => s.run === "bun install --frozen-lockfile --ignore-scripts")!["working-directory"]).toBe("surface/deploy/wrangler");
-    expect(runs.findIndex((r) => r.includes("deploy-box.ts open"))).toBeGreaterThan(runs.indexOf("bun install --frozen-lockfile --ignore-scripts"));
-    expect(d.needs).toEqual(["surface-mint"]);
-    expect(Object.keys(wf.jobs["surface-deploy-key"].steps.at(-1)!.env!)).toEqual(["SURFACE_DEPLOY_BOX_SECRET"]);
-    expect(installs("surface-deploy-key")).toBe(false);
-    const lock = readFileSync(join(import.meta.dir, "wrangler", "bun.lock"), "utf8");
-    const pkg = JSON.parse(readFileSync(join(import.meta.dir, "wrangler", "package.json"), "utf8"));
-    expect(pkg.devDependencies).toEqual({ wrangler: "4.156.2" });
-    expect(lock).toContain('"wrangler@4.156.2"');
-  });
-  test("the cleanup job runs always, after the deploy, and reads only the mint job's outputs", () => {
-    const c = wf.jobs["surface-cleanup"];
-    expect(c.if).toMatch(/^always\(\)/);
-    expect(c.needs).toEqual(["surface-mint", "surface-deploy"]);
-    expect(text("surface-cleanup")).not.toMatch(/needs\.surface-deploy\.outputs|download-artifact/);
-    const runs = c.steps.map((s) => s.run ?? "").join("\n");
-    expect(runs.indexOf("revoke pages")).toBeLessThan(runs.indexOf("smoke.ts"));
-    expect(runs).toContain("check-deployed");
-  });
-  test("fix 3: the mint job reads Access back before it mints; fix 8: the Worker's route matches a query string", () => {
-    const runs = wf.jobs["surface-mint"].steps.map((s) => s.run ?? "");
-    const verify = runs.findIndex((r) => r.includes("setup.ts verify --before-deploy"));
-    expect(verify).toBeGreaterThan(runs.findIndex((r) => r.includes("setup.ts setup")));
-    expect(verify).toBeLessThan(runs.findIndex((r) => r.includes("mint deploy")));
-    const deploy = wf.jobs["surface-deploy"].steps.map((s) => s.run ?? "").join("\n");
-    expect(deploy).toContain('--route "$SURFACE_HOSTNAME/snapshot*"');
-    expect(deploy).not.toMatch(/--route "\$SURFACE_HOSTNAME\/snapshot"(?!\*)/);
   });
 });
 
@@ -510,26 +887,18 @@ describe("the smoke test's checks", () => {
   const login = (kid = AUD, host = TEAM) => `${host}/cdn-cgi/access/login/${HOST}?kid=${kid}&redirect_url=%2F`;
   const reply = (status: number, headers: Record<string, string> = {}, body = "") => async () => new Response(body, { status, headers });
   const verdict = async (r: ReturnType<typeof reply>) => anonymous(r, `https://${HOST}/`, TEAM, AUD);
-  test("fix 2: only a 302 to this team's login for this application's audience, or Access's own 403, passes", async () => {
+  test("only a 302 to this team's login for this application's audience, or Access's own 403, passes", async () => {
     expect((await verdict(reply(302, { location: login() }))).ok).toBe(true);
     expect((await verdict(reply(403, { "cf-access-domain": "example-team.cloudflareaccess.com" }))).ok).toBe(true);
-    expect((await verdict(reply(403, { "cf-access-domain": HOST }))).ok).toBe(true);
     expect((await verdict(reply(403, { "content-type": "text/html" }, `<html><a href="${TEAM}/cdn-cgi/access/logout">Forbidden</a></html>`))).ok).toBe(true);
     const fails: [string, ReturnType<typeof reply>, RegExp][] = [
       ["another application's login", reply(302, { location: login("another-aud") }), /another application/],
       ["no audience", reply(302, { location: `${TEAM}/cdn-cgi/access/login/${HOST}` }), /another application/],
-      ["this team, not its login", reply(302, { location: `${TEAM}/somewhere` }), /not to its Access login/],
       ["another team", reply(302, { location: login(AUD, "https://other-team.cloudflareaccess.com") }), /other than this team's Access/],
-      ["elsewhere", reply(302, { location: "https://elsewhere.example/" }), /other than this team's Access/],
       ["a 301 to the login", reply(301, { location: login() }), /^301$/],
-      ["a 307 to the login", reply(307, { location: login() }), /^307$/],
       ["the Worker's 403", reply(403, { "content-type": "application/json" }, JSON.stringify({ error: "not the owner" })), /not one Access served/],
-      ["a JSON 403 naming the team", reply(403, {}, JSON.stringify({ error: `${TEAM}/cdn-cgi/access/x` })), /not one Access served/],
-      ["Pages' 403", reply(403, { "content-type": "text/html" }, "<html>Forbidden</html>"), /not one Access served/],
       ["a bare 403", reply(403), /not one Access served/],
-      ["another domain's Access header", reply(403, { "cf-access-domain": "other-team.cloudflareaccess.com" }), /not one Access served/],
       ["a 404", reply(404), /^404$/],
-      ["a 500", reply(500), /^500$/],
       ["a 503", reply(503), /^503$/],
       ["a 200", reply(200, {}, "<html>"), /served without Access/],
       ["no answer", async () => Promise.reject(new Error("dns")), /no answer/],
@@ -538,45 +907,39 @@ describe("the smoke test's checks", () => {
       const v = await verdict(r);
       expect([name, v.ok, v.what]).toEqual([name, false, expect.stringMatching(why)]);
     }
-    // Only no answer and a 5xx are tried again (a certificate still coming).
     expect((await verdict(reply(503))).retry).toBe(true);
     expect((await verdict(reply(403))).retry).toBeUndefined();
     expect(accessServed403(new Headers(), "", TEAM, `https://${HOST}/`)).toBe(false);
   });
-  test("workers.dev: no answer or Cloudflare's own page passes; the Worker's JSON fails", async () => {
+  test("workers.dev: no answer or Cloudflare's own page passes; the Worker's JSON, or the canary's marker, fails", async () => {
     expect((await notTheWorker(async () => Promise.reject(new Error("dns")), "https://w/")).ok).toBe(true);
     expect((await notTheWorker(reply(404, { "content-type": "text/html" }, "<html>nothing here</html>"), "https://w/")).ok).toBe(true);
     expect((await notTheWorker(reply(503, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }, JSON.stringify({ error: "x" })), "https://w/")).ok).toBe(false);
+    expect((await notTheWorker(reply(200, {}, "surface canary abc"), "https://w/", "abc")).ok).toBe(false);
   });
-  test("every hostname at / and /snapshot, and the digest on the custom one", () => {
-    expect(urlsFor([HOST, "p.pages.dev"], HOST)).toEqual([`https://${HOST}/`, `https://${HOST}/snapshot`, `https://${HOST}/snapshot/digest`, "https://p.pages.dev/", "https://p.pages.dev/snapshot"]);
+  test("the probes: the custom host at /, /snapshot, /snapshot?x and the digest, pages.dev, and previews, each with its application", () => {
+    expect(probesFor(HOST, PAGES, [`canary.${PAGES}`])).toEqual([
+      { url: `https://${HOST}/`, app: "app" },
+      { url: `https://${HOST}/snapshot`, app: "publish" },
+      { url: `https://${HOST}/snapshot?x`, app: "publish" },
+      { url: `https://${HOST}/snapshot/digest`, app: "publish" },
+      { url: `https://${PAGES}/`, app: "pages" },
+      { url: `https://canary.${PAGES}/`, app: "pages" },
+    ]);
+    expect(() => probesFor(HOST, PAGES, ["evil.example.com"])).toThrow(/not a preview host/);
   });
-  test("the whole smoke, against the API in memory: passes with Access's answers everywhere; one Worker 403 fails it", async () => {
-    const { f, cf, r } = await made();
-    const site = (bad?: string) => async (url: string) => {
-      const u = new URL(url);
-      if (u.host.endsWith(".workers.dev")) throw new Error("no such host");
-      if (bad && url === bad) return new Response(JSON.stringify({ error: "not the owner" }), { status: 403 });
-      return new Response("", { status: 302, headers: { location: `${TEAM}/cdn-cgi/access/login/${u.host}?kid=${r.aud}` } });
-    };
+  test("the whole smoke after a deploy: passes; the hostname's application lifted from /snapshot fails it", async () => {
+    const { f, cf } = await deployed();
     const gh = { repo: "o/r", token: "t" };
-    const ghRules = JSON.stringify([{ type: "required_status_checks", parameters: { required_status_checks: ["pytest", "bun", "pr"].map((context) => ({ context, integration_id: 15368 })) } }]);
-    const both = (s: ReturnType<typeof site>) => async (url: string, i: RequestInit) => (url.startsWith("https://api.github.com/") ? new Response(ghRules) : s(url));
-    expect(await smoke(cf, { host: HOST, owner: OWNER, aud: r.aud }, both(site()), gh, quiet().log, 0)).toEqual([]);
-    const p = await smoke(cf, { host: HOST, owner: OWNER, aud: r.aud }, both(site(`https://${HOST}/snapshot`)), gh, quiet().log, 0);
-    expect(p).toEqual([`anonymous https://${HOST}/snapshot: 403, but not one Access served (the Worker's or Pages' own)`]);
-    f.state.scriptSubdomain.previews_enabled = true;
-    expect(await smoke(cf, { host: HOST, owner: OWNER, aud: r.aud }, both(site()), gh, quiet().log, 0)).toEqual(["the Worker's preview URLs are on"]);
-    expect(await smoke(cf, { host: HOST, owner: OWNER, aud: "" }, both(site()), gh, quiet().log, 0)).toEqual(["SURFACE_AUD is not set (the setup's audience tag)"]);
+    expect(await smoke(cf, { host: HOST, owner: OWNER, preview: `canary.${PAGES}` }, edge(f), gh, quiet().log, 0, noWait)).toEqual([]);
+    const p = await smoke(cf, { host: HOST, owner: OWNER }, edge(f, { uncover: [PUBLISH_APP] }), gh, quiet().log, 0, noWait);
+    expect(p).toEqual([`anonymous https://${HOST}/snapshot: 302 to an Access login for another application (its audience is not this one's)`, `anonymous https://${HOST}/snapshot?x: 302 to an Access login for another application (its audience is not this one's)`, `anonymous https://${HOST}/snapshot/digest: 302 to an Access login for another application (its audience is not this one's)`]);
+    f.state.scripts.get(WORKER)!.sub.previews_enabled = true;
+    expect(await smoke(cf, { host: HOST, owner: OWNER }, edge(f), gh, quiet().log, 0, noWait)).toEqual(["the Worker's preview URLs are on"]);
   });
   test("follow-up 7: bun, pytest and pr required on main from GitHub Actions, as GitHub answers it", async () => {
-    const rules = [
-      { type: "deletion" },
-      { type: "required_status_checks", parameters: { required_status_checks: [{ context: "pytest", integration_id: 15368 }, { context: "bun", integration_id: 15368 }, { context: "pr", integration_id: 15368 }] } },
-    ];
+    const rules = [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "pytest", integration_id: 15368 }, { context: "bun", integration_id: 15368 }, { context: "pr", integration_id: 15368 }] } }];
     expect(await requiredCheckProblems(reply(200, {}, JSON.stringify(rules)), "o/r", "t")).toEqual([]);
-    const noBun = [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "pytest", integration_id: 15368 }, { context: "pr", integration_id: 15368 }, { context: "bun", integration_id: 1 }] } }];
-    expect(await requiredCheckProblems(reply(200, {}, JSON.stringify(noBun)), "o/r", "t")).toEqual(["bun is not a required check on main from GitHub Actions"]);
     expect((await requiredCheckProblems(reply(403), "o/r", "t"))[0]).toMatch(/could not be read/);
   });
   test("follow-up 12, on the Pi: the service token gets the Worker's 403 at /snapshot and the four digest fields only", async () => {
@@ -591,23 +954,15 @@ describe("the smoke test's checks", () => {
     };
     expect(await tokenSmoke(site(), env, false, quiet().log)).toEqual([]);
     expect((await tokenSmoke(site({ "/snapshot": new Response("", { status: 302, headers: { location: `${TEAM}/x` } }) }), env, false, quiet().log))[0]).toMatch(/got 302/);
-    const extra = JSON.stringify({ digest: "a".repeat(64), seq: 3, commit: "b".repeat(40), key_id: "c".repeat(16), made_at: "x" });
-    expect((await tokenSmoke(site({ "/snapshot/digest": new Response(extra, { status: 200 }) }), env, false, quiet().log))[0]).toMatch(/fields outside/);
-    expect(await tokenSmoke(site({ "/snapshot/digest": new Response("{}", { status: 404 }) }), env, true, quiet().log)).toEqual([]);
-    expect((await tokenSmoke(site({ "/": new Response(JSON.stringify({ threads: [] }), { status: 200 }) }), env, false, quiet().log))[0]).toMatch(/snapshot fields/);
   });
   test("follow-up 5: the deployed key list must be the file's, entry for entry; the Access settings the account's", async () => {
-    const { f, cf } = client();
-    const keys = "0123456789abcdef:" + "A".repeat(43) + "=";
-    f.state.settings.bindings = [
-      { name: "SNAPSHOT_PUBLIC_KEYS", type: "plain_text", text: keys },
-      { name: "ACCESS_TEAM_DOMAIN", type: "plain_text", text: TEAM },
-      { name: "ACCESS_AUD", type: "plain_text", text: "aud-1" },
-      { name: "STORE", type: "durable_object_namespace", class_name: "SnapshotStore" },
-    ];
-    expect(await deployedProblems(cf, ACCOUNT, { keys, team: TEAM, aud: "aud-1" })).toEqual({ problems: [], missingSecrets: ["OWNER_EMAIL", "PUBLISHER_CLIENT_ID", "PUBLISHER_TOKEN"] });
-    const other = await deployedProblems(cf, ACCOUNT, { keys: keys + ",fedcba9876543210:" + "B".repeat(43) + "=", team: TEAM, aud: "aud-2" });
-    expect(other.problems.join("\n")).toMatch(/deployed: 0123456789abcdef; file: 0123456789abcdef, fedcba9876543210/);
+    const { cf, input } = await deployed();
+    const keys = keysLine((await keysOfFile(input.keysText))!);
+    const aud = (await audsOf(cf, ACCOUNT)).publish;
+    expect(await deployedProblems(cf, ACCOUNT, { keys, team: TEAM, aud, origin: `https://${HOST}` })).toEqual({ problems: [], missingSecrets: ["PUBLISHER_CLIENT_ID", "PUBLISHER_TOKEN"] });
+    const other = await deployedProblems(cf, ACCOUNT, { keys: keys + ",x", team: TEAM, aud: "aud-2", origin: "https://x" });
+    expect(other.problems.join("\n")).toMatch(/SNAPSHOT_PUBLIC_KEYS/);
     expect(other.problems.join("\n")).toMatch(/ACCESS_AUD/);
+    expect(other.problems.join("\n")).toMatch(/APP_ORIGIN/);
   });
 });

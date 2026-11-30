@@ -469,7 +469,7 @@ key lists: comma-separated entries `<key id>:<raw public key, base64>` (the line
 `surface.pub.entry`), with `:retired` after a key that may no longer sign. Ninth round: **both come from
 one file**, `surface/public-keys.txt` (one entry a line, `#` lines notes; empty until the deploy). The
 app's build sets `EXPO_PUBLIC_SURFACE_PUBLIC_KEY` from it (`bun surface/check-keys.ts --line`), and the
-Worker's deploy passes it as `SNAPSHOT_PUBLIC_KEYS` (`wrangler deploy --var`); `wrangler.toml` sets no
+Worker's deploy (`surface/deploy/deploy.ts`) sends it as `SNAPSHOT_PUBLIC_KEYS`; `wrangler.toml` sets no
 list of its own and no repository variable holds one. CI's key list check (`surface/check-keys.ts`, in
 `surface-bun`) fails when the file isn't a key list, when `wrangler.toml` sets the variable, or when the
 workflow stops wiring both from the file; both deploy jobs refuse to run while the file holds no active
@@ -535,7 +535,7 @@ number alone (kept). The fixture config's `allow_words` lists the fixture record
 as the owner's would.
 
 **The Worker under workerd** (`worker/workerd/suite.workerd.ts`): the Worker bundled as one module
-the way wrangler deploys it, run by Miniflare (pinned, with its own lockfile) in workerd, the runtime
+exactly as the build job bundles it for the deploy (`surface/deploy/deploy.ts`, Bun's bundler), run by Miniflare (pinned, with its own lockfile) in workerd, the runtime
 Cloudflare runs, with the real SQLite-backed Durable Object bound as `STORE` and Access's certs served
 by an outbound stub. It covers PUT and GET, a concurrent upload race (twenty PUTs at once, and a
 newer and an older together in both orders: the newest is always held), the clock bounds, a retired
@@ -607,9 +607,17 @@ and its public settings (the key list and the talk link), built from the reposit
 and no snapshot in it, and the dist check fails the build if a snapshot ever lands in it. The Worker
 check fails if `wrangler.toml` doesn't set both `workers_dev = false` and `preview_urls = false`,
 lacks the Durable Object binding and its migration, or configures a KV namespace
-(`worker/check-wrangler.ts`). The deploy's jobs (`surface-deploy-key`, `surface-mint`,
-`surface-deploy` and `surface-cleanup`, below) need `surface-bun`, `surface-app` and `surface-workerd`
-to pass on that commit, and run only on `main`, once `SURFACE_HOSTNAME` is set (Deploy).
+(`worker/check-wrangler.ts`). The deploy's jobs (`surface-build`, then `surface-deploy` and
+`surface-cleanup`, below) need `surface-bun`, `surface-app` and `surface-workerd` to pass on that
+commit; the two with a Cloudflare token run only on `main`, once `SURFACE_HOSTNAME` is set (Deploy).
+**The workflow's lint** (`surface/deploy/workflow.test.ts`, round 2 of the deploy's review, fixes 1
+and 6): no job holding a Cloudflare token installs or runs npm code or wrangler, and each runs only
+`bun --no-install surface/deploy/*.ts`; the build job has no environment and no Cloudflare credential and
+bundles the Worker before any npm code runs; every job has `contents: read` at most, checks out
+`github.sha` only without keeping credentials, and restores no cache (`setup-bun` with `no-cache`);
+every action is pinned by its commit; only the deploy job downloads artifacts, and the cleanup takes the
+token id and the inventory only from its outputs; the Pi's box key is read only on the protected
+environment.
 **Eighth round's tests.** `sanitise` run on its own output for every field and three policies over the
 fixture and strict corpora (and edge cases: a cut, markdown, an ellipsis); the signer refusing an
 accessor-backed field, an accessor on an array index (before any read), a string reused across fields,
@@ -640,43 +648,40 @@ tests check the exporter's signatures; `bun run surface/app/__tests__/fixtures/m
 
 Not deployed yet. The Cloudflare account exists (free plan); the domain doesn't yet. Tenth round: the
 deploy is scripted (`surface/deploy/`), so what was a checklist of dashboard steps is three things the
-owner does on his phone and a run of the surface workflow. Round 1 of its review (below) split the
-workflow so the owner's token never meets third-party code.
+owner does on his phone and a run of the surface workflow. Round 2 of its review (below) took npm code
+away from every job that holds a Cloudflare token: the uploads go straight through Cloudflare's API from
+this repository's own code, and wrangler is for local development and the workerd tests only.
 
 **The owner's steps, all from his iPhone:**
 
 1. Buy the domain on Cloudflare Registrar (Cloudflare's site, Domain Registration, Register Domains),
    in the same account. Its zone is made and active with it.
-2. Three GitHub secrets (the repository's Settings, Environments, then the environment, Add environment
-   secret):
-   - `CLOUDFLARE_SETUP_TOKEN` in `surface-cloudflare`: one Cloudflare **account** API token (not a
-     user one), made in the Cloudflare dashboard: Manage Account, Account API Tokens, Create Token,
-     Create Custom Token, with exactly the permissions in "The setup token" below, this account only,
-     no IP filter, no end date (or a long one). Nothing else holds it.
-   - `SURFACE_OWNER_EMAIL` in `surface-cloudflare`: the email he signs in to the app with (the one
-     identity Access lets in, and the Worker's `OWNER_EMAIL`). An account token can't read a user's
-     email, so it is set here once.
-   - `SURFACE_DEPLOY_BOX_SECRET` in `surface-deploy`: a strong password of 20 characters or more (the
-     iPhone's Passwords app makes one: New Password, Strong Password). It is the deploy job's key and
-     nothing else; he never needs to read it again, and a new one can replace it at any time.
-3. Open the app's hostname once and sign in with the one-time PIN Access mails him. That is also the
-   first use: the session lasts 30 days.
+2. One Cloudflare token and two GitHub secrets:
+   - In the Cloudflare dashboard: Manage Account, Account API Tokens, Create Token, Create Custom
+     Token, with exactly the permissions in "The setup token" below, this account only, no IP filter,
+     no end date (or a long one).
+   - In GitHub (the repository's Settings, Environments, `surface-cloudflare`, Add environment secret):
+     `CLOUDFLARE_SETUP_TOKEN` (that token) and `SURFACE_OWNER_EMAIL` (the email he signs in to the app
+     with: the one identity Access lets in, and the Worker's `OWNER_EMAIL`; an account token can't read a
+     user's email, so it is set here once).
+3. Open the app's hostname once and sign in with the one-time PIN Access mails him (a 30-day session).
 
-Everything else is Cain's (an agent never sees a secret value): the repository variables
-`SURFACE_HOSTNAME` (the one configured value: the app's hostname, for example `surface.<domain>`),
-`SURFACE_PI_BOX_KEY` and `SURFACE_TALK_URL`, both environments' branch rule (main only), the Pi steps,
-the key-list pull request, and every check below. Before Zero Trust is first set up on an account
-Cloudflare may ask for its plan to be picked once; if the setup's API call is refused, its message says
-so, and that one tap (Zero Trust, the Free plan) is the owner's too.
+Everything else is Cain's (an agent never sees a secret value): the `surface-cloudflare` environment and
+its branch rule (main only), its variable `SURFACE_PI_BOX_KEY` (an environment variable, never a
+repository one: round 2, fix 5), the repository variables `SURFACE_HOSTNAME` (the one configured value:
+the app's hostname, for example `surface.<domain>`) and `SURFACE_TALK_URL`, the Pi steps, the key-list
+pull request, and every check below. Before Zero Trust is first set up on an account Cloudflare may ask
+for its plan to be picked once; if the setup's API call is refused, its message says so, and that one
+tap (Zero Trust, the Free plan) is the owner's too.
 
 The Worker runs as a route on the app's own Pages hostname, so the app reads `/snapshot` from its
 own origin: `connect-src 'self'` holds and there is no CORS. Cloudflare attaches Worker routes only
 to a hostname in a zone on the account, so the Pages project is given a custom hostname in such a
 zone and that hostname carries the route (`<hostname>/snapshot*`, so a request with a query string
-reaches the Worker too; the Worker answers only `/snapshot` and `/snapshot/digest`, anything else under
-the pattern is 404); `project.pages.dev` keeps serving the pages alone. The Worker has no `workers.dev`
-host and no preview URLs (`wrangler.toml`, checked in CI, and on the live account before every deploy
-and by the smoke test).
+reaches the Worker too; the Worker answers only exactly `/snapshot` and `/snapshot/digest`, and every
+other path under the pattern is its own 404, fetching nothing from the origin: round 2, fix 8). The
+Worker has no `workers.dev` host and no preview URLs (`wrangler.toml`, checked in CI; set off through
+the API at every upload and read back; checked on the live account before every deploy and after it).
 
 ### The setup token
 
@@ -684,111 +689,126 @@ One account-owned custom token, made by the owner, held only as the `surface-clo
 secret, which GitHub hands only to jobs running on `main`. Its permissions, as the dashboard's token
 page names them (the API's names, which the code uses, in brackets):
 
-- Account: Account API Tokens, Edit [Account API Tokens Write] (to mint the deploy's and the Pi's
-  tokens, through `POST /accounts/<id>/tokens`, so every minted token stays in this account);
-  Cloudflare Pages, Edit [Pages Write]; Workers Scripts, Edit [Workers Scripts Write]; Access: Apps
-  and Policies, Edit [Access: Apps and Policies Write]; Access: Service Tokens, Edit [Access: Service
-  Tokens Write]; Access: Organizations, Identity Providers, and Groups, Edit [Access: Organizations,
-  Identity Providers, and Groups Write]; Account Settings, Read [Account Settings Read].
+- Account: Account API Tokens, Edit [Account API Tokens Write] (to mint the deploy's one narrow token
+  and the Pi's, through `POST /accounts/<id>/tokens`, so every minted token stays in this account, and
+  to list and revoke them); Cloudflare Pages, Edit [Pages Write]; Workers Scripts, Edit [Workers Scripts
+  Write]; Access: Apps and Policies, Edit [Access: Apps and Policies Write]; Access: Service Tokens,
+  Edit [Access: Service Tokens Write]; Access: Organizations, Identity Providers, and Groups, Edit
+  [Access: Organizations, Identity Providers, and Groups Write]; Account Settings, Read [Account
+  Settings Read].
 - Zone (the domain's zone): Zone, Read [Zone Read]; DNS, Edit [DNS Write]; Workers Routes, Edit
   [Workers Routes Write].
-- No user permissions: no API Tokens and no User Details (round 1, fix 1a).
+- No user permissions.
 
-A token can grant only what its maker's token holds, so the minted ones are within these.
+A token can grant only what its maker's token holds, so the minted ones are within these. The deploy's
+narrow token is Pages Write and Workers Scripts Write on the account, Workers Routes Write and Zone Read
+on the zone, for the hour; the Pi's is Access: Service Tokens Write alone, for 15 minutes.
 
-Only this repository's own scripts (`surface/deploy/setup.ts` and `smoke.ts`, no third-party code)
-ever run with it, in jobs that install nothing (`bun --no-install`). Wrangler never does, and never runs
-on a runner that has it: the mint job mints a token for the hour for each deploy, allowed only what
-that deploy needs, and hands both to the deploy job only sealed to that job's key; the cleanup job
-revokes them.
+Only this repository's own scripts (`surface/deploy/*.ts`, no third-party code) ever run with a
+Cloudflare token, under the pinned Bun with nothing installed (`bun --no-install`). No npm code runs in
+any job that holds one (round 2, fix 1), and `surface/deploy/workflow.test.ts` fails CI if one would.
 
 ### What runs where
 
-- **`surface-deploy-key`** (environment `surface-deploy`, nothing installed): derives the deploy job's
-  X25519 key from `SURFACE_DEPLOY_BOX_SECRET` (scrypt, `surface/deploy/box.ts`) and passes on only its
-  public half.
-- **`surface-mint`** (environment `surface-cloudflare`, nothing installed, only this repository's
-  code): `setup.ts setup`, idempotent. It reads what is there and changes only what differs, so a
-  second run changes nothing; it refuses, naming the thing, rather than overwrite what it didn't make
-  (a DNS record pointing elsewhere, another Access application on these hosts). In order, Access
-  first: the account (exactly one), the hostname's zone (active), the Zero Trust team (`SURFACE_TEAM`,
-  or `surface-<account>`), the one-time PIN login, the owner's Allow policy (exactly
-  `SURFACE_OWNER_EMAIL`, 30-day session), the exporter's Service Auth policy kept as the attach run
-  made it, the Direct Upload Pages project (refused if it has a Git connection), the one self-hosted
-  Access application (one audience: the custom hostname whole, the Pages host and `*.` its previews;
-  one-time PIN only, straight to it; 30-day sessions; the owner's policy first, the exporter's
-  second), then the Pages custom hostname and its proxied CNAME (fix 7: when the zone is in this
-  account Pages may make that CNAME itself; one pointing at this project's `pages.dev` host is taken as
-  there, whoever made it, and one pointing anywhere else is still refused). Then **`setup.ts verify
-  --before-deploy`** (fix 3): Access read back from the API, and the run stops, nothing minted, uploaded
-  or deployed, on any mismatch: the one application covers exactly the three hosts with this audience
-  and the one-time PIN only, no other application touches them, its policies are exactly the owner's
-  (then the exporter's, exactly one `surface-exporter` service token), the Pages project is Direct
-  Upload, and the Worker has `workers.dev` and previews off (before its first deploy there is no Worker,
-  which serves nothing). An answer it can't read (a list that isn't one, a refused call) is a mismatch
-  too. Then `setup.ts mint deploy`: a Pages token (Pages Write on the account) and a Worker token
-  (Workers Scripts Write on the account; Workers Routes Write and Zone Read on the zone), each for the
-  hour, each permission group looked up by its name at the scope it is used at (fix 6: "Access: Apps
-  and Policies Write" exists at both, so a name alone is ambiguous; none or two at that scope fails),
-  sealed together to the deploy key, bound to this run and attempt. Run by hand with `pi_box`, it also
-  mints the Pi's token (below) and seals it to the Pi.
-- **`surface-deploy`** (environment `surface-deploy`: the deploy box secret, never the setup token):
-  CI's checked `dist`, checked again; the Worker config check and no placeholder left; wrangler
-  installed from its own committed lockfile (`surface/deploy/wrangler`, `bun install --frozen-lockfile
-  --ignore-scripts`, wrangler 4.156.2 pinned exactly); then the box opened (`deploy-box.ts open`; a box
-  from another run or attempt is refused, so re-running this job alone can't skip the mint job's read
-  back: re-run the whole workflow); `wrangler pages deploy` with the Pages token; `wrangler deploy` with
-  the Worker token, `SNAPSHOT_PUBLIC_KEYS` from `surface/public-keys.txt`, the setup's
-  `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD`, `APP_ORIGIN` (`https://<hostname>`), and the route
-  `<hostname>/snapshot*` (none of them written in `wrangler.toml`).
-- **`surface-cleanup`** (environment `surface-cloudflare`, always, on a clean runner that reads nothing
-  the deploy job wrote, only the mint job's outputs and this commit's files): both deploy tokens
-  revoked by id (only tokens the surface minted, of that kind); then, after a deploy that passed,
-  `OWNER_EMAIL` set through the API, the post-deploy check (follow-up 5: the deployed key list is the
-  file's, entry for entry and so key id for key id, and the Access settings are the account's), and the
-  smoke test (step 5 below), whose account part is the same read back with the Worker now required.
+- **`surface-build`** (no Cloudflare credentials, no environment): the Worker bundled by Bun from
+  `src/index.ts` (`deploy.ts build`, before any npm code runs in the job), then the app's web export
+  (`bun install --frozen-lockfile --ignore-scripts` from its committed lockfile, `expo export`, the
+  export checks). Both go up as artifacts, and their sha256 digests are the job's outputs (the web
+  export's is the sha256 of its `sha256sum`-style listing, so any file added, removed or changed moves
+  it).
+- **`surface-deploy`** (environment `surface-cloudflare`, this repository's code only, nothing
+  installed): `deploy.ts deploy`, one process, in this order, stopping at the first failure:
+  1. Both artifacts downloaded and checked against the build's digests, before any Cloudflare call.
+  2. The setup (`setup.ts`), idempotent, in Cloudflare's documented order (fix 3; Pages' known issues:
+     a custom domain can't be added while an Access policy already covers it): the account (exactly
+     one), the zone (active), the Zero Trust team (`SURFACE_TEAM`, or `surface-<account>`), the one-time
+     PIN login, the owner's Allow policy (exactly `SURFACE_OWNER_EMAIL`, 30-day session), the Direct
+     Upload Pages project, **the `surface pages.dev` application** (the production `<project>.pages.dev`
+     and `*.<project>.pages.dev`, its previews: Cloudflare documents that the Pages Access integration
+     covers previews only, so this one is explicit), **then the custom domain** (only while no Access
+     application covers the hostname and the project serves no deployment, so nothing is served there
+     before Access covers it) and its proxied CNAME, **then, once Pages reads the domain back active,
+     the `surface` application** (the custom hostname whole, the owner's policy only) **and the
+     `surface publish` application** (path-scoped to exactly `<hostname>/snapshot` and
+     `<hostname>/snapshot/digest`, the owner's policy, then the exporter's Service Auth policy once
+     attached: fix 5 keeps that policy off every other application). A domain not active yet stops the
+     run with nothing deployed and nothing served; the next run carries on. It refuses, naming the
+     thing, rather than overwrite what it didn't make.
+  3. Access read back (`protectionProblems`), nothing minted on any mismatch: the three applications,
+     each exactly its destinations, its audience, the one-time PIN only, 30-day sessions; their
+     policies; no other application on the hosts; the Pages project Direct Upload and its custom domain
+     active; the hostname's one CNAME with `proxied` true and its target exactly `<project>.pages.dev`
+     (fix 4, both read back); the Worker's `workers.dev` and previews off and its one route. An answer
+     it can't read is a mismatch too.
+  4. The account's inventory (fix 2) into the job's outputs: every Worker script with its
+     `workers.dev` and preview flags, its cron triggers and its secret names; the zone's routes; every
+     Pages project with its deployments and domains; the Access applications, policies (their rules as
+     a sha256, so no email is in it) and service tokens; and the tokens named for this run.
+  5. One narrow token minted for the hour, named `surface deploy run <run id> attempt <attempt>`.
+  6. The canary (fix 3): a one-page site and a Worker answering one line, both with a random marker and
+     nothing of the app or any record, deployed to Pages' production branch and to its `canary`
+     preview branch, and as the Worker on its route. Then anonymous probes, redirects off, of the custom
+     host at `/`, `/snapshot`, `/snapshot?x` and `/snapshot/digest`, the production `pages.dev` host,
+     the `canary.<project>.pages.dev` alias and the canary deployment's own host: each must get Access's
+     challenge for the application covering it, by the smoke test's rule (a 302 to this team's login
+     carrying that application's audience, or Access's own 403). The `workers.dev` URL must not answer
+     as the Worker (no host, or Cloudflare's own page, never the canary's marker or the Worker's JSON):
+     with `workers.dev` off there is no host for Access to answer on. The canary is non-sensitive, so a
+     failing probe is tried again for a few minutes while Access settles; if any still fails, the run
+     stops and nothing real is uploaded.
+  7. The real uploads through Cloudflare's API (fix 1b): Pages by Direct Upload (the project's upload
+     token, only the missing assets, named as wrangler names them, by BLAKE3; the deployment with its
+     manifest and `_headers`; a build holding `_worker.js`, `_redirects`, `_routes.json` or
+     `functions/` is refused); the Worker script (the bundle, `wrangler.toml`'s compatibility date,
+     store binding, variables and migration, sent only when due; `SNAPSHOT_PUBLIC_KEYS` from
+     `surface/public-keys.txt`, refused without an active key; the setup's `ACCESS_TEAM_DOMAIN` and the
+     publish application's `ACCESS_AUD`; `APP_ORIGIN`; secrets kept), `workers.dev` and previews set off
+     through the API and read back, the route, and `OWNER_EMAIL`. Then the post-deploy check (follow-up
+     5) and Access read back again with the Worker required.
+  8. The narrow token revoked, in a `finally`, whatever happened.
+  Run by hand with `pi_box`, it then mints the Pi's token (below) and seals it to the Pi.
+- **`surface-cleanup`** (environment `surface-cloudflare`, always once the deploy job ran, no
+  artifact, the deploy job's outputs only): the run's token revoked by the id the deploy job gave, and
+  any token still live with the run's name; the account listed again and compared with the inventory:
+  any difference beyond what the run was meant to make (the Worker with its flags off, its route, the
+  Pages deployments this run made, `OWNER_EMAIL`) fails the run and is named; Access, the CNAME and the
+  Worker read back again; then, after a deploy that passed, the smoke test (step 5 below).
 - **`surface-attach`** (environment `surface-cloudflare`, by hand with `exporter_client_id` and
-  `pi_token_id`, nothing installed): `setup.ts attach`, after the Pi's publisher step: the exporter's
-  Service Auth policy (`non_identity`) for exactly the service token with that client id, attached
-  second; the Worker's `PUBLISHER_CLIENT_ID` and `PUBLISHER_TOKEN` set; older `surface-exporter`
-  tokens deleted; Access read back; and the Pi's token revoked by its id whatever happened. The
-  publisher value is made here (32 random bytes) and kept only sealed to the Pi's box key, as the
-  artifact `surface-publisher-box` (a day).
+  `pi_token_id`, nothing installed): `setup.ts attach`, after the Pi's publisher step (fix 5). The
+  service token is looked up by its client id: exactly one, named `surface-exporter run <id> attempt
+  <n>` for the run that minted the Pi's token, made after that token's `not_before` and before its
+  expiry, and expiring 8760 hours after it was made, as the Pi asked. Then the exporter's Service Auth
+  policy for exactly that token, on the publish application only, read back (it names exactly that one
+  token, and no other application carries it); the Worker's `PUBLISHER_CLIENT_ID` and `PUBLISHER_TOKEN`
+  set; older exporter tokens deleted; Access read back; and the Pi's token revoked by its id whatever
+  happened. The publisher value is made here (32 random bytes) and kept only sealed to the Pi's box key,
+  as the artifact `surface-publisher-box` (a day).
 - **On the Pi** (`surface/deploy/pi.ts`, in Cain's App container as root, its folder `/data/surface`,
-  mode 0700): `init` first refuses unless Cain's `backup_exclude` (his `cain/config.yaml` in this
-  checkout, which is `main`, what is installed) leaves out `surface/box.key*`,
-  `surface/keys/surface.key*` and `surface/publisher.env*` (fix 5), then makes the sealed-box key and the
-  exporter's key pair and prints only their public halves; `publisher` opens the mint job's sealed box,
-  makes the exporter's service token there (so its secret is only ever on the Pi), keeps it in
-  `publisher.env.pending` (mode 0600), and prints only the token's client id and the Pi token's id; a
-  second run while that token exists makes nothing (`--rotate` makes a new one even while
-  `publisher.env` works); `finish` opens the attach run's box (for exactly the pending client id and
-  host), writes `publisher.env` whole (mode 0600: `SURFACE_PUT_HOST`, `SURFACE_ACCESS_CLIENT_ID`,
-  `SURFACE_ACCESS_CLIENT_SECRET`, `SURFACE_PUBLISHER_TOKEN`) and deletes the box's private key;
-  `synthetic` uploads the synthetic record; `smoke` runs the service token's own checks. Nothing it
-  prints holds a secret.
+  mode 0700): `init` refuses unless Cain's `backup_exclude` (his `cain/config.yaml` in this checkout,
+  which is `main`, what is installed) leaves out `surface/box.key*`, `surface/keys/surface.key*` and
+  `surface/publisher.env*`, and refuses if the folder already holds any key material (fix 9: a box
+  key, anything under `keys/`, `publisher.env` or its pending file, or a temporary file of one); then
+  it makes fresh keys, the sealed-box key and the exporter's key pair, and prints only their public
+  halves. `new-box` makes a fresh box key alone, only when none is there (after `finish` deleted the
+  last). `publisher` opens the deploy job's sealed box, makes the exporter's service token there (so its
+  secret is only ever on the Pi), named for that run, keeps it in `publisher.env.pending` (mode 0600),
+  and prints only its client id and the Pi token's id; `finish` opens the attach run's box, writes
+  `publisher.env` whole (mode 0600) and deletes the box's private key; `synthetic` uploads the synthetic
+  record; `smoke` runs the service token's own checks. Nothing it prints holds a secret.
 
-**The sealed boxes.** The owner's token never leaves the `surface-cloudflare` jobs, so whatever else
-needs a token gets one sealed: an ephemeral X25519 key, HKDF-SHA256, AES-256-GCM (`box.ts`), each box
-saying what it holds, so one kind is never taken for another.
-- To the deploy job: the two deploy tokens, sealed to the key derived from `SURFACE_DEPLOY_BOX_SECRET`,
-  passed as a job output (ciphertext), opened only in the same run and attempt, dead within the hour
-  and revoked by the cleanup job.
-- To the Pi: a token for 15 minutes allowed only Access service tokens (fix 4), sealed to the Pi's own
-  key (`SURFACE_PI_BOX_KEY` holds the public half; the private half was made on the Pi and stays
-  there), an artifact for a day. With it the Pi can make the exporter's service token and nothing
-  else: not the Access application, not its policies, not the Worker.
-- Back to the Pi: the publisher value, sealed by the attach run to the same Pi key. **Who makes the
-  publisher value, and why (fix 4):** the attach run makes it. The Worker's `PUBLISHER_TOKEN` must be
-  set through the API, which only a token with Workers access can do, and the Pi's token no longer
-  has that; so the value is in the attach runner's memory in the clear whichever side makes it, and
-  making it there adds no exposure, while it travels to the Pi only sealed and never leaves the Pi in
-  the clear. The shared secret is kept, not dropped: the Worker's signature check proves a PUT's bytes
-  came from the exporter's key, but `GET /snapshot/digest` has no signature to check, and the
-  publisher header is the second factor there beside the service token.
+**The sealed boxes.** The owner's token never leaves the `surface-cloudflare` jobs, and nothing passes
+between jobs sealed any more (round 2, fix 1c: the deploy-key job and its box are gone; the trusted job
+uploads with its own token). What still travels sealed goes to and from the Pi: an ephemeral X25519
+key, HKDF-SHA256, AES-256-GCM (`box.ts`), each box saying what it holds.
+- To the Pi: a token for 15 minutes allowed only Access service tokens, sealed to the Pi's own key
+  (the environment variable `SURFACE_PI_BOX_KEY` holds the public half; the private half was made on
+  the Pi and stays there), an artifact for a day.
+- Back to the Pi: the publisher value, sealed by the attach run to the same Pi key. The attach run
+  makes it because only a token with Workers access can set the Worker's `PUBLISHER_TOKEN`; it travels
+  to the Pi only sealed. The shared secret is kept: `GET /snapshot/digest` has no signature to check,
+  and the publisher header is its second factor beside the service token.
 Cain carries each box (`gh run download`, then over ssh's standard input to `pi.ts`); whoever carries
-it sees ciphertext only. The service token's secret is made on the Pi and never leaves it; no job sees
-it.
+it sees ciphertext only.
 
 ### The checklist, in order
 
@@ -797,52 +817,38 @@ it.
 2. **The Pi, once.** First a Cain change adds the three surface lines to his `backup_exclude`
    (`surface/box.key*`, `surface/keys/surface.key*`, `surface/publisher.env*`) and is installed: until
    then `pi.ts init` refuses. Cain clones this repository to `/data/surface/harness` in Cain's App
-   container and runs `pi.ts init`. He sets the repository variable `SURFACE_PI_BOX_KEY` to the box key
-   it printed, and opens a pull request putting the exporter's key-list entry on its own line in
+   container and runs `pi.ts init` (in an empty folder: it makes fresh keys only). He creates the
+   `surface-cloudflare` environment (only `main`) and sets its variable `SURFACE_PI_BOX_KEY` to the box
+   key it printed, and opens a pull request putting the exporter's key-list entry on its own line in
    `surface/public-keys.txt` (the one list the Worker's deploy and the app's build both read; the
-   deploy job refuses to run until it holds an active key); `bun run surface/export --key-match --key
+   deploy refuses to run until it holds an active key); `bun run surface/export --key-match --key
    /data/surface/keys/surface.key --pub surface/public-keys.txt` must say it is listed and active. That
    pull request lands by a Ship tap.
-3. **The owner's steps 1 and 2** (the domain, the three secrets). Cain then creates the
-   `surface-cloudflare` and `surface-deploy` environments with their branch rule (only `main`) if GitHub
-   hasn't, sets `SURFACE_HOSTNAME` and `SURFACE_TALK_URL`, and runs the surface workflow on `main` with
-   `pi_box` on. The mint job makes everything, Access before any hostname points at the app, and reads it
-   back; the deploy job deploys; until the attach run, the Worker answers 503 to everything (its
-   publisher secrets are blank) and no upload can pass Access (no exporter policy).
+3. **The owner's steps 1 and 2** (the domain, the token and two secrets). Cain sets `SURFACE_HOSTNAME`
+   and `SURFACE_TALK_URL` and runs the surface workflow on `main` with `pi_box` on. The first run may
+   stop at "the Pages custom domain is not active yet" (nothing deployed, nothing served): run it again a
+   few minutes later. Until the attach run the Worker answers 503 to everything (its publisher secrets
+   are blank) and no upload can pass Access (no exporter policy).
 4. **The Pi's publisher step** (within 15 minutes of that run): `gh run download <run> -n surface-pi-box`,
    then `pi.ts publisher < surface-pi-box.json` on the Pi, which prints the client id and the Pi token's
    id. Then the surface workflow by hand with `exporter_client_id` and `pi_token_id` set to those two (the
    attach run), then `gh run download <that run> -n surface-publisher-box` and `pi.ts finish <
-   surface-publisher-box.json` on the Pi. Then a run of the surface workflow on `main` (the exporter's
-   policy is in place and the read back and smoke test check it). After `finish` the Pi has no box key:
-   `pi.ts init` makes a new one (and a new `SURFACE_PI_BOX_KEY`) before any later publisher step.
+   surface-publisher-box.json` on the Pi. Then a run of the surface workflow on `main`. After `finish`
+   the Pi has no box key: `pi.ts new-box` makes a new one (and a new `SURFACE_PI_BOX_KEY`) before any
+   later publisher step.
 5. **Smoke test.** The surface workflow's cleanup job, and on the Pi `pi.ts smoke --empty-ok`.
-   - Anonymous requests to every hostname, each at `/` and `/snapshot` (and `/snapshot/digest` on
-     the custom one): the custom hostname, the Pages host, a deployment's own
-     `<hash>.<project>.pages.dev`. Each must get a 302 to this team's Access login
-     (`<team>.cloudflareaccess.com/cdn-cgi/access/login/...`) whose `kid` is this application's
-     audience, or a 403 Access itself served (its `cf-access-domain` header naming the team or the
-     host, or its block page linking to the team under `/cdn-cgi/access/`) (fix 2). Anything else
-     fails: a 403 from the Worker (its JSON) or from Pages, a 404, a 5xx (after five minutes of
-     retries, for a certificate still coming), a 200, another redirect. The Worker's
-     `surface-snapshot.<account>.workers.dev` must not answer as the Worker (no such host, or
-     Cloudflare's own page, never its JSON).
-   - The live account, through the API: the same read back the mint job ran before the deploy, with
-     the Worker now required: exactly one application named `surface`, covering exactly the three
-     hosts, with the setup's audience, one-time PIN only, 30-day sessions, its policies exactly the
-     owner's then (once there) the exporter's; the owner's policy Allow for exactly the owner's email
-     with no exclude or require; **follow-up 7:** the exporter's policy Service Auth for exactly one
-     `surface-exporter` token; no other application touching these hosts; the deployed Worker with
-     `workers.dev` and preview URLs off, whatever the dashboard did. Access can't tell methods or
-     paths apart inside one application, so the token passes Access everywhere on these hosts (where
-     there is only the app's own public code); the Worker refuses it everywhere but PUT `/snapshot`
-     and GET `/snapshot/digest`, and the Pi's check below proves that live.
+   - The canary's probes again, on the real deploy (the preview alias is that run's canary): each must
+     get Access's challenge for the application covering it (fix 2 of round 1: a 302 to this team's
+     login whose `kid` is that application's audience, or a 403 Access itself served); a 403 from the
+     Worker or Pages, a 404, a 5xx after five minutes of retries, a 200 or another redirect fails. The
+     Worker's `workers.dev` URL must not answer as the Worker.
+   - The live account, the same read back as before the deploy, with the Worker now required.
    - **Follow-up 7:** GitHub's rules for `main` list `bun`, `pytest` and `pr` as required checks from
      GitHub Actions (so the idempotence and corpus gates in the `bun` job bind every merge).
    - **Follow-up 12, on the Pi:** with the service token and the publisher header, GET `/snapshot` is
      the Worker's own 403 ("not the owner", never a redirect, never a body), GET `/snapshot/digest`
      is 200 with exactly the digest's four fields (404 before anything is stored, with `--empty-ok`),
-     and `/` holds nothing of a snapshot.
+     and `/` holds nothing of a snapshot (there, the hostname's application refuses the token).
    Stop if any check fails; nothing real is uploaded until all pass.
 6. **A synthetic snapshot.** `pi.ts synthetic` on the Pi: the synthetic record (made-up rows only,
    `export/fixtures/synthetic`) as a git checkout with an upstream beside it, its dry run with the
@@ -941,7 +947,7 @@ All from Worker variables and secrets; none is in the code.
 - `SNAPSHOT_PUBLIC_KEYS` (variable): the key list (The signature, Key lists): `<key id>:<raw
   base64>` entries, comma-separated, `:retired` after a key that may no longer sign (one active key,
   except during a rotation). Ninth round: never set by hand or in `wrangler.toml`; the deploy job
-  passes `surface/public-keys.txt`'s list with `--var`.
+  (`deploy.ts`) sends `surface/public-keys.txt`'s list as a binding of the Worker's upload.
 - `STORE_NAME` (variable, default `latest`): the store object's name; a new name starts an empty
   store (Recovering, below).
 - `ACCESS_TEAM_DOMAIN` (variable, passed by the deploy job from the setup, never in `wrangler.toml`):
@@ -951,22 +957,33 @@ All from Worker variables and secrets; none is in the code.
   assertion's issuer to be the full https form. A key id the fetched set lacks is remembered for a
   minute and refused with 403 without fetching again, so the key set is fetched at most once a
   minute for unknown keys.
-- `ACCESS_AUD` (variable, passed by the deploy job from the setup): the audience tag of the one Access
-  application (comma-separated if more than one).
-- `OWNER_EMAIL` (secret, set by the cleanup job through the API, from `SURFACE_OWNER_EMAIL`): the one identity
+- `ACCESS_AUD` (variable, passed by the deploy job from the setup): the audience tag of the `surface
+  publish` application, the one that decides `/snapshot` and `/snapshot/digest` (comma-separated if more
+  than one).
+- `OWNER_EMAIL` (secret, set by the deploy job through the API, from `SURFACE_OWNER_EMAIL`): the one identity
   whose assertion may GET `/snapshot` (the full body) and DELETE it.
 - `PUBLISHER_CLIENT_ID` (secret, set by the attach run from the id `pi.ts publisher` printed): the exporter's service token
   Client ID; Access puts it in the assertion's `common_name` (or, on some assertions, `sub`), and only
   that may PUT. It (with the publisher header) may also read `GET /snapshot/digest`, and never GET
-  `/snapshot`: Access lets the token through anywhere in the one application (it can't tell methods or
-  paths apart inside one), so the Worker refuses it everywhere but those two, and the Pi's smoke
-  test proves that live (Deploy, step 5). The Worker
+  `/snapshot`: Access lets the token through only on the `surface publish` application's two paths
+  (round 2, fix 5), and it can't tell methods apart there, so the Worker refuses it everywhere but
+  those two, and the Pi's smoke test proves that live (Deploy, step 5). The Worker
   compares whichever is a non-empty string, `common_name` first, in constant time, and refuses
   with 403 when neither is.
 - `PUBLISHER_TOKEN` (secret, made and set by the attach run, sealed to the Pi): the value `--put` sends in
   `X-Surface-Publisher` (the exporter's `SURFACE_PUBLISHER_TOKEN`).
 
-What it checks:
+What it checks. **The identity rules (round 2, fix 7)**, every one read from the verified assertion
+(`Cf-Access-Jwt-Assertion`, checked against the team's certs: its signature, `aud` equal to this
+application's, `iss` and `exp`), never from a request header such as
+`Cf-Access-Authenticated-User-Email`: GET and DELETE `/snapshot` need the owner's email and refuse any
+service token identity (an assertion carrying a `common_name`), whatever else it says; the publisher may
+only PUT `/snapshot` and GET `/snapshot/digest`; the reset also needs the exact `Origin` and its own
+header. No `Access-Control-Allow-*` header is ever sent and OPTIONS answers 405, so another site's page
+can neither make a non-simple request nor read an answer; a cross-site simple request (a form POST) is
+405. Tests cover a forged email header, a service token's assertion on GET and on DELETE, and a
+cross-site simple request.
+
 
 - **GET** needs a valid `Cf-Access-Jwt-Assertion`: signed by one of the team's keys (RS256; eighth
   round: the key is imported only when its JWK says `kty` RSA and `alg` RS256, else 403),
@@ -1023,9 +1040,9 @@ or by emptying the store.) Two ways, both the owner's:
   `X-Surface-Reset` naming the held snapshot's identity (the digest route gives it; 64 zeros for a
   value that doesn't parse) and his own origin. Nothing is deployed.
 - **A new store:** set the Worker variable `STORE_NAME` to a new name (`latest-2`, then `latest-3`,
-  ...) in `wrangler.toml` by a pull request; the Worker deploy job deploys it from `main`. The old
-  object is simply no longer read. (A manual `wrangler deploy` would skip the deploy job's gates and
-  its key list, Access settings and routes: deploy from CI.)
+  ...) in `wrangler.toml` by a pull request; the deploy job deploys it from `main`. The old
+  object is simply no longer read. (A manual `wrangler deploy` would skip the deploy job's gates, its
+  canary and its key list, Access settings and routes: deploy from CI only.)
 
 The next PUT stores a fresh snapshot; until then GET answers 404 and the app says no snapshot
 could be read.
