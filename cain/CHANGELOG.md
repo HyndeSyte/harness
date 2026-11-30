@@ -1,12 +1,20 @@
 # Changelog
 
-## 0.20.1
+## 0.20.2
 
 - A fix-only review round is still let through when the earlier findings hold a tool name ending in a date, but only that: a date written as eight digits on its own, or followed by more digits, now blocks the round, and the date has to be a real one (leap days included).
 - A card number written in groups with hyphens or spaces now blocks, in your brief and in the earlier findings.
 - The earlier findings sent with a fix-only round now come only from the seats' answers as the review runner kept them when they arrived; findings from rounds answered before this version aren't sent.
 - A review id can't be used twice: not for another change, not for the same change again, and not while a review with that id is queued.
 - A brief can't name a change key that looks like a pull request's.
+
+## 0.20.1
+
+- Cain can answer "what does this cost at that store right now, is it on sale, can I order it" for stores that run on Shopify. He reads the store's own public catalog for one product, with no browser, no sign-in and no key, and shows one row: the price, the was price when it is on sale, whether the store's site takes an order for it, and when it was read.
+- A price is shown only with the currency the store states for it, labelled as the catalog price at that time, before tax and shipping, since discounts taken at checkout aren't in the catalog. Without a stated currency the row says the price isn't shown. Past 2 hours a read is marked stale for a store trip. Pickup and in-store stock always say unknown.
+- A row shows a price only when the store, the product and the variant read are exactly the ones asked. Anything else says "not read" and which one differed. No product name, description or other store text reaches you.
+- When a store refuses or fails, the row says "not read" and why (refused, rate limited, challenge, not found, bad answer), never a guess from anywhere else.
+- Only stores Cain has put on his list are read, over https on the usual port, and each connection goes only to an address checked to be a public one on the internet. Amazon is refused in every form, whatever the list says, and so is a redirect to another site. Each store gets at most 30 reads a day, and a store that refuses is left alone for a while instead of being asked again.
 
 ## 0.20.0
 
