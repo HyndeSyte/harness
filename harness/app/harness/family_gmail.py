@@ -1025,6 +1025,7 @@ class FamilyGmail:
             # sync's own writes (_confirm_writes).
             self._read_back_drives({b.id: b for b in blocks}, now, until)
         self._leg_parent: dict[str, str] = {}
+        self._far_keys: set[str] = set()       # set again by _merge, in live mode
         self._kept_own: dict[str, Want] = {}
         self._own_said: dict[str, str] = {}
         self._stale_note = ""
@@ -1256,6 +1257,12 @@ class FamilyGmail:
             return True
         return self._live_on() and row["title"] not in _DRIVE_TITLES and row["title"] != TEST_TITLE
 
+    def _far(self, row) -> bool:
+        """A block of ours from what Family events mean, on Gmail past this week and next (round 2)."""
+        start = self._when(row["start"])
+        return self._live_on() and start >= week_window(self.ledger.now(), self.tz)[1] \
+            and row["title"] not in _RUN_TITLES and row["title"] not in _DRIVE_TITLES and row["title"] != TEST_TITLE
+
     def _merge(self, wants: dict[str, Want]) -> dict[str, Want]:
         """Blocks from what Family events mean, only for this week and next, and one block for several
         Family events that lead to the same one (title, start, end, sure or maybe), as for the school
@@ -1269,12 +1276,17 @@ class FamilyGmail:
             mapped = {}
         if not isinstance(mapped, dict):
             mapped = {}
-        states = {r["key"]: r["state"] for r in self.ledger.db.execute("SELECT key, state FROM family_gmail")}
+        rows = {r["key"]: r for r in self.ledger.db.execute("SELECT key, state, start, end FROM family_gmail")}
+        states = {k: r["state"] for k, r in rows.items()}
         rank = {"undone": 0, "removed": 0, "live": 1}
         out: dict[str, Want] = {}
         groups: dict[tuple, list[str]] = {}
+        # Round 2: the blocks whose source still wants one, past the window: an in-window block it had
+        # stays exactly as it is (_follow), and nothing is written for it out there.
+        self._far_keys = set()
         for k, w in wants.items():
             if not self._inside(w.start):
+                self._far_keys.update({k, str(mapped.get(k, k))})
                 continue
             if w.kind == "me" or w.title in _RUN_TITLES:
                 out[k] = w
@@ -1283,14 +1295,35 @@ class FamilyGmail:
                                w.state, w.place), []).append(k)
         why = getattr(self.live, "_why", None)
         before = dict(mapped)
-        for keys in groups.values():
+
+        def same_times(b: str, w: Want) -> bool:
+            return _same(self._when(rows[b]["start"]), w.start) and _same(self._when(rows[b]["end"]), w.end)
+
+        def known_of(keys: list[str]) -> list[str]:
+            # Round 2: "Not this time" holds for that block at those times only (its event id and time
+            # range): a source that now leads to other times is another block. "Not mine" holds by the
+            # kind (meaning_live._undo); a hand removal holds whatever the times.
+            w = wants[keys[0]]
+            return sorted({b for b in (str(mapped.get(k, k)) for k in keys) if b in states
+                           and not (states[b] == "undone" and not same_times(b, w))},
+                          key=lambda b: (rank.get(states[b], 2), b))
+        # A group whose block is already where it wants it keeps that block; one whose sources led to a
+        # block another group keeps, or to one he undid at other times, gets a key of its own.
+        ordered = sorted(groups.values(), key=lambda ks: (not any(same_times(b, wants[min(ks)])
+                                                                  for b in known_of(sorted(ks))), min(ks)))
+        for keys in ordered:
             keys.sort()
-            known = sorted({str(mapped.get(k, k)) for k in keys} & states.keys(),
-                           key=lambda b: (rank.get(states[b], 2), b))
+            w0 = wants[keys[0]]
+            known = [b for b in known_of(keys) if b not in out]
             block = known[0] if known else keys[0]
-            out[block] = replace(wants[keys[0]], key=block)
-            if isinstance(why, dict) and block not in why and keys[0] in why:
-                why[block] = why[keys[0]]
+            if not known and (block in out or (states.get(block) == "undone" and not same_times(block, w0))):
+                block = hashlib.sha256(f"{keys[0]}|{w0.start.astimezone(timezone.utc).isoformat()}|"
+                                       f"{w0.end.astimezone(timezone.utc).isoformat()}".encode()).hexdigest()[:32]
+            out[block] = replace(w0, key=block)
+            if isinstance(why, dict) and keys[0] in why:
+                # The receipt keeps what each Family event that leads here is, so "Not mine" holds for
+                # every one of them (meaning_live._undo).
+                why[block] = {**why.get(block, why[keys[0]]), "sources": [why[k] for k in keys if k in why]}
             for k in keys:
                 if len(keys) > 1 or k in mapped or block != k:
                     mapped[k] = block
@@ -2777,14 +2810,18 @@ class FamilyGmail:
 
     # -- what's already there ------------------------------------------------------------
     def _confirm_writes(self, address: str, now: datetime) -> None:
-        """Harness 0.24.6: a new block's receipt (meaning_live.py) goes out only once a read of its own
-        event id (events.get, never a list, which can lag behind a write) finds it as written: ours, on
-        his calendar, plain, with the title, start and end its row says were last written (a move since
-        the receipt was made counts, and the receipt then says where it is). Made at the end of each
-        sync, so right after this sync's writes, and again at the next sync for one whose read failed or
-        didn't find it: a second miss gives no card, and the morning digest names it as written but not
-        confirmed. A block no longer ours to tell of (gone from the record, his, written again, or over)
-        drops its receipt. When Gmail can't be read at all, each waiting one counts that as its miss."""
+        """Harness 0.24.6: a new block's receipt (meaning_live.py) is decided by a read of its own event id
+        (events.get, never a list, which can lag behind a write), made at the end of each sync, so right
+        after this sync's writes, and once more at the next sync when it fails. Found as written (ours,
+        plain, with the title, start, end and place its row says were last written; a move since the
+        receipt was made counts, and the receipt then says where it is): its card goes with the next
+        digest. Round 2: the read failing twice (no answer, an answer that says nothing, or nothing by
+        that id yet) still gives the card, marked written but not confirmed, with working buttons: the
+        insert gave the id, so a successful write never loses its undo. Read back cancelled: no card.
+        Read back changed from what was written (his edit before it was confirmed): no card, and the
+        block is his now (hands_off), left alone. A block no longer ours to tell of (gone from the
+        record, his, written again, or over) drops its receipt. When Gmail can't be read at all, each
+        waiting one counts that as a failed read."""
         down = False
         for r in self.live.written():
             rid = r["id"]
@@ -2798,17 +2835,23 @@ class FamilyGmail:
                 continue
             how, event = ("down", None) if down else self.google.read_back(address, row["event_id"])
             down = how == "down"
-            block = None
-            if how == "ok" and google_cal._ours(event) and event.get("status") != "cancelled":
-                try:
-                    block = google_cal.as_block(event)
-                except (KeyError, ValueError, TypeError, AttributeError):
-                    block = None
-            if block is not None and block.id == row["event_id"] and block.plain and block.title == title \
-                    and _same(block.start, start) and _same(block.end, end):
+            if how != "ok" or not isinstance(event, dict):
+                self.live.read_back(rid, False)        # the read failed: once more, then the card unconfirmed
+                continue
+            if event.get("status") == "cancelled" or not google_cal._ours(event):
+                self.live.read_back(rid, None)         # deleted, or not ours: no card
+                continue
+            try:
+                block = google_cal.as_block(event)
+            except (KeyError, ValueError, TypeError, AttributeError):
+                self.live.read_back(rid, False)        # an answer that says nothing: a failed read
+                continue
+            if block.id == row["event_id"] and block.plain and block.title == title and _same(block.start, start) \
+                    and _same(block.end, end) and block.location == row["place"]:
                 self.live.read_back(rid, True, title=title, start=start, end=end)
             else:
-                self.live.read_back(rid, False)
+                self._set(row, "hands_off")            # changed before it was confirmed: his, left alone
+                self.live.read_back(rid, None)
 
     def _follow(self, address: str, wants: dict, blocks: dict, now: datetime, until: datetime,
                 family_clean: bool, thin: bool) -> str:
@@ -2855,6 +2898,31 @@ class FamilyGmail:
             if not _was_sent(row["intent"], block) and not (block.title == title and _same(block.start, start)
                                  and _same(block.end, end) and block.location == row["place"]):
                 self._set(row, "hands_off")    # someone edited it: theirs now
+                continue
+            if want is None and row["key"] in getattr(self, "_far_keys", ()):
+                # Round 2: its source moved past the window: the block here stays exactly as it is,
+                # and nothing is written out there (_merge), so it's still one block.
+                if row["missing"]:
+                    self._update(row, missing=0)
+                continue
+            if want is not None and self._far(row) and self._inside(want.start):
+                # Round 2: its source moved into the window from out past it. The far block, as this App
+                # wrote it and nobody touched it (checked just above), comes off and the new one is
+                # written (_add_new), so it's one block, not two, and never a far block moved in.
+                if not self._room():
+                    waiting.append((want.title, want.start))
+                    continue
+                out = self.google.remove(address, block)
+                if out.kind in ("ok", "gone"):
+                    self._set(row, "cancelled")
+                    self._log("family_gmail_far_replaced", row["key"])
+                    self.writes += 1
+                elif out.kind == "changed":
+                    self._set(row, "hands_off")
+                elif out.kind == "failed":
+                    failed = self._said(out)
+                else:
+                    return self._said(out)
                 continue
             if want is None:
                 if family_clean:
@@ -3044,7 +3112,7 @@ class FamilyGmail:
     def _add_new(self, address: str, wants: dict) -> str:
         new = []
         for key, want in sorted(wants.items(), key=lambda kv: kv[1].start):
-            row = self.ledger.db.execute("SELECT state, start, generation FROM family_gmail"
+            row = self.ledger.db.execute("SELECT state, start, end, generation FROM family_gmail"
                                          " WHERE key=?", (key,)).fetchone()
             generation = 0
             if row is not None:

@@ -18,16 +18,16 @@ turns them into his calendar and lets him correct it, all model-free:
     means), and the judgments whose candidates include it are judged again under the usual
     limits. [Depends] stores nothing and marks the kind "ask each time". The occurrence he
     answered about follows his answer at once.
-  * A receipt card for each new confirmed block, sent with the next morning digest, only for a
-    block written since the last receipts went out and found as written (title, start and end)
-    by reading its own event id from Gmail right after its write: a write that Google answered
-    ok isn't enough. A read that fails or doesn't find it is tried once more at the next sync;
-    a block that still isn't confirmed gets no card, and that morning's digest names it, with
-    its title and time, as written but not confirmed. An older write, a school run, and a second
-    card for one calendar event get none (Harness 0.24.6). Each card has three buttons:
-    [Not mine] removes it and stores "nothing" for that kind; [Wrong time] removes it and
+  * A receipt card for each new confirmed block, sent with a morning digest, once a read of its
+    own event id from Gmail right after its write found it as written (title, start and end): a
+    write that Google answered ok isn't enough. A read that fails is tried once more at the next
+    sync; if that fails too, the card still goes, marked written but not confirmed, with the same
+    buttons. Read back cancelled or changed by hand: no card. At most five a morning; the rest wait
+    for the next mornings, oldest first, checked again then. A school run gets none, and one
+    calendar event never gets two (Harness 0.24.6). Each card has three buttons:
+    [Not mine] removes it and stores "nothing" for the kind of each Family event that led to it; [Wrong time] removes it and
     stores the obligation with its window marked untrusted, so the next one asks;
-    [Not this time] removes only that block and stores nothing. A block removed by hand on
+    [Not this time] removes only that block, held off at those times only, and stores nothing. A block removed by hand on
     Google teaches nothing.
   * What he told Cain a kind of event means, sent by Cain from his record (handover.py
     /meanings), stored as confirmed examples with source "dane-via-cain". Strictly checked:
@@ -57,7 +57,7 @@ from typing import Callable
 from zoneinfo import ZoneInfo
 
 from . import choices, drive_cards, family_rules, ical, meaning, places, render
-from .family_gmail import DROP_TITLE, PICK_TITLE, Want, _is_real, _key
+from .family_gmail import DROP_TITLE, PICK_TITLE, SOURCES, Want, _is_real, _key
 from .ledger import Ledger, iso
 
 log = logging.getLogger("harness.meaning_live")
@@ -71,10 +71,12 @@ BATCH_FROM = time(7, 0)                 # the day's batch of questions, not befo
 MIN_TTL_S = 3600
 MAX_TTL_S = 14 * 24 * 3600
 RECEIPT_TTL_S = 7 * 24 * 3600
-MAX_RECEIPTS = 5                        # receipt cards with one digest; the rest only named in it
-READS_TO_CONFIRM = 2                    # reads by id that don't find a block before it's "not confirmed":
-                                        # the one right after its write, and one more at the next sync
-RECEIPTS_SENT = "meaning_receipts_sent_at"   # when the last receipts went out (_due, Harness 0.24.6)
+MAX_RECEIPTS = 5                        # receipt cards with one digest; the rest carried to the next ones
+READS_TO_CONFIRM = 2                    # reads by id that fail before it's "not confirmed": the one right
+                                        # after its write, and one more at the next sync
+RECEIPTS_FROM = "meaning_receipts_from"     # receipts made before this are never sent (_due, Harness 0.24.6)
+CARD_FOR = "meaning_receipt_card:"      # + a calendar event id: its card is queued or sent (send_receipts)
+RECEIPTS_DAY = "meaning_receipts_day"   # his day and how many cards went that day: MAX_RECEIPTS a morning
 RUN_TITLES = frozenset({DROP_TITLE, PICK_TITLE, meaning.MAYBE[DROP_TITLE], meaning.MAYBE[PICK_TITLE]})
 
 # Each answer, as what it stores: types, and (for presence) the scope.
@@ -625,93 +627,105 @@ class MeaningLive:
                 db.execute("UPDATE meaning_receipts SET state='unconfirmed' WHERE id=? AND state='written'"
                            " AND reads>=?", (rid, READS_TO_CONFIRM))
 
-    def _cutoff(self) -> datetime:
-        """Writes since the last receipts went out belong to this morning's run; older ones don't."""
-        at = self.ledger.meta_time(RECEIPTS_SENT)
+    def _since(self) -> datetime:
+        """Receipts made before 0.24.6 first sent any are never sent: the day before then."""
+        at = self.ledger.meta_time(RECEIPTS_FROM)
         return at if at is not None else self.ledger.now() - timedelta(days=1)
 
-    def _due(self) -> tuple[list, list, list]:
-        """What this run tells of, soonest first (Harness 0.24.6): the receipts it may send a card for,
-        the ones it names as written but not confirmed, and the rest, which it drops. Only a block
-        written since the last receipts went out; never a school run (Cain asks about those each
-        week); a card only when the read of its event id right after its write found it, and its block
-        is still ours and live with the same title and times; and one per calendar event: two Family
-        events that led to one block give one, two blocks with the same title and times give two."""
-        cutoff, now = self._cutoff(), self.ledger.now()
+    def _due(self) -> tuple[list, list]:
+        """What this morning's cards are for, oldest write first (Harness 0.24.6, round 2), each as
+        (receipt, its block's record), and the receipts no longer worth a card, which are dropped.
+        A card goes for a block whose read right after its write found it as written ("new"), or
+        whose read and its one retry both failed ("unconfirmed": written, not confirmed, the insert
+        gave its id). Each is checked again at send time against the record the last sync left: the
+        block still ours and live, unchanged (same title and times as the receipt), still in the
+        future, and no card yet for its calendar event (CARD_FOR). Never a school run (Cain asks
+        about those each week). One carried over the cap from an earlier morning is checked the
+        same way; a write from before this version is never sent."""
+        since, now = self._since(), self.ledger.now()
         rows = self.ledger.db.execute("SELECT * FROM meaning_receipts WHERE state IN ('new','unconfirmed')"
-                                      " ORDER BY start, created_at DESC, id").fetchall()
-        due, unsure, drop, seen = [], [], [], set()
+                                      " ORDER BY created_at, start, id").fetchall()
+        due, drop, seen = [], [], set()
         for r in rows:
             g = self.ledger.db.execute("SELECT * FROM family_gmail WHERE key=?", (r["gmail_key"],)).fetchone()
-            fresh = (r["title"] not in RUN_TITLES and datetime.fromisoformat(r["end"]) > now
-                     and datetime.fromisoformat(r["created_at"]) >= cutoff
-                     and g is not None and str(g["generation"]) == r["id"].rsplit(".", 1)[-1]
-                     and g["event_id"] not in seen)
-            if fresh and r["state"] == "unconfirmed":
+            if (r["title"] not in RUN_TITLES and datetime.fromisoformat(r["start"]) > now
+                    and datetime.fromisoformat(r["created_at"]) >= since
+                    and g is not None and str(g["generation"]) == r["id"].rsplit(".", 1)[-1]
+                    and g["state"] == "live" and not g["missing"] and g["title"] == r["title"]
+                    and _same_time(g["start"], r["start"]) and _same_time(g["end"], r["end"])
+                    and g["event_id"] not in seen
+                    and self.ledger.get_meta(CARD_FOR + g["event_id"]) is None):
                 seen.add(g["event_id"])
-                unsure.append(r)
-            elif fresh and g["state"] == "live" and not g["missing"] and g["title"] == r["title"] \
-                    and _same_time(g["start"], r["start"]) and _same_time(g["end"], r["end"]):
-                seen.add(g["event_id"])
-                due.append(r)
+                due.append((r, g))
             else:
                 drop.append(r)
-        return due, unsure, drop
+        return due, drop
 
     def digest_line(self) -> str:
-        rows, unsure, _ = self._due()
+        rows, _ = self._due()
+        if not rows:
+            return ""
         zone = ZoneInfo(self.tz)
 
         def named(r) -> str:
             return f"{r['title']} {_day(datetime.fromisoformat(r['start']).astimezone(zone))}"   # escaped in the digest
-
-        def timed(r) -> str:
-            start = datetime.fromisoformat(r["start"]).astimezone(zone)
-            return f"{r['title']}, {_span(start, datetime.fromisoformat(r['end']).astimezone(zone))}"
-        line = ""
-        if rows:
-            shown = min(len(rows), MAX_RECEIPTS)
-            # Named, never just counted (Nov 11): each block and its day.
-            held = [named(r) for r in rows[MAX_RECEIPTS:]]
-            more = f" (named here only, with no card: {', '.join(held)})" if held else ""
-            line = (f"New on Gmail from what Family events mean: {shown} block{'s' * (shown != 1)}, "
-                    f"each on its own card{more}.")
-        if unsure:
-            line += (" " if line else "") + ("Written to your Gmail but not confirmed by a read of your "
-                                             f"calendar, so no card: {'; '.join(timed(r) for r in unsure)}.")
-        return line
+        shown = min(len(rows), MAX_RECEIPTS)
+        # Named, never just counted (Nov 11): each block and its day.
+        held = [named(r) for r, _ in rows[MAX_RECEIPTS:]]
+        more = f" (with the next mornings' cards: {', '.join(held)})" if held else ""
+        return (f"New on Gmail from what Family events mean: {shown} block{'s' * (shown != 1)}, "
+                f"each on its own card{more}.")
 
     def send_receipts(self) -> int:
-        """With the morning digest: one card per new block written since the last receipts went out
-        and found on his calendar right after its write (_due), three buttons each. One card each, so
-        one tap can't use up another block's buttons. The ones the digest named without a card, and
-        every other waiting receipt, are done with."""
+        """With the morning digest: one card per block (_due), three buttons each, at most
+        MAX_RECEIPTS; the rest wait for the next mornings, oldest first, checked again then. One card
+        each, so one tap can't use up another block's buttons. A card's calendar event is marked
+        (CARD_FOR) in the same write that queues it, and the outbox sends it under that event's own
+        key (Ledger.enqueue `op`), so a send whose answer was lost is never a second card."""
         if self.chat_id is None:
             return 0
-        due, unsure, drop = self._due()
+        due, drop = self._due()
         now = self.ledger.now()
         with self.ledger.tx() as db:
-            for r in drop + unsure + due[MAX_RECEIPTS:]:
+            for r in drop:
                 db.execute("UPDATE meaning_receipts SET state='past', updated_at=? WHERE id=?", (iso(now), r["id"]))
-            self.ledger.set_meta(RECEIPTS_SENT, iso(now), db)
-        rows = due[:MAX_RECEIPTS]
+            if self.ledger.get_meta(RECEIPTS_FROM) is None:
+                self.ledger.set_meta(RECEIPTS_FROM, iso(self._since()), db)
         zone = ZoneInfo(self.tz)
-        for r in rows:
+        today = now.astimezone(zone).date().isoformat()
+        day, _, count = (self.ledger.get_meta(RECEIPTS_DAY) or "").partition("=")
+        already = int(count) if day == today and count.isdigit() else 0
+        sent = 0
+        for r, g in due[:max(0, MAX_RECEIPTS - already)]:
             start = datetime.fromisoformat(r["start"]).astimezone(zone)
             end = datetime.fromisoformat(r["end"]).astimezone(zone)
             what = f"{render.escape(r['title'])}, {_span(start, end)}, for {render.escape(r['said'])} on Family."
-            text = f"Added to your Gmail: {what} Nothing to do if that's right; tap a button only if it's wrong."
+            if r["state"] == "new":
+                text = f"Added to your Gmail: {what} Nothing to do if that's right; tap a button only if it's wrong."
+            else:
+                text = (f"Added to your Gmail, written but not confirmed: {what} Reading your calendar back "
+                        "failed twice, so it isn't checked. Nothing to do if that's right; tap a button only "
+                        "if it's wrong.")
+            key = CARD_FOR + g["event_id"]
             with self.ledger.tx() as db:
+                if self.ledger.get_meta(key) is not None:
+                    db.execute("UPDATE meaning_receipts SET state='past', updated_at=? WHERE id=?",
+                               (iso(now), r["id"]))
+                    continue
+                self.ledger.set_meta(key, r["id"], db)
                 nonces = [(label, choices.mint(self.ledger, kind="meaning_undo",
                                                target=f"{r['id']}:{code}", chat_id=self.chat_id,
                                                ttl_s=RECEIPT_TTL_S, db=db))
                           for label, code in UNDO_BUTTONS]
                 self.ledger.enqueue(chat_id=self.chat_id, kind="reply", text=render.fit(text), db=db,
                                     buttons=[[(label, choices.callback_data(n)) for label, n in nonces]],
-                                    binds=[{"type": "choice", "nonce": n} for _, n in nonces])
+                                    binds=[{"type": "choice", "nonce": n} for _, n in nonces],
+                                    once=f"receipt:{g['event_id']}", op=f"receipt-{g['event_id']}")
                 db.execute("UPDATE meaning_receipts SET state='shown', updated_at=? WHERE id=?",
                            (iso(now), r["id"]))
-        return len(rows)
+                self.ledger.set_meta(RECEIPTS_DAY, f"{today}={already + sent + 1}", db)
+            sent += 1
+        return sent
 
     def _receipt(self, rid: str, state: str, action: str | None = None) -> None:
         with self.ledger.tx() as db:
@@ -791,7 +805,14 @@ class MeaningLive:
             return "Already done."
         f = json.loads(r["features"])
         if code == "not_mine":
-            self._example(f, "undo", [])
+            # Harness 0.24.6, round 2: the kind of every Family event that led to this one block
+            # (family_gmail._merge), each once; "Not this time" stores nothing and holds only for this
+            # block at these times.
+            kinds = set()
+            for each in f.get("sources") or [f]:
+                if isinstance(each, dict) and each.get("words") is not None and each.get("kind") not in kinds:
+                    kinds.add(each.get("kind"))
+                    self._example(each, "undo", [])
         elif code == "wrong_time":
             self._example(f, "undo", [f["type"]], place=f.get("place", "none"), trusted=False)
         self._receipt(rid, "removing", code)

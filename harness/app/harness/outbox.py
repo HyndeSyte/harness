@@ -281,11 +281,25 @@ class Outbox:
             # button is ever left unbound. It stays queued; at the next unfenced start it's sent and bound as
             # usual (the fence is engaged and lifted only on the controller's thread, which also runs this).
             return False
+        key = self._op(row)
+        if key is not None:
+            earlier = self._sent_as(key, row["id"])
+            if earlier is not None:
+                # Harness 0.24.6: a message under this key already went (a receipt card for that calendar
+                # event): never a second one. Marked sent as that message, with no buttons bound to it.
+                with self.ledger.outbox_tx() as db:
+                    db.execute("UPDATE outbox SET state='sent', sent_at=?, message_id=?, attempts=attempts+1,"
+                               " last_error=? WHERE id=?", (iso(self.ledger.now()), earlier,
+                                                           "already sent under its key", row["id"]))
+                return False
         try:
             # One operation, one id at the link across every retry, though the text may gain its
-            # "Delayed" line: the row and when it was written (unique even if the database is new).
+            # "Delayed" line: the row and when it was written (unique even if the database is new), or
+            # its own key when it has one (Ledger.enqueue `op`): after a send whose answer was lost (a
+            # timeout), the retry is the same operation, and the link answers it with the card it
+            # already made instead of sending another.
             mid = self._deliver(row["chat_id"], text, buttons, row["kind"], self._expires(binds),
-                                op=f"outbox-{row['id']}-{row['created_at']}")
+                                op=key or f"outbox-{row['id']}-{row['created_at']}")
         except ChatError as e:
             labels = refused_labels(e)
             if not labels:
@@ -352,6 +366,26 @@ class Outbox:
             except (ValueError, LedgerError) as e:
                 self.ledger.event("bind_failed", {"outbox": row["id"], "error": scrubbed(e)[:100]})
         return True
+
+    def _op(self, row) -> str | None:
+        """The row's own idempotency key (Ledger.enqueue `op`), or None."""
+        try:
+            return self.ledger.get_meta(f"outbox_op:{row['id']}")
+        except Exception:                       # noqa: BLE001: no key read: the row's own operation
+            return None
+
+    def _sent_as(self, key: str, oid: int) -> int | None:
+        """The message an earlier row with this key went as, when one did."""
+        for r in self.ledger.db.execute("SELECT key, value FROM meta WHERE key LIKE 'outbox_op:%' AND value=?",
+                                        (key,)).fetchall():
+            other = r["key"].split(":", 1)[1]
+            if other == str(oid):
+                continue
+            sent = self.ledger.db.execute("SELECT message_id FROM outbox WHERE id=? AND state='sent'",
+                                          (other,)).fetchone()
+            if sent is not None and sent["message_id"]:
+                return int(sent["message_id"])
+        return None
 
     def _unbutton(self, row) -> bool:
         """A card replaced by a newer one (approvals.supersede_open): its buttons come off. Its

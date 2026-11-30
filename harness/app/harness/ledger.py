@@ -983,7 +983,8 @@ class Ledger:
 
     def enqueue(self, *, chat_id: int, kind: str, text: str, job_id: str | None = None,
                 buttons: list | None = None, binds: list | None = None,
-                held: bool = False, db=None, once: str | None = None, outcome: str | None = None) -> int:
+                held: bool = False, db=None, once: str | None = None, outcome: str | None = None,
+                op: str | None = None) -> int:
         """One message queued. Twenty-first round: `once`, a key naming what it's about: a message already queued
         under that key, in any state, is never queued again, and its id is returned. `outcome`, one of OUTCOMES,
         for the fixed template a refused card falls back to.
@@ -992,7 +993,11 @@ class Ledger:
         card's kind and its outcome or attempt), so a second card with a purpose of its own for one tap (an outcome
         and then its retry card) still goes, while a true duplicate is refused. The outcome is checked before
         anything is written, and the row, its once-key and its outcome are written together under a savepoint, on
-        an autocommit connection as inside a transaction: all of them or none."""
+        an autocommit connection as inside a transaction: all of them or none.
+
+        Harness 0.24.6: `op`, the message's own idempotency key (a receipt card's calendar event id): the outbox
+        sends it as that operation, so Cain's link answers a send whose answer was lost from what it already did,
+        and never sends a second message under that key (Outbox._send)."""
         if outcome is not None and outcome not in self.OUTCOMES:
             raise ValueError(f"not an outcome: {outcome}")
         conn = db or self.db
@@ -1017,6 +1022,8 @@ class Ledger:
                 self.set_meta(f"outbox_once:{once}", str(oid), conn)
             if outcome is not None:
                 self.set_meta(f"outbox_outcome:{oid}", outcome, conn)
+            if op is not None:
+                self.set_meta(f"outbox_op:{oid}", op, conn)
         except BaseException as e:
             # Twenty-third round: the rollback-to and then the release, in a finally, so a failing rollback never
             # replaces the original exception, and never leaves the autocommit connection inside a transaction

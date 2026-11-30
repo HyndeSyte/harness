@@ -173,7 +173,7 @@ def test_the_digest_names_nothing_past_the_window(live):
     assert live.live.send_receipts() == 0
 
 
-def test_more_than_five_this_run_are_named_never_carried_to_tomorrow(live):
+def test_more_than_five_this_run_are_named_and_carried_to_tomorrow(live):
     for d in range(1, 8):
         start = when(live, days=d, hour=18)
         seed(live, f"Sit {d}", start)
@@ -184,7 +184,8 @@ def test_more_than_five_this_run_are_named_never_carried_to_tomorrow(live):
     assert len(live.google.live()) == 7
     line = live.live.digest_line()
     assert line.startswith("New on Gmail from what Family events mean: 5 blocks, each on its own card")
-    assert "named here only, with no card: " in line
+    assert "(with the next mornings' cards: " in line                # round 2: carried, not dropped
     assert live.live.send_receipts() == meaning_live.MAX_RECEIPTS
     live.clock.advance(days=1)
+    assert live.live.send_receipts() == 2                             # the two carried, checked again
     assert live.live.send_receipts() == 0 and live.live.digest_line() == ""

@@ -112,7 +112,8 @@ def test_a_failed_read_right_after_the_write_is_tried_once_more_at_the_next_sync
     assert len(cards(live)) == 1
 
 
-def test_two_failed_reads_give_no_card_and_the_digest_names_it_once(live):
+def test_two_failed_reads_still_give_one_card_marked_not_confirmed(live):
+    """Round 2 replaced round 1's "no card, named in the digest": a write never loses its undo."""
     start = when(live, days=4, hour=18)          # Sunday Oct 25, 6 PM
     sitting(live, "Kid sitting", start)
     go(live)
@@ -120,12 +121,10 @@ def test_two_failed_reads_give_no_card_and_the_digest_names_it_once(live):
     go(live)
     go(live)                                      # tried once more, and failed again
     assert receipts(live) == ["unconfirmed"]
-    line = live.live.digest_line()
-    assert line == ("Written to your Gmail but not confirmed by a read of your calendar, so no card: "
-                    "Busy (watching kids), Sun Oct 25, 6:00 PM to 7:00 PM.")
-    assert live.live.send_receipts() == 0
+    assert live.live.send_receipts() == 1
     live.tick()
-    assert cards(live) == [] and receipts(live) == ["past"]
+    [card] = cards(live)
+    assert card[1].startswith("Added to your Gmail, written but not confirmed: Busy (watching kids), Sun Oct 25,")
     go(live)
     assert live.live.digest_line() == "" and live.live.send_receipts() == 0
 
@@ -286,17 +285,18 @@ def move_source(rig, title, old, new):
     rig.judge.by[title] = judged(ob("supervision", new, new + H), cites=[eid])
 
 
-def test_a_source_moved_into_the_window_moves_its_block_in(live, monkeypatch):
+def test_a_source_moved_into_the_window_gives_one_block_there(live, monkeypatch):
+    """Round 2: the far block, untouched, comes off and the new one is written (test_receipts_round2)."""
     uid, start = far_block(live, monkeypatch)
     near = when(live, days=6, hour=18)
     move_source(live, "Kid sitting", start, near)
     for _ in range(3):
         go(live)
     starts = [datetime.fromisoformat(v["start"]["dateTime"]) for v in live.google.live().values()]
-    assert starts == [near] and uid in live.google.live()        # the same block, moved in
+    assert starts == [near] and uid not in live.google.live()
 
 
-def test_a_source_moved_out_of_the_window_takes_its_block_off_and_writes_nothing_far(live):
+def test_a_source_moved_out_of_the_window_keeps_its_block_and_writes_nothing_far(live):
     near = when(live, days=6, hour=18)
     sitting(live, "Kid sitting", near)
     seed(live, "Lunch", when(live, days=2, hour=12))
@@ -304,10 +304,11 @@ def test_a_source_moved_out_of_the_window_takes_its_block_off_and_writes_nothing
     go(live)
     go(live)
     assert len(live.google.live()) == 1
+    before = dict(live.google.live())
     move_source(live, "Kid sitting", near, when(live, days=20, hour=18))
     for _ in range(3):
         go(live)
-    assert live.google.live() == {}
+    assert live.google.live() == before                          # round 2: left exactly as it is
 
 
 # -- 5. the window ---------------------------------------------------------------------------------

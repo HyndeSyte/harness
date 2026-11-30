@@ -2,11 +2,12 @@
 
 ## 0.24.6
 
-- **An *Added to your Gmail* card only for a block written since the last morning's cards**, and only once Harness has read that very event on your calendar right after writing it and found it there. No more cards for blocks from days or weeks ago.
-- **A read that fails right after a write is tried once more at the next sync.** If it still can't confirm the block, there's no card, and that morning's digest names the block and its time as written but not confirmed.
-- **One block, and one card, when two Family events lead to the same block.** Not mine or Not this time on it keeps it off for both. Two separate blocks at the same time each get their own card. School runs still get none.
-- **Blocks from what Family events mean now also stop at the end of next week**, like the school runs, counted by when the block starts in your time zone. Blocks already on your Gmail further out are left exactly as they are, even if you moved or deleted them, until their day comes inside the two weeks.
-- More than five new blocks in a morning: the rest are named in the digest, without a card.
+- **An *Added to your Gmail* card for each new block**, once Harness has read that very event back from your calendar right after writing it. If that read and one more at the next sync both fail, the card still comes, saying it was written but not confirmed, and its buttons still work. No card for a block that reads back cancelled, or that you changed before it was confirmed (that block is left as you made it).
+- **More than five new blocks: the rest come the next mornings**, oldest first, each checked again then. A block you deleted or changed meanwhile, or one that's already started, gets no card.
+- **Never two cards for one block**, even when sending one timed out after Discord had it.
+- **One block, and one card, when two Family events lead to the same block.** Not this time keeps off only that block at those times. Not mine keeps off that kind of event for every Family event that led to it. School runs still get no card.
+- **Blocks from what Family events mean now also stop at the end of next week**, like the school runs, counted by when the block starts in your time zone. Blocks you deleted or moved by hand, near or far, are never put back or moved back.
+- **A Family event moved across the end of next week gives one block, not two**: moved in, the untouched far-out block comes off and the new one goes on; moved out, the block inside stays as it is.
 
 ## 0.24.5
 

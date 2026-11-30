@@ -1445,17 +1445,31 @@ how many blocks are on Gmail.
   the two title settings. A block backed by your own answer is "Busy (...)"; kids or driving in the
   next 48 hours that it isn't sure of is "Maybe busy (...)", shown free so it never reaches work.
   When it can't tell and it matters in the next two weeks, Cain shows you one question with buttons.
-  Like the school runs, these blocks only go on Gmail for this week and next (by when the block
-  starts, your time zone), and one already there outside that is left exactly as it is until its day
-  comes inside. Two Family events that lead to the same block (same title and times) give one block.
-  Each new block gets one card, with the morning digest, with Not mine, Wrong time and Not this time,
-  only when it was written since the last cards went out and a read of that very event on Gmail found
-  it as written. That read is made right after the write; if it fails or doesn't find it, it's made
-  once more at the next sync, and if it still doesn't, there's no card and the digest names the block,
-  with its time, as written but not confirmed. A block written on an earlier day and a school run get
-  no card, and one calendar event never gets two. Not mine and Not this time on a block that several
-  Family events lead to keep it off for all of them. At most five cards a morning; any more are named
-  in the digest without a card. Turn it off to go
+  Like the school runs, these blocks only go on Gmail for this week and next, by when the block
+  starts, in your time zone. On any day, that window ends at the end of the Sunday that ends next
+  week (on a Sunday, the Sunday seven days later). Two Family events that lead to the same block
+  (same title and times) give one block.
+  Blocks you changed by hand are never undone: one you deleted or moved, inside the window or
+  outside it, is never written again or moved back, also once its day comes inside, and one you
+  dragged past next Sunday stays there with no second block for its Family event. One already on
+  Gmail outside the window is otherwise left exactly as it is until its day comes inside. When a
+  Family event moves into the window, the far-out block Harness wrote for it (if nobody touched it)
+  comes off and the new one is written, so it's one block; when one moves out of the window, the
+  block inside stays as it is. A far-out block whose Family event is cancelled comes off once its
+  day is inside the window, never before.
+  Each new block gets one card, with a morning digest, with Not mine, Wrong time and Not this time.
+  Harness reads that very event back from Gmail right after writing it, and once more at the next
+  sync if that read fails. Found as written: the card says it was added. Both reads failed: the card
+  still comes, saying it was written but not confirmed, and its buttons work. Read back cancelled,
+  or changed by you before it was confirmed: no card, and a changed block is left as you made it. A
+  block written at any sync (the afternoon, overnight) and confirmed by then goes with the next
+  morning's digest. At most five cards a morning: any more wait for the next mornings, oldest first,
+  and each is checked again then (still Harness's, unchanged, still ahead), so one that no longer
+  holds is dropped. One calendar event never gets two cards, even when sending one timed out after
+  Discord took it. School runs get no card. Not this time keeps off only that block, at those times:
+  a Family event that now leads somewhere else gets its block there. Not mine keeps off that kind of
+  event, for every Family event that led to the block; a block another event leads to stays. Turn it
+  off to go
   straight back to the title rules. All the limits and safety above still apply.
 - **Drive blocks (live):** an event you go to yourself, at a street address, gets its street address
   on its block (only that, never a name or note from Family, so it opens in Maps) and, with

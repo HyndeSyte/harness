@@ -687,8 +687,8 @@ def receipt_states(live):
 
 
 def test_a_block_the_read_after_its_write_finds_moved_gets_no_receipt(live):
-    """Harness 0.24.6: found moved by hand at the read by its id: not confirmed then, and at the next
-    sync it's his (hands off), so there's nothing to tell and no card."""
+    """Harness 0.24.6, round 2: found moved by hand at the read by its id: it's his (hands off) at once,
+    left where he put it, and there's no card."""
     start = _turkey(live)
 
     def edit():
@@ -696,10 +696,11 @@ def test_a_block_the_read_after_its_write_finds_moved_gets_no_receipt(live):
         live.google.hand_edit(uid, start={"dateTime": (start + timedelta(hours=2)).isoformat()},
                               end={"dateTime": (start + timedelta(hours=3)).isoformat()})
     _at_read_by_id(live, edit)
-    go(live)                                                  # written: Google said ok
-    assert receipt_states(live) == ["written"]                # not confirmed yet: read again next sync
-    go(live)
+    go(live)                                                  # written: Google said ok; the read finds it moved
     assert receipt_states(live) == ["past"] and live.live.written() == []
+    go(live)
+    [v] = live.google.live().values()
+    assert datetime.fromisoformat(v["start"]["dateTime"]) == start + timedelta(hours=2)
     assert live.live.digest_line() == "" and live.live.send_receipts() == 0
 
 
@@ -715,7 +716,8 @@ def test_a_block_the_calendar_doesnt_show_gets_no_card_until_a_read_finds_it(liv
     assert live.live.digest_line() == "" and live.live.send_receipts() == 0
 
 
-def test_a_read_after_the_write_that_fails_twice_gives_no_card_and_is_named(live):
+def test_a_read_after_the_write_that_fails_twice_still_gives_its_card_marked_not_confirmed(live):
+    """Round 2: a successful write never loses its undo."""
     _turkey(live)
     real = live.google._one
 
@@ -726,10 +728,16 @@ def test_a_read_after_the_write_that_fails_twice_gives_no_card_and_is_named(live
     go(live)                                                  # and once more at the next sync
     live.google._one = real
     assert receipt_states(live) == ["unconfirmed"]
-    assert live.live.digest_line().startswith("Written to your Gmail but not confirmed by a read of your "
-                                              "calendar, so no card: Busy (watching kids), ")
-    assert live.live.send_receipts() == 0 and receipt_states(live) == ["past"]
-    go(live)                                                  # a later read never brings it back
+    assert live.live.digest_line().startswith("New on Gmail from what Family events mean: 1 block,")
+    assert live.live.send_receipts() == 1 and receipt_states(live) == ["shown"]
+    live.tick()
+    [card] = [s for s in live.bot.sent if s[1].startswith("Added to your Gmail")]
+    assert card[1].startswith("Added to your Gmail, written but not confirmed: Busy (watching kids), ")
+    assert labels(card[2]) == ["Not mine", "Wrong time", "Not this time"]
+    live.press(card, "Not this time")                         # its buttons work
+    live.tick()
+    assert live.google.live() == {}
+    go(live)
     assert live.live.send_receipts() == 0 and live.live.digest_line() == ""
 
 
@@ -747,11 +755,12 @@ def test_a_block_google_never_had_is_written_once_more_and_read_back_then(live):
     assert r["state"] == "new" and live.live.send_receipts() == 1
 
 
-def test_a_receipt_left_not_confirmed_by_an_older_version_gets_no_card(live):
+def test_a_receipt_made_before_this_version_first_sent_cards_gets_none(live):
     _turkey(live)
     go(live)
-    live.ledger.db.execute("UPDATE meaning_receipts SET state='unconfirmed'")
-    assert live.live.digest_line().startswith("Written to your Gmail but not confirmed")
+    live.ledger.db.execute("UPDATE meaning_receipts SET created_at=?",
+                           ((live.clock() - timedelta(days=2)).isoformat(),))
+    assert live.live.digest_line() == ""
     assert live.live.send_receipts() == 0
     assert live.ledger.db.execute("SELECT state FROM meaning_receipts").fetchone()[0] == "past"
 
