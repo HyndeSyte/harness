@@ -52,7 +52,10 @@ export interface FakeOptions {
   now?: () => number;
 }
 
-export type Version = { id: string; metadata: Record<string, unknown>; module: string; secrets: Map<string, string> };
+// Each version keeps the migration tag the script had when it was made: Cloudflare refuses a rollback to
+// a version across a Durable Object migration (review round 2 of pull request 97, item 1), modelled here
+// as code 10220 (the fake's number; the live self-test checks the rollback itself on a throwaway).
+export type Version = { id: string; metadata: Record<string, unknown>; module: string; secrets: Map<string, string>; tag?: string };
 export interface Script {
   metadata: Record<string, unknown>;
   module: string;
@@ -73,11 +76,12 @@ export function scriptOf(o: Partial<Script> = {}): Script {
 // A new version of a script from what it holds now, deployed at 100%.
 function newVersion(s: Script): string {
   const id = uuid();
-  s.versions.push({ id, metadata: structuredClone(s.metadata), module: s.module, secrets: new Map(s.secrets) });
+  s.versions.push({ id, metadata: structuredClone(s.metadata), module: s.module, secrets: new Map(s.secrets), tag: s.migration_tag });
   s.deployments.unshift({ id: uuid(), version_id: id, created_on: new Date().toISOString() });
   return id;
 }
 export const currentVersion = (s: Script) => s.deployments[0]?.version_id;
+export const ROLLBACK_ACROSS_MIGRATION = 10220;
 
 export function fakeCloudflare(opts: FakeOptions = {}) {
   const now = opts.now ?? (() => Date.now());
@@ -424,6 +428,7 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
           const vs = (body?.versions ?? []) as { version_id?: string; percentage?: number }[];
           const v = vs.length === 1 && vs[0].percentage === 100 ? s.versions.find((x) => x.id === vs[0].version_id) : undefined;
           if (!v) return nope(400, 10200);
+          if ((v.tag ?? undefined) !== (s.migration_tag ?? undefined)) return nope(400, ROLLBACK_ACROSS_MIGRATION);
           s.metadata = structuredClone(v.metadata);
           s.module = v.module;
           s.secrets = new Map(v.secrets);

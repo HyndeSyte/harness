@@ -13,7 +13,7 @@ import { blake3Hex } from "./blake3";
 import { makeBoxKey, open, seal } from "./box";
 import { cloudflare, CfError, type Fetch } from "./cloudflare";
 import { bundleWorker, cleanup, deploy, deploymentHosts, type DeployDeps, type DeployInput } from "./deploy";
-import { ACCOUNT, currentVersion, FAKE_TEAM, fakeCloudflare, fakeEdge, OWNER, scriptOf, SETUP_TOKEN, ZONE, type EdgeOptions } from "./fake-cloudflare";
+import { ACCOUNT, currentVersion, FAKE_TEAM, fakeCloudflare, fakeEdge, OWNER, ROLLBACK_ACROSS_MIGRATION, scriptOf, SETUP_TOKEN, ZONE, type EdgeOptions } from "./fake-cloudflare";
 import { differences, inventory, standingProblems } from "./inventory";
 import { BOX_KEY, backupExcludes, backupProblem, envText, existingKeys, finish, init, newBox, openPayload, PENDING, prove, publisher, PUBLISHER_ENV, readEnv, tokenSmoke, uncovered } from "./pi";
 import {
@@ -59,7 +59,8 @@ import {
   distProblems,
   exportedClasses,
   HEADERS_FILE,
-  migrationsAfter,
+  initialMigration,
+  metadataProblems,
   pagesDeploy,
   pagesHash,
   readTree,
@@ -475,7 +476,7 @@ describe("fix 1: the uploads, through the API, from the checked artifacts", () =
     const cfg = workerConfig(WRANGLER);
     expect(cfg.compatibilityDate).toBe("2026-11-01");
     expect(cfg.migrations).toEqual([{ tag: "v1", new_sqlite_classes: ["SnapshotStore"] }]);
-    const fresh = workerMetadata(cfg, { ACCESS_AUD: "a" }, null);
+    const fresh = workerMetadata(cfg, { ACCESS_AUD: "a" }, { exists: false, tag: null });
     expect(fresh).toEqual({
       main_module: "index.js",
       compatibility_date: "2026-11-01",
@@ -487,8 +488,7 @@ describe("fix 1: the uploads, through the API, from the checked artifacts", () =
       keep_bindings: ["secret_text"],
       migrations: { new_tag: "v1", steps: [{ new_sqlite_classes: ["SnapshotStore"] }] },
     });
-    expect("migrations" in workerMetadata(cfg, {}, "v1")).toBe(false);
-    expect(() => migrationsAfter(cfg.migrations, "v9")).toThrow(/not one in wrangler.toml/);
+    expect("migrations" in workerMetadata(cfg, {}, { exists: true, tag: "v1" })).toBe(false);
     expect(() => workerConfig(WRANGLER.replace('new_sqlite_classes = ["SnapshotStore"]', 'deleted_classes = ["SnapshotStore"]'))).toThrow(/can't send/);
     expect(() => workerConfig(WRANGLER.replace('STORE_NAME = "latest"', "STORE_NAME = 1"))).toThrow(/not text/);
   });
@@ -529,7 +529,50 @@ describe("fix 1: the uploads, through the API, from the checked artifacts", () =
     expect(await put(BUNDLE, store)).toBe(0);
     expect(f.state.destroyed).toEqual([]);
     // The metadata this deploy sends has no way to delete or rename a class, whatever wrangler.toml says.
-    for (const current of [null, "v1"]) expect(JSON.stringify(workerMetadata(cfg, {}, current))).not.toMatch(/deleted_classes|renamed_classes|transferred_classes/);
+    for (const live of [{ exists: false, tag: null }, { exists: true, tag: "v1" }]) expect(JSON.stringify(workerMetadata(cfg, {}, live))).not.toMatch(/deleted_classes|renamed_classes|transferred_classes/);
+  });
+  test("review round 2, item 1: no migration in an ordinary deploy; the first carries the initial one; anything else is refused before upload", async () => {
+    const cfg = workerConfig(WRANGLER);
+    const live = { exists: true, tag: "v1" };
+    // Exact metadata, checked before it is sent: a first deploy's migrations are exactly the initial one;
+    // a later deploy's are none at all, over the initial tag.
+    expect(metadataProblems(workerMetadata(cfg, {}, { exists: false, tag: null }), cfg, { exists: false, tag: null })).toEqual([]);
+    expect(metadataProblems(workerMetadata(cfg, {}, live), cfg, live)).toEqual([]);
+    expect(metadataProblems({ ...workerMetadata(cfg, {}, live), migrations: { old_tag: "v1", new_tag: "v2", steps: [{ new_sqlite_classes: ["X"] }] } }, cfg, live)).toEqual([
+      expect.stringMatching(/sends no migrations; this one does/),
+    ]);
+    expect(metadataProblems({ ...workerMetadata(cfg, {}, live), migrations: { old_tag: "v1", new_tag: "v1", steps: [] } }, cfg, live)).toEqual([expect.stringMatching(/sends no migrations/)]);
+    expect(metadataProblems({ ...workerMetadata(cfg, {}, { exists: false, tag: null }), migrations: { new_tag: "v1", steps: [{ new_sqlite_classes: ["SnapshotStore"] }, { deleted_classes: ["SnapshotStore"] }] } }, cfg, { exists: false, tag: null }).join("; ")).toMatch(/deletes, renames or transfers.*exactly the store's initial migration/);
+    expect(metadataProblems({ ...workerMetadata(cfg, {}, live), tail_consumers: [] }, cfg, live)).toEqual(["the upload's metadata has tail_consumers, which this deploy never sends"]);
+    expect(metadataProblems(workerMetadata(cfg, {}, live), cfg, { exists: true, tag: "v2" })).toEqual([expect.stringMatching(/tag is v2, not the store's initial v1/)]);
+    // wrangler.toml with a second migration: refused before anything is sent (changing migrations is
+    // out of this pipeline).
+    const two = workerConfig(WRANGLER + '\n[[migrations]]\ntag = "v2"\nnew_sqlite_classes = ["Other"]\n');
+    expect(() => initialMigration(two)).toThrow(/holds 2 migrations.*separate owner-approved change/);
+    expect(migrationProblem(two, { exists: true, tag: "v1", version: "x", namespaces: {} })).toMatch(/holds 2 migrations/);
+    const { f, cf } = await made();
+    await expect(workerDeploy(cf, ACCOUNT, WORKER, BUNDLE, two, {})).rejects.toThrow(/holds 2 migrations/);
+    expect(f.log.some((c) => c.method === "PUT" && c.path.endsWith(`/workers/scripts/${WORKER}`))).toBe(false);
+    // A first deploy, then a second: the second sends no migrations, the tag stays v1.
+    await workerDeploy(cf, ACCOUNT, WORKER, BUNDLE, cfg, {});
+    expect(f.state.scripts.get(WORKER)!.metadata.migrations).toEqual({ new_tag: "v1", steps: [{ new_sqlite_classes: ["SnapshotStore"] }] });
+    const first = currentVersion(f.state.scripts.get(WORKER)!)!;
+    await workerDeploy(cf, ACCOUNT, WORKER, BUNDLE + "// 2\n", cfg, {});
+    expect(f.state.scripts.get(WORKER)!.metadata.migrations).toBeUndefined();
+    expect(f.state.scripts.get(WORKER)!.migration_tag).toBe("v1");
+    // So the rollback to the first version works.
+    await cf.post(`/accounts/${ACCOUNT}/workers/scripts/${WORKER}/deployments`, { strategy: "percentage", versions: [{ version_id: first, percentage: 100 }] });
+    expect(currentVersion(f.state.scripts.get(WORKER)!)).toBe(first);
+    // The fake models Cloudflare's refusal of a rollback across a migration: a version made before a
+    // migration (sent by hand here, never by the deploy) can't be rolled back to.
+    const form = new FormData();
+    form.append("metadata", JSON.stringify({ ...workerMetadata(cfg, {}, { exists: false, tag: null }), migrations: { old_tag: "v1", new_tag: "v2", steps: [{ new_sqlite_classes: ["Other"] }] } }));
+    form.append("index.js", new File([BUNDLE + "export class Other {}\n"], "index.js", { type: "application/javascript+module" }));
+    await cf.form("PUT", `/accounts/${ACCOUNT}/workers/scripts/${WORKER}`, form);
+    const err = await cf.post(`/accounts/${ACCOUNT}/workers/scripts/${WORKER}/deployments`, { strategy: "percentage", versions: [{ version_id: first, percentage: 100 }] }).then(() => null, (e: CfError) => e);
+    expect(err?.codes).toEqual([ROLLBACK_ACROSS_MIGRATION]);
+    // And the deploy refuses to upload over the migrated script at all.
+    await expect(workerDeploy(cf, ACCOUNT, WORKER, BUNDLE, cfg, {})).rejects.toThrow(/tag is v2, not the store's initial v1|migration tag v2 is not the store's initial v1/);
   });
 });
 
@@ -883,17 +926,17 @@ describe("the trusted deploy, whole (review round 1 of pull request 97)", () => 
     expect(await deleteCanaryWorker(cf, ACCOUNT, ZONE, canaryName("96"))).toBe(true);
     // A live script whose migration tag isn't in the committed sequence, or has none: refused before the upload.
     const cfg = workerConfig(WRANGLER);
-    expect(migrationProblem(cfg, { exists: true, tag: "v9", version: "x", namespaces: {} })).toMatch(/v9 is not one in wrangler\.toml's sequence/);
+    expect(migrationProblem(cfg, { exists: true, tag: "v9", version: "x", namespaces: {} })).toMatch(/v9 is not the store's initial v1/);
     expect(migrationProblem(cfg, { exists: true, tag: null, version: "x", namespaces: {} })).toMatch(/has no migration tag/);
     expect(migrationProblem(cfg, { exists: false, tag: null, version: null, namespaces: {} })).toBeNull();
     f.state.scripts.get(WORKER)!.migration_tag = "v9";
     const again = await deployed({ f, input: { run: "46" } });
-    expect(String(again.err?.message)).toMatch(/v9 is not one in wrangler\.toml's sequence/);
+    expect(String(again.err?.message)).toMatch(/v9 is not the store's initial v1/);
     expect(f.log.filter((c) => c.method === "PUT" && c.path.endsWith(`/workers/scripts/${WORKER}`)).length).toBe(1);
     // After the upload: the store's namespace must be the one it was.
     const before = { exists: true, tag: "v1", version: "a", namespaces: { STORE: "n1" } };
     expect(afterUploadProblems(cfg, before, { ...before, namespaces: { STORE: "n2" } })).toEqual(["the Worker's STORE binding moved to another Durable Object namespace (n1 to n2): the store's data is in the old one"]);
-    expect(afterUploadProblems(cfg, before, { ...before, tag: null })).toEqual(["the Worker's migration tag reads none after the upload, not v1"]);
+    expect(afterUploadProblems(cfg, before, { ...before, tag: null })).toEqual(["the Worker's migration tag reads none after the upload, not v1", "the Worker's migration tag moved in the upload (v1 to none)"]);
     expect(afterUploadProblems(cfg, before, before)).toEqual([]);
   });
 

@@ -254,35 +254,73 @@ export function workerConfig(toml: string): WorkerConfig {
   return { compatibilityDate: date, migrations, durableObjects, vars };
 }
 
-// The migrations still to apply after the script's own tag: all of them for a new script, none when it
-// is at the last one. A tag this file doesn't know is refused (someone else changed the script).
-export function migrationsAfter(all: WorkerConfig["migrations"], current: string | null): { old_tag?: string; new_tag: string; steps: { new_sqlite_classes: string[] }[] } | null {
-  if (!all.length) return null;
-  const at = current ? all.findIndex((m) => m.tag === current) : -1;
-  if (current && at < 0) throw new Error(`the Worker's migration tag ${current} is not one in wrangler.toml; refusing to upload over it`);
-  const todo = all.slice(at + 1);
-  if (!todo.length) return null;
-  return { ...(current ? { old_tag: current } : {}), new_tag: todo[todo.length - 1].tag, steps: todo.map((m) => ({ new_sqlite_classes: m.new_sqlite_classes })) };
+// The Durable Object migrations (review round 2 of pull request 97, item 1): no ordinary deploy changes
+// them, so a rollback to the kept version always works (Cloudflare refuses a Worker rollback across a
+// migration). wrangler.toml holds exactly one migration, the store's initial one. The first deploy on an
+// account (no script yet, so no data yet) sends it; every later deploy sends no migrations at all, which
+// leaves the live script's tag as it is, and the live tag must be that initial tag. Anything else is
+// refused before the upload: changing migrations is out of this pipeline entirely (a later, separate
+// owner-approved change).
+export function initialMigration(cfg: WorkerConfig): { tag: string; new_sqlite_classes: string[] } {
+  if (cfg.migrations.length !== 1)
+    throw new Error(
+      `wrangler.toml holds ${cfg.migrations.length} migrations (${cfg.migrations.map((m) => m.tag).join(", ") || "none"}); the deploy takes exactly the store's initial one. Changing migrations is a separate owner-approved change, not this pipeline`,
+    );
+  return cfg.migrations[0];
 }
 
 type Binding = { type: "plain_text"; name: string; text: string } | { type: "durable_object_namespace"; name: string; class_name: string };
+export const METADATA_KEYS = ["main_module", "compatibility_date", "bindings", "keep_bindings", "migrations"] as const;
 
 // The upload's metadata: the module, the compatibility date, every binding (the store, wrangler.toml's
-// variables, and the deploy's own), the migrations still due, and the secrets kept as they are (they
-// are set through the secrets API only).
-export function workerMetadata(cfg: WorkerConfig, plain: Record<string, string>, current: string | null) {
+// variables, and the deploy's own), the secrets kept as they are (they are set through the secrets API
+// only), and the initial migration on a first deploy only.
+export function workerMetadata(cfg: WorkerConfig, plain: Record<string, string>, live: Pick<LiveWorker, "exists" | "tag">) {
+  const init = initialMigration(cfg);
   const bindings: Binding[] = [
     ...cfg.durableObjects.map((d) => ({ type: "durable_object_namespace" as const, name: d.name, class_name: d.class_name })),
     ...Object.entries({ ...cfg.vars, ...plain }).map(([name, text]) => ({ type: "plain_text" as const, name, text })),
   ];
-  const m = migrationsAfter(cfg.migrations, current);
   return {
     main_module: "index.js",
     compatibility_date: cfg.compatibilityDate,
     bindings,
     keep_bindings: ["secret_text"],
-    ...(m ? { migrations: m } : {}),
+    ...(live.exists ? {} : { migrations: { new_tag: init.tag, steps: [{ new_sqlite_classes: init.new_sqlite_classes }] } }),
   };
+}
+
+// The exact upload metadata, checked before it is sent (item 1): only the known keys; the store's
+// bindings exactly wrangler.toml's; no binding of another kind; no class deleted, renamed or transferred;
+// a first deploy's migrations exactly the initial one; a later deploy's none at all, with the live tag
+// the initial one. The problems, empty when it may go.
+export function metadataProblems(meta: Record<string, unknown>, cfg: WorkerConfig, live: Pick<LiveWorker, "exists" | "tag">): string[] {
+  const out: string[] = [];
+  let init: { tag: string; new_sqlite_classes: string[] };
+  try {
+    init = initialMigration(cfg);
+  } catch (e) {
+    return [e instanceof Error ? e.message : String(e)];
+  }
+  for (const k of Object.keys(meta)) if (!(METADATA_KEYS as readonly string[]).includes(k)) out.push(`the upload's metadata has ${k}, which this deploy never sends`);
+  const text = JSON.stringify(meta);
+  if (/deleted_classes|renamed_classes|transferred_classes|deleted_sqlite_classes/.test(text)) out.push("the upload's metadata deletes, renames or transfers a Durable Object class");
+  const bindings = Array.isArray(meta.bindings) ? (meta.bindings as Record<string, unknown>[]) : null;
+  if (!bindings) out.push("the upload's metadata has no bindings list");
+  else {
+    if (bindings.some((b) => b.type !== "plain_text" && b.type !== "durable_object_namespace")) out.push("the upload's metadata has a binding of a kind this deploy never sends");
+    const dos = bindings.filter((b) => b.type === "durable_object_namespace").map((b) => ({ name: b.name, class_name: b.class_name }));
+    if (JSON.stringify(dos) !== JSON.stringify(cfg.durableObjects)) out.push("the upload's Durable Object bindings are not exactly wrangler.toml's");
+    if (bindings.some((b) => b.type === "durable_object_namespace" && Object.keys(b).sort().join(",") !== "class_name,name,type")) out.push("a Durable Object binding names a script or namespace of its own");
+  }
+  if (live.exists) {
+    if ("migrations" in meta) out.push(`the live Worker exists (migration tag ${live.tag ?? "none"}), so the upload sends no migrations; this one does`);
+    if (live.tag !== init.tag) out.push(`the live Worker's migration tag is ${live.tag ?? "none"}, not the store's initial ${init.tag}; refusing to upload over it (changing migrations is a separate owner-approved change)`);
+  } else {
+    const want = { new_tag: init.tag, steps: [{ new_sqlite_classes: init.new_sqlite_classes }] };
+    if (JSON.stringify(meta.migrations) !== JSON.stringify(want)) out.push(`a first upload sends exactly the store's initial migration (${JSON.stringify(want)}), not ${JSON.stringify(meta.migrations ?? null)}`);
+  }
+  return out;
 }
 
 type ScriptRow = { id: string; migration_tag?: string };
@@ -335,14 +373,19 @@ export async function liveWorker(cf: Cf, acct: string, name: string): Promise<Li
   return { exists: true, tag: row.migration_tag || null, version: latest[0].version_id, namespaces };
 }
 
-// The migrations an upload may send (item 7): exactly the committed sequence's next steps after the
-// live script's tag. A live script with no tag while wrangler.toml has migrations, or a tag the file
-// doesn't know, is refused by name: someone else changed the script, and an upload over it could need
-// a migration this deploy never sends.
+// The migrations an upload may send (item 7; review round 2 of pull request 97, item 1): a live script
+// must carry exactly the store's initial tag (a missing or other tag means someone else changed it, or a
+// migration this deploy never sends); and wrangler.toml must hold exactly that one migration.
 export function migrationProblem(cfg: WorkerConfig, live: LiveWorker): string | null {
+  let init: { tag: string };
+  try {
+    init = initialMigration(cfg);
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
+  }
   if (!live.exists) return null;
-  if (cfg.migrations.length && !live.tag) return `the live Worker has no migration tag, but wrangler.toml's sequence is ${cfg.migrations.map((m) => m.tag).join(", ")}; refusing to upload over it`;
-  if (live.tag && !cfg.migrations.some((m) => m.tag === live.tag)) return `the live Worker's migration tag ${live.tag} is not one in wrangler.toml's sequence (${cfg.migrations.map((m) => m.tag).join(", ")}); refusing to upload over it`;
+  if (!live.tag) return `the live Worker has no migration tag, but the store's initial migration is ${init.tag}; refusing to upload over it`;
+  if (live.tag !== init.tag) return `the live Worker's migration tag ${live.tag} is not the store's initial ${init.tag} (wrangler.toml's one migration); refusing to upload over it`;
   return null;
 }
 
@@ -350,8 +393,9 @@ export function migrationProblem(cfg: WorkerConfig, live: LiveWorker): string | 
 // is the one it was (a new one would be an empty store, the owner's data left behind).
 export function afterUploadProblems(cfg: WorkerConfig, before: LiveWorker, after: LiveWorker): string[] {
   const out: string[] = [];
-  const last = cfg.migrations.at(-1)?.tag ?? null;
+  const last = cfg.migrations[0]?.tag ?? null;
   if (after.tag !== last) out.push(`the Worker's migration tag reads ${after.tag ?? "none"} after the upload, not ${last ?? "none"}`);
+  if (before.exists && before.tag !== after.tag) out.push(`the Worker's migration tag moved in the upload (${before.tag ?? "none"} to ${after.tag ?? "none"})`);
   for (const d of cfg.durableObjects) {
     const now = after.namespaces[d.name];
     if (!now) out.push(`the Worker's ${d.name} binding has no Durable Object namespace after the upload`);
@@ -369,8 +413,11 @@ export async function workerDeploy(cf: Cf, acct: string, name: string, bundle: s
   const now = live ?? (await liveWorker(cf, acct, name));
   const bad = migrationProblem(cfg, now);
   if (bad) throw new Error(bad);
+  const meta = workerMetadata(cfg, plain, now);
+  const problems = metadataProblems(meta, cfg, now);
+  if (problems.length) throw new Error(`the Worker's upload is refused before it is sent: ${problems.join("; ")}`);
   const form = new FormData();
-  form.append("metadata", JSON.stringify(workerMetadata(cfg, plain, now.tag)));
+  form.append("metadata", JSON.stringify(meta));
   form.append("index.js", new File([bundle], "index.js", { type: "application/javascript+module" }));
   const answer = await cf.form<{ id?: unknown }>("PUT", `/accounts/${acct}/workers/scripts/${name}`, form);
   await workersDevOff(cf, acct, name);
