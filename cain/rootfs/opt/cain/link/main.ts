@@ -75,7 +75,7 @@ import { appendGate, GATE_LOG, GATE_LOG_MAX } from "../gate/log";
 import { discordError, Link, Protocol, PULL, type Pull, type State } from "./core";
 import { loadDeployKey } from "./deploykey";
 import { keyStatus, makeGit, sshArgs, timeoutBin } from "./github";
-import { facts, headChecks, inMain, land, onlyMainAt, type MergeDeps } from "./merge";
+import { facts, headChecks, inMain, land, landingLog, onlyMainAt, type MergeDeps } from "./merge";
 import { gateHeadRead, gateState, WATCH_DIR } from "./shipgate";
 import { CARDS_DELAY_MS, CARDS_FILE, CardsWriter, readTranscripts, seedReplies, stateFile, TRANSCRIPTS, writeReplayReport } from "./publish";
 import { loadShipKey } from "./shipkey";
@@ -224,7 +224,8 @@ async function githubApi(path: string): Promise<{ status: number; body: any }> {
 }
 const SSH = sshArgs(DEPLOY_KEY, KNOWN_HOSTS);
 const gitRun = makeGit({ repoDir: REPO_DIR, ssh: SSH.join(" "), home: DIR, timeoutBin: timeoutBin() });
-const github: MergeDeps = { api: githubApi, git: gitRun, stopped: () => readStop().stopped };
+// Cain 0.20.1: the main each landing went onto, kept here (root's, 0600 in the 0700 folder) before main is changed.
+const github: MergeDeps = { api: githubApi, git: gitRun, stopped: () => readStop().stopped, landings: landingLog(`${DIR}/landings.jsonl`) };
 const SHIP_REPO = "HyndeSyte/harness";
 const pullOf = (pr: string) => { const m = PULL.exec(pr); return m ? { repo: `${m[1]}/${m[2]}`, pr: Number(m[3]) } : null; };
 

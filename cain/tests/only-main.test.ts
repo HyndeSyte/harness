@@ -7,11 +7,11 @@
 // and nothing else. Real git, in a temp dir.
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { REVIEW_EARLIER, REVIEW_READ } from "../rootfs/opt/cain/link/core";
-import { ACTIONS_APP, land, mergeFileResult, onlyMain, onlyMainAt, PINNED, PINNED_ENV, WALK_MAX, type MergeDeps } from "../rootfs/opt/cain/link/merge";
+import { ACTIONS_APP, land, landingLog, mergeFileResult, NO_LANDING, onlyMain, onlyMainAt, PINNED, PINNED_ENV, WALK_MAX, type MergeDeps } from "../rootfs/opt/cain/link/merge";
 import { NOV11_8AM, MIN, PR, rig, SHA1, SHA2 } from "./link-rig";
 
 const ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t",
@@ -110,6 +110,12 @@ describe("onlyMain: a head that differs from its reviewed head only by merges of
   });
 });
 
+// The link's landing record, in memory (Cain 0.20.1): the main each head landed on.
+function memLandings(seed: Record<string, string> = {}) {
+  const kept = new Map(Object.entries(seed));
+  return { kept, keep: (head: string, before: string) => { kept.set(head, before); }, before: (head: string) => kept.get(head) ?? null };
+}
+
 // The landing, against a real repository standing in for GitHub (its API faked).
 function landRig(g: ReturnType<typeof repo>, head: string, runs?: any[]) {
   const origin = mkdtempSync(join(tmpdir(), "only-main-origin-"));
@@ -131,7 +137,7 @@ function landRig(g: ReturnType<typeof repo>, head: string, runs?: any[]) {
       if (path.startsWith(`/repos/${REPO}/actions/runs?head_sha=${head}`)) return { status: 200, body: { total_count: 0, workflow_runs: [] } };
       return { status: 404, body: null };
     },
-    git: gitIn(link), stopped: () => false, remote: () => origin,
+    git: gitIn(link), stopped: () => false, remote: () => origin, landings: memLandings(),
   };
   return { d, origin, main: () => ok(origin, ["rev-parse", "main"]), L: { repo: REPO, pr: 13, head } };
 }
@@ -690,89 +696,144 @@ describe("round 1, point 8: a walk bound, and only two-parent merges", () => {
   });
 });
 
-// A head already in main (Cain 0.20.1): it landed but never installed, so its Ship card is shown
-// again on the review of its pre-merge head. Once it is in main, any branch it merged is reachable
-// from main through it, so a merge parent counts as main only when it is on main's own first-parent
-// line older than where the head landed; any other keeps its commits among the head's own, and the
-// rule refuses them. The link lands by fast-forward, so after its own landing the main a head
-// merged is not on that line: such a head is refused by name, never "can't be read".
-describe("onlyMain: a head that already landed in main, carded again on its earlier review", () => {
-  const NOT_MAIN = { result: "no", why: "it has a commit since the reviewed head that isn't a merge of main or its version step" };
-  // The link's landing: main fast-forwarded to H. And a landing by a merge commit on main, which
-  // keeps main's own tip on its first-parent line.
+// A head already in main (Cain 0.20.1): it landed but never installed, so its Ship card is shown again on
+// the review of its pre-merge head. History after the landing can't be trusted for it (a fast-forward can
+// put a side branch on main's first-parent line, and hide a real main merge), so it is judged against the
+// main the link recorded at its landing, before main was changed: commits that main had are main, and
+// everything else since the reviewed head goes through the same rules as before it landed.
+describe("onlyMain: a head already in main, judged against the main the link recorded at its landing", () => {
   const ff = (g: { dir: string }, H: string) => { ok(g.dir, ["checkout", "--quiet", "main"]); ok(g.dir, ["merge", "--quiet", "--ff-only", H]); };
-  const viaMerge = (g: { dir: string }, H: string) => { ok(g.dir, ["checkout", "--quiet", "main"]); ok(g.dir, ["merge", "--quiet", "--no-ff", "--no-edit", H]); };
+  // The link's landing: the main it lands on kept first, then main fast-forwarded to the head.
+  const landAs = (g: { dir: string }, H: string, l = memLandings()) => { l.keep(H, ok(g.dir, ["rev-parse", "main"])); ff(g, H); return l; };
+  // A catch-up of the reviewed head: git merge main, the CHANGELOG resolved by the rule, then the version step.
+  const caughtUp = (g: ReturnType<typeof appRepo>) => {
+    g.merge();
+    g.put("cain/CHANGELOG.md", g.caughtUp("0.19.6"));
+    ok(g.dir, ["add", "-A"]); ok(g.dir, ["commit", "--quiet", "--no-edit"]);
+    g.cain("0.19.7", g.caughtUp());
+    return g.commit("Cain 0.19.7: step the version above main's");
+  };
 
-  test("a side branch with an unreviewed change, merged before landing, is refused by name", async () => {
-    // side starts from main (M2) and adds a change no one reviewed; the branch merges side, not main.
+  test("a side branch with an unreviewed change, made to look like main by a fast-forward, is refused", async () => {
     const g = repo();
     ok(g.dir, ["checkout", "--quiet", "-b", "side", g.M2]); g.put("side.txt", "unreviewed\n"); g.commit("side");
     const H = g.merge("side");
     expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "no", why: "it merges in a commit that isn't on main" });
-    ff(g, H);
-    expect(await onlyMain(g.d, g.R, H, "main")).toEqual(NOT_MAIN);
+    const l = landAs(g, H);
+    // main's first-parent line now runs through the side branch; the recorded main didn't have it.
+    expect(await onlyMain(g.d, g.R, H, "main", l)).toEqual({ result: "no", why: "it merges in a commit that isn't on main" });
     g.put("later.txt", "l\n"); g.commit("M3, after it landed");
-    expect(await onlyMain(g.d, g.R, H, "main")).toEqual(NOT_MAIN);
-    // The same side branch merged after a real merge of main, landed through a merge commit on main.
+    expect(await onlyMain(g.d, g.R, H, "main", l)).toEqual({ result: "no", why: "it merges in a commit that isn't on main" });
+    // The side branch fast-forwarded onto main by itself, but not through the link: the head's own landing
+    // recorded the main before it, so the side branch still isn't main for this head.
     const k = repo();
-    k.merge("main");
-    ok(k.dir, ["checkout", "--quiet", "-b", "side", k.M2]); k.put("side.txt", "unreviewed\n"); k.commit("side");
+    ok(k.dir, ["checkout", "--quiet", "-b", "side", k.M2]); k.put("side.txt", "unreviewed\n"); const S = k.commit("side");
     const K = k.merge("side");
-    viaMerge(k, K);
-    expect(await onlyMain(k.d, k.R, K, "main")).toEqual(NOT_MAIN);
+    const kl = memLandings({ [K]: k.M2 });
+    ff(k, S); ff(k, K);
+    expect(await onlyMain(k.d, k.R, K, "main", kl)).toEqual({ result: "no", why: "it merges in a commit that isn't on main" });
+    // A real merge of main, with the side branch merged after it: still refused.
+    const j = repo();
+    j.merge("main");
+    ok(j.dir, ["checkout", "--quiet", "-b", "side", j.M2]); j.put("side.txt", "unreviewed\n"); j.commit("side");
+    const J = j.merge("side");
+    expect(await onlyMain(j.d, j.R, J, "main", landAs(j, J))).toEqual({ result: "no", why: "it merges in a commit that isn't on main" });
   });
 
-  test("a merge of main followed by the version step stands when main's own line has that main", async () => {
+  test("a catch-up merge of main, then the version step, landed by the link's fast-forward, stands", async () => {
     const g = appRepo();
-    g.merge();
-    g.put("cain/CHANGELOG.md", g.caughtUp("0.19.6"));
-    ok(g.dir, ["add", "-A"]); ok(g.dir, ["commit", "--quiet", "--no-edit"]);
-    g.cain("0.19.7", g.caughtUp());
-    const H = g.commit("Cain 0.19.7: step the version above main's");
-    viaMerge(g, H);
-    expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "yes" });
+    const H = caughtUp(g);
+    expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "yes" });      // before it lands
+    const l = landAs(g, H);
+    expect(await onlyMain(g.d, g.R, H, "main", l)).toEqual({ result: "yes" });
     g.put("later.txt", "l\n"); g.commit("M3, after it landed");
-    expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "yes" });
+    expect(await onlyMain(g.d, g.R, H, "main", l)).toEqual({ result: "yes" });
   });
 
-  test("the same head landed by the link's fast-forward is refused by name: main's line no longer shows the main it merged", async () => {
+  test("a head in main with no recorded landing is refused by name, never judged from history", async () => {
     const g = appRepo();
-    g.merge();
-    g.put("cain/CHANGELOG.md", g.caughtUp("0.19.6"));
-    ok(g.dir, ["add", "-A"]); ok(g.dir, ["commit", "--quiet", "--no-edit"]);
-    g.cain("0.19.7", g.caughtUp());
-    const H = g.commit("Cain 0.19.7: step the version above main's");
-    expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "yes" });   // before it lands
+    const H = caughtUp(g);
     ff(g, H);
-    expect(await onlyMain(g.d, g.R, H, "main")).toEqual(NOT_MAIN);
+    const why = "it is already in main, and the link kept no record of the main it landed on (it landed before Cain 0.20.1), so only a fresh review of this head can card it again";
+    expect(NO_LANDING).toBe(why);
+    expect(await onlyMain(g.d, g.R, H, "main", memLandings())).toEqual({ result: "no", why });
+    expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "no", why });
+    expect(await onlyMain(g.d, g.R, H, "main", memLandings({ [g.R]: g.M2 }))).toEqual({ result: "no", why });   // a record of another head
+    expect(await onlyMain(g.d, H, H, "main", memLandings())).toEqual({ result: "yes" });                  // the reviewed head itself
   });
 
-  test("a fast-forward with no merge of main is judged on the whole range: a version step alone, or any other change, is refused", async () => {
+  test("a record that can't be read, or doesn't fit the head, is an error, never a yes", async () => {
     const g = appRepo();
-    g.cain("0.19.7", g.caughtUp());
-    const H = g.commit("Cain 0.19.7: a version step with no merge of main");
-    ok(g.dir, ["checkout", "--quiet", "main"]); ok(g.dir, ["reset", "--quiet", "--hard", H]);
-    expect(await onlyMain(g.d, g.R, H, "main")).toEqual(NOT_MAIN);
-    const k = repo();
-    ok(k.dir, ["checkout", "--quiet", "feature"]); k.put("feature.txt", "f2\n");
-    const K = k.commit("more, no merge");
-    ok(k.dir, ["checkout", "--quiet", "main"]); ok(k.dir, ["reset", "--quiet", "--hard", K]);
-    expect(await onlyMain(k.d, k.R, K, "main")).toEqual(NOT_MAIN);
+    const H = caughtUp(g);
+    ff(g, H);
+    const throws = { keep: () => {}, before: (): string | null => { throw new Error("EIO"); } };
+    expect(await onlyMain(g.d, g.R, H, "main", throws)).toEqual({ result: "error", why: "the link's record of its landings can't be read" });
+    expect(await onlyMain(g.d, g.R, H, "main", { keep: () => {}, before: () => "unreadable" })).toEqual({ result: "error", why: "the link's record of its landings can't be read" });
+    expect(await onlyMain(g.d, g.R, H, "main", memLandings({ [H]: "f".repeat(40) }))).toEqual({ result: "error", why: "the link doesn't have the main this head landed on" });
+    const fits = "the main the link recorded for this head's landing isn't the one it landed on";
+    expect(await onlyMain(g.d, g.R, H, "main", memLandings({ [H]: H }))).toEqual({ result: "error", why: fits });
+    ok(g.dir, ["checkout", "--quiet", "-b", "elsewhere", g.A]); g.put("x.txt", "x\n"); const X = g.commit("not main");
+    expect(await onlyMain(g.d, g.R, H, "main", memLandings({ [H]: X }))).toEqual({ result: "error", why: "the main the link recorded for this head's landing isn't in main's history" });
   });
 
-  test("a merge of main with any other change, landed through a merge commit, is still refused by name", async () => {
-    const g = repo();
-    g.merge("main");
-    g.put("feature.txt", "f2\n");
-    const H = g.commit("more");
-    viaMerge(g, H);
-    expect(await onlyMain(g.d, g.R, H, "main")).toEqual(NOT_MAIN);
-    const h = repo();
-    h.merge("main");
-    h.put("feature.txt", "slipped in\n");
-    ok(h.dir, ["add", "-A"]); ok(h.dir, ["commit", "--quiet", "--amend", "--no-edit"]);
-    const H2 = ok(h.dir, ["rev-parse", "HEAD"]);
-    viaMerge(h, H2);
-    expect(await onlyMain(h.d, h.R, H2, "main")).toEqual({ result: "no", why: "a merge of main in it isn't the merge git makes by itself" });
+  test("a head not yet in main is judged against main as before, and never reads the record", async () => {
+    const g = appRepo();
+    const H = caughtUp(g);
+    const never = { keep: () => {}, before: (): string | null => { throw new Error("read"); } };
+    expect(await onlyMain(g.d, g.R, H, "main", never)).toEqual({ result: "yes" });
+    g.put("feature.txt", "more\n");
+    const H2 = g.commit("more");
+    expect(await onlyMain(g.d, g.R, H2, "main", never)).toEqual({ result: "no", why: "it has a commit since the reviewed head that isn't a merge of main or its version step" });
+  });
+
+  test("the landing keeps the main it lands on, and the card's reading shown again after it stands on that record", async () => {
+    const g = appRepo();
+    const H = caughtUp(g);
+    const l = landRig(g as any, H);
+    expect(await land(l.d, { ...l.L, reviewed: g.R })).toEqual({ ok: true, already: false });
+    expect(l.main()).toBe(H);
+    expect((l.d.landings as ReturnType<typeof memLandings>).kept.get(H)).toBe(g.M2);
+    expect(await onlyMainAt(l.d, l.L.repo, g.R, H)).toEqual({ result: "yes" });
+    expect(await onlyMainAt({ ...l.d, landings: memLandings() }, l.L.repo, g.R, H)).toEqual({ result: "no", why: NO_LANDING });
+  });
+});
+
+describe("landingLog: the link's landing record on disk", () => {
+  test("kept durably as one line a landing, root's only, the newest for a head winning", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "landings-"));
+    const path = join(dir, "landings.jsonl");
+    const synced: string[] = [];
+    const log = landingLog(path, (d) => synced.push(d));
+    const [a, b, c] = ["a", "b", "c"].map((x) => x.repeat(40));
+    expect(log.before(a)).toBeNull();
+    log.keep(a, b);
+    expect(synced).toEqual([dir]);                       // the folder synced when the file is new
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    log.keep(c, b);
+    log.keep(a.toUpperCase(), c);
+    expect(log.before(a)).toBe(c);
+    expect(log.before(c)).toBe(b);
+    expect(log.before(b)).toBeNull();
+    expect(readFileSync(path, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).head)).toEqual([a, c, a]);
+    expect(() => log.keep("main", b)).toThrow();
+  });
+
+  test("a write cut off at the end is left out and cut away at the next keep; any other bad line makes it unreadable", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "landings-"));
+    const path = join(dir, "landings.jsonl");
+    const [a, b, c] = ["a", "b", "c"].map((x) => x.repeat(40));
+    writeFileSync(path, `${JSON.stringify({ head: a, before: b })}\n{"head": "${c}", "bef`);
+    const log = landingLog(path, () => {});
+    expect(log.before(a)).toBe(b);
+    expect(log.before(c)).toBeNull();
+    log.keep(c, a);
+    expect(log.before(c)).toBe(a);
+    expect(log.before(a)).toBe(b);
+    writeFileSync(path, `${JSON.stringify({ head: a, before: b })}\nnot json\n`);
+    expect(log.before(a)).toBe("unreadable");
+    writeFileSync(path, `${JSON.stringify({ head: a, before: "main" })}\n`);
+    expect(log.before(a)).toBe("unreadable");
+    rmSync(path); mkdirSync(path);
+    expect(log.before(a)).toBe("unreadable");
   });
 });
