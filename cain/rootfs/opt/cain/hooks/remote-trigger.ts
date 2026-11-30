@@ -31,6 +31,8 @@
 //     what his tap landed, so it carries its label and isn't held. Round 2: the guard's log is root's
 //     (0640), so the hold goes to the link (POST /guard-hold, Cain's key), which decides again and
 //     appends it; if the link can't be reached the run is still refused, saying the hold wasn't logged.
+//     Cain 0.20.0 round 2: a core, commitment or necessary-fix Build that starts is sent to the same route
+//     too, for the link to record beside the cap (never capped); its answer never holds the run.
 //     Paths are constants (../capfiles.ts), and the hook refuses every run while the test-mode
 //     variable (CAIN_TEST_MODE) is set: the production run script never sets it.
 // A refusal goes back to Cain as the reason; anything else is left to the usual
@@ -40,7 +42,7 @@ import { readFileSync } from "node:fs";
 import { parseHolds } from "../link/core.ts";
 import { findToken, publicKey, pullOf, readToken, signedAt } from "../ship-token.ts";
 import { readStop, type StopState, stoppedWhy } from "../stop.ts";
-import { CAIN_KEY_FILE, decide as guardDecide, labelOf, LINK_URL, paths, postHold, readings, type Label, type Verdict } from "../guard.ts";
+import { CAIN_KEY_FILE, decide as guardDecide, labelOf, LINK_DECIDES_BUILDS, LINK_URL, paths, postHold, readings, type Label, type Verdict } from "../guard.ts";
 import { TEST_MODE_VAR, testMode } from "../capfiles.ts";
 
 export const BUILD = "trig_015FTxexzFDZyjYjzw39bPv8";
@@ -54,7 +56,9 @@ const PR_LINK = /github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+/i;
 
 // What a Ship run is checked against: the link's public Ship key (null: none), the Stop
 // state, and the time now.
-export interface Env { pub?: string | null; stop?: StopState; now?: number; guard?: (label: Label, what: string) => Verdict }
+// urgent (round 2 of 0.20.0): told of a core, commitment or necessary-fix Build that passes every check.
+export interface Env { pub?: string | null; stop?: StopState; now?: number; guard?: (label: Label, what: string) => Verdict;
+  urgent?: (label: Label, what: string) => void }
 
 // A run's label: its body's "label", or a "Label: <label>" line of its text; both must agree; none is "other".
 export function runLabel(body: any, text: string): { label: Label } | { why: string } {
@@ -138,6 +142,7 @@ export function decide(call: any, holdsText: string | null, env: Env = {}): stri
         : g.logged === false
         ? "The hold could not be logged (the link didn't take it), so it isn't on the guard's log: try again in a minute, and log a Build item if it repeats."
         : "It's on the guard's log: list it on the open list as held."}`;
+    if (lab.label !== "other") env.urgent?.(lab.label, title);
     return "";
   }
   // Ship: his signed tap, for the pull request and head this job names.
@@ -178,16 +183,31 @@ function read(path: string): string | null {
 // passes: decide() is synchronous, so the first finds whether the guard refuses, the link is asked, and
 // the second gives the reason with whether it was logged.
 export async function decideWithGuard(call: any, holdsText: string | null, env: Env,
-    reading: (label: Label, what: string) => Verdict, post: (label: Label, what: string) => Promise<{ logged: boolean; passes?: boolean }>): Promise<string> {
+    reading: (label: Label, what: string) => Verdict, post: (label: Label, what: string) => Promise<{ logged: boolean; passes?: boolean; why?: string }>): Promise<string> {
   let held: { label: Label; what: string; v: Extract<Verdict, { ok: false }> } | null = null;
-  const first = decide(call, holdsText, { ...env, guard: (label, what) => {
-    const v = reading(label, what);
+  let urgent: { label: Label; what: string } | null = null;
+  const first = decide(call, holdsText, { ...env, urgent: (label, what) => { urgent = { label, what }; }, guard: (label, what) => {
+    // Cain 0.20.0 (guard.ts LINK_DECIDES_BUILDS): an "other" run always goes to the link, which decides it
+    // from its own reading; the hook's reading only words a refusal when the link can't be asked.
+    const v: Verdict = LINK_DECIDES_BUILDS && label === "other" ? { ok: false, floor: "link", why: "the link decides ordinary work" } : reading(label, what);
     if (!v.ok) held = { label, what, v };
     return v;
   } });
-  if (!held) return first;
+  if (!held) {
+    // Round 2: an urgent Build that starts is recorded by the link beside the cap (never capped), so
+    // relabelling shows in review.sh guard's line. Its answer never changes the decision.
+    const u = urgent as { label: Label; what: string } | null;
+    if (first === "" && u) { try { await post(u.label, u.what); } catch { /* the run starts either way */ } }
+    return first;
+  }
   const h = held as { label: Label; what: string; v: Extract<Verdict, { ok: false }> };
   const sent = await post(h.label, h.what);
+  if (LINK_DECIDES_BUILDS && h.label === "other") {
+    if (sent.passes) return decide(call, holdsText, { ...env, guard: () => ({ ok: true }) });
+    const own = reading(h.label, h.what);
+    const why = sent.logged && sent.why ? sent.why : !own.ok ? own.why : "the link couldn't be asked, and ordinary work runs only on its say";
+    return decide(call, holdsText, { ...env, guard: () => ({ ok: false, floor: own.ok ? "link" : own.floor, why, logged: sent.logged }) });
+  }
   return decide(call, holdsText, { ...env, guard: () => ({ ...h.v, logged: sent.logged, ...(sent.passes ? { linkPasses: true } : {}) }) });
 }
 
@@ -263,7 +283,7 @@ if (import.meta.main) {
     const now = Date.now();
     const reading = (label: Label, what: string): Verdict => label !== "other" ? { ok: true }
       : guardDecide(label, readings({ settingsFile: p.settings, spendFile: p.spend, tz: p.tz, now: new Date(now) }), new Date(now));
-    try { reason = await decideAll(JSON.parse(await Bun.stdin.text()), read(HOLDS), { pub: read(SHIP_PUB), stop: readStop(), now }, reading, (l, w) => postHold(l, w),
+    try { reason = await decideAll(JSON.parse(await Bun.stdin.text()), read(HOLDS), { pub: read(SHIP_PUB), stop: readStop(), now }, reading, (l, w) => postHold(l, w, { kind: "build" }),
       (tok) => postShipPass(tok), (tok, why) => postShipPassCancel(tok, why)); }
     catch { reason = "couldn't read the RemoteTrigger call, so it's refused"; }
   }

@@ -95,7 +95,7 @@ import { claimFor, type Claim, SHIP_REPOS } from "../ship-token";
 import { ROTATION_ID } from "./rotation";
 import { type DrillMode, type DrillPage, isDrillMode, VERSION as DRILL_VERSION } from "./drill";
 import type { StopState } from "../stop";
-import { judgeChecks, WINDOWS_CHECK, type Facts, type HeadChecks, type Landed } from "./merge";
+import { judgeChecks, WINDOWS_CHECK, type Facts, type HeadChecks, type Landed, type OnlyMain } from "./merge";
 
 export const STOP = "k:stop";
 export const RESUME = "k:resume";
@@ -362,7 +362,7 @@ export interface Shown {
   item?: string; question?: string;  // what the card is about: a PENDING id (or "none") and a question id
   posted?: number;
   expires?: number | null;           // when its buttons stop mattering; null: no time of its own
-  ship?: { pr: string; head: string };
+  ship?: { pr: string; head: string; reviewed?: string };   // reviewed (0.19.6): the earlier head its review was of, when this one only adds main
   own?: string;                      // a Ship card the link built: Cain's own line on it, the rest being the link's (0.11.0)
   buttons?: boolean;                 // it has buttons on Discord, as far as the link knows
   outcome?: "answered" | "expired" | "replaced";
@@ -740,7 +740,9 @@ export interface Deps {
   armDrill?: (mode: DrillMode, version: string) => { ok: boolean; why: string };   // (Keeper 0.1.14) bound to the version the card names
   clearDrill?: () => boolean;                                      // (Keeper 0.1.15) his Clear tap: the refused drill intent removed
   // His Ship tap, landed in main with the deploy key (merge.ts); absent: no key, nothing lands.
-  land?: (l: { pr: string; head: string; stopped: () => boolean }) => Promise<Landed>;
+  land?: (l: { pr: string; head: string; reviewed?: string; stopped: () => boolean }) => Promise<Landed>;
+  // 0.19.6: whether head only adds main to the earlier head its review was of (merge.ts onlyMain); null: can't be read.
+  onlyMain?: (pr: string, reviewed: string, head: string) => Promise<OnlyMain | null>;
   landed?: (ship: { pr: string; head: string }) => Promise<boolean | null>;   // that head in main now; null: can't tell
   facts?: (pr: string, head?: string) => Promise<Facts | null>;    // what GitHub says the pull request changes (its Apps' versions read at head)
   checkRuns?: (pr: string, head: string) => Promise<HeadChecks | "missing" | null>;
@@ -749,6 +751,7 @@ export interface Deps {
   // the head, or the gate's state unknown, named. Absent (the tests' rig): the facts' head is used, as before.
   gateHead?: (pr: string, ms: number) => Promise<string | { unknown: string }>;
   factsMs?: number;                                                // how long a Ship card waits for them (tests)
+  onlyMainMs?: number;                                             // how long it waits for onlyMain (tests)
   reviewed?: () => Reviewed[] | null;                              // the review service's lines (../reviewed.ts); null: can't be read
   // The review-round cap (0.16.0, cap.ts): where a pull request stands at it, the probe's record of the
   // rollback (its text; null: none), his tap on a decision card kept, the cap and the rounds now.
@@ -768,6 +771,12 @@ export interface Deps {
   // from its own readings and logs a refusal), and one line onto the guard's log (the open list's holds).
   capOff?: () => string | null;
   guardHold?: (label: Label, what: string) => Verdict;
+  // 0.20.0: one "other" Build start taken from root's ordinary-work cap (../other-cap.ts takeStart), or why not.
+  otherStart?: (what: string) => { ok: true } | { ok: false; why: string };
+  // Round 2: a core, commitment or necessary-fix Build start recorded beside the cap (never capped;
+  // ../other-cap.ts recordUrgent), and both counts for review.sh guard (../other-cap.ts capCounts).
+  urgentStart?: (label: Label, what: string) => { ok: boolean; why?: string };
+  startCounts?: () => { other: number; urgent: number; urgentFull: boolean } | string;
   holdLog?: (line: string) => boolean | void;                       // true: the log was rotated at its size cap (round 3)
   // Round 3: whether the guard's log already has a hold line (tag, what); the App's alarms (kind and
   // cause; a group cleared); and the cap's own work at each sweep (the self-check again, the decisions
@@ -862,6 +871,17 @@ export function githubLine(f: Facts, checks: string): string {
 // Under the review service's line on a Ship card: what the reviewers read. The service sends
 // them Cain's written summary of the change, never the code, so the card says so.
 export const REVIEW_READ = "The reviewers read Cain's summary of the change, not the code.";
+// Under it, when the review was of an earlier head and this one only adds main to it (0.19.6, merge.ts onlyMain).
+export const REVIEW_EARLIER = "The review was of an earlier head of this change, and this head only adds main to it.";
+const ONLY_MAIN_MS = 60_000;              // how long a Ship card waits for git's reading of a head that only adds main
+// The head of a pull request's newest review (by finished_at) that names it and a head; null when
+// there is none, or two finished at that same time name different heads.
+export function newestReviewedHead(list: Reviewed[], pr: string): string | null {
+  const mine = list.filter((x) => x.line && x.head && x.pr !== null && x.pr.toLowerCase() === pr.toLowerCase());
+  const at = Math.max(...mine.map((x) => Date.parse(x.finished_at)).filter(Number.isFinite));
+  const heads = new Set(mine.filter((x) => Date.parse(x.finished_at) === at).map((x) => x.head));
+  return heads.size === 1 ? [...heads][0] : null;
+}
 
 // A Ship card's words: the question, Cain's line, then the link's lines. His line gives way,
 // so the link's are never cut off.
@@ -2315,25 +2335,43 @@ export class Link {
   private holdCalls = new Map<string, number[]>();
   private holdSeen = new Map<string, number>();
   private holdAlarmAt: number | null = null;
-  guardHoldFor(b: { label?: unknown; what?: unknown }, caller = "cain"): { status: "held"; why: string; repeat?: true } | { status: "passes" } {
+  // 0.20.0: a Build hold (kind "build") that the guard passes is a start, so it passes only when root's
+  // ordinary-work cap has room, and takes one start from it; a full cap is a refusal like any other.
+  // The plan figure the guard reads is advisory (Cain could write it): it can hold, the cap limits.
+  guardHoldFor(b: { label?: unknown; what?: unknown; kind?: unknown }, caller = "cain"): { status: "held"; why: string; repeat?: true } | { status: "passes" } {
     const off = this.capOff();
     if (off) throw new Refusal(`the usage guard's files aren't right (${off}), so the hold can't be logged`);
     const now = this.d.now();
-    const calls = (this.holdCalls.get(caller) ?? []).filter((t) => now - t < 60_000);
+    // Round 2: an urgent Build's record has its own budget, so recording urgent starts never uses up the
+    // holds an ordinary run needs (and the other way round).
+    const bucket = b.kind === "build" && b.label !== undefined && String(b.label) !== "other" ? `${caller}:urgent` : caller;
+    const calls = (this.holdCalls.get(bucket) ?? []).filter((t) => now - t < 60_000);
     if (calls.length >= HOLDS_PER_MINUTE) {
       this.holdsCapHit(`more than ${HOLDS_PER_MINUTE} holds in a minute from ${caller}`);
       throw new Refusal(`more than ${HOLDS_PER_MINUTE} holds in a minute: this one isn't logged. Try again in a minute`);
     }
     calls.push(now);
-    this.holdCalls.set(caller, calls);
+    this.holdCalls.set(bucket, calls);
     const label = labelOf(b.label === undefined ? undefined : String(b.label));
     if (!label) throw new Refusal("a hold names its label: core, commitment, necessary-fix or other");
     const raw = String(b.what ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 160);
     if (!raw) throw new Refusal("a hold says what was refused");
     if (!this.d.guardHold) throw new Refusal("the link has no usage guard to log with");
     const what = this.cardGate("hold", "hold's description", raw) ?? `a build labelled ${label}`;
-    const v = this.d.guardHold(label, what);
-    if (v.ok) return { status: "passes" };
+    const first = this.d.guardHold(label, what);
+    let capWhy: string | null = null;
+    if (first.ok && label === "other" && b.kind === "build") {
+      const c: { ok: true } | { ok: false; why: string } = this.d.otherStart ? this.d.otherStart(what) : { ok: false, why: "the link has no ordinary-work cap to count with" };
+      if (!c.ok) capWhy = c.why;
+    }
+    // Round 2: an urgent Build the hook let through is recorded, so relabelling shows; never held for it.
+    if (first.ok && label !== "other" && b.kind === "build") {
+      let u: { ok: boolean; why?: string } = { ok: false, why: "the link has nowhere to record it" };
+      try { if (this.d.urgentStart) u = this.d.urgentStart(label, what); } catch (e) { u = { ok: false, why: String(e).slice(0, 80) }; }
+      if (!u.ok) this.log(`couldn't record a ${label} Build start: ${String(u.why ?? "").slice(0, 80)}`);
+    }
+    if (first.ok && capWhy === null) return { status: "passes" };
+    const v: Extract<Verdict, { ok: false }> = first.ok ? { ok: false, floor: "cap", why: capWhy! } : first;
     for (const [k, t] of this.holdSeen) if (now - t >= HOLD_DEDUPE_MS) this.holdSeen.delete(k);
     const key = `${label}\t${what}`;
     if (this.holdSeen.has(key)) return { status: "held", why: v.why, repeat: true };
@@ -2344,6 +2382,12 @@ export class Link {
     this.holdSeen.set(key, now);
     if (rotated === true) this.holdsCapHit("the guard's log reached its size cap, so the App rotated it, keeping one previous file");
     return { status: "held", why: v.why };
+  }
+  // Round 2: the starts in the last 24 hours, for review.sh guard (run as Cain, who can't read root's file).
+  guardCounts(): { status: "ok"; other: number; urgent: number; urgent_full: boolean } | { status: "unknown"; why: string } {
+    let c: ReturnType<NonNullable<Deps["startCounts"]>> = "the link has no cap to read";
+    try { if (this.d.startCounts) c = this.d.startCounts(); } catch (e) { c = `the cap's file couldn't be read (${String(e).slice(0, 60)})`; }
+    return typeof c === "string" ? { status: "unknown", why: c.slice(0, 200) } : { status: "ok", other: c.other, urgent: c.urgent, urgent_full: c.urgentFull };
   }
   // One alarm when a cap of the hold route is hit; cleared at a sweep once an hour passed without one.
   private holdsCapHit(cause: string): void {
@@ -2458,7 +2502,7 @@ export class Link {
     const w = this.cainWords("ship", "Ship card", said, { rules: CARD_RULES, buttons: ["Ship", "Not now"], known: this.liveLabels() },
       { shipWords: true });
     // Without GitHub to read (only the tests' rig has none), the card is his words alone.
-    const built = this.d.facts ? await this.shipText(pr, head, review, w.text) : { text: w.text, own: undefined };
+    const built: { text: string; own?: string; reviewed?: string } = this.d.facts ? await this.shipText(pr, head, review, w.text) : { text: w.text, own: undefined };
     const text = built.text;
     const nonce = stableNonce("ship", pr, head, text, meta.replyTo ?? "");
     const options = ["Ship", "Not now"];
@@ -2467,7 +2511,7 @@ export class Link {
     const now = this.d.now();
     const s = this.d.load();
     this.remember(s, msg, { kind: "ship", item: meta.item, question: `ship:${m[3]}`, posted: now, expires: this.askExpiry(now),
-      ship: { pr, head }, ...(built.own !== undefined ? { own: built.own } : {}), buttons: true, labels: [...options],
+      ship: { pr, head, ...(built.reviewed ? { reviewed: built.reviewed } : {}) }, ...(built.own !== undefined ? { own: built.own } : {}), buttons: true, labels: [...options],
       q: { q: excerpt(text), options, used: false } });
     const replaced = this.markReplaced(s, String(msg.id));
     this.d.save(s);
@@ -2490,18 +2534,35 @@ export class Link {
   // this head is in main already: the landing asks nothing of its checks, so neither does the
   // card. Anything else going wrong while the new lines are built gives the card as it was
   // before: "Ship it?", his line and the line from GitHub as it was. Never no card.
-  private async shipText(pr: string, head: string, review: string | null, words: string, risk = false): Promise<{ text: string; own: string }> {
+  private async shipText(pr: string, head: string, review: string | null, words: string, risk = false): Promise<{ text: string; own: string; reviewed?: string }> {
     const own = words.trim();
     if (!own) throw new Refusal("a Ship card needs a line saying what he'll notice");
     let rev: Reviewed | null = null;
+    let earlier: string | undefined;
     if (review !== null) {
       const list = this.published();
       if (!list) throw new Refusal("reviews can't be read right now: try again in a minute, or leave --review out");
       rev = list.find((x) => x.id === review && x.line) ?? null;
       if (!rev) throw new Refusal(`review ${review} isn't finished, or has no answers: show the card once it's done, or leave --review out`);
       if (!rev.head) throw new Refusal(`review ${review} wasn't submitted for this pull request's head: submit it with pr and head`);
-      if (rev.head !== head || (rev.pr !== null && rev.pr.toLowerCase() !== pr.toLowerCase()))
+      if (rev.pr !== null && rev.pr.toLowerCase() !== pr.toLowerCase())
         throw new Refusal(`review ${review} was of another head or pull request: get a review of this head as it is now`);
+      // 0.19.6: a review of an earlier head of this same pull request stands for this head only when this head adds
+      // nothing but merges of main to it (merge.ts onlyMain): read with git, the landing reads it again.
+      if (rev.head !== head) {
+        if (rev.pr === null || !this.d.onlyMain)
+          throw new Refusal(`review ${review} was of another head or pull request: get a review of this head as it is now`);
+        // Round 1: only the pull request's newest reviewed head, as the review service recorded it against
+        // that sha, may stand for a later one (never a head that was itself let through this way).
+        if (newestReviewedHead(list, pr) !== rev.head)
+          throw new Refusal(`review ${review} isn't of this pull request's newest reviewed head: show the card on its newest review, or get a review of this head`);
+        const only = await within(this.d.onlyMain(pr, rev.head, head).catch(() => null), this.d.onlyMainMs ?? ONLY_MAIN_MS);
+        if (only?.result === "no")
+          throw new Refusal(`review ${review} was of an earlier head, and this head doesn't only add main to it (${only.why}): get a review of this head as it is now`);
+        if (only?.result !== "yes")
+          throw new Refusal(`review ${review} was of an earlier head, and whether this head only adds main to it can't be read right now: try again in a minute`);
+        earlier = rev.head;
+      }
     }
     // A ship_gate watch of this pull request accepted another head (twentieth round: a watch binds to
     // the exact sha its pusher named, and its acceptance is kept by sha): a card for any other head is
@@ -2571,13 +2632,13 @@ export class Link {
       const said = merged ? (inMain ? IN_MAIN : MERGED_UNREAD)
         : !checks ? CHECKS_UNREAD : checks.some((c) => c.state === "running") ? CHECKS_RUNNING : CHECKS_PASSED;
       const github = this.ownWords("ship facts", "link", f ? githubLine(f, said) : factsLine(null));
-      return { text: shipCard(shipQuestion(f), own, [github, rev ? `${rev.line} ${REVIEW_READ}` : NO_REVIEW]), own };
+      return { text: shipCard(shipQuestion(f), own, [github, rev ? `${rev.line} ${REVIEW_READ}` : NO_REVIEW, ...(earlier ? [REVIEW_EARLIER] : [])]), own, ...(earlier ? { reviewed: earlier } : {}) };
     } catch (e) {
       if (e instanceof Refusal) throw e;
       this.log(`couldn't build a Ship card's new lines, so it goes as it was: ${reason(e)}`);
       let line: string;
       try { line = factsLine(f); } catch { line = factsLine(null); }
-      return { text: shipCard("Ship it?", own, [this.ownWords("ship facts", "link", line)]), own };
+      return { text: shipCard("Ship it?", own, [this.ownWords("ship facts", "link", line)]), own, ...(earlier ? { reviewed: earlier } : {}) };
     }
   }
 
@@ -3550,7 +3611,7 @@ export class Link {
       let r: Landed;
       if (this.voided(tapped)) r = STOPPED_FIRST;
       else {
-        try { r = await this.d.land!({ pr: m.ship.pr, head: m.ship.head, stopped: () => this.voided(tapped) }); }
+        try { r = await this.d.land!({ pr: m.ship.pr, head: m.ship.head, ...(m.ship.reviewed ? { reviewed: m.ship.reviewed } : {}), stopped: () => this.voided(tapped) }); }
         catch (e) { r = { ok: false, why: `the link hit an error (${String(e).slice(0, 80)})`, again: true }; }
       }
       await this.settleLanding(msgId, r);
