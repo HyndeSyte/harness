@@ -17,14 +17,11 @@ name: surface
 #   the pinned Bun with nothing installed and the empty pinned config: it builds the web app and bundles
 #   the Worker itself from its own checkout, needs its web digest to equal both runners', and then the
 #   setup, the live self-test on a first deploy, the preflight probes, the canary, and the real uploads
-#   with their live probes and rollback.
-# - surface-cleanup (always) downloads nothing and takes everything from the deploy job's outputs.
+#   with their live probes; a failure after the uploads stops the run by name (nothing rolled back, closed
+#   or restored by the run: the README's Deploy says why the records stay safe).
+# - surface-cleanup (always) downloads nothing; it finds what the run made by reading Cloudflare back for
+#   the run's own names and run id, and takes the inventory and the token id from the deploy job's outputs.
 # - surface-attach (by hand, one run that waits for the Pi's prove) attaches the exporter's service token.
-# The deploy and the attach keep their record outside the runner too (review round 3 of pull request 97,
-# item 7): each created id and each prior Access value (no secrets, emails as digests) is written to a
-# check run named surface-record on the run's commit before the run's next Cloudflare write, so a runner
-# that dies outright still leaves it; the job's outputs and its artifact do not survive that. Those two
-# jobs alone hold checks: write, for that.
 # Every bun here runs with --no-macros, and every bundle is built with macros off (review round 2 of pull
 # request 97, item 7); the web build must also equal the reviewed digest committed in
 # surface/app/web.pin.json (the build jobs and the deploy refuse any other bytes), and the talk link is
@@ -246,28 +243,22 @@ jobs:
   # code only under the pinned Bun, nothing installed, the empty pinned config. It builds the web app and
   # bundles the Worker from its own checkout (the web digest must equal both runners'), takes the
   # inventory before the setup's first write, runs the live self-test on a first deploy, the preflight
-  # probes, the canary, and the real uploads with their live probes, rolled back through the API if any
-  # fails; one narrow token, revoked in a finally.
+  # probes, the canary, and the real uploads with their live probes; any failure after them stops the run
+  # by name, naming the live and the previous good ids for a one-tap rollback in Cloudflare's dashboard;
+  # one narrow token, revoked in a finally.
   surface-deploy:
     needs: [surface-web, surface-web-check, surface-web-match]
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.SURFACE_HOSTNAME != '' && !inputs.exporter_client_id
     runs-on: ubuntu-latest
     environment: surface-cloudflare
-    # checks: write only to keep the run's record outside the runner (a check run named surface-record on
-    # this commit: surface/deploy/record.ts, review round 3 of pull request 97, item 7).
     permissions:
       contents: read
-      checks: write
     outputs:
       account_id: ${{ steps.deploy.outputs.account_id }}
       inventory: ${{ steps.deploy.outputs.inventory }}
       token_id: ${{ steps.deploy.outputs.token_id }}
-      deployment_canary: ${{ steps.deploy.outputs.deployment_canary }}
       deployment_real: ${{ steps.deploy.outputs.deployment_real }}
       canary_worker: ${{ steps.deploy.outputs.canary_worker }}
-      created: ${{ steps.deploy.outputs.created }}
-      changed: ${{ steps.deploy.outputs.changed }}
-      closed: ${{ steps.deploy.outputs.closed }}
       kept_pages: ${{ steps.deploy.outputs.kept_pages }}
       kept_worker: ${{ steps.deploy.outputs.kept_worker }}
     steps:
@@ -292,20 +283,7 @@ jobs:
           SURFACE_PI_BOX: ${{ github.event_name == 'workflow_dispatch' && inputs.pi_box }}
           SURFACE_PI_BOX_KEY: ${{ vars.SURFACE_PI_BOX_KEY }}
           SURFACE_PI_BOX_OUT: ${{ runner.temp }}/surface-pi-box.json
-          # The run's record of what it made and changed, each exact id written as soon as it exists
-          # (review round 2 of pull request 97, item 4); kept as a run artifact whatever happens.
-          SURFACE_RECORD_FILE: ${{ runner.temp }}/surface-record.json
-          # The run's record outside the runner, written through GitHub's API after each write (item 7).
-          GITHUB_TOKEN: ${{ github.token }}
         run: bun --no-install --no-macros --config=surface/deploy/pinned.bunfig.toml surface/deploy/deploy.ts deploy
-      - name: Keep the run's record of what it made
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: surface-record
-          path: ${{ runner.temp }}/surface-record.json
-          if-no-files-found: ignore
-          retention-days: 30
       - name: Keep the Pi's sealed box
         if: github.event_name == 'workflow_dispatch' && inputs.pi_box
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -315,14 +293,15 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # The cleanup (fix 2, fix 6; review round 1 of pull request 97, items 1d, 7 and 8; review round 2,
-  # items 4 and 5), always once the deploy job ran: it downloads nothing and takes the deploy job's
-  # outputs only. The run's token revoked by the id the deploy job gave, and any token of the run's name
-  # still live; the run's canary script, and every other object the run recorded and didn't mean to last,
-  # removed by its exact id; anything else matching a pattern named as residue and left alone; each object
-  # the run changed named; the account listed again and compared with the deploy job's inventory, every
-  # Pages deployment and alias probed for Access's challenge; Access, the CNAME and the Worker read back
-  # again. Then, after a deploy that passed, the smoke test.
+  # The cleanup (fix 2, fix 6; review round 1 of pull request 97, items 1d, 7 and 8; review round 1 of
+  # pull request 98, item 2), always once the deploy job ran: it downloads nothing. The run's token revoked
+  # by the id the deploy job gave, and any deploy token of this run still live; every object this run made
+  # and didn't mean to last found by reading Cloudflare back for the run's own name prefix and run id, and
+  # deleted (never the production script, the production Pages project, the custom-host or pages.dev
+  # Access applications, or a deployment on the production branch); the account listed again and
+  # compared with the deploy job's inventory, every Pages deployment and alias probed for Access's
+  # challenge; Access, the CNAME and the Worker read back again. Then, after a deploy that passed, the
+  # smoke test.
   surface-cleanup:
     needs: [surface-deploy]
     if: always() && needs.surface-deploy.result != 'skipped'
@@ -343,15 +322,11 @@ jobs:
         with:
           bun-version: "1.4.4"
           no-cache: true
-      - name: Revoke the run's tokens, remove what wasn't meant to last, compare the account with the inventory
+      - name: Revoke the run's token, delete what the run made and didn't mean to last, compare the account with the inventory
         env:
           SURFACE_TOKEN_ID: ${{ needs.surface-deploy.outputs.token_id }}
           SURFACE_INVENTORY: ${{ needs.surface-deploy.outputs.inventory }}
           SURFACE_DEPLOYMENT_REAL: ${{ needs.surface-deploy.outputs.deployment_real }}
-          SURFACE_CANARY_WORKER: ${{ needs.surface-deploy.outputs.canary_worker }}
-          SURFACE_CREATED: ${{ needs.surface-deploy.outputs.created }}
-          SURFACE_CHANGED: ${{ needs.surface-deploy.outputs.changed }}
-          SURFACE_CLOSED: ${{ needs.surface-deploy.outputs.closed }}
           DEPLOY_RESULT: ${{ needs.surface-deploy.result }}
         run: bun --no-install --no-macros --config=surface/deploy/pinned.bunfig.toml surface/deploy/deploy.ts cleanup
       - name: The deploy passed
@@ -363,13 +338,14 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: bun --no-install --no-macros --config=surface/deploy/pinned.bunfig.toml surface/deploy/smoke.ts
 
-  # The attach run (fix 5; review round 1 of pull request 97, item 3), by hand, once the Pi's publisher
-  # step printed its ids: the setup token, nothing installed, one run that waits up to 30 minutes for
-  # pi.ts prove on the Pi. A random nonce kept in this run, its hash the Worker's challenge; the Pi's
-  # prove, through Access as the candidate's service token, records a single-use receipt; this run
-  # consumes it for its own nonce through Access as a throwaway service token of its own, and only then
-  # sets the Worker's publisher secrets (the publisher value sealed to the Pi's box key). Whatever
-  # happens: the attach secrets and the run's own token removed, the Pi's token revoked, and the full
+  # The attach run (fix 5; review round 1 of pull request 97, item 3; review round 1 of pull request 98,
+  # item 3), by hand, once the Pi's publisher step printed its ids: the setup token, nothing installed, one
+  # run that waits up to 30 minutes for pi.ts prove on the Pi. A random nonce kept in this run, its hash the
+  # Worker's challenge; the Pi's prove, through the attach application as the candidate's service token,
+  # records a single-use receipt; this run consumes it for its own nonce as a throwaway service token of
+  # its own, takes its own policy and token off at once, and only then points the exporter's policy at the
+  # candidate and sets the Worker's publisher secrets (the publisher value sealed to the Pi's box key).
+  # Whatever happens: the run's own policy and token removed, the Pi's token revoked; on success the full
   # Access and workers.dev probe set run.
   surface-attach:
     needs: [surface-bun, surface-app, surface-workerd]
@@ -377,10 +353,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: surface-cloudflare
-    # checks: write only for the run's record outside the runner (surface/deploy/record.ts).
     permissions:
       contents: read
-      checks: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -399,7 +373,6 @@ jobs:
           SURFACE_PI_BOX_KEY: ${{ vars.SURFACE_PI_BOX_KEY }}
           SURFACE_EXPORTER_CLIENT_ID: ${{ inputs.exporter_client_id }}
           SURFACE_PI_TOKEN_ID: ${{ inputs.pi_token_id }}
-          GITHUB_TOKEN: ${{ github.token }}
         run: bun --no-install --no-macros --config=surface/deploy/pinned.bunfig.toml surface/deploy/setup.ts attach "$RUNNER_TEMP/surface-publisher-box.json"
       - name: Keep the sealed publisher box
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -84,6 +84,8 @@ export const currentVersion = (s: Script) => s.deployments[0]?.version_id;
 export const ROLLBACK_ACROSS_MIGRATION = 10220;
 // Pages refusing to delete the latest deployment on the production branch (the fake's own code).
 export const LATEST_ON_BRANCH = 8000099;
+// A forced delete sent for a production-branch deployment (the fake's own code: the surface sends none).
+export const FORCED_PRODUCTION_DELETE = 8000098;
 
 export function fakeCloudflare(opts: FakeOptions = {}) {
   const now = opts.now ?? (() => Date.now());
@@ -110,6 +112,7 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
     // deploy's rule).
     destroyed: [] as string[],
     deployments: [] as Row[],
+    forcedProductionDeletes: [] as string[],
     // Pages' asset store: hash to its base64 and content type; the upload tokens it gave.
     assets: new Map<string, { value: string; contentType: string }>(),
     uploadJwts: new Set<string>(),
@@ -291,6 +294,12 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
           // code; the live self-test checks the refusal on a throwaway.
           const branchOf = (x: Row) => (x.deployment_trigger as { metadata?: { branch?: string } } | undefined)?.metadata?.branch;
           const latest = [...mine()].reverse().find((x) => branchOf(x) === branchOf(d));
+          // Review round 1 of pull request 98, item 5: the surface never sends a forced delete on the
+          // production branch. The fake keeps each one it is sent, refused, so a test shows none was.
+          if (u.searchParams.get("force") === "true" && branchOf(d) === String(p.production_branch)) {
+            state.forcedProductionDeletes.push(d.id);
+            return nope(400, FORCED_PRODUCTION_DELETE);
+          }
           if (branchOf(d) === String(p.production_branch) && latest?.id === d.id) return nope(400, LATEST_ON_BRANCH);
           if ((d.aliases as string[]).length && u.searchParams.get("force") !== "true") return nope(400, 8000035);
           state.deployments.splice(at, 1);
@@ -362,6 +371,7 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
         client_secret: newId() + newId(),
         duration: body.duration,
         client_secret_version: 1,
+        enabled: true,
         created_at: new Date(made).toISOString(),
         updated_at: new Date(made).toISOString(),
         expires_at: new Date(made + hours * 3_600_000).toISOString(),
@@ -634,10 +644,6 @@ export function fakeEdge(f: Fake, o: EdgeOptions = {}): Fetch {
     const s = f.state.scripts.get(name)!;
     const canaryLine = /surface canary [0-9a-f]+/.exec(s.module);
     if (canaryLine) return new Response(canaryLine[0], { status: 200 });
-    // The committed closed Worker (surface/deploy/closed/worker.js): 503 on every route.
-    if (s.module.includes("// surface closed worker")) return new Response("Not available.\n", { status: 503 });
-    // A test's Worker whose assertion check is broken: it serves data to anyone.
-    if (s.module.includes("// surface broken worker")) return new Response(JSON.stringify({ records: "open" }), { status: 200, headers: { "content-type": "application/json" } });
     if (s.module.includes("surface live self-test")) {
       // The self-test's Worker: it echoes what Access gave it (the assertion's client id) and the
       // attach header, and keeps one seeded value in its Durable Object: the data lives in the
@@ -656,7 +662,7 @@ export function fakeEdge(f: Fake, o: EdgeOptions = {}): Fetch {
         seed = doData.get(ns.id)!.get("seed") ?? "";
       }
       const version = /surface self-test version (\w+)/.exec(s.module)?.[1] ?? null;
-      return new Response(JSON.stringify({ selftest: true, version, common_name: cn, aud, attach: req.headers.get("x-surface-attach"), seed }), { status: 200, headers: { "content-type": "application/json" } });
+      return new Response(JSON.stringify({ selftest: true, version, common_name: cn, aud, seed }), { status: 200, headers: { "content-type": "application/json" } });
     }
     if (!stores.has(name)) stores.set(name, memoryNamespace());
     const env: Env = { STORE: stores.get(name)!.ns, SNAPSHOT_PUBLIC_KEYS: "", ACCESS_TEAM_DOMAIN: "", ACCESS_AUD: "", OWNER_EMAIL: "", PUBLISHER_CLIENT_ID: "", PUBLISHER_TOKEN: "" };

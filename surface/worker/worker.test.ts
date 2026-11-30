@@ -11,7 +11,6 @@ import { canonical, signedBytes, toBase64 } from "../shared/canonical";
 import { snapshotId } from "../shared/snapshot";
 import { sign } from "node:crypto";
 import {
-  ATTACH_HEADER,
   ATTACH_IAT_MAX_S,
   ATTACH_TTL_MS,
   sha256Hex,
@@ -1716,7 +1715,7 @@ describe("the surface deploy's round 2: the Worker's identity rules (fix 7) and 
   });
 });
 
-describe("review round 2 of pull request 97, item 3: the attach's challenge in the Durable Object, a single-use receipt", () => {
+describe("review round 2 of pull request 97, item 3, and review round 1 of pull request 98, item 3: the attach's challenge in the Durable Object, a single-use receipt, all through the attach application", () => {
   const CANDIDATE = "c".repeat(32) + ".access";
   const CONSUMER = "d".repeat(32) + ".access";
   const ATTACH_AUD = "aud-tag-attach-0002";
@@ -1733,8 +1732,9 @@ describe("review round 2 of pull request 97, item 3: the attach's challenge in t
   const open = async (o: Record<string, unknown> = {}, token: string | null = null) =>
     side({ op: "open", id: ID, hash: await sha256Hex(NONCE), client_id: CANDIDATE, created: NOW, expires: NOW + ATTACH_TTL_MS, ...o }, token);
   const consume = async (o: Record<string, unknown> = {}, token: string | null = null) => side({ op: "consume", id: ID, nonce: NONCE, ...o }, token);
-  const prove = async (over: Record<string, unknown> = {}) =>
-    new Request("https://surface.example.com/snapshot/digest", { method: "GET", headers: { "cf-access-jwt-assertion": await serviceJwt({ common_name: CANDIDATE, iat: S + 1, ...over }), [ATTACH_HEADER]: "prove" } });
+  // The Pi's prove (review round 1 of pull request 98, item 3): POST /snapshot/attach, op "prove", as the
+  // candidate's service token through the attach application (its assertion's aud is ATTACH_AUD).
+  const prove = async (over: Record<string, unknown> = {}) => side({ op: "prove" }, await serviceJwt({ aud: [ATTACH_AUD], common_name: CANDIDATE, iat: S + 1, ...over }));
   const status = async (req: Request, e: Env, w = worker) => {
     const res = await w.fetch(req, e);
     return [res.status, (await res.json()) as Record<string, unknown>] as const;
@@ -1831,21 +1831,22 @@ describe("review round 2 of pull request 97, item 3: the attach's challenge in t
     // GET on the consume side is 405; other methods too.
     expect((await worker.fetch(new Request("https://surface.example.com/snapshot/attach"), f)).status).toBe(405);
   });
-  test("refusals at the prove: no assertion, a forged one, the wrong audience, another token, the owner, an email beside the id, a header-only id, nothing waiting", async () => {
+  test("refusals at the prove: no assertion, a forged one, the wrong audience (the publish application's included), another token, the owner, an email beside the id, a header-only id, nothing waiting", async () => {
     const forger = (await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"])) as CryptoKeyPair;
     const req = async (token: string | null, headers: Record<string, string> = {}) =>
-      new Request("https://surface.example.com/snapshot/digest", { headers: { ...(token === null ? {} : { "cf-access-jwt-assertion": token }), [ATTACH_HEADER]: "prove", ...headers } });
+      new Request("https://surface.example.com/snapshot/attach", { method: "POST", headers: { ...(token === null ? {} : { "cf-access-jwt-assertion": token }), "content-type": "application/json", ...headers }, body: JSON.stringify({ op: "prove" }) });
     const cases: [string, Request][] = [
       ["no assertion", await req(null)],
-      ["a forged assertion", await req(await jwt({ ...base, common_name: CANDIDATE }, { key: forger.privateKey }))],
+      ["a forged assertion", await req(await jwt({ ...base, aud: [ATTACH_AUD], common_name: CANDIDATE }, { key: forger.privateKey }))],
       ["another application's", await prove({ aud: ["other"] })],
-      ["the attach application's", await prove({ aud: [ATTACH_AUD] })],
-      ["the publish audience beside another", await prove({ aud: [AUD, "other"] })],
+      ["the publish application's", await prove({ aud: [AUD] })],
+      ["the attach audience beside another", await prove({ aud: [ATTACH_AUD, "other"] })],
       ["an expired one", await prove({ exp: S - 3600 })],
       ["another service token", await prove({ common_name: CLIENT_ID })],
-      ["the owner", await req(await ownerJwt())],
+      ["the run's own throwaway token", await prove({ common_name: CONSUMER })],
+      ["the owner", await req(await jwt({ ...base, aud: [ATTACH_AUD], email: OWNER }))],
       ["the candidate's id with an email beside it", await prove({ email: OWNER })],
-      ["a client id sent as a header only", await req(await serviceJwt({ common_name: "" }), { "cf-access-client-id": CANDIDATE })],
+      ["a client id sent as a header only", await req(await serviceJwt({ aud: [ATTACH_AUD], common_name: "" }), { "cf-access-client-id": CANDIDATE })],
     ];
     for (const [name, r] of cases) {
       const e = attachEnv();
@@ -1853,15 +1854,16 @@ describe("review round 2 of pull request 97, item 3: the attach's challenge in t
       const [st] = await status(r, e);
       expect([name, st, (e.store.raw().get("attach:current") as { receipt: unknown }).receipt]).toEqual([name, 403, null]);
     }
-    const two = Object.assign(attachEnv(), { ACCESS_AUD: `${AUD},other` });
-    expect((await status(await prove(), two))[0]).toBe(404);
     // Nothing waiting: 404, nothing recorded.
     const none = attachEnv();
     expect((await status(await prove(), none))[0]).toBe(404);
     expect(none.store.raw().size).toBe(0);
-    // Without the attach header the same request is the usual route: 503 while the publisher secrets are blank.
-    const plain = await worker.fetch(new Request("https://surface.example.com/snapshot/digest", { headers: { "cf-access-jwt-assertion": await serviceJwt({ common_name: CANDIDATE }) } }), attachEnv());
+    // The old prove on the digest (the publish application) is gone: the candidate's request there is the
+    // usual route, 503 while the publisher secrets are blank, and nothing is recorded.
+    const old = attachEnv();
+    await worker.fetch(await open(), old);
+    const plain = await worker.fetch(new Request("https://surface.example.com/snapshot/digest", { headers: { "cf-access-jwt-assertion": await serviceJwt({ common_name: CANDIDATE }), "x-surface-attach": "prove" } }), old);
     expect(plain.status).toBe(503);
-    expect((await status(new Request("https://surface.example.com/snapshot/digest", { headers: { "cf-access-jwt-assertion": await serviceJwt({ common_name: CANDIDATE }), [ATTACH_HEADER]: "consume" } }), attachEnv()))[0]).toBe(400);
+    expect((old.store.raw().get("attach:current") as { receipt: unknown }).receipt).toBeNull();
   });
 });

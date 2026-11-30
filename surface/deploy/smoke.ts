@@ -21,6 +21,7 @@
 import { randomBytes } from "node:crypto";
 import { cloudflare, CfError, type Cf, type Fetch } from "./cloudflare";
 import { accountId, audsOf, ownerEmailOf, PROJECT, WORKER, hostnameProblem, protectionProblems, teamOf, zoneOf, type AppKind } from "./setup";
+import { liveWorker } from "./upload";
 
 export type Verdict = { url: string; ok: boolean; what: string; retry?: boolean };
 
@@ -154,8 +155,9 @@ export interface GateOptions {
   // A script the API lists nowhere is allowed (nothing is served under its name): only in the preflight,
   // before a script exists. Everywhere else a script with no API state fails.
   absentOk?: boolean;
-  // A version id of the script, for its preview host (<first 8>-<script>.<subdomain>.workers.dev).
+  // A version id of the script, for its own version URL (<first 8>-<script>.<subdomain>.workers.dev).
   version?: string | null;
+
   wait: (ms: number) => Promise<void>;
   // The wait between the two probes of each host.
   delayMs?: number;
@@ -184,7 +186,23 @@ export async function workersDevGate(cf: Cf, acct: string, script: string, fetch
     o.log("ok   workers.dev: the account has no workers.dev subdomain (the API's 404), so there is no such host");
     return problems;
   }
-  const prefix = (o.version ?? "").replace(/-/g, "").slice(0, 8);
+  // Review round 1 of pull request 98, item 4: a script that is there has its live version's own URL
+  // probed anonymously (previews_enabled off covers version URLs too; the probe shows it). A version not
+  // given is read from the script's deployments; one that can't be read fails, never a stand-in.
+  let version = o.version ?? null;
+  if (state && !version) {
+    try {
+      version = (await liveWorker(cf, acct, script)).version;
+    } catch (e) {
+      version = null;
+      o.log(`FAIL workers.dev ${script}: its live version could not be read (${e instanceof Error ? e.message : String(e)})`);
+    }
+  }
+  const prefix = (version ?? "").replace(/-/g, "").slice(0, 8);
+  if (state && !/^[0-9a-f]{8}$/.test(prefix)) {
+    problems.push(`workers.dev of ${script}: the live version's id could not be read, so its own version URL can't be probed`);
+    return problems;
+  }
   const hosts = [`https://${script}.${sub}.workers.dev/`, `https://${/^[0-9a-f]{8}$/.test(prefix) ? prefix : "00000000"}-${script}.${sub}.workers.dev/`];
   for (let round = 0; round < 2; round++) {
     if (round) await o.wait(o.delayMs ?? 5_000);

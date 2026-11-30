@@ -77,7 +77,8 @@ export async function inventory(cf: Cf, acct: string, zone: string, runTokenName
 //   sessions, and policies the owner's alone (the publish application: the owner's, then the
 //   exporter's policy as it already was);
 // and the deploy's: the Worker with workers.dev and previews off; its one route; the Pages deployments
-// the run made (by id, from the deploy job's outputs); the Worker's OWNER_EMAIL secret. Nothing else may
+// the run made on the production branch (by id: the deploy job's output, and those carrying the run's tag
+// as Cloudflare reads them back); the Worker's OWNER_EMAIL secret. Nothing else may
 // differ: not another application, policy, token, Worker (the canary Worker is deleted before the
 // comparison), route, project, domain, deployment or secret.
 export interface Plan {
@@ -86,9 +87,6 @@ export interface Plan {
   pages: string;
   owner: string;
   deployments: string[];
-  // The run closed traffic (review round 2 of pull request 97, items 2 and 5): the Worker's route may
-  // then be gone.
-  closed?: boolean;
 }
 
 const parsed = (v: string | undefined): Record<string, unknown> | null => {
@@ -127,7 +125,7 @@ export function differences(before: Inventory, after: Inventory, plan: Plan): st
   };
   const allowed = (k: string, b: string | undefined, a: string | undefined): boolean => {
     if (k === `worker ${WORKER}`) return a === "workers_dev=false previews=false";
-    if (route.includes(k)) return (b === undefined && a === WORKER) || (!!plan.closed && a === undefined && (b === undefined || b === WORKER));
+    if (route.includes(k)) return b === undefined && a === WORKER;
     if (deployment.has(k)) return b === undefined && a !== undefined;
     if (k === `secret ${WORKER} OWNER_EMAIL`) return b === undefined && a === "secret_text";
     if (k === `pages ${PROJECT}`) {

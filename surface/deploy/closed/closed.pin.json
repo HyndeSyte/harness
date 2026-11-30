@@ -1,7 +1,0 @@
-{
-  "comment": "The sha256 of each committed closed file (surface/deploy/upload.ts closedBytes): the closing refuses any other bytes. Changing a closed file needs its digest changed here, reviewed with it.",
-  "sha256": {
-    "index.html": "7463c1e8ae1462897c020672c16a111f92b37956fc38e354f90a65cc51314add",
-    "worker.js": "6c0f0d2d6e951adda8d9d746e9c32d184197a7bfc5c605f03b0569aa1773c03b"
-  }
-}

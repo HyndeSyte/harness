@@ -588,26 +588,25 @@ async function reset(request: Request, env: Env, deps: Deps): Promise<Response> 
   throw new Unavailable("the store could not be reset");
 }
 
-// The attach's possession check (review round 1 of pull request 97, item 3; review round 2, item 3).
-// The attach run holds the owner's setup token, so it is inside the trust boundary: nothing here guards
-// against it. What the check guards against is attaching a stale, wrong or leaked candidate: only Access
-// checks the candidate service token's secret, which never leaves the Pi. So the check is a fresh,
-// single-use receipt that only a request Access let through as the candidate can make:
+// The attach's possession check (review round 1 of pull request 97, item 3; review round 2, item 3;
+// review round 1 of pull request 98, item 3). The attach run holds the owner's setup token, so it is
+// inside the trust boundary: nothing here guards against it. What the check guards against is attaching a
+// stale, rotated or wrong candidate, not a leaked one (whoever holds the candidate's current secret can
+// prove with it): only Access checks the candidate service token's secret, which never leaves the Pi. So
+// the check is a fresh, single-use receipt that only a request Access let through as the candidate can
+// make, everything on the attach application (ATTACH_AUD), the one way to reach POST /snapshot/attach:
 // - the run makes a random 256-bit nonce and a random challenge id, keeps the nonce in the run, and
-//   opens the challenge in the Durable Object (POST /snapshot/attach, op "open": the challenge id, the
-//   nonce's sha256, the candidate's client id, the creation time and the expiry) through Access as its
-//   own throwaway service token, on the attach application (ATTACH_AUD), the only way to reach that
-//   path. No Worker secret or variable changes, so the live Worker version stays the same throughout;
-// - the Pi's prove (pi.ts prove: GET /snapshot/digest with x-surface-attach: prove and the candidate's
-//   service token) reaches here only through the publish application; the Worker takes only a verified
-//   assertion for exactly the publish application's audience, naming exactly the candidate and no
-//   email, issued strictly after the second the challenge was created in and within the last few minutes, and the Durable
+//   opens the challenge in the Durable Object (op "open": the challenge id, the nonce's sha256, the
+//   candidate's client id, the creation time and the expiry) as its own throwaway service token. No
+//   Worker secret or variable changes, so the live Worker version stays the same throughout;
+// - the Pi's prove (pi.ts prove: op "prove" with the candidate's service token) is taken only when the
+//   assertion verifies, its aud is exactly the attach application's audience, its common_name equals the
+//   candidate's client id the challenge names (and it carries no email), and it was issued strictly after
+//   the second the challenge was created in and within the last ATTACH_IAT_MAX_S seconds; the Durable
 //   Object records a receipt once. The answer names the current challenge id, so the Pi's operator can
 //   see it is the run's;
 // - the run completes only by consuming that receipt, atomically, for its own nonce and challenge id
-//   (op "consume"), again as its throwaway token on the attach application, and closes the challenge
-//   (op "close") whatever happened.
-export const ATTACH_HEADER = "x-surface-attach";
+//   (op "consume"), again as its throwaway token, and closes the challenge (op "close") whatever happened.
 export const ATTACH_PATH = "/snapshot/attach";
 // How old an assertion may be at the attach: issued no more than this many seconds before now.
 export const ATTACH_IAT_MAX_S = 300;
@@ -641,28 +640,8 @@ async function askAttach(env: Env, req: Request): Promise<Record<string, unknown
   }
 }
 
-// The Pi's prove: GET /snapshot/digest with x-surface-attach: prove, through the publish application.
-async function attachProve(request: Request, env: Env, deps: Deps): Promise<Response> {
-  if (request.headers.get(ATTACH_HEADER) !== "prove") return json(400, { error: `${ATTACH_HEADER} must be prove here` });
-  const aud = (env.ACCESS_AUD ?? "").split(",").map((a) => a.trim()).filter(Boolean);
-  if (!teamOf(env) || aud.length !== 1) return json(404, { error: "no attach is waiting" });
-  const now = deps.now();
-  const who = await accessClaims(request, env, deps, aud);
-  if (typeof who === "string") return json(403, { error: who });
-  const why = attachIdentityProblem(who, aud[0], now);
-  if (why) return json(403, { error: why });
-  const r = await askAttach(env, new Request("https://store/attach/prove", { method: "POST", body: JSON.stringify({ client_id: who.common_name, iat: who.iat, now }) }));
-  if (r?.result === "recorded") return json(200, { recorded: true, challenge: r.id });
-  if (r?.result === "none") return json(404, { error: "no attach is waiting" });
-  if (r?.result === "expired") return json(410, { error: "the attach's challenge has expired" });
-  if (r?.result === "early") return json(403, { error: "an assertion issued before the challenge was created" });
-  if (r?.result === "other") return json(403, { error: "not the service token the attach is waiting for" });
-  if (r?.result === "already") return json(409, { error: "this challenge was answered already" });
-  throw new Unavailable("the store could not record the attach");
-}
-
-// The consume side: POST /snapshot/attach, through the attach application only, as the run's throwaway
-// service token. op "open", "consume" or "close".
+// POST /snapshot/attach, through the attach application only: op "prove" as the candidate's service
+// token (the Pi), op "open", "consume" or "close" as the run's throwaway service token.
 async function attachConsumeSide(request: Request, env: Env, deps: Deps): Promise<Response> {
   const aud = (env.ATTACH_AUD ?? "").trim();
   if (!teamOf(env) || !aud) return json(404, { error: "no attach application is configured" });
@@ -672,12 +651,24 @@ async function attachConsumeSide(request: Request, env: Env, deps: Deps): Promis
   const why = attachIdentityProblem(who, aud, now);
   if (why) return json(403, { error: why });
   const consumer = String(who.common_name);
-  if (sameSecret(consumer, (env.PUBLISHER_CLIENT_ID ?? "").trim())) return json(403, { error: "the exporter's own token can't open or consume an attach" });
+  if (sameSecret(consumer, (env.PUBLISHER_CLIENT_ID ?? "").trim())) return json(403, { error: "the exporter's own token can't prove, open or consume an attach" });
   let b: Record<string, unknown> | null;
   try {
     b = await request.json();
   } catch {
     return json(400, { error: "not JSON" });
+  }
+  if (b && typeof b === "object" && b.op === "prove") {
+    // The candidate's common_name is compared with the challenge's client id in the Durable Object, under
+    // its lock, with the assertion's iat against the challenge's creation second.
+    const r = await askAttach(env, new Request("https://store/attach/prove", { method: "POST", body: JSON.stringify({ client_id: consumer, iat: who.iat, now }) }));
+    if (r?.result === "recorded") return json(200, { recorded: true, challenge: r.id });
+    if (r?.result === "none") return json(404, { error: "no attach is waiting" });
+    if (r?.result === "expired") return json(410, { error: "the attach's challenge has expired" });
+    if (r?.result === "early") return json(403, { error: "an assertion issued before the challenge was created" });
+    if (r?.result === "other") return json(403, { error: "not the service token the attach is waiting for" });
+    if (r?.result === "already") return json(409, { error: "this challenge was answered already" });
+    throw new Unavailable("the store could not record the attach");
   }
   if (!b || typeof b !== "object" || typeof b.op !== "string" || typeof b.id !== "string" || !/^[0-9a-f]{32}$/.test(b.id)) return json(400, { error: "op and a challenge id are needed" });
   if (b.op === "open") {
@@ -708,7 +699,7 @@ async function attachConsumeSide(request: Request, env: Env, deps: Deps): Promis
     if (r?.result === "other") return json(403, { error: "not this attach's challenge or consumer" });
     throw new Unavailable("the store could not close the attach");
   }
-  return json(400, { error: "op must be open, consume or close" });
+  return json(400, { error: "op must be prove, open, consume or close" });
 }
 
 // The current challenge and its receipt, in the Durable Object under one key, changed only under the
@@ -787,9 +778,9 @@ export function createWorker(deps: Deps) {
         return new Response(null, { status: 405, headers: { allow: methods.join(", "), "cache-control": "no-store" } });
       // The attach comes before the settings check: on a first attach the publisher secrets are still
       // blank (it is what sets them).
-      if (attach || (digest && request.headers.has(ATTACH_HEADER))) {
+      if (attach) {
         try {
-          return attach ? await attachConsumeSide(request, env, deps) : await attachProve(request, env, deps);
+          return await attachConsumeSide(request, env, deps);
         } catch (e) {
           return json(503, { error: e instanceof Unavailable ? e.message : "unavailable" });
         }

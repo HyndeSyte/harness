@@ -7,39 +7,31 @@
 //   upload     a first upload, with no prior version: its class and migration are taken;
 //   binding    its Durable Object binding reads back with a namespace id, and the account's namespace
 //              list names that id for its class;
-//   first      a first Pages upload with no prior production deployment, and the Worker's first upload,
-//   closing    contained as a failed first deploy is (contain): nothing to go back to, so closed: the
-//              committed closed page made production, the Worker's workers.dev and previews off and read
-//              back, the committed closed Worker live at 100% (no migration, the same class), read back;
-//              the project's hosts challenged and the first version's workers.dev and preview off;
 //   10064      a new version that drops a class existing objects need is refused;
-//   subdomain  workers.dev and previews set off read back off; a script that doesn't exist has no
+//   subdomain  workers.dev and previews set off read back off, and the live version's own version URL
+//              and workers.dev host probed anonymously get error 1042; a script that doesn't exist has no
 //              setting (the API's 404);
 //   secret     a Worker secret is set and deleted, and reads back gone;
 //   throwaway  a service token made with the attach's throwaway duration (setup.ts
-//   token      THROWAWAY_TOKEN_DURATION) is taken and reads back expiring within it;
-//   service    an Access Service Auth policy lets a service token's request through to a Worker with the
-//   auth       headers the attach uses (the Worker sees Access's assertion naming the token), and the same
-//              path without credentials gets Access's challenge;
-//   two        the attach's two audiences: two path-scoped applications, as the publish application
-//   audiences  (the Pi's prove) and the attach application (the consume side) are, each with its own
-//              Service Auth policy and token; each token's request reaches the Worker with exactly its own
-//              application's audience, and each is refused by Access on the other's path;
+//   token      THROWAWAY_TOKEN_DURATION) is taken, reads back expiring within it and reads back enabled
+//              true (the attach requires enabled true of the candidate, review round 1 of pull request 98,
+//              item 3);
+//   service    an Access Service Auth policy lets a service token's request through to a Worker (the
+//   auth       Worker sees Access's assertion naming the token), and the same path without credentials
+//              gets Access's challenge;
+//   two        two path-scoped applications, as the publish application and the attach application are,
+//   audiences  each with its own Service Auth policy and token; each token's request reaches the Worker
+//              with exactly its own application's audience, and each is refused by Access on the other's
+//              path;
+//   two        one Service Auth policy naming two tokens, as the attach run's own policy names its
+//   tokens     throwaway token and the candidate: each reaches the Worker through the one application
+//              with exactly that application's audience and its own client id as common_name;
 //   seed       an object seeded in the throwaway's Durable Object through that path keeps its data across
 //              a code deploy (no migration), and the binding's namespace reads back the same;
-//   worker     a rollback to the first version, read back at 100%;
-//   rollback
 //   pages      the throwaway project behind a throwaway Access application on its pages.dev hosts; two
 //   alias      production deployments, and an unauthenticated request to the older one's own host and
-//              aliases gets Access's challenge;
-//   pages      a Pages rollback to the older deployment, read back as production;
-//   rollback
-//   latest     after that rollback, Pages refuses to delete the newer deployment, still the latest on the
-//   delete     production branch (review round 3, item 1: why a rollback never deletes it);
-//   delete     the forced delete of a non-production deployment, read back gone;
-//   closing    the closing fallback itself (closeTraffic): the committed closed page made production on
-//              the throwaway project, the closed Worker live and the route this test made removed, read
-//              back, then its hosts, its Worker's path and its workers.dev probe closed;
+//              aliases gets Access's challenge (a failed deploy's deployment stays as residue under it);
+//   delete     the forced delete of a non-production deployment, read back gone (the canary preview's);
 //   challenge  an unauthenticated request to each surface host gets Access's challenge;
 //   gone       the throwaway script and project are deleted and listed no more.
 // Each result is logged as it comes. Any live answer that differs from the fake's stops the run, by
@@ -52,8 +44,7 @@ import { CfError, type Cf, type Fetch } from "./cloudflare";
 import { SELFTEST_VAR, SELFTEST_VERSION } from "./inventory";
 import { ensurePolicy, PROJECT, THROWAWAY_TOKEN_DURATION, throwawayExpiryProblem, type AppKind, type Created, type Log } from "./setup";
 import { anonymous, probeAll, probeSet, scriptSubdomain, workersDevGate } from "./smoke";
-import { closeTraffic, contain, deletePagesDeployment, deploymentGone, liveProduction, liveWorker, pagesDeploy, type ClosedWorkerSettings } from "./upload";
-import { ATTACH_HEADER } from "../worker/src/worker";
+import { deletePreviewDeployment, deploymentGone, liveWorker, pagesDeploy } from "./upload";
 
 export const SELFTEST_PATTERN = /^surface-selftest-\d+-\d+$/;
 export const selfTestScript = (run: string, attempt: string) => {
@@ -78,9 +69,9 @@ export async function selfTestRecord(cf: Cf, acct: string, codeHash: string): Pr
   return version === SELFTEST_VERSION && account === acct && hash === codeHash ? v : null;
 }
 
-// The store's own class name, so the committed closed Worker (which exports it) closes the throwaway too.
+// The store's own class name.
 const CLASS = "SnapshotStore";
-// The throwaway Worker: it echoes the client id in Access's assertion and the attach header, and with
+// The throwaway Worker: it echoes the client id and audience in Access's assertion, and with
 // its class, keeps one seeded value in its Durable Object; nothing else, and nothing of the app.
 export function selfTestModule(withClass: boolean, version = "1"): string {
   return [
@@ -103,7 +94,7 @@ export function selfTestModule(withClass: boolean, version = "1"): string {
     "    }",
     '    let aud = null;',
     '    try { aud = a ? JSON.parse(atob(a.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).aud ?? null : null; } catch {}',
-    `    return Response.json({ selftest: true, version: ${JSON.stringify(version)}, common_name: cn, aud, attach: request.headers.get(${JSON.stringify(ATTACH_HEADER)}), seed });`,
+    `    return Response.json({ selftest: true, version: ${JSON.stringify(version)}, common_name: cn, aud, seed });`,
     "  },",
     "};",
     "",
@@ -157,7 +148,6 @@ export async function liveSelfTest(cf: Cf, i: SelfTestInput): Promise<Step[]> {
   const name = selfTestName(i.run, i.attempt);
   const path = `/${script}`;
   const pattern = `${i.host}${path}*`;
-  const closedWorker: ClosedWorkerSettings = { compatibilityDate: i.compatibilityDate, durableObjects: [{ name: "STORE", class_name: CLASS }] };
   const made: { route?: string; apps: string[]; policies: string[]; tokens: string[]; script?: boolean; project?: boolean } = { apps: [], policies: [], tokens: [] };
   const upload = async (module: string, meta: Record<string, unknown>): Promise<number[] | null> => {
     const form = new FormData();
@@ -184,7 +174,9 @@ export async function liveSelfTest(cf: Cf, i: SelfTestInput): Promise<Step[]> {
     if (!tok?.id || !tok.client_id || !tok.client_secret) throw new Differs("the live self-test's throwaway token step: Cloudflare made no service token");
     made.tokens.push(tok.id);
     i.record({ kind: "access service token", id: tok.id, name, lasting: false });
-    return { tok: { id: tok.id, client_id: tok.client_id, client_secret: tok.client_secret }, long: throwawayExpiryProblem(tok, askedAt) };
+    const back = await cf.get<{ enabled?: unknown }>(`${A}/access/service_tokens/${tok.id}`);
+    const long = throwawayExpiryProblem(tok, askedAt) ?? (back?.enabled === true ? null : `it reads back enabled ${JSON.stringify(back?.enabled)}, not true`);
+    return { tok: { id: tok.id, client_id: tok.client_id, client_secret: tok.client_secret }, long };
   };
   const pathApp = async (sub: string, policy: string) => {
     const app = await cf.post<{ id: string; aud: string }>(`${A}/access/apps`, {
@@ -202,20 +194,21 @@ export async function liveSelfTest(cf: Cf, i: SelfTestInput): Promise<Step[]> {
     i.record({ kind: "access app", id: app.id, name, lasting: false });
     return app;
   };
-  type Echo = { selftest?: unknown; version?: unknown; common_name?: unknown; aud?: unknown; attach?: unknown; seed?: unknown };
+  type Echo = { selftest?: unknown; version?: unknown; common_name?: unknown; aud?: unknown; seed?: unknown };
   type Tok = { client_id: string; client_secret: string };
   const once = async (tok: Tok, sub: string, op: string | null): Promise<{ echo: Echo | null; status: number }> => {
     try {
       const res = await i.fetch(`https://${i.host}${sub}`, {
         method: "GET",
         redirect: "manual",
-        headers: { "CF-Access-Client-Id": tok.client_id, "CF-Access-Client-Secret": tok.client_secret, [ATTACH_HEADER]: "prove", ...(op ? { [SELFTEST_HEADER]: op } : {}), "user-agent": "surface-selftest" },
+        headers: { "CF-Access-Client-Id": tok.client_id, "CF-Access-Client-Secret": tok.client_secret, ...(op ? { [SELFTEST_HEADER]: op } : {}), "user-agent": "surface-selftest" },
       });
       return { status: res.status, echo: res.status === 200 ? ((await res.json().catch(() => null)) as Echo | null) : null };
     } catch {
       return { status: 0, echo: null };
     }
   };
+  const audIs = (e: Echo | null, aud: string) => JSON.stringify(Array.isArray(e?.aud) ? e!.aud : [e?.aud]) === JSON.stringify([aud]);
   // Asked until the throwaway Worker answers (Access may take a while to let a new policy through).
   const askAs = async (tok: Tok, sub: string, op: string | null) => {
     let r = await once(tok, sub, op);
@@ -272,44 +265,19 @@ export async function liveSelfTest(cf: Cf, i: SelfTestInput): Promise<Step[]> {
       i.record({ kind: "pages deployment", id: dep.id, name: `the self-test's ${n} deployment ${dep.id} of ${project}`, lasting: false });
       return dep;
     };
-    // Review round 3, item 6: a first upload with no prior version, contained the way a failed first
-    // deploy is: nothing to go back to, so closed (the Worker itself, not only its route).
-    const firstPages = await deployTo("first", "main");
-    const firstVersion = (await liveWorker(cf, i.acct, script)).version;
-    const c1 = await contain(cf, cf, i.acct, {
-      project,
-      worker: script,
-      zone: i.zone,
-      routePatterns: [pattern],
-      commit: i.commit,
-      fetchFn: i.apiFetch,
-      closedWorker,
-      kept: { pages: null, worker: { exists: false, tag: null, version: null, namespaces: {} } },
-      made: { pages: firstPages.id, route: null },
-    }, i.log);
-    if (c1.closed) i.record({ kind: "pages deployment", id: c1.closed, name: `the self-test's closed page ${c1.closed} of ${project}`, lasting: false });
-    const afterFirst = await liveWorker(cf, i.acct, script);
-    const firstSub = await scriptSubdomain(cf, i.acct, script);
-    const firstOpen = [
-      ...(await pagesProbe([sub2, ...hostsOf(firstPages, sub2)], papp.aud)),
-      ...(await workersDevGate(cf, i.acct, script, i.fetch, { version: firstVersion, wait: i.wait, log: i.log })),
-      ...(await workersDevGate(cf, i.acct, script, i.fetch, { version: afterFirst.version, wait: i.wait, log: i.log })),
-    ];
-    say(
-      "first closing",
-      c1.how === "closed" && !!c1.closed && (await liveProduction(cf, i.acct, project)) === c1.closed && !!c1.closedWorker && afterFirst.version === c1.closedWorker && afterFirst.version !== firstVersion && firstSub?.enabled === false && firstSub?.previews_enabled === false && !firstOpen.length,
-      `${c1.how}: ${c1.lines.join("; ")}; the Worker reads version ${afterFirst.version} (the closed Worker ${c1.closedWorker}); ${firstOpen.length ? firstOpen.join("; ") : "the project's hosts challenged, the first version's workers.dev and preview off"}`,
-    );
-    // The throwaway's own Worker back for the steps below (no migration: the tag is there).
-    const reup = await upload(selfTestModule(true, "1"), store);
-    if (reup !== null) throw new Differs(`the live self-test's first closing step: the throwaway's Worker could not go up again after the closed Worker (${reup.join(", ")})`);
-    const first = await liveWorker(cf, i.acct, script);
     const drop = await upload(selfTestModule(false), { bindings: [] });
     say("10064", !!drop?.includes(10064), drop === null ? "a version dropping the class was taken" : `Cloudflare refused with ${drop.join(", ") || "no code"}`);
     await cf.post(`${A}/workers/scripts/${script}/subdomain`, { enabled: false, previews_enabled: false });
     const sub = await scriptSubdomain(cf, i.acct, script);
     const none = await scriptSubdomain(cf, i.acct, `${script}-none`);
-    say("subdomain", sub?.enabled === false && sub?.previews_enabled === false && none === null, `read back ${JSON.stringify(sub)}; a script that doesn't exist ${none === null ? "has no setting" : `reads ${JSON.stringify(none)}`}`);
+    // Review round 1 of pull request 98, item 4: the live version's own version URL, probed anonymously.
+    const liveVersion = (await liveWorker(cf, i.acct, script)).version;
+    const urls = await workersDevGate(cf, i.acct, script, i.fetch, { version: liveVersion, wait: i.wait, log: i.log });
+    say(
+      "subdomain",
+      sub?.enabled === false && sub?.previews_enabled === false && none === null && !!liveVersion && !urls.length,
+      `read back ${JSON.stringify(sub)}; a script that doesn't exist ${none === null ? "has no setting" : `reads ${JSON.stringify(none)}`}; ${urls.length ? urls.join("; ") : `workers.dev and the live version ${liveVersion}'s own URL refused with 1042`}`,
+    );
     await cf.put(`${A}/workers/scripts/${script}/secrets`, { name: "SELFTEST", text: randomBytes(8).toString("hex"), type: "secret_text" });
     await cf.del(`${A}/workers/scripts/${script}/secrets/SELFTEST`);
     const secrets = await cf.rows<{ name: string }>(`${A}/workers/scripts/${script}/secrets`);
@@ -320,13 +288,12 @@ export async function liveSelfTest(cf: Cf, i: SelfTestInput): Promise<Step[]> {
     made.route = (await cf.list<{ id: string; pattern: string }>(`/zones/${i.zone}/workers/routes`)).find((r) => r.pattern === pattern)?.id;
     if (made.route) i.record({ kind: "worker route", id: made.route, name: pattern, lasting: false });
     const seen = await askAs(tok, path, null);
-    say("service auth", seen.echo?.selftest === true && seen.echo.common_name === tok.client_id && seen.echo.attach === "prove", seen.echo ? `the Worker saw ${JSON.stringify(seen.echo)}` : `Access answered ${seen.status || "nothing"}, not the Worker`);
+    say("service auth", seen.echo?.selftest === true && seen.echo.common_name === tok.client_id && seen.echo.aud !== null, seen.echo ? `the Worker saw ${JSON.stringify(seen.echo)}` : `Access answered ${seen.status || "nothing"}, not the Worker`);
     const anon = await anonymous(i.fetch, `https://${i.host}${path}`, i.team, app.aud);
     say("service auth", anon.ok, `without credentials: ${anon.what}`);
-    // Review round 3, item 6: the attach's two audiences. Two path-scoped applications, as the publish
-    // application (the Pi's prove) and the attach application (the consume side) are, each with its own
-    // Service Auth policy and token; each token reaches the Worker with exactly its own application's
-    // audience, and Access refuses each on the other's path.
+    // Two path-scoped applications, as the publish application and the attach application are, each with
+    // its own Service Auth policy and token; each token reaches the Worker with exactly its own
+    // application's audience, and Access refuses each on the other's path.
     const proveApp = await pathApp(`${path}/prove`, policy);
     const second = await throwawayToken();
     const tokB = second.tok;
@@ -338,11 +305,24 @@ export async function liveSelfTest(cf: Cf, i: SelfTestInput): Promise<Step[]> {
     const a1 = await askAs(tokB, `${path}/attach`, null);
     const crossA = await once(tok, `${path}/attach`, null);
     const crossP = await once(tokB, `${path}/prove`, null);
-    const audIs = (e: Echo | null, aud: string) => JSON.stringify(Array.isArray(e?.aud) ? e!.aud : [e?.aud]) === JSON.stringify([aud]);
     say(
       "two audiences",
       audIs(p1.echo, proveApp.aud) && p1.echo?.common_name === tok.client_id && audIs(a1.echo, attachApp.aud) && a1.echo?.common_name === tokB.client_id && proveApp.aud !== attachApp.aud && crossA.status === 403 && crossP.status === 403,
       `the prove path's token reached the Worker with ${JSON.stringify(p1.echo?.aud ?? p1.status)}, the attach path's with ${JSON.stringify(a1.echo?.aud ?? a1.status)}; across, Access answered ${crossA.status} and ${crossP.status}`,
+    );
+    // Review round 1 of pull request 98, item 3: one Service Auth policy naming two tokens, as the attach
+    // run's own policy names its throwaway token and the candidate; each reaches the Worker through the one
+    // application with exactly its audience and its own client id.
+    const policyAB = (await cf.post<{ id: string }>(`${A}/access/policies`, { name, decision: "non_identity", include: [{ service_token: { token_id: tok.id } }, { service_token: { token_id: tokB.id } }], exclude: [], require: [], session_duration: "1h" })).id;
+    made.policies.push(policyAB);
+    i.record({ kind: "access policy", id: policyAB, name, lasting: false });
+    const bothApp = await pathApp(`${path}/both`, policyAB);
+    const bA = await askAs(tok, `${path}/both`, null);
+    const bB = await askAs(tokB, `${path}/both`, null);
+    say(
+      "two tokens",
+      audIs(bA.echo, bothApp.aud) && bA.echo?.common_name === tok.client_id && audIs(bB.echo, bothApp.aud) && bB.echo?.common_name === tokB.client_id,
+      `the first token reached the Worker with ${JSON.stringify(bA.echo?.aud ?? bA.status)} as ${JSON.stringify(bA.echo?.common_name ?? null)}, the second with ${JSON.stringify(bB.echo?.aud ?? bB.status)} as ${JSON.stringify(bB.echo?.common_name ?? null)}`,
     );
     // Seed a value, deploy new code with no migration: the same namespace, the same data.
     const value = randomBytes(8).toString("hex");
@@ -355,50 +335,15 @@ export async function liveSelfTest(cf: Cf, i: SelfTestInput): Promise<Step[]> {
       seeded.echo?.seed === value && again === null && nsAfter === ns && read.echo?.version === "2" && read.echo?.seed === value,
       `seeded ${seeded.echo?.seed === value ? "ok" : JSON.stringify(seeded.echo)}; a code deploy ${again === null ? "taken" : `refused with ${again.join(", ")}`}; the namespace ${nsAfter === ns ? "kept" : `now ${nsAfter}`}; read back ${JSON.stringify(read.echo)}`,
     );
-    // The Worker's rollback to its first version, read back at 100%.
-    await cf.post(`${A}/workers/scripts/${script}/deployments`, { strategy: "percentage", versions: [{ version_id: first.version, percentage: 100 }] });
-    const back = await liveWorker(cf, i.acct, script);
-    const old = await askAs(tok, path, "read");
-    say("worker rollback", back.version === first.version && old.echo?.version === "1" && old.echo?.seed === value, `the live version reads ${back.version} (kept ${first.version}); the Worker answers ${JSON.stringify(old.echo)}`);
     const depA = await deployTo("a", "main");
-    const depB = await deployTo("b", "main");
+    await deployTo("b", "main");
     const olderHosts = hostsOf(depA, sub2);
     const older = await pagesProbe(olderHosts, papp.aud);
     say("pages alias", olderHosts.length > 0 && !older.length, olderHosts.length ? (older.length ? older.join("; ") : `the older deployment's ${olderHosts.join(", ")} got Access's challenge`) : "the older deployment has no host of its own");
-    await cf.post(`${A}/pages/projects/${project}/deployments/${depA.id}/rollback`, {});
-    const live = await liveProduction(cf, i.acct, project);
-    say("pages rollback", live === depA.id, `production reads ${live} after the rollback to ${depA.id} (from ${depB.id})`);
-    // Review round 3, item 1: the newer deployment is still the latest on the production branch, and Pages
-    // refuses its delete (which is why a rollback leaves the failed deployment as named residue).
-    let refusedLatest: string | null = null;
-    try {
-      await deletePagesDeployment(cf, i.acct, project, depB.id);
-    } catch (e) {
-      if (e instanceof CfError && e.status >= 400 && e.status < 500) refusedLatest = `${e.status}${e.codes.length ? ` (codes ${e.codes.join(", ")})` : ""}`;
-      else throw e;
-    }
-    const bStill = !(await deploymentGone(cf, i.acct, project, depB.id));
-    say("latest delete", !!refusedLatest && bStill, refusedLatest ? `Pages refused to delete ${depB.id}, the latest on main though not production (${refusedLatest})` : `Pages deleted ${depB.id}, the latest on main${bStill ? "" : ", and it is gone"}`);
     const depC = await deployTo("c", "selftest");
-    await deletePagesDeployment(cf, i.acct, project, depC.id);
+    await deletePreviewDeployment(cf, i.acct, project, depC.id);
     const cGone = await deploymentGone(cf, i.acct, project, depC.id);
     say("delete", depC.environment !== "production" && cGone, `the non-production deployment ${depC.id} ${cGone ? "is gone after its forced delete" : "is still there after its forced delete"}`);
-    // The closing fallback itself, on the throwaways.
-    const closed = await closeTraffic(cf, i.acct, { project, worker: script, zone: i.zone, routePatterns: [pattern], commit: i.commit, fetchFn: i.apiFetch, closedWorker, route: made.route ? { made: true, id: made.route, pattern, script } : null });
-    i.record({ kind: "pages deployment", id: closed.closed, name: `the self-test's closed page ${closed.closed} of ${project}`, lasting: false });
-    const routeLeft = (await cf.list<{ pattern: string }>(`/zones/${i.zone}/workers/routes`)).some((r) => r.pattern === pattern);
-    if (!routeLeft) made.route = undefined;
-    const closedVersion = (await liveWorker(cf, i.acct, script)).version;
-    const closedOpen = [
-      ...(await pagesProbe([sub2, ...olderHosts], papp.aud)),
-      ...(await probeAll(i.fetch, [{ url: `https://${i.host}${path}`, app: "app" as const }], i.team, { ...i.auds, app: app.aud }, i.log, { retries: i.retries, wait: i.wait, retryAll: true })),
-      ...(await workersDevGate(cf, i.acct, script, i.fetch, { version: closedVersion, wait: i.wait, log: i.log })),
-    ];
-    say(
-      "closing",
-      (await liveProduction(cf, i.acct, project)) === closed.closed && !!closed.worker && closedVersion === closed.worker && !routeLeft && !closedOpen.length,
-      `production serves the closed page ${closed.closed}; the closed Worker ${closed.worker ?? "is not"} live; the route ${routeLeft ? "is still there" : "is removed"}; ${closedOpen.length ? closedOpen.join("; ") : "its hosts, its Worker's path and its workers.dev probe closed"}`,
-    );
     const challenged = await probeSet(cf, { host: i.host, accountId: i.acct, teamDomain: i.team, pages: i.pages, auds: i.auds }, i.fetch, i.log, { wait: i.wait, retries: i.retries, scripts: [] });
     say("challenge", !challenged.length, challenged.length ? challenged.join("; ") : "every surface host and path got Access's challenge");
   } finally {

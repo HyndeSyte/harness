@@ -255,7 +255,7 @@ export function workerConfig(toml: string): WorkerConfig {
 }
 
 // The Durable Object migrations (review round 2 of pull request 97, item 1): no ordinary deploy changes
-// them, so a rollback to the kept version always works (Cloudflare refuses a Worker rollback across a
+// them, so the owner's one-tap rollback to the kept version in the dashboard always works (Cloudflare refuses a Worker rollback across a
 // migration). wrangler.toml holds exactly one migration, the store's initial one. The first deploy on an
 // account (no script yet, so no data yet) sends it; every later deploy sends no migrations at all, which
 // leaves the live script's tag as it is, and the live tag must be that initial tag. Anything else is
@@ -446,8 +446,7 @@ export async function ensureRoute(cf: Cf, zone: string, pattern: string, script:
   return { made, id: back[0].id, pattern, script };
 }
 
-// --- containment: putting back what was live, or closing (review round 1 of pull request 97, item 1c;
-// review round 2, item 2) -----------------------------------------------------------------------------
+// --- what is live, and deleting a preview deployment ----------------------------------------------
 
 // Pages' live production deployment: the project's canonical one (null before the first).
 export async function liveProduction(cf: Cf, acct: string, project: string): Promise<string | null> {
@@ -458,12 +457,30 @@ export async function liveProduction(cf: Cf, acct: string, project: string): Pro
   return id;
 }
 
-// A Pages deployment deleted by its exact id (force: its aliases with it); gone already is fine. Never
-// the live production deployment: production must have moved off it first (Pages refuses that delete
-// anyway, and the containment reads production back before it deletes).
-export async function deletePagesDeployment(cf: Cf, acct: string, project: string, id: string): Promise<boolean> {
+// A preview deployment deleted by its exact id (force: its aliases with it); gone already is fine
+// (false). Review round 1 of pull request 98, item 5: a delete with force=true is never sent for a
+// deployment on the production branch, nor for one that is production. The deployment is read first,
+// and one that is production, on the project's production branch, or whose branch or environment can't
+// be read is refused by name and nothing is sent: a failed production deployment stays as named residue,
+// under Access (*.<project>.pages.dev).
+export async function deletePreviewDeployment(cf: Cf, acct: string, project: string, id: string): Promise<boolean> {
+  if (!/^[0-9a-f-]{8,64}$/.test(id)) throw new Error(`${id} is not a Pages deployment id`);
+  const P = `/accounts/${acct}/pages/projects/${project}`;
+  let dep: { environment?: unknown; deployment_trigger?: { metadata?: { branch?: unknown } } } | null;
   try {
-    await cf.del(`/accounts/${acct}/pages/projects/${project}/deployments/${id}?force=true`);
+    dep = await cf.get(`${P}/deployments/${id}`);
+  } catch (e) {
+    if (e instanceof CfError && e.status === 404) return false;
+    throw e;
+  }
+  const proj = await cf.get<{ production_branch?: unknown }>(P);
+  const branch = dep?.deployment_trigger?.metadata?.branch;
+  const production = proj?.production_branch;
+  if (typeof branch !== "string" || !branch || typeof production !== "string" || !production || typeof dep?.environment !== "string")
+    throw new Error(`the Pages deployment ${id}'s branch or environment could not be read; not deleted`);
+  if (dep.environment === "production" || branch === production) throw new Error(`the Pages deployment ${id} is on the production branch (${production}); never deleted, left as named residue under Access`);
+  try {
+    await cf.del(`${P}/deployments/${id}?force=true`);
     return true;
   } catch (e) {
     if (e instanceof CfError && e.status === 404) return false;
@@ -476,246 +493,11 @@ export async function deploymentGone(cf: Cf, acct: string, project: string, id: 
   return !(await cf.exists(`/accounts/${acct}/pages/projects/${project}/deployments/${id}`));
 }
 
-// What traffic is closed with: the committed closed page (surface/deploy/closed/index.html, no script,
-// nothing of the app or any record, served with the app's committed _headers) and the committed closed
-// Worker (surface/deploy/closed/worker.js: 503 on every route, the store's class exported, no
-// migration). Each is pinned by its own digest in surface/deploy/closed/closed.pin.json (review round 3
-// of pull request 97, item 5), checked here, by the uploader, before the closing sends it: other bytes
-// are refused and the closing fails as incomplete containment.
-export const CLOSED_DIR = join(import.meta.dir, "closed");
-export const CLOSED_FILE = join(CLOSED_DIR, "index.html");
-export const CLOSED_WORKER_FILE = join(CLOSED_DIR, "worker.js");
-export const CLOSED_PIN_FILE = join(CLOSED_DIR, "closed.pin.json");
-export const CLOSED_NAMES = ["index.html", "worker.js"] as const;
-export type ClosedName = (typeof CLOSED_NAMES)[number];
-export function closedPin(text = readFileSync(CLOSED_PIN_FILE, "utf8")): Record<ClosedName, string> {
-  let v: { sha256?: Record<string, unknown> };
-  try {
-    v = JSON.parse(text);
-  } catch {
-    throw new Error("surface/deploy/closed/closed.pin.json is not JSON");
-  }
-  const out = {} as Record<ClosedName, string>;
-  for (const n of CLOSED_NAMES) {
-    const d = v?.sha256?.[n];
-    if (typeof d !== "string" || !/^[0-9a-f]{64}$/.test(d)) throw new Error(`surface/deploy/closed/closed.pin.json has no sha256 for ${n}`);
-    out[n] = d;
-  }
-  if (Object.keys(v.sha256 ?? {}).length !== CLOSED_NAMES.length) throw new Error("surface/deploy/closed/closed.pin.json pins a file the closing doesn't send");
-  return out;
-}
-// A closed file's bytes, only when they are the pinned ones.
-export function closedBytes(name: ClosedName, o: { dir?: string; pinText?: string } = {}): Uint8Array {
-  const bytes = new Uint8Array(readFileSync(join(o.dir ?? CLOSED_DIR, name)));
-  const want = closedPin(o.pinText)[name];
-  const got = sha256Hex(bytes);
-  if (got !== want) throw new Error(`the closed ${name} (${got}) is not the one pinned in surface/deploy/closed/closed.pin.json (${want}); not sent`);
-  return bytes;
-}
-export const CLOSED_PAGE = new Uint8Array(readFileSync(CLOSED_FILE));
-export function closedFiles(o: { dir?: string; pinText?: string } = {}): Map<string, Uint8Array> {
-  return new Map([
-    ["_headers", new Uint8Array(readFileSync(HEADERS_FILE))],
-    ["index.html", closedBytes("index.html", o)],
-  ]);
-}
-
+// What was live before the real upload: the production deployment and the Worker's version. A failed
+// deploy names both ids, so the owner puts them back with one tap in Cloudflare's dashboard.
 export interface Kept {
   pages: string | null;
   worker: LiveWorker;
-}
-
-// What the closed Worker is uploaded with: the compatibility date and the Durable Object bindings of the
-// script it replaces (wrangler.toml's for the real Worker, the self-test's for its throwaway).
-export interface ClosedWorkerSettings {
-  compatibilityDate: string;
-  durableObjects: { name: string; class_name: string }[];
-}
-
-// What one containment works on: the Pages project, the Worker and its route patterns on the zone (the
-// real ones, or the self-test's throwaways), and how the closed Worker is uploaded.
-export interface ContainTarget {
-  project: string;
-  worker: string;
-  zone: string;
-  routePatterns: string[];
-  commit: string;
-  fetchFn: Fetch;
-  closedWorker: ClosedWorkerSettings;
-  // The closed files' folder and pin (the tests change one byte; the job uses the committed ones).
-  closedDir?: string;
-  closedPinText?: string;
-}
-
-// A route as this run wrote it: its id, pattern and script.
-export type MadeRoute = { made: boolean; id: string; pattern?: string; script?: string };
-
-// Before this run removes a route it made (review round 3 of pull request 97, item 3): the route read by
-// its id and compared with what this run wrote. Gone already is fine (false); a route that differs is
-// left as it is and the containment fails as incomplete, by name.
-export async function removeOwnRoute(cf: Cf, zone: string, r: MadeRoute): Promise<boolean> {
-  const now = (await cf.list<{ id: string; pattern: string; script?: string }>(`/zones/${zone}/workers/routes`)).find((x) => x.id === r.id);
-  if (!now) return false;
-  if (now.pattern !== r.pattern || now.script !== r.script)
-    throw new Error(`INCOMPLETE CONTAINMENT: the route ${r.id} reads ${now.pattern} to ${now.script ?? "no script"}, not ${r.pattern} to ${r.script} as this run wrote it; left as it is`);
-  await cf.del(`/zones/${zone}/workers/routes/${r.id}`);
-  if ((await cf.list<{ id: string }>(`/zones/${zone}/workers/routes`)).some((x) => x.id === r.id)) throw new Error(`the route ${r.pattern} this run made did not read back removed`);
-  return true;
-}
-
-// The committed closed Worker made the script's live version at 100% (review round 3 of pull request 97,
-// item 2): no migrations, the same Durable Object bindings and class names, the secrets kept as they are
-// (so a later fixed deploy keeps the attach); read back as a new version taking all traffic.
-export async function closedWorkerDeploy(cf: Cf, acct: string, name: string, s: ClosedWorkerSettings, o: { dir?: string; pinText?: string } = {}): Promise<string> {
-  const module = new TextDecoder().decode(closedBytes("worker.js", o));
-  const have = exportedClasses(module);
-  const missing = s.durableObjects.filter((d) => !have.includes(d.class_name));
-  if (missing.length) throw new Error(`the closed Worker doesn't export ${missing.map((d) => d.class_name).join(", ")}, the class its bindings name; not sent`);
-  const before = await liveWorker(cf, acct, name);
-  const meta = {
-    main_module: "index.js",
-    compatibility_date: s.compatibilityDate,
-    bindings: s.durableObjects.map((d) => ({ type: "durable_object_namespace", name: d.name, class_name: d.class_name })),
-    keep_bindings: ["secret_text"],
-  };
-  const form = new FormData();
-  form.append("metadata", JSON.stringify(meta));
-  form.append("index.js", new File([module], "index.js", { type: "application/javascript+module" }));
-  await cf.form("PUT", `/accounts/${acct}/workers/scripts/${name}`, form);
-  const after = await liveWorker(cf, acct, name);
-  if (!after.version || after.version === before.version) throw new Error(`the Worker ${name} did not read back at a new version after the closed Worker's upload`);
-  return after.version;
-}
-
-// Closing (review round 2 of pull request 97, item 2; review round 3, items 2, 3 and 5): the committed
-// closed page made production on Pages, read back as the canonical deployment; then the Worker itself
-// closed, not only its route: first its workers.dev and preview URLs set off and both read back, then the
-// committed closed Worker deployed at 100% and read back; only then the route this run made removed, read
-// against what this run wrote first and read back gone. A route that was there before the run stays: the
-// closed Worker answers 503 on it. The Durable Object and its data are untouched. Throws, naming the step,
-// when any of it can't be shown done: the caller names that "incomplete containment".
-// A project that isn't there serves nothing (closed is ""); a script that isn't there serves nothing.
-export async function closeTraffic(cf: Cf, acct: string, t: ContainTarget & { route?: MadeRoute | null }): Promise<{ closed: string; worker: string | null; routes: string[] }> {
-  const pin = { dir: t.closedDir, pinText: t.closedPinText };
-  let closed = { id: "" };
-  if (await cf.exists(`/accounts/${acct}/pages/projects/${t.project}`)) {
-    closed = await pagesDeploy(cf, acct, t.project, closedFiles(pin), { branch: "main", commit: t.commit, message: "surface closed" }, t.fetchFn);
-    if ((await liveProduction(cf, acct, t.project)) !== closed.id) throw new Error(`Pages did not read back serving the closed page ${closed.id} as production`);
-  }
-  let worker: string | null = null;
-  if ((await cf.rows<{ id: string }>(`/accounts/${acct}/workers/scripts`)).some((s) => s.id === t.worker)) {
-    await workersDevOff(cf, acct, t.worker);
-    worker = await closedWorkerDeploy(cf, acct, t.worker, t.closedWorker, pin);
-  }
-  const routes: string[] = [];
-  if (t.route?.made) {
-    if (!t.routePatterns.includes(String(t.route.pattern))) throw new Error(`the route ${t.route.pattern} this run made is not one of the closing's patterns`);
-    if (await removeOwnRoute(cf, t.zone, t.route)) routes.push(t.route.id);
-  }
-  return { closed: closed.id, worker, routes };
-}
-
-// The rollback, strictly (review round 3 of pull request 97, item 1): Pages back to the kept production
-// deployment, read back; the Worker back to the kept version at 100%, read back; a route this run made
-// removed, read against what this run wrote and read back. The failed deployment is never deleted here:
-// Pages refuses to delete the latest deployment on a branch, and after a rollback the failed one still is.
-// It stays as named residue (Access covers *.<project>.pages.dev, so its own host and aliases are
-// challenged). Throws on the first step that fails or has nothing to go back to (a first deploy): the
-// caller closes instead.
-export async function rollBack(
-  cf: Cf,
-  acct: string,
-  o: ContainTarget & { kept: Kept; failed: { pages: string | null; worker: boolean; route: MadeRoute | null } },
-): Promise<{ done: string[]; residue: string[] }> {
-  const done: string[] = [];
-  const residue: string[] = [];
-  if (o.failed.pages) {
-    if (!o.kept.pages) throw new Error("Pages had no earlier production deployment to go back to");
-    await cf.post(`/accounts/${acct}/pages/projects/${o.project}/deployments/${o.kept.pages}/rollback`, {});
-    if ((await liveProduction(cf, acct, o.project)) !== o.kept.pages) throw new Error(`Pages did not read back at the kept deployment ${o.kept.pages} after the rollback`);
-    done.push(`Pages rolled back to ${o.kept.pages}`);
-  }
-  if (o.failed.worker) {
-    if (!o.kept.worker.version) throw new Error("the Worker had no earlier version to go back to");
-    await cf.post(`/accounts/${acct}/workers/scripts/${o.worker}/deployments`, { strategy: "percentage", versions: [{ version_id: o.kept.worker.version, percentage: 100 }] });
-    const back = await liveWorker(cf, acct, o.worker);
-    if (back.version !== o.kept.worker.version) throw new Error(`the Worker did not read back at the kept version ${o.kept.worker.version} after the rollback`);
-    done.push(`the Worker rolled back to version ${o.kept.worker.version}`);
-  }
-  if (o.failed.route?.made && (await removeOwnRoute(cf, o.zone, o.failed.route))) done.push("the route this run made: removed");
-  if (o.failed.pages) {
-    residue.push(`pages deployment ${o.failed.pages}`);
-    done.push(`the failed deployment ${o.failed.pages}: left as named residue (the latest on its branch, which Pages won't delete; Access covers its hosts)`);
-  }
-  return { done, residue };
-}
-
-export type Containment = { how: "rolled back" | "closed"; lines: string[]; residue: string[]; closed: string | null; failedVersion: string | null; closedWorker: string | null };
-
-// One closing fallback for every failure (item 2). First what may have changed is read again (an upload
-// that stopped may still have changed production or the Worker: an ambiguous answer counts as changed),
-// and the failed Worker version kept, so its own preview URL is probed after. Then the strict rollback,
-// with the narrow token; if any step of it fails, or there is nothing to go back to, the closing
-// (closeTraffic) with the owner's token, and only after it, the failed deployment force-deleted (it is no
-// longer the latest on its branch: the closed page is). A deployment that can't be deleted after that is
-// residue, named by id (Access still covers its hosts). A refused delete never turns a good rollback into
-// the closing: the rollback deletes nothing. Throws "incomplete containment" when the closing itself
-// can't be shown done.
-export async function contain(
-  narrow: Cf,
-  owner: Cf,
-  acct: string,
-  o: ContainTarget & { kept: Kept; made: { pages: string | null; route: MadeRoute | null } },
-  log: (l: string) => void,
-): Promise<Containment> {
-  const lines: string[] = [];
-  const residue: string[] = [];
-  let pages = o.made.pages;
-  let worker = true;
-  let failedVersion: string | null = null;
-  let unreadable: string | null = null;
-  try {
-    const live = await liveProduction(owner, acct, o.project);
-    if (!pages && live !== o.kept.pages) pages = live;
-    const v = (await liveWorker(owner, acct, o.worker)).version;
-    worker = v !== o.kept.worker.version;
-    if (worker) failedVersion = v;
-  } catch (e) {
-    unreadable = `what is live could not be read again (${e instanceof Error ? e.message : String(e)})`;
-  }
-  try {
-    if (unreadable) throw new Error(unreadable);
-    const back = await rollBack(narrow, acct, { ...o, failed: { pages, worker, route: o.made.route } });
-    for (const l of back.done) log(`rollback: ${l}`);
-    return { how: "rolled back", lines: back.done, residue: back.residue, closed: null, failedVersion, closedWorker: null };
-  } catch (e) {
-    const why = e instanceof Error ? e.message : String(e);
-    if (why.startsWith("INCOMPLETE CONTAINMENT")) log(`the rollback stopped (${why}): closing`);
-    else log(`the rollback can't be shown done (${why}): closing`);
-    lines.push(`the rollback: ${why}`);
-  }
-  let closed: { closed: string; worker: string | null; routes: string[] };
-  try {
-    closed = await closeTraffic(owner, acct, { ...o, route: o.made.route });
-  } catch (e) {
-    const why = e instanceof Error ? e.message : String(e);
-    throw new Error(`INCOMPLETE CONTAINMENT: the closing fallback failed (${why.replace(/^INCOMPLETE CONTAINMENT: /, "")}) after ${lines.join("; ")}`);
-  }
-  lines.push(
-    `closed: production serves the committed closed page (${closed.closed}); the Worker's workers.dev and previews off and the committed closed Worker live (${closed.worker ?? "no Worker"}); the route this run made removed (${closed.routes.length}); the Durable Object untouched`,
-  );
-  log(`closed: production serves the committed closed page ${closed.closed}, the Worker serves the closed Worker ${closed.worker ?? "(no Worker)"}`);
-  if (pages && pages !== closed.closed) {
-    try {
-      await deletePagesDeployment(owner, acct, o.project, pages);
-      if (!(await deploymentGone(owner, acct, o.project, pages))) throw new Error("it is still listed");
-      lines.push(`the failed deployment ${pages}: force-deleted, after production moved to the closed page`);
-    } catch (e) {
-      residue.push(`pages deployment ${pages}`);
-      lines.push(`the failed deployment ${pages} could not be deleted (${e instanceof Error ? e.message : String(e)}): residue, Access still covers its hosts`);
-    }
-  }
-  return { how: "closed", lines, residue, closed: closed.closed, failedVersion, closedWorker: closed.worker };
 }
 
 // --- the canary (held round 3, item 3; review round 1 of pull request 97, items 1d and 7) -----------

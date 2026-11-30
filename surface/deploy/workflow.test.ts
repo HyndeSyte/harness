@@ -18,7 +18,7 @@
 //   and the inventory only from the deploy job's outputs;
 // - the Pi's box key is read only in jobs of the protected environment.
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tokenName } from "./setup";
 import { BUN_VERSION } from "./build";
@@ -61,7 +61,7 @@ describe("fix 1: no npm code next to any Cloudflare token", () => {
   });
   test("item 4: no deploy source starts a process but git (the bundler's ls-files); none names wrangler, npx or bunx as a command", () => {
     const dir = import.meta.dir;
-    for (const f of ["deploy.ts", "upload.ts", "setup.ts", "smoke.ts", "inventory.ts", "cloudflare.ts", "selftest.ts", "build.ts", "blake3.ts", "box.ts", "record.ts"]) {
+    for (const f of ["deploy.ts", "upload.ts", "setup.ts", "smoke.ts", "inventory.ts", "cloudflare.ts", "selftest.ts", "build.ts", "blake3.ts", "box.ts"]) {
       const src = readFileSync(join(dir, f), "utf8");
       const spawns = [...src.matchAll(/(?<![\w.])(execFileSync|execFile|spawnSync|spawn|execSync|exec|Bun\.spawn|Bun\.spawnSync|Bun\.\$)\s*\(\s*([^,)]*)/g)].map((m) => `${m[1]}(${m[2].trim()}`);
       expect([f, spawns]).toEqual([f, f === "build.ts" ? ['execFileSync("git"'] : []]);
@@ -105,7 +105,7 @@ describe("fix 1: no npm code next to any Cloudflare token", () => {
     expect(wf.jobs["surface-metro"].outputs).toBeUndefined();
     for (const [n, j] of jobs) {
       expect([n, textOf(j).includes("download-artifact")]).toEqual([n, false]);
-      for (const s of j.steps.filter((s) => s.uses?.startsWith("actions/upload-artifact"))) expect([n, s.with?.name]).toEqual([n, expect.stringMatching(/^surface-((pi|publisher)-box|record)$/)]);
+      for (const s of j.steps.filter((s) => s.uses?.startsWith("actions/upload-artifact"))) expect([n, s.with?.name]).toEqual([n, expect.stringMatching(/^surface-(pi|publisher)-box$/)]);
     }
   });
   test("the deploy job takes only the two web digests from the build jobs, and builds both bundles itself", () => {
@@ -122,15 +122,14 @@ describe("fix 1: no npm code next to any Cloudflare token", () => {
     expect(src).toContain("const web = checkedWeb(await (d.webBuild ?? buildWeb)(i.web)");
     // Fix 5: the Pi's box key only in jobs on the protected environment.
     for (const [n, j] of jobs.filter(([, j]) => textOf(j).includes("SURFACE_PI_BOX_KEY"))) expect([n, j.environment]).toEqual([n, "surface-cloudflare"]);
-    expect(Object.keys(d.outputs ?? {}).sort()).toEqual(["account_id", "canary_worker", "changed", "closed", "created", "deployment_canary", "deployment_real", "inventory", "kept_pages", "kept_worker", "token_id"]);
-    // Review round 2, item 4: the run's record of what it made, written as it goes, kept as a run
-    // artifact whatever happens.
+    expect(Object.keys(d.outputs ?? {}).sort()).toEqual(["account_id", "canary_worker", "deployment_real", "inventory", "kept_pages", "kept_worker", "token_id"]);
+    // Review round 1 of pull request 98, item 2: no record kept outside Cloudflare (no record file, no
+    // record artifact, no check run): the cleanup reads Cloudflare back for the run's own names.
     const step2 = d.steps.find((s) => s.id === "deploy")!;
-    expect(step2.env!.SURFACE_RECORD_FILE).toBe("${{ runner.temp }}/surface-record.json");
-    const keep = d.steps.find((s) => s.with?.name === "surface-record")!;
-    expect(keep.if).toBe("always()");
-    expect(keep.with?.path).toBe("${{ runner.temp }}/surface-record.json");
-    expect(d.steps.indexOf(keep)).toBeGreaterThan(d.steps.indexOf(step2));
+    expect(Object.keys(step2.env!)).not.toContain("SURFACE_RECORD_FILE");
+    expect(Object.keys(step2.env!)).not.toContain("GITHUB_TOKEN");
+    expect(d.steps.some((s) => s.with?.name === "surface-record")).toBe(false);
+    expect(existsSync(join(import.meta.dir, "record.ts"))).toBe(false);
   });
   test("item 3: the attach is one run that waits for the Pi; no proof input; its publisher box kept", () => {
     const a = wf.jobs["surface-attach"] as Job & { "timeout-minutes"?: number };
@@ -143,29 +142,20 @@ describe("fix 1: no npm code next to any Cloudflare token", () => {
 });
 
 describe("fix 6: isolation between jobs", () => {
-  test("least permissions: contents read at most, at the top and in every job; checks write only where the run's record goes outside the runner", () => {
+  test("least permissions: contents read, at the top and in every job; nothing writes to GitHub", () => {
     expect(wf.permissions).toEqual({ contents: "read" });
-    // Review round 3 of pull request 97, item 7: the deploy and the attach keep their record in a check
-    // run (surface/deploy/record.ts); nothing else writes anything.
-    const RECORDERS = ["surface-attach", "surface-deploy"];
+    // Review round 1 of pull request 98, item 2: the record outside the runner (a check run) is gone, and
+    // with it every job's checks: write.
     for (const [n, j] of jobs) {
       expect([n, typeof j.permissions === "object"]).toEqual([n, true]);
-      const p = j.permissions as Record<string, string>;
-      expect([n, p]).toEqual([n, RECORDERS.includes(n) ? { contents: "read", checks: "write" } : { contents: "read" }]);
+      expect([n, j.permissions]).toEqual([n, { contents: "read" }]);
     }
     expect(TEXT).not.toMatch(/write-all|read-all|id-token/);
-    expect([...TEXT.matchAll(/^\s+[\w-]+: write\s*$/gm)].length).toBe(RECORDERS.length);
-    // The job's own token reaches only the steps that write the record (and the smoke test's read).
+    expect([...TEXT.matchAll(/^\s+[\w-]+: write\s*$/gm)].length).toBe(0);
+    // The job's own token reaches only the smoke test's read.
     for (const [n, j] of jobs)
-      for (const st of j.steps.filter((x) => JSON.stringify(x).includes("github.token")))
-        expect([n, st.run ?? ""]).toEqual([n, expect.stringMatching(n === "surface-cleanup" ? /smoke\.ts$/ : n === "surface-deploy" ? /deploy\.ts deploy$/ : /setup\.ts attach /)]);
-    expect(jobs.filter(([, j]) => JSON.stringify(j).includes("github.token")).map(([n]) => n).sort()).toEqual(["surface-attach", "surface-cleanup", "surface-deploy"]);
-    // The record's check run has one fixed name, never a required check's, and record.ts writes nothing else.
-    const rec = readFileSync(join(import.meta.dir, "record.ts"), "utf8");
-    expect(rec).toContain('export const RECORD_CHECK = "surface-record";');
-    expect([...rec.matchAll(/call(?:<[^>]*>)?\("(POST|PATCH|PUT|DELETE)", `([^`]*)`/g)].map((m) => `${m[1]} ${m[2]}`)).toEqual(["POST /repos/${o.repo}/check-runs", "PATCH /repos/${o.repo}/check-runs/${id}"]);
-    expect([...rec.matchAll(/\bname: ([^,]+), head_sha/g)].map((m) => m[1])).toEqual(["RECORD_CHECK"]);
-    expect([...rec.matchAll(/head_sha/g)].length).toBe(1);
+      for (const st of j.steps.filter((x) => JSON.stringify(x).includes("github.token"))) expect([n, st.run ?? ""]).toEqual(["surface-cleanup", expect.stringMatching(/smoke\.ts$/)]);
+    expect(jobs.filter(([, j]) => JSON.stringify(j).includes("github.token")).map(([n]) => n)).toEqual(["surface-cleanup"]);
   });
   test("review round 3 of pull request 97, item 8: every job runs exactly the one pinned Bun, the version the deploy's own conditions require", () => {
     const steps = jobs.flatMap(([n, j]) => j.steps.filter((x) => x.uses?.startsWith("oven-sh/setup-bun")).map((x) => [n, x.with?.["bun-version"]]));
@@ -198,7 +188,7 @@ describe("fix 6: isolation between jobs", () => {
       }
     for (const [n, j] of jobs) expect([n, j.steps[0].uses?.startsWith("actions/checkout")]).toEqual([n, true]);
   });
-  test("the cleanup takes everything from the deploy job's outputs only", () => {
+  test("the cleanup takes the deploy job's outputs only, and finds what the run made on Cloudflare", () => {
     const c = wf.jobs["surface-cleanup"];
     expect(c.needs).toEqual(["surface-deploy"]);
     expect(c.if).toMatch(/^always\(\) && needs\.surface-deploy\.result != 'skipped'$/);
@@ -206,10 +196,7 @@ describe("fix 6: isolation between jobs", () => {
     expect(step.run).toBe(`${PINNED}deploy.ts cleanup`);
     expect(step.env!.SURFACE_TOKEN_ID).toBe("${{ needs.surface-deploy.outputs.token_id }}");
     expect(step.env!.SURFACE_INVENTORY).toBe("${{ needs.surface-deploy.outputs.inventory }}");
-    expect(step.env!.SURFACE_CANARY_WORKER).toBe("${{ needs.surface-deploy.outputs.canary_worker }}");
-    expect(step.env!.SURFACE_CREATED).toBe("${{ needs.surface-deploy.outputs.created }}");
-    expect(step.env!.SURFACE_CHANGED).toBe("${{ needs.surface-deploy.outputs.changed }}");
-    expect(step.env!.SURFACE_CLOSED).toBe("${{ needs.surface-deploy.outputs.closed }}");
+    for (const gone of ["SURFACE_CANARY_WORKER", "SURFACE_CREATED", "SURFACE_CHANGED", "SURFACE_CLOSED"]) expect(Object.keys(step.env!)).not.toContain(gone);
     expect(step.env!.DEPLOY_RESULT).toBe("${{ needs.surface-deploy.result }}");
     // Nothing in the cleanup comes from anywhere but the deploy job's outputs and this commit's files.
     const refs = [...textOf(c).matchAll(/\$\{\{\s*([^}]+?)\s*\}\}/g)].map((m) => m[1]);
@@ -237,7 +224,7 @@ describe("fix 6: isolation between jobs", () => {
 });
 
 describe("review round 3 of pull request 97, item 8: CODEOWNERS", () => {
-  test("the vendored folder, its manifest and both pins (the web build's and the closed files') have the owner as code owner", () => {
+  test("the vendored folder, its manifest and the web build's pin have the owner as code owner", () => {
     const text = readFileSync(join(import.meta.dir, "..", "..", ".github", "CODEOWNERS"), "utf8");
     const rules = text.split("\n").filter((l) => l.trim() && !l.startsWith("#")).map((l) => l.trim().split(/\s+/));
     expect(rules).toEqual([
@@ -246,9 +233,8 @@ describe("review round 3 of pull request 97, item 8: CODEOWNERS", () => {
       ["/surface/app/web.pin.json", "@HyndeSyte"],
       ["/surface/deploy/closed/", "@HyndeSyte"],
     ]);
-    // Each names a path that exists, and the closed folder holds the closed files' pin.
-    const { existsSync } = require("node:fs") as typeof import("node:fs");
-    for (const [p] of rules) expect([p, existsSync(join(import.meta.dir, "..", "..", p))]).toEqual([p, true]);
-    expect(existsSync(join(import.meta.dir, "closed", "closed.pin.json"))).toBe(true);
+    // Each names a path that exists, but the closed folder: review round 1 of pull request 98, item 1
+    // deleted it, and CODEOWNERS is left alone in this change (its line names nothing now).
+    for (const [p] of rules) expect([p, existsSync(join(import.meta.dir, "..", "..", p))]).toEqual([p, p !== "/surface/deploy/closed/"]);
   });
 });
