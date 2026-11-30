@@ -2,36 +2,43 @@
 installed and what is being installed change which MCP servers, plugins or claude.ai connectors
 load for Cain?
 
-The full connector check (cain/tools/connector-check.sh, cain/docs/connector-check.md) can't run
-on the Pi any more: Cain runs as his own user, and `claude mcp list` under his managed settings
-starts a second Discord bridge, which takes the owner's Discord channel. So when nothing that
-decides what loads has changed, this says so and the full check isn't needed. Any other
-difference, or anything it can't decide, is "changed", and the full check's passing line stays
-the rule.
+What it replaces, and only that: the old live check (cain/tools/connector-check.sh,
+cain/docs/connector-check.md) listed which claude.ai connectors load under the candidate settings
+file. It never ran hooks, status-line commands or the candidate image's code, so those are covered
+by the pull request's review and the owner's Ship tap, then as now. The live check can't run on the
+Pi any more: Cain runs as his own user, and `claude mcp list` under his managed settings starts a
+second Discord bridge, which takes the owner's Discord channel. So when nothing that decides what
+loads has changed, in the narrow ways below, this says so and the listing isn't needed. Any other
+difference, or anything it can't decide, is "changed", and the live check's passing line stays the
+rule.
 
-  python settings_connector_same.py --installed <Cain version> --head <full sha> [--ref origin/main]
-  python settings_connector_same.py <old settings.json> <new settings.json>
+  python settings_connector_same.py --installed <Cain version> --head <full sha> [--ref <rev>] [--explain]
+  python settings_connector_same.py <old settings.json> <new settings.json> [--explain]
 
-The first form is the Ship step's. It takes the old side from git: every commit on --ref whose
-cain/config.yaml carries the installed version (the newest is named), so a stray commit under that
-version can't make a false "unchanged". The new side is --head, main's tip as Home Assistant builds
-it. Besides the settings it needs nothing changed between each old commit and the head in the other
-paths that decide what loads (OTHER_PATHS, below), and it refuses a shallow clone
-(`git fetch --unshallow origin main` first). The second form compares two settings files only, with
-the run commands looked up in this checkout; it is a build session's aid, never the Ship answer.
+The first form is the Ship step's, run from main's own copy of this file at that same sha
+(`git show <sha>:.github/scripts/settings_connector_same.py | python3 -I - ...`). It takes the old
+side from git: every commit reachable from --ref (default: --head) whose cain/config.yaml carries
+the installed version, so a stray commit under that version can't make a false "unchanged". The
+new side is --head, the full sha of main's tip as Home Assistant builds it. Besides the settings it
+needs nothing changed between each old commit and the head in the other paths that decide what
+loads (OTHER_PATHS, below), and it refuses a shallow clone (`git fetch --unshallow origin main`
+first). The second form compares two settings files only, with the status-line file looked up in
+this checkout; it is a build session's aid, never the Ship answer.
 
-It prints one line, "connector rules unchanged" (exit 0) or "connector rules changed: <why>"
-(exit 1), followed by detail lines. Only exit 0 with that exact first line means unchanged: any
-other output, a traceback, a timeout or another exit counts as changed (RELEASING.md). It compares
-parsed JSON, never text, and fails closed: a file that can't be read, isn't UTF-8, starts with a
-byte-order mark, doesn't parse, has a duplicate key at any depth, uses NaN or Infinity, holds a
-lone surrogate escape, or isn't an object counts as changed.
+Output. Unchanged: exactly one line, "connector rules unchanged", on stdout, nothing on stderr,
+exit 0. With --explain it adds detail lines (both commits) after it, for the report; the Ship
+decision is always taken from a run without --explain. Changed: "connector rules changed: <why>"
+and the reasons, exit 1. Any other output, a traceback, a timeout or another exit counts as changed
+(RELEASING.md). It compares parsed JSON, never text, type-sensitively, and fails closed: a file that
+can't be read, isn't UTF-8, starts with a byte-order mark, doesn't parse, has a duplicate key at any
+depth, uses NaN or Infinity, a float (1.0, 1e3), -0 or an integer beyond plus or minus 2^53, holds
+a lone surrogate escape, or isn't an object counts as changed ("can't decide").
 """
 from __future__ import annotations
 
 import argparse
+import collections
 import json
-import os
 import pathlib
 import re
 import subprocess
@@ -42,38 +49,35 @@ CONFIG = "cain/config.yaml"
 OPT = "cain/rootfs/opt/cain/"
 UNCHANGED = "connector rules unchanged"
 CHANGED = "connector rules changed"
-ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 # -- the settings file ----------------------------------------------------------------
 #
 # Keys whose values may differ, each only in the way its checker allows. A key is a path from the
-# top of the file. Everything else must be identical, present or absent alike.
+# top of the file. Everything else must be identical, present or absent alike: permissions.allow
+# and hooks included (any difference there, an entry removed, the order, a matcher, a timeout or
+# an onFailure, is a change).
 #
-# permissions.allow: only removed entries. An allow rule can't load a server, but an added one
-# lets a tool run unasked, so it is read as a change.
-# permissions.deny and permissions.ask: an added rule gates tool calls of servers that have
-# already loaded; it loads or unloads nothing. Except one that reaches the chat plugin (Discord)
-# or its bridge: refusing or holding its tools cuts Dane's channel, so that is a change.
-# statusLine and hooks: run commands. They may differ only when every command is Bun running one
-# of Cain's own .ts files from the image (RUN_COMMAND), so the code that runs is in this
-# repository at the head and read at review.
+# permissions.deny and permissions.ask: only ADDED entries, and each only a file rule,
+# Read(//<path>), Edit(//<path>) or Write(//<path>), on an absolute path with no * before its last
+# segment (FILE_RULE). A file rule gates Claude's own file tools on that path; it names no MCP
+# server, plugin, skill or other tool, so it loads or unloads nothing. A removed entry, or any other
+# added entry (mcp__..., *, Skill(...), ToolSearch, WaitForMcpServers, WebFetch, WebSearch, Bash or
+# any other tool), is a change.
+#
+# statusLine: may differ only when the new side is exactly {"type": "command", "command":
+# "/usr/local/bin/bun /opt/cain/<name>.ts"} (STATUS_COMMAND; <name> only letters, digits, -, _
+# and /, no empty segment), the file a regular file, git mode 100644, at
+# cain/rootfs/opt/cain/<name>.ts at the head, and the old side is absent or of that same shape.
 
 MISSING = object()
 
-# The chat plugin's tools and server, as Claude Code names them, and its bridge's (the "discord"
-# server of cain/rootfs/opt/cain/discord/seed-mcp.json, named mcp__discord should it ever load
-# outside the plugin). A deny or ask rule that names or prefix-covers any of these reaches the chat.
-CHAT_TOOLS = ("reply", "fetch_messages", "download_attachment", "edit_message", "react")
-CHAT_SERVERS = ("mcp__plugin_discord_discord", "mcp__discord")
-CHAT_NAMES = CHAT_SERVERS + tuple(f"{s}__{t}" for s in CHAT_SERVERS for t in CHAT_TOOLS)
-CHAT_PREFIXES = ("mcp__plugin_discord", "mcp__discord")
-WILDCARDS = "*?["
-
-_SEG = r"[A-Za-z0-9_][A-Za-z0-9_.-]*"
-RUN_COMMAND = re.compile(rf"(?:bun|/usr/local/bin/bun) (/opt/cain/(?:{_SEG}/)*{_SEG}\.ts)(?: \|\| exit 2)?")
-HOOK_GROUP_KEYS = {"matcher", "hooks"}
-HOOK_KEYS = {"type", "command", "timeout", "onFailure"}
-STATUS_KEYS = {"type", "command", "padding"}
+_NAME = r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*"
+STATUS_COMMAND = re.compile(rf"/usr/local/bin/bun /opt/cain/({_NAME})\.ts")
+STATUS_KEYS = {"type", "command"}
+_DIR = r"[A-Za-z0-9_.+@-]+"
+_LAST = r"[A-Za-z0-9_.+@*-]+"
+FILE_RULE = re.compile(rf"(?:Read|Edit|Write)\(//((?:{_DIR}/)*{_LAST})\)")
+MAX_INT = 2 ** 53
 
 
 class Undecidable(ValueError):
@@ -91,6 +95,21 @@ def _no_duplicates(pairs):
 
 def _no_constant(name):
     raise Undecidable(f"non-standard number {name}")
+
+
+def _no_float(text):
+    raise Undecidable(f"a float {text[:40]!r}")
+
+
+def _strict_int(text):
+    if text == "-0":
+        raise Undecidable("-0")
+    if len(text.lstrip("-")) > 16:
+        raise Undecidable(f"an integer beyond plus or minus 2^53 ({text[:40]}...)")
+    value = int(text)
+    if abs(value) > MAX_INT:
+        raise Undecidable(f"an integer beyond plus or minus 2^53 ({text})")
+    return value
 
 
 def _lone_surrogate(value) -> bool:
@@ -113,7 +132,8 @@ def parse(data: bytes, label: str) -> dict:
     except UnicodeDecodeError:
         raise Undecidable(f"{label} isn't UTF-8") from None
     try:
-        value = json.loads(text, object_pairs_hook=_no_duplicates, parse_constant=_no_constant)
+        value = json.loads(text, object_pairs_hook=_no_duplicates, parse_constant=_no_constant,
+                           parse_float=_no_float, parse_int=_strict_int)
     except Undecidable as e:
         raise Undecidable(f"{label}: {e}") from None
     except (ValueError, RecursionError) as e:
@@ -126,7 +146,7 @@ def parse(data: bytes, label: str) -> dict:
 
 
 def _same(a, b) -> bool:
-    # Canonical text of the parsed values, so true and 1, or 1 and 1.0, never count as equal.
+    # Canonical text of the parsed values, so true and 1 never count as equal.
     return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
 
 
@@ -135,102 +155,57 @@ def _show(path: tuple) -> str:
 
 
 def _rules(value, where: str) -> list[str]:
-    if value is MISSING:
-        return []
     if not isinstance(value, list) or not all(isinstance(r, str) for r in value):
         raise Undecidable(f"{where} isn't a list of strings")
     return value
 
 
-def reaches_chat(rule: str) -> bool:
-    """Does this deny or ask rule name or cover a tool of the chat plugin or its bridge?"""
-    r = rule.strip().lower()
-    if r.startswith(CHAT_PREFIXES):
-        return True
-    cut = min((r.find(c) for c in WILDCARDS if c in r), default=-1)
-    if cut >= 0:
-        literal = r[:cut]
-        # A wildcard whose literal part is a prefix of mcp__ (bare *, m*, mcp*) or goes on from it
-        # (mcp__*, mcp__plugin*, mcp__x*): read as one that can match the chat's tools.
-        if "mcp__".startswith(literal) or literal.startswith("mcp__"):
-            return True
-    # A prefix of the chat server's or a chat tool's name (mcp__, mcp__plugin, mcp__plugin_dis...).
-    return bool(r) and any(name.startswith(r) for name in CHAT_NAMES)
-
-
-def check_allow(old, new, where, exists) -> list[str]:
-    added = sorted(set(_rules(new, where)) - set(_rules(old, where)))
-    return [f"{where}: {r!r} added" for r in added]
+def file_rule(rule: str) -> bool:
+    """Read(//<path>), Edit(//<path>) or Write(//<path>): absolute, no * before the last segment."""
+    m = FILE_RULE.fullmatch(rule)
+    return bool(m) and not any(seg in (".", "..") for seg in m.group(1).split("/"))
 
 
 def check_deny_ask(old, new, where, exists) -> list[str]:
-    added = sorted(set(_rules(new, where)) - set(_rules(old, where)))
-    return [f"{where}: {r!r} added, which reaches the chat plugin or its bridge" for r in added if reaches_chat(r)]
-
-
-def _command(cmd, where: str, exists) -> list[str]:
-    if not isinstance(cmd, str):
-        return [f"{where} isn't a string"]
-    m = RUN_COMMAND.fullmatch(cmd)
-    if not m:
-        return [f"{where} {cmd!r} isn't `bun <one /opt/cain/ .ts file>`, optionally `|| exit 2`"]
-    if exists is not None and not exists(m.group(1)[len("/opt/cain/"):]):
-        return [f"{where} runs {m.group(1)}, which isn't a file at {OPT}{m.group(1)[len('/opt/cain/'):]} on the new side"]
-    return []
-
-
-def _status_line(value, where, exists) -> list[str]:
-    if value is MISSING:
-        return []
-    if not isinstance(value, dict):
-        return [f"{where} isn't an object"]
-    out = [f"{where}.{k} isn't a known key" for k in sorted(set(value) - STATUS_KEYS)]
-    if value.get("type") != "command":
-        out.append(f"{where}.type isn't \"command\"")
-    return out + _command(value.get("command"), f"{where}.command", exists)
-
-
-def _hooks(value, where, exists) -> list[str]:
-    if value is MISSING:
-        return []
-    if not isinstance(value, dict):
-        return [f"{where} isn't an object"]
-    out = []
-    for event, groups in value.items():
-        if not isinstance(groups, list):
-            out.append(f"{where}.{event} isn't a list")
-            continue
-        for i, group in enumerate(groups):
-            g = f"{where}.{event}[{i}]"
-            if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
-                out.append(f"{g} isn't an object with a hooks list")
-                continue
-            out += [f"{g}.{k} isn't a known key" for k in sorted(set(group) - HOOK_GROUP_KEYS)]
-            for j, hook in enumerate(group["hooks"]):
-                h = f"{g}.hooks[{j}]"
-                if not isinstance(hook, dict):
-                    out.append(f"{h} isn't an object")
-                    continue
-                out += [f"{h}.{k} isn't a known key" for k in sorted(set(hook) - HOOK_KEYS)]
-                if hook.get("type") != "command":
-                    out.append(f"{h}.type isn't \"command\"")
-                out += _command(hook.get("command"), f"{h}.command", exists)
+    if new is MISSING:
+        return [f"{where} removed"]
+    new_rules = collections.Counter(_rules(new, where))
+    old_rules = collections.Counter([] if old is MISSING else _rules(old, where))
+    removed = sorted((old_rules - new_rules).elements())
+    added = sorted((new_rules - old_rules).elements())
+    out = [f"{where}: {r!r} removed" for r in removed]
+    out += [f"{where}: {r!r} added, which isn't Read, Edit or Write on an absolute //path"
+            for r in added if not file_rule(r)]
     return out
 
 
-def _runs(shape):
-    def check(old, new, where, exists) -> list[str]:
-        # Both sides must have the allowed shape; the files run must be there on the new side.
-        return [f"old {r}" for r in shape(old, where, None)] + shape(new, where, exists)
-    return check
+def status_line_ok(value, where, exists) -> list[str]:
+    if not isinstance(value, dict):
+        return [f"{where} isn't an object"]
+    out = [f"{where}.{k} isn't allowed" for k in sorted(set(value) - STATUS_KEYS)]
+    if value.get("type") != "command":
+        out.append(f"{where}.type isn't \"command\"")
+    cmd = value.get("command")
+    m = STATUS_COMMAND.fullmatch(cmd) if isinstance(cmd, str) else None
+    if not m:
+        out.append(f"{where}.command {cmd!r} isn't exactly `/usr/local/bin/bun /opt/cain/<name>.ts`")
+    elif exists is not None and not exists(m.group(1) + ".ts"):
+        out.append(f"{where}.command runs /opt/cain/{m.group(1)}.ts, which isn't a regular file "
+                   f"(mode 100644) at {OPT}{m.group(1)}.ts on the new side")
+    return out
+
+
+def check_status_line(old, new, where, exists) -> list[str]:
+    if new is MISSING:
+        return [f"{where} removed"]
+    out = [] if old is MISSING else [f"old {r}" for r in status_line_ok(old, where, None)]
+    return out + status_line_ok(new, where, exists)
 
 
 CHECKED = {
-    ("permissions", "allow"): check_allow,
     ("permissions", "deny"): check_deny_ask,
     ("permissions", "ask"): check_deny_ask,
-    ("statusLine",): _runs(_status_line),
-    ("hooks",): _runs(_hooks),
+    ("statusLine",): check_status_line,
 }
 ALLOWED = set(CHECKED)
 ALLOWED_PARENTS = {path[:-1] for path in ALLOWED if len(path) > 1}
@@ -257,6 +232,14 @@ def differences(old: dict, new: dict, exists, path: tuple = ()) -> list[str]:
     return out
 
 
+def _checkout_root() -> pathlib.Path:
+    # The checkout this file sits in, or the working directory when it runs from stdin.
+    try:
+        return pathlib.Path(__file__).resolve().parents[2]
+    except (NameError, IndexError):
+        return pathlib.Path.cwd()
+
+
 def tree_exists(root: pathlib.Path):
     """A lookup of /opt/cain/<rel> in a checkout: a regular file, not a link."""
     def exists(rel: str) -> bool:
@@ -268,7 +251,7 @@ def tree_exists(root: pathlib.Path):
 def judge(old_bytes: bytes, new_bytes: bytes, old_label="old", new_label="new", exists=None) -> tuple[bool, list[str]]:
     """(unchanged, lines): lines[0] is the verdict, the rest say why."""
     if exists is None:
-        exists = tree_exists(ROOT)
+        exists = tree_exists(_checkout_root())
     try:
         old = parse(old_bytes, old_label)
         new = parse(new_bytes, new_label)
@@ -347,6 +330,7 @@ def other_paths(old_sha: str, head_sha: str) -> list[str]:
 # -- the old side from git ------------------------------------------------------------
 
 _VERSION = re.compile(r'^version:\s*"(\d+\.\d+\.\d+)"\s*$', re.M)
+FULL_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
 def git(*args: str) -> bytes:
@@ -361,11 +345,15 @@ def show_or_none(sha: str, path: str) -> bytes | None:
 
 
 def git_exists(sha: str):
-    """A lookup of /opt/cain/<rel> at a commit: a regular file (mode 100644 or 100755)."""
+    """A lookup of /opt/cain/<rel> at a commit: exactly one entry, a regular file of mode 100644."""
     def exists(rel: str) -> bool:
-        out = git("ls-tree", "-z", sha, "--", OPT + rel).decode("utf-8", "replace")
+        path = OPT + rel
+        out = git("ls-tree", "-z", "--full-tree", sha, "--", path).decode("utf-8", "replace")
         entries = [e for e in out.split("\0") if e]
-        return len(entries) == 1 and entries[0].split(" ", 2)[:2] in (["100644", "blob"], ["100755", "blob"])
+        if len(entries) != 1 or "\t" not in entries[0]:
+            return False
+        meta, name = entries[0].split("\t", 1)
+        return name == path and meta.split(" ")[:2] == ["100644", "blob"]
     return exists
 
 
@@ -388,11 +376,17 @@ def commits_with_version(ref: str, version: str) -> list[str]:
     return out
 
 
-def judge_installed(version: str, head: str, ref: str) -> tuple[bool, list[str]]:
+def judge_installed(version: str, head: str, ref: str | None = None) -> tuple[bool, list[str]]:
+    """(unchanged, lines): lines[0] is the verdict, the rest say why (or, unchanged, the commits)."""
+    if not FULL_SHA.fullmatch(head or ""):
+        return False, [f"{CHANGED}: can't decide", f"--head {head!r} isn't a full commit sha"]
+    ref = ref or head
     try:
         if git("rev-parse", "--is-shallow-repository").decode().strip() != "false":
             return False, [f"{CHANGED}: can't decide", "shallow clone: run git fetch --unshallow origin main first"]
         head_sha = git("rev-parse", "--verify", f"{head}^{{commit}}").decode().strip()
+        if head_sha != head:
+            return False, [f"{CHANGED}: can't decide", f"--head {head} resolves to {head_sha}"]
         new_bytes = git("show", f"{head_sha}:{SETTINGS}")
         olds = commits_with_version(ref, version)
         if not olds:
@@ -422,14 +416,16 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("files", nargs="*", help="old and new settings.json")
     p.add_argument("--installed", help="the Cain version Home Assistant has installed")
-    p.add_argument("--head", help="main's tip, the commit Home Assistant builds")
-    p.add_argument("--ref", default="origin/main", help="where to look for the installed version")
+    p.add_argument("--head", help="the full sha of main's tip, the commit Home Assistant builds")
+    p.add_argument("--ref", help="where to look for the installed version (default: --head)")
+    p.add_argument("--explain", action="store_true",
+                   help="after the verdict, print the detail lines (both commits) for the report")
     a = p.parse_args(argv)
     if a.installed or a.head:
         if a.files or not (a.installed and a.head):
             p.error("--installed and --head go together, without files")
         same, lines = judge_installed(a.installed, a.head, a.ref)
-    elif len(a.files) == 2:
+    elif len(a.files) == 2 and not a.ref:
         try:
             with open(a.files[0], "rb") as f:
                 old = f.read()
@@ -443,7 +439,9 @@ def main(argv=None) -> int:
                 lines.append("settings files only: the other paths that decide what loads need the --installed form")
     else:
         p.error("give two settings files, or --installed and --head")
-    print("\n".join(lines))
+    if same and not a.explain:
+        lines = lines[:1]
+    sys.stdout.write("\n".join(lines) + "\n")
     return 0 if same else 1
 
 

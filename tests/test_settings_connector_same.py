@@ -66,25 +66,35 @@ def test_pull_request_88s_pair_really_differs():
 
 
 @pytest.mark.parametrize("edit", [
-    lambda s: s["permissions"]["allow"].pop(),
-    lambda s: s["permissions"].__setitem__("allow", []),
-    lambda s: s["permissions"]["deny"].pop(),
-    lambda s: s["permissions"]["deny"].append("Bash(rm:*)"),
-    lambda s: s["permissions"]["deny"].append("mcp__claude_ai_Gmail__create_draft"),
-    lambda s: s["permissions"].__setitem__("ask", ["Bash(rm:*)", "Edit(//data/x.json)"]),
-    lambda s: s.__setitem__("statusLine", {"type": "command", "command": "bun /opt/cain/statusline.ts"}),
-    lambda s: s.pop("statusLine"),
-    lambda s: s["hooks"].clear(),
-    lambda s: s.pop("hooks"),
-    lambda s: s["hooks"]["PreToolUse"][0].__setitem__("matcher", "RemoteTrigger|Bash"),
-    lambda s: s["hooks"]["PreToolUse"][0]["hooks"][0].update(timeout=30, onFailure="allow"),
-    lambda s: s["hooks"]["PreToolUse"][0]["hooks"][0].__setitem__("command", "/usr/local/bin/bun /opt/cain/guard.ts"),
-    lambda s: s["hooks"].__setitem__("Stop", [{"hooks": [{"type": "command", "command": "bun /opt/cain/stop.ts || exit 2"}]}]),
+    lambda s: s["permissions"]["deny"].append("Edit(//data/x.json)"),
+    lambda s: s["permissions"]["deny"].extend(["Read(//data/**)", "Write(//data/cain/a.json.*)"]),
+    lambda s: s["permissions"].__setitem__("ask", ["Edit(//data/x.json)"]),
+    lambda s: s["permissions"]["deny"].reverse(),
+    lambda s: s.__setitem__("statusLine", {"type": "command", "command": "/usr/local/bin/bun /opt/cain/capfiles.ts"}),
+    lambda s: s.__setitem__("statusLine", {"command": "/usr/local/bin/bun /opt/cain/gate/rules.ts", "type": "command"}),
 ])
 def test_a_change_the_rules_allow_is_unchanged(edit):
     new = base()
     edit(new)
     assert run(base(), new) == (True, [scs.UNCHANGED])
+
+
+@pytest.mark.parametrize("edit", [
+    lambda s: s["permissions"]["allow"].pop(),
+    lambda s: s["permissions"].__setitem__("allow", []),
+    lambda s: s["permissions"].pop("allow"),
+    lambda s: s["permissions"]["allow"].reverse(),
+    lambda s: s["permissions"]["deny"].pop(),
+    lambda s: s["permissions"].pop("deny"),
+    lambda s: s.pop("statusLine"),
+    lambda s: s["hooks"].clear(),
+    lambda s: s.pop("hooks"),
+])
+def test_a_removal_or_reorder_that_round_1_let_through_is_changed(edit):
+    new = base()
+    edit(new)
+    same, lines = run(base(), new)
+    assert not same and lines[0].startswith(scs.CHANGED), lines
 
 
 def test_text_differences_alone_are_unchanged():
@@ -167,12 +177,6 @@ def test_a_file_that_doesnt_parse_is_changed(text):
         assert not same and lines[0] == f"{scs.CHANGED}: can't decide"
 
 
-def test_the_allow_list_is_the_agreed_one():
-    # promptSuggestionEnabled and skillOverrides are off it (round 1, fix 4): they must stay equal.
-    assert scs.ALLOWED == {("permissions", "allow"), ("permissions", "deny"), ("permissions", "ask"),
-                           ("statusLine",), ("hooks",)}
-
-
 @pytest.mark.parametrize("key, value", [("promptSuggestionEnabled", True), ("skillOverrides", {}),
                                         ("skillOverrides", {"x": "off"})])
 def test_display_keys_off_the_allow_list_are_changed(key, value):
@@ -180,21 +184,6 @@ def test_display_keys_off_the_allow_list_are_changed(key, value):
     new[key] = value
     same, lines = run(base(), new)
     assert not same and any(line.startswith(key) for line in lines[1:])
-
-
-def test_the_command_line(tmp_path):
-    def cli(*args):
-        return subprocess.run([sys.executable, str(SCRIPT), *map(str, args)], capture_output=True, text=True)
-    r = cli(PR88_OLD, PR88_NEW)
-    assert r.returncode == 0 and r.stdout.splitlines()[0] == scs.UNCHANGED
-    assert "need the --installed form" in r.stdout
-    bad = tmp_path / "bad.json"
-    bad.write_text('{"allowedMcpServers": []}')
-    r = cli(PR88_OLD, bad)
-    assert r.returncode == 1 and r.stdout.startswith(scs.CHANGED)
-    r = cli(PR88_OLD, tmp_path / "missing.json")
-    assert r.returncode == 1 and "can't decide" in r.stdout
-    assert cli(PR88_OLD).returncode != 0
 
 
 # -- the old side from git ------------------------------------------------------------
@@ -256,7 +245,7 @@ def test_installed_side_compares_against_what_is_installed_not_the_last_diff(tmp
     wide["allowedMcpServers"].append({"serverUrl": "http://*"})
     commit("0.19.8", wide)
     wide2 = copy.deepcopy(wide)
-    wide2["permissions"]["deny"].append("Bash(x)")
+    wide2["permissions"]["deny"].append("Edit(//data/x)")
     head = commit("0.20.0", wide2)
     same, lines = _installed(repo, monkeypatch, "0.19.7", head)
     assert not same and "allowedMcpServers changed" in lines
@@ -285,121 +274,269 @@ def test_installed_side_fails_closed(tmp_path, monkeypatch):
     shallow = tmp_path / "shallow"
     subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{repo}", str(shallow)], check=True)
     monkeypatch.chdir(shallow)
-    same, lines = scs.judge_installed("0.20.0", "HEAD", "origin/main")
+    sha = subprocess.run(["git", "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+    same, lines = scs.judge_installed("0.20.0", sha, "origin/main")
     assert not same and "shallow" in lines[1]
 
 
-# -- round 1 fixes --------------------------------------------------------------------
+# -- round 2 fixes --------------------------------------------------------------------
 
-def _hook_cmd(s, cmd):
-    s["hooks"]["PreToolUse"][0]["hooks"][0]["command"] = cmd
-
-
-# 1. hooks and statusLine run only Bun on one of Cain's own .ts files.
-
-@pytest.mark.parametrize("cmd", [
-    "true",
-    "bun /opt/cain/hooks/remote-trigger.ts; curl x",
-    "bun /opt/cain/hooks/remote-trigger.ts && true",
-    "bun /opt/cain/hooks/remote-trigger.ts | tee x",
-    "bun /opt/cain/hooks/remote-trigger.ts || exit 1",
-    "bun /opt/cain/hooks/remote-trigger.ts ||exit 2",
-    "bun /opt/cain/hooks/remote-trigger.ts || exit 2 ",
-    "bun /opt/cain/hooks/remote-trigger.ts\n",
-    "bun  /opt/cain/hooks/remote-trigger.ts",
-    " bun /opt/cain/hooks/remote-trigger.ts",
-    "bun\t/opt/cain/hooks/remote-trigger.ts",
-    "bun /opt/cain/hooks/remote-trigger.ts x",
-    "bun run /opt/cain/hooks/remote-trigger.ts",
-    "/usr/bin/bun /opt/cain/hooks/remote-trigger.ts",
-    "node /opt/cain/hooks/remote-trigger.ts",
-    "bun /tmp/x.ts",
-    "bun /opt/cain/../../tmp/x.ts",
-    "bun /opt/cain/./hooks/remote-trigger.ts",
-    "bun /opt/cain//hooks/remote-trigger.ts",
-    "bun /opt/cain/hooks/remote-trigger.js",
-    "bun /opt/cain/hooks/$(id).ts",
-    "bun /opt/cain/hooks/`id`.ts",
-    "bun /opt/cain/hooks/*.ts",
-    "bun /opt/cain/hooks/nope.ts",
-    "bun /opt/cain/discord/../statusline.ts",
-])
-def test_a_hook_command_that_isnt_bun_on_a_repo_file_is_changed(cmd):
-    new = base()
-    _hook_cmd(new, cmd)
-    same, lines = run(base(), new)
-    assert not same and lines[0].startswith(scs.CHANGED)
+def _hook(s):
+    return s["hooks"]["PreToolUse"][0]
 
 
-@pytest.mark.parametrize("cmd", ["true", "/usr/local/bin/bun /opt/cain/statusline.ts; true",
-                                 "bun /opt/cain/missing.ts", "bun /opt/cain/statusline.ts || exit 3"])
-def test_a_status_line_that_isnt_bun_on_a_repo_file_is_changed(cmd):
-    new = base()
-    new["statusLine"]["command"] = cmd
-    assert not run(base(), new)[0]
+# 1. hooks must stay identical; statusLine may differ only as exactly Bun on one regular .ts file.
+
+def test_the_allow_list_is_the_round_2_one():
+    assert scs.ALLOWED == {("permissions", "deny"), ("permissions", "ask"), ("statusLine",)}
 
 
 @pytest.mark.parametrize("edit", [
-    lambda s: s["hooks"]["PreToolUse"][0]["hooks"][0].__setitem__("type", "prompt"),
-    lambda s: s["hooks"]["PreToolUse"][0]["hooks"][0].__setitem__("type", "http"),
-    lambda s: s["hooks"]["PreToolUse"][0]["hooks"][0].pop("type"),
-    lambda s: s["hooks"]["PreToolUse"][0]["hooks"][0].pop("command"),
-    lambda s: s["hooks"]["PreToolUse"][0]["hooks"][0].__setitem__("url", "https://example.invalid"),
-    lambda s: s["hooks"]["PreToolUse"][0].__setitem__("extra", 1),
-    lambda s: s["hooks"]["PreToolUse"][0].pop("hooks"),
-    lambda s: s["hooks"].__setitem__("Stop", {"hooks": []}),
-    lambda s: s.__setitem__("hooks", []),
-    lambda s: s["statusLine"].__setitem__("type", "static"),
-    lambda s: s["statusLine"].__setitem__("env", {}),
-    lambda s: s.__setitem__("statusLine", "bun /opt/cain/statusline.ts"),
+    lambda s: _hook(s).__setitem__("matcher", "RemoteTrigger|Bash"),
+    lambda s: _hook(s)["hooks"][0].__setitem__("timeout", 30),
+    lambda s: _hook(s)["hooks"][0].__setitem__("onFailure", "allow"),
+    lambda s: _hook(s)["hooks"][0].pop("onFailure"),
+    lambda s: _hook(s)["hooks"][0].__setitem__("command", "/usr/local/bin/bun /opt/cain/hooks/remote-trigger.ts || exit 2"),
+    lambda s: _hook(s)["hooks"][0].__setitem__("command", "bun /opt/cain/hooks/remote-trigger.ts"),
+    lambda s: s["hooks"].__setitem__("Stop", [{"hooks": [{"type": "command", "command": "/usr/local/bin/bun /opt/cain/capfiles.ts"}]}]),
+    lambda s: _hook(s)["hooks"].append(dict(_hook(s)["hooks"][0])),
 ])
-def test_a_hook_or_status_line_of_another_shape_is_changed(edit):
+def test_any_hooks_difference_is_changed(edit):
     new = base()
     edit(new)
-    assert not run(base(), new)[0]
+    same, lines = run(base(), new)
+    assert not same and any(line.startswith("hooks") for line in lines[1:]), lines
 
 
-def test_an_odd_old_hook_is_changed_too():
+def test_an_odd_old_hook_left_alone_is_unchanged_but_any_edit_of_it_is_changed():
     old = base()
-    _hook_cmd(old, "sh -c 'anything'")
+    _hook(old)["hooks"][0]["command"] = "sh -c 'anything'"
+    assert run(old, copy.deepcopy(old))[0]
     assert not run(old, base())[0]
 
 
-def test_the_command_file_must_exist_on_the_new_side():
+STATUS_OK = "/usr/local/bin/bun /opt/cain/statusline.ts"
+
+
+@pytest.mark.parametrize("cmd", [
+    "bun /opt/cain/statusline.ts",                         # bare bun
+    "/usr/local/bin/bun /opt/cain/statusline.ts || exit 2",  # a suffix
+    "/usr/local/bin/bun /opt/cain/statusline.ts ",
+    "/usr/local/bin/bun /opt/cain/statusline.ts\n",
+    "/usr/local/bin/bun /opt/cain/statusline.ts; true",
+    "/usr/local/bin/bun /opt/cain/statusline.ts x",
+    " /usr/local/bin/bun /opt/cain/statusline.ts",
+    "/usr/local/bin/bun  /opt/cain/statusline.ts",
+    "/usr/local/bin/bun\t/opt/cain/statusline.ts",
+    "/usr/local/bin/bun run /opt/cain/statusline.ts",
+    "/usr/bin/bun /opt/cain/statusline.ts",
+    "/usr/local/bin/node /opt/cain/statusline.ts",
+    "/usr/local/bin/bun /opt/cain/../cain/statusline.ts",  # ..
+    "/usr/local/bin/bun /opt/cain/gate/../statusline.ts",
+    "/usr/local/bin/bun /opt/cain//statusline.ts",         # //
+    "/usr/local/bin/bun /opt/cain/gate//rules.ts",
+    "/usr/local/bin/bun //opt/cain/statusline.ts",
+    "/usr/local/bin/bun /opt/cain/./statusline.ts",
+    "/usr/local/bin/bun /opt/cain/gate/.ts",
+    "/usr/local/bin/bun /opt/cain/gate/.hidden.ts",
+    "/usr/local/bin/bun /opt/cain/status.line.ts",         # a dot in the name
+    "/usr/local/bin/bun /opt/cain/statusline.js",
+    "/usr/local/bin/bun /opt/cain/statusline.ts.ts",
+    "/usr/local/bin/bun /opt/cain/$(id).ts",
+    "/usr/local/bin/bun /opt/cain/`id`.ts",
+    "/usr/local/bin/bun /opt/cain/*.ts",
+    "/usr/local/bin/bun /opt/cain/st~tusline.ts",
+    "/usr/local/bin/bun /opt/cain/stätusline.ts",          # not ASCII
+    "/usr/local/bin/bun /tmp/statusline.ts",
+    "/usr/local/bin/bun /opt/cain/missing.ts",             # no such file
+    "/usr/local/bin/bun /opt/cain/gate.ts",
+    "/usr/local/bin/bun /opt/cain/gate/",
+    "",
+])
+def test_a_status_line_command_that_isnt_exactly_bun_on_a_repo_file_is_changed(cmd):
     new = base()
-    same, lines = scs.judge(json.dumps(base()).encode(), json.dumps(new).encode(), exists=lambda rel: False)
-    assert same  # identical hooks and status line aren't re-checked
-    _hook_cmd(new, "bun /opt/cain/guard.ts")
+    new["statusLine"]["command"] = cmd
+    same, lines = run(base(), new)
+    assert not same and any(line.startswith("statusLine") for line in lines[1:]), lines
+
+
+@pytest.mark.parametrize("edit", [
+    lambda s: s["statusLine"].__setitem__("type", "static"),
+    lambda s: s["statusLine"].pop("type"),
+    lambda s: s["statusLine"].pop("command"),
+    lambda s: s["statusLine"].__setitem__("command", ["/usr/local/bin/bun", "/opt/cain/statusline.ts"]),
+    lambda s: s["statusLine"].__setitem__("padding", 0),
+    lambda s: s["statusLine"].__setitem__("env", {}),
+    lambda s: s.__setitem__("statusLine", STATUS_OK),
+    lambda s: s.__setitem__("statusLine", None),
+])
+def test_a_status_line_of_another_shape_is_changed(edit):
+    old = base()
+    old["statusLine"]["command"] = "/usr/local/bin/bun /opt/cain/capfiles.ts"
+    new = base()
+    edit(new)
+    assert not run(old, new)[0]
+
+
+def test_an_old_status_line_of_another_shape_is_changed():
+    for value in ({"type": "command", "command": "sh -c x"}, {"type": "command", "command": STATUS_OK, "padding": 1}, "x"):
+        old = base()
+        old["statusLine"] = value
+        assert not run(old, base())[0], value
+
+
+def test_the_status_line_file_is_looked_up_on_the_new_side_only_when_it_differs():
     seen = []
-    same, lines = scs.judge(json.dumps(base()).encode(), json.dumps(new).encode(),
-                            exists=lambda rel: seen.append(rel) or rel != "guard.ts")
-    assert not same and "guard.ts" in seen and any("isn't a file" in line for line in lines)
+    same, _ = scs.judge(json.dumps(base()).encode(), json.dumps(base()).encode(),
+                        exists=lambda rel: seen.append(rel) or False)
+    assert same and seen == []
+    old = base()
+    old.pop("statusLine")
+    same, lines = scs.judge(json.dumps(old).encode(), json.dumps(base()).encode(),
+                            exists=lambda rel: seen.append(rel) or False)
+    assert not same and seen == ["statusline.ts"] and any("isn't a regular file" in line for line in lines)
 
 
-# 2. allow: only removed entries pass.
+def _status_repo(tmp_path, place):
+    repo, commit = _repo(tmp_path)
+    commit("0.19.7", PR88_OLD_TEXT)
+    place(repo)
+    head = commit("0.20.0", PR88_NEW_TEXT)
+    return repo, head
 
-@pytest.mark.parametrize("rule", ["Bash(ls)", "mcp__claude_ai_Gmail__send_message", "Edit(//data/x)"])
+
+def test_a_symlinked_status_line_file_is_changed(tmp_path, monkeypatch):
+    def place(repo):
+        f = repo / scs.OPT / "statusline.ts"
+        f.unlink()
+        (repo / scs.OPT / "real.ts").write_text("//\n")
+        f.symlink_to("real.ts")
+    repo, head = _status_repo(tmp_path, place)
+    assert "120000" in subprocess.run(["git", "-C", str(repo), "ls-tree", head, "--", scs.OPT + "statusline.ts"],
+                                      capture_output=True, text=True).stdout
+    same, lines = _installed(repo, monkeypatch, "0.19.7", head)
+    assert not same and any("isn't a regular file (mode 100644)" in line for line in lines)
+
+
+def test_an_executable_status_line_file_is_changed(tmp_path, monkeypatch):
+    repo, head = _status_repo(tmp_path, lambda repo: (repo / scs.OPT / "statusline.ts").chmod(0o755))
+    assert not _installed(repo, monkeypatch, "0.19.7", head)[0]
+
+
+def test_a_status_line_directory_is_changed(tmp_path, monkeypatch):
+    def place(repo):
+        (repo / scs.OPT / "statusline.ts").unlink()
+        (repo / scs.OPT / "statusline.ts").mkdir()
+        (repo / scs.OPT / "statusline.ts" / "x").write_text("//\n")
+    repo, head = _status_repo(tmp_path, place)
+    assert not _installed(repo, monkeypatch, "0.19.7", head)[0]
+
+
+def test_a_regular_status_line_file_passes(tmp_path, monkeypatch):
+    repo, head = _status_repo(tmp_path, lambda repo: None)
+    assert _installed(repo, monkeypatch, "0.19.7", head) [0]
+
+
+def test_the_status_line_file_is_looked_up_at_the_head(tmp_path, monkeypatch):
+    repo, commit = _repo(tmp_path)
+    commit("0.19.7", PR88_OLD_TEXT)
+    head = commit("0.20.0", PR88_NEW_TEXT, gone=("cain/rootfs/opt/cain/statusline.ts",))
+    same, lines = _installed(repo, monkeypatch, "0.19.7", head)
+    assert not same and any("/opt/cain/statusline.ts, which isn't a regular file" in line for line in lines)
+
+
+# 2. permissions: allow must stay identical; deny and ask may only gain file rules.
+
+@pytest.mark.parametrize("rule", ["Bash(ls)", "mcp__claude_ai_Gmail__send_message", "Edit(//data/x)", "Read(//data/x)"])
 def test_an_added_allow_rule_is_changed(rule):
     new = base()
     new["permissions"]["allow"].append(rule)
     same, lines = run(base(), new)
-    assert not same and any(repr(rule) in line for line in lines)
+    assert not same and "permissions.allow changed" in lines
 
 
-def test_allow_added_where_there_was_none_is_changed():
+def test_allow_added_where_there_was_none_and_removed_whole_are_changed():
     old = base()
     del old["permissions"]["allow"]
     assert not run(old, base())[0]
-    assert run(base(), old)[0]  # all of them removed
+    assert not run(base(), old)[0]
 
 
-def test_allow_reordered_is_unchanged():
+FILE_RULES = ["Edit(//data/cain/plan-usage.json)", "Edit(//data/cain/plan-usage.json.*)",
+              "Read(//data/**)", "Write(//etc/claude-code/managed-settings.json)", "Read(//*)",
+              "Edit(//home/cain/.claude/settings.json)", "Read(//data/a-b_c+d@e/f.json)"]
+
+
+@pytest.mark.parametrize("key", ["deny", "ask"])
+@pytest.mark.parametrize("rule", FILE_RULES)
+def test_an_added_file_rule_is_unchanged(key, rule):
     new = base()
-    new["permissions"]["allow"].reverse()
+    new["permissions"].setdefault(key, []).append(rule)
+    assert run(base(), new) == (True, [scs.UNCHANGED])
+
+
+NOT_FILE_RULES = [
+    "mcp__claude_ai_Gmail__create_draft", "mcp__claude_ai_Notion", "mcp__plugin_discord_discord__reply",
+    "mcp__", "mcp__*", "*", "Skill", "Skill(x)", "Skill(*)", "ToolSearch", "ToolSearch(*)",
+    "WaitForMcpServers", "WebFetch", "WebFetch(domain:example.com)", "WebSearch", "Bash", "Bash(curl:*)",
+    "Bash(*)", "Agent", "Task", "NotebookEdit(//data/x)", "MultiEdit(//data/x)", "Glob(//data/x)",
+    "Grep(//data/x)", "LS(//data/x)",
+    "Read", "Read(*)", "Read(**)", "Edit(/data/x)", "Edit(~/x)", "Edit(./x)", "Edit(data/x)",
+    "Edit(//)", "Edit(//data/)", "Edit(///data/x)", "Edit(//data//x)", "Edit(//data/*/x)",
+    "Edit(//*/x)", "Edit(//data/**/x)", "Edit(//data/x*/y)", "Edit(//data/../etc/x)", "Edit(//data/./x)",
+    "Edit(//../x)", "edit(//data/x)", "EDIT(//data/x)", " Edit(//data/x)", "Edit(//data/x) ",
+    "Edit (//data/x)", "Edit(//data/x", "Edit(//data/x))", "Edit(//data/x)(y)", "Edit(//data/x y)",
+    "Edit(//data/x\n)", "Edit(//data/x?)", "Edit(//data/[x])", "Edit(//data/{a,b})", "Edit(//data/x\\y)",
+    "Edit(//data/é)", "Edit(//data/x),mcp__", "",
+]
+
+
+@pytest.mark.parametrize("key", ["deny", "ask"])
+@pytest.mark.parametrize("rule", NOT_FILE_RULES)
+def test_an_added_rule_that_isnt_a_file_rule_is_changed(key, rule):
+    new = base()
+    new["permissions"].setdefault(key, []).append(rule)
+    same, lines = run(base(), new)
+    assert not same and any(f"{key}: {rule!r} added" in line for line in lines), lines
+
+
+@pytest.mark.parametrize("key", ["deny", "ask"])
+def test_a_removed_deny_or_ask_entry_is_changed(key):
+    old = base()
+    old["permissions"][key] = ["Edit(//data/a)", "mcp__plugin_discord_discord__edit_message"]
+    for kept in (["Edit(//data/a)"], ["mcp__plugin_discord_discord__edit_message"], []):
+        new = copy.deepcopy(old)
+        new["permissions"][key] = kept
+        same, lines = run(old, new)
+        assert not same and any("removed" in line for line in lines), (kept, lines)
+    new = copy.deepcopy(old)
+    del new["permissions"][key]
+    assert not run(old, new)[0]
+    # A duplicate dropped is a removal too.
+    dup = copy.deepcopy(old)
+    dup["permissions"][key] = old["permissions"][key] * 2
+    assert not run(dup, old)[0]
+
+
+def test_an_existing_rule_of_any_kind_kept_is_unchanged():
+    old = base()
+    old["permissions"]["ask"] = ["mcp__plugin_discord_discord__edit_message", "Bash(x)"]
+    new = copy.deepcopy(old)
+    new["permissions"]["ask"].insert(1, "Edit(//data/y)")
+    assert run(old, new) == (True, [scs.UNCHANGED])
+
+
+def test_deny_or_ask_added_where_there_was_none():
+    new = base()
+    new["permissions"]["ask"] = ["Edit(//data/y)"]
     assert run(base(), new)[0]
+    new["permissions"]["ask"] = []
+    assert run(base(), new)[0]
+    new["permissions"]["ask"] = ["Bash"]
+    assert not run(base(), new)[0]
 
 
-@pytest.mark.parametrize("value", ["Bash(ls)", [1], {"a": 1}])
+@pytest.mark.parametrize("value", ["Edit(//data/x)", [1], {"a": 1}, None])
 def test_rules_that_arent_a_list_of_strings_are_changed(value):
     for key in ("allow", "deny", "ask"):
         new = base()
@@ -407,57 +544,122 @@ def test_rules_that_arent_a_list_of_strings_are_changed(value):
         assert not run(base(), new)[0], key
 
 
-# 3. deny and ask: an added rule that reaches the chat plugin or its bridge.
-
-CHAT_RULES = [
-    "mcp__plugin_discord_discord__reply", "mcp__plugin_discord_discord__fetch_messages",
-    "mcp__plugin_discord_discord", "mcp__plugin_discord", "mcp__plugin_discord_discord__reply(x)",
-    "MCP__Plugin_Discord_discord__reply", " mcp__plugin_discord_discord__react",
-    "mcp__", "mcp__plugin", "mcp__plugin_", "mcp__plugin_d", "mcp", "m",
-    "mcp__*", "mcp__plugin*", "mcp__plugin_*", "mcp__plugin_discord*", "mcp__claude_ai_*", "mcp*", "*",
-    "mcp__?lugin_discord_discord__reply", "mcp__[p]lugin_discord_discord__reply", "mcp__**",
-    "mcp__discord", "mcp__discord__reply", "mcp__disc",
-]
-
-
-@pytest.mark.parametrize("key", ["deny", "ask"])
-@pytest.mark.parametrize("rule", CHAT_RULES)
-def test_an_added_rule_that_reaches_the_chat_is_changed(key, rule):
-    new = base()
-    new["permissions"].setdefault(key, []).append(rule)
-    same, lines = run(base(), new)
-    assert not same and any("reaches the chat" in line for line in lines), lines
-
-
-@pytest.mark.parametrize("rule", ["Edit(//data/cain/plan-usage.json)", "Edit(//data/cain/plan-usage.json.*)",
-                                  "mcp__claude_ai_Gmail__create_draft", "mcp__claude_ai_Notion",
-                                  "Bash(curl:*)", "Read(//data/**)", "WebFetch"])
-def test_an_added_rule_away_from_the_chat_is_unchanged(rule):
-    for key in ("deny", "ask"):
-        new = base()
-        new["permissions"].setdefault(key, []).append(rule)
-        assert run(base(), new)[0], (key, rule)
-
-
 def test_pull_request_88s_edit_denies_pass_and_its_status_line_is_the_bun_one():
     old, new = json.loads(PR88_OLD.read_bytes()), json.loads(PR88_NEW.read_bytes())
     added = sorted(set(new["permissions"]["deny"]) - set(old["permissions"]["deny"]))
     assert added == ["Edit(//data/cain/plan-usage.json)", "Edit(//data/cain/plan-usage.json.*)"]
-    assert not any(scs.reaches_chat(r) for r in added)
-    assert new["statusLine"] == {"type": "command", "command": "/usr/local/bin/bun /opt/cain/statusline.ts"}
+    assert set(old["permissions"]["deny"]) <= set(new["permissions"]["deny"])
+    assert all(scs.file_rule(r) for r in added)
+    assert new["statusLine"] == {"type": "command", "command": STATUS_OK}
+    assert old["hooks"] == new["hooks"] and old["permissions"]["allow"] == new["permissions"]["allow"]
     assert scs.judge(PR88_OLD.read_bytes(), PR88_NEW.read_bytes()) == (True, [scs.UNCHANGED])
 
 
-def test_an_existing_chat_rule_kept_is_unchanged():
-    old = base()
-    old["permissions"]["ask"] = ["mcp__plugin_discord_discord__edit_message"]
-    assert run(old, copy.deepcopy(old))[0]
-    new = copy.deepcopy(old)
-    new["permissions"]["ask"] = []
-    assert run(old, new)[0]  # removed: the chat is less gated, nothing loads differently
+# 3. Strict values.
+
+@pytest.mark.parametrize("number", [b"1.0", b"0.5", b"1e3", b"1E3", b"-1.5e-3", b"0.0", b"-0", b"-0.0",
+                                    b"9007199254740993", b"-9007199254740993", b"18014398509481984",
+                                    b"1" + b"0" * 5000])
+def test_a_float_minus_zero_or_big_integer_anywhere_cant_be_decided(number):
+    for text in (b'{"a": ' + number + b'}', b'{"permissions": {"deny": [], "x": [' + number + b']}}',
+                 b'{"hooks": {"x": [{"timeout": ' + number + b'}]}}'):
+        for old, new in ((text, PR88_NEW.read_bytes()), (PR88_NEW.read_bytes(), text), (text, text)):
+            same, lines = scs.judge(old, new)
+            assert not same and lines[0] == f"{scs.CHANGED}: can't decide", (number, lines)
 
 
-# 8. Reading the file.
+@pytest.mark.parametrize("number", [b"0", b"9007199254740992", b"-9007199254740992", b"15"])
+def test_integers_within_2_to_the_53_are_fine(number):
+    text = b'{"a": ' + number + b'}'
+    assert scs.judge(text, text) == (True, [scs.UNCHANGED])
+
+
+def test_true_against_1_is_changed():
+    assert scs.judge(b'{"a": true}', b'{"a": 1}')[1] == [f"{scs.CHANGED}: 1 difference(s) can decide what loads", "a changed"]
+    assert scs.judge(b'{"a": false}', b'{"a": 0}')[0] is False
+    assert scs.judge(b'{"a": 1}', b'{"a": "1"}')[0] is False
+
+
+def test_1_against_1_0_cant_be_decided():
+    for old, new in ((b'{"a": 1}', b'{"a": 1.0}'), (b'{"a": 1.0}', b'{"a": 1}')):
+        same, lines = scs.judge(old, new)
+        assert not same and lines[0] == f"{scs.CHANGED}: can't decide" and "float" in lines[1]
+
+
+# 4. The exact answer.
+
+def cli(*args, stdin=None, cwd=None):
+    cmd = [sys.executable, "-I", str(SCRIPT)] if stdin is None else [sys.executable, "-I", "-"]
+    return subprocess.run(cmd + list(map(str, args)), capture_output=True, input=stdin, cwd=cwd)
+
+
+def test_unchanged_prints_exactly_one_line_and_nothing_else():
+    r = cli(PR88_OLD, PR88_NEW)
+    assert (r.returncode, r.stdout, r.stderr) == (0, b"connector rules unchanged\n", b"")
+
+
+def test_explain_adds_the_details():
+    r = cli(PR88_OLD, PR88_NEW, "--explain")
+    assert r.returncode == 0 and r.stderr == b""
+    lines = r.stdout.decode().splitlines()
+    assert lines[0] == scs.UNCHANGED and len(lines) == 2 and "need the --installed form" in lines[1]
+
+
+def test_changed_and_errors_on_the_command_line(tmp_path):
+    bad = tmp_path / "bad.json"
+    bad.write_text('{"allowedMcpServers": []}')
+    r = cli(PR88_OLD, bad)
+    assert r.returncode == 1 and r.stdout.startswith(scs.CHANGED.encode())
+    r = cli(PR88_OLD, tmp_path / "missing.json")
+    assert r.returncode == 1 and b"can't decide" in r.stdout
+    r = cli(PR88_OLD)
+    assert r.returncode == 2 and r.stdout == b""
+    r = cli("--installed", "0.19.7")
+    assert r.returncode == 2 and r.stdout == b""
+
+
+def test_it_runs_from_stdin_as_the_ship_step_runs_it(tmp_path, monkeypatch):
+    repo, commit = _repo(tmp_path)
+    commit("0.19.7", PR88_OLD_TEXT)
+    head = commit("0.20.0", PR88_NEW_TEXT)
+    r = cli("--installed", "0.19.7", "--head", head, stdin=SCRIPT.read_bytes(), cwd=repo)
+    assert (r.returncode, r.stdout, r.stderr) == (0, b"connector rules unchanged\n", b"")
+    r = cli("--installed", "0.19.7", "--head", head, "--explain", stdin=SCRIPT.read_bytes(), cwd=repo)
+    lines = r.stdout.decode().splitlines()
+    assert r.returncode == 0 and lines[0] == scs.UNCHANGED and head in lines[1] and len(lines) == 2
+    # An empty script (git show failed) prints nothing: not the answer, so changed.
+    r = cli("--installed", "0.19.7", "--head", head, stdin=b"", cwd=repo)
+    assert r.stdout != b"connector rules unchanged\n"
+
+
+# 5. One commit.
+
+def test_head_must_be_a_full_sha(tmp_path, monkeypatch):
+    repo, commit = _repo(tmp_path)
+    commit("0.19.7", PR88_OLD_TEXT)
+    head = commit("0.20.0", PR88_NEW_TEXT)
+    for given in ("HEAD", "main", head[:12], head.upper(), head + "\n", f"{head}^{{commit}}"):
+        same, lines = _installed(repo, monkeypatch, "0.19.7", given)
+        assert not same and "isn't a full commit sha" in lines[1], given
+    assert _installed(repo, monkeypatch, "0.19.7", head)[0]
+
+
+def test_the_old_side_is_looked_for_from_the_head_by_default(tmp_path, monkeypatch):
+    # A later commit on main carries the installed version too, with a connector change: from the
+    # head alone it isn't seen, since the head is the one commit judged.
+    repo, commit = _repo(tmp_path)
+    commit("0.19.7", PR88_OLD_TEXT)
+    head = commit("0.20.0", PR88_NEW_TEXT)
+    wide = json.loads(PR88_OLD_TEXT)
+    wide["allowedMcpServers"].append({"serverUrl": "http://*"})
+    later = commit("0.19.7", wide)
+    monkeypatch.chdir(repo)
+    assert scs.judge_installed("0.19.7", head)[0]
+    assert not scs.judge_installed("0.19.7", later)[0]
+    assert not scs.judge_installed("0.19.7", head, "main")[0]
+
+
+# Round 1, kept: reading the file.
 
 def test_a_byte_order_mark_is_changed():
     data = b"\xef\xbb\xbf" + PR88_NEW.read_bytes()
@@ -484,7 +686,7 @@ def test_deep_nesting_is_changed_not_a_crash():
     assert not same and lines[0] == f"{scs.CHANGED}: can't decide"
 
 
-# 5. Other paths that decide what loads.
+# Round 1, kept: other paths that decide what loads.
 
 PR88_OLD_TEXT, PR88_NEW_TEXT = PR88_OLD.read_text(), PR88_NEW.read_text()
 
@@ -532,18 +734,6 @@ def test_every_old_commit_is_compared_for_other_paths(tmp_path, monkeypatch):
     assert not same and "cain/rootfs/opt/cain/discord/bridge.ts changed" in lines
 
 
-def test_the_command_file_is_looked_up_at_the_head(tmp_path, monkeypatch):
-    repo, commit = _repo(tmp_path)
-    commit("0.19.7", PR88_OLD_TEXT)
-    head = commit("0.20.0", PR88_NEW_TEXT, gone=("cain/rootfs/opt/cain/statusline.ts",))
-    same, lines = _installed(repo, monkeypatch, "0.19.7", head)
-    assert not same and any("/opt/cain/statusline.ts, which isn't a file" in line for line in lines)
-    # A symbolic link where the file should be isn't a file either.
-    (repo / scs.OPT / "statusline.ts").symlink_to("/etc/passwd")
-    head = commit("0.20.0", PR88_NEW_TEXT)
-    assert not _installed(repo, monkeypatch, "0.19.7", head)[0]
-
-
 def test_the_installers_list_covers_every_mention_of_etc_claude_code():
     tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], check=True, capture_output=True).stdout
     mentions = set()
@@ -567,7 +757,10 @@ def test_this_repos_dockerfile_has_one_pin_line_apart_from_its_use():
     assert not any("io.hass.version" in line for line in lines)
 
 
-def test_this_repos_hook_and_status_line_files_exist():
+def test_this_repos_status_line_has_the_allowed_shape(monkeypatch):
     s = json.loads((ROOT / scs.SETTINGS).read_bytes())
-    assert scs._runs(scs._hooks)(s["hooks"], s["hooks"], "hooks", scs.tree_exists(ROOT)) == []
-    assert scs._runs(scs._status_line)(s["statusLine"], s["statusLine"], "statusLine", scs.tree_exists(ROOT)) == []
+    assert scs.status_line_ok(s["statusLine"], "statusLine", scs.tree_exists(ROOT)) == []
+    monkeypatch.chdir(ROOT)
+    head = scs.git("rev-parse", "HEAD").decode().strip()
+    assert scs.git_exists(head)("statusline.ts")
+    assert not scs.git_exists(head)("nope.ts")
