@@ -13,7 +13,6 @@ import { geminiSeat } from "./seats/gemini.ts";
 import { codexSeat } from "./seats/openai.ts";
 import { perplexitySeat } from "./seats/perplexity.ts";
 import { CodexLogin, handle, openaiUnavailable } from "./signin.ts";
-import { geminiPrice, openaiResponsesPrice, perplexityPrice, type PriceSeats } from "./price.ts";
 
 const log = (m: string) => console.log(`[review] ${m}`);
 
@@ -35,21 +34,13 @@ if (import.meta.main) {
   if (keys.anthropic) seats.claude = claudeSeat({ key: keys.anthropic, model: cfg.models.claude, selftestModel: "claude-haiku-5-5",
     version: env.ANTHROPIC_VERSION_HEADER || undefined });
 
-  // Cain 0.20.1: the store reader's indexed lookups, through the Gemini and Perplexity keys, plain HTTP only.
-  // Never the Codex seat (round 1): OpenAI's hook stays off until an OpenAI API key option exists (price.ts).
-  const price: PriceSeats = {};
-  const openaiPrice = openaiResponsesPrice({ key: null });
-  if (openaiPrice) price.OpenAI = openaiPrice;
-  if (keys.gemini) price.Gemini = geminiPrice({ key: keys.gemini, model: cfg.models.gemini });
-  if (keys.perplexity) price.Perplexity = perplexityPrice({ key: keys.perplexity, model: cfg.models.perplexity });
-
   // The sign-in page and the openai seat's availability read the same standing (Cain 0.19.6): a
   // sign-in whose last run or status check failed on its sign-in counts as signed out, not as on.
   const login = new CodexLogin({ home: codexHome, health: () => {
     try { return JSON.parse(readFileSync(cfg.healthFile, "utf8"))?.openai; } catch { return undefined; }
   } });
   const runner = new Runner(cfg, {
-    seats, log, price,
+    seats, log,
     stopped: () => readStop().stopped,
     unavailable: (s) => (s === "openai" ? openaiUnavailable(login) : null),
   });

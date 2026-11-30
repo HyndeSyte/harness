@@ -3,11 +3,10 @@
 ## 0.20.1
 
 - Cain can answer "what does this cost at that store right now, is it on sale, can I order it" for stores that run on Shopify. He reads the store's own public catalog for one product, with no browser, no sign-in and no key, and shows one row: the price, the was price when it is on sale, whether the store's site takes an order for it, and when it was read.
-- The price is labelled as the catalog price at that time, before tax and shipping, since discounts taken at checkout aren't in the catalog, with its currency where the store states it and "currency not stated" otherwise. Past 2 hours a read is marked stale for a store trip. Pickup and in-store stock always say unknown.
+- A price is shown only with the currency the store states for it, labelled as the catalog price at that time, before tax and shipping, since discounts taken at checkout aren't in the catalog. Without a stated currency the row says the price isn't shown. Past 2 hours a read is marked stale for a store trip. Pickup and in-store stock always say unknown.
 - A row shows a price only when the store, the product and the variant read are exactly the ones asked. Anything else says "not read" and which one differed. No product name, description or other store text reaches you.
-- Only stores Cain has put on his list are read, over https on the usual port, and only when the store's address is a public one on the internet. Amazon is refused in every form, whatever the list says, and so is a redirect to another site. Each store gets at most 30 reads a day, and a store that refuses is left alone for a while instead of being asked again.
-- When a store refuses the read, Cain can ask Gemini and then Perplexity, with web search on, for that exact product: the price and was price, promo codes whose terms page is on the store's own site, and stock in your size by seller. Each row says which model found it and when it searched, and that it is a model's report, not read by Cain. When they disagree, or a price is far from the store's own catalog, you see both, marked conflict.
-- Those lookups have their own spending caps per lookup, per day and per month, and stop as soon as you tap Stop.
+- When a store refuses or fails, the row says "not read" and why (refused, rate limited, challenge, not found, bad answer), never a guess from anywhere else.
+- Only stores Cain has put on his list are read, over https on the usual port, and each connection goes only to an address checked to be a public one on the internet. Amazon is refused in every form, whatever the list says, and so is a redirect to another site. Each store gets at most 30 reads a day, and a store that refuses is left alone for a while instead of being asked again.
 
 ## 0.20.0
 

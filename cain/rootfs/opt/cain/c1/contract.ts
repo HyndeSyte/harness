@@ -52,7 +52,6 @@ const ROOT_FOR_HIM = [
   /^\/data\/record-outcomes\/[^/]+$/,
   /^\/data\/record-holds\.json$/,
   /^\/data\/review-queue\/[^/]+$/,
-  /^\/data\/price-queue\/[^/]+$/,                     // the store reader's indexed lookups (0.20.1): root writes, he reads
   /^\/data\/review-(spend|health|rounds|settings)\.json$/,   // rounds and settings: the round cap's count and the runner's caps (0.16.0)
   /^\/data\/review-grants\.json$/,                     // the owner's grants of extra review rounds (0.18.0): root:cain 0640, the link writes, he reads
   /^\/data\/review-guard\.log$/,                        // the usage guard's refusals (0.16.0): root:cain 0640, root writes (round 2), he reads

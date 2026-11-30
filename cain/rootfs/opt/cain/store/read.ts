@@ -1,50 +1,107 @@
-// keeper.sh store-price: what one item costs at one store right now, and whether it is in stock, from the
-// store's own catalog JSON (Shopify's public products endpoints), with the time it was read. No browser,
-// no sign-in, no key. Run as Cain. When the store refuses the read, an indexed lookup goes to the review
-// runner (which holds the keys) the way review.sh reaches it: a request file in its inbox, a result in
-// its queue.
+// keeper.sh store-price: what one item costs at one store right now, and whether the store's site takes an
+// order for it, from the store's own catalog JSON (Shopify's public products endpoints), with the time it
+// was read. No browser, no sign-in, no key. Run as Cain, never as root. A store that refuses or fails is
+// reported as "not read: <fixed reason>", never filled in from anywhere else.
 //
-//   store-price <product address> [--variant <id>] [--size <size>] [--product-id <id>] [--no-indexed] [--json]
-//   store-price indexed <product address> [--variant <id>] [--size <size>] [--product-id <id>]
-//   store-price result <request id> [--json]
-//   store-host <host> | store-host retailer <host> | store-host list
-import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+// The allowed-hosts list and the daily read caps bound where this reader goes and keep it polite to stores.
+// They are not a limit against Cain, who can already make https requests as his own user.
+//
+//   store-price <product address> [--variant <id>] [--size <size>] [--product-id <id>] [--json]
+//   store-host <host> | store-host list
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { lookup } from "node:dns/promises";
-import { dirname, join } from "node:path";
-import { randomBytes } from "node:crypto";
+import { request as httpsRequest } from "node:https";
+import { isIP } from "node:net";
+import { dirname } from "node:path";
 import {
   BACKOFF_FIRST_MS, BACKOFF_MAX_MS, DAILY_READS_PER_STORE, HEADER, MAX_READS_PER_CALL, PRODUCTS_PAGES,
-  askedSize, choose, factsFrom, findProduct, isAmazonHost, isPublicAddress, parseAddress, plainHost, readRetailers, row, storesOnly,
+  askedSize, choose, factsFrom, findProduct, isAmazonHost, isPublicAddress, parseAddress, plainHost, readStoreList, row,
   type Endpoint, type Expected, type Facts, type Shown,
 } from "./core.ts";
-import { indexedRows, parseRequest, promoLines, conflicts, revalidated, MAX_WAITING, REQUEST_NAME, type DirectRead, type PriceRequest, type PriceResult } from "./indexed.ts";
 
 export const VERSION = "0.20.1";
+export const MAX_BODY = 8 * 1024 * 1024;
 export const PATHS = (env: Record<string, string | undefined> = process.env) => ({
   // The allowed stores live beside Cain's other list, the gate's cited hosts (/data/work/link-hosts.txt).
   list: env.STORE_HOSTS ?? "/data/work/store-hosts.txt",
   state: env.STORE_STATE ?? "/data/work/store-read-state.json",
-  inbox: env.PRICE_INBOX ?? "/data/price-inbox",
-  queue: env.PRICE_QUEUE ?? "/data/price-queue",
   tz: env.CHECKIN_TZ ?? "America/New_York",
 });
 
-export type Fetcher = (url: string, init: RequestInit) => Promise<Response>;
 export type HostState = { day: string; reads: number; held_until: string | null; strikes: number; endpoint: Endpoint | null };
-// last: the newest direct read of each variant (round 1), so an indexed price far from it is shown as a conflict.
-export type State = { format: 1; hosts: Record<string, HostState>; last?: Record<string, DirectRead> };
-export const MAX_LAST = 200;
-export const directKey = (host: string, handle: string, variant: string | null) => `${host}|${handle}|${variant ?? ""}`;
+export type State = { format: 1; hosts: Record<string, HostState> };
 
-// What a host resolves to. Every address must be public (core.ts isPublicAddress), checked before each request
-// and each redirect hop.
+// What a host resolves to. It is asked once per request and per redirect hop; every answer must be public
+// (core.ts isPublicAddress), and the connection then goes only to one of those addresses.
 export type Resolver = (host: string) => Promise<string[]>;
 export const dnsResolve: Resolver = async (host) => (await lookup(host, { all: true, verbatim: true })).map((a) => a.address);
+
+// ---- the pinned connection (round 2) ----------------------------------------------------------------
+
+// One GET to one checked address. The transport never resolves the name itself: its lookup hands back only
+// the addresses given, which the caller already checked are public. TLS is to the original host name (SNI
+// and the certificate check) and the Host header is that name. No agent is shared and no proxy variable is
+// read: node:https doesn't honor HTTPS_PROXY and the like, and nothing here passes one in. Once the socket is
+// connected, and before a byte of the request is sent, its remote address must be one of the given addresses
+// and public; otherwise the request is destroyed unsent.
+export type Answer = { status: number; headers: Record<string, string | undefined>; text: string; tooBig?: boolean };
+export type TransportRequest = { host: string; path: string; addrs: string[]; timeoutMs: number; headers: Record<string, string> };
+export type Transport = (o: TransportRequest) => Promise<Answer>;
+export class TransportError extends Error { constructor(readonly kind: "timeout" | "network" | "address", m: string) { super(m); } }
+
+const bare = (a: string) => a.replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, "").toLowerCase();
+// Tests only hand in a port, a CA and the public check, to reach a local server; the reader uses the defaults.
+export function pinnedHttps(t: { port?: number; ca?: string | Buffer; isPublic?: (ip: string) => boolean } = {}): Transport {
+  const isPublic = t.isPublic ?? isPublicAddress;
+  return (o) => new Promise<Answer>((resolve, reject) => {
+    const addrs = o.addrs.filter((a) => isIP(a) && isPublic(a));
+    if (!addrs.length || addrs.length !== o.addrs.length) return reject(new TransportError("address", "an address handed in isn't public"));
+    const pinned = (_h: string, opts: any, cb: any) => {
+      const fam = (a: string) => (isIP(a) === 6 ? 6 : 4);
+      if (typeof opts === "function") { cb = opts; opts = {}; }
+      if (opts?.all) cb(null, addrs.map((a) => ({ address: a, family: fam(a) })));
+      else cb(null, addrs[0], fam(addrs[0]));
+    };
+    let settled = false;
+    const fail = (e: TransportError) => { if (!settled) { settled = true; clearTimeout(timer); req.destroy(); reject(e); } };
+    const req = httpsRequest({
+      host: o.host, port: t.port ?? 443, path: o.path, method: "GET", servername: o.host, lookup: pinned as any, agent: false,
+      headers: { ...o.headers, host: o.host }, ...(t.ca ? { ca: t.ca } : {}),
+    });
+    const timer = setTimeout(() => fail(new TransportError("timeout", "timed out")), o.timeoutMs);
+    req.on("socket", (s: any) => {
+      const check = () => {
+        const remote = bare(String(s.remoteAddress ?? ""));
+        if (!addrs.map(bare).includes(remote) || !isPublic(remote)) return fail(new TransportError("address", "connected to an address that wasn't checked"));
+        req.end();
+      };
+      if (s.connecting === false && s.remoteAddress) check(); else s.once(s.encrypted ? "secureConnect" : "connect", check);
+    });
+    req.on("error", () => fail(new TransportError("network", "network error")));
+    req.on("response", (res) => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      res.on("data", (d: Buffer) => {
+        size += d.length;
+        if (size > MAX_BODY) { if (!settled) { settled = true; clearTimeout(timer); req.destroy(); resolve({ status: res.statusCode ?? 0, headers: {}, text: "", tooBig: true }); } return; }
+        chunks.push(d);
+      });
+      res.on("end", () => {
+        if (settled) return;
+        settled = true; clearTimeout(timer);
+        const h: Record<string, string | undefined> = {};
+        for (const [k, v] of Object.entries(res.headers)) h[k.toLowerCase()] = Array.isArray(v) ? v.join(", ") : v;
+        resolve({ status: res.statusCode ?? 0, headers: h, text: Buffer.concat(chunks).toString("utf8") });
+      });
+      res.on("error", () => fail(new TransportError("network", "the answer was cut off")));
+    });
+  });
+}
 
 export function readState(path: string): State {
   try {
     const j = JSON.parse(readFileSync(path, "utf8"));
-    if (j?.format === 1 && j.hosts && typeof j.hosts === "object") return j;
+    if (j?.format === 1 && j.hosts && typeof j.hosts === "object") return { format: 1, hosts: j.hosts };
   } catch { /* none yet */ }
   return { format: 1, hosts: {} };
 }
@@ -59,33 +116,50 @@ const dayOf = (now: Date, tz: string) => now.toLocaleDateString("en-CA", { timeZ
 // One request's outcome.
 type Got =
   | { kind: "ok"; body: unknown; host: string }
-  | { kind: "missing" }
-  | { kind: "refused"; status: number; retryAfterS: number | null }
-  | { kind: "challenge" }
-  | { kind: "malformed" }
-  | { kind: "redirect"; why: string }
-  | { kind: "network"; why: string }
-  | { kind: "address"; why: string }
-  | { kind: "cap"; why: string };
+  | { kind: "refused"; why: string; hold: boolean; retryAfterS: number | null }
+  | { kind: "stop"; why: string };
 
 export type ReadOutcome =
   | { kind: "read"; expected: Expected; facts: Facts[]; endpoint: Endpoint; requests: number }
-  | { kind: "refused"; expected?: Expected; why: string; fallback: boolean; requests: number };
+  | { kind: "refused"; expected?: Expected; why: string; requests: number };
 
-export type ReadDeps = { fetch?: Fetcher; now?: () => Date; paths?: ReturnType<typeof PATHS>; timeoutMs?: number; resolve?: Resolver };
+// The fixed reasons a store's refusal or failure is reported with (round 2): never a guess, never filled in.
+export const NOT_READ = {
+  refused: "not read: refused",
+  rateLimited: "not read: rate limited",
+  challenge: "not read: challenge",
+  notFound: "not read: not found",
+  badAnswer: "not read: bad answer",
+  noAnswer: "not read: no answer",
+} as const;
+
+export type ReadDeps = { transport?: Transport; now?: () => Date; paths?: ReturnType<typeof PATHS>; timeoutMs?: number; resolve?: Resolver };
+
+// The checks every address gets before its host is resolved: the first request's and each redirect target's.
+function addressRefusal(u: URL, host: string, list: Set<string>): string | null {
+  if (isAmazonHost(u.hostname)) return "not read: the store redirected to Amazon, which is refused in code";
+  if (u.protocol !== "https:") return "not read: the store redirected to an address that isn't https";
+  const h = plainHost(u.hostname);
+  if (h !== host) return `not read: the store redirected to another host (${h ?? "not a plain name"})`;
+  if (!list.has(h)) return `not read: ${h} isn't on the allowed stores`;
+  if (u.port !== "" && u.port !== "443") return "not read: the store redirected to a port other than 443";
+  if (u.username || u.password) return "not read: the store redirected to an address with a user name";
+  return null;
+}
 
 // The whole direct read for one product at one store.
 export async function readStore(address: string, o: { variant?: string | null; productId?: string | null; size?: string | null }, deps: ReadDeps = {}): Promise<ReadOutcome> {
   const paths = deps.paths ?? PATHS();
   const now = deps.now ?? (() => new Date());
-  const fetcher = deps.fetch ?? fetch;
+  const transport = deps.transport ?? pinnedHttps();
   const resolve = deps.resolve ?? dnsResolve;
   const p = parseAddress(address, { variant: o.variant ?? null, productId: o.productId ?? null });
-  if (!p.ok) return { kind: "refused", why: p.why, fallback: false, requests: 0 };
+  if (!p.ok) return { kind: "refused", why: p.why, requests: 0 };
   const e = p.expected;
   let listText: string | null = null;
   try { listText = readFileSync(paths.list, "utf8"); } catch { /* no list: nothing is allowed */ }
-  if (!storesOnly(listText).has(e.host)) return { kind: "refused", expected: e, why: `not read: ${e.host} isn't on the allowed stores (keeper.sh store-host ${e.host} adds it)`, fallback: false, requests: 0 };
+  const list = readStoreList(listText);
+  if (!list.has(e.host)) return { kind: "refused", expected: e, why: `not read: ${e.host} isn't on the allowed stores (keeper.sh store-host ${e.host} adds it)`, requests: 0 };
 
   const state = readState(paths.state);
   const today = dayOf(now(), paths.tz);
@@ -94,57 +168,50 @@ export async function readStore(address: string, o: { variant?: string | null; p
   state.hosts[e.host] = hs;
   const save = () => { try { writeState(paths.state, state); } catch { /* the read still answers */ } };
   if (hs.held_until && Date.parse(hs.held_until) > now().getTime()) {
-    return { kind: "refused", expected: e, why: `not read: the store refused the read earlier, so it's left alone until ${new Date(hs.held_until).toLocaleTimeString("en-US", { timeZone: paths.tz, hour: "numeric", minute: "2-digit" })}`, fallback: true, requests: 0 };
+    return { kind: "refused", expected: e, why: `not read: the store refused the read earlier, so it's left alone until ${new Date(hs.held_until).toLocaleTimeString("en-US", { timeZone: paths.tz, hour: "numeric", minute: "2-digit" })}`, requests: 0 };
   }
 
   let requests = 0;
-  // One request, made once and never retried; a redirect is followed only on the same host, over https on
-  // port 443. Before every request, each hop included, the host must resolve only to public addresses.
+  // One request, made once and never retried. For it and every redirect hop: the address checks first (https,
+  // the same host, on the list, port 443, no user name), then the host is resolved once, every answer must be
+  // public, and the connection goes only to those addresses (pinnedHttps).
   const get = async (path: string): Promise<Got> => {
-    let url = `https://${e.host}${path}`;
+    let u = new URL(`https://${e.host}${path}`);
     for (let hop = 0; hop < 3; hop++) {
-      const u = new URL(url);
-      if (u.protocol !== "https:" || (u.port !== "" && u.port !== "443")) return { kind: "redirect", why: "not read: only https on port 443 is read" };
+      const bad = addressRefusal(u, e.host, list);
+      if (bad) return { kind: "stop", why: bad };
+      const host = plainHost(u.hostname)!;
       let addrs: string[] = [];
-      try { addrs = await resolve(e.host); } catch { return { kind: "network", why: "not read: the store's host doesn't resolve" }; }
-      if (!addrs.length) return { kind: "network", why: "not read: the store's host doesn't resolve" };
-      if (addrs.some((a) => !isPublicAddress(a))) return { kind: "address", why: "not read: the store's host resolves to an address that isn't public" };
-      if (requests >= MAX_READS_PER_CALL) return { kind: "cap", why: `not read: a call makes at most ${MAX_READS_PER_CALL} requests` };
-      if (hs.reads >= DAILY_READS_PER_STORE) return { kind: "cap", why: `not read: the daily cap of ${DAILY_READS_PER_STORE} reads for ${e.host} is reached` };
+      try { addrs = await resolve(host); } catch { return { kind: "stop", why: "not read: the store's host doesn't resolve" }; }
+      if (!addrs.length) return { kind: "stop", why: "not read: the store's host doesn't resolve" };
+      if (addrs.some((a) => !isPublicAddress(a))) return { kind: "stop", why: "not read: the store's host resolves to an address that isn't public" };
+      if (requests >= MAX_READS_PER_CALL) return { kind: "stop", why: `not read: a call makes at most ${MAX_READS_PER_CALL} requests` };
+      if (hs.reads >= DAILY_READS_PER_STORE) return { kind: "stop", why: `not read: the daily cap of ${DAILY_READS_PER_STORE} reads for ${e.host} is reached` };
       requests++; hs.reads++; save();
-      const ctl = new AbortController();
-      const t = setTimeout(() => ctl.abort(), deps.timeoutMs ?? 15_000);
-      let r: Response;
+      let r: Answer;
       try {
-        r = await fetcher(url, { method: "GET", redirect: "manual", signal: ctl.signal,
+        r = await transport({ host, path: `${u.pathname}${u.search}`, addrs, timeoutMs: deps.timeoutMs ?? 15_000,
           headers: { accept: "application/json", "user-agent": `cain-store-reader/${VERSION} (one product, one read)` } });
-      } catch (err) { clearTimeout(t); return { kind: "network", why: `not read: the store didn't answer (${ctl.signal.aborted ? "timed out" : "network error"})` }; }
-      clearTimeout(t);
+      } catch (err) {
+        if (err instanceof TransportError && err.kind === "address") return { kind: "stop", why: "not read: the connection went to an address that wasn't checked" };
+        return { kind: "stop", why: NOT_READ.noAnswer };
+      }
       if (r.status >= 300 && r.status < 400) {
-        const loc = r.headers.get("location");
-        let to: URL;
-        try { to = new URL(loc ?? "", url); } catch { return { kind: "redirect", why: "not read: the store redirected to an address that can't be read" }; }
-        if (isAmazonHost(to.hostname)) return { kind: "redirect", why: "not read: the store redirected to Amazon, which is refused in code" };
-        if (to.protocol !== "https:") return { kind: "redirect", why: "not read: the store redirected to an address that isn't https" };
-        if (plainHost(to.hostname) !== e.host) return { kind: "redirect", why: `not read: the store redirected to another host (${plainHost(to.hostname) ?? "not a plain name"})` };
-        if (to.port !== "" && to.port !== "443") return { kind: "redirect", why: "not read: the store redirected to a port other than 443" };
-        if (to.username || to.password) return { kind: "redirect", why: "not read: the store redirected to an address with a user name" };
-        url = to.toString();
+        try { u = new URL(r.headers["location"] ?? "", u); } catch { return { kind: "stop", why: "not read: the store redirected to an address that can't be read" }; }
         continue;
       }
-      const ra = Number(r.headers.get("retry-after"));
-      if (r.status === 403 || r.status === 429) return { kind: "refused", status: r.status, retryAfterS: Number.isFinite(ra) && ra > 0 ? ra : null };
-      if (r.headers.get("cf-mitigated") === "challenge" || r.status === 503) return { kind: "challenge" };
-      if (r.status === 404) return { kind: "missing" };
-      if (r.status !== 200) return { kind: "network", why: `not read: the store answered ${r.status}` };
-      let text = "";
-      try { text = await r.text(); } catch { return { kind: "network", why: "not read: the store's answer was cut off" }; }
-      if (text.length > 8 * 1024 * 1024) return { kind: "malformed" };
-      const ct = (r.headers.get("content-type") ?? "").toLowerCase();
-      if (/^\s*</.test(text) || ct.includes("text/html")) return { kind: "challenge" };
-      try { return { kind: "ok", body: JSON.parse(text), host: e.host }; } catch { return { kind: "malformed" }; }
+      const ra = Number(r.headers["retry-after"]);
+      const retryAfterS = Number.isFinite(ra) && ra > 0 ? ra : null;
+      if (r.status === 403) return { kind: "refused", why: NOT_READ.refused, hold: false, retryAfterS };
+      if (r.status === 429) return { kind: "refused", why: NOT_READ.rateLimited, hold: true, retryAfterS };
+      if (r.headers["cf-mitigated"] === "challenge" || r.status === 503) return { kind: "refused", why: NOT_READ.challenge, hold: true, retryAfterS: null };
+      if (r.status === 404) return { kind: "stop", why: NOT_READ.notFound };
+      if (r.status !== 200 || r.tooBig) return { kind: "stop", why: NOT_READ.badAnswer };
+      const ct = (r.headers["content-type"] ?? "").toLowerCase();
+      if (/^\s*</.test(r.text) || ct.includes("text/html")) return { kind: "refused", why: NOT_READ.challenge, hold: true, retryAfterS: null };
+      try { return { kind: "ok", body: JSON.parse(r.text), host }; } catch { return { kind: "stop", why: NOT_READ.badAnswer }; }
     }
-    return { kind: "redirect", why: "not read: the store redirected too many times" };
+    return { kind: "stop", why: "not read: the store redirected too many times" };
   };
   const hold = (retryAfterS: number | null) => {
     hs.strikes = Math.min(hs.strikes + 1, 10);
@@ -155,7 +222,7 @@ export async function readStore(address: string, o: { variant?: string | null; p
 
   // Which endpoints answer isn't assumed: the product's own JSON (.js, then .json), the collection's
   // products.json when the address names one, then the store's products.json, page by page. The one that
-  // answered last time at this store goes first.
+  // answered last time at this store goes first. A 404 moves on to the next endpoint.
   const order: { ep: Endpoint; path: (page: number) => string; pages: number }[] = [
     { ep: "product.js", path: () => `/products/${e.handle}.js`, pages: 1 },
     { ep: "product.json", path: () => `/products/${e.handle}.json`, pages: 1 },
@@ -163,84 +230,32 @@ export async function readStore(address: string, o: { variant?: string | null; p
     { ep: "products.json", path: (n: number) => `/products.json?limit=250&page=${n}`, pages: PRODUCTS_PAGES },
   ];
   if (hs.endpoint) order.sort((a, b) => (a.ep === hs.endpoint ? -1 : b.ep === hs.endpoint ? 1 : 0));
-  let missing = 0;
   for (const step of order) {
     for (let page = 1; page <= step.pages; page++) {
       const g = await get(step.path(page));
       if (g.kind === "refused") {
-        if (g.status === 429) hold(g.retryAfterS);
-        return { kind: "refused", expected: e, why: `not read: the store refused the read (${g.status})`, fallback: true, requests };
+        if (g.hold) hold(g.retryAfterS);
+        return { kind: "refused", expected: e, why: g.why, requests };
       }
-      if (g.kind === "challenge") { hold(null); return { kind: "refused", expected: e, why: "not read: the store answered with a challenge page", fallback: true, requests }; }
-      if (g.kind === "malformed") return { kind: "refused", expected: e, why: "not read: the store's answer was malformed JSON", fallback: false, requests };
-      if (g.kind === "redirect") return { kind: "refused", expected: e, why: g.why, fallback: false, requests };
-      if (g.kind === "network" || g.kind === "address") return { kind: "refused", expected: e, why: g.why, fallback: false, requests };
-      if (g.kind === "cap") return { kind: "refused", expected: e, why: g.why, fallback: true, requests };
-      if (g.kind === "missing") { missing++; break; }
+      if (g.kind === "stop") {
+        if (g.why === NOT_READ.notFound) break;      // the next endpoint
+        return { kind: "refused", expected: e, why: g.why, requests };
+      }
       const f = findProduct(g.body, step.ep, e.handle);
-      if (!f.shape) return { kind: "refused", expected: e, why: "not read: the store's answer wasn't catalog JSON", fallback: false, requests };
+      if (!f.shape) return { kind: "refused", expected: e, why: NOT_READ.badAnswer, requests };
       if (!f.found) {
         const list = (g.body as any)?.products;
         if (Array.isArray(list) && list.length >= 250) continue;   // the next page
-        missing++; break;
+        break;
       }
       const facts = factsFrom(f.found, step.ep, g.host, now());
-      if (!facts.ok) return { kind: "refused", expected: e, why: facts.why, fallback: false, requests };
+      if (!facts.ok) return { kind: "refused", expected: e, why: facts.why, requests };
       hs.strikes = 0; hs.held_until = null; hs.endpoint = step.ep;
-      const last = (state.last ??= {});
-      const keep = (k: string, f: Facts) => { delete last[k]; last[k] = { price: f.price, currency: f.currency, read_at: f.read_at }; };
-      for (const f of facts.facts) keep(directKey(e.host, e.handle, f.observed_variant_id), f);
-      if (facts.facts.length === 1) keep(directKey(e.host, e.handle, null), facts.facts[0]);
-      for (const k of Object.keys(last).slice(0, Math.max(0, Object.keys(last).length - MAX_LAST))) delete last[k];
       save();
       return { kind: "read", expected: e, facts: facts.facts, endpoint: step.ep, requests };
     }
   }
-  return { kind: "refused", expected: e, why: missing ? "not read: the product is missing from the store's catalog" : "not read: no catalog endpoint answered", fallback: false, requests };
-}
-
-// ---- the indexed fallback's request and result ------------------------------------------------------
-
-export function newRequestId(now: Date): string {
-  return `price-${now.toISOString().slice(0, 10).replace(/-/g, "")}-${randomBytes(4).toString("hex")}`;
-}
-// The requests waiting in the inbox now (the runner refuses past MAX_WAITING too).
-export function waiting(paths = PATHS()): number {
-  try { return readdirSync(paths.inbox).filter((n) => REQUEST_NAME.test(n)).length; } catch { return 0; }
-}
-export function submitIndexed(e: Expected, size: string | null, deps: { now?: () => Date; paths?: ReturnType<typeof PATHS> } = {}): { ok: true; id: string } | { ok: false; why: string } {
-  const paths = deps.paths ?? PATHS();
-  const now = (deps.now ?? (() => new Date()))();
-  if (waiting(paths) >= MAX_WAITING) return { ok: false, why: `${MAX_WAITING} indexed lookups are already waiting` };
-  const req: PriceRequest = { id: newRequestId(now), host: e.host, handle: e.handle, variant_id: e.variant_id, product_id: e.product_id, size, asked_at: now.toISOString() };
-  // The runner takes only its closed schema: a request it would refuse isn't left for it.
-  const p = parseRequest(req);
-  if (!p.ok) return { ok: false, why: `the indexed lookup takes no request like this one (${p.why})` };
-  try {
-    mkdirSync(paths.inbox, { recursive: true });
-    const tmp = join(paths.inbox, `.${req.id}.${process.pid}.tmp`);
-    writeFileSync(tmp, JSON.stringify(req), { mode: 0o640 });
-    renameSync(tmp, join(paths.inbox, `${req.id}.json`));
-    return { ok: true, id: req.id };
-  } catch (err) { return { ok: false, why: `the indexed lookup couldn't be queued (${(err as Error).message.slice(0, 80)})` }; }
-}
-// The runner writes each result under an id of its own (round 1), never a name from the request file: the
-// result names the request it answers inside, so the one for a request id is found by reading the queue.
-export function readResult(id: string, paths = PATHS()): PriceResult | null {
-  if (!/^price-\d{8}-[0-9a-f]{8}$/.test(id)) return null;
-  let names: string[] = [];
-  try { names = readdirSync(paths.queue).filter((n) => /^r-[0-9a-f]{16}\.json$/.test(n)); } catch { return null; }
-  for (const n of names) {
-    try {
-      const j = JSON.parse(readFileSync(join(paths.queue, n), "utf8"));
-      if (j?.format === 2 && j.request?.id === id) return j;
-    } catch { /* not this one */ }
-  }
-  return null;
-}
-export function directFor(req: PriceRequest, paths = PATHS()): DirectRead | null {
-  const st = readState(paths.state);
-  return st.last?.[directKey(req.host, req.handle, req.variant_id)] ?? null;
+  return { kind: "refused", expected: e, why: NOT_READ.notFound, requests };
 }
 
 // ---- the command --------------------------------------------------------------------------------------
@@ -249,53 +264,24 @@ function flags(argv: string[]): { pos: string[]; f: Record<string, string | true
   const pos: string[] = [], f: Record<string, string | true> = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--json" || a === "--no-indexed") f[a.slice(2)] = true;
+    if (a === "--json") f.json = true;
     else if (["--variant", "--size", "--product-id"].includes(a)) { f[a.slice(2)] = argv[++i] ?? ""; }
     else if (a.startsWith("--")) throw new Error(`unknown flag ${a}`);
     else pos.push(a);
   }
   return { pos, f };
 }
-const lists = (paths: ReturnType<typeof PATHS>) => {
-  let t: string | null = null;
-  try { t = readFileSync(paths.list, "utf8"); } catch { /* none */ }
-  return { stores: storesOnly(t), retailers: readRetailers(t) };
-};
 
 export async function main(argv: string[], deps: ReadDeps = {}): Promise<{ code: number; out: string }> {
   const paths = deps.paths ?? PATHS();
   const now = deps.now ?? (() => new Date());
   let a: ReturnType<typeof flags>;
   try { a = flags(argv); } catch (err) { return { code: 2, out: (err as Error).message } }
-  const [first, ...rest] = a.pos;
-  if (first === "result") {
-    const res = rest[0] ? readResult(rest[0], paths) : null;
-    if (!res) return { code: 1, out: `not ready: no result for ${rest[0] ?? "(no id)"} yet; the runner takes a request within a minute and the models take a few more` };
-    const direct = directFor(res.request, paths);
-    const ls = lists(paths);
-    const checked = { ...res, answers: revalidated(res, ls) };
-    if (a.f.json) return { code: 0, out: JSON.stringify(checked, null, 1) };
-    const lines = [HEADER, ...indexedRows(res, ls, now(), paths.tz, direct)];
-    const clash = conflicts(checked.answers, direct, paths.tz);
-    if (clash.length) lines.push("", ...clash);
-    const promos = promoLines(checked, ls);
-    if (promos.length) lines.push("", ...promos);
-    lines.push("", "Indexed, not a live read: each row is a model's report of a web search, not read by Cain; the checkout governs.");
-    return { code: 0, out: lines.join("\n") };
-  }
-  const indexedOnly = first === "indexed";
-  const address = indexedOnly ? rest[0] : first;
-  if (!address) return { code: 2, out: "usage: keeper.sh store-price <product address> [--variant <id>] [--size <size>] [--product-id <id>] [--no-indexed] [--json]" };
+  const [address, extra] = a.pos;
+  if (!address || extra !== undefined) return { code: 2, out: "usage: keeper.sh store-price <product address> [--variant <id>] [--size <size>] [--product-id <id>] [--json]" };
   const size = askedSize(typeof a.f.size === "string" ? a.f.size : null);
   if (size === undefined) return { code: 2, out: "not read: the size asked isn't one of the size words (XS, S, M, L, XL, XXL, a number)" };
   const opt = { variant: typeof a.f.variant === "string" ? a.f.variant : null, productId: typeof a.f["product-id"] === "string" ? a.f["product-id"] as string : null, size };
-  if (indexedOnly) {
-    const p = parseAddress(address, { variant: opt.variant, productId: opt.productId });
-    if (!p.ok) return { code: 1, out: p.why };
-    if (!lists(paths).stores.has(p.expected.host)) return { code: 1, out: `not read: ${p.expected.host} isn't on the allowed stores` };
-    const q = submitIndexed(p.expected, size, { now, paths });
-    return q.ok ? { code: 0, out: `indexed lookup queued: keeper.sh store-price result ${q.id}` } : { code: 1, out: `not read: ${q.why}` };
-  }
   const r = await readStore(address, opt, deps);
   const lines: string[] = [];
   let json: any;
@@ -307,30 +293,23 @@ export async function main(argv: string[], deps: ReadDeps = {}): Promise<{ code:
   } else {
     lines.push(HEADER, `${r.expected ? `${r.expected.handle}${r.expected.variant_id ? ` variant ${r.expected.variant_id}` : ""}` : "(address)"} | ${r.expected?.host ?? ""} | ${r.why} | | | `);
     json = { status: "not read", why: r.why };
-    if (r.fallback && r.expected && !a.f["no-indexed"]) {
-      const q = submitIndexed(r.expected, size, { now, paths });
-      lines.push("", q.ok ? `Indexed lookup queued through the review runner: keeper.sh store-price result ${q.id} in a few minutes.` : `The indexed lookup wasn't queued: ${q.why}.`);
-      json.indexed = q.ok ? q.id : null;
-    }
   }
   return { code: r.kind === "read" ? 0 : 1, out: a.f.json ? JSON.stringify(json, null, 1) : lines.join("\n") };
 }
 
-// keeper.sh store-host: the allowed stores list (and its retailer lines), Cain's own file.
+// keeper.sh store-host: the allowed stores list, Cain's own file.
 export function hostCmd(argv: string[], paths = PATHS()): { code: number; out: string } {
-  const [a, b] = argv;
+  const [a] = argv;
   if (a === "list") {
     let t: string | null = null; try { t = readFileSync(paths.list, "utf8"); } catch { /* none */ }
-    return { code: 0, out: [...[...storesOnly(t)].sort(), ...[...readRetailers(t)].sort().map((h) => `retailer ${h}`)].join("\n") };
+    return { code: 0, out: [...readStoreList(t)].sort().join("\n") };
   }
-  const retailer = a === "retailer";
-  const raw = retailer ? b : a;
-  const h = plainHost(raw ?? "");
-  if (!h) return { code: 2, out: "A host is a plain name like shop.example.com: no scheme, path, port or punycode." };
+  const h = plainHost(a ?? "");
+  if (!h || argv.length !== 1) return { code: 2, out: "A host is a plain name like shop.example.com: no scheme, path, port or punycode." };
   if (isAmazonHost(h)) return { code: 2, out: "Amazon is refused in code; it can't be added." };
   mkdirSync(dirname(paths.list), { recursive: true });
-  appendFileSync(paths.list, `${retailer ? "retailer " : ""}${h}\n`);
-  return { code: 0, out: `Added ${retailer ? "retailer " : ""}${h}${retailer ? "" : ": its catalog may be read (https only, this exact host)"}.` };
+  appendFileSync(paths.list, `${h}\n`);
+  return { code: 0, out: `Added ${h}: its catalog may be read (https only, this exact host).` };
 }
 
 if (import.meta.main) {

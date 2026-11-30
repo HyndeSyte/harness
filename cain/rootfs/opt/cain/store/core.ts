@@ -147,22 +147,6 @@ export function readStoreList(text: string | null): Set<string> {
   return s;
 }
 
-// Retailers whose dated listings may stand for stock or price in the indexed fallback, besides the store
-// itself. Cain adds more to the same list file as "retailer <host>" lines.
-export const BUILTIN_RETAILERS = ["huckberry.com", "nordstrom.com", "zappos.com", "rei.com", "backcountry.com", "bloomingdales.com", "dillards.com", "mrporter.com"] as const;
-export function readRetailers(text: string | null): Set<string> {
-  const s = new Set<string>(BUILTIN_RETAILERS);
-  for (const line of (text ?? "").split("\n")) {
-    const m = line.replace(/#.*/, "").trim().match(/^retailer\s+(\S+)$/i);
-    const h = m ? plainHost(m[1]) : null;
-    if (h && !isAmazonHost(h)) s.add(h);
-  }
-  return s;
-}
-export function storesOnly(text: string | null): Set<string> {
-  return readStoreList((text ?? "").split("\n").filter((l) => !/^\s*retailer\s/i.test(l)).join("\n"));
-}
-
 // ---- strict facts ---------------------------------------------------------------------------------
 
 export type Facts = {
@@ -171,8 +155,8 @@ export type Facts = {
   observed_variant_id: string;
   observed_host: string;
   price: string;                 // money, two decimals, in the endpoint's own scale (see the parsers below)
-  was_price: string | null;      // the compare-at price, only when above the price
-  currency: string | null;       // the ISO code where the store states it (round 1); null: "currency not stated"
+  was_price: string | null;      // the same variant's compare-at price, only in the price's currency and above it
+  currency: string | null;       // the ISO code the endpoint states for this answer, from CURRENCIES; null: no price is shown (round 2)
   stock_ship: Stock;             // the catalog's "available": orderable on the store's site, never "in stock"
   stock_pickup: "unknown";
   stock_store: "unknown";
@@ -187,7 +171,7 @@ export const FACT_PATTERNS: Record<keyof Omit<Facts, "was_price" | "size" | "cur
   observed_product_id: ID, observed_handle: HANDLE, observed_variant_id: ID, observed_host: HOST,
   price: MONEY, stock_ship: /^(in_stock|out_of_stock|unknown)$/, read_at: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/,
 };
-// The currencies a row may name. A store's code outside this list counts as not stated.
+// The currencies a row may name. A store's code outside this list counts as not stated, and then no price shows.
 export const CURRENCIES: ReadonlySet<string> = new Set(["USD", "CAD", "EUR", "GBP", "AUD", "NZD", "CHF", "SEK", "DKK", "NOK", "MXN", "JPY"]);
 
 // Money, one scale per endpoint (round 1). product.js gives whole cents as integers; product.json and
@@ -243,8 +227,14 @@ type RawProduct = { id: unknown; handle: unknown; variants: unknown };
 type Money = (v: unknown) => string | null | undefined;
 type Parser = { money: Money; find: (body: unknown, handle: string) => { found: RawProduct | null; shape: boolean }; currency: (variant: any) => string | null };
 
-// The store states a currency only in the .json endpoints' variant field price_currency; product.js states none.
-const jsonCurrency = (v: any): string | null => (typeof v?.price_currency === "string" && CURRENCIES.has(v.price_currency) ? v.price_currency : null);
+// The currency an answer states for a variant (round 2): the variant's own price_currency, from the closed list.
+// The .json endpoints carry it; Shopify's product.js usually doesn't, and then no price is shown. Nothing is
+// assumed from the store's country, its address or another variant.
+const statedCurrency = (v: any): string | null => (typeof v?.price_currency === "string" && CURRENCIES.has(v.price_currency) ? v.price_currency : null);
+// A was price is in the price's currency only when the variant names no other one for it: a compare-at
+// currency that is present and differs (or isn't on the list) drops the was price.
+const wasCurrencyOk = (v: any, currency: string | null): boolean =>
+  currency !== null && (v?.compare_at_price_currency === undefined || v?.compare_at_price_currency === null || v.compare_at_price_currency === currency);
 const productsFind = (body: unknown, handle: string) => {
   const b = body as any;
   if (!b || typeof b !== "object" || !Array.isArray(b.products)) return { found: null, shape: false };
@@ -253,15 +243,15 @@ const productsFind = (body: unknown, handle: string) => {
 // One parser per endpoint (round 1).
 export const PARSERS: Record<Endpoint, Parser> = {
   "product.js": {
-    money: centsMoney, currency: () => null,
+    money: centsMoney, currency: statedCurrency,
     find: (body) => { const b = body as any; return b && typeof b === "object" && !Array.isArray(b) && "variants" in b ? { found: b, shape: true } : { found: null, shape: false }; },
   },
   "product.json": {
-    money: unitMoney, currency: jsonCurrency,
+    money: unitMoney, currency: statedCurrency,
     find: (body) => { const b = body as any; return b?.product && typeof b.product === "object" && !Array.isArray(b.product) ? { found: b.product, shape: true } : { found: null, shape: false }; },
   },
-  "collection products.json": { money: unitMoney, currency: jsonCurrency, find: productsFind },
-  "products.json": { money: unitMoney, currency: jsonCurrency, find: productsFind },
+  "collection products.json": { money: unitMoney, currency: statedCurrency, find: productsFind },
+  "products.json": { money: unitMoney, currency: statedCurrency, find: productsFind },
 };
 
 // Which product in a catalog answer is the one asked for, by handle. Only that product's own fields
@@ -287,14 +277,13 @@ export function factsFrom(p: RawProduct, endpoint: Endpoint, host: string, readA
     if (!price) return { ok: false, why: `not read: variant ${vid}'s price breaks its pattern` };
     const cmp = parser.money(v.compare_at_price);
     if (cmp === undefined) return { ok: false, why: `not read: variant ${vid}'s compare-at price breaks its pattern` };
-    let stock: Stock = "unknown";
-    if (v.available === true) stock = "in_stock";
-    else if (v.available === false) stock = "out_of_stock";
-    else if (v.available !== undefined && v.available !== null) return { ok: false, why: `not read: variant ${vid}'s availability breaks its pattern` };
+    // Only a true or false says orderable or not (round 2); missing, null or anything else is "orderable: unknown".
+    const stock: Stock = v.available === true ? "in_stock" : v.available === false ? "out_of_stock" : "unknown";
+    const currency = parser.currency(v);
     const sizes = [v.option1, v.option2, v.option3, ...(Array.isArray(v.options) ? v.options : [])].map(sizeToken).filter(Boolean) as string[];
     const f: Facts = {
       observed_product_id: pid, observed_handle: handle, observed_variant_id: vid, observed_host: host,
-      price, was_price: cmp && cents(cmp) > cents(price) ? cmp : null, currency: parser.currency(v),
+      price, was_price: cmp && wasCurrencyOk(v, currency) && cents(cmp) > cents(price) ? cmp : null, currency,
       stock_ship: stock, stock_pickup: "unknown", stock_store: "unknown",
       size: sizes.length === 1 || new Set(sizes).size === 1 ? sizes[0] ?? null : null,
       read_at: readAt.toISOString(), endpoint,
@@ -313,6 +302,7 @@ export function checkFacts(f: Facts): string | null {
   if (f.stock_pickup !== "unknown" || f.stock_store !== "unknown") return "not read: pickup and store stock are always unknown";
   if (f.size !== null && sizeToken(f.size) !== f.size) return "not read: size breaks its pattern";
   if (f.currency !== null && !CURRENCIES.has(f.currency)) return "not read: currency breaks its pattern";
+  if (f.was_price !== null && f.currency === null) return "not read: was_price breaks its pattern";
   return null;
 }
 
@@ -366,8 +356,9 @@ export function age(iso: string, now: Date): { words: string; stale: boolean } {
   return { words: stale ? `${words}, stale for a store trip` : words, stale };
 }
 // The catalog's "available" says only that the store's site will take an order (round 1): never "in stock".
-const STOCK_WORDS: Record<Stock, string> = { in_stock: "orderable on the store's site", out_of_stock: "not orderable on the store's site", unknown: "unknown" };
-export function amount(m: string, currency: string | null): string { return currency ? `${m} ${currency}` : `${m}, currency not stated`; }
+const STOCK_WORDS: Record<Stock, string> = { in_stock: "orderable on the store's site", out_of_stock: "not orderable on the store's site", unknown: "orderable: unknown" };
+// A price shows only with the currency the store stated for that answer (round 2).
+export const NO_CURRENCY = "price not shown: the store didn't state its currency";
 export function itemCell(e: Expected, f?: Facts): string {
   const v = f?.observed_variant_id ?? e.variant_id;
   const size = f?.size ? `, size ${f.size}` : "";
@@ -379,8 +370,8 @@ export function row(e: Expected, s: Shown, now: Date, tz: string): string {
   const a = age(f.read_at, now);
   return [
     itemCell(e, f), f.observed_host,
-    `${amount(f.price, f.currency)} (catalog price at ${clock(f.read_at, tz)}, before tax and shipping; the checkout governs)`,
-    f.was_price ? amount(f.was_price, f.currency) : "none",
+    f.currency ? `${f.price} ${f.currency} (catalog price at ${clock(f.read_at, tz)}, before tax and shipping; the checkout governs)` : NO_CURRENCY,
+    f.currency && f.was_price ? `${f.was_price} ${f.currency}` : "none",
     `${STOCK_WORDS[f.stock_ship]}; pickup: unknown; in store: unknown`,
     `${clock(f.read_at, tz)}, ${a.words}`,
   ].join(" | ");
