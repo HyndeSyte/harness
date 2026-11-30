@@ -616,8 +616,8 @@ calendar. Right after an install Harness starts it by itself, on a background wo
 waits on it, every call it makes ends within 15 seconds, and a whole run within 3 minutes.
 
 - **Family:** on a test calendar of its own on the Family account, on the same iCloud server: a separate
-  calendar named "Harness self-check" beside Family, made once and never shared. Its test events have no
-  alarm and no one is invited to them. There it runs the conformance item (below): an edit, a removal
+  calendar named "Harness self-check" beside Family, made once and never shared. Its test events carry no
+  reminder and no one is invited to them. There it runs the conformance item (below): an edit, a removal
   and an edit of one day of a series, each sent with a version it made out of date itself, must each be
   refused and read back unapplied. Each test event carries the run's id (an `X-HARNESS-SMOKE` line
   starting `sc-`); every run first removes any test event an earlier run left there, and afterwards
