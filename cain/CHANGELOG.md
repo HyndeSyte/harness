@@ -1,8 +1,14 @@
 # Changelog
 
-## 0.20.2
+## 0.20.3
 
 - **Nothing to tap after a calendar update.** Cain no longer starts a check of your calendars after Harness updates, asks you to start steps, approve test changes or turn anything back on, and nothing is held. A calendar change that can't be guarded comes on a card marked Unprotected, for your tap.
+
+## 0.20.2
+
+- A Ship card shown again for a change that already landed but never installed no longer says it "can't be read right now" forever. The link now keeps a note of what main was just before each landing, and judges such a change against that note: if it only took in main and its version step, the card stands as before; anything else is refused by name.
+- A change that landed before this version has no such note, so its card shown again on an earlier review is refused, saying it needs a fresh review of the change as it is.
+- Nothing lands if the link can't keep that note first.
 
 ## 0.20.1
 
