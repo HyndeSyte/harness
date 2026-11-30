@@ -1446,7 +1446,9 @@ how many blocks are on Gmail.
   These blocks, and their drives, go on Gmail only up to the end of next week (the Sunday that
   ends it, in your time zone), and each new week's are added as it comes. A block already on
   Gmail further out is left exactly as it is, not moved or removed, until its day comes inside
-  that window; then it follows its event as usual. The school runs keep their own rule above, and
+  that window; then it follows its event as usual. If its Family event is cancelled, deleted or
+  moved meanwhile, the block and its drives come off; a moved one goes back on once its new day is
+  inside the window, and one you deleted by hand stays off. The school runs keep their own rule above, and
   your own appointments' drives aren't limited by it. A new block gets no card and no line in the digest (since 0.24.6):
   to take one off, delete it on Gmail by hand, and it stays off. Receipt cards still waiting to go
   out when 0.24.6 started were dropped unsent; a button on an older card does nothing and says

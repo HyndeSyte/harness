@@ -1,7 +1,7 @@
 """Harness 0.24.6, round 1 of review: proof, not new behaviour.
 
 1. The edge of the window in his time zone: Sunday's event gets its block, Monday's doesn't, and a block
-   already on that Monday is left exactly as it is until its day comes inside.
+   already on that Monday, its event unchanged, is left exactly as it is until its day comes inside.
 2. A Family block he deleted by hand stays deleted on every later sync, also after its date leaves the
    window and comes back. What remembers that is his removal's row in the family_gmail table
    (state 'removed', keyed by the Family event's uid and instance), not meaning_receipts, so dropping
@@ -93,7 +93,6 @@ def monday_block(drives, monkeypatch):
 
 def test_a_block_already_on_that_monday_is_untouched_until_its_date_comes_inside(monday_block):
     rig = monday_block
-    goes(rig, "Ear doctor", rig.monday + timedelta(hours=3), CLINIC)          # moved on Family, same Monday
     before, writes = (rows(rig), gmail(rig)), len(rig.google.writes())
     for _ in range(3):
         go(rig)
@@ -106,6 +105,7 @@ def test_a_block_already_on_that_monday_is_untouched_until_its_date_comes_inside
     assert (rows(rig), gmail(rig)) == before and len(rig.google.writes()) == writes
     rig.clock.t = datetime(2026, 10, 26, 0, 1, tzinfo=NY)                     # Monday: its week is next week
     gmail_read(rig)
+    goes(rig, "Ear doctor", rig.monday + timedelta(hours=3), CLINIC)          # moved on Family, same Monday
     for _ in range(3):
         go(rig)
     moved = rig.monday + timedelta(hours=3)

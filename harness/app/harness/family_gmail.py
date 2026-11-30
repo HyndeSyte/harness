@@ -39,7 +39,9 @@ was judged to mean instead of the title rules and the two options; everything be
 decides how and whether to write stays as it is. Off, nothing here changes. In live mode, blocks from
 what Family events mean, and their drives, go on Gmail only up to the end of next week (school_horizon: the
 Sunday that ends next week, in his time zone); one already on Gmail further out is left exactly as it
-is, never moved, removed or written again, until its day comes inside (FamilyGmail._far). The school
+is, never moved, removed or written again, until its day comes inside (FamilyGmail._far), while its Family
+event is unchanged. One whose event is cancelled, deleted or moved comes off, and is written again only once
+the event's new day is inside; one he took off by hand stays off. The school
 runs keep their own rule (_school_runs), and his own appointments' drives aren't limited by it. No block from what Family events
 mean gets a receipt card (Harness 0.24.6): he takes one he doesn't want off Gmail by hand, and it stays off.
 
@@ -1029,6 +1031,7 @@ class FamilyGmail:
         self._spared: list[datetime] = []
         self._runs_now: list[Want] = []    # the school runs the add-on writes at this read (_run_covers)
         self._run_covered: dict[str, datetime] = {}   # drive legs a school run is -> their event's start
+        self._sources: dict[str, tuple[str, Want]] = {}   # a block's or drive's key -> (which, its event now)
         self._dry = False
         # The add-on's blocks, by its record (any block it wrote) and by the own-drive kind on its mark (a
         # private extended property that list_ours asks Google for, so a drive block is known after the
@@ -1050,6 +1053,12 @@ class FamilyGmail:
             self._last = None
             runs = {k: w for k, w in judged.items() if w.title in _RUN_TITLES}
             own = {k: w for k, w in judged.items() if k not in runs}
+            # Each Family event as it is now, by its block's key and its drives' keys, at any distance:
+            # a far block is left as it is only while this still has its event where it was (_far).
+            for w in own.values():
+                self._sources[w.key] = ("block", w)
+                for which in ("there", "back"):
+                    self._sources[leg_key(w.key, which)] = (which, w)
             named = self._not_busy(own)
             # The school runs the add-on writes, before any drive: a drive that a run already is
             # isn't written beside it (_run_covers).
@@ -2717,15 +2726,33 @@ class FamilyGmail:
     def _far(self, row, block, wants: dict, now: datetime) -> bool:
         """A block of ours from what Family events mean (or one of their drives), on Gmail past the end
         of next week (school_horizon), that nothing wants: left exactly as it is, no wanted state and nothing
-        reconciled, until its day comes inside (Harness 0.24.6). Live mode only; never a school run, the
-        test event or a drive for his own appointment."""
+        reconciled, until its day comes inside (Harness 0.24.6), as long as its Family event is still there
+        at the time it was written for. One whose event was cancelled, deleted or moved is not far: it's
+        followed the usual way, and with nothing wanting it inside the window it comes off (round 2 of
+        review). One already off Gmail stays as it is: his removal, as before. Live mode only; never a
+        school run, the test event or a drive for his own appointment."""
         if not self._live_on() or row["key"] in wants or self._when(row["start"]) < school_horizon(now, self.tz):
             return False
         if row["title"] in _RUN_TITLES or row["title"] == TEST_TITLE:
             return False
         if block is not None and block.kind == google_cal.OWN_DRIVE:
             return False
-        return self._kind(row["key"]) != google_cal.OWN_DRIVE
+        if self._kind(row["key"]) == google_cal.OWN_DRIVE:
+            return False
+        return block is None or self._unchanged(row)
+
+    def _unchanged(self, row) -> bool:
+        """Its Family event is still there, where the block was written for it: the block's own start and
+        end, a drive there ending as the event starts, a drive back starting as it ends."""
+        which, event = getattr(self, "_sources", {}).get(row["key"], ("", None))
+        if event is None:
+            return False                   # cancelled or deleted on Family, or no longer a block
+        start, end = self._when(row["start"]), self._when(row["end"])
+        if which == "there":
+            return _same(end, event.start)
+        if which == "back":
+            return _same(start, event.end)
+        return _same(start, event.start) and _same(end, event.end)
 
     def _follow(self, address: str, wants: dict, blocks: dict, now: datetime, until: datetime,
                 family_clean: bool, thin: bool) -> str:

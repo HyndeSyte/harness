@@ -3,7 +3,8 @@
 His rule: a block (and its drives) made from what a Family event means is written only when it starts
 before the end of next week, the Sunday that ends it, in his time zone (family_gmail.school_horizon). A block
 already on Gmail further out is left exactly as it is, with no wanted state and nothing reconciled,
-until its day comes inside. The school runs keep their own rule (Harness 0.24.5). The test clock starts on Wednesday Oct 21,
+until its day comes inside, as long as its Family event is unchanged; one whose event is cancelled, deleted
+or moved comes off, and is written again only once the event's new day is inside (round 2 of review). The school runs keep their own rule (Harness 0.24.5). The test clock starts on Wednesday Oct 21,
 2026, 9 AM in New York, so the end of next week is midnight starting Monday Nov 2 (after the clocks go
 back on Nov 1).
 """
@@ -94,29 +95,110 @@ def snapshot(rig):
     return rows, {k: dict(v) for k, v in rig.google.events.items()}
 
 
-def test_a_far_block_already_on_gmail_is_left_untouched_when_its_event_moves(far_block):
-    rig = far_block
-    before, calls = snapshot(rig), len(rig.google.writes())
-    goes(rig, "Ear doctor", rig.far + timedelta(days=1, hours=2), CLINIC)    # moved on Family
-    for _ in range(3):
-        go(rig)
-    assert snapshot(rig) == before and len(rig.google.writes()) == calls
+TRIO = ["Busy (drive back)", "Busy (drive there)", "Busy (family)"]
 
 
-def test_a_far_block_already_on_gmail_is_left_untouched_when_its_event_goes(far_block):
+def added(rig):
+    return count(rig, "family_gmail_added")
+
+
+def past_the_window(rig):
+    """Rows still live on Gmail past the end of next week."""
+    end = horizon(rig.clock(), TZ)
+    return [r["title"] for r in rig.ledger.db.execute("SELECT * FROM family_gmail WHERE state='live'")
+            if datetime.fromisoformat(r["start"]) >= end]
+
+
+def cancelled_on_family(rig, path):
+    """The same event, still on Family, marked cancelled there."""
+    rig.icloud.seed(path, rig.icloud.events[path][1].replace("END:VEVENT", "STATUS:CANCELLED\r\nEND:VEVENT"))
+
+
+def test_a_far_block_whose_event_is_unchanged_is_left_exactly_as_it_is(far_block):
     rig = far_block
     before, calls = snapshot(rig), len(rig.google.writes())
-    del rig.icloud.events[rig.far_path]                                     # gone from Family
     for _ in range(4):
         go(rig)
     assert snapshot(rig) == before and len(rig.google.writes()) == calls
-    assert count(rig, "family_gmail_cancelled") == 0
+    assert sorted(past_the_window(rig)) == TRIO
+
+
+@pytest.mark.parametrize("how", ["deleted", "cancelled"])
+def test_a_far_block_whose_event_goes_comes_off_and_nothing_is_written(far_block, how):
+    """Round 2 of review: a stale block doesn't sit on Gmail for weeks."""
+    rig = far_block
+    if how == "deleted":
+        del rig.icloud.events[rig.far_path]
+    else:
+        cancelled_on_family(rig, rig.far_path)
+    adds = added(rig)
+    for _ in range(4):
+        go(rig)
+    assert far_titles(rig, rig.far.date()) == []
+    assert count(rig, "family_gmail_cancelled") == 3 and added(rig) == adds
+    assert past_the_window(rig) == []
     rig.clock.advance(days=14)                                               # its day comes inside
     gmail_read(rig)
     for _ in range(3):
         go(rig)
-    assert far_titles(rig, rig.far.date()) == []                             # followed the usual way now
-    assert count(rig, "family_gmail_cancelled") == 3
+    assert far_titles(rig, rig.far.date()) == [] and added(rig) == adds   # never written again
+
+
+def test_a_far_block_whose_event_moves_to_another_far_day_comes_off_and_none_is_written(far_block):
+    rig = far_block
+    moved = rig.far + timedelta(days=2, hours=2)                             # Nov 13: still past the window
+    assert moved >= horizon(rig.clock(), TZ)
+    adds = added(rig)
+    goes(rig, "Ear doctor", moved, CLINIC)
+    for _ in range(4):
+        go(rig)
+    assert far_titles(rig, rig.far.date()) == [] and far_titles(rig, moved.date()) == []
+    assert count(rig, "family_gmail_cancelled") == 3 and added(rig) == adds
+    rig.clock.advance(days=14)                                               # Wed Nov 4: Nov 13 is next week
+    gmail_read(rig)
+    for _ in range(3):
+        go(rig)
+    assert far_titles(rig, moved.date()) == TRIO                             # written once it's inside
+    assert far_titles(rig, rig.far.date()) == []
+
+
+def test_a_far_block_whose_event_moves_into_the_window_follows_it(far_block):
+    rig = far_block
+    moved = when(rig, days=4, hour=13)
+    goes(rig, "Ear doctor", moved, CLINIC)
+    for _ in range(4):
+        go(rig)
+    assert far_titles(rig, rig.far.date()) == []                             # the old one is gone
+    assert far_titles(rig, moved.date()) == TRIO                             # and it's where the event is now
+    assert ("Busy (family)", moved, moved + timedelta(hours=1), CLINIC) in blocks(rig)
+    assert past_the_window(rig) == []
+
+
+def he_removes_the_far_block(rig):
+    [uid] = [k for k, e in rig.google.live().items() if e["summary"] == "Busy (family)"]
+    rig.google.events[uid]["status"] = "cancelled"
+    rig.google.events[uid]["etag"] = rig.google._etag()
+    return uid
+
+
+@pytest.mark.parametrize("days", [4, 23])                                   # into the window, or another far day
+def test_a_far_block_he_removed_stays_removed_when_its_event_moves(far_block, days):
+    rig = far_block
+    uid = he_removes_the_far_block(rig)
+    moved = when(rig, days=days, hour=13)
+    goes(rig, "Ear doctor", moved, CLINIC)
+    for _ in range(4):
+        go(rig)
+    rig.clock.advance(days=14)                                               # every day involved is inside now
+    gmail_read(rig)
+    for _ in range(4):
+        go(rig)
+    row = rig.ledger.db.execute("SELECT key, state FROM family_gmail WHERE event_id=?", (uid,)).fetchone()
+    assert row["state"] == "removed"                                         # his removal, and it stays off
+    assert [r[0] for r in rig.ledger.db.execute(
+        "SELECT event_id FROM family_gmail WHERE key=?", (row["key"],))] == [uid]   # never written again
+    assert "Busy (family)" not in [b[0] for b in blocks(rig)]
+    assert far_titles(rig, moved.date()) == ["Busy (drive back)", "Busy (drive there)"]
 
 
 def test_a_far_block_he_removes_by_hand_is_not_reconciled_until_its_day_comes_inside(far_block):
@@ -145,3 +227,19 @@ def test_school_runs_keep_their_own_rule(drives, day, written):
     go(drives)
     runs = {"Busy (school drop-off)", "Busy (school pickup)"} & set(far_titles(drives, start.date()))
     assert runs == ({"Busy (school drop-off)", "Busy (school pickup)"} if written else set())
+
+
+def test_far_school_runs_already_on_gmail_stay_when_their_school_day_goes(drives, monkeypatch):
+    """Unchanged by round 2: the runs past the window are left as they are, even with the school day gone."""
+    start = school_day(drives, 21)
+    monkeypatch.setattr(family_gmail, "school_horizon", lambda now, tz: now + timedelta(days=365))
+    go(drives)
+    go(drives)
+    monkeypatch.setattr(family_gmail, "school_horizon", horizon)
+    runs = {"Busy (school drop-off)", "Busy (school pickup)"}
+    assert runs <= set(far_titles(drives, start.date()))
+    for path in [p for p in drives.icloud.events if "/day-" in p]:
+        del drives.icloud.events[path]
+    for _ in range(4):
+        go(drives)
+    assert runs <= set(far_titles(drives, start.date()))
