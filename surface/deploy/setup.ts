@@ -23,10 +23,10 @@
 // Run: bun --no-install surface/deploy/setup.ts verify | revoke | attach <out file>
 //      (the deploy and its cleanup are deploy.ts)
 import { readFileSync, writeFileSync, appendFileSync } from "node:fs";
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { attachProofOf } from "../worker/src/worker";
+import { createHash, randomBytes } from "node:crypto";
+import { ATTACH_HEADER, ATTACH_NONCE_HEADER, challengeText } from "../worker/src/worker";
 import { join } from "node:path";
-import { cloudflare, CfError, type Cf } from "./cloudflare";
+import { cloudflare, CfError, type Cf, type Fetch } from "./cloudflare";
 import { seal } from "./box";
 
 export const PROJECT = "surface";
@@ -57,6 +57,33 @@ export const SERVICE_TOKEN_MS = 8760 * 3_600_000;
 export const BOX_KINDS = { pi: "surface pi token", publisher: "surface publisher value" } as const;
 
 export type Log = (line: string) => void;
+
+// Every object a run creates, by kind and id, as it creates it (review round 1 of pull request 97, item
+// 8), so a failed run leaves nothing unnamed: the cleanup names each one still present, removes those
+// that aren't lasting, and compares the rest with the baseline. Lasting: the setup's own objects (the
+// team, the login, the owner's policy, the project, its domain and CNAME, the three applications) and
+// the deploy's real ones (the production deployment, the Worker, its route).
+export type CreatedKind =
+  | "access org"
+  | "access login"
+  | "access policy"
+  | "access app"
+  | "access service token"
+  | "pages project"
+  | "pages domain"
+  | "dns record"
+  | "pages deployment"
+  | "worker script"
+  | "worker route"
+  | "worker secret"
+  | "token";
+export interface Created {
+  kind: CreatedKind;
+  id: string;
+  name: string;
+  lasting: boolean;
+}
+export type Record_ = (c: Created) => void;
 
 // The one configured value: the app's hostname, a plain DNS name (lower case, two labels or more, no
 // scheme, port, path or wildcard). Null when it is one, else the problem.
@@ -104,7 +131,7 @@ export async function zoneOf(cf: Cf, acct: string, host: string): Promise<{ id: 
 // --- Pages ---------------------------------------------------------------------------------------
 
 type Project = { name: string; subdomain: string; source?: unknown; production_branch?: string };
-export async function ensurePages(cf: Cf, acct: string, log: Log): Promise<{ subdomain: string }> {
+export async function ensurePages(cf: Cf, acct: string, log: Log, record: Record_ = () => {}): Promise<{ subdomain: string }> {
   const path = `/accounts/${acct}/pages/projects/${PROJECT}`;
   let project: Project | null = null;
   if (await cf.exists(path)) project = await cf.get(path);
@@ -112,6 +139,7 @@ export async function ensurePages(cf: Cf, acct: string, log: Log): Promise<{ sub
     // Direct Upload: no Git source, so Cloudflare never builds it; CI uploads its checked build.
     project = await cf.post(`/accounts/${acct}/pages/projects`, { name: PROJECT, production_branch: "main" });
     log(`Pages project ${PROJECT}: created (Direct Upload)`);
+    record({ kind: "pages project", id: PROJECT, name: PROJECT, lasting: true });
   } else log(`Pages project ${PROJECT}: there`);
   if (project!.source) throw new Error(`the Pages project ${PROJECT} has a Git connection; it must be Direct Upload (CI uploads its checked build)`);
   if (project!.production_branch !== "main") throw new Error(`the Pages project ${PROJECT}'s production branch is not main`);
@@ -126,7 +154,7 @@ const domainsOf = (cf: Cf, acct: string) => cf.rows<Domain>(`/accounts/${acct}/p
 // the hostname (Cloudflare can't add a custom domain under one) and while the project serves no
 // deployment (so nothing is served on the hostname before Access covers it). Then its CNAME. Returns
 // whether Pages reads the domain back active.
-export async function ensurePagesDomain(cf: Cf, acct: string, zone: string, host: string, target: string, log: Log): Promise<boolean> {
+export async function ensurePagesDomain(cf: Cf, acct: string, zone: string, host: string, target: string, log: Log, record: Record_ = () => {}): Promise<boolean> {
   let mine = (await domainsOf(cf, acct)).filter((d) => d.name === host);
   if (!mine.length) {
     const apps = await cf.list<App>(`/accounts/${acct}/access/apps`);
@@ -140,9 +168,10 @@ export async function ensurePagesDomain(cf: Cf, acct: string, zone: string, host
       throw new Error(`the Pages custom domain ${host} is missing while the project holds ${deployments.length} deployment(s): adding it now would serve them on ${host} before Access covers it. Delete the project's deployments by hand, then run the setup again`);
     await cf.post(`/accounts/${acct}/pages/projects/${PROJECT}/domains`, { name: host });
     log(`Pages custom hostname ${host}: added (no Access application on it yet, nothing deployed)`);
+    record({ kind: "pages domain", id: host, name: host, lasting: true });
     mine = (await domainsOf(cf, acct)).filter((d) => d.name === host);
   } else log(`Pages custom hostname ${host}: there`);
-  await ensureDns(cf, zone, host, target, log);
+  await ensureDns(cf, zone, host, target, log, record);
   return mine.length === 1 && mine[0].status === "active";
 }
 
@@ -167,12 +196,13 @@ export const readDns = (cf: Cf, zone: string, host: string) => cf.rows<DnsRecord
 // The hostname's DNS record: a proxied CNAME to the project's pages.dev name. One that points elsewhere
 // is refused, never changed. When the record appears between the read and the write (Pages making its
 // own), the write's refusal is read again and a proxied CNAME to the project is taken as there.
-export async function ensureDns(cf: Cf, zone: string, host: string, target: string, log: Log): Promise<void> {
+export async function ensureDns(cf: Cf, zone: string, host: string, target: string, log: Log, record: Record_ = () => {}): Promise<void> {
   const v = dnsVerdict(await readDns(cf, zone, host), host, target);
   if (v === "ok") return log(`DNS ${host}: there`);
   if (v !== "none") throw new Error(v);
   try {
-    await cf.post(`/zones/${zone}/dns_records`, { type: "CNAME", name: host, content: target, proxied: true, ttl: 1, comment: "surface: the app (Pages)" });
+    const made = await cf.post<{ id?: string }>(`/zones/${zone}/dns_records`, { type: "CNAME", name: host, content: target, proxied: true, ttl: 1, comment: "surface: the app (Pages)" });
+    record({ kind: "dns record", id: String(made?.id ?? host), name: `CNAME ${host}`, lasting: true });
   } catch (e) {
     const again = dnsVerdict(await readDns(cf, zone, host), host, target);
     if (again === "ok") return log(`DNS ${host}: there (made meanwhile, a proxied CNAME to ${target})`);
@@ -188,7 +218,7 @@ export async function ensureDns(cf: Cf, zone: string, host: string, target: stri
 
 // The team domain (https://<team>.cloudflareaccess.com). Made when the account has none yet, with the
 // team name SURFACE_TEAM or a default from the account id.
-export async function ensureOrg(cf: Cf, acct: string, team: string | undefined, log: Log): Promise<string> {
+export async function ensureOrg(cf: Cf, acct: string, team: string | undefined, log: Log, record: Record_ = () => {}): Promise<string> {
   let org: { auth_domain?: string } | null = null;
   try {
     org = await cf.get(`/accounts/${acct}/access/organizations`);
@@ -206,6 +236,7 @@ export async function ensureOrg(cf: Cf, acct: string, team: string | undefined, 
       );
     }
     log(`Zero Trust team: made`);
+    record({ kind: "access org", id: String(org?.auth_domain ?? ""), name: "the Zero Trust team", lasting: true });
   } else log(`Zero Trust team: there`);
   return teamOf(org);
 }
@@ -215,7 +246,7 @@ export function teamOf(org: { auth_domain?: unknown } | null): string {
   return `https://${d}`;
 }
 
-export async function ensureOtp(cf: Cf, acct: string, log: Log): Promise<string> {
+export async function ensureOtp(cf: Cf, acct: string, log: Log, record: Record_ = () => {}): Promise<string> {
   const idps = await cf.rows<{ id: string; type: string }>(`/accounts/${acct}/access/identity_providers`);
   const otp = idps.find((i) => i.type === "onetimepin");
   if (otp) {
@@ -224,6 +255,7 @@ export async function ensureOtp(cf: Cf, acct: string, log: Log): Promise<string>
   }
   const made = await cf.post<{ id: string }>(`/accounts/${acct}/access/identity_providers`, { name: "One-time PIN", type: "onetimepin", config: {} });
   log("Access login: one-time PIN added");
+  record({ kind: "access login", id: made.id, name: "One-time PIN", lasting: true });
   return made.id;
 }
 
@@ -240,7 +272,7 @@ const sameInclude = (a: unknown[], b: unknown[]) => JSON.stringify(a) === JSON.s
 
 // A reusable Access policy by name: made, or set to exactly this decision and include (and no exclude
 // or require) when it differs.
-export async function ensurePolicy(cf: Cf, acct: string, name: string, decision: "allow" | "non_identity", include: Include[], log: Log): Promise<string> {
+export async function ensurePolicy(cf: Cf, acct: string, name: string, decision: "allow" | "non_identity", include: Include[], log: Log, record: Record_ = () => {}, lasting = true): Promise<string> {
   const all = await cf.list<Policy>(`/accounts/${acct}/access/policies`);
   const named = all.filter((p) => p.name === name);
   if (named.length > 1) throw new Error(`more than one Access policy is named "${name}"; remove the extra by hand`);
@@ -248,6 +280,7 @@ export async function ensurePolicy(cf: Cf, acct: string, name: string, decision:
   if (!named.length) {
     const made = await cf.post<{ id: string }>(`/accounts/${acct}/access/policies`, body);
     log(`Access policy "${name}": made`);
+    record({ kind: "access policy", id: made.id, name, lasting });
     return made.id;
   }
   const p = named[0];
@@ -298,6 +331,27 @@ export function appDestinations(kind: AppKind, host: string, pages: string): str
 // Every host an application of the surface covers.
 export const coveredHosts = (host: string, pages: string) => [host, pages, `*.${pages}`];
 
+// What Access must cover (review round 1 of pull request 97, item 1a): the custom host whole, the
+// production <project>.pages.dev host, every host below it (*.<project>.pages.dev: each preview, branch
+// alias and deployment hash host), the publish paths, and each of the Worker's routes. Given the
+// destinations of the surface's own applications, the ones not covered, by name.
+export function requiredCoverage(host: string, pages: string): string[] {
+  return [host, pages, `*.${pages}`, ...PUBLISH_PATHS.map((p) => `${host}${p}`), ...ROUTE_PATTERNS.map((p) => `${host}${p}`)];
+}
+export function uncoveredBy(destinations: string[], host: string, pages: string): string[] {
+  const covers = (d: string, want: string) => {
+    const [dh, ...dp] = d.toLowerCase().split("/");
+    const [wh, ...wp] = want.toLowerCase().split("/");
+    const hostOk = dh === wh || (dh.startsWith("*.") && (wh.endsWith(dh.slice(1)) || wh === dh));
+    if (!hostOk) return false;
+    if (!dp.length) return true;
+    const dpath = "/" + dp.join("/");
+    const wpath = "/" + wp.join("/");
+    return wpath === dpath || wpath.startsWith(dpath + "/");
+  };
+  return requiredCoverage(host, pages).filter((w) => !destinations.some((d) => covers(d, w)));
+}
+
 export function wantedApp(kind: AppKind, host: string, pages: string, idp: string, policies: string[]) {
   const destinations = appDestinations(kind, host, pages);
   return {
@@ -339,7 +393,7 @@ export function appDiffers(a: App, want: ReturnType<typeof wantedApp>): string[]
 
 // One application, by name. An application not the surface's whose destinations touch its hosts is
 // refused (a second one could carry a looser policy).
-export async function ensureApp(cf: Cf, acct: string, want: ReturnType<typeof wantedApp>, hosts: string[], log: Log): Promise<{ id: string; aud: string }> {
+export async function ensureApp(cf: Cf, acct: string, want: ReturnType<typeof wantedApp>, hosts: string[], log: Log, record: Record_ = () => {}): Promise<{ id: string; aud: string }> {
   const apps = await cf.list<App>(`/accounts/${acct}/access/apps`);
   const others = apps.filter((a) => !OURS.has(a.name) && destinationsOf(a).some((d) => touches(d, hosts)));
   if (others.length) throw new Error(`another Access application covers the surface's hosts (${others.map((a) => a.name).join(", ")}); remove it by hand`);
@@ -348,6 +402,7 @@ export async function ensureApp(cf: Cf, acct: string, want: ReturnType<typeof wa
   if (!named.length) {
     const made = await cf.post<App>(`/accounts/${acct}/access/apps`, want);
     log(`Access application ${want.name}: made`);
+    record({ kind: "access app", id: made.id, name: want.name, lasting: true });
     return { id: made.id, aud: made.aud };
   }
   const diff = appDiffers(named[0], want);
@@ -361,7 +416,10 @@ export async function ensureApp(cf: Cf, acct: string, want: ReturnType<typeof wa
 }
 
 export interface SetupResult {
+  host: string;
   accountId: string;
+  // The one-time PIN login's id.
+  idp: string;
   zoneId: string;
   teamDomain: string;
   pages: string;
@@ -377,6 +435,8 @@ export interface SetupOptions {
   // Waiting for Pages to read the custom domain back active: the wait between reads, and how many.
   wait?: (ms: number) => Promise<void>;
   polls?: number;
+  // Each object the setup creates, as it creates it (item 8).
+  record?: Record_;
 }
 
 // The whole setup, in Cloudflare's documented order (fix 3): Zero Trust, the login and the owner's
@@ -389,17 +449,24 @@ export async function setup(cf: Cf, host: string, team: string | undefined, owne
   if (bad) throw new Error(bad);
   const acct = await accountId(cf);
   const zone = await zoneOf(cf, acct, host);
-  const teamDomain = await ensureOrg(cf, acct, team, log);
-  const idp = await ensureOtp(cf, acct, log);
-  const ownerPolicy = await ensurePolicy(cf, acct, OWNER_POLICY, "allow", [{ email: { email: owner } }], log);
+  const rec = o.record ?? (() => {});
+  const teamDomain = await ensureOrg(cf, acct, team, log, rec);
+  const idp = await ensureOtp(cf, acct, log, rec);
+  const ownerPolicy = await ensurePolicy(cf, acct, OWNER_POLICY, "allow", [{ email: { email: owner } }], log, rec);
+  // The exporter's policy is Service Auth (decision non_identity) or nothing: Access ignores a service
+  // token on a plain Allow policy, so one made or changed to Allow is refused by name (item 3).
   const exporter = o.exporterTokenId
-    ? await ensurePolicy(cf, acct, EXPORTER_POLICY, "non_identity", [{ service_token: { token_id: o.exporterTokenId } }], log)
+    ? await ensurePolicy(cf, acct, EXPORTER_POLICY, "non_identity", [{ service_token: { token_id: o.exporterTokenId } }], log, rec)
     : await exporterPolicyId(cf, acct);
+  if (exporter) {
+    const p = (await cf.list<Policy>(`/accounts/${acct}/access/policies`)).find((x) => x.id === exporter);
+    if (p?.decision !== "non_identity") throw new Error(`the "${EXPORTER_POLICY}" policy is not Service Auth (its action is ${JSON.stringify(p?.decision)}); Access would not let the exporter's service token through it. Set it to Service Auth or remove it, then run again`);
+  }
   if (!exporter) log("Access policy for the exporter: none yet (the attach step makes it once the Pi has made its service token)");
-  const { subdomain } = await ensurePages(cf, acct, log);
+  const { subdomain } = await ensurePages(cf, acct, log, rec);
   const hosts = coveredHosts(host, subdomain);
-  const pagesApp = await ensureApp(cf, acct, wantedApp("pages", host, subdomain, idp, [ownerPolicy]), hosts, log);
-  let active = await ensurePagesDomain(cf, acct, zone.id, host, subdomain, log);
+  const pagesApp = await ensureApp(cf, acct, wantedApp("pages", host, subdomain, idp, [ownerPolicy]), hosts, log, rec);
+  let active = await ensurePagesDomain(cf, acct, zone.id, host, subdomain, log, rec);
   const wait = o.wait ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
   for (let i = 0; !active && i < (o.polls ?? 20); i++) {
     await wait(15_000);
@@ -410,9 +477,9 @@ export async function setup(cf: Cf, host: string, team: string | undefined, owne
       `the Pages custom domain ${host} is not active yet (Pages is still checking it). Nothing is deployed and nothing is served there; run the workflow again in a few minutes and the setup carries on with Access on ${host}`,
     );
   log(`Pages custom hostname ${host}: active`);
-  const app = await ensureApp(cf, acct, wantedApp("app", host, subdomain, idp, [ownerPolicy]), hosts, log);
-  const publish = await ensureApp(cf, acct, wantedApp("publish", host, subdomain, idp, exporter ? [ownerPolicy, exporter] : [ownerPolicy]), hosts, log);
-  return { accountId: acct, zoneId: zone.id, teamDomain, pages: subdomain, aud: publish.aud, auds: { app: app.aud, pages: pagesApp.aud, publish: publish.aud } };
+  const app = await ensureApp(cf, acct, wantedApp("app", host, subdomain, idp, [ownerPolicy]), hosts, log, rec);
+  const publish = await ensureApp(cf, acct, wantedApp("publish", host, subdomain, idp, exporter ? [ownerPolicy, exporter] : [ownerPolicy]), hosts, log, rec);
+  return { host, accountId: acct, idp, zoneId: zone.id, teamDomain, pages: subdomain, aud: publish.aud, auds: { app: app.aud, pages: pagesApp.aud, publish: publish.aud } };
 }
 
 // The three applications' audiences, read from the account by name (the smoke test and the cleanup's
@@ -506,6 +573,8 @@ export async function protectionProblems(cf: Cf, acct: string, want: ProtectionW
     }
     for (const other of apps.filter((a) => !OURS.has(a.name)))
       if (destinationsOf(other).some((d) => touches(d, hosts))) problems.push(`another Access application (${other.name}) covers a surface host`);
+    const missing = uncoveredBy(apps.filter((a) => OURS.has(a.name)).flatMap(destinationsOf), want.host, want.pages);
+    if (missing.length) problems.push(`Access doesn't cover ${missing.join(", ")}`);
   }
   // The Pages project: Direct Upload only, the custom domain active.
   const project = await read("the Pages project", () => cf.get<{ subdomain?: string; source?: unknown }>(`/accounts/${acct}/pages/projects/${PROJECT}`));
@@ -698,18 +767,24 @@ async function exporterPolicyReadBack(cf: Cf, acct: string, token: ServiceToken,
   const apps = await cf.list<App>(`/accounts/${acct}/access/apps`);
   const carrying = apps.filter((a) => policiesOf(a).includes(exporter[0].id)).map((a) => a.name);
   if (JSON.stringify(carrying) !== JSON.stringify([PUBLISH_APP])) throw new Error(`the exporter's policy is on ${carrying.join(", ") || "no application"}, not on ${PUBLISH_APP} alone`);
-  log(`Access policy "${EXPORTER_POLICY}": read back, exactly ${token.name}, on ${PUBLISH_APP} only`);
+  log(`Access policy "${EXPORTER_POLICY}": read back, Service Auth, exactly ${token.name}, on ${PUBLISH_APP} only`);
 }
 
-// The key the Worker makes the attach's proof with (held round 3): derived from the setup token, the
-// candidate's client id and the Pi token's id, so the attach run's two halves make the same key without
-// it being kept anywhere but in the Worker's secret ATTACH_PROOF_KEY, and it says nothing of the setup
-// token (an HMAC).
-export function attachKey(setupToken: string, clientId: string, piTokenId: string): string {
-  if (!setupToken) throw new Error("the setup token is needed for the attach's proof key");
-  return createHmac("sha256", setupToken).update(`surface attach key v1\n${clientId}\n${piTokenId}`).digest("hex");
+// The Worker's attach secrets (review round 1 of pull request 97, item 3): the challenge (the nonce's
+// hash, the candidate, the expiry) and the run's own consumer's client id.
+export const ATTACH_SECRETS = ["ATTACH_CHALLENGE", "ATTACH_CONSUMER_ID"] as const;
+// How long a challenge waits for the Pi's prove.
+export const ATTACH_TTL_MS = 30 * 60_000;
+// The attach run's own throwaway service token and its policy, named for the run.
+export const consumerName = (run: string, attempt: string) => `surface attach-consumer run ${run} attempt ${attempt}`;
+
+export async function deleteSecret(cf: Cf, acct: string, name: string): Promise<void> {
+  try {
+    await cf.del(`/accounts/${acct}/workers/scripts/${WORKER}/secrets/${name}`);
+  } catch (e) {
+    if (!(e instanceof CfError && e.status === 404)) throw e;
+  }
 }
-export const ATTACH_SECRETS = ["ATTACH_CANDIDATE_ID", "ATTACH_PROOF_KEY"] as const;
 
 export interface AttachInput {
   host: string;
@@ -717,72 +792,117 @@ export interface AttachInput {
   owner: string;
   clientId: string;
   piTokenId: string;
-  // The setup token's value, for the proof key only (it never leaves this job).
-  setupToken: string;
-  wait?: (ms: number) => Promise<void>;
+  run: string;
+  attempt: string;
+  piBoxKey: string;
+  now: () => number;
+  wait: (ms: number) => Promise<void>;
+  // The edge, as the job meets it (the consume call through Access, and the probes after).
+  fetch: Fetch;
+  // How often the run asks for the receipt while the Pi proves, and how long it waits in all.
+  pollMs?: number;
+  record?: Record_;
+  // Hides a value in the job's log (GitHub's add-mask); the tests pass their own.
+  mask?: (value: string) => void;
+  // The probes after the attach (each Worker secret write makes a new Worker version): Access and
+  // workers.dev, the full set.
+  probe: (r: SetupResult) => Promise<string[]>;
 }
 
-// The attach run's first half (fix 5; held round 3, the possession proof), after the Pi has made the
-// exporter's service token (pi.ts publisher printed its client id), with the setup token, in a job that
-// installs nothing: the token found by its client id and checked against the Pi's token (exporterToken);
-// the exporter's Service Auth policy exactly that token, on the publish application only, read back;
-// then the Worker's ATTACH_CANDIDATE_ID (that client id) and ATTACH_PROOF_KEY set, so the Pi can prove,
-// through Access, that it holds the token's secret (pi.ts prove). Nothing is given to the token yet: the
-// Worker's publisher secrets are untouched, so it can neither upload nor read the digest. The caller
-// revokes the Pi's token (cli, in a finally): its job, making the service token, is done.
-export async function attach(cf: Cf, o: AttachInput, log: Log): Promise<{ result: SetupResult }> {
+// The attach run (fix 5; review round 1 of pull request 97, item 3), one job run, after the Pi has made
+// the exporter's service token (pi.ts publisher printed its client id), with the setup token, in a job
+// that installs nothing:
+// 1. the token found by its client id and checked against the Pi's token (exporterToken); the
+//    exporter's Service Auth policy, exactly that token, on the publish application only, read back;
+// 2. a random 256-bit nonce made here and kept only in this process; the Worker's ATTACH_CHALLENGE set
+//    to its sha256 with the candidate's client id and an expiry;
+// 3. the run's own throwaway service token (its secret only in this process, masked) on a Service Auth
+//    policy of its own on the publish application, and the Worker's ATTACH_CONSUMER_ID;
+// 4. the run waits while Cain runs pi.ts prove on the Pi, asking the Worker through Access, as its own
+//    token, to consume the receipt for its nonce: only the Pi's prove, let through by Access with the
+//    candidate's secret, makes that receipt, and it is consumed once;
+// 5. only then the Worker's PUBLISHER_CLIENT_ID and PUBLISHER_TOKEN set (the publisher value sealed to
+//    the Pi's box key), older exporter tokens deleted;
+// and whatever happened: the attach secrets deleted, the consumer's policy and token removed, Access read
+// back, and the full Access and workers.dev probe set run (each secret write made a new Worker
+// version). The setup token's own value proves nothing here: nothing this run can compute completes it.
+export async function attachRun(cf: Cf, o: AttachInput, log: Log): Promise<{ sealed: string; result: SetupResult }> {
+  const rec = o.record ?? (() => {});
   const acct = await accountId(cf);
   const token = await exporterToken(cf, acct, o.clientId, o.piTokenId);
-  const result = await setup(cf, o.host, o.team, o.owner, log, { exporterTokenId: token.id, wait: o.wait });
+  const result = await setup(cf, o.host, o.team, o.owner, log, { exporterTokenId: token.id, wait: o.wait, record: rec });
   await exporterPolicyReadBack(cf, acct, token, log);
-  await putSecret(cf, acct, "ATTACH_CANDIDATE_ID", o.clientId);
-  await putSecret(cf, acct, "ATTACH_PROOF_KEY", attachKey(o.setupToken, o.clientId, o.piTokenId));
-  log("the Worker's ATTACH_CANDIDATE_ID and ATTACH_PROOF_KEY: set (not shown); next, pi.ts prove on the Pi, then the attach run again with its proof");
-  const problems = await protectionProblems(cf, acct, { host: o.host, pages: result.pages, owner: o.owner, zone: result.zoneId, auds: result.auds, workerMayBeAbsent: false });
-  if (problems.length) throw new Error(`Access read back wrong after the attach: ${problems.join("; ")}`);
-  return { result };
-}
-
-// The attach run's second half, with the proof pi.ts prove printed: the proof checked against the key
-// the first half set (made again here from the setup token), so the token is attached only once the Pi
-// has shown, through Access, that it holds the secret; then the same read-back, the Worker's
-// PUBLISHER_CLIENT_ID and PUBLISHER_TOKEN set (the publisher value made here and handed to the Pi only
-// sealed to its box key), older exporter tokens deleted, the attach's two secrets deleted, and Access
-// read back whole.
-export async function attachFinish(cf: Cf, o: AttachInput & { proof: string; piBoxKey: string; now: number }, log: Log): Promise<{ sealed: string; result: SetupResult }> {
-  if (!/^[0-9a-f]{32}\.access$/.test(o.clientId)) throw new Error("the exporter's client id is not one (32 hex digits, then .access)");
-  if (!/^[0-9a-f]{64}$/.test(o.proof)) throw new Error("the attach's proof is not one (64 hex digits, as pi.ts prove printed it)");
-  const expected = await attachProofOf(attachKey(o.setupToken, o.clientId, o.piTokenId), o.clientId);
-  if (!timingSafeEqual(Buffer.from(expected), Buffer.from(o.proof)))
-    throw new Error("the proof doesn't show that the Pi holds that service token's secret (made for another token or attach, or not through Access); nothing is attached");
-  log("the proof: the Pi holds the service token's secret (Access let it through as that token)");
-  const acct = await accountId(cf);
-  const match = (await cf.list<ServiceToken>(`/accounts/${acct}/access/service_tokens`)).filter((t) => t.client_id === o.clientId);
-  if (match.length !== 1 || !isExporterTokenName(match[0].name)) throw new Error(`${match.length} exporter service tokens have that client id; there must be exactly one`);
-  const token = match[0];
-  const result = await setup(cf, o.host, o.team, o.owner, log, { exporterTokenId: token.id, wait: o.wait });
-  await exporterPolicyReadBack(cf, acct, token, log);
-  const publisherValue = randomBytes(32).toString("base64url");
-  await putSecret(cf, acct, "PUBLISHER_CLIENT_ID", o.clientId);
-  await putSecret(cf, acct, "PUBLISHER_TOKEN", publisherValue);
-  log("the Worker's PUBLISHER_CLIENT_ID and PUBLISHER_TOKEN: set (not shown)");
-  const sealed = JSON.stringify(
-    seal(o.piBoxKey, JSON.stringify({ v: 2, kind: BOX_KINDS.publisher, client_id: o.clientId, host: o.host, publisher: publisherValue, expires: whole(new Date(o.now + 24 * 3_600_000).toISOString()) })),
-  );
-  for (const old of (await cf.list<ServiceToken>(`/accounts/${acct}/access/service_tokens`)).filter((t) => (t.name === SERVICE_TOKEN || isExporterTokenName(t.name)) && t.id !== token.id)) {
-    await cf.del(`/accounts/${acct}/access/service_tokens/${old.id}`);
-    log("an older exporter service token: deleted");
-  }
-  for (const name of ATTACH_SECRETS) {
-    try {
-      await cf.del(`/accounts/${acct}/workers/scripts/${WORKER}/secrets/${name}`);
-    } catch (e) {
-      if (!(e instanceof CfError && e.status === 404)) throw e;
+  const nonce = randomBytes(32).toString("hex");
+  const hash = createHash("sha256").update(nonce).digest("hex");
+  const name = consumerName(o.run, o.attempt);
+  let consumer: { id: string; client_id: string; client_secret: string } | null = null;
+  let consumerPolicy: string | null = null;
+  let sealed = "";
+  let failure: unknown = null;
+  try {
+    const expires = o.now() + ATTACH_TTL_MS;
+    await putSecret(cf, acct, "ATTACH_CHALLENGE", challengeText({ hash, client: o.clientId, expires }));
+    const made = await cf.post<{ id?: string; client_id?: string; client_secret?: string }>(`/accounts/${acct}/access/service_tokens`, { name, duration: "1h" });
+    if (!made?.id || !made.client_id || !made.client_secret) throw new Error("Cloudflare made no service token for the attach run");
+    consumer = { id: made.id, client_id: made.client_id, client_secret: made.client_secret };
+    (o.mask ?? mask)(consumer.client_secret);
+    rec({ kind: "access service token", id: consumer.id, name, lasting: false });
+    consumerPolicy = await ensurePolicy(cf, acct, name, "non_identity", [{ service_token: { token_id: consumer.id } }], log, rec, false);
+    const publish = (await cf.list<App>(`/accounts/${acct}/access/apps`)).find((a) => a.name === PUBLISH_APP)!;
+    await cf.put(`/accounts/${acct}/access/apps/${publish.id}`, { ...publish, policies: [...policiesOf(publish), consumerPolicy].map((id, i) => ({ id, precedence: i + 1 })) });
+    await putSecret(cf, acct, "ATTACH_CONSUMER_ID", consumer.client_id);
+    log(`the attach is waiting (until ${new Date(expires).toISOString()}): run pi.ts prove on the Pi now; this run completes on its own once the Pi's receipt is there`);
+    let done: { client_id?: unknown } | null = null;
+    while (!done) {
+      if (o.now() >= expires) throw new Error("the Pi did not prove within the attach's time (pi.ts prove was not run, or Access refused it); nothing is attached. Run the attach again");
+      let res: Response | null = null;
+      try {
+        res = await o.fetch(`https://${o.host}/snapshot/digest`, {
+          method: "GET",
+          redirect: "manual",
+          headers: { "CF-Access-Client-Id": consumer.client_id, "CF-Access-Client-Secret": consumer.client_secret, [ATTACH_HEADER]: "consume", [ATTACH_NONCE_HEADER]: nonce, "user-agent": "surface-attach" },
+        });
+      } catch {}
+      const body = res ? ((await res.json().catch(() => null)) as { consumed?: unknown; client_id?: unknown; error?: unknown } | null) : null;
+      if (res?.status === 200 && body?.consumed === true) done = body;
+      else if (res && (res.status === 409 || res.status === 410)) throw new Error(`the Worker refused to complete the attach (${res.status}: ${String(body?.error ?? "")}); nothing is attached`);
+      else await o.wait(o.pollMs ?? 15_000);
     }
+    if (done.client_id !== o.clientId) throw new Error("the receipt is for another service token; nothing is attached");
+    log("the receipt: consumed for this run's nonce (the Pi passed Access as the candidate's service token)");
+    const publisherValue = randomBytes(32).toString("base64url");
+    await putSecret(cf, acct, "PUBLISHER_CLIENT_ID", o.clientId);
+    await putSecret(cf, acct, "PUBLISHER_TOKEN", publisherValue);
+    log("the Worker's PUBLISHER_CLIENT_ID and PUBLISHER_TOKEN: set (not shown)");
+    sealed = JSON.stringify(
+      seal(o.piBoxKey, JSON.stringify({ v: 2, kind: BOX_KINDS.publisher, client_id: o.clientId, host: o.host, publisher: publisherValue, expires: whole(new Date(o.now() + 24 * 3_600_000).toISOString()) })),
+    );
+    for (const old of (await cf.list<ServiceToken>(`/accounts/${acct}/access/service_tokens`)).filter((t) => (t.name === SERVICE_TOKEN || isExporterTokenName(t.name)) && t.id !== token.id)) {
+      await cf.del(`/accounts/${acct}/access/service_tokens/${old.id}`);
+      log("an older exporter service token: deleted");
+    }
+  } catch (e) {
+    failure = e;
+  } finally {
+    for (const n of ATTACH_SECRETS) await deleteSecret(cf, acct, n);
+    if (consumerPolicy) {
+      const publish = (await cf.list<App>(`/accounts/${acct}/access/apps`)).find((a) => a.name === PUBLISH_APP);
+      if (publish && policiesOf(publish).includes(consumerPolicy))
+        await cf.put(`/accounts/${acct}/access/apps/${publish.id}`, { ...publish, policies: policiesOf(publish).filter((id) => id !== consumerPolicy).map((id, i) => ({ id, precedence: i + 1 })) });
+      await cf.del(`/accounts/${acct}/access/policies/${consumerPolicy}`).catch((e) => {
+        if (!(e instanceof CfError && e.status === 404)) throw e;
+      });
+    }
+    if (consumer)
+      await cf.del(`/accounts/${acct}/access/service_tokens/${consumer.id}`).catch((e) => {
+        if (!(e instanceof CfError && e.status === 404)) throw e;
+      });
+    log("the attach's secrets, the run's own service token and its policy: removed");
   }
-  log("the Worker's ATTACH_CANDIDATE_ID and ATTACH_PROOF_KEY: deleted");
   const problems = await protectionProblems(cf, acct, { host: o.host, pages: result.pages, owner: o.owner, zone: result.zoneId, auds: result.auds, workerMayBeAbsent: false });
-  if (problems.length) throw new Error(`Access read back wrong after the attach: ${problems.join("; ")}`);
+  problems.push(...(await o.probe(result)));
+  if (failure) throw failure instanceof Error && problems.length ? new Error(`${failure.message}; and after it: ${problems.join("; ")}`) : failure;
+  if (problems.length) throw new Error(`Access or workers.dev read back wrong after the attach: ${problems.join("; ")}`);
   return { sealed, result };
 }
 
@@ -827,25 +947,31 @@ export async function cli(args: string[]): Promise<number> {
     const piToken = env("SURFACE_PI_TOKEN_ID");
     if (!/^[0-9a-f]{32}$/.test(piToken)) throw new Error("SURFACE_PI_TOKEN_ID is not a token id (pi.ts publisher printed it)");
     let acct = "";
-    const base: AttachInput = {
-      host: need("SURFACE_HOSTNAME"),
-      team: env("SURFACE_TEAM") || undefined,
-      owner: owner(),
-      clientId: need("SURFACE_EXPORTER_CLIENT_ID"),
-      piTokenId: piToken,
-      setupToken: need("CLOUDFLARE_SETUP_TOKEN"),
-    };
-    const proof = env("SURFACE_ATTACH_PROOF");
+    const { probeSet } = await import("./smoke");
+    const fetchFn: Fetch = (u, i) => fetch(u, i);
+    const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
     try {
       acct = await accountId(cf);
-      if (!proof) {
-        await attach(cf, base, log);
-        console.log("attach (first half): the exporter's policy attached to the publish application and read back, the proof key set; run pi.ts prove on the Pi, then this run again with attach_proof");
-      } else {
-        const { sealed } = await attachFinish(cf, { ...base, proof, piBoxKey: need("SURFACE_PI_BOX_KEY"), now: Date.now() }, log);
-        writeFileSync(out, sealed + "\n");
-        console.log("attach (second half): the proof checked, the Worker's publisher secrets set, the publisher value sealed to the Pi, the proof key deleted");
-      }
+      const { sealed } = await attachRun(
+        cf,
+        {
+          host: need("SURFACE_HOSTNAME"),
+          team: env("SURFACE_TEAM") || undefined,
+          owner: owner(),
+          clientId: need("SURFACE_EXPORTER_CLIENT_ID"),
+          piTokenId: piToken,
+          run: need("GITHUB_RUN_ID"),
+          attempt: need("GITHUB_RUN_ATTEMPT"),
+          piBoxKey: need("SURFACE_PI_BOX_KEY"),
+          now: () => Date.now(),
+          wait,
+          fetch: fetchFn,
+          probe: (r) => probeSet(cf, r, fetchFn, log, { wait, retries: 6 }),
+        },
+        log,
+      );
+      writeFileSync(out, sealed + "\n");
+      console.log("attach: the Pi's receipt consumed for this run's nonce, the Worker's publisher secrets set, the publisher value sealed to the Pi, Access and workers.dev probed");
     } finally {
       if (acct) {
         await revoke(cf, acct, piToken, "pi");

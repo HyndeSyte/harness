@@ -593,34 +593,42 @@ so no merge passes without them; `export/gates.test.ts` fails if that step goes 
 `export/lib.ts` not committed they fail with "the exporter's code ... has changes not committed".
 Editing a test or a fixture doesn't count.
 
-`.github/workflows/surface.yml` runs them on every pull request and every push to `main`: the Bun suites (the deploy's scripts included), the Worker
-config check, the cast check and the key list check (`surface-bun`), the workerd suite (`surface-workerd`), and the app
-(`surface-app`): it checks offline that the lockfile's expo, react, react-dom and react-native are one
-SDK 58 set (`app/scripts/check-sdk.mjs`, against expo's own `bundledNativeModules.json`), runs the
-app's tests and typecheck, builds the web app, and fails if any `.html` file under `dist` has an
-inline script, if `dist/_headers` is missing or its Content-Security-Policy, parsed directive by
-directive, lacks `script-src 'self'` alone (no `'unsafe-inline'`, no `'unsafe-eval'`), `connect-src
-'self'` or `frame-ancestors 'none'`, or if any file under `dist` holds a snapshot (a `snapshot.json`,
-or a signed snapshot inside a file) (`app/scripts/check-dist.mjs`), then keeps that checked `dist` as
-the run's artifact (`surface-web-dist`). **The CI artifact is synthetic only:** it is the app's code
-and its public settings (the key list and the talk link), built from the repository with no record
-and no snapshot in it, and the dist check fails the build if a snapshot ever lands in it. The Worker
-check fails if `wrangler.toml` doesn't set both `workers_dev = false` and `preview_urls = false`,
-lacks the Durable Object binding and its migration, or configures a KV namespace
-(`worker/check-wrangler.ts`). The deploy's jobs (`surface-build` and `surface-build-check`, then
-`surface-deploy` and `surface-cleanup`, below) need `surface-bun`, `surface-app` and `surface-workerd`
-to pass on that commit; the two with a Cloudflare token run only on `main`, once `SURFACE_HOSTNAME` is
-set (Deploy).
-**The workflow's lint** (`surface/deploy/workflow.test.ts`): no job holding a Cloudflare token installs
-or runs npm code or wrangler, and each runs only `bun --no-install surface/deploy/*.ts`; the two build
-jobs have no environment and no Cloudflare credential, run the same steps, and bundle no Worker (only
-the first uploads, each gives its digest); the deploy job takes from them only the web export and the
-two digests, and bundles the Worker itself; every job has `contents: read` at most, checks out
-`github.sha` only without keeping credentials, restores no cache (`setup-bun` with `no-cache: true` in
-every job) and uses only the four pinned actions; every action is pinned by its commit; only the deploy
-job downloads artifacts, and the cleanup takes the token id and the inventory only from its outputs; the
-Pi's box key is read only on the protected environment; the attach run's proof comes from its input,
-and its publisher box only from its second half.
+`.github/workflows/surface.yml` runs them on every pull request and every push to `main`: the Bun suites
+(the deploy's scripts, its bundler and the workflow's lint included), the Worker config check, the cast
+check and the key list check (`surface-bun`), the workerd suite (`surface-workerd`), and the app
+(`surface-app`: the SDK 58 set, checked offline against expo's own `bundledNativeModules.json`, the
+app's tests and typecheck). Then the web app's build twice, on two runners, from source and the
+vendored packages with nothing installed (`surface-web`, `surface-web-check`), and their match
+(`surface-web-match`); and the Expo/Metro export as an advisory comparison (`surface-metro`), whose
+checks (`app/scripts/check-dist.mjs`) fail if a page has an inline script, if `_headers`' policy lacks
+`script-src 'self'` alone, `connect-src 'self'` or `'none'` for `frame-ancestors`, `form-action`,
+`base-uri` or `object-src`, or if a snapshot is in it. **The web build is synthetic only:** the app's
+code and its public settings (the key list and the talk link), no record and no snapshot. The Worker
+check fails if `wrangler.toml` doesn't set both `workers_dev = false` and `preview_urls = false`, lacks
+the Durable Object binding and its migration, or configures a KV namespace
+(`worker/check-wrangler.ts`). The jobs with a Cloudflare token run only on `main`, once
+`SURFACE_HOSTNAME` is set (Deploy).
+**The workflow's lint** (`surface/deploy/workflow.test.ts`): no job holding a Cloudflare token, and
+neither web build job, installs or runs npm code, wrangler, npx or bunx, and each bun there is `bun
+--no-install --config=surface/deploy/pinned.bunfig.toml surface/deploy/*.ts`; no deploy source starts a
+process but the bundler's `git ls-files`; the two web build jobs have no environment and no
+credential, run the same steps and give only their digest, and a third job needs them to agree; the
+Metro export is advisory (nothing needs it); the deploy job takes only the two digests from them; no
+job downloads an artifact; one concurrency group serializes every run on `main`; every job has
+`contents: read` at most, checks out `github.sha` only without keeping credentials, restores no cache
+and uses only three pinned actions, each pinned by its commit; the cleanup takes everything only from
+the deploy job's outputs; the Pi's box key is read only on the protected environment; the attach is
+one run with no proof input. **Review round 1 of pull request 97's tests** (`deploy/build.test.ts`, new
+cases in `deploy/deploy.test.ts` and `worker/worker.test.ts`) pin each fix with a case that fails
+without it: a symbolic link, a tsconfig `paths` alias and a relative path out of the allowed folders, a
+preload, a vendored file changed without its manifest, each Pages control file and a dangling link; a
+preflight hole, a failing live probe rolled back to the kept ids, a first deploy closed, a canary's
+hash host open, a deployment's host open at the cleanup; `workers.dev` with no API state though 1042
+answers, `previews_enabled` true, a probe that flips between its two checks, an upload answering
+another name; the canary deleted only by its rule, an unknown migration tag, a moved namespace; a
+failed run's objects named and removed; a self-test answer that differs from the fake; the attach's
+replay, two completions at once, an expired challenge, the wrong audience, the job without the Pi, a
+wrong secret, and the exporter's policy set to Allow.
 **Eighth round's tests.** `sanitise` run on its own output for every field and three policies over the
 fixture and strict corpora (and edge cases: a cut, markdown, an ellipsis); the signer refusing an
 accessor-backed field, an accessor on an array index (before any read), a string reused across fields,
@@ -658,7 +666,11 @@ fixes held over from its round 3 (the change after pull request 94) take npm cod
 too (the trusted job bundles it from its own checkout), check the web export against a second clean
 build and the committed content rules, keep the canary off the live app and script, probe the real
 deployment live, take the inventory before the setup writes anything, and have the Pi prove it holds
-its service token's secret before the token is attached. The owner's steps are unchanged.
+its service token's secret before the token is attached. Review round 1 of pull request 97 makes each
+fail closed: nothing serves before Access covers it, a failed live probe rolls the deploy back,
+`workers.dev` is judged by the API, the attach completes only on a single-use receipt only the Pi can
+make, the web app is bundled in the trusted job from vendored, pinned packages, and the first deploy on
+an account checks live what only the fake had shown. The owner's steps are unchanged.
 
 **The owner's steps, all from his iPhone:**
 
@@ -713,156 +725,152 @@ narrow token is Pages Write and Workers Scripts Write on the account, Workers Ro
 on the zone, for the hour; the Pi's is Access: Service Tokens Write alone, for 15 minutes.
 
 Only this repository's own scripts (`surface/deploy/*.ts`, no third-party code) ever run with a
-Cloudflare token, under the pinned Bun with nothing installed (`bun --no-install`). No npm code runs in
+Cloudflare token, under the pinned Bun with nothing installed and the empty pinned config (`bun
+--no-install --config=surface/deploy/pinned.bunfig.toml`). One concurrency group serializes every run
+on `main` (deploys, their cleanups, attaches), never cancelled in progress (a newer run waiting replaces
+an older one still waiting, as GitHub does). No npm code runs in
 any job that holds one (round 2, fix 1), and `surface/deploy/workflow.test.ts` fails CI if one would.
 
 ### What runs where
 
-- **`surface-build`** and **`surface-build-check`** (no Cloudflare credentials, no environment, two
-  runners that share nothing, the same steps, which the workflow's lint keeps the same): each builds the
-  app's web export (`bun install --frozen-lockfile --ignore-scripts` from its committed lockfile, `expo
-  export`, the export checks) and gives its sha256 digest as its output (the sha256 of its
-  `sha256sum`-style listing, so any file added, removed or changed moves it). Only `surface-build`
-  uploads its bytes, as an artifact. Neither bundles the Worker (held round 3, item 1): npm code runs in
-  these jobs, so nothing from them decides the Worker.
-- **`surface-deploy`** (environment `surface-cloudflare`, this repository's code only, nothing
-  installed): `deploy.ts deploy`, one process, in this order, stopping at the first failure:
-  1. The web export downloaded and checked (held round 3, item 2), before any Cloudflare call: the two
-     builds' digests must agree and the artifact must be those bytes; its `_headers` must be the
-     committed `surface/app/public/_headers` byte for byte, and that file's content policy strict
-     (`script-src 'self'` alone, `connect-src 'self'`, `frame-ancestors 'none'`, no `unsafe-inline` or
-     `unsafe-eval` for scripts); no page may hold an inline script, and no file a snapshot. Pages is
-     sent the committed `_headers`, from this job's own checkout.
-  2. The Worker bundled here (held round 3, item 1), by Bun from `src/index.ts` in this job's own
-     checkout of `github.sha`: every import must be a file of this repository under `surface/` outside
-     any `node_modules`, or the bundle stops; and the bundle must export the store's class.
-  3. The account's inventory (fix 2; held round 3, item 7: before the setup's first write, so a change
-     made while the setup runs is caught too) into the job's outputs: every Worker script with its
-     `workers.dev` and preview flags, its cron triggers and its secret names; the zone's routes; every
-     Pages project with its deployments and domains; the Access applications, policies (their rules as
-     a sha256, so no email is in it) and service tokens; and the tokens named for this run.
-  4. The setup (`setup.ts`), idempotent, in Cloudflare's documented order (fix 3; Pages' known issues:
-     a custom domain can't be added while an Access policy already covers it): the account (exactly
-     one), the zone (active), the Zero Trust team (`SURFACE_TEAM`, or `surface-<account>`), the one-time
-     PIN login, the owner's Allow policy (exactly `SURFACE_OWNER_EMAIL`, 30-day session), the Direct
-     Upload Pages project, **the `surface pages.dev` application** (the production `<project>.pages.dev`
-     and `*.<project>.pages.dev`, its previews: Cloudflare documents that the Pages Access integration
-     covers previews only, so this one is explicit), **then the custom domain** (only while no Access
-     application covers the hostname and the project serves no deployment, so nothing is served there
-     before Access covers it) and its proxied CNAME, **then, once Pages reads the domain back active,
-     the `surface` application** (the custom hostname whole, the owner's policy only) **and the
-     `surface publish` application** (path-scoped to exactly `<hostname>/snapshot` and
-     `<hostname>/snapshot/digest`, the owner's policy, then the exporter's Service Auth policy once
-     attached: fix 5 keeps that policy off every other application). A domain not active yet stops the
-     run with nothing deployed and nothing served; the next run carries on. It refuses, naming the
-     thing, rather than overwrite what it didn't make.
-  5. Access read back (`protectionProblems`), nothing minted on any mismatch: the three applications,
-     each exactly its destinations, its audience, the one-time PIN only, 30-day sessions; their
-     policies; no other application on the hosts; the Pages project Direct Upload and its custom domain
-     active; the hostname's one CNAME with `proxied` true and its target exactly `<project>.pages.dev`
-     (fix 4, both read back); the Worker's `workers.dev` and previews off and its one route. An answer
-     it can't read is a mismatch too.
-  6. One narrow token minted for the hour, named `surface deploy run <run id> attempt <attempt>`.
-  7. The canary (held round 3, item 3): a one-page site with a random marker, deployed to Pages' `canary`
-     **preview** branch (never the production branch, so the live app is never replaced), and a Worker
-     of its own, `surface-canary` (never the live script: it has no bindings, no class and no
-     migration, so the store's class is never dropped and Cloudflare's refusal of a version without it,
-     10064, never arises; no upload anywhere sends a `deleted_classes` or `renamed_classes` migration,
-     the only way past that refusal, which would destroy the stored data), with `workers.dev` and
-     previews off and no route. Then anonymous probes, redirects off, of the custom host at `/`,
-     `/snapshot`, `/snapshot?x` and `/snapshot/digest`, the production `pages.dev` host, the
-     `canary.<project>.pages.dev` alias and the canary deployment's own host: each must get Access's
-     challenge for the application covering it, by the smoke test's rule (a 302 to this team's login
-     carrying that application's audience, or Access's own 403). The canary Worker's `workers.dev` URL
-     must give Cloudflare's error 1042, the one answer it documents for a `workers.dev` URL no Worker
-     serves (held round 3, item 6): no answer at all fails (the name always resolves while the account
-     has a `workers.dev` subdomain, so silence proves nothing), and so does the canary's marker or any
-     other page. A failing probe is tried again for a few minutes while Access settles; if any still
-     fails, the run stops and nothing real is uploaded. The canary Worker is deleted in a `finally`.
-     What the canary proves: that Access challenges every surface host and path, and that `workers.dev`
-     off hides a script on this account, today. It proves nothing about the real build.
-  8. The real uploads through Cloudflare's API (fix 1b): Pages by Direct Upload to the production
-     branch (the project's upload token, only the missing assets, named as wrangler names them, by
-     BLAKE3; the deployment with its manifest and the committed `_headers`; a build holding
-     `_worker.js`, `_redirects`, `_routes.json` or `functions/` is refused); the Worker script (the
-     bundle from step 2, `wrangler.toml`'s compatibility date, store binding, variables and migration,
-     sent only when due; `SNAPSHOT_PUBLIC_KEYS` from `surface/public-keys.txt`, refused without an
-     active key; the setup's `ACCESS_TEAM_DOMAIN` and the publish application's `ACCESS_AUD`;
-     `APP_ORIGIN`; secrets kept), `workers.dev` and previews set off through the API and read back, the
-     route, and `OWNER_EMAIL`. Then the post-deploy check (follow-up 5) and Access read back again with
-     the Worker required.
-  9. The real deployment probed live (held round 3, item 4), before the run counts as done: the same
-     anonymous probes at the custom host's four paths and the production `pages.dev` host, now serving
-     it, plus the real deployment's own host and every alias Pages gave it, and the real Worker's
-     `workers.dev` URL (error 1042 only). Pages switches production traffic at the upload itself (Direct
-     Upload has no stage-then-promote), so these probes come right after it; any failure fails the run,
-     by name. In that window the data stays behind the Worker's own check (it refuses every request
-     without the owner's or the exporter's verified assertion), and the app build holds no data.
-  10. The narrow token revoked, in a `finally`, whatever happened.
-  Run by hand with `pi_box`, it then mints the Pi's token (below) and seals it to the Pi.
-- **`surface-cleanup`** (environment `surface-cloudflare`, always once the deploy job ran, no
-  artifact, the deploy job's outputs only): the run's token revoked by the id the deploy job gave, and
-  any token still live with the run's name; the canary Worker deleted if a run died before its
-  `finally`; the account listed again and compared with the inventory: any difference beyond what the
-  run was meant to make fails the run and is named. The plan is the setup's things, each only in the
-  exact shape the setup makes it (the Pages project and its custom domain, the owner's policy, the three
-  applications), and the deploy's (the Worker with its flags off, its route, the Pages deployments this
-  run made, `OWNER_EMAIL`). Then Access, the CNAME and the Worker read back again; then, after a deploy
-  that passed, the smoke test (step 5 below).
-- **`surface-attach`** (environment `surface-cloudflare`, by hand with `exporter_client_id` and
-  `pi_token_id`, nothing installed): `setup.ts attach`, after the Pi's publisher step, in two halves
-  (fix 5; held round 3, the possession proof).
-  - **First half** (`attach_proof` blank): the service token looked up by its client id: exactly one,
-    named `surface-exporter run <id> attempt <n>` for the run that minted the Pi's token, made after
-    that token's `not_before` and before its expiry, and expiring 8760 hours after it was made, as the
-    Pi asked. Then the exporter's Service Auth policy for exactly that token, on the publish application
-    only, read back; and the Worker's `ATTACH_CANDIDATE_ID` (that client id) and `ATTACH_PROOF_KEY` (a
-    key derived from the setup token, the client id and the Pi token's id, by HMAC, so it says nothing
-    of the setup token) set. The token is given nothing yet: the Worker's publisher secrets are
-    untouched. The Pi's token is revoked by its id whatever happened.
-  - **On the Pi, `pi.ts prove`**: `GET /snapshot/digest` with the pending service token and the
-    `X-Surface-Attach-Proof` header. Access lets it through only with the token's secret (which never
-    leaves the Pi); the Worker, seeing a verified assertion naming exactly the candidate's client id and
-    no email, answers the HMAC of a fixed line and that client id under `ATTACH_PROOF_KEY`. `prove`
-    prints that proof: it is no secret, and opens nothing.
-  - **Second half** (`attach_proof` set to it, with the same two ids): the proof checked against the
-    key made again from the setup token. Only then: the policy read back again, the Worker's
-    `PUBLISHER_CLIENT_ID` and `PUBLISHER_TOKEN` set, older exporter tokens deleted, the two attach
-    secrets deleted, and Access read back. The publisher value is made here (32 random bytes) and kept
-    only sealed to the Pi's box key, as the artifact `surface-publisher-box` (a day).
-  So a service token is attached only once the Pi has shown, through Access, that it holds its secret,
-  and no agent or job ever sees that secret. On a rotation (`publisher --rotate`) the first half moves
-  the exporter's policy to the new token, so Access refuses the old one from then on: uploads pause
-  until `finish`. A first half whose proof never comes leaves the new token on the policy and nothing
-  set in the Worker for it (it can neither upload nor read the digest); the proof key stays set until
-  a second half passes, so `pi.ts prove` and the second half can simply be run again later with the
-  same two ids.
-- **On the Pi** (`surface/deploy/pi.ts`, in Cain's App container as root, its folder `/data/surface`,
-  mode 0700): `init` refuses unless Cain's `backup_exclude` (his `cain/config.yaml` in this checkout,
-  which is `main`, what is installed) leaves out `surface/box.key*`, `surface/keys/surface.key*` and
-  `surface/publisher.env*`, and refuses if the folder already holds any key material (fix 9: a box
-  key, anything under `keys/`, `publisher.env` or its pending file, or a temporary file of one); then
-  it makes fresh keys, the sealed-box key and the exporter's key pair, and prints only their public
-  halves. `new-box` makes a fresh box key alone, only when none is there (after `finish` deleted the
-  last). `publisher` opens the deploy job's sealed box, makes the exporter's service token there (so its
-  secret is only ever on the Pi), named for that run, keeps it in `publisher.env.pending` (mode 0600),
-  and prints only its client id and the Pi token's id; `prove` makes the attach's proof (above);
-  `finish` opens the attach run's box, writes `publisher.env` whole (mode 0600) and deletes the box's
-  private key; `synthetic` uploads the synthetic record; `smoke` runs the service token's own checks.
-  Nothing it prints holds a secret.
+Review round 1 of pull request 97 reworked this; each change is named by its item number there.
 
-**What the web export's check covers, and what it doesn't** (held round 3, item 2). The export is npm
-output served on the origin where the owner is signed in, so script injected into it would run in his
-Access session. The trusted job's check makes sure the export is exactly what the committed lockfile
-and this commit build (two clean builds on two runners must agree, byte for byte, so nothing on one
-runner, and nothing fetched at build time that differs, changed it), that the response headers are the
-committed ones with a strict content policy (no script but the site's own files, no fetch to another
-origin, no framing), and that no page carries inline script. It does not catch a package that is
-malicious in the version the lockfile pins: both builds would carry it the same way, and its script,
-loaded from the site's own files, could still read `/snapshot` in the owner's session and send what it
-read away by navigating the page to another site, which no content policy blocks. That residual risk
-rests on the lockfile's own review (every dependency change is a reviewed pull request under
-`--frozen-lockfile`) and is accepted only on the owner's word, which this change does not have yet.
+- **`surface-web`** and **`surface-web-check`** (no Cloudflare credentials, no environment, two runners
+  that share nothing, the same steps, which the workflow's lint keeps the same): each bundles the web
+  app from source with this repository's own bundler (`deploy/build.ts web-digest`), under the pinned
+  Bun with nothing installed and the empty pinned config, and gives its sha256 digest. No artifact
+  leaves. **`surface-web-match`** fails unless the two digests agree, on a pull request too, so two
+  Linux runners have built the same bytes before anything reaches `main` (item 9).
+- **`surface-metro`** (advisory only, item 5): the Expo/Metro export from the committed lockfile and its
+  checks, as a comparison. Nothing needs it and its bytes go nowhere.
+- **`surface-deploy`** (environment `surface-cloudflare`, this repository's code only, nothing
+  installed, `bun --no-install --config=surface/deploy/pinned.bunfig.toml`): `deploy.ts deploy`, one
+  process, in this order, stopping at the first failure:
+  1. **The run's own conditions** (item 6): no symbolic link under `surface/` (tracked, by `git ls-files
+     -s` mode 120000, or on disk), no `bunfig.toml` anywhere in the checkout or the working folder that
+     preloads code, the pinned config empty, no preload in Bun's arguments and no `BUN_OPTIONS`.
+  2. **Both bundles, here, from this checkout** (items 5 and 6). The Worker from `src/index.ts`; the
+     web app from `app/web/entry.tsx` (the screen Expo Router shows at `/`, inside its safe-area
+     provider, started by React Native for Web), its packages only from `app/vendor`, every file there
+     pinned by sha256 in `app/vendor.manifest.json` (17 packages, 302 files: React, React DOM,
+     React Native for Web and its helpers, the safe-area context, the two noble libraries). The
+     bundler resolves every import itself, never through Bun's resolver, so no tsconfig `paths` alias,
+     package field or `node_modules` lookup takes part: a relative import by its path, a package only
+     through the manifest's map (the Worker may import none). Every resolved path is made real
+     (`realpath`) before it is compared with the allowed folders, any symbolic link on the way refuses,
+     and after the bundle the build's own list of inputs is read back: each input's real path must be
+     under the allowed folders, outside any `node_modules`, and one the bundler resolved. The vendored
+     folder must match its manifest exactly first (a file changed, added or removed without it stops
+     the build; so does an install script in a vendored `package.json`, which keeps only its name,
+     version, module type and `sideEffects`). The web build is the page (`app/web/index.html`, no
+     inline script), the one script, the icon and the committed `_headers`; its digest must equal both
+     build runners'.
+  3. **The web build's rules** (item 4): plain static files of a fixed list of types (html, js, css,
+     png, ico, svg, json, txt, woff2), no Pages control file anywhere (`_worker.js`, `_worker.bundle`,
+     `functions/`, `_routes.json`, `_redirects`, as a file or a folder), no symbolic link (a dangling one
+     too), the committed `_headers` byte for byte with its strict policy (`script-src 'self'` alone,
+     `connect-src 'self'`, `frame-ancestors`, `form-action`, `base-uri` and `object-src` each `'none'`,
+     no `unsafe-inline` or `unsafe-eval` for scripts), no inline script, no snapshot.
+  4. **The account's inventory**, before the setup writes anything (as before; each Pages deployment now
+     with every host it answers on, old ones included, and the project with the self-test's record).
+  5. **The setup** (`setup.ts`), as before, recording each object it creates by kind and id in the job's
+     outputs (`created`, item 8). The exporter's policy, where there is one, must be Service Auth: one
+     set to Allow is refused by name (Access ignores a service token on a plain Allow policy, item 3).
+  6. **Access read back**, nothing minted on any mismatch, now with the coverage checked whole (item
+     1a): the surface's applications must cover the custom host, the production `<project>.pages.dev`,
+     `*.<project>.pages.dev` (every preview, branch alias and deployment hash host), the publish paths
+     and the Worker's route.
+  7. **The live self-test** (item 9), on a first deploy on the account, on throwaway names, before
+     anything real: Cloudflare's refusals 10061 and 10064 on a script upload, the subdomain and preview
+     read-back (and no setting for a script that doesn't exist), a Worker secret set and deleted, an
+     Access Service Auth policy passing a service token's request to a Worker with the headers the
+     attach uses (and the same path without credentials challenged), an unauthenticated request to each
+     surface host challenged, and the script deleted. Each result is logged; any live answer that
+     differs from the fake's stops the run by name. Once all pass, the account keeps a record (the Pages
+     project's production variable `SURFACE_LIVE_SELFTEST`); until then every deploy runs it again,
+     and no real upload happens before it passes.
+  8. **The preflight** (item 1b): the full probe set before any upload: the custom host's four paths,
+     the production `pages.dev` host, a fresh random preview host (`preflight-<random>.<project>.pages.dev`),
+     the canary alias, and `workers.dev` of both scripts. Any failure stops the run here, before any
+     token or upload.
+  9. **One narrow token** minted for the hour, as before.
+  10. **The canary** (items 1d and 7): a one-page Pages preview on the `canary` branch, probed at its own
+      hash host and the canary alias for Access's challenge and deleted in a `finally`
+      (`DELETE .../deployments/<id>?force=true`); and a Worker of this run's own name,
+      `surface-canary-<run id>`, recorded before its upload, its `workers.dev` checked (below), deleted in
+      a `finally`. A canary script is deleted only when its name matches that pattern and it has no
+      bindings, routes or custom domains; anything else is refused by name. The canary proves Access and
+      the account's settings on a throwaway script; it does not cover the real deploy.
+  11. **What is live, kept** (items 1c and 7): the production deployment's id (the project's
+      `canonical_deployment`), the Worker's live version (its one deployment at 100%), its migration tag
+      and its store's namespace id. An upload whose migrations aren't the committed sequence's next step
+      after that tag (a tag the file doesn't know, or none on a live script) is refused before it is sent.
+  12. **The real uploads**, then the read-back: the deployed settings, the migration tag the sequence's
+      last, the store binding on the same namespace as before, Access again; then the full probe set
+      plus the new deployment's own hosts, and the Worker's `workers.dev` (below), by the name its upload
+      answered.
+  13. **The rollback** (item 1c): if any of that fails, Pages goes back to the kept deployment and the
+      Worker to the kept version through the API (each read back), the failed deployment is deleted, and
+      the URLs that failed are probed again to show they are closed; the run then fails by name. With
+      nothing to go back to (a first deploy), production serves a closed page (nothing of the app) and
+      the Worker's new route is removed.
+  14. **The narrow token revoked**, in a `finally`, whatever happened.
+  **`workers.dev`, decided by the API** (item 2): Cloudflare documents error 1042 for more than a
+  disabled `workers.dev` URL (a same-zone Worker fetch, a name with no Worker at all), so the answer
+  proves nothing alone. On every deploy, for the real Worker and the canary, the script's subdomain is
+  set to `enabled: false, previews_enabled: false` and read back
+  (`GET .../workers/scripts/<name>/subdomain`): that read-back is the gate, and a script with no setting
+  there fails. The probe's host is built from what the API read (the script's name as its upload
+  answered, the account's subdomain from `GET /workers/subdomain`), never from config, and the 1042
+  probe of its `workers.dev` host and a preview host stays only as a second check, repeated after a
+  short wait.
+  Run by hand with `pi_box`, it then mints the Pi's token and seals it to the Pi.
+- **`surface-cleanup`** (environment `surface-cloudflare`, always once the deploy job ran, the deploy
+  job's outputs only): the run's token revoked, and any token still live with the run's name; the run's
+  canary script deleted by the canary rule, and any non-production deployment on the canary branch;
+  each object the run recorded named when it is still there (on a failed run, the setup's and the
+  deploy's lasting objects are listed by name), and removed when it wasn't meant to last (a token, a
+  canary, a self-test throwaway); the account listed again and compared with the inventory, with the
+  plan's standing rules (Access covering everything above, the exporter's policy Service Auth); every
+  Pages deployment's hosts and aliases, old ones included, probed for Access's challenge; then Access,
+  the CNAME and the Worker read back again; then, after a deploy that passed, the smoke test.
+- **`surface-attach`** (environment `surface-cloudflare`, by hand with `exporter_client_id` and
+  `pi_token_id`, nothing installed, one run that waits up to 30 minutes; item 3). The job holds the
+  setup token, so nothing it can compute shows that the Pi acted; the check is a fresh, single-use
+  receipt only Access can let the Pi make:
+  - the service token looked up by its client id and checked against the Pi's token (as before); the
+    exporter's Service Auth policy for exactly that token, on the publish application only, read back;
+  - a random 256-bit nonce made in the run and kept only in its memory; the Worker's
+    `ATTACH_CHALLENGE` set to the nonce's sha256, the candidate's client id and an expiry;
+  - the run's own throwaway service token (`surface attach-consumer run <id> attempt <n>`, its secret
+    only in the run, masked) on a Service Auth policy of its own on the publish application, and the
+    Worker's `ATTACH_CONSUMER_ID`;
+  - **on the Pi, `pi.ts prove`** while the run waits: `GET /snapshot/digest` with the pending service
+    token and `X-Surface-Attach: prove`. Access lets it through only with the token's secret; the
+    Worker takes only a verified assertion for exactly the publish application's audience, naming
+    exactly the candidate's client id and no email, issued within the last five minutes, and records in
+    the Durable Object a receipt (the nonce's hash, the client id, the assertion's `iat`), once: a
+    second prove gets nothing. Its answer holds no value, and nothing is carried back;
+  - the run completes only by consuming that receipt, atomically, in the Durable Object, for its own
+    nonce (through Access as its own token, `X-Surface-Attach: consume`): a nonce whose hash isn't the
+    challenge's finds nothing, and a receipt is consumed once (two at once: one wins);
+  - then the Worker's `PUBLISHER_CLIENT_ID` and `PUBLISHER_TOKEN`, the publisher value sealed to the
+    Pi's box key (the artifact `surface-publisher-box`, a day), older exporter tokens deleted;
+  - whatever happened: both attach secrets deleted, the run's own token and policy removed, the Pi's
+    token revoked, Access read back, and the full Access and `workers.dev` probe set run (each secret
+    write makes a new Worker version).
+- **On the Pi** (`surface/deploy/pi.ts`), as before; `prove` now records the receipt above and prints
+  nothing to carry back.
+
+**The web app's build, and what it closes** (item 5; the round-3 residual, closed in code). The web app
+is served on the origin where the owner is signed in, so script in it would run in his Access session.
+No npm build tool decides those bytes any more: the trusted job bundles them itself from this
+repository's source and the vendored packages, each file of which is pinned by sha256 in a committed
+manifest and reviewed like code (a change to `app/vendor` without its manifest fails CI's lint and stops
+the build). `app/scripts/vendor.ts` remakes the folder by hand from `node_modules` and checks that the
+bundle from `app/vendor` reads exactly the same modules, byte for byte. A malicious package version can
+still be vendored, but only through a pull request whose manifest diff names each changed file, not
+silently through an install.
 
 **The sealed boxes.** The owner's token never leaves the `surface-cloudflare` jobs, and nothing passes
 between jobs sealed any more (round 2, fix 1c: the deploy-key job and its box are gone; the trusted job
@@ -899,20 +907,19 @@ it sees ciphertext only.
    are blank) and no upload can pass Access (no exporter policy).
 4. **The Pi's publisher step** (within 15 minutes of that run): `gh run download <run> -n surface-pi-box`,
    then `pi.ts publisher < surface-pi-box.json` on the Pi, which prints the client id and the Pi token's
-   id. Then the surface workflow by hand with `exporter_client_id` and `pi_token_id` set to those two (the
-   attach run's first half), then `pi.ts prove` on the Pi, which prints the proof; then the surface
-   workflow by hand again with the same two ids and `attach_proof` set to that proof (the second half),
-   then `gh run download <that run> -n surface-publisher-box` and `pi.ts finish <
-   surface-publisher-box.json` on the Pi. All of it is Cain's; the owner does nothing here. Then a run
-   of the surface workflow on `main`. After `finish`
-   the Pi has no box key: `pi.ts new-box` makes a new one (and a new `SURFACE_PI_BOX_KEY`) before any
-   later publisher step.
+   id. Then the surface workflow by hand with `exporter_client_id` and `pi_token_id` set to those two
+   (the attach run), and while it waits (its log says when), `pi.ts prove` on the Pi. The run completes
+   on its own; then `gh run download <that run> -n surface-publisher-box` and `pi.ts finish <
+   surface-publisher-box.json` on the Pi. All of it is Cain's; the owner does nothing here. Then a run of
+   the surface workflow on `main`. After `finish` the Pi has no box key: `pi.ts new-box` makes a new one
+   (and a new `SURFACE_PI_BOX_KEY`) before any later publisher step.
 5. **Smoke test.** The surface workflow's cleanup job, and on the Pi `pi.ts smoke --empty-ok`.
    - The canary's probes again, on the real deploy (the preview alias is that run's canary): each must
      get Access's challenge for the application covering it (fix 2 of round 1: a 302 to this team's
      login whose `kid` is that application's audience, or a 403 Access itself served); a 403 from the
      Worker or Pages, a 404, a 5xx after five minutes of retries, a 200 or another redirect fails. The
-     Worker's `workers.dev` URL must give Cloudflare's error 1042 and nothing else; no answer fails.
+     Worker's `workers.dev` setting must read back off through the API (the gate), and its
+     `workers.dev` and preview hosts must then give Cloudflare's error 1042, twice; no answer fails.
    - The live account, the same read back as before the deploy, with the Worker now required.
    - **Follow-up 7:** GitHub's rules for `main` list `bun`, `pytest` and `pr` as required checks from
      GitHub Actions (so the idempotence and corpus gates in the `bun` job bind every merge).
@@ -1043,12 +1050,17 @@ All from Worker variables and secrets; none is in the code.
   with 403 when neither is.
 - `PUBLISHER_TOKEN` (secret, made and set by the attach run, sealed to the Pi): the value `--put` sends in
   `X-Surface-Publisher` (the exporter's `SURFACE_PUBLISHER_TOKEN`).
-- `ATTACH_CANDIDATE_ID` and `ATTACH_PROOF_KEY` (secrets, set by the attach run's first half and deleted
-  by its second; blank otherwise): the service token the attach waits for, and the key its proof is made
-  with. With both set, `GET /snapshot/digest` carrying `X-Surface-Attach-Proof` answers, before the
-  check for blank settings (on a first attach the publisher secrets are still blank), only to a verified
-  assertion naming exactly that client id and no email: `{proof}`, the HMAC-SHA256 under the key of
-  `surface attach proof v1` and the client id. Anyone else gets 403, and 404 when no attach waits.
+- `ATTACH_CHALLENGE` and `ATTACH_CONSUMER_ID` (secrets, set by the attach run while it waits and deleted
+  when it ends; blank otherwise; review round 1 of pull request 97, item 3): `v1:<sha256 of the run's
+  nonce>:<the candidate's client id>:<expiry in ms>`, and the client id of the run's own throwaway service
+  token. With both set, `GET /snapshot/digest` carrying `X-Surface-Attach` answers before the check for
+  blank settings (on a first attach the publisher secrets are still blank): `prove` only to a verified
+  assertion for exactly the one `ACCESS_AUD`, naming exactly the candidate's client id and no email,
+  issued within the last five minutes, and it records the receipt in the Durable Object once (200
+  `{recorded}`, then 409); `consume` only to the same kind of assertion naming the run's own token, with
+  `X-Surface-Attach-Nonce` whose sha256 is the challenge's, and it consumes that receipt once (200 with
+  the client id and `iat`, 404 with no receipt, 409 once used). An expired challenge is 410, anyone
+  else 403, and 404 when no attach waits.
 
 What it checks. **The identity rules (round 2, fix 7)**, every one read from the verified assertion
 (`Cf-Access-Jwt-Assertion`, checked against the team's certs: its signature, `aud` equal to this

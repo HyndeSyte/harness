@@ -19,9 +19,10 @@
 //                        only), make the exporter's service token here, keep its secret here
 //                        (publisher.env.pending), and print only its client id and the Pi token's id, for
 //                        the attach run (surface workflow, by hand)
-//   prove                after the attach run's first half: show, through Access, that this Pi holds the
-//                        pending service token's secret, and print the proof (no secret) for its second
-//                        half (held round 3)
+//   prove                while the attach run waits: show, through Access, that this Pi holds the pending
+//                        service token's secret; the Worker records a single-use receipt the attach run
+//                        then consumes (review round 1 of pull request 97, item 3). Prints nothing to
+//                        carry back: the run completes on its own
 //   finish < box         open the attach run's sealed box (the publisher value), write publisher.env
 //                        whole, and delete the box's private key
 //   synthetic            the synthetic record as a git checkout with an upstream, its dry run and its
@@ -36,7 +37,7 @@ import { open as openBox, makeBoxKey, rawPublic } from "./box";
 import { cloudflare, type Cf, type Fetch } from "./cloudflare";
 import { BOX_KINDS, SERVICE_TOKEN, SERVICE_TOKEN_DURATION, exporterNameFor, hostnameProblem, isExporterTokenName } from "./setup";
 import { parseDigest } from "../export/index";
-import { ATTACH_PROOF_HEADER } from "../worker/src/worker";
+import { ATTACH_HEADER } from "../worker/src/worker";
 import { createPrivateKey, createPublicKey } from "node:crypto";
 
 export const DEFAULT_DIR = "/data/surface";
@@ -242,12 +243,12 @@ function pendingText(v: Record<(typeof PENDING_KEYS)[number], string>): string {
   return PENDING_KEYS.map((k) => `${k}=${v[k]}`).join("\n") + "\n";
 }
 
-// The attach's possession proof (held round 3), between the attach run's two halves: GET
-// /snapshot/digest with the pending service token and the proof header. Access lets it through only
-// with the token's secret, which never leaves this Pi; the Worker answers with a proof made under the
-// key the attach's first half set. The proof is printed for the attach run's attach_proof: it is no
-// secret (it opens nothing), and the secret itself is never printed or sent anywhere but to Access.
-export async function prove(fetchFn: Fetch, dir: string, log: (l: string) => void): Promise<string> {
+// The attach's possession check (review round 1 of pull request 97, item 3), while the attach run waits:
+// GET /snapshot/digest with the pending service token and x-surface-attach: prove. Access lets it
+// through only with the token's secret, which never leaves this Pi; the Worker, seeing a fresh verified
+// assertion for exactly the candidate, records a single-use receipt, which only the attach run's own
+// nonce consumes. Its answer holds no value: nothing is printed for anyone to carry back.
+export async function prove(fetchFn: Fetch, dir: string, log: (l: string) => void): Promise<void> {
   const pendingFile = join(dir, PENDING);
   if (!existsSync(pendingFile)) throw new Error("no publisher.env.pending: run pi.ts publisher first");
   const p = readEnv(pendingFile);
@@ -260,27 +261,21 @@ export async function prove(fetchFn: Fetch, dir: string, log: (l: string) => voi
       headers: {
         "CF-Access-Client-Id": p.SURFACE_ACCESS_CLIENT_ID,
         "CF-Access-Client-Secret": p.SURFACE_ACCESS_CLIENT_SECRET,
-        [ATTACH_PROOF_HEADER]: "1",
+        [ATTACH_HEADER]: "prove",
         "user-agent": "surface-prove",
       },
     });
   } catch {
     throw new Error(`no answer from ${p.SURFACE_PUT_HOST}: check the Pi's network, then run prove again`);
   }
-  const text = await res.text().catch(() => "");
-  let proof = "";
-  try {
-    const j = JSON.parse(text) as { proof?: unknown };
-    if (typeof j.proof === "string") proof = j.proof;
-  } catch {}
-  if (res.status !== 200 || !/^[0-9a-f]{64}$/.test(proof))
-    throw new Error(
-      res.status === 302 || res.status === 403
-        ? `Access or the Worker refused the service token (${res.status}): run the attach run's first half again with this Pi's client id`
-        : `the Worker gave no proof (${res.status}); run the attach run's first half again`,
-    );
-  log(`the proof (for the attach run's attach_proof, with the same exporter_client_id and pi_token_id): ${proof}`);
-  return proof;
+  const body = (await res.json().catch(() => null)) as { recorded?: unknown; error?: unknown } | null;
+  if (res.status === 200 && body?.recorded === true) {
+    log("the receipt is recorded: the attach run completes on its own");
+    return;
+  }
+  if (res.status === 302 || (res.status === 403 && !body)) throw new Error(`Access refused the service token (${res.status}): is the attach run waiting for this Pi's client id?`);
+  if (res.status === 404) throw new Error("no attach is waiting: start the attach run with this Pi's client id first, then prove while it waits");
+  throw new Error(`the Worker recorded no receipt (${res.status}${typeof body?.error === "string" ? `: ${body.error}` : ""})`);
 }
 
 // The attach run's box: the publisher value for exactly the pending client id and host. publisher.env

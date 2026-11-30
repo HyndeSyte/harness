@@ -11,8 +11,11 @@ import { canonical, signedBytes, toBase64 } from "../shared/canonical";
 import { snapshotId } from "../shared/snapshot";
 import { sign } from "node:crypto";
 import {
-  ATTACH_PROOF_HEADER,
-  attachProofOf,
+  ATTACH_HEADER,
+  ATTACH_IAT_MAX_S,
+  ATTACH_NONCE_HEADER,
+  challengeText,
+  sha256Hex,
   CANDIDATE_RETIRED,
   compareAndWrite,
   createWorker,
@@ -1714,47 +1717,99 @@ describe("the surface deploy's round 2: the Worker's identity rules (fix 7) and 
   });
 });
 
-describe("the surface deploy's held round 3: the attach's possession proof", () => {
+describe("review round 1 of pull request 97, item 3: the attach's single-use receipt", () => {
   const CANDIDATE = "c".repeat(32) + ".access";
-  const KEY = "k".repeat(64);
-  const proofReq = async (token: string | null, headers: Record<string, string> = {}) =>
-    new Request("https://surface.example.com/snapshot/digest", { method: "GET", headers: { ...(token === null ? {} : { "cf-access-jwt-assertion": token }), [ATTACH_PROOF_HEADER]: "1", ...headers } });
-  // A first attach: the publisher secrets are still blank, the proof's two are set.
-  const waiting = () => ({ ...env(), PUBLISHER_CLIENT_ID: "", PUBLISHER_TOKEN: "", ATTACH_CANDIDATE_ID: CANDIDATE, ATTACH_PROOF_KEY: KEY });
-  test("the candidate's verified service token gets exactly the proof, though the publisher secrets are blank", async () => {
-    const res = await worker.fetch(await proofReq(await serviceJwt({ common_name: CANDIDATE })), waiting());
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ proof: await attachProofOf(KEY, CANDIDATE) });
-    expect(res.headers.get("cache-control")).toBe("no-store");
-    // Without the header, the same request is the usual route: 503 while the publisher secrets are blank.
-    const plain = await worker.fetch(new Request("https://surface.example.com/snapshot/digest", { headers: { "cf-access-jwt-assertion": await serviceJwt({ common_name: CANDIDATE }) } }), waiting());
-    expect(plain.status).toBe(503);
+  const CONSUMER = "d".repeat(32) + ".access";
+  const NONCE = "5".repeat(64);
+  const call = async (mode: string, token: string | null, headers: Record<string, string> = {}) =>
+    new Request("https://surface.example.com/snapshot/digest", { method: "GET", headers: { ...(token === null ? {} : { "cf-access-jwt-assertion": token }), [ATTACH_HEADER]: mode, ...headers } });
+  const prove = async (over: Record<string, unknown> = {}) => call("prove", await serviceJwt({ common_name: CANDIDATE, ...over }));
+  const consume = async (nonce = NONCE, over: Record<string, unknown> = {}) => call("consume", await serviceJwt({ common_name: CONSUMER, ...over }), { [ATTACH_NONCE_HEADER]: nonce });
+  // An attach waiting: the publisher secrets still blank (a first attach), the challenge and the
+  // consumer set, the challenge for NONCE's hash.
+  const waiting = async (nonce = NONCE, expires = NOW + 30 * 60_000) => {
+    const e = env();
+    return Object.assign(e, { PUBLISHER_CLIENT_ID: "", PUBLISHER_TOKEN: "", ATTACH_CHALLENGE: challengeText({ hash: await sha256Hex(nonce), client: CANDIDATE, expires }), ATTACH_CONSUMER_ID: CONSUMER });
+  };
+  const status = async (req: Request, e: Env) => {
+    const res = await worker.fetch(req, e);
+    return [res.status, (await res.json()) as Record<string, unknown>] as const;
+  };
+  test("the Pi's prove records a receipt (its answer holds no value), and the run's own nonce consumes it once", async () => {
+    const e = await waiting();
+    const [s1, b1] = await status(await prove(), e);
+    expect([s1, b1]).toEqual([200, { recorded: true }]);
+    expect(e.store.raw().get(`attach:${await sha256Hex(NONCE)}`)).toEqual({ client_id: CANDIDATE, iat: NOW / 1000, consumed: false });
+    expect(await status(await consume(), e)).toEqual([200, { consumed: true, client_id: CANDIDATE, iat: NOW / 1000 }]);
+    // A second completion gets nothing.
+    expect((await status(await consume(), e))[0]).toBe(409);
+    // A second prove for the same challenge gets nothing either: it answers once.
+    expect((await status(await prove(), e))[0]).toBe(409);
   });
-  test("nobody else gets one: no assertion, a forged one, another token, the owner, or nothing waiting", async () => {
+  test("two completions at once: exactly one wins", async () => {
+    const e = await waiting();
+    await worker.fetch(await prove(), e);
+    const [a, b] = await Promise.all([consume(), consume()].map(async (r) => (await worker.fetch(await r, e)).status));
+    expect([a, b].sort()).toEqual([200, 409]);
+  });
+  test("no receipt, nothing consumed: the job can't complete the attach without the Pi's call", async () => {
+    const e = await waiting();
+    expect(await status(await consume(), e)).toEqual([404, { error: "no receipt: the Pi hasn't proved yet" }]);
+    // The job holding the setup token and its own consumer can't prove: the candidate's id isn't its.
+    expect((await status(await call("prove", await serviceJwt({ common_name: CONSUMER })), e))[0]).toBe(403);
+    expect(e.store.raw().size).toBe(0);
+  });
+  test("replay: an earlier attach's receipt and nonce don't complete this one; another nonce finds nothing", async () => {
+    const OLD = "6".repeat(64);
+    const e = await waiting(OLD);
+    await worker.fetch(await prove(), e);
+    expect((await status(await consume(OLD), e))[0]).toBe(200);
+    // A new attach (a new challenge): the old nonce, and its consumed receipt, are refused.
+    Object.assign(e, await waiting(NONCE).then((w) => ({ ATTACH_CHALLENGE: w.ATTACH_CHALLENGE })));
+    expect(await status(await consume(OLD), e)).toEqual([403, { error: "not this attach's nonce" }]);
+    expect((await status(await consume(NONCE), e))[0]).toBe(404);
+    expect((await status(await consume("7".repeat(64)), e))[0]).toBe(403);
+    // A prove with an old assertion (issued before the last few minutes) is refused.
+    expect((await status(await prove({ iat: NOW / 1000 - ATTACH_IAT_MAX_S - 1 }), e))[0]).toBe(403);
+    expect((await status(await prove({ iat: undefined }), e))[0]).toBe(403);
+    expect((await status(await prove({ iat: NOW / 1000 - ATTACH_IAT_MAX_S + 5 }), e))[0]).toBe(200);
+  });
+  test("an expired challenge is refused for both calls", async () => {
+    const e = await waiting(NONCE, NOW - 1);
+    expect((await status(await prove(), e))[0]).toBe(410);
+    expect((await status(await consume(), e))[0]).toBe(410);
+    expect(e.store.raw().size).toBe(0);
+  });
+  test("refusals: no assertion, a forged one, the wrong audience, another token, the owner, an email beside the id, a header-only id, nothing waiting", async () => {
     const forger = (await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"])) as CryptoKeyPair;
-    const cases: [string, Request, number][] = [
-      ["no assertion", await proofReq(null), 403],
-      ["a forged assertion", await proofReq(await jwt({ ...base, common_name: CANDIDATE }, { key: forger.privateKey })), 403],
-      ["another application's", await proofReq(await serviceJwt({ common_name: CANDIDATE, aud: ["other"] })), 403],
-      ["an expired one", await proofReq(await serviceJwt({ common_name: CANDIDATE, exp: NOW / 1000 - 3600 })), 403],
-      ["another service token", await proofReq(await serviceJwt({ common_name: CLIENT_ID })), 403],
-      ["the owner", await proofReq(await ownerJwt()), 403],
-      ["the candidate's id with an email beside it", await proofReq(await serviceJwt({ common_name: CANDIDATE, email: OWNER })), 403],
-      ["a client id sent as a header only", await proofReq(await serviceJwt({ common_name: "" }), { "cf-access-client-id": CANDIDATE }), 403],
+    const cases: [string, Request][] = [
+      ["no assertion", await call("prove", null)],
+      ["a forged assertion", await call("prove", await jwt({ ...base, common_name: CANDIDATE }, { key: forger.privateKey }))],
+      ["another application's", await prove({ aud: ["other"] })],
+      ["the publish audience beside another", await prove({ aud: [AUD, "other"] })],
+      ["an expired one", await prove({ exp: NOW / 1000 - 3600 })],
+      ["another service token", await prove({ common_name: CLIENT_ID })],
+      ["the owner", await call("prove", await ownerJwt())],
+      ["the candidate's id with an email beside it", await prove({ email: OWNER })],
+      ["a client id sent as a header only", await call("prove", await serviceJwt({ common_name: "" }), { "cf-access-client-id": CANDIDATE })],
+      ["the consumer proving", await call("prove", await serviceJwt({ common_name: CONSUMER }))],
+      ["the candidate consuming", await call("consume", await serviceJwt({ common_name: CANDIDATE }), { [ATTACH_NONCE_HEADER]: NONCE })],
+      ["a consume for the wrong audience", await consume(NONCE, { aud: ["other"] })],
     ];
-    for (const [name, req, status] of cases) {
-      const res = await worker.fetch(req, waiting());
-      const body = await res.json() as Record<string, unknown>;
-      expect([name, res.status, "proof" in body]).toEqual([name, status, false]);
+    for (const [name, req] of cases) {
+      const e = await waiting();
+      const [st] = await status(req, e);
+      expect([name, st, e.store.raw().size]).toEqual([name, 403, 0]);
     }
-    for (const e of [{ ...waiting(), ATTACH_PROOF_KEY: "" }, { ...waiting(), ATTACH_CANDIDATE_ID: "" }, env()]) {
-      const res = await worker.fetch(await proofReq(await serviceJwt({ common_name: CANDIDATE })), e);
-      expect(res.status).toBe(404);
-    }
-  });
-  test("the proof is bound to its key and its client id", async () => {
-    expect(await attachProofOf(KEY, CANDIDATE)).toMatch(/^[0-9a-f]{64}$/);
-    expect(await attachProofOf(KEY, CANDIDATE)).not.toBe(await attachProofOf(KEY.replace("k", "j"), CANDIDATE));
-    expect(await attachProofOf(KEY, CANDIDATE)).not.toBe(await attachProofOf(KEY, CLIENT_ID));
+    // The Worker's ACCESS_AUD must be exactly one audience for an attach.
+    const two = Object.assign(await waiting(), { ACCESS_AUD: `${AUD},other` });
+    expect((await status(await prove(), two))[0]).toBe(403);
+    // Nothing waiting: 404, nothing recorded.
+    for (const e of [Object.assign(await waiting(), { ATTACH_CHALLENGE: "" }), Object.assign(await waiting(), { ATTACH_CHALLENGE: "v1:zz" }), env()]) expect((await status(await prove(), e))[0]).toBe(404);
+    expect((await status(await consume(), Object.assign(await waiting(), { ATTACH_CONSUMER_ID: "" })))[0]).toBe(404);
+    // Without the attach header the same request is the usual route: 503 while the publisher secrets are blank.
+    const plain = await worker.fetch(new Request("https://surface.example.com/snapshot/digest", { headers: { "cf-access-jwt-assertion": await serviceJwt({ common_name: CANDIDATE }) } }), await waiting());
+    expect(plain.status).toBe(503);
+    expect((await status(await call("other", await serviceJwt({ common_name: CANDIDATE })), await waiting()))[0]).toBe(400);
   });
 });

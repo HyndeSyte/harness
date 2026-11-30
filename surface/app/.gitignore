@@ -42,3 +42,8 @@ yarn-error.*
 
 # The dev snapshot (bun run surface/dev writes it); never committed.
 public/snapshot.json
+
+# The vendored packages (surface/app/vendor.manifest.json pins every file): always tracked, whatever
+# the patterns above say (react-native-web keeps its code under dist/).
+!/vendor/
+!/vendor/**

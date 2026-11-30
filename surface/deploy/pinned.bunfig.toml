@@ -1,0 +1,3 @@
+# The trusted job's Bun config: empty on purpose (surface/deploy/build.ts). Every bun the surface
+# workflow runs is started with --config=surface/deploy/pinned.bunfig.toml, so no bunfig.toml elsewhere
+# (and no preload) takes part; build.ts refuses this file if it ever sets anything.

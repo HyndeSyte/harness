@@ -1,0 +1,5 @@
+{
+ "name": "@babel/runtime",
+ "version": "7.29.14",
+ "type": "commonjs"
+}

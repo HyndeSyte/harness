@@ -2,12 +2,26 @@
 // and the Pi make, with the shapes the API documents (an envelope of success, result and result_info).
 // A token it minted may do only what its permission groups allow (a path prefix a group), until it is
 // revoked or expires; the owner's setup token may do anything. Made-up values only.
+//
+// Review round 1 of pull request 97 adds what the deploy now reads and undoes: Pages' production
+// deployment (canonical_deployment), its rollback and a deployment's delete; each Worker script's
+// versions and deployments (every upload and every secret change makes a new version, as Cloudflare
+// does) and a rollback to a kept version; the Durable Object namespaces; Workers custom domains; the
+// project's environment variables. And fakeEdge: the edge as an anonymous visitor or a service token
+// meets it, with Access in front (an Allow policy never lets a service token through: only a Service
+// Auth one does), the real Worker behind its route (its own code, its secrets and an in-memory Durable
+// Object), workers.dev's error 1042, and Pages serving each deployment on its hosts.
+import { generateKeyPairSync, sign } from "node:crypto";
 import type { Fetch } from "./cloudflare";
+import { createWorker, SnapshotStore, type Env } from "../worker/src/worker";
 
 export const ACCOUNT = "0123456789abcdef0123456789abcdef";
 export const ZONE = "fedcba9876543210fedcba9876543210";
 export const OWNER = "owner@example.com";
 export const SETUP_TOKEN = ["setup", "token", "example"].join("-");
+// The fake account's Zero Trust team (its own name, so the Worker's key cache never mixes it with
+// another test file's team).
+export const FAKE_TEAM = "https://fake-edge-team.cloudflareaccess.com";
 
 type Row = Record<string, unknown> & { id: string };
 // The classes a module exports: "export class X", and the names an "export { ... }" list gives.
@@ -33,8 +47,37 @@ export interface FakeOptions {
   domainPendingReads?: number;
   // Refuse to add a custom domain while an Access application covers it (Cloudflare's known issue).
   refuseDomainUnderAccess?: boolean;
+  // The name a script's upload answers with, by script (Cloudflare's own: the script's name).
+  uploadAnswerNames?: Record<string, string>;
   now?: () => number;
 }
+
+export type Version = { id: string; metadata: Record<string, unknown>; module: string; secrets: Map<string, string> };
+export interface Script {
+  metadata: Record<string, unknown>;
+  module: string;
+  migration_tag?: string;
+  classes: Set<string>;
+  secrets: Map<string, string>;
+  sub: { enabled: unknown; previews_enabled: unknown };
+  schedules: { cron: string }[];
+  versions: Version[];
+  deployments: { id: string; version_id: string; created_on: string }[];
+}
+// A script as a test adds it by hand (no versions yet: one is made from what it is given).
+export function scriptOf(o: Partial<Script> = {}): Script {
+  const s: Script = { metadata: {}, module: "", classes: new Set(), secrets: new Map(), sub: { enabled: false, previews_enabled: false }, schedules: [], versions: [], deployments: [], ...o };
+  if (!s.versions.length) newVersion(s);
+  return s;
+}
+// A new version of a script from what it holds now, deployed at 100%.
+function newVersion(s: Script): string {
+  const id = uuid();
+  s.versions.push({ id, metadata: structuredClone(s.metadata), module: s.module, secrets: new Map(s.secrets) });
+  s.deployments.unshift({ id: uuid(), version_id: id, created_on: new Date().toISOString() });
+  return id;
+}
+export const currentVersion = (s: Script) => s.deployments[0]?.version_id;
 
 export function fakeCloudflare(opts: FakeOptions = {}) {
   const now = opts.now ?? (() => Date.now());
@@ -44,14 +87,18 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
     domains: [] as Row[],
     domainReads: 0,
     dns: [] as Row[],
-    org: (opts.org ? { auth_domain: "example-team.cloudflareaccess.com", name: "example-team" } : null) as Record<string, unknown> | null,
+    org: (opts.org ? { auth_domain: FAKE_TEAM.slice(8), name: "fake-edge-team" } : null) as Record<string, unknown> | null,
     idps: [] as Row[],
     policies: [] as Row[],
     apps: [] as Row[],
     serviceTokens: [] as (Row & { client_secret?: string })[],
     tokens: [] as Row[],
     // The Worker scripts by name: their metadata, module, secrets, flags and schedules.
-    scripts: new Map<string, { metadata: Record<string, unknown>; module: string; migration_tag?: string; classes: Set<string>; secrets: Map<string, string>; sub: { enabled: unknown; previews_enabled: unknown }; schedules: { cron: string }[] }>(),
+    scripts: new Map<string, Script>(),
+    // Durable Object namespaces, one a class a script's migrations made.
+    namespaces: [] as { id: string; name: string; script: string; class: string }[],
+    // Workers custom domains (none unless a test adds one).
+    workerDomains: [] as { id: string; hostname: string; service: string }[],
     routes: [] as Row[],
     // Durable Object classes whose data a migration or a script's deletion destroyed (never, by the
     // deploy's rule).
@@ -126,7 +173,21 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
     }
     if (path === `${A}/pages/projects/surface`) {
       const p = state.projects[0];
-      return method === "GET" ? (p ? ok(p) : nope(404, 8000007)) : nope(405);
+      if (!p) return nope(404, 8000007);
+      if (method === "GET") {
+        const canon = state.deployments.find((d) => d.id === p.canonical);
+        const { canonical: _c, ...rest } = p;
+        return ok({ ...rest, canonical_deployment: canon ? { id: canon.id, environment: "production" } : null });
+      }
+      if (method === "PATCH") {
+        // Only the production environment's variables (the live self-test's record), merged.
+        const vars = (body?.deployment_configs?.production?.env_vars ?? {}) as Record<string, unknown>;
+        const cfgs = (p.deployment_configs ??= { production: { env_vars: {} } }) as { production: { env_vars: Record<string, unknown> } };
+        for (const [k, v] of Object.entries(vars)) if (v === null) delete cfgs.production.env_vars[k];
+        else cfgs.production.env_vars[k] = v;
+        return ok(p);
+      }
+      return nope(405);
     }
     if (path === `${A}/pages/projects/surface/domains`) {
       if (method === "GET") {
@@ -178,8 +239,31 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
         headers: headers instanceof Blob ? await headers.text() : null,
       };
       state.deployments.push(d);
+      if (production) state.projects[0].canonical = id;
       return ok(d);
     }
+    let dm = new RegExp(`^${A}/pages/projects/surface/deployments/([0-9a-f-]{36})(/rollback)?$`).exec(path);
+    if (dm) {
+      const at = state.deployments.findIndex((d) => d.id === dm![1]);
+      if (at < 0) return nope(404, 8000009);
+      const d = state.deployments[at];
+      if (dm[2] && method === "POST") {
+        // Only to an earlier production deployment.
+        if (d.environment !== "production") return nope(400, 8000010);
+        state.projects[0].canonical = d.id;
+        return ok(d);
+      }
+      if (!dm[2] && method === "GET") return ok(d);
+      if (!dm[2] && method === "DELETE") {
+        // The live production deployment can't be deleted; a preview needs force when it has aliases.
+        if (state.projects[0]?.canonical === d.id) return nope(400, 8000034);
+        if ((d.aliases as string[]).length && u.searchParams.get("force") !== "true") return nope(400, 8000035);
+        state.deployments.splice(at, 1);
+        return ok(null);
+      }
+      return nope(405);
+    }
+    dm = null;
     // Another project (made by hand): no deployments, no domains.
     const other = new RegExp(`^${A}/pages/projects/([a-z0-9-]+)/(deployments|domains)$`).exec(path);
     if (other && other[1] !== "surface" && method === "GET" && state.projects.some((p) => p.name === other[1])) return ok([]);
@@ -302,7 +386,10 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
         if ([...(s?.classes ?? [])].some((c) => !deleted.has(c) && !exported.has(c))) return nope(400, 10064);
         for (const c of deleted) state.destroyed.push(`${name} ${c}`);
         const keep = ((meta.keep_bindings as string[]) ?? []).includes("secret_text");
-        state.scripts.set(name, {
+        // A namespace for each class made; a deleted class's namespace goes.
+        for (const c of classes) if (!state.namespaces.some((n) => n.script === name && n.class === c)) state.namespaces.push({ id: newId(), name: `${name}_${c}`, script: name, class: c });
+        state.namespaces = state.namespaces.filter((n) => n.script !== name || classes.has(n.class));
+        const next: Script = {
           metadata: meta,
           module: text,
           migration_tag: tag,
@@ -310,19 +397,39 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
           secrets: keep && s ? s.secrets : new Map(),
           sub: s?.sub ?? { enabled: true, previews_enabled: true },
           schedules: s?.schedules ?? [],
-        });
-        return ok({ id: name });
+          versions: s?.versions ?? [],
+          deployments: s?.deployments ?? [],
+        };
+        state.scripts.set(name, next);
+        newVersion(next);
+        return ok({ id: opts.uploadAnswerNames?.[name] ?? name, etag: newId() });
       }
       if (!s) return nope(404, 10007);
       if (rest === "" && method === "DELETE") {
         if (s.classes.size) state.destroyed.push(...[...s.classes].map((c) => `${name} ${c}`));
         state.scripts.delete(name);
+        state.namespaces = state.namespaces.filter((n) => n.script !== name);
         return ok({ id: name });
       }
       const sec = /^\/secrets\/([A-Za-z0-9_]+)$/.exec(rest);
       if (sec && method === "DELETE") {
         if (!s.secrets.delete(sec[1])) return nope(404, 10056);
+        newVersion(s);
         return ok(null);
+      }
+      if (rest === "/deployments") {
+        if (method === "GET") return ok({ deployments: s.deployments.map((d) => ({ id: d.id, created_on: d.created_on, strategy: "percentage", versions: [{ version_id: d.version_id, percentage: 100 }] })) });
+        if (method === "POST") {
+          // A rollback: one kept version at 100%; the script is what that version held.
+          const vs = (body?.versions ?? []) as { version_id?: string; percentage?: number }[];
+          const v = vs.length === 1 && vs[0].percentage === 100 ? s.versions.find((x) => x.id === vs[0].version_id) : undefined;
+          if (!v) return nope(400, 10200);
+          s.metadata = structuredClone(v.metadata);
+          s.module = v.module;
+          s.secrets = new Map(v.secrets);
+          s.deployments.unshift({ id: uuid(), version_id: v.id, created_on: new Date().toISOString() });
+          return ok({ id: s.deployments[0].id });
+        }
       }
       if (rest === "/subdomain") {
         if (method === "GET") return ok(s.sub);
@@ -333,12 +440,19 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
         if (method === "GET") return ok([...s.secrets.keys()].map((n) => ({ name: n, type: "secret_text" })));
         if (method === "PUT") {
           s.secrets.set(body.name, body.text);
+          newVersion(s);
           return ok({ name: body.name, type: "secret_text" });
         }
       }
-      if (rest === "/settings" && method === "GET")
-        return ok({ bindings: [...((s.metadata.bindings as unknown[]) ?? []), ...[...s.secrets.keys()].map((n) => ({ name: n, type: "secret_text" }))] });
+      if (rest === "/settings" && method === "GET") {
+        const bindings = ((s.metadata.bindings as Record<string, unknown>[]) ?? []).map((b) =>
+          b.type === "durable_object_namespace" ? { ...b, namespace_id: state.namespaces.find((n) => n.script === name && n.class === b.class_name)?.id } : b,
+        );
+        return ok({ bindings: [...bindings, ...[...s.secrets.keys()].map((n) => ({ name: n, type: "secret_text" }))] });
+      }
     }
+    if (method === "GET" && path === `${A}/workers/durable_objects/namespaces`) return ok(state.namespaces);
+    if (method === "GET" && path === `${A}/workers/domains`) return ok(state.workerDomains);
     if (method === "GET" && path === `${A}/workers/subdomain`) return state.workersSubdomain ? ok({ subdomain: state.workersSubdomain }) : nope(404, 10007);
     if (path === `/zones/${ZONE}/workers/routes`) return list(state.routes);
     r = m(new RegExp(`^/zones/${ZONE}/workers/routes/([0-9a-f]{32})$`));
@@ -346,4 +460,151 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
     return nope(404, 7003);
   };
   return { fetch, state, writes, log };
+}
+export type Fake = ReturnType<typeof fakeCloudflare>;
+
+// --- the edge ----------------------------------------------------------------------------------
+
+// The fake team's signing key, one for the whole test run, and its kid.
+const TEAM_KEY = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const TEAM_KID = "fake-edge-kid";
+const b64u = (b: Buffer | string) => Buffer.from(b).toString("base64url");
+function assertion(claims: Record<string, unknown>): string {
+  const head = b64u(JSON.stringify({ alg: "RS256", kid: TEAM_KID, typ: "JWT" }));
+  const body = b64u(JSON.stringify(claims));
+  return `${head}.${body}.${b64u(sign("RSA-SHA256", Buffer.from(`${head}.${body}`), TEAM_KEY.privateKey))}`;
+}
+
+const edgeStores = new WeakMap<object, Map<string, ReturnType<typeof memoryNamespace>>>();
+
+export interface EdgeOptions {
+  // Applications Access ignores (a hole in Access, by name).
+  uncover?: string[];
+  // workers.dev not answering at all.
+  silentWorkersDev?: boolean;
+  // Hosts served with no Access at all.
+  open?: (host: string) => boolean;
+  now?: () => number;
+}
+
+// The edge: what a request meets. Access first (the most specific application covering the URL): no
+// credentials get a 302 to the team's login for that application's audience; a service token's headers
+// get through only when a Service Auth (non_identity) policy on that application names that token and
+// its secret is right; an Allow policy never lets a service token through (Access's 403). Then the
+// Worker on a route of the host (the real Worker's code, with its secrets and an in-memory Durable
+// Object, given Access's assertion), or Pages' deployment for the host. workers.dev and its preview
+// hosts give error 1042 unless the script is there with that flag on.
+export function fakeEdge(f: Fake, o: EdgeOptions = {}): Fetch {
+  const now = o.now ?? (() => Date.now());
+  // One Durable Object store per script for the fake account, however many edges are made over it.
+  if (!edgeStores.has(f)) edgeStores.set(f, new Map());
+  const stores = edgeStores.get(f)!;
+  const edge: Fetch = async (url, init = {}) => {
+    const u = new URL(url);
+    const h = new Headers(init.headers);
+    if (u.host === "api.github.com") return new Response(JSON.stringify([{ type: "required_status_checks", parameters: { required_status_checks: ["pytest", "bun", "pr"].map((context) => ({ context, integration_id: 15368 })) } }]));
+    const team = `https://${String(f.state.org?.auth_domain ?? "")}`;
+    if (`https://${u.host}` === team && u.pathname === "/cdn-cgi/access/certs")
+      return new Response(JSON.stringify({ keys: [{ ...TEAM_KEY.publicKey.export({ format: "jwk" }), kid: TEAM_KID, alg: "RS256", use: "sig" }] }));
+    if (u.host.endsWith(".workers.dev")) {
+      if (o.silentWorkersDev) throw new Error("no answer");
+      const label = u.host.split(".")[0];
+      const preview = /^[0-9a-f]{8}-(.+)$/.exec(label);
+      const s = f.state.scripts.get(preview ? preview[1] : label);
+      const on = s && (preview ? s.sub.previews_enabled === true : s.sub.enabled === true);
+      if (!s || !on) return new Response("error code: 1042", { status: 404, headers: { "content-type": "text/plain" } });
+      return run(preview ? preview[1] : label, new Request(url, { method: init.method ?? "GET", headers: h }));
+    }
+    if (o.open?.(u.host)) return new Response("<html>served</html>", { status: 200 });
+    const covering = f.state.apps
+      .filter((a) => !(o.uncover ?? []).includes(String(a.name)))
+      .flatMap((a) => ((a.destinations as { uri: string }[]) ?? []).map((d) => ({ a, uri: d.uri })))
+      .filter(({ uri }) => {
+        const [host, ...rest] = uri.split("/");
+        const p = rest.length ? `/${rest.join("/")}` : "";
+        const hostOk = host === u.host || (host.startsWith("*.") && u.host.endsWith(host.slice(1)));
+        return hostOk && (!p || u.pathname === p || u.pathname.startsWith(p + "/"));
+      })
+      .sort((x, y) => y.uri.length - x.uri.length);
+    let jwt: string | null = null;
+    if (covering.length) {
+      const app = covering[0].a;
+      const id = h.get("CF-Access-Client-Id");
+      const secret = h.get("CF-Access-Client-Secret");
+      if (!id || !secret) return new Response(null, { status: 302, headers: { location: `${team}/cdn-cgi/access/login/${u.host}?kid=${app.aud}&redirect_url=${encodeURIComponent(u.pathname)}` } });
+      const tok = f.state.serviceTokens.find((t) => t.client_id === id && t.client_secret === secret);
+      const policies = ((app.policies as { id: string }[]) ?? []).map((p) => f.state.policies.find((x) => x.id === p.id)).filter(Boolean) as Row[];
+      const names = (p: Row) => ((p.include as { service_token?: { token_id?: string } }[]) ?? []).some((i) => i.service_token?.token_id === tok?.id);
+      // Only Service Auth lets a service token in; the same token named on an Allow policy does not.
+      const lets = !!tok && policies.some((p) => p.decision === "non_identity" && names(p));
+      if (!lets) return new Response(`<html>Forbidden. ${team.slice(8)}/cdn-cgi/access/</html>`, { status: 403, headers: { "content-type": "text/html" } });
+      const t = Math.floor(now() / 1000);
+      jwt = assertion({ aud: [app.aud], iss: team, common_name: tok!.client_id, sub: "", iat: t, exp: t + 3600, type: "app" });
+    }
+    const route = f.state.routes.find((r) => {
+      const [host, ...rest] = String(r.pattern).split("/");
+      const prefix = "/" + rest.join("/").replace(/\*$/, "");
+      return host === u.host && u.pathname.startsWith(prefix);
+    });
+    if (route && f.state.scripts.has(String(route.script))) {
+      const fwd = new Headers(h);
+      fwd.delete("CF-Access-Client-Secret");
+      if (jwt) fwd.set("cf-access-jwt-assertion", jwt);
+      return run(String(route.script), new Request(url, { method: init.method ?? "GET", headers: fwd, ...(init.body ? { body: init.body } : {}) }));
+    }
+    const ds = f.state.deployments as { id: string; url: string; aliases: string[]; manifest: Record<string, string>; environment: string }[];
+    const hostOf = (x: string) => new URL(x).host;
+    const pages = String(f.state.projects[0]?.subdomain ?? "");
+    const canon = ds.find((d) => d.id === f.state.projects[0]?.canonical);
+    const d = u.host === pages || f.state.domains.some((x) => x.name === u.host) ? canon : [...ds].reverse().find((x) => hostOf(x.url) === u.host || x.aliases.some((a) => hostOf(a) === u.host));
+    const hash = d?.manifest[u.pathname === "/" ? "/index.html" : u.pathname];
+    if (!hash) return new Response("<html>nothing here</html>", { status: 404 });
+    return new Response(Buffer.from(f.state.assets.get(hash)!.value, "base64"), { status: 200 });
+  };
+  async function run(name: string, req: Request): Promise<Response> {
+    const s = f.state.scripts.get(name)!;
+    const canaryLine = /surface canary [0-9a-f]+/.exec(s.module);
+    if (canaryLine) return new Response(canaryLine[0], { status: 200 });
+    if (s.module.includes("surface live self-test")) {
+      // The self-test's Worker: it echoes what Access gave it (the assertion's client id) and the
+      // attach header, nothing else.
+      const a = req.headers.get("cf-access-jwt-assertion");
+      let cn: unknown = null;
+      if (a) cn = JSON.parse(Buffer.from(a.split(".")[1], "base64url").toString()).common_name;
+      return new Response(JSON.stringify({ selftest: true, common_name: cn, attach: req.headers.get("x-surface-attach") }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (!stores.has(name)) stores.set(name, memoryNamespace());
+    const env: Env = { STORE: stores.get(name)!.ns, SNAPSHOT_PUBLIC_KEYS: "", ACCESS_TEAM_DOMAIN: "", ACCESS_AUD: "", OWNER_EMAIL: "", PUBLISHER_CLIENT_ID: "", PUBLISHER_TOKEN: "" };
+    const vars: Record<string, string> = {};
+    for (const b of (s.metadata.bindings as { type: string; name: string; text?: string }[]) ?? []) if (b.type === "plain_text") vars[b.name] = String(b.text ?? "");
+    for (const [k, v] of s.secrets) vars[k] = v;
+    Object.assign(env, vars);
+    return createWorker({ fetch: (u) => edge(u, {}), now }).fetch(req, env);
+  }
+  return edge;
+}
+
+// A Durable Object namespace in memory: one SnapshotStore per name, its storage a Map, and
+// blockConcurrencyWhile a real lock, as the runtime gives it.
+export function memoryNamespace() {
+  const maps = new Map<string, Map<string, unknown>>();
+  const objects = new Map<string, SnapshotStore>();
+  const objectOf = (name: string) => {
+    if (!objects.has(name)) {
+      const m = maps.get(name) ?? new Map<string, unknown>();
+      maps.set(name, m);
+      let chain: Promise<unknown> = Promise.resolve();
+      const state = {
+        storage: { get: async (k: string) => m.get(k), put: async (k: string, v: unknown) => void m.set(k, structuredClone(v)), delete: async (k: string) => m.delete(k) },
+        blockConcurrencyWhile<T>(fn: () => Promise<T>): Promise<T> {
+          const r = chain.then(fn, fn);
+          chain = r.catch(() => {});
+          return r;
+        },
+      };
+      objects.set(name, new SnapshotStore(state));
+    }
+    return objects.get(name)!;
+  };
+  return { maps, ns: { idFromName: (n: string) => n, get: (id: unknown) => ({ fetch: (r: Request) => objectOf(String(id)).fetch(r) }) } };
 }

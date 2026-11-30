@@ -7,10 +7,16 @@
 // thing. It holds names, ids, flags and digests, never a secret and never the owner's email: an Access
 // policy's rules are kept as their sha256 only. Fields that move on their own (times, last seen, a
 // domain's status) are left out.
-import { APP_KINDS, APP_NAMES, appDestinations, digestOf, EXPORTER_POLICY, OWNER_POLICY, PROJECT, ROUTE_PATTERNS, SESSION, WORKER, type Log } from "./setup";
+import { APP_KINDS, APP_NAMES, appDestinations, digestOf, EXPORTER_POLICY, OWNER_POLICY, PROJECT, ROUTE_PATTERNS, SESSION, uncoveredBy, WORKER, type Log } from "./setup";
 import { CfError, type Cf } from "./cloudflare";
 
 export type Inventory = Record<string, string>;
+
+// The live self-test's record (review round 1 of pull request 97, item 9): a variable of the Pages
+// project's production environment, "<version> <time> run <id>", written once every live check passed
+// on this account. The inventory keeps its version only.
+export const SELFTEST_VAR = "SURFACE_LIVE_SELFTEST";
+export const SELFTEST_VERSION = "v1";
 
 const sorted = (xs: string[]) => xs.slice().sort();
 
@@ -33,10 +39,15 @@ export async function inventory(cf: Cf, acct: string, zone: string, runTokenName
   // Routes on the app's zone.
   for (const r of await cf.list<{ id: string; pattern: string; script?: string }>(`/zones/${zone}/workers/routes`)) put(`route ${r.pattern}`, String(r.script ?? "none"));
   // Pages projects: each with its source, its deployments and its custom domains.
-  for (const p of await cf.list<{ name: string; subdomain?: string; source?: unknown; production_branch?: string }>(`/accounts/${acct}/pages/projects`, 10)) {
-    put(`pages ${p.name}`, `${p.subdomain ?? ""} production=${p.production_branch ?? ""} source=${p.source ? "git" : "none"}`);
-    for (const d of await cf.list<{ id: string; environment?: string; deployment_trigger?: { metadata?: { branch?: string } } }>(`/accounts/${acct}/pages/projects/${p.name}/deployments`, 25))
-      put(`pages ${p.name} deployment ${d.id}`, `${d.environment ?? ""} ${d.deployment_trigger?.metadata?.branch ?? ""}`.trim());
+  for (const p of await cf.list<{ name: string; subdomain?: string; source?: unknown; production_branch?: string; deployment_configs?: { production?: { env_vars?: Record<string, { value?: unknown }> } } }>(`/accounts/${acct}/pages/projects`, 10)) {
+    const st = p.deployment_configs?.production?.env_vars?.[SELFTEST_VAR]?.value;
+    put(`pages ${p.name}`, `${p.subdomain ?? ""} production=${p.production_branch ?? ""} source=${p.source ? "git" : "none"}${st === undefined ? "" : ` selftest=${String(st).split(" ")[0]}`}`);
+    // Every deployment, old ones included, with each host it answers on (its own and its aliases):
+    // the cleanup probes each one for Access's challenge (review round 1 of pull request 97, item 1d).
+    for (const d of await cf.list<{ id: string; url?: string; aliases?: string[] | null; environment?: string; deployment_trigger?: { metadata?: { branch?: string } } }>(`/accounts/${acct}/pages/projects/${p.name}/deployments`, 25)) {
+      const hosts = [d.url, ...(d.aliases ?? [])].filter((x): x is string => typeof x === "string").map((x) => x.replace(/^https:\/\//, "").replace(/\/$/, ""));
+      put(`pages ${p.name} deployment ${d.id}`, `${d.environment ?? ""} ${d.deployment_trigger?.metadata?.branch ?? ""} ${hosts.join(",")}`.trim());
+    }
     for (const d of await cf.rows<{ name: string }>(`/accounts/${acct}/pages/projects/${p.name}/domains`)) put(`pages ${p.name} domain ${d.name}`, "there");
   }
   // Access: applications, policies and service tokens.
@@ -115,7 +126,11 @@ export function differences(before: Inventory, after: Inventory, plan: Plan): st
     if (route.includes(k)) return b === undefined && a === WORKER;
     if (deployment.has(k)) return b === undefined && a !== undefined;
     if (k === `secret ${WORKER} OWNER_EMAIL`) return b === undefined && a === "secret_text";
-    if (k === `pages ${PROJECT}`) return b === undefined && !!plan.pages && a === `${plan.pages} production=main source=none`;
+    if (k === `pages ${PROJECT}`) {
+      const shape = (x: string | undefined) => x === `${plan.pages} production=main source=none` || x === `${plan.pages} production=main source=none selftest=${SELFTEST_VERSION}`;
+      // Made by the setup, or given the self-test's record this run: nothing else.
+      return !!plan.pages && shape(a) && (b === undefined || (shape(b) && !b.includes("selftest=") && a.includes("selftest=")));
+    }
     if (k === `pages ${PROJECT} domain ${plan.host}`) return b === undefined && a === "there";
     if (k.startsWith("access policy ")) return ownerPolicy(parsed(a)) && (b === undefined || parsed(b)?.name === OWNER_POLICY);
     if (k.startsWith("access app ")) return ourApp(parsed(a)) && (b === undefined || parsed(b)?.name === parsed(a)?.name);
@@ -130,6 +145,40 @@ export function differences(before: Inventory, after: Inventory, plan: Plan): st
     else if (a === undefined) out.push(`${k}: removed (was ${b})`);
     else out.push(`${k}: changed (${b} to ${a})`);
   }
+  return out;
+}
+
+// What the plan requires of the account as it is after the run, whatever changed (review round 1 of
+// pull request 97, items 1a and 3): the surface's applications cover the custom host, the production
+// pages.dev host, *.<project>.pages.dev, the publish paths and the Worker's routes; and the exporter's
+// policy, where there is one, is Service Auth (Access ignores a service token on an Allow policy).
+export function standingProblems(after: Inventory, plan: Plan): string[] {
+  const out: string[] = [];
+  const ours = new Set(Object.values(APP_NAMES));
+  const dest: string[] = [];
+  for (const [k, v] of Object.entries(after)) {
+    if (k.startsWith("access app ")) {
+      const a = parsed(v);
+      if (a && ours.has(String(a.name)) && Array.isArray(a.destinations)) dest.push(...a.destinations.map(String));
+    }
+    if (k.startsWith("access policy ")) {
+      const p = parsed(v);
+      if (p?.name === EXPORTER_POLICY && p.decision !== "non_identity") out.push(`${k}: the "${EXPORTER_POLICY}" policy is ${JSON.stringify(p.decision)}, not Service Auth`);
+    }
+  }
+  if (plan.pages) for (const m of uncoveredBy(dest, plan.host, plan.pages)) out.push(`Access doesn't cover ${m}`);
+  return out;
+}
+
+// The hosts each Pages deployment answers on, from an inventory.
+export function deploymentHostsOf(inv: Inventory, project = PROJECT): { id: string; environment: string; branch: string; hosts: string[] }[] {
+  const out: { id: string; environment: string; branch: string; hosts: string[] }[] = [];
+  const prefix = `pages ${project} deployment `;
+  for (const [k, v] of Object.entries(inv))
+    if (k.startsWith(prefix)) {
+      const [environment = "", branch = "", hosts = ""] = v.split(" ");
+      out.push({ id: k.slice(prefix.length), environment, branch, hosts: hosts ? hosts.split(",") : [] });
+    }
   return out;
 }
 

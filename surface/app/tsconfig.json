@@ -10,6 +10,8 @@
   "exclude": [
     "node_modules",
     "__tests__/fixtures/make.ts",
-    "scripts/check-dist.test.ts"
+    "scripts/check-dist.test.ts",
+    "scripts/vendor.ts",
+    "vendor"
   ]
 }

@@ -49,7 +49,7 @@ export async function keyWiringProblems(keysText: string, wranglerText: string, 
     problems.push("surface.yml's app build doesn't take EXPO_PUBLIC_SURFACE_PUBLIC_KEY from surface/check-keys.ts --line");
   // The Worker's deploy (surface/deploy/deploy.ts) reads surface/public-keys.txt itself and refuses a
   // list with no active key; the workflow must run it, and pass no key list of its own.
-  if (!/bun --no-install surface\/deploy\/deploy\.ts deploy/.test(workflowText) || /SNAPSHOT_PUBLIC_KEYS/.test(workflowText))
+  if (!/bun --no-install (--config=surface\/deploy\/pinned\.bunfig\.toml )?surface\/deploy\/deploy\.ts deploy/.test(workflowText) || /SNAPSHOT_PUBLIC_KEYS/.test(workflowText))
     problems.push("surface.yml's Worker deploy isn't surface/deploy/deploy.ts deploy, which takes SNAPSHOT_PUBLIC_KEYS from surface/public-keys.txt alone");
   return problems;
 }
