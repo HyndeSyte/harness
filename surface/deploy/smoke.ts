@@ -108,6 +108,7 @@ export function probesFor(host: string, pages: string, extra: string[] = []): Pr
     { url: `https://${host}/snapshot`, app: "publish" },
     { url: `https://${host}/snapshot?x`, app: "publish" },
     { url: `https://${host}/snapshot/digest`, app: "publish" },
+    { url: `https://${host}/snapshot/attach`, app: "attach" },
     { url: `https://${pages}/`, app: "pages" },
   ];
   for (const h of extra) {

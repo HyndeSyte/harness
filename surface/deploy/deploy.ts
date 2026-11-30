@@ -5,30 +5,38 @@
 //             this repository's own bundler (build.ts web-digest), nothing installed; each gives its
 //             digest. No artifact: the trusted job builds the same bytes itself and needs them to agree.
 //   deploy    (surface-deploy: the protected environment, this repository's code only, nothing
-//             installed, Bun with the empty pinned config) the run's own conditions checked (no
-//             symbolic link under surface/, no preload); the web app and the Worker bundled here from
-//             this checkout, the web build equal to both runners' digests and its rules; the account's
-//             inventory before the setup writes anything; the setup, each object it makes recorded; the
-//             live self-test on a first deploy; Access read back; the full probe set as a preflight; one
-//             narrow token; the canary (a Pages preview, deleted after, and a Worker of its own name,
-//             deleted after); what is live kept (the production deployment, the Worker's version, its
-//             migration tag and store namespace); the real uploads, read back and probed where they
-//             take traffic, and rolled back by the API if any probe fails; the token revoked in a
-//             finally.
-//   cleanup   (surface-cleanup: always; no artifacts, the deploy job's outputs only) the run's token
-//             revoked; the run's canary script and any canary deployment deleted; each object the run
-//             made and left named, and the ones that weren't meant to last removed; the account listed
-//             again and compared with the deploy job's inventory, every Pages deployment and alias
-//             probed for Access's challenge; then the read-back again.
+//             installed, Bun with the empty pinned config and --no-macros) the run's own conditions
+//             checked (no symbolic link under surface/, no preload, macros off); the web app and the
+//             Worker bundled here from this checkout, the web build the reviewed one pinned in
+//             surface/app/web.pin.json, equal to both runners' digests, and its rules; the account's
+//             inventory before the setup writes anything; the setup, each object it makes recorded by
+//             its exact id and each existing one it changes recorded with its prior value; the live
+//             self-test until it has passed on this account for this deploy code; Access read back; the
+//             full probe set as a preflight; one narrow token; the canary (a Pages preview deleted by
+//             the id its creation returned, and a Worker of this run's and attempt's own name); what is
+//             live kept (the production deployment, the Worker's version, its migration tag and store
+//             namespace); the real uploads (no migration but a first deploy's initial one), read back and
+//             probed where they take traffic; on any failure after them the rollback through the API, or,
+//             if any step of it fails or there is nothing to go back to, the closing (the committed
+//             closed page as production, the Worker's route removed), then the probes that show it
+//             closed; a failed run that changed an existing Access object closes, restores each and
+//             compares the account with the baseline; the token revoked in a finally.
+//   cleanup   (surface-cleanup: always; the deploy job's outputs only) the run's token revoked; the
+//             run's canary script and every other object it recorded and didn't mean to last removed by
+//             their exact ids; anything else matching a pattern named as residue and left alone; the
+//             account listed again and compared with the deploy job's inventory, every Pages deployment
+//             and alias probed for Access's challenge; then the read-back again.
 //
-// Run: bun --no-install --config=surface/deploy/pinned.bunfig.toml surface/deploy/deploy.ts deploy | cleanup
-import { readFileSync, writeFileSync } from "node:fs";
+// Run: bun --no-install --no-macros --config=surface/deploy/pinned.bunfig.toml surface/deploy/deploy.ts deploy | cleanup
+import { closeSync, fsyncSync, openSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { bundleWorker, buildWeb, readWebPin, runProblems, webSettings, type WebSettings } from "./build";
 import { cloudflare, CfError, type Cf, type Fetch } from "./cloudflare";
 import { deploymentHostsOf, differences, inventory, parseInventory, standingProblems, type Inventory } from "./inventory";
 import {
   accountId,
+  audsOf,
+  changeList,
   deployedProblems,
   env,
   ghOutput,
@@ -41,6 +49,7 @@ import {
   PROJECT,
   protectionProblems,
   putSecret,
+  restoreChanged,
   revoke,
   ROUTE_PATTERNS,
   setup,
@@ -48,29 +57,34 @@ import {
   tokensNamed,
   WORKER,
   zoneOf,
-  type AppKind,
+  type Changed,
   type Created,
   type Log,
   type SetupResult,
 } from "./setup";
-import { anonymous, probeAll, probesFor, probeSet, workersDevGate, workersDevOff } from "./smoke";
+import { probeAll, probesFor, probeSet, workersDevGate } from "./smoke";
 import {
   afterUploadProblems,
   canary,
   canaryName,
+  canaryNameFree,
   canaryWorkerDeploy,
   CANARY_PATTERN,
   checkedWeb,
   classProblems,
+  closeTraffic,
+  contain,
   deleteCanaryWorker,
   deletePagesDeployment,
+  deploymentGone,
   ensureRoute,
   HEADERS_FILE,
+  initialMigration,
   liveProduction,
   liveWorker,
   migrationProblem,
   pagesDeploy,
-  rollBack,
+  runTag,
   sha256Hex,
   workerConfig,
   workerDeploy,
@@ -103,6 +117,8 @@ export interface DeployInput {
   webPin: string;
   // surface/app/public/_headers, from this job's own checkout.
   headersText: string;
+  // The deploy code's hash (deployCodeHash; the tests may give one): the live self-test's record names it.
+  codeHash?: string;
   keysText: string;
   wranglerToml: string;
   // With pi_box on (a run by hand): a 15-minute token for the Pi's publisher step, sealed to this key,
@@ -132,34 +148,69 @@ export interface DeployDeps {
   webBuild?: (s: WebSettings) => Promise<Map<string, Uint8Array>>;
   // The run's own conditions (build.ts runProblems); the tests check them in their own file.
   runCheck?: () => string[];
+  // The file the run's record of what it made is written to after each object (the workflow uploads it
+  // as a run artifact whatever happens).
+  recordFile?: string;
 }
 
-// The run's record of what it made (item 8): kept in the job's outputs after each object, so a run that
-// dies anywhere leaves its list for the cleanup.
-export function runObjects(output: (name: string, value: string) => void) {
+// The run's record of what it made (item 8; review round 2 of pull request 97, item 4): each object's
+// exact id, kept as soon as it exists, in the job's outputs and in a file the workflow uploads as a run
+// artifact whatever happens (written whole and flushed after each object), so a run that dies anywhere
+// leaves its list for the cleanup and for the owner. And the ids of each existing object it changed
+// (item 5; the prior values stay in the job's memory only: they can hold the owner's email).
+export function runObjects(output: (name: string, value: string) => void, file?: string) {
   const list: Created[] = [];
+  let changed: { kind: string; id: string; name: string }[] = [];
+  const flush = () => {
+    if (!file) return;
+    const fd = openSync(file, "w");
+    try {
+      writeSync(fd, JSON.stringify({ created: list, changed }) + "\n");
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  };
   return {
     list,
     record(c: Created) {
       if (list.some((x) => x.kind === c.kind && x.id === c.id)) return;
       list.push(c);
       output("created", JSON.stringify(list));
+      flush();
+    },
+    changed(cs: Changed[]) {
+      changed = cs.map(({ kind, id, name }) => ({ kind, id, name }));
+      output("changed", JSON.stringify(changed));
+      flush();
     },
   };
 }
 
+// The deploy code's own hash (item 6): the sha256 of every deploy source file the trusted job runs, by
+// name, so the live self-test's record is for exactly this code.
+export const DEPLOY_SOURCES = ["blake3.ts", "box.ts", "build.ts", "cloudflare.ts", "deploy.ts", "inventory.ts", "selftest.ts", "setup.ts", "smoke.ts", "upload.ts", "closed/index.html", "pinned.bunfig.toml"] as const;
+export function deployCodeHash(dir = import.meta.dir): string {
+  return sha256Hex(DEPLOY_SOURCES.map((f) => `${sha256Hex(readFileSync(join(dir, f)))}  ${f}\n`).join(""));
+}
+
+type RunState = { closed: string | null; real: boolean };
+
 // The trusted job, whole. Nothing is sent to Cloudflare until the run's own conditions hold, the web
-// app built here equals both build runners' and passes its rules, and the Worker is bundled from this
-// checkout; the inventory is taken before the setup's first write; nothing real is uploaded until the
-// live self-test has passed once on the account, Access reads back right, the preflight probes pass and
-// the canary passes; the real uploads are probed live and rolled back if any probe fails; and the narrow
-// token is revoked whatever happened.
+// app built here is the reviewed one pinned in the repository, equals both build runners' and passes its
+// rules, and the Worker is bundled from this checkout; the inventory is taken before the setup's first
+// write; nothing real is uploaded until the live self-test has passed on this account for this deploy
+// code, Access reads back right, the preflight probes pass and the canary passes; the real uploads are
+// probed live and contained if anything fails (rolled back, or closed); the narrow token is revoked
+// whatever happened; and a failed run that changed an existing Access object closes traffic, restores
+// each one, reads it back and compares the account with the baseline (item 5).
 export async function deploy(cf: Cf, i: DeployInput, d: DeployDeps): Promise<void> {
   const cond = (d.runCheck ?? (() => runProblems()))();
   if (cond.length) throw new Error(`the run's own conditions fail; nothing is built or sent: ${cond.join("; ")}`);
   const web = checkedWeb(await (d.webBuild ?? buildWeb)(i.web), { runnerDigests: i.runnerDigests, headersText: i.headersText, pinned: i.webPin });
   d.log(`the web app (${web.size} files): bundled here from source and the vendored packages, the reviewed bytes pinned in surface/app/web.pin.json, the same as both build runners', and its rules hold`);
   const cfg = workerConfig(i.wranglerToml);
+  initialMigration(cfg);
   const bundle = await (d.bundle ?? (() => bundleWorker()))();
   const missing = classProblems(bundle, cfg);
   if (missing.length) throw new Error(missing.join("; "));
@@ -177,19 +228,71 @@ export async function deploy(cf: Cf, i: DeployInput, d: DeployDeps): Promise<voi
   if (Object.keys(inv).some((k) => k.startsWith("token "))) throw new Error(`a token named ${runName} is already there; re-run the whole workflow, not this job`);
   d.output("inventory", JSON.stringify(inv));
   d.log(`the account's inventory, before the setup writes anything: ${Object.keys(inv).length} things, in this job's outputs`);
-  const made = runObjects(d.output);
-  const r: SetupResult = await setup(cf, i.host, i.team, i.owner, d.log, { wait: d.wait, polls: d.polls, record: made.record });
+  const made = runObjects(d.output, d.recordFile);
+  const changes = changeList();
+  const state: RunState = { closed: null, real: false };
+  const api = d.apiFetch ?? d.fetch;
+  try {
+    await deployed(cf, i, d, { web, bundle, cfg, keys: keysLine(keys), acct, made, changes, state });
+  } catch (e) {
+    const first = e instanceof Error ? e.message : String(e);
+    if (!changes.list.length) throw e;
+    // Item 5: traffic closed first (unless the containment already closed it), then each changed object
+    // restored and read back, then the account compared with the baseline.
+    d.log(`the run failed after changing ${changes.list.length} existing Access object(s): closing traffic, then restoring each`);
+    if (!state.closed) {
+      try {
+        const c = await closeTraffic(cf, acct, { project: PROJECT, worker: WORKER, zone: zone.id, routePatterns: ROUTE_PATTERNS.map((p) => `${i.host}${p}`), commit: i.commit, fetchFn: api });
+        state.closed = c.closed;
+        made.record({ kind: "pages deployment", id: c.closed, name: `the closed page ${c.closed}`, lasting: true });
+        d.output("closed", c.closed);
+      } catch (x) {
+        throw new Error(`INCOMPLETE CONTAINMENT: traffic could not be closed (${x instanceof Error ? x.message : String(x)}); nothing restored yet; the run failed first: ${first}`);
+      }
+    }
+    const restored = await restoreChanged(cf, acct, changes.list, d.log);
+    const after = await inventory(cf, acct, zone.id, runName);
+    const plan = { host: i.host, pages: (await cf.get<{ subdomain?: string }>(`/accounts/${acct}/pages/projects/${PROJECT}`).catch(() => null))?.subdomain ?? "", owner: i.owner, deployments: lastingDeployments(made.list), closed: true };
+    const diff = [
+      ...differences(inv, after, plan),
+      ...changes.list.filter((c) => after[`${c.kind} ${c.id}`] !== inv[`${c.kind} ${c.id}`]).map((c) => `${c.kind} ${c.name} (${c.id}) is not as it was before the run`),
+    ];
+    if (restored.length || diff.length) throw new Error(`INCOMPLETE CONTAINMENT: ${[...restored, ...diff].join("; ")}; the run failed first: ${first}`);
+    throw new Error(`${first}; contained: traffic closed (the committed closed page ${state.closed}, the Worker's route removed), each changed Access object restored and read back, and the account matches the baseline`);
+  }
+}
+
+const lastingDeployments = (list: Created[]) => list.filter((c) => c.kind === "pages deployment" && c.lasting).map((c) => c.id);
+
+async function deployed(
+  cf: Cf,
+  i: DeployInput,
+  d: DeployDeps,
+  x: { web: Map<string, Uint8Array>; bundle: string; cfg: ReturnType<typeof workerConfig>; keys: string; acct: string; made: ReturnType<typeof runObjects>; changes: ReturnType<typeof changeList>; state: RunState },
+): Promise<void> {
+  const { acct, made } = x;
+  const r: SetupResult = await setup(cf, i.host, i.team, i.owner, d.log, {
+    wait: d.wait,
+    polls: d.polls,
+    record: made.record,
+    change: (c) => {
+      x.changes.add(c);
+      made.changed(x.changes.list);
+    },
+  });
   d.output("account_id", r.accountId);
   const retries = d.canaryRetries ?? 6;
   const want = { host: i.host, pages: r.pages, owner: i.owner, zone: r.zoneId, auds: r.auds };
   const before = await protectionProblems(cf, r.accountId, { ...want, workerMayBeAbsent: true });
   if (before.length) throw new Error(`Access is not as the setup made it; nothing is minted or uploaded: ${before.join("; ")}`);
-  d.log("Access read back: the three applications, their policies and coverage, the CNAME, the custom domain, the Worker's settings");
-  // Item 9: the live self-test, before any real upload, until it has passed once on this account.
-  const recorded = await selfTestRecord(cf, acct);
-  if (recorded) d.log(`the live self-test: passed on this account before (${recorded})`);
+  d.log("Access read back: the four applications, their policies and coverage, the CNAME, the custom domain, the Worker's settings");
+  // Item 9 (review round 2, item 6): the live self-test, before any real upload, until it has passed on
+  // this account for this deploy code.
+  const codeHash = i.codeHash ?? deployCodeHash();
+  const recorded = await selfTestRecord(cf, acct, codeHash);
+  if (recorded) d.log(`the live self-test: passed on this account for this deploy code before (${recorded})`);
   else {
-    d.log("the live self-test: not passed on this account yet; running it on throwaway names before anything real is uploaded");
+    d.log(`the live self-test: not passed on this account for this deploy code (${codeHash.slice(0, 12)}) yet; running it on throwaway names before anything real is uploaded`);
     await liveSelfTest(cf, {
       acct,
       zone: r.zoneId,
@@ -200,8 +303,11 @@ export async function deploy(cf: Cf, i: DeployInput, d: DeployDeps): Promise<voi
       idp: r.idp,
       run: i.run,
       attempt: i.attempt,
-      compatibilityDate: cfg.compatibilityDate,
+      commit: i.commit,
+      codeHash,
+      compatibilityDate: x.cfg.compatibilityDate,
       fetch: d.fetch,
+      apiFetch: d.apiFetch ?? d.fetch,
       wait: d.wait,
       retries,
       record: made.record,
@@ -210,7 +316,7 @@ export async function deploy(cf: Cf, i: DeployInput, d: DeployDeps): Promise<voi
     });
   }
   // Item 1b: the full probe set as a preflight, before any upload: any failure stops the run here.
-  const canaryWorker = canaryName(i.run);
+  const canaryWorker = canaryName(i.run, i.attempt);
   const liveBefore = await liveWorker(cf, acct, WORKER);
   const pre = await probeSet(cf, r, d.fetch, d.log, {
     wait: d.wait,
@@ -224,21 +330,21 @@ export async function deploy(cf: Cf, i: DeployInput, d: DeployDeps): Promise<voi
   if (pre.length) throw new Error(`the preflight probes failed; nothing is uploaded: ${pre.join("; ")}`);
   d.log("the preflight: every surface host and path, a fresh preview host and the canary alias got Access's challenge; workers.dev is off for both scripts");
   const token = await mint(cf, "deploy", r.accountId, r.zoneId, d.now(), i.run, i.attempt);
+  made.record({ kind: "token", id: token.id, name: token.name, lasting: false });
   (d.mask ?? mask)(token.value);
   d.output("token_id", token.id);
-  made.record({ kind: "token", id: token.id, name: token.name, lasting: false });
   d.log(`the narrow token ${token.name}: minted until ${token.expires}`);
   try {
     const narrow = (d.narrow ?? ((t: string) => cloudflare(t, d.apiFetch ?? d.fetch)))(token.value);
-    await uploads(narrow, cf, r, i, d, { web, bundle, cfg, keys: keysLine(keys), canaryWorker, record: made.record, retries });
+    await uploads(narrow, cf, r, i, d, { web: x.web, bundle: x.bundle, cfg: x.cfg, keys: x.keys, canaryWorker, record: made.record, retries, state: x.state });
   } finally {
     await revoke(cf, r.accountId, token.id, "deploy");
     d.log("the narrow token: revoked");
   }
   if (i.piBox) {
     const t = await mint(cf, "pi", r.accountId, null, d.now(), i.run, i.attempt);
-    (d.mask ?? mask)(t.value);
     made.record({ kind: "token", id: t.id, name: t.name, lasting: false });
+    (d.mask ?? mask)(t.value);
     const payload = JSON.stringify({ v: 3, kind: BOX_KINDS.pi, token: t.value, token_id: t.id, token_name: t.name, expires: t.expires, account_id: r.accountId, host: i.host });
     writeFileSync(i.piBox.out, JSON.stringify(seal(i.piBox.key, payload)) + "\n");
     d.log(`a token for the Pi's publisher step (Access service tokens only), sealed to SURFACE_PI_BOX_KEY, until ${t.expires}`);
@@ -261,28 +367,16 @@ export function deploymentHosts(pages: string, dep: { url: string; aliases: stri
   return out;
 }
 
-// After a failed live probe, whether each failing URL is closed now: Access's challenge, or nothing
-// served there (a 404 with no deployment behind it); a workers.dev URL, error 1042.
-async function stillOpen(fetchFn: Fetch, failed: string[], team: string, auds: Record<AppKind, string>): Promise<string[]> {
-  const open: string[] = [];
-  for (const f of failed) {
-    const m = /^(anonymous|workers\.dev) (https:\/\/\S+?):/.exec(f);
-    if (!m) continue;
-    const url = m[2];
-    if (m[1] === "workers.dev") {
-      if (!(await workersDevOff(fetchFn, url)).ok) open.push(url);
-      continue;
-    }
-    if ((await Promise.all(Object.values(auds).map((a) => anonymous(fetchFn, url, team, a)))).some((v) => v.ok)) continue;
-    try {
-      const res = await fetchFn(url, { method: "GET", redirect: "manual" });
-      await res.body?.cancel().catch(() => {});
-      if (res.status !== 404) open.push(url);
-    } catch {
-      open.push(url);
-    }
+// The canary-branch deployments a run did not record: residue, named by id and left alone (item 4).
+async function canaryResidue(cf: Cf, acct: string, recorded: string[]): Promise<string[]> {
+  try {
+    return (await cf.list<{ id: string; environment?: string; deployment_trigger?: { metadata?: { branch?: string } } }>(`/accounts/${acct}/pages/projects/${PROJECT}/deployments`, 25))
+      .filter((dep) => dep.environment !== "production" && dep.deployment_trigger?.metadata?.branch === CANARY_BRANCH && !recorded.includes(dep.id))
+      .map((dep) => dep.id);
+  } catch (e) {
+    if (e instanceof CfError && e.status === 404) return [];
+    throw e;
   }
-  return open;
 }
 
 async function uploads(
@@ -291,37 +385,60 @@ async function uploads(
   r: SetupResult,
   i: DeployInput,
   d: DeployDeps,
-  a: { web: Map<string, Uint8Array>; bundle: string; cfg: ReturnType<typeof workerConfig>; keys: string; canaryWorker: string; record: (c: Created) => void; retries: number },
+  a: { web: Map<string, Uint8Array>; bundle: string; cfg: ReturnType<typeof workerConfig>; keys: string; canaryWorker: string; record: (c: Created) => void; retries: number; state: RunState },
 ): Promise<void> {
   const acct = r.accountId;
   const pattern = `${i.host}${ROUTE_PATTERNS[0]}`;
   const api = d.apiFetch ?? d.fetch;
-  // The canary (held round 3, item 3; review round 1 of pull request 97, items 1d and 7): a Pages
-  // preview deployment on its own branch, probed at its own host and the canary alias and deleted in a
-  // finally; and a Worker of its own run's name, recorded before its upload, deleted in a finally.
+  const tag = runTag(i.run, i.attempt);
+  // The canary (held round 3, item 3; review round 1 of pull request 97, items 1d and 7; review round 2,
+  // item 4): a Pages preview deployment on its own branch, recorded by the id its creation returned,
+  // probed at its own host and the canary alias and deleted by that id in a finally; and a Worker of its
+  // own run's and attempt's name, recorded before its upload, deleted by that name in a finally. A
+  // creation that gives no clear answer leaves anything it may have made as residue, named by id.
   const c = canary();
+  // The canary's name is this attempt's alone: a script already there under it is residue, never ours.
+  await canaryNameFree(narrow, acct, a.canaryWorker);
   d.output("canary_worker", a.canaryWorker);
   a.record({ kind: "worker script", id: a.canaryWorker, name: a.canaryWorker, lasting: false });
   let preview: Awaited<ReturnType<typeof pagesDeploy>> | null = null;
   let failed: string[] = [];
+  const residue: string[] = [];
   try {
-    preview = await pagesDeploy(narrow, acct, PROJECT, c.files, { branch: CANARY_BRANCH, commit: i.commit, message: "surface canary" }, api);
-    d.output("deployment_canary", preview.id);
+    try {
+      preview = await pagesDeploy(narrow, acct, PROJECT, c.files, { branch: CANARY_BRANCH, commit: i.commit, message: `surface canary ${tag}` }, api);
+    } catch (e) {
+      const left = await canaryResidue(cf, acct, []).catch(() => [] as string[]);
+      throw new Error(`the canary preview's creation gave no clear answer (${e instanceof Error ? e.message : String(e)})${left.length ? `; residue, left alone: ${left.map((x) => `pages deployment ${x}`).join(", ")}` : ""}`);
+    }
     a.record({ kind: "pages deployment", id: preview.id, name: `the canary preview ${preview.id}`, lasting: false });
-    // An earlier attempt of this run may have left its canary script: removed first, by the same rule.
-    await deleteCanaryWorker(narrow, acct, r.zoneId, a.canaryWorker);
-    const answered = await canaryWorkerDeploy(narrow, acct, a.canaryWorker, c.worker, a.cfg.compatibilityDate);
+    d.output("deployment_canary", preview.id);
+    const answered = await canaryWorkerDeploy(narrow, acct, a.canaryWorker, c.worker, a.cfg.compatibilityDate, tag);
     d.log(`the canary: a Pages preview (the canary branch) and the Worker ${a.canaryWorker}; nothing live replaced`);
     const hosts = [`${CANARY_BRANCH}.${r.pages}`, ...deploymentHosts(r.pages, preview)];
     failed = await probeAll(d.fetch, probesFor(i.host, r.pages, [...new Set(hosts)]), r.teamDomain, r.auds, d.log, { retries: a.retries, wait: d.wait, retryAll: true });
     failed.push(...(await workersDevGate(cf, acct, answered, d.fetch, { marker: c.marker, wait: d.wait, log: d.log })));
   } finally {
-    if (preview && (await deletePagesDeployment(narrow, acct, PROJECT, preview.id))) d.log(`the canary preview ${preview.id}: deleted`);
-    if (await deleteCanaryWorker(narrow, acct, r.zoneId, a.canaryWorker)) d.log(`the canary Worker ${a.canaryWorker}: deleted`);
+    if (preview) {
+      try {
+        await deletePagesDeployment(narrow, acct, PROJECT, preview.id);
+        if (!(await deploymentGone(narrow, acct, PROJECT, preview.id))) throw new Error("it is still listed");
+        d.log(`the canary preview ${preview.id}: deleted by its id`);
+      } catch (e) {
+        residue.push(`the canary preview ${preview.id} could not be deleted (${e instanceof Error ? e.message : String(e)})`);
+      }
+    }
+    try {
+      if (await deleteCanaryWorker(narrow, acct, r.zoneId, a.canaryWorker)) d.log(`the canary Worker ${a.canaryWorker}: deleted by its name`);
+    } catch (e) {
+      residue.push(`the canary Worker ${a.canaryWorker}: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
   if (failed.length) throw new Error(`the canary was reachable without Access's challenge, or workers.dev was not shown off; nothing real is uploaded: ${failed.join("; ")}`);
+  if (residue.length) throw new Error(`the canary left residue; nothing real is uploaded: ${residue.join("; ")}`);
   d.log("the canary passed: Access challenges its preview and alias, and the API and error 1042 show its workers.dev off (this proves Access and the account's settings on a throwaway script, not the real deploy)");
-  // Item 1c: what is live, kept before the real upload; item 7: the migrations checked against it.
+  // Item 1c: what is live, kept before the real upload; item 7 and review round 2, item 1: the
+  // migrations checked against it.
   const kept: Kept = { pages: await liveProduction(cf, acct, PROJECT), worker: await liveWorker(cf, acct, WORKER) };
   const migration = migrationProblem(a.cfg, kept.worker);
   if (migration) throw new Error(migration);
@@ -332,26 +449,27 @@ async function uploads(
   let route: { made: boolean; id: string } | null = null;
   let problems: string[] = [];
   let answered = "";
+  a.state.real = true;
   try {
-    real = await pagesDeploy(narrow, acct, PROJECT, a.web, { branch: "main", commit: i.commit, message: `surface ${i.commit.slice(0, 12)}` }, api);
-    d.output("deployment_real", real.id);
+    real = await pagesDeploy(narrow, acct, PROJECT, a.web, { branch: "main", commit: i.commit, message: `surface ${i.commit.slice(0, 12)} ${tag}` }, api);
     a.record({ kind: "pages deployment", id: real.id, name: `the production deployment ${real.id}`, lasting: true });
+    d.output("deployment_real", real.id);
+    if (!kept.worker.exists) a.record({ kind: "worker script", id: WORKER, name: WORKER, lasting: true });
     answered = await workerDeploy(
       narrow,
       acct,
       WORKER,
       a.bundle,
       a.cfg,
-      { SNAPSHOT_PUBLIC_KEYS: a.keys, ACCESS_TEAM_DOMAIN: r.teamDomain, ACCESS_AUD: r.aud, APP_ORIGIN: `https://${i.host}` },
+      { SNAPSHOT_PUBLIC_KEYS: a.keys, ACCESS_TEAM_DOMAIN: r.teamDomain, ACCESS_AUD: r.aud, ATTACH_AUD: r.auds.attach, APP_ORIGIN: `https://${i.host}` },
       kept.worker,
     );
-    if (!kept.worker.exists) a.record({ kind: "worker script", id: WORKER, name: WORKER, lasting: true });
     route = await ensureRoute(narrow, r.zoneId, pattern, WORKER);
     if (route.made) a.record({ kind: "worker route", id: route.id, name: pattern, lasting: true });
     await putSecret(narrow, acct, "OWNER_EMAIL", i.owner);
     d.log("the real web build and Worker: uploaded; OWNER_EMAIL set (not shown)");
     // Read back what was deployed, the migration tag and the store's namespace, and Access again.
-    const dep = await deployedProblems(cf, acct, { keys: a.keys, team: r.teamDomain, aud: r.aud, origin: `https://${i.host}` });
+    const dep = await deployedProblems(cf, acct, { keys: a.keys, team: r.teamDomain, aud: r.aud, attachAud: r.auds.attach, origin: `https://${i.host}` });
     if (dep.missingSecrets.length) d.log(`not set yet: ${dep.missingSecrets.join(", ")} (the Worker answers 503 until the attach run sets them)`);
     const after = await liveWorker(cf, acct, WORKER);
     problems = [
@@ -374,17 +492,28 @@ async function uploads(
     d.log("the real deployment, live: every host and path got Access's challenge, and workers.dev is off by the API and error 1042");
     return;
   }
-  // Item 1c: put back what was live, through the API, then probe again that what was exposed is closed.
-  d.log(`the real deployment failed: ${problems.join("; ")}; rolling back`);
-  const done = await rollBack(narrow, acct, { project: PROJECT, kept, made: { pages: real?.id ?? null, route, worker: WORKER, zone: r.zoneId }, commit: i.commit, fetchFn: api });
-  for (const line of done) d.log(`rollback: ${line}`);
-  // The closed page, when there was nothing to go back to, is a deployment this run made and leaves.
-  const nowLive = await liveProduction(cf, acct, PROJECT);
-  if (nowLive && nowLive !== kept.pages) a.record({ kind: "pages deployment", id: nowLive, name: `the closed page ${nowLive}`, lasting: true });
-  const open = await stillOpen(d.fetch, problems, r.teamDomain, r.auds);
-  throw new Error(
-    `the real deployment failed and was rolled back (${done.join("; ") || "nothing had changed"}); ${open.length ? `STILL OPEN after the rollback: ${open.join(", ")}` : "the exposed URLs are closed again"}: ${problems.join("; ")}`,
-  );
+  // Item 1c, review round 2 item 2: put back what was live through the API, or close; then probe the
+  // custom host, the pages.dev hosts and workers.dev to show them closed, and fail by name.
+  d.log(`the real deployment failed: ${problems.join("; ")}; containing`);
+  const target = { project: PROJECT, worker: WORKER, zone: r.zoneId, routePatterns: ROUTE_PATTERNS.map((p) => `${i.host}${p}`), commit: i.commit, fetchFn: api };
+  const done = await contain(narrow, cf, acct, { ...target, kept, made: { pages: real?.id ?? null, route } }, d.log);
+  if (done.closed) {
+    a.state.closed = done.closed;
+    a.record({ kind: "pages deployment", id: done.closed, name: `the closed page ${done.closed}`, lasting: true });
+    d.output("closed", done.closed);
+  }
+  const after = await liveWorker(cf, acct, WORKER).catch(() => null);
+  const open = await probeSet(cf, r, d.fetch, d.log, {
+    wait: d.wait,
+    retries: a.retries,
+    extraHosts: real ? deploymentHosts(r.pages, real) : [],
+    scripts: [{ name: WORKER, absentOk: !kept.worker.exists, version: after?.version ?? null }],
+  });
+  const how =
+    done.how === "rolled back"
+      ? `rolled back (${done.lines.join("; ") || "nothing had changed"})`
+      : `CLOSED by the closing fallback (${done.lines.join("; ")})${done.residue.length ? `; residue, left alone: ${done.residue.join(", ")}` : ""}`;
+  throw new Error(`the real deployment failed and was ${how}; ${open.length ? `STILL OPEN after it: ${open.join("; ")}` : "the custom host, the pages.dev hosts and workers.dev probe closed"}: ${problems.join("; ")}`);
 }
 
 // --- the cleanup job ----------------------------------------------------------------------------
@@ -404,6 +533,9 @@ export interface CleanupInput {
   // The run's canary script's name, and every object the run recorded (item 8).
   canaryWorker: string;
   created: string;
+  // The ids of each existing object the run changed (item 5), and its closed page when it closed.
+  changed?: string;
+  closed?: string;
   // Whether the deploy job passed.
   deployPassed: boolean;
 }
@@ -420,6 +552,8 @@ async function present(cf: Cf, acct: string, zone: string, c: Created): Promise<
       return cf.get(`${A}/tokens/${c.id}`).then(() => true, notThere);
     case "pages deployment":
       return cf.get(`${A}/pages/projects/${PROJECT}/deployments/${c.id}`).then(() => true, notThere);
+    case "pages project":
+      return cf.get(`${A}/pages/projects/${c.id}`).then(() => true, notThere);
     case "worker script":
       return (await cf.rows<{ id: string }>(`${A}/workers/scripts`)).some((s) => s.id === c.id);
     case "worker route":
@@ -435,10 +569,11 @@ async function present(cf: Cf, acct: string, zone: string, c: Created): Promise<
   }
 }
 
-// A recorded object that wasn't meant to last, removed, each only by the rule for its kind and name: a
-// token the surface minted, a canary preview (never the production deployment), a canary or self-test
-// script with no route or custom domain, a self-test or attach route, application, policy or service
-// token by its run's name.
+// A recorded object that wasn't meant to last, removed by its exact recorded id, each only by the rule
+// for its kind and name: a token the surface minted, a canary preview (never the production deployment),
+// a canary or self-test script with no route or custom domain, a self-test project, a self-test or attach
+// route, application, policy or service token by its run's name. Nothing is ever found by a pattern and
+// deleted (review round 2 of pull request 97, item 4).
 async function remove(cf: Cf, acct: string, zone: string, c: Created): Promise<void> {
   const A = `/accounts/${acct}`;
   const named = /^surface (selftest|attach-consumer) run \d+ attempt \d+$/.test(c.name);
@@ -448,8 +583,13 @@ async function remove(cf: Cf, acct: string, zone: string, c: Created): Promise<v
     case "pages deployment": {
       if ((await liveProduction(cf, acct, PROJECT)) === c.id) throw new Error(`${c.name} is the live production deployment; not removed`);
       await deletePagesDeployment(cf, acct, PROJECT, c.id);
+      if (!(await deploymentGone(cf, acct, PROJECT, c.id))) throw new Error(`${c.name} did not read back deleted`);
       return;
     }
+    case "pages project":
+      if (!SELFTEST_PATTERN.test(c.id)) throw new Error(`the Pages project ${c.id} is not a self-test project; not removed`);
+      await cf.del(`${A}/pages/projects/${c.id}`);
+      return;
     case "worker script":
       if (CANARY_PATTERN.test(c.id)) {
         await deleteCanaryWorker(cf, acct, zone, c.id);
@@ -462,7 +602,7 @@ async function remove(cf: Cf, acct: string, zone: string, c: Created): Promise<v
       }
       throw new Error(`${c.id} is not a canary or self-test script; not removed`);
     case "worker route":
-      if (!/\/surface-selftest-\d+\*$/.test(c.name)) throw new Error(`the route ${c.name} is not a self-test route; not removed`);
+      if (!/\/surface-selftest-\d+-\d+\*$/.test(c.name)) throw new Error(`the route ${c.name} is not a self-test route; not removed`);
       await cf.del(`/zones/${zone}/workers/routes/${c.id}`);
       return;
     case "access app":
@@ -490,11 +630,12 @@ export function parseCreated(text: string): Created[] {
 }
 
 // The cleanup, always: the run's token revoked by id, then any token still live with the run's name;
-// the run's canary script and any canary preview deleted; each object the run recorded named when it is
-// still there, and removed when it wasn't meant to last; the account listed again and compared with the
-// deploy job's inventory, what the plan requires of it checked, and every Pages deployment's hosts
-// probed for Access's challenge. The problems, empty when the account holds exactly what the run was
-// meant to make.
+// the run's canary script deleted by its recorded name; each object the run recorded named when it is
+// still there, and removed by its exact id when it wasn't meant to last; any canary-branch deployment the
+// run did not record named as residue and left alone; each existing object the run changed named; the
+// account listed again and compared with the deploy job's inventory, what the plan requires of it
+// checked, and every Pages deployment's hosts probed for Access's challenge. The problems, empty when the
+// account holds exactly what the run was meant to make.
 export async function cleanup(cf: Cf, i: CleanupInput, log: Log, o: { fetch?: Fetch; wait?: (ms: number) => Promise<void>; retries?: number } = {}): Promise<string[]> {
   const problems: string[] = [];
   const acct = await accountId(cf);
@@ -515,26 +656,19 @@ export async function cleanup(cf: Cf, i: CleanupInput, log: Log, o: { fetch?: Fe
   } catch (e) {
     problems.push(`the zone could not be read (${e instanceof Error ? e.message : String(e)})`);
   }
-  // Item 7: only this run's canary script, by the canary rule.
+  // Item 7, review round 2 item 4: only this run's and attempt's canary script, by its recorded name.
   if (i.canaryWorker) {
     try {
-      if (await deleteCanaryWorker(cf, acct, zoneId || null, i.canaryWorker)) log(`the canary Worker ${i.canaryWorker} was still there: deleted`);
+      if (i.canaryWorker !== canaryName(i.run, i.attempt)) throw new Error(`it is not this run's and attempt's canary (${canaryName(i.run, i.attempt)}); not deleted`);
+      if (await deleteCanaryWorker(cf, acct, zoneId || null, i.canaryWorker)) log(`the canary Worker ${i.canaryWorker} was still there: deleted by its name`);
     } catch (e) {
       problems.push(`the canary Worker ${i.canaryWorker}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
-  // Item 1d: every non-production deployment on the canary branch, deleted.
-  try {
-    for (const dep of await cf.list<{ id: string; environment?: string; deployment_trigger?: { metadata?: { branch?: string } } }>(`/accounts/${acct}/pages/projects/${PROJECT}/deployments`, 25))
-      if (dep.environment !== "production" && dep.deployment_trigger?.metadata?.branch === CANARY_BRANCH) {
-        await deletePagesDeployment(cf, acct, PROJECT, dep.id);
-        log(`a canary preview ${dep.id} was still there: deleted`);
-      }
-  } catch (e) {
-    if (!(e instanceof CfError && e.status === 404)) throw e;
-  }
-  // Item 8: each object the run made, named when still there; removed when it wasn't meant to last.
-  for (const c of parseCreated(i.created).filter((x) => !(x.kind === "worker script" && x.id === i.canaryWorker))) {
+  // Item 8, review round 2 item 4: each object the run made, named when still there; removed by its
+  // exact id when it wasn't meant to last.
+  const created = parseCreated(i.created);
+  for (const c of created.filter((x) => !(x.kind === "worker script" && x.id === i.canaryWorker))) {
     if (!(await present(cf, acct, zoneId, c))) continue;
     if (c.lasting) {
       if (!i.deployPassed) log(`left by this failed run, as the setup or the deploy means it to last: ${c.kind} ${c.name}`);
@@ -542,11 +676,16 @@ export async function cleanup(cf: Cf, i: CleanupInput, log: Log, o: { fetch?: Fe
     }
     try {
       await remove(cf, acct, zoneId, c);
-      log(`left by this run and not meant to last: ${c.kind} ${c.name}, removed`);
+      log(`left by this run and not meant to last: ${c.kind} ${c.name}, removed by its id`);
     } catch (e) {
       problems.push(`${c.kind} ${c.name} was left by this run and could not be removed: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
+  // Review round 2, item 4: a canary-branch deployment this run did not record is residue: named by id,
+  // never deleted by its branch.
+  for (const id of await canaryResidue(cf, acct, created.filter((c) => c.kind === "pages deployment").map((c) => c.id)))
+    problems.push(`residue, left alone: pages deployment ${id} on the canary branch, not recorded by this run (remove it by hand once its run is known)`);
+  for (const c of parseChanged(i.changed ?? "")) log(`changed by this run (restored by the deploy job when it failed; the comparison below shows it): ${c.kind} ${c.name} (${c.id})`);
   if (!i.inventory) {
     log("no inventory from the deploy job (it stopped before writing anything): nothing to compare");
     return problems;
@@ -559,8 +698,7 @@ export async function cleanup(cf: Cf, i: CleanupInput, log: Log, o: { fetch?: Fe
   } catch (e) {
     if (!(e instanceof CfError && e.status === 404)) throw e;
   }
-  const created = parseCreated(i.created);
-  const plan = { host: i.host, pages, owner: i.owner, deployments: [...new Set([...i.deployments, ...created.filter((c) => c.kind === "pages deployment" && c.lasting).map((c) => c.id)])] };
+  const plan = { host: i.host, pages, owner: i.owner, deployments: [...new Set([...i.deployments, ...lastingDeployments(created), ...(i.closed ? [i.closed] : [])])], closed: !!i.closed };
   const diff = [...differences(before, after, plan), ...standingProblems(after, plan)];
   for (const p of diff) log(`FAIL inventory: ${p}`);
   problems.push(...diff.map((p) => `the account differs beyond this run's plan: ${p}`));
@@ -573,18 +711,29 @@ export async function cleanup(cf: Cf, i: CleanupInput, log: Log, o: { fetch?: Fe
   // request (the pages.dev application covers them all).
   if (o.fetch) {
     const team = await cf.get<{ auth_domain?: string }>(`/accounts/${acct}/access/organizations`).then((x) => `https://${String(x?.auth_domain ?? "")}`);
-    const { audsOf } = await import("./setup");
     const auds = await audsOf(cf, acct);
     const hosts = [...new Set(deploymentHostsOf(after).flatMap((x) => x.hosts))].filter((h) => h !== pages && h.endsWith(`.${pages}`));
     const bad = await probeAll(o.fetch, probesFor(i.host, pages, hosts), team, auds, log, { retries: o.retries ?? 3, wait: o.wait ?? ((ms) => new Promise((r) => setTimeout(r, ms))) });
     problems.push(...bad.map((b) => `a Pages deployment's host is not behind Access: ${b}`));
   }
   // The read-back again (fix 4: the CNAME's target and proxied flag among it), the Worker required once
-  // the run uploaded the real one.
-  const again = await protectionProblems(cf, acct, { host: i.host, pages, owner: i.owner, zone: zoneId, workerMayBeAbsent: !i.realDeployed });
+  // the run uploaded the real one (and its route, unless the run closed).
+  const again = await protectionProblems(cf, acct, { host: i.host, pages, owner: i.owner, zone: zoneId, workerMayBeAbsent: !i.realDeployed || !!i.closed });
   for (const p of again) log(`FAIL read back: ${p}`);
   problems.push(...again);
   return problems;
+}
+
+export function parseChanged(text: string): { kind: string; id: string; name: string }[] {
+  if (!text) return [];
+  let v: unknown;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    throw new Error("the deploy job's list of what it changed is not JSON");
+  }
+  if (!Array.isArray(v) || !v.every((c) => c && typeof c.kind === "string" && typeof c.id === "string" && typeof c.name === "string")) throw new Error("the deploy job's list of what it changed is not a list of objects");
+  return v as { kind: string; id: string; name: string }[];
 }
 
 // --- the command line ---------------------------------------------------------------------------
@@ -616,7 +765,7 @@ export async function cli(args: string[]): Promise<number> {
         wranglerToml: readFileSync(WRANGLER_TOML, "utf8"),
         ...(piKey ? { piBox: { key: piKey, out: need("SURFACE_PI_BOX_OUT") } } : {}),
       },
-      { output: ghOutput, log, fetch: fetchFn, now: () => Date.now(), wait },
+      { output: ghOutput, log, fetch: fetchFn, now: () => Date.now(), wait, recordFile: env("SURFACE_RECORD_FILE") || undefined },
     );
     console.log("deploy: done");
     return 0;
@@ -635,6 +784,8 @@ export async function cli(args: string[]): Promise<number> {
         realDeployed: !!env("SURFACE_DEPLOYMENT_REAL"),
         canaryWorker: env("SURFACE_CANARY_WORKER"),
         created: env("SURFACE_CREATED"),
+        changed: env("SURFACE_CHANGED"),
+        closed: env("SURFACE_CLOSED"),
         deployPassed: env("DEPLOY_RESULT") === "success",
       },
       log,
@@ -647,7 +798,7 @@ export async function cli(args: string[]): Promise<number> {
     console.log("cleanup: the run's tokens are revoked and the account holds only what the run was meant to make");
     return 0;
   }
-  console.error("usage: bun --no-install --config=surface/deploy/pinned.bunfig.toml surface/deploy/deploy.ts deploy | cleanup");
+  console.error("usage: bun --no-install --no-macros --config=surface/deploy/pinned.bunfig.toml surface/deploy/deploy.ts deploy | cleanup");
   return 2;
 }
 

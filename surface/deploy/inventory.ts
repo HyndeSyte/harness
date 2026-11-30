@@ -12,11 +12,12 @@ import { CfError, type Cf } from "./cloudflare";
 
 export type Inventory = Record<string, string>;
 
-// The live self-test's record (review round 1 of pull request 97, item 9): a variable of the Pages
-// project's production environment, "<version> <time> run <id>", written once every live check passed
-// on this account. The inventory keeps its version only.
+// The live self-test's record (review round 1 of pull request 97, item 9; review round 2, item 6): a
+// variable of the Pages project's production environment, "<version> <account> <deploy code sha256>
+// <time> run <id>", written once every live check passed on this account for that deploy code. The
+// inventory keeps its version only.
 export const SELFTEST_VAR = "SURFACE_LIVE_SELFTEST";
-export const SELFTEST_VERSION = "v1";
+export const SELFTEST_VERSION = "v2";
 
 const sorted = (xs: string[]) => xs.slice().sort();
 
@@ -85,6 +86,9 @@ export interface Plan {
   pages: string;
   owner: string;
   deployments: string[];
+  // The run closed traffic (review round 2 of pull request 97, items 2 and 5): the Worker's route may
+  // then be gone.
+  closed?: boolean;
 }
 
 const parsed = (v: string | undefined): Record<string, unknown> | null => {
@@ -123,7 +127,7 @@ export function differences(before: Inventory, after: Inventory, plan: Plan): st
   };
   const allowed = (k: string, b: string | undefined, a: string | undefined): boolean => {
     if (k === `worker ${WORKER}`) return a === "workers_dev=false previews=false";
-    if (route.includes(k)) return b === undefined && a === WORKER;
+    if (route.includes(k)) return (b === undefined && a === WORKER) || (!!plan.closed && a === undefined && (b === undefined || b === WORKER));
     if (deployment.has(k)) return b === undefined && a !== undefined;
     if (k === `secret ${WORKER} OWNER_EMAIL`) return b === undefined && a === "secret_text";
     if (k === `pages ${PROJECT}`) {

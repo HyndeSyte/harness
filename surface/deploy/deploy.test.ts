@@ -12,12 +12,13 @@ import { join } from "node:path";
 import { blake3Hex } from "./blake3";
 import { makeBoxKey, open, seal } from "./box";
 import { cloudflare, CfError, type Fetch } from "./cloudflare";
-import { bundleWorker, cleanup, deploy, deploymentHosts, type DeployDeps, type DeployInput } from "./deploy";
+import { bundleWorker, cleanup, deploy, deployCodeHash, deploymentHosts, type DeployDeps, type DeployInput } from "./deploy";
 import { ACCOUNT, currentVersion, FAKE_TEAM, fakeCloudflare, fakeEdge, OWNER, ROLLBACK_ACROSS_MIGRATION, scriptOf, SETUP_TOKEN, ZONE, type EdgeOptions } from "./fake-cloudflare";
 import { differences, inventory, standingProblems } from "./inventory";
 import { BOX_KEY, backupExcludes, backupProblem, envText, existingKeys, finish, init, newBox, openPayload, PENDING, prove, publisher, PUBLISHER_ENV, readEnv, tokenSmoke, uncovered } from "./pi";
 import {
   APP_NAME,
+  ATTACH_APP,
   attachRun,
   consumerName,
   digestOf,
@@ -95,7 +96,7 @@ const made = async (f = fakeCloudflare({ org: true })) => {
   const r = await setup(c.cf, HOST, undefined, OWNER, quiet().log, { wait: noWait });
   return { ...c, r };
 };
-const want = (r: { pages: string; zoneId: string; auds: Record<"app" | "pages" | "publish", string> }, workerMayBeAbsent = true) => ({
+const want = (r: { pages: string; zoneId: string; auds: Record<"app" | "pages" | "publish" | "attach", string> }, workerMayBeAbsent = true) => ({
   host: HOST,
   pages: r.pages,
   owner: OWNER,
@@ -135,7 +136,9 @@ describe("fix 3: the setup, in Cloudflare's documented order", () => {
     expect(dest(APP_NAME)).toEqual([HOST]);
     expect(dest(PAGES_APP)).toEqual([PAGES, `*.${PAGES}`]);
     expect(dest(PUBLISH_APP)).toEqual([`${HOST}/snapshot`, `${HOST}/snapshot/digest`]);
+    expect(dest(ATTACH_APP)).toEqual([`${HOST}/snapshot/attach`]);
     expect(r.aud).toBe(String(f.state.apps.find((a) => a.name === PUBLISH_APP)!.aud));
+    expect(r.auds.attach).toBe(String(f.state.apps.find((a) => a.name === ATTACH_APP)!.aud));
     for (const a of f.state.apps) {
       expect(a.type).toBe("self_hosted");
       expect(a.session_duration).toBe("720h");
@@ -146,15 +149,15 @@ describe("fix 3: the setup, in Cloudflare's documented order", () => {
     expect(f.state.policies.map((p) => [p.name, p.decision, p.include])).toEqual([[OWNER_POLICY, "allow", [{ email: { email: OWNER } }]]]);
     expect(f.state.dns).toMatchObject([{ type: "CNAME", name: HOST, content: PAGES, proxied: true }]);
     expect(f.state.projects[0].source).toBeUndefined();
-    // The order: the pages.dev application, the custom domain, its CNAME, then the hostname's two.
+    // The order: the pages.dev application, the custom domain, its CNAME, then the hostname's three.
     const apps = f.writes.map((w, i) => [w, i] as const).filter(([w]) => w === `POST /accounts/${ACCOUNT}/access/apps`).map(([, i]) => i);
     const domain = f.writes.indexOf(`POST /accounts/${ACCOUNT}/pages/projects/surface/domains`);
     const dns = f.writes.indexOf(`POST /zones/${ZONE}/dns_records`);
-    expect(apps.length).toBe(3);
+    expect(apps.length).toBe(4);
     expect(apps[0]).toBeLessThan(domain);
     expect(domain).toBeLessThan(dns);
     expect(dns).toBeLessThan(apps[1]);
-    expect(f.state.apps.map((a) => a.name)).toEqual([PAGES_APP, APP_NAME, PUBLISH_APP]);
+    expect(f.state.apps.map((a) => a.name)).toEqual([PAGES_APP, APP_NAME, PUBLISH_APP, ATTACH_APP]);
     expect(q.lines.join("\n")).not.toContain(OWNER);
     expect(cf.calls.some((c) => c.includes(" /user"))).toBe(false);
     const before = f.writes.length;
@@ -173,7 +176,7 @@ describe("fix 3: the setup, in Cloudflare's documented order", () => {
     const waits: number[] = [];
     await setup(cloudflare(SETUP_TOKEN, g.fetch), HOST, undefined, OWNER, quiet().log, { wait: async (ms) => void waits.push(ms), polls: 5 });
     expect(waits.length).toBeGreaterThan(0);
-    expect(g.state.apps.map((a) => a.name)).toEqual([PAGES_APP, APP_NAME, PUBLISH_APP]);
+    expect(g.state.apps.map((a) => a.name)).toEqual([PAGES_APP, APP_NAME, PUBLISH_APP, ATTACH_APP]);
   });
 
   test("the domain is never added under Access, nor while the project serves a deployment", async () => {
@@ -186,7 +189,7 @@ describe("fix 3: the setup, in Cloudflare's documented order", () => {
     await setup(b.cf, HOST, undefined, OWNER, quiet().log, { wait: noWait });
     b.f.state.domains.length = 0;
     b.f.state.apps = b.f.state.apps.filter((x) => x.name === PAGES_APP);
-    b.f.state.deployments.push({ id: "d1", url: `https://d1.${PAGES}`, aliases: [], environment: "production" });
+    b.f.state.deployments.push({ id: "d1", project: "surface", url: `https://d1.${PAGES}`, aliases: [], environment: "production" });
     await expect(setup(b.cf, HOST, undefined, OWNER, quiet().log, { wait: noWait })).rejects.toThrow(/holds 1 deployment/);
     expect(b.f.state.domains).toEqual([]);
   });
@@ -501,9 +504,10 @@ describe("fix 1: the uploads, through the API, from the checked artifacts", () =
     expect(a.worker).not.toMatch(/OWNER|PUBLISHER|threads|snapshot\b/i);
     expect(exportedClasses(a.worker)).toEqual([]);
     // Item 7: each run's canary has a name of its own, never the live script's.
-    expect(canaryName("41")).toBe("surface-canary-41");
-    expect(canaryName("41")).not.toBe(WORKER);
-    expect(() => canaryName("x")).toThrow(/not a number/);
+    expect(canaryName("41", "1")).toBe("surface-canary-41-1");
+    expect(canaryName("41", "2")).not.toBe(canaryName("41", "1"));
+    expect(canaryName("41", "1")).not.toBe(WORKER);
+    expect(() => canaryName("x", "1")).toThrow(/must be numbers/);
   });
   test("held round 3, item 3: Cloudflare's Durable Object rules, modelled; no upload ever drops or renames the store's class", async () => {
     const { f, cf } = await made();
@@ -639,6 +643,8 @@ const cleanupOf = (cf: ReturnType<typeof cloudflare>, o: Record<string, string>,
       realDeployed: !!o.deployment_real,
       canaryWorker: o.canary_worker ?? "",
       created: o.created ?? "",
+      changed: o.changed ?? "",
+      closed: o.closed ?? "",
       deployPassed: x.passed ?? true,
     },
     x.log ?? quiet().log,
@@ -651,7 +657,7 @@ const section = (lines: string[], from: RegExp, to: RegExp) => {
   const b = lines.findIndex((l, i) => i > a && to.test(l));
   return lines.slice(a, b < 0 ? undefined : b);
 };
-const CANARY = canaryName("41");
+const CANARY = canaryName("41", "1");
 const writesBy = (f: ReturnType<typeof fakeCloudflare>, re: RegExp) => f.log.filter((c) => c.method !== "GET" && re.test(c.path));
 
 describe("the trusted deploy, whole (review round 1 of pull request 97)", () => {
@@ -700,11 +706,12 @@ describe("the trusted deploy, whole (review round 1 of pull request 97)", () => 
       `https://${HOST}/snapshot`,
       `https://${HOST}/snapshot?x`,
       `https://${HOST}/snapshot/digest`,
+      `https://${HOST}/snapshot/attach`,
       `https://${PAGES}/`,
       expect.stringMatching(new RegExp(`^https://preflight-[0-9a-f]{8}\\.${PAGES.replace(/\./g, "\\.")}/$`)),
       `https://canary.${PAGES}/`,
     ]);
-    expect(pre.filter((l) => /^ok   workers\.dev (surface-snapshot|surface-canary-41): no such script/.test(l)).length).toBe(2);
+    expect(pre.filter((l) => /^ok   workers\.dev (surface-snapshot|surface-canary-41-1): no such script/.test(l)).length).toBe(2);
     // Item 1d: the canary's own hash host and alias probed; its workers.dev by the API, then 1042 twice.
     const can = section(lines, /^the canary: a Pages preview/, /^the canary passed/);
     expect(probed(can)).toContain(`https://canary.${PAGES}/`);
@@ -726,7 +733,7 @@ describe("the trusted deploy, whole (review round 1 of pull request 97)", () => 
     const ns = first.f.state.namespaces.find((n) => n.script === WORKER)!.id;
     const again = await deployed({ f: first.f, input: { run: "44" } });
     expect(again.err).toBeNull();
-    expect(again.lines.some((l) => /^the live self-test: passed on this account before/.test(l))).toBe(true);
+    expect(again.lines.some((l) => /^the live self-test: passed on this account for this deploy code before/.test(l))).toBe(true);
     expect(again.lines.some((l) => /^ok   self-test /.test(l))).toBe(false);
     expect(first.f.state.scripts.get(WORKER)!.metadata.migrations).toBeUndefined();
     expect([...first.f.state.scripts.get(WORKER)!.classes]).toEqual(["SnapshotStore"]);
@@ -796,12 +803,12 @@ describe("the trusted deploy, whole (review round 1 of pull request 97)", () => 
     const problems = await protectionProblems(cloudflare(SETUP_TOKEN, f.fetch), ACCOUNT, want(r));
     expect(problems).toContain(`Access doesn't cover *.${PAGES}`);
     const { uncoveredBy, requiredCoverage } = await import("./setup");
-    expect(requiredCoverage(HOST, PAGES)).toEqual([HOST, PAGES, `*.${PAGES}`, `${HOST}/snapshot`, `${HOST}/snapshot/digest`, `${HOST}/snapshot*`]);
+    expect(requiredCoverage(HOST, PAGES)).toEqual([HOST, PAGES, `*.${PAGES}`, `${HOST}/snapshot`, `${HOST}/snapshot/digest`, `${HOST}/snapshot/attach`, `${HOST}/snapshot*`]);
     expect(uncoveredBy([HOST, PAGES, `*.${PAGES}`], HOST, PAGES)).toEqual([]);
     expect(uncoveredBy([`${HOST}/snapshot`, PAGES, `*.${PAGES}`], HOST, PAGES)).toEqual([HOST, `${HOST}/snapshot*`]);
   });
 
-  test("item 1c: a failing probe after the upload rolls Pages and the Worker back to the kept ids, deletes the new deployment, and fails by name", async () => {
+  test("item 1c: a failing probe after the upload rolls Pages and the Worker back to the kept ids, deletes the new deployment only after, and fails by name", async () => {
     const first = await deployed();
     expect(first.err).toBeNull();
     const f = first.f;
@@ -810,43 +817,114 @@ describe("the trusted deploy, whole (review round 1 of pull request 97)", () => 
     // The new production deployment's own host left open, once it exists.
     const open = (h: string) => f.state.deployments.some((d) => d.environment === "production" && d.id !== keptPages && new URL(String(d.url)).host === h);
     const again = await deployed({ f, edge: { open }, input: { run: "45" }, deps: { bundle: async () => BUNDLE + "// a newer build\n" } });
-    expect(String(again.err?.message)).toMatch(/^the real deployment failed and was rolled back \(Pages rolled back to [0-9a-f-]+; the failed deployment [0-9a-f-]+ deleted; the Worker rolled back to version [0-9a-f-]+\); the exposed URLs are closed again: anonymous https:\/\/[0-9a-f]{8}\.surface-x1\.pages\.dev\/: 200/);
+    expect(String(again.err?.message)).toMatch(
+      /^the real deployment failed and was rolled back \(Pages rolled back to [0-9a-f-]+; the Worker rolled back to version [0-9a-f-]+; the failed deployment [0-9a-f-]+: force-deleted, after production moved off it\); the custom host, the pages\.dev hosts and workers\.dev probe closed: anonymous https:\/\/[0-9a-f]{8}\.surface-x1\.pages\.dev\/: 200/,
+    );
     // The previous ids are live again; the failed deployment is gone; the Worker serves the kept bytes.
     expect(f.state.projects[0].canonical).toBe(keptPages);
     expect(currentVersion(f.state.scripts.get(WORKER)!)).toBe(keptVersion);
     expect(f.state.scripts.get(WORKER)!.module).toBe(BUNDLE);
     expect(f.state.deployments.some((d) => d.id === again.outputs.deployment_real)).toBe(false);
+    // Pages deletes only after the rollback moved production off the deployment.
+    const rb = f.log.findIndex((c) => c.method === "POST" && c.path.endsWith(`/deployments/${keptPages}/rollback`));
+    const del = f.log.findIndex((c) => c.method === "DELETE" && c.path.endsWith(`/deployments/${again.outputs.deployment_real}`));
+    expect(rb).toBeGreaterThan(-1);
+    expect(del).toBeGreaterThan(rb);
     expect(f.state.tokens).toEqual([]);
     expect(again.outputs.kept_pages).toBe(keptPages);
     expect(again.outputs.kept_worker).toBe(keptVersion);
+    expect(again.outputs.closed).toBeUndefined();
     // The cleanup names nothing beyond the plan.
     expect(await cleanupOf(again.cf, again.outputs, "45", { f, passed: false })).toEqual([]);
   });
 
-  test("item 1c: a first deploy that fails after its upload leaves the closed page live and no route to the Worker", async () => {
+  test("item 1c, review round 2 item 2: a first deploy that fails after its upload has nothing to go back to: the committed closed page is production and the route is removed", async () => {
     const f = fakeCloudflare({ org: true });
-    const open = (h: string) => f.state.deployments.some((d) => d.environment === "production" && new URL(String(d.url)).host === h && String(f.state.assets.get((d.manifest as Record<string, string>)["/index.html"])?.value ?? "") !== Buffer.from(CLOSED_PAGE).toString("base64"));
+    const open = (h: string) => f.state.deployments.some((d) => d.project === "surface" && d.environment === "production" && new URL(String(d.url)).host === h && String(f.state.assets.get((d.manifest as Record<string, string>)["/index.html"])?.value ?? "") !== Buffer.from(CLOSED_PAGE).toString("base64"));
     const r = await deployed({ f, edge: { open } });
-    expect(String(r.err?.message)).toMatch(/Pages had no earlier deployment: production now serves the closed page.*the Worker had no earlier version: its new route removed/);
+    expect(String(r.err?.message)).toMatch(/^the real deployment failed and was CLOSED by the closing fallback \(the rollback: Pages had no earlier production deployment to go back to; closed: production serves the committed closed page \([0-9a-f-]+\); the Worker's route removed \(1\); the Durable Object untouched; the failed deployment [0-9a-f-]+: force-deleted, after production moved to the closed page\); the custom host, the pages\.dev hosts and workers\.dev probe closed/);
     const live = f.state.deployments.find((d) => d.id === f.state.projects[0].canonical)!;
-    expect(Buffer.from(f.state.assets.get((live.manifest as Record<string, string>)["/index.html"])!.value, "base64").toString()).toContain("Not available.");
+    expect(Buffer.from(f.state.assets.get((live.manifest as Record<string, string>)["/index.html"])!.value, "base64").toString()).toBe(readFileSync(join(import.meta.dir, "closed", "index.html"), "utf8"));
+    expect(live.headers).toBe(HEADERS);
+    expect(r.outputs.closed).toBe(String(live.id));
     expect(f.state.routes).toEqual([]);
+    expect(f.state.deployments.map((d) => d.id)).toEqual([live.id]);
     // The closed page is recorded as the run's, so the cleanup's plan holds it.
     expect(JSON.parse(r.outputs.created).some((c: { name: string }) => /the closed page/.test(c.name))).toBe(true);
-    expect((await cleanupOf(r.cf, r.outputs, "41", { f, passed: false })).filter((p) => p.startsWith("the account differs"))).toEqual([]);
+    expect(await cleanupOf(r.cf, r.outputs, "41", { f, passed: false })).toEqual([]);
   });
 
-  test("an upload that fails is rolled back too, still revokes the token and deletes the canary; the cleanup names the half-made deploy", async () => {
+  test("review round 2, item 2: a failed rollback ends closed, the Worker's data untouched; so does a Worker rollback Cloudflare refuses", async () => {
+    for (const refused of [/\/deployments\/[0-9a-f-]+\/rollback$/, new RegExp(`/workers/scripts/${WORKER}/deployments$`)]) {
+      const first = await deployed();
+      const f = first.f;
+      // The Worker's store holds data before the second deploy.
+      const ns = f.state.namespaces.find((n) => n.script === WORKER)!.id;
+      const keptPages = first.outputs.deployment_real;
+      const open = (h: string) => f.state.deployments.some((d) => d.environment === "production" && d.id !== keptPages && !String(d.headers ?? "").includes("closed") && new URL(String(d.url)).host === h && String(f.state.assets.get((d.manifest as Record<string, string>)["/index.html"])?.value ?? "") !== Buffer.from(CLOSED_PAGE).toString("base64"));
+      f.state.refuse = (m, p) => (m === "POST" && refused.test(p) ? 500 : null);
+      const again = await deployed({ f, edge: { open }, input: { run: "45" } });
+      f.state.refuse = null;
+      expect(String(again.err?.message)).toMatch(/^the real deployment failed and was CLOSED by the closing fallback \(the rollback: Cloudflare POST \S+: 500.*; closed: production serves the committed closed page/);
+      expect(String(again.err?.message)).toMatch(/the custom host, the pages\.dev hosts and workers\.dev probe closed/);
+      const live = f.state.deployments.find((d) => d.id === f.state.projects[0].canonical)!;
+      expect(Buffer.from(f.state.assets.get((live.manifest as Record<string, string>)["/index.html"])!.value, "base64").toString()).toContain("Not available.");
+      expect(f.state.routes).toEqual([]);
+      // The failed deployment is gone (production moved to the closed page first); the store untouched.
+      expect(f.state.deployments.some((d) => d.id === again.outputs.deployment_real)).toBe(false);
+      expect(f.state.namespaces.find((n) => n.script === WORKER)!.id).toBe(ns);
+      expect(f.state.destroyed.filter((x) => x.startsWith(WORKER))).toEqual([]);
+      expect(await cleanupOf(again.cf, again.outputs, "45", { f, passed: false })).toEqual([]);
+    }
+  });
+
+  test("review round 2, item 2: a failed forced delete ends closed; a deployment that can't be deleted even then is residue, named by id", async () => {
+    // The narrow token's delete fails: the rollback can't be shown done, so the run closes, and the
+    // owner's token deletes the failed deployment once production is on the closed page.
+    const first = await deployed();
+    const f = first.f;
+    const keptPages = first.outputs.deployment_real;
+    const open = (h: string) => f.state.deployments.some((d) => d.environment === "production" && d.id !== keptPages && new URL(String(d.url)).host === h && String(f.state.assets.get((d.manifest as Record<string, string>)["/index.html"])?.value ?? "") !== Buffer.from(CLOSED_PAGE).toString("base64"));
+    const production = (p: string) => f.state.deployments.some((d) => d.environment === "production" && p.includes(String(d.id)));
+    f.state.refuse = (m, p, by) => (m === "DELETE" && /\/pages\/projects\/surface\/deployments\//.test(p) && production(p) && by.startsWith("surface deploy run 45") ? 500 : null);
+    const again = await deployed({ f, edge: { open }, input: { run: "45" } });
+    expect(String(again.err?.message)).toMatch(/CLOSED by the closing fallback \(the rollback: Cloudflare DELETE \S+: 500.*the failed deployment [0-9a-f-]+: force-deleted, after production moved to the closed page/);
+    expect(f.state.routes).toEqual([]);
+    expect(f.state.deployments.some((d) => d.id === again.outputs.deployment_real)).toBe(false);
+    // Every delete fails: closed all the same, the failed deployment named as residue (Access still
+    // covers its hosts).
+    const g = (await deployed()).f;
+    const kept = g.state.projects[0].canonical;
+    const open2 = (h: string) => g.state.deployments.some((d) => d.environment === "production" && d.id !== kept && new URL(String(d.url)).host === h && String(g.state.assets.get((d.manifest as Record<string, string>)["/index.html"])?.value ?? "") !== Buffer.from(CLOSED_PAGE).toString("base64"));
+    g.state.refuse = (m, p) => (m === "DELETE" && /\/pages\/projects\/surface\/deployments\//.test(p) && g.state.deployments.some((d) => d.environment === "production" && p.includes(String(d.id))) ? 500 : null);
+    const third = await deployed({ f: g, edge: { open: open2 }, input: { run: "46" } });
+    g.state.refuse = null;
+    expect(String(third.err?.message)).toMatch(/CLOSED by the closing fallback .*could not be deleted .*residue, Access still covers its hosts\); residue, left alone: pages deployment [0-9a-f-]+/);
+    const live = g.state.deployments.find((d) => d.id === g.state.projects[0].canonical)!;
+    expect(Buffer.from(g.state.assets.get((live.manifest as Record<string, string>)["/index.html"])!.value, "base64").toString()).toContain("Not available.");
+    expect(g.state.deployments.some((d) => d.id === third.outputs.deployment_real)).toBe(true);
+  });
+
+  test("review round 2, item 2: the closing itself failing is incomplete containment, by name", async () => {
+    const f = fakeCloudflare({ org: true });
+    const open = (h: string) => f.state.deployments.some((d) => d.project === "surface" && d.environment === "production" && new URL(String(d.url)).host === h);
+    let n = 0;
+    // The second production upload (the closed page) fails.
+    f.state.refuse = (m, p) => (m === "POST" && p.endsWith("/pages/projects/surface/deployments") && ++n === 3 ? 500 : null);
+    const r = await deployed({ f, edge: { open } });
+    expect(String(r.err?.message)).toMatch(/^INCOMPLETE CONTAINMENT: the closing fallback failed \(Cloudflare POST \S+: 500.*\) after the rollback: Pages had no earlier production deployment/);
+  });
+
+  test("an upload that fails on a first deploy ends closed, still revokes the token and deletes the canary; the cleanup names the half-made deploy", async () => {
     const f = fakeCloudflare({ org: true });
     const failing: Fetch = async (url, i) => (new URL(url).pathname.endsWith(`/workers/scripts/${WORKER}`) && String(i.method) === "PUT" ? new Response(JSON.stringify({ success: false, errors: [{ code: 10021 }] }), { status: 400 }) : f.fetch(url, i));
     const { err, outputs } = await deployed({ f, input: { run: "43" }, deps: { apiFetch: failing, narrow: (t) => cloudflare(t, failing) } });
-    expect(String(err?.message)).toMatch(/rolled back.*the upload stopped: .*10021/);
+    expect(String(err?.message)).toMatch(/CLOSED by the closing fallback.*the upload stopped: .*10021/);
     expect(f.state.tokens).toEqual([]);
-    expect(f.state.scripts.has(canaryName("43"))).toBe(false);
+    expect(f.state.scripts.has(canaryName("43", "1"))).toBe(false);
     const q = quiet();
     const p = await cleanupOf(cloudflare(SETUP_TOKEN, f.fetch), outputs, "43", { f, passed: false, log: q.log });
-    expect(p.filter((x) => x.startsWith("the account differs"))).toEqual([]);
-    expect(p.join("\n")).toMatch(/the Worker's workers\.dev setting could not be read.*10007/);
+    expect(p).toEqual([]);
     // Item 8: each lasting object the failed run made is named.
     for (const what of ["access app surface pages.dev", "pages project surface", `pages domain ${HOST}`, "access policy surface owner"]) expect([what, q.lines.some((l) => l === `left by this failed run, as the setup or the deploy means it to last: ${what}`)]).toEqual([what, true]);
   });
@@ -864,18 +942,64 @@ describe("the trusted deploy, whole (review round 1 of pull request 97)", () => 
     expect(f.state.tokens).toEqual([]);
   });
 
-  test("item 1d: the cleanup deletes any canary preview left, and fails while any deployment's host, old ones included, is served without Access", async () => {
+  test("review round 2, item 4: a canary preview the run didn't record is residue: named by id and left alone; a deployment's host served without Access fails the cleanup", async () => {
     const { f, cf, outputs } = await deployed();
-    // A canary preview a run died before deleting, and an old production deployment.
+    // A canary preview some other run left (not recorded by this one).
     const left = await pagesDeploy(cloudflare(SETUP_TOKEN, f.fetch), ACCOUNT, "surface", new Map([["index.html", new TextEncoder().encode("<p>x</p>")]]), { branch: "canary", commit: "c".repeat(40), message: "m" }, f.fetch);
-    const q = quiet();
-    expect(await cleanupOf(cf, outputs, "41", { f, log: q.log })).toEqual([]);
-    expect(f.state.deployments.some((d) => d.id === left.id)).toBe(false);
-    expect(q.lines).toContain(`a canary preview ${left.id} was still there: deleted`);
+    const p = await cleanupOf(cf, outputs, "41", { f });
+    expect(p).toContain(`residue, left alone: pages deployment ${left.id} on the canary branch, not recorded by this run (remove it by hand once its run is known)`);
+    expect(f.state.deployments.some((d) => d.id === left.id)).toBe(true);
+    expect(f.log.some((c) => c.method === "DELETE" && c.path.includes(left.id))).toBe(false);
+    await cloudflare(SETUP_TOKEN, f.fetch).del(`/accounts/${ACCOUNT}/pages/projects/surface/deployments/${left.id}?force=true`);
+    expect(await cleanupOf(cf, outputs, "41", { f })).toEqual([]);
     // The production deployment's own host served without Access fails the cleanup.
     const host = new URL(String(f.state.deployments[0].url)).host;
-    const p = await cleanupOf(cf, outputs, "41", { f, edge: { open: (h) => h === host } });
-    expect(p).toEqual([`a Pages deployment's host is not behind Access: anonymous https://${host}/: 200: served without Access`]);
+    const q = await cleanupOf(cf, outputs, "41", { f, edge: { open: (h) => h === host } });
+    expect(q).toEqual([`a Pages deployment's host is not behind Access: anonymous https://${host}/: 200: served without Access`]);
+  });
+
+  test("review round 2, item 4: an ambiguous canary creation leaves what it may have made as residue, by id; a canary script already there for this attempt is not this attempt's to delete", async () => {
+    const f = fakeCloudflare({ org: true });
+    // The creation goes through at Cloudflare, but the answer is lost.
+    const lossy: Fetch = async (url, i) => {
+      const res = await f.fetch(url, i);
+      if (String(i.method) === "POST" && new URL(url).pathname.endsWith("/pages/projects/surface/deployments") && String((i.body as FormData).get("branch")) === "canary") return new Response("", { status: 502 });
+      return res;
+    };
+    const r = await deployed({ f, deps: { apiFetch: lossy, narrow: (t) => cloudflare(t, lossy) } });
+    const left = f.state.deployments.find((d) => d.environment === "preview")!;
+    expect(String(r.err?.message)).toContain(`the canary preview's creation gave no clear answer (Cloudflare POST /accounts/${ACCOUNT}/pages/projects/surface/deployments: 502); residue, left alone: pages deployment ${left.id}`);
+    expect(f.log.some((c) => c.method === "DELETE" && c.path.includes(left.id))).toBe(false);
+    expect(await cleanupOf(r.cf, r.outputs, "41", { f, passed: false })).toContainEqual(expect.stringMatching(new RegExp(`^residue, left alone: pages deployment ${left.id}`)));
+    // A script of this attempt's canary name already there: refused, named, never deleted.
+    const g = fakeCloudflare({ org: true });
+    g.state.scripts.set(CANARY, scriptOf());
+    const s = await deployed({ f: g });
+    expect(String(s.err?.message)).toMatch(/a Worker named surface-canary-41-1 is already there before this attempt made it: residue, left alone/);
+    expect(g.state.scripts.has(CANARY)).toBe(true);
+    expect(g.log.some((c) => c.method === "DELETE" && c.path.endsWith(`/workers/scripts/${CANARY}`))).toBe(false);
+  });
+
+  test("review round 2, item 4: each created object's exact id is kept as soon as it exists, in the outputs and the run's record file, flushed after each; the canary carries its run's tag", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "surface-record-"));
+    const file = join(dir, "record.json");
+    const seen: string[] = [];
+    const f = fakeCloudflare({ org: true });
+    const tap: Fetch = async (u, i) => {
+      if (existsSync(file)) seen.push(readFileSync(file, "utf8"));
+      return f.fetch(u, i);
+    };
+    const r = await deployed({ f, cf: cloudflare(SETUP_TOKEN, tap), deps: { recordFile: file } });
+    expect(r.err).toBeNull();
+    const rec = JSON.parse(readFileSync(file, "utf8")) as { created: { kind: string; id: string }[]; changed: unknown[] };
+    expect(rec.created).toEqual(JSON.parse(r.outputs.created));
+    for (const k of ["token", "pages deployment", "worker script", "access app", "pages project"]) expect([k, rec.created.some((c) => c.kind === k)]).toEqual([k, true]);
+    // Written as the run went, not only at its end.
+    expect(new Set(seen).size).toBeGreaterThan(5);
+    // The canary script carried this run's tag; the canary preview's message names it too.
+    const put = f.log.find((c) => c.method === "PUT" && c.path.endsWith(`/workers/scripts/${CANARY}`));
+    expect(put).toBeDefined();
+    expect(f.writes.some((w) => w.endsWith(`/workers/scripts/${CANARY}`))).toBe(true);
   });
 
   test("item 2: workers.dev is decided by the API: no API state fails though the probe gives 1042; previews_enabled true fails; the probe is repeated", async () => {
@@ -902,28 +1026,28 @@ describe("the trusted deploy, whole (review round 1 of pull request 97)", () => 
     expect(r).toEqual([`workers.dev https://${WORKER}.example-sub.workers.dev/: 404: the Worker answers on workers.dev`]);
   });
 
-  test("item 2: the Worker's probe host comes from the upload's answer; an answer naming another script fails for lack of API state, and is rolled back", async () => {
+  test("item 2: the Worker's probe host comes from the upload's answer; an answer naming another script fails for lack of API state, and is contained", async () => {
     const f = fakeCloudflare({ org: true, uploadAnswerNames: { [WORKER]: "surface-elsewhere" } });
     const { err } = await deployed({ f });
-    expect(String(err?.message)).toMatch(/rolled back.*workers\.dev of surface-elsewhere: the API holds no workers\.dev setting/);
+    expect(String(err?.message)).toMatch(/CLOSED by the closing fallback.*workers\.dev of surface-elsewhere: the API holds no workers\.dev setting/);
     expect(f.state.routes).toEqual([]);
   });
 
   test("item 7: the canary is deleted only by its own pattern, with no bindings, routes or custom domains; the migrations are checked before the upload", async () => {
     const { f, cf } = await deployed();
     const set = (name: string, o: Parameters<typeof scriptOf>[0] = {}) => f.state.scripts.set(name, scriptOf(o));
-    set(canaryName("99"), { metadata: { bindings: [{ type: "plain_text", name: "X", text: "y" }] } });
-    await expect(deleteCanaryWorker(cf, ACCOUNT, ZONE, canaryName("99"))).rejects.toThrow(/has bindings; it is not a canary, not deleted/);
-    set(canaryName("98"));
-    f.state.routes.push({ id: "5".repeat(32), pattern: "x.example.com/*", script: canaryName("98") });
-    await expect(deleteCanaryWorker(cf, ACCOUNT, ZONE, canaryName("98"))).rejects.toThrow(/has a route/);
-    set(canaryName("97"));
-    f.state.workerDomains.push({ id: "6".repeat(32), hostname: "y.example.com", service: canaryName("97") });
-    await expect(deleteCanaryWorker(cf, ACCOUNT, ZONE, canaryName("97"))).rejects.toThrow(/has a custom domain/);
+    set(canaryName("99", "1"), { metadata: { bindings: [{ type: "plain_text", name: "X", text: "y" }] } });
+    await expect(deleteCanaryWorker(cf, ACCOUNT, ZONE, canaryName("99", "1"))).rejects.toThrow(/has bindings; it is not a canary, not deleted/);
+    set(canaryName("98", "1"));
+    f.state.routes.push({ id: "5".repeat(32), pattern: "x.example.com/*", script: canaryName("98", "1") });
+    await expect(deleteCanaryWorker(cf, ACCOUNT, ZONE, canaryName("98", "1"))).rejects.toThrow(/has a route/);
+    set(canaryName("97", "1"));
+    f.state.workerDomains.push({ id: "6".repeat(32), hostname: "y.example.com", service: canaryName("97", "1") });
+    await expect(deleteCanaryWorker(cf, ACCOUNT, ZONE, canaryName("97", "1"))).rejects.toThrow(/has a custom domain/);
     await expect(deleteCanaryWorker(cf, ACCOUNT, ZONE, WORKER)).rejects.toThrow(/is not a canary script's name/);
     expect(f.state.scripts.has(WORKER)).toBe(true);
-    set(canaryName("96"));
-    expect(await deleteCanaryWorker(cf, ACCOUNT, ZONE, canaryName("96"))).toBe(true);
+    set(canaryName("96", "1"));
+    expect(await deleteCanaryWorker(cf, ACCOUNT, ZONE, canaryName("96", "1"))).toBe(true);
     // A live script whose migration tag isn't in the committed sequence, or has none: refused before the upload.
     const cfg = workerConfig(WRANGLER);
     expect(migrationProblem(cfg, { exists: true, tag: "v9", version: "x", namespaces: {} })).toMatch(/v9 is not the store's initial v1/);
@@ -950,13 +1074,13 @@ describe("the trusted deploy, whole (review round 1 of pull request 97)", () => 
     const r = await deployed({ f, deps: {}, input: {}, cf: cloudflare(SETUP_TOKEN, die) });
     expect(r.err).not.toBeNull();
     const created = JSON.parse(r.outputs.created) as { kind: string; id: string; lasting: boolean }[];
-    expect(created.some((c) => c.kind === "worker script" && c.id === "surface-selftest-41" && !c.lasting)).toBe(true);
+    expect(created.some((c) => c.kind === "worker script" && c.id === "surface-selftest-41-1" && !c.lasting)).toBe(true);
     // The self-test's finally removed what it could; one left by hand stands for a run killed outright.
-    f.state.scripts.set("surface-selftest-41", scriptOf());
+    f.state.scripts.set("surface-selftest-41-1", scriptOf());
     const q = quiet();
     const p = await cleanupOf(cloudflare(SETUP_TOKEN, f.fetch), r.outputs, "41", { f, passed: false, log: q.log });
-    expect(q.lines).toContain("left by this run and not meant to last: worker script surface-selftest-41, removed");
-    expect(f.state.scripts.has("surface-selftest-41")).toBe(false);
+    expect(q.lines).toContain("left by this run and not meant to last: worker script surface-selftest-41-1, removed by its id");
+    expect(f.state.scripts.has("surface-selftest-41-1")).toBe(false);
     expect(q.lines.filter((l) => l.startsWith("left by this failed run")).length).toBeGreaterThan(3);
     expect(p.filter((x) => x.startsWith("the account differs"))).toEqual([]);
   });
@@ -966,8 +1090,8 @@ describe("the trusted deploy, whole (review round 1 of pull request 97)", () => 
     // Cloudflare takes the upload the fake refuses with 10061.
     let n = 0;
     const lax: Fetch = async (url, i) => {
-      if (String(i.method) === "PUT" && /\/workers\/scripts\/surface-selftest-\d+$/.test(new URL(url).pathname) && ++n === 1)
-        return new Response(JSON.stringify({ success: true, errors: [], result: { id: "surface-selftest-41" } }), { status: 200 });
+      if (String(i.method) === "PUT" && /\/workers\/scripts\/surface-selftest-\d+-\d+$/.test(new URL(url).pathname) && ++n === 1)
+        return new Response(JSON.stringify({ success: true, errors: [], result: { id: "surface-selftest-41-1" } }), { status: 200 });
       return f.fetch(url, i);
     };
     const r = await deployed({ f, cf: cloudflare(SETUP_TOKEN, lax) });
@@ -975,7 +1099,7 @@ describe("the trusted deploy, whole (review round 1 of pull request 97)", () => 
     expect(r.lines).toContain("FAIL self-test 10061: the upload was taken");
     expect(f.state.deployments).toEqual([]);
     expect(f.state.scripts.has(WORKER)).toBe(false);
-    expect(await selfTestRecord(cloudflare(SETUP_TOKEN, f.fetch), ACCOUNT)).toBeNull();
+    expect(await selfTestRecord(cloudflare(SETUP_TOKEN, f.fetch), ACCOUNT, deployCodeHash())).toBeNull();
     expect(f.writes.some((w) => w.endsWith("/tokens"))).toBe(false);
     // Access letting a service token through only on an Allow policy (the fake refuses that): the
     // service-auth step fails, by name.
@@ -1003,7 +1127,7 @@ describe("the trusted deploy, whole (review round 1 of pull request 97)", () => 
       "ok   self-test challenge",
       "ok   self-test delete",
     ]);
-    expect(await selfTestRecord(ok.cf, ACCOUNT)).toMatch(/^v1 \S+ run 41$/);
+    expect(await selfTestRecord(ok.cf, ACCOUNT, deployCodeHash())).toMatch(new RegExp(`^v2 ${ACCOUNT} ${deployCodeHash()} \\S+ run 41$`));
   });
 });
 
@@ -1028,7 +1152,7 @@ describe("fix 2: the inventory, and the cleanup's comparison", () => {
       ["a cron trigger", (f) => void f.state.scripts.get(WORKER)!.schedules.push({ cron: "* * * * *" }), /cron surface-snapshot \* \* \* \* \*: added/],
       ["another route", (f) => void f.state.routes.push({ id: "4".repeat(32), pattern: "x.example.com/*", script: WORKER }), /route x\.example\.com\/\*: added/],
       ["a secret", (f) => void f.state.scripts.get(WORKER)!.secrets.set("EXTRA", "v"), /secret surface-snapshot EXTRA: added/],
-      ["an unplanned deployment", (f) => void f.state.deployments.push({ id: "f0f0f0f0-0000-0000-0000-000000000000", environment: "production", url: "x", aliases: [] }), /deployment f0f0f0f0.*: added/],
+      ["an unplanned deployment", (f) => void f.state.deployments.push({ id: "f0f0f0f0-0000-0000-0000-000000000000", project: "surface", environment: "production", url: "x", aliases: [] }), /deployment f0f0f0f0.*: added/],
       ["a domain", (f) => void f.state.domains.push({ id: "3".repeat(32), name: "other.example.com" }), /pages surface domain other\.example\.com: added/],
       ["another Pages project", (f) => void f.state.projects.push({ id: "9".repeat(32), name: "other", subdomain: "other.pages.dev" }), /pages other: added/],
       ["an Access application", (f) => void f.state.apps.push({ id: "2".repeat(32), name: "x", type: "self_hosted", destinations: [{ uri: "x.example.com" }], aud: "z" }), /access app 2+: added/],

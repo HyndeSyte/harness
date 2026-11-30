@@ -268,9 +268,12 @@ export async function prove(fetchFn: Fetch, dir: string, log: (l: string) => voi
   } catch {
     throw new Error(`no answer from ${p.SURFACE_PUT_HOST}: check the Pi's network, then run prove again`);
   }
-  const body = (await res.json().catch(() => null)) as { recorded?: unknown; error?: unknown } | null;
+  const body = (await res.json().catch(() => null)) as { recorded?: unknown; challenge?: unknown; error?: unknown } | null;
   if (res.status === 200 && body?.recorded === true) {
-    log("the receipt is recorded: the attach run completes on its own");
+    // Review round 2 of pull request 97, item 3: the Worker names the challenge the receipt answers; it
+    // must be the one the attach run's log shows.
+    if (typeof body.challenge !== "string" || !/^[0-9a-f]{32}$/.test(body.challenge)) throw new Error("the Worker recorded a receipt but named no challenge id; compare nothing, and run the attach again");
+    log(`the receipt is recorded for challenge ${body.challenge}: check that the attach run's log names the same challenge id; the run completes on its own`);
     return;
   }
   if (res.status === 302 || (res.status === 403 && !body)) throw new Error(`Access refused the service token (${res.status}): is the attach run waiting for this Pi's client id?`);

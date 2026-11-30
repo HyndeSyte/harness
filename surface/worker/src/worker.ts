@@ -174,19 +174,15 @@ export class SnapshotStore {
   constructor(private state: DOState) {}
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
-    if (request.method === "POST" && (path === "/attach/record" || path === "/attach/consume")) {
-      let b: { hash?: unknown; client_id?: unknown; iat?: unknown } | null;
+    if (request.method === "POST" && ["/attach/open", "/attach/prove", "/attach/consume", "/attach/close"].includes(path)) {
+      let b: Record<string, unknown> | null;
       try {
         b = await request.json();
       } catch {
         return Response.json({ result: "failed" });
       }
-      if (!b || typeof b.hash !== "string" || !/^[0-9a-f]{64}$/.test(b.hash) || typeof b.client_id !== "string") return Response.json({ result: "failed" });
-      if (path === "/attach/record") {
-        if (typeof b.iat !== "number") return Response.json({ result: "failed" });
-        return Response.json({ result: await recordReceipt(this.state, b.hash, b.client_id, b.iat) });
-      }
-      return Response.json(await consumeReceipt(this.state, b.hash, b.client_id));
+      if (!b || typeof b !== "object" || typeof b.now !== "number" && path !== "/attach/close") return Response.json({ result: "failed" });
+      return Response.json(await attachOp(this.state, path, b));
     }
     if (request.method === "GET") {
       let held: unknown;
@@ -252,14 +248,11 @@ export interface Env {
   // The app's own origin, https://<hostname> (tenth round): the one Origin the owner's reset is taken
   // from. The deploy job passes it from SURFACE_HOSTNAME. Blank: the reset is off. A variable.
   APP_ORIGIN?: string;
-  // The attach's challenge (surface/README.md, Deploy; review round 1 of pull request 97, item 3), while
-  // an attach run waits: "v1:<sha256 of the run's nonce>:<the candidate's client id>:<expiry, ms>". Only
-  // the nonce's hash: the nonce itself stays in the attach run. A secret, set by the run's first half
-  // and deleted when it ends; blank otherwise.
-  ATTACH_CHALLENGE?: string;
-  // The client id of the attach run's own throwaway service token, the one identity that may consume a
-  // receipt. A secret, set and deleted with the challenge.
-  ATTACH_CONSUMER_ID?: string;
+  // The attach application's audience tag (surface/README.md, Deploy; review round 2 of pull request 97,
+  // item 3): the one application in front of POST /snapshot/attach, the attach's consume side. Its
+  // assertions are taken there only, and refused on every other route. A variable set at deploy time
+  // (never during an attach: the live Worker version doesn't change while one runs).
+  ATTACH_AUD?: string;
 }
 
 export interface Deps {
@@ -347,7 +340,7 @@ export type Identity = { email?: unknown; common_name?: unknown; sub?: unknown; 
 
 // Checks Access's assertion: signed by one of the team's keys (RS256), for our audience, from our
 // team, not expired. Returns its claims, or a reason it is refused.
-export async function accessClaims(request: Request, env: Env, deps: Deps): Promise<Identity | string> {
+export async function accessClaims(request: Request, env: Env, deps: Deps, audiences?: string[]): Promise<Identity | string> {
   const token = request.headers.get("cf-access-jwt-assertion");
   if (!token) return "no Access assertion";
   const parts = token.split(".");
@@ -381,9 +374,13 @@ export async function accessClaims(request: Request, env: Env, deps: Deps): Prom
     ok = false;
   }
   if (!ok) return "an Access assertion that does not verify";
-  const auds = (env.ACCESS_AUD || "").split(",").map((a) => a.trim()).filter(Boolean);
+  const auds = audiences ?? (env.ACCESS_AUD || "").split(",").map((a) => a.trim()).filter(Boolean);
   const got = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
   if (!got.some((a: unknown) => typeof a === "string" && auds.includes(a))) return "an Access assertion for another application";
+  // The attach application's assertions are for its consume side alone (review round 2 of pull
+  // request 97, item 3): refused on every other route, whatever ACCESS_AUD says.
+  const attachAud = (env.ATTACH_AUD ?? "").trim();
+  if (!audiences && attachAud && got.includes(attachAud)) return "an assertion of the attach application, taken on its consume side only";
   // The issuer must be the team's full https form.
   if (typeof claims.iss !== "string" || claims.iss.replace(/\/+$/, "").toLowerCase() !== team) return "an Access assertion from another team";
   const nowS = deps.now() / 1000;
@@ -591,114 +588,183 @@ async function reset(request: Request, env: Env, deps: Deps): Promise<Response> 
   throw new Unavailable("the store could not be reset");
 }
 
-// The attach's possession check (review round 1 of pull request 97, item 3). The attach run holds the
-// setup token, so nothing it can compute shows that the Pi acted: only Access checks the service
-// token's secret, which never leaves the Pi. So the check is a fresh, single-use receipt that only a
-// request Access let through as the candidate's service token can make:
-// - the run's first half makes a random 256-bit nonce, keeps it in the run, and sets ATTACH_CHALLENGE
-//   to the nonce's sha256, the candidate's client id and an expiry;
-// - the Pi's prove call (pi.ts prove: GET /snapshot/digest with x-surface-attach: prove and the service
-//   token) reaches here only through Access; the Worker takes only a verified assertion for exactly the
-//   publish application's audience, naming exactly the candidate's client id and no email, issued
-//   within the last few minutes, and records in the Durable Object a receipt (the nonce's hash, the
-//   client id, the assertion's iat). It answers once: a second prove for the same challenge gets
-//   nothing. Its answer holds no value: nothing it returns completes an attach;
-// - the run's second half completes only by consuming that receipt, atomically, in the Durable Object,
-//   for its own nonce (x-surface-attach: consume, with the nonce), through Access as the run's own
-//   throwaway service token (ATTACH_CONSUMER_ID). A nonce whose hash isn't the challenge's (another
-//   run's, an earlier attach's) finds nothing; a receipt consumed once is never consumed again.
+// The attach's possession check (review round 1 of pull request 97, item 3; review round 2, item 3).
+// The attach run holds the owner's setup token, so it is inside the trust boundary: nothing here guards
+// against it. What the check guards against is attaching a stale, wrong or leaked candidate: only Access
+// checks the candidate service token's secret, which never leaves the Pi. So the check is a fresh,
+// single-use receipt that only a request Access let through as the candidate can make:
+// - the run makes a random 256-bit nonce and a random challenge id, keeps the nonce in the run, and
+//   opens the challenge in the Durable Object (POST /snapshot/attach, op "open": the challenge id, the
+//   nonce's sha256, the candidate's client id, the creation time and the expiry) through Access as its
+//   own throwaway service token, on the attach application (ATTACH_AUD), the only way to reach that
+//   path. No Worker secret or variable changes, so the live Worker version stays the same throughout;
+// - the Pi's prove (pi.ts prove: GET /snapshot/digest with x-surface-attach: prove and the candidate's
+//   service token) reaches here only through the publish application; the Worker takes only a verified
+//   assertion for exactly the publish application's audience, naming exactly the candidate and no
+//   email, issued after the challenge was created and within the last few minutes, and the Durable
+//   Object records a receipt once. The answer names the current challenge id, so the Pi's operator can
+//   see it is the run's;
+// - the run completes only by consuming that receipt, atomically, for its own nonce and challenge id
+//   (op "consume"), again as its throwaway token on the attach application, and closes the challenge
+//   (op "close") whatever happened.
 export const ATTACH_HEADER = "x-surface-attach";
-export const ATTACH_NONCE_HEADER = "x-surface-attach-nonce";
+export const ATTACH_PATH = "/snapshot/attach";
 // How old an assertion may be at the attach: issued no more than this many seconds before now.
 export const ATTACH_IAT_MAX_S = 300;
+// How long a challenge may stay open, and how far its stated creation time may be from the Worker's clock.
+export const ATTACH_TTL_MS = 30 * 60_000;
+export const ATTACH_SKEW_MS = 60_000;
 
-export type Challenge = { hash: string; client: string; expires: number };
-export function challengeText(c: Challenge): string {
-  return `v1:${c.hash}:${c.client}:${c.expires}`;
-}
-export function parseChallenge(text: string | undefined): Challenge | null {
-  const m = /^v1:([0-9a-f]{64}):([0-9a-f]{32}\.access):(\d{13})$/.exec((text ?? "").trim());
-  return m ? { hash: m[1], client: m[2], expires: Number(m[3]) } : null;
-}
+export type Challenge = { id: string; hash: string; client: string; created: number; expires: number; consumer: string };
 export async function sha256Hex(text: string): Promise<string> {
   return [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
+const CLIENT_ID = /^[0-9a-f]{32}\.access$/;
 
-// The assertion checks both attach calls share: exactly the publish application's one audience (the
-// Worker's ACCESS_AUD must be that one value), a service token's client id equal to the one expected,
-// no email, and an iat within ATTACH_IAT_MAX_S of now (a minute of skew ahead). A reason, or null.
-function attachIdentityProblem(who: Identity, env: Env, expected: string, nowMs: number): string | null {
-  const auds = (env.ACCESS_AUD || "").split(",").map((a) => a.trim()).filter(Boolean);
-  if (auds.length !== 1) return "the attach needs exactly one application audience";
+// The assertion checks the attach shares: exactly the one audience given, a service token's client id
+// (and no email), issued within ATTACH_IAT_MAX_S of now (a minute of skew ahead). A reason, or null.
+function attachIdentityProblem(who: Identity, aud: string, nowMs: number): string | null {
   const got = Array.isArray(who.aud) ? who.aud : [who.aud];
-  if (got.length !== 1 || got[0] !== auds[0]) return "an assertion for another application";
+  if (!aud || got.length !== 1 || got[0] !== aud) return "an assertion for another application";
   if (typeof who.email === "string" && who.email !== "") return "an assertion with an email";
-  const client = typeof who.common_name === "string" ? who.common_name : "";
-  if (!client || !sameSecret(client, expected)) return "not the service token the attach is waiting for";
+  if (typeof who.common_name !== "string" || !CLIENT_ID.test(who.common_name)) return "not a service token";
   const nowS = nowMs / 1000;
   if (typeof who.iat !== "number" || who.iat < nowS - ATTACH_IAT_MAX_S || who.iat > nowS + SKEW_S) return "an assertion not issued in the last few minutes";
   return null;
 }
 
-async function attachCall(request: Request, env: Env, deps: Deps): Promise<Response> {
-  const mode = request.headers.get(ATTACH_HEADER);
-  const c = parseChallenge(env.ATTACH_CHALLENGE);
-  const now = deps.now();
-  if (!c || !teamOf(env) || !(env.ACCESS_AUD ?? "").trim()) return json(404, { error: "no attach is waiting" });
-  if (now >= c.expires) return json(410, { error: "the attach's challenge has expired" });
-  const who = await accessClaims(request, env, deps);
-  if (typeof who === "string") return json(403, { error: who });
-  if (mode === "prove") {
-    const why = attachIdentityProblem(who, env, c.client, now);
-    if (why) return json(403, { error: why });
-    const r = await askStore(env, new Request("https://store/attach/record", { method: "POST", body: JSON.stringify({ hash: c.hash, client_id: c.client, iat: who.iat }) }));
-    if (r?.result === "recorded") return json(200, { recorded: true });
-    if (r?.result === "already") return json(409, { error: "this challenge was answered already" });
-    throw new Unavailable("the store could not record the attach");
+async function askAttach(env: Env, req: Request): Promise<Record<string, unknown> | null> {
+  try {
+    return (await (await storeOf(env).fetch(req)).json()) as Record<string, unknown>;
+  } catch {
+    return null;
   }
-  if (mode === "consume") {
-    const consumer = (env.ATTACH_CONSUMER_ID ?? "").trim();
-    if (!consumer) return json(404, { error: "no attach is waiting" });
-    const why = attachIdentityProblem(who, env, consumer, now);
-    if (why) return json(403, { error: why });
-    const nonce = (request.headers.get(ATTACH_NONCE_HEADER) ?? "").trim();
-    if (!/^[0-9a-f]{64}$/.test(nonce) || !sameSecret(await sha256Hex(nonce), c.hash)) return json(403, { error: "not this attach's nonce" });
-    const r = await askStore(env, new Request("https://store/attach/consume", { method: "POST", body: JSON.stringify({ hash: c.hash, client_id: c.client }) }));
-    if (r?.result === "consumed") return json(200, { consumed: true, client_id: r.client_id, iat: r.iat });
-    if (r?.result === "none") return json(404, { error: "no receipt: the Pi hasn't proved yet" });
-    if (r?.result === "used") return json(409, { error: "the receipt was consumed already" });
-    if (r?.result === "mismatch") return json(409, { error: "the receipt is for another service token" });
-    throw new Unavailable("the store could not consume the attach");
-  }
-  return json(400, { error: `${ATTACH_HEADER} must be prove or consume` });
 }
 
-// The receipts, in the Durable Object, each under its challenge's hash: recorded once, consumed once,
-// under the object's lock.
-export type AttachReceipt = { client_id: string; iat: number; consumed: boolean };
-const receiptKey = (hash: string) => `attach:${hash}`;
-export async function recordReceipt(state: DOState, hash: string, client: string, iat: number): Promise<"recorded" | "already" | "failed"> {
-  return state.blockConcurrencyWhile(async () => {
-    try {
-      if ((await state.storage.get(receiptKey(hash))) !== undefined) return "already";
-      await state.storage.put(receiptKey(hash), { client_id: client, iat, consumed: false } satisfies AttachReceipt);
-      return "recorded";
-    } catch {
-      return "failed";
-    }
-  });
+// The Pi's prove: GET /snapshot/digest with x-surface-attach: prove, through the publish application.
+async function attachProve(request: Request, env: Env, deps: Deps): Promise<Response> {
+  if (request.headers.get(ATTACH_HEADER) !== "prove") return json(400, { error: `${ATTACH_HEADER} must be prove here` });
+  const aud = (env.ACCESS_AUD ?? "").split(",").map((a) => a.trim()).filter(Boolean);
+  if (!teamOf(env) || aud.length !== 1) return json(404, { error: "no attach is waiting" });
+  const now = deps.now();
+  const who = await accessClaims(request, env, deps, aud);
+  if (typeof who === "string") return json(403, { error: who });
+  const why = attachIdentityProblem(who, aud[0], now);
+  if (why) return json(403, { error: why });
+  const r = await askAttach(env, new Request("https://store/attach/prove", { method: "POST", body: JSON.stringify({ client_id: who.common_name, iat: who.iat, now }) }));
+  if (r?.result === "recorded") return json(200, { recorded: true, challenge: r.id });
+  if (r?.result === "none") return json(404, { error: "no attach is waiting" });
+  if (r?.result === "expired") return json(410, { error: "the attach's challenge has expired" });
+  if (r?.result === "early") return json(403, { error: "an assertion issued before the challenge was created" });
+  if (r?.result === "other") return json(403, { error: "not the service token the attach is waiting for" });
+  if (r?.result === "already") return json(409, { error: "this challenge was answered already" });
+  throw new Unavailable("the store could not record the attach");
 }
-export async function consumeReceipt(state: DOState, hash: string, client: string): Promise<{ result: "consumed"; client_id: string; iat: number } | { result: "none" | "used" | "mismatch" | "failed" }> {
+
+// The consume side: POST /snapshot/attach, through the attach application only, as the run's throwaway
+// service token. op "open", "consume" or "close".
+async function attachConsumeSide(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const aud = (env.ATTACH_AUD ?? "").trim();
+  if (!teamOf(env) || !aud) return json(404, { error: "no attach application is configured" });
+  const now = deps.now();
+  const who = await accessClaims(request, env, deps, [aud]);
+  if (typeof who === "string") return json(403, { error: who });
+  const why = attachIdentityProblem(who, aud, now);
+  if (why) return json(403, { error: why });
+  const consumer = String(who.common_name);
+  if (sameSecret(consumer, (env.PUBLISHER_CLIENT_ID ?? "").trim())) return json(403, { error: "the exporter's own token can't open or consume an attach" });
+  let b: Record<string, unknown> | null;
+  try {
+    b = await request.json();
+  } catch {
+    return json(400, { error: "not JSON" });
+  }
+  if (!b || typeof b !== "object" || typeof b.op !== "string" || typeof b.id !== "string" || !/^[0-9a-f]{32}$/.test(b.id)) return json(400, { error: "op and a challenge id are needed" });
+  if (b.op === "open") {
+    const { hash, client_id: client, created, expires } = b;
+    if (typeof hash !== "string" || !/^[0-9a-f]{64}$/.test(hash) || typeof client !== "string" || !CLIENT_ID.test(client)) return json(400, { error: "the challenge needs a nonce hash and the candidate's client id" });
+    if (client === consumer) return json(400, { error: "the candidate can't be the consumer" });
+    if (typeof created !== "number" || typeof expires !== "number" || Math.abs(created - now) > ATTACH_SKEW_MS || expires <= now || expires - created > ATTACH_TTL_MS)
+      return json(400, { error: "the challenge's creation time or expiry is not now and within 30 minutes" });
+    const r = await askAttach(env, new Request("https://store/attach/open", { method: "POST", body: JSON.stringify({ id: b.id, hash, client_id: client, created, expires, consumer, now }) }));
+    if (r?.result === "opened") return json(200, { opened: true, challenge: b.id });
+    if (r?.result === "busy") return json(409, { error: "another attach's challenge is open" });
+    throw new Unavailable("the store could not open the attach");
+  }
+  if (b.op === "consume") {
+    const nonce = typeof b.nonce === "string" ? b.nonce : "";
+    if (!/^[0-9a-f]{64}$/.test(nonce)) return json(400, { error: "the nonce is not one" });
+    const r = await askAttach(env, new Request("https://store/attach/consume", { method: "POST", body: JSON.stringify({ id: b.id, hash: await sha256Hex(nonce), consumer, now }) }));
+    if (r?.result === "consumed") return json(200, { consumed: true, challenge: r.id, client_id: r.client_id, iat: r.iat });
+    if (r?.result === "waiting") return json(404, { error: "no receipt: the Pi hasn't proved yet" });
+    if (r?.result === "expired") return json(410, { error: "the attach's challenge has expired" });
+    if (r?.result === "used") return json(409, { error: "the receipt was consumed already" });
+    if (r?.result === "none" || r?.result === "other") return json(403, { error: "not this attach's challenge, nonce or consumer" });
+    throw new Unavailable("the store could not consume the attach");
+  }
+  if (b.op === "close") {
+    const r = await askAttach(env, new Request("https://store/attach/close", { method: "POST", body: JSON.stringify({ id: b.id, consumer }) }));
+    if (r?.result === "closed" || r?.result === "none") return json(200, { closed: true });
+    if (r?.result === "other") return json(403, { error: "not this attach's challenge or consumer" });
+    throw new Unavailable("the store could not close the attach");
+  }
+  return json(400, { error: "op must be open, consume or close" });
+}
+
+// The current challenge and its receipt, in the Durable Object under one key, changed only under the
+// object's lock: one open challenge at a time; a receipt recorded once, consumed once.
+export type AttachState = Challenge & { receipt: { client_id: string; iat: number } | null; consumed: boolean; closed: boolean };
+const ATTACH_KEY = "attach:current";
+type Op = Record<string, unknown>;
+export async function attachOp(state: DOState, path: string, b: Op): Promise<Op> {
   return state.blockConcurrencyWhile(async () => {
     try {
-      const r = (await state.storage.get(receiptKey(hash))) as AttachReceipt | undefined;
-      if (!r || typeof r !== "object") return { result: "none" } as const;
-      if (r.consumed) return { result: "used" } as const;
-      if (r.client_id !== client) return { result: "mismatch" } as const;
-      await state.storage.put(receiptKey(hash), { ...r, consumed: true });
-      return { result: "consumed", client_id: r.client_id, iat: r.iat } as const;
+      const cur = (await state.storage.get(ATTACH_KEY)) as AttachState | undefined;
+      const now = Number(b.now);
+      const live = !!cur && !cur.closed && !cur.consumed && now < cur.expires;
+      if (path === "/attach/open") {
+        if (live) return { result: "busy" };
+        const next: AttachState = {
+          id: String(b.id),
+          hash: String(b.hash),
+          client: String(b.client_id),
+          created: Number(b.created),
+          expires: Number(b.expires),
+          consumer: String(b.consumer),
+          receipt: null,
+          consumed: false,
+          closed: false,
+        };
+        await state.storage.put(ATTACH_KEY, next);
+        return { result: "opened" };
+      }
+      if (path === "/attach/prove") {
+        if (!cur || cur.closed || cur.consumed) return { result: "none" };
+        if (now >= cur.expires) return { result: "expired" };
+        if (b.client_id !== cur.client) return { result: "other" };
+        if (typeof b.iat !== "number" || b.iat * 1000 < Math.floor(cur.created / 1000) * 1000) return { result: "early" };
+        if (cur.receipt) return { result: "already" };
+        await state.storage.put(ATTACH_KEY, { ...cur, receipt: { client_id: cur.client, iat: b.iat } });
+        return { result: "recorded", id: cur.id };
+      }
+      if (path === "/attach/consume") {
+        if (!cur || cur.id !== b.id || cur.consumer !== b.consumer || cur.hash !== b.hash) return { result: cur && cur.id === b.id ? "other" : "none" };
+        if (cur.consumed) return { result: "used" };
+        if (cur.closed) return { result: "none" };
+        if (now >= cur.expires) return { result: "expired" };
+        if (!cur.receipt) return { result: "waiting" };
+        await state.storage.put(ATTACH_KEY, { ...cur, consumed: true });
+        return { result: "consumed", id: cur.id, client_id: cur.receipt.client_id, iat: cur.receipt.iat };
+      }
+      if (path === "/attach/close") {
+        if (!cur || cur.id !== b.id) return { result: "none" };
+        if (cur.consumer !== b.consumer) return { result: "other" };
+        await state.storage.put(ATTACH_KEY, { ...cur, closed: true });
+        return { result: "closed" };
+      }
+      return { result: "failed" };
     } catch {
-      return { result: "failed" } as const;
+      return { result: "failed" };
     }
   });
 }
@@ -707,19 +773,21 @@ export function createWorker(deps: Deps) {
   return {
     async fetch(request: Request, env: Env): Promise<Response> {
       const url = new URL(request.url);
-      // Exactly /snapshot and /snapshot/digest (fix 8): every other path, an encoded one, one with a
-      // suffix or a trailing slash included, is this Worker's own 404, with nothing fetched from the
-      // origin (the Worker never forwards a request).
+      // Exactly /snapshot, /snapshot/digest and the attach's consume side /snapshot/attach (fix 8;
+      // review round 2 of pull request 97, item 3): every other path, an encoded one, one with a suffix
+      // or a trailing slash included, is this Worker's own 404, with nothing fetched from the origin (the
+      // Worker never forwards a request).
       const digest = url.pathname === DIGEST_PATH;
-      if (url.pathname !== "/snapshot" && !digest) return json(404, { error: "not found" });
-      const methods = digest ? ["GET"] : ["GET", "PUT", "DELETE"];
+      const attach = url.pathname === ATTACH_PATH;
+      if (url.pathname !== "/snapshot" && !digest && !attach) return json(404, { error: "not found" });
+      const methods = digest ? ["GET"] : attach ? ["POST"] : ["GET", "PUT", "DELETE"];
       if (!methods.includes(request.method))
         return new Response(null, { status: 405, headers: { allow: methods.join(", "), "cache-control": "no-store" } });
       // The attach comes before the settings check: on a first attach the publisher secrets are still
       // blank (it is what sets them).
-      if (digest && request.headers.has(ATTACH_HEADER)) {
+      if (attach || (digest && request.headers.has(ATTACH_HEADER))) {
         try {
-          return await attachCall(request, env, deps);
+          return attach ? await attachConsumeSide(request, env, deps) : await attachProve(request, env, deps);
         } catch (e) {
           return json(503, { error: e instanceof Unavailable ? e.message : "unavailable" });
         }

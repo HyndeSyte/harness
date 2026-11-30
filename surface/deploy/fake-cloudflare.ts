@@ -112,6 +112,8 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
     assets: new Map<string, { value: string; contentType: string }>(),
     uploadJwts: new Set<string>(),
     workersSubdomain: "example-sub" as string | null,
+    // A test's hook: a status for a call that must fail (null: the call goes on).
+    refuse: null as ((method: string, path: string, by: string) => number | null) | null,
     // Cloudflare's permission groups as the account's token API lists them, each with its scopes; one
     // name ("Access: Apps and Policies Write") at both the account and the zone, as on the live list.
     groups: (
@@ -162,115 +164,134 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
       }
     } else if (path.startsWith("/pages/assets/")) return nope(401, 10000);
     log.push({ method, path, by });
+    // A call a test makes fail (review round 2 of pull request 97: a failed rollback, a failed delete).
+    const refused = state.refuse?.(method, path, by) ?? null;
+    if (refused) return nope(refused, 10013);
     const isForm = init.body instanceof FormData;
     const body = init.body && !isForm ? JSON.parse(String(init.body)) : undefined;
     if (method !== "GET") writes.push(`${method} ${path}`);
     const m = (re: RegExp) => re.exec(path);
     if (method === "GET" && path === "/accounts") return ok([{ id: ACCOUNT, name: "example" }]);
     if (method === "GET" && path === "/zones") return ok(state.zones.filter((z) => z.name === u.searchParams.get("name")));
-    // Pages.
+    // Pages: any project by name (the surface's, and the live self-test's throwaway, review round 2 of
+    // pull request 97, item 6), each with its own deployments, production (canonical) deployment and
+    // pages.dev host.
     if (path === `${A}/pages/projects`) {
-      if (method === "GET") return ok(state.projects);
-      const p = { id: newId(), name: body.name, subdomain: "surface-x1.pages.dev", production_branch: body.production_branch };
+      if (method === "GET") return ok(state.projects.map(({ canonical: _c, ...p }) => p));
+      if (state.projects.some((p) => p.name === body.name)) return nope(409, 8000002);
+      const p = { id: newId(), name: body.name, subdomain: body.name === "surface" ? "surface-x1.pages.dev" : `${body.name}-x1.pages.dev`, production_branch: body.production_branch };
       state.projects.push(p);
       return ok(p);
     }
-    if (path === `${A}/pages/projects/surface`) {
-      const p = state.projects[0];
-      if (!p) return nope(404, 8000007);
-      if (method === "GET") {
-        const canon = state.deployments.find((d) => d.id === p.canonical);
-        const { canonical: _c, ...rest } = p;
-        return ok({ ...rest, canonical_deployment: canon ? { id: canon.id, environment: "production" } : null });
-      }
-      if (method === "PATCH") {
-        // Only the production environment's variables (the live self-test's record), merged.
-        const vars = (body?.deployment_configs?.production?.env_vars ?? {}) as Record<string, unknown>;
-        const cfgs = (p.deployment_configs ??= { production: { env_vars: {} } }) as { production: { env_vars: Record<string, unknown> } };
-        for (const [k, v] of Object.entries(vars)) if (v === null) delete cfgs.production.env_vars[k];
-        else cfgs.production.env_vars[k] = v;
-        return ok(p);
-      }
-      return nope(405);
-    }
-    if (path === `${A}/pages/projects/surface/domains`) {
-      if (method === "GET") {
-        state.domainReads++;
-        return ok(state.domains.map((d) => ({ ...d, status: state.domainReads > (opts.domainPendingReads ?? 0) ? "active" : "pending" })));
-      }
-      const covered = state.apps.some((a) => ((a.destinations as { uri: string }[]) ?? []).some((d) => d.uri.split("/")[0] === body.name));
-      if (opts.refuseDomainUnderAccess !== false && covered) return nope(400, 8000018);
-      const d = { id: newId(), name: body.name };
-      state.domains.push(d);
-      state.domainReads = 0;
-      // With the zone in the same account, Pages makes the custom domain's CNAME itself.
-      if (opts.pagesMakesCname && !state.dns.some((r) => r.name === body.name))
-        state.dns.push({ id: newId(), type: "CNAME", name: body.name, content: state.projects[0]?.subdomain ?? "surface-x1.pages.dev", proxied: true });
-      return ok(d);
-    }
-    if (path === `${A}/pages/projects/surface/upload-token` && method === "GET") {
-      const jwt = `upload.${newId()}.jwt`;
-      state.uploadJwts.add(jwt);
-      return ok({ jwt });
-    }
-    if (path === "/pages/assets/check-missing" && method === "POST") return ok((body.hashes as string[]).filter((h) => !state.assets.has(h)));
-    if (path === "/pages/assets/upload" && method === "POST") {
-      for (const a of body as { key: string; value: string; metadata: { contentType: string }; base64: boolean }[]) {
-        if (!a.base64 || !/^[0-9a-f]{32}$/.test(a.key)) return nope(400);
-        state.assets.set(a.key, { value: a.value, contentType: a.metadata.contentType });
-      }
-      return ok(null);
-    }
-    if (path === "/pages/assets/upsert-hashes" && method === "POST") return ok(null);
-    if (path === `${A}/pages/projects/surface/deployments`) {
-      if (method === "GET") return ok(state.deployments);
-      if (!isForm) return nope(400);
-      const f = init.body as FormData;
-      const manifest = JSON.parse(String(f.get("manifest"))) as Record<string, string>;
-      if (Object.values(manifest).some((h) => !state.assets.has(h))) return nope(400, 8000096);
-      const branch = String(f.get("branch") ?? "main");
-      const headers = f.get("_headers");
-      const id = uuid();
-      const sub = String(state.projects[0]?.subdomain);
-      const production = branch === String(state.projects[0]?.production_branch);
-      const d = {
-        id,
-        url: `https://${id.slice(0, 8)}.${sub}`,
-        aliases: production ? [`https://${sub}`] : [`https://${branch}.${sub}`],
-        environment: production ? "production" : "preview",
-        deployment_trigger: { metadata: { branch } },
-        manifest,
-        headers: headers instanceof Blob ? await headers.text() : null,
-      };
-      state.deployments.push(d);
-      if (production) state.projects[0].canonical = id;
-      return ok(d);
-    }
-    let dm = new RegExp(`^${A}/pages/projects/surface/deployments/([0-9a-f-]{36})(/rollback)?$`).exec(path);
-    if (dm) {
-      const at = state.deployments.findIndex((d) => d.id === dm![1]);
-      if (at < 0) return nope(404, 8000009);
-      const d = state.deployments[at];
-      if (dm[2] && method === "POST") {
-        // Only to an earlier production deployment.
-        if (d.environment !== "production") return nope(400, 8000010);
-        state.projects[0].canonical = d.id;
-        return ok(d);
-      }
-      if (!dm[2] && method === "GET") return ok(d);
-      if (!dm[2] && method === "DELETE") {
-        // The live production deployment can't be deleted; a preview needs force when it has aliases.
-        if (state.projects[0]?.canonical === d.id) return nope(400, 8000034);
-        if ((d.aliases as string[]).length && u.searchParams.get("force") !== "true") return nope(400, 8000035);
-        state.deployments.splice(at, 1);
+    if (path.startsWith("/pages/assets/")) {
+      if (path === "/pages/assets/check-missing" && method === "POST") return ok((body.hashes as string[]).filter((h) => !state.assets.has(h)));
+      if (path === "/pages/assets/upload" && method === "POST") {
+        for (const a of body as { key: string; value: string; metadata: { contentType: string }; base64: boolean }[]) {
+          if (!a.base64 || !/^[0-9a-f]{32}$/.test(a.key)) return nope(400);
+          state.assets.set(a.key, { value: a.value, contentType: a.metadata.contentType });
+        }
         return ok(null);
       }
-      return nope(405);
+      if (path === "/pages/assets/upsert-hashes" && method === "POST") return ok(null);
     }
-    dm = null;
-    // Another project (made by hand): no deployments, no domains.
-    const other = new RegExp(`^${A}/pages/projects/([a-z0-9-]+)/(deployments|domains)$`).exec(path);
-    if (other && other[1] !== "surface" && method === "GET" && state.projects.some((p) => p.name === other[1])) return ok([]);
+    const pm = new RegExp(`^${A}/pages/projects/([a-z0-9-]+)(/.*)?$`).exec(path);
+    if (pm) {
+      const pname = pm[1];
+      const prest = pm[2] ?? "";
+      const p = state.projects.find((x) => x.name === pname);
+      if (!p) return nope(404, 8000007);
+      const mine = () => state.deployments.filter((d) => d.project === pname);
+      if (prest === "") {
+        if (method === "GET") {
+          const canon = state.deployments.find((d) => d.id === p.canonical);
+          const { canonical: _c, ...rest } = p;
+          return ok({ ...rest, canonical_deployment: canon ? { id: canon.id, environment: "production" } : null });
+        }
+        if (method === "PATCH") {
+          // Only the production environment's variables (the live self-test's record), merged.
+          const vars = (body?.deployment_configs?.production?.env_vars ?? {}) as Record<string, unknown>;
+          const cfgs = (p.deployment_configs ??= { production: { env_vars: {} } }) as { production: { env_vars: Record<string, unknown> } };
+          for (const [k, v] of Object.entries(vars)) if (v === null) delete cfgs.production.env_vars[k];
+          else cfgs.production.env_vars[k] = v;
+          return ok(p);
+        }
+        if (method === "DELETE") {
+          // The project goes with every deployment it has.
+          state.projects.splice(state.projects.indexOf(p), 1);
+          state.deployments = state.deployments.filter((d) => d.project !== pname);
+          return ok(null);
+        }
+        return nope(405);
+      }
+      if (prest === "/domains") {
+        if (pname !== "surface") return method === "GET" ? ok([]) : nope(405);
+        if (method === "GET") {
+          state.domainReads++;
+          return ok(state.domains.map((d) => ({ ...d, status: state.domainReads > (opts.domainPendingReads ?? 0) ? "active" : "pending" })));
+        }
+        const covered = state.apps.some((a) => ((a.destinations as { uri: string }[]) ?? []).some((d) => d.uri.split("/")[0] === body.name));
+        if (opts.refuseDomainUnderAccess !== false && covered) return nope(400, 8000018);
+        const d = { id: newId(), name: body.name };
+        state.domains.push(d);
+        state.domainReads = 0;
+        // With the zone in the same account, Pages makes the custom domain's CNAME itself.
+        if (opts.pagesMakesCname && !state.dns.some((r) => r.name === body.name)) state.dns.push({ id: newId(), type: "CNAME", name: body.name, content: String(p.subdomain), proxied: true });
+        return ok(d);
+      }
+      if (prest === "/upload-token" && method === "GET") {
+        const jwt = `upload.${newId()}.jwt`;
+        state.uploadJwts.add(jwt);
+        return ok({ jwt });
+      }
+      if (prest === "/deployments") {
+        if (method === "GET") return ok(mine().map(({ project: _p, ...d }) => d));
+        if (!isForm) return nope(400);
+        const f = init.body as FormData;
+        const manifest = JSON.parse(String(f.get("manifest"))) as Record<string, string>;
+        if (Object.values(manifest).some((h) => !state.assets.has(h))) return nope(400, 8000096);
+        const branch = String(f.get("branch") ?? "main");
+        const headers = f.get("_headers");
+        const id = uuid();
+        const sub = String(p.subdomain);
+        const production = branch === String(p.production_branch);
+        const d = {
+          id,
+          project: pname,
+          url: `https://${id.slice(0, 8)}.${sub}`,
+          aliases: production ? [`https://${sub}`] : [`https://${branch}.${sub}`],
+          environment: production ? "production" : "preview",
+          deployment_trigger: { metadata: { branch, commit_message: String(f.get("commit_message") ?? "") } },
+          manifest,
+          headers: headers instanceof Blob ? await headers.text() : null,
+        };
+        state.deployments.push(d);
+        if (production) p.canonical = id;
+        const { project: _p, ...shown } = d;
+        return ok(shown);
+      }
+      const dm = /^\/deployments\/([0-9a-f-]{36})(\/rollback)?$/.exec(prest);
+      if (dm) {
+        const at = state.deployments.findIndex((d) => d.id === dm[1] && d.project === pname);
+        if (at < 0) return nope(404, 8000009);
+        const d = state.deployments[at];
+        if (dm[2] && method === "POST") {
+          // Only to an earlier production deployment.
+          if (d.environment !== "production") return nope(400, 8000010);
+          p.canonical = d.id;
+          return ok(d);
+        }
+        if (!dm[2] && method === "GET") return ok(d);
+        if (!dm[2] && method === "DELETE") {
+          // The live production deployment can't be deleted; a preview needs force when it has aliases.
+          if (p.canonical === d.id) return nope(400, 8000034);
+          if ((d.aliases as string[]).length && u.searchParams.get("force") !== "true") return nope(400, 8000035);
+          state.deployments.splice(at, 1);
+          return ok(null);
+        }
+        return nope(405);
+      }
+      return nope(404, 7003);
+    }
     if (path === `/zones/${ZONE}/dns_records`) {
       if (method === "GET") return ok(state.dns.filter((r) => r.name === u.searchParams.get("name")));
       const r = { id: newId(), ...body };
@@ -321,7 +342,7 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
       return one(state.apps, r[1]);
     }
     if (path === `${A}/access/service_tokens`) {
-      if (method === "GET") return ok(state.serviceTokens.map(({ client_secret: _s, ...t }) => t));
+      if (method === "GET") return ok(state.serviceTokens.map(({ client_secret: _s, ...t }) => { const { previous_client_secret: _p, ...shown } = t as Record<string, unknown>; return shown; }));
       const made = now();
       const hours = Number(/^(\d+)h$/.exec(String(body.duration))?.[1] ?? 8760);
       const t = {
@@ -331,13 +352,36 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
         client_secret: newId() + newId(),
         duration: body.duration,
         created_at: new Date(made).toISOString(),
+        updated_at: new Date(made).toISOString(),
         expires_at: new Date(made + hours * 3_600_000).toISOString(),
       };
       state.serviceTokens.push(t);
       return ok(t);
     }
+    // A rotation (review round 2 of pull request 97, item 3): a new secret, updated_at moved, and with a
+    // grace period the previous secret still lets the token in until it ends.
+    r = m(new RegExp(`^${A}/access/service_tokens/([0-9a-f]{32})/rotate$`));
+    if (r && method === "POST") {
+      const t = state.serviceTokens.find((x) => x.id === r![1]);
+      if (!t) return nope(404);
+      const grace = typeof body?.previous_client_secret_expires_at === "string" ? body.previous_client_secret_expires_at : null;
+      if (grace) Object.assign(t, { previous_client_secret: t.client_secret, previous_client_secret_expires_at: grace });
+      else delete (t as Record<string, unknown>).previous_client_secret_expires_at;
+      t.client_secret = newId() + newId();
+      t.updated_at = new Date(now()).toISOString();
+      const { previous_client_secret: _p, ...shown } = t as Record<string, unknown>;
+      return ok(shown);
+    }
     r = m(new RegExp(`^${A}/access/service_tokens/([0-9a-f]{32})$`));
-    if (r) return one(state.serviceTokens, r[1]);
+    if (r) {
+      if (method === "GET") {
+        const t = state.serviceTokens.find((x) => x.id === r![1]);
+        if (!t) return nope(404);
+        const { client_secret: _s, previous_client_secret: _p, ...shown } = t as Record<string, unknown>;
+        return ok(shown);
+      }
+      return one(state.serviceTokens, r[1]);
+    }
     // Account-owned tokens: the user-level token API is never called.
     if (method === "GET" && path === `${A}/tokens/permission_groups`) return ok(state.groups);
     if (path === `${A}/tokens`) {
@@ -481,6 +525,8 @@ function assertion(claims: Record<string, unknown>): string {
 }
 
 const edgeStores = new WeakMap<object, Map<string, ReturnType<typeof memoryNamespace>>>();
+// The self-test throwaway's Durable Object data, by namespace id.
+const edgeData = new WeakMap<object, Map<string, Map<string, string>>>();
 
 export interface EdgeOptions {
   // Applications Access ignores (a hole in Access, by name).
@@ -504,6 +550,8 @@ export function fakeEdge(f: Fake, o: EdgeOptions = {}): Fetch {
   // One Durable Object store per script for the fake account, however many edges are made over it.
   if (!edgeStores.has(f)) edgeStores.set(f, new Map());
   const stores = edgeStores.get(f)!;
+  if (!edgeData.has(f)) edgeData.set(f, new Map());
+  const doData = edgeData.get(f)!;
   const edge: Fetch = async (url, init = {}) => {
     const u = new URL(url);
     const h = new Headers(init.headers);
@@ -537,7 +585,8 @@ export function fakeEdge(f: Fake, o: EdgeOptions = {}): Fetch {
       const id = h.get("CF-Access-Client-Id");
       const secret = h.get("CF-Access-Client-Secret");
       if (!id || !secret) return new Response(null, { status: 302, headers: { location: `${team}/cdn-cgi/access/login/${u.host}?kid=${app.aud}&redirect_url=${encodeURIComponent(u.pathname)}` } });
-      const tok = f.state.serviceTokens.find((t) => t.client_id === id && t.client_secret === secret);
+      const graceOk = (t: Record<string, unknown>) => typeof t.previous_client_secret === "string" && t.previous_client_secret === secret && Date.parse(String(t.previous_client_secret_expires_at)) > now();
+      const tok = f.state.serviceTokens.find((t) => t.client_id === id && (t.client_secret === secret || graceOk(t)));
       const policies = ((app.policies as { id: string }[]) ?? []).map((p) => f.state.policies.find((x) => x.id === p.id)).filter(Boolean) as Row[];
       const names = (p: Row) => ((p.include as { service_token?: { token_id?: string } }[]) ?? []).some((i) => i.service_token?.token_id === tok?.id);
       // Only Service Auth lets a service token in; the same token named on an Allow policy does not.
@@ -557,11 +606,14 @@ export function fakeEdge(f: Fake, o: EdgeOptions = {}): Fetch {
       if (jwt) fwd.set("cf-access-jwt-assertion", jwt);
       return run(String(route.script), new Request(url, { method: init.method ?? "GET", headers: fwd, ...(init.body ? { body: init.body } : {}) }));
     }
-    const ds = f.state.deployments as { id: string; url: string; aliases: string[]; manifest: Record<string, string>; environment: string }[];
+    const ds = f.state.deployments as { id: string; project: string; url: string; aliases: string[]; manifest: Record<string, string>; environment: string }[];
     const hostOf = (x: string) => new URL(x).host;
-    const pages = String(f.state.projects[0]?.subdomain ?? "");
-    const canon = ds.find((d) => d.id === f.state.projects[0]?.canonical);
-    const d = u.host === pages || f.state.domains.some((x) => x.name === u.host) ? canon : [...ds].reverse().find((x) => hostOf(x.url) === u.host || x.aliases.some((a) => hostOf(a) === u.host));
+    // The project a host is under: its production pages.dev host, a host below it, or (the surface's)
+    // the custom domain; its production host serves the canonical deployment, any other the newest
+    // deployment holding that host.
+    const proj = f.state.projects.find((p) => u.host === p.subdomain || u.host.endsWith(`.${String(p.subdomain)}`)) ?? (f.state.domains.some((x) => x.name === u.host) ? f.state.projects.find((p) => p.name === "surface") : undefined);
+    const canon = ds.find((d) => d.id === proj?.canonical);
+    const d = !proj ? undefined : u.host === proj.subdomain || f.state.domains.some((x) => x.name === u.host) ? canon : [...ds].reverse().find((x) => x.project === proj.name && (hostOf(x.url) === u.host || x.aliases.some((a) => hostOf(a) === u.host)));
     const hash = d?.manifest[u.pathname === "/" ? "/index.html" : u.pathname];
     if (!hash) return new Response("<html>nothing here</html>", { status: 404 });
     return new Response(Buffer.from(f.state.assets.get(hash)!.value, "base64"), { status: 200 });
@@ -572,11 +624,22 @@ export function fakeEdge(f: Fake, o: EdgeOptions = {}): Fetch {
     if (canaryLine) return new Response(canaryLine[0], { status: 200 });
     if (s.module.includes("surface live self-test")) {
       // The self-test's Worker: it echoes what Access gave it (the assertion's client id) and the
-      // attach header, nothing else.
+      // attach header, and keeps one seeded value in its Durable Object: the data lives in the
+      // binding's namespace, so it survives a code deploy and is gone with the namespace.
       const a = req.headers.get("cf-access-jwt-assertion");
       let cn: unknown = null;
       if (a) cn = JSON.parse(Buffer.from(a.split(".")[1], "base64url").toString()).common_name;
-      return new Response(JSON.stringify({ selftest: true, common_name: cn, attach: req.headers.get("x-surface-attach") }), { status: 200, headers: { "content-type": "application/json" } });
+      const op = req.headers.get("x-surface-selftest");
+      const bound = ((s.metadata.bindings as { type: string; class_name?: string }[]) ?? []).find((b) => b.type === "durable_object_namespace");
+      const ns = bound ? f.state.namespaces.find((n) => n.script === name && n.class === bound.class_name) : undefined;
+      let seed: string | null = null;
+      if (op && ns && exportsOf(s.module).has(String(bound!.class_name))) {
+        if (!doData.has(ns.id)) doData.set(ns.id, new Map());
+        if (op.startsWith("seed ")) doData.get(ns.id)!.set("seed", op.slice(5));
+        seed = doData.get(ns.id)!.get("seed") ?? "";
+      }
+      const version = /surface self-test version (\w+)/.exec(s.module)?.[1] ?? null;
+      return new Response(JSON.stringify({ selftest: true, version, common_name: cn, attach: req.headers.get("x-surface-attach"), seed }), { status: 200, headers: { "content-type": "application/json" } });
     }
     if (!stores.has(name)) stores.set(name, memoryNamespace());
     const env: Env = { STORE: stores.get(name)!.ns, SNAPSHOT_PUBLIC_KEYS: "", ACCESS_TEAM_DOMAIN: "", ACCESS_AUD: "", OWNER_EMAIL: "", PUBLISHER_CLIENT_ID: "", PUBLISHER_TOKEN: "" };
