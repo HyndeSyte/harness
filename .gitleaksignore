@@ -54,4 +54,5 @@ d2f0abe10986a02d14a1559d615c727ed022f463:keeper/tests/keeper.test.ts:generic-api
 # A made-up Shopify cart token in the store reader's cart.js fixtures (shop.alderline.example), never a real
 # cart; the fixtures dropped it in the next commit, since the reader reads only the cart's currency.
 b0d94a0bba08cbc17ffcc01ef161df06c810aaf5:cain/tests/store-fixtures/cart.js.json:generic-api-key:2
+# The same made-up cart token, in the fixture whose cart states a currency off the list.
 b0d94a0bba08cbc17ffcc01ef161df06c810aaf5:cain/tests/store-fixtures/cart-no-currency.js.json:generic-api-key:2
