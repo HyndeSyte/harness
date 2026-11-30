@@ -1,12 +1,16 @@
-// The surface's smoke test (surface/README.md, Deploy), in two places, judged by one rule:
-// - the deploy job's canary (round 2, fix 3, deploy.ts): before anything real is uploaded, anonymous
-//   requests with redirects off to the custom host at /, /snapshot and /snapshot?x, the production
-//   pages.dev host, a preview alias and the canary's own deployment host must each get Access's
-//   challenge for the application covering that URL, and the Worker's workers.dev URL must not answer
-//   as the Worker;
-// - the cleanup job, after the real upload: the same requests again (the preview alias is the canary's
-//   from that run), the live account read through the API (protectionProblems, as before the deploy),
-//   and GitHub (follow-up 7): the bun job, with pytest and pr, a required check on main.
+// The surface's smoke test (surface/README.md, Deploy), in three places, judged by one rule:
+// - the deploy job's canary (deploy.ts), before anything real is uploaded: anonymous requests with
+//   redirects off to the custom host at /, /snapshot, /snapshot?x and /snapshot/digest, the production
+//   pages.dev host, the canary's preview alias and its own deployment host must each get Access's
+//   challenge for the application covering that URL, and the canary Worker's workers.dev URL must give
+//   Cloudflare's error 1042. It proves Access covers those hosts and paths, and that workers.dev off
+//   hides a script, on this account, today; nothing about the real build (held round 3, item 4);
+// - the deploy job again, after the real upload and before the run counts as done: the same requests
+//   at the live hosts, the real deployment's own host and every alias it was given, and the real
+//   Worker's workers.dev URL;
+// - the cleanup job: the same requests again (the preview alias is the canary's from that run), the
+//   live account read through the API (protectionProblems, as before the deploy), and GitHub
+//   (follow-up 7): the bun job, with pytest and pr, a required check on main.
 // Access's challenge is a 302 to this team's /cdn-cgi/access/login/ carrying the covering application's
 // audience, or a 403 Access itself served (round 1, fix 2); a 403 from the Worker or Pages, a 404, a 5xx,
 // a 200 or anything else fails. The service token's own checks (follow-up 12) run on the Pi, where its
@@ -14,7 +18,7 @@
 //
 // Run: bun --no-install surface/deploy/smoke.ts   (CLOUDFLARE_SETUP_TOKEN, SURFACE_HOSTNAME,
 //      SURFACE_OWNER_EMAIL, SURFACE_PREVIEW_HOST, GITHUB_TOKEN, GITHUB_REPOSITORY)
-import { cloudflare, type Cf, type Fetch } from "./cloudflare";
+import { cloudflare, CfError, type Cf, type Fetch } from "./cloudflare";
 import { accountId, audsOf, ownerEmailOf, PROJECT, WORKER, hostnameProblem, protectionProblems, teamOf, zoneOf, type AppKind } from "./setup";
 
 export type Verdict = { url: string; ok: boolean; what: string; retry?: boolean };
@@ -63,14 +67,19 @@ export async function anonymous(fetchFn: Fetch, url: string, team: string, aud: 
   return { url, ok: false, what: `${res.status}${res.status === 200 ? ": served without Access" : ""}` };
 }
 
-// The Worker's workers.dev host: no such host, or Cloudflare's own page, never the Worker (whose every
-// answer is JSON with cache-control no-store).
-export async function notTheWorker(fetchFn: Fetch, url: string, marker?: string): Promise<Verdict> {
+// A Worker's workers.dev host, with workers.dev off (held round 3, item 6): it passes only on the one
+// answer Cloudflare documents for a workers.dev URL with no Worker serving it, its error 1042 (as text,
+// "error code: 1042", or its error page, "Error 1042"), with a 4xx or 5xx status. No answer at all (a
+// DNS failure, a timeout, the runner's network) fails and is tried again: the workers.dev name always
+// resolves while the account has a workers.dev subdomain, so silence proves nothing. The Worker's own
+// JSON, or the canary's marker, fails at once. The API read of the flags (off) is the other half.
+export const WORKERS_DEV_OFF = /\berror code:?\s*1042\b|\bError\s+1042\b/i;
+export async function workersDevOff(fetchFn: Fetch, url: string, marker?: string): Promise<Verdict> {
   let res: Response;
   try {
     res = await fetchFn(url, { method: "GET", redirect: "manual", headers: { "user-agent": "surface-smoke" } });
   } catch {
-    return { url, ok: true, what: "no answer" };
+    return { url, ok: false, retry: true, what: "no answer (a workers.dev host with workers.dev off answers Cloudflare's error 1042)" };
   }
   const type = res.headers.get("content-type") ?? "";
   const text = await res.text().catch(() => "");
@@ -81,7 +90,8 @@ export async function notTheWorker(fetchFn: Fetch, url: string, marker?: string)
   } catch {}
   if (worker || (type.includes("application/json") && res.headers.get("cache-control") === "no-store"))
     return { url, ok: false, what: `${res.status}: the Worker answers on workers.dev` };
-  return { url, ok: true, what: `${res.status}, not the Worker` };
+  if (res.status >= 400 && WORKERS_DEV_OFF.test(text)) return { url, ok: true, what: `${res.status}, Cloudflare's error 1042 (no Worker serves this workers.dev URL)` };
+  return { url, ok: false, retry: res.status >= 500, what: `${res.status}, not Cloudflare's error 1042 (the one answer that shows workers.dev off)` };
 }
 
 // The requests every probe makes, each with the application whose challenge it must get: the custom
@@ -106,15 +116,19 @@ export function probesFor(host: string, pages: string, extra: string[] = []): Pr
   return out;
 }
 
-// The Worker's workers.dev URL: <script>.<account subdomain>.workers.dev, or null when the account has
-// no workers.dev subdomain at all (then there is no such host).
-export async function workersDevUrl(cf: Cf, acct: string): Promise<string | null> {
+// A Worker's workers.dev URL: <script>.<account subdomain>.workers.dev<path>, or null only when the
+// API answers that the account has no workers.dev subdomain at all (its 404; then there is no such
+// host). Any other failure to read it throws: an unreadable answer is never taken as "no host".
+export async function workersDevUrl(cf: Cf, acct: string, script: string = WORKER, path = "/snapshot"): Promise<string | null> {
+  let sub: { subdomain?: string } | null;
   try {
-    const sub = await cf.get<{ subdomain?: string }>(`/accounts/${acct}/workers/subdomain`);
-    return sub?.subdomain ? `https://${WORKER}.${sub.subdomain}.workers.dev/snapshot` : null;
-  } catch {
-    return null;
+    sub = await cf.get<{ subdomain?: string }>(`/accounts/${acct}/workers/subdomain`);
+  } catch (e) {
+    if (e instanceof CfError && e.status === 404) return null;
+    throw e;
   }
+  if (!sub?.subdomain || !/^[a-z0-9-]+$/.test(sub.subdomain)) throw new Error("the account's workers.dev subdomain could not be read");
+  return `https://${script}.${sub.subdomain}.workers.dev${path}`;
 }
 
 // Every probe, each tried again on a failure the retry rule allows (no answer or a 5xx; a canary that
@@ -124,9 +138,9 @@ export async function probeAll(
   probes: Probe[],
   team: string,
   auds: Record<AppKind, string>,
-  workersDev: string | null,
+  workersDev: { url: string | null; marker?: string }[],
   log: (l: string) => void,
-  o: { retries: number; wait: (ms: number) => Promise<void>; retryAll?: boolean; marker?: string },
+  o: { retries: number; wait: (ms: number) => Promise<void>; retryAll?: boolean },
 ): Promise<string[]> {
   const problems: string[] = [];
   for (const p of probes) {
@@ -138,11 +152,19 @@ export async function probeAll(
     log(`${v.ok ? "ok  " : "FAIL"} anonymous ${p.url}: ${v.what}`);
     if (!v.ok) problems.push(`anonymous ${p.url}: ${v.what}`);
   }
-  if (workersDev) {
-    const v = await notTheWorker(fetchFn, workersDev, o.marker);
+  for (const w of workersDev) {
+    if (!w.url) {
+      log("ok   workers.dev: the account has no workers.dev subdomain (the API's 404), so there is no such host");
+      continue;
+    }
+    let v = await workersDevOff(fetchFn, w.url, w.marker);
+    for (let i = 0; !v.ok && v.retry && i < o.retries; i++) {
+      await o.wait(30_000);
+      v = await workersDevOff(fetchFn, w.url, w.marker);
+    }
     log(`${v.ok ? "ok  " : "FAIL"} workers.dev ${v.url}: ${v.what}`);
-    if (!v.ok) problems.push(`workers.dev: ${v.what}`);
-  } else log("ok   workers.dev: the account has no workers.dev subdomain, so there is no such host");
+    if (!v.ok) problems.push(`workers.dev ${v.url}: ${v.what}`);
+  }
   return problems;
 }
 
@@ -188,7 +210,7 @@ export async function smoke(
   const probes = probesFor(host, project.subdomain, want.preview ? [want.preview] : []);
   // A new custom hostname takes a few minutes for its certificate: no answer or a 5xx is tried again,
   // every 30 seconds for up to 5 minutes; anything else is the verdict.
-  const problems = await probeAll(fetchFn, probes, team, auds, await workersDevUrl(cf, acct), log, { retries, wait });
+  const problems = await probeAll(fetchFn, probes, team, auds, [{ url: await workersDevUrl(cf, acct, WORKER, "/snapshot") }], log, { retries, wait });
   for (const p of await protectionProblems(cf, acct, { host, pages: project.subdomain, owner: want.owner, zone: zone.id, auds, workerMayBeAbsent: false })) {
     log(`FAIL account: ${p}`);
     problems.push(p);

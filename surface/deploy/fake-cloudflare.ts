@@ -10,6 +10,13 @@ export const OWNER = "owner@example.com";
 export const SETUP_TOKEN = ["setup", "token", "example"].join("-");
 
 type Row = Record<string, unknown> & { id: string };
+// The classes a module exports: "export class X", and the names an "export { ... }" list gives.
+export function exportsOf(module: string): Set<string> {
+  const out = new Set<string>();
+  for (const m of module.matchAll(/\bexport\s+class\s+([A-Za-z_$][\w$]*)/g)) out.add(m[1]);
+  for (const m of module.matchAll(/\bexport\s*\{([^}]*)\}/g)) for (const part of m[1].split(",")) out.add(part.trim().split(/\s+as\s+/).pop()!.trim());
+  return out;
+}
 let counter = 0;
 const newId = () => (++counter).toString(16).padStart(32, "0");
 const uuid = () => {
@@ -44,8 +51,11 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
     serviceTokens: [] as (Row & { client_secret?: string })[],
     tokens: [] as Row[],
     // The Worker scripts by name: their metadata, module, secrets, flags and schedules.
-    scripts: new Map<string, { metadata: Record<string, unknown>; module: string; migration_tag?: string; secrets: Map<string, string>; sub: { enabled: unknown; previews_enabled: unknown }; schedules: { cron: string }[] }>(),
+    scripts: new Map<string, { metadata: Record<string, unknown>; module: string; migration_tag?: string; classes: Set<string>; secrets: Map<string, string>; sub: { enabled: unknown; previews_enabled: unknown }; schedules: { cron: string }[] }>(),
     routes: [] as Row[],
+    // Durable Object classes whose data a migration or a script's deletion destroyed (never, by the
+    // deploy's rule).
+    destroyed: [] as string[],
     deployments: [] as Row[],
     // Pages' asset store: hash to its base64 and content type; the upload tokens it gave.
     assets: new Map<string, { value: string; contentType: string }>(),
@@ -273,16 +283,30 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
         const meta = JSON.parse(String(f.get("metadata"))) as Record<string, unknown>;
         const mod = f.get(String(meta.main_module));
         if (!(mod instanceof Blob) || mod.type !== "application/javascript+module") return nope(400, 10021);
-        const migrations = meta.migrations as { old_tag?: string; new_tag?: string } | undefined;
+        const migrations = meta.migrations as { old_tag?: string; new_tag?: string; steps?: Record<string, unknown>[] } | undefined;
         if (migrations && (migrations.old_tag ?? undefined) !== s?.migration_tag) return nope(400, 10079);
         const bindings = (meta.bindings as { type: string; class_name?: string }[]) ?? [];
         const tag = migrations?.new_tag ?? s?.migration_tag;
         if (bindings.some((b) => b.type === "durable_object_namespace") && !tag) return nope(400, 10074);
+        const text = await mod.text();
+        const exported = exportsOf(text);
+        // A Durable Object binding to a class the module doesn't export (10061).
+        if (bindings.some((b) => b.type === "durable_object_namespace" && !exported.has(String(b.class_name)))) return nope(400, 10061);
+        // The classes the script's migrations made; a deleted or renamed class goes, and its objects'
+        // data with it (state.destroyed records that it happened).
+        const steps = migrations?.steps ?? [];
+        const deleted = new Set(steps.flatMap((st) => ((st.deleted_classes as string[]) ?? []).concat(((st.renamed_classes as { from: string }[]) ?? []).map((x) => x.from))));
+        const classes = new Set([...(s?.classes ?? []), ...steps.flatMap((st) => (st.new_sqlite_classes as string[]) ?? [])].filter((c) => !deleted.has(c)));
+        // Cloudflare refuses a new version that drops a class existing objects depend on, unless a
+        // migration deletes it (10064).
+        if ([...(s?.classes ?? [])].some((c) => !deleted.has(c) && !exported.has(c))) return nope(400, 10064);
+        for (const c of deleted) state.destroyed.push(`${name} ${c}`);
         const keep = ((meta.keep_bindings as string[]) ?? []).includes("secret_text");
         state.scripts.set(name, {
           metadata: meta,
-          module: await mod.text(),
+          module: text,
           migration_tag: tag,
+          classes,
           secrets: keep && s ? s.secrets : new Map(),
           sub: s?.sub ?? { enabled: true, previews_enabled: true },
           schedules: s?.schedules ?? [],
@@ -290,6 +314,16 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
         return ok({ id: name });
       }
       if (!s) return nope(404, 10007);
+      if (rest === "" && method === "DELETE") {
+        if (s.classes.size) state.destroyed.push(...[...s.classes].map((c) => `${name} ${c}`));
+        state.scripts.delete(name);
+        return ok({ id: name });
+      }
+      const sec = /^\/secrets\/([A-Za-z0-9_]+)$/.exec(rest);
+      if (sec && method === "DELETE") {
+        if (!s.secrets.delete(sec[1])) return nope(404, 10056);
+        return ok(null);
+      }
       if (rest === "/subdomain") {
         if (method === "GET") return ok(s.sub);
         if (method === "POST") return ok((s.sub = { enabled: body.enabled, previews_enabled: body.previews_enabled }));

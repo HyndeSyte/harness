@@ -11,6 +11,8 @@ import { canonical, signedBytes, toBase64 } from "../shared/canonical";
 import { snapshotId } from "../shared/snapshot";
 import { sign } from "node:crypto";
 import {
+  ATTACH_PROOF_HEADER,
+  attachProofOf,
   CANDIDATE_RETIRED,
   compareAndWrite,
   createWorker,
@@ -1709,5 +1711,50 @@ describe("the surface deploy's round 2: the Worker's identity rules (fix 7) and 
       expect([q, (await worker.fetch(await get().then((r) => new Request(SNAP + q, r)), e)).status]).toEqual([q, 200]);
       expect([q, (await worker.fetch(await digestGet().then((r) => new Request(DIG + q, r)), e)).status]).toEqual([q, 200]);
     }
+  });
+});
+
+describe("the surface deploy's held round 3: the attach's possession proof", () => {
+  const CANDIDATE = "c".repeat(32) + ".access";
+  const KEY = "k".repeat(64);
+  const proofReq = async (token: string | null, headers: Record<string, string> = {}) =>
+    new Request("https://surface.example.com/snapshot/digest", { method: "GET", headers: { ...(token === null ? {} : { "cf-access-jwt-assertion": token }), [ATTACH_PROOF_HEADER]: "1", ...headers } });
+  // A first attach: the publisher secrets are still blank, the proof's two are set.
+  const waiting = () => ({ ...env(), PUBLISHER_CLIENT_ID: "", PUBLISHER_TOKEN: "", ATTACH_CANDIDATE_ID: CANDIDATE, ATTACH_PROOF_KEY: KEY });
+  test("the candidate's verified service token gets exactly the proof, though the publisher secrets are blank", async () => {
+    const res = await worker.fetch(await proofReq(await serviceJwt({ common_name: CANDIDATE })), waiting());
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ proof: await attachProofOf(KEY, CANDIDATE) });
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    // Without the header, the same request is the usual route: 503 while the publisher secrets are blank.
+    const plain = await worker.fetch(new Request("https://surface.example.com/snapshot/digest", { headers: { "cf-access-jwt-assertion": await serviceJwt({ common_name: CANDIDATE }) } }), waiting());
+    expect(plain.status).toBe(503);
+  });
+  test("nobody else gets one: no assertion, a forged one, another token, the owner, or nothing waiting", async () => {
+    const forger = (await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"])) as CryptoKeyPair;
+    const cases: [string, Request, number][] = [
+      ["no assertion", await proofReq(null), 403],
+      ["a forged assertion", await proofReq(await jwt({ ...base, common_name: CANDIDATE }, { key: forger.privateKey })), 403],
+      ["another application's", await proofReq(await serviceJwt({ common_name: CANDIDATE, aud: ["other"] })), 403],
+      ["an expired one", await proofReq(await serviceJwt({ common_name: CANDIDATE, exp: NOW / 1000 - 3600 })), 403],
+      ["another service token", await proofReq(await serviceJwt({ common_name: CLIENT_ID })), 403],
+      ["the owner", await proofReq(await ownerJwt()), 403],
+      ["the candidate's id with an email beside it", await proofReq(await serviceJwt({ common_name: CANDIDATE, email: OWNER })), 403],
+      ["a client id sent as a header only", await proofReq(await serviceJwt({ common_name: "" }), { "cf-access-client-id": CANDIDATE }), 403],
+    ];
+    for (const [name, req, status] of cases) {
+      const res = await worker.fetch(req, waiting());
+      const body = await res.json() as Record<string, unknown>;
+      expect([name, res.status, "proof" in body]).toEqual([name, status, false]);
+    }
+    for (const e of [{ ...waiting(), ATTACH_PROOF_KEY: "" }, { ...waiting(), ATTACH_CANDIDATE_ID: "" }, env()]) {
+      const res = await worker.fetch(await proofReq(await serviceJwt({ common_name: CANDIDATE })), e);
+      expect(res.status).toBe(404);
+    }
+  });
+  test("the proof is bound to its key and its client id", async () => {
+    expect(await attachProofOf(KEY, CANDIDATE)).toMatch(/^[0-9a-f]{64}$/);
+    expect(await attachProofOf(KEY, CANDIDATE)).not.toBe(await attachProofOf(KEY.replace("k", "j"), CANDIDATE));
+    expect(await attachProofOf(KEY, CANDIDATE)).not.toBe(await attachProofOf(KEY, CLIENT_ID));
   });
 });

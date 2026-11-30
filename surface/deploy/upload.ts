@@ -2,14 +2,17 @@
 // trusted deploy job only (surface/README.md, Deploy). Pages by Direct Upload (an upload token, the
 // missing assets, the deployment with its manifest and _headers), the Worker's script with its bindings,
 // compatibility date and Durable Object migration, its workers.dev and preview URLs switched off and
-// read back, and its one route. Also: the build's two artifacts and their sha256 digests (the build job
-// prints them, the trusted job checks them), and the non-sensitive canary deployed and probed before
-// anything real (fix 3).
+// read back, and its one route. Also: the web export checked against two clean builds' digests and the
+// committed content rules (held round 3, item 2; the Worker is bundled in the trusted job itself, item
+// 1), and the non-sensitive canary, a Pages preview and a Worker of its own, never the live script
+// (item 3).
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { blake3Hex } from "./blake3";
-import { cloudflare, type Cf, type Fetch } from "./cloudflare";
+import { cloudflare, CfError, type Cf, type Fetch } from "./cloudflare";
+// The export checks the build job runs, run again here on the bytes the trusted job holds.
+import { cspProblems, inlineScripts } from "../app/scripts/check-dist.mjs";
 
 // --- the build's artifacts and their digests --------------------------------------------------------
 
@@ -41,19 +44,47 @@ export function treeDigest(files: Map<string, Uint8Array>): string {
   return sha256Hex([...files.entries()].map(([p, b]) => `${sha256Hex(b)}  ${p}\n`).join(""));
 }
 
-// The trusted job's first step: both artifacts, read from disk and checked against the digests the
-// build job put in its outputs. Nothing is sent anywhere until both match.
-export function checkedArtifacts(o: { distDir: string; bundleFile: string; distSha256: string; workerSha256: string }): { dist: Map<string, Uint8Array>; bundle: string } {
-  for (const [name, v] of [["the web build's digest", o.distSha256], ["the Worker bundle's digest", o.workerSha256]] as const)
-    if (!/^[0-9a-f]{64}$/.test(v)) throw new Error(`${name} from the build job is not a sha256`);
+// The committed headers file (surface/app/public/_headers): what Pages applies to every page, its
+// content policy among it. The trusted job sends this file, from its own checkout, never the build's
+// (held round 3, item 2).
+export const HEADERS_FILE = join(import.meta.dir, "..", "app", "public", "_headers");
+
+// What the trusted job checks in the web export before anything leaves it (held round 3, item 2): the
+// build's _headers byte for byte the committed one, the committed one's content policy strict
+// (script-src 'self' alone, connect-src 'self', frame-ancestors 'none', no unsafe-inline or unsafe-eval
+// for scripts), no inline script in any page, no snapshot in it. The problems, empty when it passes.
+export function distProblems(files: Map<string, Uint8Array>, committedHeaders: string): string[] {
+  const problems: string[] = [];
+  const built = files.get("_headers");
+  if (!built) problems.push("the web export has no _headers");
+  else if (new TextDecoder().decode(built) !== committedHeaders) problems.push("the web export's _headers is not byte for byte surface/app/public/_headers");
+  problems.push(...cspProblems(committedHeaders).map((p: string) => `surface/app/public/_headers: ${p}`));
+  for (const [path, bytes] of files) {
+    const text = new TextDecoder().decode(bytes);
+    if (/\.html?$/i.test(path)) for (const tag of inlineScripts(text)) problems.push(`${path} has an inline script: ${tag}`);
+    if (/(^|\/)snapshot\.json$/i.test(path) || text.includes('"purpose":"in-motion-snapshot"')) problems.push(`${path} holds a snapshot; the web export is code and public settings only`);
+  }
+  if (![...files.keys()].some((p) => /\.html?$/i.test(p))) problems.push("the web export has no page");
+  return problems;
+}
+
+// The trusted job's first step (held round 3, items 1 and 2): the web export, read from disk, checked
+// against the digests of two clean builds from the committed lockfile, made in two jobs on two runners
+// that share nothing (surface-build, whose bytes these are, and surface-build-check, which only reports
+// its digest). The two must agree and the bytes must be them; then the content rules above. Nothing is
+// sent anywhere until all of it holds. The Worker is not an artifact: this job bundles it itself.
+export function checkedArtifacts(o: { distDir: string; distSha256: string; distRebuildSha256: string; headersText: string }): { dist: Map<string, Uint8Array> } {
+  for (const [name, v] of [["the web build's digest", o.distSha256], ["the second clean build's digest", o.distRebuildSha256]] as const)
+    if (!/^[0-9a-f]{64}$/.test(v)) throw new Error(`${name} is not a sha256`);
+  if (o.distSha256 !== o.distRebuildSha256)
+    throw new Error(`the two clean builds of the web export differ (${o.distSha256} and ${o.distRebuildSha256}): the export is not what the committed lockfile makes; nothing uploaded`);
   const dist = readTree(o.distDir);
   const got = treeDigest(dist);
-  if (got !== o.distSha256) throw new Error(`the web build's digest is ${got}, not the build job's ${o.distSha256}: nothing uploaded`);
-  if (!existsSync(o.bundleFile)) throw new Error("the Worker bundle is missing");
-  const bundle = new Uint8Array(readFileSync(o.bundleFile));
-  const w = sha256Hex(bundle);
-  if (w !== o.workerSha256) throw new Error(`the Worker bundle's digest is ${w}, not the build job's ${o.workerSha256}: nothing uploaded`);
-  return { dist, bundle: new TextDecoder("utf-8", { fatal: true }).decode(bundle) };
+  if (got !== o.distSha256) throw new Error(`the web build's digest is ${got}, not the two builds' ${o.distSha256}: nothing uploaded`);
+  const problems = distProblems(dist, o.headersText);
+  if (problems.length) throw new Error(`the web export fails its checks: ${problems.join("; ")}; nothing uploaded`);
+  dist.set("_headers", new TextEncoder().encode(o.headersText));
+  return { dist };
 }
 
 // --- Pages, by Direct Upload --------------------------------------------------------------------
@@ -235,9 +266,34 @@ export function workerMetadata(cfg: WorkerConfig, plain: Record<string, string>,
 
 type ScriptRow = { id: string; migration_tag?: string };
 
+// The classes an ES module exports, by name: "export class X" and the names an "export { ... }" list
+// gives (a "y as X" gives X). Bun's bundle exports the Durable Object class one of the two ways.
+export function exportedClasses(module: string): string[] {
+  const out = new Set<string>();
+  for (const m of module.matchAll(/\bexport\s+class\s+([A-Za-z_$][\w$]*)/g)) out.add(m[1]);
+  for (const m of module.matchAll(/\bexport\s*\{([^}]*)\}/g))
+    for (const part of m[1].split(",")) {
+      const name = part.trim().split(/\s+as\s+/).pop()?.trim();
+      if (name && name !== "default") out.add(name);
+    }
+  return [...out].sort();
+}
+
+// The Durable Object rule (held round 3, item 3): once the store's class exists, Cloudflare refuses a
+// new version of the script that doesn't export it (10064), and the only way past that, a migration
+// deleting or renaming the class, destroys the owner's stored data. So no upload here ever sends a
+// deleted_classes or renamed_classes migration (workerMetadata can't make one), and a module that
+// doesn't export every class its bindings name is refused before it is sent.
+export function classProblems(module: string, cfg: WorkerConfig): string[] {
+  const have = exportedClasses(module);
+  return cfg.durableObjects.filter((d) => !have.includes(d.class_name)).map((d) => `the Worker bundle doesn't export ${d.class_name}, the class its ${d.name} binding names (Cloudflare refuses it, 10064)`);
+}
+
 // The Worker: its script (one ES module), then workers.dev and previews off and read back. A read back
 // that isn't a plain off fails.
 export async function workerDeploy(cf: Cf, acct: string, name: string, bundle: string, cfg: WorkerConfig, plain: Record<string, string>): Promise<void> {
+  const missing = classProblems(bundle, cfg);
+  if (missing.length) throw new Error(missing.join("; "));
   const scripts = await cf.rows<ScriptRow>(`/accounts/${acct}/workers/scripts`);
   const current = scripts.find((s) => s.id === name)?.migration_tag || null;
   const form = new FormData();
@@ -264,22 +320,22 @@ export async function ensureRoute(cf: Cf, zone: string, pattern: string, script:
   if (back.length !== 1 || back[0].script !== script) throw new Error(`the route ${pattern} did not read back as ${script}`);
 }
 
-// --- the canary (fix 3) -------------------------------------------------------------------------
+// --- the canary (held round 3, item 3) ---------------------------------------------------------
 
-// What the canary serves: one page, and a Worker answering every request with the same line. Its
-// marker is random per run, so a probe seeing it knows the canary itself answered without Access. It
-// holds nothing of the app or any record. The Worker's class keeps the store's name (the Durable
-// Object's storage stays as it is; the class only answers 503 while the canary is up).
+// The canary Worker: a script of its own, never the live one. It has no bindings, no class and no
+// migration, so Cloudflare's Durable Object rules (10061, 10064) never touch it, and replacing it can't
+// touch the store. It gets no route; it lives only while its workers.dev host is probed, and is deleted
+// in a finally (the cleanup deletes it too if a run died first).
+export const CANARY_WORKER = "surface-canary";
+
+// What the canary serves: one page (a Pages preview deployment, never the production branch), and the
+// canary Worker answering every request with the same line. Its marker is random per run, so a probe
+// seeing it knows the canary itself answered. It holds nothing of the app or any record.
 export function canary(marker = randomBytes(12).toString("hex")) {
   const line = `surface canary ${marker}`;
   const page = new TextEncoder().encode(`<!doctype html>\n<meta charset="utf-8">\n<title>surface canary</title>\n<p>${line}</p>\n`);
   const worker = [
-    "// The surface's canary (surface/deploy/upload.ts): nothing of the app or any record.",
-    "export class SnapshotStore {",
-    "  async fetch() {",
-    '    return new Response(null, { status: 503 });',
-    "  }",
-    "}",
+    "// The surface's canary Worker (surface/deploy/upload.ts): nothing of the app or any record, no bindings.",
     "export default {",
     "  async fetch() {",
     `    return new Response(${JSON.stringify(line)}, { status: 200, headers: { "content-type": "text/plain", "cache-control": "no-store" } });`,
@@ -288,4 +344,25 @@ export function canary(marker = randomBytes(12).toString("hex")) {
     "",
   ].join("\n");
   return { marker, line, files: new Map([["index.html", page]]), worker };
+}
+
+// The canary Worker's upload: its module and compatibility date only, then workers.dev and previews off
+// and read back, exactly as the real Worker's.
+export async function canaryWorkerDeploy(cf: Cf, acct: string, module: string, compatibilityDate: string): Promise<void> {
+  const form = new FormData();
+  form.append("metadata", JSON.stringify({ main_module: "index.js", compatibility_date: compatibilityDate, bindings: [] }));
+  form.append("index.js", new File([module], "index.js", { type: "application/javascript+module" }));
+  await cf.form("PUT", `/accounts/${acct}/workers/scripts/${CANARY_WORKER}`, form);
+  await workersDevOff(cf, acct, CANARY_WORKER);
+}
+
+// The canary Worker, deleted: only that one name, and gone already is fine.
+export async function deleteCanaryWorker(cf: Cf, acct: string): Promise<boolean> {
+  try {
+    await cf.del(`/accounts/${acct}/workers/scripts/${CANARY_WORKER}`);
+    return true;
+  } catch (e) {
+    if (e instanceof CfError && e.status === 404) return false;
+    throw e;
+  }
 }

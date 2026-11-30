@@ -3,24 +3,28 @@ name: surface
 # The surface's tests (surface/README.md, Tests), its build, and its deploy (surface/README.md, Deploy).
 # Not required checks; the required ones stay in tests.yml and pr.yml.
 #
-# Round 2 of the deploy's review: no npm code ever runs next to a Cloudflare token.
-# - surface-build (no Cloudflare credentials, no environment) bundles the Worker with Bun before any npm
-#   code runs, then builds the app's web export (npm, from its committed lockfile with
-#   --frozen-lockfile --ignore-scripts), uploads both as artifacts and puts their sha256 digests in its
-#   outputs.
+# No npm code ever runs next to a Cloudflare token, and nothing a job that ran npm code made decides
+# the Worker (held round 3 of the deploy's review):
+# - surface-build and surface-build-check (no Cloudflare credentials, no environment, two runners that
+#   share nothing) each build the app's web export from its committed lockfile (--frozen-lockfile
+#   --ignore-scripts) and put its sha256 digest in their outputs; only surface-build uploads its bytes.
+#   Neither bundles the Worker.
 # - surface-deploy (the protected surface-cloudflare environment) runs only this repository's code under
-#   a pinned Bun with nothing installed (bun --no-install): it checks both artifacts against those
-#   digests, runs the setup and reads Access back, records the account's inventory, mints one narrow
-#   token, deploys and probes a canary, uploads through Cloudflare's API directly, and revokes the token
-#   in a finally.
+#   a pinned Bun with nothing installed (bun --no-install): it checks the web export against both
+#   digests (they must agree) and its content rules, with the committed _headers; bundles the Worker
+#   itself from its own checkout; records the account's inventory before the setup writes anything;
+#   runs the setup and reads Access back; mints one narrow token; probes a canary (a Pages preview and a
+#   Worker of its own, never the live app or script); uploads through Cloudflare's API directly; probes
+#   the real deployment live; and revokes the token in a finally.
 # - surface-cleanup (always) downloads nothing, takes the token id and the inventory only from the
-#   deploy job's outputs, revokes any token of the run's name still live, and compares the account with
-#   the inventory; then the smoke test.
-# - surface-attach (by hand) attaches the exporter's service token.
+#   deploy job's outputs, revokes any token of the run's name still live, deletes the canary Worker if a
+#   run died before doing it, and compares the account with the inventory; then the smoke test.
+# - surface-attach (by hand, twice) attaches the exporter's service token once the Pi has proved,
+#   through Access, that it holds the token's secret.
 # Wrangler is for local development and the workerd tests only, never with a token. Every job has the
 # least permissions (contents: read at most), checks out github.sha only, saves and restores no cache
-# (setup-bun's included), and every action is pinned by its commit. surface/deploy/workflow.test.ts
-# enforces each of these.
+# (setup-bun's included: no-cache true), uses only the four pinned actions, and every action is pinned
+# by its commit. surface/deploy/workflow.test.ts enforces each of these.
 # Pushes run here only on main, for the deploy: a pull request's branch runs once, as a pull request.
 on:
   push:
@@ -33,11 +37,15 @@ on:
         type: boolean
         default: false
       exporter_client_id:
-        description: "The attach run: the client id pi.ts publisher printed (attaches its policy, sets the Worker's publisher secrets, seals the publisher value to the Pi)"
+        description: "The attach run: the client id pi.ts publisher printed"
         type: string
         default: ""
       pi_token_id:
-        description: "The attach run: the Pi token id pi.ts publisher printed (checked against the service token, revoked at the end)"
+        description: "The attach run: the Pi token id pi.ts publisher printed (checked against the service token, revoked by the first half)"
+        type: string
+        default: ""
+      attach_proof:
+        description: "The attach run's second half: the proof pi.ts prove printed (blank: the first half)"
         type: string
         default: ""
 
@@ -126,17 +134,15 @@ jobs:
       - run: bun run typecheck
       - run: bun run test
 
-  # The build (fix 1a): no Cloudflare credentials and no environment. The Worker is bundled first, by
-  # this repository's own script, before any npm code runs in this job, and its digest is that step's
-  # output (a later step can't change it). Then the app's web export from its committed lockfile, checked,
-  # and its digest. Both go up as artifacts; the deploy job takes exactly these bytes, never a rebuild.
+  # The build (held round 3, item 2): no Cloudflare credentials and no environment. The app's web export
+  # from its committed lockfile, checked, and its digest; its bytes go up as an artifact. No Worker here
+  # (item 1): npm code runs in this job, so the trusted job bundles the Worker itself.
   surface-build:
     needs: [surface-bun, surface-app, surface-workerd]
     runs-on: ubuntu-latest
     permissions:
       contents: read
     outputs:
-      worker_sha256: ${{ steps.worker.outputs.worker_sha256 }}
       dist_sha256: ${{ steps.dist.outputs.dist_sha256 }}
     env:
       EXPO_OFFLINE: "1"
@@ -152,16 +158,6 @@ jobs:
         with:
           bun-version: "1.4.4"
           no-cache: true
-      - name: The Worker bundle and its digest
-        id: worker
-        run: bun --no-install surface/deploy/deploy.ts build "$RUNNER_TEMP/surface-worker" -
-      - name: Keep the Worker bundle
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: surface-worker-bundle
-          path: ${{ runner.temp }}/surface-worker/index.js
-          if-no-files-found: error
-          retention-days: 7
       - name: The app's packages, from the committed lockfile
         working-directory: surface/app
         run: bun install --frozen-lockfile --ignore-scripts
@@ -190,12 +186,55 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The trusted deploy (fix 1b, 2, 3): the protected environment, this repository's code only under the
-  # pinned Bun, nothing installed. The artifacts are checked against the build's digests before any
-  # Cloudflare call; Access is read back before anything is minted; the inventory goes in the outputs;
-  # one narrow token, revoked in a finally; the canary probed before anything real is uploaded.
+  # The second clean build (held round 3, item 2): the same steps as surface-build on a runner of its
+  # own, sharing nothing with it, and only its digest leaves (no artifact). The trusted job deploys only
+  # when the two agree and the artifact is those bytes, so the export is what the committed lockfile and
+  # this commit make, and nothing on one runner changed it. surface/deploy/workflow.test.ts keeps the
+  # two jobs' steps the same.
+  surface-build-check:
+    needs: [surface-bun, surface-app, surface-workerd]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      dist_sha256: ${{ steps.dist.outputs.dist_sha256 }}
+    env:
+      EXPO_OFFLINE: "1"
+      EXPO_PUBLIC_SURFACE_TALK_URL: ${{ vars.SURFACE_TALK_URL }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+          no-cache: true
+      - name: The app's packages, from the committed lockfile
+        working-directory: surface/app
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: The key list, from surface/public-keys.txt
+        working-directory: surface/app
+        run: echo "EXPO_PUBLIC_SURFACE_PUBLIC_KEY=$(bun ../check-keys.ts --line)" >> "$GITHUB_ENV"
+      - name: The web export
+        working-directory: surface/app
+        run: bunx expo export --platform web
+      - name: Web export checks
+        working-directory: surface/app
+        run: bun scripts/check-dist.mjs
+      - name: The web export's digest
+        id: dist
+        env:
+          SURFACE_DIST_DIR: surface/app/dist
+        run: bun --no-install surface/deploy/deploy.ts digest
+
+  # The trusted deploy (held round 3): the protected environment, this repository's code only under the
+  # pinned Bun, nothing installed. The web export checked against both builds' digests and its content
+  # rules before any Cloudflare call; the Worker bundled here; the inventory before the setup's first
+  # write; Access read back before anything is minted; one narrow token, revoked in a finally; the
+  # canary probed before anything real is uploaded, and the real deployment probed live after.
   surface-deploy:
-    needs: [surface-build]
+    needs: [surface-build, surface-build-check]
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.SURFACE_HOSTNAME != '' && !inputs.exporter_client_id
     runs-on: ubuntu-latest
     environment: surface-cloudflare
@@ -209,7 +248,6 @@ jobs:
       inventory: ${{ steps.deploy.outputs.inventory }}
       token_id: ${{ steps.deploy.outputs.token_id }}
       deployment_canary: ${{ steps.deploy.outputs.deployment_canary }}
-      deployment_preview: ${{ steps.deploy.outputs.deployment_preview }}
       deployment_real: ${{ steps.deploy.outputs.deployment_real }}
       preview_host: ${{ steps.deploy.outputs.preview_host }}
     steps:
@@ -225,10 +263,6 @@ jobs:
         with:
           name: surface-web-dist
           path: ${{ runner.temp }}/surface-dist
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: surface-worker-bundle
-          path: ${{ runner.temp }}/surface-worker
       - name: Deploy, through Cloudflare's API
         id: deploy
         env:
@@ -237,9 +271,8 @@ jobs:
           SURFACE_HOSTNAME: ${{ vars.SURFACE_HOSTNAME }}
           SURFACE_TEAM: ${{ vars.SURFACE_TEAM }}
           SURFACE_DIST_DIR: ${{ runner.temp }}/surface-dist
-          SURFACE_WORKER_BUNDLE: ${{ runner.temp }}/surface-worker/index.js
           SURFACE_DIST_SHA256: ${{ needs.surface-build.outputs.dist_sha256 }}
-          SURFACE_WORKER_SHA256: ${{ needs.surface-build.outputs.worker_sha256 }}
+          SURFACE_DIST_REBUILD_SHA256: ${{ needs.surface-build-check.outputs.dist_sha256 }}
           # The Pi's box key: a variable of this protected environment (fix 5), never a repository one.
           SURFACE_PI_BOX: ${{ github.event_name == 'workflow_dispatch' && inputs.pi_box }}
           SURFACE_PI_BOX_KEY: ${{ vars.SURFACE_PI_BOX_KEY }}
@@ -256,9 +289,9 @@ jobs:
 
   # The cleanup (fix 2, fix 6), always once the deploy job ran: no artifact, the deploy job's outputs
   # only. The run's token revoked by the id the deploy job gave, and any token of the run's name still
-  # live; the account listed again and compared with the deploy job's inventory, any difference beyond
-  # the run's plan failing it by name; Access, the CNAME and the Worker read back again. Then, after a
-  # deploy that passed, the smoke test.
+  # live; the canary Worker deleted if still there; the account listed again and compared with the
+  # deploy job's inventory, any difference beyond the run's plan failing it by name; Access, the CNAME
+  # and the Worker read back again. Then, after a deploy that passed, the smoke test.
   surface-cleanup:
     needs: [surface-deploy]
     if: always() && needs.surface-deploy.result != 'skipped'
@@ -284,7 +317,6 @@ jobs:
           SURFACE_TOKEN_ID: ${{ needs.surface-deploy.outputs.token_id }}
           SURFACE_INVENTORY: ${{ needs.surface-deploy.outputs.inventory }}
           SURFACE_DEPLOYMENT_CANARY: ${{ needs.surface-deploy.outputs.deployment_canary }}
-          SURFACE_DEPLOYMENT_PREVIEW: ${{ needs.surface-deploy.outputs.deployment_preview }}
           SURFACE_DEPLOYMENT_REAL: ${{ needs.surface-deploy.outputs.deployment_real }}
         run: bun --no-install surface/deploy/deploy.ts cleanup
       - name: The deploy passed
@@ -297,12 +329,16 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: bun --no-install surface/deploy/smoke.ts
 
-  # The attach run (fix 5), by hand once the Pi's publisher step printed its ids: the setup token,
-  # nothing installed. The service token looked up by client id and checked against the Pi's token; the
-  # exporter's Service Auth policy, exactly that token, on the publish application only, read back; the
-  # Worker's PUBLISHER_CLIENT_ID and PUBLISHER_TOKEN set (the publisher value sealed to the Pi's box key, a
-  # variable of this environment); older exporter tokens deleted; Access read back; the Pi's token
-  # revoked by its id, whatever happened.
+  # The attach run (fix 5; held round 3, the possession proof), by hand, twice, once the Pi's publisher
+  # step printed its ids: the setup token, nothing installed.
+  # - First half (attach_proof blank): the service token looked up by client id and checked against the
+  #   Pi's token; the exporter's Service Auth policy, exactly that token, on the publish application
+  #   only, read back; the Worker's ATTACH_CANDIDATE_ID and ATTACH_PROOF_KEY set; the Pi's token
+  #   revoked by its id, whatever happened. Then pi.ts prove on the Pi prints the proof.
+  # - Second half (attach_proof set): the proof checked (the Pi holds the token's secret, shown through
+  #   Access); the Worker's PUBLISHER_CLIENT_ID and PUBLISHER_TOKEN set (the publisher value sealed to the
+  #   Pi's box key, a variable of this environment); older exporter tokens and the proof key deleted;
+  #   Access read back.
   surface-attach:
     needs: [surface-bun, surface-app, surface-workerd]
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.SURFACE_HOSTNAME != '' && inputs.exporter_client_id
@@ -322,7 +358,7 @@ jobs:
         with:
           bun-version: "1.4.4"
           no-cache: true
-      - name: Attach the exporter, set the publisher secrets, revoke the Pi's token
+      - name: Attach the exporter once the Pi has proved it holds the token
         env:
           CLOUDFLARE_SETUP_TOKEN: ${{ secrets.CLOUDFLARE_SETUP_TOKEN }}
           SURFACE_OWNER_EMAIL: ${{ secrets.SURFACE_OWNER_EMAIL }}
@@ -331,8 +367,10 @@ jobs:
           SURFACE_PI_BOX_KEY: ${{ vars.SURFACE_PI_BOX_KEY }}
           SURFACE_EXPORTER_CLIENT_ID: ${{ inputs.exporter_client_id }}
           SURFACE_PI_TOKEN_ID: ${{ inputs.pi_token_id }}
+          SURFACE_ATTACH_PROOF: ${{ inputs.attach_proof }}
         run: bun --no-install surface/deploy/setup.ts attach "$RUNNER_TEMP/surface-publisher-box.json"
       - name: Keep the sealed publisher box
+        if: inputs.attach_proof != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: surface-publisher-box

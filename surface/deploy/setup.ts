@@ -23,7 +23,8 @@
 // Run: bun --no-install surface/deploy/setup.ts verify | revoke | attach <out file>
 //      (the deploy and its cleanup are deploy.ts)
 import { readFileSync, writeFileSync, appendFileSync } from "node:fs";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { attachProofOf } from "../worker/src/worker";
 import { join } from "node:path";
 import { cloudflare, CfError, type Cf } from "./cloudflare";
 import { seal } from "./box";
@@ -687,21 +688,9 @@ export async function exporterToken(cf: Cf, acct: string, clientId: string, piTo
   return t;
 }
 
-// After the Pi has made the exporter's service token (pi.ts publisher printed its client id), with the
-// setup token, in a job that installs nothing: the exporter's Service Auth policy exactly that token, on
-// the publish application only, read back (fix 5: it names exactly that token, and no other application
-// carries it); the Worker's PUBLISHER_CLIENT_ID and PUBLISHER_TOKEN set (the publisher value made here and
-// handed to the Pi only sealed to its box key); older exporter tokens deleted once the new one is
-// attached; then Access read back whole. The caller revokes the Pi's token (cli, in a finally).
-export async function attach(
-  cf: Cf,
-  o: { host: string; team?: string; owner: string; clientId: string; piTokenId: string; piBoxKey: string; now: number; wait?: (ms: number) => Promise<void> },
-  log: Log,
-): Promise<{ sealed: string; result: SetupResult }> {
-  const acct = await accountId(cf);
-  const token = await exporterToken(cf, acct, o.clientId, o.piTokenId);
-  const result = await setup(cf, o.host, o.team, o.owner, log, { exporterTokenId: token.id, wait: o.wait });
-  // Read back: the policy names exactly that one token, and only the publish application carries it.
+// The exporter's policy, read back: Service Auth naming exactly that one token, and only the publish
+// application carries it (fix 5).
+async function exporterPolicyReadBack(cf: Cf, acct: string, token: ServiceToken, log: Log): Promise<void> {
   const policies = await cf.list<Policy>(`/accounts/${acct}/access/policies`);
   const exporter = policies.filter((p) => p.name === EXPORTER_POLICY);
   if (exporter.length !== 1 || exporter[0].decision !== "non_identity" || !sameInclude(exporter[0].include ?? [], [{ service_token: { token_id: token.id } }]) || (exporter[0].exclude ?? []).length || (exporter[0].require ?? []).length)
@@ -710,6 +699,69 @@ export async function attach(
   const carrying = apps.filter((a) => policiesOf(a).includes(exporter[0].id)).map((a) => a.name);
   if (JSON.stringify(carrying) !== JSON.stringify([PUBLISH_APP])) throw new Error(`the exporter's policy is on ${carrying.join(", ") || "no application"}, not on ${PUBLISH_APP} alone`);
   log(`Access policy "${EXPORTER_POLICY}": read back, exactly ${token.name}, on ${PUBLISH_APP} only`);
+}
+
+// The key the Worker makes the attach's proof with (held round 3): derived from the setup token, the
+// candidate's client id and the Pi token's id, so the attach run's two halves make the same key without
+// it being kept anywhere but in the Worker's secret ATTACH_PROOF_KEY, and it says nothing of the setup
+// token (an HMAC).
+export function attachKey(setupToken: string, clientId: string, piTokenId: string): string {
+  if (!setupToken) throw new Error("the setup token is needed for the attach's proof key");
+  return createHmac("sha256", setupToken).update(`surface attach key v1\n${clientId}\n${piTokenId}`).digest("hex");
+}
+export const ATTACH_SECRETS = ["ATTACH_CANDIDATE_ID", "ATTACH_PROOF_KEY"] as const;
+
+export interface AttachInput {
+  host: string;
+  team?: string;
+  owner: string;
+  clientId: string;
+  piTokenId: string;
+  // The setup token's value, for the proof key only (it never leaves this job).
+  setupToken: string;
+  wait?: (ms: number) => Promise<void>;
+}
+
+// The attach run's first half (fix 5; held round 3, the possession proof), after the Pi has made the
+// exporter's service token (pi.ts publisher printed its client id), with the setup token, in a job that
+// installs nothing: the token found by its client id and checked against the Pi's token (exporterToken);
+// the exporter's Service Auth policy exactly that token, on the publish application only, read back;
+// then the Worker's ATTACH_CANDIDATE_ID (that client id) and ATTACH_PROOF_KEY set, so the Pi can prove,
+// through Access, that it holds the token's secret (pi.ts prove). Nothing is given to the token yet: the
+// Worker's publisher secrets are untouched, so it can neither upload nor read the digest. The caller
+// revokes the Pi's token (cli, in a finally): its job, making the service token, is done.
+export async function attach(cf: Cf, o: AttachInput, log: Log): Promise<{ result: SetupResult }> {
+  const acct = await accountId(cf);
+  const token = await exporterToken(cf, acct, o.clientId, o.piTokenId);
+  const result = await setup(cf, o.host, o.team, o.owner, log, { exporterTokenId: token.id, wait: o.wait });
+  await exporterPolicyReadBack(cf, acct, token, log);
+  await putSecret(cf, acct, "ATTACH_CANDIDATE_ID", o.clientId);
+  await putSecret(cf, acct, "ATTACH_PROOF_KEY", attachKey(o.setupToken, o.clientId, o.piTokenId));
+  log("the Worker's ATTACH_CANDIDATE_ID and ATTACH_PROOF_KEY: set (not shown); next, pi.ts prove on the Pi, then the attach run again with its proof");
+  const problems = await protectionProblems(cf, acct, { host: o.host, pages: result.pages, owner: o.owner, zone: result.zoneId, auds: result.auds, workerMayBeAbsent: false });
+  if (problems.length) throw new Error(`Access read back wrong after the attach: ${problems.join("; ")}`);
+  return { result };
+}
+
+// The attach run's second half, with the proof pi.ts prove printed: the proof checked against the key
+// the first half set (made again here from the setup token), so the token is attached only once the Pi
+// has shown, through Access, that it holds the secret; then the same read-back, the Worker's
+// PUBLISHER_CLIENT_ID and PUBLISHER_TOKEN set (the publisher value made here and handed to the Pi only
+// sealed to its box key), older exporter tokens deleted, the attach's two secrets deleted, and Access
+// read back whole.
+export async function attachFinish(cf: Cf, o: AttachInput & { proof: string; piBoxKey: string; now: number }, log: Log): Promise<{ sealed: string; result: SetupResult }> {
+  if (!/^[0-9a-f]{32}\.access$/.test(o.clientId)) throw new Error("the exporter's client id is not one (32 hex digits, then .access)");
+  if (!/^[0-9a-f]{64}$/.test(o.proof)) throw new Error("the attach's proof is not one (64 hex digits, as pi.ts prove printed it)");
+  const expected = await attachProofOf(attachKey(o.setupToken, o.clientId, o.piTokenId), o.clientId);
+  if (!timingSafeEqual(Buffer.from(expected), Buffer.from(o.proof)))
+    throw new Error("the proof doesn't show that the Pi holds that service token's secret (made for another token or attach, or not through Access); nothing is attached");
+  log("the proof: the Pi holds the service token's secret (Access let it through as that token)");
+  const acct = await accountId(cf);
+  const match = (await cf.list<ServiceToken>(`/accounts/${acct}/access/service_tokens`)).filter((t) => t.client_id === o.clientId);
+  if (match.length !== 1 || !isExporterTokenName(match[0].name)) throw new Error(`${match.length} exporter service tokens have that client id; there must be exactly one`);
+  const token = match[0];
+  const result = await setup(cf, o.host, o.team, o.owner, log, { exporterTokenId: token.id, wait: o.wait });
+  await exporterPolicyReadBack(cf, acct, token, log);
   const publisherValue = randomBytes(32).toString("base64url");
   await putSecret(cf, acct, "PUBLISHER_CLIENT_ID", o.clientId);
   await putSecret(cf, acct, "PUBLISHER_TOKEN", publisherValue);
@@ -721,6 +773,14 @@ export async function attach(
     await cf.del(`/accounts/${acct}/access/service_tokens/${old.id}`);
     log("an older exporter service token: deleted");
   }
+  for (const name of ATTACH_SECRETS) {
+    try {
+      await cf.del(`/accounts/${acct}/workers/scripts/${WORKER}/secrets/${name}`);
+    } catch (e) {
+      if (!(e instanceof CfError && e.status === 404)) throw e;
+    }
+  }
+  log("the Worker's ATTACH_CANDIDATE_ID and ATTACH_PROOF_KEY: deleted");
   const problems = await protectionProblems(cf, acct, { host: o.host, pages: result.pages, owner: o.owner, zone: result.zoneId, auds: result.auds, workerMayBeAbsent: false });
   if (problems.length) throw new Error(`Access read back wrong after the attach: ${problems.join("; ")}`);
   return { sealed, result };
@@ -767,15 +827,25 @@ export async function cli(args: string[]): Promise<number> {
     const piToken = env("SURFACE_PI_TOKEN_ID");
     if (!/^[0-9a-f]{32}$/.test(piToken)) throw new Error("SURFACE_PI_TOKEN_ID is not a token id (pi.ts publisher printed it)");
     let acct = "";
+    const base: AttachInput = {
+      host: need("SURFACE_HOSTNAME"),
+      team: env("SURFACE_TEAM") || undefined,
+      owner: owner(),
+      clientId: need("SURFACE_EXPORTER_CLIENT_ID"),
+      piTokenId: piToken,
+      setupToken: need("CLOUDFLARE_SETUP_TOKEN"),
+    };
+    const proof = env("SURFACE_ATTACH_PROOF");
     try {
       acct = await accountId(cf);
-      const { sealed } = await attach(
-        cf,
-        { host: need("SURFACE_HOSTNAME"), team: env("SURFACE_TEAM") || undefined, owner: owner(), clientId: need("SURFACE_EXPORTER_CLIENT_ID"), piTokenId: piToken, piBoxKey: need("SURFACE_PI_BOX_KEY"), now: Date.now() },
-        log,
-      );
-      writeFileSync(out, sealed + "\n");
-      console.log("attach: the exporter's policy attached to the publish application and read back, the Worker's publisher secrets set, the publisher value sealed to the Pi");
+      if (!proof) {
+        await attach(cf, base, log);
+        console.log("attach (first half): the exporter's policy attached to the publish application and read back, the proof key set; run pi.ts prove on the Pi, then this run again with attach_proof");
+      } else {
+        const { sealed } = await attachFinish(cf, { ...base, proof, piBoxKey: need("SURFACE_PI_BOX_KEY"), now: Date.now() }, log);
+        writeFileSync(out, sealed + "\n");
+        console.log("attach (second half): the proof checked, the Worker's publisher secrets set, the publisher value sealed to the Pi, the proof key deleted");
+      }
     } finally {
       if (acct) {
         await revoke(cf, acct, piToken, "pi");

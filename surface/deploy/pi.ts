@@ -19,6 +19,9 @@
 //                        only), make the exporter's service token here, keep its secret here
 //                        (publisher.env.pending), and print only its client id and the Pi token's id, for
 //                        the attach run (surface workflow, by hand)
+//   prove                after the attach run's first half: show, through Access, that this Pi holds the
+//                        pending service token's secret, and print the proof (no secret) for its second
+//                        half (held round 3)
 //   finish < box         open the attach run's sealed box (the publisher value), write publisher.env
 //                        whole, and delete the box's private key
 //   synthetic            the synthetic record as a git checkout with an upstream, its dry run and its
@@ -33,6 +36,7 @@ import { open as openBox, makeBoxKey, rawPublic } from "./box";
 import { cloudflare, type Cf, type Fetch } from "./cloudflare";
 import { BOX_KINDS, SERVICE_TOKEN, SERVICE_TOKEN_DURATION, exporterNameFor, hostnameProblem, isExporterTokenName } from "./setup";
 import { parseDigest } from "../export/index";
+import { ATTACH_PROOF_HEADER } from "../worker/src/worker";
 import { createPrivateKey, createPublicKey } from "node:crypto";
 
 export const DEFAULT_DIR = "/data/surface";
@@ -238,6 +242,47 @@ function pendingText(v: Record<(typeof PENDING_KEYS)[number], string>): string {
   return PENDING_KEYS.map((k) => `${k}=${v[k]}`).join("\n") + "\n";
 }
 
+// The attach's possession proof (held round 3), between the attach run's two halves: GET
+// /snapshot/digest with the pending service token and the proof header. Access lets it through only
+// with the token's secret, which never leaves this Pi; the Worker answers with a proof made under the
+// key the attach's first half set. The proof is printed for the attach run's attach_proof: it is no
+// secret (it opens nothing), and the secret itself is never printed or sent anywhere but to Access.
+export async function prove(fetchFn: Fetch, dir: string, log: (l: string) => void): Promise<string> {
+  const pendingFile = join(dir, PENDING);
+  if (!existsSync(pendingFile)) throw new Error("no publisher.env.pending: run pi.ts publisher first");
+  const p = readEnv(pendingFile);
+  if (hostnameProblem(p.SURFACE_PUT_HOST) || !p.SURFACE_ACCESS_CLIENT_ID || !p.SURFACE_ACCESS_CLIENT_SECRET) throw new Error("publisher.env.pending is not whole: run pi.ts publisher again");
+  let res: Response;
+  try {
+    res = await fetchFn(`https://${p.SURFACE_PUT_HOST}/snapshot/digest`, {
+      method: "GET",
+      redirect: "manual",
+      headers: {
+        "CF-Access-Client-Id": p.SURFACE_ACCESS_CLIENT_ID,
+        "CF-Access-Client-Secret": p.SURFACE_ACCESS_CLIENT_SECRET,
+        [ATTACH_PROOF_HEADER]: "1",
+        "user-agent": "surface-prove",
+      },
+    });
+  } catch {
+    throw new Error(`no answer from ${p.SURFACE_PUT_HOST}: check the Pi's network, then run prove again`);
+  }
+  const text = await res.text().catch(() => "");
+  let proof = "";
+  try {
+    const j = JSON.parse(text) as { proof?: unknown };
+    if (typeof j.proof === "string") proof = j.proof;
+  } catch {}
+  if (res.status !== 200 || !/^[0-9a-f]{64}$/.test(proof))
+    throw new Error(
+      res.status === 302 || res.status === 403
+        ? `Access or the Worker refused the service token (${res.status}): run the attach run's first half again with this Pi's client id`
+        : `the Worker gave no proof (${res.status}); run the attach run's first half again`,
+    );
+  log(`the proof (for the attach run's attach_proof, with the same exporter_client_id and pi_token_id): ${proof}`);
+  return proof;
+}
+
 // The attach run's box: the publisher value for exactly the pending client id and host. publisher.env
 // is written whole, the pending file removed, and the box's private key deleted (fix 5): nothing sealed
 // to it again opens, and a new publisher step starts with init.
@@ -377,6 +422,7 @@ export async function cli(args: string[], stdin: () => Promise<string>): Promise
     await publisher(cloudflare(p.token), dir, p, log, args.includes("--rotate"));
     return 0;
   }
+  if (cmd === "prove") return (await prove((u, i) => fetch(u, i), dir, log), 0);
   if (cmd === "finish") return (finish(dir, await stdin(), log), 0);
   const envFile = join(dir, PUBLISHER_ENV);
   if (!existsSync(envFile)) return (console.error(`${envFile} is missing: run publisher first`), 2);
@@ -388,7 +434,7 @@ export async function cli(args: string[], stdin: () => Promise<string>): Promise
     return 0;
   }
   if (cmd === "synthetic") return synthetic(dir, env, log);
-  console.error("usage: pi.ts init | new-box | publisher [--rotate] < sealed box | finish < sealed box | synthetic | smoke [--empty-ok]   [--dir <folder>]");
+  console.error("usage: pi.ts init | new-box | publisher [--rotate] < sealed box | prove | finish < sealed box | synthetic | smoke [--empty-ok]   [--dir <folder>]");
   return 2;
 }
 

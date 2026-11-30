@@ -1,11 +1,14 @@
-// The surface workflow's lint (round 2, fix 1 and fix 6), read from .github/workflows/surface.yml:
+// The surface workflow's lint (round 2, fixes 1 and 6; held round 3), read from
+// .github/workflows/surface.yml:
 // - no npm code next to a Cloudflare token: every job holding one runs only this repository's code
 //   under the pinned Bun with --no-install, installs nothing and never names wrangler;
-// - the build job holds no Cloudflare credentials and no environment, and its Worker bundle is made
-//   before any npm code runs in it;
+// - the two build jobs hold no Cloudflare credentials and no environment, run the same steps and bundle
+//   no Worker; the deploy job takes from them only the web export and the two digests, and bundles the
+//   Worker itself (held round 3, items 1 and 2);
 // - every job has least permissions (contents: read at most), checks out github.sha only without
 //   keeping credentials, and every action is pinned by its commit;
-// - no cache is saved or restored (no cache action, setup-bun with no-cache, no cache input anywhere);
+// - no cache is saved or restored (no cache action, setup-bun with no-cache true in every job, no cache
+//   input anywhere, and no action but the four pinned ones: item 5);
 // - only the trusted deploy job downloads artifacts; the cleanup downloads none and takes the token id
 //   and the inventory only from the deploy job's outputs;
 // - the Pi's box key is read only in jobs of the protected environment.
@@ -16,7 +19,8 @@ import { tokenName } from "./setup";
 
 type Step = { name?: string; id?: string; uses?: string; run?: string; with?: Record<string, unknown>; env?: Record<string, string>; "working-directory"?: string; if?: string };
 type Job = { needs?: string[]; if?: string; environment?: string; permissions?: Record<string, string> | string; outputs?: Record<string, string>; env?: Record<string, string>; steps: Step[] };
-const TEXT = readFileSync(join(import.meta.dir, "..", "..", ".github", "workflows", "surface.yml"), "utf8");
+// Line endings as committed (a Windows checkout may hold CRLF).
+const TEXT = readFileSync(join(import.meta.dir, "..", "..", ".github", "workflows", "surface.yml"), "utf8").replace(/\r\n/g, "\n");
 const wf = Bun.YAML.parse(TEXT) as { permissions?: Record<string, string>; jobs: Record<string, Job> };
 const jobs = Object.entries(wf.jobs);
 const textOf = (j: Job) => JSON.stringify(j);
@@ -49,30 +53,52 @@ describe("fix 1: no npm code next to any Cloudflare token", () => {
     for (const [n, j] of jobs) expect([n, /\bwrangler\b(?!\.toml|\.ts)/.test(runs(j).replace(/check-wrangler\.ts/g, ""))]).toEqual([n, false]);
     expect(TEXT).not.toMatch(/deploy-box|SURFACE_DEPLOY_BOX|surface-deploy-key|surface-mint/);
   });
-  test("the build job: no environment, no Cloudflare credentials, the Worker bundled before any npm code, both digests in its outputs", () => {
+  test("held round 3, item 2: two clean builds, no environment, no Cloudflare credentials, the same steps; only the first uploads, each gives its digest", () => {
     const b = wf.jobs["surface-build"];
-    expect(b.environment).toBeUndefined();
-    expect(textOf(b)).not.toMatch(/secrets\.|CLOUDFLARE/);
-    const at = (re: RegExp) => b.steps.findIndex((s) => re.test(s.run ?? ""));
-    expect(at(/deploy\.ts build/)).toBeGreaterThan(-1);
-    expect(at(/deploy\.ts build/)).toBeLessThan(b.steps.findIndex((s) => NPM.test(s.run ?? "")));
-    expect(b.steps[at(/deploy\.ts build/)].run).toMatch(/^bun --no-install /);
-    expect(Object.keys(b.outputs ?? {}).sort()).toEqual(["dist_sha256", "worker_sha256"]);
-    for (const s of b.steps.filter((s) => /bun install/.test(s.run ?? ""))) expect(s.run).toBe("bun install --frozen-lockfile --ignore-scripts");
-    const ups = b.steps.filter((s) => s.uses?.startsWith("actions/upload-artifact")).map((s) => s.with?.name);
-    expect(ups).toEqual(["surface-worker-bundle", "surface-web-dist"]);
+    const c = wf.jobs["surface-build-check"];
+    for (const j of [b, c]) {
+      expect(j.environment).toBeUndefined();
+      expect(textOf(j)).not.toMatch(/secrets\.|CLOUDFLARE/);
+      expect(Object.keys(j.outputs ?? {})).toEqual(["dist_sha256"]);
+      expect(j.outputs!.dist_sha256).toBe("${{ steps.dist.outputs.dist_sha256 }}");
+      for (const s of j.steps.filter((s) => /bun install/.test(s.run ?? ""))) expect(s.run).toBe("bun install --frozen-lockfile --ignore-scripts");
+      // No Worker is bundled in a job that runs npm code (item 1).
+      expect(JSON.stringify(j.steps)).not.toMatch(/deploy\.ts build|worker-bundle|WORKER_|index\.js/);
+    }
+    expect(c.needs).toEqual(b.needs!);
+    expect(JSON.stringify(c.env)).toBe(JSON.stringify(b.env));
+    const work = (j: Job) => j.steps.filter((s) => !s.uses?.startsWith("actions/upload-artifact")).map((s) => ({ uses: s.uses, run: s.run, id: s.id, env: s.env, with: s.with, wd: s["working-directory"] }));
+    expect(work(c)).toEqual(work(b));
+    expect(b.steps.filter((s) => s.uses?.startsWith("actions/upload-artifact")).map((s) => s.with?.name)).toEqual(["surface-web-dist"]);
+    expect(c.steps.some((s) => s.uses?.startsWith("actions/upload-artifact"))).toBe(false);
   });
-  test("the deploy job takes the build's artifacts and digests, and the Pi's box key from the environment", () => {
+  test("held round 3, item 1: the deploy job takes only the web export and the two digests, and bundles the Worker itself", () => {
     const d = wf.jobs["surface-deploy"];
-    expect(d.needs).toEqual(["surface-build"]);
+    expect(d.needs).toEqual(["surface-build", "surface-build-check"]);
     const step = d.steps.find((s) => s.id === "deploy")!;
     expect(step.run).toBe("bun --no-install surface/deploy/deploy.ts deploy");
     expect(step.env!.SURFACE_DIST_SHA256).toBe("${{ needs.surface-build.outputs.dist_sha256 }}");
-    expect(step.env!.SURFACE_WORKER_SHA256).toBe("${{ needs.surface-build.outputs.worker_sha256 }}");
-    expect(d.steps.filter((s) => s.uses?.startsWith("actions/download-artifact")).map((s) => s.with?.name)).toEqual(["surface-web-dist", "surface-worker-bundle"]);
+    expect(step.env!.SURFACE_DIST_REBUILD_SHA256).toBe("${{ needs.surface-build-check.outputs.dist_sha256 }}");
+    // From the jobs that ran npm code: exactly the two digests, and the web export's bytes.
+    const fromBuilds = [...textOf(d).matchAll(/needs\.(surface-build[a-z-]*)\.outputs\.([a-z0-9_]+)/g)].map((m) => `${m[1]} ${m[2]}`);
+    expect(fromBuilds.sort()).toEqual(["surface-build dist_sha256", "surface-build-check dist_sha256"]);
+    expect(d.steps.filter((s) => s.uses?.startsWith("actions/download-artifact")).map((s) => s.with?.name)).toEqual(["surface-web-dist"]);
+    expect(textOf(d)).not.toMatch(/WORKER_BUNDLE|WORKER_SHA256|worker-bundle/);
+    // No job anywhere uploads a Worker.
+    for (const [n, j] of jobs) for (const s of j.steps.filter((s) => s.uses?.startsWith("actions/upload-artifact"))) expect([n, /worker/i.test(String(s.with?.name))]).toEqual([n, false]);
+    const src = readFileSync(join(import.meta.dir, "deploy.ts"), "utf8");
+    expect(src).toContain("const bundle = await (d.bundle ?? bundleWorker)();");
     // Fix 5: the Pi's box key only in jobs on the protected environment.
     for (const [n, j] of jobs.filter(([, j]) => textOf(j).includes("SURFACE_PI_BOX_KEY"))) expect([n, j.environment]).toEqual([n, "surface-cloudflare"]);
-    expect(Object.keys(d.outputs ?? {}).sort()).toEqual(["account_id", "deployment_canary", "deployment_preview", "deployment_real", "inventory", "preview_host", "token_id"]);
+    expect(Object.keys(d.outputs ?? {}).sort()).toEqual(["account_id", "deployment_canary", "deployment_real", "inventory", "preview_host", "token_id"]);
+  });
+  test("the attach run's two halves: the proof from its input, the publisher box only from the second", () => {
+    const a = wf.jobs["surface-attach"];
+    const step = a.steps.find((s) => /setup\.ts attach/.test(s.run ?? ""))!;
+    expect(step.env!.SURFACE_ATTACH_PROOF).toBe("${{ inputs.attach_proof }}");
+    const up = a.steps.find((s) => s.uses?.startsWith("actions/upload-artifact"))!;
+    expect(up.if).toBe("inputs.attach_proof != ''");
+    expect(up.with?.name).toBe("surface-publisher-box");
   });
 });
 
@@ -86,7 +112,11 @@ describe("fix 6: isolation between jobs", () => {
     }
     expect(TEXT).not.toMatch(/write-all|read-all|id-token|: write\b/);
   });
-  test("no cache saved or restored: no cache action, setup-bun with no-cache, no cache input", () => {
+  test("held round 3, item 5: no cache saved or restored: no cache action, setup-bun with no-cache true, no cache input, no other action", () => {
+    // Only these four actions, so no setup action with a cache of its own on by default comes in unseen.
+    const ALLOWED = ["actions/checkout", "oven-sh/setup-bun", "actions/download-artifact", "actions/upload-artifact"];
+    for (const [n, j] of jobs) for (const s of j.steps.filter((s) => s.uses)) expect([n, ALLOWED.includes(s.uses!.split("@")[0])]).toEqual([n, true]);
+    expect(jobs.flatMap(([, j]) => j.steps).filter((s) => s.uses?.startsWith("oven-sh/setup-bun")).length).toBe(jobs.length);
     for (const [n, j] of jobs)
       for (const s of j.steps) {
         expect([n, /cache/.test(s.uses ?? "")]).toEqual([n, false]);

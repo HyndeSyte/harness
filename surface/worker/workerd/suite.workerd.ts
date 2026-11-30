@@ -83,7 +83,7 @@ beforeAll(async () => {
     ["sign", "verify"],
   )) as CryptoKeyPair;
   jwk = { ...((await crypto.subtle.exportKey("jwk", rsa.publicKey)) as JsonWebKey), kid: "kid-1" };
-  // The Worker bundled as one ES module, exactly as the build job bundles it for the deploy.
+  // The Worker bundled as one ES module, exactly as the trusted deploy job bundles it.
   script = await bundleWorker();
   mf = new Miniflare(options(`${thief.publicEntry},${keys.publicEntry}`));
   await mf.ready;

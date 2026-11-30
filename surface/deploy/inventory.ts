@@ -1,5 +1,5 @@
-// The account inventory (round 2, fix 2; surface/README.md, Deploy). Before it mints anything the
-// trusted deploy job lists the account and puts the list in its outputs; after the narrow token is
+// The account inventory (round 2, fix 2; surface/README.md, Deploy). Before the setup's first write
+// (held round 3, item 7) the trusted deploy job lists the account and puts the list in its outputs; after the narrow token is
 // revoked, the cleanup job lists it again and compares. Any difference beyond what the run was meant
 // to make fails the run and is named.
 //
@@ -7,7 +7,7 @@
 // thing. It holds names, ids, flags and digests, never a secret and never the owner's email: an Access
 // policy's rules are kept as their sha256 only. Fields that move on their own (times, last seen, a
 // domain's status) are left out.
-import { WORKER, PROJECT, ROUTE_PATTERNS, digestOf, type Log } from "./setup";
+import { APP_KINDS, APP_NAMES, appDestinations, digestOf, EXPORTER_POLICY, OWNER_POLICY, PROJECT, ROUTE_PATTERNS, SESSION, WORKER, type Log } from "./setup";
 import { CfError, type Cf } from "./cloudflare";
 
 export type Inventory = Record<string, string>;
@@ -54,23 +54,71 @@ export async function inventory(cf: Cf, acct: string, zone: string, runTokenName
   return out;
 }
 
-// What the run was meant to make (and may have made only in part, when it stopped early): the Worker,
-// with workers.dev and previews off; its one route; the Pages deployments it made (by id, from the
-// deploy job's outputs); the Worker's OWNER_EMAIL secret. Nothing else may differ.
+// What the run was meant to make (and may have made only in part, when it stopped early). The baseline
+// is taken before the setup's first write (held round 3, item 7), so the setup's own changes are in the
+// plan, each only in exactly the shape the setup makes it:
+// - the Pages project (Direct Upload, production branch main, the pages.dev name the project has) and
+//   its custom domain, the hostname;
+// - the owner's Access policy: Allow, rules exactly the owner's email (as their sha256), 30-day
+//   sessions;
+// - the three Access applications, each self-hosted, exactly its destinations, one login, 30-day
+//   sessions, and policies the owner's alone (the publish application: the owner's, then the
+//   exporter's policy as it already was);
+// and the deploy's: the Worker with workers.dev and previews off; its one route; the Pages deployments
+// the run made (by id, from the deploy job's outputs); the Worker's OWNER_EMAIL secret. Nothing else may
+// differ: not another application, policy, token, Worker (the canary Worker is deleted before the
+// comparison), route, project, domain, deployment or secret.
 export interface Plan {
   host: string;
+  // The project's pages.dev name, as the account reads it now (blank when there is no project).
+  pages: string;
+  owner: string;
   deployments: string[];
 }
+
+const parsed = (v: string | undefined): Record<string, unknown> | null => {
+  if (v === undefined) return null;
+  try {
+    const o = JSON.parse(v);
+    return o && typeof o === "object" && !Array.isArray(o) ? (o as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+};
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 export function differences(before: Inventory, after: Inventory, plan: Plan): string[] {
   const out: string[] = [];
   const route = ROUTE_PATTERNS.map((p) => `route ${plan.host}${p}`);
   const deployment = new Set(plan.deployments.map((id) => `pages ${PROJECT} deployment ${id}`));
+  const ownerRules = digestOf([[{ email: { email: plan.owner } }], [], []]);
+  const policyName = (id: unknown) => parsed(after[`access policy ${String(id)}`])?.name;
+  const ownerPolicy = (a: Record<string, unknown> | null) =>
+    !!a && a.name === OWNER_POLICY && a.decision === "allow" && a.rules === ownerRules && a.session === SESSION;
+  const ourApp = (a: Record<string, unknown> | null): boolean => {
+    if (!a || !plan.pages) return false;
+    const kind = APP_KINDS.find((k) => APP_NAMES[k] === a.name);
+    if (!kind) return false;
+    const names = (Array.isArray(a.policies) ? a.policies : []).map(policyName);
+    const policiesOk = same(names, [OWNER_POLICY]) || (kind === "publish" && same(names, [OWNER_POLICY, EXPORTER_POLICY]));
+    return (
+      a.type === "self_hosted" &&
+      same(a.destinations, appDestinations(kind, plan.host, plan.pages).slice().sort()) &&
+      a.session === SESSION &&
+      Array.isArray(a.logins) &&
+      a.logins.length === 1 &&
+      policiesOk
+    );
+  };
   const allowed = (k: string, b: string | undefined, a: string | undefined): boolean => {
     if (k === `worker ${WORKER}`) return a === "workers_dev=false previews=false";
     if (route.includes(k)) return b === undefined && a === WORKER;
     if (deployment.has(k)) return b === undefined && a !== undefined;
     if (k === `secret ${WORKER} OWNER_EMAIL`) return b === undefined && a === "secret_text";
+    if (k === `pages ${PROJECT}`) return b === undefined && !!plan.pages && a === `${plan.pages} production=main source=none`;
+    if (k === `pages ${PROJECT} domain ${plan.host}`) return b === undefined && a === "there";
+    if (k.startsWith("access policy ")) return ownerPolicy(parsed(a)) && (b === undefined || parsed(b)?.name === OWNER_POLICY);
+    if (k.startsWith("access app ")) return ourApp(parsed(a)) && (b === undefined || parsed(b)?.name === parsed(a)?.name);
     return false;
   };
   for (const k of sorted([...new Set([...Object.keys(before), ...Object.keys(after)])])) {

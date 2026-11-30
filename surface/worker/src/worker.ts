@@ -237,6 +237,12 @@ export interface Env {
   // The app's own origin, https://<hostname> (tenth round): the one Origin the owner's reset is taken
   // from. The deploy job passes it from SURFACE_HOSTNAME. Blank: the reset is off. A variable.
   APP_ORIGIN?: string;
+  // The attach's possession proof (surface/README.md, Deploy; held round 3): while an attach waits for
+  // it, the client id of the service token the Pi made (ATTACH_CANDIDATE_ID) and the key its proof is
+  // made with (ATTACH_PROOF_KEY). Both secrets, set by the attach run's first half and deleted by its
+  // second; blank otherwise.
+  ATTACH_CANDIDATE_ID?: string;
+  ATTACH_PROOF_KEY?: string;
 }
 
 export interface Deps {
@@ -568,6 +574,33 @@ async function reset(request: Request, env: Env, deps: Deps): Promise<Response> 
   throw new Unavailable("the store could not be reset");
 }
 
+// The attach's possession proof (held round 3): the attach run can't see the Pi's service token secret,
+// and Access is the only thing that checks it. So the proof goes through Access: the Pi sends GET
+// /snapshot/digest with its service token and this header; Access lets it through only with the right
+// secret; and the Worker, seeing a verified assertion naming exactly the candidate's client id and no
+// email, answers the HMAC-SHA256, under ATTACH_PROOF_KEY, of the line below and that client id. The
+// attach run's second half derives the same key from its own token and checks the proof; nobody else
+// can make it without passing Access as that token. The proof itself is no secret: it opens nothing.
+export const ATTACH_PROOF_HEADER = "x-surface-attach-proof";
+export const ATTACH_PROOF_LINE = "surface attach proof v1";
+export async function attachProofOf(key: string, clientId: string): Promise<string> {
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(`${ATTACH_PROOF_LINE}\n${clientId}`)));
+  return [...mac].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function attachProof(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const candidate = (env.ATTACH_CANDIDATE_ID ?? "").trim();
+  const key = (env.ATTACH_PROOF_KEY ?? "").trim();
+  if (!candidate || !key || !teamOf(env) || !(env.ACCESS_AUD ?? "").trim()) return json(404, { error: "no attach is waiting for a proof" });
+  const who = await accessClaims(request, env, deps);
+  if (typeof who === "string") return json(403, { error: who });
+  const client = publisherClient(who);
+  const hasEmail = typeof who.email === "string" && who.email !== "";
+  if (hasEmail || client === null || !sameSecret(client, candidate)) return json(403, { error: "not the service token the attach is waiting for" });
+  return json(200, { proof: await attachProofOf(key, candidate) });
+}
+
 export function createWorker(deps: Deps) {
   return {
     async fetch(request: Request, env: Env): Promise<Response> {
@@ -580,6 +613,15 @@ export function createWorker(deps: Deps) {
       const methods = digest ? ["GET"] : ["GET", "PUT", "DELETE"];
       if (!methods.includes(request.method))
         return new Response(null, { status: 405, headers: { allow: methods.join(", "), "cache-control": "no-store" } });
+      // The attach's proof comes before the settings check: on a first attach the publisher secrets
+      // are still blank (it is what sets them).
+      if (digest && request.headers.has(ATTACH_PROOF_HEADER)) {
+        try {
+          return await attachProof(request, env, deps);
+        } catch (e) {
+          return json(503, { error: e instanceof Unavailable ? e.message : "unavailable" });
+        }
+      }
       const missing = missingSettings(env);
       if (missing.length)
         return json(503, { error: `the Worker's Access settings are not configured: ${missing.join(", ")} ${missing.length > 1 ? "are" : "is"} blank` });
