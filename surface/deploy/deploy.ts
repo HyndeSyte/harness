@@ -24,7 +24,7 @@
 // Run: bun --no-install --config=surface/deploy/pinned.bunfig.toml surface/deploy/deploy.ts deploy | cleanup
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { bundleWorker, buildWeb, runProblems, webSettingsFromEnv, type WebSettings } from "./build";
+import { bundleWorker, buildWeb, readWebPin, runProblems, webSettings, type WebSettings } from "./build";
 import { cloudflare, CfError, type Cf, type Fetch } from "./cloudflare";
 import { deploymentHostsOf, differences, inventory, parseInventory, standingProblems, type Inventory } from "./inventory";
 import {
@@ -99,6 +99,8 @@ export interface DeployInput {
   runnerDigests: string[];
   // The web app's public settings (the key list's line, the talk link).
   web: WebSettings;
+  // The reviewed web build's sha256 (surface/app/web.pin.json): the deploy refuses any other bytes.
+  webPin: string;
   // surface/app/public/_headers, from this job's own checkout.
   headersText: string;
   keysText: string;
@@ -155,8 +157,8 @@ export function runObjects(output: (name: string, value: string) => void) {
 export async function deploy(cf: Cf, i: DeployInput, d: DeployDeps): Promise<void> {
   const cond = (d.runCheck ?? (() => runProblems()))();
   if (cond.length) throw new Error(`the run's own conditions fail; nothing is built or sent: ${cond.join("; ")}`);
-  const web = checkedWeb(await (d.webBuild ?? buildWeb)(i.web), { runnerDigests: i.runnerDigests, headersText: i.headersText });
-  d.log(`the web app (${web.size} files): bundled here from source and the vendored packages, the same bytes as both build runners', and its rules hold`);
+  const web = checkedWeb(await (d.webBuild ?? buildWeb)(i.web), { runnerDigests: i.runnerDigests, headersText: i.headersText, pinned: i.webPin });
+  d.log(`the web app (${web.size} files): bundled here from source and the vendored packages, the reviewed bytes pinned in surface/app/web.pin.json, the same as both build runners', and its rules hold`);
   const cfg = workerConfig(i.wranglerToml);
   const bundle = await (d.bundle ?? (() => bundleWorker()))();
   const missing = classProblems(bundle, cfg);
@@ -595,6 +597,7 @@ export async function cli(args: string[]): Promise<number> {
   const fetchFn: Fetch = (u, i) => fetch(u, i);
   const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
   if (cmd === "deploy") {
+    const pin = readWebPin();
     const piKey = env("SURFACE_PI_BOX") === "true" ? need("SURFACE_PI_BOX_KEY") : "";
     await deploy(
       cf,
@@ -606,7 +609,8 @@ export async function cli(args: string[]): Promise<number> {
         attempt: need("GITHUB_RUN_ATTEMPT"),
         commit: need("GITHUB_SHA"),
         runnerDigests: [need("SURFACE_WEB_SHA256"), need("SURFACE_WEB_CHECK_SHA256")],
-        web: await webSettingsFromEnv(),
+        web: await webSettings(pin),
+        webPin: pin.sha256,
         headersText: readFileSync(HEADERS_FILE, "utf8"),
         keysText: readFileSync(KEYS_FILE, "utf8"),
         wranglerToml: readFileSync(WRANGLER_TOML, "utf8"),

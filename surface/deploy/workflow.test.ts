@@ -34,7 +34,7 @@ const runs = (j: Job) => j.steps.map((s) => s.run ?? "").join("\n");
 const NPM = /\bbun install\b|\bbunx\b|\bnpm\b|\bnpx\b|\bpnpm\b|\byarn\b|node_modules|\bwrangler\b(?!\.toml)|\bexpo\b/;
 const TOKENS = ["secrets.CLOUDFLARE_SETUP_TOKEN"];
 
-const PINNED = "bun --no-install --config=surface/deploy/pinned.bunfig.toml surface/deploy/";
+const PINNED = "bun --no-install --no-macros --config=surface/deploy/pinned.bunfig.toml surface/deploy/";
 describe("fix 1: no npm code next to any Cloudflare token", () => {
   const holders = jobs.filter(([, j]) => TOKENS.some((t) => textOf(j).includes(t)));
   test("the jobs holding the setup token are exactly the deploy, the cleanup and the attach, all on the protected environment", () => {
@@ -66,6 +66,11 @@ describe("fix 1: no npm code next to any Cloudflare token", () => {
       expect([f, spawns]).toEqual([f, f === "build.ts" ? ['execFileSync("git"'] : []]);
       expect([f, /["'`](wrangler(?!\.toml)|npx|bunx)\b/.test(src)]).toEqual([f, false]);
     }
+  });
+  test("review round 2, item 7: every bun the workflow starts runs with --no-macros (bun install only fetches); no talk-link variable reaches a web build", () => {
+    for (const [n, j] of jobs)
+      for (const line of runs(j).split("\n").filter((l) => /(^|[\s(])bun\s/.test(l) && !/\bbun install\b/.test(l))) expect([n, line, /(^|[\s(])bun --no-install --no-macros |(^|[\s(])bun --no-macros /.test(line)]).toEqual([n, line, true]);
+    expect(TEXT).not.toMatch(/vars\.SURFACE_TALK_URL/);
   });
   test("wrangler is in no job at all (local development and the workerd tests only)", () => {
     for (const [n, j] of jobs) expect([n, /\bwrangler\b(?!\.toml|\.ts)/.test(runs(j).replace(/check-wrangler\.ts/g, ""))]).toEqual([n, false]);

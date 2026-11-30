@@ -35,6 +35,12 @@
    before a Ship card whenever tests.yml names it: while it is there, the same rules
    hold for it (its name stays, no `if` or `continue-on-error`, no other job or
    workflow reports under its name). It may be removed.
+7. Browser code is approved by name: a pull request that changes the surface's
+   vendored browser packages (anything under surface/app/vendor/), their manifest
+   (surface/app/vendor.manifest.json) or the reviewed web build's digest
+   (surface/app/web.pin.json) carries a line starting "Browser code changed" in its
+   description, so the owner's Ship tap is the approval of exactly that code (the
+   surface's deploy refuses any web build but the pinned one).
 
 It reads the pull request only through git (diff, show, ls-tree) and never runs
 or imports its files. In CI, pr.yml runs main's copy of this script:
@@ -259,6 +265,26 @@ def check_guard(changed: list[str], base: dict, head: dict, body: str | None) ->
                 problems.append(f'The description\'s guard-surface section is stale: it needs the line "{want}" '
                                 "(regenerate it with cain/tools/guard-surface.sh).")
     return problems
+
+
+# The surface's browser code (point 7): the vendored packages, their manifest, the pinned digest.
+BROWSER_DIR = "surface/app/vendor/"
+BROWSER_FILES = ("surface/app/vendor.manifest.json", "surface/app/web.pin.json")
+BROWSER_LINE = "Browser code changed"
+
+
+def check_browser(changed: list[str], body: str | None) -> list[str]:
+    touched = [p for p in changed if p.startswith(BROWSER_DIR) or p in BROWSER_FILES]
+    if not touched:
+        return []
+    if body is None:
+        return []
+    lines = [l.strip() for l in body.replace("\r\n", "\n").split("\n")]
+    if any(l.startswith(BROWSER_LINE) for l in lines):
+        return []
+    shown = ", ".join(sorted({BROWSER_DIR if p.startswith(BROWSER_DIR) else p for p in touched}))
+    return [f'This pull request changes the surface\'s browser code ({shown}), so its description must carry '
+            f'a line starting "{BROWSER_LINE}": the Ship tap approves exactly that code.']
 
 
 def shipped(app: str, path: str) -> bool:
@@ -495,6 +521,7 @@ def main(argv: list[str] | None = None) -> int:
         problems += check_versions(changed, base_snap, head_snap)
         if body is not None:
             problems += check_round(body, expected_markers(base_snap, head_snap))
+        problems += check_browser(changed, body)
         problems += check_guard(changed, {f: file_at(a.base, f) for f in GUARD_FILES},
                                 {f: file_at(head, f) for f in GUARD_FILES}, body)
         problems += check_workflows(workflows_at(head))

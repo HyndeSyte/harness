@@ -413,10 +413,12 @@ describe("fix 1: the uploads, through the API, from the checked artifacts", () =
     expect(treeDigest(files)).toBe(sha256Hex(`${sha256Hex("<html>")}  index.html\n${sha256Hex("x")}  js/a.js\n`));
     const web = WEB();
     const d = treeDigest(web);
-    expect(checkedWeb(web, { runnerDigests: [d, d], headersText: HEADERS })).toBe(web);
-    expect(() => checkedWeb(web, { runnerDigests: [d, "0".repeat(64)], headersText: HEADERS })).toThrow(/differs from a build runner's/);
+    expect(checkedWeb(web, { runnerDigests: [d, d], headersText: HEADERS, pinned: d })).toBe(web);
+    expect(() => checkedWeb(web, { runnerDigests: [d, "0".repeat(64)], headersText: HEADERS, pinned: d })).toThrow(/differs from a build runner's/);
     web.set("extra.txt", new Uint8Array(1));
-    expect(() => checkedWeb(web, { runnerDigests: [d, d], headersText: HEADERS })).toThrow(/differs from a build runner's/);
+    expect(() => checkedWeb(web, { runnerDigests: [d, d], headersText: HEADERS, pinned: d })).toThrow(/not the reviewed one pinned/);
+    const e = treeDigest(web);
+    expect(() => checkedWeb(web, { runnerDigests: [d, d], headersText: HEADERS, pinned: e })).toThrow(/differs from a build runner's/);
   });
   test("held round 3, item 2: the web export's content rules, with the committed _headers, in the trusted job", () => {
     const page = (html: string, headers = HEADERS) =>
@@ -547,6 +549,7 @@ async function artifacts(): Promise<Omit<DeployInput, "host" | "owner" | "run" |
     commit: "b".repeat(40),
     runnerDigests: [digest, digest],
     web: { keys: "", talkUrl: "" },
+    webPin: digest,
     headersText: HEADERS,
     keysText: `${k.publicEntry}\n`,
     wranglerToml: WRANGLER,

@@ -93,10 +93,18 @@ export function distProblems(files: Map<string, Uint8Array>, committedHeaders: s
 // from source and the vendored packages (build.ts buildWeb), its digest equal to the digest each of the
 // two build runners reported for the same commit (so three machines that share nothing made the same
 // bytes), and its rules above. Nothing is sent anywhere until all of it holds.
-export function checkedWeb(files: Map<string, Uint8Array>, o: { runnerDigests: string[]; headersText: string }): Map<string, Uint8Array> {
+//
+// Review round 2 of pull request 97, item 7: and equal to the reviewed digest committed in
+// surface/app/web.pin.json, so the bytes the browser runs are exactly the ones the owner's Ship tap
+// approved (check_pr.py requires "Browser code changed" in the description of a pull request that moves
+// the pin, the vendored folder or its manifest).
+export function checkedWeb(files: Map<string, Uint8Array>, o: { runnerDigests: string[]; headersText: string; pinned: string }): Map<string, Uint8Array> {
   if (o.runnerDigests.length < 2) throw new Error("the web build needs the digests of the two build runners");
   for (const v of o.runnerDigests) if (!/^[0-9a-f]{64}$/.test(v)) throw new Error("a build runner's web digest is not a sha256");
+  if (!/^[0-9a-f]{64}$/.test(o.pinned)) throw new Error("the reviewed web digest (surface/app/web.pin.json) is not a sha256");
   const got = treeDigest(files);
+  if (got !== o.pinned)
+    throw new Error(`the web build here (${got}) is not the reviewed one pinned in surface/app/web.pin.json (${o.pinned}); nothing uploaded`);
   const differ = o.runnerDigests.filter((d) => d !== got);
   if (differ.length) throw new Error(`the web build here (${got}) differs from a build runner's (${differ.join(", ")}): the bundle is not what this commit and the vendored packages make on every machine; nothing uploaded`);
   const problems = distProblems(files, o.headersText);

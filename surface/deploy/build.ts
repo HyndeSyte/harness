@@ -12,9 +12,19 @@
 // each input's real path must be under the allowed roots and outside any node_modules. Bun runs with the
 // empty pinned config (bun --config=surface/deploy/pinned.bunfig.toml), and a bunfig.toml anywhere in
 // the checkout that preloads code refuses the run, as does a preload in the process's own arguments.
+// Macros never run (review round 2 of pull request 97, item 7): every bundle is built with macros off
+// (Bun.build's macros: false, so an import "with { type: 'macro' }" fails the build instead of running
+// code at bundle time), and every bun the surface workflow starts carries --no-macros, which runProblems
+// requires of the process too.
+//
+// The web build is pinned to a reviewed digest (item 7): surface/app/web.pin.json holds the sha256 of
+// the web build (treeDigest of its four files) and the talk link it is built with. The build jobs and the
+// deploy refuse any other bytes, so a change to the browser code, the vendored folder or the key list
+// needs that file changed too, and check_pr.py then needs "Browser code changed" in the pull request's
+// description: the owner's Ship tap approves exactly that code.
 //
 // Run (the build jobs and the deploy job, nothing installed):
-//   bun --no-install --config=surface/deploy/pinned.bunfig.toml surface/deploy/build.ts web-digest
+//   bun --no-install --no-macros --config=surface/deploy/pinned.bunfig.toml surface/deploy/build.ts web-digest
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
@@ -31,6 +41,7 @@ export const WEB_FAVICON = join(APP_DIR, "assets", "favicon.png");
 export const VENDOR_DIR = join(APP_DIR, "vendor");
 export const VENDOR_MANIFEST = join(APP_DIR, "vendor.manifest.json");
 export const HEADERS_FILE = join(APP_DIR, "public", "_headers");
+export const WEB_PIN = join(APP_DIR, "web.pin.json");
 
 const sha256 = (b: Uint8Array | string) => createHash("sha256").update(b).digest("hex");
 const under = (root: string, p: string) => p === root || p.startsWith(root + sep);
@@ -105,6 +116,7 @@ export function runProblems(o: { repo?: string; cwd?: string; execArgv?: string[
   }
   const argv = o.execArgv ?? process.execArgv;
   if (argv.some((a) => /^(--preload|-r)(=|$)/.test(a))) problems.push("Bun was started with a preload");
+  if (!argv.includes("--no-macros")) problems.push("Bun was started without --no-macros");
   const env = o.env ?? process.env;
   if ((env.BUN_OPTIONS ?? "").trim()) problems.push("BUN_OPTIONS is set; the trusted job's Bun takes no options from the environment");
   return problems;
@@ -141,6 +153,10 @@ export interface SealedBuild {
   define?: Record<string, string>;
   minify?: boolean;
 }
+
+// Bun.build's switch for macros (its type list doesn't name it yet; Bun 1.4.4 honours it: a macro import
+// then fails with "Macros are disabled").
+export const MACROS_OFF: Record<string, unknown> = { macros: false };
 
 // One bundle, sealed: one ES module and the real path of every input. Throws naming each refusal.
 export async function sealedBuild(o: SealedBuild): Promise<{ text: string; inputs: string[] }> {
@@ -185,6 +201,8 @@ export async function sealedBuild(o: SealedBuild): Promise<{ text: string; input
       minify: o.minify ?? false,
       metafile: true,
       define: o.define,
+      // No macro runs at bundle time: an import with { type: "macro" } fails the build.
+      ...MACROS_OFF,
       // Nothing from a tsconfig.json decides how an import resolves: every one goes through the plugin.
       plugins: [
         {
@@ -309,15 +327,40 @@ export function vendorProblems(dir = VENDOR_DIR, manifestText = existsSync(VENDO
 export interface WebSettings {
   // The key list's one line (surface/public-keys.txt, as check-keys.ts --line gives it).
   keys: string;
-  // The talk link (the repository variable SURFACE_TALK_URL; blank: the app's placeholder).
+  // The talk link (surface/app/web.pin.json's talk_url, committed; blank: the app's placeholder).
   talkUrl: string;
+}
+
+// The reviewed web build (item 7): its digest and the talk link it is built with, both committed.
+export interface WebPin {
+  talkUrl: string;
+  sha256: string;
+}
+export function parseWebPin(text: string): WebPin {
+  let v: unknown;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    throw new Error("surface/app/web.pin.json is not JSON");
+  }
+  const o = v as Record<string, unknown> | null;
+  if (!o || typeof o !== "object" || Array.isArray(o) || Object.keys(o).sort().join(",") !== "sha256,talk_url") throw new Error("surface/app/web.pin.json must hold exactly talk_url and sha256");
+  if (typeof o.talk_url !== "string" || typeof o.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(o.sha256)) throw new Error("surface/app/web.pin.json's talk_url is not text or its sha256 is not one");
+  return { talkUrl: o.talk_url, sha256: o.sha256 };
+}
+export const readWebPin = (file = WEB_PIN): WebPin => parseWebPin(readFileSync(file, "utf8"));
+// The build's digest against the pin; the problem, or null.
+export function pinProblem(digest: string, pin: WebPin): string | null {
+  return digest === pin.sha256
+    ? null
+    : `the web build's sha256 is ${digest}, not the reviewed one in surface/app/web.pin.json (${pin.sha256}): a change to the browser code, the vendored packages or the key list needs the pin changed in the same pull request, whose description then says "Browser code changed"`;
 }
 
 // The app's public settings as the bundle bakes them in, and the switches React and React Native for
 // Web read. Nothing secret: the key list and the talk link are public.
 export function webDefines(s: WebSettings): Record<string, string> {
   if (/[\r\n]/.test(s.keys) || /[\r\n]/.test(s.talkUrl)) throw new Error("a web setting is not one line");
-  if (s.talkUrl && !/^https:\/\/[^\s"'<>]+$/.test(s.talkUrl)) throw new Error("SURFACE_TALK_URL is not an https link");
+  if (s.talkUrl && !/^https:\/\/[^\s"'<>]+$/.test(s.talkUrl)) throw new Error("the pinned talk link (surface/app/web.pin.json) is not an https link");
   return {
     "process.env.NODE_ENV": JSON.stringify("production"),
     __DEV__: "false",
@@ -367,12 +410,13 @@ export function treeDigest(files: Map<string, Uint8Array>): string {
   return sha256([...files.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([p, b]) => `${sha256(b)}  ${p}\n`).join(""));
 }
 
-// The settings the build jobs and the deploy job read from their environment.
-export async function webSettingsFromEnv(env: Record<string, string | undefined> = process.env): Promise<WebSettings> {
+// The settings the build jobs and the deploy job build with: the committed key list and the pinned talk
+// link. Nothing from the environment.
+export async function webSettings(pin: WebPin = readWebPin()): Promise<WebSettings> {
   const { keysOfFile, keysLine, KEYS_FILE } = await import("../check-keys");
   const keys = await keysOfFile(readFileSync(KEYS_FILE, "utf8"));
   if (!keys) throw new Error("surface/public-keys.txt is not a key list");
-  return { keys: keysLine(keys), talkUrl: (env.SURFACE_TALK_URL ?? "").trim() };
+  return { keys: keysLine(keys), talkUrl: pin.talkUrl };
 }
 
 if (import.meta.main) {
@@ -381,8 +425,11 @@ if (import.meta.main) {
     const problems = runProblems();
     if (problems.length) throw new Error(`refused: ${problems.join("; ")}`);
     if (cmd === "web-digest") {
-      const files = await buildWeb(await webSettingsFromEnv());
+      const pin = readWebPin();
+      const files = await buildWeb(await webSettings(pin));
       const digest = treeDigest(files);
+      const off = pinProblem(digest, pin);
+      if (off) throw new Error(off);
       const out = process.env.GITHUB_OUTPUT;
       if (out) (await import("node:fs")).appendFileSync(out, `web_sha256=${digest}\n`);
       console.log(`web-digest: the web app bundled from source and the vendored packages, ${files.size} files, sha256 ${digest}`);
@@ -392,7 +439,7 @@ if (import.meta.main) {
       console.log(`worker-digest: ${sha256(await bundleWorker())}`);
       return 0;
     }
-    console.error("usage: bun --no-install --config=surface/deploy/pinned.bunfig.toml surface/deploy/build.ts web-digest | worker-digest");
+    console.error("usage: bun --no-install --no-macros --config=surface/deploy/pinned.bunfig.toml surface/deploy/build.ts web-digest | worker-digest");
     return 2;
   })().then(
     (c) => process.exit(c),

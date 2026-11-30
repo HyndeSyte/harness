@@ -626,3 +626,23 @@ def test_the_secret_scan_is_required_to_stay_and_always_report():
     w = _workflows()
     w[tests] = w[tests].replace("      - name: Scan\n", "      - name: Scan\n        if: github.event_name == 'pull_request'\n")
     assert any("job secrets step" in p and "`if`" in p for p in check_pr.check_workflows(w))
+
+
+# Point 7: the surface's browser code is approved by name.
+@pytest.mark.parametrize("path", [
+    "surface/app/vendor/react/index.js",
+    "surface/app/vendor.manifest.json",
+    "surface/app/web.pin.json",
+])
+def test_browser_code_needs_its_line(path):
+    problems = check_pr.check_browser([path, "surface/README.md"], GOOD_BODY)
+    assert len(problems) == 1 and "Browser code changed" in problems[0]
+    assert check_pr.check_browser([path], GOOD_BODY + "\nBrowser code changed: the vendored set moved.\n") == []
+
+
+def test_other_surface_changes_need_no_browser_line():
+    assert check_pr.check_browser(["surface/app/src/app/index.tsx", "surface/deploy/deploy.ts", "surface/app/vendorish.txt"], GOOD_BODY) == []
+
+
+def test_the_browser_line_must_start_a_line():
+    assert check_pr.check_browser(["surface/app/web.pin.json"], GOOD_BODY + "\nNo Browser code changed here.\n") != []

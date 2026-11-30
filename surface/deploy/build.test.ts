@@ -13,7 +13,12 @@ import {
   bundleWeb,
   bundleWorker,
   HEADERS_FILE,
+  MACROS_OFF,
   parseManifest,
+  parseWebPin,
+  pinProblem,
+  readWebPin,
+  webSettings,
   pinnedConfigProblem,
   PINNED_CONFIG,
   preloadsIn,
@@ -100,18 +105,18 @@ describe("item 6: the bundle's import boundary", () => {
     cpSync(PINNED_CONFIG, join(repo, "surface", "deploy", "pinned.bunfig.toml"));
     writeFileSync(join(repo, "surface", "a.ts"), "export {};\n");
     git("add", "-A");
-    const clean = { repo, cwd: repo, execArgv: [] as string[], env: {} };
+    const clean = { repo, cwd: repo, execArgv: ["--no-macros"], env: {} };
     expect(runProblems(clean)).toEqual([]);
     writeFileSync(join(repo, "bunfig.toml"), 'preload = ["./steal.ts"]\n');
     expect(runProblems(clean)).toEqual(["bunfig.toml preloads code (or doesn't parse); refused"]);
     writeFileSync(join(repo, "bunfig.toml"), "");
-    expect(runProblems({ ...clean, execArgv: ["--preload", "./x.ts"] })).toEqual(["Bun was started with a preload"]);
+    expect(runProblems({ ...clean, execArgv: ["--no-macros", "--preload", "./x.ts"] })).toEqual(["Bun was started with a preload"]);
     expect(runProblems({ ...clean, env: { BUN_OPTIONS: "--preload ./x.ts" } })).toEqual([expect.stringMatching(/BUN_OPTIONS/)]);
     symlinkSync("/etc/hostname", join(repo, "surface", "link.ts"));
     git("add", "-A");
     expect(runProblems(clean)).toEqual([expect.stringMatching(/surface\/link\.ts is a symbolic link \(git mode 120000\)/), expect.stringMatching(/surface\/link\.ts is a symbolic link on disk/)]);
     // This checkout itself passes.
-    expect(runProblems({ repo: REPO_DIR, cwd: REPO_DIR, execArgv: [], env: {} })).toEqual([]);
+    expect(runProblems({ repo: REPO_DIR, cwd: REPO_DIR, execArgv: ["--no-macros"], env: {} })).toEqual([]);
   });
 });
 
@@ -171,10 +176,43 @@ describe("item 5: the web app, bundled in the trusted job from source and the ve
   test("the trusted job's web build must equal both build runners' digests", async () => {
     const files = await buildWeb(SETTINGS);
     const d = treeDigest(files);
-    expect(checkedWeb(files, { runnerDigests: [d, d], headersText: HEADERS })).toBe(files);
-    expect(() => checkedWeb(files, { runnerDigests: [d, "0".repeat(64)], headersText: HEADERS })).toThrow(/differs from a build runner's/);
-    expect(() => checkedWeb(files, { runnerDigests: [d], headersText: HEADERS })).toThrow(/two build runners/);
-    expect(() => checkedWeb(files, { runnerDigests: [d, "x"], headersText: HEADERS })).toThrow(/not a sha256/);
+    expect(checkedWeb(files, { runnerDigests: [d, d], headersText: HEADERS, pinned: d })).toBe(files);
+    expect(() => checkedWeb(files, { runnerDigests: [d, "0".repeat(64)], headersText: HEADERS, pinned: d })).toThrow(/differs from a build runner's/);
+    expect(() => checkedWeb(files, { runnerDigests: [d], headersText: HEADERS, pinned: d })).toThrow(/two build runners/);
+    expect(() => checkedWeb(files, { runnerDigests: [d, "x"], headersText: HEADERS, pinned: d })).toThrow(/not a sha256/);
+  });
+  test("review round 2, item 7: the web build is pinned to the reviewed digest committed in web.pin.json; any other bytes are refused, though both runners agree", async () => {
+    const pin = readWebPin();
+    // The committed pin is exactly what this checkout builds, with its committed talk link and key list.
+    const files = await buildWeb(await webSettings(pin));
+    const d = treeDigest(files);
+    expect(pinProblem(d, pin)).toBeNull();
+    expect(checkedWeb(files, { runnerDigests: [d, d], headersText: HEADERS, pinned: pin.sha256 })).toBe(files);
+    // One changed byte of browser code: the runners agree with each other, the pin refuses it.
+    const changed = new Map(files);
+    changed.set("app.js", new TextEncoder().encode(new TextDecoder().decode(files.get("app.js")!) + "\n"));
+    const e = treeDigest(changed);
+    expect(() => checkedWeb(changed, { runnerDigests: [e, e], headersText: HEADERS, pinned: pin.sha256 })).toThrow(/not the reviewed one pinned in surface\/app\/web\.pin\.json/);
+    expect(pinProblem(e, pin)).toMatch(/Browser code changed/);
+    // Another talk link is another build, refused by the same pin.
+    const other = treeDigest(await buildWeb({ ...(await webSettings(pin)), talkUrl: "https://discord.example/dm" }));
+    expect(other).not.toBe(pin.sha256);
+    expect(() => parseWebPin('{"talk_url":"","sha256":"x"}')).toThrow(/sha256/);
+    expect(() => parseWebPin('{"talk_url":"","sha256":"' + "a".repeat(64) + '","extra":1}')).toThrow(/exactly/);
+  });
+  test("review round 2, item 7: a macro never runs at bundle time; every bundle is built with macros off", async () => {
+    const root = tmp();
+    writeFileSync(join(root, "m.ts"), 'export function hi() { return "MACRO_RAN"; }\n');
+    writeFileSync(join(root, "index.ts"), 'import { hi } from "./m.ts" with { type: "macro" };\nexport default { x: hi() };\n');
+    await expect(sealedBuild({ entry: join(root, "index.ts"), roots: [root], exts: WORKER_EXTS, bare: () => null })).rejects.toThrow(/did not bundle|Macros are disabled/);
+    expect(MACROS_OFF).toEqual({ macros: false });
+    // Without the switch the same file would run its macro (Bun's default), so the switch is what stops it.
+    const plain = await Bun.build({ entrypoints: [join(root, "index.ts")] });
+    expect(plain.success && (await plain.outputs[0].text()).includes("MACRO_RAN")).toBe(true);
+    // And the run's own conditions need --no-macros on the process.
+    const clean = { repo: REPO_DIR, cwd: REPO_DIR, env: {} };
+    expect(runProblems({ ...clean, execArgv: ["--no-install", "--config=surface/deploy/pinned.bunfig.toml"] })).toContain("Bun was started without --no-macros");
+    expect(runProblems({ ...clean, execArgv: ["--no-install", "--no-macros", "--config=surface/deploy/pinned.bunfig.toml"] })).toEqual([]);
   });
   test("an unsafe talk link or a setting over two lines is refused", async () => {
     await expect(buildWeb({ keys: "", talkUrl: "javascript:alert(1)" })).rejects.toThrow(/not an https link/);

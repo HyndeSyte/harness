@@ -20,6 +20,10 @@ name: surface
 #   with their live probes and rollback.
 # - surface-cleanup (always) downloads nothing and takes everything from the deploy job's outputs.
 # - surface-attach (by hand, one run that waits for the Pi's prove) attaches the exporter's service token.
+# Every bun here runs with --no-macros, and every bundle is built with macros off (review round 2 of pull
+# request 97, item 7); the web build must also equal the reviewed digest committed in
+# surface/app/web.pin.json (the build jobs and the deploy refuse any other bytes), and the talk link is
+# committed there too, never a variable.
 # Wrangler is for local development and the workerd tests only, never with a token. Every job has the
 # least permissions (contents: read at most), checks out github.sha only, saves and restores no cache
 # (setup-bun's included: no-cache true), uses only the four pinned actions, and every action is pinned
@@ -70,19 +74,19 @@ jobs:
           no-cache: true
       # The exporter's tests include the strict-mode regression corpus (surface/export/corpus.test.ts):
       # every fixture row, alone, must come out under --strict as fixtures/strict-corpus.json says.
-      - run: bun test surface/export surface/worker surface/app/scripts surface/deploy
+      - run: bun --no-macros test surface/export surface/worker surface/app/scripts surface/deploy
       # No workers.dev host and no preview URLs for the Worker.
       - name: Worker config check
-        run: bun surface/worker/check-wrangler.ts
+        run: bun --no-macros surface/worker/check-wrangler.ts
       # No "as GatedText", "as unknown as" or the type any anywhere in surface/, the sanitiser module
       # (surface/export/lib.ts) included, but for mark()'s one brand-minting line, allowed by its exact
       # content; comments and strings don't count.
       - name: Cast check
-        run: bun surface/check-casts.ts
+        run: bun --no-macros surface/check-casts.ts
       # One key list for the Worker and the app (surface/public-keys.txt): it parses, wrangler.toml sets
       # none of its own, and both take theirs from it.
       - name: Key list check
-        run: bun surface/check-keys.ts
+        run: bun --no-macros surface/check-keys.ts
 
   # The Worker bundled as it deploys (Bun.build, the deploy's own bundler), run by Miniflare in workerd
   # (the runtime Cloudflare uses) with the real SQLite-backed Durable Object bound as STORE. No token.
@@ -104,7 +108,7 @@ jobs:
           no-cache: true
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: The Worker under workerd
-        run: bun test ./suite.workerd.ts
+        run: bun --no-macros test ./suite.workerd.ts
 
   surface-app:
     runs-on: ubuntu-latest
@@ -128,13 +132,13 @@ jobs:
       - run: bun install --frozen-lockfile --ignore-scripts
       # The app's key list, from the one file, as the build takes it.
       - name: The key list, from surface/public-keys.txt
-        run: echo "EXPO_PUBLIC_SURFACE_PUBLIC_KEY=$(bun ../check-keys.ts --line)" >> "$GITHUB_ENV"
+        run: echo "EXPO_PUBLIC_SURFACE_PUBLIC_KEY=$(bun --no-macros ../check-keys.ts --line)" >> "$GITHUB_ENV"
       # The lockfile's expo, react, react-dom and react-native are one documented SDK 58 set
       # (expo's own bundledNativeModules.json), checked offline.
       - name: SDK 58 set
-        run: bun scripts/check-sdk.mjs
-      - run: bun run typecheck
-      - run: bun run test
+        run: bun --no-macros scripts/check-sdk.mjs
+      - run: bun --no-macros run typecheck
+      - run: bun --no-macros run test
 
   # The web app's build (review round 1 of pull request 97, items 5 and 9): no Cloudflare credentials, no
   # environment, nothing installed. The app bundled from its source and the vendored packages by this
@@ -146,10 +150,6 @@ jobs:
       contents: read
     outputs:
       web_sha256: ${{ steps.web.outputs.web_sha256 }}
-    env:
-      # The talk link, from a repository variable (blank until the deploy). Public values only: no
-      # secret goes into a web build.
-      SURFACE_TALK_URL: ${{ vars.SURFACE_TALK_URL }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -161,7 +161,7 @@ jobs:
           no-cache: true
       - name: The web app, bundled from source and the vendored packages, nothing installed
         id: web
-        run: bun --no-install --config=surface/deploy/pinned.bunfig.toml surface/deploy/build.ts web-digest
+        run: bun --no-install --no-macros --config=surface/deploy/pinned.bunfig.toml surface/deploy/build.ts web-digest
 
   # The same build on a second runner that shares nothing with the first. surface/deploy/workflow.test.ts
   # keeps the two jobs' steps the same.
@@ -172,10 +172,6 @@ jobs:
       contents: read
     outputs:
       web_sha256: ${{ steps.web.outputs.web_sha256 }}
-    env:
-      # The talk link, from a repository variable (blank until the deploy). Public values only: no
-      # secret goes into a web build.
-      SURFACE_TALK_URL: ${{ vars.SURFACE_TALK_URL }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -187,7 +183,7 @@ jobs:
           no-cache: true
       - name: The web app, bundled from source and the vendored packages, nothing installed
         id: web
-        run: bun --no-install --config=surface/deploy/pinned.bunfig.toml surface/deploy/build.ts web-digest
+        run: bun --no-install --no-macros --config=surface/deploy/pinned.bunfig.toml surface/deploy/build.ts web-digest
 
   # The two runners must agree: on a pull request (before anything reaches main) and on main alike.
   surface-web-match:
@@ -219,7 +215,6 @@ jobs:
       contents: read
     env:
       EXPO_OFFLINE: "1"
-      EXPO_PUBLIC_SURFACE_TALK_URL: ${{ vars.SURFACE_TALK_URL }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -234,13 +229,13 @@ jobs:
         run: bun install --frozen-lockfile --ignore-scripts
       - name: The key list, from surface/public-keys.txt
         working-directory: surface/app
-        run: echo "EXPO_PUBLIC_SURFACE_PUBLIC_KEY=$(bun ../check-keys.ts --line)" >> "$GITHUB_ENV"
+        run: echo "EXPO_PUBLIC_SURFACE_PUBLIC_KEY=$(bun --no-macros ../check-keys.ts --line)" >> "$GITHUB_ENV"
       - name: The web export (advisory)
         working-directory: surface/app
         run: bunx expo export --platform web
       - name: Web export checks (advisory)
         working-directory: surface/app
-        run: bun scripts/check-dist.mjs
+        run: bun --no-macros scripts/check-dist.mjs
 
   # The trusted deploy (review round 1 of pull request 97): the protected environment, this repository's
   # code only under the pinned Bun, nothing installed, the empty pinned config. It builds the web app and
@@ -281,14 +276,13 @@ jobs:
           SURFACE_OWNER_EMAIL: ${{ secrets.SURFACE_OWNER_EMAIL }}
           SURFACE_HOSTNAME: ${{ vars.SURFACE_HOSTNAME }}
           SURFACE_TEAM: ${{ vars.SURFACE_TEAM }}
-          SURFACE_TALK_URL: ${{ vars.SURFACE_TALK_URL }}
           SURFACE_WEB_SHA256: ${{ needs.surface-web.outputs.web_sha256 }}
           SURFACE_WEB_CHECK_SHA256: ${{ needs.surface-web-check.outputs.web_sha256 }}
           # The Pi's box key: a variable of this protected environment (fix 5), never a repository one.
           SURFACE_PI_BOX: ${{ github.event_name == 'workflow_dispatch' && inputs.pi_box }}
           SURFACE_PI_BOX_KEY: ${{ vars.SURFACE_PI_BOX_KEY }}
           SURFACE_PI_BOX_OUT: ${{ runner.temp }}/surface-pi-box.json
-        run: bun --no-install --config=surface/deploy/pinned.bunfig.toml surface/deploy/deploy.ts deploy
+        run: bun --no-install --no-macros --config=surface/deploy/pinned.bunfig.toml surface/deploy/deploy.ts deploy
       - name: Keep the Pi's sealed box
         if: github.event_name == 'workflow_dispatch' && inputs.pi_box
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -333,7 +327,7 @@ jobs:
           SURFACE_CANARY_WORKER: ${{ needs.surface-deploy.outputs.canary_worker }}
           SURFACE_CREATED: ${{ needs.surface-deploy.outputs.created }}
           DEPLOY_RESULT: ${{ needs.surface-deploy.result }}
-        run: bun --no-install --config=surface/deploy/pinned.bunfig.toml surface/deploy/deploy.ts cleanup
+        run: bun --no-install --no-macros --config=surface/deploy/pinned.bunfig.toml surface/deploy/deploy.ts cleanup
       - name: The deploy passed
         env:
           DEPLOY_RESULT: ${{ needs.surface-deploy.result }}
@@ -341,7 +335,7 @@ jobs:
       - name: The smoke test
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: bun --no-install --config=surface/deploy/pinned.bunfig.toml surface/deploy/smoke.ts
+        run: bun --no-install --no-macros --config=surface/deploy/pinned.bunfig.toml surface/deploy/smoke.ts
 
   # The attach run (fix 5; review round 1 of pull request 97, item 3), by hand, once the Pi's publisher
   # step printed its ids: the setup token, nothing installed, one run that waits up to 30 minutes for
@@ -377,7 +371,7 @@ jobs:
           SURFACE_PI_BOX_KEY: ${{ vars.SURFACE_PI_BOX_KEY }}
           SURFACE_EXPORTER_CLIENT_ID: ${{ inputs.exporter_client_id }}
           SURFACE_PI_TOKEN_ID: ${{ inputs.pi_token_id }}
-        run: bun --no-install --config=surface/deploy/pinned.bunfig.toml surface/deploy/setup.ts attach "$RUNNER_TEMP/surface-publisher-box.json"
+        run: bun --no-install --no-macros --config=surface/deploy/pinned.bunfig.toml surface/deploy/setup.ts attach "$RUNNER_TEMP/surface-publisher-box.json"
       - name: Keep the sealed publisher box
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

@@ -12,7 +12,7 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, join, relative, resolve } from "node:path";
-import { APP_DIR, bundleWeb, resolveFile, VENDOR_DIR, VENDOR_MANIFEST, WEB_ENTRY, WEB_EXTS, webDefines, type VendorManifest } from "../../deploy/build";
+import { APP_DIR, bundleWeb, MACROS_OFF, resolveFile, VENDOR_DIR, VENDOR_MANIFEST, WEB_ENTRY, WEB_EXTS, webDefines, type VendorManifest } from "../../deploy/build";
 
 const NM = join(APP_DIR, "node_modules");
 // React Native's web implementation stands in for react-native, as Expo's web build does.
@@ -40,6 +40,8 @@ async function fromNodeModules() {
     minify: true,
     metafile: true,
     define: webDefines(SETTINGS),
+    // No macro runs at bundle time (review round 2 of pull request 97, item 7).
+    ...MACROS_OFF,
     plugins: [
       {
         name: "vendor-scan",
