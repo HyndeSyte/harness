@@ -241,6 +241,29 @@ export async function pagesDeploy(
   return out;
 }
 
+// Review round 1 of pull request 101, item 3: after the upload, wait until the deployment's latest stage
+// reports success and the project's canonical production deployment is this one. A stage that reports
+// failure (or anything but a stage still on its way) fails at once by name; still waiting after the
+// polls, the run fails naming what was last read.
+export const STAGE_PENDING = ["idle", "active", "queued", "pending", "initialized", "running"];
+export async function pagesLive(cf: Cf, acct: string, project: string, id: string, o: { wait: (ms: number) => Promise<void>; polls?: number; everyMs?: number }): Promise<void> {
+  pinnedProject(project);
+  const polls = o.polls ?? 60;
+  let last = "";
+  for (let i = 0; i < polls; i++) {
+    if (i) await o.wait(o.everyMs ?? 5_000);
+    const d = await cf.get<{ id?: string; environment?: string; latest_stage?: { name?: string; status?: string } | null }>(`/accounts/${acct}/pages/projects/${project}/deployments/${id}`);
+    const stage = d?.latest_stage ?? null;
+    const status = String(stage?.status ?? "");
+    if (d?.environment !== "production") throw new Error(`the Pages deployment ${id} reads back ${JSON.stringify(d?.environment ?? null)}, not production`);
+    if (status && status !== "success" && !STAGE_PENDING.includes(status)) throw new Error(`the Pages deployment ${id}'s latest stage ${stage?.name ?? "(unnamed)"} reports ${status}, not success`);
+    const canonical = await liveProduction(cf, acct, project);
+    last = `its latest stage ${stage?.name ?? "(unnamed)"} reads ${JSON.stringify(status || null)}, the project's canonical production deployment is ${canonical ?? "none"}`;
+    if (status === "success" && canonical === id) return;
+  }
+  throw new Error(`the Pages deployment ${id} did not go live: ${last} (not success and this one)`);
+}
+
 // --- the Worker ---------------------------------------------------------------------------------
 
 export interface WorkerConfig {
@@ -305,10 +328,17 @@ export const METADATA_KEYS = ["main_module", "compatibility_date", "bindings", "
 // one upload. Every other secret (the publisher's, set by the attach) is kept as it is (keep_bindings).
 export const UPLOAD_SECRETS = ["OWNER_EMAIL"] as const;
 
+// The binding types an upload keeps as they are (review round 1 of pull request 101, item 1): secrets
+// always, and every type the live script has, so a secret or binding set outside the pipeline is never
+// dropped by an upload that doesn't carry it.
+export function keepTypes(live: { type: string }[] = []): string[] {
+  return [...new Set(["secret_text", ...live.map((b) => b.type)])].sort();
+}
+
 // The upload's metadata: the module, the compatibility date, every binding (the store, wrangler.toml's
-// variables, the deploy's own, and the owner's email as a secret), the other secrets kept as they are,
-// and the initial migration on a first upload only.
-export function workerMetadata(cfg: WorkerConfig, plain: Record<string, string>, live: Pick<LiveWorker, "exists" | "tag">, secrets: Record<string, string> = {}) {
+// variables, the deploy's own, and the owner's email as a secret), every other binding type the live
+// script has kept as it is (keepTypes), and the initial migration on a first upload only.
+export function workerMetadata(cfg: WorkerConfig, plain: Record<string, string>, live: Pick<LiveWorker, "exists" | "tag">, secrets: Record<string, string> = {}, liveBindings: { type: string }[] = []) {
   const init = initialMigration(cfg);
   const bindings: Binding[] = [
     ...cfg.durableObjects.map((d) => ({ type: "durable_object_namespace" as const, name: d.name, class_name: d.class_name })),
@@ -319,7 +349,7 @@ export function workerMetadata(cfg: WorkerConfig, plain: Record<string, string>,
     main_module: "index.js",
     compatibility_date: cfg.compatibilityDate,
     bindings,
-    keep_bindings: ["secret_text"],
+    keep_bindings: keepTypes(liveBindings),
     ...(live.exists ? {} : { migrations: { new_tag: init.tag, steps: [{ new_sqlite_classes: init.new_sqlite_classes }] } }),
   };
 }
@@ -549,10 +579,26 @@ export async function uploadWorker(
   if (!live.exists) throw new Error(`the Worker ${name} is not there; the app's code goes only onto a script that exists (a first deploy makes the placeholder first)`);
   const bad = migrationProblem(cfg, live);
   if (bad) throw new Error(bad);
-  const meta = workerMetadata(cfg, plain, live, secrets);
-  const problems = [...metadataProblems(meta, cfg, live), ...droppedBindings(await liveBindings(cf, acct, name), meta)];
+  const before = await liveBindings(cf, acct, name);
+  const meta = workerMetadata(cfg, plain, live, secrets, before);
+  const problems = [...metadataProblems(meta, cfg, live), ...droppedBindings(before, meta)];
   if (problems.length) throw new Error(`the Worker's upload is refused before it is sent: ${problems.join("; ")}`);
   await putScript(cf, acct, name, meta, bytes);
+  // Read back (item 1): every secret and binding the script had, and every one the upload sent, must be
+  // there by name and type; anything missing fails the run by name.
+  const after = await liveBindings(cf, acct, name);
+  const lost = missingBindings([...before, ...meta.bindings.map((b) => ({ name: b.name, type: b.type }))], after);
+  if (lost.length) throw new Error(`after the upload the Worker ${name} is missing ${lost.join(", ")}; a secret or binding set outside the pipeline was dropped`);
+}
+
+// The expected bindings not in the script's settings after an upload, each named with its type.
+export function missingBindings(expected: { name: string; type: string }[], after: { name: string; type: string }[]): string[] {
+  const out: string[] = [];
+  for (const b of expected) {
+    const label = `${b.name} (${b.type})`;
+    if (!after.some((x) => x.name === b.name && x.type === b.type) && !out.includes(label)) out.push(label);
+  }
+  return out;
 }
 
 // Every version of a script the API lists, with each one's alias when it has one (an empty list for a
@@ -595,8 +641,39 @@ export async function otherWaysIn(cf: Cf, acct: string, zone: string, name: stri
 }
 export async function scriptOff(cf: Cf, acct: string, zone: string, name: string, pattern: string): Promise<void> {
   await workersDevOff(cf, acct, name);
+  const on = await entryPreviewsOff(cf, acct, zone, name);
+  if (on.length) throw new Error(`nothing uploaded: ${on.join("; ")}`);
   const other = await otherWaysIn(cf, acct, zone, name, pattern);
   if (other.length) throw new Error(`nothing uploaded: ${other.join("; ")}`);
+}
+
+// Review round 1 of pull request 101, item 4: previews on every Workers custom-domain and route entry for
+// the script, read; any preview setting an entry carries that isn't false is set off on that entry and
+// read back. The problems, each naming the entry still reporting previews on, empty when none does.
+export const PREVIEW_FIELDS = ["previews_enabled", "preview_urls", "previews"] as const;
+export const previewsOn = (entry: Record<string, unknown>): string[] => PREVIEW_FIELDS.filter((k) => k in entry && entry[k] !== false && entry[k] !== null && entry[k] !== undefined);
+type DomainEntry = { id?: string; hostname?: string; service?: string; zone_id?: string; environment?: string } & Record<string, unknown>;
+type RouteEntry = { id: string; pattern: string; script?: string } & Record<string, unknown>;
+export async function entryPreviewsOff(cf: Cf, acct: string, zone: string, name: string): Promise<string[]> {
+  pinnedScript(name);
+  const domains = async () => (await cf.list<DomainEntry>(`/accounts/${acct}/workers/domains`)).filter((d) => d.service === name);
+  const routes = async () => (await cf.list<RouteEntry>(`/zones/${zone}/workers/routes`)).filter((r) => r.script === name);
+  for (const d of await domains()) {
+    const on = previewsOn(d);
+    if (!on.length) continue;
+    const off = Object.fromEntries(on.map((k) => [k, false]));
+    await cf.put(`/accounts/${acct}/workers/domains`, { hostname: d.hostname, service: name, zone_id: d.zone_id, environment: d.environment ?? "production", ...off });
+  }
+  for (const r of await routes()) {
+    const on = previewsOn(r);
+    if (!on.length) continue;
+    const off = Object.fromEntries(on.map((k) => [k, false]));
+    await cf.put(`/zones/${zone}/workers/routes/${r.id}`, { pattern: r.pattern, script: name, ...off });
+  }
+  const out: string[] = [];
+  for (const d of await domains()) for (const k of previewsOn(d)) out.push(`the Workers custom domain ${d.hostname ?? "(unnamed)"} for ${name} still reports ${k} ${JSON.stringify(d[k])} after it was set off`);
+  for (const r of await routes()) for (const k of previewsOn(r)) out.push(`the route ${r.pattern} for ${name} still reports ${k} ${JSON.stringify(r[k])} after it was set off`);
+  return out;
 }
 
 // The Worker's one route on the zone: made, or there already for this script; the same pattern on
@@ -618,9 +695,16 @@ export async function ensureRoute(cf: Cf, zone: string, pattern: string, script:
 
 // --- what is live -------------------------------------------------------------------------------
 
-// Pages' live production deployment: the project's canonical one (null before the first).
+// Pages' live production deployment: the project's canonical one (null before the first, or before the
+// project is there).
 export async function liveProduction(cf: Cf, acct: string, project: string): Promise<string | null> {
-  const p = await cf.get<{ canonical_deployment?: { id?: unknown } | null }>(`/accounts/${acct}/pages/projects/${project}`);
+  let p: { canonical_deployment?: { id?: unknown } | null };
+  try {
+    p = await cf.get(`/accounts/${acct}/pages/projects/${project}`);
+  } catch (e) {
+    if (e instanceof CfError && e.status === 404) return null;
+    throw e;
+  }
   const id = p?.canonical_deployment?.id;
   if (id === undefined || id === null) return null;
   if (typeof id !== "string" || !/^[0-9a-f-]{8,64}$/.test(id)) throw new Error("the Pages project's live deployment could not be read");

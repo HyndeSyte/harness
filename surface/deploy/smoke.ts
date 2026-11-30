@@ -1,9 +1,10 @@
 // The surface's smoke test (surface/README.md, Deploy), run by the deploy job right after each deploy,
 // with no credential that can read records (the simple deploy, item 4):
 // - anonymous requests, redirects off, to the custom host at /, /snapshot, /snapshot?x,
-//   /snapshot/digest and /snapshot/attach, the production pages.dev host, a fresh wildcard preview host,
-//   and every host and alias the API lists for any of the project's deployments, each needing Access's
-//   challenge for the application covering that URL;
+//   /snapshot/digest and /snapshot/attach, the project's production domains, a random host under the
+//   *.<project>.pages.dev wildcard, a sample of older deployments' hash hosts and every alias the
+//   deployment list names (review round 1 of pull request 101, item 5), each needing Access's challenge
+//   for the application covering that URL;
 // - wrong-audience requests to each data route (an assertion and a cookie naming another application's
 //   audience, unsigned: no credential at all), each needing Access's challenge, never an answer;
 // - the app's page loads: the custom host's challenge leads to this team's Access login page, which
@@ -314,22 +315,47 @@ export async function appPageLoads(fetchFn: Fetch, host: string, team: string, l
   }
 }
 
-// Every host the API lists for any of the project's deployments: each one's own and each alias, other
-// than the production pages.dev host (probed anyway). A host not under the project's name fails.
-export async function listedPagesHosts(cf: Cf, acct: string, pages: string): Promise<string[]> {
-  const out: string[] = [];
-  for (const d of await cf.list<{ url?: string; aliases?: string[] | null }>(`/accounts/${acct}/pages/projects/${PROJECT}/deployments`, 25))
-    for (const u of [d.url, ...(d.aliases ?? [])]) {
-      if (typeof u !== "string") continue;
-      let h: string;
-      try {
-        h = new URL(u).host.toLowerCase();
-      } catch {
-        throw new Error(`Pages lists a deployment address this can't read (${u})`);
-      }
-      if (h !== pages && !out.includes(h)) out.push(h);
+// Review round 1 of pull request 101, item 5: the Pages hosts the smoke test probes, all read from the
+// API. The project's production domains (its pages.dev host and every domain the project lists), a
+// random host under the *.<project>.pages.dev wildcard (never deployed), and a sample of the deployment
+// list's hash hosts (<hash>.<project>.pages.dev): the newest SAMPLE_NEWEST and the oldest, so old
+// deployments are covered as well as recent ones; plus every alias the list names. Each must answer with
+// Access's challenge.
+export const SAMPLE_NEWEST = 10;
+export type PagesHosts = { production: string[]; wildcard: string; hashes: string[]; aliases: string[] };
+export async function pagesHosts(cf: Cf, acct: string, pages: string): Promise<PagesHosts> {
+  const project = await cf.get<{ subdomain?: string; domains?: unknown }>(`/accounts/${acct}/pages/projects/${PROJECT}`);
+  if (!Array.isArray(project?.domains)) throw new Error(`the Pages project ${PROJECT}'s production domains could not be read`);
+  const production = [...new Set([pages, ...(project.domains as unknown[]).map((d) => String(d).toLowerCase())])];
+  for (const d of production) if (!/^[a-z0-9.-]+$/.test(d) || !d.includes(".")) throw new Error(`the Pages project lists a production domain this can't read (${d})`);
+  const deps = await cf.list<{ id?: string; url?: string; aliases?: string[] | null; created_on?: string }>(`/accounts/${acct}/pages/projects/${PROJECT}/deployments`, 25);
+  const hostOf = (u: string) => {
+    try {
+      return new URL(u).host.toLowerCase();
+    } catch {
+      throw new Error(`Pages lists a deployment address this can't read (${u})`);
     }
-  return out;
+  };
+  // The list is newest first, as Pages gives it.
+  const all: string[] = [];
+  const aliases: string[] = [];
+  for (const d of deps) {
+    if (typeof d.url !== "string") throw new Error(`Pages lists the deployment ${d.id ?? "(no id)"} with no address`);
+    const h = hostOf(d.url);
+    if (h !== pages && !all.includes(h)) all.push(h);
+    for (const a of d.aliases ?? []) {
+      if (typeof a !== "string") continue;
+      const x = hostOf(a);
+      if (x !== pages && !production.includes(x) && !aliases.includes(x)) aliases.push(x);
+    }
+  }
+  const hashes = all.length > SAMPLE_NEWEST ? [...all.slice(0, SAMPLE_NEWEST), all[all.length - 1]] : all;
+  return { production, wildcard: `smoke-${randomBytes(6).toString("hex")}.${pages}`, hashes, aliases: aliases.filter((a) => !hashes.includes(a)) };
+}
+export function pagesProbes(host: string, pages: string, h: PagesHosts): Probe[] {
+  const out: Probe[] = [];
+  for (const d of h.production) if (d !== host) out.push({ url: `https://${d}/`, app: d === pages || d.endsWith(".pages.dev") ? "pages" : "app" });
+  return [...out, ...probesFor(host, pages, [h.wildcard, ...h.hashes, ...h.aliases]).filter((p) => !out.some((o) => o.url === p.url))];
 }
 
 // The probe set (review round 1 of pull request 97, items 1b and 3): anonymous requests to the custom
@@ -401,11 +427,12 @@ export async function smoke(
     const live = await liveProduction(cf, acct, PROJECT);
     if (live !== want.deployment) problems.push(`the Pages project's live deployment is ${live ?? "none"}, not ${want.deployment}`);
   }
-  // Every host and alias the API lists, and a fresh wildcard one. A new custom hostname takes a few
-  // minutes for its certificate: no answer or a 5xx is tried again, every 30 seconds.
-  const wildcard = `preflight-${randomBytes(4).toString("hex")}.${pages}`;
-  const hosts = [wildcard, ...(await listedPagesHosts(cf, acct, pages))];
-  problems.push(...(await probeAll(fetchFn, probesFor(host, pages, hosts), team, auds, log, { retries, wait, retryAll: o.retryAll })));
+  // The project's production domains, a random wildcard host, a sample of older deployments' hash hosts
+  // and every alias (item 5). A new custom hostname takes a few minutes for its certificate: no answer
+  // or a 5xx is tried again, every 30 seconds.
+  const ph = await pagesHosts(cf, acct, pages);
+  log(`the Pages hosts probed: production ${ph.production.join(", ")}; the wildcard ${ph.wildcard}; ${ph.hashes.length} deployment hash hosts (${ph.hashes.join(", ") || "none"}); ${ph.aliases.length} aliases`);
+  problems.push(...(await probeAll(fetchFn, pagesProbes(host, pages, ph), team, auds, log, { retries, wait, retryAll: o.retryAll })));
   problems.push(...(await wrongAudience(fetchFn, { host, team, auds, retries, wait, log })));
   problems.push(...(await appPageLoads(fetchFn, host, team, log)));
   problems.push(...(await workersDevGate(cf, acct, WORKER, fetchFn, { wait, log })));

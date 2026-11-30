@@ -218,6 +218,6 @@ describe("item 4: the previous ids named for a one-tap rollback, or nothing to g
       `the Pages project surface's deployment aaaaaaaa-0000-0000-0000-000000000000 (Deployments, "Rollback to this deployment")`,
       `the Worker ${WORKER}'s version ${worker.version} (Deployments, deploy that version)`,
     ]);
-    expect(rollbackTargets({ pages: null, worker, first: true })).toEqual(["Pages: nothing to go back to (no earlier production deployment)", "the Worker: nothing to go back to (this was its first deploy)"]);
+    expect(rollbackTargets({ pages: null, worker, first: true })).toEqual(["Pages: nothing to go back to (no earlier production deployment)", "the Worker: nothing to go back to, a Worker rollback is not possible (this was its first deploy)"]);
   });
 });

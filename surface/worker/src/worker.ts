@@ -277,12 +277,13 @@ export const SIGNATURE_REFUSED =
   "signature does not verify under an active key (or an unknown version, app, purpose or key id, or a field outside the signed ones)";
 
 // Every answer the Worker gives, data or refusal, is private to the one caller and never stored by a
-// browser or any cache on the way (createWorker sets it on every response, whatever made it).
+// browser or any cache on the way. One wrapper sets it (noStore, review round 1 of pull request 101,
+// item 7), on every response whatever its status or method; no route sets it itself.
 export const CACHE_CONTROL = "private, no-store";
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), {
     status,
-    headers: { "content-type": "application/json; charset=utf-8", "cache-control": CACHE_CONTROL },
+    headers: { "content-type": "application/json; charset=utf-8" },
   });
 
 class Unavailable extends Error {}
@@ -393,9 +394,12 @@ export async function accessClaims(request: Request, env: Env, deps: Deps, audie
   return { email: claims.email, common_name: claims.common_name, sub: claims.sub, iat: claims.iat, aud: claims.aud };
 }
 
+// The exporter's service token, by its common_name only (review round 1 of pull request 101, item 2):
+// Access puts a service token's client id there. An id in sub alone, or an assertion that also carries
+// an email (a person's login), is not the exporter.
 export function publisherClient(who: Identity): string | null {
+  if (typeof who.email === "string" && who.email !== "") return null;
   if (typeof who.common_name === "string" && who.common_name) return who.common_name;
-  if (typeof who.sub === "string" && who.sub) return who.sub;
   return null;
 }
 
@@ -451,14 +455,11 @@ async function readStored(env: Env): Promise<Stored | null> {
 async function put(request: Request, env: Env, deps: Deps): Promise<Response> {
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
-  // Access names a service token's client id in common_name, and on some assertions in sub: the
-  // one present (a non-empty string, common_name first) is compared in constant time. Neither a
-  // string: refused.
+  // The exporter's publish route: only its service token, by common_name (routeAllows).
   const client = publisherClient(who);
   if (client === null || !sameSecret(client, env.PUBLISHER_CLIENT_ID.trim()))
     return json(403, { error: "only the exporter's service token may upload" });
-  if (!sameSecret(request.headers.get(PUBLISHER_HEADER) ?? "", env.PUBLISHER_TOKEN.trim()))
-    return json(403, { error: "the publisher header is missing or wrong" });
+  if (!routeAllows("PUT /snapshot", request, who, env)) return json(403, { error: "the publisher header is missing or wrong" });
 
   const length = Number(request.headers.get("content-length") || "0");
   if (length > MAX_BYTES) return json(413, { error: "too large" });
@@ -506,22 +507,24 @@ async function put(request: Request, env: Env, deps: Deps): Promise<Response> {
   throw new Unavailable("the store could not be written");
 }
 
-// The identity rules (round 2 of the surface deploy, fix 7), every one from the verified assertion
-// (accessClaims: the team's signature, aud equal to this application's, iss, exp), never from a request
-// header such as Cf-Access-Authenticated-User-Email:
-// - GET /snapshot and DELETE /snapshot are the owner's only: the assertion's email is the owner's and it
-//   carries no service token identity (a common_name): a service token is refused there, whatever else
-//   its assertion says;
-// - the publisher (its service token's client id, and the publisher header) may only PUT /snapshot and
-//   GET /snapshot/digest;
+// The identity rules (round 2 of the surface deploy, fix 7; review round 1 of pull request 101, item 2),
+// every one from the verified assertion (accessClaims: the team's signature, aud equal to this
+// application's, iss, exp), never from a request header such as Cf-Access-Authenticated-User-Email:
+// - a data route takes only the owner: the assertion's email equals the owner's address, and an
+//   assertion with no email (a service token's, whatever its common_name) is refused;
+// - except the exporter's publish route, PUT /snapshot, which takes only the exporter's service token by
+//   its common_name (no email), with the publisher header; its read-back, GET /snapshot/digest, takes
+//   the owner or the exporter the same way;
 // - the reset also needs the exact Origin and its own header, and no Access-Control-Allow-* header is
 //   ever sent (OPTIONS answers 405), so no other site's page can make or read one.
+// The attach's consume side (/snapshot/attach) holds no records and has its own rule
+// (attachIdentityProblem).
 export const isServiceToken = (who: Identity) => typeof who.common_name === "string" && who.common_name !== "";
-const isOwner = (who: Identity, env: Env) =>
-  !isServiceToken(who) && typeof who.email === "string" && !!who.email && who.email.trim().toLowerCase() === env.OWNER_EMAIL.trim().toLowerCase();
+export const isOwner = (who: Identity, env: Pick<Env, "OWNER_EMAIL">) =>
+  !isServiceToken(who) && typeof who.email === "string" && who.email.trim() !== "" && who.email.trim().toLowerCase() === env.OWNER_EMAIL.trim().toLowerCase();
 
-// The exporter: its service token's client id in the verified assertion (publisherClient, never a
-// request header) and the right publisher header, the same two checks a PUT needs.
+// The exporter: its service token's client id in the verified assertion's common_name (publisherClient,
+// never a request header or sub) and the right publisher header, the same two checks a PUT needs.
 const isPublisher = (request: Request, who: Identity, env: Env) => {
   const client = publisherClient(who);
   return (
@@ -531,10 +534,18 @@ const isPublisher = (request: Request, who: Identity, env: Env) => {
   );
 };
 
+// Who each data route takes, in one table.
+export type DataRoute = "GET /snapshot" | "DELETE /snapshot" | "PUT /snapshot" | "GET /snapshot/digest";
+export function routeAllows(route: DataRoute, request: Request, who: Identity, env: Env): boolean {
+  if (route === "PUT /snapshot") return isPublisher(request, who, env);
+  if (route === "GET /snapshot/digest") return isOwner(who, env) || isPublisher(request, who, env);
+  return isOwner(who, env);
+}
+
 async function get(request: Request, env: Env, deps: Deps): Promise<Response> {
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
-  if (!isOwner(who, env)) return json(403, { error: "not the owner" });
+  if (!routeAllows("GET /snapshot", request, who, env)) return json(403, { error: "not the owner" });
   const current = await readStored(env);
   if (!current) return json(404, { error: "no snapshot yet" });
   return json(200, current.snapshot);
@@ -549,7 +560,7 @@ export const DIGEST_FIELDS = ["digest", "seq", "commit", "key_id"] as const;
 async function getDigest(request: Request, env: Env, deps: Deps): Promise<Response> {
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
-  if (!isOwner(who, env) && !isPublisher(request, who, env)) return json(403, { error: "not the owner or the exporter" });
+  if (!routeAllows("GET /snapshot/digest", request, who, env)) return json(403, { error: "not the owner or the exporter" });
   const current = await readStored(env);
   if (!current) return json(404, { error: "no snapshot yet" });
   return json(200, {
@@ -571,7 +582,7 @@ export const RESET_HEADER = "x-surface-reset";
 async function reset(request: Request, env: Env, deps: Deps): Promise<Response> {
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
-  if (!isOwner(who, env)) return json(403, { error: "not the owner" });
+  if (!routeAllows("DELETE /snapshot", request, who, env)) return json(403, { error: "not the owner" });
   const appOrigin = (env.APP_ORIGIN ?? "").trim();
   if (!/^https:\/\/[a-z0-9.-]+$/.test(appOrigin)) return json(503, { error: "the Worker's APP_ORIGIN is not set, so the reset is off" });
   if (request.headers.get("origin") !== appOrigin) return json(403, { error: "the Origin header is missing or not this host" });
@@ -766,17 +777,28 @@ export async function attachOp(state: DOState, path: string, b: Op): Promise<Op>
   });
 }
 
+// The one Cache-Control wrapper: whatever the handler answers (any status, 304 and 401 included, any
+// method, HEAD included) or throws, the response leaves with Cache-Control: private, no-store, any
+// other value it carried replaced. A handler that throws answers 503.
+export function noStore<E>(handler: (request: Request, env: E) => Promise<Response>): (request: Request, env: E) => Promise<Response> {
+  return async (request, env) => {
+    let res: Response;
+    try {
+      res = await handler(request, env);
+    } catch {
+      res = json(503, { error: "unavailable" });
+    }
+    const headers = new Headers(res.headers);
+    headers.set("cache-control", CACHE_CONTROL);
+    // A null-body status (204, 304) keeps a null body.
+    const body = request.method === "HEAD" || [101, 204, 205, 304].includes(res.status) ? null : res.body;
+    return new Response(body, { status: res.status, statusText: res.statusText, headers });
+  };
+}
+
 export function createWorker(deps: Deps) {
   const inner = innerWorker(deps);
-  return {
-    async fetch(request: Request, env: Env): Promise<Response> {
-      const res = await inner.fetch(request, env);
-      if (res.headers.get("cache-control") === CACHE_CONTROL) return res;
-      const headers = new Headers(res.headers);
-      headers.set("cache-control", CACHE_CONTROL);
-      return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
-    },
-  };
+  return { fetch: noStore<Env>((request, env) => inner.fetch(request, env)) };
 }
 
 function innerWorker(deps: Deps) {
@@ -792,7 +814,7 @@ function innerWorker(deps: Deps) {
       if (url.pathname !== "/snapshot" && !digest && !attach) return json(404, { error: "not found" });
       const methods = digest ? ["GET"] : attach ? ["POST"] : ["GET", "PUT", "DELETE"];
       if (!methods.includes(request.method))
-        return new Response(null, { status: 405, headers: { allow: methods.join(", "), "cache-control": CACHE_CONTROL } });
+        return new Response(null, { status: 405, headers: { allow: methods.join(", ") } });
       // The attach comes before the settings check: on a first attach the publisher secrets are still
       // blank (it is what sets them).
       if (attach) {

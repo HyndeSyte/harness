@@ -154,7 +154,9 @@ export async function ensurePages(cf: Cf, acct: string, log: Log, record: Record
     record({ kind: "pages project", id: PROJECT, name: PROJECT, lasting: true });
   } else log(`Pages project ${PROJECT}: there`);
   if (project!.source) throw new Error(`the Pages project ${PROJECT} has a Git connection; it must be Direct Upload (CI uploads its checked build)`);
-  if (project!.production_branch !== "main") throw new Error(`the Pages project ${PROJECT}'s production branch is not main`);
+  // The production branch is whatever the project is configured with, read from the API wherever it is
+  // used (review round 1 of pull request 101, item 3); "main" above is only the new project's first value.
+  if (typeof project!.production_branch !== "string" || !project!.production_branch) throw new Error(`the Pages project ${PROJECT} has no production branch configured`);
   if (!project!.subdomain || !/^[a-z0-9-]+\.pages\.dev$/.test(project!.subdomain)) throw new Error(`the Pages project ${PROJECT} has no pages.dev subdomain`);
   return { subdomain: project!.subdomain };
 }

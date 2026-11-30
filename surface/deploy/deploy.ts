@@ -71,6 +71,7 @@ import {
   migrationProblem,
   moduleBytes,
   pagesDeploy,
+  pagesLive,
   placeholderDeploy,
   runTag,
   scriptOff,
@@ -170,7 +171,29 @@ export async function deploy(cf: Cf, i: DeployInput, d: DeployDeps): Promise<voi
   d.log(`the account's inventory, before the setup writes anything: ${Object.keys(inv).length} things, in this job's outputs`);
   const left = await leftovers(cf, acct);
   if (left.length) d.log(`an attach's leftovers are there (reported only, never deleted by a run): ${describeLeftovers(left)}`);
-  await deployed(cf, i, d, { web, bytes, workerSha: i.workerDigests[0], cfg, keys: keysLine(keys), acct });
+  // Review round 1 of pull request 101, item 6: what is live, recorded before any write (the setup's
+  // first included): the canonical Pages deployment and the Worker's deployed version. Every failure
+  // from here on names them, or says plainly that a Worker rollback is not possible.
+  const kept: Kept & { first: boolean } = { pages: await liveProduction(cf, acct, PROJECT), worker: await liveWorker(cf, acct, WORKER), first: false };
+  kept.first = !kept.worker.exists;
+  d.output("kept_pages", kept.pages ?? "");
+  d.output("kept_worker", kept.worker.version ?? "");
+  d.log(`live before any write: Pages ${kept.pages ?? "(no production deployment yet)"}, the Worker's version ${kept.worker.version ?? "(none: a first deploy)"}, its migration tag ${kept.worker.tag ?? "(none)"}`);
+  try {
+    await deployed(cf, i, d, { web, bytes, workerSha: i.workerDigests[0], cfg, keys: keysLine(keys), acct });
+  } catch (e) {
+    const problem = e instanceof Error ? e.message : String(e);
+    let live: { pages: string | null; worker: string | null; tag: string | null } | string;
+    try {
+      const w = await liveWorker(cf, acct, WORKER);
+      live = { pages: await liveProduction(cf, acct, PROJECT), worker: w.version, tag: w.tag };
+    } catch (x) {
+      live = x instanceof Error ? x.message : String(x);
+    }
+    const message = failedDeployMessage([problem], rollbackTargets(kept, typeof live === "string" ? undefined : live.tag), live);
+    d.log(`FAIL ${message}`);
+    throw new Error(message);
+  }
 }
 
 type Built = { web: Map<string, Uint8Array>; bytes: Uint8Array; workerSha: string; cfg: ReturnType<typeof workerConfig>; keys: string; acct: string };
@@ -208,17 +231,21 @@ async function deployed(cf: Cf, i: DeployInput, d: DeployDeps, x: Built): Promis
   }
 }
 
-// What a failed deploy names for the owner to put back (item 4): the Pages deployment and the Worker
-// version that were live before it, by id, each one tap in Cloudflare's dashboard while Cloudflare still
-// keeps them; or, when there was none, that there is nothing to go back to.
-export function rollbackTargets(kept: Kept & { first?: boolean }): string[] {
+// What a failed deploy names for the owner to put back (item 4; review round 1 of pull request 101,
+// item 6): the Pages deployment and the Worker version that were live before any write, by id, each one
+// tap in Cloudflare's dashboard while Cloudflare still keeps them; or, when there was none, that there is
+// nothing to go back to. A Worker rollback is not possible on a first deploy (no earlier version), nor
+// across a Durable Object migration (the live migration tag, liveTag, differs from the kept version's):
+// the message says so plainly.
+export function rollbackTargets(kept: Kept & { first?: boolean }, liveTag?: string | null): string[] {
   const out: string[] = [];
   out.push(kept.pages ? `the Pages project ${PROJECT}'s deployment ${kept.pages} (Deployments, "Rollback to this deployment")` : `Pages: nothing to go back to (no earlier production deployment)`);
-  out.push(
-    kept.first || !kept.worker.version
-      ? `the Worker: nothing to go back to (this was its first deploy)`
-      : `the Worker ${WORKER}'s version ${kept.worker.version} (Deployments, deploy that version)`,
-  );
+  if (kept.first || !kept.worker.exists || !kept.worker.version) out.push(`the Worker: nothing to go back to, a Worker rollback is not possible (this was its first deploy)`);
+  else if (liveTag !== undefined && (liveTag ?? null) !== (kept.worker.tag ?? null))
+    out.push(
+      `the Worker: a rollback to its version ${kept.worker.version} is not possible (a Durable Object migration lies between it, tag ${kept.worker.tag ?? "none"}, and what is live, tag ${liveTag ?? "none"}; Cloudflare refuses a rollback across a migration)`,
+    );
+  else out.push(`the Worker ${WORKER}'s version ${kept.worker.version} (Deployments, deploy that version)`);
   return out;
 }
 
@@ -246,8 +273,7 @@ async function uploads(narrow: Cf, cf: Cf, r: SetupResult, i: DeployInput, d: De
   const was = await liveWorker(cf, acct, WORKER);
   const migration = migrationProblem(a.cfg, was);
   if (migration) throw new Error(migration);
-  const first = !was.exists;
-  if (first) {
+  if (!was.exists) {
     await placeholderDeploy(narrow, acct, WORKER, a.cfg);
     d.log(`a first deploy: the Worker ${WORKER} made as the inert placeholder (503 to everything, the store's initial migration)`);
   }
@@ -255,17 +281,18 @@ async function uploads(narrow: Cf, cf: Cf, r: SetupResult, i: DeployInput, d: De
   d.log(`the Worker ${WORKER}: workers.dev and previews set off and read back, no custom domain or other route serving it`);
   const route = await ensureRoute(narrow, r.zoneId, pattern, WORKER);
   if (route.made) d.log(`made: worker route ${pattern} (${route.id})`);
-  const kept: Kept & { first: boolean } = { pages: await liveProduction(cf, acct, PROJECT), worker: await liveWorker(cf, acct, WORKER), first };
-  d.output("kept_pages", kept.pages ?? "");
-  d.output("kept_worker", first ? "" : (kept.worker.version ?? ""));
-  d.log(`live before the deploy: Pages ${kept.pages ?? "(no production deployment yet)"}, the Worker's version ${kept.worker.version ?? "(none)"}${first ? " (the placeholder)" : ""}, its migration tag ${kept.worker.tag ?? "(none)"}`);
+  // The script as it is now (the placeholder on a first deploy), for the upload's own checks.
+  const now = await liveWorker(cf, acct, WORKER);
   const plain = { SNAPSHOT_PUBLIC_KEYS: a.keys, ACCESS_TEAM_DOMAIN: r.teamDomain, ACCESS_AUD: r.aud, ATTACH_AUD: r.auds.attach, APP_ORIGIN: `https://${i.host}` };
   let problems: string[] = [];
   try {
     const real = await pagesDeploy(narrow, acct, PROJECT, a.web, { commit: i.commit, message: `surface ${i.commit.slice(0, 12)} ${tag}` }, api);
     d.output("deployment_real", real.id);
     d.log(`the web build: Pages production deployment ${real.id}`);
-    await uploadWorker(narrow, acct, WORKER, a.bytes, a.workerSha, a.cfg, plain, { OWNER_EMAIL: i.owner }, kept.worker);
+    // Item 3: its latest stage success and the project's canonical production deployment this one.
+    await pagesLive(narrow, acct, PROJECT, real.id, { wait: d.wait, polls: d.polls });
+    d.log(`the web build: deployment ${real.id}'s latest stage reports success and it is the project's canonical production deployment`);
+    await uploadWorker(narrow, acct, WORKER, a.bytes, a.workerSha, a.cfg, plain, { OWNER_EMAIL: i.owner }, now);
     const after = await liveWorker(cf, acct, WORKER);
     d.output("worker_version", after.version ?? "");
     d.log(`the Worker: uploaded with every binding kept, live at 100% as version ${after.version ?? "(unread)"} (OWNER_EMAIL set with it, not shown)`);
@@ -275,7 +302,7 @@ async function uploads(narrow: Cf, cf: Cf, r: SetupResult, i: DeployInput, d: De
     problems = [
       ...dep.problems,
       ...(dep.missingSecrets.includes("OWNER_EMAIL") ? ["the Worker's OWNER_EMAIL did not read back set"] : []),
-      ...afterUploadProblems(a.cfg, kept.worker, after),
+      ...afterUploadProblems(a.cfg, now, after),
     ];
     if (!problems.length) {
       d.log("read back: the Worker's settings, its version, migration tag and store namespace");
@@ -288,15 +315,8 @@ async function uploads(narrow: Cf, cf: Cf, r: SetupResult, i: DeployInput, d: De
     d.log("the smoke test passed: every host and alias got Access's challenge, the data routes refused anonymous and wrong-audience requests, the app's page loads, and workers.dev and every version URL are off");
     return;
   }
-  let live: { pages: string | null; worker: string | null } | string;
-  try {
-    live = { pages: await liveProduction(cf, acct, PROJECT), worker: (await liveWorker(cf, acct, WORKER)).version };
-  } catch (e) {
-    live = e instanceof Error ? e.message : String(e);
-  }
-  const message = failedDeployMessage(problems, rollbackTargets(kept), live);
-  d.log(`FAIL ${message}`);
-  throw new Error(message);
+  // The caller (deploy) names what was live before any write.
+  throw new Error(problems.join("; "));
 }
 
 // --- the always() step: what this attach attempt made, by its exact ids ------------------------------

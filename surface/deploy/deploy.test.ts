@@ -661,13 +661,14 @@ describe("the trusted deploy, whole (the simple deploy)", () => {
     expect(Object.keys(outputs).sort()).toEqual(["account_id", "deployment_real", "inventory", "kept_pages", "kept_worker", "token_id", "worker_version"]);
     const at = (re: RegExp) => lines.findIndex((l) => re.test(l));
     const order = [
+      /^live before any write/,
       /^Access read back/,
       /^the preflight:/,
       /^the narrow token .*minted/,
       /^a first deploy: the Worker surface-snapshot made as the inert placeholder/,
       /^the Worker surface-snapshot: workers\.dev and previews set off and read back/,
-      /^live before the deploy/,
       /^the web build: Pages production deployment/,
+      /^the web build: deployment .* latest stage reports success/,
       /^the Worker: uploaded with every binding kept, live at 100%/,
       /^read back: the Worker's settings/,
       /^the smoke test passed/,
@@ -785,7 +786,7 @@ describe("the trusted deploy, whole (the simple deploy)", () => {
       const uploads = f.state.deployments.length;
       const writes = f.writes.length;
       const { outputs, err, lines } = await deployed({ f, uncover, input: { run: "48" } });
-      expect([uncover, String(err?.message)]).toEqual([uncover, expect.stringMatching(/^the preflight probes failed; nothing is uploaded: anonymous https:\/\//)]);
+      expect([uncover, String(err?.message)]).toEqual([uncover, expect.stringMatching(/^the deploy failed and stopped; nothing was rolled back, closed or deleted: the preflight probes failed; nothing is uploaded: anonymous https:\/\//)]);
       expect(lines.some((l) => l.startsWith("FAIL anonymous"))).toBe(true);
       expect(outputs.token_id).toBeUndefined();
       expect(f.state.deployments.length).toBe(uploads);
@@ -857,7 +858,7 @@ describe("the trusted deploy, whole (the simple deploy)", () => {
     const msg = String(r.err?.message);
     expect(msg).toStartWith("the deploy failed and stopped; nothing was rolled back, closed or deleted: the app's page https://surface.example.com/: its Access login page answered 502");
     expect(msg).toContain(`live now: Pages production deployment ${r.outputs.deployment_real}, the Worker ${WORKER} at version ${currentVersion(f.state.scripts.get(WORKER)!)}`);
-    expect(msg).toContain("while Cloudflare still keeps them: Pages: nothing to go back to (no earlier production deployment); the Worker: nothing to go back to (this was its first deploy)");
+    expect(msg).toContain("while Cloudflare still keeps them: Pages: nothing to go back to (no earlier production deployment); the Worker: nothing to go back to, a Worker rollback is not possible (this was its first deploy)");
     expect(r.outputs.kept_worker).toBe("");
     expect(await cleanupOf(r.cf, r.outputs, "41", { f, passed: false })).toEqual([]);
   });
@@ -916,13 +917,16 @@ describe("the trusted deploy, whole (the simple deploy)", () => {
     const real = workerMetadata(cfg, plain, { exists: true, tag: "v1" }, { OWNER_EMAIL: OWNER });
     const settings = await cf.get<{ bindings: { name: string; type: string }[] }>(`/accounts/${ACCOUNT}/workers/scripts/${WORKER}/settings`);
     expect(droppedBindings([...settings.bindings, { name: "PUBLISHER_TOKEN", type: "secret_text" }], real)).toEqual([]);
-    // A binding added by hand (a KV namespace): the next deploy refuses before its upload.
+    // A binding added by hand (a KV namespace): since review round 1 of pull request 101, item 1, its type
+    // goes in keep_bindings, so the next deploy keeps it, and reads it back.
     const s = f.state.scripts.get(WORKER)!;
     s.metadata = { ...s.metadata, bindings: [...((s.metadata.bindings as unknown[]) ?? []), { type: "kv_namespace", name: "CACHE", namespace_id: "n" }] };
-    const before = f.log.length;
     const again = await deployed({ f, input: { run: "46" } });
-    expect(String(again.err?.message)).toMatch(/the Worker's upload is refused before it is sent: the upload would drop the CACHE binding \(kv_namespace\)/);
-    expect(f.log.slice(before).some((c) => c.method === "PUT" && c.path.endsWith(`/workers/scripts/${WORKER}`))).toBe(false);
+    expect(again.err).toBeNull();
+    const back = await cf.get<{ bindings: { name: string; type: string }[] }>(`/accounts/${ACCOUNT}/workers/scripts/${WORKER}/settings`);
+    expect(back.bindings.filter((b) => b.name === "CACHE" || b.name === "PUBLISHER_TOKEN").map((b) => `${b.name} ${b.type}`).sort()).toEqual(["CACHE kv_namespace", "PUBLISHER_TOKEN secret_text"]);
+    // A type change is still refused before anything is sent.
+    expect(droppedBindings([{ name: "STORE_NAME", type: "secret_text" }], { ...meta, keep_bindings: ["plain_text", "secret_text"] })).toEqual(["the upload would turn the STORE_NAME binding from secret_text into plain_text"]);
   });
 
   test("item 3: before each deploy no other way in for previews: a Workers custom domain or another route serving the script stops the run before the upload", async () => {

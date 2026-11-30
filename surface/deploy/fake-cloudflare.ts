@@ -53,6 +53,12 @@ export interface FakeOptions {
   pagesStage?: string;
   // Pages answering a deployment to the production branch as a preview (a wrong answer, for the tests).
   pagesAnswersPreview?: boolean;
+  // Review round 1 of pull request 101. The stages a new deployment's reads give, one a read, the last
+  // kept (item 3); a production deployment that never becomes the canonical one (item 3); an upload that
+  // ignores keep_bindings and drops what it doesn't carry (item 1).
+  pagesStages?: string[];
+  pagesCanonicalStays?: boolean;
+  ignoresKeepBindings?: boolean;
   now?: () => number;
 }
 
@@ -125,7 +131,7 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
     // Durable Object namespaces, one a class a script's migrations made.
     namespaces: [] as { id: string; name: string; script: string; class: string }[],
     // Workers custom domains (none unless a test adds one).
-    workerDomains: [] as { id: string; hostname: string; service: string }[],
+    workerDomains: [] as ({ id: string; hostname: string; service: string } & Record<string, unknown>)[],
     routes: [] as Row[],
     // Durable Object classes whose data a migration or a script's deletion destroyed (never, by the
     // deploy's rule).
@@ -158,6 +164,8 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
     ).map(([name, scope], i) => ({ id: `a${i}`.padEnd(32, "0"), name, scopes: [scope] as string[] })),
   };
   const writes: string[] = [];
+  // The stages each deployment's reads still give (opts.pagesStages).
+  const stageReads = new Map<string, string[]>();
   // Every call: its method, path and which token made it ("setup", a minted token's name, or "upload").
   const log: { method: string; path: string; by: string }[] = [];
   const ok = (result: unknown, status = 200) => new Response(JSON.stringify({ success: true, errors: [], result, result_info: { page: 1, total_pages: 1 } }), { status });
@@ -234,7 +242,8 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
         if (method === "GET") {
           const canon = state.deployments.find((d) => d.id === p.canonical);
           const { canonical: _c, ...rest } = p;
-          return ok({ ...rest, canonical_deployment: canon ? { id: canon.id, environment: "production" } : null });
+          const domains = [String(p.subdomain), ...(pname === "surface" ? state.domains.map((d) => String(d.name)) : [])];
+          return ok({ ...rest, domains, canonical_deployment: canon ? { id: canon.id, environment: "production" } : null });
         }
         if (method === "PATCH") {
           // Only the production environment's variables (the live self-test's record), merged.
@@ -295,7 +304,8 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
           headers: headers instanceof Blob ? await headers.text() : null,
         };
         state.deployments.push(d);
-        if (production) p.canonical = id;
+        if (opts.pagesStages) stageReads.set(id, [...opts.pagesStages]);
+        if (production && !opts.pagesCanonicalStays) p.canonical = id;
         const { project: _p, ...shown } = d;
         return ok(opts.pagesAnswersPreview ? { ...shown, environment: "preview" } : shown);
       }
@@ -310,7 +320,14 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
           p.canonical = d.id;
           return ok(d);
         }
-        if (!dm[2] && method === "GET") return ok(d);
+        if (!dm[2] && method === "GET") {
+          const q = stageReads.get(d.id);
+          if (q?.length) {
+            const status = q.length > 1 ? q.shift()! : q[0];
+            return ok({ ...d, latest_stage: { name: "deploy", status } });
+          }
+          return ok(d);
+        }
         if (!dm[2] && method === "DELETE") {
           // The live production deployment can't be deleted; a preview needs force when it has aliases.
           if (p.canonical === d.id) return nope(400, 8000034);
@@ -481,14 +498,18 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
         // migration deletes it (10064).
         if ([...(s?.classes ?? [])].some((c) => !deleted.has(c) && !exported.has(c))) return nope(400, 10064);
         for (const c of deleted) state.destroyed.push(`${name} ${c}`);
-        const keep = ((meta.keep_bindings as string[]) ?? []).includes("secret_text");
+        const keepList = opts.ignoresKeepBindings ? [] : ((meta.keep_bindings as string[]) ?? []);
+        const keep = keepList.includes("secret_text");
+        // Bindings of a kept type the upload doesn't carry stay as they were (keep_bindings).
+        const sentNames = new Set(((meta.bindings as { name?: string }[]) ?? []).map((b) => b.name));
+        const keptOther = ((s?.metadata.bindings as { type: string; name?: string }[]) ?? []).filter((b) => b.type !== "secret_text" && keepList.includes(b.type) && !sentNames.has(b.name));
         // A namespace for each class made; a deleted class's namespace goes.
         for (const c of classes) if (!state.namespaces.some((n) => n.script === name && n.class === c)) state.namespaces.push({ id: newId(), name: `${name}_${c}`, script: name, class: c });
         state.namespaces = state.namespaces.filter((n) => n.script !== name || classes.has(n.class));
         const secrets = new Map(keep && s ? s.secrets : []);
         for (const b of (meta.bindings as { type: string; name?: string; text?: string }[]) ?? []) if (b.type === "secret_text" && b.name) secrets.set(b.name, String(b.text ?? ""));
         const next: Script = {
-          metadata: { ...meta, bindings: ((meta.bindings as { type: string }[]) ?? []).filter((b) => b.type !== "secret_text") },
+          metadata: { ...meta, bindings: [...((meta.bindings as { type: string }[]) ?? []).filter((b) => b.type !== "secret_text"), ...keptOther] },
           module: text,
           migration_tag: tag,
           classes,
@@ -593,6 +614,14 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
     }
     if (method === "GET" && path === `${A}/workers/durable_objects/namespaces`) return ok(state.namespaces);
     if (method === "GET" && path === `${A}/workers/domains`) return ok(state.workerDomains);
+    if (method === "PUT" && path === `${A}/workers/domains`) {
+      // Attach or update a custom domain, by hostname.
+      const at = state.workerDomains.findIndex((d) => d.hostname === body.hostname);
+      const d = { id: at >= 0 ? state.workerDomains[at].id : newId(), ...body };
+      if (at >= 0) state.workerDomains[at] = d;
+      else state.workerDomains.push(d);
+      return ok(d);
+    }
     if (method === "GET" && path === `${A}/workers/subdomain`) return state.workersSubdomain ? ok({ subdomain: state.workersSubdomain }) : nope(404, 10007);
     if (path === `/zones/${ZONE}/workers/routes`) return list(state.routes);
     r = m(new RegExp(`^/zones/${ZONE}/workers/routes/([0-9a-f]{32})$`));

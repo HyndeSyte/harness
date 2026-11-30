@@ -449,4 +449,18 @@ describe("the Worker under workerd, with a real Durable Object", () => {
       expect(String((await bodyOf(res)).error)).toMatch(/^unhealthy: /);
     }
   });
+
+  test("review round 1 of pull request 101, items 2 and 7: a service token on a data route is refused, the exporter only by common_name, and every answer is private, no-store", async () => {
+    await fresh("round1", keys.publicEntry);
+    expect((await put(snap(-60_000))).status).toBe(200);
+    const ok = await get();
+    const service = await mf.dispatchFetch(HOST, { headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER } });
+    const bySub = await mf.dispatchFetch(HOST, { method: "PUT", body: JSON.stringify(snap(-30_000)), headers: { "cf-access-jwt-assertion": await jwt({ sub: CLIENT_ID }), "x-surface-publisher": PUBLISHER } });
+    const head = await mf.dispatchFetch(HOST, { method: "HEAD", headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER }) } });
+    expect([ok.status, service.status, bySub.status, head.status]).toEqual([200, 403, 403, 405]);
+    for (const r of [ok, service, bySub, head]) {
+      expect(r.headers.get("cache-control")).toBe("private, no-store");
+      await r.arrayBuffer();
+    }
+  });
 });

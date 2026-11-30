@@ -630,6 +630,17 @@ answers, `previews_enabled` true, a probe that flips between its two checks, an 
 another name; an unknown migration tag, a moved namespace; the attach's
 replay, two completions at once, an expired challenge, the wrong audience, the job without the Pi, a
 wrong secret, and the exporter's policy set to Allow.
+**Review round 1 of pull request 101's tests** (`deploy/round1.test.ts`, with items 2 and 7 in
+`worker/worker.test.ts` and the workerd suite) pin each item with a case that fails without it: a secret
+the upload doesn't carry, dropped anyway, failing the run by name, and every live binding type sent in
+`keep_bindings`; a valid service-token assertion refused on every data route, the exporter's id in `sub`
+or beside an email refused on its publish route; Pages waited for until its latest stage reports success
+and it is canonical, a failed stage or a deployment that never becomes canonical failing by name, and a
+project whose production branch isn't `main` deployed to it; a route entry reporting previews on set off,
+one that stays on failing the run; a listed production domain, the random wildcard host and the oldest
+deployment's hash host each probed; the rollback ids read before the first write and named on any
+failure, and a Worker rollback said to be impossible on a first deploy or across a migration;
+`Cache-Control` on 200, 304, 401, 403 and HEAD from one wrapper.
 **The simple deploy's tests** (`deploy/simple.test.ts`, with cases in `deploy/deploy.test.ts`,
 `deploy/workflow.test.ts` and `worker/worker.test.ts`) pin each item with a case that fails without it:
 two script uploads on a first deploy (the placeholder, then the app) and one later, no version upload,
@@ -879,15 +890,19 @@ by its item number there ("round 2, item N" for the second).
   9. **`workers.dev` and previews off, every run, before the upload** (the simple deploy, item 3):
      `wrangler.toml` must say `workers_dev = false` and `preview_urls = false` (the deploy reads it and
      refuses anything else), the upload's metadata may carry no `workers.dev` or preview setting, and the
-     script's subdomain is set to `enabled: false, previews_enabled: false` and read back. No Workers
+     script's subdomain is set to `enabled: false, previews_enabled: false` and read back. Every Workers
+     custom-domain and route entry for the script is read too (review round 1 of pull request 101, item
+     4): a preview setting on an entry that isn't `false` is set off on that entry and read back, and an
+     entry still reporting previews on fails the run by name, nothing uploaded. No Workers
      custom domain may serve the script and no route on the zone may name it but its one pattern
      (either would be another way in for previews): one that does stops the run, nothing uploaded. On a
      first deploy there is no script to set yet, so it is first made as the **inert placeholder**
      (committed code: it answers 503 to everything and touches no data) with the store's initial
      migration, then set off as above, and its route made.
-  10. **What is live, kept**: the production deployment's id (the project's `canonical_deployment`) and
-      the Worker's live version (its one deployment at 100%), its migration tag and its store's
-      namespace id, for the failure message and the read-back.
+  10. **What is live, kept, before any write** (review round 1 of pull request 101, item 6): right after
+      the inventory, before the setup's first write, the project's canonical production deployment and
+      the Worker's deployed version (its one deployment at 100%) and migration tag, in the job's outputs
+      (`kept_pages`, `kept_worker`), for the failure message.
   11. **No Durable Object migration in an ordinary deploy** (round 2, item 1), so the owner's one-tap
       rollback to the previous version can work (Cloudflare refuses a Worker rollback across a
       migration; the fake models it). `wrangler.toml` holds exactly the store's initial migration, which
@@ -897,25 +912,35 @@ by its item number there ("round 2, item N" for the second).
       or transferred, no secret but the owner's email, migrations as above); anything else is refused
       before the upload. Changing migrations is out of this pipeline entirely.
   12. **The web build straight to production** (the simple deploy, item 2): one Direct Upload deployment
-      to the project's own production branch, as the API reads it; the answer must say `production` (a
-      preview answer fails the run). Only to the `surface` project.
+      to the project's own configured production branch, read from the API, never a hardcoded name (the
+      setup only gives a new project `main` as its first value); the answer must say `production` (a
+      preview answer fails the run). Then the run waits (review round 1 of pull request 101, item 3) until
+      the deployment's latest stage reports success and the project's canonical production deployment is
+      this one; a stage that reports anything else, or still waiting after five minutes, fails by name.
+      Only to the `surface` project.
   13. **The Worker at 100%** (the simple deploy, item 1; review round 2 of pull request 98, item 5). The
       uploader computes the sha256 of the exact module bytes it is about to send, compares it with the
       digest both build runners gave for the same bundle (`build.ts web-digest` gives `worker_sha256`
       beside `web_sha256`; `surface-web-match` needs the two runners to agree), refuses on a mismatch, and
       sends those same bytes as the script itself (`PUT .../workers/scripts/surface-snapshot`), with the
       full metadata as before: the store's binding, `wrangler.toml`'s variables and the deploy's own, the
-      owner's email as a secret, and every other secret kept (`keep_bindings`). Before it is sent, the
-      script's bindings are read and every one must be carried by the upload (same name and type, the
-      store's on the same class, so its namespace stays) or be a kept secret: an upload that would drop
-      one is refused, nothing sent. Only to the `surface-snapshot` script. It is live at 100% as it lands.
+      owner's email as a secret, and every binding type the live script has kept (`keep_bindings`: secrets
+      always, and each type the script's settings list, so a secret or binding set outside the pipeline is
+      never dropped; review round 1 of pull request 101, item 1). Before it is sent, the script's bindings
+      are read and none may change its type (the store's stays on the same class, so its namespace stays).
+      After it, the settings are read back: every secret and binding the script had, and every one the
+      upload sent, must be there by name and type, and any missing fails the run naming it. Only to the
+      `surface-snapshot` script. It is live at 100% as it lands.
   14. **Read back**: the deployed settings (`ATTACH_AUD` and `OWNER_EMAIL` among them), the migration tag
       unchanged, the store binding on the same namespace as before.
   15. **The smoke test** (`smoke.ts`; the simple deploy, item 4), with no credential that can read
       records: the Pages deployment reads back production with its build finished and is the project's
-      live one; anonymous requests to the custom host's paths, the production `pages.dev` host, a fresh
-      wildcard preview host and every host and alias the API lists for any of the project's deployments
-      (old ones included) each get Access's challenge for the application covering them; each data route
+      live one; anonymous requests to the custom host's paths, the project's production domains (every
+      domain the project lists, its `pages.dev` host among them), a random host under the
+      `*.<project>.pages.dev` wildcard (`smoke-<random>`), a sample of the deployment list's hash hosts
+      (the newest ten and the oldest, so old deployments are covered) and every alias the list names
+      (review round 1 of pull request 101, item 5) each get Access's challenge for the application
+      covering them; each data route
       (`GET /snapshot`, `GET /snapshot/digest`, `POST /snapshot/attach`) asked with a wrong-audience
       assertion and cookie (unsigned, naming another application's audience: no credential at all) gets
       Access's challenge, never an answer; the app's page loads (the custom host's challenge leads to
@@ -925,9 +950,11 @@ by its item number there ("round 2, item N" for the second).
       reads what is live again and fails with one message: what failed; which Pages deployment and
       Worker version are live now; and the previous Pages deployment and Worker version, by id, that may
       be put back with one tap each in Cloudflare's dashboard while Cloudflare still keeps them (Pages:
-      Deployments, "Rollback to this deployment"; the Worker: Deployments, deploy that version). When
-      there was none (a first deploy), it says there is nothing to go back to. The records stay safe
-      meanwhile, as above.
+      Deployments, "Rollback to this deployment"; the Worker: Deployments, deploy that version), recorded
+      before any write, so a failure anywhere after the inventory names them. It says plainly when a
+      Worker rollback is not possible: on a first deploy (nothing to go back to), or when a Durable Object
+      migration lies between the kept version and what is live (Cloudflare refuses a rollback across one).
+      The records stay safe meanwhile, as above.
   **`workers.dev`, previews and version URLs, decided by the API** (item 2; review round 1 of pull
   request 98, item 4): Cloudflare documents error 1042 for more than a disabled `workers.dev` URL (a
   same-zone Worker fetch, a name with no Worker at all), so the answer proves nothing alone. The script's
@@ -1173,6 +1200,14 @@ To settle before or during the deploy, beside the checklist above:
 - **workers.dev and previews, on the account.** The `workers_dev` and `preview_urls` checks in CI
   read only `wrangler.toml`; the smoke test reads the live script's setting through the API, where the
   dashboard can turn either on whatever the file says, and probes the host itself.
+- **Review round 1 of pull request 101, against the live API.** Checked only against the fake built from
+  Cloudflare's documentation: that `keep_bindings` takes non-secret binding types (`kv_namespace`,
+  `plain_text`, `durable_object_namespace`) beside `secret_text` and keeps what the upload doesn't carry;
+  that a Pages project's `domains` list holds its production domains; that the deployment's
+  `latest_stage` moves through a pending status to `success`. Cloudflare documents no preview setting
+  on a Workers route or custom-domain entry, so the per-entry check (item 4) writes only when an entry
+  reports one that isn't `false`; on today's API it reads and finds none, and the script-level
+  `previews_enabled: false` with the refusal of any custom domain or extra route stays the guard.
 - **The digest route's residual exposure (follow-up 11).** GET `/snapshot/digest` answers, to the
   exporter's credentials (the service token and the publisher header, both on the Pi only) and to the
   owner, four values: the snapshot's identity (the SHA-256 of its signed bytes), the record's commit
@@ -1210,13 +1245,12 @@ All from Worker variables and secrets; none is in the code.
 - `OWNER_EMAIL` (secret, set by the deploy job through the API, from `SURFACE_OWNER_EMAIL`): the one identity
   whose assertion may GET `/snapshot` (the full body) and DELETE it.
 - `PUBLISHER_CLIENT_ID` (secret, set by the attach run from the id `pi.ts publisher` printed): the exporter's service token
-  Client ID; Access puts it in the assertion's `common_name` (or, on some assertions, `sub`), and only
-  that may PUT. It (with the publisher header) may also read `GET /snapshot/digest`, and never GET
+  Client ID; Access puts it in the assertion's `common_name`, and only that may PUT (review round 1 of
+  pull request 101, item 2: by `common_name` only, never `sub`, and never beside an email). It (with the publisher header) may also read `GET /snapshot/digest`, and never GET
   `/snapshot`: Access lets the token through only on the `surface publish` application's two paths
   (round 2, fix 5), and it can't tell methods apart there, so the Worker refuses it everywhere but
   those two, and the Pi's smoke test proves that live (Deploy, step 5). The Worker
-  compares whichever is a non-empty string, `common_name` first, in constant time, and refuses
-  with 403 when neither is.
+  compares the `common_name` in constant time, and refuses with 403 when it is not a non-empty string.
 - `PUBLISHER_TOKEN` (secret, made and set by the attach run, sealed to the Pi): the value `--put` sends in
   `X-Surface-Publisher` (the exporter's `SURFACE_PUBLISHER_TOKEN`).
 - `ATTACH_AUD` (a variable, set by the deploy job from the setup; review round 2 of pull request 97,
@@ -1241,10 +1275,13 @@ All from Worker variables and secrets; none is in the code.
 What it checks. **The identity rules (round 2, fix 7)**, every one read from the verified assertion
 (`Cf-Access-Jwt-Assertion`, checked against the team's certs: its signature, `aud` equal to this
 application's, `iss` and `exp`), never from a request header such as
-`Cf-Access-Authenticated-User-Email`: GET and DELETE `/snapshot` need the owner's email and refuse any
-service token identity (an assertion carrying a `common_name`), whatever else it says; the publisher may
-only PUT `/snapshot` and GET `/snapshot/digest`; the reset also needs the exact `Origin` and its own
-header. No `Access-Control-Allow-*` header is ever sent and OPTIONS answers 405, so another site's page
+`Cf-Access-Authenticated-User-Email`, all in one table (`routeAllows`, review round 1 of pull request
+101, item 2): a data route takes only the owner, the assertion's email equal to the owner's address, and
+refuses an assertion with no email (a service token's, whatever its `common_name`) or with a
+`common_name`; the exporter's publish route, PUT `/snapshot`, takes only the exporter's service token by
+its `common_name` (no email) with the publisher header, and its read-back, GET `/snapshot/digest`, the
+owner or the exporter the same way; the reset also needs the exact `Origin` and its own header. The
+attach's consume side holds no records and keeps its own rule (below). No `Access-Control-Allow-*` header is ever sent and OPTIONS answers 405, so another site's page
 can neither make a non-simple request nor read an answer; a cross-site simple request (a form POST) is
 405. Tests cover a forged email header, a service token's assertion on GET and on DELETE, and a
 cross-site simple request.
@@ -1264,7 +1301,7 @@ cross-site simple request.
   and the right `X-Surface-Publisher` value. It returns only `{digest, seq, commit, key_id}`: the
   stored snapshot's SHA-256 identity, its revision (`null` without one) and its key id, never any
   text or other field; 404 when nothing is stored. Any other method is 405.
-- **PUT** needs the same assertion check with the exporter's client id (`common_name` or `sub`), the right
+- **PUT** needs the same assertion check with the exporter's client id (`common_name` only), the right
   `X-Surface-Publisher` value, a body of at most 512 KiB counted in bytes (else 413), exactly the
   signed fields and `sig` with version 2, the app and the purpose, a signature that verifies under the
   listed entry its signed `key_id` names, that entry not retired (else 403, one message for both since
@@ -1290,8 +1327,10 @@ cross-site simple request.
   setting. One whose key list doesn't parse or holds no active key is unhealthy: every route answers
   503 saying so (tenth round, follow-up 5). A store read or write that
   fails, a stored value that doesn't parse, or signing keys that can't be read return 503, never
-  cached. Every response, data or refusal, is `Cache-Control: private, no-store` (set on every answer
-  the Worker gives, whatever made it; tested).
+  cached. Every response, data or refusal, is `Cache-Control: private, no-store`, set in one wrapper
+  (`noStore`, review round 1 of pull request 101, item 7) on every answer whatever its status or method
+  (304, 401 and HEAD included, any other value replaced, a throw answered 503), and nowhere else; tested
+  for 200, 304, 401, 403 and HEAD, and under workerd.
 
 It holds no GitHub token and no record access, and has no way into the home network.
 
