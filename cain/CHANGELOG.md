@@ -2,7 +2,7 @@
 
 ## 0.20.1
 
-- A Ship card shown again for a change that already landed but never installed no longer says it "can't be read right now" forever. When that change only took in newer main on top of what was reviewed, its review still stands and the card works; any other change in it is still refused, by name.
+- A Ship card shown again for a change that already landed but never installed no longer says it "can't be read right now" forever. If the change took in newer main after its review, the card now says plainly that it needs a review of its own, because once a change is in main the link can no longer tell a merge of main from a merge of some other branch. A change that took in some other branch is refused by name.
 
 ## 0.20.0
 

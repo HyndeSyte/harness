@@ -691,58 +691,88 @@ describe("round 1, point 8: a walk bound, and only two-parent merges", () => {
 });
 
 // A head already in main (Cain 0.20.1): it landed but never installed, so its Ship card is shown
-// again on the review of its pre-merge head. main has all its commits now, so they are listed
-// against the newest main it merged, and judged by the same rule.
+// again on the review of its pre-merge head. Once it is in main, any branch it merged is reachable
+// from main through it, so a merge parent counts as main only when it is on main's own first-parent
+// line older than where the head landed; any other keeps its commits among the head's own, and the
+// rule refuses them. The link lands by fast-forward, so after its own landing the main a head
+// merged is not on that line: such a head is refused by name, never "can't be read".
 describe("onlyMain: a head that already landed in main, carded again on its earlier review", () => {
-  const land = (g: { dir: string }, H: string) => { ok(g.dir, ["checkout", "--quiet", "main"]); ok(g.dir, ["merge", "--quiet", "--ff-only", H]); };
+  const NOT_MAIN = { result: "no", why: "it has a commit since the reviewed head that isn't a merge of main or its version step" };
+  // The link's landing: main fast-forwarded to H. And a landing by a merge commit on main, which
+  // keeps main's own tip on its first-parent line.
+  const ff = (g: { dir: string }, H: string) => { ok(g.dir, ["checkout", "--quiet", "main"]); ok(g.dir, ["merge", "--quiet", "--ff-only", H]); };
+  const viaMerge = (g: { dir: string }, H: string) => { ok(g.dir, ["checkout", "--quiet", "main"]); ok(g.dir, ["merge", "--quiet", "--no-ff", "--no-edit", H]); };
 
-  test("one that only merged main stands, and still does once main moves on past it", async () => {
+  test("a side branch with an unreviewed change, merged before landing, is refused by name", async () => {
+    // side starts from main (M2) and adds a change no one reviewed; the branch merges side, not main.
     const g = repo();
-    const H = g.merge("main");
-    land(g, H);
-    expect(ok(g.dir, ["rev-parse", "main"])).toBe(H);
+    ok(g.dir, ["checkout", "--quiet", "-b", "side", g.M2]); g.put("side.txt", "unreviewed\n"); g.commit("side");
+    const H = g.merge("side");
+    expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "no", why: "it merges in a commit that isn't on main" });
+    ff(g, H);
+    expect(await onlyMain(g.d, g.R, H, "main")).toEqual(NOT_MAIN);
+    g.put("later.txt", "l\n"); g.commit("M3, after it landed");
+    expect(await onlyMain(g.d, g.R, H, "main")).toEqual(NOT_MAIN);
+    // The same side branch merged after a real merge of main, landed through a merge commit on main.
+    const k = repo();
+    k.merge("main");
+    ok(k.dir, ["checkout", "--quiet", "-b", "side", k.M2]); k.put("side.txt", "unreviewed\n"); k.commit("side");
+    const K = k.merge("side");
+    viaMerge(k, K);
+    expect(await onlyMain(k.d, k.R, K, "main")).toEqual(NOT_MAIN);
+  });
+
+  test("a merge of main followed by the version step stands when main's own line has that main", async () => {
+    const g = appRepo();
+    g.merge();
+    g.put("cain/CHANGELOG.md", g.caughtUp("0.19.6"));
+    ok(g.dir, ["add", "-A"]); ok(g.dir, ["commit", "--quiet", "--no-edit"]);
+    g.cain("0.19.7", g.caughtUp());
+    const H = g.commit("Cain 0.19.7: step the version above main's");
+    viaMerge(g, H);
     expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "yes" });
     g.put("later.txt", "l\n"); g.commit("M3, after it landed");
     expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "yes" });
   });
 
-  test("one caught up with its version step and CHANGELOG order stands", async () => {
+  test("the same head landed by the link's fast-forward is refused by name: main's line no longer shows the main it merged", async () => {
     const g = appRepo();
-    expect(g.merge().code).not.toBe(0);
-    g.cain("0.19.7", g.caughtUp());
+    g.merge();
+    g.put("cain/CHANGELOG.md", g.caughtUp("0.19.6"));
     ok(g.dir, ["add", "-A"]); ok(g.dir, ["commit", "--quiet", "--no-edit"]);
-    const H = ok(g.dir, ["rev-parse", "HEAD"]);
-    land(g, H);
-    expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "yes" });
+    g.cain("0.19.7", g.caughtUp());
+    const H = g.commit("Cain 0.19.7: step the version above main's");
+    expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "yes" });   // before it lands
+    ff(g, H);
+    expect(await onlyMain(g.d, g.R, H, "main")).toEqual(NOT_MAIN);
   });
 
-  test("one with any other change is refused by name, never \"can't be read\"", async () => {
+  test("a fast-forward with no merge of main is judged on the whole range: a version step alone, or any other change, is refused", async () => {
+    const g = appRepo();
+    g.cain("0.19.7", g.caughtUp());
+    const H = g.commit("Cain 0.19.7: a version step with no merge of main");
+    ok(g.dir, ["checkout", "--quiet", "main"]); ok(g.dir, ["reset", "--quiet", "--hard", H]);
+    expect(await onlyMain(g.d, g.R, H, "main")).toEqual(NOT_MAIN);
+    const k = repo();
+    ok(k.dir, ["checkout", "--quiet", "feature"]); k.put("feature.txt", "f2\n");
+    const K = k.commit("more, no merge");
+    ok(k.dir, ["checkout", "--quiet", "main"]); ok(k.dir, ["reset", "--quiet", "--hard", K]);
+    expect(await onlyMain(k.d, k.R, K, "main")).toEqual(NOT_MAIN);
+  });
+
+  test("a merge of main with any other change, landed through a merge commit, is still refused by name", async () => {
     const g = repo();
     g.merge("main");
     g.put("feature.txt", "f2\n");
     const H = g.commit("more");
-    land(g, H);
-    expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "no", why: "it has a commit since the reviewed head that isn't a merge of main or its version step" });
+    viaMerge(g, H);
+    expect(await onlyMain(g.d, g.R, H, "main")).toEqual(NOT_MAIN);
     const h = repo();
     h.merge("main");
     h.put("feature.txt", "slipped in\n");
     ok(h.dir, ["add", "-A"]); ok(h.dir, ["commit", "--quiet", "--amend", "--no-edit"]);
     const H2 = ok(h.dir, ["rev-parse", "HEAD"]);
-    land(h, H2);
+    viaMerge(h, H2);
     expect(await onlyMain(h.d, h.R, H2, "main")).toEqual({ result: "no", why: "a merge of main in it isn't the merge git makes by itself" });
-    const k = appRepo();
-    k.merge(); k.cain("0.19.8", k.caughtUp("0.19.8"));
-    ok(k.dir, ["add", "-A"]); ok(k.dir, ["commit", "--quiet", "--no-edit"]);
-    const H3 = ok(k.dir, ["rev-parse", "HEAD"]);
-    land(k, H3);
-    expect(await onlyMain(k.d, k.R, H3, "main")).toEqual({ result: "no", why: "cain's version isn't 0.19.7, one step above main's 0.19.6 as the reviewed head stepped, on its version line alone" });
-  });
-
-  test("one that never merged main, landed as it is, is refused as before", async () => {
-    const g = repo();
-    ok(g.dir, ["checkout", "--quiet", "feature"]); g.put("feature.txt", "f2\n");
-    const H = g.commit("more, no merge");
-    ok(g.dir, ["checkout", "--quiet", "main"]); ok(g.dir, ["reset", "--quiet", "--hard", H]);
-    expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "no", why: "it has a commit since the reviewed head that isn't a merge of main or its version step" });
   });
 });

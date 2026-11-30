@@ -383,8 +383,11 @@ export async function inMain(d: MergeDeps, repo: string, head: string): Promise<
 // step above main's, a merge of another branch, a hand-resolved conflict elsewhere) passes: that
 // head needs a review of its own, as before. Its checks are judged on H itself, as for any head,
 // and main must still be an ancestor of H. A head already in main (it landed but never installed,
-// so its card is shown again) is judged the same way, its own commits listed against the newest
-// main it merged rather than main now, which has them all (Cain 0.20.1).
+// so its card is shown again) is judged the same way, except that a merge parent counts as main
+// only when it is on main's own first-parent line older than where the head landed; any other
+// merge parent's commits stay among its own and are refused (Cain 0.20.1). The link lands by
+// fast-forward, so after its landing a main the head merged is not on that line: such a head is
+// refused by name and needs a review of its own, never "can't be read".
 // "yes": it only adds main and its bookkeeping. "no": it doesn't, why in plain words. "error": git
 // failed or answered in a shape it never should, so it can't be told (trying later may: the
 // commits weren't all here, say). Only "yes" counts.
@@ -455,21 +458,31 @@ async function judgeOnlyMain(d: G, reviewed: string, head: string, mainRef: stri
     void p2;
   }
   const merges = chain.filter((x) => x.length === 3);
-  if (!merges.length) refuse(NOT_MAIN);
-  const newest = merges[0][2];
-  for (const [, , p2] of merges) {
+  // A head already in main (it landed but never installed, so its card is shown again, Cain 0.20.1)
+  // has nothing main doesn't, and any branch it merged is reachable from main now through it. So
+  // for it, a merge parent counts as main only when it is on main's own first-parent line, older
+  // than the commit where the head landed; any other merge parent (another branch) stays in the
+  // list of its own commits below, and the rule refuses it. With no merge of main at all, the whole
+  // reviewed..head range is judged by the same rules.
+  const landed = await isAncestor(d, h, m);
+  const ofMain = landed ? await mainLineBefore(d, h, m) : null;
+  const mainMerges = ofMain ? merges.filter((x) => ofMain.has(x[2])) : merges;
+  if (!mainMerges.length && !landed) refuse(NOT_MAIN);
+  const newest = mainMerges.length ? mainMerges[0][2] : "";
+  for (const [, , p2] of mainMerges) {
     if (!(await isAncestor(d, p2, m))) refuse("it merges in a commit that isn't on main");
     if (!(await isAncestor(d, p2, newest))) refuse("it merges in a main newer than the newest it merged");
   }
-  // Everything since R that main doesn't have is that chain, and nothing else. A head already in
-  // main (it landed, and its card is shown again to install it) has nothing main doesn't: its own
-  // commits are then those the newest main it merged doesn't have, judged by the same rule.
-  const landed = await isAncestor(d, h, m);
-  const own = await must(d, ["rev-list", h, `^${r}`, `^${landed ? newest : m}`], "list the commits since the reviewed head");
+  // Everything since R that main doesn't have is that chain, and nothing else. For a landed head,
+  // "main" is the main parents just found, never main now (which has every commit of it).
+  const not = landed ? mainMerges.map((x) => `^${x[2]}`) : [`^${m}`];
+  const own = await must(d, ["rev-list", h, `^${r}`, ...not], "list the commits since the reviewed head");
   const mine = new Set(chain.map((x) => x[0]));
   const ownList = own.out.split("\n").map((l) => l.trim()).filter(Boolean);
-  if (!ownList.length || ownList.some((c) => !SHA.test(c))) broke("git listed the commits since the reviewed head in a shape it never should");
+  if (ownList.some((c) => !SHA.test(c))) broke("git listed the commits since the reviewed head in a shape it never should");
+  if (!ownList.length && !landed) broke("git listed the commits since the reviewed head in a shape it never should");
   if (ownList.some((c) => !mine.has(c))) refuse(NOT_MAIN);
+  if (!mainMerges.length) refuse(NOT_MAIN);                       // landed with no merge of main: a version step needs one
 
   // The bookkeeping the newest main asks of R: the exempt paths, and what H must hold at each.
   const base = await oneBase(d, r, newest);
@@ -502,6 +515,21 @@ async function judgeOnlyMain(d: G, reviewed: string, head: string, mainRef: stri
 async function isAncestor(d: G, a: string, b: string): Promise<boolean> {
   const r = await must(d, ["merge-base", "--is-ancestor", a, b], "tell which commit comes first", [0, 1]);
   return r.code === 0;
+}
+// The commits of main's own first-parent line older than the one where h landed in m: h itself
+// when it landed as a fast-forward, else the oldest commit on that line that has h. Only these
+// were main before h landed; a commit main reaches only through h never counts (Cain 0.20.1).
+async function mainLineBefore(d: G, h: string, m: string): Promise<Set<string>> {
+  const shape = "git listed main's own commits in a shape it never should";
+  const line = (await must(d, ["rev-list", "--first-parent", m], "list main's own commits")).out.split("\n").map((l) => l.trim()).filter(Boolean);
+  if (!line.length || line[0] !== m || line.some((c) => !SHA.test(c))) broke(shape);
+  const after = (await must(d, ["rev-list", "--ancestry-path", `^${h}`, m], "list main's commits since this head")).out.split("\n").map((l) => l.trim()).filter(Boolean);
+  if (after.some((c) => !SHA.test(c))) broke(shape);
+  const has = new Set([h, ...after]);
+  let at = -1;
+  for (let i = 0; i < line.length; i++) if (has.has(line[i])) at = i;
+  if (at < 0) broke(shape);
+  return new Set(line.slice(at + 1));
 }
 // The one merge base of two commits; none, or more than one (a criss-cross), refuses.
 async function oneBase(d: G, a: string, b: string): Promise<string> {
