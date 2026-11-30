@@ -40,6 +40,7 @@ import {
   BOX_KINDS,
   deployedProblems,
   env,
+  exporterTokenGuard,
   ghOutput,
   hostnameProblem,
   KEYS_FILE,
@@ -171,6 +172,9 @@ export async function deploy(cf: Cf, i: DeployInput, d: DeployDeps): Promise<voi
   d.log(`the account's inventory, before the setup writes anything: ${Object.keys(inv).length} things, in this job's outputs`);
   const left = await leftovers(cf, acct);
   if (left.length) d.log(`an attach's leftovers are there (reported only, never deleted by a run): ${describeLeftovers(left)}`);
+  // Review round 2 of pull request 101, item 5: the exporter's service token read again, every run,
+  // before any write; a rotation grace period running, or a state that can't be read, stops it by name.
+  d.log(await exporterTokenGuard(cf, acct, d.now()));
   // Review round 1 of pull request 101, item 6: what is live, recorded before any write (the setup's
   // first included): the canonical Pages deployment and the Worker's deployed version. Every failure
   // from here on names them, or says plainly that a Worker rollback is not possible.

@@ -526,20 +526,65 @@ export function moduleBytes(bundle: string, expected: string): Uint8Array {
   return bytes;
 }
 
-// The script's bindings as the API reads them now (settings), by name and type.
-export type LiveBinding = { name: string; type: string; class_name?: string; namespace_id?: string };
+// Review round 2 of pull request 101, item 2: the binding types this deploy can keep and compare, each
+// with the fields that name its target (the Durable Object class and namespace, the KV namespace, the
+// bucket, the database, the service, the variable's text). A live binding of any other type is refused
+// before the upload: it could be neither compared nor promised kept.
+export const BINDING_TARGETS: Record<string, readonly string[]> = {
+  secret_text: [],
+  plain_text: ["text"],
+  json: ["json"],
+  durable_object_namespace: ["class_name", "namespace_id", "script_name", "environment"],
+  kv_namespace: ["namespace_id"],
+  r2_bucket: ["bucket_name", "jurisdiction"],
+  d1: ["id", "database_id"],
+  service: ["service", "environment", "entrypoint"],
+  queue: ["queue_name"],
+  analytics_engine: ["dataset"],
+};
+
+// The script's bindings as the API reads them now (settings): each one's name, type and target (the
+// fields BINDING_TARGETS names for its type, as text; an unknown type keeps none, and is refused by
+// bindingProblems).
+export type LiveBinding = { name: string; type: string; class_name?: string; namespace_id?: string; target?: Record<string, string> };
+export const targetOf = (b: Record<string, unknown>): Record<string, string> => {
+  const out: Record<string, string> = {};
+  for (const k of BINDING_TARGETS[String(b.type)] ?? []) if (b[k] !== undefined && b[k] !== null) out[k] = typeof b[k] === "string" ? (b[k] as string) : JSON.stringify(b[k]);
+  return out;
+};
 export async function liveBindings(cf: Cf, acct: string, name: string): Promise<LiveBinding[]> {
   const settings = await cf.get<{ bindings?: unknown }>(`/accounts/${acct}/workers/scripts/${name}/settings`);
   if (!Array.isArray(settings?.bindings)) throw new Error(`the Worker ${name}'s bindings could not be read; nothing uploaded`);
   return (settings.bindings as Record<string, unknown>[]).map((b) => {
     if (typeof b?.name !== "string" || typeof b?.type !== "string") throw new Error(`the Worker ${name} has a binding this can't read; nothing uploaded`);
-    return { name: b.name, type: b.type, ...(typeof b.class_name === "string" ? { class_name: b.class_name } : {}), ...(typeof b.namespace_id === "string" ? { namespace_id: b.namespace_id } : {}) };
+    return {
+      name: b.name,
+      type: b.type,
+      ...(typeof b.class_name === "string" ? { class_name: b.class_name } : {}),
+      ...(typeof b.namespace_id === "string" ? { namespace_id: b.namespace_id } : {}),
+      target: targetOf(b),
+    };
   });
+}
+
+// Item 2 of review round 2: what refuses an upload before it is sent, beside a dropped binding: a live
+// binding of a type this deploy can't keep and compare, and a name that would collide (two live
+// bindings, or two the upload sends, under one name). A name sent with another type than the live one's
+// is a collision too (droppedBindings names it). The problems, empty when it may go.
+export function bindingProblems(live: LiveBinding[], meta: { bindings?: { type: string; name: string }[] }): string[] {
+  const out: string[] = [];
+  for (const b of live)
+    if (!(b.type in BINDING_TARGETS)) out.push(`the Worker has the ${b.name} binding of type ${b.type}, which this deploy can't keep and compare (it keeps ${Object.keys(BINDING_TARGETS).join(", ")})`);
+  const dup = (list: { name: string }[]) => [...new Set(list.map((b) => b.name).filter((n, i, all) => all.indexOf(n) !== i))];
+  for (const n of dup(live)) out.push(`the Worker has more than one binding named ${n} (${live.filter((b) => b.name === n).map((b) => b.type).join(", ")}); the upload's names would collide`);
+  for (const n of dup(meta.bindings ?? [])) out.push(`the upload would send more than one binding named ${n}`);
+  return out;
 }
 
 // Item 1: an upload never drops a binding. Each binding the live script has must be in the upload's
 // metadata by the same name and type (a Durable Object binding with the same class, so its namespace
-// stays), or be a secret kept as it is (keep_bindings). The problems, empty when nothing would be lost.
+// stays), or be kept as it is (keep_bindings names its type). The problems, empty when nothing would be
+// lost.
 export function droppedBindings(live: LiveBinding[], meta: { bindings?: { type: string; name: string; class_name?: string }[]; keep_bindings?: string[] }): string[] {
   const out: string[] = [];
   const sent = meta.bindings ?? [];
@@ -557,10 +602,44 @@ export function droppedBindings(live: LiveBinding[], meta: { bindings?: { type: 
   return out;
 }
 
+// What the settings must read after the upload (item 2 of review round 2): each binding the script had
+// and the upload didn't send, by name, type and its target as it was; each one the upload sent, by name,
+// type and the target it sent (a Durable Object binding: its class, and the namespace it had, so the
+// store's data stays where it is). Secrets by name and type only: their values can't be read back.
+export function expectedBindings(before: LiveBinding[], sent: Record<string, unknown>[]): Required<Pick<LiveBinding, "name" | "type" | "target">>[] {
+  const out: Required<Pick<LiveBinding, "name" | "type" | "target">>[] = [];
+  for (const b of before) if (!sent.some((s) => s.name === b.name)) out.push({ name: b.name, type: b.type, target: b.target ?? {} });
+  for (const s of sent) {
+    const target = targetOf(s);
+    const was = before.find((b) => b.name === s.name && b.type === s.type);
+    if (s.type === "durable_object_namespace" && was?.target?.namespace_id) target.namespace_id = was.target.namespace_id;
+    out.push({ name: String(s.name), type: String(s.type), target });
+  }
+  return out;
+}
+// The differences: a binding missing (no binding of that name and type), or one whose target moved.
+export function bindingChanges(expected: Required<Pick<LiveBinding, "name" | "type" | "target">>[], after: LiveBinding[]): { missing: string[]; moved: string[] } {
+  const missing = missingBindings(expected, after);
+  const moved: string[] = [];
+  for (const e of expected) {
+    const a = after.find((x) => x.name === e.name && x.type === e.type);
+    if (!a) continue;
+    for (const [k, v] of Object.entries(e.target)) {
+      const now = a.target?.[k];
+      if (now !== v) moved.push(`${e.name} (${e.type}) ${k} ${v} to ${now ?? "none"}`);
+    }
+  }
+  return { missing, moved };
+}
+
 // The real Worker, uploaded as a script and so deployed at 100% at once (item 1): its bytes checked
 // against the build's digest, its metadata checked (no migrations: the live tag must already be the
 // store's initial one), and every binding the live script has kept. The full metadata is sent as before:
-// every binding, the owner's email as a secret, the other secrets kept.
+// every binding, the owner's email as a secret, every other binding type the live script has kept by
+// keep_bindings (review round 2 of pull request 101, item 2: the live bindings, with their targets, read
+// before the PUT; an unsupported type or a colliding name refused, nothing sent; after it, name, type
+// and target compared). The other secrets' values are never re-sent: Cloudflare keeps them from the
+// deployed script.
 export async function uploadWorker(
   cf: Cf,
   acct: string,
@@ -581,14 +660,15 @@ export async function uploadWorker(
   if (bad) throw new Error(bad);
   const before = await liveBindings(cf, acct, name);
   const meta = workerMetadata(cfg, plain, live, secrets, before);
-  const problems = [...metadataProblems(meta, cfg, live), ...droppedBindings(before, meta)];
+  const problems = [...metadataProblems(meta, cfg, live), ...bindingProblems(before, meta), ...droppedBindings(before, meta)];
   if (problems.length) throw new Error(`the Worker's upload is refused before it is sent: ${problems.join("; ")}`);
   await putScript(cf, acct, name, meta, bytes);
-  // Read back (item 1): every secret and binding the script had, and every one the upload sent, must be
-  // there by name and type; anything missing fails the run by name.
+  // Read back: every secret and binding the script had, and every one the upload sent, must be there by
+  // name and type, and each binding's target as it was (or as sent); anything else fails the run by name.
   const after = await liveBindings(cf, acct, name);
-  const lost = missingBindings([...before, ...meta.bindings.map((b) => ({ name: b.name, type: b.type }))], after);
+  const { missing: lost, moved } = bindingChanges(expectedBindings(before, meta.bindings), after);
   if (lost.length) throw new Error(`after the upload the Worker ${name} is missing ${lost.join(", ")}; a secret or binding set outside the pipeline was dropped`);
+  if (moved.length) throw new Error(`after the upload the Worker ${name}'s bindings point elsewhere: ${moved.join("; ")}`);
 }
 
 // The expected bindings not in the script's settings after an upload, each named with its type.

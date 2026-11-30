@@ -7,7 +7,6 @@ import { cloudflare, type Fetch } from "./cloudflare";
 import { deploy, rollbackTargets, type DeployDeps, type DeployInput } from "./deploy";
 import { ACCOUNT, currentVersion, fakeCloudflare, fakeEdge, OWNER, SETUP_TOKEN, ZONE, type EdgeOptions, type FakeOptions } from "./fake-cloudflare";
 import { PROJECT, WORKER } from "./setup";
-import { SAMPLE_NEWEST } from "./smoke";
 import { HEADERS_FILE, keepTypes, missingBindings, previewsOn, sha256Hex, treeDigest } from "./upload";
 import { makeKeyPair } from "../export/lib";
 
@@ -189,27 +188,8 @@ describe("item 5: the smoke test probes the production domains, the wildcard and
     const r = await run({ f: a.f, edge: { open: (h) => h.startsWith("smoke-") } });
     expect(String(r.err?.message)).toMatch(/anonymous https:\/\/smoke-[0-9a-f]{12}\.surface-x1\.pages\.dev\/: 200: served without Access/);
   });
-  test("older deployments' hash hosts: the newest ones and the oldest are probed; the oldest left open fails", async () => {
-    const first = await run();
-    expect(first.err).toBeNull();
-    // Older deployments, oldest first, before the run's own.
-    const old = Array.from({ length: SAMPLE_NEWEST + 4 }, (_, i) => `${String(i).padStart(8, "a")}-0000-0000-0000-000000000000`);
-    first.f.state.deployments.unshift(...old.map((id) => ({ id, project: PROJECT, url: `https://${id.slice(0, 8)}.${PAGES}`, aliases: [], environment: "production", manifest: {}, latest_stage: { name: "deploy", status: "success" } })));
-    // The fake lists oldest first; Pages lists newest first.
-    const listNewestFirst: (f: ReturnType<typeof fakeCloudflare>) => Fetch = (f) => async (u, i) => {
-      const res = await f.fetch(u, i);
-      if ((i.method ?? "GET") !== "GET" || !new URL(u).pathname.endsWith(`/pages/projects/${PROJECT}/deployments`)) return res;
-      const j = await res.json();
-      return new Response(JSON.stringify({ ...j, result: [...j.result].reverse() }));
-    };
-    const oldest = `${old[0].slice(0, 8)}.${PAGES}`;
-    const clean = await run({ f: first.f, api: listNewestFirst, deps: {} });
-    const sampled = /(\d+) deployment hash hosts \(([^)]*)\)/.exec(clean.lines.join("\n"))!;
-    expect(Number(sampled[1])).toBe(SAMPLE_NEWEST + 1);
-    expect(sampled[2]).toContain(oldest);
-    const r = await run({ f: first.f, edge: { open: (h) => h === oldest } });
-    expect(String(r.err?.message)).toContain(`anonymous https://${oldest}/: 200: served without Access`);
-  });
+  // The sample of older deployments' hash hosts this round had is gone: review round 2 of pull request
+  // 101, item 1, probes every one (round2.test.ts).
 });
 
 describe("item 6: the rollback ids recorded before any write, and when a Worker rollback is not possible", () => {

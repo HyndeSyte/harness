@@ -1989,3 +1989,58 @@ describe("round 1 of pull request 101, item 7: Cache-Control private, no-store o
     expect(src.match(/CACHE_CONTROL/g)?.length).toBe(2);
   });
 });
+
+describe("review round 2 of pull request 101, item 4: no shared cache on data routes", () => {
+  const SNAP = "https://surface.example.com/snapshot";
+  // Any call of the Cache API (caches.default, caches.open, a Cache's match or put) or a subrequest with
+  // cache options (cf.cacheEverything, cacheTtl, cacheKey, cacheTags, a fetch cache mode) would let an
+  // answer of a data route be kept where another viewer could be served it.
+  const CACHE_SOURCE = /\bcaches\b|cacheEverything|cacheTtl|cacheKey|cacheTags|cacheTtlByStatus|\bcf\s*:|\bcache\s*:/;
+  test("the Worker's source never names the Cache API or a cache-enabled subrequest", () => {
+    for (const file of ["worker.ts", "index.ts"]) {
+      const src = readFileSync(join(import.meta.dir, "src", file), "utf8").replace(/^\s*\/\/.*$/gm, "");
+      expect([file, CACHE_SOURCE.exec(src)?.[0] ?? null]).toEqual([file, null]);
+    }
+    // The one subrequest the Worker makes, the team's certs, goes through deps.fetch with the URL alone:
+    // no init, so no cache options can ride on it.
+    expect(readFileSync(join(import.meta.dir, "src", "index.ts"), "utf8")).toContain("createWorker({ fetch: (u) => fetch(u), now: () => Date.now() })");
+    // The check itself catches what it is for.
+    for (const bad of ["await caches.default.put(req, res)", "fetch(u, { cf: { cacheEverything: true } })", "fetch(u, { cache: 'force-cache' })"]) expect(CACHE_SOURCE.test(bad)).toBe(true);
+  });
+  test("every data route, with and without credentials, touches no cache and fetches nothing but the team's certs", async () => {
+    const touched: string[] = [];
+    const spy = new Proxy({}, { get: (_t, k) => (touched.push(`caches.${String(k)}`), () => Promise.reject(new Error("no cache"))) });
+    const was = (globalThis as { caches?: unknown }).caches;
+    const wasFetch = globalThis.fetch;
+    (globalThis as { caches?: unknown }).caches = spy;
+    globalThis.fetch = (async (u: unknown) => (touched.push(`global fetch ${String(u)}`), new Response("no", { status: 599 }))) as typeof fetch;
+    try {
+      const urls: string[] = [];
+      const w = createWorker({ now: () => NOW, fetch: async (u: string) => (urls.push(u), deps.fetch(u)) });
+      const e = env();
+      const s = snap("2026-11-18T12:00:00Z");
+      const owner = { "cf-access-jwt-assertion": await ownerJwt() };
+      const answers = [
+        await w.fetch(await put(s), e),
+        await w.fetch(await get(), e),
+        await w.fetch(new Request(SNAP, { method: "GET" }), e),
+        await w.fetch(await digestGet(), e),
+        await w.fetch(new Request(`${SNAP}/digest`, { method: "GET", headers: owner }), e),
+        await w.fetch(new Request(SNAP, { method: "PUT", body: "{}" }), e),
+        await w.fetch(new Request(SNAP, { method: "DELETE", headers: owner }), e),
+        await w.fetch(new Request(SNAP, { method: "DELETE" }), e),
+        await w.fetch(new Request(`${SNAP}/attach`, { method: "POST", headers: { "cf-access-jwt-assertion": await serviceJwt(), "content-type": "application/json" }, body: "{}" }), e),
+        await w.fetch(new Request(`${SNAP}/attach`, { method: "POST", body: "{}" }), e),
+      ];
+      expect(answers[0].status).toBe(200);
+      expect(answers[1].status).toBe(200);
+      for (const r of answers) expect(r.headers.get("cache-control")).toBe(CACHE_CONTROL);
+      expect(touched).toEqual([]);
+      // The certs may already be in the Worker's own key cache (in memory, never the Cache API).
+      expect(urls.filter((u) => u !== `${TEAM}/cdn-cgi/access/certs`)).toEqual([]);
+    } finally {
+      (globalThis as { caches?: unknown }).caches = was;
+      globalThis.fetch = wasFetch;
+    }
+  });
+});

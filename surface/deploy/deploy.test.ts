@@ -1743,17 +1743,20 @@ describe("the smoke test's checks", () => {
     const seen: Headers[] = [];
     const watch: Fetch = async (u, i) => (seen.push(new Headers(i.headers)), edge(f)(u, i));
     expect(await wrongAudience(watch, { host: HOST, team: TEAM, auds, retries: 0, wait: noWait, log: quiet().log })).toEqual([]);
-    expect(seen.length).toBe(3);
-    for (const h of seen) {
+    // Review round 2 of pull request 101, item 3: each data route with its method, anonymously and with
+    // the wrong audience.
+    expect(seen.length).toBe(10);
+    for (const [n, h] of seen.entries()) {
       expect(h.get("cf-access-client-id")).toBeNull();
       expect(h.get("cf-access-client-secret")).toBeNull();
-      expect(h.get("cf-access-jwt-assertion")).toMatch(/^[\w-]+\.[\w-]+\.[\w-]+$/);
+      if (n % 2) expect(h.get("cf-access-jwt-assertion")).toMatch(/^[\w-]+\.[\w-]+\.[\w-]+$/);
+      else expect(h.get("cf-access-jwt-assertion")).toBeNull();
     }
     // An edge that let such a request through to the Worker (no Access in front of the data routes):
     // the Worker refuses it, but the check needs Access's own challenge and fails.
     const p = await wrongAudience(edge(f, { uncover: [PUBLISH_APP, "surface attach", APP_NAME] }), { host: HOST, team: TEAM, auds, retries: 0, wait: noWait, log: quiet().log });
-    expect(p.length).toBe(3);
-    for (const x of p) expect(x).toMatch(/^a wrong-audience (GET|POST) https:\/\/surface\.example\.com\/snapshot/);
+    expect(p.length).toBe(10);
+    for (const x of p) expect(x).toMatch(/^(an anonymous|a wrong-audience) (GET|PUT|DELETE|POST) https:\/\/surface\.example\.com\/snapshot/);
   });
   test("item 4: the app's page loads: the custom host's challenge leads to this team's Access login, a 200 page", async () => {
     const { f } = await deployed();

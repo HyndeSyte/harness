@@ -2,11 +2,14 @@
 // with no credential that can read records (the simple deploy, item 4):
 // - anonymous requests, redirects off, to the custom host at /, /snapshot, /snapshot?x,
 //   /snapshot/digest and /snapshot/attach, the project's production domains, a random host under the
-//   *.<project>.pages.dev wildcard, a sample of older deployments' hash hosts and every alias the
-//   deployment list names (review round 1 of pull request 101, item 5), each needing Access's challenge
-//   for the application covering that URL;
-// - wrong-audience requests to each data route (an assertion and a cookie naming another application's
-//   audience, unsigned: no credential at all), each needing Access's challenge, never an answer;
+//   *.<project>.pages.dev wildcard, the new deployment's own hash URL, and every deployment URL and
+//   alias the paginated deployment list names (review round 2 of pull request 101, item 1: all of them,
+//   not a sample), each needing Access's challenge for the application covering that URL;
+// - each data route with its method (GET, PUT and DELETE /snapshot, GET /snapshot/digest, POST
+//   /snapshot/attach), asked anonymously and with a wrong-audience assertion and cookie (unsigned: no
+//   credential at all), each needing Access's challenge, never an answer (review round 2, item 3). No
+//   request carries a credential that could read a record, and nothing here checks that the owner gets
+//   in: the owner's own sign-in is the acceptance check (surface/README.md, Deploy);
 // - the app's page loads: the custom host's challenge leads to this team's Access login page, which
 //   answers 200 with a page; and the deployed Pages production deployment reads back production with its
 //   build finished;
@@ -256,9 +259,12 @@ export async function probeAll(
   return problems;
 }
 
-// The data routes, each with the method it answers and the application in front of it.
+// The data routes, each with the method it answers and the application in front of it (review round 2
+// of pull request 101, item 3: every method of every data route).
 export const DATA_ROUTES = [
   ["/snapshot", "GET", "publish"],
+  ["/snapshot", "PUT", "publish"],
+  ["/snapshot", "DELETE", "publish"],
   ["/snapshot/digest", "GET", "publish"],
   ["/snapshot/attach", "POST", "attach"],
 ] as const;
@@ -270,9 +276,10 @@ export function wrongAudienceAssertion(aud: string, team: string): string {
   return `${b64({ alg: "RS256", kid: "surface-smoke", typ: "JWT" })}.${b64({ aud: [aud], iss: team, email: "smoke@surface.invalid", iat: now, exp: now + 300 })}.c21va2U`;
 }
 
-// Wrong audience refused (item 4): each data route asked with an assertion and a CF_Authorization cookie
-// naming another application's audience (the app's own, for the publish routes; the publish one's, for
-// the attach route), unsigned. Access must challenge it like an anonymous request, never pass it on.
+// The data routes refuse (item 4; review round 2 of pull request 101, item 3): each data route, with its
+// method, asked anonymously, then with an assertion and a CF_Authorization cookie naming another
+// application's audience (the app's own, for the publish routes; the publish one's, for the attach
+// route), unsigned. Access must challenge both like any anonymous request, never pass them on.
 export async function wrongAudience(
   fetchFn: Fetch,
   o: { host: string; team: string; auds: Record<AppKind, string>; retries: number; wait: (ms: number) => Promise<void>; log: (l: string) => void },
@@ -282,14 +289,18 @@ export async function wrongAudience(
     const other = app === "attach" ? o.auds.publish : o.auds.app;
     const jwt = wrongAudienceAssertion(other, o.team);
     const url = `https://${o.host}${path}`;
-    const extra = { "cf-access-jwt-assertion": jwt, cookie: `CF_Authorization=${jwt}` };
-    let v = await anonymous(fetchFn, url, o.team, o.auds[app], extra, method);
-    for (let i = 0; !v.ok && v.retry && i < o.retries; i++) {
-      await o.wait(30_000);
-      v = await anonymous(fetchFn, url, o.team, o.auds[app], extra, method);
+    for (const [what, extra] of [
+      ["anonymous", {}],
+      ["wrong audience", { "cf-access-jwt-assertion": jwt, cookie: `CF_Authorization=${jwt}` }],
+    ] as const) {
+      let v = await anonymous(fetchFn, url, o.team, o.auds[app], extra, method);
+      for (let i = 0; !v.ok && v.retry && i < o.retries; i++) {
+        await o.wait(30_000);
+        v = await anonymous(fetchFn, url, o.team, o.auds[app], extra, method);
+      }
+      o.log(`${v.ok ? "ok  " : "FAIL"} ${what} ${method} ${url}: ${v.what}`);
+      if (!v.ok) problems.push(`${what === "anonymous" ? "an anonymous" : "a wrong-audience"} ${method} ${url}: ${v.what}`);
     }
-    o.log(`${v.ok ? "ok  " : "FAIL"} wrong audience ${method} ${url}: ${v.what}`);
-    if (!v.ok) problems.push(`a wrong-audience ${method} ${url}: ${v.what}`);
   }
   return problems;
 }
@@ -315,20 +326,19 @@ export async function appPageLoads(fetchFn: Fetch, host: string, team: string, l
   }
 }
 
-// Review round 1 of pull request 101, item 5: the Pages hosts the smoke test probes, all read from the
-// API. The project's production domains (its pages.dev host and every domain the project lists), a
-// random host under the *.<project>.pages.dev wildcard (never deployed), and a sample of the deployment
-// list's hash hosts (<hash>.<project>.pages.dev): the newest SAMPLE_NEWEST and the oldest, so old
-// deployments are covered as well as recent ones; plus every alias the list names. Each must answer with
-// Access's challenge.
-export const SAMPLE_NEWEST = 10;
+// The Pages hosts the smoke test probes, all read from the API (review round 1 of pull request 101,
+// item 5; review round 2, item 1: every one, not a sample). The bare <project>.pages.dev host and every
+// production domain the project lists (the custom domain among them), a random host under the
+// *.<project>.pages.dev wildcard (never deployed), the new deployment's own hash URL (read from the API
+// by its id, so it is probed even before the list shows it), and every deployment URL and every alias
+// (branch aliases included) the paginated deployment list returns, every page of it. Each must answer
+// with Access's challenge. A list or an address this can't read fails the run.
 export type PagesHosts = { production: string[]; wildcard: string; hashes: string[]; aliases: string[] };
-export async function pagesHosts(cf: Cf, acct: string, pages: string): Promise<PagesHosts> {
+export async function pagesHosts(cf: Cf, acct: string, pages: string, own?: string): Promise<PagesHosts> {
   const project = await cf.get<{ subdomain?: string; domains?: unknown }>(`/accounts/${acct}/pages/projects/${PROJECT}`);
   if (!Array.isArray(project?.domains)) throw new Error(`the Pages project ${PROJECT}'s production domains could not be read`);
   const production = [...new Set([pages, ...(project.domains as unknown[]).map((d) => String(d).toLowerCase())])];
   for (const d of production) if (!/^[a-z0-9.-]+$/.test(d) || !d.includes(".")) throw new Error(`the Pages project lists a production domain this can't read (${d})`);
-  const deps = await cf.list<{ id?: string; url?: string; aliases?: string[] | null; created_on?: string }>(`/accounts/${acct}/pages/projects/${PROJECT}/deployments`, 25);
   const hostOf = (u: string) => {
     try {
       return new URL(u).host.toLowerCase();
@@ -336,20 +346,24 @@ export async function pagesHosts(cf: Cf, acct: string, pages: string): Promise<P
       throw new Error(`Pages lists a deployment address this can't read (${u})`);
     }
   };
-  // The list is newest first, as Pages gives it.
-  const all: string[] = [];
+  type Dep = { id?: string; url?: string; aliases?: string[] | null };
+  // The new deployment's own record first, then every page of the list.
+  const deps: Dep[] = [];
+  if (own) deps.push(await cf.get<Dep>(`/accounts/${acct}/pages/projects/${PROJECT}/deployments/${own}`));
+  deps.push(...(await cf.list<Dep>(`/accounts/${acct}/pages/projects/${PROJECT}/deployments`, 25)));
+  const hashes: string[] = [];
   const aliases: string[] = [];
   for (const d of deps) {
-    if (typeof d.url !== "string") throw new Error(`Pages lists the deployment ${d.id ?? "(no id)"} with no address`);
+    if (typeof d?.url !== "string") throw new Error(`Pages lists the deployment ${d?.id ?? "(no id)"} with no address`);
     const h = hostOf(d.url);
-    if (h !== pages && !all.includes(h)) all.push(h);
+    if (h !== pages && !hashes.includes(h)) hashes.push(h);
+    if (d.aliases !== undefined && d.aliases !== null && !Array.isArray(d.aliases)) throw new Error(`Pages lists the deployment ${d.id ?? "(no id)"} with aliases this can't read`);
     for (const a of d.aliases ?? []) {
-      if (typeof a !== "string") continue;
+      if (typeof a !== "string") throw new Error(`Pages lists the deployment ${d.id ?? "(no id)"} with an alias this can't read`);
       const x = hostOf(a);
       if (x !== pages && !production.includes(x) && !aliases.includes(x)) aliases.push(x);
     }
   }
-  const hashes = all.length > SAMPLE_NEWEST ? [...all.slice(0, SAMPLE_NEWEST), all[all.length - 1]] : all;
   return { production, wildcard: `smoke-${randomBytes(6).toString("hex")}.${pages}`, hashes, aliases: aliases.filter((a) => !hashes.includes(a)) };
 }
 export function pagesProbes(host: string, pages: string, h: PagesHosts): Probe[] {
@@ -427,11 +441,11 @@ export async function smoke(
     const live = await liveProduction(cf, acct, PROJECT);
     if (live !== want.deployment) problems.push(`the Pages project's live deployment is ${live ?? "none"}, not ${want.deployment}`);
   }
-  // The project's production domains, a random wildcard host, a sample of older deployments' hash hosts
-  // and every alias (item 5). A new custom hostname takes a few minutes for its certificate: no answer
+  // The bare pages.dev host, the project's production domains, a random wildcard host, the new
+  // deployment's own hash URL, and every deployment's hash host and alias on every page of the list. A new custom hostname takes a few minutes for its certificate: no answer
   // or a 5xx is tried again, every 30 seconds.
-  const ph = await pagesHosts(cf, acct, pages);
-  log(`the Pages hosts probed: production ${ph.production.join(", ")}; the wildcard ${ph.wildcard}; ${ph.hashes.length} deployment hash hosts (${ph.hashes.join(", ") || "none"}); ${ph.aliases.length} aliases`);
+  const ph = await pagesHosts(cf, acct, pages, want.deployment);
+  log(`the Pages hosts probed: production ${ph.production.join(", ")}; the wildcard ${ph.wildcard}; ${ph.hashes.length} deployment hash hosts (${ph.hashes.join(", ") || "none"}); ${ph.aliases.length} aliases (${ph.aliases.join(", ") || "none"})`);
   problems.push(...(await probeAll(fetchFn, pagesProbes(host, pages, ph), team, auds, log, { retries, wait, retryAll: o.retryAll })));
   problems.push(...(await wrongAudience(fetchFn, { host, team, auds, retries, wait, log })));
   problems.push(...(await appPageLoads(fetchFn, host, team, log)));

@@ -282,7 +282,14 @@ export function fakeCloudflare(opts: FakeOptions = {}) {
         return ok({ jwt });
       }
       if (prest === "/deployments") {
-        if (method === "GET") return ok(mine().map(({ project: _p, ...d }) => d));
+        // Paged as Cloudflare pages it (review round 2 of pull request 101, item 1): page and per_page,
+        // with result_info's total_pages.
+        if (method === "GET") {
+          const all = mine().map(({ project: _p, ...d }) => d);
+          const per = Number(u.searchParams.get("per_page") ?? 0) || all.length || 1;
+          const page = Number(u.searchParams.get("page") ?? 1) || 1;
+          return new Response(JSON.stringify({ success: true, errors: [], result: all.slice((page - 1) * per, page * per), result_info: { page, per_page: per, total_pages: Math.max(1, Math.ceil(all.length / per)) } }));
+        }
         if (!isForm) return nope(400);
         const f = init.body as FormData;
         const manifest = JSON.parse(String(f.get("manifest"))) as Record<string, string>;
@@ -655,6 +662,10 @@ export interface EdgeOptions {
   silentWorkersDev?: boolean;
   // Hosts served with no Access at all.
   open?: (host: string) => boolean;
+  // One method on one path served with no Access (review round 2 of pull request 101, item 3).
+  openRoute?: (method: string, host: string, path: string) => boolean;
+  // Every request the edge was sent: its method, URL and headers (item 3: no credential among them).
+  seen?: { method: string; url: string; headers: Headers }[];
   // The edge not applying Cloudflare-Workers-Version-Overrides (as while a deployment propagates).
   ignoreOverrides?: boolean;
   // The team's Access login page not answering.
@@ -681,6 +692,7 @@ export function fakeEdge(f: Fake, o: EdgeOptions = {}): Fetch {
   const edge: Fetch = async (url, init = {}) => {
     const u = new URL(url);
     const h = new Headers(init.headers);
+    o.seen?.push({ method: String(init.method ?? "GET"), url, headers: h });
     if (u.host === "api.github.com") return new Response(JSON.stringify([{ type: "required_status_checks", parameters: { required_status_checks: ["pytest", "bun", "pr"].map((context) => ({ context, integration_id: 15368 })) } }]));
     const team = `https://${String(f.state.org?.auth_domain ?? "")}`;
     if (`https://${u.host}` === team && u.pathname === "/cdn-cgi/access/certs")
@@ -702,6 +714,7 @@ export function fakeEdge(f: Fake, o: EdgeOptions = {}): Fetch {
       return run(scriptName!, new Request(url, { method: init.method ?? "GET", headers: h }), version?.id);
     }
     if (o.open?.(u.host)) return new Response("<html>served</html>", { status: 200 });
+    if (o.openRoute?.(String(init.method ?? "GET"), u.host, u.pathname)) return new Response(JSON.stringify({ served: true }), { status: 200, headers: { "content-type": "application/json" } });
     const covering = f.state.apps
       .filter((a) => !(o.uncover ?? []).includes(String(a.name)))
       .flatMap((a) => ((a.destinations as { uri: string }[]) ?? []).map((d) => ({ a, uri: d.uri })))

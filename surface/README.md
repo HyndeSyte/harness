@@ -748,7 +748,8 @@ deploy relies on it for the window above). Every data route is decided by the Wo
 didn't pass the smoke test, a Worker whose `workers.dev` didn't read back off) can show an empty shell or
 the Worker's own refusal, never a record, and the owner puts the previous ones back by hand when he
 chooses. Every Worker answer carries `Cache-Control: private, no-store`, so no cache on the way keeps a
-record. A failed Pages deployment stays as named residue under Access (`*.<project>.pages.dev`).
+record, and the Worker never uses the Cache API (`caches.default` or any other) or a cache-enabled
+subrequest for a data route (review round 2 of pull request 101, item 4; a test fails if one is added). A failed Pages deployment stays as named residue under Access (`*.<project>.pages.dev`).
 
 **The trust boundary.** The trusted deploy job (and the cleanup and attach jobs beside it) holds the
 owner's setup token, which can edit Access, tokens and scripts on the account: it is inside the
@@ -867,7 +868,14 @@ by its item number there ("round 2, item N" for the second).
      no `unsafe-inline` or `unsafe-eval` for scripts), no inline script, no snapshot.
   4. **The account's inventory**, before the setup writes anything (each Pages deployment with every
      host it answers on, old ones included). An attach's leftovers, if any, are named in the log; they
-     never stop a deploy and no run deletes them.
+     never stop a deploy and no run deletes them. Then **the exporter's service token, read again**
+     (review round 2 of pull request 101, item 5): the attach's guard holds only at the moment of its
+     reads, so every deploy run reads the token the `surface exporter` policy names, by id, before any
+     write, and stops by name if a rotation grace period is running (its previous secret still accepted
+     until `previous_client_secret_expires_at`) or if its state can't be read (the policy not naming
+     exactly one token, the token not reading back, its grace field unreadable, the read refused). Run
+     the deploy again once the grace period ends. Before the first attach there is no exporter policy:
+     the run says so and goes on.
   5. **The setup** (`setup.ts`) only creates or verifies (review round 1 of pull request 98, item 2):
      each object missing is made and named in the log; each one there is read and compared with what the
      setup wants, and it never edits an existing Access object: one that differs stops the run, named
@@ -878,8 +886,10 @@ by its item number there ("round 2, item N" for the second).
      a plain Allow policy, item 3). The setup makes a fourth application, `surface attach`, on exactly
      `<hostname>/snapshot/attach`, the owner's policy only (round 2, item 3: the attach's own path).
   6. **Access read back**, nothing minted on any mismatch, with the coverage checked whole (item 1a):
-     the surface's applications must cover the custom host, the production `<project>.pages.dev`,
-     `*.<project>.pages.dev` (every preview, branch alias and deployment hash host), the publish paths,
+     the surface's applications must cover the custom host, the bare production `<project>.pages.dev`
+     as well as `*.<project>.pages.dev` (every preview, branch alias and deployment hash host; the
+     wildcard does not cover the bare host, so the `surface pages.dev` application names both, and an
+     application with the wildcard alone stops the run), the publish paths,
      the attach path and the Worker's route. (The Worker's own `workers.dev` and preview flags are left
      to step 9, which sets them.)
   7. **The preflight** (item 1b): anonymous probes before any upload: the custom host's paths (the
@@ -926,26 +936,40 @@ by its item number there ("round 2, item N" for the second).
       full metadata as before: the store's binding, `wrangler.toml`'s variables and the deploy's own, the
       owner's email as a secret, and every binding type the live script has kept (`keep_bindings`: secrets
       always, and each type the script's settings list, so a secret or binding set outside the pipeline is
-      never dropped; review round 1 of pull request 101, item 1). Before it is sent, the script's bindings
-      are read and none may change its type (the store's stays on the same class, so its namespace stays).
-      After it, the settings are read back: every secret and binding the script had, and every one the
-      upload sent, must be there by name and type, and any missing fails the run naming it. Only to the
+      never dropped; review round 1 of pull request 101, item 1). Before it is sent (review round 2 of
+      pull request 101, item 2), the script's bindings are read from its settings with each one's type,
+      name and target (the Durable Object class and namespace, a KV namespace, a bucket, a database, a
+      service, a variable's text); the upload is refused, nothing sent, if any live binding is of a type
+      this deploy can't keep and compare (it keeps `secret_text`, `plain_text`, `json`,
+      `durable_object_namespace`, `kv_namespace`, `r2_bucket`, `d1`, `service`, `queue` and
+      `analytics_engine`), if a name would collide (two live bindings, or two sent, under one name, or a
+      name sent with another type than the live one's), or if one would be dropped; the store's binding
+      stays on the same class, so its namespace stays. After it, the settings are read back and compared
+      by type, name and target, not names only: every binding the script had and the upload didn't send
+      must be there with the target it had, every one the upload sent with the target it sent (the
+      store's on the namespace it had), and anything missing or pointed elsewhere fails the run naming it.
+      **Secrets:** their names must all survive the upload; their values are kept by Cloudflare from the deployed script, not re-sent (the
+      upload names `secret_text` in `keep_bindings` and carries no secret but `OWNER_EMAIL`, the one the
+      deploy owns), and a value can't be read back, so the check is by name and type. Only to the
       `surface-snapshot` script. It is live at 100% as it lands.
   14. **Read back**: the deployed settings (`ATTACH_AUD` and `OWNER_EMAIL` among them), the migration tag
       unchanged, the store binding on the same namespace as before.
   15. **The smoke test** (`smoke.ts`; the simple deploy, item 4), with no credential that can read
       records: the Pages deployment reads back production with its build finished and is the project's
-      live one; anonymous requests to the custom host's paths, the project's production domains (every
-      domain the project lists, its `pages.dev` host among them), a random host under the
-      `*.<project>.pages.dev` wildcard (`smoke-<random>`), a sample of the deployment list's hash hosts
-      (the newest ten and the oldest, so old deployments are covered) and every alias the list names
-      (review round 1 of pull request 101, item 5) each get Access's challenge for the application
-      covering them; each data route
-      (`GET /snapshot`, `GET /snapshot/digest`, `POST /snapshot/attach`) asked with a wrong-audience
+      live one; anonymous requests to the custom host's paths, the bare `<project>.pages.dev` host, the
+      project's production domains (every domain the project lists, the custom domain among them), a
+      random host under the `*.<project>.pages.dev` wildcard (`smoke-<random>`), the new deployment's
+      own hash URL (read by its id, so it is probed even before the list shows it), and every deployment
+      URL and every alias, branch aliases included, on every page of the paginated deployment list (review
+      round 2 of pull request 101, item 1: all of them, not a sample) each get Access's challenge for the
+      application covering them; each data route with its method (`GET`, `PUT` and `DELETE /snapshot`,
+      `GET /snapshot/digest`, `POST /snapshot/attach`) asked anonymously and with a wrong-audience
       assertion and cookie (unsigned, naming another application's audience: no credential at all) gets
-      Access's challenge, never an answer; the app's page loads (the custom host's challenge leads to
-      this team's Access login, which answers 200 with a page); the Worker's `workers.dev`, previews and
-      every version URL off (below); and Access read back again.
+      Access's challenge, never an answer (review round 2, item 3); the app's page loads (the custom
+      host's challenge leads to this team's Access login, which answers 200 with a page); the Worker's
+      `workers.dev`, previews and every version URL off (below); and Access read back again. **The
+      smoke test holds no credential that can read a record** and checks nothing as the owner: The owner's own sign-in is the acceptance check (he opens the app and signs in with his
+      one-time PIN; nothing automated stands in for it).
   16. **A failure stops the deploy by name.** Nothing is rolled back, closed, restored or deleted. The run
       reads what is live again and fails with one message: what failed; which Pages deployment and
       Worker version are live now; and the previous Pages deployment and Worker version, by id, that may

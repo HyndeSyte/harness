@@ -904,6 +904,41 @@ export async function candidateState(cf: Cf, acct: string, id: string, now: numb
   if (Date.parse(expires) <= now) throw new Error("the candidate service token has expired; nothing is attached");
   return { id, enabled: "true", client_id: text("client_id"), client_secret_version: text("client_secret_version"), updated_at: updated, expires_at: expires, grace };
 }
+// Review round 2 of pull request 101, item 5: every deploy run reads the exporter's service token
+// again (the attach's guard holds only at the moment of its reads). The token is the one the "surface
+// exporter" policy names; it is read by id, and the run stops by name, before anything is written, when
+// a rotation grace period is running (previous_client_secret_expires_at present and not yet past: two
+// secrets let the exporter in) or when its state can't be read (the policy not one token, the token
+// missing, its grace field unreadable, the read refused). Before the first attach there is no exporter
+// policy and nothing to read: the run says so and goes on. Returns the line to log.
+export async function exporterTokenGuard(cf: Cf, acct: string, now: number): Promise<string> {
+  const stop = (why: string) => new Error(`the exporter's service token: ${why}; the deploy stops before writing anything`);
+  let policies: Policy[];
+  try {
+    policies = (await cf.list<Policy>(`/accounts/${acct}/access/policies`)).filter((p) => p.name === EXPORTER_POLICY);
+  } catch (e) {
+    throw stop(`its state could not be read (the Access policies: ${e instanceof Error ? e.message : String(e)})`);
+  }
+  if (!policies.length) return `the exporter's service token: none attached yet (no "${EXPORTER_POLICY}" policy), nothing to read`;
+  if (policies.length > 1) throw stop(`its state could not be read (more than one "${EXPORTER_POLICY}" policy)`);
+  const shape = policyShape(policies[0]);
+  if (shape.tokens.length !== 1 || !/^[0-9a-f-]{8,64}$/.test(shape.tokens[0])) throw stop(`its state could not be read (the "${EXPORTER_POLICY}" policy does not name exactly one service token)`);
+  const id = shape.tokens[0];
+  let t: Record<string, unknown>;
+  try {
+    t = await cf.get<Record<string, unknown>>(`/accounts/${acct}/access/service_tokens/${id}`);
+  } catch (e) {
+    throw stop(`its state could not be read (token ${id}: ${e instanceof Error ? e.message : String(e)})`);
+  }
+  if (!t || typeof t !== "object" || t.id !== id) throw stop(`its state could not be read (token ${id} did not read back as itself)`);
+  const name = typeof t.name === "string" ? t.name : id;
+  const g = t.previous_client_secret_expires_at;
+  if (g !== undefined && g !== null && (typeof g !== "string" || !Number.isFinite(Date.parse(g)))) throw stop(`its state could not be read (${name}'s previous-secret grace field reads ${JSON.stringify(g)})`);
+  if (typeof g === "string" && Date.parse(g) >= now)
+    throw stop(`${name} is in a rotation grace period until ${g} (its previous secret is still accepted); run the deploy again once the grace period ends`);
+  return `the exporter's service token ${name}: read again, no rotation grace period running`;
+}
+
 export function candidateChange(a: CandidateState, b: CandidateState): string | null {
   for (const k of CANDIDATE_FIELDS) if (a[k] !== b[k]) return `the candidate service token's ${k} changed during the attach (${a[k] ?? "none"} to ${b[k] ?? "none"})`;
   return null;
