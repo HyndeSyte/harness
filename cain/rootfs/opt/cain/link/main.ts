@@ -75,7 +75,7 @@ import { appendGate, GATE_LOG, GATE_LOG_MAX } from "../gate/log";
 import { discordError, Link, Protocol, PULL, type Pull, type State } from "./core";
 import { loadDeployKey } from "./deploykey";
 import { keyStatus, makeGit, sshArgs, timeoutBin } from "./github";
-import { facts, headChecks, inMain, land, type MergeDeps } from "./merge";
+import { facts, headChecks, inMain, land, onlyMainAt, type MergeDeps } from "./merge";
 import { gateHeadRead, gateState, WATCH_DIR } from "./shipgate";
 import { CARDS_DELAY_MS, CARDS_FILE, CardsWriter, readTranscripts, seedReplies, stateFile, TRANSCRIPTS, writeReplayReport } from "./publish";
 import { loadShipKey } from "./shipkey";
@@ -86,7 +86,8 @@ import { linkRoutes, rootFetch } from "./http";
 import { GrantUnsaved, readGrants, recordGrant } from "../review/grants";
 import { appendCapped, asideOf, capState, DECISIONS_FILE, GRANTS_FILE, GUARD_LOG, holdLogged, keeperArmedText, KEEPER_SLUGS, type KeeperReply, recordDecision, roundCapNow, ROUNDS_FILE, SETTINGS_FILE, sweepTemps } from "./cap";
 import { readRounds } from "../review/rounds";
-import { clearAlarm, raiseAlarm, selfCheck } from "../capfiles";
+import { capPaths, clearAlarm, raiseAlarm, selfCheck } from "../capfiles";
+import { capCounts, recordUrgent, takeStart } from "../other-cap";
 import { guard, paths as guardPaths } from "../guard";
 import { gatewayHealthy, writeGatewayMark } from "./health-gate";
 import { KEEPER_URL, keeperCall, probeHash } from "../probe/keeper";
@@ -269,11 +270,14 @@ const link = new Link({
     return attestFlow({ get: (path) => keeperCall(KEEPER_BASE, KEEPER_TOKEN, path), post: (path, body) => keeperCall(KEEPER_BASE, KEEPER_TOKEN, path, body, 20_000),
       sign: (data) => edSign(null, data, shipPriv), now: Date.now }, id);
   } : undefined,
-  land: deployKey ? async ({ pr, head, stopped }) => {
+  land: deployKey ? async ({ pr, head, reviewed, stopped }) => {
     const p = pullOf(pr);
     if (!p) return { ok: false, why: "that isn't a pull request's address", again: false };
-    return land({ ...github, stopped }, { repo: p.repo, pr: p.pr, head });
+    return land({ ...github, stopped }, { repo: p.repo, pr: p.pr, head, ...(reviewed ? { reviewed } : {}) });
   } : undefined,
+  // 0.19.6: a review of an earlier head stands for a head that only adds main to it, read with git over the deploy key
+  // (merge.ts onlyMainAt); without the key nothing could land, so no such card either.
+  onlyMain: deployKey ? async (pr, reviewed, head) => { const p = pullOf(pr); return p ? onlyMainAt(github, p.repo, reviewed, head) : null; } : undefined,
   landed: deployKey ? async ({ pr, head }) => { const p = pullOf(pr); return p ? inMain(github, p.repo, head) : null; } : undefined,
   facts: async (pr, head) => { const p = pullOf(pr); return p ? facts(github, p.repo, p.pr, head) : null; },
   // A Ship card reads the head's checks as the landing does (merge.ts headChecks, pcjobs-windows
@@ -307,6 +311,11 @@ const link = new Link({
   // Round 3: the guard decides only; the link appends the line itself (deduplicated, capped in size and
   // rotated root-side, keeping one previous file: cap.ts appendCapped).
   guardHold: (label, what) => { const p = guardPaths(); return guard(label, what, { settingsFile: SETTINGS_FILE, spendFile: p.spend, tz: p.tz, now: new Date() }); },
+  // 0.20.0: root's ordinary-work cap (../other-cap.ts), in this folder, shared with the review runner.
+  otherStart: (what) => takeStart(capPaths().otherStarts, "build", what),
+  // Round 2: urgent Build starts recorded beside it (never capped), and both counts for review.sh guard.
+  urgentStart: (label, what) => recordUrgent(capPaths().otherStarts, "build", label, what),
+  startCounts: () => capCounts(capPaths().otherStarts),
   holdLog: (line) => appendCapped(GUARD_LOG, line),
   hasHold: (tag, what) => holdLogged(GUARD_LOG, tag, what),
   alarm: (kind, cause) => raiseAlarm(cause, capLog, kind),

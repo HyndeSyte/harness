@@ -15,9 +15,11 @@ import {
   newReview, parseBrief, relayLine, reviewCheck, safeId, sayLine, seatName, seriousLeft, shownId, retryLimit, seatRun, type Brief, type ErrorKind, type Outbound, type Review, type SeatName, type SeatRun,
 } from "./core.ts";
 import type { SeatFn } from "./seats/common.ts";
+import { codexCredentialGone, failureOnFile, type AuthStreak, type CredentialFailure } from "./seats/openai.ts";
 import { DEFAULT_ROUND_CAP, addRound, admit, countedRounds, decisionOf, readRounds, writeRounds, type DecisionRec, type Rounds } from "./rounds.ts";
 import { effectiveCap, readGrants, type Grants } from "./grants.ts";
-import { DEFAULT_RESERVE_PERCENT, SETTINGS_FORMAT, guard, labelOf } from "../guard.ts";
+import { DEFAULT_RESERVE_PERCENT, SETTINGS_FORMAT, guard, labelOf, logLine } from "../guard.ts";
+import { recordUrgent, takeStart } from "../other-cap.ts";
 import type { PlanReading } from "../plan-usage.ts";
 
 export type RunnerConfig = {
@@ -39,7 +41,7 @@ export type RunnerConfig = {
   // where the rounds are kept, where the runner writes the settings it really uses (for review.sh and
   // the Build hook), and the guard's log. Absent files: the cap and guard aren't kept (tests that queue directly).
   roundCap?: number; reservePercent?: number;
-  roundsFile?: string; settingsFile?: string; guardLog?: string;
+  roundsFile?: string; settingsFile?: string; guardLog?: string; otherStartsFile?: string;
   // Cain 0.18.0: the owner's grants of extra rounds (grants.ts), written by the link on his tap only.
   // Absent: no grants count.
   grantsFile?: string;
@@ -80,7 +82,11 @@ export function atCap(ledger: Ledger, month: string, caps: RunnerConfig["caps"],
 }
 export const daysFileOf = (cfg: Pick<RunnerConfig, "spendFile" | "spendDaysFile">) =>
   cfg.spendDaysFile ?? join(dirname(cfg.spendFile), "review-spend-days.json");
-export type Health = Partial<Record<SeatName, { ok: boolean; at: string; kind?: ErrorKind; detail?: string; fix?: string }>>;
+// auth_version: the openai seat's auth.json version the run started with; credential: its last
+// credential-gone failure, kept through the seat being off for it (Cain 0.19.6, round 1); attention:
+// its run of other auth failures on one auth.json with no success between them (round 2).
+export type Health = Partial<Record<SeatName, { ok: boolean; at: string; kind?: ErrorKind; detail?: string; fix?: string;
+  auth_version?: string; credential?: CredentialFailure; attention?: AuthStreak }>>;
 
 const GROUNDING_FREE = 5_000, GROUNDING_USD = 0.014;   // Gemini 3+: 5,000 grounded searches a month free, then $14 / 1,000
 
@@ -280,6 +286,23 @@ export class Runner {
       const g = guard(label, `review ${b.id} (${a.key}, round ${a.round})`, { settingsFile: this.cfg.settingsFile, spendFile: this.cfg.spendFile,
         logFile: this.cfg.guardLog, tz: this.cfg.tz, now: this.now(), plan: this.deps.plan });
       if (!g.ok) return `held by the usage guard: it's labelled ${label}, and ${g.why}. Core, commitment and necessary-fix work still run; this is on the guard's log (review.sh guard). Nothing was queued.`;
+      // 0.20.0: the plan figure is advisory (Cain's status line writes it); an "other" review is queued only
+      // when root's ordinary-work cap, the one the link counts Build starts against, has room (../other-cap.ts).
+      // Round 2: a core, commitment or necessary-fix review is recorded beside the cap, counted apart and
+      // never capped, so relabelling shows in review.sh guard's line; a record that can't be kept holds nothing.
+      if (label !== "other" && this.cfg.otherStartsFile) {
+        const u = recordUrgent(this.cfg.otherStartsFile, "review", label, `review ${b.id} (${a.key}, round ${a.round})`, { now: () => this.now().getTime() });
+        if (!u.ok) this.log(`couldn't record a ${label} review start: ${u.why}`);
+      }
+      if (label === "other") {
+        const what = `review ${b.id} (${a.key}, round ${a.round})`;
+        const c = this.cfg.otherStartsFile ? takeStart(this.cfg.otherStartsFile, "review", what, { now: () => this.now().getTime() })
+          : { ok: false as const, why: "the runner has no ordinary-work cap to count with" };
+        if (!c.ok) {
+          try { appendFileSync(this.cfg.guardLog, logLine(this.now(), label, what, { ok: false, floor: "cap", why: c.why })); } catch { /* the refusal stands either way */ }
+          return `held by the usage guard: it's labelled ${label}, and ${c.why}. Core, commitment and necessary-fix work still run; this is on the guard's log (review.sh guard). Nothing was queued.`;
+        }
+      }
     }
     const r = newReview(b, this.now());
     Object.assign(r, { change: a.key, round: a.round, cap: a.cap, round_kind: a.kind,
@@ -476,17 +499,17 @@ export class Runner {
         cost_usd: s.cost_usd + cost, finished_at: this.now().toISOString() });
       delete s.error; delete s.next_at;
       r.cost_usd += cost;
-      this.markHealth(s.seat, null, true);
+      this.markHealth(s.seat, null, true, a.auth_version);
     } catch (e) {
       const err = e instanceof SeatError ? e : new SeatError("transient", String((e as Error)?.message ?? e).slice(0, 200));
       if (err.cost_usd) { const c = this.addSpend(s.seat, err.cost_usd, 0); s.cost_usd += c; r.cost_usd += c; }
       else if (s.seat === "openai") this.addSpend("openai", 0, 0);   // a Codex run counts against the run cap either way
       s.state = prev;
-      this.fail(r, s, err.kind, err.message, hourly, s.attempts);
+      this.fail(r, s, err.kind, err.message, hourly, s.attempts, err.auth_version);
     } finally { clearTimeout(timer); }
   }
 
-  private fail(r: Review, s: SeatRun, kind: ErrorKind, detail: string, hourly: boolean, attempts: number) {
+  private fail(r: Review, s: SeatRun, kind: ErrorKind, detail: string, hourly: boolean, attempts: number, version?: string) {
     const now = this.now();
     s.error = { kind, detail, fix: fixFor(s.seat, kind, detail) };
     if (!hourly && attempts > 0 && attempts <= retryLimit(kind)) {
@@ -499,7 +522,7 @@ export class Runner {
     delete s.next_at;
     if (r.consequential && JUDGES.includes(s.seat) && !s.stands_in_for && r.wait_until && now.toISOString() < r.wait_until)
       s.next_at = new Date(now.getTime() + this.cfg.hourlyS * 1000).toISOString();
-    if (["auth", "credit", "unconfigured"].includes(kind)) this.markHealth(s.seat, s.error, true);
+    if (["auth", "credit", "unconfigured"].includes(kind)) this.markHealth(s.seat, s.error, true, version);
   }
 
   // A stand-in only when a seat is down, once per seat, and only from Claude.
@@ -573,11 +596,34 @@ export class Runner {
   }
 
   // ---- seat health ----
-  markHealth(seat: SeatName, err: { kind: ErrorKind; detail: string; fix: string } | null, quiet: boolean) {
+  markHealth(seat: SeatName, err: { kind: ErrorKind; detail: string; fix: string } | null, quiet: boolean, version?: string) {
     const h = this.health();
     const prev = h[seat];
     const at = this.now().toISOString();
-    h[seat] = err ? { ok: false, at, kind: err.kind, detail: err.detail, fix: err.fix } : { ok: true, at };
+    const entry: NonNullable<Health[SeatName]> = err ? { ok: false, at, kind: err.kind, detail: err.detail, fix: err.fix } : { ok: true, at };
+    if (version) entry.auth_version = version;
+    // The last credential-gone failure stays in its own field: the seat being off for it (an
+    // unconfigured entry) or a later failure of another kind doesn't overwrite it. A success
+    // clears it, unless that run started on another auth.json than the failure.
+    // Any other auth failure adds to a streak on that auth.json (round 2), which a success on it ends.
+    // An openai auth failure from before 0.19.6 (no version) is carried into those fields as it was,
+    // so the seat being off doesn't overwrite it; whether it counts is read against the file's time.
+    let cred = prev?.credential, att = prev?.attention;
+    if (seat === "openai" && prev && !prev.ok && prev.kind === "auth" && !prev.auth_version) {
+      if (codexCredentialGone(prev.detail)) cred ??= { at: prev.at, kind: "auth", detail: prev.detail };
+      else att ??= { at: prev.at, detail: prev.detail, count: 1 };
+    }
+    const clears = (f: { at?: string; auth_version?: string }) => !version || failureOnFile(f, version);
+    if (err && err.kind === "auth" && version) {
+      if (codexCredentialGone(err.detail)) cred = { at, kind: "auth", detail: err.detail, auth_version: version };
+      else att = { at, detail: err.detail, auth_version: version, count: att && failureOnFile(att, version) ? att.count + 1 : 1 };
+    } else if (!err) {
+      if (cred && clears(cred)) cred = undefined;
+      if (att && clears(att)) att = undefined;
+    }
+    if (cred) entry.credential = cred;
+    if (att) entry.attention = att;
+    h[seat] = entry;
     writeAtomic(this.cfg.healthFile, JSON.stringify(h, null, 1));
     if (quiet) return;
     // Reported once per failure, with the fix; again only if the reason changes.
@@ -601,11 +647,11 @@ export class Runner {
           new Promise<never>((_, rej) => { timer = setTimeout(() => { ctl.abort(); rej(new SeatError("timeout", "no answer in time")); }, ms); }),
         ]);
         this.addSpend(seat, a.cost_usd, 0);
-        this.markHealth(seat, null, false);
+        this.markHealth(seat, null, false, a.auth_version);
       } catch (e) {
         const err = e instanceof SeatError ? e : new SeatError("transient", String(e).slice(0, 200));
         this.addSpend(seat, err.cost_usd, 0);
-        this.markHealth(seat, { kind: err.kind, detail: err.message, fix: fixFor(seat, err.kind, err.message) }, false);
+        this.markHealth(seat, { kind: err.kind, detail: err.message, fix: fixFor(seat, err.kind, err.message) }, false, err.auth_version);
       } finally { clearTimeout(timer); }
     }
     return this.health();
