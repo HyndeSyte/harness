@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.20.1
+
+- Installs the usage guard from 0.20.0, which landed but never installed; no other change.
+
 ## 0.20.0
 
 - Ordinary work stops piling up behind the usage guard. The guard could never read how much of your weekly plan was used, so it held every job not marked urgent or for you, every time. It now reads Claude Code's own weekly figure, kept by Cain's status line, and holds ordinary work when less than a quarter of the week is left.
