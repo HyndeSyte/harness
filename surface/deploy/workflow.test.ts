@@ -104,7 +104,7 @@ describe("fix 1: no npm code next to any Cloudflare token", () => {
     expect(wf.jobs["surface-metro"].outputs).toBeUndefined();
     for (const [n, j] of jobs) {
       expect([n, textOf(j).includes("download-artifact")]).toEqual([n, false]);
-      for (const s of j.steps.filter((s) => s.uses?.startsWith("actions/upload-artifact"))) expect([n, s.with?.name]).toEqual([n, expect.stringMatching(/^surface-(pi|publisher)-box$/)]);
+      for (const s of j.steps.filter((s) => s.uses?.startsWith("actions/upload-artifact"))) expect([n, s.with?.name]).toEqual([n, expect.stringMatching(/^surface-((pi|publisher)-box|record)$/)]);
     }
   });
   test("the deploy job takes only the two web digests from the build jobs, and builds both bundles itself", () => {
@@ -121,7 +121,15 @@ describe("fix 1: no npm code next to any Cloudflare token", () => {
     expect(src).toContain("const web = checkedWeb(await (d.webBuild ?? buildWeb)(i.web)");
     // Fix 5: the Pi's box key only in jobs on the protected environment.
     for (const [n, j] of jobs.filter(([, j]) => textOf(j).includes("SURFACE_PI_BOX_KEY"))) expect([n, j.environment]).toEqual([n, "surface-cloudflare"]);
-    expect(Object.keys(d.outputs ?? {}).sort()).toEqual(["account_id", "canary_worker", "created", "deployment_canary", "deployment_real", "inventory", "kept_pages", "kept_worker", "token_id"]);
+    expect(Object.keys(d.outputs ?? {}).sort()).toEqual(["account_id", "canary_worker", "changed", "closed", "created", "deployment_canary", "deployment_real", "inventory", "kept_pages", "kept_worker", "token_id"]);
+    // Review round 2, item 4: the run's record of what it made, written as it goes, kept as a run
+    // artifact whatever happens.
+    const step2 = d.steps.find((s) => s.id === "deploy")!;
+    expect(step2.env!.SURFACE_RECORD_FILE).toBe("${{ runner.temp }}/surface-record.json");
+    const keep = d.steps.find((s) => s.with?.name === "surface-record")!;
+    expect(keep.if).toBe("always()");
+    expect(keep.with?.path).toBe("${{ runner.temp }}/surface-record.json");
+    expect(d.steps.indexOf(keep)).toBeGreaterThan(d.steps.indexOf(step2));
   });
   test("item 3: the attach is one run that waits for the Pi; no proof input; its publisher box kept", () => {
     const a = wf.jobs["surface-attach"] as Job & { "timeout-minutes"?: number };
@@ -176,6 +184,8 @@ describe("fix 6: isolation between jobs", () => {
     expect(step.env!.SURFACE_INVENTORY).toBe("${{ needs.surface-deploy.outputs.inventory }}");
     expect(step.env!.SURFACE_CANARY_WORKER).toBe("${{ needs.surface-deploy.outputs.canary_worker }}");
     expect(step.env!.SURFACE_CREATED).toBe("${{ needs.surface-deploy.outputs.created }}");
+    expect(step.env!.SURFACE_CHANGED).toBe("${{ needs.surface-deploy.outputs.changed }}");
+    expect(step.env!.SURFACE_CLOSED).toBe("${{ needs.surface-deploy.outputs.closed }}");
     expect(step.env!.DEPLOY_RESULT).toBe("${{ needs.surface-deploy.result }}");
     // Nothing in the cleanup comes from anywhere but the deploy job's outputs and this commit's files.
     const refs = [...textOf(c).matchAll(/\$\{\{\s*([^}]+?)\s*\}\}/g)].map((m) => m[1]);

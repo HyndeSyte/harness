@@ -18,8 +18,8 @@ preview_urls = false
 # (connect-src 'self', no CORS). /snapshot/digest is the exporter's digest-only read-back. One pattern,
 # made at deploy time (<hostname>/snapshot*, surface/deploy/upload.ts), so a request with a query string
 # still reaches the Worker (a pattern without the * wouldn't match it) and the hostname is the one
-# repository variable. The Worker enforces the exact paths itself: anything but /snapshot and
-# /snapshot/digest is 404.
+# repository variable. The Worker enforces the exact paths itself: anything but /snapshot,
+# /snapshot/digest and the attach's consume side /snapshot/attach (POST only) is 404.
 
 # The store: one Durable Object (SQLite-backed, as the free plan needs), which compares and writes
 # atomically. CI (check-wrangler.ts) fails if the binding or its migration is missing, or if a KV
@@ -40,7 +40,8 @@ new_sqlite_classes = ["SnapshotStore"]
 STORE_NAME = "latest"
 # ACCESS_TEAM_DOMAIN (https://<team>.cloudflareaccess.com) and ACCESS_AUD (the Access application's
 # audience tag) are not set here either: the deploy job passes the ones the setup read from the account
-# (surface/deploy/setup.ts), and a Worker without them answers 503 to everything.
+# (surface/deploy/setup.ts), and a Worker without them answers 503 to everything. ATTACH_AUD (the
+# surface attach application's audience tag, the attach's consume side) is passed the same way.
 
 # Secrets, set through Cloudflare's API (never written here):
 #   OWNER_EMAIL          the one identity allowed to read (the deploy job, from SURFACE_OWNER_EMAIL)

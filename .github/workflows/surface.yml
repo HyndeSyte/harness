@@ -258,6 +258,8 @@ jobs:
       deployment_real: ${{ steps.deploy.outputs.deployment_real }}
       canary_worker: ${{ steps.deploy.outputs.canary_worker }}
       created: ${{ steps.deploy.outputs.created }}
+      changed: ${{ steps.deploy.outputs.changed }}
+      closed: ${{ steps.deploy.outputs.closed }}
       kept_pages: ${{ steps.deploy.outputs.kept_pages }}
       kept_worker: ${{ steps.deploy.outputs.kept_worker }}
     steps:
@@ -282,7 +284,18 @@ jobs:
           SURFACE_PI_BOX: ${{ github.event_name == 'workflow_dispatch' && inputs.pi_box }}
           SURFACE_PI_BOX_KEY: ${{ vars.SURFACE_PI_BOX_KEY }}
           SURFACE_PI_BOX_OUT: ${{ runner.temp }}/surface-pi-box.json
+          # The run's record of what it made and changed, each exact id written as soon as it exists
+          # (review round 2 of pull request 97, item 4); kept as a run artifact whatever happens.
+          SURFACE_RECORD_FILE: ${{ runner.temp }}/surface-record.json
         run: bun --no-install --no-macros --config=surface/deploy/pinned.bunfig.toml surface/deploy/deploy.ts deploy
+      - name: Keep the run's record of what it made
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: surface-record
+          path: ${{ runner.temp }}/surface-record.json
+          if-no-files-found: ignore
+          retention-days: 30
       - name: Keep the Pi's sealed box
         if: github.event_name == 'workflow_dispatch' && inputs.pi_box
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -292,13 +305,14 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # The cleanup (fix 2, fix 6; review round 1 of pull request 97, items 1d, 7 and 8), always once the
-  # deploy job ran: no artifact, the deploy job's outputs only. The run's token revoked by the id the
-  # deploy job gave, and any token of the run's name still live; the run's canary script and any canary
-  # preview deleted; each object the run made named, and removed when it wasn't meant to last; the
-  # account listed again and compared with the deploy job's inventory, every Pages deployment and alias
-  # probed for Access's challenge; Access, the CNAME and the Worker read back again. Then, after a deploy
-  # that passed, the smoke test.
+  # The cleanup (fix 2, fix 6; review round 1 of pull request 97, items 1d, 7 and 8; review round 2,
+  # items 4 and 5), always once the deploy job ran: it downloads nothing and takes the deploy job's
+  # outputs only. The run's token revoked by the id the deploy job gave, and any token of the run's name
+  # still live; the run's canary script, and every other object the run recorded and didn't mean to last,
+  # removed by its exact id; anything else matching a pattern named as residue and left alone; each object
+  # the run changed named; the account listed again and compared with the deploy job's inventory, every
+  # Pages deployment and alias probed for Access's challenge; Access, the CNAME and the Worker read back
+  # again. Then, after a deploy that passed, the smoke test.
   surface-cleanup:
     needs: [surface-deploy]
     if: always() && needs.surface-deploy.result != 'skipped'
@@ -326,6 +340,8 @@ jobs:
           SURFACE_DEPLOYMENT_REAL: ${{ needs.surface-deploy.outputs.deployment_real }}
           SURFACE_CANARY_WORKER: ${{ needs.surface-deploy.outputs.canary_worker }}
           SURFACE_CREATED: ${{ needs.surface-deploy.outputs.created }}
+          SURFACE_CHANGED: ${{ needs.surface-deploy.outputs.changed }}
+          SURFACE_CLOSED: ${{ needs.surface-deploy.outputs.closed }}
           DEPLOY_RESULT: ${{ needs.surface-deploy.result }}
         run: bun --no-install --no-macros --config=surface/deploy/pinned.bunfig.toml surface/deploy/deploy.ts cleanup
       - name: The deploy passed

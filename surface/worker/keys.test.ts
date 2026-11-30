@@ -39,14 +39,14 @@ describe("ninth round, item 7: one key list", () => {
     expect(await keyWiringProblems(file(), own, WORKFLOW)).toEqual([expect.stringMatching(/wrangler\.toml sets SNAPSHOT_PUBLIC_KEYS/)]);
     const envOwn = WRANGLER + `\n[env.staging.vars]\nSNAPSHOT_PUBLIC_KEYS = "${a.publicEntry}"\n`;
     expect((await keyWiringProblems(file(), envOwn, WORKFLOW)).join(" ")).toMatch(/env\.staging sets SNAPSHOT_PUBLIC_KEYS/);
-    const viaVar = WORKFLOW.replaceAll('echo "EXPO_PUBLIC_SURFACE_PUBLIC_KEY=$(bun ../check-keys.ts --line)" >> "$GITHUB_ENV"', "true") +
+    const viaVar = WORKFLOW.replaceAll('echo "EXPO_PUBLIC_SURFACE_PUBLIC_KEY=$(bun --no-macros ../check-keys.ts --line)" >> "$GITHUB_ENV"', "true") +
       "\n# EXPO_PUBLIC_SURFACE_PUBLIC_KEY: ${{ vars.SURFACE_PUBLIC_KEYS }}\n";
     const p = await keyWiringProblems(file(), WRANGLER, viaVar);
     expect(p.join(" ")).toMatch(/repository variable SURFACE_PUBLIC_KEYS/);
     expect(p.join(" ")).toMatch(/app build doesn't take EXPO_PUBLIC_SURFACE_PUBLIC_KEY/);
     // The Worker's deploy is surface/deploy/deploy.ts, which reads the file itself: a workflow without it,
     // or passing a key list of its own, fails.
-    const noDeploy = WORKFLOW.replace("bun --no-install --config=surface/deploy/pinned.bunfig.toml surface/deploy/deploy.ts deploy", "true");
+    const noDeploy = WORKFLOW.replace("bun --no-install --no-macros --config=surface/deploy/pinned.bunfig.toml surface/deploy/deploy.ts deploy", "true");
     expect((await keyWiringProblems(file(), WRANGLER, noDeploy)).join(" ")).toMatch(/Worker deploy isn't surface\/deploy\/deploy\.ts deploy/);
     const own2 = WORKFLOW + '\n          SNAPSHOT_PUBLIC_KEYS: "x"\n';
     expect((await keyWiringProblems(file(), WRANGLER, own2)).join(" ")).toMatch(/Worker deploy isn't/);

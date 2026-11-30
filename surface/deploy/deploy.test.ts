@@ -915,6 +915,45 @@ describe("the trusted deploy, whole (review round 1 of pull request 97)", () => 
     expect(String(r.err?.message)).toMatch(/^INCOMPLETE CONTAINMENT: the closing fallback failed \(Cloudflare POST \S+: 500.*\) after the rollback: Pages had no earlier production deployment/);
   });
 
+  test("review round 2, item 5: a failed run that changed an existing Access object closes traffic first, restores it to its recorded value, reads it back and compares the account with the baseline", async () => {
+    const first = await deployed();
+    const f = first.f;
+    const app = f.state.apps.find((a) => a.name === APP_NAME)!;
+    app.session_duration = "24h";
+    const prior = JSON.stringify(app);
+    // The setup sets the session back to 720h (a change, recorded with its prior value first); then the
+    // preflight fails (the custom host served without Access).
+    const r = await deployed({ f, input: { run: "48" }, uncover: [APP_NAME] });
+    expect(String(r.err?.message)).toMatch(
+      /^the preflight probes failed; nothing is uploaded: .*; contained: traffic closed \(the committed closed page [0-9a-f-]+, the Worker's route removed\), each changed Access object restored and read back, and the account matches the baseline$/,
+    );
+    expect(r.lines).toContain("restored: access app surface, read back as it was");
+    expect(JSON.stringify(f.state.apps.find((a) => a.name === APP_NAME))).toBe(prior);
+    expect(JSON.parse(r.outputs.changed)).toEqual([{ kind: "access app", id: app.id, name: APP_NAME }]);
+    // Traffic was closed before the restore: the closed page is production, the route gone.
+    const closeAt = f.log.findIndex((c) => c.method === "DELETE" && /\/workers\/routes\//.test(c.path) && c.by === "setup");
+    const restoreAt = f.log.findLastIndex((c) => c.method === "PUT" && c.path.endsWith(`/access/apps/${app.id}`));
+    expect(closeAt).toBeGreaterThan(-1);
+    expect(restoreAt).toBeGreaterThan(closeAt);
+    expect(f.state.routes).toEqual([]);
+    expect(r.outputs.closed).toBe(String(f.state.projects[0].canonical));
+    // The cleanup names the change and finds nothing beyond the plan but what the owner must fix (the
+    // restored session is not the setup's).
+    const q = quiet();
+    const p2 = await cleanupOf(r.cf, r.outputs, "48", { f, passed: false, log: q.log });
+    expect(q.lines).toContain(`changed by this run (restored by the deploy job when it failed; the comparison below shows it): access app surface (${app.id})`);
+    expect(p2).toEqual(["the Access application surface's session is not 720h"]);
+    // A restore that can't be shown done is incomplete containment, by name.
+    const g = (await deployed()).f;
+    const app2 = g.state.apps.find((a) => a.name === APP_NAME)!;
+    app2.session_duration = "24h";
+    let puts = 0;
+    g.state.refuse = (m, p) => (m === "PUT" && p.endsWith(`/access/apps/${app2.id}`) && ++puts === 2 ? 500 : null);
+    const s2 = await deployed({ f: g, input: { run: "49" }, uncover: [APP_NAME] });
+    g.state.refuse = null;
+    expect(String(s2.err?.message)).toMatch(/^INCOMPLETE CONTAINMENT: access app surface \([0-9a-f]{32}\) could not be restored: Cloudflare PUT \S+: 500.*; the run failed first: the preflight probes failed/);
+  });
+
   test("an upload that fails on a first deploy ends closed, still revokes the token and deletes the canary; the cleanup names the half-made deploy", async () => {
     const f = fakeCloudflare({ org: true });
     const failing: Fetch = async (url, i) => (new URL(url).pathname.endsWith(`/workers/scripts/${WORKER}`) && String(i.method) === "PUT" ? new Response(JSON.stringify({ success: false, errors: [{ code: 10021 }] }), { status: 400 }) : f.fetch(url, i));
@@ -1119,15 +1158,74 @@ describe("the trusted deploy, whole (review round 1 of pull request 97)", () => 
     expect(ok.lines.filter((l) => /^ok   self-test /.test(l)).map((l) => l.split(":")[0])).toEqual([
       "ok   self-test 10061",
       "ok   self-test upload",
+      "ok   self-test binding",
       "ok   self-test 10064",
       "ok   self-test subdomain",
       "ok   self-test secret",
       "ok   self-test service auth",
       "ok   self-test service auth",
-      "ok   self-test challenge",
+      "ok   self-test seed",
+      "ok   self-test worker rollback",
+      "ok   self-test pages alias",
+      "ok   self-test pages rollback",
       "ok   self-test delete",
+      "ok   self-test closing",
+      "ok   self-test challenge",
+      "ok   self-test gone",
     ]);
     expect(await selfTestRecord(ok.cf, ACCOUNT, deployCodeHash())).toMatch(new RegExp(`^v2 ${ACCOUNT} ${deployCodeHash()} \\S+ run 41$`));
+  });
+
+  test("review round 2, item 6: the gate covers the recovery path on throwaways; its record names the account and the deploy code's hash, and another hash runs it again", async () => {
+    const ok = await deployed();
+    expect(ok.err).toBeNull();
+    const f = ok.f;
+    // Every throwaway is gone: the script, the project (with its deployments), the Access objects, the route.
+    expect([...f.state.scripts.keys()].filter((k) => k.startsWith("surface-selftest-"))).toEqual([]);
+    expect(f.state.projects.map((p) => p.name)).toEqual(["surface"]);
+    expect(f.state.deployments.every((d) => d.project === "surface")).toBe(true);
+    expect(f.state.apps.some((a) => /selftest/.test(String(a.name)))).toBe(false);
+    expect(f.state.routes.map((r) => r.pattern)).toEqual([`${HOST}/snapshot*`]);
+    // The recovery path ran on the throwaways: a Pages rollback, a forced delete, a Worker rollback, the
+    // closing (its closed page and route removal), and the older deployment's host probed.
+    const st = "surface-selftest-41-1";
+    expect(f.log.some((c) => c.method === "POST" && new RegExp(`/pages/projects/${st}/deployments/[0-9a-f-]+/rollback$`).test(c.path))).toBe(true);
+    expect(f.log.some((c) => c.method === "DELETE" && new RegExp(`/pages/projects/${st}/deployments/[0-9a-f-]+$`).test(c.path))).toBe(true);
+    expect(f.log.some((c) => c.method === "POST" && c.path.endsWith(`/workers/scripts/${st}/deployments`))).toBe(true);
+    expect(f.log.some((c) => c.method === "DELETE" && /\/workers\/routes\//.test(c.path))).toBe(true);
+    expect(ok.lines.some((l) => /^ok   self-test seed: seeded ok; a code deploy taken; the namespace kept; read back .*"version":"2".*"seed":"[0-9a-f]{16}"/.test(l))).toBe(true);
+    expect(ok.lines.some((l) => /^ok   self-test closing: production serves the closed page [0-9a-f-]+; the route is removed; its hosts, its Worker's path and its workers\.dev probe closed/.test(l))).toBe(true);
+    expect(ok.lines.some((l) => new RegExp(`^ok   anonymous https://[0-9a-f]{8}\\.${st}-x1\\.pages\\.dev/`).test(l))).toBe(true);
+    // A second deploy of the same code on the same account: not again.
+    const again = await deployed({ f, input: { run: "44" } });
+    expect(again.lines.some((l) => /^ok   self-test /.test(l))).toBe(false);
+    // Another deploy code's hash: the self-test runs again before any upload; so does another account's record.
+    const other = await deployed({ f, input: { run: "47", codeHash: "e".repeat(64) } });
+    expect(other.err).toBeNull();
+    expect(other.lines.filter((l) => /^ok   self-test /.test(l)).length).toBe(16);
+    expect(await selfTestRecord(other.cf, ACCOUNT, "e".repeat(64))).toMatch(/^v2 /);
+    expect(await selfTestRecord(other.cf, ACCOUNT, deployCodeHash())).toBeNull();
+    const vars = (f.state.projects[0].deployment_configs as { production: { env_vars: Record<string, { value: string }> } }).production.env_vars;
+    vars.SURFACE_LIVE_SELFTEST.value = vars.SURFACE_LIVE_SELFTEST.value.replace(ACCOUNT, "f".repeat(32));
+    expect(await selfTestRecord(other.cf, ACCOUNT, "e".repeat(64))).toBeNull();
+    // A live answer that differs at a recovery step: a Pages rollback that doesn't move production stops
+    // the run by name, and nothing real is uploaded.
+    const g = fakeCloudflare({ org: true });
+    const stuck: Fetch = async (url, i) => (String(i.method) === "POST" && /\/pages\/projects\/surface-selftest-[\d-]+\/deployments\/[0-9a-f-]+\/rollback$/.test(new URL(url).pathname) ? new Response(JSON.stringify({ success: true, errors: [], result: {} })) : g.fetch(url, i));
+    const s = await deployed({ f: g, cf: cloudflare(SETUP_TOKEN, stuck) });
+    expect(String(s.err?.message)).toMatch(/^the live self-test's pages rollback step: production reads [0-9a-f-]+ after the rollback to/);
+    expect(g.state.scripts.has(WORKER)).toBe(false);
+    expect(g.state.projects.map((p) => p.name)).toEqual(["surface"]);
+    // A seeded object that doesn't survive a code deploy stops it too.
+    const h = fakeCloudflare({ org: true });
+    let puts = 0;
+    const forget: Fetch = async (url, i) => {
+      const res = await h.fetch(url, i);
+      if (String(i.method) === "PUT" && /\/workers\/scripts\/surface-selftest-[\d-]+$/.test(new URL(url).pathname) && ++puts === 4) for (const n of h.state.namespaces) n.id = `${n.id.slice(0, 31)}f`;
+      return res;
+    };
+    const t = await deployed({ f: h, cf: cloudflare(SETUP_TOKEN, forget) });
+    expect(String(t.err?.message)).toMatch(/^the live self-test's seed step: .*the namespace now /);
   });
 });
 
@@ -1209,9 +1307,9 @@ describe("fix 2: the inventory, and the cleanup's comparison", () => {
     expect(standingProblems(await inventory(cf, ACCOUNT, ZONE, "x"), plan)).toEqual([`Access doesn't cover *.${PAGES}`]);
     expect((await cleanupOf(cf, outputs)).join("\n")).toContain(`the account differs beyond this run's plan: Access doesn't cover *.${PAGES}`);
     // Item 9: the self-test's record is allowed only as the setup's project gaining it.
-    expect(inv["pages surface"]).toBe(`${PAGES} production=main source=none selftest=v1`);
+    expect(inv["pages surface"]).toBe(`${PAGES} production=main source=none selftest=v2`);
     const base = { "pages surface": `${PAGES} production=main source=none` };
-    expect(differences(base, { "pages surface": `${PAGES} production=main source=none selftest=v1` }, plan)).toEqual([]);
+    expect(differences(base, { "pages surface": `${PAGES} production=main source=none selftest=v2` }, plan)).toEqual([]);
     expect(differences(base, { "pages surface": `${PAGES} production=main source=none selftest=v0` }, plan).length).toBe(1);
     // Item 1d: each deployment with the hosts it answers on.
     const dep = Object.entries(inv).find(([k]) => k.startsWith("pages surface deployment "))!;
@@ -1352,7 +1450,7 @@ describe("the Pi's init: Cain's backups leave its secrets out, and its keys are 
 });
 
 
-describe("fix 5 and review round 1 of pull request 97, item 3: the Pi's publisher step, the attach run (a single-use receipt only the Pi can make) and finish", () => {
+describe("fix 5, and item 3 of review rounds 1 and 2 of pull request 97: the Pi's publisher step, the attach run (a single-use receipt only the Pi can make) and finish", () => {
   async function onPi() {
     const first = await deployed();
     const { f, cf } = first;
@@ -1395,8 +1493,10 @@ describe("fix 5 and review round 1 of pull request 97, item 3: the Pi's publishe
     };
     return { f, cf, piCf, dir, sealed, box, piToken, att };
   }
-  const attachSecrets = (f: ReturnType<typeof fakeCloudflare>) => [...f.state.scripts.get(WORKER)!.secrets.keys()].filter((k) => k.startsWith("ATTACH_"));
-  test("the whole flow: the token made on the Pi, the Pi's prove through Access, the receipt consumed for the run's own nonce, attached to the publish application only, read back and probed", async () => {
+  const pol = (f: ReturnType<typeof fakeCloudflare>, name: string) => (f.state.apps.find((a) => a.name === name)!.policies as { id: string }[]).map((x) => x.id);
+  const consumerGone = (f: ReturnType<typeof fakeCloudflare>) =>
+    !f.state.serviceTokens.some((x) => String(x.name).startsWith("surface attach-consumer")) && !f.state.policies.some((p) => String(p.name).startsWith("surface attach-consumer"));
+  test("the whole flow: the token made on the Pi, the challenge opened in the Durable Object by the run's own token on the attach application, the Pi's prove naming it, the receipt consumed for the run's own nonce, attached to the publish application only, read back and probed", async () => {
     const t = await onPi();
     const q = quiet();
     const ids = await publisher(t.piCf, t.dir, openPayload(t.dir, t.sealed), q.log);
@@ -1406,55 +1506,121 @@ describe("fix 5 and review round 1 of pull request 97, item 3: the Pi's publishe
     expect(ids).toEqual({ clientId: String(tok.client_id), piTokenId: t.piToken.id });
     expect(q.lines.join("\n")).not.toContain(String(tok.client_secret));
     if (process.platform !== "win32") expect(statSync(join(t.dir, PENDING)).mode & 0o777).toBe(0o600);
-    // While the run waits, the Worker holds the challenge (the nonce's hash only) and the consumer's id.
-    let during: string[] = [];
-    let challenge = "";
-    const { sealed, lines } = await t.att(ids.clientId, {
+    // While the run waits: the live Worker version is the one before the attach (no secret or variable
+    // changed), the publish application's policies are its own, and the attach application alone holds
+    // the run's throwaway policy.
+    const owner = t.f.state.policies.find((p) => p.name === OWNER_POLICY)!.id;
+    const versionBefore = currentVersion(t.f.state.scripts.get(WORKER)!);
+    let during: { version?: string; publish: string[]; attach: string[]; proveLines: string[] } | null = null;
+    const r = await t.att(ids.clientId, {
       onWait: async (n) => {
         if (n !== 1) return;
-        during = attachSecrets(t.f).sort();
-        challenge = t.f.state.scripts.get(WORKER)!.secrets.get("ATTACH_CHALLENGE")!;
         const pq = quiet();
         await prove(edge(t.f), t.dir, pq.log);
-        expect(pq.lines).toEqual(["the receipt is recorded: the attach run completes on its own"]);
+        during = { version: currentVersion(t.f.state.scripts.get(WORKER)!), publish: pol(t.f, PUBLISH_APP), attach: pol(t.f, ATTACH_APP), proveLines: pq.lines };
       },
     });
-    expect(during).toEqual(["ATTACH_CHALLENGE", "ATTACH_CONSUMER_ID"]);
-    expect(challenge).toMatch(new RegExp(`^v1:[0-9a-f]{64}:${ids.clientId.replace(".", "\\.")}:\\d{13}$`));
-    expect(lines.some((l) => /^the receipt: consumed for this run's nonce/.test(l))).toBe(true);
     const exporter = t.f.state.policies.find((x) => x.name === EXPORTER_POLICY)!;
+    expect(during!.version).toBe(versionBefore);
+    expect(during!.publish).toEqual([owner, exporter.id]);
+    expect(during!.attach.length).toBe(2);
+    expect(during!.attach[0]).toBe(owner);
+    // The Pi's prove names the run's challenge id, and the run's log names the same.
+    expect(r.challenge).toMatch(/^[0-9a-f]{32}$/);
+    expect(during!.proveLines).toEqual([`the receipt is recorded for challenge ${r.challenge}: check that the attach run's log names the same challenge id; the run completes on its own`]);
+    expect(r.lines.some((l) => l.includes(`challenge ${r.challenge}: run pi.ts prove on the Pi now`))).toBe(true);
+    expect(r.lines.some((l) => /^the receipt: consumed for this run's nonce and challenge [0-9a-f]{32}/.test(l))).toBe(true);
     expect(exporter.decision).toBe("non_identity");
     expect(exporter.include).toEqual([{ service_token: { token_id: tok.id } }]);
-    const pol = (name: string) => (t.f.state.apps.find((a) => a.name === name)!.policies as { id: string }[]).map((x) => x.id);
-    expect(pol(PUBLISH_APP)).toEqual([t.f.state.policies[0].id, exporter.id]);
-    expect(pol(APP_NAME)).toEqual([t.f.state.policies[0].id]);
-    // Whatever happened: the attach secrets, the run's own token and its policy, gone.
+    expect(pol(t.f, PUBLISH_APP)).toEqual([owner, exporter.id]);
+    expect(pol(t.f, APP_NAME)).toEqual([owner]);
+    // Whatever happened: the attach application back as it was, the run's own token and policy gone and
+    // read back gone, the challenge closed.
+    expect(pol(t.f, ATTACH_APP)).toEqual([owner]);
+    expect(consumerGone(t.f)).toBe(true);
+    expect(r.lines).toContain("the challenge closed; the attach application restored and read back; the run's own policy and service token deleted and read back gone");
+    expect(t.f.log.some((c) => c.method === "GET" && /\/access\/policies\/[0-9a-f]{32}$/.test(c.path))).toBe(true);
     const s = t.f.state.scripts.get(WORKER)!;
-    expect(attachSecrets(t.f)).toEqual([]);
+    expect([...s.secrets.keys()].some((k) => k.startsWith("ATTACH_"))).toBe(false);
     expect(t.f.state.serviceTokens.map((x) => x.name)).toEqual([tok.name]);
-    expect(t.f.state.policies.some((p) => String(p.name).startsWith("surface attach-consumer"))).toBe(false);
     expect(s.secrets.get("PUBLISHER_CLIENT_ID")).toBe(ids.clientId);
-    // After both secret writes: the full Access and workers.dev probe set.
-    expect(lines.filter((l) => /^ok   (anonymous|workers\.dev) /.test(l)).length).toBeGreaterThan(8);
+    // After both secret writes: the full Access and workers.dev probe set, the consume side included.
+    expect(r.lines.filter((l) => /^ok   (anonymous|workers\.dev) /.test(l)).length).toBeGreaterThan(8);
+    expect(r.lines.some((l) => l.startsWith(`ok   anonymous https://${HOST}/snapshot/attach:`))).toBe(true);
     const value = s.secrets.get("PUBLISHER_TOKEN")!;
-    expect(sealed).not.toContain(value);
-    finish(t.dir, sealed, quiet().log);
+    expect(r.sealed).not.toContain(value);
+    finish(t.dir, r.sealed, quiet().log);
     expect(readEnv(join(t.dir, PUBLISHER_ENV))).toEqual({ SURFACE_PUT_HOST: HOST, SURFACE_ACCESS_CLIENT_ID: ids.clientId, SURFACE_ACCESS_CLIENT_SECRET: String(tok.client_secret), SURFACE_PUBLISHER_TOKEN: value });
     expect(existsSync(join(t.dir, BOX_KEY))).toBe(false);
-    const r = await audsOf(t.cf, ACCOUNT);
-    expect(await protectionProblems(t.cf, ACCOUNT, { host: HOST, pages: PAGES, owner: OWNER, zone: ZONE, auds: r, workerMayBeAbsent: false })).toEqual([]);
-    // The exporter's own token now reads the digest through Access and the Worker.
+    const a = await audsOf(t.cf, ACCOUNT);
+    expect(await protectionProblems(t.cf, ACCOUNT, { host: HOST, pages: PAGES, owner: OWNER, zone: ZONE, auds: a, workerMayBeAbsent: false })).toEqual([]);
+    // The exporter's own token now reads the digest through Access and the Worker; it can't reach the
+    // consume side (Access refuses it there).
     expect(await tokenSmoke(edge(t.f), readEnv(join(t.dir, PUBLISHER_ENV)), true, quiet().log)).toEqual([]);
+    const env = readEnv(join(t.dir, PUBLISHER_ENV));
+    const side = await edge(t.f)(`https://${HOST}/snapshot/attach`, { method: "POST", headers: { "CF-Access-Client-Id": env.SURFACE_ACCESS_CLIENT_ID, "CF-Access-Client-Secret": env.SURFACE_ACCESS_CLIENT_SECRET }, body: "{}" });
+    expect(side.status).toBe(403);
   });
-  test("the job can't complete it without the Pi: no prove, nothing attached; the run's own token and the secrets removed", async () => {
+  test("the job can't complete it without the Pi: no prove, nothing attached; the run's own token and policy removed, every changed object restored, the account as it was", async () => {
     const t = await onPi();
     const ids = await publisher(t.piCf, t.dir, openPayload(t.dir, t.sealed), quiet().log);
+    const owner = t.f.state.policies.find((p) => p.name === OWNER_POLICY)!.id;
+    const before = await inventory(t.cf, ACCOUNT, ZONE, "x");
     await expect(t.att(ids.clientId, { onWait: async () => {} })).rejects.toThrow(/the Pi did not prove within the attach's time.*nothing is attached/);
     const s = t.f.state.scripts.get(WORKER)!;
     expect(s.secrets.has("PUBLISHER_CLIENT_ID")).toBe(false);
-    expect(attachSecrets(t.f)).toEqual([]);
-    expect(t.f.state.serviceTokens.some((x) => String(x.name).startsWith("surface attach-consumer"))).toBe(false);
-    expect(t.f.state.policies.some((p) => String(p.name).startsWith("surface attach-consumer"))).toBe(false);
+    expect(consumerGone(t.f)).toBe(true);
+    // Item 5: the publish application the setup changed (the exporter's policy added) is restored.
+    expect(pol(t.f, PUBLISH_APP)).toEqual([owner]);
+    expect(pol(t.f, ATTACH_APP)).toEqual([owner]);
+    const after = await inventory(t.cf, ACCOUNT, ZONE, "x");
+    const added = Object.keys(after).filter((k) => !(k in before));
+    // Only the exporter's policy (made by this run, meant to last, on no application now) is new.
+    expect(added.map((k) => JSON.parse(after[k]).name)).toEqual([EXPORTER_POLICY]);
+    for (const k of Object.keys(before)) expect([k, after[k]]).toEqual([k, before[k]]);
+  });
+  test("review round 2, item 3: rotate-then-prove fails; a grace period on the candidate refuses before anything is made", async () => {
+    // The candidate rotated while the run waits (the Pi proves with the new secret): the second read of
+    // the candidate differs, so nothing is attached.
+    const t = await onPi();
+    const ids = await publisher(t.piCf, t.dir, openPayload(t.dir, t.sealed), quiet().log);
+    const tok = t.f.state.serviceTokens[0];
+    const e = await t
+      .att(ids.clientId, {
+        onWait: async (n) => {
+          if (n !== 1) return;
+          const rotated = await t.cf.post<{ client_secret: string }>(`/accounts/${ACCOUNT}/access/service_tokens/${tok.id}/rotate`, {});
+          const pending = join(t.dir, PENDING);
+          writeFileSync(pending, readFileSync(pending, "utf8").replace(/SURFACE_ACCESS_CLIENT_SECRET=.*/, `SURFACE_ACCESS_CLIENT_SECRET=${rotated.client_secret}`));
+          await prove(edge(t.f), t.dir, quiet().log);
+        },
+      })
+      .catch((x: Error) => x);
+    expect(String(e?.message)).toMatch(/the candidate service token's updated_at changed during the attach .*; nothing is attached/);
+    expect(t.f.state.scripts.get(WORKER)!.secrets.has("PUBLISHER_CLIENT_ID")).toBe(false);
+    expect(consumerGone(t.f)).toBe(true);
+    // A rotation with a grace period still running (the old secret still lets the token in): refused
+    // before the nonce is made, and nothing is opened.
+    const u = await onPi();
+    const ids2 = await publisher(u.piCf, u.dir, openPayload(u.dir, u.sealed), quiet().log);
+    const tok2 = u.f.state.serviceTokens[0];
+    await u.cf.post(`/accounts/${ACCOUNT}/access/service_tokens/${tok2.id}/rotate`, { previous_client_secret_expires_at: new Date(Date.now() + 3_600_000).toISOString() });
+    const writes = u.f.writes.length;
+    await expect(u.att(ids2.clientId)).rejects.toThrow(/rotated with a grace period for its previous secret, still running until .*; nothing is attached/);
+    expect(u.f.writes.length).toBe(writes);
+    // The token as Access reads it names the grace; the secrets themselves are never in an answer.
+    const read = await u.cf.get<Record<string, unknown>>(`/accounts/${ACCOUNT}/access/service_tokens/${tok2.id}`);
+    expect(typeof read.previous_client_secret_expires_at).toBe("string");
+    expect(JSON.stringify(read)).not.toMatch(/client_secret"/);
+  });
+  test("review round 2, item 5: a restore that doesn't read back fails the attach as incomplete containment, by name", async () => {
+    const t = await onPi();
+    const ids = await publisher(t.piCf, t.dir, openPayload(t.dir, t.sealed), quiet().log);
+    const publish = t.f.state.apps.find((a) => a.name === PUBLISH_APP)!;
+    let puts = 0;
+    t.f.state.refuse = (m, p) => (m === "PUT" && p.endsWith(`/access/apps/${publish.id}`) && ++puts === 2 ? 500 : null);
+    await expect(t.att(ids.clientId, { onWait: async () => {} })).rejects.toThrow(/^INCOMPLETE CONTAINMENT: access app surface publish \([0-9a-f]{32}\) could not be restored: Cloudflare PUT \S+: 500.*the attach failed first: the Pi did not prove/);
+    t.f.state.refuse = null;
   });
   test("a Pi without the right secret can't prove (Access refuses it), and a prove with nothing waiting records nothing", async () => {
     const t = await onPi();
@@ -1614,12 +1780,13 @@ describe("the smoke test's checks", () => {
     await expect(accountSubdomain(down, ACCOUNT)).rejects.toThrow(/500/);
     await expect(scriptSubdomain(down, ACCOUNT, WORKER)).rejects.toThrow(/500/);
   });
-  test("the probes: the custom host at /, /snapshot, /snapshot?x and the digest, pages.dev, and previews, each with its application", () => {
+  test("the probes: the custom host at /, /snapshot, /snapshot?x, the digest and the attach's consume side, pages.dev, and previews, each with its application", () => {
     expect(probesFor(HOST, PAGES, [`canary.${PAGES}`])).toEqual([
       { url: `https://${HOST}/`, app: "app" },
       { url: `https://${HOST}/snapshot`, app: "publish" },
       { url: `https://${HOST}/snapshot?x`, app: "publish" },
       { url: `https://${HOST}/snapshot/digest`, app: "publish" },
+      { url: `https://${HOST}/snapshot/attach`, app: "attach" },
       { url: `https://${PAGES}/`, app: "pages" },
       { url: `https://canary.${PAGES}/`, app: "pages" },
     ]);
