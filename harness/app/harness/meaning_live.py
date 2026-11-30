@@ -1,4 +1,4 @@
-"""What a Family event means for him, phase 2: live blocks, his answers, receipts and Undo.
+"""What a Family event means for him, phase 2: live blocks and his answers.
 
 Phase 1 (meaning.py) judges Family events and scores the judgments in shadow. This adds what
 turns them into his calendar and lets him correct it, all model-free:
@@ -18,14 +18,15 @@ turns them into his calendar and lets him correct it, all model-free:
     means), and the judgments whose candidates include it are judged again under the usual
     limits. [Depends] stores nothing and marks the kind "ask each time". The occurrence he
     answered about follows his answer at once.
-  * A receipt card for each new confirmed block, sent with the next morning digest once a
-    later read of Gmail finds the block as written (title, start and end): a write that Google
-    answered ok isn't enough. Three reads that don't find it, and the card says it was written
-    but not confirmed, with the same buttons:
-    [Not mine] removes it and stores "nothing" for that kind; [Wrong time] removes it and
-    stores the obligation with its window marked untrusted, so the next one asks;
-    [Not this time] removes only that block and stores nothing. A block removed by hand on
-    Google teaches nothing.
+  * No receipt card for a block written to Gmail (Harness 0.24.5, his rule): no card, no Undo
+    buttons, no line in the digest. A receipt that was still waiting to go out when this version
+    started is dropped unsent (drop_receipts). He takes a block he doesn't want off Gmail by hand,
+    and a block removed by hand stays removed (family_gmail.py) and teaches nothing. A tap on
+    a card from an earlier version does nothing and says so (RETIRED); only an Undo he had
+    already tapped before this version started is still carried out.
+  * Blocks from what Family events mean go on Gmail only up to the end of next week, Sunday,
+    in his time zone (family_gmail.horizon); one already on Gmail further out is left exactly as
+    it is until its day comes inside.
   * What he told Cain a kind of event means, sent by Cain from his record (handover.py
     /meanings), stored as confirmed examples with source "dane-via-cain". Strictly checked:
     allowed meanings only, bounded lengths, words cleaned. Sending the same table again
@@ -67,18 +68,15 @@ MAX_OPEN = 3
 BATCH_FROM = time(7, 0)                 # the day's batch of questions, not before breakfast
 MIN_TTL_S = 3600
 MAX_TTL_S = 14 * 24 * 3600
-RECEIPT_TTL_S = 7 * 24 * 3600
-MAX_RECEIPTS = 5                        # receipt cards with one digest; the rest the next day
-READS_TO_CONFIRM = 3                    # reads of Gmail that don't find a block before it's "not confirmed"
+# A card from an earlier version with Undo buttons, tapped now: nothing is done from it (Harness 0.24.5).
+RETIRED = ("That card is retired: Harness no longer takes a block off from it. To take the block off, "
+           "delete it on your Gmail by hand, and it stays off.")
 
 # Each answer, as what it stores: types, and (for presence) the scope.
 CRITICAL_ASK = {"supervision": "are you watching the kids?", "transport": "are you driving?"}
 CRITICAL_BUTTONS = (("Yes", "yes"), ("No", "no"), ("Depends", "depends"))
 PRESENCE_BUTTONS = (("All of it", "all"), ("Part of it", "part"), ("No", "no"))
-UNDO_BUTTONS = (("Not mine", "not_mine"), ("Wrong time", "wrong_time"),
-                ("Not this time", "once"))
 ANSWERS = frozenset(c for _, c in CRITICAL_BUTTONS + PRESENCE_BUTTONS)
-UNDOS = frozenset(c for _, c in UNDO_BUTTONS)
 
 # What he told Cain, as stored: types and place.
 MEANINGS = {"kids": (["supervision"], "none"), "me": (["presence"], "none"),
@@ -356,7 +354,7 @@ class MeaningLive:
         self.on_fn = on_fn
         self.name_fn = name_fn
         self.chat_id: int | None = None
-        self._why: dict[str, dict] = {}    # Gmail key -> what the block is for (receipts)
+        self._why: dict[str, dict] = {}    # Gmail key -> what the block is for
         self._none_said: dict[str, str] = {}   # occurrence -> why it got no block, as last logged
         self._revive_tried: tuple = ()     # the read the one-time revive was last tried at
         self.places = places.PlaceBook(ledger, tz=tz)   # where a named place is (places.py)
@@ -367,6 +365,10 @@ class MeaningLive:
         self.unplaced: dict[str, tuple[datetime, str, str]] = {}
         self.online: dict[str, datetime] = {}   # events held online at the last read: key -> start
         self.assumed: dict[str, datetime] = {}  # at school, the school's address assumed: key -> start
+        try:
+            self.drop_receipts()               # no receipt cards any more (Harness 0.24.5)
+        except Exception as e:                 # a record that can't be read never stops the start
+            log.warning("meaning: dropping receipts failed: %s", type(e).__name__)
 
     def bind(self, owner: int) -> None:
         self.chat_id = owner
@@ -560,130 +562,28 @@ class MeaningLive:
             return rest + meaning.blocks_for(_forced(j, asked, sp, all_day), sp, now, supported=True)
         return blocks
 
-    # -- receipts ----------------------------------------------------------------------------------
-    def applied(self, want: Want, generation: int) -> None:
-        """A new confirmed block was written to Gmail (not a refresh, not a move): one receipt,
-        held until a later read finds the block as written (family_gmail.py)."""
-        meta = self._why.get(want.key)
-        if meta is None or want.state != "confirmed":
-            return
-        now = iso(self.ledger.now())
+    # -- receipts: none any more (Harness 0.24.5) -----------------------------------------------
+    def drop_receipts(self) -> int:
+        """At start: every receipt an earlier version made is dropped, and one still waiting to go out
+        is never sent. Only an Undo he had already tapped, still being taken off Gmail (removing), is
+        kept until family_gmail.py has done it (removals, removed)."""
         with self.ledger.tx() as db:
-            db.execute("INSERT OR IGNORE INTO meaning_receipts(id, gmail_key, title, said, start,"
-                       " end, features, state, action, created_at, updated_at)"
-                       " VALUES(?,?,?,?,?,?,?,'written','',?,?)",
-                       (receipt_id(want.key, generation), want.key, want.title, meta["said"],
-                        want.start.isoformat(), want.end.isoformat(), json.dumps(meta), now, now))
-
-    def moved(self, key: str, generation: int) -> None:
-        """Its block moved before its receipt went out: the receipt waits for a read of where it is
-        now, and then says that. That holds for one not confirmed yet too: its reads start over
-        where the block is now. Both states go out with the digest and become 'shown' as they do
-        (send_receipts), so one already sent is left as it went."""
-        with self.ledger.tx() as db:
-            db.execute("UPDATE meaning_receipts SET state='written', reads=0, updated_at=? WHERE id=?"
-                       " AND state IN ('new','unconfirmed')",
-                       (iso(self.ledger.now()), receipt_id(key, generation)))
-
-    def written(self) -> list:
-        """Receipts waiting for a read of Gmail to find their block as written."""
-        return self.ledger.db.execute("SELECT * FROM meaning_receipts WHERE state='written'"
-                                      " ORDER BY start").fetchall()
-
-    def read_back(self, rid: str, found: bool | None, *, title: str | None = None,
-                  start: datetime | None = None, end: datetime | None = None) -> None:
-        """What a read of Gmail found for this receipt's block. True: there as written, so its
-        receipt goes out with the next digest, saying what's there (title, start and end when
-        given: a block moved since is told where it is). False: not there as written; after
-        READS_TO_CONFIRM of those, the next digest says it was written but not confirmed. None:
-        there's nothing left to tell (the block is gone, his, written again, or over)."""
-        now = iso(self.ledger.now())
-        with self.ledger.tx() as db:
-            if found is None:
-                db.execute("UPDATE meaning_receipts SET state='past', updated_at=? WHERE id=?"
-                           " AND state='written'", (now, rid))
-            elif found:
-                db.execute("UPDATE meaning_receipts SET state='new', updated_at=? WHERE id=?"
-                           " AND state='written'", (now, rid))
-                if title is not None and start is not None and end is not None:
-                    db.execute("UPDATE meaning_receipts SET title=?, start=?, end=? WHERE id=? AND state='new'",
-                               (title, start.isoformat(), end.isoformat(), rid))
-            else:
-                db.execute("UPDATE meaning_receipts SET reads=reads+1, updated_at=? WHERE id=?"
-                           " AND state='written'", (now, rid))
-                db.execute("UPDATE meaning_receipts SET state='unconfirmed' WHERE id=? AND state='written'"
-                           " AND reads>=?", (rid, READS_TO_CONFIRM))
-
-    def digest_line(self) -> str:
-        rows = self.ledger.db.execute("SELECT title, start, state FROM meaning_receipts WHERE state IN"
-                                      " ('new','unconfirmed') ORDER BY start").fetchall()
-        if not rows:
-            return ""
-        shown = min(len(rows), MAX_RECEIPTS)
-        # Named, never just counted (Nov 11): each block and its day.
-        zone = ZoneInfo(self.tz)
-
-        def named(r) -> str:
-            return f"{r['title']} {_day(datetime.fromisoformat(r['start']).astimezone(zone))}"   # escaped in the digest
-        held = [named(r) for r in rows[MAX_RECEIPTS:]]
-        unsure = [named(r) for r in rows[:MAX_RECEIPTS] if r["state"] == "unconfirmed"]
-        more = f" (tomorrow: {', '.join(held)})" if held else ""
-        line = (f"New on Gmail from what Family events mean: {shown} block{'s' * (shown != 1)}, "
-                f"each on its own card{more}.")
-        if unsure:
-            line += f" Written but not confirmed by a read of your calendar: {', '.join(unsure)}."
-        return line
-
-    def send_receipts(self) -> int:
-        """With the morning digest: one card per new confirmed block, three buttons each, once a
-        read found it as written; one written but not confirmed says so, with the same buttons.
-        One card each, so one tap can't use up another block's buttons."""
-        if self.chat_id is None:
-            return 0
-        rows = self.ledger.db.execute("SELECT * FROM meaning_receipts WHERE state IN ('new','unconfirmed')"
-                                      " ORDER BY start LIMIT ?", (MAX_RECEIPTS,)).fetchall()
-        zone = ZoneInfo(self.tz)
-        now = self.ledger.now()
-        for r in rows:
-            start = datetime.fromisoformat(r["start"]).astimezone(zone)
-            if datetime.fromisoformat(r["end"]) <= now:
-                self._receipt(r["id"], "past")
-                continue
-            end = datetime.fromisoformat(r["end"]).astimezone(zone)
-            what = f"{render.escape(r['title'])}, {_span(start, end)}, for {render.escape(r['said'])} on Family."
-            if r["state"] == "new":
-                text = f"Added to your Gmail: {what} Nothing to do if that's right; tap a button only if it's wrong."
-            else:
-                text = (f"Written to your Gmail but not confirmed: {what} A read of your calendar hasn't found it "
-                        "as written. Nothing to do if that's fine; tap a button only if it's wrong.")
-            with self.ledger.tx() as db:
-                nonces = [(label, choices.mint(self.ledger, kind="meaning_undo",
-                                               target=f"{r['id']}:{code}", chat_id=self.chat_id,
-                                               ttl_s=RECEIPT_TTL_S, db=db))
-                          for label, code in UNDO_BUTTONS]
-                self.ledger.enqueue(chat_id=self.chat_id, kind="reply", text=render.fit(text), db=db,
-                                    buttons=[[(label, choices.callback_data(n)) for label, n in nonces]],
-                                    binds=[{"type": "choice", "nonce": n} for _, n in nonces])
-                db.execute("UPDATE meaning_receipts SET state='shown', updated_at=? WHERE id=?",
-                           (iso(now), r["id"]))
-        return len(rows)
-
-    def _receipt(self, rid: str, state: str, action: str | None = None) -> None:
-        with self.ledger.tx() as db:
-            if action is None:
-                db.execute("UPDATE meaning_receipts SET state=?, updated_at=? WHERE id=?",
-                           (state, iso(self.ledger.now()), rid))
-            else:
-                db.execute("UPDATE meaning_receipts SET state=?, action=?, updated_at=? WHERE id=?",
-                           (state, action, iso(self.ledger.now()), rid))
+            n = db.execute("DELETE FROM meaning_receipts WHERE state!='removing'").rowcount
+            if n:
+                self.ledger.event("meaning_receipts_dropped", {"n": n}, db=db)
+        if n:
+            log.info("meaning: %d receipt%s dropped, none sent", n, "s" * (n != 1))
+        return n
 
     def removals(self) -> list[tuple[str, str, str]]:
-        """Undo taps waiting for family_gmail.py to take the block off: (id, Gmail key, action)."""
+        """Undo taps from before this version still waiting for family_gmail.py to take the block off:
+        (id, Gmail key, action)."""
         return [(r["id"], r["gmail_key"], r["action"]) for r in self.ledger.db.execute(
             "SELECT id, gmail_key, action FROM meaning_receipts WHERE state='removing' ORDER BY id")]
 
     def removed(self, rid: str) -> None:
-        self._receipt(rid, "undone")
+        with self.ledger.tx() as db:
+            db.execute("DELETE FROM meaning_receipts WHERE id=?", (rid,))
 
     # -- taps ----------------------------------------------------------------------------------------
     def on_choice(self, kind: str, target: str) -> str:
@@ -691,8 +591,8 @@ class MeaningLive:
         rid, _, code = (target or "").rpartition(":")
         if kind == "meaning_answer" and code in ANSWERS:
             return self._answer(rid, code)
-        if kind == "meaning_undo" and code in UNDOS:
-            return self._undo(rid, code)
+        if kind == "meaning_undo":
+            return RETIRED                 # a card from before: nothing is done from it
         if kind == "place_skip":
             return self.places.on_choice(kind, target)
         if kind in ("drive_undo", "drive_skip", "drive_remove", "drive_keep"):
@@ -739,21 +639,6 @@ class MeaningLive:
                 "all": f"Thanks. I'll put {said} on your calendar as yours.",
                 "part": f"Thanks. {said} ties you up for part of it.",
                 "no": f"Thanks. I'll keep {said} off your calendar."}[code]
-
-    def _undo(self, rid: str, code: str) -> str:
-        r = self.ledger.db.execute("SELECT * FROM meaning_receipts WHERE id=?", (rid,)).fetchone()
-        if r is None or r["state"] != "shown":
-            return "Already done."
-        f = json.loads(r["features"])
-        if code == "not_mine":
-            self._example(f, "undo", [])
-        elif code == "wrong_time":
-            self._example(f, "undo", [f["type"]], place=f.get("place", "none"), trusted=False)
-        self._receipt(rid, "removing", code)
-        said = render.escape(r["said"])
-        return {"not_mine": f"Taking it off your Gmail. I'll leave {said} off from now on.",
-                "wrong_time": f"Taking it off your Gmail. Next time {said} comes up, I'll ask first.",
-                "once": "Taking it off your Gmail, this time only."}[code]
 
     # -- questions ---------------------------------------------------------------------------------
     def tick(self, *, paused: bool) -> None:

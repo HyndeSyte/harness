@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.24.5
+
+- **No more *Added to your Gmail* cards** for the blocks Harness makes from what your Family events mean: no card, no buttons, and no line about them in the morning digest. Cards that were still waiting to go out are dropped, never sent.
+- **To take one of those blocks off, delete it on your Gmail by hand.** It stays off. A button on an older card now does nothing and says so.
+- **Those blocks, and their drives, go on your Gmail only up to the end of next week** (the Sunday that ends it). Each new week's are added as it comes.
+- **A block already on your Gmail further out stays exactly as it is** until its day comes inside that window. School runs and your own appointments' drives are unchanged.
+
 ## 0.24.4
 
 - **A tap Harness crosses off stays crossed off**, even when it can't lock its tap journal at that moment, and it never writes the journal without that lock.

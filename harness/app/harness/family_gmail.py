@@ -17,8 +17,8 @@ The mirror image of family_copy.py, and it keeps the same safety:
     row, and more than a few at once is held back for a while as a sign the read is wrong.
   * Only a block Google answers as deleted, or one a read found there once that Google later has
     nothing for (it drops a deleted event in time), is taken as his removal. One Google answered
-    "ok" to but never had, and no read ever found, is a write that didn't land: written once more,
-    its receipt still waiting for the read that finds it (google_cal.gone_how).
+    "ok" to but never had, and no read ever found, is a write that didn't land: written once more
+    (google_cal.gone_how).
   * If Family or Google can't be read, nothing happens.
 
 School days work the same way, from the `family_school` option, which names the Family
@@ -35,7 +35,12 @@ share that doesn't work costs nothing and says so.
 
 With the `meaning_live` option on (meaning_live.py), the wants come from what each Family event
 was judged to mean instead of the title rules and the two options; everything below that
-decides how and whether to write stays as it is. Off, nothing here changes.
+decides how and whether to write stays as it is. Off, nothing here changes. In live mode, blocks from
+what Family events mean, and their drives, go on Gmail only up to the end of next week (horizon: the
+Sunday that ends next week, in his time zone); one already on Gmail further out is left exactly as it
+is, never moved, removed or written again, until its day comes inside (FamilyGmail._far). The school
+runs and the drives for his own appointments are not limited by it. No block from what Family events
+mean gets a receipt card (Harness 0.24.5): he takes one he doesn't want off Gmail by hand, and it stays off.
 
 In live mode, an event he goes to himself, at a place that resolves (a street address in its
 location, his place book, or the map by name near home: places.py), also gets its drive: a block
@@ -519,6 +524,16 @@ def _was_sent(intent: str, block: google_cal.Block) -> bool:
         and _same(block.end, datetime.fromisoformat(end)) and block.location == (place[0] if place else "")
 
 
+def horizon(now: datetime, tz: str) -> datetime:
+    """The end of next week: midnight starting the Monday after next week's Sunday, in his time zone
+    (on a Sunday, this week is the one ending that day). A block from what Family events mean is
+    written only when it starts before it (Harness 0.24.5, his rule)."""
+    zone = ZoneInfo(tz)
+    today = now.astimezone(zone).date()
+    after = today - timedelta(days=today.weekday()) + timedelta(weeks=2)
+    return datetime(after.year, after.month, after.day, tzinfo=zone)
+
+
 def leg_key(key: str, leg: str) -> str:
     """A drive's own key, fixed by its event's, and never the same as it."""
     return hashlib.sha256(f"{key}|{leg}".encode()).hexdigest()[:32]
@@ -984,7 +999,6 @@ class FamilyGmail:
             self._problem(self._said(why))
             return
         if self.live is not None:
-            self._read_back({b.id: b for b in blocks}, now, until)
             self._read_back_drives({b.id: b for b in blocks}, now, until)
         self._leg_parent: dict[str, str] = {}
         self._kept_own: dict[str, Want] = {}
@@ -1059,6 +1073,12 @@ class FamilyGmail:
                         self.drives.path = drive.FAMILY
                 legs = self._drive_legs({**own, **mine}, now)
             legs = {**self._kept_own, **legs}      # a kept drive stays exactly as it is
+            # Blocks from what Family events mean, and their drives, only up to the end of next week
+            # (horizon); one already on Gmail further out is left as it is (_far). Not the school runs,
+            # and not his own appointments' drives.
+            end = horizon(now, self.tz)
+            named = {k: w for k, w in named.items() if w.start < end}
+            legs = {k: w for k, w in legs.items() if w.start < end or self._kind(k) == google_cal.OWN_DRIVE}
             wants = {k: w for k, w in {**named, **legs, **school}.items() if w.end > now}
             self.asking = []               # questions go on their own cards (meaning_live.py)
         else:
@@ -2517,7 +2537,7 @@ class FamilyGmail:
 
     def _read_back_drives(self, blocks: dict, now: datetime, until: datetime) -> None:
         """His own appointments' drives, added or moved: their card waits for a read that finds
-        them as written (drive_cards.py), like a Family block's receipt."""
+        them as written (drive_cards.py)."""
         for r in self.live.drive_cards.waiting():
             rows = [self.ledger.db.execute("SELECT * FROM family_gmail WHERE key=? AND state='live'",
                                            (leg_key(r["key"], which),)).fetchone() for which in ("there", "back")]
@@ -2672,31 +2692,18 @@ class FamilyGmail:
         return datetime.fromisoformat(value)
 
     # -- what's already there ------------------------------------------------------------
-    def _read_back(self, blocks: dict, now: datetime, until: datetime) -> None:
-        """A new block's receipt (meaning_live.py) goes out only once a read of Gmail after its
-        write finds the block as written: ours, on his calendar, with the title, start and end its
-        row says were last written (a move since the receipt was made counts, and the receipt then
-        says where it is). This read is that check, before anything here changes. A block no longer
-        ours to tell of (gone from the record, his, written again, or over) drops its receipt; one
-        past what was read waits for a read that covers it."""
-        for r in self.live.written():
-            rid = r["id"]
-            row = self.ledger.db.execute("SELECT * FROM family_gmail WHERE key=?", (r["gmail_key"],)).fetchone()
-            if row is None or row["state"] != "live" or str(row["generation"]) != rid.rsplit(".", 1)[-1]:
-                self.live.read_back(rid, None)
-                continue
-            title, start, end = row["title"], self._when(row["start"]), self._when(row["end"])
-            if end <= now:
-                self.live.read_back(rid, None)
-                continue
-            if start >= until:
-                continue                   # not read this time: neither found nor missing
-            block = blocks.get(row["event_id"])
-            if block is not None and block.plain and block.title == title and _same(block.start, start) \
-                    and _same(block.end, end):
-                self.live.read_back(rid, True, title=title, start=start, end=end)
-            else:
-                self.live.read_back(rid, False)
+    def _far(self, row, block, wants: dict, now: datetime) -> bool:
+        """A block of ours from what Family events mean (or one of their drives), on Gmail past the end
+        of next week (horizon), that nothing wants: left exactly as it is, no wanted state and nothing
+        reconciled, until its day comes inside (Harness 0.24.5). Live mode only; never a school run, the
+        test event or a drive for his own appointment."""
+        if not self._live_on() or row["key"] in wants or self._when(row["start"]) < horizon(now, self.tz):
+            return False
+        if row["title"] in _RUN_TITLES or row["title"] == TEST_TITLE:
+            return False
+        if block is not None and block.kind == google_cal.OWN_DRIVE:
+            return False
+        return self._kind(row["key"]) != google_cal.OWN_DRIVE
 
     def _follow(self, address: str, wants: dict, blocks: dict, now: datetime, until: datetime,
                 family_clean: bool, thin: bool) -> str:
@@ -2715,6 +2722,8 @@ class FamilyGmail:
             if start >= until:
                 continue                   # past what was read: unread, not gone
             block = blocks.get(row["event_id"])
+            if self._far(row, block, wants, now):
+                continue                   # past the end of next week: left exactly as it is
             want = wants.get(row["key"])
             if block is not None and want is None and row["key"] in getattr(self, "_approved_legs", {}) \
                     and not self._as_listed(row["key"], block):
@@ -2830,8 +2839,7 @@ class FamilyGmail:
                 self._set(row, "cancelled")    # gone on both sides: nothing to learn
             elif how == "never" and not row["seen"]:
                 # Google has nothing by that id, and no read ever found it: a write it answered
-                # "ok" never landed. That's no answer of his, so it's written once more, and its
-                # receipt waits for the read that finds it (meaning_live.read_back). A deleted
+                # "ok" never landed. That's no answer of his, so it's written once more. A deleted
                 # block is answered "cancelled", and in time not at all: one a read found there
                 # once is his removal, below, and never written again.
                 problem = self._write_again(address, row, want) or problem
@@ -2915,14 +2923,10 @@ class FamilyGmail:
                      place=want.place, missing=0, intent="")
         self._log("family_gmail_moved", row["key"])
         self.writes += 1
-        if self.live is not None:          # a receipt not sent yet waits for a read of where it is now
-            self.live.moved(row["key"], row["generation"])
+        if self.live is not None:
             parent = getattr(self, "_leg_parent", {}).get(row["key"])
             if parent is not None:         # his own appointment's drive: its card (drive_cards.py)
                 self.live.drive_cards.written(parent, "moved")
-        if self.live is not None and want.state == "confirmed" \
-                and row["title"].startswith(google_cal.FREE_PREFIX):
-            self.live.applied(want, row["generation"])     # a maybe he now has for sure
 
     # -- what's new ----------------------------------------------------------------------
     def _add_new(self, address: str, wants: dict) -> str:
@@ -2958,8 +2962,6 @@ class FamilyGmail:
                 self._insert(want, uid, generation)
                 self._log("family_gmail_added", want.key)
                 self.writes += 1
-                if self.live is not None and want.state == "confirmed":
-                    self.live.applied(want, generation)    # its receipt, with Undo
                 parent = getattr(self, "_leg_parent", {}).get(want.key)
                 if self.live is not None and parent is not None:
                     self.live.drive_cards.written(parent, "added")   # his own appointment's drives
