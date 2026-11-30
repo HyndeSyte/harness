@@ -310,6 +310,10 @@ def _meaning_undo(m, mp):
                     (start + timedelta(hours=1)).isoformat(),
                     json.dumps({"said": "Garden club", "words": ["garden", "club"], "type": "supervision"}),
                     now, now))
+        # Its block, written and found at this run (Harness 0.24.6: no card for a block not on the record).
+        db.execute("INSERT INTO family_gmail(key, event_id, generation, intent, title, start, end, state, missing,"
+                   " created_at, updated_at) VALUES(?,?,0,'','Busy (watching kids)',?,?,'live',0,?,?)",
+                   ("k" * 32, "e" * 32, start.isoformat(), (start + timedelta(hours=1)).isoformat(), now, now))
     assert live.send_receipts() == 1                                   # mints meaning_undo per button
     target = minted(m, "meaning_undo", ending=":once")
     assert target == "k" * 24 + ".0:once"

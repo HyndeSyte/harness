@@ -1443,10 +1443,13 @@ how many blocks are on Gmail.
   the two title settings. A block backed by your own answer is "Busy (...)"; kids or driving in the
   next 48 hours that it isn't sure of is "Maybe busy (...)", shown free so it never reaches work.
   When it can't tell and it matters in the next two weeks, Cain shows you one question with buttons.
-  Each new block gets a card with Not mine, Wrong time and Not this time, once a later read of
-  Gmail finds the block as written; if three reads don't, the card says it was written but not
-  confirmed, with the same buttons. Turn it off to go straight back to the title rules. All the
-  limits and safety above still apply.
+  Like the school runs, these blocks only go on Gmail for this week and next; one already there
+  further out is left as it is. Each new block gets one card, with the morning digest, with Not
+  mine, Wrong time and Not this time, only when it was written since the last cards went out and
+  the read of Gmail right after its write found it as written. A block written on an earlier day,
+  one your calendar doesn't show, and a school run get no card, and one block never gets two. At
+  most five cards a morning; any more are named in the digest without a card. Turn it off to go
+  straight back to the title rules. All the limits and safety above still apply.
 - **Drive blocks (live):** an event you go to yourself, at a street address, gets its street address
   on its block (only that, never a name or note from Family, so it opens in Maps) and, with
   `home_location` set ("lat, lon" or a street address), separate "Busy (drive there)" and

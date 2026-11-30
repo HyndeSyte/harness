@@ -18,10 +18,11 @@ turns them into his calendar and lets him correct it, all model-free:
     means), and the judgments whose candidates include it are judged again under the usual
     limits. [Depends] stores nothing and marks the kind "ask each time". The occurrence he
     answered about follows his answer at once.
-  * A receipt card for each new confirmed block, sent with the next morning digest once a
-    later read of Gmail finds the block as written (title, start and end): a write that Google
-    answered ok isn't enough. Three reads that don't find it, and the card says it was written
-    but not confirmed, with the same buttons:
+  * A receipt card for each new confirmed block, sent with the next morning digest, only for a
+    block written since the last receipts went out and found as written (title, start and end)
+    by the read of Gmail made right after its write: a write that Google answered ok isn't
+    enough. A block that read doesn't show, an older write, a school run, and a second card for
+    one block get none (Harness 0.24.6). Each card has three buttons:
     [Not mine] removes it and stores "nothing" for that kind; [Wrong time] removes it and
     stores the obligation with its window marked untrusted, so the next one asks;
     [Not this time] removes only that block and stores nothing. A block removed by hand on
@@ -70,6 +71,8 @@ MAX_TTL_S = 14 * 24 * 3600
 RECEIPT_TTL_S = 7 * 24 * 3600
 MAX_RECEIPTS = 5                        # receipt cards with one digest; the rest the next day
 READS_TO_CONFIRM = 3                    # reads of Gmail that don't find a block before it's "not confirmed"
+RECEIPTS_SENT = "meaning_receipts_sent_at"   # when the last receipts went out (_due, Harness 0.24.6)
+RUN_TITLES = frozenset({DROP_TITLE, PICK_TITLE, meaning.MAYBE[DROP_TITLE], meaning.MAYBE[PICK_TITLE]})
 
 # Each answer, as what it stores: types, and (for presence) the scope.
 CRITICAL_ASK = {"supervision": "are you watching the kids?", "transport": "are you driving?"}
@@ -307,6 +310,10 @@ def _day(d: datetime) -> str:
 
 def _when(d: datetime, all_day: bool) -> str:
     return _day(d) if all_day else f"{_day(d)} {meaning._clock(d)}"
+
+
+def _same_time(a: str, b: str) -> bool:
+    return datetime.fromisoformat(a) == datetime.fromisoformat(b)
 
 
 def receipt_id(key: str, generation: int) -> str:
@@ -614,9 +621,48 @@ class MeaningLive:
                 db.execute("UPDATE meaning_receipts SET state='unconfirmed' WHERE id=? AND state='written'"
                            " AND reads>=?", (rid, READS_TO_CONFIRM))
 
+    def drop_written(self) -> None:
+        """Receipts still waiting for a read at the start of a new one are for a write made at an
+        earlier read: none of them goes out (Harness 0.24.6, family_gmail._confirm_writes)."""
+        with self.ledger.tx() as db:
+            db.execute("UPDATE meaning_receipts SET state='past', updated_at=? WHERE state='written'",
+                       (iso(self.ledger.now()),))
+
+    def _cutoff(self) -> datetime:
+        """Writes since the last receipts went out belong to this morning's run; older ones don't."""
+        at = self.ledger.meta_time(RECEIPTS_SENT)
+        return at if at is not None else self.ledger.now() - timedelta(days=1)
+
+    def _due(self) -> tuple[list, list]:
+        """The receipts this run may send, soonest first, and the rest it drops (Harness 0.24.6): only a
+        block written since the last receipts went out and found on his calendar by the read right after
+        its write; never a school run (Cain asks about those each week); its block still ours and live
+        with the same title and times and no read missing it since; and one card per block, however many
+        Family events or writings led to it."""
+        cutoff, now = self._cutoff(), self.ledger.now()
+        rows = self.ledger.db.execute("SELECT * FROM meaning_receipts WHERE state IN ('new','unconfirmed')"
+                                      " ORDER BY start, created_at DESC, id").fetchall()
+        due, drop, seen = [], [], set()
+        for r in rows:
+            g = self.ledger.db.execute("SELECT * FROM family_gmail WHERE key=?", (r["gmail_key"],)).fetchone()
+            block = (r["title"], r["start"], r["end"])
+            ok = (r["state"] == "new" and r["title"] not in RUN_TITLES
+                  and datetime.fromisoformat(r["end"]) > now
+                  and datetime.fromisoformat(r["created_at"]) >= cutoff
+                  and g is not None and g["state"] == "live" and not g["missing"]
+                  and str(g["generation"]) == r["id"].rsplit(".", 1)[-1]
+                  and g["title"] == r["title"] and _same_time(g["start"], r["start"])
+                  and _same_time(g["end"], r["end"])
+                  and block not in seen and r["gmail_key"] not in seen)
+            if ok:
+                seen.update((block, r["gmail_key"]))
+                due.append(r)
+            else:
+                drop.append(r)
+        return due, drop
+
     def digest_line(self) -> str:
-        rows = self.ledger.db.execute("SELECT title, start, state FROM meaning_receipts WHERE state IN"
-                                      " ('new','unconfirmed') ORDER BY start").fetchall()
+        rows, _ = self._due()
         if not rows:
             return ""
         shown = min(len(rows), MAX_RECEIPTS)
@@ -626,36 +672,29 @@ class MeaningLive:
         def named(r) -> str:
             return f"{r['title']} {_day(datetime.fromisoformat(r['start']).astimezone(zone))}"   # escaped in the digest
         held = [named(r) for r in rows[MAX_RECEIPTS:]]
-        unsure = [named(r) for r in rows[:MAX_RECEIPTS] if r["state"] == "unconfirmed"]
-        more = f" (tomorrow: {', '.join(held)})" if held else ""
-        line = (f"New on Gmail from what Family events mean: {shown} block{'s' * (shown != 1)}, "
+        more = f" (named here only, with no card: {', '.join(held)})" if held else ""
+        return (f"New on Gmail from what Family events mean: {shown} block{'s' * (shown != 1)}, "
                 f"each on its own card{more}.")
-        if unsure:
-            line += f" Written but not confirmed by a read of your calendar: {', '.join(unsure)}."
-        return line
 
     def send_receipts(self) -> int:
-        """With the morning digest: one card per new confirmed block, three buttons each, once a
-        read found it as written; one written but not confirmed says so, with the same buttons.
-        One card each, so one tap can't use up another block's buttons."""
+        """With the morning digest: one card per new block written since the last receipts went out
+        and found on his calendar right after its write (_due), three buttons each. One card each, so
+        one tap can't use up another block's buttons. Every other waiting receipt is dropped."""
         if self.chat_id is None:
             return 0
-        rows = self.ledger.db.execute("SELECT * FROM meaning_receipts WHERE state IN ('new','unconfirmed')"
-                                      " ORDER BY start LIMIT ?", (MAX_RECEIPTS,)).fetchall()
-        zone = ZoneInfo(self.tz)
+        due, drop = self._due()
         now = self.ledger.now()
+        with self.ledger.tx() as db:
+            for r in drop + due[MAX_RECEIPTS:]:
+                db.execute("UPDATE meaning_receipts SET state='past', updated_at=? WHERE id=?", (iso(now), r["id"]))
+            self.ledger.set_meta(RECEIPTS_SENT, iso(now), db)
+        rows = due[:MAX_RECEIPTS]
+        zone = ZoneInfo(self.tz)
         for r in rows:
             start = datetime.fromisoformat(r["start"]).astimezone(zone)
-            if datetime.fromisoformat(r["end"]) <= now:
-                self._receipt(r["id"], "past")
-                continue
             end = datetime.fromisoformat(r["end"]).astimezone(zone)
             what = f"{render.escape(r['title'])}, {_span(start, end)}, for {render.escape(r['said'])} on Family."
-            if r["state"] == "new":
-                text = f"Added to your Gmail: {what} Nothing to do if that's right; tap a button only if it's wrong."
-            else:
-                text = (f"Written to your Gmail but not confirmed: {what} A read of your calendar hasn't found it "
-                        "as written. Nothing to do if that's fine; tap a button only if it's wrong.")
+            text = f"Added to your Gmail: {what} Nothing to do if that's right; tap a button only if it's wrong."
             with self.ledger.tx() as db:
                 nonces = [(label, choices.mint(self.ledger, kind="meaning_undo",
                                                target=f"{r['id']}:{code}", chat_id=self.chat_id,

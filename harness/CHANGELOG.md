@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.24.6
+
+- **An *Added to your Gmail* card only for a block written since the last morning's cards**, and only once Harness has read your calendar right after writing it and found it there. No more cards for blocks from days or weeks ago, or for a block that isn't on your calendar.
+- **One card per block**, however many Family events led to it. School runs still get none.
+- **Blocks from what Family events mean now also stop at the end of next week**, like the school runs, so the digest no longer names days weeks ahead. Ones already on your Gmail further out stay as they are.
+- More than five new blocks in a morning: the rest are named in the digest, without a card.
+
 ## 0.24.5
 
 - **School runs go on your Gmail only for this week and next.** Both runs go on every school day from this Monday through next Sunday, and each new week's runs are added as it comes.
