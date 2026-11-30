@@ -211,6 +211,16 @@ def _plain(event: dict, location: str | None = None) -> bool:
     return event.get("visibility") in (None, "private") and event.get("transparency") in shown_as
 
 
+def as_block(event: dict) -> Block:
+    """One of our events as a Block. One someone made all-day has a date for each time, and is his
+    now (not plain). Raises on an event that isn't one (KeyError, ValueError, TypeError)."""
+    timed = "dateTime" in event["start"]
+    side = "dateTime" if timed else "date"
+    return Block(event["id"], event["etag"], event.get("summary", ""),
+                 datetime.fromisoformat(event["start"][side]), datetime.fromisoformat(event["end"][side]),
+                 timed and _plain(event), str(event.get("location") or "").strip(), _kind(event))
+
+
 def _sound_place(location: str) -> bool:
     """Only a recognized street address, exactly as drive.py cuts it, map coordinates, or a
     place found by name and its street address (drive.sound_place): never a note."""
@@ -505,14 +515,7 @@ class GoogleCalendar:
                     return None, Outcome("failed", r.status)
                 for event in page.get("items", []):    # a page can hold none, and more follow
                     if _ours(event) and event.get("status") != "cancelled":
-                        # One someone made all-day has a date for each time, and is his now.
-                        timed = "dateTime" in event["start"]
-                        side = "dateTime" if timed else "date"
-                        out.append(Block(event["id"], event["etag"], event.get("summary", ""),
-                                         datetime.fromisoformat(event["start"][side]),
-                                         datetime.fromisoformat(event["end"][side]),
-                                         timed and _plain(event),
-                                         str(event.get("location") or "").strip(), _kind(event)))
+                        out.append(as_block(event))
                 following = page.get("nextPageToken")
             except (ValueError, KeyError, TypeError, AttributeError):
                 return None, Outcome("failed", r.status)   # not read is not empty

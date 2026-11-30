@@ -2,9 +2,10 @@
 
 ## 0.24.6
 
-- **An *Added to your Gmail* card only for a block written since the last morning's cards**, and only once Harness has read your calendar right after writing it and found it there. No more cards for blocks from days or weeks ago, or for a block that isn't on your calendar.
-- **One card per block**, however many Family events led to it. School runs still get none.
-- **Blocks from what Family events mean now also stop at the end of next week**, like the school runs, so the digest no longer names days weeks ahead. Ones already on your Gmail further out stay as they are.
+- **An *Added to your Gmail* card only for a block written since the last morning's cards**, and only once Harness has read that very event on your calendar right after writing it and found it there. No more cards for blocks from days or weeks ago.
+- **A read that fails right after a write is tried once more at the next sync.** If it still can't confirm the block, there's no card, and that morning's digest names the block and its time as written but not confirmed.
+- **One block, and one card, when two Family events lead to the same block.** Not mine or Not this time on it keeps it off for both. Two separate blocks at the same time each get their own card. School runs still get none.
+- **Blocks from what Family events mean now also stop at the end of next week**, like the school runs, counted by when the block starts in your time zone. Blocks already on your Gmail further out are left exactly as they are, even if you moved or deleted them, until their day comes inside the two weeks.
 - More than five new blocks in a morning: the rest are named in the digest, without a card.
 
 ## 0.24.5

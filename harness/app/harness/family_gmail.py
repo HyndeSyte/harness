@@ -26,8 +26,9 @@ events that mean a school day. Each gets two blocks, drop-off and pickup, unless
 on his own calendar is in the way, in which case the other parent has that run: one during the
 trip to school, or, with the school's address entered, one he can't drive to or from in time
 (drive.py). If the event goes, the block comes back. Only this week's and next week's school days get
-runs (SCHOOL_WEEKS, Dane's rule), and the same holds for every block made from what Family
-events mean (_in_horizon, Harness 0.24.6); blocks already written further out are left as they are.
+runs (week_window, Dane's rule), and the same holds for every block made from what Family
+events mean (_merge, Harness 0.24.6); blocks already on Gmail outside it are left exactly as they are
+until their day comes inside (_outside).
 
 The two can't chase each other: a title here must carry a word family_copy.py skips, so
 a block never copies to Family, and a copy on Family (hx- uid) never gets a block.
@@ -102,8 +103,9 @@ TO_SCHOOL = timedelta(minutes=15)   # a run starts when he leaves, so he's there
 NEAR_RUN = timedelta(hours=3)       # an event further from a run than this can't get in its way
 # Dane's rule (Nov 28): he decides the school runs week by week, so both runs go on every school day
 # of this week and next (Monday to Sunday, his time zone), assuming he does both, and nothing further
-# out. Cain asks him once a week about just those days. Blocks already further out are left exactly as
-# they are (FamilyGmail._school_runs). The one horizon for the title rules and the live judgments.
+# out. Cain asks him once a week about just those days. Blocks already outside it are left exactly as
+# they are (FamilyGmail._follow, _outside). The one window for the school runs and, in live mode, every
+# block from what Family events mean (week_window, Harness 0.24.6), by the block's start.
 SCHOOL_WEEKS = 2
 NOTE_AHEAD = timedelta(days=14)     # how far ahead a missing address is worth a word
 ASK_AHEAD = timedelta(days=14)      # how far ahead an event with no rule is worth asking about
@@ -173,6 +175,8 @@ WAIT_COUNTS = "family_gmail_wait_counts"    # reads each drive leg has waited fo
 RUN_REMOVED = "family_gmail_run_removed"    # a drive block taken off because a school run is that drive
 RUN_PENDING = "family_gmail_run_pending"    # those removals not yet named in a digest that was sent
 RUN_NAMED = "family_gmail_run_named"        # the removals the last composed digest named, and when
+SOURCES = "family_gmail_sources"            # Family event key -> the key of the one block it feeds (_merge)
+_DRIVE_TITLES = frozenset({DRIVE_THERE, DRIVE_BACK, *MAYBE_DRIVE.values()})
 _TITLE_RE = re.compile(r"[^\W_]+(?:[ '&()+,.-]+[^\W_]+)*[ )]*")
 
 
@@ -393,13 +397,22 @@ def school_plan(items: list[caldav.Item], titles: tuple[str, ...], said: tuple =
     return out
 
 
-def school_horizon(now: datetime, tz: str) -> datetime:
-    """The end of next week: midnight starting the Monday after it, in his time zone (SCHOOL_WEEKS).
-    A school run starting before it is written; one starting at or after it isn't."""
+def week_window(now: datetime, tz: str) -> tuple[datetime, datetime]:
+    """This week and next (SCHOOL_WEEKS), in his time zone: from midnight starting this week's Monday
+    to midnight ending next week's Sunday (on a Sunday, "this week" is the one ending that day). A
+    block is inside when its start is: one crossing that last midnight is inside, one starting on it
+    isn't. Midnight there is a wall-clock time, so a week with a clock change is still Monday to Sunday."""
     zone = ZoneInfo(tz)
     today = now.astimezone(zone).date()
-    monday = today - timedelta(days=today.weekday()) + timedelta(weeks=SCHOOL_WEEKS)
-    return datetime(monday.year, monday.month, monday.day, tzinfo=zone)
+    monday = today - timedelta(days=today.weekday())
+    after = monday + timedelta(weeks=SCHOOL_WEEKS)
+    return (datetime(monday.year, monday.month, monday.day, tzinfo=zone),
+            datetime(after.year, after.month, after.day, tzinfo=zone))
+
+
+def school_horizon(now: datetime, tz: str) -> datetime:
+    """The end of next week: midnight starting the Monday after it, in his time zone (week_window)."""
+    return week_window(now, tz)[1]
 
 
 def _is_real(occ: ical.Occurrence) -> bool:
@@ -1008,9 +1021,8 @@ class FamilyGmail:
             self._problem(self._said(why))
             return
         if self.live is not None:
-            # A receipt still waiting from an earlier read is for an older write: it never goes out
-            # (Harness 0.24.6). This read's own writes are read back after them (_confirm_writes).
-            self.live.drop_written()
+            # A receipt still waiting is read back by its event id at the end of this sync, with this
+            # sync's own writes (_confirm_writes).
             self._read_back_drives({b.id: b for b in blocks}, now, until)
         self._leg_parent: dict[str, str] = {}
         self._kept_own: dict[str, Want] = {}
@@ -1085,7 +1097,7 @@ class FamilyGmail:
                         self.drives.path = drive.FAMILY
                 legs = self._drive_legs({**own, **mine}, now)
             legs = {**self._kept_own, **legs}      # a kept drive stays exactly as it is
-            wants = {k: w for k, w in {**self._in_horizon(named), **legs, **school}.items() if w.end > now}
+            wants = {k: w for k, w in {**self._merge(named), **legs, **school}.items() if w.end > now}
             self.asking = []               # questions go on their own cards (meaning_live.py)
         else:
             said = self.said_fn()
@@ -1107,7 +1119,7 @@ class FamilyGmail:
                                family.unreadable == 0, self._thin(len(family.items) - len(named)))
         added = self._add_new(address, wants)
         if self.live is not None:
-            self._confirm_writes(address, since, until, now)
+            self._confirm_writes(address, now)
         # A missing drive is named even beside another problem: it's never left off silently.
         self._problem(" ".join(x for x in (problem or added or self.school_note or self.me_note,
                                            self.leg_note, self._adopt_note, in_use) if x) or self._unwritten(now))
@@ -1205,23 +1217,17 @@ class FamilyGmail:
         self.school_note = ""
         if runs is None:
             runs = school_plan(items, self.school_fn(), self.said_fn())
-        # Only this week and next (SCHOOL_WEEKS). A run block already on Gmail outside that is wanted
-        # exactly as it was written, so nothing here moves or removes it; it follows the usual way once
-        # its day comes inside the horizon.
-        horizon = school_horizon(self.ledger.now(), self.tz)
-        runs = {k: w for k, w in runs.items() if w.start < horizon}
-        held = {r["key"]: Want(r["key"], r["title"], self._when(r["start"]), self._when(r["end"]),
-                               place=r["place"] or "")
-                for r in self._live() if r["key"] not in runs and r["title"] in _RUN_TITLES
-                and self._when(r["start"]) >= horizon}
+        # Only this week and next (week_window). A run block already on Gmail outside that isn't
+        # touched at all (_follow, _outside); it follows the usual way once its day comes inside.
+        runs = {k: w for k, w in runs.items() if self._inside(w.start)}
         if not runs:
-            return held
+            return {}
         ahead = self._his_ahead()
         live = {r["key"] for r in self._live()}
         if ahead is None or not ahead.occurrences:
             self.school_note = ("Blocks on Gmail from Family: couldn't read your Gmail calendar, so "
                                 "school runs didn't change.")
-            return {**held, **{k: w for k, w in runs.items() if k in live}}
+            return {k: w for k, w in runs.items() if k in live}
         self._no_address: set[datetime] = set()
         self._no_lookup = False
         self._use_drives = self.drives is not None and self.drives.on()
@@ -1231,22 +1237,68 @@ class FamilyGmail:
                 and not any(_ties_him_up(o, w, self.tz) or self._too_far(o, w) for o in ahead.occurrences)}
         self.school_note = self._drive_note()
         if ahead.unreadable:
-            return {**held, **free, **{k: w for k, w in runs.items() if k in live}}
-        return {**held, **free}
+            return {**free, **{k: w for k, w in runs.items() if k in live}}
+        return free
 
-    def _in_horizon(self, wants: dict[str, Want]) -> dict[str, Want]:
-        """Blocks made from what Family events mean, like the school runs, only for this week and next
-        (school_horizon, Dane's rule, Harness 0.24.6): one starting later isn't written. One already on
-        Gmail further out is wanted exactly as it was written, so nothing here moves or removes it."""
-        horizon = school_horizon(self.ledger.now(), self.tz)
-        far = {k for k, w in wants.items() if w.start >= horizon}
-        if not far:
-            return wants
-        out = {k: w for k, w in wants.items() if k not in far}
-        for r in self._live():
-            if r["key"] in far:
-                out[r["key"]] = replace(wants[r["key"]], title=r["title"], start=self._when(r["start"]),
-                                        end=self._when(r["end"]), place=r["place"] or "")
+    def _inside(self, start: datetime) -> bool:
+        """This week or next, by the block's start (week_window, Dane's rule)."""
+        low, high = week_window(self.ledger.now(), self.tz)
+        return low <= start < high
+
+    def _outside(self, row, wants: dict) -> bool:
+        """A block of ours on Gmail outside this week and next that nothing wants inside it: left
+        exactly as it is, never moved, removed or written again, whatever its source or he did to it,
+        until its own day comes inside the window (Harness 0.24.6). The school runs, and in live mode
+        every block from what Family events mean (not the drives, which follow their events)."""
+        if row["key"] in wants or self._inside(self._when(row["start"])):
+            return False
+        if row["title"] in _RUN_TITLES:
+            return True
+        return self._live_on() and row["title"] not in _DRIVE_TITLES and row["title"] != TEST_TITLE
+
+    def _merge(self, wants: dict[str, Want]) -> dict[str, Want]:
+        """Blocks from what Family events mean, only for this week and next, and one block for several
+        Family events that lead to the same one (title, start, end, sure or maybe), as for the school
+        runs (Harness 0.24.6). Each source's block is kept in SOURCES, so the block keeps its key while
+        any of them still leads to it, and his Undo on it (a "removed" or "undone" record) holds for
+        every one of them: the next sync doesn't write it again for another. An event he goes to keeps
+        a block of its own: its drives hang on it."""
+        try:
+            mapped = json.loads(self.ledger.get_meta(SOURCES) or "{}")
+        except ValueError:
+            mapped = {}
+        if not isinstance(mapped, dict):
+            mapped = {}
+        states = {r["key"]: r["state"] for r in self.ledger.db.execute("SELECT key, state FROM family_gmail")}
+        rank = {"undone": 0, "removed": 0, "live": 1}
+        out: dict[str, Want] = {}
+        groups: dict[tuple, list[str]] = {}
+        for k, w in wants.items():
+            if not self._inside(w.start):
+                continue
+            if w.kind == "me" or w.title in _RUN_TITLES:
+                out[k] = w
+                continue
+            groups.setdefault((w.title, w.start.astimezone(timezone.utc), w.end.astimezone(timezone.utc),
+                               w.state, w.place), []).append(k)
+        why = getattr(self.live, "_why", None)
+        before = dict(mapped)
+        for keys in groups.values():
+            keys.sort()
+            known = sorted({str(mapped.get(k, k)) for k in keys} & states.keys(),
+                           key=lambda b: (rank.get(states[b], 2), b))
+            block = known[0] if known else keys[0]
+            out[block] = replace(wants[keys[0]], key=block)
+            if isinstance(why, dict) and block not in why and keys[0] in why:
+                why[block] = why[keys[0]]
+            for k in keys:
+                if len(keys) > 1 or k in mapped or block != k:
+                    mapped[k] = block
+        # Forgotten once its source is gone and its block is over or never written.
+        mapped = {k: b for k, b in mapped.items() if k in wants or states.get(b) not in (None, "done")}
+        if mapped != before:
+            with self.ledger.tx() as db:
+                self.ledger.set_meta(SOURCES, json.dumps(mapped, sort_keys=True), db)
         return out
 
     def _not_busy(self, wants: dict[str, Want]) -> dict[str, Want]:
@@ -2724,22 +2776,16 @@ class FamilyGmail:
         return datetime.fromisoformat(value)
 
     # -- what's already there ------------------------------------------------------------
-    def _confirm_writes(self, address: str, since: datetime, until: datetime, now: datetime) -> None:
-        """Harness 0.24.6: a receipt goes out only for a write made at this read, found on his calendar
-        by a read made right after it. A block that read doesn't show as written, or a read that fails,
-        drops its receipt: no card for a block the calendar doesn't show."""
-        if not self.live.written():
-            return
-        blocks, _ = self.google.list_ours(address, since, until)
-        self._read_back({b.id: b for b in blocks or []}, now, until, final=True)
-
-    def _read_back(self, blocks: dict, now: datetime, until: datetime, *, final: bool = False) -> None:
-        """A new block's receipt (meaning_live.py) goes out only once a read of Gmail after its
-        write finds the block as written: ours, on his calendar, with the title, start and end its
-        row says were last written (a move since the receipt was made counts, and the receipt then
-        says where it is). This read is that check, before anything here changes. A block no longer
-        ours to tell of (gone from the record, his, written again, or over) drops its receipt; one
-        past what was read waits for a read that covers it."""
+    def _confirm_writes(self, address: str, now: datetime) -> None:
+        """Harness 0.24.6: a new block's receipt (meaning_live.py) goes out only once a read of its own
+        event id (events.get, never a list, which can lag behind a write) finds it as written: ours, on
+        his calendar, plain, with the title, start and end its row says were last written (a move since
+        the receipt was made counts, and the receipt then says where it is). Made at the end of each
+        sync, so right after this sync's writes, and again at the next sync for one whose read failed or
+        didn't find it: a second miss gives no card, and the morning digest names it as written but not
+        confirmed. A block no longer ours to tell of (gone from the record, his, written again, or over)
+        drops its receipt. When Gmail can't be read at all, each waiting one counts that as its miss."""
+        down = False
         for r in self.live.written():
             rid = r["id"]
             row = self.ledger.db.execute("SELECT * FROM family_gmail WHERE key=?", (r["gmail_key"],)).fetchone()
@@ -2750,16 +2796,19 @@ class FamilyGmail:
             if end <= now:
                 self.live.read_back(rid, None)
                 continue
-            if start >= until:
-                if final:
-                    self.live.read_back(rid, None)
-                continue                   # not read this time: neither found nor missing
-            block = blocks.get(row["event_id"])
-            if block is not None and block.plain and block.title == title and _same(block.start, start) \
-                    and _same(block.end, end):
+            how, event = ("down", None) if down else self.google.read_back(address, row["event_id"])
+            down = how == "down"
+            block = None
+            if how == "ok" and google_cal._ours(event) and event.get("status") != "cancelled":
+                try:
+                    block = google_cal.as_block(event)
+                except (KeyError, ValueError, TypeError, AttributeError):
+                    block = None
+            if block is not None and block.id == row["event_id"] and block.plain and block.title == title \
+                    and _same(block.start, start) and _same(block.end, end):
                 self.live.read_back(rid, True, title=title, start=start, end=end)
             else:
-                self.live.read_back(rid, None if final else False)
+                self.live.read_back(rid, False)
 
     def _follow(self, address: str, wants: dict, blocks: dict, now: datetime, until: datetime,
                 family_clean: bool, thin: bool) -> str:
@@ -2777,6 +2826,8 @@ class FamilyGmail:
                 continue
             if start >= until:
                 continue                   # past what was read: unread, not gone
+            if self._outside(row, wants):
+                continue                   # outside this week and next: left exactly as it is
             block = blocks.get(row["event_id"])
             want = wants.get(row["key"])
             if block is not None and want is None and row["key"] in getattr(self, "_approved_legs", {}) \

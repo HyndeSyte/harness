@@ -669,56 +669,68 @@ def _turkey(live):
     return start
 
 
-def _second_read(live, change):
-    """The read right after this read's writes (family_gmail._confirm_writes) sees Gmail changed."""
-    real, n = live.client.list_ours, []
+def _at_read_by_id(live, change):
+    """Gmail changes just before the read of the new block's own event id right after the write
+    (family_gmail._confirm_writes)."""
+    real, n = live.google._one, []
 
-    def list_ours(address, start, end):
-        n.append(1)
-        if len(n) == 2:
+    def one(method, uid, headers, body):
+        if method == "GET" and not n:
+            n.append(1)
             change()
-        return real(address, start, end)
-    live.client.list_ours = list_ours
+        return real(method, uid, headers, body)
+    live.google._one = one
+
+
+def receipt_states(live):
+    return [r["state"] for r in live.ledger.db.execute("SELECT state FROM meaning_receipts ORDER BY id")]
 
 
 def test_a_block_the_read_after_its_write_finds_moved_gets_no_receipt(live):
-    """Harness 0.24.6: the receipt is decided at the read right after the write, never at a later one."""
+    """Harness 0.24.6: found moved by hand at the read by its id: not confirmed then, and at the next
+    sync it's his (hands off), so there's nothing to tell and no card."""
     start = _turkey(live)
 
     def edit():
         [uid] = live.google.live()
         live.google.hand_edit(uid, start={"dateTime": (start + timedelta(hours=2)).isoformat()},
                               end={"dateTime": (start + timedelta(hours=3)).isoformat()})
-    _second_read(live, edit)
+    _at_read_by_id(live, edit)
     go(live)                                                  # written: Google said ok
-    [r] = live.ledger.db.execute("SELECT * FROM meaning_receipts").fetchall()
-    assert r["state"] == "past" and live.live.written() == []
+    assert receipt_states(live) == ["written"]                # not confirmed yet: read again next sync
+    go(live)
+    assert receipt_states(live) == ["past"] and live.live.written() == []
     assert live.live.digest_line() == "" and live.live.send_receipts() == 0
 
 
-def test_a_block_the_calendar_doesnt_show_gets_no_receipt(live):
+def test_a_block_the_calendar_doesnt_show_gets_no_card_until_a_read_finds_it(live):
     _turkey(live)
 
     def gone():
         [uid] = live.google.live()
         del live.google.events[uid]                           # Google said ok but has nothing
-    _second_read(live, gone)
+    _at_read_by_id(live, gone)
     go(live)
-    assert [r["state"] for r in live.ledger.db.execute("SELECT state FROM meaning_receipts")] == ["past"]
+    assert receipt_states(live) == ["written"]
     assert live.live.digest_line() == "" and live.live.send_receipts() == 0
 
 
-def test_a_read_after_the_write_that_fails_gives_no_receipt(live):
+def test_a_read_after_the_write_that_fails_twice_gives_no_card_and_is_named(live):
     _turkey(live)
+    real = live.google._one
 
-    def fail():
-        live.google.fail["GET"] = 503
-    _second_read(live, fail)
-    go(live)
-    del live.google.fail["GET"]
-    assert [r["state"] for r in live.ledger.db.execute("SELECT state FROM meaning_receipts")] == ["past"]
+    def one(method, uid, headers, body):                      # reads by id answer 503; lists answer
+        return HttpResponse(503, {}, b"{}") if method == "GET" else real(method, uid, headers, body)
+    live.google._one = one
+    go(live)                                                  # written; its read fails
+    go(live)                                                  # and once more at the next sync
+    live.google._one = real
+    assert receipt_states(live) == ["unconfirmed"]
+    assert live.live.digest_line().startswith("Written to your Gmail but not confirmed by a read of your "
+                                              "calendar, so no card: Busy (watching kids), ")
+    assert live.live.send_receipts() == 0 and receipt_states(live) == ["past"]
     go(live)                                                  # a later read never brings it back
-    assert live.live.send_receipts() == 0
+    assert live.live.send_receipts() == 0 and live.live.digest_line() == ""
 
 
 def test_a_block_google_never_had_is_written_once_more_and_read_back_then(live):
@@ -739,7 +751,8 @@ def test_a_receipt_left_not_confirmed_by_an_older_version_gets_no_card(live):
     _turkey(live)
     go(live)
     live.ledger.db.execute("UPDATE meaning_receipts SET state='unconfirmed'")
-    assert live.live.digest_line() == "" and live.live.send_receipts() == 0
+    assert live.live.digest_line().startswith("Written to your Gmail but not confirmed")
+    assert live.live.send_receipts() == 0
     assert live.ledger.db.execute("SELECT state FROM meaning_receipts").fetchone()[0] == "past"
 
 
@@ -1050,8 +1063,9 @@ def test_a_block_moved_before_a_read_found_it_is_told_where_it_is(drives):
     later = when(drives, days=4, hour=13)
     drives.gm._moved(row, Want(row["key"], row["title"], later, later + timedelta(hours=1),
                                place=CLINIC, state="confirmed"))
-    block = google_cal.Block(row["event_id"], '"9"', row["title"], later, later + timedelta(hours=1), True, CLINIC)
-    drives.gm._read_back({row["event_id"]: block}, drives.clock(), later + timedelta(days=30))
+    drives.google.events[row["event_id"]].update(start={"dateTime": later.isoformat()},
+                                                 end={"dateTime": (later + timedelta(hours=1)).isoformat()})
+    drives.gm._confirm_writes(drives.gm._address(), drives.clock())   # its own id, read where it is now
     [r] = receipts(drives)
     assert r["state"] == "new" and r["reads"] == 0
     assert datetime.fromisoformat(r["start"]) == later and datetime.fromisoformat(r["end"]) == later + timedelta(hours=1)
