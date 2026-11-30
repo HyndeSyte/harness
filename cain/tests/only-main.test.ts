@@ -110,7 +110,7 @@ describe("onlyMain: a head that differs from its reviewed head only by merges of
   });
 });
 
-// The link's landing record, in memory (Cain 0.20.1): the main each head landed on.
+// The link's landing record, in memory (Cain 0.20.2): the main each head landed on.
 function memLandings(seed: Record<string, string> = {}) {
   const kept = new Map(Object.entries(seed));
   return { kept, keep: (head: string, before: string) => { kept.set(head, before); }, before: (head: string) => kept.get(head) ?? null };
@@ -696,7 +696,7 @@ describe("round 1, point 8: a walk bound, and only two-parent merges", () => {
   });
 });
 
-// A head already in main (Cain 0.20.1): it landed but never installed, so its Ship card is shown again on
+// A head already in main (Cain 0.20.2): it landed but never installed, so its Ship card is shown again on
 // the review of its pre-merge head. History after the landing can't be trusted for it (a fast-forward can
 // put a side branch on main's first-parent line, and hide a real main merge), so it is judged against the
 // main the link recorded at its landing, before main was changed: commits that main had are main, and
@@ -754,7 +754,7 @@ describe("onlyMain: a head already in main, judged against the main the link rec
     const g = appRepo();
     const H = caughtUp(g);
     ff(g, H);
-    const why = "it is already in main, and the link kept no record of the main it landed on (it landed before Cain 0.20.1), so only a fresh review of this head can card it again";
+    const why = "it is already in main, and the link kept no record of the main it landed on (it landed before Cain 0.20.2), so only a fresh review of this head can card it again";
     expect(NO_LANDING).toBe(why);
     expect(await onlyMain(g.d, g.R, H, "main", memLandings())).toEqual({ result: "no", why });
     expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "no", why });

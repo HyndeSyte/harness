@@ -224,7 +224,7 @@ async function githubApi(path: string): Promise<{ status: number; body: any }> {
 }
 const SSH = sshArgs(DEPLOY_KEY, KNOWN_HOSTS);
 const gitRun = makeGit({ repoDir: REPO_DIR, ssh: SSH.join(" "), home: DIR, timeoutBin: timeoutBin() });
-// Cain 0.20.1: the main each landing went onto, kept here (root's, 0600 in the 0700 folder) before main is changed.
+// Cain 0.20.2: the main each landing went onto, kept here (root's, 0600 in the 0700 folder) before main is changed.
 const github: MergeDeps = { api: githubApi, git: gitRun, stopped: () => readStop().stopped, landings: landingLog(`${DIR}/landings.jsonl`) };
 const SHIP_REPO = "HyndeSyte/harness";
 const pullOf = (pr: string) => { const m = PULL.exec(pr); return m ? { repo: `${m[1]}/${m[2]}`, pr: Number(m[3]) } : null; };

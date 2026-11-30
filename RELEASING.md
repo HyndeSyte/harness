@@ -256,12 +256,12 @@ error, timeout, missing commit, shallow copy or answer in an unexpected shape re
   gitlink, rename or git's conflict markers there refuses.
 - Every git call runs with attributes from the empty tree and config pinned, so no `.gitattributes`
   (a `merge=union` driver, say) or config can steer the result.
-A head H already in `main` (it landed but never installed, so its card is shown again, Cain 0.20.1)
+A head H already in `main` (it landed but never installed, so its card is shown again, Cain 0.20.2)
 is judged the same way against the `main` it landed on, never against `main` now or its history (a
 fast-forward can put a side branch on `main`'s first-parent line and hide a real merge of `main`): the
 link keeps, at each landing and before it changes `main`, the head and the `main` tip it lands on, in
 its own record (`/data/link/landings.jsonl`, root's), and nothing lands if that can't be kept. A head in
-`main` with no record (landed before 0.20.1) is refused by name: only a fresh review of it can card it
+`main` with no record (landed before 0.20.2) is refused by name: only a fresh review of it can card it
 again.
 Everything else holds for H itself: its checks, `main` an ancestor of it, his tap for it. The card adds
 one line saying the review was of an earlier head and this head only adds main. So after one change

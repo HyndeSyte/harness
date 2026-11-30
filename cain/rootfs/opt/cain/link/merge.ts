@@ -11,7 +11,7 @@
 //   - when its review was of an earlier head (0.19.6): that this head only adds main to it, with the
 //     version step and CHANGELOG order that needs (onlyMain);
 //   - right before the push: nothing is stopped, and the main it lands on is kept in the link's own
-//     landing record (landingLog), durably, before main is changed (Cain 0.20.1).
+//     landing record (landingLog), durably, before main is changed (Cain 0.20.2).
 // The push itself is a plain fast-forward, never forced: if main moved meanwhile, git
 // refuses it (on a review of an earlier head, its lease names the main it judged, so it goes
 // only from that one). A push that fails ambiguously (a timeout) is settled by reading main
@@ -36,9 +36,9 @@ export interface MergeDeps {
   git: (args: string[], o?: { ssh?: boolean; timeoutMs?: number; env?: Record<string, string> }) => Promise<Git>;   // env: added to its own (onlyMain's PINNED_ENV)
   stopped: () => boolean;
   remote?: (repo: string) => string;   // where git fetches and pushes; GitHub over SSH unless a test says
-  landings?: Landings;                 // the link's own landing record (Cain 0.20.1): without it nothing lands
+  landings?: Landings;                 // the link's own landing record (Cain 0.20.2): without it nothing lands
 }
-// The link's landing record (Cain 0.20.1). main is locked so that only the link lands pull requests, so
+// The link's landing record (Cain 0.20.2). main is locked so that only the link lands pull requests, so
 // the main each head landed on is known only here: kept at each landing, before main is changed, and
 // read back when that head's Ship card is shown again (onlyMain). History after the landing is never
 // used for it: a fast-forward can put a side branch on main's first-parent line and hide a real main.
@@ -435,7 +435,7 @@ export async function inMain(d: MergeDeps, repo: string, head: string): Promise<
 // step above main's, a merge of another branch, a hand-resolved conflict elsewhere) passes: that
 // head needs a review of its own, as before. Its checks are judged on H itself, as for any head,
 // and main must still be an ancestor of H.
-// A head already in main (it landed but never installed, so its card is shown again, Cain 0.20.1) is
+// A head already in main (it landed but never installed, so its card is shown again, Cain 0.20.2) is
 // judged the same way against the main it landed on, as the link recorded it at that landing
 // (Landings), never against main now and never from history: commits that main had are main, and
 // everything else since R is checked by these rules. A head in main with no recorded landing (one that
@@ -446,7 +446,7 @@ export async function inMain(d: MergeDeps, repo: string, head: string): Promise<
 export type OnlyMain = { result: "yes" } | { result: "no"; why: string } | { result: "error"; why: string };
 export const WALK_MAX = 50;
 const NOT_MAIN = "it has a commit since the reviewed head that isn't a merge of main or its version step";
-export const NO_LANDING = "it is already in main, and the link kept no record of the main it landed on (it landed before Cain 0.20.1), so only a fresh review of this head can card it again";
+export const NO_LANDING = "it is already in main, and the link kept no record of the main it landed on (it landed before Cain 0.20.2), so only a fresh review of this head can card it again";
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 // Every git call onlyMain makes: attributes from the empty tree and config pinned, whatever the copy says.
 export const PINNED_ENV: Record<string, string> = { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ATTR_NOSYSTEM: "1",
@@ -495,7 +495,7 @@ async function judgeOnlyMain(d: G, reviewed: string, head: string, mainRef: stri
     if ((await pinned(d, ["cat-file", "-e", `${c}^{commit}`])).code !== 0) broke(`the link doesn't have ${what}'s commit`);
   if (r === h) return;
   if (!(await isAncestor(d, r, h))) refuse("the reviewed head isn't in this head's history");
-  // Already in main (Cain 0.20.1): judged against the main the link recorded at its landing, and only that.
+  // Already in main (Cain 0.20.2): judged against the main the link recorded at its landing, and only that.
   if (await isAncestor(d, h, m)) m = await landedOn(d, h, m, landings);
 
   // The walk: H's first-parent chain back to R, at most WALK_MAX commits.
@@ -841,7 +841,7 @@ export async function land(d: MergeDeps, l: Landing): Promise<Landed> {
     lease = [`--force-with-lease=refs/heads/main:${main}`];   // still a fast-forward (main is an ancestor of the head): only from the main judged
   }
   if (d.stopped()) return { ok: false, why: "everything is stopped", again: false, stopped: true };
-  // The main it lands on, kept before main is changed (Cain 0.20.1): its card shown again is judged against it.
+  // The main it lands on, kept before main is changed (Cain 0.20.2): its card shown again is judged against it.
   try { d.landings.keep(l.head, main); }
   catch (e) { return no(`the link couldn't keep its record of this landing (${String(e).slice(0, 80)}), so it didn't land it`, true); }
   const push = await d.git(["push", "--porcelain", "--no-verify", ...lease, where(d, l.repo), `${l.head}:refs/heads/main`], { ssh: true, timeoutMs: 90_000 });

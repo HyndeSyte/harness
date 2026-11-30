@@ -24,7 +24,7 @@ function gh(over: { pull?: any; runs?: any[]; parents?: Record<string, string>; 
     apiDown: false,
     fetchFails: false,
     pushSays: null as null | { code: number; err: string; lands?: boolean },
-    kept: [] as [string, string, number][],        // the landing record (Cain 0.20.1): head, the main it lands on, pushes before it
+    kept: [] as [string, string, number][],        // the landing record (Cain 0.20.2): head, the main it lands on, pushes before it
   };
   const pull = over.pull ?? { state: "open", merged: false, base: { ref: "main" }, head: { sha: H1, repo: { full_name: REPO } } };
   const runs = over.runs ?? ["pytest", "bun", "pr"].map((name, i) => ({ id: 100 + i, name, status: "completed", conclusion: "success", app: { id: ACTIONS_APP } }));
@@ -801,7 +801,7 @@ describe("seventeenth review: the Windows gate reads every run and every attempt
   });
 });
 
-// The link's landing record (Cain 0.20.1): the main each landing goes onto, kept before main is changed.
+// The link's landing record (Cain 0.20.2): the main each landing goes onto, kept before main is changed.
 describe("the landing record", () => {
   test("each landing keeps the main it lands on before its push; one it can't keep isn't pushed", async () => {
     const { d, state } = gh();
