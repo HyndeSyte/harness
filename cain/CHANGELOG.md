@@ -13,6 +13,12 @@
 - The Chrome 158 component exception and the component check from the earlier, unshipped design are gone.
 - After installing this update, do the Edge setup steps in order (pc-jobs.md), then bind-profile, the probe and confirm-profile again.
 
+## 0.20.2
+
+- A Ship card shown again for a change that already landed but never installed no longer says it "can't be read right now" forever. The link now keeps a note of what main was just before each landing, and judges such a change against that note: if it only took in main and its version step, the card stands as before; anything else is refused by name.
+- A change that landed before this version has no such note, so its card shown again on an earlier review is refused, saying it needs a fresh review of the change as it is.
+- Nothing lands if the link can't keep that note first.
+
 ## 0.20.1
 
 - Cain can answer "what does this cost at that store right now, is it on sale, can I order it" for stores that run on Shopify. He reads the store's own public catalog for one product, with no browser, no sign-in and no key, and shows one row: the price, the was price when it is on sale, whether the store's site takes an order for it, and when it was read.
