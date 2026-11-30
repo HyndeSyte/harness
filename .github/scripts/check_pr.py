@@ -68,6 +68,9 @@ APP_NAMES = {"harness": "Harness", "cain": "Cain"}
 GUARD_HOOK = "cain/rootfs/opt/cain/pcjobs/worker.ts"
 GUARD_SETTINGS = "cain/docs/pc-worker/session-settings.json"
 GUARD_FILES = (GUARD_HOOK, GUARD_SETTINGS, "cain/rootfs/opt/cain/pcjobs/public_suffix_list.dat")
+# The Ship step's settings check and the settings it judges (RELEASING.md, Ship, step 3).
+SETTINGS_JUDGE = ".github/scripts/settings_connector_same.py"
+CAIN_SETTINGS = "cain/rootfs/opt/cain/settings.json"
 HEADINGS = ("What changed", "How it was tested", "Not verified", "Anything Dane must do")
 SEMVER_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 # The required checks (RELEASING.md): workflow file -> job ids that must stay as they are.
@@ -259,6 +262,14 @@ def check_guard(changed: list[str], base: dict, head: dict, body: str | None) ->
                 problems.append(f'The description\'s guard-surface section is stale: it needs the line "{want}" '
                                 "(regenerate it with cain/tools/guard-surface.sh).")
     return problems
+
+
+def check_settings_judge(changed: list[str]) -> list[str]:
+    """The settings check and the settings it judges never change together."""
+    if SETTINGS_JUDGE in changed and CAIN_SETTINGS in changed:
+        return [f"{SETTINGS_JUDGE} and {CAIN_SETTINGS} both change here. Change the check in a pull "
+                "request of its own, so the one that judges a settings change is already in main."]
+    return []
 
 
 def shipped(app: str, path: str) -> bool:
@@ -498,6 +509,7 @@ def main(argv: list[str] | None = None) -> int:
         problems += check_guard(changed, {f: file_at(a.base, f) for f in GUARD_FILES},
                                 {f: file_at(head, f) for f in GUARD_FILES}, body)
         problems += check_workflows(workflows_at(head))
+        problems += check_settings_judge(changed)
 
     for p in problems:
         print(f"::error::{p}" if os.environ.get("GITHUB_ACTIONS") else p)

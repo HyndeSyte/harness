@@ -626,3 +626,25 @@ def test_the_secret_scan_is_required_to_stay_and_always_report():
     w = _workflows()
     w[tests] = w[tests].replace("      - name: Scan\n", "      - name: Scan\n        if: github.event_name == 'pull_request'\n")
     assert any("job secrets step" in p and "`if`" in p for p in check_pr.check_workflows(w))
+
+
+def test_the_settings_check_and_the_settings_never_change_together():
+    judge, settings = check_pr.SETTINGS_JUDGE, check_pr.CAIN_SETTINGS
+    assert judge == ".github/scripts/settings_connector_same.py"
+    assert settings == "cain/rootfs/opt/cain/settings.json"
+    assert check_pr.check_settings_judge([judge]) == []
+    assert check_pr.check_settings_judge([settings, "cain/run.sh"]) == []
+    problems = check_pr.check_settings_judge([settings, judge])
+    assert len(problems) == 1 and "both change here" in problems[0]
+
+
+def test_the_settings_check_and_the_settings_together_on_git(repo, tmp_path, capsys):
+    body = tmp_path / "body.md"
+    new_log = log("0.4.6", "0.4.5")
+    body.write_text(marked(GOOD_BODY, check_pr.round_marker("Cain", "0.4.6", new_log)))
+    _commit(repo, {check_pr.CAIN_SETTINGS: "{}\n", "cain/config.yaml": cfg("0.4.6"), "cain/CHANGELOG.md": new_log})
+    assert check_pr.main(["--base", "main", "--head", "pr", "--body-file", str(body)]) == 0
+    capsys.readouterr()
+    _commit(repo, {check_pr.SETTINGS_JUDGE: "print('ok')\n"})
+    assert check_pr.main(["--base", "main", "--head", "pr", "--body-file", str(body)]) == 1
+    assert "both change here" in capsys.readouterr().out
