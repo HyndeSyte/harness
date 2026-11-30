@@ -1,7 +1,7 @@
 // After the web export: Pages needs dist/_headers to apply the content policy, and the policy
 // must hold. Fails if dist/_headers is missing, if its Content-Security-Policy, parsed directive
 // by directive, doesn't have script-src 'self' alone (no 'unsafe-inline', no 'unsafe-eval'),
-// connect-src 'self' and frame-ancestors 'none', or if any .html file under dist has a <script>
+// connect-src 'self', frame-ancestors 'none', form-action 'none', base-uri 'none' and object-src 'none', or if any .html file under dist has a <script>
 // without a src (the policy allows no inline script). Seventh round: the artifact is synthetic only,
 // so it fails too if any file under dist holds a snapshot (a snapshot.json, or a file carrying the
 // signed snapshot's purpose): the build ships code and public settings, never record data.
@@ -32,6 +32,11 @@ export function cspProblems(headersText) {
     exactly("script-src", "'self'");
     exactly("connect-src", "'self'");
     exactly("frame-ancestors", "'none'");
+    // Review round 1 of pull request 97, item 4: no form may post anywhere, no <base> may move the
+    // page's relative links, and no plugin object may load.
+    exactly("form-action", "'none'");
+    exactly("base-uri", "'none'");
+    exactly("object-src", "'none'");
     for (const [name, sources] of csp)
       for (const bad of ["'unsafe-inline'", "'unsafe-eval'"])
         if (name.startsWith("script-src") && sources.includes(bad)) problems.push(`${name} allows ${bad}`);

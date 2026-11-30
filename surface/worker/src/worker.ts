@@ -1,6 +1,7 @@
 // The surface's Worker, everything but its entry (src/index.ts, which workerd loads and which may
 // export only the handler and the Durable Object class). PUT /snapshot stores a signed snapshot, GET /snapshot returns the latest,
-// GET /snapshot/digest returns only the latest's digest, revision and key id.
+// GET /snapshot/digest returns only the latest's digest, revision and key id, and DELETE /snapshot (the
+// owner only, tenth round) empties the store.
 // It sits on the app's own Pages hostname as a route, behind Cloudflare Access (surface/README.md,
 // Deploy), and checks Access's own assertion itself: GET only for the owner's identity, PUT only
 // for the exporter's service token carrying the publisher header, and a valid signature, and the
@@ -17,6 +18,7 @@ import { keyList, snapshotId, verifyVerdict, type Snapshot } from "../../shared/
 export interface DOStorage {
   get(key: string): Promise<unknown>;
   put(key: string, value: unknown): Promise<void>;
+  delete(key: string): Promise<boolean>;
 }
 export interface DOState {
   storage: DOStorage;
@@ -45,8 +47,10 @@ export interface Stored {
 // - the same identity again is "same" (nothing written; the uploader reconciling a lost response
 //   learns its snapshot is the one held);
 // - a held snapshot signed by a key that is no longer active (retired, or no longer listed) is
-//   replaced by any valid candidate, whatever its made_at or revision: a stolen key's far-future
-//   snapshot is cleared by retiring that key;
+//   replaced by any valid candidate signed by an active key, whatever its made_at or revision, the same
+//   seq and commit included (tenth round, follow-up 1: that is the one way past the same-revision rule):
+//   a stolen key's far-future snapshot is cleared by retiring that key. A candidate whose own key isn't
+//   active is refused whatever is held (the Worker checked it already; the store checks it again);
 // - once the held snapshot carries a revision, a candidate without one is "conflict" (a revision is
 //   required): it never falls back to made_at;
 // - when both carry a revision, the revision decides: a lower seq is "older", the same seq with
@@ -59,6 +63,7 @@ export type WriteResult =
   | { result: "stored"; id: string; made_at: string; received_at: string; replaced_retired: boolean }
   | { result: "same"; id: string; made_at: string; received_at: string }
   | { result: "older" | "conflict"; id: string; made_at: string; why: string }
+  | { result: "refused"; why: string }
   | { result: "unreadable" }
   | { result: "failed" };
 
@@ -71,6 +76,7 @@ export async function compareAndWrite(state: DOState, candidate: Stored, activeK
       return { result: "failed" } as const;
     }
     if (held !== undefined && !isStored(held)) return { result: "unreadable" } as const;
+    if (!activeKeys.includes(candidate.key_id)) return { result: "refused", why: CANDIDATE_RETIRED } as const;
     let replacedRetired = false;
     if (held) {
       if (held.id === candidate.id) return { result: "same", id: held.id, made_at: held.made_at, received_at: held.received_at } as const;
@@ -99,8 +105,9 @@ function order(held: Stored, candidate: Stored): { result: "older" | "conflict";
     if (c.seq > h.seq) return null;
     if (c.commit !== h.commit) return { result: "conflict", why: "another commit at the stored snapshot's record revision" };
     // Ninth round: the same revision is one export. Different bytes under it (the identity already
-    // differs: the same identity was "same" above) means something but the record shaped them.
-    return { result: "conflict", why: SAME_REVISION };
+    // differs: the same identity was "same" above) means something but the record shaped them. Tenth
+    // round: the policy digest says which: another policy, or the same policy at another time.
+    return { result: "conflict", why: c.policy !== h.policy ? SAME_REVISION : SAME_REVISION_TIME };
   }
   if (Date.parse(held.made_at) > Date.parse(candidate.made_at)) return { result: "older", why: "older than the stored snapshot" };
   return null;
@@ -113,7 +120,12 @@ export const REVISION_REQUIRED = "a revision is required once the store holds on
 // the private terms, the config or the exporter's code) or the approved time: the store keeps one
 // snapshot per revision, and a change of policy needs a new record commit to be uploaded.
 export const SAME_REVISION =
-  "the same record revision as the stored snapshot with different bytes: the export policy (allow list, names, private terms, config or exporter code) or the approved time changed since it was stored; commit a record change and upload under the new revision";
+  "the same record revision as the stored snapshot with another export policy (allow list, names, private terms, config or exporter code); commit a record change and upload under the new revision";
+// The same revision and the same policy digest, other bytes: only the approved time (made_at) differs.
+export const SAME_REVISION_TIME =
+  "the same record revision and export policy as the stored snapshot with different bytes: only the approved time changed; the stored snapshot already shows this revision";
+// The store's own check: a candidate signed by a key that isn't active.
+export const CANDIDATE_RETIRED = "the snapshot is not signed by an active key";
 export function isStored(v: unknown): v is Stored {
   if (!v || typeof v !== "object") return false;
   const s = v as Partial<Stored>;
@@ -121,12 +133,57 @@ export function isStored(v: unknown): v is Stored {
     typeof s.key_id === "string" && (s.revision === null || isRevision(s.revision)) && !!s.snapshot && typeof s.snapshot === "object";
 }
 
+// The owner's reset (tenth round, follow-up 1): under the object's lock, the held snapshot is removed
+// only when it is the one the owner named (its identity), so a reset meant for one snapshot never
+// clears a newer one that landed meanwhile. The way out of a forged high sequence or a far-ahead
+// made_at from a key that is still active, without a deploy.
+export type ResetResult =
+  | { result: "reset"; id: string }
+  | { result: "empty" }
+  | { result: "moved"; id: string }
+  | { result: "unreadable" }
+  | { result: "failed" };
+export async function resetIf(state: DOState, expected: string): Promise<ResetResult> {
+  return state.blockConcurrencyWhile(async () => {
+    let held: unknown;
+    try {
+      held = await state.storage.get(STORE_KEY);
+    } catch {
+      return { result: "failed" } as const;
+    }
+    if (held === undefined) return { result: "empty" } as const;
+    // An unreadable value is cleared too when the owner names it by the store's own word for it.
+    if (!isStored(held)) {
+      if (expected !== UNREADABLE_ID) return { result: "unreadable" } as const;
+    } else if (held.id !== expected) return { result: "moved", id: held.id } as const;
+    try {
+      await state.storage.delete(STORE_KEY);
+    } catch {
+      return { result: "failed" } as const;
+    }
+    return { result: "reset", id: expected } as const;
+  });
+}
+// The identity the owner names to clear a stored value that doesn't parse (all zeros).
+export const UNREADABLE_ID = "0".repeat(64);
+
 // The Durable Object class (wrangler.toml binds it as STORE). Reached only through the Worker, which
 // has already checked Access, the publisher and the signature: GET reads what is held, PUT compares
 // and writes.
 export class SnapshotStore {
   constructor(private state: DOState) {}
   async fetch(request: Request): Promise<Response> {
+    const path = new URL(request.url).pathname;
+    if (request.method === "POST" && ["/attach/open", "/attach/prove", "/attach/consume", "/attach/close"].includes(path)) {
+      let b: Record<string, unknown> | null;
+      try {
+        b = await request.json();
+      } catch {
+        return Response.json({ result: "failed" });
+      }
+      if (!b || typeof b !== "object" || typeof b.now !== "number" && path !== "/attach/close") return Response.json({ result: "failed" });
+      return Response.json(await attachOp(this.state, path, b));
+    }
     if (request.method === "GET") {
       let held: unknown;
       try {
@@ -149,6 +206,17 @@ export class SnapshotStore {
       if (!c || !isStored(c.candidate) || !Array.isArray(active) || !active.every((k) => typeof k === "string"))
         return Response.json({ result: "failed" });
       return Response.json(await compareAndWrite(this.state, c.candidate, active));
+    }
+    if (request.method === "DELETE") {
+      let body: unknown;
+      try {
+        body = await request.json();
+      } catch {
+        return Response.json({ result: "failed" });
+      }
+      const expected = (body as { expected?: unknown } | null)?.expected;
+      if (typeof expected !== "string" || !/^[0-9a-f]{64}$/.test(expected)) return Response.json({ result: "failed" });
+      return Response.json(await resetIf(this.state, expected));
     }
     return new Response(null, { status: 405 });
   }
@@ -177,6 +245,20 @@ export interface Env {
   PUBLISHER_CLIENT_ID: string;
   // The value the exporter sends in X-Surface-Publisher with each PUT. A secret.
   PUBLISHER_TOKEN: string;
+  // The app's own origin, https://<hostname> (tenth round): the one Origin the owner's reset is taken
+  // from. The deploy job passes it from SURFACE_HOSTNAME. Blank: the reset is off. A variable.
+  APP_ORIGIN?: string;
+  // The attach application's audience tag (surface/README.md, Deploy; review round 2 of pull request 97,
+  // item 3): the one application in front of POST /snapshot/attach, the attach's consume side. Its
+  // assertions are taken there only, and refused on every other route. A variable set at deploy time
+  // (never during an attach: the live Worker version doesn't change while one runs).
+  ATTACH_AUD?: string;
+  // The exporter's rotation record (review round 3 of pull request 101): whether the exporter's Access
+  // service token still accepts a previous secret. Exactly "none" (no previous secret is accepted), or
+  // the time Cloudflare says the previous secret stops being accepted (the token's
+  // previous_client_secret_expires_at, as an ISO time in UTC). Publishing is refused until that time has
+  // passed, and while the record is missing or unreadable (unknown). A secret, set by the deploy job.
+  EXPORTER_ROTATION?: string;
 }
 
 export interface Deps {
@@ -200,10 +282,14 @@ export const PUBLISHER_HEADER = "x-surface-publisher";
 export const SIGNATURE_REFUSED =
   "signature does not verify under an active key (or an unknown version, app, purpose or key id, or a field outside the signed ones)";
 
+// Every answer the Worker gives, data or refusal, is private to the one caller and never stored by a
+// browser or any cache on the way. One wrapper sets it (noStore, review round 1 of pull request 101,
+// item 7), on every response whatever its status or method; no route sets it itself.
+export const CACHE_CONTROL = "private, no-store";
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), {
     status,
-    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+    headers: { "content-type": "application/json; charset=utf-8" },
   });
 
 class Unavailable extends Error {}
@@ -260,11 +346,11 @@ async function signingKey(team: string, kid: string, deps: Deps): Promise<JsonWe
   return keys.get(kid);
 }
 
-export type Identity = { email?: unknown; common_name?: unknown; sub?: unknown };
+export type Identity = { email?: unknown; common_name?: unknown; sub?: unknown; iat?: unknown; aud?: unknown };
 
 // Checks Access's assertion: signed by one of the team's keys (RS256), for our audience, from our
 // team, not expired. Returns its claims, or a reason it is refused.
-export async function accessClaims(request: Request, env: Env, deps: Deps): Promise<Identity | string> {
+export async function accessClaims(request: Request, env: Env, deps: Deps, audiences?: string[]): Promise<Identity | string> {
   const token = request.headers.get("cf-access-jwt-assertion");
   if (!token) return "no Access assertion";
   const parts = token.split(".");
@@ -298,21 +384,28 @@ export async function accessClaims(request: Request, env: Env, deps: Deps): Prom
     ok = false;
   }
   if (!ok) return "an Access assertion that does not verify";
-  const auds = (env.ACCESS_AUD || "").split(",").map((a) => a.trim()).filter(Boolean);
+  const auds = audiences ?? (env.ACCESS_AUD || "").split(",").map((a) => a.trim()).filter(Boolean);
   const got = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
   if (!got.some((a: unknown) => typeof a === "string" && auds.includes(a))) return "an Access assertion for another application";
+  // The attach application's assertions are for its consume side alone (review round 2 of pull
+  // request 97, item 3): refused on every other route, whatever ACCESS_AUD says.
+  const attachAud = (env.ATTACH_AUD ?? "").trim();
+  if (!audiences && attachAud && got.includes(attachAud)) return "an assertion of the attach application, taken on its consume side only";
   // The issuer must be the team's full https form.
   if (typeof claims.iss !== "string" || claims.iss.replace(/\/+$/, "").toLowerCase() !== team) return "an Access assertion from another team";
   const nowS = deps.now() / 1000;
   // Both times allow the same minute of clock skew.
   if (typeof claims.exp !== "number" || claims.exp + SKEW_S <= nowS) return "an expired Access assertion";
   if (typeof claims.nbf === "number" && claims.nbf > nowS + SKEW_S) return "an Access assertion not valid yet";
-  return { email: claims.email, common_name: claims.common_name, sub: claims.sub };
+  return { email: claims.email, common_name: claims.common_name, sub: claims.sub, iat: claims.iat, aud: claims.aud };
 }
 
+// The exporter's service token, by its common_name only (review round 1 of pull request 101, item 2):
+// Access puts a service token's client id there. An id in sub alone, or an assertion that also carries
+// an email (a person's login), is not the exporter.
 export function publisherClient(who: Identity): string | null {
+  if (typeof who.email === "string" && who.email !== "") return null;
   if (typeof who.common_name === "string" && who.common_name) return who.common_name;
-  if (typeof who.sub === "string" && who.sub) return who.sub;
   return null;
 }
 
@@ -324,10 +417,35 @@ function sameSecret(a: string, b: string): boolean {
   return diff === 0;
 }
 
+// Tenth round (follow-up 5): the key list's health. A list that doesn't parse, or holds no active key,
+// makes the Worker unhealthy: every route answers 503 naming it, GET and the digest included, so a
+// deploy that lost its keys is seen at once (the smoke test and the post-deploy check read it). Null
+// when healthy.
+export async function keysProblem(env: Pick<Env, "SNAPSHOT_PUBLIC_KEYS">): Promise<string | null> {
+  const keys = await keyList(env.SNAPSHOT_PUBLIC_KEYS || "");
+  if (!keys) return "unhealthy: the Worker's SNAPSHOT_PUBLIC_KEYS is malformed (each entry <key id>:<base64>[:retired], ids matching their keys)";
+  if (!keys.some((k) => !k.retired)) return "unhealthy: the Worker has no active public key configured";
+  return null;
+}
+
 // The Access settings the Worker can't run without, by name, so a blank one is named.
 export const ACCESS_SETTINGS = ["ACCESS_TEAM_DOMAIN", "ACCESS_AUD", "OWNER_EMAIL", "PUBLISHER_CLIENT_ID", "PUBLISHER_TOKEN"] as const;
 const missingSettings = (env: Env) =>
   ACCESS_SETTINGS.filter((k) => typeof env[k] !== "string" || !env[k].trim().replace(/\/+$/, ""));
+
+// The rotation record, read (EXPORTER_ROTATION): null when publishing may go on, else why it may not.
+// No grace window: while any previous exporter secret is still accepted, nothing is published, and a
+// record that is missing or doesn't read as "none" or a time counts as unknown and refuses too.
+export const ROTATION_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
+export function rotationProblem(env: Pick<Env, "EXPORTER_ROTATION">, nowMs: number): string | null {
+  const record = typeof env.EXPORTER_ROTATION === "string" ? env.EXPORTER_ROTATION.trim() : "";
+  if (record === "none") return null;
+  const until = ROTATION_TIME.test(record) ? Date.parse(record) : NaN;
+  if (!Number.isFinite(until))
+    return "publishing is refused: the exporter's rotation record is missing or unreadable, so whether a previous exporter secret is still accepted is unknown";
+  if (nowMs < until) return `publishing is refused: a previous exporter secret is still accepted until ${new Date(until).toISOString()}`;
+  return null;
+}
 
 // --- the store, from the Worker's side -------------------------------------------------------
 
@@ -357,14 +475,13 @@ async function readStored(env: Env): Promise<Stored | null> {
 async function put(request: Request, env: Env, deps: Deps): Promise<Response> {
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
-  // Access names a service token's client id in common_name, and on some assertions in sub: the
-  // one present (a non-empty string, common_name first) is compared in constant time. Neither a
-  // string: refused.
+  // The exporter's publish route: only its service token, by common_name (routeAllows).
   const client = publisherClient(who);
   if (client === null || !sameSecret(client, env.PUBLISHER_CLIENT_ID.trim()))
     return json(403, { error: "only the exporter's service token may upload" });
-  if (!sameSecret(request.headers.get(PUBLISHER_HEADER) ?? "", env.PUBLISHER_TOKEN.trim()))
-    return json(403, { error: "the publisher header is missing or wrong" });
+  if (!routeAllows("PUT /snapshot", request, who, env)) return json(403, { error: "the publisher header is missing or wrong" });
+  const rotation = rotationProblem(env, deps.now());
+  if (rotation) return json(503, { error: rotation });
 
   const length = Number(request.headers.get("content-length") || "0");
   if (length > MAX_BYTES) return json(413, { error: "too large" });
@@ -407,17 +524,29 @@ async function put(request: Request, env: Env, deps: Deps): Promise<Response> {
   if (r?.result === "stored") return json(200, { stored: body.made_at, id, received_at: r.received_at, ...(r.replaced_retired ? { replaced_retired: true } : {}) });
   if (r?.result === "same") return json(200, { stored: r.made_at, id: r.id, received_at: r.received_at, already: true });
   if (r?.result === "older" || r?.result === "conflict") return json(409, { error: r.why, id: r.id, made_at: r.made_at });
+  if (r?.result === "refused") return json(403, { error: SIGNATURE_REFUSED });
   if (r?.result === "unreadable") throw new Unavailable(`the stored snapshot is unreadable; ${RECOVER}`);
   throw new Unavailable("the store could not be written");
 }
 
-// GET /snapshot (the full body) is the owner's only: Access's assertion naming the owner's email.
-// The exporter's credentials can write but never read it (review round 1 of the ninth round).
-const isOwner = (who: Identity, env: Env) =>
-  typeof who.email === "string" && !!who.email && who.email.trim().toLowerCase() === env.OWNER_EMAIL.trim().toLowerCase();
+// The identity rules (round 2 of the surface deploy, fix 7; review round 1 of pull request 101, item 2),
+// every one from the verified assertion (accessClaims: the team's signature, aud equal to this
+// application's, iss, exp), never from a request header such as Cf-Access-Authenticated-User-Email:
+// - a data route takes only the owner: the assertion's email equals the owner's address, and an
+//   assertion with no email (a service token's, whatever its common_name) is refused;
+// - except the exporter's publish route, PUT /snapshot, which takes only the exporter's service token by
+//   its common_name (no email), with the publisher header; its read-back, GET /snapshot/digest, takes
+//   the owner or the exporter the same way;
+// - the reset also needs the exact Origin and its own header, and no Access-Control-Allow-* header is
+//   ever sent (OPTIONS answers 405), so no other site's page can make or read one.
+// The attach's consume side (/snapshot/attach) holds no records and has its own rule
+// (attachIdentityProblem).
+export const isServiceToken = (who: Identity) => typeof who.common_name === "string" && who.common_name !== "";
+export const isOwner = (who: Identity, env: Pick<Env, "OWNER_EMAIL">) =>
+  !isServiceToken(who) && typeof who.email === "string" && who.email.trim() !== "" && who.email.trim().toLowerCase() === env.OWNER_EMAIL.trim().toLowerCase();
 
-// The exporter: its service token's client id in the verified assertion (publisherClient, never a
-// request header) and the right publisher header, the same two checks a PUT needs.
+// The exporter: its service token's client id in the verified assertion's common_name (publisherClient,
+// never a request header or sub) and the right publisher header, the same two checks a PUT needs.
 const isPublisher = (request: Request, who: Identity, env: Env) => {
   const client = publisherClient(who);
   return (
@@ -427,10 +556,18 @@ const isPublisher = (request: Request, who: Identity, env: Env) => {
   );
 };
 
+// Who each data route takes, in one table.
+export type DataRoute = "GET /snapshot" | "DELETE /snapshot" | "PUT /snapshot" | "GET /snapshot/digest";
+export function routeAllows(route: DataRoute, request: Request, who: Identity, env: Env): boolean {
+  if (route === "PUT /snapshot") return isPublisher(request, who, env);
+  if (route === "GET /snapshot/digest") return isOwner(who, env) || isPublisher(request, who, env);
+  return isOwner(who, env);
+}
+
 async function get(request: Request, env: Env, deps: Deps): Promise<Response> {
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
-  if (!isOwner(who, env)) return json(403, { error: "not the owner" });
+  if (!routeAllows("GET /snapshot", request, who, env)) return json(403, { error: "not the owner" });
   const current = await readStored(env);
   if (!current) return json(404, { error: "no snapshot yet" });
   return json(200, current.snapshot);
@@ -445,7 +582,7 @@ export const DIGEST_FIELDS = ["digest", "seq", "commit", "key_id"] as const;
 async function getDigest(request: Request, env: Env, deps: Deps): Promise<Response> {
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
-  if (!isOwner(who, env) && !isPublisher(request, who, env)) return json(403, { error: "not the owner or the exporter" });
+  if (!routeAllows("GET /snapshot/digest", request, who, env)) return json(403, { error: "not the owner or the exporter" });
   const current = await readStored(env);
   if (!current) return json(404, { error: "no snapshot yet" });
   return json(200, {
@@ -457,20 +594,266 @@ async function getDigest(request: Request, env: Env, deps: Deps): Promise<Respon
 }
 
 export const DIGEST_PATH = "/snapshot/digest";
+// The owner's reset: DELETE /snapshot with this header naming the held snapshot's identity, and an
+// Origin header that is exactly the app's own origin, APP_ORIGIN (a write route: a custom header plus an exact
+// Origin check, beside Access; surface/README.md, Piece two's writes).
+export const RESET_HEADER = "x-surface-reset";
+
+// DELETE /snapshot: the owner only (Access's assertion naming the owner's email; the exporter's
+// credentials are refused), the custom header naming the identity to clear, and an exact Origin.
+async function reset(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const who = await accessClaims(request, env, deps);
+  if (typeof who === "string") return json(403, { error: who });
+  if (!routeAllows("DELETE /snapshot", request, who, env)) return json(403, { error: "not the owner" });
+  const appOrigin = (env.APP_ORIGIN ?? "").trim();
+  if (!/^https:\/\/[a-z0-9.-]+$/.test(appOrigin)) return json(503, { error: "the Worker's APP_ORIGIN is not set, so the reset is off" });
+  if (request.headers.get("origin") !== appOrigin) return json(403, { error: "the Origin header is missing or not this host" });
+  const expected = (request.headers.get(RESET_HEADER) ?? "").trim();
+  if (!/^[0-9a-f]{64}$/.test(expected)) return json(400, { error: `the ${RESET_HEADER} header must name the held snapshot's identity` });
+  let r: ResetResult | null;
+  try {
+    const res = await storeOf(env).fetch(new Request("https://store/latest", { method: "DELETE", body: JSON.stringify({ expected }) }));
+    r = await res.json();
+  } catch {
+    throw new Unavailable("the store could not be reached");
+  }
+  if (r?.result === "reset") return json(200, { reset: true, id: r.id });
+  if (r?.result === "empty") return json(404, { error: "no snapshot yet" });
+  if (r?.result === "moved") return json(409, { error: "the held snapshot is not the one named", id: r.id });
+  if (r?.result === "unreadable") throw new Unavailable(`the stored snapshot is unreadable; name it as ${UNREADABLE_ID} to clear it`);
+  throw new Unavailable("the store could not be reset");
+}
+
+// The attach's possession check (review round 1 of pull request 97, item 3; review round 2, item 3;
+// review round 1 of pull request 98, item 3). The attach run holds the owner's setup token, so it is
+// inside the trust boundary: nothing here guards against it. What the check guards against is attaching a
+// stale, rotated or wrong candidate, not a leaked one (whoever holds the candidate's current secret can
+// prove with it): only Access checks the candidate service token's secret, which never leaves the Pi. So
+// the check is a fresh, single-use receipt that only a request Access let through as the candidate can
+// make, everything on the attach application (ATTACH_AUD), the one way to reach POST /snapshot/attach:
+// - the run makes a random 256-bit nonce and a random challenge id, keeps the nonce in the run, and
+//   opens the challenge in the Durable Object (op "open": the challenge id, the nonce's sha256, the
+//   candidate's client id, the creation time and the expiry) as its own throwaway service token. No
+//   Worker secret or variable changes, so the live Worker version stays the same throughout;
+// - the Pi's prove (pi.ts prove: op "prove" with the candidate's service token) is taken only when the
+//   assertion verifies, its aud is exactly the attach application's audience, its common_name equals the
+//   candidate's client id the challenge names (and it carries no email), and it was issued in or after the
+//   second the challenge was created in (review round 2 of pull request 98, item 4: the challenge is single
+//   use, so the same second is safe) and within the last ATTACH_IAT_MAX_S seconds; the Durable
+//   Object records a receipt once. The answer names the current challenge id, so the Pi's operator can
+//   see it is the run's;
+// - the run completes only by consuming that receipt, atomically, for its own nonce and challenge id
+//   (op "consume"), again as its throwaway token, and closes the challenge (op "close") whatever happened.
+export const ATTACH_PATH = "/snapshot/attach";
+// How old an assertion may be at the attach: issued no more than this many seconds before now.
+export const ATTACH_IAT_MAX_S = 300;
+// How long a challenge may stay open, and how far its stated creation time may be from the Worker's clock.
+export const ATTACH_TTL_MS = 30 * 60_000;
+export const ATTACH_SKEW_MS = 60_000;
+
+export type Challenge = { id: string; hash: string; client: string; created: number; expires: number; consumer: string };
+export async function sha256Hex(text: string): Promise<string> {
+  return [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+const CLIENT_ID = /^[0-9a-f]{32}\.access$/;
+
+// The assertion checks the attach shares: exactly the one audience given, a service token's client id
+// (and no email), issued within ATTACH_IAT_MAX_S of now (a minute of skew ahead). A reason, or null.
+function attachIdentityProblem(who: Identity, aud: string, nowMs: number): string | null {
+  const got = Array.isArray(who.aud) ? who.aud : [who.aud];
+  if (!aud || got.length !== 1 || got[0] !== aud) return "an assertion for another application";
+  if (typeof who.email === "string" && who.email !== "") return "an assertion with an email";
+  if (typeof who.common_name !== "string" || !CLIENT_ID.test(who.common_name)) return "not a service token";
+  const nowS = nowMs / 1000;
+  if (typeof who.iat !== "number" || who.iat < nowS - ATTACH_IAT_MAX_S || who.iat > nowS + SKEW_S) return "an assertion not issued in the last few minutes";
+  return null;
+}
+
+async function askAttach(env: Env, req: Request): Promise<Record<string, unknown> | null> {
+  try {
+    return (await (await storeOf(env).fetch(req)).json()) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+// POST /snapshot/attach, through the attach application only: op "prove" as the candidate's service
+// token (the Pi), op "open", "consume" or "close" as the run's throwaway service token.
+async function attachConsumeSide(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const aud = (env.ATTACH_AUD ?? "").trim();
+  if (!teamOf(env) || !aud) return json(404, { error: "no attach application is configured" });
+  const now = deps.now();
+  const who = await accessClaims(request, env, deps, [aud]);
+  if (typeof who === "string") return json(403, { error: who });
+  const why = attachIdentityProblem(who, aud, now);
+  if (why) return json(403, { error: why });
+  const consumer = String(who.common_name);
+  if (sameSecret(consumer, (env.PUBLISHER_CLIENT_ID ?? "").trim())) return json(403, { error: "the exporter's own token can't prove, open or consume an attach" });
+  let b: Record<string, unknown> | null;
+  try {
+    b = await request.json();
+  } catch {
+    return json(400, { error: "not JSON" });
+  }
+  if (b && typeof b === "object" && b.op === "prove") {
+    // The candidate's common_name is compared with the challenge's client id in the Durable Object, under
+    // its lock, with the assertion's iat against the challenge's creation second.
+    const r = await askAttach(env, new Request("https://store/attach/prove", { method: "POST", body: JSON.stringify({ client_id: consumer, iat: who.iat, now }) }));
+    if (r?.result === "recorded") return json(200, { recorded: true, challenge: r.id });
+    if (r?.result === "none") return json(404, { error: "no attach is waiting" });
+    if (r?.result === "expired") return json(410, { error: "the attach's challenge has expired" });
+    if (r?.result === "early") return json(403, { error: "an assertion issued before the challenge was created" });
+    if (r?.result === "other") return json(403, { error: "not the service token the attach is waiting for" });
+    if (r?.result === "already") return json(409, { error: "this challenge was answered already" });
+    throw new Unavailable("the store could not record the attach");
+  }
+  if (!b || typeof b !== "object" || typeof b.op !== "string" || typeof b.id !== "string" || !/^[0-9a-f]{32}$/.test(b.id)) return json(400, { error: "op and a challenge id are needed" });
+  if (b.op === "open") {
+    const { hash, client_id: client, created, expires } = b;
+    if (typeof hash !== "string" || !/^[0-9a-f]{64}$/.test(hash) || typeof client !== "string" || !CLIENT_ID.test(client)) return json(400, { error: "the challenge needs a nonce hash and the candidate's client id" });
+    if (client === consumer) return json(400, { error: "the candidate can't be the consumer" });
+    if (typeof created !== "number" || typeof expires !== "number" || Math.abs(created - now) > ATTACH_SKEW_MS || expires <= now || expires - created > ATTACH_TTL_MS)
+      return json(400, { error: "the challenge's creation time or expiry is not now and within 30 minutes" });
+    const r = await askAttach(env, new Request("https://store/attach/open", { method: "POST", body: JSON.stringify({ id: b.id, hash, client_id: client, created, expires, consumer, now }) }));
+    if (r?.result === "opened") return json(200, { opened: true, challenge: b.id });
+    if (r?.result === "busy") return json(409, { error: "another attach's challenge is open" });
+    throw new Unavailable("the store could not open the attach");
+  }
+  if (b.op === "consume") {
+    const nonce = typeof b.nonce === "string" ? b.nonce : "";
+    if (!/^[0-9a-f]{64}$/.test(nonce)) return json(400, { error: "the nonce is not one" });
+    const r = await askAttach(env, new Request("https://store/attach/consume", { method: "POST", body: JSON.stringify({ id: b.id, hash: await sha256Hex(nonce), consumer, now }) }));
+    if (r?.result === "consumed") return json(200, { consumed: true, challenge: r.id, client_id: r.client_id, iat: r.iat });
+    if (r?.result === "waiting") return json(404, { error: "no receipt: the Pi hasn't proved yet" });
+    if (r?.result === "expired") return json(410, { error: "the attach's challenge has expired" });
+    if (r?.result === "used") return json(409, { error: "the receipt was consumed already" });
+    if (r?.result === "none" || r?.result === "other") return json(403, { error: "not this attach's challenge, nonce or consumer" });
+    throw new Unavailable("the store could not consume the attach");
+  }
+  if (b.op === "close") {
+    const r = await askAttach(env, new Request("https://store/attach/close", { method: "POST", body: JSON.stringify({ id: b.id, consumer }) }));
+    if (r?.result === "closed" || r?.result === "none") return json(200, { closed: true });
+    if (r?.result === "other") return json(403, { error: "not this attach's challenge or consumer" });
+    throw new Unavailable("the store could not close the attach");
+  }
+  return json(400, { error: "op must be prove, open, consume or close" });
+}
+
+// The current challenge and its receipt, in the Durable Object under one key, changed only under the
+// object's lock: one open challenge at a time; a receipt recorded once, consumed once.
+export type AttachState = Challenge & { receipt: { client_id: string; iat: number } | null; consumed: boolean; closed: boolean };
+const ATTACH_KEY = "attach:current";
+type Op = Record<string, unknown>;
+export async function attachOp(state: DOState, path: string, b: Op): Promise<Op> {
+  return state.blockConcurrencyWhile(async () => {
+    try {
+      const cur = (await state.storage.get(ATTACH_KEY)) as AttachState | undefined;
+      const now = Number(b.now);
+      const live = !!cur && !cur.closed && !cur.consumed && now < cur.expires;
+      if (path === "/attach/open") {
+        if (live) return { result: "busy" };
+        const next: AttachState = {
+          id: String(b.id),
+          hash: String(b.hash),
+          client: String(b.client_id),
+          created: Number(b.created),
+          expires: Number(b.expires),
+          consumer: String(b.consumer),
+          receipt: null,
+          consumed: false,
+          closed: false,
+        };
+        await state.storage.put(ATTACH_KEY, next);
+        return { result: "opened" };
+      }
+      if (path === "/attach/prove") {
+        if (!cur || cur.closed || cur.consumed) return { result: "none" };
+        if (now >= cur.expires) return { result: "expired" };
+        if (b.client_id !== cur.client) return { result: "other" };
+        // Review round 3 of pull request 97, item 4: issued strictly after the second the challenge was
+        // created in (an assertion from that same second could predate the challenge).
+        if (typeof b.iat !== "number" || !Number.isInteger(b.iat) || b.iat < Math.floor(cur.created / 1000)) return { result: "early" };
+        if (cur.receipt) return { result: "already" };
+        await state.storage.put(ATTACH_KEY, { ...cur, receipt: { client_id: cur.client, iat: b.iat } });
+        return { result: "recorded", id: cur.id };
+      }
+      if (path === "/attach/consume") {
+        if (!cur || cur.id !== b.id || cur.consumer !== b.consumer || cur.hash !== b.hash) return { result: cur && cur.id === b.id ? "other" : "none" };
+        if (cur.consumed) return { result: "used" };
+        if (cur.closed) return { result: "none" };
+        if (now >= cur.expires) return { result: "expired" };
+        if (!cur.receipt) return { result: "waiting" };
+        await state.storage.put(ATTACH_KEY, { ...cur, consumed: true });
+        return { result: "consumed", id: cur.id, client_id: cur.receipt.client_id, iat: cur.receipt.iat };
+      }
+      if (path === "/attach/close") {
+        if (!cur || cur.id !== b.id) return { result: "none" };
+        if (cur.consumer !== b.consumer) return { result: "other" };
+        await state.storage.put(ATTACH_KEY, { ...cur, closed: true });
+        return { result: "closed" };
+      }
+      return { result: "failed" };
+    } catch {
+      return { result: "failed" };
+    }
+  });
+}
+
+// The one Cache-Control wrapper: whatever the handler answers (any status, 304 and 401 included, any
+// method, HEAD included) or throws, the response leaves with Cache-Control: private, no-store, any
+// other value it carried replaced. A handler that throws answers 503.
+export function noStore<E>(handler: (request: Request, env: E) => Promise<Response>): (request: Request, env: E) => Promise<Response> {
+  return async (request, env) => {
+    let res: Response;
+    try {
+      res = await handler(request, env);
+    } catch {
+      res = json(503, { error: "unavailable" });
+    }
+    const headers = new Headers(res.headers);
+    headers.set("cache-control", CACHE_CONTROL);
+    // A null-body status (204, 304) keeps a null body.
+    const body = request.method === "HEAD" || [101, 204, 205, 304].includes(res.status) ? null : res.body;
+    return new Response(body, { status: res.status, statusText: res.statusText, headers });
+  };
+}
 
 export function createWorker(deps: Deps) {
+  const inner = innerWorker(deps);
+  return { fetch: noStore<Env>((request, env) => inner.fetch(request, env)) };
+}
+
+function innerWorker(deps: Deps) {
   return {
     async fetch(request: Request, env: Env): Promise<Response> {
       const url = new URL(request.url);
+      // Exactly /snapshot, /snapshot/digest and the attach's consume side /snapshot/attach (fix 8;
+      // review round 2 of pull request 97, item 3): every other path, an encoded one, one with a suffix
+      // or a trailing slash included, is this Worker's own 404, with nothing fetched from the origin (the
+      // Worker never forwards a request).
       const digest = url.pathname === DIGEST_PATH;
-      if (url.pathname !== "/snapshot" && !digest) return json(404, { error: "not found" });
-      if (digest ? request.method !== "GET" : request.method !== "GET" && request.method !== "PUT")
-        return new Response(null, { status: 405, headers: { allow: digest ? "GET" : "GET, PUT", "cache-control": "no-store" } });
+      const attach = url.pathname === ATTACH_PATH;
+      if (url.pathname !== "/snapshot" && !digest && !attach) return json(404, { error: "not found" });
+      const methods = digest ? ["GET"] : attach ? ["POST"] : ["GET", "PUT", "DELETE"];
+      if (!methods.includes(request.method))
+        return new Response(null, { status: 405, headers: { allow: methods.join(", ") } });
+      // The attach comes before the settings check: on a first attach the publisher secrets are still
+      // blank (it is what sets them).
+      if (attach) {
+        try {
+          return await attachConsumeSide(request, env, deps);
+        } catch (e) {
+          return json(503, { error: e instanceof Unavailable ? e.message : "unavailable" });
+        }
+      }
       const missing = missingSettings(env);
       if (missing.length)
         return json(503, { error: `the Worker's Access settings are not configured: ${missing.join(", ")} ${missing.length > 1 ? "are" : "is"} blank` });
+      const unhealthy = await keysProblem(env);
+      if (unhealthy) return json(503, { error: unhealthy });
       try {
         if (digest) return await getDigest(request, env, deps);
+        if (request.method === "DELETE") return await reset(request, env, deps);
         return request.method === "PUT" ? await put(request, env, deps) : await get(request, env, deps);
       } catch (e) {
         if (e instanceof Unavailable) return json(503, { error: e.message });
