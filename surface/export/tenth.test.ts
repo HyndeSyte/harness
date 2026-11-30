@@ -2,7 +2,7 @@
 // Git hardening (2), the signer's schema walk, denylist and parsed dates (3), the first upload (4), the
 // policy digest in the revision and the re-check after reading (6), and the read-back's exits (8). The
 // store's way out (1), the digest's exact keys (9) and the publisher's routes (10) are in
-// worker/worker.test.ts; the deploy's own scripts in deploy/deploy.test.ts.
+// worker/worker.test.ts.
 import { describe, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";

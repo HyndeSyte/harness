@@ -232,12 +232,12 @@ export interface Env {
   // The exporter's Ed25519 public keys, comma-separated, each `<key id>:<raw key, base64>` with
   // `:retired` after one that may no longer sign: a snapshot verifies under the one its signed key_id
   // names, so a new key is added beside the old before the exporter switches, and the old retired
-  // after. A variable.
+  // after. A setting the deploy job puts from surface/public-keys.txt.
   SNAPSHOT_PUBLIC_KEYS: string;
   // The Zero Trust team domain, like https://<team>.cloudflareaccess.com (the https:// may be left
-  // off; it is normalised to that form). A variable.
+  // off; it is normalised to that form). A setting the deploy job puts.
   ACCESS_TEAM_DOMAIN: string;
-  // The Access application's audience tag (AUD); several may be given, comma-separated. A variable.
+  // The Access application's audience tag (AUD); several may be given, comma-separated. A setting the deploy job puts.
   ACCESS_AUD: string;
   // The one identity allowed to read. A secret.
   OWNER_EMAIL: string;
@@ -246,12 +246,12 @@ export interface Env {
   // The value the exporter sends in X-Surface-Publisher with each PUT. A secret.
   PUBLISHER_TOKEN: string;
   // The app's own origin, https://<hostname> (tenth round): the one Origin the owner's reset is taken
-  // from. The deploy job passes it from SURFACE_HOSTNAME. Blank: the reset is off. A variable.
+  // from. The deploy job puts it from SURFACE_HOSTNAME. Blank: the reset is off.
   APP_ORIGIN?: string;
   // The attach application's audience tag (surface/README.md, Deploy; review round 2 of pull request 97,
   // item 3): the one application in front of POST /snapshot/attach, the attach's consume side. Its
-  // assertions are taken there only, and refused on every other route. A variable set at deploy time
-  // (never during an attach: the live Worker version doesn't change while one runs).
+  // assertions are taken there only, and refused on every other route. Not set by the deploy job (no
+  // attach application): the route then answers 404.
   ATTACH_AUD?: string;
   // The exporter's rotation record (review round 3 of pull request 101): whether the exporter's Access
   // service token still accepts a previous secret. Exactly "none" (no previous secret is accepted), or

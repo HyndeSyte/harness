@@ -1,7 +1,8 @@
 // The Worker's suite under workerd, the runtime Cloudflare runs it on (surface/README.md, Tests):
-// the Worker bundled as it deploys (surface/deploy/deploy.ts's bundleWorker), run by Miniflare with a real SQLite-backed Durable Object bound as
-// STORE, Access's certs served by an outbound stub. CI runs it before any deploy job, and the Pages
-// and Worker deploy jobs need it.
+// the Worker bundled as it deploys (wrangler deploy --dry-run, the pinned wrangler from this folder's
+// lockfile, the same version the deploy job runs), run by Miniflare with a real SQLite-backed Durable
+// Object bound as STORE, Access's certs served by an outbound stub. CI runs it before the deploy job,
+// which needs it.
 // Run: cd surface/worker/workerd && bun install --frozen-lockfile && bun test ./suite.workerd.ts
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -15,7 +16,6 @@ import { snapshotId } from "../../shared/snapshot";
 import { REVISION_REQUIRED, SAME_REVISION, SAME_REVISION_TIME, SIGNATURE_REFUSED } from "../src/worker";
 import { keysLine, keysOfFile } from "../../check-keys";
 import { verifyVerdict } from "../../shared/snapshot";
-import { bundleWorker } from "../../deploy/deploy";
 
 // Made-up values only.
 const TEAM = "https://example-team.cloudflareaccess.com";
@@ -37,6 +37,21 @@ type Pair = ReturnType<typeof makeKeyPair>;
 const POLICY = "7".repeat(64);
 const snap = (ms: number, k: Pair = keys, revision: { seq: number; commit: string; policy?: string } | null = null) =>
   signSnapshot(buildSnapshot(join(FIX, "synthetic"), policy, new Date(Date.now() + ms), revision ? { policy: POLICY, ...revision } : null).snapshot, privateKey(k.privatePem), policy);
+
+// wrangler deploy --dry-run writes the bundle it would upload, and nothing else: no account, no token.
+function bundleWithWrangler(): string {
+  const out = mkdtempSync(join(tmpdir(), "surface-worker-bundle-"));
+  try {
+    const r = Bun.spawnSync(
+      [join(import.meta.dir, "node_modules", ".bin", "wrangler"), "deploy", "--dry-run", "--outdir", out, "--config", join(import.meta.dir, "..", "wrangler.toml")],
+      { cwd: import.meta.dir, env: { ...process.env, WRANGLER_SEND_METRICS: "false", CLOUDFLARE_API_TOKEN: "", CLOUDFLARE_ACCOUNT_ID: "" }, stdout: "pipe", stderr: "pipe" },
+    );
+    if (r.exitCode !== 0) throw new Error(`wrangler could not bundle the Worker: ${r.stderr.toString().slice(-2000)}`);
+    return readFileSync(join(out, "index.js"), "utf8");
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+}
 
 let rsa: CryptoKeyPair;
 let jwk: JsonWebKey & { kid: string };
@@ -84,8 +99,8 @@ beforeAll(async () => {
     ["sign", "verify"],
   )) as CryptoKeyPair;
   jwk = { ...((await crypto.subtle.exportKey("jwk", rsa.publicKey)) as JsonWebKey), kid: "kid-1" };
-  // The Worker bundled as one ES module, exactly as the trusted deploy job bundles it.
-  script = await bundleWorker();
+  // The Worker bundled as one ES module by wrangler itself, as `wrangler deploy` bundles it.
+  script = bundleWithWrangler();
   mf = new Miniflare(options(`${thief.publicEntry},${keys.publicEntry}`));
   await mf.ready;
 }, 60_000);
@@ -464,4 +479,27 @@ describe("the Worker under workerd, with a real Durable Object", () => {
       await r.arrayBuffer();
     }
   });
+  test("review round 3 of pull request 101: no publishing while a previous exporter secret is accepted, or while the record is unknown", async () => {
+    const withRecord = async (name: string, record: string | null) => {
+      await mf.dispose();
+      const b: Record<string, string> = { ...bindings(keys.publicEntry), STORE_NAME: name };
+      if (record === null) delete b.EXPORTER_ROTATION;
+      else b.EXPORTER_ROTATION = record;
+      mf = new Miniflare({ ...options(keys.publicEntry), bindings: b });
+      await mf.ready;
+    };
+    for (const [record, why] of [
+      [new Date(Date.now() + 3_600_000).toISOString(), /still accepted until/],
+      [null, /missing or unreadable/],
+      ["soon", /missing or unreadable/],
+    ] as const) {
+      await withRecord(`rotation-${String(record)}`, record);
+      const res = await put(snap(-60_000));
+      expect([record, res.status]).toEqual([record, 503]);
+      expect(String((await bodyOf(res)).error)).toMatch(why);
+      expect((await get()).status).toBe(404);
+    }
+    await withRecord("rotation-ended", new Date(Date.now() - 1_000).toISOString());
+    expect((await put(snap(-60_000))).status).toBe(200);
+  }, 60_000);
 });

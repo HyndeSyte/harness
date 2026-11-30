@@ -1,7 +1,7 @@
 // CI: the exporter's public keys come from one file, surface/public-keys.txt, for both the Worker and
 // the app (surface/README.md, Key lists), so the two lists can't differ. Checks that the file is a key
 // list (every entry well formed, its id matching its key, no id twice), that wrangler.toml sets no
-// SNAPSHOT_PUBLIC_KEYS of its own (the Worker's deploy passes the file's list with --var), and that the
+// SNAPSHOT_PUBLIC_KEYS of its own (the deploy job puts the file's list as the Worker's setting), and that the
 // surface workflow wires both from the file (no repository variable for either).
 // Run: bun surface/check-keys.ts                 the checks
 //      bun surface/check-keys.ts --line          the list as one comma-separated line (for the builds)
@@ -47,8 +47,10 @@ export async function keyWiringProblems(keysText: string, wranglerText: string, 
   if (/vars\.SURFACE_PUBLIC_KEYS/.test(workflowText)) problems.push("surface.yml reads the repository variable SURFACE_PUBLIC_KEYS; the keys come only from surface/public-keys.txt");
   if (!/EXPO_PUBLIC_SURFACE_PUBLIC_KEY=\$\(bun \.\.\/check-keys\.ts --line\)/.test(workflowText))
     problems.push("surface.yml's app build doesn't take EXPO_PUBLIC_SURFACE_PUBLIC_KEY from surface/check-keys.ts --line");
-  if (!/keys="\$\(bun \.\.\/check-keys\.ts --line --require-active\)"/.test(workflowText) || !/--var "SNAPSHOT_PUBLIC_KEYS:\$keys"/.test(workflowText))
-    problems.push("surface.yml's Worker deploy doesn't pass SNAPSHOT_PUBLIC_KEYS from surface/check-keys.ts --line --require-active");
+  // The Worker's settings (the deploy job): SNAPSHOT_PUBLIC_KEYS put with wrangler secret put from the
+  // file's list, refused while it holds no active key, and never passed any other way (no --var).
+  if (!/keys="\$\(bun \.\.\/check-keys\.ts --line --require-active\)"\n\s*export SNAPSHOT_PUBLIC_KEYS="\$keys"/.test(workflowText) || /--var[ =]["']?SNAPSHOT_PUBLIC_KEYS/.test(workflowText))
+    problems.push("surface.yml's Worker settings don't take SNAPSHOT_PUBLIC_KEYS from surface/check-keys.ts --line --require-active alone");
   return problems;
 }
 

@@ -1,9 +1,10 @@
 name: surface
 
-# The surface's tests (surface/README.md): the exporter and the Worker under Bun, the Worker again
-# under workerd with a real Durable Object, the cast check, and the app's tests, typecheck and web
-# build. Not required checks; the required ones stay in tests.yml and pr.yml. Every action is pinned
-# to a commit, the same ones tests.yml uses. Both deploy jobs need every one of these jobs.
+# The surface's checks and its deploy (surface/README.md): the exporter, the Worker and the smoke test's
+# decisions under Bun, the Worker bundled by wrangler and run under workerd with a real Durable Object,
+# the cast check, and the app's tests, typecheck and web build. No Cloudflare token in any of them. Not
+# required checks; the required ones stay in tests.yml and pr.yml. Every action is pinned to a commit.
+# The deploy job, on main only, needs every one of these jobs.
 # Pushes run here only on main, for the deploy jobs: a pull request's branch runs once, as a pull request
 # (Nov 29: each push ran every job twice and builds pushed together queued for hours).
 on:
@@ -27,7 +28,7 @@ jobs:
           bun-version: "1.4.4"
       # The exporter's tests include the strict-mode regression corpus (surface/export/corpus.test.ts):
       # every fixture row, alone, must come out under --strict as fixtures/strict-corpus.json says.
-      - run: bun test surface/export surface/worker surface/app/scripts
+      - run: bun test surface/export surface/worker surface/app/scripts surface/smoke.test.ts
       # No workers.dev host and no preview URLs for the Worker.
       - name: Worker config check
         run: bun surface/worker/check-wrangler.ts
@@ -37,7 +38,7 @@ jobs:
       - name: Cast check
         run: bun surface/check-casts.ts
       # One key list for the Worker and the app (surface/public-keys.txt): it parses, wrangler.toml sets
-      # none of its own, and both deploys below take theirs from it.
+      # none of its own, and the app build and the Worker's settings below both take theirs from it.
       - name: Key list check
         run: bun surface/check-keys.ts
 
@@ -58,16 +59,25 @@ jobs:
         with:
           bun-version: "1.4.4"
       - run: bun install --frozen-lockfile --ignore-scripts
+      # The Worker bundle check: wrangler (pinned in this folder's lockfile, the version the deploy runs)
+      # bundles the Worker as it would deploy it, with no account and no token.
+      - name: The Worker bundle check
+        run: ./node_modules/.bin/wrangler deploy --dry-run --outdir "$RUNNER_TEMP/worker-bundle" --config ../wrangler.toml
+        env:
+          WRANGLER_SEND_METRICS: "false"
       - name: The Worker under workerd
         run: bun test ./suite.workerd.ts
 
+  # The build job: the app's web output, checked and kept for the deploy, with this run's build id in it.
   surface-app:
     runs-on: ubuntu-latest
+    outputs:
+      build_id: ${{ steps.build_id.outputs.build_id }}
     env:
       # The build needs nothing from Expo's servers.
       EXPO_OFFLINE: "1"
       # The talk link, from a repository variable (blank until the deploy). The key list comes from
-      # surface/public-keys.txt (the step below), the same file the Worker's deploy reads. Public values
+      # surface/public-keys.txt (the step below), the same file the Worker's settings take. Public values
       # only: no secret goes into a web build.
       EXPO_PUBLIC_SURFACE_TALK_URL: ${{ vars.SURFACE_TALK_URL }}
     defaults:
@@ -91,10 +101,17 @@ jobs:
       - run: bun run typecheck
       - run: bun run test
       - run: bunx expo export --platform web
+      # The build id, written into the web output: the smoke test reads it back from the new deployment.
+      - name: The build id
+        id: build_id
+        run: |
+          id="${GITHUB_SHA}.${GITHUB_RUN_ID}"
+          printf '%s\n' "$id" > dist/build-id.txt
+          echo "build_id=$id" >> "$GITHUB_OUTPUT"
       # No inline script in any .html file, and the headers file with its content policy, parsed.
       - name: Web export checks
         run: bun scripts/check-dist.mjs
-      # The checked build, kept: the Pages deploy below serves exactly these bytes, never a rebuild.
+      # The checked build, kept: the deploy below serves exactly these bytes, never a rebuild.
       - name: Keep the checked build
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -104,77 +121,111 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Pages deploys the artifact CI built and checked above (surface/README.md, Deploy). Configured but
-  # off: it runs only on a push to main once the repository variable SURFACE_PAGES_DEPLOY is "true",
-  # with the Cloudflare secrets set. Until the owner has a Cloudflare account it never runs. It needs
-  # the workerd suite as well as the Bun and app jobs.
-  surface-pages-deploy:
-    needs: [surface-bun, surface-app, surface-workerd]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.SURFACE_PAGES_DEPLOY == 'true'
+  # The deploy (surface/README.md, Deploy): only on a push to main, after every check above passed on
+  # that commit, in the GitHub environment surface-production (limited to main), which holds the scoped
+  # Cloudflare token and the Worker's settings. Cloudflare's own tool does the work: wrangler deploy
+  # for the Worker (every binding from wrangler.toml), wrangler secret put for each of its settings,
+  # wrangler pages deploy for the app build the checks made, then the smoke test. No uploader of our
+  # own: a bad deploy is rolled back in Cloudflare's dashboard (Workers and Pages: previous deployment).
+  surface-deploy:
+    needs: [surface-bun, surface-workerd, surface-app]
+    # Off until the one-time setup is done: its last step sets the repository variable SURFACE_DEPLOY to
+    # "true" (so no run creates the environment before it is limited to main).
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.SURFACE_DEPLOY == 'true'
     runs-on: ubuntu-latest
+    environment: surface-production
     permissions:
       contents: read
     concurrency:
-      group: surface-pages-deploy
+      group: surface-deploy
       cancel-in-progress: false
+    env:
+      WRANGLER_SEND_METRICS: "false"
+      SURFACE_BUILD_ID: ${{ needs.surface-app.outputs.build_id }}
+      SURFACE_HOSTNAME: ${{ vars.SURFACE_HOSTNAME }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: surface-web-dist
           path: surface/app/dist
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: "1.4.4"
-      # The key list the build took holds an active key (the artifact was built from this commit's file).
-      - name: An active key in surface/public-keys.txt
-        run: bun surface/check-keys.ts --line --require-active > /dev/null
-      # The same checks again, on the downloaded bytes about to be served.
-      - name: Web export checks, on the artifact
-        working-directory: surface/app
-        run: bun scripts/check-dist.mjs
-      - name: Deploy to Pages
-        working-directory: surface/app
+      # The downloaded bytes are this run's checked build, and every setting is there (none printed).
+      - name: The build and the settings
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: bunx wrangler@4.156.2 pages deploy dist --project-name surface --branch main
-
-  # The Worker's deploy (surface/README.md, Deploy), gated the same way: configured but off. It runs
-  # only on a push to main once the repository variable SURFACE_WORKER_DEPLOY is "true", with its own
-  # token (Workers Scripts and routes only), and only after the Bun suite, the workerd suite and the
-  # app job passed on that commit. It refuses a wrangler.toml with a placeholder left in it.
-  surface-worker-deploy:
-    needs: [surface-bun, surface-app, surface-workerd]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.SURFACE_WORKER_DEPLOY == 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    concurrency:
-      group: surface-worker-deploy
-      cancel-in-progress: false
-    defaults:
-      run:
-        working-directory: surface/worker
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: "1.4.4"
-      - name: Worker config check
-        run: bun check-wrangler.ts
-      - name: No placeholder left
-        run: "! grep -n 'REPLACE_WITH' wrangler.toml"
-      # SNAPSHOT_PUBLIC_KEYS from surface/public-keys.txt, the list the app was built with; no active key
-      # there stops the deploy (the assignment fails the step).
-      - name: Deploy the Worker
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SURFACE_OWNER_EMAIL: ${{ secrets.SURFACE_OWNER_EMAIL }}
+          SURFACE_PUBLISHER_CLIENT_ID: ${{ secrets.SURFACE_PUBLISHER_CLIENT_ID }}
+          SURFACE_PUBLISHER_TOKEN: ${{ secrets.SURFACE_PUBLISHER_TOKEN }}
+          SURFACE_EXPORTER_ROTATION: ${{ secrets.SURFACE_EXPORTER_ROTATION }}
+          SURFACE_ACCESS_TEAM_DOMAIN: ${{ vars.SURFACE_ACCESS_TEAM_DOMAIN }}
+          SURFACE_ACCESS_AUD: ${{ vars.SURFACE_ACCESS_AUD }}
+          SURFACE_ACCESS_APP_ID: ${{ vars.SURFACE_ACCESS_APP_ID }}
+          SURFACE_WORKERS_SUBDOMAIN: ${{ vars.SURFACE_WORKERS_SUBDOMAIN }}
         run: |
+          test "$(cat surface/app/dist/build-id.txt)" = "$SURFACE_BUILD_ID" || { echo "::error::the downloaded app build is not this run's"; exit 1; }
+          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID SURFACE_OWNER_EMAIL SURFACE_PUBLISHER_CLIENT_ID SURFACE_PUBLISHER_TOKEN SURFACE_EXPORTER_ROTATION SURFACE_HOSTNAME SURFACE_ACCESS_TEAM_DOMAIN SURFACE_ACCESS_AUD SURFACE_ACCESS_APP_ID SURFACE_WORKERS_SUBDOMAIN; do
+            test -n "${!name// /}" || { echo "::error::$name is not set in the surface-production environment (surface/README.md, One-time setup)"; exit 1; }
+          done
+          echo "$SURFACE_HOSTNAME" | grep -Eqx '([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}' || { echo "::error::SURFACE_HOSTNAME is not a plain lower-case hostname"; exit 1; }
+          bun surface/check-keys.ts --line --require-active > /dev/null
+      - name: Deploy the Worker
+        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: "4.156.2"
+          workingDirectory: surface/worker
+          command: deploy --route ${{ vars.SURFACE_HOSTNAME }}/snapshot*
+      # Every setting the Worker reads, put again on each deploy, so nothing is inherited from an older
+      # version; then the Worker must hold exactly these and no other.
+      - name: The Worker's settings
+        working-directory: surface/worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          OWNER_EMAIL: ${{ secrets.SURFACE_OWNER_EMAIL }}
+          PUBLISHER_CLIENT_ID: ${{ secrets.SURFACE_PUBLISHER_CLIENT_ID }}
+          PUBLISHER_TOKEN: ${{ secrets.SURFACE_PUBLISHER_TOKEN }}
+          EXPORTER_ROTATION: ${{ secrets.SURFACE_EXPORTER_ROTATION }}
+          ACCESS_TEAM_DOMAIN: ${{ vars.SURFACE_ACCESS_TEAM_DOMAIN }}
+          ACCESS_AUD: ${{ vars.SURFACE_ACCESS_AUD }}
+        run: |
+          wrangler="npx --yes wrangler@4.156.2"
+          export APP_ORIGIN="https://$SURFACE_HOSTNAME"
           keys="$(bun ../check-keys.ts --line --require-active)"
-          bunx wrangler@4.156.2 deploy --var "SNAPSHOT_PUBLIC_KEYS:$keys"
+          export SNAPSHOT_PUBLIC_KEYS="$keys"
+          names="OWNER_EMAIL PUBLISHER_CLIENT_ID PUBLISHER_TOKEN EXPORTER_ROTATION ACCESS_TEAM_DOMAIN ACCESS_AUD APP_ORIGIN SNAPSHOT_PUBLIC_KEYS"
+          for name in $names; do
+            printf '%s' "${!name}" | $wrangler secret put "$name" > /dev/null
+          done
+          held="$($wrangler secret list --format json | bun -e 'const l = JSON.parse(await Bun.stdin.text()); console.log(l.map((s) => s.name).sort().join(" "))')"
+          want="$(printf '%s\n' $names | sort | xargs)"
+          test "$held" = "$want" || { echo "::error::the Worker holds other settings than these: $want (it holds: $held)"; exit 1; }
+      - name: Deploy the app to Pages
+        id: pages
+        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: "4.156.2"
+          command: pages deploy surface/app/dist --project-name=surface --branch=main --commit-hash=${{ github.sha }}
+      - name: Smoke test
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SURFACE_OWNER_EMAIL: ${{ secrets.SURFACE_OWNER_EMAIL }}
+          SURFACE_DEPLOYMENT_URL: ${{ steps.pages.outputs.deployment-url }}
+          SURFACE_ACCESS_TEAM_DOMAIN: ${{ vars.SURFACE_ACCESS_TEAM_DOMAIN }}
+          SURFACE_ACCESS_APP_ID: ${{ vars.SURFACE_ACCESS_APP_ID }}
+          SURFACE_WORKERS_SUBDOMAIN: ${{ vars.SURFACE_WORKERS_SUBDOMAIN }}
+        id: smoke
+        run: bun surface/smoke.ts
+      - name: If anything failed
+        if: failure() && steps.smoke.outcome != 'failure'
+        run: echo "::error::The surface deploy failed (the step above says what). Cloudflare's dashboard rollback (Workers and Pages, previous deployment) restores the last good one."
