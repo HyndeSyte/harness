@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.20.1
+## 0.20.2
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,14 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.20.1
+
+- Cain can answer "what does this cost at that store right now, is it on sale, can I order it" for stores that run on Shopify. He reads the store's own public catalog for one product, with no browser, no sign-in and no key, and shows one row: the price, the was price when it is on sale, whether the store's site takes an order for it, and when it was read.
+- A price is shown only with the currency the store states for it, labelled as the catalog price at that time, before tax and shipping, since discounts taken at checkout aren't in the catalog. Without a stated currency the row says the price isn't shown. Past 2 hours a read is marked stale for a store trip. Pickup and in-store stock always say unknown.
+- A row shows a price only when the store, the product and the variant read are exactly the ones asked. Anything else says "not read" and which one differed. No product name, description or other store text reaches you.
+- When a store refuses or fails, the row says "not read" and why (refused, rate limited, challenge, not found, bad answer), never a guess from anywhere else.
+- Only stores Cain has put on his list are read, over https on the usual port, and each connection goes only to an address checked to be a public one on the internet. Amazon is refused in every form, whatever the list says, and so is a redirect to another site. Each store gets at most 30 reads a day, and a store that refuses is left alone for a while instead of being asked again.
 
 ## 0.20.0
 
