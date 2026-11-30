@@ -13,7 +13,7 @@ import { geminiSeat } from "./seats/gemini.ts";
 import { codexSeat } from "./seats/openai.ts";
 import { perplexitySeat } from "./seats/perplexity.ts";
 import { CodexLogin, handle, openaiUnavailable } from "./signin.ts";
-import { codexPrice, geminiPrice, perplexityPrice, type PriceSeats } from "./price.ts";
+import { geminiPrice, openaiResponsesPrice, perplexityPrice, type PriceSeats } from "./price.ts";
 
 const log = (m: string) => console.log(`[review] ${m}`);
 
@@ -35,8 +35,11 @@ if (import.meta.main) {
   if (keys.anthropic) seats.claude = claudeSeat({ key: keys.anthropic, model: cfg.models.claude, selftestModel: "claude-haiku-5-5",
     version: env.ANTHROPIC_VERSION_HEADER || undefined });
 
-  // Cain 0.20.1: the store reader's indexed lookups, through the same keys and the same Codex sign-in.
-  const price: PriceSeats = { OpenAI: codexPrice({ home: codexHome, model: env.REVIEW_CODEX_MODEL || undefined }) };
+  // Cain 0.20.1: the store reader's indexed lookups, through the Gemini and Perplexity keys, plain HTTP only.
+  // Never the Codex seat (round 1): OpenAI's hook stays off until an OpenAI API key option exists (price.ts).
+  const price: PriceSeats = {};
+  const openaiPrice = openaiResponsesPrice({ key: null });
+  if (openaiPrice) price.OpenAI = openaiPrice;
   if (keys.gemini) price.Gemini = geminiPrice({ key: keys.gemini, model: cfg.models.gemini });
   if (keys.perplexity) price.Perplexity = perplexityPrice({ key: keys.perplexity, model: cfg.models.perplexity });
 

@@ -151,21 +151,24 @@
 #   keeper.sh link-host <host>           adds a host Cain cites to the gate's list (a link to a host off it
 #                                        is only noted in the gate report, never held)
 #   keeper.sh store-price <product address> [--variant <id>] [--size <size>] [--product-id <id>] [--no-indexed] [--json]
-#                                        what one item costs at one store now and whether it ships in stock, read
-#                                        from the store's own catalog JSON (Shopify), with the time read. One
-#                                        product and one store a call; only https hosts on the allowed stores; any
-#                                        Amazon host is refused in code. A row shows price and stock only when the
-#                                        host, product and variant read are the ones asked; otherwise "not read" and
-#                                        the id that differed. When the store refuses the read (403, 429, a
-#                                        challenge), an indexed lookup is queued through the review runner
+#                                        what one item costs at one store now and whether the store's site takes an
+#                                        order for it, read from the store's own catalog JSON (Shopify), with the time
+#                                        read and the currency where the store states it. One product and one store a
+#                                        call; only https on port 443, to hosts on the allowed stores that resolve only
+#                                        to public addresses; any Amazon host is refused in code. A row shows a price
+#                                        only when the host, product and variant read are the ones asked; otherwise
+#                                        "not read" and the id that differed. When the store refuses the read (403,
+#                                        429, a challenge), an indexed lookup is queued through the review runner
 #   keeper.sh store-price indexed <product address> [--variant <id>] [--size <size>]
-#                                        queue only the indexed lookup (Gemini with Google Search, OpenAI with web
-#                                        search, then Perplexity); its rows say "indexed price from ..., via ..."
+#                                        queue only the indexed lookup (Gemini with Google Search, then Perplexity,
+#                                        through their plain HTTP APIs); its rows say "found by <model> in a search at
+#                                        <time>" and "a model's report, not read by Cain"
 #   keeper.sh store-price result <request id>
-#                                        the indexed lookup's rows, conflicts named, and promo codes with their terms
+#                                        the indexed lookup's rows, conflicts named, and promo codes whose terms page
+#                                        is on the store's own site
 #   keeper.sh store-host <host> | store-host retailer <host> | store-host list
 #                                        add a store the reader may read (https, that exact host), or a retailer whose
-#                                        dated listings the indexed lookup may count; list prints both
+#                                        product pages the indexed lookup may count; list prints both
 #   keeper.sh connector --item P41 "what waits"
 #                                        the one notice that Claude's Home Assistant connector needs
 #                                        him to sign in again, with a button to its settings

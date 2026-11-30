@@ -70,6 +70,70 @@ export function parseAddress(raw: string, o: { variant?: string | null; productI
   return { ok: true, expected: { host, handle, variant_id: given ?? fromAddress, product_id: pid, collection: m[1]?.toLowerCase() ?? null } };
 }
 
+// ---- the addresses a host resolves to (round 1) -------------------------------------------------------
+
+// Whether an address is a public one. Private, loopback, link-local, unique-local, shared (CGNAT), multicast,
+// documentation and reserved ranges are refused, for IPv4 and IPv6 alike, and so is an IPv6 address that
+// carries an IPv4 one (mapped, NAT64, 6to4) whose IPv4 address isn't public. Anything that doesn't parse is
+// refused too.
+function v4(ip: string): number[] | null {
+  const m = ip.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return null;
+  const o = m.slice(1).map(Number);
+  return o.every((x) => x <= 255) ? o : null;
+}
+function publicV4(o: number[]): boolean {
+  const [a, b, c] = o;
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return false;            // this net, private, loopback, multicast, reserved
+  if (a === 100 && b >= 64 && b <= 127) return false;                         // shared address space (CGNAT)
+  if (a === 169 && b === 254) return false;                                   // link-local
+  if (a === 172 && b >= 16 && b <= 31) return false;                          // private
+  if (a === 192 && b === 168) return false;                                   // private
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return false;             // IETF protocol assignments, documentation
+  if (a === 198 && (b === 18 || b === 19)) return false;                      // benchmarking
+  if (a === 198 && b === 51 && c === 100) return false;                       // documentation
+  if (a === 203 && b === 0 && c === 113) return false;                        // documentation
+  return true;
+}
+function v6(ip: string): number[] | null {
+  let t = ip.toLowerCase().replace(/^\[|\]$/g, "");
+  if (t.includes("%")) return null;                                           // a zone id: link-local by nature
+  const tail = t.match(/^(.*:)(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (tail) {
+    const o = v4(tail[2]);
+    if (!o) return null;
+    t = `${tail[1]}${((o[0] << 8) | o[1]).toString(16)}:${((o[2] << 8) | o[3]).toString(16)}`;
+  }
+  const halves = t.split("::");
+  if (halves.length > 2) return null;
+  const part = (x: string) => (x ? x.split(":") : []);
+  const l = part(halves[0]), r = halves.length === 2 ? part(halves[1]) : [];
+  if (halves.length === 1 && l.length !== 8) return null;
+  if (halves.length === 2 && l.length + r.length > 7) return null;
+  const all = [...l, ...Array(8 - l.length - r.length).fill("0"), ...r];
+  if (all.length !== 8 || all.some((h) => !/^[0-9a-f]{1,4}$/.test(h))) return null;
+  return all.map((h) => parseInt(h, 16));
+}
+export function isPublicAddress(ip: string): boolean {
+  const o4 = v4(ip);
+  if (o4) return publicV4(o4);
+  const h = v6(ip);
+  if (!h) return false;
+  const embedded = (hi: number, lo: number) => publicV4([hi >> 8, hi & 255, lo >> 8, lo & 255]);
+  if (h.slice(0, 6).every((x) => x === 0)) return false;                      // ::, ::1 and the old IPv4-compatible form
+  if (h.slice(0, 5).every((x) => x === 0) && h[5] === 0xffff) return embedded(h[6], h[7]);    // ::ffff:a.b.c.d
+  if (h[0] === 0x64 && h[1] === 0xff9b && h.slice(2, 6).every((x) => x === 0)) return embedded(h[6], h[7]);   // NAT64
+  if (h[0] === 0x2002) return embedded(h[1], h[2]);                           // 6to4
+  if ((h[0] & 0xfe00) === 0xfc00) return false;                               // unique-local fc00::/7
+  if ((h[0] & 0xffc0) === 0xfe80) return false;                               // link-local fe80::/10
+  if ((h[0] & 0xffc0) === 0xfec0) return false;                               // old site-local
+  if ((h[0] & 0xff00) === 0xff00) return false;                               // multicast
+  if (h[0] === 0x2001 && h[1] === 0x0db8) return false;                       // documentation
+  if (h[0] === 0x0100 && h.slice(1, 4).every((x) => x === 0)) return false;   // discard
+  if ((h[0] & 0xe000) !== 0x2000) return false;                               // only global unicast 2000::/3
+  return true;
+}
+
 // ---- the allowed stores ---------------------------------------------------------------------------
 
 // The list file's text: one host a line, # for notes. Exact hosts only (www.example.com and
@@ -106,9 +170,10 @@ export type Facts = {
   observed_handle: string;
   observed_variant_id: string;
   observed_host: string;
-  price: string;                 // money, two decimals
+  price: string;                 // money, two decimals, in the endpoint's own scale (see the parsers below)
   was_price: string | null;      // the compare-at price, only when above the price
-  stock_ship: Stock;
+  currency: string | null;       // the ISO code where the store states it (round 1); null: "currency not stated"
+  stock_ship: Stock;             // the catalog's "available": orderable on the store's site, never "in stock"
   stock_pickup: "unknown";
   stock_store: "unknown";
   size: string | null;           // a closed size token, or null
@@ -118,18 +183,23 @@ export type Facts = {
 export type Endpoint = "product.js" | "product.json" | "collection products.json" | "products.json";
 
 const MONEY = /^\d{1,6}\.\d{2}$/;
-export const FACT_PATTERNS: Record<keyof Omit<Facts, "was_price" | "size" | "stock_pickup" | "stock_store" | "endpoint">, RegExp> = {
+export const FACT_PATTERNS: Record<keyof Omit<Facts, "was_price" | "size" | "currency" | "stock_pickup" | "stock_store" | "endpoint">, RegExp> = {
   observed_product_id: ID, observed_handle: HANDLE, observed_variant_id: ID, observed_host: HOST,
   price: MONEY, stock_ship: /^(in_stock|out_of_stock|unknown)$/, read_at: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/,
 };
+// The currencies a row may name. A store's code outside this list counts as not stated.
+export const CURRENCIES: ReadonlySet<string> = new Set(["USD", "CAD", "EUR", "GBP", "AUD", "NZD", "CHF", "SEK", "DKK", "NOK", "MXN", "JPY"]);
 
-// Money from the catalog: a string "128.00" (products.json, product.json) or whole cents (product.js).
-export function money(v: unknown, cents: boolean): string | null | undefined {
+// Money, one scale per endpoint (round 1). product.js gives whole cents as integers; product.json and
+// products.json give unit strings ("128.00"). Each parser takes only its own form, so a string handed to the
+// cents parser, or an integer handed to the unit parser, is refused rather than read at the wrong scale.
+export function centsMoney(v: unknown): string | null | undefined {
+  if (v === null || v === undefined) return null;
+  if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0 || v > 99_999_999) return undefined;
+  return `${Math.floor(v / 100)}.${String(v % 100).padStart(2, "0")}`;
+}
+export function unitMoney(v: unknown): string | null | undefined {
   if (v === null || v === undefined || v === "") return null;
-  if (cents) {
-    if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0 || v > 99_999_999) return undefined;
-    return `${Math.floor(v / 100)}.${String(v % 100).padStart(2, "0")}`;
-  }
   if (typeof v !== "string" || !/^\d{1,6}(\.\d{1,2})?$/.test(v)) return undefined;
   const [whole, frac = ""] = v.split(".");
   return `${String(Number(whole))}.${frac.padEnd(2, "0")}`;
@@ -149,13 +219,20 @@ const SIZE_WORDS: Record<string, string> = {
   m: "M", medium: "M", med: "M", md: "M", l: "L", large: "L", lg: "L", xl: "XL", "x-large": "XL", "extra large": "XL",
   xxl: "XXL", "2xl": "XXL", "xx-large": "XXL", xxxl: "XXXL", "3xl": "XXXL", "xxx-large": "XXXL",
 };
+// Every size token there is (round 1): the letter sizes, whole sizes 0 to 60, half sizes 1.5 to 19.5
+// (shoes), and waist x inseam from 24x26 to 50x38. A size outside this set is refused, wherever it comes from.
+export const SIZES: ReadonlySet<string> = (() => {
+  const s = new Set<string>(Object.values(SIZE_WORDS));
+  for (let n = 0; n <= 60; n++) s.add(String(n));
+  for (let n = 1; n < 20; n++) s.add(`${n}.5`);
+  for (let w = 24; w <= 50; w++) for (let l = 26; l <= 38; l++) s.add(`${w}x${l}`);
+  return s;
+})();
 export function sizeToken(v: unknown): string | null {
-  if (typeof v !== "string") return null;
+  if (typeof v !== "string" || v.length > 20) return null;
   const t = v.trim().toLowerCase();
-  if (t in SIZE_WORDS) return SIZE_WORDS[t];
-  if (/^\d{1,2}(\.5)?$/.test(t)) return t;                 // shoe and numeric sizes
-  if (/^\d{2}\s?x\s?\d{2}$/.test(t)) return t.replace(/\s/g, "");   // waist x inseam
-  return null;
+  const tok = t in SIZE_WORDS ? SIZE_WORDS[t] : /^\d{1,2}(\.5)?$/.test(t) ? String(Number(t)) : /^\d{2}\s?x\s?\d{2}$/.test(t) ? t.replace(/\s/g, "") : null;
+  return tok !== null && SIZES.has(tok) ? tok : null;
 }
 export function askedSize(v: string | null | undefined): string | null | undefined {
   if (v === null || v === undefined) return null;
@@ -163,33 +240,52 @@ export function askedSize(v: string | null | undefined): string | null | undefin
 }
 
 type RawProduct = { id: unknown; handle: unknown; variants: unknown };
+type Money = (v: unknown) => string | null | undefined;
+type Parser = { money: Money; find: (body: unknown, handle: string) => { found: RawProduct | null; shape: boolean }; currency: (variant: any) => string | null };
+
+// The store states a currency only in the .json endpoints' variant field price_currency; product.js states none.
+const jsonCurrency = (v: any): string | null => (typeof v?.price_currency === "string" && CURRENCIES.has(v.price_currency) ? v.price_currency : null);
+const productsFind = (body: unknown, handle: string) => {
+  const b = body as any;
+  if (!b || typeof b !== "object" || !Array.isArray(b.products)) return { found: null, shape: false };
+  return { found: b.products.find((p: any) => p && p.handle === handle) ?? null, shape: true };
+};
+// One parser per endpoint (round 1).
+export const PARSERS: Record<Endpoint, Parser> = {
+  "product.js": {
+    money: centsMoney, currency: () => null,
+    find: (body) => { const b = body as any; return b && typeof b === "object" && !Array.isArray(b) && "variants" in b ? { found: b, shape: true } : { found: null, shape: false }; },
+  },
+  "product.json": {
+    money: unitMoney, currency: jsonCurrency,
+    find: (body) => { const b = body as any; return b?.product && typeof b.product === "object" && !Array.isArray(b.product) ? { found: b.product, shape: true } : { found: null, shape: false }; },
+  },
+  "collection products.json": { money: unitMoney, currency: jsonCurrency, find: productsFind },
+  "products.json": { money: unitMoney, currency: jsonCurrency, find: productsFind },
+};
 
 // Which product in a catalog answer is the one asked for, by handle. Only that product's own fields
 // are looked at; every other product in a products.json page is skipped unread.
 export function findProduct(body: unknown, endpoint: Endpoint, handle: string): { found: RawProduct | null; shape: boolean } {
-  const b = body as any;
-  if (endpoint === "product.js") return b && typeof b === "object" && !Array.isArray(b) && "variants" in b ? { found: b, shape: true } : { found: null, shape: false };
-  if (endpoint === "product.json") return b?.product && typeof b.product === "object" ? { found: b.product, shape: true } : { found: null, shape: false };
-  if (!b || !Array.isArray(b.products)) return { found: null, shape: false };
-  return { found: b.products.find((p: any) => p && p.handle === handle) ?? null, shape: true };
+  return PARSERS[endpoint].find(body, handle);
 }
 
 // The facts for every variant of the product read, or the reason the whole read is refused.
 export function factsFrom(p: RawProduct, endpoint: Endpoint, host: string, readAt: Date): { ok: true; facts: Facts[] } | Refusal {
+  const parser = PARSERS[endpoint];
   const pid = idOf(p.id);
   const handle = typeof p.handle === "string" ? p.handle : "";
   if (!pid) return { ok: false, why: "not read: the product id breaks its pattern" };
   if (!HANDLE.test(handle)) return { ok: false, why: "not read: the product handle breaks its pattern" };
   if (!Array.isArray(p.variants) || !p.variants.length) return { ok: false, why: "not read: the product lists no variants" };
   if (p.variants.length > 250) return { ok: false, why: "not read: the product lists more variants than a catalog allows" };
-  const isCents = endpoint === "product.js";
   const out: Facts[] = [];
   for (const v of p.variants as any[]) {
     const vid = idOf(v?.id);
     if (!vid) return { ok: false, why: "not read: a variant id breaks its pattern" };
-    const price = money(v.price, isCents);
+    const price = parser.money(v.price);
     if (!price) return { ok: false, why: `not read: variant ${vid}'s price breaks its pattern` };
-    const cmp = money(v.compare_at_price, isCents);
+    const cmp = parser.money(v.compare_at_price);
     if (cmp === undefined) return { ok: false, why: `not read: variant ${vid}'s compare-at price breaks its pattern` };
     let stock: Stock = "unknown";
     if (v.available === true) stock = "in_stock";
@@ -198,7 +294,7 @@ export function factsFrom(p: RawProduct, endpoint: Endpoint, host: string, readA
     const sizes = [v.option1, v.option2, v.option3, ...(Array.isArray(v.options) ? v.options : [])].map(sizeToken).filter(Boolean) as string[];
     const f: Facts = {
       observed_product_id: pid, observed_handle: handle, observed_variant_id: vid, observed_host: host,
-      price, was_price: cmp && cents(cmp) > cents(price) ? cmp : null,
+      price, was_price: cmp && cents(cmp) > cents(price) ? cmp : null, currency: parser.currency(v),
       stock_ship: stock, stock_pickup: "unknown", stock_store: "unknown",
       size: sizes.length === 1 || new Set(sizes).size === 1 ? sizes[0] ?? null : null,
       read_at: readAt.toISOString(), endpoint,
@@ -216,6 +312,7 @@ export function checkFacts(f: Facts): string | null {
   if (f.was_price !== null && (!MONEY.test(f.was_price) || cents(f.was_price) <= cents(f.price))) return "not read: was_price breaks its pattern";
   if (f.stock_pickup !== "unknown" || f.stock_store !== "unknown") return "not read: pickup and store stock are always unknown";
   if (f.size !== null && sizeToken(f.size) !== f.size) return "not read: size breaks its pattern";
+  if (f.currency !== null && !CURRENCIES.has(f.currency)) return "not read: currency breaks its pattern";
   return null;
 }
 
@@ -254,7 +351,7 @@ export function choose(e: Expected, all: Facts[], size: string | null): { rows: 
 
 // ---- the row -----------------------------------------------------------------------------------------
 
-export const HEADER = "Item | Store | Price | Was | Stock (the store's website says) | Read";
+export const HEADER = "Item | Store | Price | Was | Orderable (the store's site says) | Read";
 export function clock(iso: string, tz: string): string {
   const d = new Date(iso);
   const t = d.toLocaleTimeString("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" });
@@ -268,7 +365,9 @@ export function age(iso: string, now: Date): { words: string; stale: boolean } {
   const words = min < 1 ? "just now" : min < 60 ? `${min} min ago` : `${Math.floor(min / 60)} h ${min % 60} min ago`;
   return { words: stale ? `${words}, stale for a store trip` : words, stale };
 }
-const STOCK_WORDS: Record<Stock, string> = { in_stock: "in stock", out_of_stock: "out of stock", unknown: "unknown" };
+// The catalog's "available" says only that the store's site will take an order (round 1): never "in stock".
+const STOCK_WORDS: Record<Stock, string> = { in_stock: "orderable on the store's site", out_of_stock: "not orderable on the store's site", unknown: "unknown" };
+export function amount(m: string, currency: string | null): string { return currency ? `${m} ${currency}` : `${m}, currency not stated`; }
 export function itemCell(e: Expected, f?: Facts): string {
   const v = f?.observed_variant_id ?? e.variant_id;
   const size = f?.size ? `, size ${f.size}` : "";
@@ -280,9 +379,9 @@ export function row(e: Expected, s: Shown, now: Date, tz: string): string {
   const a = age(f.read_at, now);
   return [
     itemCell(e, f), f.observed_host,
-    `$${f.price} (catalog price at ${clock(f.read_at, tz)}, before tax and shipping; the checkout governs)`,
-    f.was_price ? `$${f.was_price}` : "none",
-    `ships: ${STOCK_WORDS[f.stock_ship]}; pickup: unknown; in store: unknown`,
+    `${amount(f.price, f.currency)} (catalog price at ${clock(f.read_at, tz)}, before tax and shipping; the checkout governs)`,
+    f.was_price ? amount(f.was_price, f.currency) : "none",
+    `${STOCK_WORDS[f.stock_ship]}; pickup: unknown; in store: unknown`,
     `${clock(f.read_at, tz)}, ${a.words}`,
   ].join(" | ");
 }

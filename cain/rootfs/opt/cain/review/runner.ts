@@ -430,7 +430,7 @@ export class Runner {
       isStopped: () => self.isStopped(), unavailable: (seat) => self.deps.unavailable?.(seat) ?? null, capOff: () => self.capOff, terms: () => self.terms(),
       capCheck: (seat, b, spent) => self.capCheck(seat, b, spent),
       addSpend: (seat, usd, findings, searches) => self.addSpend(seat, usd, findings, searches),
-      writeLedgerEntry: (key, value) => { const l: any = self.ledger(); l[key] = value; writeAtomic(self.cfg.spendFile, JSON.stringify(l, null, 1)); },
+      writeLedger: (all) => writeAtomic(self.cfg.spendFile, JSON.stringify(all, null, 1)),
       log: (m) => self.log(m), models: { gemini: self.cfg.models.gemini, perplexity: self.cfg.models.perplexity },
     }, this.deps.price, this.deps.pricePaths ?? pricePaths(), this.deps.priceInboxUid ?? CAIN_UID);
     return this.desk;
