@@ -150,6 +150,22 @@
 #                                        the same gate rules, and records it as his own reply (he may edit it)
 #   keeper.sh link-host <host>           adds a host Cain cites to the gate's list (a link to a host off it
 #                                        is only noted in the gate report, never held)
+#   keeper.sh store-price <product address> [--variant <id>] [--size <size>] [--product-id <id>] [--no-indexed] [--json]
+#                                        what one item costs at one store now and whether it ships in stock, read
+#                                        from the store's own catalog JSON (Shopify), with the time read. One
+#                                        product and one store a call; only https hosts on the allowed stores; any
+#                                        Amazon host is refused in code. A row shows price and stock only when the
+#                                        host, product and variant read are the ones asked; otherwise "not read" and
+#                                        the id that differed. When the store refuses the read (403, 429, a
+#                                        challenge), an indexed lookup is queued through the review runner
+#   keeper.sh store-price indexed <product address> [--variant <id>] [--size <size>]
+#                                        queue only the indexed lookup (Gemini with Google Search, OpenAI with web
+#                                        search, then Perplexity); its rows say "indexed price from ..., via ..."
+#   keeper.sh store-price result <request id>
+#                                        the indexed lookup's rows, conflicts named, and promo codes with their terms
+#   keeper.sh store-host <host> | store-host retailer <host> | store-host list
+#                                        add a store the reader may read (https, that exact host), or a retailer whose
+#                                        dated listings the indexed lookup may count; list prints both
 #   keeper.sh connector --item P41 "what waits"
 #                                        the one notice that Claude's Home Assistant connector needs
 #                                        him to sign in again, with a button to its settings
@@ -193,6 +209,9 @@ if [ "$cmd" = ship-gate ]; then exec bun "${CAIN_LINK_DIR:-/opt/cain/link}/shipg
 if { [ "$cmd" = key-expiry ] || [ "$cmd" = key-ack ]; } && [ "$(head -c 10 "${CAIN_MODE_FILE:-/run/cain/mode}" 2>/dev/null)" != "own" ]; then
   exec bun "${CAIN_SECURITY:-/opt/cain/security/main.ts}" "$cmd" "$@"
 fi
+# Needs no key and no link (0.20.1): the store reader reads public catalog JSON, and its list is Cain's own.
+if [ "$cmd" = store-price ]; then exec bun "${CAIN_STORE_DIR:-/opt/cain/store}/read.ts" read "$@"; fi
+if [ "$cmd" = store-host ]; then exec bun "${CAIN_STORE_DIR:-/opt/cain/store}/read.ts" host "$@"; fi
 # Needs no key and no link: the gate's list of cited hosts is a file of Cain's own.
 if [ "$cmd" = link-host ]; then exec bun "${CAIN_GATE_DIR:-/opt/cain/gate}/hosts.ts" add "$@"; fi
 case "$cmd" in

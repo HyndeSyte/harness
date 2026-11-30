@@ -21,6 +21,7 @@ import { effectiveCap, readGrants, type Grants } from "./grants.ts";
 import { DEFAULT_RESERVE_PERCENT, SETTINGS_FORMAT, guard, labelOf, logLine } from "../guard.ts";
 import { recordUrgent, takeStart } from "../other-cap.ts";
 import type { PlanReading } from "../plan-usage.ts";
+import { PriceDesk, pricePaths, type PriceSeats } from "./price.ts";
 
 export type RunnerConfig = {
   queueDir: string; spendFile: string; healthFile: string; termsFile: string; recordQueue: string; relayFile: string;
@@ -64,6 +65,8 @@ export type RunnerDeps = {
   now?: () => Date; rand?: () => number; log?: (m: string) => void;
   stopped?: () => boolean;                         // Dane's Stop (../stop.ts): nothing is sent while it holds
   plan?: () => PlanReading;                        // the plan-usage reading (../plan-usage.ts), for the guard
+  // Cain 0.20.1: the store reader's indexed fallback (price.ts), with its own seat calls. None: no price desk.
+  price?: PriceSeats; pricePaths?: ReturnType<typeof pricePaths>; priceInboxUid?: number;
 };
 
 export type SpendRow = { usd: number; runs: number; findings: number; searches: number };
@@ -412,6 +415,25 @@ export class Runner {
     finally {
       if (this.publishOwed) this.publishReviewed();
     }
+    // Cain 0.20.1: the store reader's indexed lookups, after the reviews (price.ts).
+    try { await this.priceDesk()?.tick(); } catch (e) { this.log(`price desk: ${(e as Error).message.slice(0, 120)}`); }
+  }
+
+  private desk: PriceDesk | null | undefined;
+  priceDesk(): PriceDesk | null {
+    if (this.desk !== undefined) return this.desk;
+    if (!this.deps.price) return (this.desk = null);
+    const self = this;
+    this.desk = new PriceDesk({
+      now: () => self.now(), day: () => self.day(), month: () => self.month(), tz: self.cfg.tz,
+      spendFile: self.cfg.spendFile, settingsFile: self.cfg.settingsFile, guardLog: self.cfg.guardLog,
+      isStopped: () => self.isStopped(), unavailable: (seat) => self.deps.unavailable?.(seat) ?? null, capOff: () => self.capOff, terms: () => self.terms(),
+      capCheck: (seat, b, spent) => self.capCheck(seat, b, spent),
+      addSpend: (seat, usd, findings, searches) => self.addSpend(seat, usd, findings, searches),
+      writeLedgerEntry: (key, value) => { const l: any = self.ledger(); l[key] = value; writeAtomic(self.cfg.spendFile, JSON.stringify(l, null, 1)); },
+      log: (m) => self.log(m), models: { gemini: self.cfg.models.gemini, perplexity: self.cfg.models.perplexity },
+    }, this.deps.price, this.deps.pricePaths ?? pricePaths(), this.deps.priceInboxUid ?? CAIN_UID);
+    return this.desk;
   }
 
   private async reviews(): Promise<void> {
