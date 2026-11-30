@@ -15,9 +15,11 @@ import {
   newReview, parseBrief, relayLine, reviewCheck, safeId, sayLine, seatName, seriousLeft, shownId, retryLimit, seatRun, type Brief, type ErrorKind, type Outbound, type Review, type SeatName, type SeatRun,
 } from "./core.ts";
 import type { SeatFn } from "./seats/common.ts";
+import { codexCredentialGone, failureOnFile, type AuthStreak, type CredentialFailure } from "./seats/openai.ts";
 import { DEFAULT_ROUND_CAP, addRound, admit, countedRounds, decisionOf, readRounds, writeRounds, type DecisionRec, type Rounds } from "./rounds.ts";
 import { effectiveCap, readGrants, type Grants } from "./grants.ts";
-import { DEFAULT_RESERVE_PERCENT, SETTINGS_FORMAT, guard, labelOf } from "../guard.ts";
+import { DEFAULT_RESERVE_PERCENT, SETTINGS_FORMAT, guard, labelOf, logLine } from "../guard.ts";
+import { recordUrgent, takeStart } from "../other-cap.ts";
 import type { PlanReading } from "../plan-usage.ts";
 
 export type RunnerConfig = {
@@ -39,7 +41,7 @@ export type RunnerConfig = {
   // where the rounds are kept, where the runner writes the settings it really uses (for review.sh and
   // the Build hook), and the guard's log. Absent files: the cap and guard aren't kept (tests that queue directly).
   roundCap?: number; reservePercent?: number;
-  roundsFile?: string; settingsFile?: string; guardLog?: string;
+  roundsFile?: string; settingsFile?: string; guardLog?: string; otherStartsFile?: string;
   // Cain 0.18.0: the owner's grants of extra rounds (grants.ts), written by the link on his tap only.
   // Absent: no grants count.
   grantsFile?: string;
@@ -61,9 +63,6 @@ export type RunnerDeps = {
   unavailable?: (seat: SeatName) => Unavailable;   // e.g. Codex not signed in
   now?: () => Date; rand?: () => number; log?: (m: string) => void;
   stopped?: () => boolean;                         // Dane's Stop (../stop.ts): nothing is sent while it holds
-  // Cain 0.16.0: the owner's decision card at the review cap, posted through the link (its root socket);
-  // the message id, or null when it didn't go (tried again next tick). Absent: never posted.
-  postDecision?: (d: DecisionRec) => Promise<string | null>;
   plan?: () => PlanReading;                        // the plan-usage reading (../plan-usage.ts), for the guard
 };
 
@@ -83,7 +82,11 @@ export function atCap(ledger: Ledger, month: string, caps: RunnerConfig["caps"],
 }
 export const daysFileOf = (cfg: Pick<RunnerConfig, "spendFile" | "spendDaysFile">) =>
   cfg.spendDaysFile ?? join(dirname(cfg.spendFile), "review-spend-days.json");
-export type Health = Partial<Record<SeatName, { ok: boolean; at: string; kind?: ErrorKind; detail?: string; fix?: string }>>;
+// auth_version: the openai seat's auth.json version the run started with; credential: its last
+// credential-gone failure, kept through the seat being off for it (Cain 0.19.6, round 1); attention:
+// its run of other auth failures on one auth.json with no success between them (round 2).
+export type Health = Partial<Record<SeatName, { ok: boolean; at: string; kind?: ErrorKind; detail?: string; fix?: string;
+  auth_version?: string; credential?: CredentialFailure; attention?: AuthStreak }>>;
 
 const GROUNDING_FREE = 5_000, GROUNDING_USD = 0.014;   // Gemini 3+: 5,000 grounded searches a month free, then $14 / 1,000
 
@@ -283,6 +286,23 @@ export class Runner {
       const g = guard(label, `review ${b.id} (${a.key}, round ${a.round})`, { settingsFile: this.cfg.settingsFile, spendFile: this.cfg.spendFile,
         logFile: this.cfg.guardLog, tz: this.cfg.tz, now: this.now(), plan: this.deps.plan });
       if (!g.ok) return `held by the usage guard: it's labelled ${label}, and ${g.why}. Core, commitment and necessary-fix work still run; this is on the guard's log (review.sh guard). Nothing was queued.`;
+      // 0.20.0: the plan figure is advisory (Cain's status line writes it); an "other" review is queued only
+      // when root's ordinary-work cap, the one the link counts Build starts against, has room (../other-cap.ts).
+      // Round 2: a core, commitment or necessary-fix review is recorded beside the cap, counted apart and
+      // never capped, so relabelling shows in review.sh guard's line; a record that can't be kept holds nothing.
+      if (label !== "other" && this.cfg.otherStartsFile) {
+        const u = recordUrgent(this.cfg.otherStartsFile, "review", label, `review ${b.id} (${a.key}, round ${a.round})`, { now: () => this.now().getTime() });
+        if (!u.ok) this.log(`couldn't record a ${label} review start: ${u.why}`);
+      }
+      if (label === "other") {
+        const what = `review ${b.id} (${a.key}, round ${a.round})`;
+        const c = this.cfg.otherStartsFile ? takeStart(this.cfg.otherStartsFile, "review", what, { now: () => this.now().getTime() })
+          : { ok: false as const, why: "the runner has no ordinary-work cap to count with" };
+        if (!c.ok) {
+          try { appendFileSync(this.cfg.guardLog, logLine(this.now(), label, what, { ok: false, floor: "cap", why: c.why })); } catch { /* the refusal stands either way */ }
+          return `held by the usage guard: it's labelled ${label}, and ${c.why}. Core, commitment and necessary-fix work still run; this is on the guard's log (review.sh guard). Nothing was queued.`;
+        }
+      }
     }
     const r = newReview(b, this.now());
     Object.assign(r, { change: a.key, round: a.round, cap: a.cap, round_kind: a.kind,
@@ -318,6 +338,7 @@ export class Runner {
     if (!file || this.capOff || !r.change || r.rounded || !FINAL.includes(r.status)) return;
     const rounds = readRounds(file);
     if (!rounds) { this.log(`the rounds file can't be read; review ${shownId(r)}'s round is settled next tick`); return; }
+    this.heldOwed = [];                                // a line from an earlier try whose write failed is made again
     const rec = rounds.changes[r.change]?.rounds.find((x) => x.id === r.id);
     const serious = seriousLeft(r);
     if (rec) {
@@ -336,11 +357,13 @@ export class Runner {
     }
     writeRounds(file, rounds);
     r.rounded = true;
+    this.relayHeld();
   }
   // The owner's grants (0.18.0), read fresh each time; none count when the file can't be read (fail closed).
   grants(): Grants | null { return this.cfg.grantsFile ? readGrants(this.cfg.grantsFile) : null; }
   capFor(rounds: Rounds, key: string): number { return effectiveCap(this.roundCap, rounds, this.grants(), key); }
-  // The decision card, owed once per change group and round, when the group is at its cap (the base cap
+  // The hold at the cap (Cain 0.19.1: kept as the change's decision record, which refuses its Ship card;
+  // no card goes to him). Before 0.19.1, the decision card, owed once per change group and round, when the group is at its cap (the base cap
   // plus his grants). Since 0.18.0 a granted round that leaves something serious at the raised cap owes
   // a new card, whatever he tapped on the one before (a Hold doesn't stop a granted round); the newest
   // decision is the one that counts, and the earlier one is kept under past.
@@ -351,11 +374,16 @@ export class Runner {
     const c = rounds.changes[key];
     if (c.decision) (c.past ??= []).push(c.decision);
     c.decision = { id: `${key}#${n}`, key, round: n, ...d, ...(d.lost ? { lost: true } : {}), state: "owed", at: this.now().toISOString() };
-    this.log(`${what}: the round cap is reached for ${key} ${d.lost ? "and its last round was lost" : `with ${d.serious} serious finding(s) left`}; the owner's decision card is owed`);
+    this.log(`${what}: the round cap is reached for ${key} ${d.lost ? "and its last round was lost" : `with ${d.serious} serious finding(s) left`}; held by the owner's review rule`);
+    // Cain 0.19.1: no card to him (the owner's review rule, R-013): the change is held, and Cain tells him.
+    // Relayed by the caller only after the rounds file holding the hold is written (heldOwed).
+    this.heldOwed.push(`The review cap is reached for ${key}: ${d.lost ? "its last round was lost (it never produced a result)" : `its last round left ${d.serious} serious finding${d.serious === 1 ? "" : "s"}`}, so by his review rule it's held: no Ship card for it. Tell him in one line that it's held and why, with its Reviewed line, and ask him nothing about rounds, risk or cuts.`);
   }
+  private heldOwed: string[] = [];
+  private relayHeld(): void { for (const l of this.heldOwed.splice(0)) this.relay(l); }
   // A round counted at intake whose review never reached the queue (the runner stopped between the
   // two writes) is lost, found once at the runner's start: it still counts, Cain hears it named, and
-  // at the cap it owes the decision card.
+  // at the cap it's held (Cain 0.19.1; before, it owed the decision card).
   private recovered = false;
   recoverLost(): void {
     const file = this.cfg.roundsFile;
@@ -363,6 +391,7 @@ export class Runner {
     const rounds = readRounds(file);
     if (!rounds) return;                               // tried again next tick
     this.recovered = true;
+    this.heldOwed = [];
     const lines: string[] = [];
     for (const [key, c] of Object.entries(rounds.changes)) {
       for (const x of c.rounds) {
@@ -376,34 +405,12 @@ export class Runner {
     if (!lines.length) return;
     writeRounds(file, rounds);
     for (const l of lines) this.relay(`${l} Nothing to tell him.`);
+    this.relayHeld();
   }
-  // Owed decision cards, through the link. Exactly one per change: once posted it's never posted again.
-  async postOwed(): Promise<void> {
-    const file = this.cfg.roundsFile;
-    if (!file || !this.deps.postDecision || this.capOff) return;
-    const rounds = readRounds(file);
-    if (!rounds) return;
-    for (const [key, c] of Object.entries(rounds.changes)) {
-      const d = c.decision;
-      if (!d || d.state !== "owed") continue;
-      let msg: string | null = null;
-      try { msg = await this.deps.postDecision(d); } catch (e) { this.log(`the decision card for ${key} didn't go: ${String((e as Error)?.message ?? e).slice(0, 120)}`); }
-      const now = readRounds(file);
-      if (!now?.changes[key]?.decision) continue;
-      const cur = now.changes[key].decision!;
-      if (msg) {
-        Object.assign(cur, { state: "posted", message: msg });
-        this.relay(`The review cap is reached for ${key}: ${d.lost ? "its last round was lost (it never produced a result)" : `its last round left ${d.serious} serious finding${d.serious === 1 ? "" : "s"}`}, so the review service put one decision in front of Dane (ship it with that risk, or hold it). Start no other round for it, and don't ask him about it yourself; his tap comes to you like any tap. If it's a critical change whose fix needs more rounds, the only way is a grant: keeper.sh review-grant asks him, and only his tap grants them. Nothing to tell him.`);
-      } else cur.tries = (cur.tries ?? 0) + 1;
-      writeRounds(file, now);
-    }
-  }
-
   async tick(): Promise<void> {
     try { this.recoverLost(); this.ingest(); await this.reviews(); }
     finally {
       if (this.publishOwed) this.publishReviewed();
-      try { await this.postOwed(); } catch (e) { this.log(`owed decision cards: ${(e as Error).message}`); }
     }
   }
 
@@ -492,17 +499,17 @@ export class Runner {
         cost_usd: s.cost_usd + cost, finished_at: this.now().toISOString() });
       delete s.error; delete s.next_at;
       r.cost_usd += cost;
-      this.markHealth(s.seat, null, true);
+      this.markHealth(s.seat, null, true, a.auth_version);
     } catch (e) {
       const err = e instanceof SeatError ? e : new SeatError("transient", String((e as Error)?.message ?? e).slice(0, 200));
       if (err.cost_usd) { const c = this.addSpend(s.seat, err.cost_usd, 0); s.cost_usd += c; r.cost_usd += c; }
       else if (s.seat === "openai") this.addSpend("openai", 0, 0);   // a Codex run counts against the run cap either way
       s.state = prev;
-      this.fail(r, s, err.kind, err.message, hourly, s.attempts);
+      this.fail(r, s, err.kind, err.message, hourly, s.attempts, err.auth_version);
     } finally { clearTimeout(timer); }
   }
 
-  private fail(r: Review, s: SeatRun, kind: ErrorKind, detail: string, hourly: boolean, attempts: number) {
+  private fail(r: Review, s: SeatRun, kind: ErrorKind, detail: string, hourly: boolean, attempts: number, version?: string) {
     const now = this.now();
     s.error = { kind, detail, fix: fixFor(s.seat, kind, detail) };
     if (!hourly && attempts > 0 && attempts <= retryLimit(kind)) {
@@ -515,7 +522,7 @@ export class Runner {
     delete s.next_at;
     if (r.consequential && JUDGES.includes(s.seat) && !s.stands_in_for && r.wait_until && now.toISOString() < r.wait_until)
       s.next_at = new Date(now.getTime() + this.cfg.hourlyS * 1000).toISOString();
-    if (["auth", "credit", "unconfigured"].includes(kind)) this.markHealth(s.seat, s.error, true);
+    if (["auth", "credit", "unconfigured"].includes(kind)) this.markHealth(s.seat, s.error, true, version);
   }
 
   // A stand-in only when a seat is down, once per seat, and only from Claude.
@@ -589,11 +596,34 @@ export class Runner {
   }
 
   // ---- seat health ----
-  markHealth(seat: SeatName, err: { kind: ErrorKind; detail: string; fix: string } | null, quiet: boolean) {
+  markHealth(seat: SeatName, err: { kind: ErrorKind; detail: string; fix: string } | null, quiet: boolean, version?: string) {
     const h = this.health();
     const prev = h[seat];
     const at = this.now().toISOString();
-    h[seat] = err ? { ok: false, at, kind: err.kind, detail: err.detail, fix: err.fix } : { ok: true, at };
+    const entry: NonNullable<Health[SeatName]> = err ? { ok: false, at, kind: err.kind, detail: err.detail, fix: err.fix } : { ok: true, at };
+    if (version) entry.auth_version = version;
+    // The last credential-gone failure stays in its own field: the seat being off for it (an
+    // unconfigured entry) or a later failure of another kind doesn't overwrite it. A success
+    // clears it, unless that run started on another auth.json than the failure.
+    // Any other auth failure adds to a streak on that auth.json (round 2), which a success on it ends.
+    // An openai auth failure from before 0.19.6 (no version) is carried into those fields as it was,
+    // so the seat being off doesn't overwrite it; whether it counts is read against the file's time.
+    let cred = prev?.credential, att = prev?.attention;
+    if (seat === "openai" && prev && !prev.ok && prev.kind === "auth" && !prev.auth_version) {
+      if (codexCredentialGone(prev.detail)) cred ??= { at: prev.at, kind: "auth", detail: prev.detail };
+      else att ??= { at: prev.at, detail: prev.detail, count: 1 };
+    }
+    const clears = (f: { at?: string; auth_version?: string }) => !version || failureOnFile(f, version);
+    if (err && err.kind === "auth" && version) {
+      if (codexCredentialGone(err.detail)) cred = { at, kind: "auth", detail: err.detail, auth_version: version };
+      else att = { at, detail: err.detail, auth_version: version, count: att && failureOnFile(att, version) ? att.count + 1 : 1 };
+    } else if (!err) {
+      if (cred && clears(cred)) cred = undefined;
+      if (att && clears(att)) att = undefined;
+    }
+    if (cred) entry.credential = cred;
+    if (att) entry.attention = att;
+    h[seat] = entry;
     writeAtomic(this.cfg.healthFile, JSON.stringify(h, null, 1));
     if (quiet) return;
     // Reported once per failure, with the fix; again only if the reason changes.
@@ -617,11 +647,11 @@ export class Runner {
           new Promise<never>((_, rej) => { timer = setTimeout(() => { ctl.abort(); rej(new SeatError("timeout", "no answer in time")); }, ms); }),
         ]);
         this.addSpend(seat, a.cost_usd, 0);
-        this.markHealth(seat, null, false);
+        this.markHealth(seat, null, false, a.auth_version);
       } catch (e) {
         const err = e instanceof SeatError ? e : new SeatError("transient", String(e).slice(0, 200));
         this.addSpend(seat, err.cost_usd, 0);
-        this.markHealth(seat, { kind: err.kind, detail: err.message, fix: fixFor(seat, err.kind, err.message) }, false);
+        this.markHealth(seat, { kind: err.kind, detail: err.message, fix: fixFor(seat, err.kind, err.message) }, false, err.auth_version);
       } finally { clearTimeout(timer); }
     }
     return this.health();

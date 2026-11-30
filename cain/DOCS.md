@@ -184,10 +184,31 @@ service recorded them, for a review of the change as it is now, with a note that
 reviewers read Cain's summary of it, not the code; or "No outside review attached." Cain's own line says only what you'll notice. Cards and Cain's messages never
 show item codes.
 
+A change that only takes in main (Cain 0.19.6). When another change lands first, a finished change
+falls behind main and needs main merged into it, which makes a new version of it. Its outside review,
+of the version before, still counts for its Ship card only when the new version adds main and nothing
+else: every new commit is a merge of main, each the merge git makes by itself. The only edits allowed
+besides merging main are a version step and the CHANGELOG reordering: when the change that landed first
+was to the same App, the version goes one step above main's (the same kind of step as before), and the
+change's own CHANGELOG section, word for word, moves on top of main's new one under that version. The
+Build that catches a change up does exactly that and nothing more. The App checks it with git, on the
+card and again when your tap lands it, and the card then says in one line that the review was of an
+earlier version and this one only adds main. Anything more (another edit, CHANGELOG text that differs,
+a version that isn't one step above main's, another branch merged in) needs a review of its own, as
+before. Only the change's newest review can stand this way, and the check fails safe: a conflict
+anywhere else, a changed file type, a criss-cross or very long history, or any git error means no, and
+nothing in the repository (a `.gitattributes` merge driver, say) can change git's answer. Its checks
+must still pass on the new version itself.
+
 Both keys are kept by the App and left out of Home Assistant's backups. Cain's tools
 are barred from them, and once his session runs as its own user (the next step) he
 can't reach them at all. Once a day the App checks that GitHub still knows its deploy
 key, and Cain is told if it doesn't.
+
+Since 0.19.0 and until 0.19.2, Cain could not accept an update of himself: a mix-up in his App's
+code gave his drill check the wrong kind of store, so every install of Cain was refused with "the
+drill flags' high-water time can't be kept". 0.19.2 fixes it, and his tests now fail on that kind of
+mix-up before a change can reach a Ship card.
 
 ## If the calendar specialist stops
 
@@ -202,7 +223,19 @@ updates are shorter than 5 minutes and say nothing.
 
 1. ChatGPT, for the OpenAI reviewer: in ChatGPT, Settings, Security, turn on device
    code sign-in for Codex. Then on the Cain page tap **ChatGPT sign-in**, tap Start,
-   copy the code, open the link and enter it. It stays signed in.
+   copy the code, open the link and enter it. It stays signed in until ChatGPT ends it.
+   What the page shows: **Signed in. Nothing else to do.**, with a smaller **Sign in again**
+   button under it for a fresh code whenever you want one. When the sign-in has expired or
+   was revoked (an OpenAI review or nightly check that ran on this very sign-in failed with
+   Codex saying the sign-in itself ended, or Codex's own status check says so; a file left on
+   disk doesn't count, nor does a review still running on an earlier sign-in), it shows **Your
+   ChatGPT sign-in has expired. Get a new code.** with a **Get a new code** button, and the
+   OpenAI reviewer is off until you do. When a review or check fails on its sign-in in other
+   words (Codex wording the list doesn't know), it shows **Your ChatGPT sign-in may need
+   attention. Get a new code.** with the same button; two such failures in a row on this
+   sign-in, with no good run between them, turn the OpenAI reviewer off too. Signing in again keeps the old sign-in until the new
+   one works; if the new one fails or its code runs out, the old one is put back as it was,
+   unless a working sign-in was written meanwhile, which is kept.
 2. Keys, in this add-on's Configuration (hidden fields, never shown or logged):
    `gemini_api_key` (Google AI Studio, prepaid, auto-reload off),
    `perplexity_api_key` (Perplexity API, prepaid, auto-reload off),
@@ -249,13 +282,31 @@ again. The first round reads the whole change; every later round is fix-only: th
 fixes and the earlier findings, and mark each finding serious (could lose or corrupt something of
 yours, act without your go, expose a secret, widen reach, or fail silently) or follow-up (a window
 that needs a crash or rare timing and fails safe, hardening, edge cases, wording, polish). A fourth
-round is refused, with the count and the rule. If the third still leaves something serious, the
+round is refused, with the count and the rule.
+
+**Since 0.19.1** (your review rule as you changed it on Nov 26, 2026): if the third round still leaves
+something serious, the change is held and Cain tells you in one line, with no card. The review runner
+no longer sends the ship-or-hold card, the link refuses it and Cain's grant card, and `keeper.sh
+review-grant` answers that grants are retired. A tap on an old grant or ship-or-hold card still up
+writes nothing: its buttons come off with one line saying it's retired. A Ship card for a held change
+is refused. The rest of this section, and "More rounds, granted by your tap" below, describe how those
+cards worked before 0.19.1; the code behind them goes in a later release.
+
+Before 0.19.1: if the third still leaves something serious, the
 runner itself sends you one card: what the piece is, the serious finding in one line, and "Hold it"
 or "Ship it with that risk", holding recommended. Cain can't send that card or ask for another
 round: the link refuses both. Its Ship card waits for your tap; after "Hold it" there is none, and
-after "Ship it with that risk" it goes only while the probe's rollback of a bad install is armed for
-that App (read from `/data/probe/rollback-armed.json`; the probe in 0.15.0 writes no such record, so
-until a release arms it, that card is refused and says what isn't armed). The cap is the option
+after "Ship it with that risk" it goes only while the rollback of a bad install is armed for that App.
+Since 0.19.0 the link reads that from the Keeper App (`GET /armed` with Cain's `keeper_token`, every
+minute): a refused token, any error, an answer for another App, a timestamp older than 2 minutes, or a
+binding that doesn't match (the verdict protocol, the backup scope, the Keeper's version, and for Cain
+the hash of the verdict probe installed in this App) all read as not armed, and the card says which.
+Until the Keeper has run both drills for the App, its Healthchecks checks are set (Keeper 0.1.3: a
+dead-man check too, and an alert check of its own for each watched App), its phone test drill is
+confirmed, and (worked out at every read) its heartbeat, its dead-man ping and a non-paging log ping to
+each of its alert checks reached Healthchecks within the last 10 minutes with no alert of it stuck for
+over 2 minutes, that card is refused and says what isn't armed (the Keeper's own documentation has the
+drills and the conditions). The cap is the option
 `review_round_cap` (default 3); the rounds are kept in `/data/review-rounds.json`, your taps on the
 card in the link's `/data/link/review-decisions.json`.
 
@@ -274,8 +325,8 @@ Since the second round of fixes in 0.16.0:
   until a release arms it, so holding is the working choice. A tap on "Ship it with that risk" then
   records the change as held, on the guard's log below, and Cain is told.
 - At each start the review runner and the link check the owner and mode of these files (the rounds
-  file, `/data/review-settings.json`, `/data/review-guard.log`, the decisions file, and the rollback
-  record when there). One that's wrong turns the cap and the guard off (no review round, no `other`
+  file, `/data/review-settings.json`, `/data/review-guard.log`, the decisions file; the rollback record
+  is no longer a file since 0.19.0). One that's wrong turns the cap and the guard off (no review round, no `other`
   Build, and Ship decisions paused for every pull request: no Ship card for any change) and raises
   one alarm naming it. Since the third round of fixes the check runs again every minute, so they come
   back on by themselves, and the alarm clears, once the file is right; no restart needed.
@@ -381,15 +432,54 @@ only in the tests' own mode (`CAIN_TEST_MODE`), which the App never sets, and th
 every run while that variable is set. `/opt/cain/review.sh guard` prints its reading in two lines, and the morning
 check-in hands Cain the same two lines for his daily usage row.
 
-What it reads for the plan: Cain's Claude Code transcripts under `/data/cain/.claude/projects` (each
-turn's token counts, the last 7 days). They record tokens used, not your plan's weekly allowance,
-and nothing else on the Pi records the allowance, so the plan reading is "unknown" today, and an
-unknown reading (or one older than a day) counts as below the floor. So for now every `other` job
-and review is held, and only `core`, `commitment` and `necessary-fix` work runs: that's on purpose,
-until there's a reliable reading. How to tell it's working: `review.sh guard`'s first line says
-"Plan: unknown" with the reason and the week's token count (a count that grows as Cain works shows it
-reads the transcripts; "no Claude Code transcripts found" means it can't), and its second line names
-each seat's share left and whether other work is held. `review.sh spend` shows the runner's own caps
+What holds ordinary work, and what limits it (since 0.20.0). Two things decide an `other` Build run or
+review, and both must agree before it starts:
+
+- **The cap, the protection.** Root keeps its own count of `other` starts, Builds and reviews together, in
+  `/data/link/other-starts.json` (in the link's own folder, root:root, which Cain's user can't list, read or
+  write). Once 4 have started in the last 24 hours, every further `other` run or review is refused, whatever
+  the plan reading says, until the oldest is a day old. The link counts a Build when it lets one through;
+  the review runner counts a review when it queues one. `core`, `commitment` and `necessary-fix` work never
+  touch it. A count file that can't be read or doesn't parse refuses all `other` work and says so; removing
+  it on the Pi starts the count afresh. Since the second round of fixes the count is kept under the kernel's
+  lock (`flock` on `/data/link/other-starts.json.lock`), held for the whole read, compare and write: only one
+  writer at a time, however long it takes, never taken over by age; a holder that dies lets it go by
+  itself. A lock that can't be taken within about a second holds the `other` start.
+- **What the cap bounds.** The cap bounds work labelled `other`, and nothing else. The label is Cain's to
+  set: `core`, `commitment` and `necessary-fix` work is not capped, so the cap can't stop work given one of
+  those labels. Since the second round of fixes every `core`, `commitment` and `necessary-fix` start (a Build
+  the link hears of, a review the runner queues) is recorded in the same root file, counted apart and never
+  capped, so you can see it: `review.sh guard`'s second line ends "Starts in the last 24 hours: N of 4
+  ordinary; M urgent". An urgent count that looks high for the day is the sign to ask Cain what those were.
+  A record that can't be kept never holds urgent work; the line then says unknown.
+- **The plan reading, advisory.** For a Pro or Max plan, Claude Code hands its status line the week's share
+  used (`rate_limits.seven_day`: a percentage, and when the week resets). Cain's status line
+  (`/opt/cain/statusline.ts`, set in his managed settings) keeps it in `/data/cain/plan-usage.json` on every
+  refresh of his session, and shows "Cain, week N% used" at the foot of his screen. The guard reads the
+  share left against the reserve floor. That file is in Cain's own home and his status line runs as his
+  user, so his own session could write any figure there: Claude Code's permission rules are not the
+  boundary here (his managed settings deny his edit tool on the file, but that doesn't stop a shell
+  command). So the reading can only hold work, never release more than the cap: `other` passes only when
+  the reading says more than the floor is left and the cap has room. It counts as below the floor (holds)
+  when the file is missing, isn't a regular file owned by Cain's user (a symlink, a pipe or a device), is
+  over 4 KB, doesn't parse, is out of range, has a reset that isn't after its own time or is more than a
+  week and an hour after it, is past its reset (until a fresh reading of the new week arrives), or is more
+  than 2 hours old (by the file's modification time or its own time, the older), or has either of those
+  times more than 5 minutes in the future. The guard, the link and
+  the review runner all read it through the one reader (`plan-usage.ts`); the link and the runner, as
+  root, open it without following a symlink and without blocking, judge the opened file itself (a regular
+  file, Cain's, at most 4 KB) and read at most 4 KB and one byte. His session refreshes it at least
+  hourly, since the App's liveness probe is a turn. The transcripts under `/data/cain/.claude/projects`
+  still give the week's token count, for information.
+
+Because the reading can now let ordinary work through, the Build hook no longer decides an `other`
+run alone: it asks the link every time, and the run starts only on the link's own pass (a link that
+can't be asked holds it, failing closed). A cap refusal is a hold like any other, on the guard's log
+with the floor "cap". How to tell it's working: `review.sh guard`'s first line says "Plan: N% of the
+week's allowance left" with when it was read; "Plan: unknown" with "hasn't written the week's usage yet"
+means the status line hasn't run (an API key session gets no weekly figure). Its second line names
+each seat's share left and whether other work is held, then the starts in the last 24 hours, ordinary
+and urgent (asked of the link, since Cain can't read root's file). `review.sh spend` shows the runner's own caps
 and each open change's round count.
 
 The sign-in, token and allowlist live in this add-on's private storage (`/data`),
@@ -516,6 +606,110 @@ or a pause that lasts, restore two backups from just before the update, Cain's f
 calendar App's (Settings, System, Backups). Either order is safe: neither App drops a card
 while the other is on its old version, it waits. After a restore, the calendar App may send
 again a card it sent after its backup was taken; the newest card is the one to answer.
+
+## What 0.19.0 does: working with the Keeper
+
+The Keeper App (in this repository, `keeper/`) checks every install of Cain for 15 minutes and rolls a
+bad one back from the backup taken just before it. Cain's part:
+
+- Right after each start of his session, the App asks the Keeper whether an install of this version is
+  being watched. If one is, it asks his session the liveness line once and gives the Keeper its
+  verdict: PASS, or FAIL when he didn't answer within 10 minutes.
+- If the Keeper's last line about Cain is a rollback or a give-up, his bot says that line to you once.
+- Two checks on port 8098, both for Home Assistant's internal network only (404 to any other address
+  and on any other path):
+  - `/health`, the Watchdog's URL, is liveness: 200 while the App runs, 503 only while a self-restart
+    is due. It doesn't depend on Discord, so a Discord outage doesn't make the Watchdog restart him.
+  - `/ready` (its `health` option names the path) is readiness: 200 only while the link's Discord
+    connection is up and Discord acknowledged it within 5 minutes, 503 otherwise. Since Keeper 0.1.3 the
+    Keeper decides an install and a rollback on `/health` alone and only reports `/ready`, as "chat
+    connected" or "chat not connected (degraded)": a Discord outage never rolls Cain back.
+- One Ship run per Ship tap, and its registration with the Keeper (with Keeper 0.1.3). When Cain starts a
+  Ship run, his RemoteTrigger hook checks the token as before, then asks the link (`POST /ship-pass`,
+  Cain's key). The link refuses a token it has already let through (a second Ship run on one tap), keeps
+  the spent ids (hashes, never the token) in root's `/data/trust/ship-passes.json`, and registers each
+  install the tap makes with the Keeper over the Keeper's own service (`POST /attempt` with Cain's
+  `keeper_token`): the token itself, the pull request, the head, the App's version before and after (each
+  `config.yaml` at the pull request's base and head) and the verdict probe's hash at the head. The Keeper
+  checks the token's signature with the link's public Ship key (its `ship_public_key` option: the line
+  `Ship key (public): ...` in this App's log; since Keeper 0.1.4 pinned on first use, a changed one needs
+  confirming at the device), spends it once per App and takes the App-only backup itself. A link that
+  doesn't answer refuses the Ship run. Nothing writes the Keeper's options. The link registers only the
+  Apps the Keeper watches by default (Cain).
+- With Keeper 0.1.4, the Ship run waits for the Keeper's acceptance. The Keeper answers a registration
+  only once its backup is complete and verified, with the backup's slug, and the link answers the hook
+  "ok" only once every watched App the run installs is accepted (a run that installs no watched App
+  passes at once). Meanwhile the link answers "pending" and the hook refuses the run with "This Ship run
+  hasn't started yet: ... start the same Ship run again in a minute"; Cain does so, up to 6 times. A
+  Keeper refusal, no answer within 5 minutes, anything the link can't read, or no acceptance within 6
+  minutes refuses the pass for good: nothing is installed, and a new Ship card makes a new token. So while
+  the Keeper isn't installed or set up (its `ship_public_key`, its `tokens` and this App's `keeper_token`),
+  no Ship run that installs Cain starts. The Ship run itself still reads the Keeper's `accepting <id> ...`
+  line before it installs and stops without it (RELEASING.md, Ship).
+- With Keeper 0.1.5:
+  - Register, then poll: the Keeper answers a registration at once and makes the backup in the
+    background; the link checks back (`GET /attempt/<id>`) every 5 seconds, up to 5 minutes per watched
+    App, and the whole pass waits 5 minutes per watched App plus 1. When it gives up it cancels each
+    registration it made at the Keeper, so no acceptance is left lying around.
+  - The claim: once every watched App is accepted, at the hook's next ask, the link claims each
+    acceptance at the Keeper (single use, valid 30 minutes) and only then answers "ok", with each claim's
+    id and deadline, and writes `Ship pass ok: <attempt id> claim <claim id> until <time>` to this App's
+    log. The Ship run needs that line and the Keeper's `claimed ...` line for the same attempt before it
+    installs, and aborts once the claim's deadline has passed. A refused or unanswered claim refuses the
+    pass for good.
+  - The key's fingerprint: `cain/SHIP_KEY_FINGERPRINT` in the repository holds the fingerprint of the
+    link's Ship key (this App's log prints it, `Ship key fingerprint: ...`). The link refuses the pass
+    unless the Keeper's pinned key has that fingerprint at the pull request's head, it is the link's own
+    key's, the owner has confirmed the pin at the Keeper (`key-confirm`), and the Keeper's state is no
+    newer than the one the link recorded at the last confirmed enrollment it saw (root's
+    `/data/trust/keeper-enrollment.json`). Until a Build commits the fingerprint, every Ship run that
+    installs Cain is refused.
+- With Keeper 0.1.6:
+  - The claim's deadline in code: the link refuses (and cancels) a claim the Keeper answers with under 20
+    minutes left, and the RemoteTrigger hook checks every claim's deadline again just before it lets the
+    Ship run start. Under 20 minutes left, or a deadline it can't read, refuses the run and asks the link to
+    cancel the pass and its claims (`POST /ship-pass {token, cancel}`); a new Ship card for the same pull
+    request and head starts again. The Ship run's own check of the two log lines stays, as belt and braces.
+  - The enrollment record: the link records the owner's confirm of the Keeper's key from its
+    minute-by-minute `/armed` read as well as from a Ship pass, and a pass needs the Keeper's state creation
+    and confirm times to equal the recorded ones (an older or newer state is refused until the owner
+    confirms again at the Keeper).
+- With Keeper 0.1.7:
+  - The enrollment id and counter: every Keeper answer carries the owner's confirm's own enrollment id and a
+    counter that only goes up. The link records both and refuses a lower counter (an older Keeper state, from
+    a restore) and an earlier enrollment id it has seen replaced (a replayed confirm). Each answer is judged
+    against the record as it stood before the request was sent. The way back after a restore of the Keeper or a
+    clock correction is the owner's `key-confirm` at the Keeper with a fresh code (Keeper 0.1.8: from `key-code`):
+    a new enrollment id, which the link records.
+  - The claim's request id: the link's claim carries one, and a claim that got no answer is asked once more with
+    it; the Keeper answers that retry with the claim it recorded, never a second claim. A cancel the Keeper
+    already recorded is answered the same way, and the Keeper's own expiry of an unused claim deletes its
+    backup, so a lost cancel leaves nothing behind.
+  - The Keeper is unarmed and refuses registrations while one of its drills runs, so a Ship pass during a drill
+    is refused (the drill is then void, and is run again).
+  - Two limits of the design are recorded in the Keeper's DOCS ("Accepted limits") and accepted by the owner at
+    the Keeper; the rollback reads as armed only once they are.
+- With Keeper 0.1.8:
+  - Enrollment after a restore: a brand-new enrollment id (one the link has never seen, the owner's `key-confirm`)
+    is recorded at the counter it carries, however far below the old record, and counters only go up within that id
+    after. A reply for an enrollment the link has replaced meanwhile (a concurrent `/armed` read recorded a newer
+    one) is discarded, even when the record before its request allowed it. The fresh code for `key-confirm` comes
+    from the Keeper's `key-code` (or its start, while it isn't enrolled or after a refusal).
+  - A pass refused on the enrollment cancels its registrations saying so: "enrollment counter behind the link" for
+    an older Keeper state, "enrollment refused by the link" otherwise. The Keeper logs `enrollment counter behind
+    the link: re-enroll with key-confirm` and prints a code.
+  - One Ship run per attempt: a second run on a token that already passed is refused naming the claims' latest
+    expiry while one is live, since a claim at the Keeper can stay live for up to 30 minutes after a refused or
+    failed run (the Keeper's first accepted limit, text version 2). The Keeper logs each claim's start and end.
+  - The Keeper's cancel is refused while Home Assistant shows an install, update, rebuild or restore of Cain, a job
+    on Cain it doesn't recognize, or a jobs list it can't read; the claim then runs out by itself, and its backup is
+    kept until one more poll after the deadline shows no version change.
+- The two options: `keeper_url` (filled in) and `keeper_token`, the same token as the Keeper's
+  `tokens` entry for Cain. Empty: no verdicts, and the rollback never reads as armed.
+
+### Since 0.19.4: Cain's own installs don't go through the keeper
+
+Cain's backup is cold, so the keeper's backup of him stopped and started him in the middle of his own install, and the restarted link called the install off (Nov 27). Since 0.19.4 the link no longer asks the keeper about Cain (`KEEPER_WATCHES` is WATCHED minus Cain): a Ship tap for Cain lands, and the Ship job installs him through Home Assistant's update with a backup taken first, like every other App. The keeper no longer rolls back a bad Cain update by itself; the backup Home Assistant takes before the install can be restored by hand (Settings, System, Backups, the backup named for that update). Other Apps the keeper watches keep its registration and rollback; only Cain is left out. The one-time install of 0.19.4 itself is in RELEASING.md ("The one-time install of Cain 0.19.4"): his Ship tap lands it, the running 0.19.3 link's keeper pass fails as expected, and the laptop runs the Ship job once on that tap, installing with a backup.
 
 ## What 0.15.0 does: Cain stays on Discord
 

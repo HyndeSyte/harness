@@ -484,8 +484,7 @@ def test_cains_rules_keeper_and_docs_name_this_rounds_behaviour():
 
 
 def harness_changelog_section(version):
-    """The Harness CHANGELOG section headed "## <version>", through the line before the next heading: the
-    section that introduced this round's behaviour (newer Harness sections need not repeat it)."""
+    """The Harness CHANGELOG section headed "## <version>", through the line before the next heading."""
     text = (ROOT / "harness" / "CHANGELOG.md").read_text()
     head = f"\n## {version}\n"
     assert head in text, f"Harness's CHANGELOG has no {version} section"

@@ -18,7 +18,8 @@ import { configFromEnv } from "./config.ts";
 import { atCap, existsReview, loadReview, type Ledger, type Health } from "./runner.ts";
 import { DEFAULT_ROUND_CAP, admit, countedRounds, decisionOf, groupOf, readRounds } from "./rounds.ts";
 import { capWords, grantsFor, grantWords, readGrants } from "./grants.ts";
-import { guard, guardLines, labelOf, postHold, readSettings, readings } from "../guard.ts";
+import { fetchCounts, guard, guardLines, labelOf, postHold, readSettings, readings } from "../guard.ts";
+import { OTHER_PER_DAY } from "../other-cap.ts";
 
 const cfg = configFromEnv();
 const usefulFile = process.env.REVIEW_USEFUL ?? join(dirname(cfg.spendFile), "review-useful.jsonl");
@@ -174,7 +175,7 @@ switch (cmd) {
       const eff = capN + g.reduce((n, x) => n + x.rounds, 0);
       const gw = grantWords(g, cfg.tz);
       const atCapNow = done.length >= eff;
-      const dec = d && d.round >= done.length ? `, decision card ${d.state === "posted" ? "with him" : "owed"}` : atCapNow ? ", at the cap" : "";
+      const dec = d && d.round >= done.length ? ", held at the cap" : atCapNow ? ", at the cap" : "";
       open.push(`  ${group.join(" + ")}: ${done.length} of ${eff} round${eff === 1 ? "" : "s"}${gw ? ` (${gw})` : ""}${dec}`);
     }
     out(`Review rounds (cap ${capN}, the runner's${st ? "" : " default: its settings aren't written yet"}${gr ? "" : "; the grants file can't be read, so no grants count"}):`);
@@ -182,7 +183,9 @@ switch (cmd) {
     break;
   }
   case "guard": {
-    const [a, b] = guardLines(readings({ settingsFile: cfg.settingsFile!, spendFile: cfg.spendFile, tz: cfg.tz, now: new Date() }), new Date());
+    // Round 2 of 0.20.0: root's start counts (Cain can't read its file), asked of the link.
+    const counts = await fetchCounts();
+    const [a, b] = guardLines(readings({ settingsFile: cfg.settingsFile!, spendFile: cfg.spendFile, tz: cfg.tz, now: new Date() }), new Date(), counts, OTHER_PER_DAY);
     out(a); out(b);
     break;
   }

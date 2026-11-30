@@ -9,6 +9,20 @@
 //   - a Ship run carries the Ship token from his Ship tap (../ship-token.ts): signed by
 //     the link's Ship key, not expired, and for the pull request and full head sha the
 //     job names;
+//   - (0.19.0, with Keeper 0.1.3 and 0.1.4) one Ship run per token, and only once the keeper accepted its
+//     installs: once the checks pass, the hook asks the link (POST /ship-pass, Cain's key), which registers
+//     every watched App the run installs with the keeper App and answers "pending" until the keeper has
+//     made and verified each one's backup, then "ok" once (the token spent; a second run on it is
+//     refused). The hook asks again for a few seconds while it is pending, then refuses the run with a
+//     line telling Cain to start the same run again in a minute (../link/ship-pass.ts). A link that
+//     doesn't answer, or a refused pass, refuses the run. (Keeper 0.1.5) The link's "ok" comes only after
+//     it claimed each acceptance at the keeper (single use, valid 30 minutes) and checked the keeper's
+//     pinned key against cain/SHIP_KEY_FINGERPRINT at the head and its state against the recorded
+//     enrollment; it carries each claim id and deadline, and the link logs "Ship pass ok: <attempt> claim
+//     <claim> until <time>", the line the Ship run reads. A pass the link gives up on is cancelled at the
+//     keeper. (Keeper 0.1.6) Just before it lets the run start, the hook checks each claim's deadline in
+//     code: a claim with under 20 minutes left (or none it can read) refuses the run, and the hook asks the
+//     link to cancel the pass and its claims (POST /ship-pass {token, cancel});
 //   - while everything is stopped (Dane's Stop, ../stop.ts), no run starts at all;
 //   - (Cain 0.16.0) a run carries one label, core, commitment, necessary-fix or other: in its body's
 //     "label" field or on a "Label: <label>" line of its text (both, and they must agree); none is
@@ -17,6 +31,8 @@
 //     what his tap landed, so it carries its label and isn't held. Round 2: the guard's log is root's
 //     (0640), so the hold goes to the link (POST /guard-hold, Cain's key), which decides again and
 //     appends it; if the link can't be reached the run is still refused, saying the hold wasn't logged.
+//     Cain 0.20.0 round 2: a core, commitment or necessary-fix Build that starts is sent to the same route
+//     too, for the link to record beside the cap (never capped); its answer never holds the run.
 //     Paths are constants (../capfiles.ts), and the hook refuses every run while the test-mode
 //     variable (CAIN_TEST_MODE) is set: the production run script never sets it.
 // A refusal goes back to Cain as the reason; anything else is left to the usual
@@ -26,7 +42,7 @@ import { readFileSync } from "node:fs";
 import { parseHolds } from "../link/core.ts";
 import { findToken, publicKey, pullOf, readToken, signedAt } from "../ship-token.ts";
 import { readStop, type StopState, stoppedWhy } from "../stop.ts";
-import { decide as guardDecide, labelOf, paths, postHold, readings, type Label, type Verdict } from "../guard.ts";
+import { CAIN_KEY_FILE, decide as guardDecide, labelOf, LINK_DECIDES_BUILDS, LINK_URL, paths, postHold, readings, type Label, type Verdict } from "../guard.ts";
 import { TEST_MODE_VAR, testMode } from "../capfiles.ts";
 
 export const BUILD = "trig_015FTxexzFDZyjYjzw39bPv8";
@@ -40,7 +56,9 @@ const PR_LINK = /github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+/i;
 
 // What a Ship run is checked against: the link's public Ship key (null: none), the Stop
 // state, and the time now.
-export interface Env { pub?: string | null; stop?: StopState; now?: number; guard?: (label: Label, what: string) => Verdict }
+// urgent (round 2 of 0.20.0): told of a core, commitment or necessary-fix Build that passes every check.
+export interface Env { pub?: string | null; stop?: StopState; now?: number; guard?: (label: Label, what: string) => Verdict;
+  urgent?: (label: Label, what: string) => void }
 
 // A run's label: its body's "label", or a "Label: <label>" line of its text; both must agree; none is "other".
 export function runLabel(body: any, text: string): { label: Label } | { why: string } {
@@ -124,6 +142,7 @@ export function decide(call: any, holdsText: string | null, env: Env = {}): stri
         : g.logged === false
         ? "The hold could not be logged (the link didn't take it), so it isn't on the guard's log: try again in a minute, and log a Build item if it repeats."
         : "It's on the guard's log: list it on the open list as held."}`;
+    if (lab.label !== "other") env.urgent?.(lab.label, title);
     return "";
   }
   // Ship: his signed tap, for the pull request and head this job names.
@@ -164,17 +183,96 @@ function read(path: string): string | null {
 // passes: decide() is synchronous, so the first finds whether the guard refuses, the link is asked, and
 // the second gives the reason with whether it was logged.
 export async function decideWithGuard(call: any, holdsText: string | null, env: Env,
-    reading: (label: Label, what: string) => Verdict, post: (label: Label, what: string) => Promise<{ logged: boolean; passes?: boolean }>): Promise<string> {
+    reading: (label: Label, what: string) => Verdict, post: (label: Label, what: string) => Promise<{ logged: boolean; passes?: boolean; why?: string }>): Promise<string> {
   let held: { label: Label; what: string; v: Extract<Verdict, { ok: false }> } | null = null;
-  const first = decide(call, holdsText, { ...env, guard: (label, what) => {
-    const v = reading(label, what);
+  let urgent: { label: Label; what: string } | null = null;
+  const first = decide(call, holdsText, { ...env, urgent: (label, what) => { urgent = { label, what }; }, guard: (label, what) => {
+    // Cain 0.20.0 (guard.ts LINK_DECIDES_BUILDS): an "other" run always goes to the link, which decides it
+    // from its own reading; the hook's reading only words a refusal when the link can't be asked.
+    const v: Verdict = LINK_DECIDES_BUILDS && label === "other" ? { ok: false, floor: "link", why: "the link decides ordinary work" } : reading(label, what);
     if (!v.ok) held = { label, what, v };
     return v;
   } });
-  if (!held) return first;
+  if (!held) {
+    // Round 2: an urgent Build that starts is recorded by the link beside the cap (never capped), so
+    // relabelling shows in review.sh guard's line. Its answer never changes the decision.
+    const u = urgent as { label: Label; what: string } | null;
+    if (first === "" && u) { try { await post(u.label, u.what); } catch { /* the run starts either way */ } }
+    return first;
+  }
   const h = held as { label: Label; what: string; v: Extract<Verdict, { ok: false }> };
   const sent = await post(h.label, h.what);
+  if (LINK_DECIDES_BUILDS && h.label === "other") {
+    if (sent.passes) return decide(call, holdsText, { ...env, guard: () => ({ ok: true }) });
+    const own = reading(h.label, h.what);
+    const why = sent.logged && sent.why ? sent.why : !own.ok ? own.why : "the link couldn't be asked, and ordinary work runs only on its say";
+    return decide(call, holdsText, { ...env, guard: () => ({ ok: false, floor: own.ok ? "link" : own.floor, why, logged: sent.logged }) });
+  }
   return decide(call, holdsText, { ...env, guard: () => ({ ...h.v, logged: sent.logged, ...(sent.passes ? { linkPasses: true } : {}) }) });
+}
+
+// (0.19.0) The link's answer for a Ship run's token: "ok" lets it through once, anything else refuses.
+// (Keeper 0.1.4) "pending" (the keeper is still making the backup) is asked again every second or so
+// within budgetMs (the hook's whole limit is 15 seconds), then refuses with the link's line, which tells
+// Cain to start the same run again in a minute.
+export type Pass = { ok: true; claims?: { attempt: string; claim: string; until: string }[] } | { ok: false; why: string; pending?: true };
+export const PASS_BUDGET_MS = 10_000;
+export const CLAIM_START_MIN_MS = 20 * 60_000;   // (Keeper 0.1.6) the same as link/ship-pass.ts
+// (Keeper 0.1.6) Why the claims' deadlines refuse the run now ("" when they don't): any claim with under 20
+// minutes left, or a deadline that can't be read.
+export function claimDeadlineWhy(claims: { attempt: string; claim: string; until: string }[] | undefined, now: number): string {
+  for (const k of claims ?? []) {
+    const t = Date.parse(String(k?.until ?? ""));
+    if (!Number.isFinite(t)) return `the keeper's claim of ${String(k?.attempt ?? "an install").slice(0, 80)} has no deadline the hook can read`;
+    if (t - now < CLAIM_START_MIN_MS) return `the keeper's claim of ${String(k.attempt).slice(0, 80)} has ${Math.max(0, Math.floor((t - now) / 60_000))} minutes left, under the 20 a Ship run needs to start`;
+  }
+  return "";
+}
+// (Keeper 0.1.6) The hook's refusal of a passed run, sent to the link so it cancels the pass and its claims.
+export async function postShipPassCancel(token: string, why: string, o: { url?: string; key?: string; keyFile?: string; fetch?: typeof fetch } = {}): Promise<void> {
+  let key = o.key ?? "";
+  if (!key) { try { key = readFileSync(o.keyFile ?? CAIN_KEY_FILE, "utf8").trim(); } catch { return; } }
+  try {
+    await (o.fetch ?? fetch)(`${o.url ?? LINK_URL}/ship-pass`, { method: "POST", body: JSON.stringify({ token, cancel: why }),
+      headers: { "content-type": "application/json", "x-harness-key": key }, signal: AbortSignal.timeout(3_000) });
+  } catch { /* the claims then run out unused: the keeper ends them by themselves */ }
+}
+export async function postShipPass(token: string, o: { url?: string; key?: string; keyFile?: string; ms?: number; fetch?: typeof fetch; budgetMs?: number; pauseMs?: number } = {}): Promise<Pass> {
+  let key = o.key ?? "";
+  if (!key) { try { key = readFileSync(o.keyFile ?? CAIN_KEY_FILE, "utf8").trim(); } catch { return { ok: false, why: "this start has no key for the link" }; } }
+  const until = Date.now() + (o.budgetMs ?? PASS_BUDGET_MS);
+  for (;;) {
+    let j: any;
+    try {
+      const r = await (o.fetch ?? fetch)(`${o.url ?? LINK_URL}/ship-pass`, { method: "POST", body: JSON.stringify({ token }),
+        headers: { "content-type": "application/json", "x-harness-key": key }, signal: AbortSignal.timeout(Math.max(500, Math.min(o.ms ?? 8_000, until - Date.now()))) });
+      j = await r.json().catch(() => ({}));
+      if (r.ok && j?.status === "ok") return Array.isArray(j.claims) ? { ok: true, claims: j.claims } : { ok: true };
+      if (!(r.ok && j?.status === "pending")) return { ok: false, why: String(j?.said ?? `the link answered ${j?.status ?? r.status}`).slice(0, 300) };
+    } catch (e) { return { ok: false, why: `the link didn't answer (${String(e).slice(0, 60)})` }; }
+    const pause = o.pauseMs ?? 1_500;
+    if (Date.now() + pause >= until) return { ok: false, pending: true, why: String(j?.said ?? "the keeper hasn't accepted the install yet").slice(0, 300) };
+    await Bun.sleep(pause);
+  }
+}
+
+// The whole decision: the checks (decide, with the usage guard), then for a Ship run that passed them the
+// link's one-run-per-token pass, last, so only a run that would otherwise start spends its token.
+export async function decideAll(call: any, holdsText: string | null, env: Env,
+    reading: (label: Label, what: string) => Verdict, post: (label: Label, what: string) => Promise<{ logged: boolean; passes?: boolean }>,
+    pass: (token: string) => Promise<Pass>, cancel: (token: string, why: string) => Promise<void> = async () => {}, now: () => number = Date.now): Promise<string> {
+  const first = await decideWithGuard(call, holdsText, env, reading, post);
+  if (first) return first;
+  const t = call?.tool_input;
+  if (call?.tool_name !== undefined && call.tool_name !== "RemoteTrigger") return "";
+  if (!t || String(t.action ?? "") !== "run" || String(t.trigger_id ?? "") !== SHIP) return "";
+  const token = findToken(typeof t.body?.text === "string" ? t.body.text : "");
+  if (!token) return "A Ship job carries the Ship token from his relayed Ship tap.";
+  const p = await pass(token);
+  // (Keeper 0.1.6) the claims' deadlines, checked in code immediately before the run is let through
+  const late = p.ok ? claimDeadlineWhy(p.claims, now()) : "";
+  if (late) { await cancel(token, late); return `The link didn't let this Ship run start: ${late}. Nothing was installed; the claims are cancelled, so start again with a new Ship card for the same pull request and head.`; }
+  return p.ok ? "" : p.pending ? `This Ship run hasn't started yet: ${p.why}.` : `The link didn't let this Ship run start: ${p.why}.`;
 }
 
 if (import.meta.main) {
@@ -185,7 +283,8 @@ if (import.meta.main) {
     const now = Date.now();
     const reading = (label: Label, what: string): Verdict => label !== "other" ? { ok: true }
       : guardDecide(label, readings({ settingsFile: p.settings, spendFile: p.spend, tz: p.tz, now: new Date(now) }), new Date(now));
-    try { reason = await decideWithGuard(JSON.parse(await Bun.stdin.text()), read(HOLDS), { pub: read(SHIP_PUB), stop: readStop(), now }, reading, (l, w) => postHold(l, w)); }
+    try { reason = await decideAll(JSON.parse(await Bun.stdin.text()), read(HOLDS), { pub: read(SHIP_PUB), stop: readStop(), now }, reading, (l, w) => postHold(l, w, { kind: "build" }),
+      (tok) => postShipPass(tok), (tok, why) => postShipPassCancel(tok, why)); }
     catch { reason = "couldn't read the RemoteTrigger call, so it's refused"; }
   }
   if (reason) process.stdout.write(JSON.stringify({ hookSpecificOutput: {

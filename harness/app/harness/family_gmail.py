@@ -25,7 +25,8 @@ School days work the same way, from the `family_school` option, which names the 
 events that mean a school day. Each gets two blocks, drop-off and pickup, unless a real event
 on his own calendar is in the way, in which case the other parent has that run: one during the
 trip to school, or, with the school's address entered, one he can't drive to or from in time
-(drive.py). If the event goes, the block comes back.
+(drive.py). If the event goes, the block comes back. Only this week's and next week's school days get
+runs (SCHOOL_WEEKS, Dane's rule); blocks already written further out are left as they are.
 
 The two can't chase each other: a title here must carry a word family_copy.py skips, so
 a block never copies to Family, and a copy on Family (hx- uid) never gets a block.
@@ -36,11 +37,11 @@ share that doesn't work costs nothing and says so.
 With the `meaning_live` option on (meaning_live.py), the wants come from what each Family event
 was judged to mean instead of the title rules and the two options; everything below that
 decides how and whether to write stays as it is. Off, nothing here changes. In live mode, blocks from
-what Family events mean, and their drives, go on Gmail only up to the end of next week (horizon: the
+what Family events mean, and their drives, go on Gmail only up to the end of next week (school_horizon: the
 Sunday that ends next week, in his time zone); one already on Gmail further out is left exactly as it
 is, never moved, removed or written again, until its day comes inside (FamilyGmail._far). The school
-runs and the drives for his own appointments are not limited by it. No block from what Family events
-mean gets a receipt card (Harness 0.24.5): he takes one he doesn't want off Gmail by hand, and it stays off.
+runs keep their own rule (_school_runs), and his own appointments' drives aren't limited by it. No block from what Family events
+mean gets a receipt card (Harness 0.24.6): he takes one he doesn't want off Gmail by hand, and it stays off.
 
 In live mode, an event he goes to himself, at a place that resolves (a street address in its
 location, his place book, or the map by name near home: places.py), also gets its drive: a block
@@ -103,6 +104,11 @@ DROP_BEFORE, DROP_AFTER = timedelta(minutes=30), timedelta(minutes=15)
 PICK_BEFORE, PICK_AFTER = timedelta(minutes=15), timedelta(minutes=30)
 TO_SCHOOL = timedelta(minutes=15)   # a run starts when he leaves, so he's there this much later
 NEAR_RUN = timedelta(hours=3)       # an event further from a run than this can't get in its way
+# Dane's rule (Nov 28): he decides the school runs week by week, so both runs go on every school day
+# of this week and next (Monday to Sunday, his time zone), assuming he does both, and nothing further
+# out. Cain asks him once a week about just those days. Blocks already further out are left exactly as
+# they are (FamilyGmail._school_runs). The one horizon for the title rules and the live judgments.
+SCHOOL_WEEKS = 2
 NOTE_AHEAD = timedelta(days=14)     # how far ahead a missing address is worth a word
 ASK_AHEAD = timedelta(days=14)      # how far ahead an event with no rule is worth asking about
 MAX_ASKED = 5
@@ -391,6 +397,15 @@ def school_plan(items: list[caldav.Item], titles: tuple[str, ...], said: tuple =
     return out
 
 
+def school_horizon(now: datetime, tz: str) -> datetime:
+    """The end of next week: midnight starting the Monday after it, in his time zone (SCHOOL_WEEKS).
+    A school run starting before it is written; one starting at or after it isn't."""
+    zone = ZoneInfo(tz)
+    today = now.astimezone(zone).date()
+    monday = today - timedelta(days=today.weekday()) + timedelta(weeks=SCHOOL_WEEKS)
+    return datetime(monday.year, monday.month, monday.day, tzinfo=zone)
+
+
 def _is_real(occ: ical.Occurrence) -> bool:
     """Not a block from here, and not a "Busy" hold, which may only be drive time. A timed
     appointment from his mail, written busy, is a real one of his (mail_dates.py)."""
@@ -524,16 +539,6 @@ def _was_sent(intent: str, block: google_cal.Block) -> bool:
         and _same(block.end, datetime.fromisoformat(end)) and block.location == (place[0] if place else "")
 
 
-def horizon(now: datetime, tz: str) -> datetime:
-    """The end of next week: midnight starting the Monday after next week's Sunday, in his time zone
-    (on a Sunday, this week is the one ending that day). A block from what Family events mean is
-    written only when it starts before it (Harness 0.24.5, his rule)."""
-    zone = ZoneInfo(tz)
-    today = now.astimezone(zone).date()
-    after = today - timedelta(days=today.weekday()) + timedelta(weeks=2)
-    return datetime(after.year, after.month, after.day, tzinfo=zone)
-
-
 def leg_key(key: str, leg: str) -> str:
     """A drive's own key, fixed by its event's, and never the same as it."""
     return hashlib.sha256(f"{key}|{leg}".encode()).hexdigest()[:32]
@@ -596,6 +601,14 @@ class FamilyGmail:
         n = self.ledger.db.execute("SELECT COUNT(*) FROM family_gmail WHERE state='live'"
                                    ).fetchone()[0]
         return f"Blocks on Gmail from Family: on, {n} on Gmail now"
+
+    def school_far_line(self) -> str:
+        """One line for the status page: how many school-run blocks on Gmail are further out than this
+        week and next (SCHOOL_WEEKS). Nothing here takes them off; Cain does, on his tap."""
+        horizon = school_horizon(self.ledger.now(), self.tz)
+        n = sum(1 for r in self._live() if r["title"] in _RUN_TITLES and self._when(r["start"]) >= horizon)
+        return (f"School runs on Gmail further out than this week and next: {n}"
+                if n or self.school_fn() or self._live_on() else "")
 
     def digest_line(self) -> str:
         """Counts only. Silent when nothing changed and nothing is wrong."""
@@ -1074,9 +1087,9 @@ class FamilyGmail:
                 legs = self._drive_legs({**own, **mine}, now)
             legs = {**self._kept_own, **legs}      # a kept drive stays exactly as it is
             # Blocks from what Family events mean, and their drives, only up to the end of next week
-            # (horizon); one already on Gmail further out is left as it is (_far). Not the school runs,
+            # (school_horizon); one already on Gmail further out is left as it is (_far). Not the school runs,
             # and not his own appointments' drives.
-            end = horizon(now, self.tz)
+            end = school_horizon(now, self.tz)
             named = {k: w for k, w in named.items() if w.start < end}
             legs = {k: w for k, w in legs.items() if w.start < end or self._kind(k) == google_cal.OWN_DRIVE}
             wants = {k: w for k, w in {**named, **legs, **school}.items() if w.end > now}
@@ -1197,14 +1210,23 @@ class FamilyGmail:
         self.school_note = ""
         if runs is None:
             runs = school_plan(items, self.school_fn(), self.said_fn())
+        # Only this week and next (SCHOOL_WEEKS). A run block already on Gmail outside that is wanted
+        # exactly as it was written, so nothing here moves or removes it; it follows the usual way once
+        # its day comes inside the horizon.
+        horizon = school_horizon(self.ledger.now(), self.tz)
+        runs = {k: w for k, w in runs.items() if w.start < horizon}
+        held = {r["key"]: Want(r["key"], r["title"], self._when(r["start"]), self._when(r["end"]),
+                               place=r["place"] or "")
+                for r in self._live() if r["key"] not in runs and r["title"] in _RUN_TITLES
+                and self._when(r["start"]) >= horizon}
         if not runs:
-            return {}
+            return held
         ahead = self._his_ahead()
         live = {r["key"] for r in self._live()}
         if ahead is None or not ahead.occurrences:
             self.school_note = ("Blocks on Gmail from Family: couldn't read your Gmail calendar, so "
                                 "school runs didn't change.")
-            return {k: w for k, w in runs.items() if k in live}
+            return {**held, **{k: w for k, w in runs.items() if k in live}}
         self._no_address: set[datetime] = set()
         self._no_lookup = False
         self._use_drives = self.drives is not None and self.drives.on()
@@ -1214,8 +1236,8 @@ class FamilyGmail:
                 and not any(_ties_him_up(o, w, self.tz) or self._too_far(o, w) for o in ahead.occurrences)}
         self.school_note = self._drive_note()
         if ahead.unreadable:
-            return {**free, **{k: w for k, w in runs.items() if k in live}}
-        return free
+            return {**held, **free, **{k: w for k, w in runs.items() if k in live}}
+        return {**held, **free}
 
     def _not_busy(self, wants: dict[str, Want]) -> dict[str, Want]:
         """His own Family events, less those Gmail already has him busy for: he often puts them
@@ -2694,10 +2716,10 @@ class FamilyGmail:
     # -- what's already there ------------------------------------------------------------
     def _far(self, row, block, wants: dict, now: datetime) -> bool:
         """A block of ours from what Family events mean (or one of their drives), on Gmail past the end
-        of next week (horizon), that nothing wants: left exactly as it is, no wanted state and nothing
-        reconciled, until its day comes inside (Harness 0.24.5). Live mode only; never a school run, the
+        of next week (school_horizon), that nothing wants: left exactly as it is, no wanted state and nothing
+        reconciled, until its day comes inside (Harness 0.24.6). Live mode only; never a school run, the
         test event or a drive for his own appointment."""
-        if not self._live_on() or row["key"] in wants or self._when(row["start"]) < horizon(now, self.tz):
+        if not self._live_on() or row["key"] in wants or self._when(row["start"]) < school_horizon(now, self.tz):
             return False
         if row["title"] in _RUN_TITLES or row["title"] == TEST_TITLE:
             return False

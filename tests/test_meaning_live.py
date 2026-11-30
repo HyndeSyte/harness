@@ -1,4 +1,4 @@
-"""Phase 2 of what a Family event means: his answers and live blocks (no receipts since Harness 0.24.5).
+"""Phase 2 of what a Family event means: his answers and live blocks (no receipts since Harness 0.24.6).
 
 All names are invented. No network: Family, Google, Cain's link and the model are fakes.
 """
@@ -633,7 +633,7 @@ def test_live_off_writes_exactly_what_it_wrote_before(tmp_path):
     assert before[0] and before == after
 
 
-# -- 6. no receipts (Harness 0.24.5) ----------------------------------------------------------------------------
+# -- 6. no receipts (Harness 0.24.6) ----------------------------------------------------------------------------
 
 def confirmed(live, title="Turkey harvest", days=3):
     start = when(live, days=days)
@@ -656,7 +656,7 @@ def no_receipt_anywhere(rig):
 
 
 def test_a_new_block_gets_no_receipt_card_and_no_digest_line(live):
-    """Harness 0.24.5, his rule: no receipt row, no card, no Undo buttons, no line in the digest."""
+    """Harness 0.24.6, his rule: no receipt row, no card, no Undo buttons, no line in the digest."""
     confirmed(live)
     no_receipt_anywhere(live)
     for name in ("send_receipts", "digest_line", "applied", "written", "read_back", "moved"):

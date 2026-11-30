@@ -695,35 +695,24 @@ second view adds value; skip it for small, obvious things.
   work names `"supersedes": "<earlier key or pull request url>"`: its rounds carry over. The first
   round is full; every later one is fix-only (`"round_kind": "fixes"`, the default then): its body
   lists only the fixes, and the runner sends the seats the earlier findings to check them against,
-  each marked serious or follow-up. A fourth round is refused, under any id or pull request. If the
-  last round leaves something serious, the review service puts one decision in front of him itself
-  (ship it with that risk, or hold it), filed under the brief's `"item": "<PENDING id>"`: never ask
-  him that yourself, never offer another round (the link refuses both), and wait for his tap. A
-  Ship card for it waits on that tap; after "Hold it" there is none, and after "Ship it with that
-  risk" it goes only while the App's rollback is armed (the link says what isn't). A last round
-  that never finishes is lost: it still counts, and the same card comes, saying so. A card whose
-  item someone else holds waits until the hold clears.
-- The one exception is his: more fix rounds for a critical change, granted by his tap only, never
-  an exemption from the rule. When a change has used its rounds, its last round still left something
-  serious, and more fixing is the right way, ask him with
-  `/opt/cain/keeper.sh review-grant --item <its PENDING id> --change <pull request url or change key> --rounds <1 to 3> "<what it does, and why more rounds, one or two lines>"`.
-  The link builds the card (the rounds used and what the last left come from the runner's record)
-  with "Grant <n> more rounds" and "No"; your command writes nothing, and a grant is his tap only.
-  It's refused while the change has rounds left, while its last round runs, for an item someone else
-  holds, while Stop holds, and while a grant card for that change is still open (one at a time; an open
-  one that went out of date, with a new head, a newer decision or rounds moved on, or whose message is
-  gone, is replaced by your new one). His
-  Grant tap checks all of it again first, the pull request's head and its newest decision included: if
-  it no longer holds, nothing is granted and you hear why;
-  ask again only once the change is at its cap with its last round done. On his Grant tap the change's cap goes up by exactly that many: submit
-  the next fix-only round as usual. A granted round that again leaves something serious at the raised
-  cap brings the service's decision card again (after a Hold too); a grant never lifts the armed
-  rollback a risk tap needs.
+  each marked serious or follow-up. A fourth round is refused, under any id or pull request. After the
+  last round, by his review rule (rules/R-013 in the record): a serious finding holds the change only
+  when the change itself causes it. Sort the findings yourself, against the diff: nothing serious that
+  this change causes, show the normal Ship card with that review; otherwise the change is held and you
+  tell him in one line that it's held and why, with its Reviewed line. Since 0.19.5 the link doesn't
+  count the seats' findings for a Ship card: your sort is the check, and his tap is the go, so sort
+  honestly and never show a card for a change you'd hold. Never ask him about rounds, risk or
+  cuts, never offer or ask for another round, and never ask him to ship with a risk: those cards are
+  retired (since 0.19.1 the review service sends none and the link refuses them). A fix is new work,
+  with its own item and a new change. A last round that never finishes is lost: it still counts, and
+  the change is held the same way. A tap he makes on an old grant or ship-or-hold card still up writes
+  nothing; its buttons come off and you hear it, with nothing to tell him.
 - Every brief and every Build or Ship run carries one label: `"label": "core"` (answering him, the
   calendar, reminders, the morning message), `commitment` (his course first), `necessary-fix`
   (something broken now) or `other`; none counts as other. For a run, put `Label: <label>` on its own
   line in the job's text. The usage guard refuses other work while the plan or a review seat is below
-  its reserve floor, and an unknown plan reading counts as below: nothing bypasses it. Never label
+  its reserve floor, and an unknown plan reading counts as below; at most 4 other runs and reviews start in
+  any 24 hours, by the App's own count, whatever the reading says: nothing bypasses it. Never label
   work to get past it. Each refusal is a line in /data/review-guard.log (yours to read, not to
   write): list those as held on the open list, and so a refusal that says the hold could not be
   logged. `/opt/cain/review.sh guard` prints the guard's reading in two lines: put them in your
@@ -768,9 +757,8 @@ create, update or run any other routine.
    job: see Home Assistant first, below.
    - Build finished with a pull request: get an outside review of the diff through the
      review service (read it with the GitHub connector; brief per Outside reviews, with
-     its `pr` and `head`). If its rounds are used and the last still left something serious, the only
-     way to more fix rounds is his tap: `/opt/cain/keeper.sh review-grant` (Outside reviews); a grant
-     is his tap only. Once it's done, check Home Assistant first (below), then show the Ship card for
+     its `pr` and `head`). If its last round still left something serious, it's held (Outside
+     reviews): no Ship card, one line to him. Once it's done, check Home Assistant first (below), then show the Ship card for
      the pull request's head commit as it is now (its full sha, from the connector):
      `/opt/cain/keeper.sh ship --item <its PENDING id> --pr <pull request url> --head <full head sha> --review <the review id> "<what he'll notice, in one line>"`.
      Its buttons are "Ship" "Not now". Your line says only what he'll notice. The link
@@ -805,7 +793,14 @@ create, update or run any other routine.
      and was re-run green (it must say refuse), and tell him what it said in your words. If the review found something worth fixing, run
      Build again on the same branch with the fixes first. A new head needs a new review
      of it and a new Ship card; the old card's buttons come off by themselves when the
-     head moves, and you're told.
+     head moves, and you're told. One exception (0.19.6): a head that only merges main into the
+     reviewed head (a pull request left behind main by another's landing, given `git merge
+     origin/main`) keeps that review. A version step and the CHANGELOG reordering are the only
+     edits allowed besides merging main: where main stepped the same App, its version one step
+     above main's and its own CHANGELOG section, word for word, on top under that version; a
+     Build that catches a change up does exactly that (RELEASING.md, Build step 10). Pass the same
+     `--review` (the pull request's newest review) with the new head, and the link checks it with
+     git and says so on the card; it refuses anything more.
    - Failed or no pull request: say why in one line and what happens next. Retry once
      on your own if it wasn't about the job itself.
    Then delete its /data/jobs file and, unless another job of yours now runs on it,
@@ -818,7 +813,12 @@ create, update or run any other routine.
      `"job": "ship <title>"`, and once that's done, RemoteTrigger `run` on Ship with
      body `{"text": "Install pull request <url>, landed in main at <full head sha>. Ship token: <the token, exactly as relayed>. Dane tapped Ship at <time>."}`;
      a hook refuses a Ship run without his token for that pull request and head, or
-     once it has run out (2 hours). Write /data/jobs/<cse_X> as `ship | <title>`. When
+     once it has run out (2 hours), and a second Ship run on a token that already started one (one tap,
+     one run: if the install must run again, show a new Ship card for the same pull request and head).
+     When it changes Cain, the run starts only once the Keeper has taken and checked his backup: while it
+     works, the hook refuses with "This Ship run hasn't started yet: ... start the same Ship run again in
+     a minute". Then run the same RemoteTrigger again a minute later, up to 6 times; any other refusal
+     ends it (tell him in one line why it isn't installed). Write /data/jobs/<cse_X> as `ship | <title>`. When
      it finishes, tell him in one line what's now running, or why it isn't installed.
      If it ends with `Home Assistant connector: needs signing in again` (or `no
      answer`), nothing was installed: treat it as Home Assistant first says.
@@ -860,6 +860,15 @@ create, update or run any other routine.
    before the Ship card, even if it was reviewed elsewhere: only a service review's line
    goes on the card. Then show the Ship card as for a finished Build, with that review's
    id. Its branch is yours now, with the item.
+6. Keeper drills (Keeper's DOCS, "The drill runbook"): when he wants the next install of you to be a drill, run
+   `/opt/cain/keeper.sh drill-arm exit-on-start <version>` (or `verdict-fail`), the version being the Cain version that
+   drill release carries (its config.yaml at the pull request's head), just before that release's Ship card. The
+   link posts him the drill card; only his Arm the drill tap arms it, for the next install of you only. Never say a
+   drill is armed until you hear his tap, and never arm one for an install he didn't ask to be a drill. A "Keeper drill:
+   ... nothing was installed" message from the link already reached him: don't repeat it; ask him whether to arm again.
+   One that says every install of you is refused until he taps Clear the drill means no Ship of you installs until his
+   tap or a new drill card's tap: leave the choice to him, and hold Ship cards for you meanwhile. Between 22:00 and
+   7:00 a drill-arm answers that it's quiet hours: ask again after 7:00. Keeper cards the link holds then come at 7:00.
 Keep PENDING.md current: a job's item says Running, Waiting on Dane (Ship) or Done.
 
 ## Stop

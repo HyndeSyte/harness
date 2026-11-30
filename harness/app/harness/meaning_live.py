@@ -18,14 +18,14 @@ turns them into his calendar and lets him correct it, all model-free:
     means), and the judgments whose candidates include it are judged again under the usual
     limits. [Depends] stores nothing and marks the kind "ask each time". The occurrence he
     answered about follows his answer at once.
-  * No receipt card for a block written to Gmail (Harness 0.24.5, his rule): no card, no Undo
+  * No receipt card for a block written to Gmail (Harness 0.24.6, his rule): no card, no Undo
     buttons, no line in the digest. A receipt that was still waiting to go out when this version
     started is dropped unsent (drop_receipts). He takes a block he doesn't want off Gmail by hand,
     and a block removed by hand stays removed (family_gmail.py) and teaches nothing. A tap on
     a card from an earlier version does nothing and says so (RETIRED); only an Undo he had
     already tapped before this version started is still carried out.
   * Blocks from what Family events mean go on Gmail only up to the end of next week, Sunday,
-    in his time zone (family_gmail.horizon); one already on Gmail further out is left exactly as
+    in his time zone (family_gmail.school_horizon); one already on Gmail further out is left exactly as
     it is until its day comes inside.
   * What he told Cain a kind of event means, sent by Cain from his record (handover.py
     /meanings), stored as confirmed examples with source "dane-via-cain". Strictly checked:
@@ -68,7 +68,7 @@ MAX_OPEN = 3
 BATCH_FROM = time(7, 0)                 # the day's batch of questions, not before breakfast
 MIN_TTL_S = 3600
 MAX_TTL_S = 14 * 24 * 3600
-# A card from an earlier version with Undo buttons, tapped now: nothing is done from it (Harness 0.24.5).
+# A card from an earlier version with Undo buttons, tapped now: nothing is done from it (Harness 0.24.6).
 RETIRED = ("That card is retired: Harness no longer takes a block off from it. To take the block off, "
            "delete it on your Gmail by hand, and it stays off.")
 
@@ -366,7 +366,7 @@ class MeaningLive:
         self.online: dict[str, datetime] = {}   # events held online at the last read: key -> start
         self.assumed: dict[str, datetime] = {}  # at school, the school's address assumed: key -> start
         try:
-            self.drop_receipts()               # no receipt cards any more (Harness 0.24.5)
+            self.drop_receipts()               # no receipt cards any more (Harness 0.24.6)
         except Exception as e:                 # a record that can't be read never stops the start
             log.warning("meaning: dropping receipts failed: %s", type(e).__name__)
 
@@ -562,7 +562,7 @@ class MeaningLive:
             return rest + meaning.blocks_for(_forced(j, asked, sp, all_day), sp, now, supported=True)
         return blocks
 
-    # -- receipts: none any more (Harness 0.24.5) -----------------------------------------------
+    # -- receipts: none any more (Harness 0.24.6) -----------------------------------------------
     def drop_receipts(self) -> int:
         """At start: every receipt an earlier version made is dropped, and one still waiting to go out
         is never sent. Only an Undo he had already tapped, still being taken off Gmail (removing), is

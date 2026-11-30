@@ -22,3 +22,32 @@ cb2e92b6d9d8fb850c87efba4149d83364b16fe1:tests/test_watch.py:generic-api-key:501
 12eaacbd1300e2c8f3e581663fe669adbff5b088:tests/test_outbox_round28.py:generic-api-key:58
 # not a test file: the baseline's own comment, as first written, quoted the made-up test value above; reworded since.
 3932ecc0e4ede7a673b56bad2068fb8881080940:.gitleaksignore:generic-api-key:21
+# Keeper 0.1.9's key-file sweep test: the made-up content "keeper-sentinel-abc" written to a temp file.
+f9cbbd8b48de2c96028d22133de70c4aed4b776b:keeper/tests/keeper.test.ts:generic-api-key:2205
+# Keeper 0.1.9's key-file sweep test: the made-up content "half-written" written to a temp file.
+f9cbbd8b48de2c96028d22133de70c4aed4b776b:keeper/tests/keeper.test.ts:generic-api-key:2209
+# Keeper 0.1.9's backup check test: a fake archive member holding the one-letter content "x".
+f9cbbd8b48de2c96028d22133de70c4aed4b776b:keeper/tests/keeper.test.ts:generic-api-key:2339
+# Keeper 0.1.9's backup check test: a fake archive member holding the one-letter content "x", in a list of cases.
+f9cbbd8b48de2c96028d22133de70c4aed4b776b:keeper/tests/keeper.test.ts:generic-api-key:2346
+# Keeper 0.1.10's backup check tests: the legacy temporary key file's name "hc-key.1.abcdefabcdef.tmp", a file name, not a key (since built from its parts).
+d2f0abe10986a02d14a1559d615c727ed022f463:keeper/tests/keeper.test.ts:generic-api-key:2340
+# Keeper 0.1.10's backup check tests: the same file name in the names a passing check records.
+d2f0abe10986a02d14a1559d615c727ed022f463:keeper/tests/keeper.test.ts:generic-api-key:2567
+# Keeper 0.1.10's exclusion test: the same file name among the names the exclusion must cover.
+d2f0abe10986a02d14a1559d615c727ed022f463:keeper/tests/keeper.test.ts:generic-api-key:2614
+# Keeper 0.1.16's scan coverage test: a made-up value ("hc-live-key-" and counting digits) planted in archive locations; replaced by plain text in the next commit.
+9237ba4e71fa56507b6eb4e3623907d3c9ee5ca0:keeper/tests/keeper.test.ts:generic-api-key:3864
+# Keeper 0.1.16's scan coverage test: the made-up sentinel "keeper-sentinel-" and counting digits; replaced by plain text in the next commit.
+9237ba4e71fa56507b6eb4e3623907d3c9ee5ca0:keeper/tests/keeper.test.ts:generic-api-key:3900
+# Keeper 0.1.17's streaming scan test: the made-up sentinel "keeper-sentinel-" and counting digits; replaced by plain text in the next commit.
+315d49730d5d5fc528163eabb3445343c018afde:keeper/tests/scan-stream.test.ts:generic-api-key:158
+# Keeper 0.1.17's streaming scan test: the legacy temporary key file's name "hc-key.1.abcdefabcdef.tmp", a file name, not a key; built from its parts in the next commit.
+315d49730d5d5fc528163eabb3445343c018afde:keeper/tests/scan-stream.test.ts:generic-api-key:177
+# The following three were found by secrets-main's first run (Nov 29), which then scanned every fetched branch; the full-history scans now walk main alone, so only the first is on main and the last two (on branches not merged into main) are kept but no longer seen there.
+# Cain 0.12.2's PC worker gate test: a made-up sentinel token planted in fake registry answers, checked never to appear in the output.
+926619781963a899fff910c09b3fd88f77c305fb:cain/tests/pcjobs.test.ts:generic-api-key:4256
+# RFC 6455's sample Sec-WebSocket-Key, as in owner-gate.test.ts above, in an earlier commit on claude/cain-owner-gate.
+77fc613c7145a8e95e8f7b77d70ed5819956452d:cain/tests/owner-gate.test.ts:generic-api-key:201
+# The HMAC test vector, as in test_watch.py above (computed from a token marked not real), in an earlier commit on claude/addon-watch.
+7dd8483e8c75cc6c8a5f3f5f819523226a59fbed:tests/test_watch.py:generic-api-key:501

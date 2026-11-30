@@ -47,5 +47,7 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
     settingsFile: capPaths(env).settings,
     guardLog: capPaths(env).guardLog,
     grantsFile: capPaths(env).grants,
+    // 0.20.0: root's ordinary-work cap (../other-cap.ts), shared with the link; only the runner (root) uses it.
+    otherStartsFile: capPaths(env).otherStarts,
   };
 }

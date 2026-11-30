@@ -1,11 +1,17 @@
 # Changelog
 
-## 0.24.5
+## 0.24.6
 
 - **No more *Added to your Gmail* cards** for the blocks Harness makes from what your Family events mean: no card, no buttons, and no line about them in the morning digest. Cards that were still waiting to go out are dropped, never sent.
 - **To take one of those blocks off, delete it on your Gmail by hand.** It stays off. A button on an older card now does nothing and says so.
 - **Those blocks, and their drives, go on your Gmail only up to the end of next week** (the Sunday that ends it). Each new week's are added as it comes.
 - **A block already on your Gmail further out stays exactly as it is** until its day comes inside that window. School runs and your own appointments' drives are unchanged.
+
+## 0.24.5
+
+- **School runs go on your Gmail only for this week and next.** Both runs go on every school day from this Monday through next Sunday, and each new week's runs are added as it comes.
+- **Runs already on your Gmail further out stay exactly as they are.** Harness doesn't move or remove them; the status page says how many there are, and Cain can take them off for you.
+- **School runs no longer get an *Added* card**, since Cain asks you about them each week. Your other blocks still get theirs.
 
 ## 0.24.4
 

@@ -1424,6 +1424,12 @@ how many blocks are on Gmail.
   hold, or an all-day event other than a stay, doesn't count. Enter the school's street address in `family_school_address`, and an event within three hours of a run counts too if you can't drive between it and the school in time. An event with no street address is taken as nearby, and the digest says so. If a drive time can't be looked up, the run stays and the digest says so. If your Gmail calendar can't be read,
   school runs don't change and the digest says so. If one event on it can't be read, blocks already
   there stay.
+- **School runs only for this week and next:** you decide the school runs week by week, so Harness
+  puts both runs on every school day from this Monday through next Sunday (your time zone), as if
+  you do both, and nothing further out. Each Monday the new week's runs are added. Runs already on
+  your Gmail further out are left exactly as they are: Harness doesn't move or remove them, and the
+  status page says how many there are. Cain asks you about the runs each week and can take them off
+  for you. School runs get no *Added* card, and since 0.24.6 no other block does either.
 - **Limit:** 100 changes a day. Past that, the digest says so and the rest go the next day.
 - **What it can touch:** only blocks it wrote. Your share lets it do more than that, so to end it for
   good, remove the service account from the calendar's sharing.
@@ -1440,10 +1446,10 @@ how many blocks are on Gmail.
   These blocks, and their drives, go on Gmail only up to the end of next week (the Sunday that
   ends it, in your time zone), and each new week's are added as it comes. A block already on
   Gmail further out is left exactly as it is, not moved or removed, until its day comes inside
-  that window; then it follows its event as usual. The school runs and your own appointments'
-  drives aren't limited by it. A new block gets no card and no line in the digest (since 0.24.5):
+  that window; then it follows its event as usual. The school runs keep their own rule above, and
+  your own appointments' drives aren't limited by it. A new block gets no card and no line in the digest (since 0.24.6):
   to take one off, delete it on Gmail by hand, and it stays off. Receipt cards still waiting to go
-  out when 0.24.5 started were dropped unsent; a button on an older card does nothing and says
+  out when 0.24.6 started were dropped unsent; a button on an older card does nothing and says
   so. Turn it off to go straight back to the title rules. All the limits and safety above still
   apply.
 - **Drive blocks (live):** an event you go to yourself, at a street address, gets its street address

@@ -92,8 +92,10 @@ import { DECISION_OPTIONS, RISK, armedFor, decisionSummary, decisionText, Decisi
 import { holdLine, labelOf, logLine, type Label, type Verdict } from "../guard";
 import { countedRounds, decisionOf, type DecisionRec, type Rounds } from "../review/rounds";
 import { claimFor, type Claim, SHIP_REPOS } from "../ship-token";
+import { ROTATION_ID } from "./rotation";
+import { type DrillMode, type DrillPage, isDrillMode, VERSION as DRILL_VERSION } from "./drill";
 import type { StopState } from "../stop";
-import { judgeChecks, WINDOWS_CHECK, type Facts, type HeadChecks, type Landed } from "./merge";
+import { judgeChecks, WINDOWS_CHECK, type Facts, type HeadChecks, type Landed, type OnlyMain } from "./merge";
 
 export const STOP = "k:stop";
 export const RESUME = "k:resume";
@@ -103,11 +105,39 @@ export const DECISION_UNSAVED = "Your answer couldn't be saved, so nothing was d
 // His grant tap that couldn't be kept (0.18.0): to him alone, the card stays up.
 export const GRANT_UNSAVED = "Your grant couldn't be saved, so no rounds were added yet. The card is still up: tap it again.";
 export const GRANT_NO = "No";
+// Keeper 0.1.9: the rotation card's one button (rotation.ts).
+export const ROTATION_LABEL = "Old key replaced";
+export const ROTATION_PREFIX = "k:rot:";
+// Keeper 0.1.13: the drill card's one button (drill.ts). Only his tap on it sets the drill flag.
+export const DRILL_LABEL = "Arm the drill";
+export const DRILL_PREFIX = "k:drill:";
+// Keeper 0.1.15 item 8: the refused-drill page's one button: his tap clears the refused intent, so installs go as usual again.
+export const DRILL_CLEAR_LABEL = "Clear the drill";
+export const DRILL_CLEAR = "k:drill-clear";
+// Keeper 0.1.15 item 21: quiet hours for the owner's keeper cards (the drill, rotation, retry and free-space cards): none goes out
+// from 22:00 to 07:00 local; they wait and go at 07:00. Pages (the drill pages: a drill that installed nothing) and rollbacks
+// (Keeper's own alerts, which never pass through the link) are never held.
+export const QUIET_FROM = 22, QUIET_TO = 7;
+export function quietHours(ms: number, tz = "America/New_York"): boolean {
+  let h: number;
+  try { h = zoned(ms, tz).hour; } catch { h = zoned(ms, "America/New_York").hour; }
+  return h >= QUIET_FROM || h < QUIET_TO;
+}
+// Keeper 0.1.11: the card for a keeper claim or cancel that wasn't a plain success: its one button asks Cain for the Ship card again.
+// (The free-space card of Keeper 0.1.10 has no button any more: nothing installs without Keeper's rollback.)
+export const RETRY_LABEL = "Try again";
+export const RETRY_PREFIX = "k:retry:";
+const RETRY_ATTEMPT = /^(?:ship|drill)-(\d{1,9})-([a-z0-9_]{1,64})-[0-9a-f]{8}$/;
 export const grantLabel = (n: number) => `Grant ${n} more round${n === 1 ? "" : "s"}`;
 // First review of 0.18.0: an open grant card loses its buttons when another card's grant for the same
 // change is written, and a grant tap whose checks no longer hold writes nothing; its card says why.
 export const GRANT_REPLACED = "Replaced by a newer grant";
 const GRANT_REFUSED = "Nothing was granted: ";
+// Cain 0.19.1: grant cards and the review cap's ship-or-hold card are retired by the owner's review rule
+// (R-013, Nov 26, 2026). A tap on one still up writes nothing; the card loses its buttons and says this.
+export const RETIRED_GRANT = "Extra review rounds are retired, so nothing was granted.";
+export const RETIRED_DECISION = "This choice is retired: a change with something serious left after its last review is held, and nothing was recorded.";
+const RETIRED_CAP = "the owner's review rule at the cap: a change whose last round left something serious is held, with one line to him, and he is never asked about rounds or risk";
 // Second review of 0.18.0: a passing failure at his Grant tap (the holds file, the runner's records or the pull
 // request's head can't be read just then) keeps the card's buttons, and he's told to try again in a minute.
 export const grantRetry = (what: string) => `${what} can't be read right now, so nothing was granted yet. The card is still up: try again in a minute.`;
@@ -332,7 +362,7 @@ export interface Shown {
   item?: string; question?: string;  // what the card is about: a PENDING id (or "none") and a question id
   posted?: number;
   expires?: number | null;           // when its buttons stop mattering; null: no time of its own
-  ship?: { pr: string; head: string };
+  ship?: { pr: string; head: string; reviewed?: string };   // reviewed (0.19.6): the earlier head its review was of, when this one only adds main
   own?: string;                      // a Ship card the link built: Cain's own line on it, the rest being the link's (0.11.0)
   buttons?: boolean;                 // it has buttons on Discord, as far as the link knows
   outcome?: "answered" | "expired" | "replaced";
@@ -347,6 +377,11 @@ export interface Shown {
     line?: string; edited?: boolean }; // the line his card shows now, and whether Discord took that edit
   toggle?: string;                   // the link's own Stop notice: the button it carries (STOP or RESUME)
   values?: string[];                 // an ask: the values it quoted ("..."), as the link posted it, for owner reuse (0.12.0, askValues)
+  rotation?: { id: string };        // the link's card for the keeper's old Healthchecks key (Keeper 0.1.9, rotation.ts)
+  drill?: { mode: DrillMode; version?: string };   // the link's drill card (Keeper 0.1.13, drill.ts): his tap sets the one-shot drill flag (0.1.14: for that version)
+  drillPage?: { key: string; clear?: boolean };   // (Keeper 0.1.14) a drill that installed nothing, told to him once per key (drill.ts); 0.1.15: clear, its Clear button
+  space?: { pr: number; head: string; app: string; version: string };   // the free-space card (Keeper 0.1.10, ship-pass.ts; 0.1.11: no button)
+  retry?: { attempt: string; what: "claim" | "cancel" };   // the card offering a retry after a keeper answer that wasn't a plain success (Keeper 0.1.11)
   decision?: { id: string; key: string; pr: string | null; unarmed?: boolean };   // the review runner's decision card at the round cap (0.16.0, cap.ts); unarmed: posted while the rollback wasn't armed (round 2)
   grant?: { key: string; rounds: number; pr: string | null; reason: string;       // Cain's grant card for extra review rounds (0.18.0, ../review/grants.ts)
     used?: number; cap?: number;     // the runner's round count and the change's cap when it was posted: checked again at the tap
@@ -386,6 +421,8 @@ export interface State {
   repostedAt?: number;               // while stopped: when Turn back on was last re-posted
   hisAt?: number;                    // the newest message of his the link heard of (a reply of Cain's answered it)
   pcNotices?: Record<string, { msg: string; at: number }>;   // the PC job keeper's notice ids already posted (0.12.0, twenty-first round)
+  // (Keeper 0.1.15) item 21: keeper cards held by the quiet hours, sent at 07:00 (quietFlush), each once by its key
+  quietHeld?: { key: string; kind: "retry" | "space"; args: unknown[]; at: number }[];
   // The review runner's decision cards waiting while their item is held by another holder (0.16.0,
   // round 2), by decision id: one each, tried again at each sweep until the hold clears.
   decisions?: Record<string, Partial<DecisionRec> & { since: number }>;
@@ -697,8 +734,15 @@ export interface Deps {
   tz?: string;                                                     // the check-ins' zone
   stop?: { read: () => StopState; write: (stopped: boolean, at: number) => void };   // Stop everything
   signShip?: (claim: Claim) => string | null;                      // his Ship tap as a token; null: no key
+  // Keeper 0.1.9: his tap on the rotation card, signed by the link's Ship key and sent to the keeper (rotation.ts)
+  attestRotation?: (id: string) => Promise<{ ok: boolean; why: string }>;
+  // Keeper 0.1.13: his tap on the drill card, signed by the link's Ship key and kept by root as the drill flag (drill.ts armFlag)
+  armDrill?: (mode: DrillMode, version: string) => { ok: boolean; why: string };   // (Keeper 0.1.14) bound to the version the card names
+  clearDrill?: () => boolean;                                      // (Keeper 0.1.15) his Clear tap: the refused drill intent removed
   // His Ship tap, landed in main with the deploy key (merge.ts); absent: no key, nothing lands.
-  land?: (l: { pr: string; head: string; stopped: () => boolean }) => Promise<Landed>;
+  land?: (l: { pr: string; head: string; reviewed?: string; stopped: () => boolean }) => Promise<Landed>;
+  // 0.19.6: whether head only adds main to the earlier head its review was of (merge.ts onlyMain); null: can't be read.
+  onlyMain?: (pr: string, reviewed: string, head: string) => Promise<OnlyMain | null>;
   landed?: (ship: { pr: string; head: string }) => Promise<boolean | null>;   // that head in main now; null: can't tell
   facts?: (pr: string, head?: string) => Promise<Facts | null>;    // what GitHub says the pull request changes (its Apps' versions read at head)
   checkRuns?: (pr: string, head: string) => Promise<HeadChecks | "missing" | null>;
@@ -707,6 +751,7 @@ export interface Deps {
   // the head, or the gate's state unknown, named. Absent (the tests' rig): the facts' head is used, as before.
   gateHead?: (pr: string, ms: number) => Promise<string | { unknown: string }>;
   factsMs?: number;                                                // how long a Ship card waits for them (tests)
+  onlyMainMs?: number;                                             // how long it waits for onlyMain (tests)
   reviewed?: () => Reviewed[] | null;                              // the review service's lines (../reviewed.ts); null: can't be read
   // The review-round cap (0.16.0, cap.ts): where a pull request stands at it, the probe's record of the
   // rollback (its text; null: none), his tap on a decision card kept, the cap and the rounds now.
@@ -726,6 +771,12 @@ export interface Deps {
   // from its own readings and logs a refusal), and one line onto the guard's log (the open list's holds).
   capOff?: () => string | null;
   guardHold?: (label: Label, what: string) => Verdict;
+  // 0.20.0: one "other" Build start taken from root's ordinary-work cap (../other-cap.ts takeStart), or why not.
+  otherStart?: (what: string) => { ok: true } | { ok: false; why: string };
+  // Round 2: a core, commitment or necessary-fix Build start recorded beside the cap (never capped;
+  // ../other-cap.ts recordUrgent), and both counts for review.sh guard (../other-cap.ts capCounts).
+  urgentStart?: (label: Label, what: string) => { ok: boolean; why?: string };
+  startCounts?: () => { other: number; urgent: number; urgentFull: boolean } | string;
   holdLog?: (line: string) => boolean | void;                       // true: the log was rotated at its size cap (round 3)
   // Round 3: whether the guard's log already has a hold line (tag, what); the App's alarms (kind and
   // cause; a group cleared); and the cap's own work at each sweep (the self-check again, the decisions
@@ -820,6 +871,17 @@ export function githubLine(f: Facts, checks: string): string {
 // Under the review service's line on a Ship card: what the reviewers read. The service sends
 // them Cain's written summary of the change, never the code, so the card says so.
 export const REVIEW_READ = "The reviewers read Cain's summary of the change, not the code.";
+// Under it, when the review was of an earlier head and this one only adds main to it (0.19.6, merge.ts onlyMain).
+export const REVIEW_EARLIER = "The review was of an earlier head of this change, and this head only adds main to it.";
+const ONLY_MAIN_MS = 60_000;              // how long a Ship card waits for git's reading of a head that only adds main
+// The head of a pull request's newest review (by finished_at) that names it and a head; null when
+// there is none, or two finished at that same time name different heads.
+export function newestReviewedHead(list: Reviewed[], pr: string): string | null {
+  const mine = list.filter((x) => x.line && x.head && x.pr !== null && x.pr.toLowerCase() === pr.toLowerCase());
+  const at = Math.max(...mine.map((x) => Date.parse(x.finished_at)).filter(Number.isFinite));
+  const heads = new Set(mine.filter((x) => Date.parse(x.finished_at) === at).map((x) => x.head));
+  return heads.size === 1 ? [...heads][0] : null;
+}
 
 // A Ship card's words: the question, Cain's line, then the link's lines. His line gives way,
 // so the link's are never cut off.
@@ -1635,6 +1697,263 @@ export class Link {
       said: `Posted.${w.fixed.length ? ` ${fixedSaid(w.fixed)}` : ""} Write /data/jobs/connector-<item> as the Cloud jobs section says, and check Home Assistant again at each cloud job check.` };
   }
 
+  // -- the keeper's old Healthchecks key, attested as rotated by his tap (Keeper 0.1.9, rotation.ts) --
+  // One card per old key id, the link's own words only, naming that id, with one button. Not while stopped; not again
+  // once one for that id is up or was answered. Only his tap makes the attestation (the link signs it); nothing else.
+  // Keeper 0.1.10: kept false (the keeper kept no old key to try): the card says the rotation is attested by his tap only.
+  async rotationCard(id: string, o: { kept?: boolean } = {}): Promise<{ status: "posted" | "open" | "done" | "stopped" | "quiet"; message?: string }> {
+    if (!ROTATION_ID.test(id)) throw new Refusal("that isn't an old key's id");
+    if (this.stopped().stopped) return { status: "stopped" };
+    if (this.quiet()) return { status: "quiet" };    // (Keeper 0.1.15) asked again every minute: it goes at 07:00
+    const prior = Object.entries(this.d.load().messages).find(([, m]) => m.rotation?.id === id && (!m.outcome || m.outcome === "answered"));
+    if (prior) return { status: prior[1].outcome ? "done" : "open", message: prior[0] };
+    const text = `Keeper still knows an old Healthchecks key, id ${id}, and won't arm until you say it is replaced. `
+      + "Revoke that key in Healthchecks first (Project Settings, API Access), then tap below. "
+      + (o.kept === false ? "Keeper no longer has the old key, so it can't check Healthchecks turns it down: this is attested by your tap only."
+        : "Keeper still has the old key, so it checks Healthchecks turns it down before it takes your word.");
+    const msg = await this.post(text, rows([[[ROTATION_LABEL, `${ROTATION_PREFIX}${id}`]]], "k:"), { nonce: stableNonce("rotation", id) });
+    const s = this.d.load();
+    this.remember(s, msg, { kind: "notice", item: "none", question: `rotation:${id}`, posted: this.d.now(), expires: null, buttons: true,
+      labels: [ROTATION_LABEL], rotation: { id } });
+    this.d.save(s);
+    this.log(`a rotation card for the keeper's old key ${id} went to him`);
+    return { status: "posted", message: String(msg.id) };
+  }
+  // His tap: answered at once (Discord's 3 seconds), then the signed attestation goes to the keeper, which may first try
+  // the old key at the alert service. Taken: the card says so and loses its button. Refused: the card stays up, and he
+  // is told why, to him alone.
+  private async rotationTap(it: any, msgId: string): Promise<string> {
+    const rec = this.d.load().messages[msgId];
+    if (!rec?.rotation || rec.outcome) return this.deadTap(it, msgId, rec?.why ?? "answered");
+    const id = rec.rotation.id;
+    // Keeper 0.1.10: the sender checked here too, before anything is signed: only the owner's tap, in his DM
+    let who = "";
+    try { who = await this.who(it); } catch { who = "check failed"; }
+    if (who) { await this.answer(it, ACK); this.log(`a rotation tap for the old key ${id} was refused before signing: ${who}`); return `refused: ${who}`; }
+    await this.answer(it, ACK);
+    if (this.stopped().stopped) { await this.ephemeral(it, "Everything is stopped, so Keeper wasn't told. The card is still up: tap it again once you turn things back on."); return "refused: stopped"; }
+    let r: { ok: boolean; why: string };
+    try { r = this.d.attestRotation ? await this.d.attestRotation(id) : { ok: false, why: "the link has no Ship key to sign your tap with" }; }
+    catch (e) { r = { ok: false, why: `the keeper didn't answer (${String(e).slice(0, 60)})` }; }
+    if (!r.ok) {
+      this.log(`his rotation tap for the old key ${id} wasn't taken: ${r.why}`);
+      await this.ephemeral(it, `Keeper didn't take it: ${r.why.replace(/[^\x20-\x7e]/g, " ").slice(0, 200)}. The card is still up: tap it again once that's fixed.`);
+      return "refused";
+    }
+    const line = "Done: Keeper has your word the old key is replaced.";
+    const content = withLine(String(it.message?.content ?? ""), line);
+    let edited = false;
+    try { const { dm } = await this.identity(); await this.rest("PATCH", `/channels/${dm}/messages/${msgId}`, { content, components: [], allowed_mentions: { parse: [] } }); edited = true; }
+    catch (e) { this.log(`couldn't mark the rotation card done: ${String(e).slice(0, 80)}`); }
+    const s = this.d.load();
+    const m = s.messages[msgId];
+    if (m) { m.outcome = "answered"; m.why = "answered"; m.label = ROTATION_LABEL; m.buttons = !edited; if (edited) m.digest = digest(content, []); }
+    this.d.save(s);
+    this.log(`his rotation tap for the keeper's old key ${id} was taken by the keeper`);
+    return "rotation attested";
+  }
+
+  // -- the drill switch (Keeper 0.1.13, drill.ts) --
+  // Cain asks for the card (keeper.sh drill-arm <mode>, /drill-arm); it only asks. One open card per mode, the link's own
+  // words, one button. Not while stopped. Only his tap sets the flag: signed with the link's Ship key, kept by root, spent by
+  // the next registration of Cain, which then goes to the keeper as kind drill and fails on purpose as the mode names.
+  // Keeper 0.1.14: the card names the Cain version the drilled install must carry (keeper.sh drill-arm <mode> <version>), and his
+  // flag is bound to it: a registration of another version refuses and removes it. A new card for another version or mode
+  // retires an open one (its tap is dead).
+  async drillCard(mode: unknown, version?: unknown): Promise<{ status: "posted" | "open" | "stopped" | "quiet"; message?: string; said: string }> {
+    if (!isDrillMode(mode)) throw new Refusal("a drill takes exit-on-start or verdict-fail");
+    if (typeof version !== "string" || !DRILL_VERSION.test(version)) throw new Refusal("a drill names the Cain version the drill release carries (keeper.sh drill-arm <mode> <version>)");
+    if (this.stopped().stopped) return { status: "stopped", said: "Everything is stopped, so no drill card went out." };
+    if (this.quiet()) return { status: "quiet", said: "It's quiet hours for him (22:00 to 07:00), so no drill card went out: ask again after 7:00." };   // (Keeper 0.1.15)
+    const open = Object.entries(this.d.load().messages).filter(([, m]) => m.drill && !m.outcome);
+    const prior = open.find(([, m]) => m.drill!.mode === mode && m.drill!.version === version);
+    if (prior) return { status: "open", message: prior[0], said: "That drill card is still up; nothing is armed until his tap." };
+    const what = mode === "exit-on-start" ? "stops at once when it starts" : "reports a failed check after it starts";
+    const text = `Keeper drill: the next install of Cain after your tap is a drill, and it must be Cain ${version}. That version ${what}, on purpose, so Keeper `
+      + "must see it fail and put the version before it back from its backup. Arm it only when that release's Ship card is next. "
+      + "One tap arms one install of that version, for a day; without it every install is a normal one.";
+    const msg = await this.post(text, rows([[[DRILL_LABEL, `${DRILL_PREFIX}${mode}`]]], "k:"), { nonce: stableNonce("drill", `${mode}:${version}:${this.d.now()}`) });
+    const s = this.d.load();
+    for (const [id] of open) { const m = s.messages[id]; if (m && !m.outcome) { m.outcome = "replaced"; m.why = "replaced by a newer drill card"; } }
+    this.remember(s, msg, { kind: "notice", item: "none", question: `drill:${mode}`, posted: this.d.now(), expires: null, buttons: true,
+      labels: [DRILL_LABEL], drill: { mode, version } });
+    this.d.save(s);
+    this.log(`a drill card (${mode}, Cain ${version}) went to him`);
+    return { status: "posted", message: String(msg.id), said: "Posted. Nothing is armed until his tap; you hear when he taps." };
+  }
+  // His tap: the sender checked first (the owner, in his DM), before anything is signed; then the flag is signed and kept.
+  private async drillTap(it: any, msgId: string): Promise<string> {
+    const rec = this.d.load().messages[msgId];
+    if (!rec?.drill || rec.outcome) return this.deadTap(it, msgId, rec?.why ?? "answered");
+    const mode = rec.drill.mode, version = rec.drill.version ?? "";
+    let who = "";
+    try { who = await this.who(it); } catch { who = "check failed"; }
+    if (who) { await this.answer(it, ACK); this.log(`a drill tap (${mode}) was refused before signing: ${who}`); return `refused: ${who}`; }
+    await this.answer(it, ACK);
+    if (this.stopped().stopped) { await this.ephemeral(it, "Everything is stopped, so the drill wasn't armed. The card is still up: tap it again once you turn things back on."); return "refused: stopped"; }
+    const r = !DRILL_VERSION.test(version) ? { ok: false, why: "this card names no Cain version (it is from before the version was asked): ask Cain for a new one" }
+      : this.d.armDrill ? this.d.armDrill(mode, version) : { ok: false, why: "the link has no Ship key to sign your tap with" };
+    if (!r.ok) {
+      this.log(`his drill tap (${mode}) wasn't kept: ${r.why}`);
+      await this.ephemeral(it, `The drill wasn't armed: ${r.why.replace(/[^\x20-\x7e]/g, " ").slice(0, 200)}. The card is still up: tap it again once that's fixed.`);
+      return "refused";
+    }
+    const content = withLine(String(it.message?.content ?? ""), `Armed: the next install of Cain ${version} is the drill.`);
+    let edited = false;
+    try { const { dm } = await this.identity(); await this.rest("PATCH", `/channels/${dm}/messages/${msgId}`, { content, components: [], allowed_mentions: { parse: [] } }); edited = true; }
+    catch (e) { this.log(`couldn't mark the drill card done: ${String(e).slice(0, 80)}`); }
+    const s = this.d.load();
+    const m = s.messages[msgId];
+    if (m) { m.outcome = "answered"; m.why = "answered"; m.label = DRILL_LABEL; m.buttons = !edited; if (edited) m.digest = digest(content, []); }
+    this.d.save(s);
+    this.log(`his drill tap (${mode}, Cain ${version}) armed the drill flag`);
+    this.d.relay(`Dane tapped ${DRILL_LABEL} (${mode}, Cain ${version}): the next install of Cain ${version} is registered with Keeper as a drill and fails on purpose. Show him that release's Ship card when it is ready. Nothing else to tell him.`);
+    return "drill armed";
+  }
+  // (Keeper 0.1.14) A drill that installed nothing (drill.ts DrillPage), told to him once per key, in the link's own words, with
+  // no button: the flag was damaged, ran out or was spent; it named another version; Keeper didn't accept the drill with a
+  // confirmed backup; or the mark couldn't be written or confirmed, so the drill was aborted. Not while stopped.
+  async drillPage(kind: DrillPage, key: string, info: { armed?: string; version?: string } = {}): Promise<{ status: "posted" | "done" | "stopped"; message?: string }> {
+    if (!["damaged", "version", "accept", "aborted", "refused", "spent"].includes(kind) || !/^[a-z]{1,10}:[A-Za-z0-9_.:-]{1,100}$/.test(key)) throw new Refusal("that isn't a drill page");
+    const v = (x?: string) => (x && DRILL_VERSION.test(x) ? x : "");
+    if (this.stopped().stopped) return { status: "stopped" };
+    if (Object.values(this.d.load().messages).some((m) => m.drillPage?.key === key)) return { status: "done" };
+    const of = v(info.version) ? ` of Cain ${v(info.version)}` : "";
+    const text = kind === "damaged" ? "Keeper drill: the drill flag was damaged or had run out; nothing was installed; arm it again."
+      : kind === "version" ? `Keeper drill: the drill flag was armed for Cain ${v(info.armed) || "another version"}, but the install carried ${v(info.version) || "another version"}; nothing was installed; arm it again for the right version.`
+      : kind === "accept" ? `Keeper drill: Keeper didn't accept the drill install${of} with a checked backup; nothing was installed; arm it again.`
+      // (Keeper 0.1.15) item 8: a refused drill intent stands until his Clear tap or a new drill armed from a card
+      : kind === "refused" ? `Keeper drill: a drill flag was refused${v(info.armed) ? ` (it was armed for Cain ${v(info.armed)}${v(info.version) ? `, and the install carried ${v(info.version)}` : ""})` : " (it was damaged or had run out)"}, so every install of Cain is refused until you tap ${DRILL_CLEAR_LABEL} or arm a new drill. Nothing was installed.`
+      // (Keeper 0.1.15) item 11: a flag an interrupted registration had already spent: refused once
+      : kind === "spent" ? `Keeper drill: a drill flag that was already used came back${of}, so that install was refused once; nothing was installed, and the next install goes as usual.`
+      : `Keeper drill: the drill install${of} was stopped because its drill mark couldn't be written or confirmed; nothing was installed; arm it again.`;
+    const clear = kind === "refused";
+    const msg = await this.post(text, clear ? rows([[[DRILL_CLEAR_LABEL, DRILL_CLEAR]]], "k:") : [], { nonce: stableNonce("drill-page", key) });
+    const s = this.d.load();
+    this.remember(s, msg, { kind: "notice", item: "none", question: `drill-page:${kind}`, posted: this.d.now(), expires: null, buttons: clear, labels: clear ? [DRILL_CLEAR_LABEL] : [],
+      drillPage: { key, ...(clear ? { clear: true } : {}) } });
+    this.d.save(s);
+    this.log(`a drill page (${kind}) went to him, ${clear ? `with ${DRILL_CLEAR_LABEL}` : "with no button"}`);
+    return { status: "posted", message: String(msg.id) };
+  }
+  // (Keeper 0.1.15) item 8: his Clear tap on a refused-drill page: the sender checked first (the owner, in his DM); the refused intent
+  // is removed and the page loses its button. Cain is told installs go as usual again.
+  private async drillClearTap(it: any, msgId: string): Promise<string> {
+    const rec = this.d.load().messages[msgId];
+    if (!rec?.drillPage?.clear || rec.outcome) return this.deadTap(it, msgId, rec?.why ?? "answered");
+    let who = "";
+    try { who = await this.who(it); } catch { who = "check failed"; }
+    if (who) { await this.answer(it, ACK); this.log(`a drill clear tap was refused: ${who}`); return `refused: ${who}`; }
+    await this.answer(it, ACK);
+    if (this.stopped().stopped) { await this.ephemeral(it, "Everything is stopped, so nothing was cleared. The card is still up: tap it again once you turn things back on."); return "refused: stopped"; }
+    const was = this.d.clearDrill ? this.d.clearDrill() : false;
+    const content = withLine(String(it.message?.content ?? ""), was ? "Cleared: installs of Cain go as usual again." : "Nothing was left to clear: installs of Cain go as usual.");
+    let edited = false;
+    try { const { dm } = await this.identity(); await this.rest("PATCH", `/channels/${dm}/messages/${msgId}`, { content, components: [], allowed_mentions: { parse: [] } }); edited = true; }
+    catch (e) { this.log(`couldn't mark the drill page cleared: ${String(e).slice(0, 80)}`); }
+    const s = this.d.load();
+    const m = s.messages[msgId];
+    if (m) { m.outcome = "answered"; m.why = "answered"; m.label = DRILL_CLEAR_LABEL; m.buttons = !edited; if (edited) m.digest = digest(content, []); }
+    this.d.save(s);
+    this.log(`his ${DRILL_CLEAR_LABEL} tap ${was ? "cleared the refused drill intent" : "found nothing to clear"}`);
+    this.d.relay(`Dane tapped ${DRILL_CLEAR_LABEL}: installs of Cain go as usual again (no drill is armed). Nothing else to tell him.`);
+    return "drill cleared";
+  }
+  // (Keeper 0.1.15) item 21: quiet hours, in the check-ins' zone
+  quiet(): boolean { return quietHours(this.d.now(), this.d.tz ?? "America/New_York"); }
+  private holdQuiet(key: string, kind: "retry" | "space", args: unknown[]): void {
+    const s = this.d.load();
+    const q = (s.quietHeld ??= []);
+    if (!q.some((x) => x.key === key)) { q.push({ key, kind, args, at: this.d.now() }); if (q.length > 50) q.shift(); this.d.save(s); this.log(`a ${kind} card waits for the end of quiet hours (07:00)`); }
+  }
+  // Sent once quiet hours end (main.ts calls it every minute): each held card, in order, by its own path (which checks it again).
+  async quietFlush(): Promise<number> {
+    if (this.quiet()) return 0;
+    const s = this.d.load();
+    const q = s.quietHeld ?? [];
+    if (!q.length) return 0;
+    delete s.quietHeld; this.d.save(s);
+    let n = 0;
+    for (const h of q) {
+      try {
+        if (h.kind === "retry") await this.retryCard(...(h.args as [string, "claim" | "cancel"]));
+        else await this.spaceCard(...(h.args as [number, string, string, string]));
+        n++;
+      } catch (e) { this.log(`a held ${h.kind} card couldn't go out: ${String(e).slice(0, 80)}`); }
+    }
+    return n;
+  }
+
+  // -- the keeper refused a registration for want of free space (Keeper 0.1.10, ship-pass.ts) --
+  // The install is refused (the pass is refused, nothing installed). One card per pull request, head and App, the link's
+  // own words. Keeper 0.1.11: no button: nothing installs without Keeper's rollback; he clears space or chooses another path.
+  // Not while stopped.
+  async spaceCard(pr: number, head: string, app: string, version: string): Promise<{ status: "posted" | "open" | "done" | "stopped" | "quiet"; message?: string }> {
+    if (!Number.isSafeInteger(pr) || pr <= 0 || !/^[0-9a-f]{40}$/.test(head) || !/^[a-z0-9_]{1,64}$/.test(app) || !/^[0-9A-Za-z.+-]{1,32}$/.test(version)) throw new Refusal("that isn't a pull request, head, App and version");
+    if (this.stopped().stopped) return { status: "stopped" };
+    if (this.quiet()) { this.holdQuiet(`space:${pr}:${head}:${app}`, "space", [pr, head, app, version]); return { status: "quiet" }; }   // (Keeper 0.1.15)
+    const prior = Object.entries(this.d.load().messages).find(([, m]) => m.space && m.space.pr === pr && m.space.head === head && m.space.app === app);
+    if (prior) return { status: "open", message: prior[0] };
+    const name = app.replace(/^[0-9a-f]{8}_/, "").replace(/^./, (c) => c.toUpperCase());
+    const text = `Keeper has no room for the backup it takes before installing ${name} ${version}, so the install was refused and nothing was installed. `
+      + "Nothing installs it without Keeper's rollback. Free some space (Home Assistant, Settings, System, Backups) and Cain shows the Ship card again, or choose another way yourself.";
+    const msg = await this.post(text, [], { nonce: stableNonce("space", `${pr}:${head}:${app}`) });
+    const s = this.d.load();
+    this.remember(s, msg, { kind: "notice", item: "none", question: `space:${pr}`, posted: this.d.now(), expires: null, buttons: false,
+      labels: [], space: { pr, head, app, version } });
+    this.d.save(s);
+    this.log(`a free-space card for pull request ${pr} (${name} ${version}) went to him, with no button`);
+    return { status: "posted", message: String(msg.id) };
+  }
+
+  // -- a keeper claim or cancel that wasn't a plain success (Keeper 0.1.11, ship-pass.ts) --
+  // Pending, spent, refused, an error or no answer: nothing was installed and nothing counts as done. One card per attempt and
+  // kind, the link's own words, with one button: his tap asks Cain to show the Ship card again. Not while stopped.
+  async retryCard(attempt: string, what: "claim" | "cancel"): Promise<{ status: "posted" | "open" | "stopped" | "quiet"; message?: string }> {
+    const m = RETRY_ATTEMPT.exec(attempt);
+    if (!m || (what !== "claim" && what !== "cancel")) throw new Refusal("that isn't a keeper attempt and a claim or cancel");
+    if (this.stopped().stopped) return { status: "stopped" };
+    if (this.quiet()) { this.holdQuiet(`retry:${attempt}:${what}`, "retry", [attempt, what]); return { status: "quiet" }; }   // (Keeper 0.1.15)
+    const prior = Object.entries(this.d.load().messages).find(([, x]) => x.retry && x.retry.attempt === attempt && x.retry.what === what);
+    if (prior) return { status: "open", message: prior[0] };
+    const name = m[2].replace(/^./, (c) => c.toUpperCase());
+    const text = (what === "claim"
+      ? `Keeper didn't confirm the start of the install of ${name}, so the Ship run didn't start and nothing was installed. `
+      : `Keeper didn't confirm it called off an install of ${name} that didn't run, so nothing was installed and nothing counts as done. Keeper ends that hold by itself within 30 minutes. `)
+      + `Tap ${RETRY_LABEL} and Cain shows you the Ship card again.`;
+    const msg = await this.post(text, rows([[[RETRY_LABEL, `${RETRY_PREFIX}${attempt}`]]], "k:"), { nonce: stableNonce("retry", `${attempt}:${what}`) });
+    const s = this.d.load();
+    this.remember(s, msg, { kind: "notice", item: "none", question: `retry:${attempt}`, posted: this.d.now(), expires: null, buttons: true,
+      labels: [RETRY_LABEL], retry: { attempt, what } });
+    this.d.save(s);
+    this.log(`a retry card for the keeper's ${what} of ${attempt} went to him`);
+    return { status: "posted", message: String(msg.id) };
+  }
+  // His tap: the sender checked first (the owner, in his DM); the card loses its button, and Cain is told to show a new Ship
+  // card for the same pull request and head.
+  private async retryTap(it: any, msgId: string): Promise<string> {
+    const rec = this.d.load().messages[msgId];
+    if (!rec?.retry || rec.outcome) return this.deadTap(it, msgId, rec?.why ?? "answered");
+    const { attempt, what } = rec.retry;
+    let who = "";
+    try { who = await this.who(it); } catch { who = "check failed"; }
+    if (who) { await this.answer(it, ACK); this.log(`a retry tap for ${attempt} was refused: ${who}`); return `refused: ${who}`; }
+    await this.answer(it, ACK);
+    if (this.stopped().stopped) { await this.ephemeral(it, "Everything is stopped, so nothing was asked. The card is still up: tap it again once you turn things back on."); return "refused: stopped"; }
+    const pr = RETRY_ATTEMPT.exec(attempt)?.[1] ?? "?";
+    const content = withLine(String(it.message?.content ?? ""), "Done: Cain shows you the Ship card again.");
+    let edited = false;
+    try { const { dm } = await this.identity(); await this.rest("PATCH", `/channels/${dm}/messages/${msgId}`, { content, components: [], allowed_mentions: { parse: [] } }); edited = true; }
+    catch (e) { this.log(`couldn't mark the retry card done: ${String(e).slice(0, 80)}`); }
+    const s = this.d.load();
+    const m = s.messages[msgId];
+    if (m) { m.outcome = "answered"; m.why = "answered"; m.label = RETRY_LABEL; m.buttons = !edited; if (edited) m.digest = digest(content, []); }
+    this.d.save(s);
+    this.log(`his retry tap after the keeper's ${what} of ${attempt}`);
+    this.d.relay(`Dane tapped ${RETRY_LABEL} after Keeper didn't confirm its ${what} for pull request ${pr}: nothing was installed. Show him a new Ship card for the same pull request and head (after a cancel, once Keeper's log shows no live claim). Nothing else to tell him.`);
+    return "retry asked";
+  }
+
   // -- extra review rounds for a change, granted by his tap (0.18.0, ../review/grants.ts) --
   // Cain's keeper.sh review-grant: a card asking him whether to grant a change at its cap 1 to 3 more
   // fix rounds. What it says about the change's rounds comes from the runner's record (how many it used,
@@ -1645,6 +1964,8 @@ export class Link {
   // holds, and (first review) while another grant card for the same change key is still open, naming
   // when that one went up. His tap checks all of it again before it writes (grantBlock).
   async reviewGrant(a: { item?: unknown; change?: unknown; rounds?: unknown; text?: unknown; replyTo?: unknown }): Promise<AskResult> {
+    // Cain 0.19.1: retired. No grant card goes out; the checks below stay until the grant code is removed.
+    throw new Refusal(`grant cards are retired by ${RETIRED_CAP}. Never ask him for more rounds`);
     const meta = checkMeta({ item: a.item, replyTo: a.replyTo });
     if (meta.item === "none") throw new Refusal("a grant card is filed under the change's item: its PENDING id");
     if (this.stopped().stopped) throw new Refusal("Everything is stopped: Dane tapped Stop, so no grant card until he taps Turn back on. Only he can; don't ask him to.");
@@ -1820,6 +2141,26 @@ export class Link {
     return "retry";
   }
 
+  // Cain 0.19.1: his tap on a retired grant or cap decision card. Nothing is written (no grant, no decision
+  // kept), the card loses its buttons and says so, and Cain hears it with nothing to tell him.
+  private async retiredTap(it: any, s: State, msgId: string, kind: "grant" | "decision", label: string): Promise<string> {
+    const m = s.messages[msgId];
+    const key = (kind === "grant" ? m.grant?.key : m.decision?.key) ?? "a change";
+    const line = kind === "grant" ? RETIRED_GRANT : RETIRED_DECISION;
+    m.outcome = "expired"; m.why = line;
+    if (m.q) m.q.used = true;
+    const content = withLine(String(it.message?.content ?? ""), line);
+    m.digest = digest(content, []);
+    this.d.save(s);
+    this.log(`his tap on a retired ${kind} card for ${key} wrote nothing`);
+    this.d.relay(`Dane tapped "${label}" on an old ${kind === "grant" ? "grant" : "ship-or-hold"} card for ${key}. Those cards are retired, so nothing was written and its buttons came off (Discord message ${msgId}). Nothing to tell him.`);
+    const ok = await this.answer(it, UPDATE, { content, components: [], allowed_mentions: { parse: [] } });
+    const s2 = this.d.load();
+    if (s2.messages[msgId]) { s2.messages[msgId].buttons = !ok; if (ok) s2.messages[msgId].off = this.d.now(); this.d.save(s2); }
+    if (m.kind === "ask") await this.releaseHeld();
+    return `refused: ${line}`;
+  }
+
   // A grant tap that failed its checks: nothing written, the card loses its buttons and says why, and he
   // gets the same line to him alone. Cain hears it like any tap.
   private async grantRefused(it: any, s: State, msgId: string, line: string, label?: string): Promise<string> {
@@ -1902,6 +2243,9 @@ export class Link {
   // each sweep) and answers "held"; a lost final round says so; and while the rollback isn't armed the
   // card says up front that a Ship would be refused.
   async decision(d: Partial<DecisionRec>): Promise<{ status: "posted"; message: string } | { status: "held"; said: string }> {
+    // Cain 0.19.1: retired. No decision card goes out, and one still waiting on an item's hold is dropped at
+    // the next sweep (retryDecisions drops a decision on any refusal but the files check's).
+    throw new Refusal(`the review cap's decision card is retired by ${RETIRED_CAP}`);
     const off = this.capOff();
     if (off) throw new Refusal(`the review cap's files aren't right (${off}), so no decision card goes out until they are`);
     const id = String(d.id ?? ""), key = String(d.key ?? "");
@@ -1974,6 +2318,8 @@ export class Link {
         this.log(`a waiting decision card didn't go: ${String(e).slice(0, 80)}`);
         if (e instanceof Refusal && !/files aren't right/.test(e.message)) {           // it can never go: dropped, the runner asks again
           const s = this.d.load(); if (s.decisions?.[String(d.id)]) { delete s.decisions[String(d.id)]; this.d.save(s); }
+          // Cain 0.19.1: one waiting from before the card was retired is held by his rule; Cain says so once.
+          if (/is retired/.test(e.message)) this.d.relay(`The review cap was reached for ${String(d.key ?? "a change")} before this release, and its decision card never went out: by his review rule it's held, with no Ship card. Tell him in one line that it's held and why, and ask him nothing about rounds, risk or cuts.`);
         }
       }
     }
@@ -1989,25 +2335,43 @@ export class Link {
   private holdCalls = new Map<string, number[]>();
   private holdSeen = new Map<string, number>();
   private holdAlarmAt: number | null = null;
-  guardHoldFor(b: { label?: unknown; what?: unknown }, caller = "cain"): { status: "held"; why: string; repeat?: true } | { status: "passes" } {
+  // 0.20.0: a Build hold (kind "build") that the guard passes is a start, so it passes only when root's
+  // ordinary-work cap has room, and takes one start from it; a full cap is a refusal like any other.
+  // The plan figure the guard reads is advisory (Cain could write it): it can hold, the cap limits.
+  guardHoldFor(b: { label?: unknown; what?: unknown; kind?: unknown }, caller = "cain"): { status: "held"; why: string; repeat?: true } | { status: "passes" } {
     const off = this.capOff();
     if (off) throw new Refusal(`the usage guard's files aren't right (${off}), so the hold can't be logged`);
     const now = this.d.now();
-    const calls = (this.holdCalls.get(caller) ?? []).filter((t) => now - t < 60_000);
+    // Round 2: an urgent Build's record has its own budget, so recording urgent starts never uses up the
+    // holds an ordinary run needs (and the other way round).
+    const bucket = b.kind === "build" && b.label !== undefined && String(b.label) !== "other" ? `${caller}:urgent` : caller;
+    const calls = (this.holdCalls.get(bucket) ?? []).filter((t) => now - t < 60_000);
     if (calls.length >= HOLDS_PER_MINUTE) {
       this.holdsCapHit(`more than ${HOLDS_PER_MINUTE} holds in a minute from ${caller}`);
       throw new Refusal(`more than ${HOLDS_PER_MINUTE} holds in a minute: this one isn't logged. Try again in a minute`);
     }
     calls.push(now);
-    this.holdCalls.set(caller, calls);
+    this.holdCalls.set(bucket, calls);
     const label = labelOf(b.label === undefined ? undefined : String(b.label));
     if (!label) throw new Refusal("a hold names its label: core, commitment, necessary-fix or other");
     const raw = String(b.what ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 160);
     if (!raw) throw new Refusal("a hold says what was refused");
     if (!this.d.guardHold) throw new Refusal("the link has no usage guard to log with");
     const what = this.cardGate("hold", "hold's description", raw) ?? `a build labelled ${label}`;
-    const v = this.d.guardHold(label, what);
-    if (v.ok) return { status: "passes" };
+    const first = this.d.guardHold(label, what);
+    let capWhy: string | null = null;
+    if (first.ok && label === "other" && b.kind === "build") {
+      const c: { ok: true } | { ok: false; why: string } = this.d.otherStart ? this.d.otherStart(what) : { ok: false, why: "the link has no ordinary-work cap to count with" };
+      if (!c.ok) capWhy = c.why;
+    }
+    // Round 2: an urgent Build the hook let through is recorded, so relabelling shows; never held for it.
+    if (first.ok && label !== "other" && b.kind === "build") {
+      let u: { ok: boolean; why?: string } = { ok: false, why: "the link has nowhere to record it" };
+      try { if (this.d.urgentStart) u = this.d.urgentStart(label, what); } catch (e) { u = { ok: false, why: String(e).slice(0, 80) }; }
+      if (!u.ok) this.log(`couldn't record a ${label} Build start: ${String(u.why ?? "").slice(0, 80)}`);
+    }
+    if (first.ok && capWhy === null) return { status: "passes" };
+    const v: Extract<Verdict, { ok: false }> = first.ok ? { ok: false, floor: "cap", why: capWhy! } : first;
     for (const [k, t] of this.holdSeen) if (now - t >= HOLD_DEDUPE_MS) this.holdSeen.delete(k);
     const key = `${label}\t${what}`;
     if (this.holdSeen.has(key)) return { status: "held", why: v.why, repeat: true };
@@ -2018,6 +2382,12 @@ export class Link {
     this.holdSeen.set(key, now);
     if (rotated === true) this.holdsCapHit("the guard's log reached its size cap, so the App rotated it, keeping one previous file");
     return { status: "held", why: v.why };
+  }
+  // Round 2: the starts in the last 24 hours, for review.sh guard (run as Cain, who can't read root's file).
+  guardCounts(): { status: "ok"; other: number; urgent: number; urgent_full: boolean } | { status: "unknown"; why: string } {
+    let c: ReturnType<NonNullable<Deps["startCounts"]>> = "the link has no cap to read";
+    try { if (this.d.startCounts) c = this.d.startCounts(); } catch (e) { c = `the cap's file couldn't be read (${String(e).slice(0, 60)})`; }
+    return typeof c === "string" ? { status: "unknown", why: c.slice(0, 200) } : { status: "ok", other: c.other, urgent: c.urgent, urgent_full: c.urgentFull };
   }
   // One alarm when a cap of the hold route is hit; cleared at a sweep once an hour passed without one.
   private holdsCapHit(cause: string): void {
@@ -2044,12 +2414,12 @@ export class Link {
     // The review-round cap (0.16.0): the decision at the cap is the review service's card alone, and no
     // ask may offer a round past it.
     if (raw.some((o) => o.toLowerCase() === RISK.toLowerCase()))
-      throw new Refusal("the decision at the review-round cap is the review service's own card: it posts it itself when the last round leaves something serious. Ask nothing about it, and offer no review round past the cap");
+      throw new Refusal("shipping with a risk named is retired: by the owner's review rule a change whose last round left something serious is held, with one line to him. Ask him nothing about rounds, risk or cuts, and offer no review round past the cap");
     let rounds: Rounds | null = null, grants: Grants | null = null;
     try { rounds = this.d.rounds?.() ?? null; } catch { rounds = null; }
     try { grants = this.d.grants?.() ?? null; } catch { grants = null; }
     const past = namesRoundPastCap([asked, ...raw].join("\n"), this.d.roundCap?.() ?? 3, rounds, grants);
-    if (past) throw new Refusal(`this names ${past}, past the review-round cap of ${this.d.roundCap?.() ?? 3}: the owner's rule allows no more rounds for a change, and the review service asks him the one decision itself. Take it out`);
+    if (past) throw new Refusal(`this names ${past}, past the review-round cap of ${this.d.roundCap?.() ?? 3}: the owner's rule allows no more rounds for a change, and a change past its last round is held by his review rule. Ask him nothing about rounds, risk or cuts. Take it out`);
     // The gate, before the nonce is made: the same words always make the same card.
     const opts = raw.map((o) => this.cainWords("ask option", "ask's option", o, { rules: ["dash", "app", "count", "machine"] }, { reviewed: true }));
     const w = this.cainWords("ask", "ask", asked, { rules: CARD_RULES, buttons: opts.map((o) => o.text), known: this.liveLabels() }, { reviewed: true });
@@ -2124,23 +2494,15 @@ export class Link {
       throw new Refusal("Everything is stopped: Dane tapped Stop, so no Ship cards until he taps Turn back on. Only he can; don't ask him to.");
     noMachineText(said);
     this.mayAsk(meta.item);
-    // The review-round cap (0.16.0, cap.ts): at the cap with a serious finding left, his decision first.
-    let risk = false;
-    let cap: CapState = { state: "none" };
-    try { cap = this.d.capState?.(pr) ?? { state: "none" }; } catch (e) { cap = { state: "unknown", why: String(e).slice(0, 80) }; }
-    if (cap.state === "unknown") throw new Refusal(`where this pull request stands at the review-round cap is unknown (${cap.why}): no Ship card until it can be read`);
-    if (cap.state === "waiting") throw new Refusal("its last review round left something serious, and his decision on it (ship it with that risk, or hold it) is still open: no Ship card until he taps it");
-    if (cap.state === "hold") throw new Refusal("he chose to hold it at the review-round cap: no Ship card for it. A fix is new work, with its own item and a new change, or more fix rounds if he grants them (keeper.sh review-grant asks him)");
-    if (cap.state === "pending") throw new Refusal(`${cap.why}: no Ship card until a granted round leaves nothing serious, or the review service's next decision card has his tap`);
-    if (cap.state === "risk") risk = true;
+    // Cain 0.19.5: the Ship card no longer reads the review-round cap. Since the owner changed his review
+    // rule (rules/R-013, Nov 28), a serious finding holds a change only when the change itself causes it,
+    // and that sort is Cain's judgment, not something code can count from the seats' verdicts. So Cain
+    // applies R-013, the card carries the review's Reviewed line as the service gave it, and the owner's
+    // Ship tap is the go. The rounds cap itself (at most three, in the review runner) is unchanged.
     const w = this.cainWords("ship", "Ship card", said, { rules: CARD_RULES, buttons: ["Ship", "Not now"], known: this.liveLabels() },
       { shipWords: true });
     // Without GitHub to read (only the tests' rig has none), the card is his words alone.
-    if (risk && !this.d.facts) {
-      const a = armedFor(null, this.d.armed?.() ?? null);
-      if (!a.armed) throw new Refusal(`he chose to ship it with the risk named, which needs the App's rollback armed, and ${a.why}: no Ship card until it is`);
-    }
-    const built = this.d.facts ? await this.shipText(pr, head, review, w.text, risk) : { text: w.text, own: undefined };
+    const built: { text: string; own?: string; reviewed?: string } = this.d.facts ? await this.shipText(pr, head, review, w.text) : { text: w.text, own: undefined };
     const text = built.text;
     const nonce = stableNonce("ship", pr, head, text, meta.replyTo ?? "");
     const options = ["Ship", "Not now"];
@@ -2149,7 +2511,7 @@ export class Link {
     const now = this.d.now();
     const s = this.d.load();
     this.remember(s, msg, { kind: "ship", item: meta.item, question: `ship:${m[3]}`, posted: now, expires: this.askExpiry(now),
-      ship: { pr, head }, ...(built.own !== undefined ? { own: built.own } : {}), buttons: true, labels: [...options],
+      ship: { pr, head, ...(built.reviewed ? { reviewed: built.reviewed } : {}) }, ...(built.own !== undefined ? { own: built.own } : {}), buttons: true, labels: [...options],
       q: { q: excerpt(text), options, used: false } });
     const replaced = this.markReplaced(s, String(msg.id));
     this.d.save(s);
@@ -2172,18 +2534,35 @@ export class Link {
   // this head is in main already: the landing asks nothing of its checks, so neither does the
   // card. Anything else going wrong while the new lines are built gives the card as it was
   // before: "Ship it?", his line and the line from GitHub as it was. Never no card.
-  private async shipText(pr: string, head: string, review: string | null, words: string, risk = false): Promise<{ text: string; own: string }> {
+  private async shipText(pr: string, head: string, review: string | null, words: string, risk = false): Promise<{ text: string; own: string; reviewed?: string }> {
     const own = words.trim();
     if (!own) throw new Refusal("a Ship card needs a line saying what he'll notice");
     let rev: Reviewed | null = null;
+    let earlier: string | undefined;
     if (review !== null) {
       const list = this.published();
       if (!list) throw new Refusal("reviews can't be read right now: try again in a minute, or leave --review out");
       rev = list.find((x) => x.id === review && x.line) ?? null;
       if (!rev) throw new Refusal(`review ${review} isn't finished, or has no answers: show the card once it's done, or leave --review out`);
       if (!rev.head) throw new Refusal(`review ${review} wasn't submitted for this pull request's head: submit it with pr and head`);
-      if (rev.head !== head || (rev.pr !== null && rev.pr.toLowerCase() !== pr.toLowerCase()))
+      if (rev.pr !== null && rev.pr.toLowerCase() !== pr.toLowerCase())
         throw new Refusal(`review ${review} was of another head or pull request: get a review of this head as it is now`);
+      // 0.19.6: a review of an earlier head of this same pull request stands for this head only when this head adds
+      // nothing but merges of main to it (merge.ts onlyMain): read with git, the landing reads it again.
+      if (rev.head !== head) {
+        if (rev.pr === null || !this.d.onlyMain)
+          throw new Refusal(`review ${review} was of another head or pull request: get a review of this head as it is now`);
+        // Round 1: only the pull request's newest reviewed head, as the review service recorded it against
+        // that sha, may stand for a later one (never a head that was itself let through this way).
+        if (newestReviewedHead(list, pr) !== rev.head)
+          throw new Refusal(`review ${review} isn't of this pull request's newest reviewed head: show the card on its newest review, or get a review of this head`);
+        const only = await within(this.d.onlyMain(pr, rev.head, head).catch(() => null), this.d.onlyMainMs ?? ONLY_MAIN_MS);
+        if (only?.result === "no")
+          throw new Refusal(`review ${review} was of an earlier head, and this head doesn't only add main to it (${only.why}): get a review of this head as it is now`);
+        if (only?.result !== "yes")
+          throw new Refusal(`review ${review} was of an earlier head, and whether this head only adds main to it can't be read right now: try again in a minute`);
+        earlier = rev.head;
+      }
     }
     // A ship_gate watch of this pull request accepted another head (twentieth round: a watch binds to
     // the exact sha its pusher named, and its acceptance is kept by sha): a card for any other head is
@@ -2253,13 +2632,13 @@ export class Link {
       const said = merged ? (inMain ? IN_MAIN : MERGED_UNREAD)
         : !checks ? CHECKS_UNREAD : checks.some((c) => c.state === "running") ? CHECKS_RUNNING : CHECKS_PASSED;
       const github = this.ownWords("ship facts", "link", f ? githubLine(f, said) : factsLine(null));
-      return { text: shipCard(shipQuestion(f), own, [github, rev ? `${rev.line} ${REVIEW_READ}` : NO_REVIEW]), own };
+      return { text: shipCard(shipQuestion(f), own, [github, rev ? `${rev.line} ${REVIEW_READ}` : NO_REVIEW, ...(earlier ? [REVIEW_EARLIER] : [])]), own, ...(earlier ? { reviewed: earlier } : {}) };
     } catch (e) {
       if (e instanceof Refusal) throw e;
       this.log(`couldn't build a Ship card's new lines, so it goes as it was: ${reason(e)}`);
       let line: string;
       try { line = factsLine(f); } catch { line = factsLine(null); }
-      return { text: shipCard("Ship it?", own, [this.ownWords("ship facts", "link", line)]), own };
+      return { text: shipCard("Ship it?", own, [this.ownWords("ship facts", "link", line)]), own, ...(earlier ? { reviewed: earlier } : {}) };
     }
   }
 
@@ -2561,6 +2940,14 @@ export class Link {
     // run under one lock for its change key, so a second delivery of the tap, or a second tap, waits and then
     // finds the card used: a dead tap, nothing written.
     if (rec.grant && cid.startsWith("q:")) return this.underKey(`grant:${rec.grant.key}`, () => this.grantTapLocked(it, cid, msgId));
+    // Keeper 0.1.9: his tap on the rotation card, under that card's own lock
+    if (rec.rotation && cid === `${ROTATION_PREFIX}${rec.rotation.id}`) return this.underKey(`rotation:${rec.rotation.id}`, () => this.rotationTap(it, msgId));
+    // Keeper 0.1.13: his tap on a drill card, under that card's own lock
+    if (rec.drill && cid === `${DRILL_PREFIX}${rec.drill.mode}`) return this.underKey(`drill:${rec.drill.mode}`, () => this.drillTap(it, msgId));
+    // Keeper 0.1.15: his Clear tap on a refused-drill page, under the drill's own lock
+    if (rec.drillPage?.clear && cid === DRILL_CLEAR) return this.underKey("drill:clear", () => this.drillClearTap(it, msgId));
+    // Keeper 0.1.11: his tap on a retry card, under that card's own lock
+    if (rec.retry && cid === `${RETRY_PREFIX}${rec.retry.attempt}`) return this.underKey(`retry:${rec.retry.attempt}`, () => this.retryTap(it, msgId));
     if (cid !== RESUME) {
       const why = this.deadReason(rec, now);
       if (why) {
@@ -3082,7 +3469,7 @@ export class Link {
   private heldForRollback(m: Shown, existed = false): string {
     const dec = m.decision!;
     let a: { armed: boolean; why: string };
-    try { a = armedFor(null, this.d.armed?.() ?? null); } catch (e) { a = { armed: false, why: `the probe's rollback record can't be read` }; }
+    try { a = armedFor(null, this.d.armed?.() ?? null); } catch (e) { a = { armed: false, why: `the keeper's rollback record can't be read` }; }
     if (a.armed) return "";
     const what = `${dec.key}${dec.pr ? ` (${dec.pr})` : ""}`;
     const why = `held: he chose to ship it with the risk named, but ${a.why}, so a Ship card is refused until a release arms it`;
@@ -3112,6 +3499,8 @@ export class Link {
     const i = Number(cid.split(":")[2]);
     if (!m || !q || q.used || !(i >= 0 && i < q.options.length)) return this.deadTap(it, msgId, "answered");
     const tapped = q.options[i];
+    // Cain 0.19.1: a grant card or a cap decision card still up is retired: his tap writes nothing.
+    if (m.grant || m.decision) return this.retiredTap(it, s, msgId, m.grant ? "grant" : "decision", tapped);
     // His Grant tap (second review of 0.18.0): under the change key's lock (onInteraction), everything is checked
     // again first, the head read from GitHub included; then the state is read afresh for the write and the card.
     if (m.grant && tapped !== GRANT_NO) {
@@ -3222,7 +3611,7 @@ export class Link {
       let r: Landed;
       if (this.voided(tapped)) r = STOPPED_FIRST;
       else {
-        try { r = await this.d.land!({ pr: m.ship.pr, head: m.ship.head, stopped: () => this.voided(tapped) }); }
+        try { r = await this.d.land!({ pr: m.ship.pr, head: m.ship.head, ...(m.ship.reviewed ? { reviewed: m.ship.reviewed } : {}), stopped: () => this.voided(tapped) }); }
         catch (e) { r = { ok: false, why: `the link hit an error (${String(e).slice(0, 80)})`, again: true }; }
       }
       await this.settleLanding(msgId, r);

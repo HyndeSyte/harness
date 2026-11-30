@@ -95,7 +95,7 @@ def test_each_records_only_kind_makes_no_call_outside_its_allowance(m, monkeypat
 # -- the receipt-state kind, then the real Gmail sync -----------------------------------------------------------------
 
 def test_meaning_undo_then_the_real_gmail_sync_lifts_exactly_that_block(live):
-    """Two blocks on Gmail; an Undo he tapped on one before Harness 0.24.5 (records only, left removing), then the
+    """Two blocks on Gmail; an Undo he tapped on one before Harness 0.24.6 (records only, left removing), then the
     real family_gmail sync: only that block comes off and the other stays. A tap on the other's old card now
     changes nothing (no receipt cards any more)."""
     from datetime import timedelta

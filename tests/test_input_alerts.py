@@ -541,7 +541,7 @@ def test_the_digest_goes_out_even_when_the_inputs_cant_be_checked(ledger):
 
 
 class Receipts:
-    """Family to Gmail, as far as the digest sees it: the drive cards that go with it (Harness 0.24.5: the
+    """Family to Gmail, as far as the digest sees it: the drive cards that go with it (Harness 0.24.6: the
     only receipts left; blocks from what Family events mean get none)."""
     def __init__(self):
         self.sent = 0

@@ -5,8 +5,11 @@ name: tests
 # required check must run and report on every pull request. check_pr.py fails a
 # pull request that changes that. Every action is pinned to a commit (Dependabot proposes
 # updates). The weekly run and a manual run scan main's whole history for secrets (job secrets).
+# No push trigger (Nov 29): a push to a pull request's branch ran every job twice, once for the push
+# and once for the pull request, and ten builds pushed together queued for hours. The pull request run
+# reports on the head commit the link lands on main, the weekly run covers main, and a manual run
+# covers anything else. A branch with no pull request yet runs nothing until it has one.
 on:
-  push:
   pull_request:
   schedule:
     - cron: "17 6 * * 1"
@@ -37,6 +40,13 @@ jobs:
         with:
           bun-version: "1.4.4"
       - run: bun test cain/tests
+      # The keeper App's tests (Keeper 0.1.0): the same Bun.
+      - run: bun test keeper/tests
+      # The surface exporter's two mandatory gates (surface/README.md, Tests), in this required job so
+      # no merge passes without them: sanitise idempotent on its own output for every field and policy,
+      # and the strict-mode regression corpus (every fixture row as strict-corpus.json says).
+      - name: The surface's idempotence and strict-corpus gates
+        run: bun test surface/export/idempotence.test.ts surface/export/corpus.test.ts
       # Claude Code's own updater is off in Cain's image (DISABLE_AUTOUPDATER), so its fixes arrive
       # only with App releases. A note when a newer Claude Code than the image's pin exists: a warning
       # on the run, never a failure (the lookup needs the network; no answer says so and passes).
@@ -56,8 +66,14 @@ jobs:
           bun add -d typescript@5.9.3 @types/bun@1.3.1 >/dev/null
           cd "$GITHUB_WORKSPACE"
           /tmp/tscheck/node_modules/.bin/tsc -p cain/tsconfig.check.json > /tmp/tsc.txt || true
-          if grep -E "error TS(2304|2305|2307|2552|2724)" /tmp/tsc.txt; then exit 1; fi
+          # TS2300 (a name declared twice, two imports of one name included) and TS2440 (an import that clashes
+          # with a local name) are gated too (Cain 0.19.2): Bun binds one of the two silently. The one exception is
+          # pcjobs/worker.ts's two Refusal types, a type-only clash erased at run time, left until its next policy round.
+          if grep -E "error TS(2300|2304|2305|2307|2440|2552|2724)" /tmp/tsc.txt | grep -vE "^cain/rootfs/opt/cain/pcjobs/worker\.ts\([0-9]+,[0-9]+\): error TS2300: Duplicate identifier 'Refusal'\.$"; then exit 1; fi
           echo "every name and import resolves ($(grep -c 'error TS' /tmp/tsc.txt) type nits not gated)"
+          /tmp/tscheck/node_modules/.bin/tsc -p keeper/tsconfig.check.json > /tmp/tsc-keeper.txt || true
+          if grep -E "error TS(2300|2304|2305|2307|2440|2552|2724)" /tmp/tsc-keeper.txt; then exit 1; fi
+          echo "the keeper's names and imports resolve too ($(grep -c 'error TS' /tmp/tsc-keeper.txt) type nits not gated)"
       # C1's image test: Cain's real image (amd64 here; the Pi is arm64, where the first start
       # checks the real Discord login and a real Claude session before it switches), the
       # switch to his own user run on a fake /data and interrupted at every point.
@@ -81,6 +97,30 @@ jobs:
           --build-arg BUILD_FROM="$(sed -n 's/^  aarch64: //p' cain/build.yaml)" cain
       - name: The switch to his own user, in the image (cain/tests/image/c1.sh)
         run: bash cain/tests/image/c1.sh cain-c1-test
+
+  # The keeper App's image (Keeper 0.1.0), built on amd64 and arm64 (the Pi's), its self-test run in it.
+  # Not a required check by name, but a Ship card waits for every check on its head to pass.
+  keeper-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Build the keeper's image (amd64)
+        run: >-
+          docker build -q -t keeper-test --build-arg BUILD_ARCH=amd64
+          --build-arg BUILD_FROM="$(sed -n 's/^  amd64: //p' keeper/build.yaml)" keeper
+      - name: The keeper's self-test, in the image
+        run: docker run --rm --entrypoint bun keeper-test /opt/keeper/main.ts selftest
+
+  keeper-image-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Build the keeper's image (aarch64)
+        run: >-
+          docker build -q -t keeper-test --build-arg BUILD_ARCH=aarch64
+          --build-arg BUILD_FROM="$(sed -n 's/^  aarch64: //p' keeper/build.yaml)" keeper
+      - name: The keeper's self-test, in the image
+        run: docker run --rm --entrypoint bun keeper-test /opt/keeper/main.ts selftest
 
   # The PC job worker runs on Dane's Windows PC: its tests run on Windows too. Not a
   # required check (RELEASING.md); pytest and bun above stay the gate.
@@ -176,18 +216,20 @@ jobs:
             pull_request) range="$BASE..$HEAD"; what="the pull request's commits ($range)" ;;
             push) if [ "$REF" = refs/heads/main ]; then range=""; what="main's whole history"
                   else range="origin/main..HEAD"; what="this branch's commits not in main"; fi ;;
-            *) range=""; what="the whole history of $REF" ;;
+            *) range=""; what="main's whole history" ;;
           esac
           echo "Scanning $what."
+          # The full-history path walks main alone (Nov 29), not gitleaks' default --all: a value on an
+          # unmerged branch must not fail main's scan, and tests.yml scans each pull request's own commits.
           if [ -n "$range" ]; then
             "$RUNNER_TEMP/gitleaks/gitleaks" git --no-banner --redact --exit-code 1 --gitleaks-ignore-path .gitleaksignore --log-opts="$range" .
           else
-            "$RUNNER_TEMP/gitleaks/gitleaks" git --no-banner --redact --exit-code 1 --gitleaks-ignore-path .gitleaksignore .
+            "$RUNNER_TEMP/gitleaks/gitleaks" git --no-banner --redact --exit-code 1 --gitleaks-ignore-path .gitleaksignore --log-opts="--full-history origin/main" .
           fi
 
   # The specialist's image, built as Home Assistant builds it, and its embedded build id compared with
   # the source tree's (0.24.0, tenth round): the install step keys its migration and the dry run to that
-  # id, so the image and the tree must agree. Not a required check; it reports on every push.
+  # id, so the image and the tree must agree. Not a required check; it reports on every pull request.
   # Twentieth round: built with --no-cache and plain progress, so every layer is built in this run and
   # the log shows each one (a CACHED layer fails the job), and stamped with this run's id as a label,
   # checked before the compare, so the image compared can only be the one built here.

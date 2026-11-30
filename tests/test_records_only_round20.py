@@ -300,7 +300,7 @@ def _meaning_answer(m, mp):
 
 @setup("meaning_undo")
 def _meaning_undo(m, mp):
-    """Harness 0.24.5: no receipt cards any more. A tap on one from an earlier version changes nothing and
+    """Harness 0.24.6: no receipt cards any more. A tap on one from an earlier version changes nothing and
     says so: no record, no calendar."""
     live = with_meanings(m)
     with m.ledger.tx() as db:

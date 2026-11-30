@@ -1,9 +1,9 @@
-"""Harness 0.24.5: blocks from what Family events mean go on Gmail only up to the end of next week.
+"""Harness 0.24.6: blocks from what Family events mean go on Gmail only up to the end of next week.
 
 His rule: a block (and its drives) made from what a Family event means is written only when it starts
-before the end of next week, the Sunday that ends it, in his time zone (family_gmail.horizon). A block
+before the end of next week, the Sunday that ends it, in his time zone (family_gmail.school_horizon). A block
 already on Gmail further out is left exactly as it is, with no wanted state and nothing reconciled,
-until its day comes inside. The school runs don't change. The test clock starts on Wednesday Oct 21,
+until its day comes inside. The school runs keep their own rule (Harness 0.24.5). The test clock starts on Wednesday Oct 21,
 2026, 9 AM in New York, so the end of next week is midnight starting Monday Nov 2 (after the clocks go
 back on Nov 1).
 """
@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from harness import family_gmail
-from harness.family_gmail import horizon
+from harness.family_gmail import school_horizon as horizon
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401  (autouse)
 from test_family_add import on, rig  # noqa: F401
 from test_family_copy import NY, TZ, occ, seed, when
@@ -79,10 +79,10 @@ def far_block(drives, monkeypatch):
     seed(drives, "Book club", when(drives, days=40))                       # Family isn't otherwise empty
     drives.judge.by["Book club"] = judged()
     path = goes(drives, "Ear doctor", far, CLINIC)
-    monkeypatch.setattr(family_gmail, "horizon", lambda now, tz: now + timedelta(days=365))
+    monkeypatch.setattr(family_gmail, "school_horizon", lambda now, tz: now + timedelta(days=365))
     go(drives)
     go(drives)
-    monkeypatch.setattr(family_gmail, "horizon", horizon)
+    monkeypatch.setattr(family_gmail, "school_horizon", horizon)
     assert far_titles(drives, far.date()) == ["Busy (drive back)", "Busy (drive there)", "Busy (family)"]
     drives.far, drives.far_path = far, path
     return drives
@@ -137,8 +137,11 @@ def test_a_far_block_he_removes_by_hand_is_not_reconciled_until_its_day_comes_in
     assert "Busy (family)" not in far_titles(rig, rig.far.date())
 
 
-def test_school_runs_three_weeks_out_are_unchanged(drives):
-    start = school_day(drives, 21)
+@pytest.mark.parametrize("day, written", [(3, True), (21, False)])
+def test_school_runs_keep_their_own_rule(drives, day, written):
+    """Unchanged by this: the runs follow their own this-week-and-next rule (Harness 0.24.5)."""
+    start = school_day(drives, day)
     go(drives)
     go(drives)
-    assert {"Busy (school drop-off)", "Busy (school pickup)"} <= set(far_titles(drives, start.date()))
+    runs = {"Busy (school drop-off)", "Busy (school pickup)"} & set(far_titles(drives, start.date()))
+    assert runs == ({"Busy (school drop-off)", "Busy (school pickup)"} if written else set())
