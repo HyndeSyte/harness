@@ -24,6 +24,7 @@ function gh(over: { pull?: any; runs?: any[]; parents?: Record<string, string>; 
     apiDown: false,
     fetchFails: false,
     pushSays: null as null | { code: number; err: string; lands?: boolean },
+    kept: [] as [string, string, number][],        // the landing record (Cain 0.20.2): head, the main it lands on, pushes before it
   };
   const pull = over.pull ?? { state: "open", merged: false, base: { ref: "main" }, head: { sha: H1, repo: { full_name: REPO } } };
   const runs = over.runs ?? ["pytest", "bun", "pr"].map((name, i) => ({ id: 100 + i, name, status: "completed", conclusion: "success", app: { id: ACTIONS_APP } }));
@@ -93,6 +94,7 @@ function gh(over: { pull?: any; runs?: any[]; parents?: Record<string, string>; 
       return { code: 1, out: "", err: `unexpected git ${args.join(" ")}` };
     },
     stopped: () => state.stopped || state.stopAtPush,
+    landings: { keep: (head, before) => { state.kept.push([head, before, state.pushes.length]); }, before: () => null },
   };
   return { d, state };
 }
@@ -320,6 +322,7 @@ describe("landing, with real git", () => {
       },
       stopped: () => false,
       remote: () => origin,
+      landings: { keep: () => {}, before: () => null },
     };
     return { d, origin, work, m1, h1, commit };
   }
@@ -795,5 +798,28 @@ describe("seventeenth review: the Windows gate reads every run and every attempt
     expect(line.reports.length).toBe(13);                                    // 0, 10, ... 120 minutes: the next would pass 2 hours
     expect(line).toMatchObject({ failure: "watch_cap", accepted_head: null, passed: false });
     expect(line.failure_why).toBe("the watch reached its 2 hour cap unsettled");
+  });
+});
+
+// The link's landing record (Cain 0.20.2): the main each landing goes onto, kept before main is changed.
+describe("the landing record", () => {
+  test("each landing keeps the main it lands on before its push; one it can't keep isn't pushed", async () => {
+    const { d, state } = gh();
+    expect(await land(d, L)).toEqual({ ok: true, already: false });
+    expect(state.kept).toEqual([[H1, M1, 0]]);                // kept with no push made yet
+    const f = gh();
+    f.d.landings = { keep: () => { throw new Error("no space left on device"); }, before: () => null };
+    expect(await land(f.d, L)).toEqual({ ok: false, again: true, why: "the link couldn't keep its record of this landing (Error: no space left on device), so it didn't land it" });
+    expect(f.state.pushes).toEqual([]);
+    const n = gh();
+    delete n.d.landings;
+    expect(await land(n.d, L)).toEqual({ ok: false, again: false, why: "the link has no landing record to keep, so it lands nothing" });
+    expect(n.state.pushes).toEqual([]);
+  });
+
+  test("a commit already in main keeps nothing and pushes nothing", async () => {
+    const { d, state } = gh({ main: H2 });
+    expect(await land(d, L)).toEqual({ ok: true, already: true });
+    expect(state.kept).toEqual([]);
   });
 });
