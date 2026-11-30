@@ -1,4 +1,4 @@
-"""Round 1 of fixes to PR 76 (Harness 0.24.6, Nov 28): six findings, each with its tests. All names, ids and places
+"""Round 1 of fixes to PR 76 (Harness 0.24.7, Nov 28): six findings, each with its tests. All names, ids and places
 are invented.
 
 1. The "approving" mark never lapses on time: it is saved with the removal's pending record in one transaction

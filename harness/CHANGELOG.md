@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.24.6
+## 0.24.7
 
 - **A Family copy follows its Gmail event every time**, whether you move that day yourself or Harness moves it on a card. A copy knows its event by the event itself (for one day of a repeating event, which day of the series it is), never by its time, so the coffee copy that stayed at 1:45 on Nov 27 now moves with its event.
 - **A copy someone changes on Family stays theirs**, even at a time Harness once put there. Harness tells its own late reads from real edits by the copy's version, not by its times, and after two refused writes in an hour it leaves the copy and says so.
@@ -26,6 +26,14 @@
 - **Drive blocks stay in their dry run until you tap Turn on**, even if you had them on before this update. One card asks once: "Drive blocks: add them to your Gmail calendar from now on?", with how many last week's dry run would have added; if they were on before, it says "Drive blocks were on before this update; tap Turn on to keep them on." Turn on's receipt has Turn off. No setting turns them on; drive_dry_run turns them back off. Keep logging and Turn off each answer with a Turn on button, so the way to turn them on is always on your latest drive blocks message.
 - A note from Cain naming a drive block now gets you a card about your drive blocks, marked as from his note.
 - The copy you fixed by hand on Nov 27 stays as you left it.
+
+## 0.24.6
+
+- **No more *Added to your Gmail* cards** for the blocks Harness makes from what your Family events mean: no card, no buttons, and no line about them in the morning digest. Cards that were still waiting to go out are dropped, never sent.
+- **To take one of those blocks off, delete it on your Gmail by hand.** It stays off. A button on an older card now does nothing and says so.
+- **Those blocks, and their drives, go on your Gmail only up to the end of next week** (the Sunday that ends it). Each new week's are added as it comes.
+- **A block already on your Gmail further out stays exactly as it is** until its day comes inside that window, as long as its Family event doesn't change. School runs and your own appointments' drives are unchanged.
+- **If that Family event is cancelled, deleted or moved, the far-out block comes off** (with its drives) instead of sitting there for weeks. A moved one goes back on only once its new day is inside the window. One you deleted by hand stays off.
 
 ## 0.24.5
 

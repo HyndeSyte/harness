@@ -683,7 +683,7 @@ On Gmail, and then the same on Family:
     iCloud returned are in `/data/copy-check` (`created.ics`, `moved.ics`, `summary.json`): read them through,
     then have a build copy them into `tests/fixtures/family_copy_icloud/<a folder of their own>/`, where the
     tests check every kept body still reads as the App's own. Until then the tests have only the modelled set
-    (`modeled/`). Since 0.24.6 the same run also probes what Harness's guarded writes rest on, each its own
+    (`modeled/`). Since 0.24.7 the same run also probes what Harness's guarded writes rest on, each its own
     line and kept under `probes` in `summary.json`: an untouched copy read twice keeps its version (`etag
     stable`), the copy shows in the same window read the sync uses at that version (`listed`), a second create
     at its address with If-None-Match is refused and changes nothing (`if-none-match`), and a write with If-Match
@@ -1564,7 +1564,7 @@ how many blocks are on Gmail.
   you do both, and nothing further out. Each Monday the new week's runs are added. Runs already on
   your Gmail further out are left exactly as they are: Harness doesn't move or remove them, and the
   status page says how many there are. Cain asks you about the runs each week and can take them off
-  for you. School runs get no *Added* card; your other blocks still do.
+  for you. School runs get no *Added* card, and since 0.24.6 no other block does either.
 - **Limit:** 100 changes a day. Past that, the digest says so and the rest go the next day.
 - **What it can touch:** only blocks it wrote. Your share lets it do more than that, so to end it for
   good, remove the service account from the calendar's sharing.
@@ -1578,10 +1578,17 @@ how many blocks are on Gmail.
   the two title settings. A block backed by your own answer is "Busy (...)"; kids or driving in the
   next 48 hours that it isn't sure of is "Maybe busy (...)", shown free so it never reaches work.
   When it can't tell and it matters in the next two weeks, Cain shows you one question with buttons.
-  Each new block gets a card with Not mine, Wrong time and Not this time, once a later read of
-  Gmail finds the block as written; if three reads don't, the card says it was written but not
-  confirmed, with the same buttons. Turn it off to go straight back to the title rules. All the
-  limits and safety above still apply.
+  These blocks, and their drives, go on Gmail only up to the end of next week (the Sunday that
+  ends it, in your time zone), and each new week's are added as it comes. A block already on
+  Gmail further out is left exactly as it is, not moved or removed, until its day comes inside
+  that window; then it follows its event as usual. If its Family event is cancelled, deleted or
+  moved meanwhile, the block and its drives come off; a moved one goes back on once its new day is
+  inside the window, and one you deleted by hand stays off. The school runs keep their own rule above, and
+  your own appointments' drives aren't limited by it. A new block gets no card and no line in the digest (since 0.24.6):
+  to take one off, delete it on Gmail by hand, and it stays off. Receipt cards still waiting to go
+  out when 0.24.6 started were dropped unsent; a button on an older card does nothing and says
+  so. Turn it off to go straight back to the title rules. All the limits and safety above still
+  apply.
 - **Drive blocks (live):** an event you go to yourself, at a street address, gets its street address
   on its block (only that, never a name or note from Family, so it opens in Maps) and, with
   `home_location` set ("lat, lon" or a street address), separate "Busy (drive there)" and
@@ -1692,7 +1699,7 @@ how many blocks are on Gmail.
   there and a drive back, each from the real drive time rounded up to the quarter hour, one drive between
   back-to-back places, and the last drive home. A moved or cancelled event takes its drive blocks with it.
   The switch is kept in Harness's own record, never in the settings, and no setting turns it on. After
-  installing 0.24.6, while they're only logged, one card asks once: "Drive blocks: add them to your Gmail
+  installing 0.24.7, while they're only logged, one card asks once: "Drive blocks: add them to your Gmail
   calendar from now on? Last week's dry run would have added N.", with Turn on and Keep logging; it isn't
   sent again, answered or not. Turn on's receipt carries Turn off, which puts them back to the log. Keep
   logging and Turn off each answer with a Turn on button, valid for a week, so the way back to turning them

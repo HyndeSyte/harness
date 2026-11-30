@@ -136,7 +136,7 @@ class Controller:
         self.family_gmail = family_gmail   # Gmail kept true to Family (family_gmail.py), or None
         self.mail_dates = mail_dates       # dates from his mail onto Gmail (mail_dates.py), or None
         self.meaning = meaning             # the shadow judging of Family events (meaning.py), or None
-        self.meaning_live = meaning_live   # his answers, receipts and Undo (meaning_live.py), or None
+        self.meaning_live = meaning_live   # his answers (meaning_live.py), or None
         self.ledger = ledger
         self.vault = vault
         self.api = api
@@ -3733,8 +3733,6 @@ class Controller:
                         self.inputs.digest_sent(d.named)
                     except Exception as e:             # never at the cost of the receipts
                         log.warning("input watch: after the digest: %s", type(e).__name__)
-                if self.meaning_live:
-                    self.meaning_live.send_receipts()  # each new block's card, with Undo
                 if self.family_gmail is not None:
                     self.family_gmail.send_drive_receipts()   # his own appointments' drives, with Undo
                 if self.family_copy is not None and self.calendar_change is not None:
@@ -3784,8 +3782,7 @@ class Controller:
                                 self.family_copy.digest_line() if self.family_copy else "",
                                 self.family_gmail.digest_line() if self.family_gmail else "",
                                 self.calendar_change.digest_line() if self.calendar_change else "",
-                                self.mail_dates.digest_line() if self.mail_dates else "",
-                                self.meaning_live.digest_line() if self.meaning_live else "")
+                                self.mail_dates.digest_line() if self.mail_dates else "")
                                 if x), watch=self.inputs)
 
     # -- status ------------------------------------------------------------------------------
