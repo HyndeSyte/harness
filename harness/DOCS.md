@@ -466,11 +466,10 @@ Cain doesn't pass your words on: Harness reads your DM itself.
   since the reads that judge duplicates may not show it yet; an add of the same event read back
   within that lag is looked for by its own id first.
 - **Nothing is held after an update (0.25.0).** No gate closes and no request waits: a request right
-  after an update gets its ordinary card, and what went through without a tap before still does. Every
-  real write keeps its own safety checks (the version it was read at, the read back, the stale
-  handling). Requests an earlier version held come back on fresh cards once this version runs. The check
-  after installing (below) runs by itself in the background, on its own test calendar, and you see
-  nothing of it. The rest of this bullet is how held cards worked before 0.25.0, kept as the record.
+  after an update gets its ordinary card, and what went through without a tap before still does. No check
+  runs after an update, and nothing is made on any calendar or account to test one. Every real write keeps
+  its own safety checks (the version it was read at, the read back, the stale handling; below, "After
+  every install"). The rest of this bullet is how held cards worked before 0.25.0, kept as the record.
 - **Before 0.25.0, cards were held per calendar until the smoke test had passed there.** Until
   the smoke run has read back, on that calendar, a move or removal sent with If-Match on an event that
   was there and an edit of one day of a repeating event, and the calendar has passed the conformance
@@ -609,41 +608,36 @@ Cain doesn't pass your words on: Harness reads your DM itself.
   missing or malformed, it runs once more by itself instead, told what didn't fit. If it fails
   twice, the message says it's logged for a fix and nothing more happens with it on its own.
 
-### After every install: the check runs itself in the background (0.25.0)
+### After every install: nothing held, every write guarded (0.25.0)
 
-Nothing is held after an update, and the check never writes to your calendars or the shared Family
-calendar. Right after an install Harness starts it by itself, on a background worker: the main loop never
-waits on it, every call it makes ends within 15 seconds, and a whole run within 3 minutes.
+No check runs after an install. Harness makes no test calendar, no test events and no new kind of request
+on any account, and holds nothing back. Protection lives at each real write instead:
 
-- **Family:** on a test calendar of its own on the Family account, on the same iCloud server: a separate
-  calendar named "Harness self-check" beside Family, made once and never shared. Its test events carry no
-  reminder and no one is invited to them. There it runs the conformance item (below): an edit, a removal
-  and an edit of one day of a series, each sent with a version it made out of date itself, must each be
-  refused and read back unapplied. Each test event carries the run's id (an `X-HARNESS-SMOKE` line
-  starting `sc-`); every run first removes any test event an earlier run left there, and afterwards
-  removes its own, choosing them by that id, never by title, and lists the test calendar again to show
-  them gone. If iCloud won't make the test calendar (or something else is at its address), Family gets
-  read-only probes only.
-- **Gmail:** read-only probes only. Harness's Google key can change events but not make a calendar, and
-  a calendar its service account made would be on that account, not yours.
-
-A pass changes nothing. Only a failure does: if the test calendar took a write sent with an out of date
-version (or turned down a fresh one), that calendar's changes come on a card for your tap, never through
-a path without one, its cards say *Unprotected*, and Cain gets one line naming the calendar and the step.
-A calendar that's set up and doesn't answer is tried again (after 1, 2, 5, 10, 15 and 30 minutes, then
-hourly), never counted as a pass; "not set up" means nothing at all is on the Harness page for it. A run
-counts only when every step and its cleanup finished in one run of the installed version: a restart or
-an update throws a run away and starts over. While you have Harness stopped, or calendar changes are
-switched off, it waits.
-
-The install report is in Harness's log, on lines starting "check after install <version>:", in one of
-three states: "passed" (with what each calendar had), "failed" (with the calendar and the step) or
-"pending, not a pass" (with why and the next try).
+- **Each move or removal is sent with the version just read** (If-Match on Family, Google's own version on
+  Gmail) and read back afterwards, as before.
+- **A calendar whose answer shows it didn't honour that version** gets its changes on cards marked
+  *Unprotected*, for your tap. Harness decides that at each write: when the read just before a write offers
+  no version strong enough to guard it, nothing is sent, and the change comes back on a card marked
+  Unprotected; when a write sent with its version changed the event and left the version as it was (so a
+  write sent later with that old version would be taken too), that write's receipt says so. Either way the
+  finding is kept in Harness's record, logged, and never undone by Harness itself: from then on every
+  change there comes on a card marked Unprotected, never through a path without a tap, and your tap on such
+  a card is what lets it go. A calendar you opened without protection works as before.
+- **Requests an earlier version held come back once.** At the first start of 0.25.0, each request 0.24.x
+  held for its check after installing gets a stable id, and one already applied or already on a newer card
+  is only retired. Every other one comes on one fresh card, read again, with the dates and times resolved
+  from when you sent your message (never read again from now); an add whose day has passed comes back as a
+  "Dropped" receipt instead. Its old record is kept until its card is saved, in the same step, so a restart
+  midway never brings a card twice. More than three at once come after one message saying how many.
+- **What an update cut short is reconciled, never replayed blind.** At each install, an approval the
+  version before took and hadn't started comes on a fresh card, read again, for your tap. A change it was
+  writing is read: what a read shows on the calendar is done, and what it doesn't show isn't sent again; it
+  comes on a fresh card instead.
 
 ### The manual smoke run on the real calendars (only when you ask for one)
 
-Since 0.25.0 none of this happens after an update: nothing is held, and Cain doesn't run it. What follows
-is the record of how it worked before.
+Since 0.25.0 none of this happens after an update: nothing is held, Cain doesn't run it, and no
+self-check replaces it. What follows is the record of how it worked before.
 
 The read back is tested against fake calendars; Google and iCloud can list a change a little
 late. So after every install the three paths without a tap stay off, and each calendar's cards are

@@ -69,11 +69,6 @@ class FakeLink:
     def card_of(self, message_id):
         return self.shown_as.get(str(message_id))
 
-    def relay(self, text, op=None):
-        if not self.up:
-            raise LinkError(0, "ConnectionRefusedError")
-        self.relayed = getattr(self, "relayed", []) + [text]
-
     def health(self):
         return self.up
 

@@ -167,6 +167,7 @@ class Runner:
             calendar_change.to_card = self.card_instead
             calendar_change.reoffer = self.reoffer
             calendar_change.recard = self.recard
+            calendar_change.held_card = self.held_card
             calendar_change.start_again = self.start_again
             calendar_change.script_card = self.script_card
 
@@ -603,10 +604,13 @@ class Runner:
 
     def _offer(self, job, d, params, receipt, warnings, lines, *, seen=None, head=(),
                replaced: bool | None = None, keep_versions: bool = True, new_family: bool = False,
-               keys: list[str] | None = None) -> None:
+               keys: list[str] | None = None, make_job: Callable[[Any], str] | None = None,
+               saved: Callable[[Any, str], None] | None = None) -> None:
         """The proposal, and the card that tells him about it, or its run with no tap. Only his
         own newest message, under 2 minutes old, with nothing of Cain's and not split, runs with
-        no tap: anything else carries a flag (_provenance) and comes on a card."""
+        no tap: anything else carries a flag (_provenance) and comes on a card. 0.25.0: `make_job` makes
+        the request in the same transaction (from `job`, its source), and `saved(db, proposal)` runs in it
+        last, so a request, its card and the caller's own record are kept together or not at all."""
         family = d.name == effects.FAMILY_ADD
         change = d.name == effects.CALENDAR_CHANGE
         top: list[str] = []
@@ -619,6 +623,8 @@ class Runner:
         # One transaction: the proposal and the card that tells him about it
         # are written together, so a crash can't leave a job with no words.
         with self.ledger.tx() as db:
+            if make_job is not None:
+                job = db.execute("SELECT * FROM jobs WHERE id=?", (make_job(db),)).fetchone()
             # A rerun's card replaces any card still open for this request: its buttons come off,
             # so a tap binds only to the proposal it shows.
             gone = approvals.supersede_open(self.ledger, [job["id"]], db=db)
@@ -651,8 +657,8 @@ class Runner:
                     # so the first write landing just before or after this one's can't make two. Not
                     # for the fresh card after a refused write: that one is bound to the event as it is.
                     self.calendar_change.inherit_versions(pid, olds, db)
-            # The no-card paths only while they're on (0.24.0 fourth round), and (0.25.0) not on a calendar
-            # whose check after installing failed: then this is a normal card.
+            # The no-card paths only while they're on (0.24.0 fourth round), and (0.25.0) not on a calendar a
+            # real write found not honouring the version check: then this is a card marked Unprotected.
             if change and not warnings and self.calendar_change.fast_path_ok(params):
                 self.calendar_change.auto_approve(pid, job["id"], db)
                 self.ledger.event("proposal", {"job": job["id"], "proposal": pid,
@@ -674,7 +680,8 @@ class Runner:
                 lines = (["Replaces the earlier card."] if replaced else []) + top \
                     + [render.escape(x) for x in head] + body
                 # Twelfth round: a card for a calendar written without its version check says so before his tap.
-                note = self.calendar_change.unprotected_note(params, seen.bound if seen is not None else None)
+                note = self.calendar_change.unprotected_note(params, seen.bound if seen is not None else None,
+                                                           pid=pid, db=db)
                 if note:
                     lines = lines + [note]
             card = render.proposal_card(d, params, tz=self.config.timezone,
@@ -687,6 +694,8 @@ class Runner:
                                 job_id=job["id"], buttons=render.proposal_buttons(
                                     nonce, **({"approve": "Add anyway", "decline": "Leave it"} if loose else {})),
                                 binds=[{"type": "approval", "nonce": nonce}], db=db)
+            if saved is not None:
+                saved(db, pid)
 
     def reoffer(self, kind: str, target: str) -> str:
         """His tap on a card that offers requests again (0.24.0, fourth round): Propose again on the
@@ -1121,16 +1130,8 @@ class Runner:
                    new_family: bool = False, keys: list[str] | None = None) -> str:
         """A change for the same message as `src` (its quote, flags and fixed ids kept), as a new
         request, on a card: never applied without his tap. Its request's id."""
-        root = self.ledger.get_meta(f"job_parent:{src['id']}") or src["id"]
         with self.ledger.tx() as db:
-            new = self.ledger.made_job(src["chat_id"], self.ledger.job_text(src["id"]), kind="message_again",
-                                       db=db, reply_to=src["reply_to_message_id"], created_at=src["created_at"])
-            self.ledger.set_meta(f"job_parent:{new}", root, db)
-            flags = self.ledger.get_meta(f"job_flags:{src['id']}") or self.ledger.get_meta(f"job_flags:{root}")
-            if flags:
-                self.ledger.set_meta(f"job_flags:{new}", flags, db)
-            parts = json.loads(self.ledger.get_meta(f"job_parts:{root}") or "[]")
-            self.ledger.set_meta(f"job_parts:{root}", json.dumps(parts + [new]), db)
+            new = self._again_job(src, db)
         job = self.ledger.job(new)
         seen = self.calendar_change.preview_quiet(job, params, keys=keys)
         warnings = [why] + (seen.checks if seen else [])
@@ -1138,6 +1139,33 @@ class Runner:
                     seen.lines if seen else None, seen=seen, replaced=replaced, keep_versions=keep_versions,
                     new_family=new_family, keys=keys)
         return new
+
+    def _again_job(self, src, db) -> str:
+        """A new request for the same message as `src`: its text, flags, and place among the message's parts."""
+        root = self.ledger.get_meta(f"job_parent:{src['id']}") or src["id"]
+        new = self.ledger.made_job(src["chat_id"], self.ledger.job_text(src["id"]), kind="message_again",
+                                   db=db, reply_to=src["reply_to_message_id"], created_at=src["created_at"])
+        self.ledger.set_meta(f"job_parent:{new}", root, db)
+        flags = self.ledger.get_meta(f"job_flags:{src['id']}") or self.ledger.get_meta(f"job_flags:{root}")
+        if flags:
+            self.ledger.set_meta(f"job_flags:{new}", flags, db)
+        parts = json.loads(self.ledger.get_meta(f"job_parts:{root}") or "[]")
+        self.ledger.set_meta(f"job_parts:{root}", json.dumps(parts + [new]), db)
+        return new
+
+    def held_card(self, p, changes: list, why: str, saved: Callable[[Any, str], None]) -> None:
+        """0.25.0: a request an earlier version held, on one fresh card for the same message: read anew first,
+        then its new request, its card and `saved` (the caller retiring the old record) in one transaction, so
+        a restart at any point leaves either no card and the old record, or the card and no record: never two
+        cards. Its changes are the dates and times resolved when his message came, never read again from now."""
+        old = self.ledger.job(p["job_id"])
+        if old is None or not changes:
+            raise ValueError("no request to offer it for")
+        params = {"changes": list(changes)}
+        seen = self.calendar_change.preview_quiet(old, params)
+        self._offer(old, effects.REGISTRY[effects.CALENDAR_CHANGE], params, {"reason": "held_released"},
+                    [why] + (seen.checks if seen else []), seen.lines if seen else None, seen=seen, replaced=False,
+                    keep_versions=False, new_family=True, make_job=lambda db: self._again_job(old, db), saved=saved)
 
     def _newer_note(self, job, pids: list[str]) -> str:
         """A note ran on this message and speaks to none of its open cards (0.24.0, fourth and fifth

@@ -435,8 +435,6 @@ class Controller:
                                         held=not self._proactive_ok())
             self._family_note()
         if self.calendar_change is not None:
-            # 0.25.0: a failed check after installing tells Cain alone, through his link (self_check.py).
-            self.calendar_change.self_check.relay = getattr(self.discord_chat, "relay", None)
             self.calendar_change.run_pending(paused=commands.is_paused(self.ledger))
             if self.calendar_change.touched and self.calendar is not None:
                 self.calendar.read_soon()  # so Gmail and work follow in a minute, not half an hour

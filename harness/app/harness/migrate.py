@@ -1066,8 +1066,9 @@ def install(ledger: Ledger, cc, version: str | None = None, build: str | None = 
     fenced edit and a series-day edit there (calendar_change.closed_providers). {} when this build was
     already installed here. 0.25.0: nothing is held after an update: the no-card paths stay as he set them, no
     gate is set (calendar_change.closed_providers is always empty, and a gate an earlier version left keeps only
-    its records), and requests an earlier version held come back on fresh cards (release_held). The check after
-    installing is recorded, and runs by itself in the background (self_check.py)."""
+    its records), requests an earlier version held come back on fresh cards (release_held), and approvals and
+    writes started under the version before are reconciled, never replayed blind (calendar_change.fence_install).
+    No check runs after installing, and nothing is made on any calendar or account for one."""
     from . import calendar_change as cal
     version = version or cal.app_version()
     build = build or cal.app_build()
@@ -1095,10 +1096,10 @@ def install(ledger: Ledger, cc, version: str | None = None, build: str | None = 
         ledger.set_meta(cal.SMOKE_RUN, json.dumps(run), db)
         out["run_closed"] = True
     out["cards_retired"] = cal.retire_turn_on(ledger, db)
+    # 0.25.0: what the version before left approved or mid-write is reconciled, never replayed blind.
+    out["fenced"] = cal.fence_install(ledger, kept.get("version", ""), db)
     ledger.set_meta(cal.INSTALLED, json.dumps({"version": version, "build": build, "schema": schema(ledger),
                                                "at": now}), db)
-    from . import self_check
-    out["self_check"] = self_check.start(ledger, version, build, db)["id"]
     ledger.event("calendar_install", out, db=db)
     return out
 
@@ -1110,8 +1111,11 @@ def _install_log(ledger: Ledger, out: dict) -> None:
     latest = cal._meta_json(ledger, DRY_RUN_LATEST)
     log.info("installed %s (build %s): nothing held, no-card paths as they were, smoke run %s, %d Turn on button(s) "
              "off", version, build, "ended" if out["run_closed"] else "none open", out["cards_retired"])
-    log.info("check after install %s: pending, it runs by itself in the background on its own test calendar",
-             version)
+    fenced = out.get("fenced") or {}
+    if fenced.get("writes") or fenced.get("approvals"):
+        log.info("from the version before: %d write(s) in flight are read, never written again blind, and %d "
+                 "approval(s) not started come back on fresh cards", fenced.get("writes", 0),
+                 fenced.get("approvals", 0))
     # Ninth round: whether a migration dry run was recorded in this ledger for this very build.
     if out["dry_run"]:
         log.info("a migration dry run was recorded for build %s (ledger copy checksum %s, %s)", build,

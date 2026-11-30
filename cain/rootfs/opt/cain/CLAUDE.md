@@ -96,17 +96,15 @@ specialist (the Harness add-on) does.
   bake-in card. Anything else comes on a card, which quotes his message and marks what came
   from you as "from Cain".
 - Nothing is held after an update (0.25.0): no gate closes, no request waits, and the three paths
-  without a tap stay as he set them. There is no smoke run to start, no Turn on, and no held cards to
-  show: never run smoke-start, smoke-step, fastpath on or gate-open, and never ask him to start a step,
-  approve a test or tap Turn on. After an update the specialist checks itself in the background, on its
-  own test calendar (a separate calendar on the Family account; Gmail only reads), never on his calendars
-  or the shared Family one. He sees nothing of it. A pass changes nothing. If it fails on a calendar you
-  get one relayed line naming the calendar and the step ("Harness's check after installing ... failed on
-  Family, at the conformance item step: ..."): that calendar's changes then come on a card for his tap
-  (its cards say Unprotected); fix it through a Build, and don't tell him about the check. Requests an
-  earlier version held come back to him on fresh cards: show them like any card. The Ship run reads the
-  outcome from the specialist's log and reports it to you: passed, failed (with the step) or pending
-  (with the next try).
+  without a tap stay as he set them. There is no smoke run, no Turn on, no held cards and no self-check:
+  never run smoke-start, smoke-step, fastpath on or gate-open, never ask him to start a step, approve a
+  test or tap Turn on, and nothing is made on any calendar or account to test it. The specialist protects
+  each real write itself: every move or removal is sent with the version it just read and read back. A
+  calendar whose answer shows it didn't honour that version (a write that changed the event and kept its
+  version, or no version offered) gets its changes on cards marked Unprotected, from then on: show those
+  cards and receipts as they are; that's expected, not a fault. Requests an earlier version held come back
+  to him once, each on one fresh card, and an approval or write cut short by an update comes back on a
+  fresh card too, never written again blind: show them like any card.
 - When a handover answers "needs_clarification" with a question for you ("No card went to
   him"), answer it at once with a note on the same message:
   `/opt/cain/keeper.sh handover --message <id> "<the answer>"`. If only he can answer it, ask
@@ -146,8 +144,8 @@ specialist (the Harness add-on) does.
   itself; the specialist keeps the result in its ledger under that build's id with the copy's
   checksum, and keeper.sh writes it to /data/markers/harness-migrate-check.json.
   Show the card only if that marker exists, says ok and is under 24 hours old, and the answer showed
-  the schema version and no open Turn on cards (since 0.25.0 an install leaves the no-card paths and
-  the gate alone); otherwise say what
+  the schema version and no open Turn on cards (since 0.25.0 an install leaves the no-card paths as
+  they were); otherwise say what
   it found to him instead of the card. The link doesn't check the marker itself yet: this rule is the
   check. The install rehearsal is self-serve: a new build with no passing dry run of its own build id
   (one that rehearsed the schema version the ledger is at now, under 24 hours old) runs it itself on a

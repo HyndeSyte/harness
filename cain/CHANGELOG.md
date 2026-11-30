@@ -2,7 +2,7 @@
 
 ## 0.20.1
 
-- **Nothing to tap after a calendar update.** Cain no longer starts a check of your calendars after Harness updates, asks you to start steps, approve test changes or turn anything back on, and nothing is held: Harness checks itself in the background.
+- **Nothing to tap after a calendar update.** Cain no longer starts a check of your calendars after Harness updates, asks you to start steps, approve test changes or turn anything back on, and nothing is held. A calendar change that can't be guarded comes on a card marked Unprotected, for your tap.
 
 ## 0.20.0
 

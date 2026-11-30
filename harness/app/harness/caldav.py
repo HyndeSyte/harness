@@ -368,8 +368,6 @@ class Read:
 
 
 class FamilyCalDav:
-    calendar_name = CALENDAR_NAME          # what the address must be called (_name_problem)
-
     def __init__(self, transport, credentials: Callable[[], tuple[str, str, str]],
                  seen: Callable[..., None] | None = None):
         self.transport = transport
@@ -416,7 +414,7 @@ class FamilyCalDav:
         except ET.ParseError:
             self.seen(INPUT, "error", "iCloud's answer couldn't be read")
             return Outcome("failed", r.status)
-        if name != self.calendar_name:
+        if name != CALENDAR_NAME:
             self.seen(INPUT, "error", "the saved address isn't the Family calendar")
             return Outcome("mismatch", r.status)
         self.seen(INPUT)
@@ -772,87 +770,3 @@ class FamilyCalDav:
         if r.status == 401:
             return Outcome("auth", r.status)
         return Outcome("unknown" if r.status >= 500 else "failed", r.status)
-
-
-# -- 0.25.0: the check after installing's own test calendar (self_check.py) ---------------------------------------
-TEST_NAME = "Harness self-check"
-TEST_SEGMENT = "harness-self-check"
-_MKCALENDAR = ('<?xml version="1.0" encoding="utf-8"?>'
-               '<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:set><D:prop>'
-               f"<D:displayname>{TEST_NAME}</D:displayname>"
-               "<C:calendar-description>Harness's own test calendar for its check after installing. Nothing in it "
-               "is real, and nothing in it is ever shared.</C:calendar-description>"
-               '<C:supported-calendar-component-set><C:comp name="VEVENT"/></C:supported-calendar-component-set>'
-               "</D:prop></D:set></C:mkcalendar>")
-
-
-def test_collection_url(family_url: str) -> str:
-    """The check's test calendar: a collection of its own beside Family, in the same calendar home of the same
-    account on the same server. "" when the Family address has no calendar home above it."""
-    try:
-        url = check_url(family_url)
-    except ValueError:
-        return ""
-    parts = urlsplit(url)
-    segments = parts.path.strip("/").split("/")
-    if len(segments) < 2:
-        return ""
-    out = f"{parts.scheme}://{parts.netloc}/" + "/".join(segments[:-1] + [TEST_SEGMENT]) + "/"
-    return out if URL_RE.fullmatch(out) and out != url else ""
-
-
-class CheckCollection(FamilyCalDav):
-    """The test calendar, through the same client and its checks, named TEST_NAME instead of Family. Made once
-    (make), never shared, and only its own test events are ever written there."""
-    calendar_name = TEST_NAME
-
-    def make(self) -> Outcome:
-        """"ok" when it's there (made now, or before); "mismatch" when something else is at its address; "refused"
-        when the server won't make it; "unknown" when it didn't answer (tried again later)."""
-        ready = self._auth()
-        if ready is None:
-            return Outcome("no_credentials")
-        auth, url = ready
-        try:
-            r = self._call(auth, "PROPFIND", url, {"Depth": "0", "Content-Type": "application/xml; charset=utf-8"},
-                           _PROPFIND)
-            if r.status == 207:
-                try:
-                    name = ET.fromstring(r.body).findtext(f".//{_DAV}")
-                except ET.ParseError:
-                    return Outcome("unknown", r.status)
-                return Outcome("ok", r.status) if name == TEST_NAME else Outcome("mismatch", r.status)
-            if r.status != 404:
-                return Outcome("unknown" if r.status >= 500 or r.status in (401, 408, 429) else "refused", r.status)
-            r = self._call(auth, "MKCALENDAR", url, {"Content-Type": "application/xml; charset=utf-8"}, _MKCALENDAR)
-        except TransportError as e:
-            return Outcome("refused" if e.kind == "blocked" else "unknown")
-        if r.status in (200, 201):
-            return Outcome("ok", r.status)
-        return Outcome("unknown" if r.status >= 500 or r.status in (401, 408, 429) else "refused", r.status)
-
-    def tagged(self, mark: str) -> list[tuple[str, str]] | None:
-        """Every event here whose body carries a line starting with `mark` (the check's run id, never a title):
-        [(href, etag)]. None when it can't be listed."""
-        ready = self._ready()
-        if isinstance(ready, Outcome):
-            return None
-        auth, url = ready
-        body = ('<?xml version="1.0" encoding="utf-8"?>'
-                '<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
-                "<D:prop><D:getetag/><C:calendar-data/></D:prop>"
-                '<C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"/></C:comp-filter></C:filter>'
-                "</C:calendar-query>")
-        try:
-            r = self._call(auth, "REPORT", url, {"Depth": "1", "Content-Type": "application/xml; charset=utf-8",
-                                                 "Cache-Control": "no-cache", "Pragma": "no-cache"}, body)
-            if r.status != 207:
-                return None
-            out = []
-            for resp in ET.fromstring(r.body).iter("{DAV:}response"):
-                data = (resp.findtext(f".//{_CALENDAR_DATA}") or "").replace("\r\n", "\n")
-                if any(line.startswith(mark) for line in data.split("\n")):
-                    out.append((resp.findtext("{DAV:}href") or "", resp.findtext(".//{DAV:}getetag") or ""))
-            return out
-        except (TransportError, ET.ParseError, ValueError):
-            return None

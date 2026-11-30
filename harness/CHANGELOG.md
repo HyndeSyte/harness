@@ -3,9 +3,10 @@
 ## 0.25.0
 
 - **An update no longer stops anything.** Nothing is held after an update: your calendar changes go on exactly as before, and the switch for changes without a tap stays as you left it.
-- **Requests held by the earlier version come back** on fresh cards for your tap.
-- **Harness checks itself in the background, on a test calendar of its own** on the Family account, called "Harness self-check", never on your calendars or the shared Family calendar. Gmail is only read. You see nothing of it.
-- If that check ever finds a calendar no longer refuses an out of date change, changes there come on a card for your tap until it's fixed.
+- **No check runs after an update.** Harness makes no test calendar and no test events, on any account, and writes nothing to check itself.
+- **Every change still guards itself.** Each move or removal is sent with the version of the event Harness just read, and read back. If a calendar shows it didn't honour that version, that change, and every later one there, comes on a card marked Unprotected for your tap, never through without one.
+- **Requests held by the earlier version come back once,** each on one fresh card for your tap, with the day and time you meant when you asked.
+- **A change cut short by an update is never written again blind.** What a read shows done is marked done; anything else comes back on a fresh card.
 
 ## 0.24.5
 

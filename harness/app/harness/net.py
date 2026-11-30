@@ -274,11 +274,10 @@ class UrllibTransport:
 
 
 class CalDavTransport(UrllibTransport):
-    """Https to the one configured iCloud host, six methods, no redirects and
+    """Https to the one configured iCloud host, five methods, no redirects and
     no proxy. Anything else never leaves: kind "blocked" means nothing was sent."""
 
-    # MKCALENDAR (0.25.0): only the check after installing's own test collection, made once (self_check.py).
-    METHODS = frozenset({"PROPFIND", "REPORT", "GET", "PUT", "DELETE", "MKCALENDAR"})
+    METHODS = frozenset({"PROPFIND", "REPORT", "GET", "PUT", "DELETE"})
 
     def __init__(self, allowed_host: Callable[[], str], *, cafile: str | None = None):
         super().__init__(use_env_proxy=False, cafile=cafile, follow_redirects=False)

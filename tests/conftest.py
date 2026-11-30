@@ -21,8 +21,6 @@ def pytest_configure(config):
                                        "until the smoke test is recorded")
     config.addinivalue_line("markers", "migrate_gate: the live ledger is migrated only after a dry run of its "
                                        "own build is recorded (tenth round)")
-    config.addinivalue_line("markers", "self_check: the check after installing runs by itself in the background "
-                                       "(0.25.0)")
     config.addinivalue_line("markers", "install_gate: the ledger as installed, with cards that aren't the smoke "
                                        "run's refused until the run reads back a change on each calendar")
 
@@ -270,16 +268,6 @@ def legacy_gate(request, monkeypatch):
         verified, override = gate.get("verified") or {}, gate.get("override") or {}
         return [p for p in calendar_change.SMOKE_PROVIDERS if not verified.get(p) and not override.get(p)]
     monkeypatch.setattr(calendar_change, "closed_providers", closed)
-
-
-@pytest.fixture(autouse=True)
-def self_check_off(request, monkeypatch):
-    """0.25.0: after an install the specialist runs its check in the background, on a thread. Tests written before
-    that run as on a Pi where it doesn't start; a test marked self_check sees it run."""
-    if request.node.get_closest_marker("self_check"):
-        return
-    from harness import self_check
-    monkeypatch.setattr(self_check.SelfCheck, "tend", lambda self, *, paused: self.flush())
 
 
 @pytest.fixture(autouse=True)
