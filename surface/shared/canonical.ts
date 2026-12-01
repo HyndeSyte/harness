@@ -28,13 +28,15 @@ export const PURPOSE_SNAPSHOT = "in-motion-snapshot";
 
 // The fields the signature covers, in this order of meaning (the canonical form sorts them). The key
 // id is signed too, so a signature can't be moved under another listed key's id. `revision` is the
-// record's commit when the exporter knows it ({seq, commit}: seq the commit's count of ancestors,
-// commit its hash), else null.
+// record's commit when the exporter knows it ({seq, commit, policy}: seq the commit's count of
+// ancestors, commit its hash, policy the SHA-256 of every other input that shaped the bytes), else null.
 export const SIGNED_FIELDS = ["version", "app", "purpose", "key_id", "made_at", "revision", "threads", "excluded_rows", "skipped_rows"] as const;
 // A thread's fields, every one of them signed.
 export const THREAD_FIELDS = ["id", "title", "area", "who", "step", "waits_for", "outcome", "last_moved", "state"] as const;
-// A revision's fields.
-export const REVISION_FIELDS = ["seq", "commit"] as const;
+// A revision's fields. The policy digest (tenth round, follow-up 6) is the SHA-256 of the exporter's
+// code trees, the config file and the private terms file the export read, so one revision with two
+// policies is told apart from one revision exported twice (surface/README.md, The signature).
+export const REVISION_FIELDS = ["seq", "commit", "policy"] as const;
 // What a version stands for: its signed fields, its thread fields and its revision fields.
 export const SCHEMA = { version: SNAPSHOT_VERSION, signed: SIGNED_FIELDS, thread: THREAD_FIELDS, revision: REVISION_FIELDS } as const;
 
@@ -47,17 +49,20 @@ export function knownEnvelope(s: Record<string, unknown>): boolean {
 export interface Revision {
   seq: number;
   commit: string;
+  policy: string;
 }
 
-// A revision as the signed bytes carry it: exactly {seq, commit}, seq a whole number from 1, commit
-// a full git hash (40 hex digits, or 64 for a SHA-256 repository), lower case.
+// A revision as the signed bytes carry it: exactly {seq, commit, policy}, seq a whole number from 1,
+// commit a full git hash (40 hex digits, or 64 for a SHA-256 repository), lower case, and policy a
+// SHA-256 in lower-case hex.
 export function isRevision(v: unknown): v is Revision {
   if (!isPlainObject(v)) return false;
   const keys = Object.keys(v);
-  if (keys.length !== 2 || !keys.every((k) => (REVISION_FIELDS as readonly string[]).includes(k))) return false;
+  if (keys.length !== REVISION_FIELDS.length || !keys.every((k) => (REVISION_FIELDS as readonly string[]).includes(k))) return false;
   const r = v as Record<string, unknown>;
   return typeof r.seq === "number" && Number.isSafeInteger(r.seq) && r.seq >= 1 &&
-    typeof r.commit === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(r.commit);
+    typeof r.commit === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(r.commit) &&
+    typeof r.policy === "string" && /^[0-9a-f]{64}$/.test(r.policy);
 }
 
 // A time exactly as Date.toISOString writes it (the only form the exporter signs).
