@@ -276,7 +276,7 @@ def _words_refused(link):
     link.script = lambda op, kind, text: "refuse" if kind == "alert" and "You said" in _shown(text) else None
 
 
-@pytest.mark.parametrize("how", ["approved", "replaced", "declined", "ran_out"])
+@pytest.mark.parametrize("how", ["approved", "replaced", "declined"])   # ran out: still told (#117's successor)
 def test_a_line_whose_proposal_moved_on_just_before_it_goes_is_dropped(m, monkeypatch, how):
     _lab(m, FRIDAYS)
     link = Link(m, monkeypatch)
@@ -297,8 +297,6 @@ def test_a_line_whose_proposal_moved_on_just_before_it_goes_is_dropped(m, monkey
             assert approvals.supersede(m.ledger, pid, db=db)
         elif how == "declined":
             db.execute("UPDATE proposals SET state='declined' WHERE id=?", (pid,))
-    if how == "ran_out":
-        m.clock.t += timedelta(hours=13)
     link.script = words
     before = len(link.calls)
     _flush(m, 3)

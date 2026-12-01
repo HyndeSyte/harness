@@ -349,15 +349,20 @@ straight away when it's clear, with one receipt and an *Undo* button: "Moved PT 
   its true last part. Each part of a message split over several says where it is ("part 2 of 4"),
   and a part posted again says "(sent again)" right after that, so you may see a part twice but never
   miss one. Every part keeps room for those words and the Delayed line, so a part sent again is never
-  too long for Discord. A part is posted again at most 3 times, a little later each time; after that
-  it counts as refused. If your message or
+  too long for Discord. A part is posted again at most 3 times, a little later each time, and all the
+  parts of one message together at most 6 times, so a bad spell can't make a burst of copies; after
+  that it counts as refused. If your message or
   its card can never go out, you get one plain line instead, with no buttons: the change you asked
   for couldn't be shown with your words, so nothing was changed, naming the change; it's kept,
   unapproved, for Cain to bring back (Harness's /health and status page count these as `unshown`).
-  That line is sent once, even across a restart, and only while the request still waits on you:
-  just before it goes, Harness checks the request wasn't approved, replaced, declined or run out,
-  and marks the line as on its way in the same step, so nothing slips in between; if the request
-  moved on, no line goes. If that line itself can't reach you (refused, or still unsent after 7
+  That line is sent once, even across a restart. Just before it goes, Harness checks the request
+  wasn't approved, replaced or declined, and marks the line as on its way in the same step, so
+  nothing slips in between; if you acted on it or it was replaced, no line goes. A request that only
+  ran out still gets its line, saying it ran out before it could be shown with your words, so
+  nothing was changed, naming the change the same way; running out never makes it silent. A line
+  marked as on its way that never hears back (Harness stopped right then) is taken back at the next
+  start, or after 5 minutes, and sent again under the same key, so it still comes once; until it
+  does, it counts as `owner_unreachable`. If that line itself can't reach you (refused, or still unsent after 7
   days), /health and the status page show `owner_unreachable` with how many, apart from `unshown`,
   so Cain knows you weren't told. Such a line is kept, not lost: as soon as a message to you goes
   through again, or you next write, the lines you're owed come, oldest first, each once, and

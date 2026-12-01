@@ -41,6 +41,7 @@ from .discord_api import DiscordError, escape
 from .discord_chat import PREFIX as DISCORD_PREFIX, RESUME, STOP
 from .engines import Engine
 from .ledger import TERMINAL, Ledger, LedgerBusy, LedgerFenced, TransactionAborted, iso
+from . import outbox as outbox_mod
 from .outbox import Outbox
 from .runner import CLARIFY_WAIT_S, Runner
 from .vault import LABELS, Vault
@@ -348,21 +349,38 @@ class Controller:
         """0.24.7 (#115 follow-up): how many requests wait unapproved because their card couldn't be shown with his
         words (Outbox.tell_unshown), on the status page and Cain's /health, so Cain can bring them back. Round 1 of
         #117's review: apart from them, how many of those he wasn't told about either, the plain line itself refused
-        for good or aged out (`owner_unreachable`), so Cain knows the owner wasn't reached."""
+        for good or aged out (`owner_unreachable`), so Cain knows the owner wasn't reached.
+
+        #117's successor: a request that ran out before it could be shown is no longer kept, but while its line
+        hasn't reached him it still counts as owner_unreachable; so does a line whose in-flight mark lapsed
+        (Outbox._lapse) until it is delivered, and one still in flight past its lease."""
         try:
             rows = self.ledger.db.execute(
-                "SELECT m.value FROM meta m JOIN proposals p ON m.key = 'calendar_change_unshown:' || p.id"
-                " WHERE p.state='proposed'").fetchall()
+                "SELECT m.value, p.state FROM meta m JOIN proposals p ON m.key = 'calendar_change_unshown:' || p.id"
+                " WHERE p.state IN ('proposed','expired')").fetchall()
         except Exception:                      # noqa: BLE001: a count only; never stops the loop
             return
-        unreachable = 0
+        unreachable = n = 0
+        now = self.ledger.now()
         for r in rows:
+            n += r["state"] == "proposed"
             try:
                 mark = json.loads(r["value"])
             except (TypeError, ValueError):
                 continue
-            unreachable += isinstance(mark, dict) and mark.get("notice") == "failed"
-        n = len(rows)
+            if not isinstance(mark, dict):
+                continue
+            notice = mark.get("notice")
+            if notice in ("delivered", "dropped"):
+                continue
+            stale = False
+            if notice == "sending":
+                try:
+                    stale = (now - datetime.fromisoformat(mark.get("sending_at") or "")).total_seconds() \
+                        >= outbox_mod.LEASE_S
+                except (TypeError, ValueError):
+                    stale = True
+            unreachable += bool(notice == "failed" or mark.get("lapsed") or stale)
         self.status_box["unshown"] = n or None
         self.status_box["owner_unreachable"] = unreachable or None
         if self.handovers is not None:

@@ -314,7 +314,7 @@ def test_a_crash_at_any_step_of_the_plain_line_tells_him_exactly_once(m, monkeyp
     assert json.loads(m.ledger.get_meta(f"calendar_change_unshown:{pid}"))["notice"] == "delivered"
 
 
-@pytest.mark.parametrize("how", ["replaced", "declined", "ran_out"])
+@pytest.mark.parametrize("how", ["replaced", "declined"])    # one that ran out is still told (#117's successor)
 def test_a_proposal_no_longer_waiting_when_its_line_would_go_gets_no_line(m, monkeypatch, how):
     _lab(m, FRIDAYS)
     link = Link(m, monkeypatch)
@@ -328,11 +328,9 @@ def test_a_proposal_no_longer_waiting_when_its_line_would_go_gets_no_line(m, mon
     if how == "replaced":
         with m.ledger.tx() as db:
             assert approvals.supersede(m.ledger, pid, db=db)       # a newer card for the request races the line
-    elif how == "declined":
+    else:
         with m.ledger.tx() as db:
             db.execute("UPDATE proposals SET state='declined' WHERE id=?", (pid,))
-    else:
-        m.clock.t += timedelta(hours=13)                           # past its approval's time
     link.script = words
     _flush(m, 4)
     assert not _lines(m)
