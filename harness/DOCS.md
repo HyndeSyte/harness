@@ -464,6 +464,25 @@ Cain doesn't pass your words on: Harness reads your DM itself.
   a write of Harness's on that calendar is younger than the listing lag the smoke test measured,
   since the reads that judge duplicates may not show it yet; an add of the same event read back
   within that lag is looked for by its own id first.
+- **After every install, Harness checks each calendar by itself and opens it when the check passes**
+  (0.25.0). Right after an install, in the background and with no tap or command, it runs the
+  conformance item (below) on each calendar whose cards are held, on test events of its own that it
+  takes off after: an edit, a removal and an edit of one day of a series, each sent with a version it
+  made out of date itself. A calendar that refused all three before anything was written, and gave
+  strong versions, opens: its held changes come back on fresh cards, and nothing is said. Any other
+  result (a stale write taken, a removal taken, weak versions, the check's own fresh edit turned down,
+  or a check that couldn't finish) keeps that calendar closed, and one plain message says which
+  calendar, what failed and that nothing of yours was written, with the one tap that opens it anyway
+  (*Open cards without the check*, or *Open without protection* where the calendar takes stale writes),
+  kept in the log. The result is kept with the build and version that ran it: only a result of this
+  very build and version counts, and an older copy still running after a newer install checks and
+  opens nothing. The check runs once per install; a restart partway through runs it again, and its
+  message is never said twice. Every write still carries the version just read, and at the moment of
+  each write Harness compares the build installed now with its own and with the build that planned
+  the change: a change approved or started before an install is never written after it, and its
+  receipt says so. Requests held before an install aren't put back on cards by Harness: they stay in
+  the record for Cain to ask about again. The smoke run and Cain's `gate-open` below still work as
+  before.
 - **After every install, cards are held per calendar until the smoke test has passed there.** Until
   the smoke run has read back, on that calendar, a move or removal sent with If-Match on an event that
   was there and an edit of one day of a repeating event, and the calendar has passed the conformance
@@ -472,7 +491,7 @@ Cain doesn't pass your words on: Harness reads your DM itself.
   that says it's waiting for the check after installing, with no *Approve*, and nothing changes. The
   first time a request is held on a calendar after an install, one message for that calendar says
   "Calendar changes on Gmail are held for now" (or Family), why (the check hasn't finished there yet, or
-  what it found) and what lets them through (Cain finishing the check, your *Open cards without the
+  what it found) and what lets them through (Harness finishing its own check, your *Open cards without the
   check*, or *Test again*); further holds there aren't told one by one. While any wait, one reminder a
   day gives the count per calendar, and a held request whose day comes gets a reminder that day. A card
   offered before the install and tapped meanwhile is held the same way. Held cards don't run out. Once

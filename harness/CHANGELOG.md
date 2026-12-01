@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.25.0
+
+- **After an update, your calendars open again by themselves.** Harness checks Gmail and Family on its own right after installing, on a test event of its own that it takes off after. No Open, no tap, nothing for Cain to start.
+- **A calendar opens only when it proves it's safe:** it must turn down every change sent with an out of date version, before anything is written, and give exact versions. Each change still carries the version just read.
+- **If a calendar doesn't pass, you get one message** saying which calendar, what failed, and that nothing of yours was written. It stays closed until you tap Open on that message. Nothing else about the check reaches you.
+- **Nothing from before an update is written after it.** A change approved or started under the old version isn't sent, and its receipt says so. Requests that were waiting before the update stay in the record for Cain to ask you about again; Harness doesn't put them back on cards by itself.
+
 ## 0.24.6
 
 - **No more *Added to your Gmail* cards** for the blocks Harness makes from what your Family events mean: no card, no buttons, and no line about them in the morning digest. Cards that were still waiting to go out are dropped, never sent.

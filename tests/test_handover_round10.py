@@ -384,7 +384,7 @@ def test_held_requests_get_one_message_per_calendar_saying_why_and_what_unblocks
     msg = told(m, "Calendar changes on Gmail are held for now.")
     assert len(msg) == 1
     assert "the check after installing hasn't finished there yet" in msg[0]
-    assert "What lets them through: Cain finishing the check after installing for Gmail" in msg[0]
+    assert "What lets them through: Harness finishing its own check of Gmail, which runs by itself" in msg[0]
     m.tells("add piano at 1 today to family", ask(change("family", "add", "Piano", dates="",
                                                          start=at(13).isoformat(), end=at(14).isoformat())))
     assert len(told(m, "Calendar changes on Family are held for now.")) == 1

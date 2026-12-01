@@ -23,6 +23,8 @@ def pytest_configure(config):
                                        "own build is recorded (tenth round)")
     config.addinivalue_line("markers", "install_gate: the ledger as installed, with cards that aren't the smoke "
                                        "run's refused until the run reads back a change on each calendar")
+    config.addinivalue_line("markers", "self_check: with install_gate, Harness's own check after installing "
+                                       "runs by itself (0.25.0)")
 
 
 # -- what he sees keeps to his standards (test_message_text.py has the static half) -------------
@@ -233,9 +235,13 @@ def card_path_verified(request, monkeypatch):
     """After an install, a calendar's cards are held until the smoke run reads back a fenced edit and a
     series-day edit there (0.24.0, seventh and eighth rounds). Tests written before that run as on a Pi where it has: the gate is
     open. A test marked install_gate sees the ledger as installed, gate and all."""
-    if request.node.get_closest_marker("install_gate"):
-        return
     from harness import calendar_change
+    if request.node.get_closest_marker("install_gate"):
+        # 0.25.0: Harness checks each calendar by itself after installing and opens it when the check passes.
+        # Tests of the held path, written before that, see the check not yet done unless marked self_check.
+        if not request.node.get_closest_marker("self_check"):
+            monkeypatch.setattr(calendar_change.CalendarChange, "self_check", lambda self: [])
+        return
     monkeypatch.setattr(calendar_change, "closed_providers", lambda ledger: [])
 
 
