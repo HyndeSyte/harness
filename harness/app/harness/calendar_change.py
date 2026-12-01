@@ -3063,6 +3063,7 @@ class CalendarChange:
                 runs = self._self_check_runs()
                 if run_id not in runs:
                     self.ledger.set_meta(SELF_CHECK_RUNS, json.dumps(runs + [run_id]), db)
+                self._sweep_pending = True
             try:
                 # Round 4: its own hidden calendar, made once; one that can't be made or read fails closed.
                 calendar = self.check_calendar() if provider == "gmail" else ""
@@ -3152,8 +3153,12 @@ class CalendarChange:
 
     def _sweep_due(self) -> int:
         """Round 4: what an earlier check left is swept again on a tick once its backoff is up (SELF_CHECK_SWEEP),
-        so a delete that failed is retried without a restart. How many test events are still left."""
+        so a delete that failed is retried without a restart. How many test events are still left. Once a read
+        shows nothing pending, a tick reads nothing more until a check or a sweep leaves something behind."""
+        if not getattr(self, "_sweep_pending", True):
+            return 0
         if not self._self_check_runs():
+            self._sweep_pending = False
             return 0
         due = _meta_json(self.ledger, SELF_CHECK_SWEEP).get("next")
         if due and iso(self.ledger.now()) < str(due):
@@ -3356,7 +3361,9 @@ class CalendarChange:
         of the check, and so after a restart mid-check. How many test events are still left."""
         runs = self._self_check_runs()
         if not runs:
+            self._sweep_pending = False
             return 0
+        self._sweep_pending = True
         left_runs, left = [], 0
         for run_id in runs:
             n = 0
@@ -3385,6 +3392,7 @@ class CalendarChange:
                     {"tries": tries, "next": iso(self.ledger.now() + timedelta(seconds=wait))}), db)
             else:
                 db.execute("DELETE FROM meta WHERE key=?", (SELF_CHECK_SWEEP,))
+        self._sweep_pending = bool(left_runs)
         if left:
             log.warning("%d test event(s) of the check after installing still on a calendar: swept again later", left)
         return left

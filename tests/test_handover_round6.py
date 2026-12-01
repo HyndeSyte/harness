@@ -752,7 +752,10 @@ def test_an_icloud_weak_etag_is_kept_byte_for_byte_and_never_sent_as_if_match(m,
 
 
 @pytest.mark.card_only
-def test_a_google_weak_etag_is_compared_not_sent_and_the_answer_is_logged(m, monkeypatch, caplog):
+def test_a_google_weak_etag_is_never_sent_and_the_refusal_is_logged(m, monkeypatch, caplog):
+    # 0.25.0 round 4: on Gmail a weak version is no longer a read-compare-write: unless he opened Gmail without
+    # protection, nothing goes without If-Match, so nothing is sent and the change comes back on a card
+    # (tests/test_reopen_round4.py has the card).
     import logging
     caplog.set_level(logging.INFO, logger="harness.calendar_change")
     seed_haircut(m)
@@ -762,10 +765,8 @@ def test_a_google_weak_etag_is_compared_not_sent_and_the_answer_is_logged(m, mon
     monkeypatch.setattr(m.gmail, "change", lambda a, uid, f, etag: sent.append(etag) or real(a, uid, f, etag))
     card_for(m, "haircut moved to 10:30 today", ask(MOVE_HAIRCUT))
     m.tap("Approve")
-    assert sent == [None] and haircut_at(m) == "10:30"
-    assert 'read-compare-write (it gives only a weak version): the read just before the write gave version W/"MTcz"' \
-        in caplog.text
-    assert "gmail move sent with If-Match (none): answered ok" in caplog.text
+    assert sent == [] and haircut_at(m) == "10:00"
+    assert "gmail write to haircut1 refused before sending: its read gave a weak version" in caplog.text
 
 
 @pytest.mark.card_only
