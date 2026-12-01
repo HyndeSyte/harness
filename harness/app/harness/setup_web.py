@@ -171,6 +171,14 @@ def render_page(app: SetupApp, user_id: str, user_name: str, flash: str = "") ->
     if st.get("mail_skip_problem"):
         parts.append(f'<div class="no">⚠ mail_skip.json is ignored: {_e(st["mail_skip_problem"])}. Only the built-in '
                      'kinds are skipped.</div>')
+    if st.get("unshown"):
+        # 0.24.7: requests whose card couldn't be shown with his words, kept unapproved for Cain to bring back.
+        parts.append(f'<div class="no">⚠ Requests whose card couldn\'t be shown with your words: '
+                     f'{_e(st["unshown"])}. Each is kept, unapproved, for Cain to bring back.</div>')
+    if st.get("owner_unreachable"):
+        # Round 1 of #117's review: of those, the ones whose plain line to him was refused for good or aged out.
+        parts.append(f'<div class="no">⚠ owner_unreachable: {_e(st["owner_unreachable"])}. The line saying a '
+                     'request couldn\'t be shown didn\'t reach you either.</div>')
     skipped = st.get("mail_skipped") or {}
     if skipped.get("count"):
         parts.append(f'<div class="muted">Mail skipped by kind: {_e(skipped["count"])} so far.</div>')

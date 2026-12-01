@@ -9,8 +9,8 @@
 //     MAX_BYTES bytes read): the week's token count, for information only.
 // The figure is advisory (round 1 of 0.20.0's review). The file is in Cain's home and his status line
 // writes it as his user, so his own session could write any figure there: Claude Code's permission
-// rules are not the boundary. So the figure may only hold "other" work. What limits it is root's
-// ordinary-work cap (other-cap.ts), which the link and the review runner keep where he can't reach.
+// rules are not the boundary. So the figure may only hold "other" work. Since Cain 0.20.3 no daily count
+// backs it (the owner's choice): the review seats' monthly caps, which root keeps, bound review spend.
 // This one reader, used by the guard, the link and the review runner alike, fails closed: the reading
 // is "unknown" (held) when the file is missing, not a regular file owned by Cain's user, over MAX_PLAN_BYTES,
 // out of range, past its reset (until a fresh record arrives), older than PLAN_STALE_MS (judged from

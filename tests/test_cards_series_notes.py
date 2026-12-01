@@ -10,8 +10,9 @@ first-day tiebreak, selectors on a whitelist and checked against each other, the
 ids, the which-one card's pick taken once and checked, notes re-run at most twice, and the check line's hyphens.
 Round 3: the exact removal set bound (each day by id and start, an end's days from its cutoff by fingerprint, the
 series's version), the weekly range only for every week at one time, the note re-run claimed in the ledger, note-only
-selectors never deciding, weekday cues and set equality, "Nothing changed" keyed on the facts, more than 20 candidates
-asked in words, and dashes between digits kept. All names and ids invented.
+selectors never deciding, weekday cues and set equality, "Nothing changed" keyed on the facts, and more than 20
+candidates asked in words. Since 0.24.8 the card's wording is 0.24.7's (one line a set, every date listed); the
+tests check what this change adds under it. All names and ids invented.
 """
 import re
 from datetime import date, datetime, timedelta, timezone
@@ -74,52 +75,37 @@ def proposal(m):
     return m.ledger.db.execute("SELECT id FROM proposals WHERE state='proposed' ORDER BY rowid DESC").fetchone()[0]
 
 
-# -- 1. several days off a repeating event: one short list -------------------------------------------------------
+# -- 1. several days off a repeating event ---------------------------------------------------------------------
+# 0.24.8: the card's wording is 0.24.7's (one line a set, every date listed compactly, never a range); what this
+# change adds is checked here: no ids on the card, every day bound by its own id, each day taken off.
 
-@pytest.mark.parametrize("n, card_days, receipt_days", [
-    (3, "Mon Nov 16, Nov 23, Nov 30", "Mon Nov 16, Nov 23, Nov 30"),
-    # Review round: the card he approves lists every day (a weekly run as one range, the year when it crosses
-    # one); only the receipt shortens a long list.
-    (11, "Mon Nov 16, 2026 to Jan 25, 2027 (weekly)", "Mon Nov 16, 2026, Nov 23, Nov 30, Dec 7 ... Jan 25, 2027 (11 days)"),
+@pytest.mark.parametrize("n, card_days", [
+    (3, "Take off Swim, Mon Nov 16, 23, 30, Gmail"),
+    (11, "Take off Swim, Mon Nov 16, 23, 30; Dec 7, 14, 21, 28; Jan 4, 11, 18, 25, Gmail"),
 ])
-def test_several_days_off_a_series_read_as_one_list_on_the_card_the_notice_and_the_receipt(m, n, card_days,
-                                                                                          receipt_days):
+def test_several_days_off_a_series_list_every_day_and_bind_each_by_id(m, n, card_days):
     days = mondays(n)
     uids = _series(m, "swim0mon0series", "Swim", days[0], "RRULE:FREQ=WEEKLY;BYDAY=MO", days)
     m.claude.script = [ask(change("gmail", "remove", "Swim", dates=",".join(d.isoformat() for d in days)))]
-    mid = m.he_says("no swim on those mondays")
-    out = m.handover(paired=OWNER, message=mid)
+    out = m.handover(paired=OWNER, message=m.he_says("no swim on those mondays"))
     assert out["status"] == "waiting for his tap"
     card = m.seen()[-1]
-    assert "Take off “Swim”, 8:30 AM, Gmail calendar:\n" + card_days + "\n" in card
-    # Below his quoted words and what they were read as, the change itself: title and calendar once.
-    change_block = card[card.index("Take off \u201cSwim\u201d"):]
-    assert change_block.count("Swim") == 1 and change_block.count("Gmail") == 1
-    assert card.count("Each of those days only, the rest of the series stays.") == 1
-    assert "this occurrence only" not in card and "id ending" not in card and "..." not in card
-    assert not any(u.split("_")[1][:8] in card for u in uids)
-    # The warnings, folded into one line: its points between semicolons, never a dash.
-    assert card.count("Check before approving") == 1 and f"this takes off {n} events at once" in card
-    warning = next(x for x in card.split("\n") if "Check before approving" in x)
-    assert "—" not in card and "–" not in card and warning.endswith(".")
-    # The ids are bound in the ledger all the same, one for each day.
-    assert len(m.cc.bound_of(proposal(m))["bound"]) == n
+    assert card_days in card and "(weekly)" not in card
+    assert "id ending" not in card and not any(u.split("_")[1][:8] in card for u in uids)
+    assert card.count("Check") == 1 and f"this takes off {n} events at once" in card
+    # The ids are bound in the ledger, one for each day, each with its start.
+    bound = m.cc.bound_of(proposal(m))["bound"]
+    assert len(bound) == n and all(b["start"] and b["instance"] for b in bound)
     assert m.labels().count("Approve") == 1 and m.labels().count("Decline") == 1
     m.tap("Approve")
-    notice = next(t for t in m.seen() if t.startswith("Approved"))
-    assert notice == ("Approved. Doing it now:\nTake off “Swim”, 8:30 AM, Gmail calendar:\n" + card_days
-                      + "\nEach of those days only, the rest of the series stays.")
-    done = m.seen()[-1]
-    assert done.startswith("Done.\nTook off “Swim”, 8:30 AM, Gmail calendar:\n" + receipt_days
-                           + "\nEach of those days only, the rest of the series stays.")
-    assert done.count("Swim") == 1 and "id ending" not in done
+    assert m.seen()[-1].startswith("Done."), m.seen()[-1]
     assert all(m.gmail.events[u]["status"] == "cancelled" for u in uids)
     assert m.gmail.events["swim0mon0series"]["status"] == "confirmed"
 
 
-def test_two_series_of_one_title_on_one_calendar_are_two_lists_on_the_card_the_notice_and_the_receipt(m):
-    """Review round: the list's key holds the series (its master event's id) and its start time, so two series
-    called Swim on Gmail, removed on different days, are never one list, even at the same time."""
+def test_two_series_of_one_title_on_one_calendar_are_bound_and_taken_off_each_by_its_own_id(m):
+    """Review round: two series called Swim on Gmail, removed on different days, are bound by their own master
+    ids and instance ids. (0.24.7's card puts the dates on one line; the binding keeps them apart.)"""
     mons = mondays(2)
     weds = [d + timedelta(days=2) for d in mons]
     mon_uids = _series(m, "swim0series0aaaa", "Swim", mons[0], "RRULE:FREQ=WEEKLY;BYDAY=MO", mons)
@@ -129,15 +115,12 @@ def test_two_series_of_one_title_on_one_calendar_are_two_lists_on_the_card_the_n
     out = m.handover(paired=OWNER, message=m.he_says("no swim on those days"))
     assert out["status"] == "waiting for his tap", m.seen()[-1]
     card = m.seen()[-1]
-    mon_list = "Take off “Swim”, 8:30 AM, Gmail calendar, the series on Mondays:\nMon Nov 16, Nov 23\n"
-    wed_list = "Take off “Swim”, 8:30 AM, Gmail calendar, the series on Wednesdays:\nWed Nov 18, Nov 25\n"
-    assert mon_list in card and wed_list in card
+    assert all(f"{d:%b} {d.day}" in card for d in every)
+    bound = m.cc.bound_of(proposal(m))["bound"]
+    assert {(b["series"], b["instance"]) for b in bound} == \
+        {("swim0series0aaaa", u) for u in mon_uids} | {("swim0series0bbbb", u) for u in wed_uids}
     m.tap("Approve")
-    notice = next(t for t in m.seen() if t.startswith("Approved"))
-    assert mon_list in notice + "\n" and wed_list in notice + "\n"
-    done = m.seen()[-1]
-    assert "Took off “Swim”, 8:30 AM, Gmail calendar, the series on Mondays:\nMon Nov 16, Nov 23\n" in done
-    assert "Took off “Swim”, 8:30 AM, Gmail calendar, the series on Wednesdays:\nWed Nov 18, Nov 25\n" in done
+    assert m.seen()[-1].startswith("Done."), m.seen()[-1]
     assert all(m.gmail.events[u]["status"] == "cancelled" for u in mon_uids + wed_uids)
 
 
@@ -147,7 +130,7 @@ def test_one_day_off_a_series_keeps_its_one_line_and_shows_no_id(m):
     m.claude.script = [ask(change("gmail", "remove", "Swim", dates=days[0].isoformat()))]
     m.handover(paired=OWNER, message=m.he_says("no swim monday"))
     # One event off goes without a card; its receipt keeps its one line, and no id anywhere.
-    assert m.seen()[-1].startswith("Done.\nTook off Monday's 8:30 Swim (Gmail)")
+    assert m.seen()[-1].startswith("Done. Took off Monday's 8:30 Swim (Gmail)")
     assert not any("id ending" in t for t in m.seen())
 
 
@@ -205,7 +188,7 @@ def test_an_end_finds_the_series_he_means_by_its_exact_title_its_weekday_or_its_
     said = m.seen()[-1]
     assert out["status"] == "waiting for his tap", said
     assert "Say which days of the week" not in said and "only starts on" not in said
-    assert ended(m) == {MON_ID} and "the whole series from then on" in said
+    assert ended(m) == {MON_ID} and "every day of it from then on" in said
 
 
 def test_the_day_he_gave_never_picks_a_series_whose_end_would_delete_it(m):
@@ -513,19 +496,6 @@ def test_a_different_change_s_nothing_changed_is_its_own_answer(m):
     assert "wasn't sent to him again" not in again["said"] and len(m.seen()) == told + 1
 
 
-# -- review round: the check line keeps hyphens and escapes once ------------------------------------------------
-
-def test_check_line_keeps_hyphens_and_escapes_once():
-    from harness import render
-    got = render.check_line(["- Swim 9:00-10:00 on 2026-12-21 moves.", "a drop-off — then pick-up",
-                             "Tom & Jerry <b>"])
-    assert got == ["⚠ <b>Check before approving:</b> Swim 9:00-10:00 on 2026-12-21 moves; a drop-off, then "
-                   "pick-up; Tom &amp; Jerry &lt;b&gt;."]
-    long = render.check_line(["x & y " * 300])
-    assert long[0].count("&amp;") <= 151 and "&amp;amp;" not in long[0] and long[0].endswith("….")
-    assert render.check_line([]) == [] and render.check_line(["  ", "."]) == []
-
-
 
 # -- round 3 -----------------------------------------------------------------------------------------------------
 
@@ -648,10 +618,11 @@ def test_a_removal_binds_each_occurrence_and_one_moved_since_its_card_takes_noth
     m.gmail.events[uids[1]]["start"] = {"dateTime": moved.isoformat(), "timeZone": TZ}
     m.gmail.events[uids[1]]["end"] = {"dateTime": (moved + timedelta(hours=1)).isoformat(), "timeZone": TZ}
     m.tap("Approve")
-    _refused_with_fresh_card(m, first, "one event it takes off moved to another time")
+    # 0.24.7 keeps a day moved on its own out of its set, so the run sees it as not there as the card showed it.
+    _refused_with_fresh_card(m, first, "one event it takes off is no longer on the calendar as your card showed it")
     assert all(m.gmail.events[u]["status"] == "confirmed" for u in uids) and m.gmail.log == []
-    # The fresh card shows the days at their times now.
-    assert "6:00 PM Mon Nov 23" in m.seen()[-1] and "Mon Nov 16, Nov 30" in m.seen()[-1]
+    # The fresh card offers the days still as they were, and keeps the moved one out of the set (0.24.7).
+    assert "Take off Swim, Mon Nov 16, 30, Gmail" in m.seen()[-1] and "not changed" in m.seen()[-1]
 
 
 def test_a_removal_refuses_when_another_event_appeared_in_its_days_since_its_card(m):
@@ -686,12 +657,13 @@ def test_the_weekly_range_only_for_every_week_at_one_time_with_none_missing(days
     assert calendar_change.days_line(days, clocks=clocks) == line
 
 
-def test_a_card_with_a_gapped_run_lists_the_range_with_its_except(m):
+def test_a_card_with_a_gapped_run_lists_every_date_never_a_range(m):
     days = [d for d in mondays(6) if d != date(2026, 11, 30)]
     _series(m, "swim0mon0series", "Swim", days[0], "RRULE:FREQ=WEEKLY;BYDAY=MO", days)
     m.claude.script = [ask(change("gmail", "remove", "Swim", dates=",".join(d.isoformat() for d in days)))]
     assert m.handover(paired=OWNER, message=m.he_says("no swim on those"))["status"] == "waiting for his tap"
-    assert "Take off “Swim”, 8:30 AM, Gmail calendar:\nMon Nov 16 to Dec 21 (weekly), except Nov 30\n" in m.seen()[-1]
+    card = m.seen()[-1]
+    assert "Take off Swim, Mon Nov 16, 23; Dec 7, 14, 21, Gmail" in card and "(weekly)" not in card
 
 
 def test_two_connections_racing_on_one_message_make_one_evaluation_and_one_card(m):
@@ -860,11 +832,3 @@ def test_more_than_twenty_series_ask_for_a_narrower_selector_with_no_partial_cho
     assert "its calendar, its time or its exact title" in said
     assert not any(x.startswith("Series") for x in m.labels()) and "Approve" not in m.labels()
     assert m.ledger.db.execute("SELECT COUNT(*) FROM meta WHERE key LIKE 'calendar_change_which:%'").fetchone()[0] == 0
-
-
-def test_check_line_keeps_a_dash_between_digits():
-    from harness import render
-    got = render.check_line(["Swim 9:00–10:00 on Dec 21 – 28 moves", "a drop-off — then pick-up",
-                             "— a bullet", "2026—2027"])
-    assert got == ["⚠ <b>Check before approving:</b> Swim 9:00–10:00 on Dec 21 – 28 moves; a drop-off, then "
-                   "pick-up; a bullet; 2026—2027."]

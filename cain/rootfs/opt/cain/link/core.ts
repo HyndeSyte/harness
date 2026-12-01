@@ -345,6 +345,7 @@ export interface Card {
   lapseTold?: boolean;               // Cain was told it expired before it reached him
   req?: string;                      // the specialist's signed request that made it (C1): one request, one card
   announce?: string;                 // Cain's line about it, kept until it went (C1 re-check F1)
+  after?: number;                    // 0.20.3: the specialist's card it goes under (his words): posted as a reply to it
 }
 // A card's post that began and never heard back: when (at), its buttons then (rows, as a
 // digest), who made it (the link by itself, or Cain's show) and the item it went under.
@@ -771,11 +772,9 @@ export interface Deps {
   // from its own readings and logs a refusal), and one line onto the guard's log (the open list's holds).
   capOff?: () => string | null;
   guardHold?: (label: Label, what: string) => Verdict;
-  // 0.20.0: one "other" Build start taken from root's ordinary-work cap (../other-cap.ts takeStart), or why not.
-  otherStart?: (what: string) => { ok: true } | { ok: false; why: string };
-  // Round 2: a core, commitment or necessary-fix Build start recorded beside the cap (never capped;
-  // ../other-cap.ts recordUrgent), and both counts for review.sh guard (../other-cap.ts capCounts).
-  urgentStart?: (label: Label, what: string) => { ok: boolean; why?: string };
+  // 0.20.0: each Build start the link lets through, recorded in root's start counts (../other-cap.ts
+  // recordStart; 0.20.3: a count, never a refusal), and both counts for review.sh guard (countStarts).
+  recordStart?: (label: Label, what: string) => { ok: boolean; why?: string };
   startCounts?: () => { other: number; urgent: number; urgentFull: boolean } | string;
   holdLog?: (line: string) => boolean | void;                       // true: the log was rotated at its size cap (round 3)
   // Round 3: whether the guard's log already has a hold line (tag, what); the App's alarms (kind and
@@ -1333,7 +1332,7 @@ export class Link {
   }
 
   // -- cards from specialists -------------------------------------------------
-  async addCard(c: { text: string; rows?: any[]; kind?: string; expires?: unknown; req?: string }): Promise<number> {
+  async addCard(c: { text: string; rows?: any[]; kind?: string; expires?: unknown; after?: unknown; req?: string }): Promise<number> {
     // A request already made a card (the link stopped before it could answer, or failed): that
     // card, never a second one. A notice that goes out at once and isn't out yet goes now: its
     // post is once only, by its posting mark and a look in his DM first (C1 re-check R2, R3).
@@ -1347,6 +1346,11 @@ export class Link {
       }
     }
     const kind = String(c.kind ?? "reply");
+    // 0.20.3: a card that goes under another of the specialist's cards (his whole message, posted just above it)
+    // names that card; it is posted as a reply to it, and never before it is out (postSpecialist).
+    const after = c.after === undefined || c.after === null || c.after === "" ? undefined : Number(c.after);
+    if (after !== undefined && (!Number.isInteger(after) || !this.d.load().cards[String(after)]))
+      throw new Refusal("after must be a card of the specialist's the link holds");
     const comps = (c.rows ?? []).filter((r: any) => (r.components ?? []).every((b: any) =>
       String(b.custom_id ?? "").startsWith("k:")));                  // a specialist can't make Cain's buttons
     // The specialist's words: em dashes and "add-on" fixed, and stored that way, so the card
@@ -1390,7 +1394,7 @@ export class Link {
       const flag = flagged ? ` The message gate flags its words: ${flagged}. It goes out as it is; if it matters, set it right in one line of your own after it.` : "";
       announce = `The calendar specialist has a card for Dane (card ${id}): "${excerpt(text, 120)}". ${buttonsLine(labelsOf(comps))}${flag} ${ask} Run /opt/cain/keeper.sh show ${id} --item <its PENDING id, or none> (add --reply-to <his message id> when it answers a message of his). The item is only its label: the card goes out whoever holds the item, open or closed.`;
     }
-    s.cards[String(id)] = { text, rows: comps, kind, created: now, shown: null, expires, due, ...(c.req ? { req: c.req } : {}), ...(announce ? { announce } : {}) };
+    s.cards[String(id)] = { text, rows: comps, kind, created: now, shown: null, expires, due, ...(c.req ? { req: c.req } : {}), ...(announce ? { announce } : {}), ...(after !== undefined ? { after } : {}) };
     for (const [k, v] of Object.entries(s.cards)) if (v.created + REMEMBER_MS <= now) delete s.cards[k];
     this.d.save(s);
     if (DIRECT_KINDS.has(kind)) await this.deliverDirect(id, kind);
@@ -1483,6 +1487,14 @@ export class Link {
     const before = this.d.load().cards[String(id)];
     if (!before) throw new Error(`no card ${id}`);
     if (before.shown) return { message: before.shown, first: false };
+    // 0.20.3: a card that goes under the specialist's card of his words goes only once that one is out, as a reply
+    // to it. One that is gone from the link's memory, or expired, holds it back no longer.
+    let replyTo = meta.replyTo;
+    if (before.after !== undefined) {
+      const lead = this.d.load().cards[String(before.after)];
+      if (lead && !lead.shown && lead.outcome !== "expired") throw new Unsure(`card ${before.after}, which it goes under, isn't out yet`);
+      if (lead?.shown) replyTo = lead.shown;
+    }
     // A post whose answer never came may be on Discord already, from longer ago than
     // Discord's nonce remembers: look in his DM first, expired or not, and post nothing
     // while it can't be read.
@@ -1506,7 +1518,7 @@ export class Link {
         card.posting = { at: this.d.now(), rows: digest("", card.rows), byItself, item: meta.item, question: meta.question };
         this.d.save(s);
       }
-      msg = await this.postCard(card.text, card.rows, { replyTo: meta.replyTo, nonce: stableNonce("card", String(id)) });
+      msg = await this.postCard(card.text, card.rows, { replyTo, nonce: stableNonce("card", String(id)) });
     }
     // The specialist changed its buttons while it was on its way: the message follows.
     const rows = this.d.load().cards[String(id)]?.rows;
@@ -2335,9 +2347,8 @@ export class Link {
   private holdCalls = new Map<string, number[]>();
   private holdSeen = new Map<string, number>();
   private holdAlarmAt: number | null = null;
-  // 0.20.0: a Build hold (kind "build") that the guard passes is a start, so it passes only when root's
-  // ordinary-work cap has room, and takes one start from it; a full cap is a refusal like any other.
-  // The plan figure the guard reads is advisory (Cain could write it): it can hold, the cap limits.
+  // 0.20.0: a Build hold (kind "build") that the guard passes is a start, recorded in root's start counts.
+  // Cain 0.20.3: the count never holds it; only the guard's floor does.
   guardHoldFor(b: { label?: unknown; what?: unknown; kind?: unknown }, caller = "cain"): { status: "held"; why: string; repeat?: true } | { status: "passes" } {
     const off = this.capOff();
     if (off) throw new Refusal(`the usage guard's files aren't right (${off}), so the hold can't be logged`);
@@ -2359,19 +2370,14 @@ export class Link {
     if (!this.d.guardHold) throw new Refusal("the link has no usage guard to log with");
     const what = this.cardGate("hold", "hold's description", raw) ?? `a build labelled ${label}`;
     const first = this.d.guardHold(label, what);
-    let capWhy: string | null = null;
-    if (first.ok && label === "other" && b.kind === "build") {
-      const c: { ok: true } | { ok: false; why: string } = this.d.otherStart ? this.d.otherStart(what) : { ok: false, why: "the link has no ordinary-work cap to count with" };
-      if (!c.ok) capWhy = c.why;
-    }
-    // Round 2: an urgent Build the hook let through is recorded, so relabelling shows; never held for it.
-    if (first.ok && label !== "other" && b.kind === "build") {
+    // A Build the guard let through is recorded, so the counts show it (and relabelling); never held for it.
+    if (first.ok && b.kind === "build") {
       let u: { ok: boolean; why?: string } = { ok: false, why: "the link has nowhere to record it" };
-      try { if (this.d.urgentStart) u = this.d.urgentStart(label, what); } catch (e) { u = { ok: false, why: String(e).slice(0, 80) }; }
+      try { if (this.d.recordStart) u = this.d.recordStart(label, what); } catch (e) { u = { ok: false, why: String(e).slice(0, 80) }; }
       if (!u.ok) this.log(`couldn't record a ${label} Build start: ${String(u.why ?? "").slice(0, 80)}`);
     }
-    if (first.ok && capWhy === null) return { status: "passes" };
-    const v: Extract<Verdict, { ok: false }> = first.ok ? { ok: false, floor: "cap", why: capWhy! } : first;
+    if (first.ok) return { status: "passes" };
+    const v = first;
     for (const [k, t] of this.holdSeen) if (now - t >= HOLD_DEDUPE_MS) this.holdSeen.delete(k);
     const key = `${label}\t${what}`;
     if (this.holdSeen.has(key)) return { status: "held", why: v.why, repeat: true };
@@ -2385,8 +2391,8 @@ export class Link {
   }
   // Round 2: the starts in the last 24 hours, for review.sh guard (run as Cain, who can't read root's file).
   guardCounts(): { status: "ok"; other: number; urgent: number; urgent_full: boolean } | { status: "unknown"; why: string } {
-    let c: ReturnType<NonNullable<Deps["startCounts"]>> = "the link has no cap to read";
-    try { if (this.d.startCounts) c = this.d.startCounts(); } catch (e) { c = `the cap's file couldn't be read (${String(e).slice(0, 60)})`; }
+    let c: ReturnType<NonNullable<Deps["startCounts"]>> = "the link has no start counts to read";
+    try { if (this.d.startCounts) c = this.d.startCounts(); } catch (e) { c = `the start counts' file couldn't be read (${String(e).slice(0, 60)})`; }
     return typeof c === "string" ? { status: "unknown", why: c.slice(0, 200) } : { status: "ok", other: c.other, urgent: c.urgent, urgent_full: c.urgentFull };
   }
   // One alarm when a cap of the hold route is hit; cleared at a sweep once an hour passed without one.
