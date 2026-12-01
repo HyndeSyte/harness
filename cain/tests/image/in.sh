@@ -9,7 +9,8 @@
 #                           can read, and the old tree, are checked. Prints "rc=<n>".
 #   in.sh final             the switch is done: state cut, nothing secret readable, the
 #                           planted files quarantined, his folders his, the start's checks pass
-#   in.sh <scenario>        the named scenarios below
+#   in.sh <scenario>        the named scenarios below (record-write, build-hook and ship-card on an
+#                           empty /data: the three paths every day's work goes through)
 set -uo pipefail
 OPT=/opt/cain
 D=/data
@@ -174,6 +175,27 @@ EOS
 
 # The old tree's contents and owners (not modes: the switch tightens those first).
 old_print() { (cd $D && find .claude .claude.json work -printf '%p|%y|%U|%G|%s|%l\n' 2>/dev/null | sort; find .claude .claude.json work -type f -exec sha256sum {} + 2>/dev/null | sort -k2); }
+
+# The three paths every day's work goes through (in.sh record-write, build-hook, ship-card), each in a
+# container of its own on an empty /data, started as the App starts on the device: lock.sh's run and data
+# steps (its users, owners and modes), then the real processes, as root or as his user as the App runs
+# them, never their code called inline.
+app_start() {
+  install -d -m 0700 -o cain -g cain $D/cain $D/work
+  "$OPT/c1/lock.sh" run >/dev/null 2>&1 || fail "lock.sh run"
+  "$OPT/c1/lock.sh" managed >/dev/null 2>&1 || fail "lock.sh managed"
+  "$OPT/c1/lock.sh" data >/dev/null 2>&1 || fail "lock.sh data"
+  printf 'own\n' > /run/cain/mode && chmod 0644 /run/cain/mode
+}
+# A command as his user, in his project folder, with only what his session gives it.
+as_cain() { setpriv --reuid=cain --regid=cain --init-groups env -i -C /data/work PATH=/usr/local/bin:/usr/bin:/bin HOME=/data/cain "$@"; }
+waitfor() {   # waitfor <seconds> <what failed> <command...>: on failure, the end of each process's log too
+  local n="$1" what="$2" i f; shift 2
+  for i in $(seq 1 "$n"); do "$@" && return 0; sleep 1; done
+  for f in /fp/*.log; do [ -s "$f" ] && { echo "--- ${f#/fp/}:"; tail -n 15 "$f"; } >&2; done
+  fail "$what"
+}
+modes() { stat -c '%U:%G %a' "$1" 2>/dev/null; }
 
 case "${1:-}" in
 points) exec "$OPT/c1/cutover.sh" points ;;
@@ -461,5 +483,172 @@ legacy-here)
   [ ! -e $D/c1/journal ] || fail "a journal was begun in the old session's container"
   echo "rc=$rc"
   ;;
-*) fail "usage: in.sh points|template|switch [point]|final|alarm|plant-connector|unplant-connector|unlist-connectors|journal-there|legacy-here" ;;
+record-write)
+  # 1. The record keeper's write. A scratch record: a bare repository in the container is its remote (no
+  # network), with a made-up open item, and two requests from a made-up laptop session in its inbox, one
+  # with a take, a note and a pass to Cain, one malformed. The real keeper (record/main.ts, as the run
+  # script starts it: root, umask 027, its own loop) commits and pushes the first, refuses the second with
+  # its reason, and writes nothing of it. Then a restart, as the App restarts (lock.sh data again), and
+  # Cain's own way, record.sh as his user: a note reports done, a malformed request reports rejected with
+  # its reason, and the record stays as it was. The nightly check is set past midnight so it never runs
+  # here (it writes the record on its own); the token is made up, since a local remote never asks for one.
+  umask 027
+  app_start
+  remote=/tmp/org.git seed=/tmp/org-seed
+  { git init -q --bare -b main "$remote" && git init -q -b main "$seed"; } || fail "couldn't make the scratch record"
+  mkdir -p "$seed/state" "$seed/inbox"
+  printf '%s\n' "# Pending" "" "## Open" "" "| ID | Item | Who | Next step | Waits for | Done when | Since |" "|---|---|---|---|---|---|---|" \
+    "| P90 | A made-up item | Cain | Next | | Done | Nov 30 |" "" "## Done" "" "| Item | Date |" "|---|---|" > "$seed/state/PENDING.md"
+  jq -n '{id: "img-laptop-1", from: "laptop:img-session-1", kind: "change", summary: "Made-up item: a note, a take and a pass",
+    ops: [{op: "take", item: "P90", for: "chat: a made-up chat", branches: ["claude/made-up-branch"]},
+          {op: "note", item: "P90", text: "A made-up note for the image test."},
+          {op: "pass", item: "P90", to: "cain"}]}' > "$seed/inbox/img-laptop-1.json"
+  jq -n '{id: "img-laptop-2", from: "laptop:img-session-1", kind: "change", summary: "A malformed request",
+    ops: [{op: "chmod", path: "state/PENDING.md"}]}' > "$seed/inbox/img-laptop-2.json"
+  git -C "$seed" add -A && git -C "$seed" -c user.name=seed -c user.email=seed@example.invalid commit -qm "A made-up record" \
+    && git -C "$seed" push -q "$remote" HEAD:main || fail "couldn't seed the scratch record"
+  keeper=""
+  keeper_up() {
+    ( export RECORD_REMOTE="$remote" RECORD_TOKEN=image-test-not-a-token RECORD_INTERVAL_S=2 RECORD_CHECK_AT=2400
+      exec bun "$OPT/record/main.ts" ) >>/fp/record.log 2>&1 &
+    keeper=$!
+  }
+  keeper_down() { kill "$keeper" 2>/dev/null; wait "$keeper" 2>/dev/null; keeper=""; }
+  logged() {   # every line of the record's log/requests, as pushed
+    local f
+    for f in $(git --git-dir="$remote" ls-tree -r --name-only main -- log/requests 2>/dev/null); do git --git-dir="$remote" show "main:$f"; done
+  }
+  outcome() { logged | jq -c --arg id "$1" 'select(.id == $id)' | tail -n 1; }
+  both() { [ -n "$(outcome img-laptop-1)" ] && [ -n "$(outcome img-laptop-2)" ]; }
+  keeper_up
+  waitfor 90 "the keeper didn't take the inbox's requests" both
+  o="$(outcome img-laptop-1)"
+  [ "$(jq -r .state <<<"$o")" = done ] || fail "the laptop's take, note and pass weren't done: $o"
+  o="$(outcome img-laptop-2)"
+  [ "$(jq -r .state <<<"$o")" = rejected ] && jq -e '.reason | test("unknown op")' <<<"$o" >/dev/null \
+    || fail "the malformed request wasn't refused with its reason: $o"
+  holds="$(git --git-dir="$remote" show main:state/holds.json)" || fail "no holds were pushed"
+  jq -e '.P90.holder == "cain" and (.P90.branches | index("claude/made-up-branch"))' <<<"$holds" >/dev/null \
+    || fail "the pass didn't leave the item with Cain: $holds"
+  git --git-dir="$remote" show main:state/notes/P90.md | grep -qF "A made-up note for the image test." || fail "the note wasn't committed"
+  # Nothing of the malformed request, nor anything else, written outside the keeper's log: the inbox is empty,
+  # the item's row as it was, and only the holds and the note are new.
+  files="$(git --git-dir="$remote" ls-tree -r --name-only main | grep -v '^log/' | tr '\n' ' ')"
+  [ "$files" = "state/PENDING.md state/holds.json state/notes/P90.md " ] || fail "the record holds other files: $files"
+  [ "$(git --git-dir="$remote" show main:state/PENDING.md)" = "$(cat "$seed/state/PENDING.md")" ] || fail "the item's row changed"
+  grep -q "passed P90 to you" $D/relay.queue 2>/dev/null || fail "Cain wasn't told the item was passed to him"
+  # The App restarts: lock.sh data again, as each start runs it, then the keeper.
+  keeper_down
+  "$OPT/c1/lock.sh" data >/dev/null 2>&1 || fail "lock.sh data, at the restart"
+  [ "$(modes $D/record-holds.json)" = "root:cain 640" ] || fail "the keeper's holds aren't root:cain 0640 after a start: $(modes $D/record-holds.json)"
+  keeper_up
+  # Cain's own way: record.sh as his user, as his instructions give it.
+  submit() { as_cain bash -c 'f="$(mktemp)" && cat > "$f" && /opt/cain/record.sh submit "$f"; r=$?; rm -f "$f"; exit $r'; }
+  status() { as_cain /opt/cain/record.sh status "$1"; }
+  settled() { [ "$(status "$1")" != waiting ]; }
+  [ "$(jq -nc '{id: "cain-img-1", from: "cain", kind: "change", summary: "A made-up note from Cain",
+      ops: [{op: "note", item: "P90", text: "Cain read the made-up note."}]}' | submit)" = cain-img-1 ] || fail "record.sh submit didn't queue Cain's note"
+  waitfor 60 "Cain's note was never applied" settled cain-img-1
+  [ "$(status cain-img-1)" = done ] || fail "Cain's note reports $(status cain-img-1), not done"
+  as_cain /opt/cain/record.sh notes P90 | grep -qF "Cain read the made-up note." || fail "record.sh notes, as his user, doesn't show his note"
+  as_cain /opt/cain/record.sh holds | jq -e '.P90.holder == "cain"' >/dev/null || fail "record.sh holds, as his user, doesn't show the item as his"
+  before="$(git --git-dir="$remote" rev-parse main)"
+  [ "$(jq -nc '{id: "cain-img-2", from: "cain", kind: "change", summary: "A malformed request from Cain",
+      ops: [{op: "note", item: "P90"}]}' | submit)" = cain-img-2 ] || fail "record.sh submit didn't queue the malformed request"
+  waitfor 60 "the malformed request was never answered" settled cain-img-2
+  s="$(status cain-img-2)"
+  [ "$s" = "rejected: note P90: needs text" ] || fail "the malformed request reports \"$s\", not rejected with its reason"
+  changed="$(git --git-dir="$remote" diff --name-only "$before" main | grep -v '^log/requests/')"
+  [ -z "$changed" ] || fail "the malformed request changed the record: $changed"
+  [ "$(modes $D/record-holds.json)" = "root:cain 640" ] || fail "the keeper's rewrite of its holds lost root:cain 0640: $(modes $D/record-holds.json)"
+  keeper_down
+  note "the record keeper committed a take, a note and a pass from the inbox, refused a malformed one, and answered Cain's record.sh as his user"
+  ;;
+build-hook)
+  # 2. A Build run's authorization. The hook that guards RemoteTrigger, run as Claude Code runs it: the
+  # command the managed settings (lock.sh managed) give for it, through sh, as his user, the call on its
+  # standard input; the keeper's holds root:cain 0640 as lock.sh data leaves them, and the Stop state as
+  # the link writes it. A well-formed Build run is let through; a run without its branch, one on a branch
+  # he doesn't hold, one with no label (so the link must decide it, and no link runs here), and a Ship
+  # run that carries no tap of his are refused, each with why.
+  umask 027
+  install -d -m 0755 $D/trust
+  printf '%s' '{"holds":{"P90":{"holder":"cain","for":"his chat","branches":["claude/made-up-branch"],"job":"A made-up job","taken":"2026-11-30T12:00:00.000Z","renewed":"2026-11-30T12:00:00.000Z"},"P91":{"holder":"laptop:img-session-1","for":"a made-up chat","branches":["claude/someone-elses"],"taken":"2026-11-30T12:00:00.000Z","renewed":"2026-11-30T12:00:00.000Z"}},"waiting":[],"downtime":[]}' > $D/record-holds.json
+  app_start
+  [ "$(modes $D/record-holds.json)" = "root:cain 640" ] || fail "the keeper's holds aren't root:cain 0640: $(modes $D/record-holds.json)"
+  printf '{"stopped":false,"at":0}' > $D/trust/stop.json && chmod 0644 $D/trust/stop.json
+  cmd="$(jq -r '.hooks.PreToolUse[] | select(.matcher == "RemoteTrigger") | .hooks[].command' /etc/claude-code/managed-settings.json)"
+  [ -n "$cmd" ] || fail "the managed settings have no RemoteTrigger hook"
+  BUILD="$(sed -n 's/^export const BUILD = "\(.*\)";$/\1/p' "$OPT/hooks/remote-trigger.ts")"
+  SHIP="$(sed -n 's/^export const SHIP = "\(.*\)";$/\1/p' "$OPT/hooks/remote-trigger.ts")"
+  [ -n "$BUILD" ] && [ -n "$SHIP" ] || fail "the hook's routine ids weren't found"
+  hook() {   # hook <trigger> <text>: "allow", or "deny: <why>"
+    local call out rc
+    call="$(jq -nc --arg t "$1" --arg x "$2" '{session_id: "made-up", transcript_path: "/data/cain/made-up.jsonl", cwd: "/data/work",
+      hook_event_name: "PreToolUse", tool_name: "RemoteTrigger", tool_input: {action: "run", trigger_id: $t, body: {text: $x}}}')"
+    out="$(printf '%s' "$call" | as_cain sh -c "$cmd" 2>/fp/hook.err)"; rc=$?
+    if [ "$rc" = 2 ]; then echo "deny: the hook failed, so Claude Code blocks it: $(head -c 300 /fp/hook.err)"; return; fi
+    [ "$rc" = 0 ] || { echo "error: exit $rc $(head -c 300 /fp/hook.err)"; return; }
+    [ -z "$out" ] && { echo allow; return; }
+    printf 'deny: %s\n' "$(jq -r '.hookSpecificOutput | select(.hookEventName == "PreToolUse" and .permissionDecision == "deny") | .permissionDecisionReason' <<<"$out" 2>/dev/null)"
+  }
+  job="A made-up job: change nothing real."
+  a="$(hook "$BUILD" "$(printf 'Branch: claude/made-up-branch\nLabel: core\n\n%s' "$job")")"
+  [ "$a" = allow ] || fail "a well-formed Build run wasn't let through: $a"
+  a="$(hook "$BUILD" "$(printf 'Label: core\n\n%s' "$job")")"
+  case "$a" in "deny: A Build job names its branch"*) ;; *) fail "a Build run without its branch wasn't refused for it: $a" ;; esac
+  a="$(hook "$BUILD" "$(printf 'Branch: claude/not-held\nLabel: core\n\n%s' "$job")")"
+  case "$a" in "deny: claude/not-held isn't in a hold of yours"*) ;; *) fail "a Build run on a branch he doesn't hold wasn't refused for it: $a" ;; esac
+  a="$(hook "$BUILD" "$(printf 'Branch: claude/someone-elses\nLabel: core\n\n%s' "$job")")"
+  case "$a" in "deny: claude/someone-elses is held by another session"*) ;; *) fail "a Build run on another session's branch wasn't refused for it: $a" ;; esac
+  a="$(hook "$BUILD" "$(printf 'Branch: claude/made-up-branch\n\n%s' "$job")")"
+  case "$a" in "deny: Held by the usage guard"*) ;; *) fail "a Build run with no label wasn't held for the link to decide: $a" ;; esac
+  a="$(hook "$SHIP" "$(printf 'Install pull request https://github.com/HyndeSyte/harness/pull/9001, landed in main at %s.\nLabel: core' "$(printf '1%.0s' $(seq 40))")")"
+  case "$a" in "deny: A Ship job carries the Ship token"*) ;; *) fail "a Ship run without his tap's token wasn't refused for it: $a" ;; esac
+  note "the RemoteTrigger hook, as his user, let a well-formed Build run through and refused the malformed ones and a Ship run"
+  ;;
+ship-card)
+  # 3. The Ship card. The link (link/main.ts, as the run script starts it: root, umask 027, his own mode)
+  # against Discord and GitHub served from inside this container (stub-net.ts on 443, /etc/hosts pointing
+  # their names here, a throwaway CA c1.sh made for this run, trusted through NODE_EXTRA_CA_CERTS, the one
+  # thing the device doesn't set). Cain asks with keeper.sh ship as his user. A made-up pull request whose
+  # required checks passed gets the card the unit tests expect (ship-card.test.ts, its first case), with
+  # Ship and Not now; one whose pytest check failed gets no card at all, so no Ship button.
+  umask 027
+  install -d -m 0700 $D/link
+  printf 'DISCORD_BOT_TOKEN=%s\n' "made-up-bot-token-for-the-image-test" > $D/link/discord.env && chmod 0600 $D/link/discord.env
+  install -d -m 0751 -o root -g discord $D/discord
+  printf '{"dmPolicy":"allowlist","allowFrom":["4242"],"groups":{},"pending":{}}\n' > $D/discord/access.json
+  app_start
+  [ -s /fp/tls/ca.pem ] && [ -s /fp/tls/srv.pem ] || fail "c1.sh made no certificate for the stand-ins"
+  printf '127.0.0.1 discord.com gateway.discord.gg api.github.com\n' >> /etc/hosts
+  bun /t/stub-net.ts /fp/tls /fp > /fp/stub.log 2>&1 &
+  stub=$!
+  waitfor 30 "the stand-ins didn't start" grep -q "listening on 443" /fp/stub.log
+  ( export LINK_MODE=own NODE_EXTRA_CA_CERTS=/fp/tls/ca.pem; exec bun "$OPT/link/main.ts" ) > /fp/link.log 2>&1 &
+  link=$!
+  waitfor 60 "the link didn't connect to the stand-in gateway" grep -q "connection ready" /fp/link.log
+  PR=https://github.com/HyndeSyte/harness/pull
+  LINE="Stop stays in reach of your newest message."
+  ok="$(printf '1%.0s' $(seq 40))" bad="$(printf '2%.0s' $(seq 40))"
+  ship() { as_cain /opt/cain/keeper.sh ship --item none --pr "$1" --head "$2" "$LINE"; }
+  r="$(ship "$PR/9001" "$ok")"
+  [ "$(jq -r .status <<<"$r")" = posted ] || fail "the Ship card for a pull request whose checks passed wasn't posted: $r $(tail -n 5 /fp/link.log | tr '\n' ' ') asked: $(cat /fp/unknown.log 2>/dev/null | tr '\n' ' ')"
+  id="$(jq -r .message <<<"$r")"
+  card="$(jq -c --arg id "$id" 'select(.id == $id)' /fp/discord.jsonl | tail -n 1)"
+  [ -n "$card" ] || fail "Discord never got the card the link said it posted"
+  want="$(cd "$OPT/link" && LINE="$LINE" bun -e 'import { CHECKS_PASSED, NO_REVIEW } from "./core.ts";
+    process.stdout.write(`Ship Cain 0.11.0?\n${process.env.LINE}\nFrom GitHub: 4 commits and 12 files, including Cain'"'"'s link and Cain'"'"'s rules. ${CHECKS_PASSED}\n${NO_REVIEW}`)')"
+  [ "$(jq -r .content <<<"$card")" = "$want" ] || fail "the Ship card's text isn't the one the unit tests expect: $(jq -r .content <<<"$card" | tr '\n' '|') against $(tr '\n' '|' <<<"$want")"
+  [ "$(jq -c '[.components[].components[].label]' <<<"$card")" = '["Ship","Not now"]' ] || fail "the Ship card's buttons aren't Ship and Not now: $card"
+  shipButtons() { jq -s '[.[] | select([.components[]?.components[]?.label] | index("Ship"))] | length' /fp/discord.jsonl; }
+  n="$(shipButtons)"
+  r="$(ship "$PR/9002" "$bad")"
+  [ "$(jq -r .status <<<"$r")" != posted ] && jq -e '.said | test("its pytest check didn.t pass \\(failure\\)")' <<<"$r" >/dev/null \
+    || fail "a pull request with a failing required check wasn't refused its card for it: $r"
+  [ "$(shipButtons)" = "$n" ] || fail "a Ship button went out for a pull request with a failing check"
+  kill "$link" "$stub" 2>/dev/null
+  note "the link built the Ship card from the stand-in GitHub, posted it with Ship and Not now, and refused one for a failing check"
+  ;;
+*) fail "usage: in.sh points|template|switch [point]|final|alarm|plant-connector|unplant-connector|unlist-connectors|journal-there|legacy-here|record-write|build-hook|ship-card" ;;
 esac
