@@ -145,11 +145,12 @@ The numbers ride that same path, as typed data, in code, like pull request 119's
   short lines, each this 30 days and the 30 before, worded by code ("Noticed in: 2 h, was 6 h"). A
   tap on a line does nothing; the write-ups are read in `docs/outages.md`.
 
-**Fit with pull request 119** (the Roadmap and Home's Next, open, not landed). 119 adds the Roadmap
+**Fit with pull request 119** (the Roadmap and Home's Next, landed on `main` while this document was
+open; the surface is deployed by hand, so it may not be live yet). 119 adds the Roadmap
 screen, fills Home's Next, and takes the snapshot to version 3 with each thread's `phase`. This
 design:
 
-- is built only after 119 lands, since both touch `surface/shared/snapshot.ts`, `canonical.ts`,
+- builds on 119 as it is on `main`, since both touch `surface/shared/snapshot.ts`, `canonical.ts`,
   the app's `Surface.tsx`, the Worker's version check and the signed fixtures;
 - takes the snapshot to version 4, adding only `numbers`; the Worker and the app keep taking 3 and
   2, which draw with no numbers block;
@@ -157,8 +158,9 @@ design:
   bar) and its control to the Roadmap; the block sits below Later on the Roadmap;
 - changes none of 119's phase rules.
 
-If 119 is dropped, the block would need another place one tap from Home, and that is a question
-for then, not a new screen now.
+So the two do not collide: 119 owns Home and the thread phases, this adds one top-level field and
+one block at the Roadmap's end. Deploy order stays 119's: Worker and app before the first upload of
+the new version.
 
 **Where later items plug in.** Uptime targets and error budgets: the downtime is already in the
 entries (Fixed minus Started), so a target turns into one more line in the same block. Fault
@@ -237,7 +239,7 @@ the required `bun` job's list beside the surface's two gates, so a bad entry blo
 1. **The log**: `docs/outages.md` with the seed filled from the record, the test's parts 1 and 2,
    and the RELEASING.md line. No App changes. This needs the record read for the gaps, which Cain
    or a laptop session can do, not a cloud Build.
-2. **The panel**: after pull request 119 lands, the exporter's `outageNumbers`, snapshot version 4,
+2. **The panel**: on top of pull request 119 (now on `main`), the exporter's `outageNumbers`, snapshot version 4,
    the Roadmap block, and the test's part 3.
 3. **Later, if wanted**: the installs line in the record (section 4), a Cain patch.
 
