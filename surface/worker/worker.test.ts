@@ -907,7 +907,7 @@ describe("sixth round: key match and rotation", () => {
     }
   });
   test("an unknown version, app or purpose is refused even with a good key", async () => {
-    for (const over of [{ version: 1 }, { app: "x" }, { purpose: "command" }]) {
+    for (const over of [{ version: 1 }, { version: 4 }, { app: "x" }, { purpose: "command" }]) {
       const res = await worker.fetch(await put({ ...snap("2026-11-18T12:00:00Z"), ...over }), env());
       expect([over, res.status]).toEqual([over, 403]);
     }
@@ -1008,6 +1008,31 @@ describe("seventh round: the store's ordering", () => {
     const dressed = { ...v1, version: 2, app: v2.app, purpose: v2.purpose, revision: null };
     expect((await worker.fetch(await put(dressed), e)).status).toBe(403);
     expect(signedBytes(v2).length).toBeGreaterThan(0);
+  });
+  test("the Roadmap: a version 3 snapshot, each thread with its phase, is stored and served as signed", async () => {
+    const e = env();
+    const v3 = snap("2026-11-18T12:00:00Z");
+    expect(v3.version).toBe(3);
+    expect((await worker.fetch(await put(v3), e)).status).toBe(200);
+    const served = (await bodyOf(await worker.fetch(await get(), e))) as { threads: { phase: string }[] };
+    expect(served.threads.map((t) => t.phase)).toEqual(v3.threads.map((t) => t.phase));
+    // A phase taken out, or one put on that the signature never covered, is refused.
+    const noPhase = { ...v3, threads: v3.threads.map(({ phase: _p, ...t }) => t) };
+    expect((await worker.fetch(await put(noPhase), env())).status).toBe(403);
+    const changed = { ...v3, threads: v3.threads.map((t) => ({ ...t, phase: t.phase === "later" ? "next" : "later" })) };
+    expect((await worker.fetch(await put(changed), env())).status).toBe(403);
+  });
+  test("an older snapshot, version 2 signed in its own form (no phase), is still taken and served", async () => {
+    const e = env();
+    const v3 = snap("2026-11-18T12:00:00Z");
+    const v2Signed = { ...v3, version: 2, threads: v3.threads.map(({ phase: _p, ...t }) => t) };
+    const { sig: _s, ...unsigned } = v2Signed;
+    const sig = toBase64(new Uint8Array(sign(null, new TextEncoder().encode(canonical(unsigned)), privateKey(keys.privatePem))));
+    const v2 = { ...v2Signed, sig };
+    expect((await worker.fetch(await put(v2), e)).status).toBe(200);
+    expect(((await bodyOf(await worker.fetch(await get(), e))) as { version: number }).version).toBe(2);
+    // Version 2 carrying a phase is not version 2's shape.
+    expect((await worker.fetch(await put({ ...v3, version: 2 }), env())).status).toBe(403);
   });
   test("an older version 2 blob replayed is 409 naming the identity held", async () => {
     const e = env();

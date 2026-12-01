@@ -5,6 +5,12 @@ it, the step it is on, what it waits for, and when it last moved. Nothing on it 
 an agent at display time: agents write typed data in the record, the exporter copies it into a
 signed snapshot, and only code draws it.
 
+Stage 2 adds the **Roadmap**, one tap from Home (the control beside the state line, top right, on
+every screen size): In motion, then Next, then Later grouped by area and folded, so where anything
+stands is never a question. Home keeps its skeleton (the state line, Needs you, Next, In motion, the
+talk bar), and its Next is the Roadmap's first few. Which row goes where is decided by the exporter's
+code (The roadmap, below).
+
 Three parts, none of them a Home Assistant App:
 
 - `export/`: reads a checkout of the record and writes a surface-safe, signed snapshot.
@@ -209,8 +215,9 @@ entry, never the record's text), `who` (one fixed word: `you`,
 never the Who cell itself),
 `step` (the Next step's first sentence, at most 200 code points), `waits_for` (or null),
 `outcome` (Done when), `last_moved` (the newest of Since, the item's notes and its hold, as an
-ISO time) and `state` (`running` while a job holds it, `waiting on you` when Who is the owner or
-Waits for names the owner, `at his PC`, else `moving`). Cuts count whole characters: grapheme
+ISO time), `state` (`running` while a job holds it, `waiting on you` when Who is the owner or
+Waits for names the owner, `at his PC`, else `moving`) and (version 3) `phase` (`in motion`,
+`next` or `later`: The roadmap, below). Cuts count whole characters: grapheme
 clusters where `Intl.Segmenter` exists (Bun has it), so a joiner sequence like a family emoji, a
 flag or a letter with its accent is never split; code points elsewhere, so a surrogate pair never
 is.
@@ -417,13 +424,41 @@ the record; with no `areas` every area is `other`. Each part of a listed name is
 word, so a name part that is also a common word ("Rose", "Van") is replaced in its common use too. Tests use made-up values only
 (`export/fixtures/exporter.json`, `export/fixtures/private-terms.txt`).
 
+### The roadmap
+
+Each exported row's `phase` is worked out in code (`phaseOf` in `export/lib.ts`) from the row's own
+cells and the holds file only, never from text an agent writes for display, and after the privacy
+checks: a row left out or skipped has no phase and stays in the counts. The first rule that holds:
+
+1. **in motion**: the holds file names the row (a holder or a job is on it); or someone other than
+   the assistant has it (Who is the owner, a build, a laptop session, at his PC, or another person);
+   or it waits on the owner (its state is `waiting on you`).
+2. **later**: its Next step or Waits for names the code of another row in the open table (it is
+   queued behind that row; its own code, or a code with no open row, doesn't count); or its Since is
+   more than 14 days before the snapshot's `made_at` (the same 14 days after which the app writes an
+   age in words). It is the snapshot's `made_at`, not the clock, so an approved snapshot rebuilds the
+   same.
+3. **next**: every other row: the assistant's, free to start, touched within 14 days.
+
+Threads keep the open table's order in the snapshot. The app draws In motion newest move first, as
+before; Next in the table's order, each with what it waits for (Home shows the first 3); Later grouped
+by area (areas in the order they first appear, `other` last), each area folded to its name and count
+until tapped. Every row shows when it last moved. `phase` is one of three fixed words, made only by
+`gateFixed` and checked again by the run-time gate on every signing (anything else, a private term
+included, is refused naming the path only), so it adds no free text: no new field carries record text,
+and the excluded and skipped counts are unchanged.
+
 ### The signature
 
 Ed25519 over the canonical JSON (sorted keys, no whitespace, UTF-8 by the standard `TextEncoder`) of
 `{version, app, purpose, key_id, made_at, revision, threads, excluded_rows, skipped_rows}`, in base64
 as `sig`. Everything but `sig` is signed:
 
-- `version` is 2, the only version the app and the Worker accept: version 1 (no app, purpose or key
+- `version` is 3, the only version the exporter signs (the Roadmap added each thread's `phase`). The
+  app and the Worker also take version 2, the same signed fields with no `phase` on its threads, so a
+  snapshot made before the change still draws In motion (every thread in it in motion); a version 2
+  thread with a `phase`, or a version 3 thread without one, is refused before the signature is read
+  (`wellFormed` checks each thread's fields against its version). Version 1 (no app, purpose or key
   id in its signed bytes) is refused, and a test replays a validly signed version 1 blob to each. The
   version goes up with every change to the signed fields, a thread's fields or a revision's fields: a
   test pins each version to its schema's fingerprint. Version 2 was never deployed, so the seventh
@@ -492,7 +527,7 @@ bun run surface/dev.ts          # a dev key in surface/.dev, the fixture record 
                                 # app/.env.local
 cd surface/app
 bun install
-bun run web                     # opens In motion in the browser
+bun run web                     # opens Home in the browser; Roadmap is one tap away
 ```
 
 `bun run surface/dev.ts --record <record checkout> --private-terms <file> --config <file>` shows a
@@ -535,6 +570,16 @@ uncased script; P113 and P114 possessives and contractions; P115 initials; P116 
 P117 and P118 a month beside a number with a person cue or a title (gated); P119 a month beside a
 number alone (kept). The fixture config's `allow_words` lists the fixture record's ordinary words,
 as the owner's would.
+P122 and P123 are the assistant's rows touched within 14 days: the fixture's Next.
+
+**The roadmap** (`export/roadmap.test.ts`, `app/__tests__/roadmap.test.tsx`): each rule of the phase
+and its order, every fixture row's phase, threads in the open table's order, a private or skipped row
+in no phase, the phase refused by the gate as anything but its three words (a private term included,
+the refusal naming the path only), version 3's and version 2's shapes under `wellFormed` and their
+signatures, the Worker storing and serving both (in Bun and under workerd), and the app drawing Home's
+Next and the Roadmap (In motion, Next, Later folded by area) from the signed fixture snapshot
+(`app/__tests__/fixtures/snapshot.json`, made by `fixtures/make.ts`), and an older snapshot as In
+motion only.
 
 **The Worker under workerd** (`worker/workerd/suite.workerd.ts`): the Worker bundled as one module
 by wrangler itself (`wrangler deploy --dry-run`, the version the manual deploy runs, pinned in the suite's
@@ -1087,7 +1132,8 @@ cross-site simple request.
   text or other field; 404 when nothing is stored. Any other method is 405.
 - **PUT** needs the same assertion check with the exporter's client id (`common_name` only), the right
   `X-Surface-Publisher` value, a body of at most 512 KiB counted in bytes (else 413), exactly the
-  signed fields and `sig` with version 2, the app and the purpose, a signature that verifies under the
+  signed fields and `sig` with version 3 (or 2, from before the Roadmap), each thread with exactly its
+  version's fields, the app and the purpose, a signature that verifies under the
   listed entry its signed `key_id` names, that entry not retired (else 403, one message for both since
   the eighth round, so the answer doesn't say which keys still count), a `made_at` no more than 5 minutes ahead of the Worker's clock and no more than 24
   hours behind it (else 400, saying which), and the store's order (above; else 409), that last check
