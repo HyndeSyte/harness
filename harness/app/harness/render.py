@@ -427,15 +427,25 @@ def clip(text: str, limit: int) -> str:
 
 
 # Round 3: his words are quoted whole or not at all, never shortened (a cut quote could leave out a limit such as
-# "only the ones with Bob"). Longer than this, they aren't quoted: the card says so and nothing is grouped.
+# "only the ones with Bob"). Review round 1 of #115: how long his message is never changes how a card groups; a
+# change card quotes it whole whenever the card still fits Discord's limit, and says so plainly when it doesn't.
+# QUOTE_MAX bounds only a newer note's quote (runner._note_reasks).
 DISCORD_LIMIT = 2000       # a Discord message's content (cards go as content, never embeds: Cain's link cuts at 2000)
+TOO_LONG_TO_QUOTE = ("Your message is too long to quote whole here, so it isn't quoted. Every date and change it "
+                     "asks for is on this card.")
 
 
-def whole_quote(text: str, most: int = QUOTE_MAX) -> str:
+def whole_quote(text: str, most: int | None = QUOTE_MAX) -> str:
     """His words for a card, whole (round 3, plain text in and out): spaces run together, nothing dropped or
-    reworded. "" when they're longer than `most` characters: then they aren't quoted at all."""
+    reworded. "" when they're longer than `most` characters (no bound when None): then they aren't quoted."""
     words = " ".join(str(text or "").split())
-    return words if len(words) <= most else ""
+    return words if most is None or len(words) <= most else ""
+
+
+def inert(text: str) -> str:
+    """Review round 1 of #115: his words with every @ followed by a joiner he can't see, so no @everyone, @here,
+    <@id> or <@&role> in a quote reads as a mention, whatever the poster's allowed_mentions."""
+    return str(text).replace("@", "@" + WORD_JOINER)
 
 
 def fits_discord(card: str) -> bool:
@@ -446,19 +456,16 @@ def fits_discord(card: str) -> bool:
 
 
 def change_card(lines: list[str], notes: list[str] = (), *, also: list[str] = (), quote: str = "",
-                too_long: bool = False, each: list[str] | None = None) -> str:
+                too_long: bool = False) -> str:
     """A calendar change card (0.24.7): what it does, one line for each set of changes (HTML-safe, a set's
-    line and a line naming dates never cut), the most important of `notes` (HTML-safe) on one warning line
+    line and a line naming dates never cut, and a warning for only some dates of a set on a line of its own
+    naming them), the most important of `notes` (HTML-safe: the warnings every date shares) on one warning line
     with one short "also" phrase naming `also` (plain) and counting the other notes, and his words (`quote`,
-    plain, whole: whole_quote) on a line of their own. Round 3: `too_long`, his words are too long to quote
-    whole: the card says so plainly in place of the quote, and when `each` (one line for each change, HTML-safe)
-    is given, those lines go on the card instead of the sets, so nothing is grouped under words it can't show.
-    A note that quotes words (a newer note's line) is never cut."""
+    plain, whole, mentions made inert) on a line of their own. `too_long`: his words don't fit on this card
+    whole, so in place of the quote the card says so plainly; every set line stays. A note that quotes words
+    (a newer note's line) is never cut."""
     notes = [x for x in notes if x]
     quoted = bool(notes) and "\u201c" in notes[0]         # a newer note's line quotes the note already
-    unquoted = too_long and bool(notes) and not quoted
-    if unquoted and each:
-        lines = each
     lines = [x for x in lines if x] or ["a calendar change"]
     out = ["<b>Change your calendar?</b> " + lines[0]] + list(lines[1:])
     more = len(notes) - 1
@@ -471,11 +478,10 @@ def change_card(lines: list[str], notes: list[str] = (), *, also: list[str] = ()
                         CARD_WARN_MAX))
     elif extra:
         out.append(clip(f"Also: {'; '.join(escape(x) for x in extra)}.", CARD_WARN_MAX))
-    if unquoted:
-        out.append("Your message is too long to quote whole here, so it isn't quoted"
-                   + (", and each change is on a line of its own." if each else "."))
+    if notes and not quoted and too_long:
+        out.append(TOO_LONG_TO_QUOTE)
     elif quote and notes and not quoted:
-        out.append(f"You said: \u201c{escape(quote)}\u201d")
+        out.append(f"You said: \u201c{escape(inert(quote))}\u201d")
     return fit("\n".join(out))
 
 

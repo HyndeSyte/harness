@@ -334,14 +334,16 @@ straight away when it's clear, with one receipt and an *Undo* button: "Moved PT 
   called done, and *Undo* is offered again for it). A message can change at most 12 dates, each date
   counted, so 13 are refused whole with a note to split them.
 - **Short cards.** Every change card is the change in one line ("Move Computer Lab elective to 1:15
-  to 3:00, Fri Dec 4, 11, 18, Gmail") and at most one warning line, the most important one; any
-  others are only counted in a short "also". A card quotes your message whole on a line of its own,
-  never shortened. A message too long to quote whole (over 600 characters) isn't quoted: the card says
-  so, and its dates aren't grouped, so each change comes on its own card (or its own line) as before.
-  A card is never longer than Discord shows in one message (2000 characters): one that would be comes
-  as one card for each change instead, and if even that is too long it's refused in one line. A
-  receipt for what went through is one line. The full detail (which events, by id) is still kept and
-  still binds what's written.
+  to 3:00, Fri Dec 4, 11, 18, Gmail"), a line of its own for each warning that holds for only some
+  dates (naming those dates), and at most one more warning line, the most important of those every
+  date shares; any others are only counted in a short "also". A card quotes your message whole on a
+  line of its own, never shortened, and with any @everyone, @here or mention made inert. How long your
+  message is never changes how its dates are grouped: only when the card can't hold your whole message
+  within Discord's limit for one message (2000 characters) does it say the message is too long to
+  quote whole here, still showing every date and change. A card that's still over the limit and holds
+  several different changes comes as one card per change, a set of dates staying one change on one
+  card; a single change still too long is refused in one line. A receipt for what went through is one
+  line. The full detail (which events, by id) is still kept and still binds what's written.
 - **Done means the calendar says so.** After every change (an add, a move, which is how a time is
   edited, a removal, a series added or ended, and the Undo of each), the days it touched are read
   again, the way you'd see them. It's called done, with its receipt, only when that read shows it

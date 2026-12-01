@@ -1455,15 +1455,21 @@ class CalendarChange:
             sets.setdefault(key, []).append(part)
         lines: list[str] = []
         dated: list[str] = []
+        undated: set[str] = set()     # warnings some part still needs said on the card's shared warning line
         asked = {d for part in parts for d in self._part_days(part)}      # round 2: every date he named
         for key, group in sets.items():
             lines.append(self._set_line(group, past, apart=key[0] == "exception", asked=asked))
-            if past or len(group) < 2:
+            if past:
+                continue
+            each = [self._part_checks(part) for part in group]
+            if len(group) < 2:
+                undated.update(each[0])
                 continue
             # Round 1: nothing approved unseen. A warning every date of the set shares is said once (the card's
-            # warning line); one that holds for only some dates is named with those dates on its own line.
-            each = [self._part_checks(part) for part in group]
+            # warning line); one that holds for only some dates is named with those dates on its own line, each
+            # such warning on a line of its own, however many there are (review round 1 of #115).
             common = set(each[0]).intersection(*each[1:])
+            undated.update(common)
             for w in dict.fromkeys(x for ws in each for x in ws):
                 if w in common:
                     continue
@@ -1471,7 +1477,8 @@ class CalendarChange:
                 lines.append(clip(f"\u26a0 {render.escape(dates_list(days))}: {render.escape(w)}",
                                   SET_LINE_MAX))
                 dated.append(w)
-        return lines, dated
+        # A warning is left off the shared line only when every date it holds for is named on a dated line.
+        return lines, [w for w in dict.fromkeys(dated) if w not in undated]
 
     def _part_days(self, part: Part) -> list[date]:
         c = part.change or {}

@@ -11,9 +11,10 @@
 - **Every change is on the card:** the new time, the new dates when it moves to another day, the length when it changes, and an added event's title and place.
 - **A time the clocks skip or repeat is never guessed.** 2:30 AM the night the clocks go forward, or 1:30 AM the night they go back, is refused for that date, on a line naming it.
 - **At most 12 dates in one message.** Each date counts toward the limit, so 13 dates are refused with a note to send them in two messages.
-- **Short cards.** Each change card is the change in one line and at most one warning line, the most important; any other warnings are only counted. A receipt is one line.
-- **The card quotes your whole message, never a shortened one,** so nothing you said, like "only the ones with Bob", can drop out above an Approve. A message too long to quote whole isn't quoted: the card says so, and its dates come each on their own card, not grouped.
-- **No card is ever cut by Discord.** Each card is measured before it goes out; one over Discord's 2000 characters comes as one card for each change instead, or, if even that is too long, is refused in one plain line.
+- **Short cards.** Each change card is the change in one line, a line for each warning that holds for only some dates (naming them), and at most one more warning line for what every date shares; any other shared warnings are only counted. A receipt is one line.
+- **The card quotes your whole message, never a shortened one,** so nothing you said, like "only the ones with Bob", can drop out above an Approve. A long message still gets one card per ask: how long it is never changes how dates are grouped. Only when the card can't hold your whole message does it say the message is too long to quote whole here, and it still shows every date and change.
+- **No card is ever cut by Discord.** Each card is measured before it goes out; one over Discord's 2000 characters that holds several different changes comes as one card per change, a set of dates staying together on one card. A single change still too long is refused in one plain line.
+- **A quote never pings anyone.** An @everyone, @here or a mention in your message is shown but can't notify anyone, and links in it don't preview.
 - Different changes in one message still come on their own cards, and which requests need a card is unchanged.
 
 ## 0.24.6
