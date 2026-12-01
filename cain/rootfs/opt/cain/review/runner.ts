@@ -18,8 +18,8 @@ import type { SeatFn } from "./seats/common.ts";
 import { codexCredentialGone, failureOnFile, type AuthStreak, type CredentialFailure } from "./seats/openai.ts";
 import { DEFAULT_ROUND_CAP, addRound, admit, countedRounds, decisionOf, readRounds, writeRounds, type DecisionRec, type Rounds } from "./rounds.ts";
 import { effectiveCap, readGrants, type Grants } from "./grants.ts";
-import { DEFAULT_RESERVE_PERCENT, SETTINGS_FORMAT, guard, labelOf, logLine } from "../guard.ts";
-import { recordUrgent, takeStart } from "../other-cap.ts";
+import { DEFAULT_RESERVE_PERCENT, SETTINGS_FORMAT, guard, labelOf } from "../guard.ts";
+import { recordStart } from "../other-cap.ts";
 import type { PlanReading } from "../plan-usage.ts";
 
 export type RunnerConfig = {
@@ -320,22 +320,12 @@ export class Runner {
       const g = guard(label, `review ${b.id} (${a.key}, round ${a.round})`, { settingsFile: this.cfg.settingsFile, spendFile: this.cfg.spendFile,
         logFile: this.cfg.guardLog, tz: this.cfg.tz, now: this.now(), plan: this.deps.plan });
       if (!g.ok) return `held by the usage guard: it's labelled ${label}, and ${g.why}. Core, commitment and necessary-fix work still run; this is on the guard's log (review.sh guard). Nothing was queued.`;
-      // 0.20.0: the plan figure is advisory (Cain's status line writes it); an "other" review is queued only
-      // when root's ordinary-work cap, the one the link counts Build starts against, has room (../other-cap.ts).
-      // Round 2: a core, commitment or necessary-fix review is recorded beside the cap, counted apart and
-      // never capped, so relabelling shows in review.sh guard's line; a record that can't be kept holds nothing.
-      if (label !== "other" && this.cfg.otherStartsFile) {
-        const u = recordUrgent(this.cfg.otherStartsFile, "review", label, `review ${b.id} (${a.key}, round ${a.round})`, { now: () => this.now().getTime() });
+      // 0.20.0: every review the guard lets through is recorded in root's start counts (../other-cap.ts), the
+      // same file the link records Build starts in, so review.sh guard's line shows ordinary and urgent apart.
+      // Cain 0.20.3: a count, never a refusal; a record that can't be kept holds nothing.
+      if (this.cfg.otherStartsFile) {
+        const u = recordStart(this.cfg.otherStartsFile, "review", label, `review ${b.id} (${a.key}, round ${a.round})`, { now: () => this.now().getTime() });
         if (!u.ok) this.log(`couldn't record a ${label} review start: ${u.why}`);
-      }
-      if (label === "other") {
-        const what = `review ${b.id} (${a.key}, round ${a.round})`;
-        const c = this.cfg.otherStartsFile ? takeStart(this.cfg.otherStartsFile, "review", what, { now: () => this.now().getTime() })
-          : { ok: false as const, why: "the runner has no ordinary-work cap to count with" };
-        if (!c.ok) {
-          try { appendFileSync(this.cfg.guardLog, logLine(this.now(), label, what, { ok: false, floor: "cap", why: c.why })); } catch { /* the refusal stands either way */ }
-          return `held by the usage guard: it's labelled ${label}, and ${c.why}. Core, commitment and necessary-fix work still run; this is on the guard's log (review.sh guard). Nothing was queued.`;
-        }
       }
     }
     const r = newReview(b, this.now());
