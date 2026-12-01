@@ -297,7 +297,7 @@ class Outbox:
             if row["kind"] == "quote":
                 # Review round 2 of #115: his words are never cut, so a quote the link refuses isn't sent shortened;
                 # it is dead, and so is the card waiting on it (_lead): no Approve without his words.
-                self._failed(row, ChatError(400, f"his quote was refused by the link ({', '.join(labels)})"))
+                self._failed(row, ChatError(400, "his quote was refused by the link, and it is never sent shortened"))
                 return False
             # Eighteenth round: the link refused it for naming a button it doesn't carry. Not dead: it goes once
             # more as plain words with those sentences taken out, its own buttons kept, and the refusal is
