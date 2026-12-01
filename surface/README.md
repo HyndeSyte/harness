@@ -469,7 +469,7 @@ key lists: comma-separated entries `<key id>:<raw public key, base64>` (the line
 `surface.pub.entry`), with `:retired` after a key that may no longer sign. Ninth round: **both come from
 one file**, `surface/public-keys.txt` (one entry a line, `#` lines notes; empty until the deploy). The
 app's build sets `EXPO_PUBLIC_SURFACE_PUBLIC_KEY` from it (`bun surface/check-keys.ts --line`), and the
-deploy job puts it as the Worker's `SNAPSHOT_PUBLIC_KEYS` (`wrangler secret put`); `wrangler.toml` sets no
+deploy job puts it as the Worker's `SNAPSHOT_PUBLIC_KEYS` (in the uploaded version's secrets); `wrangler.toml` sets no
 list of its own and no repository variable holds one. CI's key list check (`surface/check-keys.ts`, in
 `surface-bun`) fails when the file isn't a key list, when `wrangler.toml` sets the variable, or when the
 workflow stops wiring both from the file; the deploy job refuses to run while the file holds no active
@@ -576,15 +576,31 @@ publish route only the exporter's token by `common_name`; `/snapshot` and `/snap
 without a query string, every other path under the route 404; and `Cache-Control: private, no-store` on
 every Worker answer, in one wrapper.
 
-**No grace window for publishing** (review round 3 of pull request 101; `worker/worker.test.ts` and the
-workerd suite): PUT `/snapshot` is refused (503, nothing stored) while the exporter's rotation record
-says a previous secret is still accepted, and while the record is missing or unreadable; the owner's
-read and the digest go on; the refusal comes only after Access and the publisher's checks.
+**Rotation without an outage** (round 1 of pull request 106, fix 2; `worker/worker.test.ts` and the
+workerd suite): the current publisher value is accepted under every record; the previous one only while
+the rotation record's window is open. Idle (previous refused), overlap (both accepted), after the window
+(previous refused), a missing record and an unreadable one (previous refused, the current never a 503),
+a window too far ahead (unreadable), and the owner's routes untouched by the record.
 
-**The smoke test's decisions** (`smoke.test.ts`), against a made-up Cloudflare: each check passing, and
-each failing by name (a page served without Access, another application's sign-in, another build id, a
-Worker answer or a missing `no-store` on a route, `workers.dev` answering as the Worker or not at all,
-the Access policy with another decision, include, exclude, require or a second policy).
+**The smoke test's decisions** (`smoke.test.ts`, round 1 of pull request 106, fixes 1, 4 and 5), against
+a made-up Cloudflare: each check passing, and each failing by name: an owner route, PUT `/snapshot`
+(without a service token and with a made-up one) or another path on the custom domain answered by the
+Worker or served without Access; another team's sign-in; another build id on `pages.dev`, or
+`pages.dev` served without Access; `workers.dev` answering as the Worker or not at all; the Access
+coverage (a bypass, everyone, any valid service token, another email or rule, an exclude or require, a
+deny, the exporter's token beyond `/snapshot`, the deploy check's beyond `pages.dev`, a stranger's
+token, a wildcard application over the hostname, a place left uncovered, the Worker's `ACCESS_AUD`
+missing the `/snapshot` application's audience); a service token's client id other than the configured
+one; and the retries (a late success passes, a check still failing after two minutes fails).
+
+**The deploy's decisions** (`release.test.ts`, round 1 of pull request 106, fixes 3, 4 and 6), against a
+made-up wrangler and Cloudflare: the uploaded version holding exactly the expected secrets is the one
+deployed, once, at 100%; extras deleted explicitly into one new version and compared again; a missing
+secret, an untagged or duplicated upload, a newer upload meanwhile or a failed delete stopping with
+nothing live changed; the live ids read (one version at 100%, none before a first deploy, Pages'
+canonical deployment); the rollback of both, of only what changed, a rollback that doesn't take, and a
+first deploy, each in its one line with both ids; the switch exactly `true`; and the environment's
+branch rule read back (missing, unreadable, not limited, or a rule other than the branch `main`).
 
 
 **Two mandatory gates.** The idempotence test (`export/idempotence.test.ts`: sanitise on its own
@@ -638,11 +654,12 @@ tests check the exporter's signatures; `bun run surface/app/__tests__/fixtures/m
 
 ## Deploy
 
-Cloudflare's own tool deploys the surface: `wrangler` (pinned, 4.156.2), run by GitHub Actions through
-`cloudflare/wrangler-action` (pinned to a commit), in the `surface-deploy` job of
-`.github/workflows/surface.yml`. There is no uploader of our own, no version upload, no gradual
-deployment and no rollback code: a bad deploy is rolled back in Cloudflare's dashboard (Workers and
-Pages, previous deployment).
+Cloudflare's own tool deploys the surface: `wrangler` (pinned, 4.156.2), run by GitHub Actions in the
+`surface-deploy` job of `.github/workflows/surface.yml`: through `cloudflare/wrangler-action` (pinned to
+a commit) for the two uploads, and from `worker/workerd`'s lockfile (the same version) for the reads, the
+version deploy and the rollback, which `surface/release.ts` orders and checks. There is no uploader of our
+own. A failed deploy is rolled back by the job itself to the Worker version and Pages deployment it
+recorded before changing anything (round 1 of pull request 106, fix 4).
 
 The Worker runs as a route on the app's own Pages hostname, so the app reads `/snapshot` from its
 own origin: `connect-src 'self'` holds and there is no CORS. Cloudflare attaches Worker routes only
@@ -689,90 +706,118 @@ Object: the newest is always what's held. There is no KV namespace.
   on it, and the checked `dist` is kept as the run's artifact (`surface-web-dist`).
 - **`surface-deploy`**, only on a push to `main` once the repository variable `SURFACE_DEPLOY` is
   `true` (One-time setup, its last step), after the three checks passed on that commit, in the
-  GitHub environment `surface-production` (limited to `main`), which holds the scoped token and the
-  settings. It downloads the checked `dist` (its build id must be this run's), checks every setting is
-  there (none printed), then:
-  1. `wrangler deploy` of the Worker, every binding from `wrangler.toml` (the `STORE` Durable Object
-     and its migration, `STORE_NAME`), `workers_dev` and `preview_urls` false, on the route
-     `<SURFACE_HOSTNAME>/snapshot*`;
-  2. `wrangler secret put` of every Worker setting (The Worker's settings, below), all of them on every
-     deploy, so nothing is inherited from an older version; then `wrangler secret list` must name
-     exactly those and no other;
-  3. `wrangler pages deploy` of the downloaded `dist` to the Pages project `surface`, branch `main` (its
-     production branch);
-  4. the smoke test (`surface/smoke.ts`): the new Pages deployment serves this run's build id; the
-     custom domain gives Access's sign-in challenge for the Access application; each Worker route
-     (`GET`, `PUT` and `DELETE /snapshot`, `/snapshot?x`, `GET /snapshot/digest`, `POST
-     /snapshot/attach`), asked without credentials, is refused by Access and carries `Cache-Control`
-     `no-store`; the Worker's `workers.dev` host answers, but never as the Worker; and the Access
-     application, read through the API (the only Cloudflare API call of our own), has one policy,
-     decision allow, its include the owner's email alone (`SURFACE_OWNER_EMAIL`), nothing excluded or
-     required.
-
-  On any failure the job fails with one plain line saying what failed and that Cloudflare's dashboard
-  rollback (Workers and Pages: previous deployment) restores the last good one.
+  GitHub environment `surface-production` (limited to `main`), which holds the two scoped tokens and the
+  settings. In order:
+  1. **The gate** (fix 6): `SURFACE_DEPLOY` must be exactly `true` (the job's own `if` compares without
+     regard to case, so `release.ts gate` checks the exact text), and the `surface-production`
+     environment, read back through GitHub's API, must exist, deploy from selected branches only, with
+     one rule: the branch `main`. Otherwise the job stops there.
+  2. It downloads the checked `dist` (its build id must be this run's) and checks every setting is
+     there (none printed).
+  3. **Record what is live** (fix 4), before anything changes: the Worker's live version id (`wrangler
+     deployments status`, one version at 100%) and the Pages project's live production deployment id
+     (its canonical deployment, from the Pages API).
+  4. **One Worker version with the code and every secret** (fix 3): the settings (The Worker's settings,
+     below) go into one file (mode 600, removed at the end of the job), and `wrangler versions upload
+     --secrets-file` makes one version from it and the code, tagged with the build id, not deployed.
+     Its secret names are read back (`wrangler versions view`) and compared with the expected list: a
+     missing one stops the job; extras (an old setting, or `PUBLISHER_TOKEN_PREVIOUS` after a rotation)
+     are deleted explicitly with `wrangler versions secret bulk` (a new version, still not deployed),
+     and the names compared again. Nothing up to here changes anything live, so a failure here leaves
+     the live Worker and Pages as they were. (The very first deploy, with no Worker yet, is `wrangler
+     deploy --secrets-file` with the route: a version upload can't apply the Durable Object migration.)
+  5. **Go live:** that one version deployed once, at 100% (`wrangler versions deploy`); then `wrangler
+     pages deploy` of the downloaded `dist` to the Pages project `surface`, branch `main` (its
+     production branch).
+  6. **The smoke test** (`surface/smoke.ts`, fixes 1 and 5), each request check retried every 10
+     seconds for up to two minutes while the deploy propagates:
+     - Access coverage, read through the API with the Access read token: every Access application on
+       the custom hostname and on `surface.pages.dev` and `*.surface.pages.dev` is listed, and each of
+       its policies allows only the owner's email, or (Service Auth) only the exporter's service token
+       on exactly `<hostname>/snapshot`, or only the deploy check's service token on `pages.dev`. A
+       bypass, everyone, any valid service token, a deny, another email or rule, an exclude or require
+       fails it, and so does a place left uncovered or a Worker `ACCESS_AUD` without the `/snapshot`
+       application's audience. Each service token's client id is checked against the configured one.
+     - Without credentials, the custom domain's root, `/build-id.txt`, `/index.html`, `/snapshotx` and
+       every Worker route (`GET` and `DELETE /snapshot`, `/snapshot?x`, `GET /snapshot/digest`, `POST
+       /snapshot/attach`) get Access's answer (its sign-in redirect to the team's login host, or a
+       refusal Access served itself), never the Worker's. `PUT /snapshot` too, without the service
+       token and with a made-up one. Access's own cache headers are not judged.
+     - The build id, read on `https://surface.pages.dev/build-id.txt` (production, behind Access) with
+       the deploy check's service token, is this run's; without the token it gets Access's answer.
+     - The Worker's `workers.dev` host answers, but never as the Worker.
+  7. **On any failure after the record** (fix 4): the Worker is rolled back to the recorded version
+     (`wrangler rollback`) and Pages production to the recorded deployment (the Pages API's rollback),
+     each only if it changed, each read back, and one line names why and both ids:
+     `Surface deploy failed: <what>. Worker: rolled back to version <id>; Pages: rolled back to deployment
+     <id>.` A rollback that doesn't take, or a first deploy with nothing earlier, says so and points to
+     Cloudflare's dashboard (Workers and Pages: previous deployment).
 
 A manual `wrangler deploy` from a laptop skips the checks, the settings and the smoke test: deploy from
 CI only.
 
 ### One-time setup (the owner or Cain, once)
 
-Done by hand in Cloudflare's dashboard and GitHub's settings, not by code. Until it is done, the deploy
-job doesn't run (and if a setting is missing later, it fails at its settings check and changes nothing).
+Done by hand in Cloudflare's dashboard and GitHub's settings, not by code, in this order. Until the last
+step the deploy job doesn't run; if a setting goes missing later, it stops at its gate or settings check
+and changes nothing.
 
-1. **The API token.** In Cloudflare, My Profile, API Tokens, create a custom token, `surface deploy`,
-   with exactly these permissions and nothing else:
-   - Account, Workers Scripts: Edit
-   - Account, Cloudflare Pages: Edit
-   - Account, Access: Apps and Policies: Read
-   - Zone, Workers Routes: Edit (the app's zone only)
-   - Zone, Zone: Read (the app's zone only)
-
-   Account resources: the one account. Zone resources: the app's zone only. No IP filter is needed.
-2. **The Pages project.** Workers and Pages, Create, Pages, Upload assets (Direct Upload, no Git
+1. **The account.** The Cloudflare account the surface lives in. Its id is `CLOUDFLARE_ACCOUNT_ID`
+   below; its `workers.dev` subdomain (Workers and Pages, shown there) is `SURFACE_WORKERS_SUBDOMAIN`.
+2. **The zone.** The app's hostname must be in a zone on that account (Worker routes attach only there).
+   The hostname, lower case (`surface.example.com`), is `SURFACE_HOSTNAME`.
+3. **The Pages project.** Workers and Pages, Create, Pages, Upload assets (Direct Upload, no Git
    connection): name it `surface`, with `main` as its production branch. Upload nothing: the first
    deploy does.
-3. **The custom domain.** In the project's Custom domains, add the app's hostname (in a zone on the
-   account). It is `SURFACE_HOSTNAME` below.
-4. **The Access applications and policies.** In Zero Trust, Access, Applications:
-   - `surface`, self-hosted, on the custom hostname whole. One policy only: `owner`, action Allow,
-     include Emails: the owner's address, nothing else (no exclude, no require). Sign-in by one-time
-     PIN, session 30 days. Its application id and audience tag are needed below. The smoke test reads
-     this policy on every deploy and fails if anything else is there.
-   - `surface publish`, self-hosted, on `<hostname>/snapshot` and `<hostname>/snapshot/digest`: the
-     same `owner` policy, plus `exporter`, action Service Auth, include the exporter's service token
-     only (Access, Service credentials: create a service token `surface exporter`; its Client ID and
-     secret go to the Pi with the exporter, never anywhere else). Its audience tag is needed below.
-   - No application on the project's `pages.dev` hosts: they serve the app's static files only (code and
-     public settings, no data), and the smoke test reads the new deployment's build id there.
-5. **The GitHub environment.** In the repository's Settings, Environments, create `surface-production`,
-   deployment branches: `main` only. Its secrets:
-   - `CLOUDFLARE_API_TOKEN`: the token from step 1.
-   - `CLOUDFLARE_ACCOUNT_ID`: the account's id.
-   - `SURFACE_OWNER_EMAIL`: the owner's address (the policy's one email).
-   - `SURFACE_PUBLISHER_CLIENT_ID`: the exporter's service token Client ID.
-   - `SURFACE_PUBLISHER_TOKEN`: a long random value the exporter sends in `X-Surface-Publisher` (on the
-     Pi as `SURFACE_PUBLISHER_TOKEN`, with the token's id and secret as `SURFACE_ACCESS_CLIENT_ID` and
-     `SURFACE_ACCESS_CLIENT_SECRET`).
-   - `SURFACE_EXPORTER_ROTATION`: the exporter's rotation record (The Worker's settings, below): `none`
-     for a new token. After rotating the token's secret with a grace period, set it to the time the
-     previous secret stops being accepted, as Cloudflare shows it, in UTC (`2026-12-01T10:00:00Z`), and
-     re-run the deploy: publishing is refused until then.
-
-   Its variables:
-   - `SURFACE_HOSTNAME`: the custom hostname, lower case (`surface.example.com`).
-   - `SURFACE_ACCESS_TEAM_DOMAIN`: `https://<team>.cloudflareaccess.com`.
-   - `SURFACE_ACCESS_AUD`: the audience tags of `surface` and `surface publish`, comma-separated.
-   - `SURFACE_ACCESS_APP_ID`: the `surface` application's id (the smoke test reads its policy).
-   - `SURFACE_WORKERS_SUBDOMAIN`: the account's `workers.dev` subdomain (Workers and Pages, the
-     subdomain shown there), so the smoke test can check the Worker isn't served on it.
-
-   And the repository variable `SURFACE_TALK_URL` (the owner's DM link) for the app's talk bar.
-6. **The exporter's key.** Make the export key pair on the Pi (`--keygen`), keep the private key there
+4. **The custom domain.** In the project's Custom domains, add `SURFACE_HOSTNAME`.
+5. **The Access applications and policies.** In Zero Trust, Access, Applications, three self-hosted
+   applications, each with the policy `owner`: action Allow, include Emails: the owner's address,
+   nothing else (no exclude, no require). Sign-in by one-time PIN, session 30 days. No other policy,
+   no bypass, no everyone, on any of them, and no other application on these hosts (the smoke test reads
+   them all on every deploy and fails otherwise):
+   - `surface`, on `SURFACE_HOSTNAME` whole (no path).
+   - `surface snapshot`, on exactly `<hostname>/snapshot` (the path covers `/snapshot/digest` too). Its
+     audience tag goes in `SURFACE_ACCESS_AUD`.
+   - `surface pages.dev`, on `surface.pages.dev` and `*.surface.pages.dev`, so the project's own hosts
+     are behind Access too.
+   Note the team domain, `https://<team>.cloudflareaccess.com` (`SURFACE_ACCESS_TEAM_DOMAIN`).
+6. **The service tokens** (Access, Service credentials), each with a Service Auth policy on one
+   application only (fix 1):
+   - `surface exporter`: add the policy `exporter`, action Service Auth, include Service Token: this
+     token only, to `surface snapshot` and nothing else. Its Client ID and secret go to the Pi as
+     `SURFACE_ACCESS_CLIENT_ID` and `SURFACE_ACCESS_CLIENT_SECRET` (the exporter sends them as
+     `CF-Access-Client-Id` and `CF-Access-Client-Secret`); its Client ID also to `SURFACE_PUBLISHER_CLIENT_ID`
+     and its token id (shown with the token) to `SURFACE_EXPORTER_TOKEN_ID` below. The secret goes
+     nowhere else.
+   - `surface deploy check`: add the policy `deploy check`, Service Auth, include this token only, to
+     `surface pages.dev` and nothing else. Its Client ID and secret go to `SURFACE_CHECK_CLIENT_ID` and
+     `SURFACE_CHECK_CLIENT_SECRET`, its token id to `SURFACE_CHECK_TOKEN_ID`. It reads only the static
+     app on `pages.dev`, where the smoke test reads the build id.
+   The publisher value: a long random value (`openssl rand -hex 32`), on the Pi as
+   `SURFACE_PUBLISHER_TOKEN` and in `SURFACE_PUBLISHER_TOKEN` below.
+7. **The rotation record, set idle** (fix 2): `SURFACE_EXPORTER_ROTATION` is `idle` (The Worker's
+   settings, below).
+8. **The API tokens** (My Profile, API Tokens, two custom tokens, fix 6), each with exactly these
+   permissions, the one account and the app's zone only, nothing else:
+   - `surface deploy` (`CLOUDFLARE_API_TOKEN`): Account, Workers Scripts: Edit; Account, Cloudflare
+     Pages: Edit; Zone, Workers Routes: Edit; Zone, Zone: Read.
+   - `surface access read` (`CLOUDFLARE_ACCESS_READ_TOKEN`): Account, Access: Apps and Policies: Read;
+     Account, Access: Service Tokens: Read. Read only: the smoke test's coverage check.
+9. **The GitHub environment.** In the repository's Settings, Environments, create `surface-production`,
+   deployment branches: selected branches, one rule, the branch `main` (the gate reads this back and
+   stops without it). Its secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCESS_READ_TOKEN`,
+   `CLOUDFLARE_ACCOUNT_ID`, `SURFACE_OWNER_EMAIL` (the owner's address, the `owner` policy's one email),
+   `SURFACE_PUBLISHER_CLIENT_ID`, `SURFACE_PUBLISHER_TOKEN`, `SURFACE_EXPORTER_ROTATION` (`idle`),
+   `SURFACE_CHECK_CLIENT_ID` and `SURFACE_CHECK_CLIENT_SECRET` (and `SURFACE_PUBLISHER_TOKEN_PREVIOUS`
+   only during a rotation, Runbook below). Its variables: `SURFACE_HOSTNAME`,
+   `SURFACE_ACCESS_TEAM_DOMAIN`, `SURFACE_ACCESS_AUD`, `SURFACE_EXPORTER_TOKEN_ID`,
+   `SURFACE_CHECK_TOKEN_ID` and `SURFACE_WORKERS_SUBDOMAIN`. And the repository variable
+   `SURFACE_TALK_URL` (the owner's DM link) for the app's talk bar.
+10. **The exporter's key.** Make the export key pair on the Pi (`--keygen`), keep the private key there
    only, and add its `surface.pub.entry` line to `surface/public-keys.txt` by a pull request (the
    deploy job refuses to run while the file holds no active key). Check with `bun run surface/export
    --key-match --key <dir>/surface.key --pub surface/public-keys.txt`.
-7. **Switch it on.** The repository variable `SURFACE_DEPLOY` set to `true`.
+11. **Switch it on, last.** The repository variable `SURFACE_DEPLOY` set to exactly `true`.
 
 Then a push to `main` (or a re-run of the `surface` workflow on `main`) deploys. Afterwards, the
 owner's own check: open the custom hostname in a fresh browser profile, sign in by PIN, and the app
@@ -814,13 +859,15 @@ exporter's service token is refused there. The exporter reads only `GET /snapsho
 stored snapshot's digest, `seq`, `commit` and `key_id`, no text. The public key gates PUT only: it
 proves an upload was signed by the exporter's private key, and does nothing for who can read. The
 app's static files on the project's `pages.dev` hosts hold no data (code and public settings only); the
-data is only on the Worker's route on the custom hostname, behind Access.
+data is only on the Worker's route on the custom hostname, behind Access; the `pages.dev` hosts are
+behind Access too.
 
 ### The Worker's settings
 
 All from the Worker's settings; none is in the code. `STORE_NAME` is the one plain variable, in
-`wrangler.toml`; the deploy job puts every other one with `wrangler secret put` on every deploy, from
-the `surface-production` environment (One-time setup), and then checks the Worker holds exactly these.
+`wrangler.toml`; the deploy job writes every other one into the one version it uploads with the code
+(`--secrets-file`), from the `surface-production` environment (One-time setup), and checks that version
+holds exactly these before deploying it.
 
 - `SNAPSHOT_PUBLIC_KEYS`: the key list (The signature, Key lists): `<key id>:<raw
   base64>` entries, comma-separated, `:retired` after a key that may no longer sign (one active key,
@@ -835,27 +882,28 @@ the `surface-production` environment (One-time setup), and then checks the Worke
   assertion's issuer to be the full https form. A key id the fetched set lacks is remembered for a
   minute and refused with 403 without fetching again, so the key set is fetched at most once a
   minute for unknown keys.
-- `ACCESS_AUD` (from `SURFACE_ACCESS_AUD`): the audience tags of the `surface` and `surface publish`
-  applications, comma-separated.
+- `ACCESS_AUD` (from `SURFACE_ACCESS_AUD`): the audience tag of the `surface snapshot` application (the
+  one in front of the Worker's route); several may be given, comma-separated.
 - `OWNER_EMAIL` (from `SURFACE_OWNER_EMAIL`): the one identity whose assertion may GET `/snapshot` (the
   full body) and DELETE it.
 - `PUBLISHER_CLIENT_ID` (from `SURFACE_PUBLISHER_CLIENT_ID`): the exporter's service token Client ID;
   Access puts it in the assertion's `common_name`, and only that may PUT (by `common_name` only, never
   `sub`, and never beside an email). It (with the publisher header) may also read `GET
   /snapshot/digest`, and never GET `/snapshot`: Access lets the token through only on the `surface
-  publish` application's two paths, and it can't tell methods apart there, so the Worker refuses it
+  snapshot` application's path, and it can't tell methods apart there, so the Worker refuses it
   everywhere but those two. The Worker compares the `common_name` in constant time, and refuses with 403
   when it is not a non-empty string.
 - `PUBLISHER_TOKEN` (from `SURFACE_PUBLISHER_TOKEN`): the value `--put` sends in `X-Surface-Publisher`
   (the exporter's `SURFACE_PUBLISHER_TOKEN`).
-- `EXPORTER_ROTATION` (from `SURFACE_EXPORTER_ROTATION`; review round 3 of pull request 101): the
-  exporter's rotation record, whether its Access service token still accepts a previous secret. Exactly
-  `none`, or the time that previous secret stops being accepted (the token's
-  `previous_client_secret_expires_at`, an ISO time in UTC). No grace window for publishing: PUT
-  `/snapshot` is refused with 503, nothing stored, until that time has passed, and while the record is
-  missing or doesn't read as `none` or such a time (unknown). Only the publish route: the owner's read
-  and the digest go on. When the exporter's token is rotated with a grace period, set the record and
-  re-run the deploy; a time that has passed allows publishing again.
+- `PUBLISHER_TOKEN_PREVIOUS` (from `SURFACE_PUBLISHER_TOKEN_PREVIOUS`, only during a rotation): the
+  previous publisher value, accepted only while the rotation record's window is open. Absent otherwise:
+  the deploy deletes it from the Worker once the environment no longer has it.
+- `EXPORTER_ROTATION` (from `SURFACE_EXPORTER_ROTATION`; round 1 of pull request 106, fix 2): the
+  exporter's rotation record. Exactly `idle` (no previous value accepted; the setup writes it), or the
+  ISO time in UTC until which `PUBLISHER_TOKEN_PREVIOUS` is still accepted (`2026-12-08T12:00:00Z`, at
+  most 31 days ahead). The current `PUBLISHER_TOKEN` is accepted always, whatever the record says: a
+  missing or unreadable record (or a time more than 31 days ahead) only means no previous value is
+  accepted, never a 503. The deploy refuses to start with a record that is neither form.
 - `APP_ORIGIN`: `https://<SURFACE_HOSTNAME>`, the one Origin the owner's reset is taken from.
 - `ATTACH_AUD` is not set: there is no attach application, so `POST /snapshot/attach` answers 404 ("no
   attach application is configured"). The Worker's attach code (a single-use challenge in the Durable
@@ -962,10 +1010,23 @@ round's owner reset is one more way out, Recovering above).
    ahead it is dated or numbered (`replaced_retired`).
 5. If the upload credentials may be out too, rotate them as well: a new Access service token
    (`SURFACE_ACCESS_CLIENT_ID` and `SURFACE_ACCESS_CLIENT_SECRET` on the Pi, the `exporter` policy
-   naming it, and `SURFACE_PUBLISHER_CLIENT_ID` in `surface-production`) and a new publisher value
-   (`SURFACE_PUBLISHER_TOKEN`, on the Pi and in `surface-production`), then re-run the deploy. Rotating
-   only the token's secret with a grace period keeps the old secret working until it ends: set
-   `SURFACE_EXPORTER_ROTATION` to that time and re-run the deploy, so nothing is published meanwhile.
+   naming it, `SURFACE_PUBLISHER_CLIENT_ID` and `SURFACE_EXPORTER_TOKEN_ID` in `surface-production`)
+   and a new publisher value (`SURFACE_PUBLISHER_TOKEN`, on the Pi and in `surface-production`), with
+   `SURFACE_EXPORTER_ROTATION` left `idle` so the old value stops at once, then re-run the deploy.
+
+**A planned rotation of the publisher value, without an outage** (fix 2):
+
+1. In `surface-production`, move the current value to `SURFACE_PUBLISHER_TOKEN_PREVIOUS`, put a new one in
+   `SURFACE_PUBLISHER_TOKEN`, and set `SURFACE_EXPORTER_ROTATION` to the end of the overlap, in UTC (a day
+   ahead is plenty). Re-run the deploy: both values are accepted.
+2. Put the new value on the Pi (`SURFACE_PUBLISHER_TOKEN`). The exporter's next upload uses it.
+3. Once the window has passed the previous value is refused by itself; then tidy up: delete
+   `SURFACE_PUBLISHER_TOKEN_PREVIOUS`, set `SURFACE_EXPORTER_ROTATION` back to `idle`, re-run the deploy
+   (it deletes the previous value from the Worker).
+
+Rotating the Access service token's secret with Cloudflare's own grace period works the same way on the
+Access side: Cloudflare keeps the previous secret until the time it shows; put the new secret on the Pi
+before then.
 
 **Replay of a captured snapshot into an emptied store.** A signed snapshot is not secret (the owner's
 GET returns it), and it still verifies after the store is emptied (a new `STORE_NAME`), so whoever

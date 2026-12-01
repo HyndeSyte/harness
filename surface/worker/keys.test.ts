@@ -46,7 +46,7 @@ describe("ninth round, item 7: one key list", () => {
     expect(p.join(" ")).toMatch(/app build doesn't take EXPO_PUBLIC_SURFACE_PUBLIC_KEY/);
     // The Worker's setting is put from the file's list by the deploy job: a workflow without that, or
     // passing a key list with --var, fails.
-    const noPut = WORKFLOW.replace('export SNAPSHOT_PUBLIC_KEYS="$keys"', "true");
+    const noPut = WORKFLOW.replace("export SNAPSHOT_PUBLIC_KEYS\n", "true\n");
     expect((await keyWiringProblems(file(), WRANGLER, noPut)).join(" ")).toMatch(/Worker settings don't take SNAPSHOT_PUBLIC_KEYS/);
     const viaVarFlag = WORKFLOW + '\n          command: deploy --var SNAPSHOT_PUBLIC_KEYS:x\n';
     expect((await keyWiringProblems(file(), WRANGLER, viaVarFlag)).join(" ")).toMatch(/Worker settings don't take/);

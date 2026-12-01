@@ -76,7 +76,7 @@ const bindings = (publicKeys: string) => ({
   PUBLISHER_CLIENT_ID: CLIENT_ID,
   PUBLISHER_TOKEN: PUBLISHER,
   APP_ORIGIN: "https://surface.example.com",
-  EXPORTER_ROTATION: "none",
+  EXPORTER_ROTATION: "idle",
 });
 const options = (publicKeys: string) => ({
   modules: [{ type: "ESModule" as const, path: "index.js", contents: script }],
@@ -479,27 +479,35 @@ describe("the Worker under workerd, with a real Durable Object", () => {
       await r.arrayBuffer();
     }
   });
-  test("review round 3 of pull request 101: no publishing while a previous exporter secret is accepted, or while the record is unknown", async () => {
+  test("round 1 of pull request 106, fix 2: the current publisher value always, the previous only while the rotation window is open", async () => {
+    const PREVIOUS = "previous-publisher-value-example";
     const withRecord = async (name: string, record: string | null) => {
       await mf.dispose();
-      const b: Record<string, string> = { ...bindings(keys.publicEntry), STORE_NAME: name };
+      const b: Record<string, string> = { ...bindings(keys.publicEntry), STORE_NAME: name, PUBLISHER_TOKEN_PREVIOUS: PREVIOUS };
       if (record === null) delete b.EXPORTER_ROTATION;
       else b.EXPORTER_ROTATION = record;
       mf = new Miniflare({ ...options(keys.publicEntry), bindings: b });
       await mf.ready;
     };
-    for (const [record, why] of [
-      [new Date(Date.now() + 3_600_000).toISOString(), /still accepted until/],
-      [null, /missing or unreadable/],
-      ["soon", /missing or unreadable/],
+    const putAs = async (value: string, ms: number) => {
+      const res = await mf.dispatchFetch(HOST, {
+        method: "PUT",
+        body: JSON.stringify(snap(ms)),
+        headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": value },
+      });
+      await res.arrayBuffer();
+      return res.status;
+    };
+    for (const [record, previous] of [
+      ["idle", 403],
+      [new Date(Date.now() + 3_600_000).toISOString(), 200],
+      [new Date(Date.now() - 1_000).toISOString(), 403],
+      [null, 403],
+      ["soon", 403],
     ] as const) {
       await withRecord(`rotation-${String(record)}`, record);
-      const res = await put(snap(-60_000));
-      expect([record, res.status]).toEqual([record, 503]);
-      expect(String((await bodyOf(res)).error)).toMatch(why);
-      expect((await get()).status).toBe(404);
+      expect([record, await putAs(PREVIOUS, -120_000)]).toEqual([record, previous]);
+      expect([record, await putAs(PUBLISHER, -60_000)]).toEqual([record, 200]);
     }
-    await withRecord("rotation-ended", new Date(Date.now() - 1_000).toISOString());
-    expect((await put(snap(-60_000))).status).toBe(200);
   }, 60_000);
 });

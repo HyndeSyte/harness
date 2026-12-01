@@ -47,9 +47,9 @@ export async function keyWiringProblems(keysText: string, wranglerText: string, 
   if (/vars\.SURFACE_PUBLIC_KEYS/.test(workflowText)) problems.push("surface.yml reads the repository variable SURFACE_PUBLIC_KEYS; the keys come only from surface/public-keys.txt");
   if (!/EXPO_PUBLIC_SURFACE_PUBLIC_KEY=\$\(bun \.\.\/check-keys\.ts --line\)/.test(workflowText))
     problems.push("surface.yml's app build doesn't take EXPO_PUBLIC_SURFACE_PUBLIC_KEY from surface/check-keys.ts --line");
-  // The Worker's settings (the deploy job): SNAPSHOT_PUBLIC_KEYS put with wrangler secret put from the
+  // The Worker's settings (the deploy job): SNAPSHOT_PUBLIC_KEYS written into the version's secrets file from the
   // file's list, refused while it holds no active key, and never passed any other way (no --var).
-  if (!/keys="\$\(bun \.\.\/check-keys\.ts --line --require-active\)"\n\s*export SNAPSHOT_PUBLIC_KEYS="\$keys"/.test(workflowText) || /--var[ =]["']?SNAPSHOT_PUBLIC_KEYS/.test(workflowText))
+  if (!/SNAPSHOT_PUBLIC_KEYS="\$\(bun surface\/check-keys\.ts --line --require-active\)"\n\s*export SNAPSHOT_PUBLIC_KEYS\n/.test(workflowText) || /--var[ =]["']?SNAPSHOT_PUBLIC_KEYS/.test(workflowText))
     problems.push("surface.yml's Worker settings don't take SNAPSHOT_PUBLIC_KEYS from surface/check-keys.ts --line --require-active alone");
   return problems;
 }

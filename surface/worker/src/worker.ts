@@ -222,7 +222,8 @@ export class SnapshotStore {
   }
 }
 
-// Every value comes from the Worker's variables and secrets (wrangler.toml, `wrangler secret put`).
+// Every value comes from the Worker's variables and secrets (wrangler.toml, and the secrets the deploy
+// job uploads with each version: `wrangler versions upload --secrets-file`).
 export interface Env {
   // The Durable Object namespace holding the one store.
   STORE: DONamespace;
@@ -253,11 +254,14 @@ export interface Env {
   // assertions are taken there only, and refused on every other route. Not set by the deploy job (no
   // attach application): the route then answers 404.
   ATTACH_AUD?: string;
-  // The exporter's rotation record (review round 3 of pull request 101): whether the exporter's Access
-  // service token still accepts a previous secret. Exactly "none" (no previous secret is accepted), or
-  // the time Cloudflare says the previous secret stops being accepted (the token's
-  // previous_client_secret_expires_at, as an ISO time in UTC). Publishing is refused until that time has
-  // passed, and while the record is missing or unreadable (unknown). A secret, set by the deploy job.
+  // The exporter's previous publisher value, during a rotation (round 1 of pull request 106, fix 2): taken
+  // in X-Surface-Publisher only while EXPORTER_ROTATION says its acceptance window is open. Blank or
+  // absent outside a rotation. A secret, set by the deploy job when the environment has it.
+  PUBLISHER_TOKEN_PREVIOUS?: string;
+  // The exporter's rotation record: exactly "idle" (no previous value is accepted), or the ISO time in UTC
+  // until which PUBLISHER_TOKEN_PREVIOUS is still accepted (at most ROTATION_MAX_MS ahead). The current
+  // PUBLISHER_TOKEN is accepted whatever the record says: a missing or unreadable record only means no
+  // previous value is accepted, never a refusal of the current one. A secret, set by the deploy job.
   EXPORTER_ROTATION?: string;
 }
 
@@ -433,18 +437,28 @@ export const ACCESS_SETTINGS = ["ACCESS_TEAM_DOMAIN", "ACCESS_AUD", "OWNER_EMAIL
 const missingSettings = (env: Env) =>
   ACCESS_SETTINGS.filter((k) => typeof env[k] !== "string" || !env[k].trim().replace(/\/+$/, ""));
 
-// The rotation record, read (EXPORTER_ROTATION): null when publishing may go on, else why it may not.
-// No grace window: while any previous exporter secret is still accepted, nothing is published, and a
-// record that is missing or doesn't read as "none" or a time counts as unknown and refuses too.
+// The rotation record, read (EXPORTER_ROTATION; round 1 of pull request 106, fix 2): whether the
+// exporter's previous publisher value is still accepted at nowMs. "idle" closes the window; a time opens
+// it until then. A record that is missing, unreadable, or more than ROTATION_MAX_MS ahead (a typo that
+// would keep an old value alive) counts as closed: the previous value is refused, the current one never.
+export const ROTATION_IDLE = "idle";
 export const ROTATION_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
-export function rotationProblem(env: Pick<Env, "EXPORTER_ROTATION">, nowMs: number): string | null {
+export const ROTATION_MAX_MS = 31 * 24 * 60 * 60_000;
+export type RotationState = { state: "idle" } | { state: "overlap"; until: number } | { state: "ended"; until: number } | { state: "unreadable" };
+export function rotationState(env: Pick<Env, "EXPORTER_ROTATION">, nowMs: number): RotationState {
   const record = typeof env.EXPORTER_ROTATION === "string" ? env.EXPORTER_ROTATION.trim() : "";
-  if (record === "none") return null;
+  if (record === ROTATION_IDLE) return { state: "idle" };
   const until = ROTATION_TIME.test(record) ? Date.parse(record) : NaN;
-  if (!Number.isFinite(until))
-    return "publishing is refused: the exporter's rotation record is missing or unreadable, so whether a previous exporter secret is still accepted is unknown";
-  if (nowMs < until) return `publishing is refused: a previous exporter secret is still accepted until ${new Date(until).toISOString()}`;
-  return null;
+  if (!Number.isFinite(until) || until > nowMs + ROTATION_MAX_MS) return { state: "unreadable" };
+  return nowMs < until ? { state: "overlap", until } : { state: "ended", until };
+}
+// The publisher values accepted at nowMs: the current one always, the previous one only in the window.
+export function acceptedPublisherValues(env: Pick<Env, "PUBLISHER_TOKEN" | "PUBLISHER_TOKEN_PREVIOUS" | "EXPORTER_ROTATION">, nowMs: number): string[] {
+  const current = (env.PUBLISHER_TOKEN ?? "").trim();
+  const previous = (env.PUBLISHER_TOKEN_PREVIOUS ?? "").trim();
+  const values = current ? [current] : [];
+  if (previous && rotationState(env, nowMs).state === "overlap") values.push(previous);
+  return values;
 }
 
 // --- the store, from the Worker's side -------------------------------------------------------
@@ -479,9 +493,7 @@ async function put(request: Request, env: Env, deps: Deps): Promise<Response> {
   const client = publisherClient(who);
   if (client === null || !sameSecret(client, env.PUBLISHER_CLIENT_ID.trim()))
     return json(403, { error: "only the exporter's service token may upload" });
-  if (!routeAllows("PUT /snapshot", request, who, env)) return json(403, { error: "the publisher header is missing or wrong" });
-  const rotation = rotationProblem(env, deps.now());
-  if (rotation) return json(503, { error: rotation });
+  if (!routeAllows("PUT /snapshot", request, who, env, deps.now())) return json(403, { error: "the publisher header is missing or wrong" });
 
   const length = Number(request.headers.get("content-length") || "0");
   if (length > MAX_BYTES) return json(413, { error: "too large" });
@@ -546,28 +558,29 @@ export const isOwner = (who: Identity, env: Pick<Env, "OWNER_EMAIL">) =>
   !isServiceToken(who) && typeof who.email === "string" && who.email.trim() !== "" && who.email.trim().toLowerCase() === env.OWNER_EMAIL.trim().toLowerCase();
 
 // The exporter: its service token's client id in the verified assertion's common_name (publisherClient,
-// never a request header or sub) and the right publisher header, the same two checks a PUT needs.
-const isPublisher = (request: Request, who: Identity, env: Env) => {
+// never a request header or sub) and a publisher header equal to an accepted value (the current one, or
+// the previous one while the rotation window is open), the same two checks a PUT needs.
+const isPublisher = (request: Request, who: Identity, env: Env, nowMs: number) => {
   const client = publisherClient(who);
-  return (
-    client !== null &&
-    sameSecret(client, env.PUBLISHER_CLIENT_ID.trim()) &&
-    sameSecret(request.headers.get(PUBLISHER_HEADER) ?? "", env.PUBLISHER_TOKEN.trim())
-  );
+  if (client === null || !sameSecret(client, env.PUBLISHER_CLIENT_ID.trim())) return false;
+  const sent = request.headers.get(PUBLISHER_HEADER) ?? "";
+  let ok = false;
+  for (const value of acceptedPublisherValues(env, nowMs)) ok = sameSecret(sent, value) || ok;
+  return ok;
 };
 
 // Who each data route takes, in one table.
 export type DataRoute = "GET /snapshot" | "DELETE /snapshot" | "PUT /snapshot" | "GET /snapshot/digest";
-export function routeAllows(route: DataRoute, request: Request, who: Identity, env: Env): boolean {
-  if (route === "PUT /snapshot") return isPublisher(request, who, env);
-  if (route === "GET /snapshot/digest") return isOwner(who, env) || isPublisher(request, who, env);
+export function routeAllows(route: DataRoute, request: Request, who: Identity, env: Env, nowMs: number): boolean {
+  if (route === "PUT /snapshot") return isPublisher(request, who, env, nowMs);
+  if (route === "GET /snapshot/digest") return isOwner(who, env) || isPublisher(request, who, env, nowMs);
   return isOwner(who, env);
 }
 
 async function get(request: Request, env: Env, deps: Deps): Promise<Response> {
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
-  if (!routeAllows("GET /snapshot", request, who, env)) return json(403, { error: "not the owner" });
+  if (!routeAllows("GET /snapshot", request, who, env, deps.now())) return json(403, { error: "not the owner" });
   const current = await readStored(env);
   if (!current) return json(404, { error: "no snapshot yet" });
   return json(200, current.snapshot);
@@ -582,7 +595,7 @@ export const DIGEST_FIELDS = ["digest", "seq", "commit", "key_id"] as const;
 async function getDigest(request: Request, env: Env, deps: Deps): Promise<Response> {
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
-  if (!routeAllows("GET /snapshot/digest", request, who, env)) return json(403, { error: "not the owner or the exporter" });
+  if (!routeAllows("GET /snapshot/digest", request, who, env, deps.now())) return json(403, { error: "not the owner or the exporter" });
   const current = await readStored(env);
   if (!current) return json(404, { error: "no snapshot yet" });
   return json(200, {
@@ -604,7 +617,7 @@ export const RESET_HEADER = "x-surface-reset";
 async function reset(request: Request, env: Env, deps: Deps): Promise<Response> {
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
-  if (!routeAllows("DELETE /snapshot", request, who, env)) return json(403, { error: "not the owner" });
+  if (!routeAllows("DELETE /snapshot", request, who, env, deps.now())) return json(403, { error: "not the owner" });
   const appOrigin = (env.APP_ORIGIN ?? "").trim();
   if (!/^https:\/\/[a-z0-9.-]+$/.test(appOrigin)) return json(503, { error: "the Worker's APP_ORIGIN is not set, so the reset is off" });
   if (request.headers.get("origin") !== appOrigin) return json(403, { error: "the Origin header is missing or not this host" });

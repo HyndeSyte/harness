@@ -1,8 +1,9 @@
 # The surface's Worker (surface/README.md, Deploy). The surface workflow's deploy job deploys it from main
-# with Cloudflare's own tool, `wrangler deploy` (pinned): every binding below comes from this file, and
-# nothing else is passed but its route, <hostname>/snapshot*, from the environment's SURFACE_HOSTNAME.
-# Its settings are put with `wrangler secret put` in the same job, every one on every deploy, so nothing
-# is inherited from an older version (none is written here). It runs as a route on the app's own Pages
+# with Cloudflare's own tool (pinned): `wrangler versions upload --secrets-file`, one version with the code
+# and every setting, then `wrangler versions deploy` of that version (the first deploy is `wrangler deploy`
+# with the route, <hostname>/snapshot*, from the environment's SURFACE_HOSTNAME, and the migration). Every
+# binding below comes from this file. The version's secret names are compared with the expected list and
+# extras deleted before it is deployed (surface/release.ts; none is written here). It runs as a route on the app's own Pages
 # hostname, behind Cloudflare Access; the policy is in the README.
 name = "surface-snapshot"
 main = "src/index.ts"
@@ -35,13 +36,14 @@ STORE_NAME = "latest"
 # SNAPSHOT_PUBLIC_KEYS is not set here: it comes only from surface/public-keys.txt, the one key list the
 # app's build reads too (surface/check-keys.ts fails CI if this file sets it).
 
-# The Worker's settings, put by the deploy job with `wrangler secret put` (never written here):
+# The Worker's settings, uploaded by the deploy job with each version (never written here):
 #   OWNER_EMAIL           the one identity allowed to read (SURFACE_OWNER_EMAIL)
 #   PUBLISHER_CLIENT_ID   the exporter's service token Client ID (SURFACE_PUBLISHER_CLIENT_ID)
 #   PUBLISHER_TOKEN       the value the exporter sends in X-Surface-Publisher (SURFACE_PUBLISHER_TOKEN)
-#   EXPORTER_ROTATION     the exporter's rotation record, "none" or a time (SURFACE_EXPORTER_ROTATION)
+#   PUBLISHER_TOKEN_PREVIOUS  only during a rotation: the previous publisher value (SURFACE_PUBLISHER_TOKEN_PREVIOUS)
+#   EXPORTER_ROTATION     the exporter's rotation record, "idle" or a time (SURFACE_EXPORTER_ROTATION)
 #   ACCESS_TEAM_DOMAIN    https://<team>.cloudflareaccess.com (SURFACE_ACCESS_TEAM_DOMAIN)
-#   ACCESS_AUD            the Access applications' audience tags, comma-separated (SURFACE_ACCESS_AUD)
+#   ACCESS_AUD            the surface snapshot Access application's audience tag (SURFACE_ACCESS_AUD)
 #   APP_ORIGIN            https://<hostname> (from SURFACE_HOSTNAME)
 #   SNAPSHOT_PUBLIC_KEYS  surface/public-keys.txt's list (surface/check-keys.ts --line --require-active)
 # ATTACH_AUD is not set: the attach's consume side answers 404 (no attach application).

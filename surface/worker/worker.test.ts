@@ -24,7 +24,9 @@ import {
   MAX_BYTES,
   RESET_HEADER,
   REVISION_REQUIRED,
-  rotationProblem,
+  acceptedPublisherValues,
+  ROTATION_MAX_MS,
+  rotationState,
   SAME_REVISION,
   SAME_REVISION_TIME,
   SIGNATURE_REFUSED,
@@ -109,7 +111,7 @@ const envBase = () => ({
   PUBLISHER_CLIENT_ID: CLIENT_ID,
   PUBLISHER_TOKEN: PUBLISHER,
   APP_ORIGIN: "https://surface.example.com",
-  EXPORTER_ROTATION: "none",
+  EXPORTER_ROTATION: "idle",
 });
 
 // An Access signing key, and the team's certs URL serving it.
@@ -2047,51 +2049,91 @@ describe("review round 2 of pull request 101, item 4: no shared cache on data ro
   });
 });
 
-describe("review round 3 of pull request 101: no grace window for publishing (the exporter's rotation record)", () => {
+describe("round 1 of pull request 106, fix 2: rotation without an outage (the exporter's rotation record)", () => {
   const at = (ms: number) => new Date(NOW + ms).toISOString();
-  const putWith = async (record: string | undefined) => {
+  const PREVIOUS = "previous-publisher-value-example";
+  // A PUT (or the digest read-back) with this publisher value, under this record; the previous value set.
+  const withRecord = (record: string | undefined) => {
     const e = env();
+    e.PUBLISHER_TOKEN_PREVIOUS = PREVIOUS;
     if (record === undefined) delete (e as Partial<Env>).EXPORTER_ROTATION;
     else e.EXPORTER_ROTATION = record;
-    const res = await worker.fetch(await put(snap(new Date(NOW - 60_000).toISOString())), e);
-    return { status: res.status, error: (await bodyOf(res)).error, held: e.store.held() ?? null };
+    return e;
   };
+  const putAs = async (e: Env & { store: { held(): unknown } }, value: string, ms = -60_000) => {
+    const res = await worker.fetch(await put(snap(new Date(NOW + ms).toISOString()), { "x-surface-publisher": value }), e);
+    return res.status;
+  };
+  const digestAs = async (e: Env, value: string) => (await worker.fetch(await digestGet({ "x-surface-publisher": value }), e)).status;
 
-  test("a previous exporter secret still accepted refuses the publish, nothing stored, until its time has passed", async () => {
-    for (const until of [at(1_000), at(30 * 24 * 3_600_000), new Date(NOW + 1).toISOString()]) {
-      const r = await putWith(until);
-      expect([until, r.status, r.held]).toEqual([until, 503, null]);
-      expect(String(r.error)).toMatch(/^publishing is refused: a previous exporter secret is still accepted until /);
-    }
-    // Ended (or ending this very millisecond): publishing goes on.
-    expect((await putWith(at(-1_000))).status).toBe(200);
-    expect((await putWith(new Date(NOW).toISOString())).status).toBe(200);
-    expect(rotationProblem({ EXPORTER_ROTATION: at(5_000) }, NOW + 5_000)).toBeNull();
+  test("idle: the current value is accepted, the previous refused", async () => {
+    const e = withRecord("idle");
+    expect(await putAs(e, PREVIOUS)).toBe(403);
+    expect(e.store.held()).toBeUndefined();
+    expect(await putAs(e, PUBLISHER)).toBe(200);
+    expect(await digestAs(e, PREVIOUS)).toBe(403);
+    expect(await digestAs(e, PUBLISHER)).toBe(200);
+    expect(rotationState({ EXPORTER_ROTATION: " idle " }, NOW)).toEqual({ state: "idle" });
   });
 
-  test("a missing or unreadable rotation record counts as unknown and refuses the publish", async () => {
-    for (const record of [undefined, "", "  ", "None", "no", "0", "2026-13-40T00:00:00Z", "2026-11-18 12:00:00", "2026-11-18T12:00:00+01:00", "1763467200", "null", "none,2026-11-18T12:00:00Z"]) {
-      const r = await putWith(record);
-      expect([record, r.status, r.held]).toEqual([record, 503, null]);
-      expect(String(r.error)).toMatch(/rotation record is missing or unreadable/);
-    }
-    expect((await putWith(" none ")).status).toBe(200);
+  test("overlap: while the window is open both values are accepted", async () => {
+    const e = withRecord(at(3_600_000));
+    expect(await putAs(e, PREVIOUS, -120_000)).toBe(200);
+    expect(await putAs(e, PUBLISHER, -60_000)).toBe(200);
+    expect(await digestAs(e, PREVIOUS)).toBe(200);
+    expect(await digestAs(e, PUBLISHER)).toBe(200);
+    expect(acceptedPublisherValues(e, NOW)).toEqual([PUBLISHER, PREVIOUS]);
+    // Open to its last millisecond, closed at it.
+    expect(rotationState({ EXPORTER_ROTATION: at(1) }, NOW).state).toBe("overlap");
+    expect(rotationState({ EXPORTER_ROTATION: at(0) }, NOW).state).toBe("ended");
   });
 
-  test("only the publish route: the owner's read and the digest read-back go on whatever the record says", async () => {
-    const e = env();
+  test("after the window: the previous value is refused, the current accepted", async () => {
+    for (const record of [at(-1_000), at(0), at(-30 * 24 * 3_600_000)]) {
+      const e = withRecord(record);
+      expect([record, await putAs(e, PREVIOUS)]).toEqual([record, 403]);
+      expect([record, await putAs(e, PUBLISHER)]).toEqual([record, 200]);
+      expect(acceptedPublisherValues(e, NOW)).toEqual([PUBLISHER]);
+    }
+  });
+
+  test("a missing record: no previous value is accepted, and the current one never gets a 503", async () => {
+    for (const record of [undefined, "", "  "]) {
+      const e = withRecord(record);
+      expect([record, await putAs(e, PREVIOUS)]).toEqual([record, 403]);
+      expect([record, await putAs(e, PUBLISHER)]).toEqual([record, 200]);
+      expect([record, await digestAs(e, PUBLISHER)]).toEqual([record, 200]);
+      expect(rotationState(e, NOW)).toEqual({ state: "unreadable" });
+    }
+  });
+
+  test("an unreadable record (or one too far ahead): no previous value is accepted, the current one is", async () => {
+    const tooFar = new Date(NOW + ROTATION_MAX_MS + 1).toISOString();
+    for (const record of ["none", "Idle", "no", "0", "2026-13-40T00:00:00Z", "2026-11-18 12:00:00", "2026-11-18T12:00:00+01:00", "1763467200", "null", `idle,${at(60_000)}`, tooFar]) {
+      const e = withRecord(record);
+      expect([record, await putAs(e, PREVIOUS)]).toEqual([record, 403]);
+      expect([record, await putAs(e, PUBLISHER)]).toEqual([record, 200]);
+      expect(rotationState(e, NOW)).toEqual({ state: "unreadable" });
+    }
+    // The longest window allowed is still open.
+    expect(rotationState({ EXPORTER_ROTATION: new Date(NOW + ROTATION_MAX_MS).toISOString() }, NOW).state).toBe("overlap");
+  });
+
+  test("an open window with no previous value set accepts only the current one; a wrong value is refused under every record", async () => {
+    const e = withRecord(at(60_000));
+    delete (e as Partial<Env>).PUBLISHER_TOKEN_PREVIOUS;
+    expect(acceptedPublisherValues(e, NOW)).toEqual([PUBLISHER]);
+    expect(await putAs(e, "")).toBe(403);
+    for (const record of ["idle", at(60_000), at(-60_000), undefined, "soon"]) {
+      expect([record, await putAs(withRecord(record), "wrong")]).toEqual([record, 403]);
+    }
+  });
+
+  test("the owner's routes don't depend on the record", async () => {
+    const e = withRecord(undefined);
     expect((await worker.fetch(await put(snap(new Date(NOW - 60_000).toISOString())), e)).status).toBe(200);
-    e.EXPORTER_ROTATION = at(60_000);
     expect((await worker.fetch(await get(), e)).status).toBe(200);
-    expect((await worker.fetch(await digestGet(), e)).status).toBe(200);
-    delete (e as Partial<Env>).EXPORTER_ROTATION;
+    e.EXPORTER_ROTATION = "garbled";
     expect((await worker.fetch(await get(), e)).status).toBe(200);
-  });
-
-  test("the refusal comes after Access and the publisher's checks: a stranger learns nothing of the record", async () => {
-    const e = env();
-    e.EXPORTER_ROTATION = at(60_000);
-    const res = await worker.fetch(await put(snap(new Date(NOW - 60_000).toISOString()), { "x-surface-publisher": "wrong" }), e);
-    expect(res.status).toBe(403);
   });
 });
