@@ -457,26 +457,22 @@ only in the tests' own mode (`CAIN_TEST_MODE`), which the App never sets, and th
 every run while that variable is set. `/opt/cain/review.sh guard` prints its reading in two lines, and the morning
 check-in hands Cain the same two lines for his daily usage row.
 
-What holds ordinary work, and what limits it (since 0.20.0). Two things decide an `other` Build run or
-review, and both must agree before it starts:
+What holds ordinary work (since 0.20.0; no daily count since 0.20.3). An `other` Build run or review
+starts when the usage guard's reserve floor allows it: the plan reading below and each review seat's
+month-to-date spend against its monthly cap. There is no daily count of ordinary runs: until 0.20.3 a
+fifth `other` start in 24 hours was refused whatever the readings said; that limit is gone, and a fifth,
+tenth or fiftieth ordinary start in a day runs when the floor allows it.
 
-- **The cap, the protection.** Root keeps its own count of `other` starts, Builds and reviews together, in
-  `/data/link/other-starts.json` (in the link's own folder, root:root, which Cain's user can't list, read or
-  write). Once 4 have started in the last 24 hours, every further `other` run or review is refused, whatever
-  the plan reading says, until the oldest is a day old. The link counts a Build when it lets one through;
-  the review runner counts a review when it queues one. `core`, `commitment` and `necessary-fix` work never
-  touch it. A count file that can't be read or doesn't parse refuses all `other` work and says so; removing
-  it on the Pi starts the count afresh. Since the second round of fixes the count is kept under the kernel's
-  lock (`flock` on `/data/link/other-starts.json.lock`), held for the whole read, compare and write: only one
-  writer at a time, however long it takes, never taken over by age; a holder that dies lets it go by
-  itself. A lock that can't be taken within about a second holds the `other` start.
-- **What the cap bounds.** The cap bounds work labelled `other`, and nothing else. The label is Cain's to
-  set: `core`, `commitment` and `necessary-fix` work is not capped, so the cap can't stop work given one of
-  those labels. Since the second round of fixes every `core`, `commitment` and `necessary-fix` start (a Build
-  the link hears of, a review the runner queues) is recorded in the same root file, counted apart and never
-  capped, so you can see it: `review.sh guard`'s second line ends "Starts in the last 24 hours: N of 4
-  ordinary; M urgent". An urgent count that looks high for the day is the sign to ask Cain what those were.
-  A record that can't be kept never holds urgent work; the line then says unknown.
+- **The start counts, for visibility.** Root still records every start, in `/data/link/other-starts.json`
+  (in the link's own folder, root:root, which Cain's user can't list, read or write): the link records a
+  Build when it lets one through, the review runner a review when it queues one. `other` starts and
+  `core`, `commitment` and `necessary-fix` starts are counted apart over the last 24 hours, and
+  `review.sh guard`'s second line ends "Starts in the last 24 hours: N ordinary; M urgent". The label is
+  Cain's to set, so an urgent count that looks high for the day is the sign to ask Cain what those were.
+  The file is written under the kernel's lock (`flock` on `/data/link/other-starts.json.lock`) so the link
+  and the runner never lose each other's records. A start that can't be recorded never holds its work;
+  the line then says unknown. A count file that doesn't parse shows unknown until it is removed on the
+  Pi, which starts the count afresh.
 - **The plan reading, advisory.** For a Pro or Max plan, Claude Code hands its status line the week's share
   used (`rate_limits.seven_day`: a percentage, and when the week resets). Cain's status line
   (`/opt/cain/statusline.ts`, set in his managed settings) keeps it in `/data/cain/plan-usage.json` on every
@@ -484,8 +480,10 @@ review, and both must agree before it starts:
   share left against the reserve floor. That file is in Cain's own home and his status line runs as his
   user, so his own session could write any figure there: Claude Code's permission rules are not the
   boundary here (his managed settings deny his edit tool on the file, but that doesn't stop a shell
-  command). So the reading can only hold work, never release more than the cap: `other` passes only when
-  the reading says more than the floor is left and the cap has room. It counts as below the floor (holds)
+  command). So the reading can only hold work: `other` passes only when the reading says more than the
+  floor is left (and each seat is above it too). Since 0.20.3 no daily count stands behind it, so a forged
+  figure could let ordinary Builds through without a daily limit; the seats' monthly caps, which root
+  keeps, still bound review spend. It counts as below the floor (holds)
   when the file is missing, isn't a regular file owned by Cain's user (a symlink, a pipe or a device), is
   over 4 KB, doesn't parse, is out of range, has a reset that isn't after its own time or is more than a
   week and an hour after it, is past its reset (until a fresh reading of the new week arrives), or is more
@@ -499,8 +497,7 @@ review, and both must agree before it starts:
 
 Because the reading can now let ordinary work through, the Build hook no longer decides an `other`
 run alone: it asks the link every time, and the run starts only on the link's own pass (a link that
-can't be asked holds it, failing closed). A cap refusal is a hold like any other, on the guard's log
-with the floor "cap". How to tell it's working: `review.sh guard`'s first line says "Plan: N% of the
+can't be asked holds it, failing closed). How to tell it's working: `review.sh guard`'s first line says "Plan: N% of the
 week's allowance left" with when it was read; "Plan: unknown" with "hasn't written the week's usage yet"
 means the status line hasn't run (an API key session gets no weekly figure). Its second line names
 each seat's share left and whether other work is held, then the starts in the last 24 hours, ordinary

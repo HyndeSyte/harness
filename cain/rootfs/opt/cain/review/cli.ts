@@ -19,7 +19,6 @@ import { atCap, existsReview, loadReview, type Ledger, type Health } from "./run
 import { DEFAULT_ROUND_CAP, admit, countedRounds, decisionOf, groupOf, readRounds } from "./rounds.ts";
 import { capWords, grantsFor, grantWords, readGrants } from "./grants.ts";
 import { fetchCounts, guard, guardLines, labelOf, postHold, readSettings, readings } from "../guard.ts";
-import { OTHER_PER_DAY } from "../other-cap.ts";
 
 const cfg = configFromEnv();
 const usefulFile = process.env.REVIEW_USEFUL ?? join(dirname(cfg.spendFile), "review-useful.jsonl");
@@ -185,7 +184,7 @@ switch (cmd) {
   case "guard": {
     // Round 2 of 0.20.0: root's start counts (Cain can't read its file), asked of the link.
     const counts = await fetchCounts();
-    const [a, b] = guardLines(readings({ settingsFile: cfg.settingsFile!, spendFile: cfg.spendFile, tz: cfg.tz, now: new Date() }), new Date(), counts, OTHER_PER_DAY);
+    const [a, b] = guardLines(readings({ settingsFile: cfg.settingsFile!, spendFile: cfg.spendFile, tz: cfg.tz, now: new Date() }), new Date(), counts);
     out(a); out(b);
     break;
   }
