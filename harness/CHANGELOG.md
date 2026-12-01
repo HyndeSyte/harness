@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.24.7
+## 0.24.8
 
 - **Your calendar digest reads like the Today part of Cain's morning message**: one line per event with its start time in bold, and the all-day items on one small line.
 - **Each event is listed as its calendar has it, never joined with another.** The copy Harness keeps on Family of one of your events is marked "(Family copy)" on its own line, and never counts as clashing with your event.
@@ -10,6 +10,38 @@
 - An event that started yesterday and runs into today is listed, marked "since yesterday".
 - A very long day comes in parts marked "1 of 2" and "2 of 2", the first ending "continued below". A part that doesn't go through is tried again, and Cain is told which one.
 - No status line, counts, drive dry run or lists of other days on your digest any more. Cain still gets all of that.
+
+## 0.24.7
+
+- **One card per ask.** When one message asks for the same change on several dates (a whole repeating series, "every Friday", a list of dates), you get one card that lists every date compactly, like "Fri Dec 4, 11, 18; Jan 8, 15". Approve applies to each date, and any that fail are listed; Decline does none.
+- **Only true repeats are grouped.** Dates go on one line only when everything else is the same: the event, calendar, title, place, local times and length. A date that was already moved or edited on its own, or is cancelled, gets its own line, and a warning for just some dates names them.
+- **One reply and one receipt for the set.** One "Approved. Doing it now" line, then one receipt with one Undo for the whole set, plus a line naming the dates that didn't go, one line for each reason.
+- **Undo puts back exactly what went through, and says how each date went:** put back, left as you made it because you changed it since, or not put back and why. A date that didn't go back is never called done, and Undo is offered again for it.
+- **A date kept out of the set says "not changed", and nothing is written there.** A cancelled day stays cancelled (no one is invited again), and a day already moved or edited on its own stays as it is.
+- **The card says what happens to the rest of the series**, like "The series continues at its old time after Jan 29", or that the listed dates are all that's left. Only the listed days change.
+- **Every change is on the card:** the new time, the new dates when it moves to another day, the length when it changes, and an added event's title and place.
+- **A time the clocks skip or repeat is never guessed.** 2:30 AM the night the clocks go forward, or 1:30 AM the night they go back, is refused for that date, on a line naming it.
+- **At most 12 dates in one message.** Each date counts toward the limit, so 13 dates are refused with a note to send them in two messages.
+- **Short cards.** Each change card is the change in one line, a line for each warning that holds for only some dates (naming them), and at most one more warning line for what every date shares; any other shared warnings are only counted. A receipt is one line.
+- **The card quotes your whole message, never a shortened one,** so nothing you said, like "only the ones with Bob", can drop out above an Approve. A long message still gets one card per ask: how long it is never changes how dates are grouped. When the card can't hold your whole message, your message comes first as a message of its own (split over several messages if it is itself too long, never cut), and the card with Approve comes as a reply to it, saying your message is just above. There is never an Approve without your words in view.
+- **Your request never just vanishes.** If your message, or the card under it, can never be shown, you get one plain line saying the change couldn't be shown with your words, so nothing was changed, naming the change, and that it's kept for Cain to bring back. You get that line once, even across a restart, and not at all if the request was approved, replaced or declined in the meantime.
+- **Approve only under your whole message.** The card with Approve goes out only once every part of your message is known to be posted. A part Harness can't be sure went out is posted again, marked "(sent again)", so you may see a part twice but never miss one. If it still can't go, you get the plain line above instead of a card.
+- **Your message always reads in order.** A part posted again is followed by every part after it, again in order, so you read your message top to bottom and the card replies to its true last part. Each part of a long message says where it is, like "part 2 of 4", and a part posted again says "(sent again)" right after that.
+- **A part posted again always fits.** Every part keeps room for those words and for the Delayed line, so it's never refused as too long.
+- **At most 3 rounds of posting again for one message,** a little later each time. A round is a part posted again with the parts after it, counted once however many parts it holds, so a long message with one unsure part still gets its card. After 3 rounds it counts as refused, and you get the plain line instead of a card; if some parts of your message are already posted, that line says your message above is incomplete and no approval card will follow.
+- **The plain line goes unless you already acted.** Just before it goes, Harness checks the request wasn't approved, replaced or declined, and marks it as on its way in the same step; if it was, no line goes.
+- **Running out never silences it.** A request that ran out before its card could be shown still gets its plain line, even after a long Discord outage, saying it ran out before it could be shown with your words, so nothing was changed, and naming the change. It is the only message about it: no "That offer expired" for a card you never saw.
+- **A line already on its way keeps its words.** A plain line Harness already tried to send is never reworded later. If its outcome wasn't heard, it is settled first under its same key, so a line Discord already posted is never posted twice or recorded with other words.
+- **A line cut off by a restart still comes.** A line on its way when Harness stopped is sent again at the next start, or after 5 minutes, once, and counts as `owner_unreachable` until it reaches you. Each send to Cain's link gives up within a minute, well inside those 5 minutes, and a late answer from a send that was already taken back can't undo a line that has since reached you.
+- **A plain line that couldn't reach you isn't lost.** As soon as a message to you goes through again, or you next write, the lines you're owed come, oldest first, each once, and `owner_unreachable` clears for them.
+- **A restart part way through never loses the card.** Parts of your message already out are not posted again, and the card still comes, as a reply to the last part of your message.
+- **A late card always says it's late.** A card that waited more than 10 minutes, a long restart included, always starts with "Delayed: written" and the time; every card keeps room for that line, so it still fits.
+- **If even that plain line can't reach you, Cain is told.** Harness's status page and health check show `owner_unreachable` with how many, apart from the count of requests kept for Cain. Each line counts once, from when it is known not to have reached you until it does, whatever retries happen in between.
+- **No card is ever cut by Discord.** Each card is measured before it goes out; one over Discord's 2000 characters that holds several different changes comes as one card per change, a set of dates staying together on one card. A single change still too long is refused in one plain line.
+- **A card for several dates is bound to every one of them.** If any of its dates was edited, cancelled or changed by anyone after the card went out, Approve writes nothing at all, and one fresh card follows with the dates as they are now.
+- **A date is on the shared line only if it comes out like the others.** A day of a series already at another length or in another room, also when you take dates off, and one-off events with another room or length, each get a line of their own.
+- **A quote never pings anyone.** An @everyone, @here or a mention in your message is shown but can't notify anyone, and links in it don't preview.
+- Different changes in one message still come on their own cards, and which requests need a card is unchanged.
 
 ## 0.24.6
 

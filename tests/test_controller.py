@@ -140,7 +140,7 @@ def test_a_failed_canary_makes_the_digest_say_so(ledger, tmp_path, clock):
     rig.c.tick()
     at_local(clock, 7, 1)
     rig.c.tick()
-    digest = ledger.get_meta("last_digest_text")      # the full digest, Cain's (0.24.7)
+    digest = ledger.get_meta("last_digest_text")      # the full digest, Cain's (0.24.8)
     assert digest.startswith("<b>Attention needed</b>")
     assert "Claude canary failed: wrong answer" in digest
 

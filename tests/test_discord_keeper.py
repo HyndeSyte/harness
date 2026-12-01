@@ -52,11 +52,13 @@ class FakeLink:
         self.up = True
         self._next = 100
 
-    def card(self, text, rows, kind, expires=None, op=None):
+    def card(self, text, rows, kind, expires=None, op=None, after=None):
         if not self.up:
             raise LinkError(0, "ConnectionRefusedError")
         self._next += 1
         self.cards[self._next] = {"text": text, "rows": rows, "kind": kind, "expires": expires}
+        if after is not None:
+            self.cards[self._next]["after"] = after
         return self._next
 
     def buttons(self, card, rows):
@@ -369,12 +371,12 @@ def test_without_cains_morning_message_the_digest_goes_out_on_its_own(rig):
     rig.clock.advance(minutes=2)
     rig.c.tick()
     card = rig.link.last()
-    assert card["kind"] == "alert" and card["text"] == "**Today**: haircut 2 PM"   # held from before 0.24.7
+    assert card["kind"] == "alert" and card["text"] == "**Today**: haircut 2 PM"   # held from before 0.24.8
     assert ids(card) == [STOP]
 
 
 def nov27_held(rig):
-    """Nov 27's digest, composed and held for Cain's morning message as on the day (0.24.7)."""
+    """Nov 27's digest, composed and held for Cain's morning message as on the day (0.24.8)."""
     from harness import daily, digest
     from test_readable_digest import NOW, compose, nov27
     extra = ["Drive dry run since the last digest: 3 drive blocks would be written and 1 appointment would "
@@ -397,7 +399,7 @@ def test_cain_gets_his_digest_to_fold_in_and_the_detail_apart(rig):
 
 
 def long_day_held(rig):
-    """A day too long for one message, held for Cain's morning message (0.24.7, fix round)."""
+    """A day too long for one message, held for Cain's morning message (0.24.8, fix round)."""
     from harness import daily, digest
     from test_readable_digest import compose, ev
     events = [ev(6 + k // 3, 20 * (k % 3), 6 + k // 3, 20 * (k % 3) + 15,
