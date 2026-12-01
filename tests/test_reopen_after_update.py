@@ -498,40 +498,6 @@ def _approved_not_written(m, monkeypatch):
     return pid
 
 
-@pytest.mark.card_only
-@pytest.mark.install_gate
-def test_a_change_approved_before_the_update_comes_back_on_one_card_and_nothing_old_is_written(m, monkeypatch):
-    pid = _approved_not_written(m, monkeypatch)
-    sent = []
-    chg = m.gmail.change
-    monkeypatch.setattr(m.gmail, "change", lambda a, uid, f, etag: sent.append(uid) or chg(a, uid, f, etag))
-    m.cc.reconcile_after_restart()                                 # the restart that the install is
-    assert m.ledger.db.execute("SELECT state FROM proposals WHERE id=?", (pid,)).fetchone()[0] == "superseded"
-    assert "haircut1" not in sent and haircut_at(m) == "10:00"
-    monkeypatch.setattr(calendar_change.CalendarChange, "self_check", SELF_CHECK)
-    m.c.tick()                                                     # this build's own check opens both calendars
-    m.c.outbox.flush()
-    cards = [c for c in m.seen() if "approved this before Harness was updated" in c]
-    assert len(cards) == 1 and "Approve" in labels_of(last_card(m))
-    assert not [t for t in m.seen() if t.startswith("Nothing changed.")]
-    assert "haircut1" not in sent and haircut_at(m) == "10:00"
-    m.tap("Approve")
-    m.cc.join_abandoned()
-    assert haircut_at(m) == "10:30"
-
-
-@pytest.mark.card_only
-@pytest.mark.install_gate
-def test_a_change_approved_before_the_update_found_by_a_tick_is_not_written_either(m, monkeypatch):
-    _approved_not_written(m, monkeypatch)
-    monkeypatch.setattr(calendar_change.CalendarChange, "self_check", SELF_CHECK)
-    m.c.tick()
-    m.c.tick()
-    m.c.outbox.flush()
-    assert haircut_at(m) == "10:00"
-    assert len([c for c in m.seen() if "approved this before Harness was updated" in c]) == 1
-
-
 # 4. Dangerous failures say so, and receipts there say Unprotected.
 
 @pytest.mark.card_only
@@ -630,3 +596,245 @@ def test_leftovers_of_a_check_cut_short_are_swept(m, monkeypatch, calendar, afte
         assert run_check(m, monkeypatch) == ["gmail", "family"]   # the check run again after the restart
     assert left() == ([], [])
     assert m.cc._self_check_runs() == []
+
+
+# -- round 2 -----------------------------------------------------------------------------------------------------
+
+from test_handover_round3 import _swim  # noqa: E402
+from test_handover_round5 import (DROP_HAIRCUT, HAIRCUT, MOVE_SWIM, SWIM_PATH, swim_at,  # noqa: E402
+                                  swim_ics)
+
+
+def _writes(m, monkeypatch):
+    """Every write either calendar is sent: Gmail's insert, change and drop, and iCloud's PUT and DELETE."""
+    sent = []
+    for name in ("insert", "change", "drop"):
+        real = getattr(m.gmail, name)
+        monkeypatch.setattr(m.gmail, name, lambda *a, _r=real, _n=name: sent.append((_n, a[1] if _n != "insert"
+                                                                                      else a[1].get("id"))) or _r(*a))
+    req = m.icloud.request
+
+    def request(method, url, **kw):
+        if method in ("PUT", "DELETE"):
+            sent.append((method, url))
+        return req(method, url, **kw)
+    m.icloud.request = request
+    return sent
+
+
+# 1. Both calendars or neither.
+
+MOVE_HAIRCUT_AND_SWIM = [MOVE_HAIRCUT, MOVE_SWIM]
+
+
+def _both(m):
+    seed_haircut(m)
+    m.icloud.seed(SWIM_PATH, swim_ics("20261111T210000Z", "20261111T220000Z"))
+
+
+def _open(m, provider):
+    gate = calendar_change.card_gate(m.ledger)
+    gate.setdefault("verified", {})[provider] = "2026-11-11T12:00:00+00:00"
+    with m.ledger.tx() as db:
+        m.ledger.set_meta(calendar_change.CARD_GATE, json.dumps(gate), db)
+
+
+@pytest.mark.card_only
+@pytest.mark.install_gate
+def test_a_request_on_both_calendars_stays_held_until_both_are_open(m, monkeypatch):
+    _both(m)
+    sent = _writes(m, monkeypatch)
+    m.tells("haircut to 10:30 and swim to 5", ask(*MOVE_HAIRCUT_AND_SWIM))
+    assert last_card(m)["text"].startswith("**Waiting for the check after installing on Gmail and Family.**")
+    _open(m, "gmail")                                              # Gmail's check passed first
+    assert m.cc.release_held() == 0
+    m.c.tick()
+    assert sent == [] and haircut_at(m) == "10:00" and swim_at(m) == "20261111T210000Z"
+    assert "Approve" not in labels_of(last_card(m))
+    _open(m, "family")
+    assert m.cc.release_held() == 1
+    m.c.outbox.flush()
+    assert "Approve" in labels_of(last_card(m))
+    m.tap("Approve")
+    m.cc.join_abandoned()
+    assert haircut_at(m) == "10:30" and swim_at(m) != "20261111T210000Z"
+
+
+@pytest.mark.card_only
+@pytest.mark.install_gate
+def test_a_held_request_whose_other_calendar_closed_again_is_not_released_half(m, monkeypatch):
+    # Held for Family alone while Gmail was open; a newer install then closes Gmail again. Family opening isn't
+    # enough: it touches Gmail too.
+    _both(m)
+    _open(m, "gmail")
+    m.tells("haircut to 10:30 and swim to 5", ask(*MOVE_HAIRCUT_AND_SWIM))
+    text = last_card(m)["text"]
+    assert text.startswith("**Waiting for the check after installing on Family.**")
+    assert "It changes Gmail too, and nothing of it is written there either until Family is open" in text
+    gate = calendar_change.card_gate(m.ledger)
+    gate["verified"] = {"family": "2026-11-11T12:00:00+00:00"}       # Gmail closed again, Family open
+    with m.ledger.tx() as db:
+        m.ledger.set_meta(calendar_change.CARD_GATE, json.dumps(gate), db)
+    sent = _writes(m, monkeypatch)
+    assert m.cc.release_held() == 0
+    assert sent == [] and haircut_at(m) == "10:00"
+
+
+@pytest.mark.card_only
+@pytest.mark.install_gate
+def test_an_approved_request_on_both_calendars_writes_neither_while_one_is_closed(m, monkeypatch):
+    _both(m)
+    _open(m, "gmail")
+    _open(m, "family")
+    m.tells("haircut to 10:30 and swim to 5", ask(*MOVE_HAIRCUT_AND_SWIM))
+    m.cc._execute = lambda p, paused: None
+    m.tap("Approve")
+    del m.cc._execute
+    gate = calendar_change.card_gate(m.ledger)
+    gate["verified"].pop("family")                                 # Family closes before it's written
+    with m.ledger.tx() as db:
+        m.ledger.set_meta(calendar_change.CARD_GATE, json.dumps(gate), db)
+    sent = _writes(m, monkeypatch)
+    m.c.tick()
+    m.cc.join_abandoned()
+    m.c.outbox.flush()
+    assert sent == [] and haircut_at(m) == "10:00" and swim_at(m) == "20261111T210000Z"
+    text = last_card(m)["text"]
+    assert text.startswith("**Waiting for the check after installing on Family.**")
+    assert "It changes Gmail too" in text
+
+
+# 2. No needless tap for an approval he already gave.
+
+def _kept_receipts(m):
+    m.c.outbox.flush()
+    return [t for t in m.seen() if "You approved this before Harness was updated. It was read again" in t]
+
+
+@pytest.mark.card_only
+@pytest.mark.install_gate
+@pytest.mark.parametrize("found_by", ["restart", "tick"])
+def test_an_approval_from_before_the_update_still_exact_is_written_with_no_new_card(m, monkeypatch, found_by):
+    pid = _approved_not_written(m, monkeypatch)
+    cards = set(m.link.cards)
+    if found_by == "restart":
+        m.cc.reconcile_after_restart()                             # held: the calendars are closed after installing
+    monkeypatch.setattr(calendar_change.CalendarChange, "self_check", SELF_CHECK)
+    m.c.tick()                                                     # this build's check opens both; it's re-planned
+    m.cc.join_abandoned()
+    m.c.outbox.flush()
+    assert haircut_at(m) == "10:30"
+    receipts = _kept_receipts(m)
+    assert len(receipts) == 1 and receipts[0].startswith("Done.")
+    assert not [c for cid, c in m.link.cards.items() if cid not in cards and "Approve" in labels_of(c)]
+    assert not [t for t in m.seen() if "approved this before Harness was updated, and it wasn't written" in t
+                and "Approve" in t]
+    row = m.ledger.db.execute("SELECT settle_json FROM calendar_changes ORDER BY rowid DESC LIMIT 1").fetchone()
+    assert json.loads(row[0])["build"] == calendar_change.app_build()      # this build's own plan
+    assert m.ledger.db.execute("SELECT 1 FROM events WHERE kind='calendar_change_approved_before_kept'").fetchone()
+    assert pid
+
+
+@pytest.mark.card_only
+@pytest.mark.install_gate
+@pytest.mark.parametrize("why", ["event_changed", "writes_differ", "no_record"])
+@pytest.mark.parametrize("found_by", ["restart", "tick"])
+def test_an_approval_from_before_the_update_comes_back_on_one_card_when_anything_differs(m, monkeypatch, why,
+                                                                                         found_by):
+    # Round 1's rule where anything differs: nothing of the old plan is written, and one card, read anew, says so.
+    pid = _approved_not_written(m, monkeypatch)
+    sent = _writes(m, monkeypatch)
+    if why == "event_changed":
+        m.gmail.events[HAIRCUT].update(location="Salon", etag='"h2"')    # edited elsewhere since his approval
+    else:
+        kept = m.cc.bound_of(pid)
+        if why == "writes_differ":
+            kept["writes"] = "0" * 64                              # the build before planned other fields or values
+        else:
+            kept.pop("writes")                                     # a card kept with no record of its writes
+        with m.ledger.tx() as db:
+            m.ledger.set_meta(f"calendar_change_bound:{pid}", json.dumps(kept), db)
+    if found_by == "restart":
+        m.cc.reconcile_after_restart()                             # the restart that the install is
+        assert m.ledger.db.execute("SELECT state FROM proposals WHERE id=?", (pid,)).fetchone()[0] == "superseded"
+    monkeypatch.setattr(calendar_change.CalendarChange, "self_check", SELF_CHECK)
+    m.c.tick()
+    m.c.tick()
+    m.cc.join_abandoned()
+    m.c.outbox.flush()
+    assert HAIRCUT not in [x[1] for x in sent] and haircut_at(m) == "10:00" and not _kept_receipts(m)
+    card = last_card(m)
+    assert "Approve" in labels_of(card) and "approved this before Harness was updated" in card["text"]
+    assert len([c for c in m.seen() if "approved this before Harness was updated" in c]) == 1
+    assert not [t for t in m.seen() if t.startswith("Nothing changed.")]
+    m.tap("Approve")
+    m.cc.join_abandoned()
+    assert haircut_at(m) == "10:30"                                # on his new tap, by this build's own plan
+
+
+# 3. An older process is fenced at the write, for every mutation, whoever made the plan.
+
+def _older_process(m, monkeypatch, *, plan_by, at):
+    """This process becomes the older copy still running: a newer build is installed on its ledger after its plan
+    (`plan_by`: "this" build's plan, or one kept by "another" build) and just before the write (`at`: before its
+    attempt is recorded, _attempt, or after that, just before it goes, _bounded)."""
+    newer = calendar_change.app_build() + "-newer"
+    if plan_by == "another" and at == "attempt":
+        real_save = m.cc._save_plan
+
+        def kept_by_another(pid, plan, db=None):
+            plan["build"] = newer
+            return real_save(pid, plan, db)
+        monkeypatch.setattr(m.cc, "_save_plan", kept_by_another)
+    if at == "attempt":
+        real_plan = m.cc._plan_all
+
+        def planned_then_installed(*a, **k):
+            got = real_plan(*a, **k)
+            if k.get("run"):
+                migrate.install(m.ledger, m.cc, build=newer)
+            return got
+        monkeypatch.setattr(m.cc, "_plan_all", planned_then_installed)
+    else:
+        real_attempt = m.cc._attempt
+
+        def attempted_then_installed(entry):
+            real_attempt(entry)                                    # passed: this was still the installed build
+            migrate.install(m.ledger, m.cc, build=newer)
+            if plan_by == "another":
+                m.cc._recording[1]["build"] = newer               # and the plan it's writing is another build's
+        monkeypatch.setattr(m.cc, "_attempt", attempted_then_installed)
+    return newer
+
+
+MUTATIONS = {
+    "insert": ("add the dentist at 3 today", DENTIST),
+    "edit": ("haircut moved to 10:30 today", MOVE_HAIRCUT),
+    "removal": ("no haircut today", DROP_HAIRCUT),
+    "series_day": ("no swim today", change("gmail", "remove", "Swim")),
+    "family_edit": ("swim to 5 today", MOVE_SWIM),
+}
+
+
+@pytest.mark.card_only
+@pytest.mark.parametrize("kind", list(MUTATIONS))
+@pytest.mark.parametrize("plan_by", ["this", "another"])
+@pytest.mark.parametrize("at", ["attempt", "bounded"])
+def test_an_older_process_after_a_newer_install_sends_nothing_for_any_mutation(m, monkeypatch, kind, plan_by, at):
+    seed_haircut(m)
+    day = _swim(m)
+    m.icloud.seed(SWIM_PATH, swim_ics("20261111T210000Z", "20261111T220000Z"))
+    words, what = MUTATIONS[kind]
+    m.tells(words, ask(what))
+    before = {k: dict(v) for k, v in m.gmail.events.items()}
+    family = swim_at(m)
+    _older_process(m, monkeypatch, plan_by=plan_by, at=at)
+    sent = _writes(m, monkeypatch)
+    m.tap("Approve")
+    m.cc.join_abandoned()
+    m.c.outbox.flush()
+    assert sent == []                                              # nothing reached either calendar
+    assert m.gmail.events == before and swim_at(m) == family and m.gmail.events[day]["status"] == "confirmed"
+    receipt = next(t for t in m.seen() if t.startswith("Nothing changed."))
+    assert "Harness was updated" in receipt
+    assert not m.ledger.db.execute("SELECT 1 FROM calendar_changes WHERE state IN ('done','unverified')").fetchone()

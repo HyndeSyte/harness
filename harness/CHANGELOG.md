@@ -6,7 +6,9 @@
 - **A calendar opens only when it proves it's safe:** an edit, a removal and one day of a series, each sent with an out of date version, must be turned down with the calendar's own version answer, and each sent with the version just read must go through. Each change still carries the version just read.
 - **No tap for a blip.** A check that couldn't finish is tried again up to 3 more times over about an hour before you hear about it.
 - **If a calendar doesn't pass, you get one message** saying which calendar, what failed, and that nothing of yours was written. Where it took an out of date change or gives loose versions, its button is Open without protection, and the message says changes there would then go without the safety check.
-- **Nothing from before an update is written after it.** Requests that were waiting come back on fresh cards, read again. A change you approved before the update that wasn't written yet comes back on one card that says so.
+- **Nothing from before an update is written after it.** Requests that were waiting come back on fresh cards, read again.
+- **No second tap for what you already approved.** A change you approved just before an update is read again after it; if the event hasn't changed and it would write exactly what you approved, it's written with no new card, and its receipt says you approved it before the update. Otherwise it comes back on one card that says so.
+- **A change on both Gmail and Family waits for both.** It's never done on one calendar alone because the other's check finished first, and its card says which calendar it's waiting for.
 
 ## 0.24.6
 

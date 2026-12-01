@@ -486,9 +486,17 @@ Cain doesn't pass your words on: Harness reads your DM itself.
   a restart mid-check leaves nothing behind. Every write still carries the version just read, and at
   the moment of each write Harness compares the build installed now with its own and with the build
   that planned the change: nothing from an old plan is ever written. Requests held before an install
-  come back like any held request, re-planned by this build from the event as it is now; a change he
-  approved before the install that wasn't written comes back on one card saying it was approved
-  before the update. The smoke run and Cain's `gate-open` below still work as before.
+  come back like any held request, re-planned by this build from the event as it is now. A change he
+  approved before the install that wasn't written is re-planned by this build too: when the event is
+  at the same version his card was bound to and the new plan sends exactly the fields and values his
+  card's did (a digest of its writes is kept with every card), it is written with no new card, once
+  its calendars are open, and its receipt says it was approved before the update; otherwise it comes
+  back on one card saying so. A request that changes both Gmail and Family is held until both are
+  open, never written on one alone, and its held card says which calendar it waits for. An older copy
+  still running after a newer install is refused at the write itself, before anything is sent (when
+  its attempt is recorded and again just before it goes), for an add, a move, a removal and one day of
+  a series alike, whichever build made the plan. The smoke run and Cain's `gate-open` below still work
+  as before.
 - **After every install, cards are held per calendar until the smoke test has passed there.** Until
   the smoke run has read back, on that calendar, a move or removal sent with If-Match on an event that
   was there and an edit of one day of a repeating event, and the calendar has passed the conformance

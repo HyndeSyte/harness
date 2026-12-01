@@ -210,6 +210,9 @@ CARD_GATE = "calendar_card_gate"       # {"version", "build", "at", "verified", 
 HELD = "calendar_change_held:"          # + proposal: a card held for the check after installing (eighth round)
 PASSED_BACK = "calendar_change_passed_back:"   # + proposal: its ready-to-copy summary went to him (eleventh round)
 APPROVED_BEFORE = "calendar_change_approved_before:"   # + job: its card is a change approved before the update
+# 0.25.0 round 2: + proposal: a change he approved before the update, read again by this build, unchanged and
+# writing exactly what he approved: written with no new card, and its receipt says so.
+APPROVED_KEPT = "calendar_change_approved_kept:"
 HELD_DAY_TOLD = "calendar_change_held_day:"   # + proposal: told on its day while held (tenth round)
 RELEASE_SUMMARY = 3                     # more held changes than this coming back at once: one message first
 LEFTOVERS = "calendar_smoke_leftovers:"  # + run id: what its one-tap removal takes off
@@ -1072,6 +1075,9 @@ class Preview:
     checks: list[str] = field(default_factory=list)
     bound: list[dict] = field(default_factory=list)      # each removal's events, as found (Part.bound)
     loose: list[str] = field(default_factory=list)       # an event like an add's, already in its slot
+    # 0.25.0 round 2: what its writes would send, as a digest (_writes_digest), kept with the card so a change he
+    # approved before an update is written without a new card only when this build would send exactly that.
+    writes: str = ""
 
 
 @dataclass(frozen=True)
@@ -1228,7 +1234,8 @@ class CalendarChange:
                 lines.append(p.will)
             if p.loose:
                 lines.append(p.loose)
-        return Preview(lines, checks, [b for p in parts for b in p.bound], [p.loose for p in parts if p.loose])
+        return Preview(lines, checks, [b for p in parts for b in p.bound], [p.loose for p in parts if p.loose],
+                       writes=_writes_digest(parts))
 
     def _bound_words(self, b: dict) -> str:
         """the Gmail event "Busy (school drop-off)", 8:00 AM Wed Nov 11, id ending 4f2a9c"""
@@ -1456,7 +1463,7 @@ class CalendarChange:
         if seen is not None:
             self.ledger.set_meta(f"calendar_change_bound:{proposal_id}", json.dumps(
                 {"bound": seen.bound, "already": sum(1 for x in seen.lines if x.startswith("Already there")),
-                 "loose": list(seen.loose)}), db)
+                 "loose": list(seen.loose), "writes": seen.writes}), db)
 
     def decline_words(self, proposal_id: str, db) -> str | None:
         """His Leave it on an add whose slot already holds one like it: nothing is added, and the
@@ -2966,7 +2973,9 @@ class CalendarChange:
             # 0.25.0 round 1: one held before this install comes back the same way, re-planned by this build from
             # the event as it is now on its fresh card (recard reads it anew); nothing of its old plan is kept.
             row = self.ledger.db.execute("SELECT * FROM proposals WHERE id=?", (pid,)).fetchone()
-            if any(p in closed for p in held.get("providers") or []) or self._removal_held(row):
+            # Round 2: both calendars or neither. Every calendar the request touches, not only those closed when it
+            # was held, must be open (a newer install can close one again): never half of it on one calendar.
+            if any(p in closed for p in self._held_calendars(pid, held, row)) or self._removal_held(row):
                 continue
             due.append((key, pid, held, row))
         due.sort(key=lambda d: d[2].get("at") or "")
@@ -3011,6 +3020,9 @@ class CalendarChange:
                           "just now, for your tap. Nothing has changed yet.")
         n = 0
         for key, pid, held, p, changes in offer:
+            if p is not None and p["state"] == "proposed" and self._approved_before_stands(p, key):
+                n += 1
+                continue                             # round 2: his approval before the update stands: no new card
             with self.ledger.tx() as db:
                 db.execute("DELETE FROM meta WHERE key=?", (key,))
                 took = p is not None and p["state"] == "proposed" and self.recard is not None \
@@ -3032,6 +3044,43 @@ class CalendarChange:
                 log.warning("offering a held change again failed: %s", type(e).__name__)
         return n
 
+    def _held_calendars(self, pid: str, held: dict, p) -> list[str]:
+        """Round 2: every calendar a held request touches: those it was held for, and every one its change and the
+        events its card was bound to name."""
+        out = list(held.get("providers") or [])
+        try:
+            params = json.loads(p["params_json"]) if p is not None else {}
+        except (ValueError, KeyError, TypeError):
+            params = {}
+        for x in self.providers_of(params, (self.bound_of(pid) or {}).get("bound")) if params else []:
+            if x not in out:
+                out.append(x)
+        return out
+
+    def _approved_before_stands(self, p, key: str) -> bool:
+        """Round 2: a held card for a change he approved before the update (back_on_card_approved_before), now that
+        its calendars are open: when this build, reading it again, would write exactly what he approved over the
+        same versions (approval_holds, against the proposal he approved), the held card is approved in his name
+        with no new card, written this tick, and its receipt says it was approved before the update. Whether so."""
+        try:
+            before = json.loads(self.ledger.get_meta(f"{APPROVED_BEFORE}{p['job_id']}") or "{}")
+        except ValueError:
+            return False
+        approved = before.get("pid") if isinstance(before, dict) else ""
+        if not approved or not self.approval_holds(p, approved):
+            return False
+        with self.ledger.tx() as db:
+            took = db.execute("UPDATE proposals SET state='approved' WHERE id=? AND state='proposed'",
+                              (p["id"],)).rowcount == 1
+            if not took:
+                return False
+            db.execute("DELETE FROM meta WHERE key=?", (key,))
+            self.ledger.transition(p["job_id"], "approved", db=db)
+            self._keep_approval(p["id"], db)
+        log.info("calendar change job %s: approved before the update, unchanged since: written with no new card",
+                 render.short(p["job_id"]))
+        return True
+
     # -- approved before the update, never written from an old plan (round 1) ---------------------------
     def approved_before_install(self, p) -> bool:
         """Round 1: whether his approval of this change came before the install this ledger is on now (and this
@@ -3047,6 +3096,41 @@ class CalendarChange:
             return when is not None and when < datetime.fromisoformat(installed["at"])
         except (ValueError, TypeError):
             return False
+
+    def approval_holds(self, p, approved_pid: str) -> bool:
+        """Round 2: whether his approval of `approved_pid`, given before the update, still covers what this build would
+        write for `p` now (the same proposal, or its held card): every calendar it touches is open; a plan made by
+        this build from a fresh read names the same events at the same versions his card was bound to, with nothing
+        else drifted (_drifted); and its writes send exactly the fields and values the card's did (_writes_digest,
+        kept with the card). Anything unknown (a card kept without that digest, a read that fails) is no."""
+        kept = self.bound_of(approved_pid) or {}
+        want = kept.get("writes")
+        if not want:
+            return False
+        try:
+            params = json.loads(p["params_json"])
+        except (ValueError, KeyError, TypeError):
+            return False
+        closed = closed_providers(self.ledger)
+        if any(x in closed for x in self.providers_of(params, kept.get("bound"))) or self._removal_held(p):
+            return False
+        try:
+            parts, _ = self._plan_all(params, p["id"])
+        except (Refuse, ValueError, KeyError, TypeError, ical.Unreadable, ics_edit.Cant):
+            return False
+        finally:
+            self._skipping = set()
+        if self._drifted(approved_pid, parts):
+            return False
+        ident = lambda b: (b.get("calendar"), b.get("id"), b.get("instance"))   # noqa: E731
+        was = {ident(b): b.get("etag") for b in kept.get("bound") or []}
+        now = {ident(b): b.get("etag") for part in parts for b in part.bound}
+        return was == now and _writes_digest(parts) == want
+
+    def _keep_approval(self, pid: str, db) -> None:
+        """Round 2: his approval from before the update stands for this proposal (approval_holds): its receipt says so."""
+        self.ledger.set_meta(f"{APPROVED_KEPT}{pid}", iso(self.ledger.now()), db)
+        self.ledger.event("calendar_change_approved_before_kept", {"proposal": pid}, db=db)
 
     def back_on_card_approved_before(self, p) -> bool:
         """Round 1: a change he approved before the update and that wasn't written: nothing of it is written;
@@ -3081,7 +3165,9 @@ class CalendarChange:
             return True
         if new:
             with self.ledger.tx() as db:
-                self.ledger.set_meta(f"{APPROVED_BEFORE}{new}", iso(self.ledger.now()), db)
+                # Round 2: with the proposal he approved, so a held card can still be judged against it (release_held).
+                self.ledger.set_meta(f"{APPROVED_BEFORE}{new}", json.dumps({"at": iso(self.ledger.now()),
+                                                                            "pid": p["id"]}), db)
         return True
 
     # -- held requests are told at hold time (tenth round) ---------------------------------------
@@ -3741,8 +3827,11 @@ class CalendarChange:
     def reconcile_after_restart(self) -> None:
         self._fail_orphans()
         for p in self._approved():
-            if p["state"] == "approved" and self.approved_before_install(p) and self.back_on_card_approved_before(p):
-                continue                             # 0.25.0 round 1: approved before the update: one fresh card
+            if p["state"] == "approved" and self.approved_before_install(p):
+                # 0.25.0 round 1: approved before the update: one fresh card. Round 2: left for this tick's run when
+                # this build would write exactly what he approved (_execute, approval_holds).
+                if self.approval_holds(p, p["id"]) or self.back_on_card_approved_before(p):
+                    continue
             # Never a resend ask: an interrupted job is run again by itself (runner.RETRYABLE).
             self._refused(p, "interrupted", "The harness restarted before it did that, so nothing "
                                             "changed.")
@@ -4119,8 +4208,15 @@ class CalendarChange:
         if checked != params or canonical_hash(params) != p["params_hash"]:
             self._refused(p, "changed", "That changed after you saw it, so nothing changed.")
             return
-        if p["state"] == "approved" and self.approved_before_install(p) and self.back_on_card_approved_before(p):
-            return                                   # 0.25.0 round 1: never written from before the update
+        if p["state"] == "approved" and self.approved_before_install(p) \
+                and self.ledger.get_meta(f"{APPROVED_KEPT}{p['id']}") is None:
+            # 0.25.0 round 1: never written from a plan made before the update. Round 2: re-planned by this build;
+            # unchanged and writing exactly what he approved, it's written with no new card (approval_holds).
+            if self.approval_holds(p, p["id"]):
+                with self.ledger.tx() as db:
+                    self._keep_approval(p["id"], db)
+            elif self.back_on_card_approved_before(p):
+                return
         # Seventh and eighth rounds: after an install, a calendar's cards are held until the smoke run has
         # read back a fenced edit and a series-day edit there (closed_providers). A card from before that
         # (offered before the install) isn't applied: it's held the same way, with no Approve, and comes
@@ -5339,6 +5435,10 @@ class CalendarChange:
                 cals = self.providers_of(json.loads(p["params_json"]))
             except (ValueError, KeyError, TypeError):
                 cals = []
+            if self.ledger.get_meta(f"{APPROVED_KEPT}{p['id']}") is not None:
+                # Round 2: written on his approval from before the update, read again after it and unchanged.
+                lines.append("You approved this before Harness was updated. It was read again after the update, "
+                             "unchanged since your approval, and written just as you approved it.")
             line = self._unprotected_receipt(p["id"], cals)
             if line:
                 lines.append(line)
@@ -8964,6 +9064,27 @@ def _found_json(f: Found) -> dict:
             "last": f.last.isoformat(), "repeats": f.repeats, "start": _text(f.start),
             "end": _text(f.end) if f.end is not None else "", "calendar": f.calendar,
             "copy_of": f.copy_of, "block": f.block, "raw": raw}
+
+
+def _writes_digest(parts: list) -> str:
+    """0.25.0 round 2: what a plan's writes would send, every field and value of each step (spec), with each event it
+    writes over named by its id and version only, and an add's fixed id left out (a card's preview reads under its
+    own key). Equal digests: the same writes over the same versions of the same events."""
+    def plain(x):
+        if isinstance(x, dict):
+            if x.get("calendar") in ("gmail", "family") and "raw" in x:
+                raw = x.get("raw") or {}
+                x = {**x, "raw": {k: raw.get(k) for k in ("id", "href", "etag")}}
+            return {k: plain(v) for k, v in x.items() if k != "key"}
+        if isinstance(x, (list, tuple)):
+            return [plain(v) for v in x]
+        return x
+    got = [[plain(step.spec) for step in part.steps] for part in parts]
+    try:
+        text = json.dumps(got, sort_keys=True, default=str)
+    except (TypeError, ValueError):
+        return ""
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def _found_back(d: dict) -> Found:

@@ -673,10 +673,16 @@ class Runner:
                 names = " and ".join(provider_name(x) for x in held)
                 body = lines or [render.change_line(c, self.config.timezone, self.ledger.now())
                                  for c in params["changes"]]
+                # 0.25.0 round 2: both calendars or neither. A request that also changes an open calendar waits whole.
+                also = [x for x in self.calendar_change.providers_of(params, seen.bound if seen is not None else None)
+                        if x not in held]
+                whole = (f" It changes {' and '.join(provider_name(x) for x in also)} too, and nothing of it is "
+                         f"written there either until {names} is open, so it's never done on one calendar alone."
+                         if also else "")
                 text = (f"<b>Waiting for the check after installing on {names}.</b> Harness was updated, and "
                         f"calendar changes on {names} wait until that check has finished there, so this has no "
-                        "Approve yet. Nothing has changed. Once it's done, this comes back on a fresh card, read "
-                        "again then, for your tap.\n" + "\n".join(top + [render.escape(x) for x in head] + body))
+                        f"Approve yet. Nothing has changed.{whole} Once it's done, this comes back on a fresh card, "
+                        "read again then, for your tap.\n" + "\n".join(top + [render.escape(x) for x in head] + body))
                 self.ledger.event("proposal", {"job": job["id"], "proposal": pid, "receipt": receipt,
                                                "held": held}, db=db)
                 self.ledger.enqueue(chat_id=job["chat_id"], kind="card", text=render.fit(text), job_id=job["id"],
@@ -801,7 +807,7 @@ class Runner:
         raw = self.ledger.get_meta(f"calendar_change_lines:{p['id']}")
         lines = json.loads(raw) if raw else None
         from .calendar_change import Preview
-        seen = Preview(lines or [], [], kept.get("bound", []), kept.get("loose", []))
+        seen = Preview(lines or [], [], kept.get("bound", []), kept.get("loose", []), writes=kept.get("writes") or "")
         self._offer(job, d, params, {"reason": "fast_path_recheck"},
                     [f"{why}, so this waits for your tap. Nothing has changed."], lines, seen=seen,
                     replaced=False)
