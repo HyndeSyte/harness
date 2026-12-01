@@ -414,7 +414,8 @@ alarm)
   grep -q "held (not a breach)" /fp/check.out || fail "the check didn't say he's held: $(tail -n 1 /fp/check.out)"
   [ "$(cut -d' ' -f1 $D/c1/check-held)" = 9.9.9 ] && grep -q "the link didn't answer" $D/c1/check-held \
     || fail "the hold isn't on record for this version: $(cat $D/c1/check-held 2>/dev/null)"
-  grep -q "^/api/webhook/$hook {\"state\":\"on\",\"group\":\"stop\",\"alarm\":\"held\",\"title\":\"Cain is paused\"" /fp/hook.log \
+  # The pattern goes to grep on its standard input (printf is the shell's own), as the watcher would see it as an argument.
+  printf '%s\n' "^/api/webhook/$hook {\"state\":\"on\",\"group\":\"stop\",\"alarm\":\"held\",\"title\":\"Cain is paused\"" | grep -qf - /fp/hook.log \
     || fail "Home Assistant didn't get the pause: $(head -c 300 /fp/hook.log)"
   grep -q "This isn't a breach" /fp/hook.log && grep -q "under If Cain stops" /fp/hook.log || fail "the pause didn't say what it is and the way back"
   grep -qx "discord 0" $D/c1/notice.d/stop || fail "his bot posted, with its token away"
