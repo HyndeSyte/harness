@@ -1,9 +1,9 @@
 {
  "recorded_from": {
-  "release": "Harness 0.24.4",
-  "tag": "harness-0.24.4",
-  "commit": "5b8f904a3fe382298d43bb962c733f3de311d0d0",
-  "archived_from": "5b8f904a3fe382298d43bb962c733f3de311d0d0"
+  "release": "Harness 0.24.5",
+  "tag": "harness-0.24.5",
+  "commit": "22b4f4454f22dbfbe282900078bc70cdf3d6eaa7",
+  "archived_from": "22b4f4454f22dbfbe282900078bc70cdf3d6eaa7"
  },
  "writes": [
   [
