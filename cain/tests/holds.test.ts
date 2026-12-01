@@ -297,6 +297,15 @@ describe("row edits", () => {
     expect(w.run(A, [{ op: "put", path: P, content: edit(w.files[P], "The laptop session holds all harness work", "PR A open"), base: w.sha() }]).state).toBe("ok");
   });
 
+  test("the open list may grow to 200 KB; past that a write is refused", () => {
+    const w = world();
+    const put = (kb: number) => w.run("cain", [{ op: "put", path: P, base: w.sha(),
+      content: edit(PENDING, "|---|---|\n", `|---|---|\n| P12 ${"x".repeat(kb * 1000)} | Nov 11 |\n`) }]);
+    expect(MAX_BYTES).toBe(200_000);
+    expect(put(100).state).toBe("ok");
+    expect(put(201)).toEqual({ state: "rejected", reason: `${P}: over 200 KB; split it into topics` });
+  });
+
   test("a put made from an older version lands when the rows it changed are untouched since", () => {
     const w = world();
     w.run(A, [take("P33", "chat: x")]);
@@ -409,10 +418,10 @@ describe("notes: his words always land", () => {
 
   test("past the size limit the oldest notes roll off, never the new one", () => {
     let text: string | null = null;
-    for (let i = 0; i < 40; i++) text = addNote(text, "P33", hrs(i).toISOString(), "cain", `${i} ${"x".repeat(1900)}`);
+    for (let i = 0; i < 120; i++) text = addNote(text, "P33", hrs(i).toISOString(), "cain", `${i} ${"x".repeat(1900)}`);
     expect(Buffer.byteLength(text!)).toBeLessThanOrEqual(MAX_BYTES);
     const rows = noteRows(text);
-    expect(rows.at(-1)!.text).toStartWith("39 ");
+    expect(rows.at(-1)!.text).toStartWith("119 ");
     expect(rows[0].text).not.toStartWith("0 ");
     expect(text!).toStartWith("# Notes on P33\n");
   });
