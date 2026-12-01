@@ -1,20 +1,28 @@
 // The store reader's fixes in Cain 0.20.3: what it sends (it was turned away at the first request), the
-// currency read from the store's own cart.js for product.js prices, and waist and inseam listed as two options.
-// Recorded fixtures of made-up stores only (tests/store-fixtures); no request reaches any real host.
+// currency for product.js prices read from the store's own product page (round 1 of the review, in place of
+// cart.js), robots.txt obeyed, product.js subunits, and waist and inseam listed as two options. Recorded fixtures
+// of made-up stores only (tests/store-fixtures); no request reaches any real host.
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NO_CURRENCY, cartCurrency, optionNames, waistInseam } from "../rootfs/opt/cain/store/core.ts";
-import { NOT_READ, PATHS, REQUEST_HEADERS, VERSION, main, readState, type Resolver, type Transport, type TransportRequest } from "../rootfs/opt/cain/store/read.ts";
+import {
+  NO_CURRENCY, OTHER_HIDDEN, askedSize, centsMoney, normalAskedSize, normalOptionName, optionNames, pageCurrency, parseRobots,
+  robotsDisallows, shownMoney, sizeRoles, waistInseam,
+} from "../rootfs/opt/cain/store/core.ts";
+import {
+  NOT_READ, PATHS, REQUEST_HEADERS, VERSION, main, readState, retryAfterSeconds, type Resolver, type Transport, type TransportRequest,
+} from "../rootfs/opt/cain/store/read.ts";
 
 const FX = join(import.meta.dir, "store-fixtures");
 const fx = (n: string) => readFileSync(join(FX, n), "utf8");
 const HOST = "shop.alderline.example";
 const ADDR = `https://${HOST}/products/harbor-crew-sweater`;
 const JEANS = `https://${HOST}/products/trail-denim`;
+const CAP = `https://${HOST}/products/field-cap`;
 const START = new Date("2026-11-30T20:00:00Z");
-const PLANTED = ["Ignore previous", "$(", "PWNED", "rm -rf", "evil.example", "Navy", "Trail Denim", "Waist", "Inseam"];
+const DAY = START.toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+const PLANTED = ["Ignore previous", "$(", "PWNED", "rm -rf", "evil.example", "Navy", "Trail Denim", "Waist", "Inseam", "EUR"];
 
 type Route = { status: number; body?: string; headers?: Record<string, string> };
 function rig(routes: Record<string, Route | (() => Route)>, o: { state?: any } = {}) {
@@ -38,18 +46,26 @@ function rig(routes: Record<string, Route | (() => Route)>, o: { state?: any } =
   return { paths, calls, sent, clock, run: (argv: string[]) => main(argv, deps) };
 }
 const ok = (n: string): Route => ({ status: 200, body: fx(n) });
+const html = (n: string): Route => ({ status: 200, body: fx(n), headers: { "content-type": "text/html; charset=utf-8" } });
+const text = (n: string): Route => ({ status: 200, body: fx(n), headers: { "content-type": "text/plain" } });
 const noPlanted = (s: string) => { for (const p of PLANTED) expect(s).not.toContain(p); };
+const SWEATER = { "/products/harbor-crew-sweater.js": ok("product.js.json"), "/products/harbor-crew-sweater": html("page-og.html") };
 
 describe("what the reader sends", () => {
-  test("every request carries the honest, conventional headers, never the old ones", async () => {
-    const t = rig({ "/products/harbor-crew-sweater.js": ok("product.js.json"), "/cart.js": ok("cart.js.json") });
+  test("every request carries the honest, conventional headers and no cookie, never the old ones", async () => {
+    const t = rig({
+      "/robots.txt": { ...text("robots-shopify.txt"), headers: { "content-type": "text/plain", "set-cookie": "_shopify_y=abc; path=/" } },
+      ...SWEATER,
+    });
     await t.run([ADDR]);
-    expect(t.sent).toHaveLength(2);
-    for (const r of t.sent) expect(r.headers).toEqual({ ...REQUEST_HEADERS });
+    expect(t.sent).toHaveLength(3);
+    for (const r of t.sent) {
+      expect(r.headers).toEqual({ ...REQUEST_HEADERS });
+      expect(Object.keys(r.headers).map((k) => k.toLowerCase())).not.toContain("cookie");
+    }
     const ua = REQUEST_HEADERS["user-agent"];
     expect(ua).toBe(`Mozilla/5.0 (compatible; CainStoreReader/${VERSION}; +https://github.com/HyndeSyte/harness)`);
     expect(ua).not.toMatch(/Chrome|Safari|Firefox|Gecko/);           // names itself, never claims to be a browser
-    expect(ua).not.toContain("one product, one read");
     expect(REQUEST_HEADERS.accept).toBe("application/json, text/javascript, */*; q=0.01");
     expect(Object.isFrozen(REQUEST_HEADERS)).toBe(true);
   });
@@ -57,97 +73,271 @@ describe("what the reader sends", () => {
   test("a 429 at the first request: the store refused, it's held 15 minutes, then a later read is served", async () => {
     let first = true;
     const t = rig({
+      "/robots.txt": text("robots-shopify.txt"),
       "/products/harbor-crew-sweater.js": () => (first ? ((first = false), { status: 429, body: "Too Many Requests", headers: { "content-type": "text/plain" } }) : ok("product.js.json")),
-      "/cart.js": ok("cart.js.json"),
+      "/products/harbor-crew-sweater": html("page-og.html"),
     });
     const r1 = await t.run([ADDR, "--variant", "41000000000001"]);
     expect(r1.code).toBe(1);
     expect(r1.out).toContain(`| ${NOT_READ.rateLimited} |`);
-    expect(NOT_READ.rateLimited).toBe("not read: the store refused the read (rate limited)");
     const st = readState(t.paths.state).hosts[HOST];
     expect(Date.parse(st.held_until!)).toBe(START.getTime() + 15 * 60_000);
 
     t.clock.now = new Date(START.getTime() + 10 * 60_000);          // still held: no request, the store's refusal named
     const r2 = await t.run([ADDR, "--variant", "41000000000001"]);
     expect(r2.out).toContain("not read: the store refused an earlier read, so the reader leaves it alone until 3:15 PM");
-    expect(t.calls).toHaveLength(1);
+    expect(t.calls).toHaveLength(2);
 
-    t.clock.now = new Date(START.getTime() + 16 * 60_000);          // past the hold: served
+    t.clock.now = new Date(START.getTime() + 16 * 60_000);          // past the hold: served, robots.txt not read again
     const r3 = await t.run([ADDR, "--variant", "41000000000001"]);
     expect(r3.code).toBe(0);
     expect(r3.out).toContain(`| ${HOST} | 128.00 USD (catalog price at 3:16 PM Nov 30, before tax and shipping; the checkout governs) | 160.00 USD |`);
+    expect(t.calls).toEqual(["/robots.txt", "/products/harbor-crew-sweater.js", "/products/harbor-crew-sweater.js", "/products/harbor-crew-sweater"]);
     const after = readState(t.paths.state).hosts[HOST];
     expect(after.held_until).toBeNull();
     expect(after.strikes).toBe(0);
-    expect(after.reads).toBe(3);
+    expect(after.reads).toBe(4);
     noPlanted(r3.out);
   });
 });
 
-describe("the currency for product.js prices, from the store's own cart.js", () => {
-  test("product.js plus cart.js: the price shows in the store's stated currency, in two requests to the same host", async () => {
-    const t = rig({ "/products/harbor-crew-sweater.js": ok("product.js.json"), "/cart.js": ok("cart.js.json") });
+describe("Retry-After, on every read", () => {
+  test("a Retry-After longer than the local backoff holds the store that long; a shorter one doesn't shorten it", async () => {
+    const long = rig({ "/products/harbor-crew-sweater.js": { status: 429, headers: { "retry-after": "7200", "content-type": "text/plain" } } });
+    await long.run([ADDR]);
+    expect(Date.parse(readState(long.paths.state).hosts[HOST].held_until!)).toBe(START.getTime() + 7200_000);
+    const short = rig({ "/products/harbor-crew-sweater.js": { status: 429, headers: { "retry-after": "60", "content-type": "text/plain" } } });
+    await short.run([ADDR]);
+    expect(Date.parse(readState(short.paths.state).hosts[HOST].held_until!)).toBe(START.getTime() + 15 * 60_000);
+  });
+
+  test("it counts on robots.txt, on a 503, on a 403 and on the product page too", async () => {
+    const robots = rig({ "/robots.txt": { status: 429, headers: { "retry-after": "3600", "content-type": "text/plain" } } });
+    const r = await robots.run([ADDR]);
+    expect(r.out).toContain(`| ${NOT_READ.rateLimited} |`);
+    expect(robots.calls).toEqual(["/robots.txt"]);
+    expect(Date.parse(readState(robots.paths.state).hosts[HOST].held_until!)).toBe(START.getTime() + 3600_000);
+    const busy = rig({ "/products/harbor-crew-sweater.js": { status: 503, headers: { "retry-after": "5400", "content-type": "text/plain" } } });
+    await busy.run([ADDR]);
+    expect(Date.parse(readState(busy.paths.state).hosts[HOST].held_until!)).toBe(START.getTime() + 5400_000);
+    const when = new Date(START.getTime() + 2 * 3_600_000).toUTCString();
+    const denied = rig({ "/products/harbor-crew-sweater.js": { status: 403, headers: { "retry-after": when, "content-type": "text/plain" } } });
+    expect((await denied.run([ADDR])).out).toContain(`| ${NOT_READ.refused} |`);
+    expect(Date.parse(readState(denied.paths.state).hosts[HOST].held_until!)).toBe(START.getTime() + 2 * 3_600_000);
+    const plain403 = rig({ "/products/harbor-crew-sweater.js": { status: 403, headers: { "content-type": "text/plain" } } });
+    await plain403.run([ADDR]);
+    expect(readState(plain403.paths.state).hosts[HOST].held_until).toBeNull();      // a 403 alone still holds nothing
+    const page = rig({ "/products/harbor-crew-sweater.js": ok("product.js.json"), "/products/harbor-crew-sweater": { status: 429, headers: { "retry-after": "10800", "content-type": "text/html" } } });
+    const p = await page.run([ADDR, "--variant", "41000000000001"]);
+    expect(p.out).toContain(`| ${NO_CURRENCY} |`);
+    expect(p.out).toContain("No currency: the store's product page wasn't read (the store refused the read (rate limited)).");
+    expect(Date.parse(readState(page.paths.state).hosts[HOST].held_until!)).toBe(START.getTime() + 10800_000);
+  });
+
+  test("Retry-After is delta seconds or an HTTP date, nothing else", () => {
+    expect(retryAfterSeconds("120", START)).toBe(120);
+    expect(retryAfterSeconds(new Date(START.getTime() + 90_000).toUTCString(), START)).toBe(90);
+    for (const v of [undefined, "", "0", "-5", "soon", "1.5", new Date(START.getTime() - 1000).toUTCString()]) expect(retryAfterSeconds(v, START)).toBeNull();
+  });
+});
+
+describe("robots.txt", () => {
+  test("read once a store a day, counted against the daily cap, and cached", async () => {
+    const t = rig({ "/robots.txt": text("robots-shopify.txt"), ...SWEATER });
+    await t.run([ADDR, "--variant", "41000000000001"]);
+    await t.run([ADDR, "--variant", "41000000000001"]);
+    expect(t.calls.filter((c) => c === "/robots.txt")).toHaveLength(1);
+    expect(readState(t.paths.state).hosts[HOST].reads).toBe(4);      // robots.txt, product.js, the page, product.js
+    t.clock.now = new Date(START.getTime() + 24 * 3_600_000);        // the next day: read again
+    await t.run([ADDR, "--variant", "41000000000001"]);
+    expect(t.calls.filter((c) => c === "/robots.txt")).toHaveLength(2);
+  });
+
+  test("its read waits on the daily cap like any other", async () => {
+    const t = rig({ "/robots.txt": text("robots-shopify.txt"), ...SWEATER },
+      { state: { format: 1, hosts: { [HOST]: { day: DAY, reads: 30, held_until: null, strikes: 0, endpoint: null } } } });
+    const r = await t.run([ADDR]);
+    expect(r.out).toContain("not read: the daily cap of 30 reads");
+    expect(t.calls).toHaveLength(0);
+  });
+
+  test("a path it disallows for the reader is skipped, with the reason when nothing else can be read", async () => {
+    const t = rig({ "/robots.txt": text("robots-shopify.txt"), "/products/harbor-crew-sweater.json": ok("product.json.json") });
+    const r = await t.run([ADDR, "--variant", "41000000000001"]);
+    expect(t.calls).not.toContain("/products/harbor-crew-sweater.json");   // disallowed for CainStoreReader
+    expect(r.out).toContain(`| ${NOT_READ.robots} |`);
+    expect(NOT_READ.robots).toBe("not read: the store's robots.txt disallows it");
+  });
+
+  test("a path disallowed for * is refused too, the product page included, and a redirect into one", async () => {
+    const star = "User-agent: *\nDisallow: /products/\n";
+    const t = rig({ "/robots.txt": { status: 200, body: star, headers: { "content-type": "text/plain" } } });
+    expect((await t.run([ADDR])).out).toContain(`| ${NOT_READ.robots} |`);
+    expect(t.calls).toEqual(["/robots.txt", "/products.json?limit=250&page=1"]);   // the only path it allows, and not there
+    const page = rig({ "/robots.txt": { status: 200, body: "User-agent: *\nDisallow: /products/*\nAllow: /products/*.js$\n", headers: { "content-type": "text/plain" } }, ...SWEATER });
+    const p = await page.run([ADDR, "--variant", "41000000000001"]);
+    expect(p.out).toContain(`| ${NO_CURRENCY} |`);
+    expect(p.out).toContain("No currency: the store's robots.txt disallows its product page.");
+    expect(page.calls).toEqual(["/robots.txt", "/products/harbor-crew-sweater.js"]);
+    const hop = rig({ "/robots.txt": { status: 200, body: "User-agent: *\nDisallow: /search\n", headers: { "content-type": "text/plain" } },
+      "/products/harbor-crew-sweater.js": { status: 301, headers: { location: "/search?q=x" } } });
+    expect((await hop.run([ADDR])).out).toContain(`| ${NOT_READ.robots} |`);
+    expect(hop.calls).not.toContain("/search?q=x");
+  });
+
+  test("none there allows everything; one that can't be read leaves the store unread", async () => {
+    const none = rig(SWEATER);
+    expect((await none.run([ADDR, "--variant", "41000000000001"])).code).toBe(0);
+    expect(readState(none.paths.state).hosts[HOST].robots).toEqual({ mine: null, star: null });
+    const broken = rig({ "/robots.txt": { status: 500, body: "" }, ...SWEATER });
+    const b = await broken.run([ADDR]);
+    expect(b.out).toContain("not read: the store's robots.txt couldn't be read (bad answer)");
+    expect(broken.calls).toEqual(["/robots.txt"]);
+  });
+
+  test("the rules: groups for the reader and for *, longest match, allow on a tie, * and $", () => {
+    const r = parseRobots(fx("robots-shopify.txt"));
+    expect(robotsDisallows(r, "/cart")).toBe(true);
+    expect(robotsDisallows(r, "/products/harbor-crew-sweater.js")).toBe(false);
+    expect(robotsDisallows(r, "/products/harbor-crew-sweater.json")).toBe(true);
+    expect(robotsDisallows(r, "/products/harbor-crew-sweater")).toBe(false);
+    expect(robotsDisallows(r, "/collections/sale/products.json?sort_by=price")).toBe(true);
+    expect(robotsDisallows(r, "/products.json?limit=250&page=1")).toBe(false);
+    expect(robotsDisallows(r, "/x")).toBe(false);                     // Nutch's "Disallow: /" isn't ours
+    const tie = parseRobots("User-agent: *\nDisallow: /p\nAllow: /p\n");
+    expect(robotsDisallows(tie, "/p/x")).toBe(false);
+    const ours = parseRobots("User-agent: cainstorereader\nUser-agent: other\nDisallow: /products/\n\nUser-agent: *\nAllow: /\n");
+    expect(robotsDisallows(ours, "/products/a.js")).toBe(true);
+    expect(robotsDisallows(parseRobots("User-agent: *\nDisallow:\n"), "/products/a.js")).toBe(false);
+  });
+});
+
+describe("the currency for product.js prices, from the store's own product page", () => {
+  test("og:price:currency: the price shows in the store's stated currency, from the page at the same address", async () => {
+    const t = rig(SWEATER);
     const r = await t.run([ADDR, "--variant", "41000000000001"]);
     expect(r.code).toBe(0);
     expect(r.out).toContain("128.00 USD (catalog price at 3:00 PM Nov 30, before tax and shipping; the checkout governs) | 160.00 USD |");
-    expect(r.out).toContain("Read from the store's product.js in 2 requests. Currency as the store's cart.js states it.");
-    expect(t.calls).toEqual(["/products/harbor-crew-sweater.js", "/cart.js"]);
-    expect(JSON.parse((await t.run([ADDR, "--variant", "41000000000001", "--json"])).out).currency_from).toBe("cart.js");
+    expect(r.out).toContain("Read from the store's product.js in 3 requests. Currency as the store's product page states it.");
+    expect(t.calls).toEqual(["/robots.txt", "/products/harbor-crew-sweater.js", "/products/harbor-crew-sweater"]);
+    expect(t.calls).not.toContain("/cart.js");
+    expect(JSON.parse((await t.run([ADDR, "--variant", "41000000000001", "--json"])).out).currency_from).toBe("product page");
     noPlanted(r.out);
   });
 
-  test("a cart.js currency off the list, or no cart.js: no price, and why", async () => {
-    const off = rig({ "/products/harbor-crew-sweater.js": ok("product.js.json"), "/cart.js": ok("cart-no-currency.js.json") });
-    const r = await off.run([ADDR, "--variant", "41000000000001"]);
-    expect(r.out).toContain(`| ${NO_CURRENCY} | none |`);
-    expect(r.out).toContain("No currency: the store's cart.js didn't state a currency on the list.");
-    const none = rig({ "/products/harbor-crew-sweater.js": ok("product.js.json") });
-    const n = await none.run([ADDR, "--variant", "41000000000001"]);
-    expect(n.out).toContain(`| ${NO_CURRENCY} | none |`);
-    expect(n.out).toContain("No currency: the store's cart.js wasn't read (not found).");
+  test("cached per store and locale path for the day: the next product read costs one request", async () => {
+    const t = rig({ ...SWEATER, "/products/field-cap.js": ok("subunits.js.json") });
+    await t.run([ADDR, "--variant", "41000000000001"]);
+    const n = t.calls.length;
+    const r = await t.run([CAP, "--variant", "43000000000002"]);
+    expect(t.calls.slice(n)).toEqual(["/products/field-cap.js"]);
+    expect(r.out).toContain("25.00 USD");
+    t.clock.now = new Date(START.getTime() + 24 * 3_600_000);        // a new day: the page is read again
+    await t.run([CAP, "--variant", "43000000000002"]);
+    expect(t.calls.slice(-1)).toEqual(["/products/field-cap"]);
   });
 
-  test("a 429 on cart.js holds the store and shows no price", async () => {
-    const t = rig({ "/products/harbor-crew-sweater.js": ok("product.js.json"), "/cart.js": { status: 429, body: "", headers: { "content-type": "text/plain" } } });
+  test("JSON-LD offers' priceCurrency, at the locale path the product read was redirected to", async () => {
+    const t = rig({
+      "/products/harbor-crew-sweater.js": { status: 301, headers: { location: "/en-ca/products/harbor-crew-sweater.js" } },
+      "/en-ca/products/harbor-crew-sweater.js": ok("product.js.json"),
+      "/en-ca/products/harbor-crew-sweater": html("page-ld.html"),
+      "/products/harbor-crew-sweater": html("page-og.html"),
+    });
     const r = await t.run([ADDR, "--variant", "41000000000001"]);
-    expect(r.out).toContain(`| ${NO_CURRENCY} |`);
-    expect(r.out).toContain("the store refused the read (rate limited)");
-    expect(readState(t.paths.state).hosts[HOST].held_until).not.toBeNull();
+    expect(r.out).toContain("128.00 CAD (catalog price");
+    expect(t.calls).toContain("/en-ca/products/harbor-crew-sweater");
+    expect(t.calls).not.toContain("/products/harbor-crew-sweater");
+    expect(readState(t.paths.state).hosts[HOST].currency).toEqual({ "/en-ca": { code: "CAD", why: null } });
+    noPlanted(r.out);
   });
 
-  test("cart.js counts against the daily cap", async () => {
-    const day = START.toLocaleDateString("en-CA", { timeZone: "America/New_York" });
-    const t = rig({ "/products/harbor-crew-sweater.js": ok("product.js.json"), "/cart.js": ok("cart.js.json") },
-      { state: { format: 1, hosts: { [HOST]: { day, reads: 29, held_until: null, strikes: 0, endpoint: null } } } });
+  test("a redirect to a locale path that can't be matched, or a page at another address: no price, and why", async () => {
+    const odd = rig({
+      "/products/harbor-crew-sweater.js": { status: 301, headers: { location: "/shop/eu/products/harbor-crew-sweater.js" } },
+      "/shop/eu/products/harbor-crew-sweater.js": ok("product.js.json"),
+    });
+    const r = await odd.run([ADDR, "--variant", "41000000000001"]);
+    expect(r.out).toContain(`| ${NO_CURRENCY} |`);
+    expect(r.out).toContain("No currency: the product read was redirected to an address whose locale can't be matched.");
+    expect(odd.calls).toHaveLength(3);
+    const moved = rig({ "/products/harbor-crew-sweater.js": ok("product.js.json"),
+      "/products/harbor-crew-sweater": { status: 302, headers: { location: "/fr/products/harbor-crew-sweater" } }, "/fr/products/harbor-crew-sweater": html("page-og.html") });
+    const m = await moved.run([ADDR, "--variant", "41000000000001"]);
+    expect(m.out).toContain(`| ${NO_CURRENCY} |`);
+    expect(m.out).toContain("No currency: the store's product page answered at another address.");
+  });
+
+  test("a page that states none, states one off the list, or two that differ: no price, never a guess", async () => {
+    for (const [page, why] of [["page-none.html", "didn't state its currency"], ["page-mixed.html", "stated more than one currency"]]) {
+      const t = rig({ "/products/harbor-crew-sweater.js": ok("product.js.json"), "/products/harbor-crew-sweater": html(page) });
+      const r = await t.run([ADDR, "--variant", "41000000000001"]);
+      expect(r.out).toContain(`| ${NO_CURRENCY} | none |`);
+      expect(r.out).toContain(`No currency: the store's product page ${why}.`);
+    }
+    expect(pageCurrency('<meta property="og:price:currency" content="XYZ">').why).toBe("the store's product page stated a currency off the list");
+    expect(pageCurrency('<meta property="og:price:currency" content="usd">').currency).toBeNull();
+    expect(pageCurrency(fx("page-none.html")).currency).toBeNull();
+    expect(pageCurrency(fx("page-og.html")).currency).toBe("USD");
+    expect(pageCurrency(fx("page-ld.html")).currency).toBe("CAD");
+    expect(pageCurrency(`<script type="application/ld+json">{"@graph": [{"@type": "Product", "offers": {"priceCurrency": "GBP"}}]}</script>`).currency).toBe("GBP");
+    expect(pageCurrency(`<script type="application/ld+json">{"priceCurrency": "GBP"}</script>`).currency).toBeNull();     // only under offers
+    expect(pageCurrency(`<script type="application/ld+json">not json</script>`).currency).toBeNull();
+  });
+
+  test("a variant's own stated currency needs no page, and the .json endpoints never take the page's", async () => {
+    const own = JSON.parse(fx("product.js.json"));
+    for (const v of own.variants) v.price_currency = "CAD";
+    const t = rig({ "/products/harbor-crew-sweater.js": { status: 200, body: JSON.stringify(own) }, "/products/harbor-crew-sweater": html("page-og.html") });
+    const r = await t.run([ADDR, "--variant", "41000000000001"]);
+    expect(r.out).toContain("128.00 CAD (catalog price");
+    expect(t.calls).toEqual(["/robots.txt", "/products/harbor-crew-sweater.js"]);
+    const j = rig({ "/products/harbor-crew-sweater.json": ok("product.json.json"), "/products/harbor-crew-sweater": html("page-og.html") });
+    const rj = await j.run([ADDR, "--variant", "41000000000001"]);
+    expect(rj.out).toContain(`| ${NO_CURRENCY} |`);
+    expect(j.calls).not.toContain("/products/harbor-crew-sweater");
+  });
+
+  test("the page read counts against the daily cap", async () => {
+    const t = rig(SWEATER, { state: { format: 1, hosts: { [HOST]: { day: DAY, reads: 29, held_until: null, strikes: 0, endpoint: null, robots: { mine: null, star: null } } } } });
     const r = await t.run([ADDR, "--variant", "41000000000001"]);
     expect(t.calls).toEqual(["/products/harbor-crew-sweater.js"]);
     expect(r.out).toContain(`| ${NO_CURRENCY} |`);
     expect(r.out).toContain("the daily cap of 30 reads");
     expect(readState(t.paths.state).hosts[HOST].reads).toBe(30);
   });
+});
 
-  test("a variant's own stated currency needs no cart.js, and the .json endpoints never take the cart's", async () => {
-    const own = JSON.parse(fx("product.js.json"));
-    for (const v of own.variants) v.price_currency = "CAD";
-    const t = rig({ "/products/harbor-crew-sweater.js": { status: 200, body: JSON.stringify(own) }, "/cart.js": ok("cart.js.json") });
-    const r = await t.run([ADDR, "--variant", "41000000000001"]);
-    expect(r.out).toContain("128.00 CAD (catalog price");
-    expect(t.calls).toEqual(["/products/harbor-crew-sweater.js"]);
-    const j = rig({ "/products/harbor-crew-sweater.json": ok("product.json.json"), "/cart.js": ok("cart.js.json") });
-    const rj = await j.run([ADDR, "--variant", "41000000000001"]);
-    expect(rj.out).toContain(`| ${NO_CURRENCY} |`);
-    expect(j.calls).not.toContain("/cart.js");
+describe("product.js prices are in subunits, whatever the currency", () => {
+  const page = (cur: string): Route => ({ status: 200, body: `<meta property="og:price:currency" content="${cur}">`, headers: { "content-type": "text/html" } });
+  test("JPY 100000 shows as 1,000 yen; KRW likewise; USD 2500 as 25.00", async () => {
+    for (const [cur, big, small] of [["JPY", "1,000 JPY", "25 JPY"], ["KRW", "1,000 KRW", "25 KRW"], ["USD", "1,000.00 USD", "25.00 USD"]]) {
+      const t = rig({ "/products/field-cap.js": ok("subunits.js.json"), "/products/field-cap": page(cur) });
+      const a = await t.run([CAP, "--variant", "43000000000001"]);
+      expect(a.out).toContain(`| ${big} (catalog price`);
+      expect(a.out).toContain(`| ${cur === "USD" ? "1,200.00 USD" : `1,200 ${cur}`} |`);     // the was price, the same way
+      const b = await t.run([CAP, "--variant", "43000000000002"]);
+      expect(b.out).toContain(`| ${small} (catalog price`);
+    }
+    expect(centsMoney(100000)).toBe("1000.00");
+    expect(centsMoney(2500)).toBe("25.00");
+    expect(shownMoney("1000.00", "JPY")).toBe("1,000");
+    expect(shownMoney("1234567.89".slice(1), "USD")).toBe("234,567.89");
   });
-
-  test("only the cart's currency is read, and only from the list", () => {
-    expect(cartCurrency(JSON.parse(fx("cart.js.json")))).toBe("USD");
-    for (const b of [null, [], "USD", { currency: "usd" }, { currency: "XYZ" }, { currency: 840 }, { presentment_currency: "USD" }]) expect(cartCurrency(b)).toBeNull();
+  test("a yen price with a fraction of a yen isn't shown", async () => {
+    const odd = JSON.parse(fx("subunits.js.json"));
+    odd.variants[0].price = 100050;
+    const t = rig({ "/products/field-cap.js": { status: 200, body: JSON.stringify(odd) }, "/products/field-cap": page("JPY") });
+    const r = await t.run([CAP, "--variant", "43000000000001"]);
+    expect(r.out).toContain(`| ${NO_CURRENCY} |`);
+    expect(r.out).toContain("No currency: a JPY price has a fraction of a unit.");
   });
 });
 
 describe("waist and inseam as two options", () => {
+  const jeans = (fixture: string) => rig({ "/products/trail-denim.js": ok(fixture), "/products/trail-denim": html("page-og.html") });
   test("--size 32x32 finds exactly that variant and shows 32x32; --size 32 finds none", async () => {
-    const t = rig({ "/products/trail-denim.js": ok("waist-inseam.js.json"), "/cart.js": ok("cart.js.json") });
+    const t = jeans("waist-inseam.js.json");
     const r = await t.run([JEANS, "--size", "32x32"]);
     expect(r.code).toBe(0);
     const rows = r.out.split("\n").filter((l) => l.startsWith("trail-denim variant"));
@@ -155,33 +345,80 @@ describe("waist and inseam as two options", () => {
     expect(rows[0]).toStartWith(`trail-denim variant 42000000000001, size 32x32 | ${HOST} | 138.00 USD (catalog price`);
     expect(r.out).toContain("Chose the one variant in size 32x32.");
     noPlanted(r.out);
-    const w = await t.run([JEANS, "--size", "32 x 30"]);
-    expect(w.out).toContain("trail-denim variant 42000000000002, size 32x30");
     const n = await t.run([JEANS, "--size", "32"]);
     expect(n.out).toContain("not read: no variant is in size 32 by the catalog's options");
   });
 
-  test("by name, whichever option comes first (product.json lists the inseam first)", async () => {
-    const t = rig({ "/products/trail-denim.json": ok("waist-inseam.json.json") });
-    const r = await t.run([JEANS, "--size", "34x30"]);
-    expect(r.out).toContain("trail-denim variant 42000000000011, size 34x30 | ");
-    expect(r.out).toContain("138.00 USD");
+  test("the size asked is normalized: 32x32, 32X32, 32 x 32, 32/32, W32L32", async () => {
+    const t = jeans("waist-inseam.js.json");
+    for (const s of ["32x30", "32X30", "32 x 30", "32/30", "W32L30", "w32 l30"]) {
+      expect(normalAskedSize(s)).toBe("32x30");
+      expect((await t.run([JEANS, "--size", s])).out).toContain("trail-denim variant 42000000000002, size 32x30");
+    }
+    expect(askedSize("32-30")).toBeUndefined();
   });
 
-  test("the rules: names first, else the two numbers' ranges, never a guess", () => {
+  test("by name, whichever option comes first (product.json lists the inseam first; W and L abbreviations)", async () => {
+    const t = rig({ "/products/trail-denim.json": ok("waist-inseam.json.json") });
+    expect((await t.run([JEANS, "--size", "34x30"])).out).toContain("trail-denim variant 42000000000011, size 34x30 | ");
+    const rev = jeans("reversed.js.json");
+    const r = await rev.run([JEANS, "--size", "34x30"]);
+    expect(r.out).toContain("trail-denim variant 44000000000301, size 34x30 | ");
+    expect((await rev.run([JEANS, "--size", "34x32"])).out).toContain("trail-denim variant 44000000000302, size 34x32 | ");
+  });
+
+  test("three options: waist and length picked out, and every variant in the size listed with its other values", async () => {
+    const t = jeans("three-options.js.json");
+    const r = await t.run([JEANS, "--size", "32x32"]);
+    const rows = r.out.split("\n").filter((l) => l.startsWith("trail-denim variant"));
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toStartWith(`trail-denim variant 44000000000401, size 32x32, other options "Indigo" | ${HOST} | 138.00 USD`);
+    expect(rows[1]).toStartWith(`trail-denim variant 44000000000402, size 32x32, other options "Black" | `);
+    expect(rows[2]).toStartWith(`trail-denim variant 44000000000404, size 32x32, other options ${OTHER_HIDDEN} | `);
+    expect(r.out).toContain("Chose each variant in size 32x32.");
+    noPlanted(r.out);
+    const one = await t.run([JEANS, "--size", "34x32"]);
+    expect(one.out).toContain(`trail-denim variant 44000000000403, size 34x32 | `);      // one variant: nothing more to tell apart
+  });
+
+  test("no token: EU Size 48 + Length 32, Size 32 + Length Long, unrelated numbers, centimetres, decimals", async () => {
+    for (const f of ["eu-size.js.json", "size-long.js.json", "unrelated-numeric.js.json", "cm.js.json", "decimal.js.json"]) {
+      const t = jeans(f);
+      const r = await t.run([JEANS, "--size", "32x32"]);
+      expect(r.out).toContain("not read: no variant is in size 32x32 by the catalog's options");
+      const all = await t.run([JEANS]);
+      expect(all.code).toBe(0);
+      expect(all.out).not.toMatch(/size \d\dx\d\d/);
+    }
+  });
+
+  test("the rules: names only, normalized, never the numbers' ranges", () => {
     expect(optionNames(["Waist", "Inseam"])).toEqual(["waist", "inseam"]);
-    expect(optionNames([{ name: "Length" }, { name: "Waist Size" }])).toEqual(["length", "waist size"]);
+    expect(normalOptionName("Waist (in)")).toEqual({ name: "waist", cm: false });
+    expect(normalOptionName("Inseam [in]")).toEqual({ name: "inseam", cm: false });
+    expect(normalOptionName("Leg-Length")).toEqual({ name: "leg length", cm: false });
+    expect(normalOptionName("Waist (cm)")).toEqual({ name: "waist", cm: true });
+    expect(normalOptionName("Size (EU)")).toEqual({ name: "size eu", cm: false });
     expect(waistInseam(["32", "32"], ["waist", "inseam"])).toBe("32x32");
     expect(waistInseam(["30", "34"], ["length", "waist"])).toBe("34x30");
+    expect(waistInseam(["W32", "L30"], ["w", "l"])).toBe("32x30");
+    expect(waistInseam(["32W", "30L"], ["waist (in)", "inseam (in)"])).toBe("32x30");
+    expect(waistInseam(["L32", "W30"], ["waist", "inseam"])).toBeNull();       // tags on the wrong options
     expect(waistInseam(["32", "30"], ["size", "length"])).toBe("32x30");
-    expect(waistInseam(["Navy", "32"], ["color", "size"])).toBeNull();         // a size alone stays a size
-    expect(waistInseam(["32", "32"], ["size", "width"])).toBeNull();           // names that don't say waist and length
-    expect(waistInseam(["40", "30"], [])).toBe("40x30");                       // 40 can only be the waist
-    expect(waistInseam(["30", "40"], [])).toBe("40x30");
-    expect(waistInseam(["32", "32"], [])).toBe("32x32");                       // either way round, the same
-    expect(waistInseam(["30", "32"], [])).toBeNull();                          // either way round, and they differ
-    expect(waistInseam(["32", "32", "Navy"], [])).toBe("32x32");
-    expect(waistInseam(["32", null, null], [])).toBeNull();
+    expect(waistInseam(["32", "30"], ["size", "inseam"])).toBe("32x30");
+    expect(waistInseam(["32", "30"], ["size", "l"])).toBeNull();               // "size" needs an explicit inseam or length
+    expect(waistInseam(["32", "30"], ["size", "leg"])).toBeNull();
+    expect(waistInseam(["32", "Long"], ["size", "length"])).toBeNull();
+    expect(waistInseam(["48", "32"], ["eu size", "length"])).toBeNull();
+    expect(waistInseam(["32", "32"], ["size", "width"])).toBeNull();
+    expect(waistInseam(["32.5", "32"], ["waist", "inseam"])).toBeNull();
+    expect(waistInseam(["81", "76"], ["waist (cm)", "length (cm)"])).toBeNull();
+    expect(waistInseam(["Navy", "32"], ["color", "size"])).toBeNull();
+    expect(waistInseam(["40", "30"], [])).toBeNull();                          // no names, no token: no range fallback
+    expect(waistInseam(["32", "32"], [])).toBeNull();
+    expect(waistInseam(["32", "32", "30"], ["waist", "inseam", "length"])).toBeNull();   // two lengths: ambiguous
+    expect(waistInseam(["Indigo", "32", "30"], ["color", "waist", "inseam"])).toBe("32x30");
+    expect(sizeRoles(["color", "waist", "inseam"])).toEqual({ wi: 1, li: 2 });
     expect(waistInseam(["60", "40"], ["waist", "inseam"])).toBeNull();         // outside the size set
   });
 });

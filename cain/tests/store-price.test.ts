@@ -29,7 +29,10 @@ function rig(routes: Record<string, Route | (() => Route)>, o: { list?: string; 
   const dir = mkdtempSync(join(tmpdir(), "store-"));
   const paths = { ...PATHS({}), list: join(dir, "store-hosts.txt"), state: join(dir, "state.json"), tz: "America/New_York" };
   writeFileSync(paths.list, o.list ?? `# allowed stores\n${HOST}\n`);
-  if (o.state) writeFileSync(paths.state, JSON.stringify(o.state));
+  // The robots.txt read is tested in store-price-fixes.test.ts. Here the store's robots.txt was already read today
+  // and had no rules, so each test counts only the catalog requests it is about.
+  const today = NOW.toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+  writeFileSync(paths.state, JSON.stringify(o.state ?? { format: 1, hosts: { [HOST]: { day: today, reads: 0, held_until: null, strikes: 0, endpoint: null, robots: { mine: null, star: null } } } }));
   const calls: string[] = [];
   const sent: TransportRequest[] = [];
   let resolves = 0;
@@ -388,6 +391,7 @@ describe("round 2: each connection is pinned to the addresses checked for it", (
 describe("round 2: the real transport, against a local TLS server", () => {
   const dir = mkdtempSync(join(tmpdir(), "store-tls-"));
   let srv: Server, proxy: NetServer, port = 0, proxyHits = 0;
+  const cookies: string[] = [];
   const seen: { host?: string; sni?: string }[] = [];
   let ca = "";
   const PROXY_VARS = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"];
@@ -399,7 +403,9 @@ describe("round 2: the real transport, against a local TLS server", () => {
     ca = readFileSync(join(dir, "c.pem"), "utf8");
     srv = httpsServer({ key: readFileSync(join(dir, "k.pem")), cert: ca }, (req, res) => {
       seen.push({ host: req.headers.host, sni: (req.socket as any).servername });
+      if (req.headers.cookie) cookies.push(req.headers.cookie);
       res.setHeader("content-type", "application/json");
+      res.setHeader("set-cookie", ["_shopify_y=made-up; path=/", "localization=CA; path=/"]);
       res.end(fx("product.js.json"));
     });
     await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
@@ -424,6 +430,10 @@ describe("round 2: the real transport, against a local TLS server", () => {
     expect(JSON.parse(a.text).handle).toBe("harbor-crew-sweater");
     expect(seen.slice(before)).toEqual([{ host: HOST, sni: HOST }]);
     expect(proxyHits).toBe(0);
+    // No cookie jar (round 1 of 0.20.3's review): the store's Set-Cookie is dropped, and the next request sends none.
+    expect(a.headers["set-cookie"]).toBeUndefined();
+    expect((await t(req(["127.0.0.1"]))).status).toBe(200);
+    expect(cookies).toEqual([]);
   });
   test("an address that isn't public is refused before any connection", async () => {
     const before = seen.length;

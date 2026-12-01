@@ -3,8 +3,12 @@
 ## 0.20.3
 
 - Store prices work on Shopify stores now. The first version was turned away by most stores at its very first request, because of how it introduced itself. It now asks the way Shopify's own pages do, still naming itself honestly and never pretending to be a browser.
-- Prices from a product's quick catalog now show with their currency. The reader asks the same store which currency its prices are in, one more request that counts toward the same daily limit, and never guesses one from the store's address.
-- Trousers listed by waist and inseam as two separate choices now match a size like 32x32 and show it that way, instead of matching nothing.
+- Prices from a product's quick catalog now show with their currency. The reader takes it from the product's own page at the same store address, from the currency the page states for its price, at most once a day per store and region, counted toward the same daily limit. It never guesses one; when the page doesn't state one, the row says the price isn't shown and why.
+- Yen and won prices show as whole amounts (1,000 JPY), not a hundred times too much.
+- The reader obeys each store's robots.txt, read once a day per store: a page the store asks robots not to read is not read, and the row says so.
+- A store asking to be left alone for longer than the reader's own pause is now left alone that long.
+- Trousers listed by waist and inseam as two separate choices now match a size like 32x32 (or 32/32, W32L32) and show it that way, but only when the store names the two choices as a waist and a length. When several colours share that size, each is listed with its colour instead of one being picked.
+- Not yet tried against a real store: whether stores now answer the way the reader asks, and whether their pages state the currency.
 - When a store turns a read away, the row now says the store refused it, and while the store is being left alone for a while it says that is because the store refused an earlier read.
 
 ## 0.20.2

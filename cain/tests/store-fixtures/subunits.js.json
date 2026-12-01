@@ -1,0 +1,10 @@
+{
+ "id": 7000000000003,
+ "title": "Field Cap",
+ "handle": "field-cap",
+ "options": ["Size"],
+ "variants": [
+  { "id": 43000000000001, "title": "One size", "option1": "One size", "option2": null, "option3": null, "price": 100000, "compare_at_price": 120000, "available": true },
+  { "id": 43000000000002, "title": "Kids", "option1": "Kids", "option2": null, "option3": null, "price": 2500, "compare_at_price": null, "available": true }
+ ]
+}

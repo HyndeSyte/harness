@@ -1,0 +1,21 @@
+{
+ "id": 7000000000004,
+ "title": "Trail Denim",
+ "handle": "trail-denim",
+ "options": [
+  "Waist",
+  "Inseam"
+ ],
+ "variants": [
+  {
+   "id": 44000000000701,
+   "title": "32.5 / 32",
+   "option1": "32.5",
+   "option2": "32",
+   "option3": null,
+   "price": 13800,
+   "compare_at_price": null,
+   "available": true
+  }
+ ]
+}

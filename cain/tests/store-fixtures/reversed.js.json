@@ -1,0 +1,31 @@
+{
+ "id": 7000000000004,
+ "title": "Trail Denim",
+ "handle": "trail-denim",
+ "options": [
+  "Length (in)",
+  "W"
+ ],
+ "variants": [
+  {
+   "id": 44000000000301,
+   "title": "L30 / W34",
+   "option1": "L30",
+   "option2": "W34",
+   "option3": null,
+   "price": 13800,
+   "compare_at_price": null,
+   "available": true
+  },
+  {
+   "id": 44000000000302,
+   "title": "32 / 34",
+   "option1": "32",
+   "option2": "34",
+   "option3": null,
+   "price": 13800,
+   "compare_at_price": null,
+   "available": true
+  }
+ ]
+}

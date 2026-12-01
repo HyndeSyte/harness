@@ -15,8 +15,9 @@ import { isIP } from "node:net";
 import { dirname } from "node:path";
 import {
   BACKOFF_FIRST_MS, BACKOFF_MAX_MS, DAILY_READS_PER_STORE, HEADER, MAX_READS_PER_CALL, PRODUCTS_PAGES,
-  askedSize, cartCurrency, choose, factsFrom, findProduct, isAmazonHost, isPublicAddress, parseAddress, plainHost, readStoreList, row,
-  type Endpoint, type Expected, type Facts, type Shown,
+  NO_ROBOTS, askedSize, choose, factsFrom, findProduct, isAmazonHost, isPublicAddress, pageCurrency, parseAddress, parseRobots, plainHost,
+  readStoreList, robotsDisallows, row,
+  type Endpoint, type Expected, type Facts, type Robots, type Shown,
 } from "./core.ts";
 
 export const VERSION = "0.20.3";
@@ -39,7 +40,13 @@ export const PATHS = (env: Record<string, string | undefined> = process.env) => 
   tz: env.CHECKIN_TZ ?? "America/New_York",
 });
 
-export type HostState = { day: string; reads: number; held_until: string | null; strikes: number; endpoint: Endpoint | null };
+// robots and currency are for the day only (round 1 of 0.20.3's review): a new day starts without them. currency
+// is keyed by the locale path the product read ended at ("" for none, "/en-ca" and the like).
+export type CurrencyNote = { code: string | null; why: string | null };
+export type HostState = {
+  day: string; reads: number; held_until: string | null; strikes: number; endpoint: Endpoint | null;
+  robots?: Robots | null; currency?: Record<string, CurrencyNote>;
+};
 export type State = { format: 1; hosts: Record<string, HostState> };
 
 // What a host resolves to. It is asked once per request and per redirect hop; every answer must be public
@@ -101,7 +108,8 @@ export function pinnedHttps(t: { port?: number; ca?: string | Buffer; isPublic?:
         if (settled) return;
         settled = true; clearTimeout(timer);
         const h: Record<string, string | undefined> = {};
-        for (const [k, v] of Object.entries(res.headers)) h[k.toLowerCase()] = Array.isArray(v) ? v.join(", ") : v;
+        // No cookie jar: a Set-Cookie is dropped here, and no request ever sends a cookie.
+        for (const [k, v] of Object.entries(res.headers)) if (k.toLowerCase() !== "set-cookie") h[k.toLowerCase()] = Array.isArray(v) ? v.join(", ") : v;
         resolve({ status: res.statusCode ?? 0, headers: h, text: Buffer.concat(chunks).toString("utf8") });
       });
       res.on("error", () => fail(new TransportError("network", "the answer was cut off")));
@@ -124,14 +132,28 @@ export function writeState(path: string, s: State): void {
 }
 const dayOf = (now: Date, tz: string) => now.toLocaleDateString("en-CA", { timeZone: tz });
 
-// One request's outcome.
+// A Retry-After header, in seconds from now: delta seconds or an HTTP date. Anything else, or a time already
+// past, is none.
+export function retryAfterSeconds(v: string | undefined, now: Date): number | null {
+  const t = (v ?? "").trim();
+  if (!t) return null;
+  if (/^\d{1,9}$/.test(t)) return Number(t) > 0 ? Number(t) : null;
+  const d = Date.parse(t);
+  if (!Number.isFinite(d)) return null;
+  const s = Math.ceil((d - now.getTime()) / 1000);
+  return s > 0 ? s : null;
+}
+
+// One request's outcome. path is the final path (and query) the answer came from, after any redirect.
 type Got =
-  | { kind: "ok"; body: unknown; host: string }
+  | { kind: "ok"; body: unknown; text: string; host: string; path: string }
   | { kind: "refused"; why: string; hold: boolean; retryAfterS: number | null }
   | { kind: "stop"; why: string };
+// What a request expects back: catalog JSON, robots.txt's text, or the product page's HTML.
+type Want = "json" | "text" | "html";
 
 export type ReadOutcome =
-  | { kind: "read"; expected: Expected; facts: Facts[]; endpoint: Endpoint; requests: number; currencyFrom: "cart.js" | null; currencyWhy: string | null }
+  | { kind: "read"; expected: Expected; facts: Facts[]; endpoint: Endpoint; requests: number; currencyFrom: "product page" | null; currencyWhy: string | null }
   | { kind: "refused"; expected?: Expected; why: string; requests: number };
 
 // The fixed reasons a store's refusal or failure is reported with (round 2): never a guess, never filled in.
@@ -143,6 +165,8 @@ export const NOT_READ = {
   notFound: "not read: not found",
   badAnswer: "not read: bad answer",
   noAnswer: "not read: no answer",
+  robots: "not read: the store's robots.txt disallows it",
+  robotsUnread: "not read: the store's robots.txt couldn't be read",
 } as const;
 
 export type ReadDeps = { transport?: Transport; now?: () => Date; paths?: ReturnType<typeof PATHS>; timeoutMs?: number; resolve?: Resolver };
@@ -185,13 +209,15 @@ export async function readStore(address: string, o: { variant?: string | null; p
 
   let requests = 0;
   // One request, made once and never retried. For it and every redirect hop: the address checks first (https,
-  // the same host, on the list, port 443, no user name), then the host is resolved once, every answer must be
-  // public, and the connection goes only to those addresses (pinnedHttps).
-  const get = async (path: string): Promise<Got> => {
+  // the same host, on the list, port 443, no user name), then robots.txt (once it's read: every path but its
+  // own), then the host is resolved once, every answer must be public, and the connection goes only to those
+  // addresses (pinnedHttps). No cookie is sent and none is kept.
+  const get = async (path: string, want: Want): Promise<Got> => {
     let u = new URL(`https://${e.host}${path}`);
     for (let hop = 0; hop < 3; hop++) {
       const bad = addressRefusal(u, e.host, list);
       if (bad) return { kind: "stop", why: bad };
+      if (hs.robots && robotsDisallows(hs.robots, `${u.pathname}${u.search}`)) return { kind: "stop", why: NOT_READ.robots };
       const host = plainHost(u.hostname)!;
       let addrs: string[] = [];
       try { addrs = await resolve(host); } catch { return { kind: "stop", why: "not read: the store's host doesn't resolve" }; }
@@ -212,16 +238,21 @@ export async function readStore(address: string, o: { variant?: string | null; p
         try { u = new URL(r.headers["location"] ?? "", u); } catch { return { kind: "stop", why: "not read: the store redirected to an address that can't be read" }; }
         continue;
       }
-      const ra = Number(r.headers["retry-after"]);
-      const retryAfterS = Number.isFinite(ra) && ra > 0 ? ra : null;
-      if (r.status === 403) return { kind: "refused", why: NOT_READ.refused, hold: false, retryAfterS };
+      // A Retry-After counts on every refusal, whatever was asked for: the hold is the longer of it and the
+      // reader's own backoff. A 403 holds only when the store gave one.
+      const retryAfterS = retryAfterSeconds(r.headers["retry-after"], now());
+      if (r.status === 403) return { kind: "refused", why: NOT_READ.refused, hold: retryAfterS !== null, retryAfterS };
       if (r.status === 429) return { kind: "refused", why: NOT_READ.rateLimited, hold: true, retryAfterS };
-      if (r.headers["cf-mitigated"] === "challenge" || r.status === 503) return { kind: "refused", why: NOT_READ.challenge, hold: true, retryAfterS: null };
-      if (r.status === 404) return { kind: "stop", why: NOT_READ.notFound };
+      if (r.headers["cf-mitigated"] === "challenge" || r.status === 503) return { kind: "refused", why: NOT_READ.challenge, hold: true, retryAfterS };
+      if (r.status === 404 || r.status === 410) return { kind: "stop", why: NOT_READ.notFound };
       if (r.status !== 200 || r.tooBig) return { kind: "stop", why: NOT_READ.badAnswer };
+      const at = `${u.pathname}${u.search}`;
+      if (want === "html") return { kind: "ok", body: null, text: r.text, host, path: at };
       const ct = (r.headers["content-type"] ?? "").toLowerCase();
-      if (/^\s*</.test(r.text) || ct.includes("text/html")) return { kind: "refused", why: NOT_READ.challenge, hold: true, retryAfterS: null };
-      try { return { kind: "ok", body: JSON.parse(r.text), host }; } catch { return { kind: "stop", why: NOT_READ.badAnswer }; }
+      const looksHtml = /^\s*</.test(r.text) || ct.includes("text/html");
+      if (want === "text") return looksHtml ? { kind: "stop", why: NOT_READ.badAnswer } : { kind: "ok", body: null, text: r.text, host, path: at };
+      if (looksHtml) return { kind: "refused", why: NOT_READ.challenge, hold: true, retryAfterS };
+      try { return { kind: "ok", body: JSON.parse(r.text), text: "", host, path: at }; } catch { return { kind: "stop", why: NOT_READ.badAnswer }; }
     }
     return { kind: "stop", why: "not read: the store redirected too many times" };
   };
@@ -230,6 +261,42 @@ export async function readStore(address: string, o: { variant?: string | null; p
     const back = Math.min(BACKOFF_MAX_MS, Math.max((retryAfterS ?? 0) * 1000, BACKOFF_FIRST_MS * 2 ** (hs.strikes - 1)));
     hs.held_until = new Date(now().getTime() + back).toISOString();
     save();
+  };
+
+  // robots.txt first, once a store a day (round 1 of 0.20.3's review), counted like any read. None there (404 or
+  // 410) allows everything; a refusal holds as any read; anything else unread leaves the store unread this call.
+  if (!hs.robots) {
+    const r = await get("/robots.txt", "text");
+    if (r.kind === "refused") { if (r.hold) hold(r.retryAfterS); return { kind: "refused", expected: e, why: r.why, requests }; }
+    if (r.kind === "stop" && r.why !== NOT_READ.notFound) {
+      const unread = r.why === NOT_READ.badAnswer || r.why === NOT_READ.noAnswer;
+      return { kind: "refused", expected: e, why: unread ? `${NOT_READ.robotsUnread} (${r.why.replace(/^not read: /, "")})` : r.why, requests };
+    }
+    hs.robots = r.kind === "ok" ? parseRobots(r.text) : NO_ROBOTS;
+    save();
+  }
+
+  // The currency for product.js prices, from the store's own product page at the same scheme, host and locale
+  // path the product read ended at, cached for the day per locale path. Only a page that was read and parsed is
+  // remembered; a refusal holds as any read, and nothing is ever guessed.
+  const currencyFor = async (finalPath: string): Promise<CurrencyNote & { cached: boolean }> => {
+    const m = finalPath.match(new RegExp(`^((?:/[a-z]{2}(?:-[a-z0-9]{2,4})?)?)/products/${e.handle}\\.js$`));
+    if (!m) return { code: null, why: "the product read was redirected to an address whose locale can't be matched", cached: false };
+    const loc = m[1];
+    const known = hs.currency?.[loc];
+    if (known) return { ...known, cached: true };
+    const page = `${loc}/products/${e.handle}`;
+    const c = await get(page, "html");
+    if (c.kind === "refused") { if (c.hold) hold(c.retryAfterS); return { code: null, why: `the store's product page wasn't read (${c.why.replace(/^not read: /, "")})`, cached: false }; }
+    if (c.kind === "stop") {
+      return { code: null, why: c.why === NOT_READ.robots ? "the store's robots.txt disallows its product page" : `the store's product page wasn't read (${c.why.replace(/^not read: /, "")})`, cached: false };
+    }
+    if (c.path !== page) return { code: null, why: "the store's product page answered at another address", cached: false };
+    const p = pageCurrency(c.text);
+    const note: CurrencyNote = { code: p.currency, why: p.why };
+    (hs.currency ??= {})[loc] = note;
+    save();
+    return { ...note, cached: false };
   };
 
   // Which endpoints answer isn't assumed: the product's own JSON (.js, then .json), the collection's
@@ -242,15 +309,17 @@ export async function readStore(address: string, o: { variant?: string | null; p
     { ep: "products.json", path: (n: number) => `/products.json?limit=250&page=${n}`, pages: PRODUCTS_PAGES },
   ];
   if (hs.endpoint) order.sort((a, b) => (a.ep === hs.endpoint ? -1 : b.ep === hs.endpoint ? 1 : 0));
+  let robotsSkipped = false;
   for (const step of order) {
     for (let page = 1; page <= step.pages; page++) {
-      const g = await get(step.path(page));
+      const g = await get(step.path(page), "json");
       if (g.kind === "refused") {
         if (g.hold) hold(g.retryAfterS);
         return { kind: "refused", expected: e, why: g.why, requests };
       }
       if (g.kind === "stop") {
         if (g.why === NOT_READ.notFound) break;      // the next endpoint
+        if (g.why === NOT_READ.robots) { robotsSkipped = true; break; }   // robots.txt disallows it: the next endpoint
         return { kind: "refused", expected: e, why: g.why, requests };
       }
       const f = findProduct(g.body, step.ep, e.handle);
@@ -264,25 +333,20 @@ export async function readStore(address: string, o: { variant?: string | null; p
       if (!facts.ok) return { kind: "refused", expected: e, why: facts.why, requests };
       hs.strikes = 0; hs.held_until = null; hs.endpoint = step.ep;
       save();
-      // product.js states no currency (Cain 0.20.3). The same store's cart.js states the currency its prices are
-      // in for this visitor: one more request to the same host, inside the same caps and checks. Nothing of the
-      // cart but its currency is read. If it can't be read, the prices stay unshown, with the reason.
-      let currencyFrom: "cart.js" | null = null, currencyWhy: string | null = null;
+      // product.js states no currency. The same store's product page states it (round 1 of 0.20.3's review), read
+      // at most once a day per locale path, inside the same caps and checks.
+      let currencyFrom: "product page" | null = null, currencyWhy: string | null = null;
       if (step.ep === "product.js" && facts.facts.some((x) => x.currency === null)) {
-        const c = await get("/cart.js");
-        const cur = c.kind === "ok" ? cartCurrency(c.body) : null;
-        if (c.kind === "refused" && c.hold) hold(c.retryAfterS);
-        if (cur) {
-          const again = factsFrom(f.found, step.ep, g.host, now(), cur);
-          if (again.ok) { facts = again; currencyFrom = "cart.js"; }
-        } else {
-          currencyWhy = c.kind === "ok" ? "the store's cart.js didn't state a currency on the list" : `the store's cart.js wasn't read (${c.why.replace(/^not read: /, "")})`;
-        }
+        const c = await currencyFor(g.path);
+        if (c.code) {
+          const again = factsFrom(f.found, step.ep, g.host, now(), c.code);
+          if (again.ok) { facts = again; currencyFrom = "product page"; } else currencyWhy = again.why.replace(/^not read: /, "");
+        } else currencyWhy = c.why;
       }
       return { kind: "read", expected: e, facts: facts.facts, endpoint: step.ep, requests, currencyFrom, currencyWhy };
     }
   }
-  return { kind: "refused", expected: e, why: NOT_READ.notFound, requests };
+  return { kind: "refused", expected: e, why: robotsSkipped ? NOT_READ.robots : NOT_READ.notFound, requests };
 }
 
 // ---- the command --------------------------------------------------------------------------------------
@@ -307,14 +371,16 @@ export async function main(argv: string[], deps: ReadDeps = {}): Promise<{ code:
   const [address, extra] = a.pos;
   if (!address || extra !== undefined) return { code: 2, out: "usage: keeper.sh store-price <product address> [--variant <id>] [--size <size>] [--product-id <id>] [--json]" };
   const size = askedSize(typeof a.f.size === "string" ? a.f.size : null);
-  if (size === undefined) return { code: 2, out: "not read: the size asked isn't one of the size words (XS, S, M, L, XL, XXL, a number)" };
+  if (size === undefined) return { code: 2, out: "not read: the size asked isn't one of the size words (XS, S, M, L, XL, XXL, a number, or waist x inseam such as 32x32)" };
   const opt = { variant: typeof a.f.variant === "string" ? a.f.variant : null, productId: typeof a.f["product-id"] === "string" ? a.f["product-id"] as string : null, size };
   const r = await readStore(address, opt, deps);
   const lines: string[] = [];
   let json: any;
   if (r.kind === "read") {
     const c = choose(r.expected, r.facts, size);
-    lines.push(HEADER, ...c.rows.map((s: Shown) => row(r.expected, s, now(), paths.tz)));
+    // Several variants in the size asked: each row names its other option values instead of one being picked.
+    const withOthers = size !== null && c.rows.length > 1;
+    lines.push(HEADER, ...c.rows.map((s: Shown) => row(r.expected, s, now(), paths.tz, withOthers)));
     const cur = r.currencyFrom ? ` Currency as the store's ${r.currencyFrom} states it.` : r.currencyWhy ? ` No currency: ${r.currencyWhy}.` : "";
     lines.push("", `Chose ${c.chose}. Read from the store's ${r.endpoint} in ${r.requests} request${r.requests === 1 ? "" : "s"}.${cur} Stock is what the store's website says it can ship; pickup and in-store stock aren't in the catalog.`);
     json = { status: "read", chose: c.chose, endpoint: r.endpoint, currency_from: r.currencyFrom, rows: c.rows };

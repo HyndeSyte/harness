@@ -161,6 +161,7 @@ export type Facts = {
   stock_pickup: "unknown";
   stock_store: "unknown";
   size: string | null;           // a closed size token, or null
+  others?: string[] | null;      // a waist x inseam variant's other option values (OTHER_VALUE), shown when one size has several
   read_at: string;               // the Pi's clock, ISO
   endpoint: Endpoint;
 };
@@ -172,9 +173,20 @@ export const FACT_PATTERNS: Record<keyof Omit<Facts, "was_price" | "size" | "cur
   price: MONEY, stock_ship: /^(in_stock|out_of_stock|unknown)$/, read_at: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/,
 };
 // The currencies a row may name. A store's code outside this list counts as not stated, and then no price shows.
-export const CURRENCIES: ReadonlySet<string> = new Set(["USD", "CAD", "EUR", "GBP", "AUD", "NZD", "CHF", "SEK", "DKK", "NOK", "MXN", "JPY"]);
+export const CURRENCIES: ReadonlySet<string> = new Set(["USD", "CAD", "EUR", "GBP", "AUD", "NZD", "CHF", "SEK", "DKK", "NOK", "MXN", "JPY", "KRW"]);
+// Currencies with no minor unit (round 1 of 0.20.3's review). Shopify's product.js still gives their prices in
+// hundredths (two digits appended: 1,000 yen is 100000), so the read divides by 100 as for every currency, and a
+// row shows them as whole amounts. A price in one of these with anything but .00 after the point isn't shown.
+export const ZERO_DECIMAL: ReadonlySet<string> = new Set(["JPY", "KRW"]);
+// Money as a row shows it: thousands grouped, and no decimals for a currency without a minor unit.
+export function shownMoney(m: string, currency: string): string {
+  const [whole, frac] = m.split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return ZERO_DECIMAL.has(currency) ? grouped : `${grouped}.${frac}`;
+}
 
-// Money, one scale per endpoint (round 1). product.js gives whole cents as integers; product.json and
+// Money, one scale per endpoint (round 1). product.js gives subunits as integers, always hundredths whatever the
+// currency (Shopify appends two digits even for JPY and KRW), so it is always divided by 100; product.json and
 // products.json give unit strings ("128.00"). Each parser takes only its own form, so a string handed to the
 // cents parser, or an integer handed to the unit parser, is refused rather than read at the wrong scale.
 export function centsMoney(v: unknown): string | null | undefined {
@@ -218,16 +230,38 @@ export function sizeToken(v: unknown): string | null {
   const tok = t in SIZE_WORDS ? SIZE_WORDS[t] : /^\d{1,2}(\.5)?$/.test(t) ? String(Number(t)) : /^\d{2}\s?x\s?\d{2}$/.test(t) ? t.replace(/\s/g, "") : null;
   return tok !== null && SIZES.has(tok) ? tok : null;
 }
-// Waist and inseam as two options (Cain 0.20.3): a store may list them apart ("Waist" 32, "Inseam" 32). They
-// are joined into the one WxL token when the catalog's option names say which is which (a closed list of
-// names, matched and never shown), or, with no names, when the two whole numbers can be told apart by range
-// (waist 24 to 50, inseam 26 to 38). Two numbers that could be either way round and differ give no size.
-const WAIST_NAMES = /^(waist|waist size|size|w)$/;
-const LENGTH_NAMES = /^(inseam|length|leg|leg length|inseam length|l)$/;
-const WHOLE = (v: unknown): number | null => (typeof v === "string" && /^\d{2}$/.test(v.trim()) ? Number(v.trim()) : typeof v === "number" && Number.isInteger(v) ? v : null);
-const isWaist = (n: number) => n >= 24 && n <= 50;
-const isLength = (n: number) => n >= 26 && n <= 38;
-// The option names a product lists, in order: product.js gives strings, the .json endpoints objects with a name.
+// Waist and inseam as two options (Cain 0.20.3, rules tightened in its review's round 1). A store may list them
+// apart ("Waist" 32, "Inseam" 32). They are joined into the one WxL token only when the catalog's option names
+// say which is which: one option named as a waist and one as an inseam or length. Names are normalized before
+// matching (case, punctuation, a unit in brackets such as "Waist (in)"), and matched against closed lists, never
+// shown. "Size" counts as the waist only when the other option is explicitly an inseam or length. Both values
+// must be bare whole numbers, or numbers tagged W and L ("W32", "L32"); words (Regular, Long), decimals and
+// centimetres give no token. There is no fallback by the numbers' ranges: without the names, no token.
+const WAIST_NAMES: ReadonlySet<string> = new Set(["waist", "waist size", "w"]);
+const LENGTH_NAMES: ReadonlySet<string> = new Set(["inseam", "length", "leg", "leg length", "inseam length", "l"]);
+const EXPLICIT_LENGTH: ReadonlySet<string> = new Set(["inseam", "length", "leg length", "inseam length"]);
+// One option name, normalized: lower case, a unit in brackets taken off (inches kept as no mark, centimetres
+// marked), punctuation to spaces. Other words in brackets stay, so "Size (EU)" is "size eu", not "size".
+export function normalOptionName(n: string | null): { name: string; cm: boolean } | null {
+  if (n === null || n.length > 40) return null;
+  let cm = false;
+  const t = n.toLowerCase().replace(/[(\[{]\s*([^)\]}]*?)\s*[)\]}]/g, (all, unit: string) => {
+    if (/^(in|ins|inch|inches|"|'')$/.test(unit)) return " ";
+    if (/^(cm|cms|centimet(er|re)s?)$/.test(unit)) { cm = true; return " "; }
+    return ` ${unit} `;
+  }).replace(/[^a-z0-9]+/g, " ").trim();
+  return t ? { name: t, cm } : null;
+}
+// A waist or length value: a bare two-digit whole number, or one tagged with its own letter (W32, 32W, L 30).
+function sizeNumber(v: unknown, tag: "w" | "l"): number | null {
+  if (typeof v === "number") return Number.isInteger(v) && v >= 10 && v <= 99 ? v : null;
+  if (typeof v !== "string" || v.length > 8) return null;
+  const t = v.trim().toLowerCase();
+  const m = t.match(/^(\d{2})$/) ?? t.match(tag === "w" ? /^w\s?(\d{2})$|^(\d{2})\s?w$/ : /^l\s?(\d{2})$|^(\d{2})\s?l$/);
+  return m ? Number(m[1] ?? m[2]) : null;
+}
+// The option names a product lists, in order: product.js gives strings (or objects), the .json endpoints objects
+// with a name.
 export function optionNames(options: unknown): (string | null)[] {
   if (!Array.isArray(options)) return [];
   return options.slice(0, 3).map((o: any) => {
@@ -235,39 +269,155 @@ export function optionNames(options: unknown): (string | null)[] {
     return n && n.length <= 40 ? n.trim().toLowerCase() : null;
   });
 }
+// Which options are the waist and the length, by name alone, among any number of options; null when the names
+// don't say it unambiguously (no waist, no length, or two of either).
+export function sizeRoles(names: (string | null)[]): { wi: number; li: number } | null {
+  const n = names.map(normalOptionName);
+  const idx = (f: (x: { name: string; cm: boolean }) => boolean) => n.map((x, i) => (x && f(x) ? i : -1)).filter((i) => i >= 0);
+  const lengths = idx((x) => LENGTH_NAMES.has(x.name));
+  if (lengths.length !== 1) return null;
+  const li = lengths[0];
+  const waists = idx((x) => WAIST_NAMES.has(x.name));
+  let wi: number;
+  if (waists.length === 1) wi = waists[0];
+  else if (waists.length === 0) {
+    const sizes = idx((x) => x.name === "size");
+    if (sizes.length !== 1 || !EXPLICIT_LENGTH.has(n[li]!.name)) return null;
+    wi = sizes[0];
+  } else return null;
+  if (wi === li || n[wi]!.cm || n[li]!.cm) return null;
+  return { wi, li };
+}
 export function waistInseam(values: unknown[], names: (string | null)[]): string | null {
-  const vals = values.slice(0, 3);
-  const tok = (w: number | null, l: number | null) => (w !== null && l !== null && isWaist(w) && isLength(l) && SIZES.has(`${w}x${l}`) ? `${w}x${l}` : null);
-  if (names.some((n) => n !== null)) {
-    const wi = names.findIndex((n) => n !== null && WAIST_NAMES.test(n));
-    const li = names.findIndex((n) => n !== null && LENGTH_NAMES.test(n));
-    if (wi < 0 || li < 0 || wi === li) return null;
-    return tok(WHOLE(vals[wi]), WHOLE(vals[li]));
-  }
-  const nums = vals.map(WHOLE);
-  const idx = nums.map((n, i) => (n !== null ? i : -1)).filter((i) => i >= 0);
-  if (idx.length !== 2) return null;
-  const [a, b] = [nums[idx[0]]!, nums[idx[1]]!];
-  const ab = tok(a, b), ba = tok(b, a);
-  if (ab && ba) return ab === ba ? ab : null;
-  return ab ?? ba;
+  const roles = sizeRoles(names);
+  if (!roles) return null;
+  const w = sizeNumber(values[roles.wi], "w"), l = sizeNumber(values[roles.li], "l");
+  if (w === null || l === null) return null;
+  return SIZES.has(`${w}x${l}`) ? `${w}x${l}` : null;
+}
+// A variant's other option values, for telling apart several variants in one waist x inseam size (a colour).
+// Each is store text, so it is shown only when it is a short plain value (letters, digits, spaces, hyphen,
+// apostrophe), quoted, and otherwise as OTHER_HIDDEN.
+export const OTHER_VALUE = /^[A-Za-z0-9][A-Za-z0-9 '-]{0,23}$/;
+export const OTHER_HIDDEN = "(a value not shown)";
+export function otherValues(values: unknown[], names: (string | null)[]): string[] | null {
+  const roles = sizeRoles(names);
+  if (!roles) return null;
+  const out: string[] = [];
+  values.slice(0, 3).forEach((v, i) => {
+    if (i === roles.wi || i === roles.li || v === null || v === undefined) return;
+    const t = typeof v === "string" ? v.trim() : typeof v === "number" ? String(v) : "";
+    out.push(OTHER_VALUE.test(t) ? t : OTHER_HIDDEN);
+  });
+  return out;
 }
 
+// The size asked (--size), normalized: 32x32, 32X32, 32 x 32, 32/32 and W32L32 are all 32x32.
+export function normalAskedSize(v: string): string {
+  const t = v.trim().toLowerCase();
+  const m = t.match(/^(\d{2})\s*[x\/]\s*(\d{2})$/) ?? t.match(/^w\s*(\d{2})\s*l\s*(\d{2})$/);
+  return m ? `${m[1]}x${m[2]}` : t;
+}
 export function askedSize(v: string | null | undefined): string | null | undefined {
   if (v === null || v === undefined) return null;
-  return sizeToken(v) ?? undefined;
+  return sizeToken(normalAskedSize(v)) ?? undefined;
 }
 
 type RawProduct = { id: unknown; handle: unknown; variants: unknown; options?: unknown };
 type Money = (v: unknown) => string | null | undefined;
 type Parser = { money: Money; find: (body: unknown, handle: string) => { found: RawProduct | null; shape: boolean }; currency: (variant: any) => string | null };
 
-// The currency a store's cart.js states (Cain 0.20.3): its top-level "currency", from the closed list, and
-// nothing else of the cart is looked at. Anything else is not stated.
-export function cartCurrency(body: unknown): string | null {
-  const b = body as any;
-  if (!b || typeof b !== "object" || Array.isArray(b)) return null;
-  return typeof b.currency === "string" && CURRENCIES.has(b.currency) ? b.currency : null;
+// The currency a store's own product page states (round 1 of 0.20.3's review, in place of cart.js): its
+// og:price:currency meta tag and its JSON-LD offers' priceCurrency, and nothing else of the page. Every value
+// found must be on the closed list and they must agree; otherwise none is taken, with the reason. Never guessed.
+const MAX_SCAN = 2 * 1024 * 1024;
+function attrs(tag: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const m of tag.matchAll(/([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g)) out[m[1].toLowerCase()] = m[2] ?? m[3] ?? m[4] ?? "";
+  return out;
+}
+export function pageCurrency(html: string): { currency: string | null; why: string | null } {
+  const text = html.slice(0, MAX_SCAN);
+  const found: string[] = [];
+  let tags = 0;
+  for (const m of text.matchAll(/<meta\b[^>]*>/gi)) {
+    if (++tags > 2000) break;
+    const a = attrs(m[0]);
+    if ((a.property ?? a.name ?? "").trim().toLowerCase() === "og:price:currency") found.push((a.content ?? "").trim());
+  }
+  let blocks = 0;
+  for (const m of text.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+    if ((attrs(m[1]).type ?? "").trim().toLowerCase() !== "application/ld+json") continue;
+    if (++blocks > 50) break;
+    let j: unknown;
+    try { j = JSON.parse(m[2]); } catch { continue; }
+    let seen = 0;
+    const offer = (o: any) => { if (o && typeof o === "object" && !Array.isArray(o) && "priceCurrency" in o) found.push(typeof o.priceCurrency === "string" ? o.priceCurrency.trim() : ""); };
+    const walk = (x: any, depth: number) => {
+      if (depth > 8 || ++seen > 5000 || !x || typeof x !== "object") return;
+      if (Array.isArray(x)) { for (const y of x) walk(y, depth + 1); return; }
+      if ("offers" in x) { const o = x.offers; if (Array.isArray(o)) o.forEach(offer); else offer(o); }
+      for (const [k, v] of Object.entries(x)) if (k !== "offers") walk(v, depth + 1);
+    };
+    walk(j, 0);
+  }
+  if (!found.length) return { currency: null, why: "the store's product page didn't state its currency" };
+  if (found.some((c) => !CURRENCIES.has(c))) return { currency: null, why: "the store's product page stated a currency off the list" };
+  if (new Set(found).size > 1) return { currency: null, why: "the store's product page stated more than one currency" };
+  return { currency: found[0], why: null };
+}
+
+// ---- robots.txt (round 1 of 0.20.3's review) ----------------------------------------------------------
+
+// The reader's product token for robots.txt, from its user agent. A path is refused when the store's robots.txt
+// disallows it for this token or for "*" (either group). Within a group the longest matching rule wins, and an
+// allow wins a tie (RFC 9309); "*" matches anything and a final "$" anchors the end.
+export const ROBOTS_AGENT = "cainstorereader";
+export type RobotsRule = { allow: boolean; path: string };
+export type Robots = { mine: RobotsRule[] | null; star: RobotsRule[] | null };
+export const NO_ROBOTS: Robots = { mine: null, star: null };
+export function parseRobots(text: string): Robots {
+  const out: Robots = { mine: null, star: null };
+  let agents: string[] = [];
+  let inRules = false;
+  let n = 0;
+  for (const raw of text.slice(0, 512 * 1024).split(/\r\n|\r|\n/)) {
+    const line = raw.replace(/#.*/, "").trim();
+    const m = line.match(/^([A-Za-z-]+)\s*:\s*(.*)$/);
+    if (!m) continue;
+    const key = m[1].toLowerCase(), val = m[2].trim();
+    if (key === "user-agent") {
+      if (inRules) { agents = []; inRules = false; }
+      agents.push(val.toLowerCase());
+      continue;
+    }
+    if (key !== "allow" && key !== "disallow") continue;
+    inRules = true;
+    if (!val || val.length > 512 || ++n > 4000) continue;     // an empty Disallow allows everything
+    const rule = { allow: key === "allow", path: val };
+    if (agents.includes("*")) (out.star ??= []).push(rule);
+    if (agents.includes(ROBOTS_AGENT)) (out.mine ??= []).push(rule);
+  }
+  return out;
+}
+function ruleMatches(pattern: string, path: string): boolean {
+  const anchored = pattern.endsWith("$");
+  const body = anchored ? pattern.slice(0, -1) : pattern;
+  const re = new RegExp(`^${body.split("*").map((p) => p.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}${anchored ? "$" : ""}`);
+  return re.test(path);
+}
+function groupDisallows(rules: RobotsRule[] | null, path: string): boolean {
+  if (!rules) return false;
+  let best: RobotsRule | null = null;
+  for (const r of rules) {
+    if (!ruleMatches(r.path, path)) continue;
+    if (!best || r.path.length > best.path.length || (r.path.length === best.path.length && r.allow)) best = r;
+  }
+  return best !== null && !best.allow;
+}
+// Whether robots.txt disallows a path (with its query) for this reader.
+export function robotsDisallows(r: Robots, path: string): boolean {
+  return groupDisallows(r.mine, path) || groupDisallows(r.star, path);
 }
 
 // The currency an answer states for a variant (round 2): the variant's own price_currency, from the closed list.
@@ -304,9 +454,9 @@ export function findProduct(body: unknown, endpoint: Endpoint, handle: string): 
 }
 
 // The facts for every variant of the product read, or the reason the whole read is refused.
-// storeCurrency (Cain 0.20.3): the currency the same store stated for the same visitor in its own cart.js, read
-// in the same call. It applies only to product.js, whose prices are in that visitor's currency and which
-// states none of its own; a variant that states its own currency keeps it. Never guessed from the domain.
+// storeCurrency (Cain 0.20.3, round 1): the currency the same store's own product page states, at the same host
+// and locale path the product.js read ended at. It applies only to product.js, which states none of its own; a
+// variant that states its own currency keeps it. Never guessed from the domain.
 export function factsFrom(p: RawProduct, endpoint: Endpoint, host: string, readAt: Date, storeCurrency: string | null = null): { ok: true; facts: Facts[] } | Refusal {
   const parser = PARSERS[endpoint];
   const names = optionNames(p.options);
@@ -329,12 +479,14 @@ export function factsFrom(p: RawProduct, endpoint: Endpoint, host: string, readA
     const currency = parser.currency(v) ?? (endpoint === "product.js" && storeCurrency !== null && CURRENCIES.has(storeCurrency) ? storeCurrency : null);
     const opts = [v.option1, v.option2, v.option3];
     const wl = waistInseam(opts, names);
+    const others = wl ? otherValues(opts, names) : null;
     const sizes = wl ? [wl] : [...opts, ...(Array.isArray(v.options) ? v.options : [])].map(sizeToken).filter(Boolean) as string[];
     const f: Facts = {
       observed_product_id: pid, observed_handle: handle, observed_variant_id: vid, observed_host: host,
       price, was_price: cmp && wasCurrencyOk(v, currency) && cents(cmp) > cents(price) ? cmp : null, currency,
       stock_ship: stock, stock_pickup: "unknown", stock_store: "unknown",
       size: sizes.length === 1 || new Set(sizes).size === 1 ? sizes[0] ?? null : null,
+      others: others && others.length ? others : null,
       read_at: readAt.toISOString(), endpoint,
     };
     const bad = checkFacts(f);
@@ -351,6 +503,8 @@ export function checkFacts(f: Facts): string | null {
   if (f.stock_pickup !== "unknown" || f.stock_store !== "unknown") return "not read: pickup and store stock are always unknown";
   if (f.size !== null && sizeToken(f.size) !== f.size) return "not read: size breaks its pattern";
   if (f.currency !== null && !CURRENCIES.has(f.currency)) return "not read: currency breaks its pattern";
+  if (f.currency !== null && ZERO_DECIMAL.has(f.currency) && (!f.price.endsWith(".00") || (f.was_price !== null && !f.was_price.endsWith(".00")))) return `not read: a ${f.currency} price has a fraction of a unit`;
+  if (f.others !== undefined && f.others !== null && (!Array.isArray(f.others) || f.others.some((o) => o !== OTHER_HIDDEN && !OTHER_VALUE.test(o)))) return "not read: an option value breaks its pattern";
   if (f.was_price !== null && f.currency === null) return "not read: was_price breaks its pattern";
   return null;
 }
@@ -408,19 +562,21 @@ export function age(iso: string, now: Date): { words: string; stale: boolean } {
 const STOCK_WORDS: Record<Stock, string> = { in_stock: "orderable on the store's site", out_of_stock: "not orderable on the store's site", unknown: "orderable: unknown" };
 // A price shows only with the currency the store stated for that answer (round 2).
 export const NO_CURRENCY = "price not shown: the store didn't state its currency";
-export function itemCell(e: Expected, f?: Facts): string {
+// withOthers: several variants share the size asked, so each names its other option values (a colour).
+export function itemCell(e: Expected, f?: Facts, withOthers = false): string {
   const v = f?.observed_variant_id ?? e.variant_id;
   const size = f?.size ? `, size ${f.size}` : "";
-  return `${e.handle}${v ? ` variant ${v}` : ""}${size}`;
+  const others = withOthers && f?.others?.length ? `, other options ${f.others.map((o) => (o === OTHER_HIDDEN ? o : `"${o}"`)).join(", ")}` : "";
+  return `${e.handle}${v ? ` variant ${v}` : ""}${size}${others}`;
 }
-export function row(e: Expected, s: Shown, now: Date, tz: string): string {
-  if (!s.show) return `${itemCell(e, s.facts)} | ${e.host} | ${s.why} | | | `;
+export function row(e: Expected, s: Shown, now: Date, tz: string, withOthers = false): string {
+  if (!s.show) return `${itemCell(e, s.facts, withOthers)} | ${e.host} | ${s.why} | | | `;
   const f = s.facts;
   const a = age(f.read_at, now);
   return [
-    itemCell(e, f), f.observed_host,
-    f.currency ? `${f.price} ${f.currency} (catalog price at ${clock(f.read_at, tz)}, before tax and shipping; the checkout governs)` : NO_CURRENCY,
-    f.currency && f.was_price ? `${f.was_price} ${f.currency}` : "none",
+    itemCell(e, f, withOthers), f.observed_host,
+    f.currency ? `${shownMoney(f.price, f.currency)} ${f.currency} (catalog price at ${clock(f.read_at, tz)}, before tax and shipping; the checkout governs)` : NO_CURRENCY,
+    f.currency && f.was_price ? `${shownMoney(f.was_price, f.currency)} ${f.currency}` : "none",
     `${STOCK_WORDS[f.stock_ship]}; pickup: unknown; in store: unknown`,
     `${clock(f.read_at, tz)}, ${a.words}`,
   ].join(" | ");

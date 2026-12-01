@@ -1,0 +1,30 @@
+# we use Shopify as our ecommerce platform
+
+User-agent: *
+Disallow: /admin
+Disallow: /cart
+Disallow: /orders
+Disallow: /checkouts/
+Disallow: /checkout
+Disallow: /carts
+Disallow: /account
+Disallow: /collections/*sort_by*
+Disallow: /*/collections/*sort_by*
+Disallow: /collections/*+*
+Disallow: /collections/*%2B*
+Disallow: /search
+Disallow: /policies/
+Disallow: /recommendations/products
+Allow: /products/*.js$
+Sitemap: https://shop.alderline.example/sitemap.xml
+
+# Google adsbot ignores robots.txt unless specifically named!
+User-agent: adsbot-google
+Disallow: /checkouts/
+Disallow: /checkout
+
+User-agent: Nutch
+Disallow: /
+
+User-agent: CainStoreReader
+Disallow: /products/*.json
