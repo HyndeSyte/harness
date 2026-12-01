@@ -33,7 +33,7 @@ export const FILES = {
   decisions: "/data/link/review-decisions.json",
   grants: "/data/review-grants.json",
   home: "/data/cain",
-  otherStarts: "/data/link/other-starts.json",   // 0.20.0: the ordinary-work cap, root's (other-cap.ts)
+  otherStarts: "/data/link/other-starts.json",   // 0.20.0: root's start counts (other-cap.ts; 0.20.3: no cap)
 } as const;
 
 export const capPaths = (env: Record<string, string | undefined> = process.env) => ({

@@ -915,3 +915,42 @@ describe("one request, one card", () => {
     expect(r.state().cards[String(id)].shown).toBeTruthy();
   });
 });
+
+// Cain 0.20.3 (Harness 0.24.7, review round 2 of #115): a card too full to quote his whole message comes under it.
+// The specialist posts his words first, as a notice that goes straight out, then the card naming it (`after`): the
+// card is posted as a Discord reply to his words, and never before they are out.
+describe("a card that goes under his words", () => {
+  const WORDS = "You said: “move the lab elective to 1:15 on every friday through january”";
+  test("is posted as a reply to the message of his words, by Cain's show or by itself", async () => {
+    for (const how of ["show", "itself"] as const) {
+      const r = evening({ holds: null });
+      const lead = await r.link.addCard({ text: WORDS, rows: [], kind: "alert" });
+      const above = r.state().cards[lead].shown!;
+      expect(r.msg(above).content).toBe(WORDS);                       // out at once, with no buttons
+      const card = await r.link.addCard({ text: TEXT, rows: ROWS, kind: "card", after: lead,
+                                          expires: new Date(LAPSES).toISOString() });
+      expect(r.state().cards[card].after).toBe(lead);
+      let id: string;
+      if (how === "show") id = await r.link.show(card, { item: "none", replyTo: undefined });
+      else { r.later(2 * MIN); await r.link.sweep(); id = r.state().cards[card].shown!; }
+      expect(r.msg(id).content).toBe(TEXT);
+      expect(r.msg(id).message_reference?.message_id).toBe(above);    // a reply to his words
+      expect(BigInt(id) > BigInt(above)).toBe(true);                  // and after them
+    }
+  });
+
+  test("never goes out before his words are out, and names only a card the link holds", async () => {
+    const r = evening({ holds: null });
+    const lead = await r.link.addCard({ text: WORDS, rows: [], kind: "reply" });   // waits for Cain
+    const card = await r.link.addCard({ text: TEXT, rows: ROWS, kind: "card", after: lead });
+    r.later(2 * MIN);
+    await r.link.sweep();
+    expect(r.state().cards[card].shown).toBeNull();                   // held back: his words aren't out
+    const above = await r.link.show(lead, { item: "none" });
+    r.later(MIN);
+    await r.link.sweep();
+    const id = r.state().cards[card].shown!;
+    expect(r.msg(id).message_reference?.message_id).toBe(above);
+    await expect(r.link.addCard({ text: TEXT, rows: ROWS, kind: "card", after: 99999 })).rejects.toThrow(/after must be/);
+  });
+});
