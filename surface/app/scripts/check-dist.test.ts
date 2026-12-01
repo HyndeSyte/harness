@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
 const policy = (csp: string) => `/*\n  Content-Security-Policy: ${csp}\n`;
-const good = "default-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'";
+const good = "default-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
 
 describe("the dist check", () => {
   test("the app's own _headers passes", () => {
@@ -25,6 +25,12 @@ describe("the dist check", () => {
     expect(cspProblems(policy(good.replace("connect-src 'self'", "connect-src 'self' https://x.example"))).length).toBe(1);
     expect(cspProblems(policy(good.replace("frame-ancestors 'none'", "frame-ancestors 'self'"))).length).toBe(1);
     expect(cspProblems("/*\n  X-Frame-Options: DENY\n")).toEqual(["dist/_headers has no Content-Security-Policy line"]);
+  });
+  test("review round 1 of pull request 97, item 4: form-action, base-uri and object-src each 'none', each failing alone", () => {
+    for (const d of ["form-action", "base-uri", "object-src"]) {
+      expect([d, cspProblems(policy(good.replace(`${d} 'none'`, `${d} 'self'`)))]).toEqual([d, [`${d} must be 'none' alone, not: 'self'`]]);
+      expect([d, cspProblems(policy(good.replace(`; ${d} 'none'`, "")))]).toEqual([d, [`the content policy has no ${d}`]]);
+    }
   });
   test("an inline script is found, a script with a src is not", () => {
     expect(inlineScripts('<script src="/a.js"></script><script>alert(1)</script><SCRIPT type="module">x</SCRIPT>').length).toBe(2);

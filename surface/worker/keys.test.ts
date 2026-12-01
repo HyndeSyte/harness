@@ -1,5 +1,5 @@
 // Ninth round, item 7: one key list for the Worker and the app (surface/public-keys.txt), checked by
-// surface/check-keys.ts in CI and read by both deploys.
+// surface/check-keys.ts in CI and read by the manual deploy (surface/README.md, Deploy).
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -39,19 +39,17 @@ describe("ninth round, item 7: one key list", () => {
     expect(await keyWiringProblems(file(), own, WORKFLOW)).toEqual([expect.stringMatching(/wrangler\.toml sets SNAPSHOT_PUBLIC_KEYS/)]);
     const envOwn = WRANGLER + `\n[env.staging.vars]\nSNAPSHOT_PUBLIC_KEYS = "${a.publicEntry}"\n`;
     expect((await keyWiringProblems(file(), envOwn, WORKFLOW)).join(" ")).toMatch(/env\.staging sets SNAPSHOT_PUBLIC_KEYS/);
-    const viaVar = WORKFLOW.replace('echo "EXPO_PUBLIC_SURFACE_PUBLIC_KEY=$(bun ../check-keys.ts --line)" >> "$GITHUB_ENV"', "true") +
+    const viaVar = WORKFLOW.replaceAll('echo "EXPO_PUBLIC_SURFACE_PUBLIC_KEY=$(bun ../check-keys.ts --line)" >> "$GITHUB_ENV"', "true") +
       "\n# EXPO_PUBLIC_SURFACE_PUBLIC_KEY: ${{ vars.SURFACE_PUBLIC_KEYS }}\n";
     const p = await keyWiringProblems(file(), WRANGLER, viaVar);
     expect(p.join(" ")).toMatch(/repository variable SURFACE_PUBLIC_KEYS/);
     expect(p.join(" ")).toMatch(/app build doesn't take EXPO_PUBLIC_SURFACE_PUBLIC_KEY/);
-    const noVar = WORKFLOW.replace('--var "SNAPSHOT_PUBLIC_KEYS:$keys"', "");
-    expect((await keyWiringProblems(file(), WRANGLER, noVar)).join(" ")).toMatch(/Worker deploy doesn't pass SNAPSHOT_PUBLIC_KEYS/);
   });
   test("--line --require-active refuses a list with no active key; --key-match reads the file, notes and all", async () => {
     const run = (args: string[]) =>
       Bun.spawnSync(["bun", join(import.meta.dir, "..", "check-keys.ts"), ...args], { stdout: "pipe", stderr: "pipe" });
     const r = run(["--line", "--require-active"]);
-    // The repository's file is empty until the deploy: the deploy jobs stop here.
+    // The repository's file is empty until the first deploy: the deploy's key step stops here.
     expect(r.exitCode).toBe(1);
     expect(r.stderr.toString()).toMatch(/no active key/);
     expect(run(["--line"]).exitCode).toBe(0);
