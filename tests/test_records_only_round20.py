@@ -354,7 +354,7 @@ def copy_plan_card(m):
 def _family_copy_go(m, mp):
     copier, digest = copy_plan_card(m)
     target = minted(m, "family_copy_go")
-    assert target == digest
+    assert target.split(":")[0] == digest        # round 1: bound to the word lists and the list shown
 
     def check(said):
         assert said.startswith("Going ahead.")
@@ -378,7 +378,7 @@ def copy_real_card(m):
     copier = with_copies(m)
     start = m.clock() + timedelta(days=2)
     want = Want("k1", "appointment", "Sam - appointment", start, start + timedelta(hours=1), False,
-                "Sam - appointment", "Sam - Checkup (Telehealth)", "s1", "b1", "Checkup")
+                "Sam - appointment", "Sam - Checkup (Telehealth)", "s1", "b1", "Checkup", ask="a1")
     copier._send_ask(want, start, m.clock())
     return copier
 
@@ -387,11 +387,11 @@ def copy_real_card(m):
 def _family_copy_show(m, mp):
     copier = copy_real_card(m)
     target = minted(m, "family_copy_show")
-    assert target == "s1"
+    assert target == "a1"                         # round 1: the series and its exact text
 
     def check(said):
         assert said.startswith("Got it.")
-        assert copier._shown_series() == {"s1"}
+        assert copier._shown() == {"a1"}
     return target, check
 
 
@@ -402,7 +402,7 @@ def _family_copy_keep(m, mp):
 
     def check(said):
         assert said.startswith("Kept.")
-        assert not copier._shown_series() and copier._answers()["s1"]["state"] == "no"
+        assert not copier._shown() and copier._answers()["a1"]["state"] == "no"
     return target, check
 
 

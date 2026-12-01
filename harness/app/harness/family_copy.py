@@ -378,6 +378,7 @@ class FamilyCopy:
         self.name_fn = name_fn             # the setting's first name; none means this is off
         self.tz = tz
         self._seen: int | None = None      # the calendar read last looked at
+        self.bases: dict[str, str] = {}    # source_basis of each Gmail event in the last read, by copy key
 
     def name(self) -> str:
         return (self.name_fn() or "").strip()
@@ -967,7 +968,7 @@ class FamilyCopy:
     def _changed(self, key: str) -> bool:
         """Its Gmail event's title, time, place or class differs from when the copy was last written."""
         old = self.ledger.get_meta(BASIS + key)
-        new = getattr(self, "bases", {}).get(key)
+        new = self.bases.get(key)
         return old is not None and new is not None and old != new
 
     def _seed_bases(self) -> None:
