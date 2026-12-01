@@ -23,7 +23,7 @@ const snapshot = signSnapshot(buildSnapshot(signableRecord(), policy, new Date("
 const vectorPolicy = makePolicy("not-a-real-term", {
   owner_names: ["Nobody"],
   names: [],
-  allow_words: ["a".repeat(138), "café", "中文", "quoted", "back", "é", "vs"],
+  allow_words: ["a".repeat(138), "café", "中文", "said", "back", "é", "vs"],
 });
 const text = (t: string, max?: number) => sanitise(t, vectorPolicy, max).text;
 const vector = signSnapshot(
@@ -32,14 +32,14 @@ const vector = signSnapshot(
     app: gateFixed(APP_ID),
     purpose: gateFixed(PURPOSE_SNAPSHOT),
     made_at: gateTime(Date.parse("2026-11-18T10:00:00.000Z")),
-    revision: gateRevision(42, "0123456789abcdef0123456789abcdef01234567"),
+    revision: gateRevision(42, "0123456789abcdef0123456789abcdef01234567", "89abcdef".repeat(8)),
     threads: [
       {
         id: gateId("P1"),
         title: text("a".repeat(138) + "😀😀😀", 140),
         area: areaOf("nothing", vectorPolicy),
         who: gateFixed("the assistant"),
-        step: text("café, 中文, 𝄞 and \u{1F469}‍\u{1F4BB} … \"quoted\" \\ back", 200),
+        step: text("café, 中文, 𝄞 and \u{1F469}‍\u{1F4BB} … \"said\" \\ back", 200),
         waits_for: null,
         outcome: text("é vs é"),
         last_moved: gateTime(Date.parse("2026-11-18T09:00:00.000Z")),
