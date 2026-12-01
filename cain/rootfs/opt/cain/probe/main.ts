@@ -54,7 +54,7 @@ import {
   inWindow, lastCode, lastSlot, logLine, longTurn, parseBoots, pass, type Pass, PASS_EVERY_S, PROBE_LINE, pruneStarts, parseSelf, parseStarts,
   parseAsked, parseUnseen, type Screen, allStarts, screenOf, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
   unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
-  askedTrip, everyTrip, freshStarts, isNewVersion, restartMessage,
+  askedTrip, everyTrip, excuseStart, freshStarts, normVersion, restartMessage, seenVersions,
 } from "./core";
 
 const env = process.env;
@@ -68,8 +68,9 @@ export const paths = (e: Record<string, string | undefined> = env) => {
     dir: D, run: R,
     starts: join(D, "starts"), install: join(D, "install.json"), passes: join(D, "passes.jsonl"), hourly: join(D, "hourly.json"),
     alive: join(D, "alive"), alarmed: join(D, "alarmed"), boots: join(D, "boots"),
-    // The Cain version kept at the last container start (Cain 0.20.6): the next start's is compared with it.
-    bootVersion: join(D, "boot-version"),
+    // The Cain version of each container start in the last day, "<at> <version>" (Cain 0.20.6), written before
+    // the start's own line, so a start cut off between the two still counts as seen.
+    versions: join(D, "versions"),
     // The Supervisor asked the App to stop (stop-asked): the next container start isn't counted, when the
     // mark names the last start of the run script (start.json, its id and time).
     stopAsked: join(D, "stop-asked"), start: join(D, "start.json"),
@@ -454,37 +455,41 @@ export function checkStarts(p: Paths, now: number, notice: PassDeps["notice"]): 
 // Every start together, whatever its kind (eighth round): container starts (boot, asked, update) and his
 // session's restarts after an early exit, an unseen end or a late error exit, in one window. More than 8
 // in 60 minutes, or more than 12 in 24 hours, trips it; down once both are back under.
-// Cain 0.20.6: the asked-restart count (checked from checkBoots, where asked starts are kept) and this one,
-// with their "since the update" lines, go to him as one message when either trips in a pass, at that
-// moment: the first start of a new version is in neither count. Each count keeps its own flag, raised at
-// its trip and cleared (with its own clear) once back under, as before; the one message comes down once
-// neither stands.
-export function checkAll(p: Paths, now: number, notice: PassDeps["notice"], withAsked = false): void {
-  const bootsText = text(p.boots) ?? "";
-  const all = allStarts(bootsText, text(p.starts) ?? "");
-  const flag = flagOf(p, "all"), aflag = flagOf(p, "asked");
+// Cain 0.20.6: the asked-restart count and this one, with their "since the update" lines, are one standing
+// message (notice group restartloop), whose flag holds the heading it went out with. An updated message
+// goes out only when a count newly trips, trips again after its own re-arm, or the heading escalates from
+// "Restart loop" to "This needs you:" while it is up: one per such event, never one per start. Each count
+// keeps its own flag, raised at its trip and cleared (with its own clear) once back under; the message
+// comes down only once neither count stands. An excused start (a new version's first) is in neither count.
+export function checkAll(p: Paths, now: number, notice: PassDeps["notice"]): void {
+  const bootsText = text(p.boots) ?? "", startsText = text(p.starts) ?? "";
+  const all = allStarts(bootsText, startsText);
+  const flag = flagOf(p, "all"), aflag = flagOf(p, "asked"), lflag = flagOf(p, "loop");
   const every = everyTrip(all, now);
-  let asked: ReturnType<typeof askedTrip> = null;
-  if (withAsked) {
-    asked = askedTrip(parseAsked(bootsText), now);
-    if (!asked && exists(aflag) && notice("clear", "asked") <= 1) rm(aflag);
-  }
+  const asked = askedTrip(parseAsked(bootsText, startsText), now);
+  if (!asked && exists(aflag) && notice("clear", "asked") <= 1) rm(aflag);
   if (!every && exists(flag) && notice("clear", "all") <= 1) rm(flag);
   const newAsked = !!asked && !exists(aflag), newEvery = !!every && !exists(flag);
-  if (newAsked || newEvery) {
+  const up = exists(lflag) ? ((text(lflag) ?? "").trim() === "restart-needs" ? "restart-needs" : "restart-requested") : null;
+  if (asked || every) {
     // The App's own restarts among the asked ones are named with their cause (Cain 0.15.0).
+    const fresh = freshStarts(bootsText, startsText);
     const own = bootsText.split("\n").map((l) => l.trim().split(/\s+/))
-      .filter((f) => f[1] === "asked" && (f[2] ?? "").startsWith("self:") && !f.slice(2).includes("new") && now - Number(f[0]) < 24 * 3600)
+      .filter((f) => f[1] === "asked" && (f[2] ?? "").startsWith("self:") && !fresh.includes(Number(f[0])) && now - Number(f[0]) < 24 * 3600)
       .map((f) => selfWords(f[2].slice(5)));
-    const m = restartMessage({ all, fresh: freshStarts(bootsText), now, asked: newAsked ? asked : null, every: newEvery ? every : null,
-      install: json<Install>(p.install), own: newAsked ? own : [] });
-    if (notice("tell", m.kind, m.cause) <= 1) {
-      if (newAsked) writeWhole(aflag, `${now}\n`);
-      if (newEvery) writeWhole(flag, `${now}\n`);
-      writeWhole(flagOf(p, "loop"), `${now}\n`);
+    const m = restartMessage({ all, fresh, now, asked, every, install: json<Install>(p.install), own: asked ? own : [] });
+    const escalate = up === "restart-requested" && m.kind === "restart-needs";
+    if (newAsked || newEvery || escalate) {
+      // Never back down from "This needs you:" while the message is up.
+      const kind = up === "restart-needs" ? "restart-needs" : m.kind;
+      if (notice("tell", kind, m.cause) <= 1) {
+        if (asked) writeWhole(aflag, `${now}\n`);
+        if (every) writeWhole(flag, `${now}\n`);
+        writeWhole(lflag, `${kind}\n`);
+      }
     }
   }
-  if (exists(flagOf(p, "loop")) && !exists(flag) && !exists(aflag) && notice("clear", "restartloop") <= 1) rm(flagOf(p, "loop"));
+  if (exists(lflag) && !exists(flag) && !exists(aflag) && notice("clear", "restartloop") <= 1) rm(lflag);
 }
 // The run script started (start: its own id for this start). The first start in a container (a mark in
 // /run, which a new container starts without) is kept as "boot", "asked" (the Supervisor asked the App
@@ -502,15 +507,18 @@ export function recordBoot(p: Paths, now: number, notice: PassDeps["notice"], st
     const self = takeSelfMark(p, now, last);
     kind = self ? "asked" : bootKind({ now, stopAsked: takeStopMark(p, now, last), install: json<Install>(p.install), bootsText: text(p.boots) ?? "" });
     if (self) rm(p.stopAsked);
-    // Cain 0.20.6: the version this start runs is kept on its line, and the first start of a new version
-    // (its version differs from the one kept at the container start before it) says "new".
-    const before = (text(p.bootVersion) ?? "").trim();
-    const known = /^\d+\.\d+\.\d+$/.test(version);
-    const fresh = isNewVersion(version, before || null);
-    if (known) writeWhole(p.bootVersion, `${version}\n`); else rm(p.bootVersion);
-    if (fresh) log(`the first start of Cain ${version} (was ${before}): not counted as a restart`);
+    // Cain 0.20.6: the version this start runs, the released App version (normVersion), is noted in the
+    // versions file first, then kept on its line; the start is excused ("new") only as excuseStart says.
+    const v = normVersion(version);
+    const bootsBefore = text(p.boots) ?? "";
+    const seen = seenVersions(text(p.versions) ?? "", bootsBefore, now);
+    if (v) addLine(p.versions, `${now} ${v}`, now);
+    const fresh = excuseStart({ version: v, requested: kind === "asked" && !self, seen, bootsText: bootsBefore, now });
+    const raw = version.replace(/[^0-9A-Za-z.+-]/g, "").slice(0, 40);
+    log(`this container start runs ${v ? `Cain ${v}` : "an unknown version"}${raw && raw !== v ? ` (read "${raw}")` : ""}, kept as ${self ? "asked (the App's own restart)" : kind}`
+      + (fresh ? ": the first start of a new version, not counted as a restart" : v && seen.has(v) ? "" : v ? ": a new version, counted (the stop before it wasn't a requested one, or enough starts were excused already)" : ""));
     // A restart the App asked for itself counts as an asked one, its requester and cause named.
-    addLine(p.boots, `${now} ${self ? `asked self:${self}` : kind}${known ? ` v=${version}` : ""}${fresh ? " new" : ""}`, now);
+    addLine(p.boots, `${now} ${self ? `asked self:${self}` : kind}${v ? ` v=${v}` : ""}${fresh ? " new" : ""}`, now);
     checkBoots(p, now, notice);
   } else if (exists(p.stopAsked)) log("a stop mark left by a restart of the run script alone: cleared");
   rm(p.stopAsked); rm(p.term);
@@ -532,7 +540,7 @@ export function checkBoots(p: Paths, now: number, notice: PassDeps["notice"]): n
   }
   // Asked starts in their own windows (seventh round; the day window eighth): more than 6 in 60 minutes or
   // more than 12 in 24 hours, each stop requested. Checked with every start together, in one message.
-  checkAll(p, now, notice, true);
+  checkAll(p, now, notice);
   updateDown(p, notice);
   return n;
 }
@@ -625,7 +633,7 @@ if (import.meta.main) {
       const r = await runPass(deps());
       console.log(r.ok ? "passed" : `${r.status}: ${failedWords(r)}`);
     } else if (cmd === "boot") {
-      const k = recordBoot(p, now(), noticeCall(p), idArg(arg), /^\d+\.\d+\.\d+$/.test(process.argv[4] ?? "") ? process.argv[4] : "");
+      const k = recordBoot(p, now(), noticeCall(p), idArg(arg), process.argv[4] ?? "");
       console.log(k ? `this container's start kept as ${k}` : "this container's start was kept already");
     } else if (cmd === "session-asked") {
       console.log(markAsked(p, idArg(arg)) ? "marked: this run's end was asked for" : "no run of his to mark");

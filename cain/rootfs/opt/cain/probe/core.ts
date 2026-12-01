@@ -31,9 +31,10 @@
 //     one combined window: more than 8 in 60 minutes, or more than 12 in 24 hours, alarm that the App keeps
 //     starting, with the counts by kind. A loop that mixes kinds (5 asked and 3 unseen in an hour) or
 //     paces one kind under its own limits can't stay under this one. The per-kind windows stay as they are.
-//   Cain 0.20.6: the first container start of a new Cain version (its version differs from the one kept
-//   at the container start before it) is left out of the asked and every-start counts, and only it; the
-//   two counts and their update lines tripping in one pass go to him as one message (restartMessage).
+//   Cain 0.20.6: the first container start of a version not seen at a start in 24 hours, after a clean,
+//   requested stop, is excused from the asked and every-start counts (at most 1 an hour, 3 a day; counted
+//   after all if its run ends unclean or a later start goes back to an older version); the two counts and
+//   their update lines are one standing message (restartMessage).
 // Within a day of a version change, the early-exit, unseen, container, asked-restart or combined-start loop also says so (a first record
 // counts as an install, Cain 0.15.0); outside that day an alarm gives the count, the window and what root saw only.
 // The owner's Stop (stop.json) stops jobs, cards and merges, not his session, so none of this reads it.
@@ -60,6 +61,9 @@ export const ASKED_DAY_MAX = 12;                 // or more than this many in a 
 export const ALL_WINDOW_S = 60 * 60;
 export const ALL_MAX = 8;                        // more than this many starts of every kind together in the hour
 export const ALL_DAY_S = 24 * 3600;
+export const EXCUSE_SEEN_S = 24 * 3600;           // a version seen at a start this recently is no new version (Cain 0.20.6)
+export const EXCUSED_HOUR_MAX = 1;               // at most this many excused starts in an hour
+export const EXCUSED_DAY_MAX = 3;                // and in 24 hours
 export const ALL_DAY_MAX = 12;                   // or more than this many in a day (eighth round)
 export const DEFER_MAX_S = 2 * 3600;             // the hourly line waits for a turn at most this long
 export const TURN_LONG_S = 2 * 3600;             // a turn at work this long alarms, once a stretch
@@ -337,27 +341,75 @@ export function parseBoots(text: string): number[] { return startLines(text, /^b
 export function tooManyBoots(boots: number[], now: number): boolean { return startsIn(boots, now) > BOOTS_MAX; }
 // The asked starts (seventh round): a stop asked of the Supervisor is the same SIGTERM whoever asked, so a
 // loop of them (an automation, repeated restarts from the App's page, a watchdog) counts in its own window.
-// A container start that is the first one of a new Cain version (Cain 0.20.6) carries the word "new" on its
-// line: it is left out of the asked and every-start counts, and only there. Nothing else is left out.
-export function parseAsked(text: string): number[] {
-  return startLines(text.split("\n").filter((l) => !isFresh(l)).join("\n"), /^asked$/);
+// A container start excused as the first start of a new Cain version (Cain 0.20.6) carries the word "new" on
+// its line: it is left out of the asked and every-start counts, and only there, while its excuse stands
+// (excusedStarts). Nothing else is left out.
+export function parseAsked(text: string, startsText = ""): number[] {
+  const ex = new Set(excusedStarts(text, startsText));
+  return startLines(text.split("\n").filter((l) => !ex.has(Number(l.trim().split(/\s+/)[0]))).join("\n"), /^asked$/);
 }
-// A boots line kept as the first start of a new version: "<at> <kind> [self:<kind>] v=<version> new".
+// A boots line kept as an excused start: "<at> <kind> [self:<kind>] v=<version> new".
 const isFresh = (line: string) => line.trim().split(/\s+/).slice(2).includes("new");
-export function freshStarts(bootsText: string): number[] {
-  return bootsText.split("\n").filter(isFresh).map((l) => Number(l.trim().split(/\s+/)[0])).filter((n) => Number.isSafeInteger(n) && n > 0);
+// The released App version a start runs, as config.yaml has it ("0.20.6"): a leading "v" and a pre-release
+// or build suffix ("-dev", "+abc") come off; anything else (an image or build id, a sha, "unknown") is no
+// version at all, "".
+export function normVersion(raw: string): string {
+  const m = /^v?(\d{1,4}\.\d{1,4}\.\d{1,4})(?:[-+][0-9A-Za-z.-]{0,40})?$/.exec((raw ?? "").trim());
+  return m ? m[1] : "";
 }
 // The version a boots line was kept with, or null (lines from before Cain 0.20.6 carry none).
 export function bootVersion(line: string): string | null {
   const v = line.trim().split(/\s+/).slice(2).find((w) => w.startsWith("v="))?.slice(2) ?? "";
   return VERSION.test(v) ? v : null;
 }
-// Whether this container start is the first of a new version: its version and the version kept at the
-// container start before it are both known and differ. A same-version start, an unknown version on either
-// side, or no start on record before it is never one.
-export function isNewVersion(version: string, before: string | null): boolean {
-  return VERSION.test(version) && before !== null && VERSION.test(before) && before !== version;
+// The versions seen at a container start in the 24 hours before now: the versions file ("<at> <version>",
+// written before the start's own line) and the boots lines' own versions. The last start's version counts
+// as seen however long ago it was (each file keeps its newest line): it is the version running until now.
+export function seenVersions(versionsText: string, bootsText: string, now: number): Set<string> {
+  const out = new Set<string>();
+  const rows = [
+    ...versionsText.split("\n").map((l) => l.trim().split(/\s+/)).filter((f) => VERSION.test(f[1] ?? "")).map((f) => ({ t: Number(f[0]), v: f[1] })),
+    ...bootsText.split("\n").map((l) => ({ t: Number(l.trim().split(/\s+/)[0]), v: bootVersion(l) ?? "" })).filter((r) => r.v),
+  ].filter((r) => Number.isSafeInteger(r.t) && r.t > 0 && r.t <= now);
+  for (const r of rows) if (r.t > now - EXCUSE_SEEN_S) out.add(r.v);
+  const last = rows.sort((a, b) => a.t - b.t).at(-1);
+  if (last) out.add(last.v);
+  return out;
 }
+// Whether a container start now is excused (Cain 0.20.6, round 1), all of: its version is known and was seen
+// at no start in the past 24 hours; the stop before it was a clean, requested stop (the Supervisor's, the
+// finish script's 256 with signal 15; not the App's own restart); and fewer than 1 start was excused in the
+// past hour and 3 in the past 24 hours (every excuse given counts toward these, one withdrawn later too).
+export function excuseStart(o: { version: string; requested: boolean; seen: Set<string>; bootsText: string; now: number }): boolean {
+  if (!VERSION.test(o.version) || !o.requested || o.seen.has(o.version)) return false;
+  const given = o.bootsText.split("\n").filter(isFresh).map((l) => Number(l.trim().split(/\s+/)[0]));
+  return given.filter((t) => t > o.now - 3600 && t <= o.now).length < EXCUSED_HOUR_MAX
+    && given.filter((t) => t > o.now - 86400 && t <= o.now).length < EXCUSED_DAY_MAX;
+}
+// The excused starts whose excuse still stands. An excuse is withdrawn, and the start counted after all, when
+// its run then ends unclean: the next container start isn't a requested one (a crash or plain start, a start
+// at the update with no requested stop, the App's own restart), or his session had a restart with no clean
+// stop recorded, an early exit or an error exit before that next start. It is withdrawn too when a later start
+// goes back to a version seen before it (A to B to A: the new version didn't stay).
+export function excusedStarts(bootsText: string, startsText = ""): number[] {
+  const rows = bootsText.split("\n").map((l) => ({ f: l.trim().split(/\s+/), l })).filter((r) => Number.isSafeInteger(Number(r.f[0])) && Number(r.f[0]) > 0)
+    .map((r) => ({ at: Number(r.f[0]), k: r.f[1] ?? "", self: (r.f[2] ?? "").startsWith("self:"), v: bootVersion(r.l), fresh: isFresh(r.l) }))
+    .sort((a, b) => a.at - b.at);
+  const unclean = startsText.split("\n").map((l) => l.trim().split(/\s+/))
+    .filter((f) => /^(unseen|early-(clean|unknown|\d{1,3})|self-\d{1,3})$/.test(f[1] ?? "")).map((f) => Number(f[0]));
+  const out: number[] = [];
+  rows.forEach((r, i) => {
+    if (!r.fresh || !r.v) return;
+    const next = rows[i + 1];
+    if (next && (next.k !== "asked" || next.self)) return;
+    if (unclean.some((t) => t > r.at && (next ? t <= next.at : true))) return;
+    const before = new Set(rows.slice(0, i).map((x) => x.v).filter(Boolean));
+    if (rows.slice(i + 1).some((x) => x.v && x.v !== r.v && before.has(x.v))) return;
+    out.push(r.at);
+  });
+  return out;
+}
+export function freshStarts(bootsText: string, startsText = ""): number[] { return excusedStarts(bootsText, startsText); }
 // Asked starts in two windows: more than 6 in 60 minutes, or (eighth round) more than 12 in 24 hours, so a
 // requested restart every 11 minutes (at most 6 an hour) all day can't stay under them.
 export function tooManyAsked(asked: number[], now: number): boolean {
@@ -384,9 +436,10 @@ const CLASS_WORDS: [StartClass, string][] = [
 ];
 export function allStarts(bootsText: string, startsText: string): AnyStart[] {
   const out: AnyStart[] = [];
+  const ex = new Set(excusedStarts(bootsText, startsText));
   const rows = (t: string) => t.split("\n").map((l) => l.trim().split(/\s+/)).map((p) => ({ at: Number(p[0]), k: p[1] ?? "" }))
     .filter((r) => Number.isSafeInteger(r.at) && r.at > 0);
-  for (const r of rows(bootsText.split("\n").filter((l) => !isFresh(l)).join("\n"))) {
+  for (const r of rows(bootsText).filter((r) => !ex.has(r.at))) {
     if (r.k === "boot") out.push({ at: r.at, kind: "plain" });
     else if (r.k === "asked") out.push({ at: r.at, kind: "asked" });
     else if (r.k === "update") out.push({ at: r.at, kind: "update" });
@@ -412,12 +465,14 @@ export function allCount(all: AnyStart[], now: number): string {
   return `${inWin.length} starts in ${hour ? "an hour" : "24 hours"}: ${parts.join(", ")}`;
 }
 // -- one message for the restart alarms (Cain 0.20.6) -------------------------------------------------
-// The asked-restart and every-start alarms, and their two "since the update" lines, tripping in the same
-// pass go to him as one message: the counts by kind, the minutes since the last start, the update line
-// when it applies, the own restarts of the App among them, and how many first starts of a new version
-// were left out. It starts "This needs you:" when any start in it wasn't a requested one (a crash or
-// plain start, an end with no clean stop recorded, an early or error exit of his session, or a start of
-// the update with no requested stop); otherwise "Restarts are being requested:".
+// The asked-restart and every-start counts, and their two "since the update" lines, go to him as one standing
+// message (its own notice group, restartloop). Whatever its heading, it gives the facts: the starts of every
+// kind in the widest window that stands, with their counts by kind, the requested restarts when that count
+// stands, the minutes since the last start, the limits crossed, the App's own restarts among them, the update
+// line when it applies, and how many first starts of a new version were excused. Its heading is "This needs
+// you:" when any start in that window wasn't a requested one (a crash or plain start, an end with no clean stop
+// recorded, an early or error exit of his session, a start at the update with no requested stop); otherwise
+// "Restart loop: something keeps restarting Cain's App." (notice.sh writes both).
 export type Trip = "hour" | "day" | null;
 const SHORT_WORDS: [StartClass, string][] = [
   ["asked", "requested"], ["unseen", "with no clean stop recorded"], ["early", "after an early exit"],
@@ -425,30 +480,31 @@ const SHORT_WORDS: [StartClass, string][] = [
 ];
 export function restartMessage(o: { all: AnyStart[]; fresh: number[]; now: number; asked: Trip; every: Trip; install: Install | null; own?: string[] }):
   { kind: "restart-needs" | "restart-requested"; cause: string } {
-  const span = (t: Trip) => (t === "hour" ? ALL_WINDOW_S : ALL_DAY_S);
-  const words = (t: Trip) => (t === "hour" ? "an hour" : "24 hours");
-  const inSpan = (t: Trip) => o.all.filter((s) => s.at > o.now - span(t) && s.at <= o.now);
+  const words = (day: boolean) => (day ? "24 hours" : "an hour");
+  const day = o.asked === "day" || o.every === "day";
+  const span = day ? ALL_DAY_S : ALL_WINDOW_S;
+  const inWin = o.all.filter((s) => s.at > o.now - span && s.at <= o.now);
   const facts: string[] = [];
-  let unclean = false;
+  const parts = SHORT_WORDS.map(([k, w]) => [inWin.filter((s) => s.kind === k).length, w] as const).filter(([n]) => n > 0).map(([n, w]) => `${n} ${w}`);
+  facts.push(`${inWin.length} ${inWin.length === 1 ? "start" : "starts"} of every kind in ${words(day)}${parts.length ? ` (${parts.join(", ")})` : ""}`);
   if (o.asked) {
-    const n = inSpan(o.asked).filter((s) => s.kind === "asked").length;
-    facts.push(`${n} requested ${n === 1 ? "restart" : "restarts"} in ${words(o.asked)}`);
-    if (o.own && o.own.length) facts.push(`${o.own.length} of them the App's own restarts (for ${[...new Set(o.own)].join(", ")})`);
-  }
-  if (o.every) {
-    const inWin = inSpan(o.every);
-    const parts = SHORT_WORDS.map(([k, w]) => [inWin.filter((s) => s.kind === k).length, w] as const).filter(([n]) => n > 0).map(([n, w]) => `${n} ${w}`);
-    facts.push(`${inWin.length} starts of every kind in ${words(o.every)} (${parts.join(", ")})`);
-    unclean = inWin.some((s) => s.kind !== "asked");
+    const n = o.all.filter((s) => s.kind === "asked" && s.at > o.now - (o.asked === "day" ? ASKED_DAY_S : ASKED_WINDOW_S) && s.at <= o.now).length;
+    if (o.asked === "hour" && day) facts.push(`${n} requested ${n === 1 ? "restart" : "restarts"} in an hour`);
   }
   const last = Math.max(0, ...o.all.map((s) => s.at).filter((t) => t <= o.now), ...o.fresh.filter((t) => t <= o.now));
   const mins = Math.max(0, Math.floor((o.now - last) / 60));
   facts.push(`the last ${mins === 1 ? "1 minute" : `${mins} minutes`} ago`);
+  const limits: string[] = [];
+  if (o.asked === "hour") limits.push(`more than ${ASKED_MAX} requested restarts in an hour`);
+  if (o.asked === "day") limits.push(`more than ${ASKED_DAY_MAX} requested restarts in 24 hours`);
+  if (o.every === "hour") limits.push(`more than ${ALL_MAX} starts of every kind in an hour`);
+  if (o.every === "day") limits.push(`more than ${ALL_DAY_MAX} starts of every kind in 24 hours`);
+  if (limits.length) facts.push(`over the limit of ${limits.join(" and ")}`);
+  if (o.asked && o.own && o.own.length) facts.push(`${o.own.length} of the requested ones the App's own restarts (for ${[...new Set(o.own)].join(", ")})`);
   if (o.install && inWindow(o.install, o.now)) facts.push(`since the update to ${updateCause(o.install, o.now)}`);
-  const widest = o.asked === "day" || o.every === "day" ? ALL_DAY_S : ALL_WINDOW_S;
-  const fresh = o.fresh.filter((t) => t > o.now - widest && t <= o.now).length;
+  const fresh = o.fresh.filter((t) => t > o.now - span && t <= o.now).length;
   facts.push(`${fresh} ${fresh === 1 ? "start was the first" : "starts were the first"} of a new version and not counted`);
-  return { kind: unclean ? "restart-needs" : "restart-requested", cause: facts.join(", ") };
+  return { kind: inWin.some((s) => s.kind !== "asked") ? "restart-needs" : "restart-requested", cause: facts.join(", ") };
 }
 // Which window of the asked count tripped, if any.
 export function askedTrip(asked: number[], now: number): Trip {

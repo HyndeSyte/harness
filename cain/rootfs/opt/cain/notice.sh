@@ -50,7 +50,9 @@
 # guard's hold route hit its cap; cleared after an hour without another).
 # Since 0.20.6, "restartloop" (kinds "restart-needs" and "restart-requested"): the asked-restart and
 # every-start counts, with their update lines, told as one message when either trips in a pass (the
-# probe); it comes down once neither count stands. Its cause may be longer than others (400 characters).
+# probe); it comes down once neither count stands. Its cause may be longer than others (600 characters). Since its round 1 it is one standing message:
+# the probe tells it again (replacing it) only when a count newly trips or trips again, or its heading
+# escalates to "This needs you:".
 # Within a group a newer
 # alarm replaces the last.
 # Each says what happened and the way back, in plain words: it reaches him as it is. When one
@@ -215,8 +217,8 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
       M="Cain's App has started many times, counting every kind of start, since the update to ${2:-his last version}. It comes back each time, and nothing rolls back by itself. $DETAILS" ;;
     restart-needs) T="Cain's App keeps starting"
       M="This needs you: Cain's App keeps starting, and not every start was a requested one: ${2:-the counts are in the log}. A start that wasn't requested is a crash, an end with no clean stop recorded, or an early or error exit of his session. Nothing rolls back by itself. $DETAILS" ;;
-    restart-requested) T="Cain's App restarts are being requested"
-      M="Restarts are being requested: ${2:-the counts are in the log}. $ASKED_WHO Nothing rolls back by itself. $DETAILS" ;;
+    restart-requested) T="Cain's App keeps restarting"
+      M="Restart loop: something keeps restarting Cain's App. ${2:-the counts are in the log}. $ASKED_WHO Nothing rolls back by itself. $DETAILS" ;;
     update-boots) T="Cain's App keeps restarting since his update"
       M="Cain's App container has started several times since the update to ${2:-his last version}. It comes back each time, and nothing rolls back by itself. $DETAILS" ;;
     turn-long) local mins; mins="$(printf '%s' "${2:-}" | tr -cd '0-9' | cut -c1-5)"
@@ -260,7 +262,7 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
 # A cause, as it may go to him: one line, plain, short.
 plain() { printf '%s' "$1" | tr '\r\n' '  ' | sed 's/ *\xe2\x80\x94 */, /g; s/add-on/App/g; s/  */ /g; s/ $//' | cut -c1-"${2:-160}"; }
 # How long a kind's cause may be: the one restart message carries all its facts (Cain 0.20.6).
-cap_of() { case "$1" in restart-needs|restart-requested) echo 400 ;; *) echo 160 ;; esac; }
+cap_of() { case "$1" in restart-needs|restart-requested) echo 600 ;; *) echo 160 ;; esac; }
 
 # A group's state: the alarm raised and its cause, when Home Assistant last had it and from which
 # hook (its hash), whether Discord has it, whether Home Assistant shows a notification for the
