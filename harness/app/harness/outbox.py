@@ -253,7 +253,75 @@ class Outbox:
                 self.sleep(SPACING_S)
             if self._send(row):
                 sent += 1
+        self.tell_unshown()
         return sent
+
+    # 0.24.7 (#115 follow-up): the one plain line he gets when a card posted under his words can never go.
+    UNSHOWN = "The change you asked for couldn't be shown with your words, so nothing was changed. It's kept for " \
+              "Cain to bring back: {line}"
+
+    def tell_unshown(self) -> int:
+        """0.24.7 (#115 follow-up): a card posted under his whole words (runner._offer_card) that is dead for good,
+        its own or because a part of his words is (_lead), is never posted, so his request would vanish. Instead
+        he gets one plain line, with no buttons, naming the change (the card's change line), and the proposal is
+        left unapproved and marked (`calendar_change_unshown:<proposal>`, an event, and a count on /health) so
+        Cain can bring it back. Read from the records each flush, so a restart between the card's death and this
+        still tells him, and only once (`outbox_unshown:<card row>`, and the line's once-key). How many told."""
+        if self.ledger.fenced:
+            return 0                         # the fence takes no write; the next unfenced flush tells him
+        rows = self.ledger.db.execute(
+            "SELECT o.* FROM outbox o JOIN meta a ON a.key = 'outbox_after:' || o.id"
+            " WHERE o.state='dead' AND o.kind='card'"
+            " AND NOT EXISTS (SELECT 1 FROM meta t WHERE t.key = 'outbox_unshown:' || o.id) ORDER BY o.id").fetchall()
+        told = 0
+        for row in rows:
+            try:
+                told += self._unshown(row)
+            except Exception as e:           # noqa: BLE001: tried again at the next flush
+                log.warning("couldn't tell him about card %s that can't be shown: %s", row["id"], type(e).__name__)
+        return told
+
+    def _unshown(self, row) -> int:
+        pid = None
+        for b in json.loads(row["binds_json"]) if row["binds_json"] else []:
+            if b.get("type") == "approval":
+                got = self.ledger.db.execute("SELECT proposal_id FROM approvals WHERE nonce=?",
+                                             (b.get("nonce"),)).fetchone()
+                pid = got["proposal_id"] if got else pid
+        with self.ledger.tx() as db:
+            self.ledger.set_meta(f"outbox_unshown:{row['id']}", pid or "", db)
+            state = db.execute("SELECT state FROM proposals WHERE id=?", (pid,)).fetchone() if pid else None
+            if state is None or state["state"] != "proposed":
+                # Replaced by a newer card (its buttons taken off), declined or run out: nothing of his vanished.
+                self.ledger.event("card_unshown", {"outbox": row["id"], "told": False}, db=db)
+                return 0
+            raw = self.ledger.get_meta(f"calendar_change_summary:{pid}") or \
+                self.ledger.get_meta(f"calendar_change_lines:{pid}")
+            try:
+                lines = [str(x) for x in json.loads(raw)] if raw else []
+            except ValueError:
+                lines = []
+            line = render.clip("; ".join(x for x in lines if x) or "a calendar change", render.CARD_LINE_MAX)
+            self.ledger.set_meta(f"calendar_change_unshown:{pid}",
+                                 json.dumps({"at": iso(self.ledger.now()), "outbox": row["id"]}), db)
+            # A plain reply with no buttons, not the alert path his words took (which may be what refused them); it
+            # reaches Cain like any card, so he sees it too.
+            self.ledger.enqueue(chat_id=row["chat_id"], kind="reply", text=render.fit(self.UNSHOWN.format(line=line)),
+                                job_id=row["job_id"], db=db, once=f"unshown:{pid}")
+            self.ledger.event("proposal_unshown", {"proposal": pid, "outbox": row["id"]}, db=db)
+        log.warning("card %s can't be shown with his words: he's told, and its proposal is kept for Cain", row["id"])
+        return 1
+
+    def _maybe_out(self, row, e: ChatError) -> None:
+        """0.24.7 (#115 follow-up): a part of his words whose outcome the link can't confirm (409): taken as out and
+        never sent again. It has no message id, so the card replies to the last part that has one."""
+        with self.ledger.outbox_tx() as db:
+            db.execute("UPDATE outbox SET state='sent', sent_at=?, message_id=NULL, attempts=attempts+1, last_error=?"
+                       " WHERE id=?", (iso(self.ledger.now()),
+                                       ("the link couldn't confirm it went, so it counts as out and is never sent "
+                                        "again: " + str(e))[:200], row["id"]))
+            self.ledger.event("quote_outcome_unknown", {"outbox": row["id"]}, db=db)
+        log.warning("part %s of his words: the link can't confirm it went; it isn't sent again", row["id"])
 
     def _send(self, row) -> bool:
         if row["kind"] in ("unbutton", "rebutton"):
@@ -274,7 +342,11 @@ class Outbox:
                 row["kind"] != "digest":
             # He should know this isn't fresh: say when it was written.
             when = written.astimezone(self.tz).strftime("%a %-I:%M %p")
-            text = render.fit(f"<i>Delayed: written {when}.</i>\n" + text)
+            delayed = f"<i>Delayed: written {when}.</i>\n" + text
+            # 0.24.7 (#115 follow-up): a card under his words was measured whole for Discord; after a long restart
+            # its Delayed line goes only if the card still fits, so the link never cuts a card with an Approve.
+            if not self.ledger.get_meta(f"outbox_after:{row['id']}") or render.fits_discord(delayed):
+                text = render.fit(delayed)
         lead = self._lead(row)
         if lead is False:
             return False
@@ -290,6 +362,12 @@ class Outbox:
             mid = self._deliver(row["chat_id"], text, buttons, row["kind"], self._expires(binds),
                                 op=f"outbox-{row['id']}-{row['created_at']}", after=lead)
         except ChatError as e:
+            if row["kind"] == "quote" and e.code == 409:
+                # 0.24.7 (#115 follow-up): the link can't say whether this part of his words went (its record of the
+                # operation was lost, or it stopped part way). It may be out, so it is never sent again; it counts
+                # as out, and the card goes as a reply to the last part known out (_lead).
+                self._maybe_out(row, e)
+                return False
             labels = refused_labels(e)
             if not labels:
                 self._failed(row, e)
@@ -415,7 +493,9 @@ class Outbox:
             return False
         if any(got[i]["state"] != "sent" for i in ids):
             return False                     # waits for his words; the next flush looks again
-        return got[ids[-1]]["message_id"]
+        # 0.24.7 (#115 follow-up): a reply to the last part known out; a part the link couldn't confirm has no id.
+        out = [got[i]["message_id"] for i in ids if got[i]["message_id"]]
+        return out[-1] if out else None
 
     def _deliver(self, chat_id: int, text: str, buttons, kind: str | None = None,
                  expires: str | None = None, op: str | None = None, after=None) -> int:

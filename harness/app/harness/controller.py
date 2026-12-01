@@ -344,6 +344,19 @@ class Controller:
                                                "from the provider")
         self._publish()
 
+    def _count_unshown(self) -> None:
+        """0.24.7 (#115 follow-up): how many requests wait unapproved because their card couldn't be shown with his
+        words (Outbox.tell_unshown), on the status page and Cain's /health, so Cain can bring them back."""
+        try:
+            n = self.ledger.db.execute(
+                "SELECT COUNT(*) FROM meta m JOIN proposals p ON m.key = 'calendar_change_unshown:' || p.id"
+                " WHERE p.state='proposed'").fetchone()[0]
+        except Exception:                      # noqa: BLE001: a count only; never stops the loop
+            return
+        self.status_box["unshown"] = n or None
+        if self.handovers is not None:
+            self.handovers.unshown = n
+
     def _reconcile(self) -> None:
         if self._reconciled:
             return
@@ -466,6 +479,7 @@ class Controller:
         self._watch_inputs()
         self._daily(paused)
         self.outbox.flush()
+        self._count_unshown()
         self._publish()
 
     def _clarify_timeouts(self, *, restart: bool = False) -> None:
