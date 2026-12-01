@@ -220,6 +220,21 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     expect((await get()).status).toBe(404);
   });
 
+  test("the Roadmap: version 3 with its phases is stored and served; an older version 2 is still taken", async () => {
+    await fresh("v3", keys.publicEntry);
+    const v3 = snap(-120_000);
+    expect(v3.version).toBe(3);
+    expect((await put(v3)).status).toBe(200);
+    const served = (await bodyOf(await get())) as { threads: { phase: string }[] };
+    expect(served.threads.map((t) => t.phase)).toEqual(v3.threads.map((t) => t.phase));
+    await fresh("v2", keys.publicEntry);
+    const { sig: _s, ...unsigned } = { ...v3, version: 2, threads: v3.threads.map(({ phase: _p, ...t }) => t) };
+    const sig = toBase64(new Uint8Array(sign(null, new TextEncoder().encode(canonical(unsigned)), privateKey(keys.privatePem))));
+    expect((await put({ ...unsigned, sig })).status).toBe(200);
+    expect(((await bodyOf(await get())) as { version: number }).version).toBe(2);
+    expect((await put({ ...v3, version: 2 })).status).toBe(403);
+  });
+
   test("Access is checked in the Worker: the owner's assertion can't upload, the publisher's can't read", async () => {
     await fresh("access", keys.publicEntry);
     const asOwner = await dispatch(INGEST, {
