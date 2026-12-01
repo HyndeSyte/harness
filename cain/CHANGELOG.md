@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.20.3
+
+- Record files can grow to 200 KB before the keeper refuses a write (was 60 KB, which forced daily trims by hand).
+
 ## 0.20.2
 
 - A Ship card shown again for a change that already landed but never installed no longer says it "can't be read right now" forever. The link now keeps a note of what main was just before each landing, and judges such a change against that note: if it only took in main and its version step, the card stands as before; anything else is refused by name.
