@@ -369,7 +369,7 @@ def test_he_says_it_and_its_done_with_no_tap(r):
     assert not any(b for s in r.bot.sent for b in (s[2] or []) if any(t == "Approve" for t, _ in b))
     days = days_of(r.body())
     assert "2026-11-23" not in days and "2026-11-25" not in days and "2026-11-30" in days
-    assert "Nov 23, Nov 25" in r.texts()[-1] and "Done" in r.texts()[-1]
+    assert "Mon Nov 23, Wed Nov 25" in r.texts()[-1] and "Done" in r.texts()[-1]
     assert r.with_button("Undo")
 
 
@@ -1089,7 +1089,8 @@ def test_something_unreadable_is_said_when_ending(r):
     r.icloud.seed(FAMILY_PATH + "odd.ics", SERIES.replace(UID, "ODD").replace("BYDAY=MO,WE", "BYSETPOS=1;BYDAY=TU"))
     r.tell(change(op="end_series", dates="2026-12-01"))
     card = r.with_button("Approve")[1]
-    assert "can't be read, so another series called" in card and "School Day may keep going" in card   # a fact
+    # 0.24.7: one warning line (the series's end); the other fact is counted, and the receipt says it.
+    assert "taking off every day of it from then on" in card and "1 other note" in card
     r.approve()                                # ending a series is tapped
     assert "can't be read" in r.texts()[-1] and "check" not in r.texts()[-1].lower()
 
