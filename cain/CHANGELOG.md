@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.20.4
+## 0.20.5
 
 - **Nothing to tap after a calendar update.** Cain no longer starts a check of your calendars after Harness updates, asks you to start steps, approve test changes or turn anything back on, and nothing is held. A calendar change that can't be guarded comes on a card marked Unprotected, for your tap.
+
+## 0.20.4
+
+- Record files can grow to 200 KB before the keeper refuses a write (was 60 KB, which forced daily trims by hand).
 
 ## 0.20.3
 
