@@ -154,9 +154,6 @@ jobs:
       SURFACE_BUILD_ID: ${{ needs.surface-app.outputs.build_id }}
       SURFACE_HOSTNAME: ${{ vars.SURFACE_HOSTNAME }}
       SURFACE_PAGES_PROJECT: surface
-      SURFACE_STATE: ${{ runner.temp }}/surface-live.json
-      SURFACE_SECRETS_FILE: ${{ runner.temp }}/surface-secrets.json
-      SURFACE_SMOKE_RESULT: ${{ runner.temp }}/surface-smoke.txt
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -164,6 +161,15 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.4"
+      # The job's working files, in the runner's temporary folder (the runner context isn't available in
+      # the job's env).
+      - name: Working files
+        run: |
+          {
+            echo "SURFACE_STATE=$RUNNER_TEMP/surface-live.json"
+            echo "SURFACE_SECRETS_FILE=$RUNNER_TEMP/surface-secrets.json"
+            echo "SURFACE_SMOKE_RESULT=$RUNNER_TEMP/surface-smoke.txt"
+          } >> "$GITHUB_ENV"
       - name: The gate
         env:
           SURFACE_DEPLOY: ${{ vars.SURFACE_DEPLOY }}
