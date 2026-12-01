@@ -13,6 +13,10 @@
 - The Chrome 158 component exception and the component check from the earlier, unshipped design are gone.
 - After installing this update, do the Edge setup steps in order (pc-jobs.md), then bind-profile, the probe and confirm-profile again.
 
+## 0.20.4
+
+- Record files can grow to 200 KB before the keeper refuses a write (was 60 KB, which forced daily trims by hand).
+
 ## 0.20.3
 
 - Ordinary builds and reviews are no longer limited to 4 a day. A fifth, tenth or fiftieth one in a day now starts whenever the usage guard allows it.
