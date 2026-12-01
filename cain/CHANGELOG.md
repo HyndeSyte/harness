@@ -2,14 +2,14 @@
 
 ## 0.20.3
 
-- Store prices work on Shopify stores now. The first version was turned away by most stores at its very first request, because of how it introduced itself. It now asks the way Shopify's own pages do, still naming itself honestly and never pretending to be a browser.
-- Prices from a product's quick catalog now show with their currency. The reader takes it from the product's own page at the same store address, from the currency the page states for its price, at most once a day per store and region, counted toward the same daily limit. It never guesses one; when the page doesn't state one, the row says the price isn't shown and why.
-- Yen and won prices show as whole amounts (1,000 JPY), not a hundred times too much.
-- The reader obeys each store's robots.txt, read once a day per store: a page the store asks robots not to read is not read, and the row says so.
-- A store asking to be left alone for longer than the reader's own pause is now left alone that long.
-- Trousers listed by waist and inseam as two separate choices now match a size like 32x32 (or 32/32, W32L32) and show it that way, but only when the store names the two choices as a waist and a length. When several colours share that size, each is listed with its colour instead of one being picked.
-- Not yet tried against a real store: whether stores now answer the way the reader asks, and whether their pages state the currency.
-- When a store turns a read away, the row now says the store refused it, and while the store is being left alone for a while it says that is because the store refused an earlier read.
+- Store prices on Shopify stores: the first version was turned away by most stores at its very first request, because of how it introduced itself. It now asks the way Shopify's own pages do, still naming itself honestly and never pretending to be a browser. Whether stores accept it is still open: nothing has been tried against a real store yet.
+- Prices from a product's quick catalog show with a currency only when the store confirms it. The reader reads the product's own page at the same store address once per lookup, and takes the currency only when that page states the same price for the same item. If the page's price differs, or it states none, the row shows no price and says the store's currency could not be confirmed. It never guesses one, and never reuses an earlier page's currency for a later price.
+- Yen and won prices show as whole amounts (1,000 JPY), not a hundred times too much. Currencies with three decimal places are not shown.
+- The reader obeys each store's robots.txt by the standard's rules, read once a day per store. If robots.txt can't be read (the store's server fails, it is too big or it points to another site), nothing is read from that store this time, and it is tried again next time.
+- Before a lookup starts, the reader checks that the store's daily limit leaves room for the whole lookup; if not, it reads nothing and says why.
+- A store asking to be left alone for longer than the reader's own pause is now left alone that long, including when it turns away the product page read.
+- Trousers listed by waist and inseam as two separate choices match a size like 32x32 (or 32/32, W32L32) only when the store names one choice as the waist and the other as the inseam or length. A plain "Size" choice never counts as the waist, and when the store doesn't name them, the row says so instead of just finding nothing. When several colours share that size, each is listed with its colour.
+- When a store turns a read away, the row says the store refused it, and while the store is being left alone for a while it says that is because the store refused an earlier read.
 
 ## 0.20.2
 

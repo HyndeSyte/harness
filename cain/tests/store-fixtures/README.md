@@ -12,3 +12,8 @@ added group for the reader's own user agent (robots-shopify.txt); a product.js p
 (subunits.js.json, 100000 and 2500); and trousers whose options give no waist x inseam token (eu-size, size-long,
 unrelated-numeric, cm, decimal) or give one in another order or among three options (reversed, three-options, with
 a planted colour value).
+
+In its review's round 2: page-og.html states 128.00 (the sweater's product.js price), page-ld.html names each
+offer's variant in its url (two at 128.00, as a string and a number, one at 1.00 that must not confirm),
+page-jeans.html states the trousers' 138.00, and size-length.js.json lists Size 48 + Length 32 (no waist named,
+so no waist x inseam token).

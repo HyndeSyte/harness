@@ -434,6 +434,10 @@ describe("round 2: the real transport, against a local TLS server", () => {
     expect(a.headers["set-cookie"]).toBeUndefined();
     expect((await t(req(["127.0.0.1"]))).status).toBe(200);
     expect(cookies).toEqual([]);
+    // A body limit per request (round 2: robots.txt's 500 KB): past it the answer is cut off and marked too big.
+    const small = await t({ ...req(["127.0.0.1"]), maxBytes: 100 });
+    expect(small.tooBig).toBe(true);
+    expect(small.text).toBe("");
   });
   test("an address that isn't public is refused before any connection", async () => {
     const before = seen.length;

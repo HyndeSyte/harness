@@ -1,0 +1,10 @@
+{
+ "id": 7000000000009,
+ "title": "Trail Denim",
+ "handle": "trail-denim",
+ "options": ["Size", "Length"],
+ "variants": [
+  { "id": 44000000000901, "title": "48 / 32", "option1": "48", "option2": "32", "option3": null, "price": 13800, "compare_at_price": null, "available": true },
+  { "id": 44000000000902, "title": "32 / 32", "option1": "32", "option2": "32", "option3": null, "price": 13800, "compare_at_price": null, "available": true }
+ ]
+}
