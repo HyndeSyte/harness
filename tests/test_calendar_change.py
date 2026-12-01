@@ -73,9 +73,34 @@ class FakeGmail:
         self.log = []
         self.answer = "ok"
         self.down = False
+        self.calendars = {}               # 0.25.0 round 4: this account's own calendars, by id: its list entry
 
     def configured(self):
         return True
+
+    # -- the account's own calendars (the check after installing's "Harness check") -------------
+    def make_calendar(self, summary, description):
+        self.log.append(("make_calendar", summary))
+        ident = f"c{len(self.calendars) + 1:04d}harnesscheck@group.calendar.google.com"
+        # As Google lists a calendar an account just made: its owner, shown and selected.
+        self.calendars[ident] = {"id": ident, "summary": summary, "description": description,
+                                 "accessRole": "owner", "selected": True}
+        return "ok", ident
+
+    def calendar_entries(self):
+        return "ok", [dict(x) for x in self.calendars.values()]
+
+    def calendar_entry(self, ident):
+        e = self.calendars.get(ident)
+        return ("ok", dict(e)) if e else ("gone", None)
+
+    def hide_calendar(self, ident):
+        self.log.append(("hide_calendar", ident))
+        e = self.calendars.get(ident)
+        if e is None:
+            return "unknown", None
+        e.update(hidden=True, selected=False)
+        return "ok", dict(e)
 
     def events_between(self, address, start, end, fresh=False):
         out = []

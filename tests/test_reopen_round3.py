@@ -324,6 +324,10 @@ def test_every_probe_write_is_private_free_silent_and_far_in_the_past(m, monkeyp
         assert when.year <= 2001 and (now - when).days > 365 * 20
         assert when.astimezone(calendar_change.ZoneInfo(TZ)).hour == 3
         assert ev["extendedProperties"]["private"][calendar_change.SMOKE_PROP].startswith("install-")
+        # Round 4: its one series is bounded: three days, every one inside January 2001.
+        assert ev.get("recurrence", ["RRULE:FREQ=DAILY;COUNT=3"]) == ["RRULE:FREQ=DAILY;COUNT=3"]
+        assert when.year == 2001 and when.month == 1 and (when + calendar_change.timedelta(days=2)).month == 1
+    assert sum(1 for ev in inserted if ev.get("recurrence")) == 1
     for fields in changed:
         assert "attendees" not in fields
         assert fields.get("visibility", "private") == "private"

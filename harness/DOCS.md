@@ -565,6 +565,21 @@ Cain doesn't pass your words on: Harness reads your DM itself.
   build and version, the Google Calendar API it spoke to, the Google account Harness writes as and his
   calendar's id: when the account or calendar changes, Gmail closes again until the check has run for
   the new one.
+  Round 4: the check writes nothing on his calendar. Its test events go on a secondary calendar of its own,
+  "Harness check", made once under the Google account Harness writes as, owned by it, never shared with
+  anyone, and set hidden and unselected in that account's calendar list; the same writer and the same
+  If-Match decision are exercised there. Making it and setting it hidden asks Google for that account's
+  calendar list and its own calendars, on a sign-in of its own; every other call keeps the events-only
+  access. If it can't be made or read, the check fails closed: Gmail stays closed and he gets the one
+  message saying so. Its test series repeats daily with COUNT=3, so all of it falls inside January 2001.
+  Its cleanup is durable: a run stays pending in the ledger until every one of its test events reads
+  gone, a delete that failed is tried again on every tick (a minute on, doubling, up to 20 minutes apart)
+  and at every start, and a check whose cleanup isn't done hasn't passed, so Gmail stays closed until it
+  is. While Gmail is open on its check, the one Gmail writer never sends an edit or removal without
+  If-Match: a read that gives a weak version or none sends nothing, a request comes back on one card,
+  and a change he approved before the update comes back on one card rather than replaying. Each write
+  on his calendar is checked that way at the moment it goes. Only his *Open without protection* still
+  sends without If-Match, as before, every receipt saying Unprotected.
 - **Family is not checked by Harness itself** (0.25.0). Family is a shared calendar, and the check
   writes test events that anyone in the family could see, and an answer that is lost can leave one
   behind. No write that leaves nothing behind proves a CalDAV calendar refuses an out of date edit,
@@ -601,7 +616,13 @@ Cain doesn't pass your words on: Harness reads your DM itself.
   (`W/"..."`) or none is a failure, since If-Match compares strongly and the writer then sends no
   If-Match at all. If live Google answers otherwise (another status for a stale write, weak versions,
   or a fresh write turned down), Gmail fails closed: it stays closed, and he gets the one message
-  saying what failed and that nothing of his was written.
+  saying what failed and that nothing of his was written. Nor has the "Harness check" calendar been
+  made on live Google: that the account may make it and set it hidden is fixed in code, and if Google
+  refuses either, the check fails closed the same way. What's left by design: the check proves the
+  writer and Google's version answers on its own hidden calendar, not on his. Anyone his calendar is
+  shared with at full detail can't see the check's test events, since they live on that hidden calendar
+  and are never on his; his own calendar is protected instead at each write, by the strong version
+  rule above.
 - **After every install, cards are held per calendar until the smoke test has passed there.** Until
   the smoke run has read back, on that calendar, a move or removal sent with If-Match on an event that
   was there and an edit of one day of a repeating event, and the calendar has passed the conformance

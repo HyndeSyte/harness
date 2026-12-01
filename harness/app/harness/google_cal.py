@@ -37,6 +37,12 @@ TOKEN_URL = "https://oauth2.googleapis.com/token"
 API = "https://www.googleapis.com/calendar/v3/calendars"
 HOSTS = frozenset({"oauth2.googleapis.com", "www.googleapis.com"})
 SCOPE = "https://www.googleapis.com/auth/calendar.events"    # events only, no calendar settings
+# 0.25.0 round 4: the check after installing's own calendar ("Harness check"), made once under this account and
+# set hidden and unselected in its calendar list. Asked for only by those calls, on a token of its own: every
+# other call keeps the events-only scope above.
+CHECK_SCOPE = ("https://www.googleapis.com/auth/calendar.app.created "
+               "https://www.googleapis.com/auth/calendar.calendarlist")
+CALENDAR_LIST = "https://www.googleapis.com/calendar/v3/users/me/calendarList"
 MARK = {"harness": "family_gmail"}
 # Beside the mark, on the drive blocks around his own appointments only (family_gmail.py): what tells
 # them from a Family event's blocks and drives, which never carry it.
@@ -158,11 +164,11 @@ def _b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
-def assertion(email: str, pem: str, now: datetime) -> str:
+def assertion(email: str, pem: str, now: datetime, scope: str = SCOPE) -> str:
     """The signed token Google trades for an hour's access."""
     at = int(now.timestamp())
     head = _b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
-    claims = _b64(json.dumps({"iss": email, "scope": SCOPE, "aud": TOKEN_URL,
+    claims = _b64(json.dumps({"iss": email, "scope": scope, "aud": TOKEN_URL,
                               "iat": at, "exp": at + 3600}).encode())
     return f"{head}.{claims}.{_b64(sign(pem, f'{head}.{claims}'.encode()))}"
 
@@ -362,6 +368,7 @@ class GoogleCalendar:
         self.key = key                     # the stored service account key
         self.clock = clock
         self._token: tuple[str, str, datetime] | None = None   # (key it came from, token, until)
+        self._check_token: tuple[str, str, datetime] | None = None   # the same, for CHECK_SCOPE (round 4)
         # inputs.Seen: what Google answered, so a turned-down key is told at once. Called from
         # worker threads too (calendar_feed's fresh reads, a job's context), so it only notes.
         self.seen = seen or (lambda *a: None)
@@ -379,17 +386,18 @@ class GoogleCalendar:
         except ValueError:
             return ""
 
-    def _access(self) -> tuple[str | None, Outcome | None]:
+    def _access(self, scope: str = SCOPE) -> tuple[str | None, Outcome | None]:
         stored = self.key()
         if not stored:
             return None, Outcome("no_key")
         now = self.clock()
-        if self._token and self._token[0] == stored and self._token[2] > now:
-            return self._token[1], None
+        held = self._token if scope == SCOPE else self._check_token
+        if held and held[0] == stored and held[2] > now:
+            return held[1], None
         try:
             data = json.loads(stored)
             REDACT.register(data["private_key"])
-            jwt = assertion(data["client_email"], data["private_key"], now)
+            jwt = assertion(data["client_email"], data["private_key"], now, scope)
         except (ValueError, KeyError):
             return None, Outcome("auth")
         body = urlencode({"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
@@ -416,7 +424,11 @@ class GoogleCalendar:
         if not isinstance(token, str) or not token:
             return None, Outcome("failed", r.status)
         REDACT.register(token)
-        self._token = (stored, token, now + timedelta(seconds=max(lasts - 60, 0)))
+        got = (stored, token, now + timedelta(seconds=max(lasts - 60, 0)))
+        if scope == SCOPE:
+            self._token = got
+        else:
+            self._check_token = got
         return token, None
 
     def _call(self, token: str, method: str, url: str, *, body: dict | None = None,
@@ -689,6 +701,68 @@ class GoogleCalendar:
     def insert(self, address: str, event: dict) -> Outcome:
         """Its id is fixed per request, so a lost answer can't become a second one."""
         return self._ask(address, "POST", "", event, None)
+
+    # -- the check after installing's own calendar (0.25.0 round 4) -------------------------------
+    def _check_call(self, method: str, url: str, body: dict | None = None) -> tuple[str, dict | None]:
+        """One call about the check's own calendar, on its own token (CHECK_SCOPE): "ok" and what Google
+        answered, "gone" (404 or 410), or "unknown" (no token, no answer, or any other answer)."""
+        token, _ = self._access(CHECK_SCOPE)
+        if token is None:
+            return "unknown", None
+        try:
+            r = self._call(token, method, url, body=body)
+        except TransportError:
+            return "unknown", None
+        if r.status == 401:
+            self._check_token = None
+        if r.status in (404, 410):
+            return "gone", None
+        if r.status != 200:
+            return "unknown", None
+        try:
+            found = r.json()
+        except ValueError:
+            return "unknown", None
+        return ("ok", found) if isinstance(found, dict) else ("unknown", None)
+
+    def make_calendar(self, summary: str, description: str) -> tuple[str, str]:
+        """A secondary calendar of this account's own, never shared with anyone. ("ok", its id) or
+        ("unknown", "") when Google's answer doesn't give one (a lost answer included)."""
+        kind, got = self._check_call("POST", API, {"summary": summary, "description": description})
+        ident = str((got or {}).get("id") or "")
+        return ("ok", ident) if kind == "ok" and _ADDRESS_RE.fullmatch(ident) else ("unknown", "")
+
+    def calendar_entries(self) -> tuple[str, list[dict]]:
+        """This account's own calendar list: ("ok", its entries) or ("unknown", [])."""
+        out: list[dict] = []
+        token = ""
+        for _ in range(MAX_PAGES):
+            kind, got = self._check_call("GET", CALENDAR_LIST + "?showHidden=true&maxResults=250"
+                                         + (f"&pageToken={quote(token, safe='')}" if token else ""))
+            if kind != "ok" or not isinstance((got or {}).get("items", []), list):
+                return "unknown", []
+            out += [x for x in got.get("items") or [] if isinstance(x, dict)]
+            token = str(got.get("nextPageToken") or "")
+            if not token:
+                return "ok", out
+        return "unknown", []
+
+    def calendar_entry(self, ident: str) -> tuple[str, dict | None]:
+        """One calendar's entry in this account's own list: "ok" and it, "gone", or "unknown"."""
+        if not _ADDRESS_RE.fullmatch(ident or ""):
+            return "unknown", None
+        return self._check_call("GET", f"{CALENDAR_LIST}/{quote(ident, safe='')}")
+
+    def hide_calendar(self, ident: str) -> tuple[str, dict | None]:
+        """Its entry in this account's own list set hidden and not selected (added that way when it isn't in
+        the list): "ok" and the entry as Google now has it, or "unknown"."""
+        if not _ADDRESS_RE.fullmatch(ident or ""):
+            return "unknown", None
+        kind, got = self._check_call("PATCH", f"{CALENDAR_LIST}/{quote(ident, safe='')}",
+                                     {"hidden": True, "selected": False})
+        if kind == "gone":
+            kind, got = self._check_call("POST", CALENDAR_LIST, {"id": ident, "hidden": True, "selected": False})
+        return (kind, got) if kind == "ok" else ("unknown", None)
 
     def really_gone(self, address: str, uid: str) -> bool:
         """Asked by id, because a list can come back short. Only a clear yes is a yes."""

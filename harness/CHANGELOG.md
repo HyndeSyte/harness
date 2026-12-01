@@ -11,6 +11,9 @@
 - **Nothing from before an update is written after it.** Requests that were waiting come back on fresh cards, read again.
 - **No second tap for a move or removal you already approved.** One you approved just before an update is read again after it; if the event hasn't changed and it would write exactly what you approved, it's written with no new card, but only once Harness's own Gmail check has passed (and Family is open, for a Family change), and its receipt says you approved it before the update. An add you approved before an update always comes back on one card, so it can never be added twice.
 - **A change on both Gmail and Family waits for both.** It's never done on one calendar alone because one opened first.
+- **The check never touches your calendar.** Its test events go on a hidden calendar of its own, "Harness check", made once under Harness's Google account and shared with no one. If that calendar can't be made, Gmail stays closed and you get one message.
+- **No change goes to Gmail without its safety check.** While Gmail is open on its check, a change whose event gives only a loose version, or none, isn't sent: it comes back on one card. Open without protection works as before.
+- **The check always tidies up.** A test event it couldn't take off is tried again by itself, minutes apart, until it's gone, and Gmail stays closed until then.
 
 ## 0.24.7
 
