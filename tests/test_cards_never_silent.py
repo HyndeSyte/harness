@@ -4,8 +4,10 @@
    before), and he gets one plain line instead, with no buttons: the change he asked for couldn't be shown with his
    words, so nothing was changed, naming the change in one line, and that it's kept for Cain to bring back. The
    proposal stays unapproved and is marked, on the records and on /health, for Cain.
-2. A restart after some parts of his words went out and before the card is posted never posts those parts again
-   and never leaves the card unsent: the card goes as a reply to the last part already out.
+2. A restart after some parts of his words went out and before the card is posted never leaves the card unsent: the
+   card goes as a reply to the last part. A part the link remembers is never posted again; one whose record the link
+   lost is sent again, marked so (round 1 of #117's review: a part not confirmed sent never counts as sent; the
+   tests for that, and the rest of that round, are in test_cards_never_silent_round1.py).
 All names and ids invented.
 """
 import json
@@ -138,54 +140,17 @@ def test_a_restart_after_some_parts_went_out_never_posts_them_again_and_the_card
         m.c.outbox.flush()                                         # part 2 went out; the App stopped before it knew
     assert len(_quotes(m)) == 2 and not _approve_cards(m)
     _restart(m)
-    above = _quotes(m)
-    assert len(above) == len(parts)                                # each part once: none posted again
-    texts = [_shown(m.link.cards[c]["text"]) for c in above]
-    assert len(set(texts)) == len(texts)
+    above = [c for c in sorted(m.link.cards) if m.link.cards[c]["kind"] == "alert"
+             and "You said" in _shown(m.link.cards[c]["text"])]
+    again = [c for c in above if "(sent again)" in _shown(m.link.cards[c]["text"])]
+    # Each part once when the link remembers; when it lost its record of part 2, that part goes once more, marked.
+    assert len(above) == len(parts) + lose and len(again) == lose
+    if lose:
+        assert "part 2 of" in _shown(m.link.cards[again[0]]["text"])
     cards = _approve_cards(m)
     assert len(cards) == 1 and min(cards) > max(above)             # the card, never left unsent
-    assert m.link.cards[cards[0]]["after"] == above[-1]            # a reply to the last part out
+    last = m.ledger.outbox_row(parts[-1]["id"])["message_id"]
+    assert m.link.cards[cards[0]]["after"] == last                 # a reply to the last part of his words
     assert not _unshown(m)
     m.tap("Approve")
     assert _starts(m, ids) == ["13:15"] * 12
-
-
-def test_a_part_the_link_cant_confirm_is_never_sent_again_and_the_card_replies_to_the_last_part_known_out(
-        m, monkeypatch):
-    _lab(m, FRIDAYS)
-    words = (f"move the lab elective to 1:15 on every friday through january ({BOB}) " * 60).strip()
-    link = _link_with_memory(m, monkeypatch)
-    _handed_over_late(m, words, _moves(FRIDAYS))
-    parts = [r["id"] for r in m.ledger.db.execute("SELECT id FROM outbox WHERE kind='quote' ORDER BY id")]
-    last_op = next(f"outbox-{r['id']}-{r['created_at']}" for r in
-                   m.ledger.db.execute("SELECT id, created_at FROM outbox WHERE id=?", (parts[-1],)))
-    link["lost"].add(last_op)                                      # its outcome is unknown at the link
-    link["down"] = False
-    _restart(m)
-    above = _quotes(m)
-    assert len(above) == len(parts) - 1                            # the unknown part isn't posted (again)
-    row = m.ledger.outbox_row(parts[-1])
-    assert row["state"] == "sent" and row["message_id"] is None
-    cards = _approve_cards(m)
-    assert len(cards) == 1 and m.link.cards[cards[0]]["after"] == above[-1]
-    _later(m)
-    assert len(_quotes(m)) == len(parts) - 1 and len(_approve_cards(m)) == 1
-
-
-def test_a_card_under_his_words_never_gains_a_delayed_line_that_would_push_it_over_the_limit(m):
-    from harness import render
-    with m.ledger.tx() as db:
-        part = m.ledger.enqueue(chat_id=1, kind="quote", text="You said: \u201cmove it\u201d", db=db)
-        body = "<b>Change your calendar?</b> " + "x" * 2000
-        while not render.fits_discord(body):
-            body = body[:-1]                                       # a card measured to fit, right at the limit
-        card = m.ledger.enqueue(chat_id=1, kind="card", text=body, db=db)
-        m.ledger.set_meta(f"outbox_after:{card}", json.dumps([part]), db)
-        plain = m.ledger.enqueue(chat_id=1, kind="reply", text="A reply of no size.", db=db)
-    m.clock.t += timedelta(hours=2)                                # a long restart: past the Delayed mark
-    m.c.outbox.flush()
-    got = {r["id"]: r["message_id"] for r in m.ledger.db.execute("SELECT id, message_id FROM outbox")}
-    posted = m.link.cards[got[card]]
-    assert posted["after"] == got[part]
-    assert "Delayed" not in posted["text"] and render.units(posted["text"]) <= render.DISCORD_LIMIT
-    assert "Delayed: written" in m.link.cards[got[plain]]["text"]  # any other message still says so

@@ -346,16 +346,28 @@ class Controller:
 
     def _count_unshown(self) -> None:
         """0.24.7 (#115 follow-up): how many requests wait unapproved because their card couldn't be shown with his
-        words (Outbox.tell_unshown), on the status page and Cain's /health, so Cain can bring them back."""
+        words (Outbox.tell_unshown), on the status page and Cain's /health, so Cain can bring them back. Round 1 of
+        #117's review: apart from them, how many of those he wasn't told about either, the plain line itself refused
+        for good or aged out (`owner_unreachable`), so Cain knows the owner wasn't reached."""
         try:
-            n = self.ledger.db.execute(
-                "SELECT COUNT(*) FROM meta m JOIN proposals p ON m.key = 'calendar_change_unshown:' || p.id"
-                " WHERE p.state='proposed'").fetchone()[0]
+            rows = self.ledger.db.execute(
+                "SELECT m.value FROM meta m JOIN proposals p ON m.key = 'calendar_change_unshown:' || p.id"
+                " WHERE p.state='proposed'").fetchall()
         except Exception:                      # noqa: BLE001: a count only; never stops the loop
             return
+        unreachable = 0
+        for r in rows:
+            try:
+                mark = json.loads(r["value"])
+            except (TypeError, ValueError):
+                continue
+            unreachable += isinstance(mark, dict) and mark.get("notice") == "failed"
+        n = len(rows)
         self.status_box["unshown"] = n or None
+        self.status_box["owner_unreachable"] = unreachable or None
         if self.handovers is not None:
             self.handovers.unshown = n
+            self.handovers.owner_unreachable = unreachable
 
     def _reconcile(self) -> None:
         if self._reconciled:

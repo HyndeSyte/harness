@@ -743,14 +743,16 @@ class Runner:
                 quote = self._his_quote(job)
                 card = render.change_card(summary, notes, also=also, quote=quote)
                 above: list[str] = []
-                if quote and not render.fits_discord(card):
+                if quote and not render.fits_card(card):
                     # Review round 2 of #115: never an Approve without his words in view. His whole message goes
                     # first as its own message (split across messages when it is itself over the limit, never
                     # cut), and the card, a reply to it, says it is just above; the sets stay grouped.
                     card = render.change_card(summary, notes, also=also, above=True)
                     above = render.quote_messages(quote)
-                if not render.fits_discord(card):
+                if not render.fits_card(card):
                     raise _CardTooLong()             # rolls this back: _offer splits it or refuses it
+                # Round 1 of #117's review: both measures keep room for the outbox's Delayed line (fits_card), so a
+                # card that waits out a long restart still says so and never goes over Discord's limit.
             else:
                 card = render.proposal_card(d, params, tz=self.config.timezone,
                                             expires=datetime.fromisoformat(row["expires_at"]),

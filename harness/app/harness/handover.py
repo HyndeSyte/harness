@@ -406,6 +406,7 @@ class Inbox:
         self.lock_storage = ""               # thirtieth round: an append refused for want of the journal's lock
         self.write_storage = ""              # thirty-first round: the journal itself refused a write
         self.unshown = 0                     # 0.24.7: requests whose card couldn't be shown with his words, for Cain
+        self.owner_unreachable = 0           # round 1 of #117's review: of those, the ones whose plain line failed too
 
     @classmethod
     def for_tests(cls, token_fn: Callable[[], str], wake: threading.Event | None = None, **kw) -> "Inbox":
@@ -426,6 +427,8 @@ class Inbox:
             extra["waiting"] = self.waiting     # twenty-eighth round: the start replay's taps wait on the records
         if self.unshown:
             extra["unshown"] = self.unshown     # 0.24.7: kept unapproved for Cain to bring back (Outbox.tell_unshown)
+        if self.owner_unreachable:
+            extra["owner_unreachable"] = self.owner_unreachable   # his line about them didn't reach him either
         if self.degraded:
             return {"status": "degraded", "why": self.degraded, "loop_age_s": None, **extra}
         if self.beat_at is None:

@@ -458,6 +458,21 @@ def fits_discord(card: str) -> bool:
     return units(to_markdown(card)) <= DISCORD_LIMIT
 
 
+def delayed_line(when: str) -> str:
+    """The line the outbox puts first on a message sent more than 10 minutes after it was written."""
+    return f"<i>Delayed: written {when}.</i>\n"
+
+
+# Round 1 of #117's review: the Delayed line at its longest ("Wed 12:59 PM"), kept free on every change card when it
+# is measured, so the outbox can always add it after a long restart and the card still fits.
+DELAYED_ROOM = delayed_line("Wed 12:59 PM")
+
+
+def fits_card(card: str) -> bool:
+    """Whether a change card fits Discord's limit with room left for its Delayed line (fits_discord)."""
+    return fits_discord(DELAYED_ROOM + card)
+
+
 def _discord_units(html_text: str) -> int:
     from .discord_chat import to_markdown
     return units(to_markdown(html_text))

@@ -342,12 +342,20 @@ straight away when it's clear, with one receipt and an *Undo* button: "Moved PT 
   within Discord's limit for one message (2000 characters), your whole message comes first as a
   message of its own (over several messages, never cut, when it is itself over the limit), and the
   card with Approve comes as a reply to it, saying your message is just above and still showing every
-  date and change. The card never goes out before your message does, and never without it. If your
-  message or its card can never go out, you get one plain line instead, with no buttons: the change you
-  asked for couldn't be shown with your words, so nothing was changed, naming the change; it's kept,
-  unapproved, for Cain to bring back (Harness's /health counts these as `unshown`). A restart part way
-  through never posts a part of your message twice and never drops the card: it goes as a reply to the
-  last part already out. A card
+  date and change. The card never goes out before your message does, and never without it: it goes
+  only once every part of your message is known to be posted (Discord gave it a message id). A part
+  whose outcome Cain's link can't confirm is never counted as posted; it is posted again, marked
+  "(sent again)" on its first line, so you may see a part twice but never miss one. If your message or
+  its card can never go out, you get one plain line instead, with no buttons: the change you asked
+  for couldn't be shown with your words, so nothing was changed, naming the change; it's kept,
+  unapproved, for Cain to bring back (Harness's /health and status page count these as `unshown`).
+  That line is sent once, even across a restart, and only while the request still waits on you: if
+  it was replaced, declined or ran out first, no line goes. If that line itself can't reach you
+  (refused for good, or still unsent after 7 days), /health and the status page show
+  `owner_unreachable` with how many, apart from `unshown`, so Cain knows you weren't told. A restart
+  part way through never drops the card: it goes as a reply to the last part of your message. Every
+  card that waits more than 10 minutes starts with "Delayed: written" and when, a card under your
+  message included; each card is measured with room kept for that line, so it always fits. A card
   for several dates is bound to every one of them: if any of them changed on the calendar since the
   card, Approve writes nothing at all and a fresh card follows. A card that's still over the limit and holds
   several different changes comes as one card per change, a set of dates staying one change on one
