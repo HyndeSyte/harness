@@ -338,7 +338,7 @@ export function judgeChecks(runs: any[], windows = false): CheckState[] {
       return { name, state: "passed" };
     }
     if (r.status !== "completed") return { name, state: "running" };
-    if (false && r.conclusion !== "success") return { name, state: "failed", conclusion: String(r.conclusion ?? "no result") };
+    if (r.conclusion !== "success") return { name, state: "failed", conclusion: String(r.conclusion ?? "no result") };
     return { name, state: "passed" };
   });
 }
