@@ -1,22 +1,23 @@
-# The surface's Worker (surface/README.md, Deploy). The surface workflow's deploy job deploys it from main
-# with Cloudflare's own tool, `wrangler deploy` (pinned): every binding below comes from this file, and
-# nothing else is passed but its route, <hostname>/snapshot*, from the environment's SURFACE_HOSTNAME.
-# Its settings are put with `wrangler secret put` in the same job, every one on every deploy, so nothing
-# is inherited from an older version (none is written here). It runs as a route on the app's own Pages
-# hostname, behind Cloudflare Access; the policy is in the README.
+# The surface's Worker (surface/README.md, Deploy). Deployed by hand from a main commit with the
+# wrangler pinned in worker/workerd's lockfile: `wrangler deploy`, every binding from this file, and its two
+# routes given on the command line, <app hostname>/snapshot* and <ingest hostname>/* (the hostnames are
+# the operator's, not written here). Its settings are set by the operator with `wrangler secret put` (none
+# is written here). It serves the app's own Pages hostname (the owner) and a separate ingest hostname (the
+# exporter), each behind exactly one Cloudflare Access application; the README has both.
 name = "surface-snapshot"
 main = "src/index.ts"
 compatibility_date = "2026-11-01"
-# No workers.dev host and no preview URLs: the Worker answers only on its route, behind Access.
+# No workers.dev host and no preview URLs: the Worker answers only on its two routes, behind Access.
 # CI (surface/worker/check-wrangler.ts) fails if either is missing or true.
 workers_dev = false
 preview_urls = false
 
-# The route sits on the app's own Pages hostname, so the app reads /snapshot from its own origin
-# (connect-src 'self', no CORS). /snapshot/digest is the exporter's digest-only read-back. One pattern,
-# <hostname>/snapshot*, so a request with a query string still reaches the Worker (a pattern without
-# the * wouldn't match it). The Worker enforces the exact paths itself: anything but /snapshot,
-# /snapshot/digest and /snapshot/attach (POST only) is 404.
+# The app route sits on the app's own Pages hostname, so the app reads /snapshot from its own origin
+# (connect-src 'self', no CORS): <app hostname>/snapshot*, so a request with a query string still reaches
+# the Worker (a pattern without the * wouldn't match it). The ingest route, <ingest hostname>/*, is the
+# exporter's PUT /snapshot and its digest-only read-back, /snapshot/digest. The Worker enforces the exact
+# paths itself (anything but /snapshot and /snapshot/digest is 404), refuses writes on the app hostname
+# and reads on the ingest hostname, and is 404 on any other hostname (INGEST_HOSTNAME, APP_ORIGIN).
 
 # The store: one Durable Object (SQLite-backed, as the free plan needs), which compares and writes
 # atomically. CI (check-wrangler.ts) fails if the binding or its migration is missing, or if a KV
@@ -35,13 +36,13 @@ STORE_NAME = "latest"
 # SNAPSHOT_PUBLIC_KEYS is not set here: it comes only from surface/public-keys.txt, the one key list the
 # app's build reads too (surface/check-keys.ts fails CI if this file sets it).
 
-# The Worker's settings, put by the deploy job with `wrangler secret put` (never written here):
-#   OWNER_EMAIL           the one identity allowed to read (SURFACE_OWNER_EMAIL)
-#   PUBLISHER_CLIENT_ID   the exporter's service token Client ID (SURFACE_PUBLISHER_CLIENT_ID)
-#   PUBLISHER_TOKEN       the value the exporter sends in X-Surface-Publisher (SURFACE_PUBLISHER_TOKEN)
-#   EXPORTER_ROTATION     the exporter's rotation record, "none" or a time (SURFACE_EXPORTER_ROTATION)
-#   ACCESS_TEAM_DOMAIN    https://<team>.cloudflareaccess.com (SURFACE_ACCESS_TEAM_DOMAIN)
-#   ACCESS_AUD            the Access applications' audience tags, comma-separated (SURFACE_ACCESS_AUD)
-#   APP_ORIGIN            https://<hostname> (from SURFACE_HOSTNAME)
+# The Worker's settings, set by the operator with `wrangler secret put` (never written here):
+#   OWNER_EMAIL           the one identity allowed to read
+#   PUBLISHER_CLIENT_ID   the exporter's service token Client ID
+#   PUBLISHER_TOKEN       the value the exporter sends in X-Surface-Publisher
+#   EXPORTER_ROTATION     the exporter's rotation record, "none" or a time
+#   ACCESS_TEAM_DOMAIN    https://<team>.cloudflareaccess.com
+#   ACCESS_AUD            the two Access applications' audience tags, comma-separated
+#   APP_ORIGIN            https://<app hostname>
+#   INGEST_HOSTNAME       <ingest hostname>
 #   SNAPSHOT_PUBLIC_KEYS  surface/public-keys.txt's list (surface/check-keys.ts --line --require-active)
-# ATTACH_AUD is not set: the attach's consume side answers 404 (no attach application).

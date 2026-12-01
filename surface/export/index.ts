@@ -4,7 +4,8 @@
 // bun run surface/export --record <record checkout> --private-terms <file> --dry-run [--config <file>]
 // bun run surface/export --record ... --key <private key PEM> --put <url> [--out <file>] [--strict]
 //   (the Access and publisher values come from SURFACE_ACCESS_CLIENT_ID, SURFACE_ACCESS_CLIENT_SECRET
-//   and SURFACE_PUBLISHER_TOKEN, never from flags or files; the URL's host must be SURFACE_PUT_HOST)
+//   and SURFACE_PUBLISHER_TOKEN, never from flags or files; the URL's host must be SURFACE_PUT_HOST,
+//   the ingest hostname)
 // bun run surface/export --record ... --dry-run [--key <private key PEM>] [--report [<file>]]
 //   (the private word list goes to <file>, mode 0600, outside any git work tree; with --key it prints
 //   the approval digest --put needs)
@@ -63,7 +64,8 @@ export const DEFAULT_REPORT = "surface-dry-run.private.txt";
 
 // The upload's three values, each from the environment only.
 export const PUT_ENV = ["SURFACE_ACCESS_CLIENT_ID", "SURFACE_ACCESS_CLIENT_SECRET", "SURFACE_PUBLISHER_TOKEN"] as const;
-// The one host --put may send to, from the environment.
+// The one host --put may send to, from the environment: the ingest hostname (surface/README.md, Access),
+// never the app's. A setting, not written in the code.
 export const PUT_HOST_ENV = "SURFACE_PUT_HOST";
 export const REDIRECTED = "Access redirected: the service token or its Service Auth policy is wrong";
 // How much of the Worker's message is printed.
@@ -92,7 +94,7 @@ const USAGE = `usage:
       [--config <exporter config JSON>]
       (--first-upload only when this machine has no surface.last-upload.json beside the key and the store
       holds nothing, or only the one snapshot --replaces names)
-      (with SURFACE_PUT_HOST, SURFACE_ACCESS_CLIENT_ID, SURFACE_ACCESS_CLIENT_SECRET and
+      (with SURFACE_PUT_HOST (the ingest hostname), SURFACE_ACCESS_CLIENT_ID, SURFACE_ACCESS_CLIENT_SECRET and
       SURFACE_PUBLISHER_TOKEN set; --put implies --strict; the file and digest are the dry run's,
       the time is the file's own made_at, and an approval is good for 24 hours)
   bun run surface/export --record <record checkout> --private-terms <file> --dry-run [--config <file>] [--strict]

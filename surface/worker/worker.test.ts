@@ -11,13 +11,13 @@ import { canonical, signedBytes, toBase64 } from "../shared/canonical";
 import { snapshotId } from "../shared/snapshot";
 import { sign } from "node:crypto";
 import {
-  ATTACH_IAT_MAX_S,
-  ATTACH_TTL_MS,
-  sha256Hex,
   CANDIDATE_RETIRED,
   compareAndWrite,
   CACHE_CONTROL,
+  APP_WRITE_REFUSED,
   createWorker,
+  hostRole,
+  INGEST_READ_REFUSED,
   isOwner,
   MAX_AGE_MS,
   noStore,
@@ -109,6 +109,7 @@ const envBase = () => ({
   PUBLISHER_CLIENT_ID: CLIENT_ID,
   PUBLISHER_TOKEN: PUBLISHER,
   APP_ORIGIN: "https://surface.example.com",
+  INGEST_HOSTNAME: "ingest.example.com",
   EXPORTER_ROTATION: "none",
 });
 
@@ -151,12 +152,12 @@ const serviceJwt = (over: Record<string, unknown> = {}) => jwt({ ...base, common
 const get = async (headers: Record<string, string> = {}) =>
   new Request("https://surface.example.com/snapshot", { method: "GET", headers: { "cf-access-jwt-assertion": await ownerJwt(), ...headers } });
 const digestGet = async (headers: Record<string, string> = {}) =>
-  new Request("https://surface.example.com/snapshot/digest", {
+  new Request("https://ingest.example.com/snapshot/digest", {
     method: "GET",
     headers: { "cf-access-jwt-assertion": await serviceJwt(), "x-surface-publisher": PUBLISHER, ...headers },
   });
 async function put(body: unknown, headers: Record<string, string> = {}) {
-  return new Request("https://surface.example.com/snapshot", {
+  return new Request("https://ingest.example.com/snapshot", {
     method: "PUT",
     body: typeof body === "string" ? body : JSON.stringify(body),
     headers: { "cf-access-jwt-assertion": await serviceJwt(), "x-surface-publisher": PUBLISHER, ...headers },
@@ -501,7 +502,7 @@ describe("the exporter's --put, against this Worker in-process", () => {
   const ID = "service-token-id-example";
   const SECRET = "service-token-secret-example";
   const putEnv = {
-    SURFACE_PUT_HOST: "surface.example.com",
+    SURFACE_PUT_HOST: "ingest.example.com",
     SURFACE_ACCESS_CLIENT_ID: ID,
     SURFACE_ACCESS_CLIENT_SECRET: SECRET,
     SURFACE_PUBLISHER_TOKEN: PUBLISHER,
@@ -515,7 +516,7 @@ describe("the exporter's --put, against this Worker in-process", () => {
     "| P2 | Pick the reminder time. | Robin | Choose a time. | Robin's pick | The reminder fires. | 2026-11-02 |",
   ]));
   const run = ["--record", record, "--private-terms", join(FIX, "private-terms.txt"), "--config", join(FIX, "exporter.json")];
-  const URL_ = "https://surface.example.com/snapshot";
+  const URL_ = "https://ingest.example.com/snapshot";
   // The exporter dates its snapshot now, so this Worker reads the real clock.
   const live = createWorker({ now: () => Date.now(), fetch: deps.fetch });
 
@@ -560,7 +561,7 @@ describe("the exporter's --put, against this Worker in-process", () => {
     const h = harness(e);
     const { code, out } = await capture(async () => exporter([...run, "--key", keyFile, "--put", URL_, ...(await approval())], { fetch: h.fetch, env: putEnv }));
     expect(code).toBe(0);
-    expect(out).toMatch(/PUT https:\/\/surface\.example\.com\/snapshot: 200 stored /);
+    expect(out).toMatch(/PUT https:\/\/ingest\.example\.com\/snapshot: 200 stored /);
     expect(h.calls.length).toBe(1);
     expect(h.calls[0].headers.get("x-surface-publisher")).toBe(PUBLISHER);
     const stored = e.store.held()!.snapshot;
@@ -962,12 +963,12 @@ describe("sixth round: the synthetic deployment, a lost response reconciled", ()
   const ID = "service-token-id-example";
   const SECRET = "service-token-secret-example";
   const putEnv = {
-    SURFACE_PUT_HOST: "surface.example.com",
+    SURFACE_PUT_HOST: "ingest.example.com",
     SURFACE_ACCESS_CLIENT_ID: ID,
     SURFACE_ACCESS_CLIENT_SECRET: SECRET,
     SURFACE_PUBLISHER_TOKEN: PUBLISHER,
   };
-  const URL_ = "https://surface.example.com/snapshot";
+  const URL_ = "https://ingest.example.com/snapshot";
   const dir = mkdtempSync(join(tmpdir(), "surface-lost-"));
   const run = [
     "--record", gitRecordFrom(join(FIX, "synthetic")), "--private-terms", join(FIX, "private-terms.txt"), "--config", join(FIX, "exporter.json"),
@@ -1094,7 +1095,7 @@ describe("sixth round: the synthetic deployment, a lost response reconciled", ()
       return f(url, init);
     };
     const r = await quiet(() => exporter(first, { fetch: g, env: putEnv, sleep: noWait }));
-    expect(gets).toEqual(["https://surface.example.com/snapshot/digest"]);
+    expect(gets).toEqual(["https://ingest.example.com/snapshot/digest"]);
     expect(landed).toBe(true);
     expect(r.code).toBe(4);
     expect(r.out).toContain("409 an older record revision than the stored snapshot");
@@ -1126,7 +1127,7 @@ describe("sixth round: the synthetic deployment, a lost response reconciled", ()
     const r = await quiet(() => exporter(flags, { fetch: f, env: putEnv, sleep: noWait }));
     expect(r.code).toBe(0);
     // Review round 1: the read-back is the digest route, and it carries the digest alone, no text.
-    expect(reads.map((x) => [x.url, x.status])).toEqual([["https://surface.example.com/snapshot/digest", 200]]);
+    expect(reads.map((x) => [x.url, x.status])).toEqual([["https://ingest.example.com/snapshot/digest", 200]]);
     expect(Object.keys(JSON.parse(reads[0].body)).sort()).toEqual(["commit", "digest", "key_id", "seq"]);
     const titles = (e.store.held()!.snapshot.threads as { title: string }[]).map((t) => t.title);
     expect(titles.length).toBeGreaterThan(0);
@@ -1142,7 +1143,7 @@ describe("sixth round: the synthetic deployment, a lost response reconciled", ()
     const g = async (url: string, init: RequestInit) => {
       if (m++ === 0) throw new Error("the connection reset after the request was sent");
       if (init.method === "PUT") return new Response(JSON.stringify({ error: "no" }), { status: 400 });
-      expect(url).toBe("https://surface.example.com/snapshot/digest");
+      expect(url).toBe("https://ingest.example.com/snapshot/digest");
       return new Response("bad gateway", { status: 502 });
     };
     const r2 = await quiet(() => exporter(flags, { fetch: g, env: putEnv, sleep: noWait }));
@@ -1296,6 +1297,9 @@ describe("ninth round: the Access assertion, refused by name on GET and PUT", ()
 describe("ninth round, review round 1: the full body is the owner's; the exporter reads only the digest", () => {
   const SNAP = "https://surface.example.com/snapshot";
   const DIGEST = "https://surface.example.com/snapshot/digest";
+  // The exporter's digest read-back is on the ingest hostname; the owner's on the app hostname.
+  const INGEST_DIGEST = "https://ingest.example.com/snapshot/digest";
+  const digestFor = (headers: Record<string, string>) => ("x-surface-publisher" in headers ? INGEST_DIGEST : DIGEST);
   const ask = async (e: ReturnType<typeof env>, url: string, headers: Record<string, string>, method = "GET") =>
     worker.fetch(new Request(url, { method, headers }), e);
   const asPublisher = async () => ({ "cf-access-jwt-assertion": await serviceJwt(), "x-surface-publisher": PUBLISHER });
@@ -1341,7 +1345,7 @@ describe("ninth round, review round 1: the full body is the owner's; the exporte
     expect((await worker.fetch(await put(s), e)).status).toBe(200);
     const want = { digest: await snapshotId(s), seq: 7, commit: rev.commit, key_id: s.key_id };
     for (const headers of [await asPublisher(), await asOwner()]) {
-      const res = await ask(e, DIGEST, headers);
+      const res = await ask(e, digestFor(headers), headers);
       expect(res.status).toBe(200);
       expect(res.headers.get("cache-control")).toBe("private, no-store");
       const text = await res.text();
@@ -1368,7 +1372,7 @@ describe("ninth round, review round 1: the full body is the owner's; the exporte
       expect(await full.json()).toEqual(s);
       expect((await ask(e, SNAP + q, await asPublisher())).status).toBe(403);
       for (const headers of [await asPublisher(), await asOwner()]) {
-        const d = await ask(e, DIGEST + q, headers);
+        const d = await ask(e, digestFor(headers) + q, headers);
         expect([q, d.status]).toEqual([q, 200]);
         expect(await d.json()).toEqual(want);
       }
@@ -1377,7 +1381,7 @@ describe("ninth round, review round 1: the full body is the owner's; the exporte
     // A PUT with a query string is the same PUT.
     const later = snap("2026-11-18T12:01:00Z", keys, { seq: 3, commit: "b".repeat(40) });
     const r = await put(later);
-    const withQuery = new Request(SNAP + "?x=1", { method: "PUT", headers: r.headers, body: await r.arrayBuffer() });
+    const withQuery = new Request("https://ingest.example.com/snapshot?x=1", { method: "PUT", headers: r.headers, body: await r.arrayBuffer() });
     expect((await worker.fetch(withQuery, e)).status).toBe(200);
     for (const other of ["/snapshotx", "/snapshot/", "/snapshot/digest/", "/snapshot/digestx", "/snapshot/other", "/snapshots?x=1", "/snapshot/digest/x?y=1"]) {
       const res = await ask(e, "https://surface.example.com" + other, await asOwner());
@@ -1390,21 +1394,21 @@ describe("ninth round, review round 1: the full body is the owner's; the exporte
     const e = env();
     const s = snap("2026-11-18T12:00:00Z");
     expect((await worker.fetch(await put(s), e)).status).toBe(200);
-    const got = (await (await ask(e, DIGEST, await asPublisher())).json()) as Record<string, unknown>;
+    const got = (await (await ask(e, INGEST_DIGEST, await asPublisher())).json()) as Record<string, unknown>;
     expect(got).toEqual({ digest: await snapshotId(s), seq: null, commit: null, key_id: s.key_id });
   });
 
   test("the digest route: 404 when nothing is stored; 403 without the header, with a wrong one or for another service token; GET only", async () => {
     const e = env();
-    const none = await ask(e, DIGEST, await asPublisher());
+    const none = await ask(e, INGEST_DIGEST, await asPublisher());
     expect(none.status).toBe(404);
     expect(await none.json()).toEqual({ error: "no snapshot yet" });
     expect((await worker.fetch(await put(snap("2026-11-18T12:00:00Z")), e)).status).toBe(200);
-    expect((await ask(e, DIGEST, { "cf-access-jwt-assertion": await serviceJwt() })).status).toBe(403);
-    expect((await ask(e, DIGEST, { "cf-access-jwt-assertion": await serviceJwt(), "x-surface-publisher": "wrong" })).status).toBe(403);
-    expect((await ask(e, DIGEST, { "cf-access-jwt-assertion": await serviceJwt({ common_name: "another-client.access" }), "x-surface-publisher": PUBLISHER })).status).toBe(403);
+    expect((await ask(e, INGEST_DIGEST, { "cf-access-jwt-assertion": await serviceJwt() })).status).toBe(403);
+    expect((await ask(e, INGEST_DIGEST, { "cf-access-jwt-assertion": await serviceJwt(), "x-surface-publisher": "wrong" })).status).toBe(403);
+    expect((await ask(e, INGEST_DIGEST, { "cf-access-jwt-assertion": await serviceJwt({ common_name: "another-client.access" }), "x-surface-publisher": PUBLISHER })).status).toBe(403);
     expect((await ask(e, DIGEST, { "cf-access-jwt-assertion": await ownerJwt({ email: "someone-else@example.com" }) })).status).toBe(403);
-    const p = await ask(e, DIGEST, await asPublisher(), "PUT");
+    const p = await ask(e, INGEST_DIGEST, await asPublisher(), "PUT");
     expect(p.status).toBe(405);
     expect(p.headers.get("allow")).toBe("GET");
   });
@@ -1534,12 +1538,18 @@ describe("tenth round: the store's way out, the digest's exact shape, and nothin
     expect((await worker.fetch(await put(real), e)).status).toBe(200);
   });
 
-  test("follow-up 1: without APP_ORIGIN the reset is off", async () => {
-    const e = { ...env(), APP_ORIGIN: "" };
-    expect((await worker.fetch(await put(snap("2026-11-18T12:00:00Z")), e)).status).toBe(200);
-    const id = await snapshotId(snap("2026-11-18T12:00:00Z"));
-    expect((await del(e, { ...(await asOwner()), origin: ORIGIN, [RESET_HEADER]: id })).status).toBe(503);
-    expect(e.store.held()).toBeDefined();
+  test("without APP_ORIGIN or INGEST_HOSTNAME every route is 503, naming the blank setting", async () => {
+    for (const name of ["APP_ORIGIN", "INGEST_HOSTNAME"] as const) {
+      const e = { ...env(), [name]: "" };
+      const id = await snapshotId(snap("2026-11-18T12:00:00Z"));
+      for (const r of [await put(snap("2026-11-18T12:00:00Z")), await get(), await digestGet()]) {
+        const res = await worker.fetch(r, e);
+        expect([name, res.status]).toEqual([name, 503]);
+        expect(JSON.stringify(await res.json())).toContain(name);
+      }
+      expect((await del(e, { ...(await asOwner()), origin: ORIGIN, [RESET_HEADER]: id })).status).toBe(503);
+      expect(e.store.held()).toBeUndefined();
+    }
   });
 
   test("follow-up 1: an unreadable stored value is cleared by naming it as all zeros", async () => {
@@ -1665,7 +1675,9 @@ describe("the surface deploy's round 2: the Worker's identity rules (fix 7) and 
   test("the publisher may only PUT /snapshot and GET /snapshot/digest", async () => {
     const { e } = await stored();
     const as = async () => ({ "cf-access-jwt-assertion": await serviceJwt(), "x-surface-publisher": PUBLISHER });
-    expect((await worker.fetch(new Request(DIG, { headers: await as() }), e)).status).toBe(200);
+    expect((await worker.fetch(new Request("https://ingest.example.com/snapshot/digest", { headers: await as() }), e)).status).toBe(200);
+    // On the app hostname the digest is the owner's only.
+    expect((await worker.fetch(new Request(DIG, { headers: await as() }), e)).status).toBe(403);
     expect((await worker.fetch(new Request(SNAP, { headers: await as() }), e)).status).toBe(403);
     expect((await worker.fetch(new Request(SNAP, { method: "DELETE", headers: { ...(await as()), origin: ORIGIN, [RESET_HEADER]: "a".repeat(64) } }), e)).status).toBe(403);
     for (const method of ["PUT", "POST", "DELETE", "PATCH", "OPTIONS"]) expect([method, (await worker.fetch(new Request(DIG, { method, headers: await as() }), e)).status]).toEqual([method, 405]);
@@ -1736,171 +1748,11 @@ describe("the surface deploy's round 2: the Worker's identity rules (fix 7) and 
     // The two exact paths, with a query string, still reach the Worker's own checks.
     for (const q of ["", "?", "?x", "?x=1"]) {
       expect([q, (await worker.fetch(await get().then((r) => new Request(SNAP + q, r)), e)).status]).toEqual([q, 200]);
-      expect([q, (await worker.fetch(await digestGet().then((r) => new Request(DIG + q, r)), e)).status]).toEqual([q, 200]);
+      expect([q, (await worker.fetch(await digestGet().then((r) => new Request("https://ingest.example.com/snapshot/digest" + q, r)), e)).status]).toEqual([q, 200]);
     }
   });
 });
 
-describe("review round 2 of pull request 97, item 3, and review round 1 of pull request 98, item 3: the attach's challenge in the Durable Object, a single-use receipt, all through the attach application", () => {
-  const CANDIDATE = "c".repeat(32) + ".access";
-  const CONSUMER = "d".repeat(32) + ".access";
-  const ATTACH_AUD = "aud-tag-attach-0002";
-  const NONCE = "5".repeat(64);
-  const ID = "a".repeat(32);
-  const S = NOW / 1000;
-  // An attach waiting: the publisher secrets still blank (a first attach), the attach application's
-  // audience a plain variable set at deploy time. No attach secret exists any more.
-  const attachEnv = () => Object.assign(env(), { PUBLISHER_CLIENT_ID: "", PUBLISHER_TOKEN: "", ATTACH_AUD });
-  const at = (ms: number) => createWorker({ ...deps, now: () => ms });
-  const consumerJwt = (over: Record<string, unknown> = {}) => serviceJwt({ aud: [ATTACH_AUD], common_name: CONSUMER, ...over });
-  const side = async (body: Record<string, unknown>, token: string | null = null) =>
-    new Request("https://surface.example.com/snapshot/attach", { method: "POST", headers: { "cf-access-jwt-assertion": token ?? (await consumerJwt()), "content-type": "application/json" }, body: JSON.stringify(body) });
-  const open = async (o: Record<string, unknown> = {}, token: string | null = null) =>
-    side({ op: "open", id: ID, hash: await sha256Hex(NONCE), client_id: CANDIDATE, created: NOW, expires: NOW + ATTACH_TTL_MS, ...o }, token);
-  const consume = async (o: Record<string, unknown> = {}, token: string | null = null) => side({ op: "consume", id: ID, nonce: NONCE, ...o }, token);
-  // The Pi's prove (review round 1 of pull request 98, item 3): POST /snapshot/attach, op "prove", as the
-  // candidate's service token through the attach application (its assertion's aud is ATTACH_AUD).
-  const prove = async (over: Record<string, unknown> = {}) => side({ op: "prove" }, await serviceJwt({ aud: [ATTACH_AUD], common_name: CANDIDATE, iat: S + 1, ...over }));
-  const status = async (req: Request, e: Env, w = worker) => {
-    const res = await w.fetch(req, e);
-    return [res.status, (await res.json()) as Record<string, unknown>] as const;
-  };
-  test("open, prove, consume: the challenge is opened by the run's throwaway token on the attach application, the prove names it, the run's own nonce consumes it once", async () => {
-    const e = attachEnv();
-    expect(await status(await open(), e)).toEqual([200, { opened: true, challenge: ID }]);
-    // No secret or variable of the Worker changed: the challenge is in the Durable Object.
-    expect((e.store.raw().get("attach:current") as { id: string; consumer: string }).consumer).toBe(CONSUMER);
-    expect(await status(await consume(), e)).toEqual([404, { error: "no receipt: the Pi hasn't proved yet" }]);
-    expect(await status(await prove(), e)).toEqual([200, { recorded: true, challenge: ID }]);
-    expect(await status(await consume(), e)).toEqual([200, { consumed: true, challenge: ID, client_id: CANDIDATE, iat: S + 1 }]);
-    expect((await status(await consume(), e))[0]).toBe(409);
-    // A second prove after it: nothing is waiting.
-    expect((await status(await prove(), e))[0]).toBe(404);
-  });
-  test("one challenge at a time; a second prove of the same challenge gets nothing; two completions at once, one wins", async () => {
-    const e = attachEnv();
-    await worker.fetch(await open(), e);
-    expect(await status(await open({ id: "b".repeat(32) }), e)).toEqual([409, { error: "another attach's challenge is open" }]);
-    await worker.fetch(await prove(), e);
-    expect((await status(await prove(), e))[0]).toBe(409);
-    const [a, b] = await Promise.all([consume(), consume()].map(async (r) => (await worker.fetch(await r, e)).status));
-    expect([a, b].sort()).toEqual([200, 409]);
-    // Once consumed (or closed, or expired), a new challenge may open.
-    expect((await status(await open({ id: "b".repeat(32) }), e))[0]).toBe(200);
-  });
-  test("the prove takes only an assertion issued in or after the challenge's creation second, and in the last few minutes", async () => {
-    const e = attachEnv();
-    await worker.fetch(await open(), e);
-    expect(await status(await prove({ iat: S - 1 }), e)).toEqual([403, { error: "an assertion issued before the challenge was created" }]);
-    expect(Number.isInteger(S)).toBe(true);
-    expect(await status(await prove({ iat: S + 0.5 }), e)).toEqual([403, { error: "an assertion issued before the challenge was created" }]);
-    expect((await status(await prove({ iat: undefined }), e))[0]).toBe(403);
-    // Later in the challenge's life, an assertion from before it is too old anyway; a fresh one passes.
-    const later = at(NOW + 10 * 60_000);
-    expect((await status(await prove({ iat: S + 10 * 60 - ATTACH_IAT_MAX_S - 1 }), e, later))[0]).toBe(403);
-    expect(await status(await prove({ iat: S + 10 * 60 - 5 }), e, later)).toEqual([200, { recorded: true, challenge: ID }]);
-  });
-  test("review round 2 of pull request 98, item 4: an assertion from the challenge's own second is taken (the challenge is single use)", async () => {
-    const e = attachEnv();
-    await worker.fetch(await open(), e);
-    expect(Number.isInteger(S)).toBe(true);
-    expect(await status(await prove({ iat: S }), e)).toEqual([200, { recorded: true, challenge: ID }]);
-    // Single use: a second prove of the same challenge, from the same second, records nothing.
-    expect((await status(await prove({ iat: S }), e))[0]).toBe(409);
-  });
-  test("the job can't complete it without the Pi: the consumer can't prove, the candidate can't consume, the nonce must be the run's", async () => {
-    const e = attachEnv();
-    await worker.fetch(await open(), e);
-    expect((await status(await prove({ common_name: CONSUMER }), e))[0]).toBe(403);
-    expect(await status(await consume(), e)).toEqual([404, { error: "no receipt: the Pi hasn't proved yet" }]);
-    await worker.fetch(await prove(), e);
-    // The candidate's own token can't reach the consume side (another audience), nor can another nonce.
-    expect((await status(await consume({}, await serviceJwt({ common_name: CANDIDATE })), e))[0]).toBe(403);
-    expect((await status(await consume({}, await consumerJwt({ common_name: CANDIDATE })), e))[0]).toBe(403);
-    expect((await status(await consume({ nonce: "7".repeat(64) }), e))[0]).toBe(403);
-    expect((await status(await consume({ id: "b".repeat(32) }), e))[0]).toBe(403);
-    // Another throwaway token than the one that opened it: refused.
-    expect((await status(await consume({}, await consumerJwt({ common_name: "e".repeat(32) + ".access" })), e))[0]).toBe(403);
-    expect((await status(await consume(), e))[0]).toBe(200);
-  });
-  test("an expired challenge is refused for both calls; a closed one finds nothing", async () => {
-    const e = attachEnv();
-    await worker.fetch(await open(), e);
-    const after = at(NOW + ATTACH_TTL_MS + 1);
-    expect((await status(await prove({ iat: S + ATTACH_TTL_MS / 1000 }), e, after))[0]).toBe(410);
-    expect((await status(await consume({}, await consumerJwt({ iat: S + ATTACH_TTL_MS / 1000 })), e, after))[0]).toBe(410);
-    const f = attachEnv();
-    await worker.fetch(await open(), f);
-    expect(await status(await side({ op: "close", id: ID }), f)).toEqual([200, { closed: true }]);
-    expect((await status(await prove(), f))[0]).toBe(404);
-    expect((await status(await consume(), f))[0]).toBe(403);
-  });
-  test("the challenge's times must be now and within 30 minutes; the candidate can't be the consumer; the exporter's own token can't open one", async () => {
-    for (const o of [{ created: NOW - 2 * 60_000 }, { expires: NOW + ATTACH_TTL_MS + 1 }, { expires: NOW - 1 }, { hash: "x" }, { client_id: "nope" }, { client_id: CONSUMER }]) {
-      const e = attachEnv();
-      expect([o, (await status(await open(o), e))[0], e.store.raw().size]).toEqual([o, 400, 0]);
-    }
-    const e = Object.assign(attachEnv(), { PUBLISHER_CLIENT_ID: CONSUMER });
-    expect((await status(await open(), e))[0]).toBe(403);
-  });
-  test("the throwaway's assertion is taken on the consume side only; every other route refuses it", async () => {
-    const e = Object.assign(env(), { ATTACH_AUD });
-    // Even with the attach audience listed in ACCESS_AUD, the data routes refuse an attach assertion.
-    const both = Object.assign(env(), { ATTACH_AUD, ACCESS_AUD: `${AUD},${ATTACH_AUD}` });
-    for (const w of [e, both]) {
-      const tok = await consumerJwt({ common_name: CLIENT_ID });
-      const dig = await worker.fetch(new Request("https://surface.example.com/snapshot/digest", { headers: { "cf-access-jwt-assertion": tok, "x-surface-publisher": PUBLISHER } }), w);
-      expect(dig.status).toBe(403);
-      const get = await worker.fetch(new Request("https://surface.example.com/snapshot", { headers: { "cf-access-jwt-assertion": await jwt({ ...base, aud: [ATTACH_AUD], email: OWNER }) } }), w);
-      expect(get.status).toBe(403);
-    }
-    // And the consume side refuses the publish application's assertions (the candidate's included).
-    const f = attachEnv();
-    expect((await status(await open({}, await serviceJwt({ common_name: CONSUMER })), f))[0]).toBe(403);
-    // No attach application configured: nothing opens.
-    const g = Object.assign(attachEnv(), { ATTACH_AUD: "" });
-    expect((await status(await open(), g))[0]).toBe(404);
-    // GET on the consume side is 405; other methods too.
-    expect((await worker.fetch(new Request("https://surface.example.com/snapshot/attach"), f)).status).toBe(405);
-  });
-  test("refusals at the prove: no assertion, a forged one, the wrong audience (the publish application's included), another token, the owner, an email beside the id, a header-only id, nothing waiting", async () => {
-    const forger = (await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"])) as CryptoKeyPair;
-    const req = async (token: string | null, headers: Record<string, string> = {}) =>
-      new Request("https://surface.example.com/snapshot/attach", { method: "POST", headers: { ...(token === null ? {} : { "cf-access-jwt-assertion": token }), "content-type": "application/json", ...headers }, body: JSON.stringify({ op: "prove" }) });
-    const cases: [string, Request][] = [
-      ["no assertion", await req(null)],
-      ["a forged assertion", await req(await jwt({ ...base, aud: [ATTACH_AUD], common_name: CANDIDATE }, { key: forger.privateKey }))],
-      ["another application's", await prove({ aud: ["other"] })],
-      ["the publish application's", await prove({ aud: [AUD] })],
-      ["the attach audience beside another", await prove({ aud: [ATTACH_AUD, "other"] })],
-      ["an expired one", await prove({ exp: S - 3600 })],
-      ["another service token", await prove({ common_name: CLIENT_ID })],
-      ["the run's own throwaway token", await prove({ common_name: CONSUMER })],
-      ["the owner", await req(await jwt({ ...base, aud: [ATTACH_AUD], email: OWNER }))],
-      ["the candidate's id with an email beside it", await prove({ email: OWNER })],
-      ["a client id sent as a header only", await req(await serviceJwt({ aud: [ATTACH_AUD], common_name: "" }), { "cf-access-client-id": CANDIDATE })],
-    ];
-    for (const [name, r] of cases) {
-      const e = attachEnv();
-      await worker.fetch(await open(), e);
-      const [st] = await status(r, e);
-      expect([name, st, (e.store.raw().get("attach:current") as { receipt: unknown }).receipt]).toEqual([name, 403, null]);
-    }
-    // Nothing waiting: 404, nothing recorded.
-    const none = attachEnv();
-    expect((await status(await prove(), none))[0]).toBe(404);
-    expect(none.store.raw().size).toBe(0);
-    // The old prove on the digest (the publish application) is gone: the candidate's request there is the
-    // usual route, 503 while the publisher secrets are blank, and nothing is recorded.
-    const old = attachEnv();
-    await worker.fetch(await open(), old);
-    const plain = await worker.fetch(new Request("https://surface.example.com/snapshot/digest", { headers: { "cf-access-jwt-assertion": await serviceJwt({ common_name: CANDIDATE }), "x-surface-attach": "prove" } }), old);
-    expect(plain.status).toBe(503);
-    expect((old.store.raw().get("attach:current") as { receipt: unknown }).receipt).toBeNull();
-  });
-});
-
-// Review round 1 of pull request 101.
 describe("round 1 of pull request 101, item 2: data routes take only the owner, the publish route only the exporter's token", () => {
   const SNAP = "https://surface.example.com/snapshot";
   const DIGEST = "https://surface.example.com/snapshot/digest";
@@ -1945,9 +1797,9 @@ describe("round 1 of pull request 101, item 2: data routes take only the owner, 
     // Its read-back (the digest) the same way: by common_name, never by sub.
     const e = env();
     expect((await worker.fetch(await put(s), e)).status).toBe(200);
-    expect((await ask(e, DIGEST, { "cf-access-jwt-assertion": await serviceJwt(), "x-surface-publisher": PUBLISHER })).status).toBe(200);
-    expect((await ask(e, DIGEST, { "cf-access-jwt-assertion": await serviceJwt({ common_name: undefined, sub: CLIENT_ID }), "x-surface-publisher": PUBLISHER })).status).toBe(403);
-    expect((await ask(e, DIGEST, { "cf-access-jwt-assertion": await serviceJwt({ common_name: "another-client.access" }), "x-surface-publisher": PUBLISHER })).status).toBe(403);
+    expect((await ask(e, "https://ingest.example.com/snapshot/digest", { "cf-access-jwt-assertion": await serviceJwt(), "x-surface-publisher": PUBLISHER })).status).toBe(200);
+    expect((await ask(e, "https://ingest.example.com/snapshot/digest", { "cf-access-jwt-assertion": await serviceJwt({ common_name: undefined, sub: CLIENT_ID }), "x-surface-publisher": PUBLISHER })).status).toBe(403);
+    expect((await ask(e, "https://ingest.example.com/snapshot/digest", { "cf-access-jwt-assertion": await serviceJwt({ common_name: "another-client.access" }), "x-surface-publisher": PUBLISHER })).status).toBe(403);
   });
 });
 
@@ -2031,8 +1883,6 @@ describe("review round 2 of pull request 101, item 4: no shared cache on data ro
         await w.fetch(new Request(SNAP, { method: "PUT", body: "{}" }), e),
         await w.fetch(new Request(SNAP, { method: "DELETE", headers: owner }), e),
         await w.fetch(new Request(SNAP, { method: "DELETE" }), e),
-        await w.fetch(new Request(`${SNAP}/attach`, { method: "POST", headers: { "cf-access-jwt-assertion": await serviceJwt(), "content-type": "application/json" }, body: "{}" }), e),
-        await w.fetch(new Request(`${SNAP}/attach`, { method: "POST", body: "{}" }), e),
       ];
       expect(answers[0].status).toBe(200);
       expect(answers[1].status).toBe(200);
@@ -2093,5 +1943,79 @@ describe("review round 3 of pull request 101: no grace window for publishing (th
     e.EXPORTER_ROTATION = at(60_000);
     const res = await worker.fetch(await put(snap(new Date(NOW - 60_000).toISOString()), { "x-surface-publisher": "wrong" }), e);
     expect(res.status).toBe(403);
+  });
+});
+
+describe("two hostnames, one Access application each: the app hostname refuses writes, the ingest hostname refuses reads", () => {
+  const APP = "https://surface.example.com";
+  const INGEST = "https://ingest.example.com";
+  const asPublisher = async () => ({ "cf-access-jwt-assertion": await serviceJwt(), "x-surface-publisher": PUBLISHER });
+  const asOwner = async () => ({ "cf-access-jwt-assertion": await ownerJwt() });
+
+  test("hostRole: the app hostname from APP_ORIGIN, the ingest hostname from INGEST_HOSTNAME, case-insensitive; anything else, or one hostname set as both, is neither", () => {
+    const e = envBase();
+    expect(hostRole(new URL(`${APP}/snapshot`), e)).toBe("app");
+    expect(hostRole(new URL("https://SURFACE.example.com/snapshot"), e)).toBe("app");
+    expect(hostRole(new URL(`${INGEST}/snapshot`), e)).toBe("ingest");
+    expect(hostRole(new URL("https://surface-snapshot.example.workers.dev/snapshot"), e)).toBeNull();
+    expect(hostRole(new URL("https://surface.example.com:8443/snapshot"), e)).toBeNull();
+    expect(hostRole(new URL(`${APP}/snapshot`), { ...e, INGEST_HOSTNAME: "surface.example.com" })).toBeNull();
+    expect(hostRole(new URL(`${APP}/snapshot`), { ...e, APP_ORIGIN: "not a url" })).toBeNull();
+  });
+
+  test("a write on the app hostname is refused: the exporter's own valid PUT is 403 there and nothing is stored", async () => {
+    const e = env();
+    const s = snap("2026-11-18T12:00:00Z");
+    const r = await put(s);
+    const res = await worker.fetch(new Request(`${APP}/snapshot`, { method: "PUT", headers: r.headers, body: await r.arrayBuffer() }), e);
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: APP_WRITE_REFUSED });
+    expect(res.headers.get("cache-control")).toBe(CACHE_CONTROL);
+    expect(e.store.held()).toBeUndefined();
+    // The owner's assertion doesn't make it a write the app hostname takes either.
+    const owned = await worker.fetch(new Request(`${APP}/snapshot`, { method: "PUT", headers: { ...(await asOwner()), "x-surface-publisher": PUBLISHER }, body: JSON.stringify(s) }), e);
+    expect(owned.status).toBe(403);
+    expect(e.store.held()).toBeUndefined();
+    // The same PUT on the ingest hostname is stored.
+    expect((await worker.fetch(await put(s), e)).status).toBe(200);
+  });
+
+  test("a read on the ingest hostname is refused: the owner's GET /snapshot is 403 with nothing of the snapshot, and so is the reset", async () => {
+    const e = env();
+    const s = snap("2026-11-18T12:00:00Z", keys, { seq: 1, commit: "c".repeat(40) });
+    expect((await worker.fetch(await put(s), e)).status).toBe(200);
+    for (const headers of [await asOwner(), await asPublisher(), {}]) {
+      for (const q of ["", "?x=1"]) {
+        const res = await worker.fetch(new Request(`${INGEST}/snapshot${q}`, { headers }), e);
+        expect([q, res.status]).toEqual([q, 403]);
+        const text = await res.text();
+        expect(JSON.parse(text)).toEqual({ error: INGEST_READ_REFUSED });
+        expect(text).not.toContain(s.sig);
+        expect(res.headers.get("cache-control")).toBe(CACHE_CONTROL);
+      }
+    }
+    const id = await snapshotId(s);
+    const reset = await worker.fetch(new Request(`${INGEST}/snapshot`, { method: "DELETE", headers: { ...(await asOwner()), origin: APP, [RESET_HEADER]: id } }), e);
+    expect(reset.status).toBe(403);
+    expect(e.store.held()?.id).toBe(id);
+    // The owner's digest isn't taken on the ingest hostname either: only the exporter's read-back is.
+    expect((await worker.fetch(new Request(`${INGEST}/snapshot/digest`, { headers: await asOwner() }), e)).status).toBe(403);
+    expect((await worker.fetch(new Request(`${INGEST}/snapshot/digest`, { headers: await asPublisher() }), e)).status).toBe(200);
+    // The same GET on the app hostname reads it.
+    expect((await worker.fetch(new Request(`${APP}/snapshot`, { headers: await asOwner() }), e)).status).toBe(200);
+  });
+
+  test("any other hostname (a workers.dev host) is the Worker's own 404 on every route", async () => {
+    const e = env();
+    expect((await worker.fetch(await put(snap("2026-11-18T12:00:00Z")), e)).status).toBe(200);
+    for (const [method, path, headers] of [
+      ["GET", "/snapshot", await asOwner()],
+      ["GET", "/snapshot/digest", await asPublisher()],
+      ["PUT", "/snapshot", await asPublisher()],
+      ["DELETE", "/snapshot", await asOwner()],
+    ] as const) {
+      const res = await worker.fetch(new Request(`https://surface-snapshot.example.workers.dev${path}`, { method, headers, ...(method === "PUT" ? { body: "{}" } : {}) }), e);
+      expect([method, path, res.status]).toEqual([method, path, 404]);
+    }
   });
 });

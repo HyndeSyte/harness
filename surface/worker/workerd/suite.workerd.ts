@@ -13,7 +13,7 @@ import { Miniflare } from "miniflare";
 import { buildSnapshot, makeKeyPair, makePolicy, privateKey, signSnapshot } from "../../export/lib";
 import { canonical, toBase64 } from "../../shared/canonical";
 import { snapshotId } from "../../shared/snapshot";
-import { REVISION_REQUIRED, SAME_REVISION, SAME_REVISION_TIME, SIGNATURE_REFUSED } from "../src/worker";
+import { APP_WRITE_REFUSED, INGEST_READ_REFUSED, REVISION_REQUIRED, SAME_REVISION, SAME_REVISION_TIME, SIGNATURE_REFUSED } from "../src/worker";
 import { keysLine, keysOfFile } from "../../check-keys";
 import { verifyVerdict } from "../../shared/snapshot";
 
@@ -25,6 +25,9 @@ const CLIENT_ID = "client-id-example.access";
 const PUBLISHER = "publisher-value-example";
 const HOST = "https://surface.example.com/snapshot";
 const DIGEST = "https://surface.example.com/snapshot/digest";
+// The exporter's hostname (INGEST_HOSTNAME): PUT and its digest read-back only.
+const INGEST = "https://ingest.example.com/snapshot";
+const INGEST_DIGEST = "https://ingest.example.com/snapshot/digest";
 
 const FIX = join(import.meta.dir, "..", "..", "export", "fixtures");
 const policy = makePolicy(readFileSync(join(FIX, "private-terms.txt"), "utf8"), JSON.parse(readFileSync(join(FIX, "exporter.json"), "utf8")));
@@ -76,6 +79,7 @@ const bindings = (publicKeys: string) => ({
   PUBLISHER_CLIENT_ID: CLIENT_ID,
   PUBLISHER_TOKEN: PUBLISHER,
   APP_ORIGIN: "https://surface.example.com",
+  INGEST_HOSTNAME: "ingest.example.com",
   EXPORTER_ROTATION: "none",
 });
 const options = (publicKeys: string) => ({
@@ -105,18 +109,24 @@ beforeAll(async () => {
   await mf.ready;
 }, 60_000);
 
+// Under Bun, Miniflare's dispatchFetch reaches the Worker at its loopback address unless the request
+// names its original URL itself; the Worker tells its two hostnames apart by that URL's host, as
+// Cloudflare gives it, so each request here carries it.
+type Init = { method?: string; body?: string | ArrayBuffer; headers?: Record<string, string> };
+const dispatch = (url: string, init: Init = {}) => mf.dispatchFetch(url, { ...init, headers: { ...(init.headers ?? {}), "MF-Original-URL": url } });
+
 afterAll(async () => {
   await mf?.dispose();
   rmSync(persist, { recursive: true, force: true });
 });
 
 const put = async (body: unknown) =>
-  mf.dispatchFetch(HOST, {
+  dispatch(INGEST, {
     method: "PUT",
     body: typeof body === "string" ? body : JSON.stringify(body),
     headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER },
   });
-const get = async () => mf.dispatchFetch(HOST, { headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER }) } });
+const get = async () => dispatch(HOST, { headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER }) } });
 const bodyOf = async (res: { json(): Promise<unknown> }) => (await res.json()) as Record<string, unknown>;
 // A new runtime with these keys over the same persisted storage (STORE_NAME picks the object).
 const fresh = async (storeName: string, publicKeys: string) => {
@@ -208,15 +218,15 @@ describe("the Worker under workerd, with a real Durable Object", () => {
 
   test("Access is checked in the Worker: the owner's assertion can't upload, the publisher's can't read", async () => {
     await fresh("access", keys.publicEntry);
-    const asOwner = await mf.dispatchFetch(HOST, {
+    const asOwner = await dispatch(INGEST, {
       method: "PUT",
       body: JSON.stringify(snap(-60_000)),
       headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER }), "x-surface-publisher": PUBLISHER },
     });
     expect(asOwner.status).toBe(403);
-    const asPublisher = await mf.dispatchFetch(HOST, { headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }) } });
+    const asPublisher = await dispatch(HOST, { headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }) } });
     expect(asPublisher.status).toBe(403);
-    expect((await mf.dispatchFetch(HOST)).status).toBe(403);
+    expect((await dispatch(HOST)).status).toBe(403);
   });
 
   // Eighth round: races with revisions, each pair sent in both arrival orders, one after the other
@@ -330,15 +340,15 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     await fresh("replay-new", keys.publicEntry);
     expect((await get()).status).toBe(404);
     // Without both upload credentials: refused before the store sees it.
-    const noCreds = await mf.dispatchFetch(HOST, { method: "PUT", body: JSON.stringify(copy) });
+    const noCreds = await dispatch(INGEST, { method: "PUT", body: JSON.stringify(copy) });
     expect(noCreds.status).toBe(403);
-    const ownerOnly = await mf.dispatchFetch(HOST, {
+    const ownerOnly = await dispatch(INGEST, {
       method: "PUT",
       body: JSON.stringify(copy),
       headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER }), "x-surface-publisher": PUBLISHER },
     });
     expect(ownerOnly.status).toBe(403);
-    const noHeader = await mf.dispatchFetch(HOST, { method: "PUT", body: JSON.stringify(copy), headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }) } });
+    const noHeader = await dispatch(INGEST, { method: "PUT", body: JSON.stringify(copy), headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }) } });
     expect(noHeader.status).toBe(403);
     expect((await get()).status).toBe(404);
     // With the credentials, a capture more than a day old: 400.
@@ -364,9 +374,9 @@ describe("the Worker under workerd, with a real Durable Object", () => {
       [{}, "kid-nobody-has"],
     ];
     for (const [over, kid] of cases) {
-      const g = await mf.dispatchFetch(HOST, { headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER, ...over }, kid) } });
+      const g = await dispatch(HOST, { headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER, ...over }, kid) } });
       expect([over, kid, g.status]).toEqual([over, kid, 403]);
-      const p = await mf.dispatchFetch(HOST, {
+      const p = await dispatch(INGEST, {
         method: "PUT",
         body: JSON.stringify(snap(-30_000)),
         headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID, ...over }, kid), "x-surface-publisher": PUBLISHER },
@@ -388,12 +398,12 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     // Review round 1: the publisher's credentials can't read the full body; the read-back is the
     // digest route, which returns the four fields and nothing else.
     const asPublisher = { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER };
-    const full = await mf.dispatchFetch(HOST, { headers: asPublisher });
+    const full = await dispatch(HOST, { headers: asPublisher });
     expect(full.status).toBe(403);
     expect(await full.json()).toEqual({ error: "not the owner" });
     const want = { digest: await snapshotId(first), seq: 30, commit: rev.commit, key_id: first.key_id };
     for (const headers of [asPublisher, { "cf-access-jwt-assertion": await jwt({ email: OWNER }) }]) {
-      const back = await mf.dispatchFetch(DIGEST, { headers });
+      const back = await dispatch(headers === asPublisher ? INGEST_DIGEST : DIGEST, { headers });
       expect(back.status).toBe(200);
       const text = await back.text();
       expect(JSON.parse(text)).toEqual(want);
@@ -403,14 +413,14 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     expect(await (await get()).json()).toEqual(first);
     // A forged CF-Access-Client-Id with no valid assertion: refused on both routes.
     for (const url of [HOST, DIGEST]) {
-      const forged = await mf.dispatchFetch(url, { headers: { "cf-access-client-id": CLIENT_ID, "x-surface-publisher": PUBLISHER } });
+      const forged = await dispatch(url, { headers: { "cf-access-client-id": CLIENT_ID, "x-surface-publisher": PUBLISHER } });
       expect([url, forged.status]).toEqual([url, 403]);
     }
   });
 
   test("review round 1: the digest route is 404 on an empty store", async () => {
     await fresh("digest-empty", keys.publicEntry);
-    const none = await mf.dispatchFetch(DIGEST, { headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER } });
+    const none = await dispatch(INGEST_DIGEST, { headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER } });
     expect(none.status).toBe(404);
   });
 
@@ -421,7 +431,7 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     const real = snap(-60_000, keys, { seq: 40, commit: "4".repeat(40) });
     expect((await put(real)).status).toBe(409);
     const id = await snapshotId(forged);
-    const reset = async (headers: Record<string, string>) => mf.dispatchFetch(HOST, { method: "DELETE", headers });
+    const reset = async (headers: Record<string, string>) => dispatch(HOST, { method: "DELETE", headers });
     const origin = new URL(HOST).origin;
     // The publisher can't, nor the owner without the exact Origin, nor naming another snapshot.
     expect((await reset({ "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER, origin, "x-surface-reset": id })).status).toBe(403);
@@ -452,7 +462,7 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     await fresh("digest-keys", keys.publicEntry);
     const s = snap(-60_000, keys, { seq: 60, commit: "6".repeat(40) });
     expect((await put(s)).status).toBe(200);
-    const back = await mf.dispatchFetch(DIGEST, { headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER } });
+    const back = await dispatch(INGEST_DIGEST, { headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER } });
     const text = await back.text();
     expect(Object.keys(JSON.parse(text)).sort()).toEqual(["commit", "digest", "key_id", "seq"]);
     expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(512);
@@ -460,7 +470,7 @@ describe("the Worker under workerd, with a real Durable Object", () => {
 
   test("tenth round, follow-up 5: a Worker with no active key is unhealthy on every route", async () => {
     await fresh("unhealthy", `${keys.publicEntry}:retired`);
-    for (const res of [await get(), await put(snap(-60_000)), await mf.dispatchFetch(DIGEST, { headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER }) } })]) {
+    for (const res of [await get(), await put(snap(-60_000)), await dispatch(DIGEST, { headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER }) } })]) {
       expect(res.status).toBe(503);
       expect(String((await bodyOf(res)).error)).toMatch(/^unhealthy: /);
     }
@@ -470,9 +480,9 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     await fresh("round1", keys.publicEntry);
     expect((await put(snap(-60_000))).status).toBe(200);
     const ok = await get();
-    const service = await mf.dispatchFetch(HOST, { headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER } });
-    const bySub = await mf.dispatchFetch(HOST, { method: "PUT", body: JSON.stringify(snap(-30_000)), headers: { "cf-access-jwt-assertion": await jwt({ sub: CLIENT_ID }), "x-surface-publisher": PUBLISHER } });
-    const head = await mf.dispatchFetch(HOST, { method: "HEAD", headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER }) } });
+    const service = await dispatch(HOST, { headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER } });
+    const bySub = await dispatch(INGEST, { method: "PUT", body: JSON.stringify(snap(-30_000)), headers: { "cf-access-jwt-assertion": await jwt({ sub: CLIENT_ID }), "x-surface-publisher": PUBLISHER } });
+    const head = await dispatch(HOST, { method: "HEAD", headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER }) } });
     expect([ok.status, service.status, bySub.status, head.status]).toEqual([200, 403, 403, 405]);
     for (const r of [ok, service, bySub, head]) {
       expect(r.headers.get("cache-control")).toBe("private, no-store");
@@ -502,4 +512,25 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     await withRecord("rotation-ended", new Date(Date.now() - 1_000).toISOString());
     expect((await put(snap(-60_000))).status).toBe(200);
   }, 60_000);
+  test("two hostnames: a write on the app hostname and a read on the ingest hostname are refused, and any other hostname is 404", async () => {
+    await fresh("hosts", keys.publicEntry);
+    const s = snap(-60_000);
+    const publisher = { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER };
+    const owner = { "cf-access-jwt-assertion": await jwt({ email: OWNER }) };
+    const appPut = await dispatch(HOST, { method: "PUT", body: JSON.stringify(s), headers: publisher });
+    expect(appPut.status).toBe(403);
+    expect(String((await bodyOf(appPut)).error)).toBe(APP_WRITE_REFUSED);
+    expect((await get()).status).toBe(404);
+    expect((await put(s)).status).toBe(200);
+    const ingestGet = await dispatch(INGEST, { headers: owner });
+    expect(ingestGet.status).toBe(403);
+    expect(ingestGet.headers.get("cache-control")).toBe("private, no-store");
+    expect(String((await bodyOf(ingestGet)).error)).toBe(INGEST_READ_REFUSED);
+    expect((await dispatch(INGEST_DIGEST, { headers: owner })).status).toBe(403);
+    expect((await dispatch(INGEST_DIGEST, { headers: publisher })).status).toBe(200);
+    const dev = await dispatch("https://surface-snapshot.example.workers.dev/snapshot", { headers: owner });
+    expect(dev.status).toBe(404);
+    await dev.arrayBuffer();
+    expect((await get()).status).toBe(200);
+  });
 });

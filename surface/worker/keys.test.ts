@@ -1,5 +1,5 @@
 // Ninth round, item 7: one key list for the Worker and the app (surface/public-keys.txt), checked by
-// surface/check-keys.ts in CI and read by both deploys.
+// surface/check-keys.ts in CI and read by the manual deploy (surface/README.md, Deploy).
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -44,18 +44,12 @@ describe("ninth round, item 7: one key list", () => {
     const p = await keyWiringProblems(file(), WRANGLER, viaVar);
     expect(p.join(" ")).toMatch(/repository variable SURFACE_PUBLIC_KEYS/);
     expect(p.join(" ")).toMatch(/app build doesn't take EXPO_PUBLIC_SURFACE_PUBLIC_KEY/);
-    // The Worker's setting is put from the file's list by the deploy job: a workflow without that, or
-    // passing a key list with --var, fails.
-    const noPut = WORKFLOW.replace('export SNAPSHOT_PUBLIC_KEYS="$keys"', "true");
-    expect((await keyWiringProblems(file(), WRANGLER, noPut)).join(" ")).toMatch(/Worker settings don't take SNAPSHOT_PUBLIC_KEYS/);
-    const viaVarFlag = WORKFLOW + '\n          command: deploy --var SNAPSHOT_PUBLIC_KEYS:x\n';
-    expect((await keyWiringProblems(file(), WRANGLER, viaVarFlag)).join(" ")).toMatch(/Worker settings don't take/);
   });
   test("--line --require-active refuses a list with no active key; --key-match reads the file, notes and all", async () => {
     const run = (args: string[]) =>
       Bun.spawnSync(["bun", join(import.meta.dir, "..", "check-keys.ts"), ...args], { stdout: "pipe", stderr: "pipe" });
     const r = run(["--line", "--require-active"]);
-    // The repository's file is empty until the deploy: the deploy jobs stop here.
+    // The repository's file is empty until the first deploy: the deploy's key step stops here.
     expect(r.exitCode).toBe(1);
     expect(r.stderr.toString()).toMatch(/no active key/);
     expect(run(["--line"]).exitCode).toBe(0);

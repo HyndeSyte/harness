@@ -1,11 +1,12 @@
 // CI: the exporter's public keys come from one file, surface/public-keys.txt, for both the Worker and
 // the app (surface/README.md, Key lists), so the two lists can't differ. Checks that the file is a key
 // list (every entry well formed, its id matching its key, no id twice), that wrangler.toml sets no
-// SNAPSHOT_PUBLIC_KEYS of its own (the deploy job puts the file's list as the Worker's setting), and that the
-// surface workflow wires both from the file (no repository variable for either).
+// SNAPSHOT_PUBLIC_KEYS of its own (the operator puts the file's list as the Worker's setting at deploy,
+// surface/README.md, Deploy), and that the surface workflow's app build takes it from the file (no
+// repository variable).
 // Run: bun surface/check-keys.ts                 the checks
 //      bun surface/check-keys.ts --line          the list as one comma-separated line (for the builds)
-//      bun surface/check-keys.ts --line --require-active   ... and fail while no key is active (deploys)
+//      bun surface/check-keys.ts --line --require-active   ... and fail while no key is active (the deploy)
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { keyList, type KeyEntry } from "./shared/snapshot";
@@ -47,10 +48,6 @@ export async function keyWiringProblems(keysText: string, wranglerText: string, 
   if (/vars\.SURFACE_PUBLIC_KEYS/.test(workflowText)) problems.push("surface.yml reads the repository variable SURFACE_PUBLIC_KEYS; the keys come only from surface/public-keys.txt");
   if (!/EXPO_PUBLIC_SURFACE_PUBLIC_KEY=\$\(bun \.\.\/check-keys\.ts --line\)/.test(workflowText))
     problems.push("surface.yml's app build doesn't take EXPO_PUBLIC_SURFACE_PUBLIC_KEY from surface/check-keys.ts --line");
-  // The Worker's settings (the deploy job): SNAPSHOT_PUBLIC_KEYS put with wrangler secret put from the
-  // file's list, refused while it holds no active key, and never passed any other way (no --var).
-  if (!/keys="\$\(bun \.\.\/check-keys\.ts --line --require-active\)"\n\s*export SNAPSHOT_PUBLIC_KEYS="\$keys"/.test(workflowText) || /--var[ =]["']?SNAPSHOT_PUBLIC_KEYS/.test(workflowText))
-    problems.push("surface.yml's Worker settings don't take SNAPSHOT_PUBLIC_KEYS from surface/check-keys.ts --line --require-active alone");
   return problems;
 }
 
