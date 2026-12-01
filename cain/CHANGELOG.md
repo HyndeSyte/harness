@@ -1,12 +1,18 @@
 # Changelog
 
-## 0.20.3
+## 0.20.4
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.20.3
+
+- Ordinary builds and reviews are no longer limited to 4 a day. A fifth, tenth or fiftieth one in a day now starts whenever the usage guard allows it.
+- What still holds ordinary work is unchanged: nothing ordinary starts when less than the reserve share of the week's plan is left, or when a review seat is near its monthly cap. Urgent work, fixes and work for you are never held.
+- Cain's daily usage line still shows how many ordinary and urgent builds and reviews started in the last day, now without the "of 4".
 
 ## 0.20.2
 
