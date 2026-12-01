@@ -29,7 +29,7 @@ from .discord_keeper import DiscordKeeper, KeeperStore
 from . import commands, handover, inputs, scrub, watch
 from .engines import AnthropicEngine, OpenAIEngine
 from .family_add import FamilyAdd
-from .family_copy import AHEAD_DAYS, FamilyCopy, name_from_options
+from .family_copy import AHEAD_DAYS, FamilyCopy, household_from_options, name_from_options
 from .family_gmail import (FamilyGmail, cleanup_from_options, his_calendar_from_options, home_from_options,
                            own_days_from_options, own_dry_run_from_options, rules_from_options,
                            school_address_from_options, school_from_options)
@@ -174,7 +174,12 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
                                                    engine_fn=lambda: judge_engine,
                                                    executor=ThreadPoolExecutor(
                                                        max_workers=1, thread_name_prefix="family_copy"),
-                                                   budget_ok=lambda provider: controller._budget_ok(provider)),
+                                                   budget_ok=lambda provider: controller._budget_ok(provider),
+                                                   household_fn=lambda: household_from_options(data_dir),
+                                                   # Harness's own accounts, and his chosen calendar: never household.
+                                                   accounts_fn=lambda: (vault.get("family_apple_id") or "",
+                                                                        google.account(),
+                                                                        his_calendar_from_options(data_dir))),
                             family_gmail=family_gmail,
                             calendar_change=CalendarChange(
                                 ledger, client, google,

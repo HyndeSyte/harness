@@ -29,6 +29,8 @@ backup: cold
 # interrupts its long poll on SIGTERM; this is margin for closing the ledger.
 timeout: 30
 # The first name on copies from Gmail (family_copy.py). Empty leaves copying off.
+# family_household: the addresses of the people he lives with, space between several. A copy carries the
+# real title only when one of them is on the event. Empty: the people on two or more Family events.
 # The Family events that block his Gmail calendar (family_gmail.py), as
 # "Family title => Gmail title". Empty leaves that off.
 # The Family events that mean a school day, with ";" between several, for
@@ -49,6 +51,7 @@ timeout: 30
 # takes the one holding Harness's own blocks, else the one Gmail calendar read.
 options:
   family_copy_name: ""
+  family_household: ""
   family_to_gmail: ""
   family_school: ""
   family_school_address: ""
@@ -63,6 +66,7 @@ options:
   his_calendar: ""
 schema:
   family_copy_name: str?
+  family_household: str?
   family_to_gmail: str?
   family_school: str?
   family_school_address: str?
