@@ -81,5 +81,7 @@
   "P118": "fail:capitalised",
   "P119": "pass",
   "P120": "fail:unknown",
-  "P121": "fail:capitalised"
+  "P121": "fail:capitalised",
+  "P122": "pass",
+  "P123": "pass"
 }

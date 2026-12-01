@@ -21,7 +21,7 @@ import {
   THREAD_FIELDS,
   toBase64,
 } from "../shared/canonical";
-import { STATES, WHO, type Signed, type Snapshot, type State, type Thread, type Who } from "../shared/snapshot";
+import { PHASES, STATES, WHO, type Phase, type Signed, type Snapshot, type State, type Thread, type Who } from "../shared/snapshot";
 
 export const TITLE_MAX = 140;
 export const STEP_MAX = 200;
@@ -928,6 +928,44 @@ export function stateOf(row: OpenRow, hold: Hold | undefined, owners: string[] =
   return "moving";
 }
 
+// --- the roadmap's phase -------------------------------------------------------------------
+
+// A row untouched for longer than this (its Since cell, at the snapshot's made_at) is Later. The same
+// 14 days after which the app writes a row's age in words.
+export const LATER_AFTER_MS = 14 * 24 * 60 * 60_000;
+const ROW_CODE = /(?<![\p{L}\p{N}_])[A-Za-z]{1,3}\d+(?![\p{L}\p{N}_])/gu;
+
+// The record codes a row's Next step and Waits for cells name, other than its own: what it is queued
+// behind, when another open row has that code.
+export function codesNamed(row: OpenRow): string[] {
+  const text = normalise([row.next, row.waits ?? ""].join(" "));
+  return [...text.matchAll(ROW_CODE)].map((m) => m[0].toUpperCase()).filter((c) => c !== row.id.toUpperCase());
+}
+
+// Where a row sits on the roadmap, from its own cells and the holds file only, never from free text
+// written for display (surface/README.md, The roadmap). In order:
+// - in motion: the holds file names it (a holder or a job is on it), or someone other than the
+//   assistant has it (the owner, a build, a laptop session, at his PC, another person), or it waits
+//   on the owner (its state is "waiting on you");
+// - later: its Next step or Waits for names another row of the open table (it is queued behind that
+//   row), or its Since is more than 14 days before the snapshot's made_at;
+// - next: every other row: the assistant's, free to start, in the open table's order.
+export function phaseOf(
+  row: OpenRow,
+  hold: Hold | undefined,
+  openIds: ReadonlySet<string>,
+  madeAt: number,
+  owners: string[] = DEFAULT_OWNER_NAMES,
+): Phase {
+  if (hold) return "in motion";
+  if (whoOf(row, hold, owners) !== "the assistant") return "in motion";
+  if (stateOf(row, hold, owners) === "waiting on you") return "in motion";
+  if (codesNamed(row).some((c) => openIds.has(c))) return "later";
+  const since = toTime(row.since);
+  if (since !== null && madeAt - since > LATER_AFTER_MS) return "later";
+  return "next";
+}
+
 // The area: the project folder the Item names, only when it passes the same checks as the cells
 // (the private marker, the stems and terms, money) and is on the config's `areas` list; any other
 // folder, or none, is "other". The name exported is the list's own entry, never the record's text:
@@ -966,7 +1004,7 @@ export function gateTime(ms: number): GatedText {
   return mark(new Date(ms).toISOString());
 }
 // One of the fixed words: a who, a state, the app or the purpose.
-const FIXED: readonly string[] = [...WHO, ...STATES, APP_ID, PURPOSE_SNAPSHOT];
+const FIXED: readonly string[] = [...WHO, ...STATES, ...PHASES, APP_ID, PURPOSE_SNAPSHOT];
 export function gateFixed<T extends string>(word: T): T & GatedText {
   if (!FIXED.includes(word)) throw new Error("gateFixed: not a fixed word");
   return mark(word) as T & GatedText;
@@ -1114,6 +1152,7 @@ export function plainSignedCopy(s: unknown, keyIdHex: string): Signed {
   };
   const isWho = (v: unknown): v is Who => (WHO as readonly unknown[]).includes(v);
   const isState = (v: unknown): v is State => (STATES as readonly unknown[]).includes(v);
+  const isPhase = (v: unknown): v is Phase => (PHASES as readonly unknown[]).includes(v);
   if (field("version") !== SNAPSHOT_VERSION) throw new Error("snapshot.version: not the version this exporter signs");
   if (field("app") !== APP_ID) throw new Error("snapshot.app: not the app");
   if (field("purpose") !== PURPOSE_SNAPSHOT) throw new Error("snapshot.purpose: not the purpose");
@@ -1125,6 +1164,7 @@ export function plainSignedCopy(s: unknown, keyIdHex: string): Signed {
     for (const k of THREAD_FIELDS) v[k] = primitive(dataValue(t, k, `${path}.${k}`), `${path}.${k}`);
     if (!isWho(v.who)) throw new Error(`${path}.who: not a fixed word`);
     if (!isState(v.state)) throw new Error(`${path}.state: not a fixed word`);
+    if (!isPhase(v.phase)) throw new Error(`${path}.phase: not a fixed word`);
     return Object.freeze({
       id: str(v.id, `${path}.id`),
       title: str(v.title, `${path}.title`),
@@ -1135,6 +1175,7 @@ export function plainSignedCopy(s: unknown, keyIdHex: string): Signed {
       outcome: str(v.outcome, `${path}.outcome`),
       last_moved: str(v.last_moved, `${path}.last_moved`),
       state: v.state,
+      phase: v.phase,
     });
   });
   const rawRevision = dataValue(src, "revision", "snapshot.revision");
@@ -1214,6 +1255,7 @@ export function checkSigned(value: unknown, policy: Policy): void {
       throw new Error(`${path}.area: not on the areas list`);
     if (!(WHO as readonly unknown[]).includes(t.who)) throw new Error(`${path}.who: not a fixed word`);
     if (!(STATES as readonly unknown[]).includes(t.state)) throw new Error(`${path}.state: not a fixed word`);
+    if (!(PHASES as readonly unknown[]).includes(t.phase)) throw new Error(`${path}.phase: not a fixed word`);
     if (!isIsoTime(t.last_moved)) throw new Error(`${path}.last_moved: not a time`);
   });
 }
@@ -1228,6 +1270,7 @@ export interface ExportThread extends Thread {
   outcome: GatedText;
   last_moved: GatedText;
   state: State & GatedText;
+  phase: Phase & GatedText;
 }
 
 // What the pipeline builds: every signed field but the key id, which signing adds (withKeyId).
@@ -1254,7 +1297,19 @@ export type Outcome =
   | { kind: "excluded"; warning?: string }
   | { kind: "skipped"; reason: string };
 
-export function threadOf(row: OpenRow, hold: Hold | undefined, notes: string[], policy: Policy): Outcome {
+// The roadmap's context for a row: the open table's record codes and the snapshot's time.
+export interface PhaseContext {
+  openIds: ReadonlySet<string>;
+  madeAt: number;
+}
+
+export function threadOf(
+  row: OpenRow,
+  hold: Hold | undefined,
+  notes: string[],
+  policy: Policy,
+  ctx: PhaseContext = { openIds: new Set(), madeAt: Date.now() },
+): Outcome {
   if (markedPrivate(row.cells, row.raw)) return { kind: "excluded" };
   // A cell too long to match whole is left out, and named as a warning (so --strict fails on it).
   if (allCells(row).some(oversize)) return { kind: "excluded", warning: `a cell longer than ${MATCH_SPAN} characters` };
@@ -1289,6 +1344,7 @@ export function threadOf(row: OpenRow, hold: Hold | undefined, notes: string[], 
       outcome: clean("outcome", row.done_when),
       last_moved: gateTime(Math.max(...times)),
       state: gateFixed(stateOf(row, hold, policy.owners)),
+      phase: gateFixed(phaseOf(row, hold, ctx.openIds, ctx.madeAt, policy.owners)),
     },
     leftovers,
     unknowns,
@@ -1351,10 +1407,14 @@ export function buildSnapshot(
   const areas: Record<string, number> = {};
   let excluded = 0;
   let skipped = 0;
-  for (const r of openTable(pending).rows) {
+  const table = openTable(pending);
+  // Every well-formed code in the open table, for the roadmap's "queued behind another open row".
+  const openIds = new Set(table.rows.map((r) => r.cells["id"].trim()).filter((id) => ID_RE.test(id)).map((id) => id.toUpperCase()));
+  const ctx: PhaseContext = { openIds, madeAt: now.getTime() };
+  for (const r of table.rows) {
     const row = toOpenRow(r);
     const okId = ID_RE.test(row.id);
-    const out = threadOf(row, okId ? holds[row.id] : undefined, okId ? noteTimes(source, row.id) : [], policy);
+    const out = threadOf(row, okId ? holds[row.id] : undefined, okId ? noteTimes(source, row.id) : [], policy, ctx);
     const where = `${path}:${row.line}`;
     if (out.kind === "thread") {
       threads.push(out.thread);
