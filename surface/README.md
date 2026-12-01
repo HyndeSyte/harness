@@ -33,10 +33,11 @@ bun run surface/export --record <record checkout> --private-terms <terms file> \
   --config <exporter config> --out snapshot.json --key <dir>/surface.key [--strict]
 
 # sign and upload exactly the bytes a dry run showed (--out is optional with --put; --put implies --strict)
-SURFACE_PUT_HOST=<app hostname> \
+# (SURFACE_PUT_HOST is the ingest hostname, never the app's: Deploy, Access)
+SURFACE_PUT_HOST=<ingest hostname> \
 SURFACE_ACCESS_CLIENT_ID=... SURFACE_ACCESS_CLIENT_SECRET=... SURFACE_PUBLISHER_TOKEN=... \
 bun run surface/export --record <record checkout> --private-terms <terms file> \
-  --config <exporter config> --key <dir>/surface.key --put https://<app hostname>/snapshot \
+  --config <exporter config> --key <dir>/surface.key --put https://<ingest hostname>/snapshot \
   --approved <the dry run's signed-bytes file> --approve <the dry run's digest>
 
 # check a snapshot (one key, PEM or raw, or a key list)
@@ -469,11 +470,12 @@ key lists: comma-separated entries `<key id>:<raw public key, base64>` (the line
 `surface.pub.entry`), with `:retired` after a key that may no longer sign. Ninth round: **both come from
 one file**, `surface/public-keys.txt` (one entry a line, `#` lines notes; empty until the deploy). The
 app's build sets `EXPO_PUBLIC_SURFACE_PUBLIC_KEY` from it (`bun surface/check-keys.ts --line`), and the
-deploy job puts it as the Worker's `SNAPSHOT_PUBLIC_KEYS` (`wrangler secret put`); `wrangler.toml` sets no
+operator puts it as the Worker's `SNAPSHOT_PUBLIC_KEYS` (`wrangler secret put`, piped from `bun
+surface/check-keys.ts --line --require-active`); `wrangler.toml` sets no
 list of its own and no repository variable holds one. CI's key list check (`surface/check-keys.ts`, in
 `surface-bun`) fails when the file isn't a key list, when `wrangler.toml` sets the variable, or when the
-workflow stops wiring both from the file; the deploy job refuses to run while the file holds no active
-key. A rotation or a retirement is a pull request changing that one file. Each runtime checks every
+workflow's app build stops taking it from the file; `--line --require-active` (the deploy's key step)
+refuses while the file holds no active key. A rotation or a retirement is a pull request changing that one file. Each runtime checks every
 entry's id against its key; a list with a malformed entry, a wrong id or an id listed twice is no list
 (the Worker refuses every upload with 500, the app every snapshot). A snapshot verifies under the
 entry its signed `key_id` names; a retired key's snapshot is refused by both (eighth round: the Worker
@@ -516,7 +518,7 @@ label, never dropped.
 ## Tests
 
 ```sh
-bun test surface/export surface/worker surface/app/scripts surface/smoke.test.ts
+bun test surface/export surface/worker surface/app/scripts surface/check-live.test.ts surface/no-deploy.test.ts
 bun surface/worker/check-wrangler.ts
 bun surface/check-casts.ts
 cd surface/worker/workerd && bun install --frozen-lockfile --ignore-scripts && bun test ./suite.workerd.ts
@@ -535,7 +537,7 @@ number alone (kept). The fixture config's `allow_words` lists the fixture record
 as the owner's would.
 
 **The Worker under workerd** (`worker/workerd/suite.workerd.ts`): the Worker bundled as one module
-by wrangler itself (`wrangler deploy --dry-run`, the version the deploy job runs, pinned in the suite's
+by wrangler itself (`wrangler deploy --dry-run`, the version the manual deploy runs, pinned in the suite's
 lockfile), run by Miniflare (pinned, with its own lockfile) in workerd, the runtime
 Cloudflare runs, with the real SQLite-backed Durable Object bound as `STORE` and Access's certs served
 by an outbound stub. It covers PUT and GET, a concurrent upload race (twenty PUTs at once, and a
@@ -581,10 +583,21 @@ workerd suite): PUT `/snapshot` is refused (503, nothing stored) while the expor
 says a previous secret is still accepted, and while the record is missing or unreadable; the owner's
 read and the digest go on; the refusal comes only after Access and the publisher's checks.
 
-**The smoke test's decisions** (`smoke.test.ts`), against a made-up Cloudflare: each check passing, and
-each failing by name (a page served without Access, another application's sign-in, another build id, a
-Worker answer or a missing `no-store` on a route, `workers.dev` answering as the Worker or not at all,
-the Access policy with another decision, include, exclude, require or a second policy).
+**Two hostnames** (`worker/worker.test.ts` and the workerd suite): the exporter's valid PUT refused on the
+app hostname (nothing stored), the owner's GET `/snapshot` and reset refused on the ingest hostname
+(nothing of the snapshot returned), the digest taken from the owner only on the app hostname and from the
+exporter only on the ingest hostname, any other hostname 404, and a blank `APP_ORIGIN` or
+`INGEST_HOSTNAME` 503 on every route.
+
+**The live check's decisions** (`check-live.test.ts`), against a made-up Cloudflare: each check passing,
+and each failing by name (another build id, a route served without Access or without `no-store`,
+`workers.dev` answering as the Worker, a second application on a hostname or one on a path, a wildcard
+over both, a policy with another action, include, exclude, require or a second policy); every request a
+GET, the read-only API token sent only to the API, the owner's Access token only to the build id, and
+nothing of the exporter's credentials anywhere.
+
+**No deploy in CI** (`no-deploy.test.ts`): no workflow references a secret, a Cloudflare setting, a surface
+production setting or a deployment environment, or runs a deploy, a Pages deploy or `secret put`.
 
 
 **Two mandatory gates.** The idempotence test (`export/idempotence.test.ts`: sanitise on its own
@@ -600,13 +613,13 @@ Editing a test or a fixture doesn't count.
 Cloudflare token: the Bun suites and the Worker config check, the cast check and the key list check
 (`surface-bun`); the Worker bundle check (`wrangler deploy --dry-run`) and the workerd suite
 (`surface-workerd`); and the app (`surface-app`: the SDK 58 set, checked offline against expo's own
-`bundledNativeModules.json`, the app's tests and typecheck, the web build, its build id, and the dist
+`bundledNativeModules.json`, the app's tests and typecheck, the web build, and the dist
 checks: no inline script in any `.html` file, `dist/_headers` present with its Content-Security-Policy,
 parsed directive by directive, `script-src 'self'` alone, `connect-src 'self'`, and `frame-ancestors`,
 `form-action`, `base-uri` and `object-src` each `'none'`, and no snapshot anywhere under `dist`). **The
 CI artifact is synthetic only:** it is the app's code and its public settings (the key list and the
-talk link), built from the repository with no record data. On `main` the deploy job (Deploy, below)
-needs all three.
+talk link), built from the repository with no record data. CI deploys nothing and keeps no build for a
+deploy: the operator builds from `main` and deploys by hand (Deploy, below).
 
 
 **Eighth round's tests.** `sanitise` run on its own output for every field and three policies over the
@@ -638,17 +651,13 @@ tests check the exporter's signatures; `bun run surface/app/__tests__/fixtures/m
 
 ## Deploy
 
-Cloudflare's own tool deploys the surface: `wrangler` (pinned, 4.156.2), run by GitHub Actions through
-`cloudflare/wrangler-action` (pinned to a commit), in the `surface-deploy` job of
-`.github/workflows/surface.yml`. There is no uploader of our own, no version upload, no gradual
-deployment and no rollback code: a bad deploy is rolled back in Cloudflare's dashboard (Workers and
-Pages, previous deployment).
-
-The Worker runs as a route on the app's own Pages hostname, so the app reads `/snapshot` from its
-own origin: `connect-src 'self'` holds and there is no CORS. Cloudflare attaches Worker routes only
-to a hostname in a zone on the account, so the Pages project is given a custom domain in such a
-zone and that hostname carries the route. The Worker has no `workers.dev` host and no preview URLs
-(`wrangler.toml`, checked in CI and by the smoke test).
+**Deploys are manual, by design.** No GitHub workflow deploys the surface, and no workflow references a
+Cloudflare token, the exporter's credentials or any other production credential
+(`surface/no-deploy.test.ts` fails CI if one comes back). CI only checks (Tests, above). The operator
+(the owner, or Cain on his behalf) deploys by hand from a commit on `main`, with Cloudflare's own tool,
+`wrangler`, pinned in `worker/workerd/bun.lock` (the one CI's bundle check runs). There is no uploader of
+our own, no rollback code and no deploy credential stored anywhere in the repository: a bad deploy is
+rolled back in Cloudflare's dashboard (Workers and Pages: the deployment's Rollback).
 
 **The store is a Durable Object** (`SnapshotStore` in `worker/src/worker.ts`, exported by the entry
 `worker/src/index.ts`, bound as `STORE`, SQLite-backed, which the free plan allows). The Worker checks
@@ -679,104 +688,133 @@ Every 409 names the identity held. A test runs a newer and an older PUT together
 step yielding, in both orders, and the workerd suite runs twenty at once against the real Durable
 Object: the newest is always what's held. There is no KV namespace.
 
-**The jobs.** On a pull request and on every push to `main`:
+### Access: two hostnames, one application each
 
-- **The checks, with no Cloudflare token** (`surface-bun`, `surface-workerd`, `surface-app`). Each
-  package installs from its own lockfile (`--frozen-lockfile`). They run the tests (Tests, below), the
-  Worker bundle check (`wrangler deploy --dry-run`, the wrangler pinned in `worker/workerd`'s lockfile,
-  no account), and the app's web build (`expo export --platform web`, from `app/bun.lock`). The build
-  writes its build id (`<commit>.<run id>`) into the web output as `build-id.txt`, the dist checks run
-  on it, and the checked `dist` is kept as the run's artifact (`surface-web-dist`).
-- **`surface-deploy`**, only on a push to `main` once the repository variable `SURFACE_DEPLOY` is
-  `true` (One-time setup, its last step), after the three checks passed on that commit, in the
-  GitHub environment `surface-production` (limited to `main`), which holds the scoped token and the
-  settings. It downloads the checked `dist` (its build id must be this run's), checks every setting is
-  there (none printed), then:
-  1. `wrangler deploy` of the Worker, every binding from `wrangler.toml` (the `STORE` Durable Object
-     and its migration, `STORE_NAME`), `workers_dev` and `preview_urls` false, on the route
-     `<SURFACE_HOSTNAME>/snapshot*`;
-  2. `wrangler secret put` of every Worker setting (The Worker's settings, below), all of them on every
-     deploy, so nothing is inherited from an older version; then `wrangler secret list` must name
-     exactly those and no other;
-  3. `wrangler pages deploy` of the downloaded `dist` to the Pages project `surface`, branch `main` (its
-     production branch);
-  4. the smoke test (`surface/smoke.ts`): the new Pages deployment serves this run's build id; the
-     custom domain gives Access's sign-in challenge for the Access application; each Worker route
-     (`GET`, `PUT` and `DELETE /snapshot`, `/snapshot?x`, `GET /snapshot/digest`, `POST
-     /snapshot/attach`), asked without credentials, is refused by Access and carries `Cache-Control`
-     `no-store`; the Worker's `workers.dev` host answers, but never as the Worker; and the Access
-     application, read through the API (the only Cloudflare API call of our own), has one policy,
-     decision allow, its include the owner's email alone (`SURFACE_OWNER_EMAIL`), nothing excluded or
-     required.
+The Worker serves two hostnames, and each has exactly one Cloudflare Access application, on the whole
+hostname. There is no path-level Access application anywhere, so no two applications' paths overlap,
+there is no question of which one takes precedence, and the owner can't be locked out by a narrower
+application on his own hostname.
 
-  On any failure the job fails with one plain line saying what failed and that Cloudflare's dashboard
-  rollback (Workers and Pages: previous deployment) restores the last good one.
+- **The app hostname** (`<app hostname>`, the Pages project's custom domain): the app's static files,
+  and the Worker's route `<app hostname>/snapshot*`, so the app reads `/snapshot` from its own origin
+  (`connect-src 'self'`, no CORS). One Access application, one policy: Allow, include the owner's email
+  only. The Worker takes the owner's routes here (GET `/snapshot`, GET `/snapshot/digest`, and the reset,
+  DELETE `/snapshot`) and **refuses writes**: PUT `/snapshot` is 403 here, whoever sends it.
+- **The ingest hostname** (`<ingest hostname>`, a separate hostname in the same zone): the Worker's route
+  `<ingest hostname>/*`, for the exporter only. One Access application, one policy: Service Auth, include
+  the exporter's service token only. The Worker takes the exporter's routes here (PUT `/snapshot`, and its
+  digest-only read-back, GET `/snapshot/digest`: the stored snapshot's hash, revision and key id, no text)
+  and **refuses reads**: GET `/snapshot` is 403 here, and so is the owner's reset.
+- **Any other hostname** (a `workers.dev` host, a preview) is the Worker's own 404. The Worker has no
+  `workers.dev` host and no preview URLs anyway (`wrangler.toml`, checked in CI).
 
-A manual `wrangler deploy` from a laptop skips the checks, the settings and the smoke test: deploy from
-CI only.
+The Worker learns the two hostnames from its settings `APP_ORIGIN` (`https://<app hostname>`) and
+`INGEST_HOSTNAME`; while either is blank every route is 503 naming it. The exporter's target is a setting
+too, `SURFACE_PUT_HOST` on the Pi, set to the ingest hostname. Tests cover a write on the app hostname,
+a read on the ingest hostname and another hostname, in Bun and under workerd.
+
+### Deploy by hand, from main
+
+From a clean checkout of the `main` commit being deployed, after its checks passed. The Cloudflare token
+comes from the operator's own environment, `CLOUDFLARE_API_TOKEN` (with `CLOUDFLARE_ACCOUNT_ID`), never a
+file in the repository; it needs Workers Scripts: Edit, Cloudflare Pages: Edit and Workers Routes: Edit on
+the zone. Build the app first (public values only: no secret goes into a web build):
+
+```sh
+git switch --detach origin/main && git status --short     # nothing listed
+cd surface/worker/workerd && bun install --frozen-lockfile --ignore-scripts && cd ../../..
+cd surface/app && bun install --frozen-lockfile --ignore-scripts
+EXPO_OFFLINE=1 EXPO_PUBLIC_SURFACE_TALK_URL=<talk link> \
+  EXPO_PUBLIC_SURFACE_PUBLIC_KEY="$(bun ../check-keys.ts --line --require-active)" bunx expo export --platform web
+git rev-parse HEAD > dist/build-id.txt && bun scripts/check-dist.mjs && cd ../..
+```
+
+Then the two commands, with the pinned wrangler:
+
+```sh
+W=surface/worker/workerd/node_modules/.bin/wrangler
+$W deploy --config surface/worker/wrangler.toml --route "<app hostname>/snapshot*" --route "<ingest hostname>/*"
+$W pages deploy surface/app/dist --project-name surface --branch main --commit-hash "$(git rev-parse HEAD)"
+```
+
+`--branch main` is the Pages project's production branch. The Worker's settings are set by the operator
+with `wrangler secret put <NAME> --config surface/worker/wrangler.toml` (each value typed or piped in,
+never written to a file in the repository), once at setup and again when one changes (The Worker's
+settings, below); the key list is piped from the one file:
+`bun surface/check-keys.ts --line --require-active | $W secret put SNAPSHOT_PUBLIC_KEYS --config surface/worker/wrangler.toml`.
+
+### After a deploy: the live check
+
+`surface/check-live.ts` is read-only: it makes only GET requests, writes nothing, and never reads or
+sends the exporter's credentials. Run it after every deploy:
+
+```sh
+SURFACE_APP_HOST=<app hostname> SURFACE_INGEST_HOST=<ingest hostname> \
+SURFACE_BUILD_ID="$(git rev-parse HEAD)" SURFACE_OWNER_ACCESS_TOKEN="$(cloudflared access token -app=https://<app hostname>)" \
+SURFACE_OWNER_EMAIL=... SURFACE_ACCESS_TEAM_DOMAIN=https://<team>.cloudflareaccess.com \
+SURFACE_APP_ACCESS_APP_ID=... SURFACE_INGEST_ACCESS_APP_ID=... SURFACE_EXPORTER_SERVICE_TOKEN_ID=... \
+SURFACE_WORKERS_SUBDOMAIN=... SURFACE_CHECK_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... \
+bun surface/check-live.ts
+```
+
+It prints one plain line per check:
+
+1. the app hostname serves the expected build id (`/build-id.txt`, read through Access with the owner's
+   own short-lived Access token, from `cloudflared access login https://<app hostname>`; it goes to that
+   one file and nowhere else);
+2. each data route on both hostnames (`/snapshot`, `/snapshot?x` and `/snapshot/digest` on the app
+   hostname, `/snapshot` and `/snapshot/digest` on the ingest hostname), asked anonymously, is refused by
+   Access and carries `Cache-Control` `no-store`;
+3. the Worker's `workers.dev` host gives no Worker response;
+4. the account's Access applications, read through the Cloudflare API with a read-only token
+   (`SURFACE_CHECK_API_TOKEN`: Access: Apps and Policies, Read, nothing else): exactly one application
+   covers each hostname, the one named, on the whole hostname and never a path; the app hostname's has
+   exactly one policy, Allow, include the owner's email alone; the ingest hostname's exactly one policy,
+   Service Auth, include the exporter's service token alone (by its id); nothing excluded or required.
+
+Any failure exits 1, with a last line saying that Cloudflare's dashboard rollback restores the last good
+deployment.
 
 ### One-time setup (the owner or Cain, once)
 
-Done by hand in Cloudflare's dashboard and GitHub's settings, not by code. Until it is done, the deploy
-job doesn't run (and if a setting is missing later, it fails at its settings check and changes nothing).
+Done by hand in Cloudflare's dashboard, not by code, and nothing in GitHub.
 
-1. **The API token.** In Cloudflare, My Profile, API Tokens, create a custom token, `surface deploy`,
-   with exactly these permissions and nothing else:
-   - Account, Workers Scripts: Edit
-   - Account, Cloudflare Pages: Edit
-   - Account, Access: Apps and Policies: Read
-   - Zone, Workers Routes: Edit (the app's zone only)
-   - Zone, Zone: Read (the app's zone only)
-
-   Account resources: the one account. Zone resources: the app's zone only. No IP filter is needed.
+1. **Two API tokens**, kept in the operator's own environment, never in the repository or GitHub. In
+   Cloudflare, My Profile, API Tokens, custom tokens:
+   - `surface deploy`: Account, Workers Scripts: Edit; Account, Cloudflare Pages: Edit; Zone, Workers
+     Routes: Edit and Zone, Zone: Read (the app's zone only). It is `CLOUDFLARE_API_TOKEN` when deploying.
+   - `surface check`: Account, Access: Apps and Policies: Read, nothing else. It is
+     `SURFACE_CHECK_API_TOKEN` for the live check.
 2. **The Pages project.** Workers and Pages, Create, Pages, Upload assets (Direct Upload, no Git
    connection): name it `surface`, with `main` as its production branch. Upload nothing: the first
    deploy does.
-3. **The custom domain.** In the project's Custom domains, add the app's hostname (in a zone on the
-   account). It is `SURFACE_HOSTNAME` below.
-4. **The Access applications and policies.** In Zero Trust, Access, Applications:
-   - `surface`, self-hosted, on the custom hostname whole. One policy only: `owner`, action Allow,
-     include Emails: the owner's address, nothing else (no exclude, no require). Sign-in by one-time
-     PIN, session 30 days. Its application id and audience tag are needed below. The smoke test reads
-     this policy on every deploy and fails if anything else is there.
-   - `surface publish`, self-hosted, on `<hostname>/snapshot` and `<hostname>/snapshot/digest`: the
-     same `owner` policy, plus `exporter`, action Service Auth, include the exporter's service token
-     only (Access, Service credentials: create a service token `surface exporter`; its Client ID and
-     secret go to the Pi with the exporter, never anywhere else). Its audience tag is needed below.
-   - No application on the project's `pages.dev` hosts: they serve the app's static files only (code and
-     public settings, no data), and the smoke test reads the new deployment's build id there.
-5. **The GitHub environment.** In the repository's Settings, Environments, create `surface-production`,
-   deployment branches: `main` only. Its secrets:
-   - `CLOUDFLARE_API_TOKEN`: the token from step 1.
-   - `CLOUDFLARE_ACCOUNT_ID`: the account's id.
-   - `SURFACE_OWNER_EMAIL`: the owner's address (the policy's one email).
-   - `SURFACE_PUBLISHER_CLIENT_ID`: the exporter's service token Client ID.
-   - `SURFACE_PUBLISHER_TOKEN`: a long random value the exporter sends in `X-Surface-Publisher` (on the
-     Pi as `SURFACE_PUBLISHER_TOKEN`, with the token's id and secret as `SURFACE_ACCESS_CLIENT_ID` and
-     `SURFACE_ACCESS_CLIENT_SECRET`).
-   - `SURFACE_EXPORTER_ROTATION`: the exporter's rotation record (The Worker's settings, below): `none`
-     for a new token. After rotating the token's secret with a grace period, set it to the time the
-     previous secret stops being accepted, as Cloudflare shows it, in UTC (`2026-12-01T10:00:00Z`), and
-     re-run the deploy: publishing is refused until then.
-
-   Its variables:
-   - `SURFACE_HOSTNAME`: the custom hostname, lower case (`surface.example.com`).
-   - `SURFACE_ACCESS_TEAM_DOMAIN`: `https://<team>.cloudflareaccess.com`.
-   - `SURFACE_ACCESS_AUD`: the audience tags of `surface` and `surface publish`, comma-separated.
-   - `SURFACE_ACCESS_APP_ID`: the `surface` application's id (the smoke test reads its policy).
-   - `SURFACE_WORKERS_SUBDOMAIN`: the account's `workers.dev` subdomain (Workers and Pages, the
-     subdomain shown there), so the smoke test can check the Worker isn't served on it.
-
-   And the repository variable `SURFACE_TALK_URL` (the owner's DM link) for the app's talk bar.
+3. **The two hostnames.** In the project's Custom domains, add the app hostname (in a zone on the
+   account). For the ingest hostname, add a proxied DNS record in the same zone (`AAAA <ingest
+   hostname> 100::`, proxied): the Worker's route answers on it, nothing else does.
+4. **The exporter's service token.** Zero Trust, Access, Service credentials: create `surface exporter`.
+   Its Client ID and secret go to the Pi with the exporter (`SURFACE_ACCESS_CLIENT_ID`,
+   `SURFACE_ACCESS_CLIENT_SECRET`), never anywhere else; its id is `SURFACE_EXPORTER_SERVICE_TOKEN_ID`
+   for the live check, its Client ID the Worker's `PUBLISHER_CLIENT_ID`.
+5. **The two Access applications**, Zero Trust, Access, Applications, each self-hosted on its whole
+   hostname (no path), each with exactly one policy:
+   - `surface`, on the app hostname: one policy, `owner`, action Allow, include Emails: the owner's
+     address, nothing else (no exclude, no require). Sign-in by one-time PIN, session 30 days.
+   - `surface ingest`, on the ingest hostname: one policy, `exporter`, action Service Auth, include
+     Service Token: `surface exporter`, nothing else.
+   No other application on either hostname or any path under them, and none on the project's
+   `pages.dev` hosts (they serve the app's static files only: code and public settings, no data). Note
+   both applications' ids (for the live check) and audience tags (for `ACCESS_AUD`).
 6. **The exporter's key.** Make the export key pair on the Pi (`--keygen`), keep the private key there
-   only, and add its `surface.pub.entry` line to `surface/public-keys.txt` by a pull request (the
-   deploy job refuses to run while the file holds no active key). Check with `bun run surface/export
-   --key-match --key <dir>/surface.key --pub surface/public-keys.txt`.
-7. **Switch it on.** The repository variable `SURFACE_DEPLOY` set to `true`.
+   only, and add its `surface.pub.entry` line to `surface/public-keys.txt` by a pull request (the deploy's
+   key step refuses while the file holds no active key). Check with `bun run surface/export --key-match
+   --key <dir>/surface.key --pub surface/public-keys.txt`.
+7. **The first deploy** (Deploy by hand, above): `wrangler deploy` first, then every Worker setting
+   with `wrangler secret put` (The Worker's settings, below), then `wrangler pages deploy`, then the live
+   check. On the Pi, `SURFACE_PUT_HOST` is the ingest hostname and `SURFACE_PUBLISHER_TOKEN` the same
+   long random value as the Worker's `PUBLISHER_TOKEN`.
 
-Then a push to `main` (or a re-run of the `surface` workflow on `main`) deploys. Afterwards, the
-owner's own check: open the custom hostname in a fresh browser profile, sign in by PIN, and the app
-loads. Then the first upload (below).
+Afterwards, the owner's own check: open the app hostname in a fresh browser profile, sign in by PIN, and
+the app loads. Then the first upload (below).
 
 ### First upload, in order
 
@@ -786,7 +824,7 @@ loads. Then the first upload (below).
    (`surface.last-upload.json`, beside the key) stays apart from the real ones. Its dry run prints the
    approval flags:
    `bun run surface/export --record <the synthetic record's checkout> --private-terms surface/export/fixtures/private-terms.txt --config surface/export/fixtures/exporter.json --key <dir>/synthetic/surface.key --dry-run --report <private file>`,
-   then the same with `--put https://<custom hostname>/snapshot --approved <file> --approve <digest>
+   then the same with `--put https://<ingest hostname>/snapshot --approved <file> --approve <digest>
    --first-upload` in place of `--dry-run --report <private file>`; note the snapshot id it prints. (An
    upload needs a revision, so the synthetic record is a git checkout with an upstream, like
    `export/fixtures/synthetic` copied into a repository of its own, with the config and terms files it
@@ -800,7 +838,7 @@ loads. Then the first upload (below).
    all, is never relayed anywhere**: no chat, no Discord, no record item, no pull request, no job
    report, no agent; it is read on the Pi only. Nothing real is uploaded until he says so.
 3. **The first real `--put`**, with the real key folder:
-   `bun run surface/export --record <record> --private-terms <file> --config <file> --key <dir>/surface.key --put https://<custom hostname>/snapshot --approved <file> --approve <digest> --first-upload --replaces <the synthetic snapshot's id>`,
+   `bun run surface/export --record <record> --private-terms <file> --config <file> --key <dir>/surface.key --put https://<ingest hostname>/snapshot --approved <file> --approve <digest> --first-upload --replaces <the synthetic snapshot's id>`,
    with the flags the dry run he read printed, within 24 hours of its `made_at` (after that the approval
    has expired: dry run again). The store holds only the synthetic snapshot, which a first upload may
    replace only when named. It prints `200 stored <time> (snapshot <id>)`; then the owner opens the app.
@@ -808,58 +846,58 @@ loads. Then the first upload (below).
    later change to Cain's App; every `--put` needs an approval digest, so it needs the owner's decision
    first on how later uploads are approved.
 
-**What protects what.** GET `/snapshot` is protected by Access (only the owner's identity gets
-through) and by the Worker's own check of Access's assertion (the owner's email, below); the
-exporter's service token is refused there. The exporter reads only `GET /snapshot/digest`: the
-stored snapshot's digest, `seq`, `commit` and `key_id`, no text. The public key gates PUT only: it
-proves an upload was signed by the exporter's private key, and does nothing for who can read. The
-app's static files on the project's `pages.dev` hosts hold no data (code and public settings only); the
-data is only on the Worker's route on the custom hostname, behind Access.
+**What protects what.** GET `/snapshot` is only on the app hostname, protected by its Access application
+(only the owner's identity gets through) and by the Worker's own check of Access's assertion (the owner's
+email, below); the exporter's service token can't pass that application, and the Worker refuses it there
+too. The exporter reaches only the ingest hostname, where the Worker refuses every read of the snapshot;
+it reads back only `GET /snapshot/digest`: the stored snapshot's digest, `seq`, `commit` and `key_id`, no
+text. The public key gates PUT only: it proves an upload was signed by the exporter's private key, and
+does nothing for who can read. The app's static files on the project's `pages.dev` hosts hold no data
+(code and public settings only); the data is only on the Worker's route on the app hostname, behind
+Access.
 
 ### The Worker's settings
 
 All from the Worker's settings; none is in the code. `STORE_NAME` is the one plain variable, in
-`wrangler.toml`; the deploy job puts every other one with `wrangler secret put` on every deploy, from
-the `surface-production` environment (One-time setup), and then checks the Worker holds exactly these.
+`wrangler.toml`; the operator sets every other one with `wrangler secret put` (Deploy by hand, above),
+from his own records, never from a file in the repository or GitHub.
 
 - `SNAPSHOT_PUBLIC_KEYS`: the key list (The signature, Key lists): `<key id>:<raw
   base64>` entries, comma-separated, `:retired` after a key that may no longer sign (one active key,
-  except during a rotation). Never set by hand or in `wrangler.toml`: the deploy job puts
-  `surface/public-keys.txt`'s list.
+  except during a rotation). Never typed or set in `wrangler.toml`: it is piped from
+  `surface/public-keys.txt` (`bun surface/check-keys.ts --line --require-active | wrangler secret put
+  SNAPSHOT_PUBLIC_KEYS`), whenever that file changes.
 - `STORE_NAME` (variable, default `latest`): the store object's name; a new name starts an empty
   store (Recovering, below).
-- `ACCESS_TEAM_DOMAIN` (from `SURFACE_ACCESS_TEAM_DOMAIN`):
+- `ACCESS_TEAM_DOMAIN`:
   `https://<team>.cloudflareaccess.com` (given without
   `https://`, or with `http://`, it is normalised to that form). The Worker fetches the team's
   signing keys from `<team domain>/cdn-cgi/access/certs` (cached ten minutes) and requires the
   assertion's issuer to be the full https form. A key id the fetched set lacks is remembered for a
   minute and refused with 403 without fetching again, so the key set is fetched at most once a
   minute for unknown keys.
-- `ACCESS_AUD` (from `SURFACE_ACCESS_AUD`): the audience tags of the `surface` and `surface publish`
-  applications, comma-separated.
-- `OWNER_EMAIL` (from `SURFACE_OWNER_EMAIL`): the one identity whose assertion may GET `/snapshot` (the
-  full body) and DELETE it.
-- `PUBLISHER_CLIENT_ID` (from `SURFACE_PUBLISHER_CLIENT_ID`): the exporter's service token Client ID;
-  Access puts it in the assertion's `common_name`, and only that may PUT (by `common_name` only, never
-  `sub`, and never beside an email). It (with the publisher header) may also read `GET
-  /snapshot/digest`, and never GET `/snapshot`: Access lets the token through only on the `surface
-  publish` application's two paths, and it can't tell methods apart there, so the Worker refuses it
-  everywhere but those two. The Worker compares the `common_name` in constant time, and refuses with 403
-  when it is not a non-empty string.
-- `PUBLISHER_TOKEN` (from `SURFACE_PUBLISHER_TOKEN`): the value `--put` sends in `X-Surface-Publisher`
-  (the exporter's `SURFACE_PUBLISHER_TOKEN`).
-- `EXPORTER_ROTATION` (from `SURFACE_EXPORTER_ROTATION`; review round 3 of pull request 101): the
+- `ACCESS_AUD`: the audience tags of the `surface` and `surface ingest` applications, comma-separated.
+- `OWNER_EMAIL`: the one identity whose assertion may GET `/snapshot` (the full body) and DELETE it, on
+  the app hostname.
+- `PUBLISHER_CLIENT_ID`: the exporter's service token Client ID; Access puts it in the assertion's
+  `common_name`, and only that may PUT (by `common_name` only, never `sub`, and never beside an email), on
+  the ingest hostname. It (with the publisher header) may also read `GET /snapshot/digest` there, and
+  never GET `/snapshot`. The Worker compares the `common_name` in constant time, and refuses with 403 when
+  it is not a non-empty string.
+- `PUBLISHER_TOKEN`: the value `--put` sends in `X-Surface-Publisher` (the exporter's
+  `SURFACE_PUBLISHER_TOKEN`).
+- `EXPORTER_ROTATION` (review round 3 of pull request 101): the
   exporter's rotation record, whether its Access service token still accepts a previous secret. Exactly
   `none`, or the time that previous secret stops being accepted (the token's
   `previous_client_secret_expires_at`, an ISO time in UTC). No grace window for publishing: PUT
   `/snapshot` is refused with 503, nothing stored, until that time has passed, and while the record is
   missing or doesn't read as `none` or such a time (unknown). Only the publish route: the owner's read
-  and the digest go on. When the exporter's token is rotated with a grace period, set the record and
-  re-run the deploy; a time that has passed allows publishing again.
-- `APP_ORIGIN`: `https://<SURFACE_HOSTNAME>`, the one Origin the owner's reset is taken from.
-- `ATTACH_AUD` is not set: there is no attach application, so `POST /snapshot/attach` answers 404 ("no
-  attach application is configured"). The Worker's attach code (a single-use challenge in the Durable
-  Object, taken only through an application of exactly that audience) stays, unused.
+  and the digest go on. When the exporter's token is rotated with a grace period, put the record with
+  `wrangler secret put EXPORTER_ROTATION`; a time that has passed allows publishing again. `none` for a
+  new token.
+- `APP_ORIGIN`: `https://<app hostname>`: the hostname the owner's routes are taken on, and the one
+  Origin the owner's reset is taken from.
+- `INGEST_HOSTNAME`: `<ingest hostname>`, lower case: the hostname the exporter's routes are taken on.
 
 
 What it checks. **The identity rules (round 2, fix 7)**, every one read from the verified assertion
@@ -870,8 +908,9 @@ application's, `iss` and `exp`), never from a request header such as
 refuses an assertion with no email (a service token's, whatever its `common_name`) or with a
 `common_name`; the exporter's publish route, PUT `/snapshot`, takes only the exporter's service token by
 its `common_name` (no email) with the publisher header, and its read-back, GET `/snapshot/digest`, the
-owner or the exporter the same way; the reset also needs the exact `Origin` and its own header. The
-attach's consume side holds no records and keeps its own rule (below). No `Access-Control-Allow-*` header is ever sent and OPTIONS answers 405, so another site's page
+owner (app hostname) or the exporter (ingest hostname) the same way; the reset also needs the exact
+`Origin` and its own header; and each hostname takes only its own routes (Access: two hostnames, above).
+No `Access-Control-Allow-*` header is ever sent and OPTIONS answers 405, so another site's page
 can neither make a non-simple request nor read an answer; a cross-site simple request (a form POST) is
 405. Tests cover a forged email header, a service token's assertion on GET and on DELETE, and a
 cross-site simple request.
@@ -903,8 +942,7 @@ cross-site simple request.
   id, received_at, already: true}` for the same snapshot again, 409 `{error, id, made_at}`.
 - **DELETE `/snapshot`** (tenth round, follow-up 1: the owner's reset) needs the same assertion
   check and the owner's email (the exporter's credentials are refused), an `Origin` header that is
-  exactly `APP_ORIGIN` (the setting the deploy job puts, `https://<SURFACE_HOSTNAME>`; blank, the
-  reset is off, 503), and `X-Surface-Reset` naming the held snapshot's identity. Under
+  exactly `APP_ORIGIN` (`https://<app hostname>`; blank, every route is 503), and `X-Surface-Reset` naming the held snapshot's identity. Under
   the store's lock the held snapshot is removed only when it is that one: another is 409 naming the
   one held (a reset never clears a newer snapshot that landed meanwhile), nothing held is 404, and a
   stored value that doesn't parse is cleared by naming it as 64 zeros. It is the way out of a forged
@@ -935,9 +973,8 @@ or by emptying the store.) Two ways, both the owner's:
   `X-Surface-Reset` naming the held snapshot's identity (the digest route gives it; 64 zeros for a
   value that doesn't parse) and his own origin. Nothing is deployed.
 - **A new store:** set the Worker variable `STORE_NAME` to a new name (`latest-2`, then `latest-3`,
-  ...) in `wrangler.toml` by a pull request; the deploy job deploys it from `main`. The old
-  object is simply no longer read. (A manual `wrangler deploy` would skip the deploy job's gates, its
-  smoke test and its key list, Access settings and routes: deploy from CI only.)
+  ...) in `wrangler.toml` by a pull request, then deploy the Worker from `main` (Deploy by hand, above)
+  and run the live check. The old object is simply no longer read.
 
 The next PUT stores a fresh snapshot; until then GET answers 404 and the app says no snapshot
 could be read.
@@ -955,17 +992,18 @@ round's owner reset is one more way out, Recovering above).
    Worker's `SNAPSHOT_PUBLIC_KEYS` and the app's `EXPO_PUBLIC_SURFACE_PUBLIC_KEY` both come from):
    change the old entry to `<old id>:<old key>:retired` and add the new entry, by a pull request. Check
    with `--key-match --key <new dir>/surface.key --pub surface/public-keys.txt` (exit 0).
-3. Redeploy the Worker and Pages (Deploy, above: the deploy job on the push to `main`), so both
+3. Put the new list as the Worker's `SNAPSHOT_PUBLIC_KEYS` and redeploy Pages from `main` (Deploy by
+   hand, above), so both
    refuse the old key: the Worker answers its uploads 403, the app refuses its snapshots.
 4. Publish a replacement snapshot with the new key: a dry run with `--key <new dir>/surface.key
    --report <private file>`, read it, then `--put` with its approval. The Worker replaces whatever the old key wrote, however far
    ahead it is dated or numbered (`replaced_retired`).
 5. If the upload credentials may be out too, rotate them as well: a new Access service token
    (`SURFACE_ACCESS_CLIENT_ID` and `SURFACE_ACCESS_CLIENT_SECRET` on the Pi, the `exporter` policy
-   naming it, and `SURFACE_PUBLISHER_CLIENT_ID` in `surface-production`) and a new publisher value
-   (`SURFACE_PUBLISHER_TOKEN`, on the Pi and in `surface-production`), then re-run the deploy. Rotating
-   only the token's secret with a grace period keeps the old secret working until it ends: set
-   `SURFACE_EXPORTER_ROTATION` to that time and re-run the deploy, so nothing is published meanwhile.
+   naming it, and the Worker's `PUBLISHER_CLIENT_ID`) and a new publisher value (`SURFACE_PUBLISHER_TOKEN`
+   on the Pi, the Worker's `PUBLISHER_TOKEN`), each put with `wrangler secret put`. Rotating only the
+   token's secret with a grace period keeps the old secret working until it ends: put that time as the
+   Worker's `EXPORTER_ROTATION`, so nothing is published meanwhile.
 
 **Replay of a captured snapshot into an emptied store.** A signed snapshot is not secret (the owner's
 GET returns it), and it still verifies after the store is emptied (a new `STORE_NAME`), so whoever
@@ -984,7 +1022,7 @@ credentials (403), as a day-old capture (400), and after a fresh upload (409).
 
 **An unreadable stored snapshot** (GET or PUT answers 503 "the stored snapshot is unreadable"): reset
 the store as in Recovering a wedged store above: the owner's reset naming 64 zeros, or `STORE_NAME` set
-to a new name in `wrangler.toml` and the deploy job from `main`. Wrangler has no command that clears one Durable Object's storage in place; the new
+to a new name in `wrangler.toml` and the Worker deployed from `main`. Wrangler has no command that clears one Durable Object's storage in place; the new
 name is the reset (the old object is never read again). Deleting every object of the class is a
 migration (`deleted_classes`) and is not needed here. The next valid upload fills the new store; until
 then GET answers 404.
