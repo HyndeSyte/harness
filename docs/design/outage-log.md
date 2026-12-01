@@ -1,253 +1,349 @@
 # An outage log with tracked numbers
 
-Status: design only. Nothing here is built. Section 8 lists the Builds that would follow, each on
-the owner's go.
+Status: design only. Nothing here is built. Section 9 lists the work that would follow, each on
+the owner's go. Round 1 of review is folded in: the log lives in the private record, the numbers
+that reach the surface have a fixed allow-list, and every number has a written definition.
 
 The goal, in the owner's words: every incident gets a short blameless write-up, then the smallest
 test or check that would have caught it, then a tracked number, so improvement is shown by numbers
 trending rather than claimed. The numbers belong on the surface, where he reads where things stand.
 
-Paths are relative to the repository root. "The record" is the private repository Cain's record
-keeper writes (`cain/rootfs/opt/cain/record/main.ts`); "the exporter" is `surface/export`.
+Paths are relative to this repository's root unless they start with `state/`, which is in the
+record. "The record" is the private repository Cain's record keeper writes
+(`cain/rootfs/opt/cain/record/main.ts`, `core.ts`); "the exporter" is `surface/export`.
 
 ## 1. Rules this design keeps
 
 - No new service, store, account, key, scheduled job, timer, cap or approval.
-- Reuse the paths that exist: the Build path for writing, the exporter's signed snapshot for
-  showing.
-- Plain words in every entry: no record codes, no shas, no em dashes, no names but the Apps'.
+- Reuse the paths that exist: the record keeper's existing `append` op for writing, the exporter's
+  signed snapshot for showing.
+- Plain words in every entry: no em dashes, no names but the Apps'.
 - Blameless: an entry says what the system did and what let it through, never who slipped.
-- Nothing is guessed. A time or detail not known is left for the record, and CI refuses an
-  entry that still has a gap (section 7).
+- Nothing is guessed. A time or detail not known is written as `unknown`, and only seed entries
+  may say so (section 6).
+- Only aggregate numbers leave the record: no entry text and no time finer than the 30 day
+  reporting window ever reaches the snapshot (section 5).
 
-## 2. The write-up
+## 2. Where the log lives and who writes it
 
-One file, `docs/outages.md`, newest entry first. Times are the owner's local time (America/New_York,
-the App's default `CHECKIN_TZ`), written `YYYY-MM-DD HH:MM`, stated once at the top of the file. An
-entry is a heading and eight fields, nothing else:
+**In the private record, at `state/outages.md`, written only through the record keeper's existing
+`append` op.** Not in this repository.
+
+Why: this repository is public. A log here would show, entry by entry, when the home system failed,
+when it was noticed and when it was fixed, which together say when the owner was home or away. The
+record is already private, already has one writer, and the exporter already reads a checkout of it.
+No new store, no new op: `state/` is already a path requests may write, and `append` already adds
+lines at the end of a file.
+
+Who writes:
+
+- **Cain**, through `/opt/cain/record.sh submit` with an `append` op, as he does for any record
+  change. A laptop session may do the same through `cain/tools/record-send.ts`.
+- **Cloud Build sessions cannot reach the record.** A Build that adds a check names it in its final
+  report (the test file and the test's name, section 3); Cain appends that to the entry.
+- **The entry is written when the problem is noticed**, not when its fix or check lands: Started,
+  Noticed, Found by and What happened so far, with Fixed and Check added still open. Later facts are
+  appended as an update block (section 3). An incident is in the numbers from the moment it is
+  noticed, as an open incident until it has a Fixed time.
+
+What this repository holds instead: the parser, the number code and their tests, run in CI against
+a **synthetic fixture log** (`surface/export/fixtures/outages.md`) that describes no real event.
+CI never reads the real log.
+
+## 3. The write-up
+
+`state/outages.md`, oldest entry first, so every write is an append. All times are UTC, written
+`YYYY-MM-DD HH:MM UTC`, minute precision. An entry is a heading and these fields, nothing else:
 
 ```
 ## 2026-11-19 Cain restarted all day while his heartbeat said alive
 
-- Started: 2026-11-19 10:00
-- Noticed: 2026-11-19 HH:MM
-- Fixed: 2026-11-19 HH:MM
+- Started: 2026-11-19 15:00 UTC
+- Noticed: 2026-11-19 HH:MM UTC
+- Fixed: open
 - Found by: the owner
-- Caused by: Cain 0.13.N
-- Check added: Cain 0.13.4, a test that starts the App with his channel down and expects the alarm
+- Caused by: Cain 0.13.3
+- Check added: open
 - What happened: two or three plain sentences.
 - How it was found: one sentence.
 ```
 
-- **Started**: when the fault began to affect anything. "about" may lead the time when it is read
-  from logs rather than seen.
+A later fact is appended as an update block naming the entry by its heading text, with only the
+fields that changed:
+
+```
+### Update: 2026-11-19 Cain restarted all day while his heartbeat said alive
+
+- Fixed: 2026-11-19 21:10 UTC
+- Check added: Cain 0.13.4, cain/tests/restart-alarm.test.ts, "starts with the channel down and raises the alarm"
+```
+
+The parser reads the entry, then applies its update blocks in file order; the last value of a field
+wins. An update for a heading with no entry fails the parse (section 8).
+
+- **Started**: when the fault began to affect anything. `about` may lead the time when it is read
+  from logs rather than seen; it is still that minute.
 - **Noticed**: the first moment anyone knew: the first alarm, or the owner's first word about it.
 - **Fixed**: when things worked again for him (the fix running, a rollback finished, or the cause
-  gone by itself). Not when the check landed.
+  gone by itself), or `open`. Not when the check landed.
 - **Found by**: `the system` (an alarm, a check, Keeper) or `the owner`.
-- **Caused by**: the App and version that brought the fault, or `not a release`.
-- **Check added**: the App and version whose release carries the test or check, and in a few words
-  what it catches; or `none yet`, with why. An entry with `none yet` is an open item, not a closed
-  one.
+- **Caused by**: the App and version that brought the fault (`Cain 0.13.3`), or `not a release`.
+- **Check added**: `open`, `none yet` with a few words on why, or the App and version whose release
+  carries it, then **the test file and the test's name**, quoted exactly as it is declared. The
+  exporter confirms that the file exists at the pinned `main` commit and declares a test with that
+  name (section 7); CI confirms the same check works, on the fixture log, against this repository's
+  real test files (section 8).
 - **What happened** and **How it was found**: short, plain, blameless.
 
 What counts as an incident: anything that stopped or broke what the owner relies on (Cain not
 answering, a calendar change lost, a Build or Ship refused, an alarm that should have come and
 didn't), and every rollback Keeper makes. A drill release is not an incident.
 
-## 3. Where the log lives and who writes it
-
-**A file in this repository, written by the Build that adds the check, in the same pull request.**
-Why this and not the record:
-
-- The entry and its check are one change: one review, one Ship tap, landed together. The record
-  path would need a second writer and a second step after the fix.
-- CI here can check every real entry on every pull request, against the CHANGELOGs it names
-  (section 7). This repository's CI cannot read the private record, so with the record it could
-  only check a copy.
-- Cloud Build sessions reach only this repository. They cannot write the record.
-- No new op: `cain/tools/record-send.ts` and the keeper's `append` op stay as they are.
-
-Who writes: the Build session for the fix adds the entry (a line in RELEASING.md's Build section
-says so, in the Build that creates the log). An incident with no code fix, like a network outage,
-gets a docs-only pull request that Cain starts like any other Build; it changes no App, so no
-version steps, and it lands on the owner's tap like the rest. Cain still opens the record item as
-he does today; the record keeps the private detail, the log keeps the plain account.
-
-One cost to weigh: this repository is public. The entries say no more than the CHANGELOGs already
-say in public, and carry nothing personal. Open question 1 asks whether that is acceptable.
-
 ## 4. The tracked numbers
 
-Each number is worked out for two windows: the 30 days ending at the snapshot's `made_at`, and the
-30 days before. The pair is the trend. Times are medians; rates are shown with their counts ("1 of
-9 releases"), since the counts are small.
+### Windows
 
-The sources, all existing:
+Two windows, both half-open and in UTC, from the snapshot's `made_at`:
 
-- **The log**: `docs/outages.md` on `main`.
-- **The release list**: the pull requests merged into `main`, from GitHub's REST list
-  (`GET repos/HyndeSyte/harness/pulls?state=closed&base=main&per_page=100&page=N`, readable
-  without a token while the repository is public). A release is a merged pull request whose
-  description carries at least one `Changelog: <App> <version> <hash>` line (the `pr` check
-  requires one for each App that steps a version). Those lines map each App version to the pull
-  request that shipped it. Its `created_at` and `merged_at` are its open and landing times.
-- **The CHANGELOGs**: `cain/`, `harness/`, `keeper/` on `main`, to check that every version an
-  entry names exists (section 7).
+- **This window**: `[made_at - 30 days, made_at)`.
+- **The window before**: `[made_at - 60 days, made_at - 30 days)`.
 
-| Number | Formula |
-|---|---|
-| Time to notice | median of (Noticed minus Started) over entries whose Started is in the window |
-| Time to fix | median of (Fixed minus Started) over the same entries (DORA's time to restore) |
-| Faults that reached the owner, per release | entries in the window with Found by `the owner`, divided by releases merged in the window |
-| Change failure rate | releases merged in the window that some entry names in Caused by, divided by releases merged in the window |
-| Lead time for changes | median of (`merged_at` minus `created_at`) over releases merged in the window |
-| Releases | the count of releases merged in the window (DORA's deployment frequency, the denominator above) |
+An incident belongs to the window its **Started** time falls in. A release belongs to the window
+its merge time falls in. An incident with Started `unknown` (seed only) is in no window and is
+counted only in `open_now` or not at all, as its Fixed says.
 
-An entry belongs to the window its Started falls in; a release to the window its `merged_at` falls
-in. An empty window shows "none", never zero minutes.
+### Sources
 
-What existing data cannot give, and the smallest addition:
+- **The log**: `state/outages.md` at the record revision the export reads (already the snapshot's
+  `revision`).
+- **Releases**, local first: this repository's git history at a pinned `main` commit decides which
+  App versions exist and which release brought each version (the `version:` line of each App's
+  `config.yaml`, and its `CHANGELOG.md` headings). A release is one pull request merged into `main`
+  that steps at least one App's version; one pull request stepping two Apps is one release. The only
+  thing git cannot give is when a pull request was opened and merged (a landing fast-forwards
+  `main`), so those two times come from GitHub's REST list of closed pull requests into `main`, read
+  page by page (`per_page=100&page=N`) until a short page. Only pull requests merged before `made_at`
+  whose head is in the pinned `main` history count.
 
-- **Lead time to running, not just to `main`.** DORA measures commit to production. The landing on
-  `main` is in GitHub; the install that follows is only in the Ship run's report to Cain and in the
-  Apps' logs on the Pi. The smallest addition: Cain appends one line per Ship run to the record,
-  `state/installs.md`, through his existing `record.sh` and the keeper's existing `append` op: the
-  time, the App and version, the pull request, and the outcome (installed, rolled back, gave up,
-  unresolved, not installed). The exporter already reads the record. Until then, lead time stops at
-  the landing, and the panel says so.
-- **Rollbacks with no entry.** Keeper's rollback records are in its log on the Pi, out of reach.
-  Change failure rate counts a rollback only through its entry, which section 2 requires. The same
-  installs line would let the exporter catch a rollback that has no entry and show it as a gap.
-- **Lead time from the first commit.** PR open time is used in place of first commit time: the
-  first commit needs one more GitHub call per pull request, for a few minutes' difference.
+### Definitions
+
+Every median is over whole minutes (entry times are minute precision, so each difference is a whole
+number of minutes). With an even count, the median is the mean of the two middle values, rounded
+half up to a whole minute. **A median over fewer than 3 items is sent as null** (too small to mean
+anything); its count is always sent.
+
+| Key | Unit | Definition | Null when |
+|---|---|---|---|
+| `incidents` | count | incidents with Started in the window, open or fixed | never |
+| `open` | count | of those, incidents with Fixed `open` | never |
+| `notice_median_min` | minutes | median of (Noticed minus Started) over **fixed** incidents in the window with both times known | fewer than 3 such incidents |
+| `notice_n` | count | how many incidents that median is over | never |
+| `fix_median_min` | minutes | median of (Fixed minus Started) over fixed incidents in the window with both times known | fewer than 3 such incidents |
+| `fix_n` | count | how many incidents that median is over | never |
+| `owner_found` | count | incidents in the window with Found by `the owner` | never |
+| `releases` | count | releases merged in the window | the release list could not be read whole |
+| `failed_releases` | count | distinct releases named in Caused by by incidents in the window; incidents marked `not a release` or with Caused by `unknown` are left out | the release list could not be read whole, or `releases` is under 3 |
+| `merge_median_min` | minutes | median of (merged minus opened) over releases merged in the window | the release list could not be read whole, or fewer than 3 releases |
+
+Change failure rate is `failed_releases` over `releases`, shown as the two counts ("1 of 9 merged
+releases"), never as a percentage on its own. A release named by two incidents counts once.
+
+Open incidents are counted separately and never folded into a median: a median is over fixed
+incidents only. Two counts are not windowed:
+
+| Key | Unit | Definition |
+|---|---|---|
+| `open_now` | count | incidents with Fixed `open` at the log revision read, whatever their Started |
+| `open_over_30d` | count | of those, ones whose Started is before `made_at - 30 days`, or `unknown` |
+
+### Honest labels
+
+Until install records exist (section 9, item 3), the surface says **"merged releases"**, never
+deploys, and **"pull request create to merge"**, never lead time: both stop at the landing on
+`main`, not at the install on the Pi. "Check added" always names a test file and a test, and the
+test's existence is checked (sections 3 and 7).
+
+### What existing data cannot give
+
+- **Time to running.** The install that follows a landing is only in the Ship run's report to Cain
+  and in the Apps' logs on the Pi. The smallest addition, later and only on the owner's go: Cain
+  appends one line per Ship run to `state/installs.md` through the same `append` op (time, App and
+  version, outcome). Then the labels can change.
+- **Rollbacks with no entry.** Keeper's rollback records are on the Pi, out of reach. Change failure
+  counts a rollback only through its entry, which section 3 requires.
 
 ## 5. How the numbers reach the surface
 
 The surface has one data path (`surface/README.md`): the exporter reads a record checkout, builds a
 signed snapshot, the owner approves its bytes, the Worker stores it, and the app draws it with code.
-The numbers ride that same path, as typed data, in code, like pull request 119's `phase`:
+The numbers ride that same path, as typed data, at most one tap from Home.
 
-- **Exporter.** Its run already fetches, and already runs from a checkout of this repository (its
-  own code trees count toward the policy digest). It also fetches `origin/main` there and reads
-  `docs/outages.md` at that commit, never the working copy, so a branch can't feed it an unreviewed
-  entry, and reads the release list from GitHub, keeping only pull requests merged at or before
-  `made_at`, so the dry run and the upload build the same bytes. One function,
-  `outageNumbers(log, releases, madeAt)`, in a new `surface/export/outages.ts`, makes the numbers.
-- **Snapshot.** One new top-level field, `numbers`: the six numbers for both windows, each an
-  integer (minutes, counts) or null, and the `main` commit the log was read at. No free text, so
-  the sanitiser, the private-terms gate and the excluded and skipped counts are untouched; the gate
-  refuses anything in `numbers` that is not an integer or null. The entries' words never go in the
-  snapshot.
-- **If GitHub doesn't answer**, the release numbers are null and the panel says "not available";
-  the threads still export.
-- **App.** One block, "How it's going", at the end of the Roadmap screen, one tap from Home: six
-  short lines, each this 30 days and the 30 before, worded by code ("Noticed in: 2 h, was 6 h"). A
-  tap on a line does nothing; the write-ups are read in `docs/outages.md`.
+**The allow-list.** The snapshot gains one top-level field, `numbers`, with exactly this shape and
+nothing else:
 
-**Fit with pull request 119** (the Roadmap and Home's Next, landed on `main` while this document was
-open; the surface is deployed by hand, so it may not be live yet). 119 adds the Roadmap
-screen, fills Home's Next, and takes the snapshot to version 3 with each thread's `phase`. This
-design:
+```
+numbers: {
+  this:  { incidents, open, notice_median_min, notice_n, fix_median_min, fix_n,
+           owner_found, releases, failed_releases, merge_median_min },
+  prior: { the same ten keys },
+  open_now, open_over_30d
+}
+```
 
-- builds on 119 as it is on `main`, since both touch `surface/shared/snapshot.ts`, `canonical.ts`,
-  the app's `Surface.tsx`, the Worker's version check and the signed fixtures;
-- takes the snapshot to version 4, adding only `numbers`; the Worker and the app keep taking 3 and
-  2, which draw with no numbers block;
-- adds nothing to Home: Home keeps 119's skeleton (state line, Needs you, Next, In motion, talk
-  bar) and its control to the Roadmap; the block sits below Later on the Roadmap;
-- changes none of 119's phase rules.
+- Every key above is required; no other key is allowed at any level.
+- Counts are integers from 0 to 1000. Minutes are integers from 0 to 525600 (one year). Each is an
+  integer or, where the table in section 4 allows, null. Nothing else: no strings, no fractions, no
+  negative numbers, no nested objects beyond `this` and `prior`.
+- The existing snapshot privacy filter enforces it and fails closed, as it does for text: a snapshot
+  whose `numbers` breaks any rule is refused by the signer ("the gate refused to sign"), nothing is
+  written, nothing is put. Entry text never enters the exporter's output, so the text gates are
+  untouched.
 
-So the two do not collide: 119 owns Home and the thread phases, this adds one top-level field and
-one block at the Roadmap's end. Deploy order stays 119's: Worker and app before the first upload of
-the new version.
+**Pinned inputs.** Each snapshot says what it was made from, so a dry run and an upload build the
+same bytes and any snapshot can be recomputed:
 
-**Where later items plug in.** Uptime targets and error budgets: the downtime is already in the
-entries (Fixed minus Started), so a target turns into one more line in the same block. Fault
-drills: a drill release would be an entry marked as a drill, kept out of these numbers and counted
-on its own line.
+- the log: the snapshot's existing `revision` (the record commit read);
+- the releases: one more top-level field, `releases_at`, the 40 hex digit `main` commit whose history
+  decided the release list, or null when the list was not read. The filter accepts only that pattern
+  or null.
+
+**A read failure gives null, never a partial number.** If any page of GitHub's list fails, or the
+list does not end in a short page, or the pinned commit cannot be read, `releases`,
+`failed_releases` and `merge_median_min` are null in both windows and `releases_at` is null. The log
+numbers still go. If the log itself fails to parse, the export stops as the exporter's other strict
+failures do, naming the line number only, never its words.
+
+**The app.** One block, "How it's going", at the end of the Roadmap screen, which is one tap from
+Home. Its lines are worded by code:
+
+- Every median is shown with its count: "Noticed in: 2 h over 4 incidents, was 6 h over 3". A null
+  median shows "too few to say (2)".
+- The trend (this window against the one before) is greyed out when either side has fewer than 5
+  items.
+- Open incidents are a line of their own, never mixed into a median: "Open now: 1, open over 30
+  days: 0".
+- Release lines use the labels from section 4: "Merged releases: 9", "Failed: 1 of 9", "Pull
+  request create to merge: 3 h over 9". A null shows "not available".
+- A tap on a line does nothing; the write-ups are read in the record.
+
+**Fit with pull request 119** (now on `main`): this takes the snapshot from version 3 to 4, adding
+only `numbers` and `releases_at`. The Worker and the app keep taking 3, which draws with no numbers
+block. Home keeps 119's skeleton; the block sits below Later on the Roadmap. Deploy order stays
+119's: Worker and app before the first upload of the new version.
 
 ## 6. The seed: Nov 19, 2026
 
-These become the first entries. Every gap is left for the record and must be filled when the log is
-created; the CI check refuses an entry that still says "to be filled". What is known comes from the
-roadmap and the CHANGELOGs (Cain 0.13.3 to 0.14.0).
+These become the first entries, appended by Cain to `state/outages.md`. Times are UTC (the local
+times known were Eastern, five hours behind on that date).
+
+**Seed entries only** may carry the explicit marker `unknown` in Started, Noticed, Fixed, Found by
+or Caused by, and must carry the field `- Seed: yes`. The parser allows `unknown` only in an entry
+with `Seed: yes`, and allows `Seed: yes` only on entries whose Started date is 2026-11-19 or earlier
+(or `unknown`). Every entry after the seed must be complete: a field it does not know yet is `open`
+(Fixed, Check added) and is filled by an update block, never `unknown`. An `unknown` time leaves
+that entry out of the medians it would feed, as the definitions in section 4 say.
 
 **Cain restarted all day while his heartbeat said alive.**
-- Started: about 2026-11-19 10:00. Noticed: to be filled from the record. Fixed: to be filled (the
-  install of the fixing release, about six hours later).
+- Seed: yes.
+- Started: about 2026-11-19 15:00 UTC. Noticed: unknown. Fixed: unknown (the install of the fixing
+  release, about six hours later).
 - Found by: the owner.
-- Caused by: the Cain release installed at 4:53 AM that day; its version to be filled from the
-  record.
-- Check added: Cain 0.13.4, a test that starts the whole App with his channel down and expects the
-  restart alarm (it fails on 0.13.3); and Cain 0.14.0, liveness checks every 5 minutes from outside
-  his session.
-- What happened: the release installed at 4:53 AM. From about 10 AM his session restarted every
-  two and a half minutes for about six hours, so messages reached nothing. The outside heartbeat
-  kept saying the App was alive, and the restart alarm reset its count too early, so nothing told
-  him.
+- Caused by: unknown (the Cain release installed early that morning).
+- Check added: Cain 0.13.4, the test that starts the whole App with his channel down and expects the
+  restart alarm, named by file and test name when the seed is written.
+- What happened: from about 10 AM local his session restarted every two and a half minutes for
+  about six hours, so messages reached nothing. The outside heartbeat kept saying the App was alive,
+  and the restart alarm reset its count too early, so nothing told him.
 - How it was found: the owner saw Cain wasn't answering.
 
 **The home network went down and nothing said so.**
-- Started: 2026-11-19 16:25. Fixed: 2026-11-19 17:12. Noticed: to be filled.
-- Found by: to be filled.
+- Seed: yes.
+- Started: 2026-11-19 21:25 UTC. Fixed: 2026-11-19 22:12 UTC. Noticed: unknown.
+- Found by: unknown.
 - Caused by: not a release.
-- Check added: none yet. Nothing inside the house can report the house's own network being down;
-  the outside watch designed in pull request 114 and the stop signals in pull request 116 are where
-  that check would come from.
+- Check added: none yet. Nothing inside the house can report the house's own network being down.
 - What happened: the home network was out for 47 minutes. No alarm was raised.
-- How it was found: to be filled.
+- How it was found: unknown.
 
 **Every Build and Ship run was refused.**
-- Started: to be filled (the move to Cain's own user). Noticed and Fixed: to be filled.
-- Found by: to be filled.
-- Caused by: the Cain release that moved him to his own user; version to be filled.
-- Check added: Cain 0.13.5, a test that rewrites the holds list and a review file under a strict
-  setting and shows each keeps its permissions and group.
+- Seed: yes.
+- Started, Noticed, Fixed: unknown.
+- Found by: unknown.
+- Caused by: unknown (the Cain release that moved him to his own user).
+- Check added: Cain 0.13.5, the test that rewrites the holds list and a review file under a strict
+  setting and shows each keeps its permissions and group, named by file and test name.
 - What happened: after the move, the record keeper rewrote its list of who holds what readable only
   by the App's administrator. Cain's job check reads that list, so it refused every Build and Ship.
-- How it was found: to be filled.
+- How it was found: unknown.
 
-**A log-only listing took the chat channel down.**
-- Cain 0.13.4's notes say this was the cause of the restarts above: half a minute after each start
-  the App listed his connectors to its log, the listing started his Discord link and took the
-  channel from his running session, and the App restarted him for it. When seeding, the record
-  settles whether this is part of the first entry (then it is folded in as its cause) or also
-  happened at another time (then it is its own entry, Check added: Cain 0.13.4, a test that shows
-  no listing runs while he is on his own user).
+**A log-only listing took the chat channel down.** Cain 0.13.4's notes say this caused the restarts
+above. When seeding, the record settles whether it is folded into the first entry as its cause or is
+its own entry (Check added: Cain 0.13.4, the test that shows no listing runs while he is on his own
+user).
 
-## 7. Proof: the deliberate test
+## 7. The exporter's checks on the real log
 
-One test file, `surface/export/outages.test.ts`, run by Bun. The Build that adds it also adds it to
-the required `bun` job's list beside the surface's two gates, so a bad entry blocks a merge.
+These run in the exporter, over the real log, at every export, and fail closed like its other strict
+checks (nothing is signed, the failure names the entry's line number only):
 
-1. **Each entry has its fields.** Read the real `docs/outages.md`. Every entry has the heading and
-   the eight fields once each, in order; times parse; Noticed and Fixed are at or after Started;
-   Found by is one of the two words; every version named in Caused by or Check added is a heading in
-   that App's `CHANGELOG.md`; no "to be filled", no em dash, no record code, no sha.
-2. **The numbers recompute from the sources.** A frozen copy of the release list
-   (`surface/export/fixtures/pulls.json`) and a small fixture log, with the expected numbers worked
-   by hand in the test, including an empty window, a release named by two entries (counted once),
-   and an entry on a window's edge. Then the real log with the frozen list: every entry lands in
-   exactly one window.
-3. **The snapshot carries exactly those numbers.** An export of the fixture record gives a
-   `numbers` field equal to `outageNumbers` over the same inputs, and the gate refuses a string or
-   a fraction inside `numbers`.
+- every entry has its fields once each; times parse as `YYYY-MM-DD HH:MM UTC`; Noticed and Fixed are
+  at or after Started; Found by is one of its two words;
+- `unknown` and `Seed: yes` appear only as section 6 allows;
+- every version named in Caused by or Check added is a heading in that App's `CHANGELOG.md` at the
+  pinned `main` commit;
+- every Check added that names a test names a file that exists at the pinned `main` commit and
+  declares a test with exactly that name;
+- no em dash.
 
-## 8. Order of work
+## 8. Proof: the tests the code change would add
 
-1. **The log**: `docs/outages.md` with the seed filled from the record, the test's parts 1 and 2,
-   and the RELEASING.md line. No App changes. This needs the record read for the gaps, which Cain
-   or a laptop session can do, not a cloud Build.
-2. **The panel**: on top of pull request 119 (now on `main`), the exporter's `outageNumbers`, snapshot version 4,
-   the Roadmap block, and the test's part 3.
-3. **Later, if wanted**: the installs line in the record (section 4), a Cain patch.
+One test file, `surface/export/outages.test.ts`, run by Bun, added to the required `bun` job's list
+beside the surface's gates. It reads only the synthetic fixture log and a frozen fixture release list
+(`surface/export/fixtures/pulls.json`), never the real log.
 
-## 9. Open questions for the owner
+The allow-list (the three the review asked for, by name):
 
-1. This repository is public. Keep the write-ups here, plain and with nothing personal, so CI
-   checks each one? Yes, here / No, keep them in the private record (CI then checks only a copy).
-2. Does a home network outage belong in this log, counted as a fault that reached you though no
+1. **"numbers: an extra key is refused"**: a snapshot whose `numbers.this` carries an eleventh key
+   is refused by the signer, and nothing is written.
+2. **"numbers: a string is refused"**: `notice_median_min: "120"` is refused.
+3. **"numbers: an out-of-range value is refused"**: a count of 1001, a minutes value of -1 and a
+   fraction are each refused.
+
+The definitions:
+
+4. **"numbers: windows are half-open in UTC"**: an incident Started exactly at `made_at - 30 days`
+   is in this window; one at `made_at` is in neither.
+5. **"numbers: small cohorts are null with their count"**: two fixed incidents give
+   `notice_median_min: null, notice_n: 2`.
+6. **"numbers: open incidents stay out of medians"**: an open incident moves `open` and `open_now`,
+   not `fix_n`; one Started 31 days ago moves `open_over_30d`.
+7. **"numbers: change failure counts distinct releases"**: a release named by two incidents counts
+   once; a `not a release` incident counts in `incidents`, not in `failed_releases`.
+8. **"numbers: a failed page gives null"**: a release list whose second page fails gives null for
+   every release number and `releases_at`, and the log numbers still go.
+
+The log checks:
+
+9. **"log: seed markers only in seed entries"**: `unknown` in an entry without `Seed: yes`, or
+   `Seed: yes` on an entry after 2026-11-19, fails the parse.
+10. **"log: a named check must exist"**: a fixture entry naming a test that this repository does not
+    declare fails; the fixture's other entries name real test files and tests here, and pass.
+
+## 9. Order of work
+
+1. **The log**: Cain appends the seed to `state/outages.md` in the record through the existing
+   `append` op, from what the record already holds. Record work, not a Build; no App changes.
+2. **The panel**: a Build on top of pull request 119: the parser and `outageNumbers` in a new
+   `surface/export/outages.ts`, the allow-list in the snapshot privacy filter, snapshot version 4
+   with `numbers` and `releases_at`, the Roadmap block, the fixture log and the tests in section 8.
+3. **Later, if wanted**: the installs line in the record (section 4), a Cain patch, after which the
+   labels may say deploys.
+
+Not in this design: uptime targets, error budgets and fault drills, a separate item.
+
+## 10. Open questions for the owner
+
+1. Does a home network outage belong in this log, counted as a fault that reached you though no
    release caused it? Yes / No, only the system's own faults.
-3. Is the block at the end of the Roadmap enough, or do you also want one line of it on Home?
+2. Is the block at the end of the Roadmap enough, or do you also want one line of it on Home?
    Roadmap only / Also one line on Home.
