@@ -2372,7 +2372,13 @@ class CalendarChange:
         if kind != "ok" or not now:
             return None
         self._zone_form = zone_forms(ev, now)          # fifteenth round: the smoke run records the form
-        return _baseline_of(_lost_fields(_gmail_fields(ev), _gmail_fields(ev), _gmail_fields(now)))
+        # Round 1: the quiet fields the test event sets itself (QUIET_GMAIL) count as absent, as on his own events,
+        # so the baseline shows what the calendar adds to an ordinary event.
+        def plain(fields: dict) -> dict:
+            return {k: v for k, v in fields.items()
+                    if not (k in QUIET_GMAIL and v == json.dumps(QUIET_GMAIL[k], sort_keys=True))}
+        before = plain(_gmail_fields(ev))
+        return _baseline_of(_lost_fields(before, before, plain(_gmail_fields(now))))
 
     def _drop_test(self, href: str, fetch) -> bool:
         """The unguarded PUT's test event removed and read back gone (thirteenth round). Whether it's gone.

@@ -2,7 +2,7 @@
 
 ## 0.25.0
 
-- **After an update, your calendars open again by themselves.** Harness checks Gmail and Family on its own right after installing, on quiet test events of its own (private, no alerts, no guests, at 3 AM) that it takes off after. No Open, no tap, nothing for Cain to start.
+- **After an update, your calendars open again by themselves.** Harness checks Gmail and Family by itself right after installing, on quiet test events of its own (private, no alerts, no guests, at 3 AM) that it takes off after. No Open, no tap, nothing for Cain to start.
 - **A calendar opens only when it proves it's safe:** an edit, a removal and one day of a series, each sent with an out of date version, must be turned down with the calendar's own version answer, and each sent with the version just read must go through. Each change still carries the version just read.
 - **No tap for a blip.** A check that couldn't finish is tried again up to 3 more times over about an hour before you hear about it.
 - **If a calendar doesn't pass, you get one message** saying which calendar, what failed, and that nothing of yours was written. Where it took an out of date change or gives loose versions, its button is Open without protection, and the message says changes there would then go without the safety check.
