@@ -1362,21 +1362,58 @@ a card.
 
 To turn this on, enter your Gmail calendar's secret iCal address with the other calendar
 addresses, and put your first name in the add-on's settings (Configuration tab). Clearing the name
-turns it off. Adds must be on. There is no tap: after each read
-of your calendars, plain code keeps Family true to Gmail for the next 60 days. `/stop` stops it,
-and `/status` says if the Gmail calendar isn't being read.
+turns it off. Adds must be on. After each read of your calendars, plain code keeps Family true to
+Gmail for the next 60 days. `/stop` stops it, and `/status` says if the Gmail calendar isn't being
+read, or if it's waiting for your Go ahead.
 
-- **Appointments** go on as "Name - PT", "Name - Doctor" and so on: fixed words and times, no
-  text from Gmail. It picks by words in the title, so it will sometimes guess wrong. A wrong guess
-  blocks an hour on Family and says nothing private.
-- **Trips** are one block, from a "Stay at" event: "Name - Springfield (out Tue 3:15 PM ZZ 101, back
-  Fri 1:40 PM ZZ 101)", or "Name - away".
+**What goes on, with no tap** (0.25.0). Fixed words and the time, never text from Gmail:
+
+- **"Name - appointment"**: a timed event with an appointment word in its title: therapy, therapist,
+  telehealth, doctor, dentist, PT, appointment, appt, consult, consultation, and a few more medical
+  words (clinic, dental, physio and so on). Whole words, any case: "Apt" isn't "PT".
+- **"Name away"**: a timed event whose location is a street address that isn't home (`home_location`
+  in the settings). A link, a room name, "phone" or "Telehealth" isn't away. Without `home_location`,
+  any street address counts.
+- **"Name busy"**: a timed event with a busy word: haircut, barber, vet, coffee, computer lab, massage.
+- **"Name away", all day**: an all-day event only with PTO, vacation, holiday, out of office, OOO,
+  travel or trip in its title (or a "Stay at" event from a booking). Each day of it is on Family.
+- **Skipped**: events you declined, events marked free (Show as available), anything longer than
+  8 hours, flights, drives and holds marked busy, and blocks Harness itself put on your Gmail.
+  Meetings, calls and sessions are skipped unless an appointment word is there too ("Therapy
+  session" goes on) or they're at a street address away from home.
+- Only what Google's secret iCal address carries decides: the title, the location, your own answer
+  to an invitation, the Private mark, Show as free or busy, and the times. Notes, the number of
+  guests and Google's out-of-office and focus time types aren't in that feed, so they never count.
+  An invitation from someone else counts if you haven't declined it, since none of its words go on.
+
+**Your own title and place, by your tap.** Once a fixed-words copy is on Family, you get one card for
+that event, or one for a whole repeating series: "Your Therapy (Thu Dec 3, 3:00 PM) is on Family as
+Name - appointment. Show it there as Name - Therapy (Telehealth) instead?" **Show it** puts your title
+and place on Family from the next read (a link isn't shown as a place). **Keep fixed words**, or no
+tap, leaves the fixed words. An event marked **Private** on Google never gets a card and always stays
+fixed words, even in a series you said Show it for. At most two cards a read, five open at once, for
+events in the next 14 days.
+
+**Before anything is written.** The first time, and whenever the word lists change, one card lists
+what would go on Family and what would come off over the next 14 days, with **Go ahead** and **Not
+now**. Nothing is written until Go ahead. Not now leaves Family as it is and asks again in a week (or
+when the lists change). After Go ahead, at most three changes go in per read, so family phones get a
+few alerts at a time. Copies already on Family keep their words until their Gmail event next
+changes (its title, place, time or Private mark), so an update doesn't rewrite them all at once.
+
+**The word lists are data.** Cain keeps them and sends the whole set to Harness when they change, like
+the place book (`/copy_words`: the lists `appointment`, `busy` and `all_day`, each of plain words or
+short phrases, at most 60 a list). A set that doesn't pass the check is refused and the last good one
+stays. Until Cain sends one, the lists above are used.
+
+The rest is as before:
+
 - **Moved or cancelled** on Gmail, the copy follows.
 - **Yours by hand:** a matching event with your first name in it is taken over, not doubled. It's
   replaced only when the event changes on Gmail. Events with other people, repeating ones and
   anyone else's are never touched.
 - **Removed or edited on Family:** a copy someone edits is left alone. A copy someone removes
-  isn't put back, and two removed of a kind stops that kind.
+  isn't put back, and two removed of a kind (appointment, away, busy, all-day away) stops that kind.
 - **Many at once:** up to three cancelled together come off after two reads. More than that looks
   like it could be a bad read, so the digest says so and it waits about three hours. Events of yours
   that it took over stay on Family while your Gmail calendar reads as empty or much shorter than usual.

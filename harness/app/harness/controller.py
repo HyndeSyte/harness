@@ -32,7 +32,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import (approvals, callbacks, choices, commands, daily, effects, ingress_filter, integrity, migrate,
+from . import (approvals, callbacks, choices, commands, copy_words, daily, effects, ingress_filter, integrity, migrate,
                handover, policy, provenance, render, rules, scrub, vault, watch)
 from .calendar_change import CalendarChange
 from .chat import Decision, Incoming
@@ -212,7 +212,10 @@ class Controller:
                                              family_add=self.family_add,
                                              calendar_change=self.calendar_change,
                                              mail_dates=self.mail_dates,
-                                             meaning_live=self.meaning_live)
+                                             meaning_live=self.meaning_live,
+                                             family_copy=self.family_copy)
+        if self.family_copy is not None:
+            self.family_copy.chat_id = owner      # its list card and real-title cards go to his private chat
         self.callbacks.migration_fn = self._migration_choice
         self.callbacks.reconfirm_fn = self._reconfirm_tap      # fifteenth round
 
@@ -605,7 +608,7 @@ class Controller:
             try:
                 {"press": self._press, "digest": self._cain_digest,
                  "morning-posted": self._morning_posted,
-                 "meanings": self._meanings, "places": self._places,
+                 "meanings": self._meanings, "places": self._places, "copy_words": self._copy_words,
                  "fastpath": self._fastpath}.get(h.kind, self._handover)(h)
             except LedgerBusy:
                 if h.kind == "press" and h.intent and self._tap_ingested(h.press):
@@ -1033,7 +1036,8 @@ class Controller:
                                 "place_skip", "calendar_change_fast_keep", "calendar_change_fast_on",
                                 "calendar_change_fast_off", "calendar_change_gate_open", "calendar_change_which",
                                 "calendar_change_propose_again", "family_add_keep", "family_add_enable",
-                                "family_add_loosen", "stopped_drop"})
+                                "family_add_loosen", "stopped_drop", "family_copy_go", "family_copy_not_now",
+                                "family_copy_show", "family_copy_keep"})
 
     def _tap_op(self, p: dict) -> dict:
         """What the tap leads to on a calendar, named by a stable identity read from the records before it's acted
@@ -3561,6 +3565,18 @@ class Controller:
             return
         n, skipped = self.meaning_live.places.import_rows(h.rows)
         h.finish("ok", f"Stored {n} place{'s' * (n != 1)}; {skipped} skipped.", places=n, skipped=skipped)
+
+    def _copy_words(self, h) -> None:
+        """The word lists that pick his Gmail events for Family, from his record, already checked
+        (handover.py, copy_words.py): the whole set, replacing what was here. A new set waits for his
+        Go ahead on a list card before anything is written."""
+        if self.family_copy is None or not h.rows:
+            h.finish("off", "Copies from Gmail aren't set up in the calendar specialist.")
+            return
+        changed = copy_words.store(self.ledger, h.rows[0])
+        h.finish("ok", "Stored the word lists." + (" Family copies wait for his Go ahead on a list card."
+                                                   if changed else " They're the same as before."),
+                 changed=changed)
 
     def _morning_posted(self, h) -> None:
         self.ledger.set_meta("digest_held_at", "")          # the digest is in it now

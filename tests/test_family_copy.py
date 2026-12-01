@@ -10,8 +10,11 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from fakes import own
-from harness import caldav, effects, ical
-from harness.family_copy import (GIVE_UP_READS, HOLD_READS, MAX_REMOVALS_AT_ONCE, MAX_WRITES_PER_DAY, PROBLEM, REVIVED, FamilyCopy,
+import json
+
+from harness import caldav, copy_words, effects, family_copy, ical
+from harness.family_copy import (GIVE_UP_READS, HOLD_READS, MAX_REMOVALS_AT_ONCE, MAX_WRITES_PER_DAY, PLAN, PROBLEM, REVIVED,
+                                 FamilyCopy,
                                  name_from_options, plan, word_for)
 from harness.net import TransportError
 from harness.vault import FIELDS
@@ -81,13 +84,22 @@ class Feeds:
 
 
 @pytest.fixture
-def copy(on):
+def copy(on, monkeypatch):
+    # A read's few writes (0.25.0) is tested in test_family_copy_v2.py; here each read may write them all.
+    monkeypatch.setattr(family_copy, "MAX_WRITES_PER_READ", 1000)
     on.feeds = Feeds()
     on.name = "Sam"
     on.copy = FamilyCopy(on.ledger, on.fa, on.feeds, name_fn=lambda: on.name, tz=TZ)
     on.c.family_copy = on.copy
+    # The machinery below runs as after his Go ahead on the list card (0.25.0; test_family_copy_v2.py).
+    approve(on)
     on.bot.sent.clear()
     return on
+
+
+def approve(rig):
+    with rig.ledger.tx() as db:
+        rig.ledger.set_meta(PLAN, json.dumps({"approved": copy_words.load(rig.ledger).digest}), db)
 
 
 def read(rig, *events, unreadable=0):
@@ -128,18 +140,18 @@ def events(rig, kind):
 # -- which events, and what Family gets ------------------------------------------------------
 
 @pytest.mark.parametrize("title, word", [
-    ("PT at the clinic", "PT"), ("Physical therapy", "PT"), ("Dentist (Main St)", "Dentist"),
-    ("Doctor - Lee, PA", "Doctor"), ("Consultation with Jan Roe, MD", "Doctor"),
-    ("Echo (cardiology)", "Doctor"), ("Coffee with Pat", "Coffee"), ("Pat + Sam ☕", "Coffee"),
-    ("Computer Lab elective (Main St)", "Computer Lab"),
-    ("Appointment with the spa", "Appointment")])
+    ("PT at the clinic", "appointment"), ("Physical therapy", "appointment"), ("Dentist (Main St)", "appointment"),
+    ("Doctor - Lee, PA", "appointment"), ("Consultation with Jan Roe, MD", "appointment"),
+    ("Echo (cardiology)", "appointment"), ("Coffee with Pat", "busy"), ("Pat + Sam ☕", "busy"),
+    ("Computer Lab elective (Main St)", "busy"), ("Appointment with the spa", "appointment"),
+    ("Dentist call", "appointment"), ("Meeting with the doctor", "appointment")])
 def test_the_word_is_fixed_by_what_the_title_says(title, word):
     assert word_for(occ(title)) == word
 
 
 @pytest.mark.parametrize("title", ["Busy (interim)", "Call: P. Lee (phone)", "Session: P. Lee",
                                    "Lunch", "Drive to the orthopedics clinic", "Budget review",
-                                   "Dentist call", "Meeting with the doctor"])
+                                   "Standup", "Apt hunting"])
 def test_everything_else_gets_no_word(title):
     assert word_for(occ(title)) is None
 
@@ -149,14 +161,15 @@ def test_not_transparent_long_another_calendar_or_someones_invite():
     assert word_for(occ(hours=9)) is None
     assert word_for(occ(calendar="sam@work.example", organizer="")) is None
     assert word_for(occ(calendar="Holidays", organizer="")) is None
-    assert word_for(occ(organizer="stranger@example.com")) is None
-    assert word_for(occ(organizer="")) == "PT"
+    # 0.25.0: an invitation he hasn't declined counts: the fixed words carry none of its text.
+    assert word_for(occ(organizer="stranger@example.com")) == "appointment"
+    assert word_for(occ(organizer="")) == "appointment"
 
 
 def test_no_text_from_gmail_ever_reaches_family(copy):
     read(copy, occ("PT secret https://evil.example /resume", start=when(copy), location="12 Secret St"))
     ics = next(iter(on_family(copy).values()))
-    assert titles(copy) == ["Sam - PT"]
+    assert titles(copy) == ["Sam - appointment"]
     assert "secret" not in ics.lower() and "evil" not in ics and "LOCATION" not in ics
 
 
@@ -173,7 +186,7 @@ def test_no_people_alarm_or_repeat_on_a_copy(copy):
 def test_a_new_appointment_lands_with_no_tap_card_or_message(copy):
     calls = len(copy.claude.calls)
     read(copy, occ(start=when(copy)))
-    assert titles(copy) == ["Sam - PT"]
+    assert titles(copy) == ["Sam - appointment"]
     assert not copy.bot.sent
     assert len(copy.claude.calls) == calls
 
@@ -324,7 +337,7 @@ def test_many_visits_cancelled_with_the_rest_of_gmail_intact_all_come_off(copy):
 
 
 def his_copies(rig, n):
-    return [seed(rig, "Sam - PT", when(rig, 3 + i)) for i in range(n)]
+    return [seed(rig, "Sam - appointment", when(rig, 3 + i)) for i in range(n)]
 
 
 def test_his_own_copies_come_off_when_visits_really_end(copy):
@@ -332,7 +345,7 @@ def test_his_own_copies_come_off_when_visits_really_end(copy):
     visits = [occ("PT", uid=f"v{i}", start=when(copy, 3 + i)) for i in range(5)]
     his_copies(copy, 5)
     read(copy, *others, *visits)
-    assert titles(copy) == ["Sam - PT"] * 5 and not copy.bot.sent
+    assert titles(copy) == ["Sam - appointment"] * 5 and not copy.bot.sent
     for _ in range(HOLD_READS + 1):
         read(copy, *others)
     assert not copy.icloud.family()
@@ -344,7 +357,7 @@ def test_his_own_copy_stays_through_an_empty_gmail_read_for_good(copy):
     read(copy, visit)
     for _ in range(HOLD_READS + 3):
         read(copy)
-    assert titles(copy) == ["Sam - PT"]
+    assert titles(copy) == ["Sam - appointment"]
     assert "read oddly" in copy.ledger.get_meta(PROBLEM)
     read(copy, visit)
     assert not copy.ledger.get_meta(PROBLEM)
@@ -358,7 +371,7 @@ def test_his_own_copies_stay_while_the_rest_of_gmail_has_halved(copy):
     read(copy, others[0])
     read(copy, others[0])
     read(copy, others[0])
-    assert titles(copy) == ["Sam - PT"] and "read oddly" in copy.ledger.get_meta(PROBLEM)
+    assert titles(copy) == ["Sam - appointment"] and "read oddly" in copy.ledger.get_meta(PROBLEM)
 
 
 def test_if_gmail_stays_shorter_his_cancelled_copy_comes_off_in_time(copy):
@@ -375,11 +388,11 @@ def test_many_swapped_for_as_many_with_the_rest_of_gmail_halved_is_held(copy):
     others = [occ(f"Lunch {i}", start=when(copy, 2 + i)) for i in range(6)]
     n = MAX_REMOVALS_AT_ONCE + 1
     old = [occ(f"PT {i}", start=when(copy, 3 + i)) for i in range(n)]
-    new = [occ(f"Dentist {i}", start=when(copy, 20 + i)) for i in range(n)]
+    new = [occ(f"Haircut {i}", start=when(copy, 20 + i)) for i in range(n)]
     read(copy, *others, *old)
     read(copy, others[0], *new)
     read(copy, others[0], *new)
-    assert titles(copy).count("Sam - PT") == n and "bad read" in copy.ledger.get_meta(PROBLEM)
+    assert titles(copy).count("Sam - appointment") == n and "bad read" in copy.ledger.get_meta(PROBLEM)
 
 
 def test_each_bad_read_gets_its_own_full_hold(copy):
@@ -392,14 +405,14 @@ def test_each_bad_read_gets_its_own_full_hold(copy):
     read(copy, *others, visit)                 # that one passed
     for _ in range(HOLD_READS - 2):
         read(copy, others[0])
-    assert titles(copy) == ["Sam - PT"]        # the second starts its own count
+    assert titles(copy) == ["Sam - appointment"]        # the second starts its own count
 
 
 def test_a_copy_of_ours_dragged_out_of_what_is_read_becomes_theirs(copy):
     keep_family_readable(copy)
     event = occ(uid="u1", start=when(copy, 5))
     read(copy, event)
-    path = next(p for p, ics in on_family(copy).items() if "Sam - PT" in ics)
+    path = next(p for p, ics in on_family(copy).items() if "Sam - appointment" in ics)
     real = copy.fa.client.items_between
     copy.fa.client.items_between = lambda *a: caldav.Read(
         [i for i in real(*a).items if i.href != path], 0)
@@ -414,10 +427,10 @@ def test_status_says_when_a_kind_has_stopped(copy):
     keep_family_readable(copy)
     events_ = [occ(f"PT {i}", start=when(copy, 3 + i)) for i in range(2)]
     read(copy, *events_)
-    remove_copies(copy, "Sam - PT")
+    remove_copies(copy, "Sam - appointment")
     read(copy, *events_)
     read(copy, *events_)
-    assert "Stopped for PT" in copy.copy.status_line()
+    assert "Stopped for appointment" in copy.copy.status_line()
 
 
 def test_many_gone_with_the_rest_of_gmail_halved_is_held(copy):
@@ -440,7 +453,7 @@ def test_a_hold_doesnt_stop_new_copies(copy):
     new = occ("Dentist", start=when(copy, 20))
     read(copy, others[0], new)
     read(copy, others[0], new)
-    assert "bad read" in copy.ledger.get_meta(PROBLEM) and "Sam - Dentist" in titles(copy)
+    assert "bad read" in copy.ledger.get_meta(PROBLEM) and "Sam - appointment" in titles(copy)
     assert len(titles(copy)) == len(visits) + 1
 
 
@@ -456,17 +469,17 @@ def test_an_edit_on_family_is_left_alone_for_good(copy):
     event = occ(uid="u1", start=when(copy, 5))
     read(copy, event)
     path = next(iter(on_family(copy)))
-    copy.icloud.human_edit(path, "SUMMARY:Sam - PT", "SUMMARY:Sam - PT then lunch")
+    copy.icloud.human_edit(path, "SUMMARY:Sam - appointment", "SUMMARY:Sam - appointment then lunch")
     read(copy, occ(uid="u1", start=when(copy, 7)))
     read(copy)
     read(copy)
-    assert titles(copy) == ["Sam - PT then lunch"]
+    assert titles(copy) == ["Sam - appointment then lunch"]
 
 
 def test_an_edit_racing_the_write_is_left_alone(copy):
     read(copy, occ(uid="u1", start=when(copy, 5)))
     path = next(iter(on_family(copy)))
-    copy.icloud.before_write = lambda: copy.icloud.human_edit(path, "SUMMARY:Sam - PT", "SUMMARY:Sam - x")
+    copy.icloud.before_write = lambda: copy.icloud.human_edit(path, "SUMMARY:Sam - appointment", "SUMMARY:Sam - x")
     read(copy, occ(uid="u1", start=when(copy, 7)))
     assert titles(copy) == ["Sam - x"]
     assert copy.ledger.db.execute("SELECT state FROM family_copies").fetchone()[0] == "hands_off"
@@ -507,7 +520,7 @@ def test_a_copy_someone_removed_is_not_put_back(copy):
     event = occ(uid="u1", start=when(copy, 5))
     keep_family_readable(copy)
     read(copy, event)
-    remove_copies(copy, "Sam - PT")
+    remove_copies(copy, "Sam - appointment")
     read(copy, event)
     read(copy, event)
     read(copy, event)
@@ -519,22 +532,22 @@ def test_two_removed_of_a_kind_stops_copying_that_kind_only(copy):
     pt = [occ(f"PT {i}", start=when(copy, 3 + i)) for i in range(2)]
     keep_family_readable(copy)
     read(copy, *pt)
-    remove_copies(copy, "Sam - PT")
+    remove_copies(copy, "Sam - appointment")
     read(copy, *pt)
     read(copy, *pt)
-    read(copy, *pt, occ("PT new", start=when(copy, 9)), occ("Dentist", start=when(copy, 10)))
-    assert titles(copy) == ["Sam - Dentist", "School day"]
+    read(copy, *pt, occ("PT new", start=when(copy, 9)), occ("Haircut", start=when(copy, 10)))
+    assert titles(copy) == ["Sam busy", "School day"]
 
 
 def test_one_removed_changes_nothing_else(copy):
     first = occ("PT 1", start=when(copy, 3))
     keep_family_readable(copy)
     read(copy, first)
-    remove_copies(copy, "Sam - PT")
+    remove_copies(copy, "Sam - appointment")
     read(copy, first)
     read(copy, first)
     read(copy, first, occ("PT 2", start=when(copy, 9)))
-    assert titles(copy) == ["Sam - PT", "School day"]
+    assert titles(copy) == ["Sam - appointment", "School day"]
 
 
 def test_stopping_a_kind_does_not_remove_the_copies_still_there(copy):
@@ -562,14 +575,10 @@ def trip(rig):
                          occ("Flight to Homeville (ZZ 102)", start=back, hours=2)]
 
 
-def test_a_trip_is_one_block_with_flight_times_and_numbers(copy):
+def test_a_trip_is_one_block_saying_away_with_no_city_or_flights(copy):
     first, last, events_ = trip(copy)
     read(copy, *events_)
-    assert len(copy.icloud.family()) == 1
-    title = titles(copy)[0]
-    assert title.startswith("Sam - Springfield (out ") and "3:15 PM ZZ 101" in title
-    assert "back " in title and "1:40 PM ZZ 102" in title
-    assert "Grand" not in title
+    assert titles(copy) == ["Sam away"]             # 0.25.0: fixed words only; flights aren't copied
     p = props(next(iter(on_family(copy).values())))
     assert p["DTSTART"] == [f"DTSTART;VALUE=DATE:{first:%Y%m%d}"]
     assert p["DTEND"] == [f"DTEND;VALUE=DATE:{last + timedelta(days=1):%Y%m%d}"]
@@ -585,13 +594,13 @@ def test_a_trip_can_run_past_a_day(copy):
 def test_a_trip_with_no_flights_says_away(copy):
     first = when(copy, 10).date()
     read(copy, day_occ("Stay at the Grand Hotel", first, first + timedelta(days=2)))
-    assert titles(copy) == ["Sam - away"]
+    assert titles(copy) == ["Sam away"]
 
 
 def test_his_copy_during_a_trip_is_not_removed(copy):
     first, _, events_ = trip(copy)
     during = datetime(first.year, first.month, first.day, 9, tzinfo=NY) + timedelta(days=1)
-    path = seed(copy, "Sam - Coffee", during)
+    path = seed(copy, "Sam busy", during)
     event = occ("Coffee with Pat", uid="c1", start=during)
     read(copy, event)
     read(copy, *events_, event)
@@ -609,30 +618,9 @@ def test_a_trip_under_way_keeps_its_title_as_flights_leave_the_read(copy):
     assert titles(copy) == [title] and not events(copy, "family_copy_moved")
 
 
-def test_a_connection_gives_the_time_he_leaves_and_where_he_ends_up():
-    first = date(2026, 11, 10)
-    one = datetime(2026, 11, 10, 7, tzinfo=NY)
-    two = datetime(2026, 11, 10, 11, tzinfo=NY)
-    wants = plan([day_occ("Stay at X", first, first + timedelta(days=2)),
-                  occ("Flight to Midtown (ZZ 1)", start=one), occ("Flight to Springfield (ZZ 2)", start=two)],
-                 "Sam", TZ)
-    title = next(iter(wants.values())).title
-    assert title.startswith("Sam - Springfield (out ") and "7:00 AM ZZ 1" in title
-
-
 def test_stay_at_home_is_not_a_trip():
     first = date(2026, 11, 10)
     assert not plan([day_occ("Stay at home", first, first)], "Sam", TZ)
-
-
-def test_a_long_or_wordy_city_gives_no_words():
-    first = date(2026, 11, 10)
-    out = datetime(2026, 11, 10, 9, tzinfo=NY)
-    for city in ("Please call this number now", "Llanfairpwllgwyngyllgogerychwyrndrobwll",
-                 "Buy now at my shop"):
-        wants = plan([day_occ("Stay at X", first, first), occ(f"Flight to {city} (ZZ 1)", start=out)],
-                     "Sam", TZ)
-        assert [w.title for w in wants.values()] == ["Sam - away"]
 
 
 def test_appointments_during_a_trip_are_not_copied(copy):
@@ -658,31 +646,11 @@ def test_a_trip_that_is_cancelled_comes_off(copy):
     assert not copy.icloud.family()
 
 
-def test_a_flight_booked_later_updates_the_block(copy):
-    first, last, events_ = trip(copy)
-    read(copy, events_[0])
-    assert titles(copy) == ["Sam - away"]
-    read(copy, *events_)
-    assert titles(copy)[0].startswith("Sam - Springfield")
-    assert len(copy.icloud.family()) == 1
-
-
-def test_someone_elses_stay_or_flight_is_ignored():
-    first = date(2026, 11, 10)
-    assert not plan([day_occ("Stay at X", first, first, organizer="x@example.com")], "Sam", TZ)
-    out = datetime(2026, 11, 10, 9, tzinfo=NY)
-    wants = plan([day_occ("Stay at X", first, first),
-                  occ("Flight to Fakeville (ZZ 1)", start=out, organizer="x@example.com")], "Sam", TZ)
-    assert [w.title for w in wants.values()] == ["Sam - away"]
-
-
-@pytest.mark.parametrize("flight", ["Flight to https://evil.example (ZZ 1)", "Flight to evil.lol (ZZ 1)",
-                                    "Flight to Springfield (click here)", "Flight to /resume (ZZ 1)"])
-def test_a_flight_title_outside_the_pattern_gives_no_words(flight):
+def test_a_flight_is_never_copied():
     first = date(2026, 11, 10)
     out = datetime(2026, 11, 10, 9, tzinfo=NY)
-    wants = plan([day_occ("Stay at X", first, first), occ(flight, start=out)], "Sam", TZ)
-    assert [w.title for w in wants.values()] == ["Sam - away"]
+    wants = plan([day_occ("Stay at X", first, first), occ("Flight to Fakeville (ZZ 1)", start=out)], "Sam", TZ)
+    assert [w.title for w in wants.values()] == ["Sam away"]
 
 
 def test_a_trip_block_of_his_own_is_not_doubled(copy):
@@ -700,7 +668,7 @@ def test_a_trip_block_of_his_own_is_not_doubled(copy):
 
 def test_his_copy_is_taken_over_not_doubled(copy):
     start = when(copy, 5)
-    path = seed(copy, "Sam - PT", start)
+    path = seed(copy, "Sam - appointment", start)
     read(copy, occ(uid="u1", start=start))
     assert list(on_family(copy)) == [path]
     assert "PUT" not in copy.icloud.methods()
@@ -708,7 +676,7 @@ def test_his_copy_is_taken_over_not_doubled(copy):
 
 def test_his_copy_within_the_drive_time_is_the_same_one(copy):
     start = when(copy, 5)
-    path = seed(copy, "Sam - Dentist", start + timedelta(minutes=15))
+    path = seed(copy, "Sam - appointment", start + timedelta(minutes=15))
     read(copy, occ("Dentist (Main St)", uid="u1", start=start))
     assert list(on_family(copy)) == [path]
 
@@ -717,15 +685,15 @@ def test_a_long_block_on_family_does_not_count_as_his_copy(copy):
     start = when(copy, 5)
     seed(copy, "School day", start - timedelta(hours=1), hours=6)
     read(copy, occ(uid="u1", start=start))
-    assert "Sam - PT" in titles(copy)
+    assert "Sam - appointment" in titles(copy)
 
 
 def test_his_copy_moves_when_gmail_moves(copy):
     start = when(copy, 5)
-    path = seed(copy, "Sam - PT", start)
+    path = seed(copy, "Sam - appointment", start)
     read(copy, occ(uid="u1", start=start))
     read(copy, occ(uid="u1", start=when(copy, 7)))
-    assert path not in on_family(copy) and titles(copy) == ["Sam - PT"]
+    assert path not in on_family(copy) and titles(copy) == ["Sam - appointment"]
 
 
 def different_etags(rig):
@@ -742,11 +710,11 @@ def different_etags(rig):
 
 def test_his_copy_moves_when_the_list_and_a_get_disagree_on_its_etag(copy):
     start = when(copy, 5)
-    path = seed(copy, "Sam - PT", start)
+    path = seed(copy, "Sam - appointment", start)
     read(copy, occ(uid="u1", start=start))
     different_etags(copy)
     read(copy, occ(uid="u1", start=when(copy, 7)))
-    assert path not in on_family(copy) and titles(copy) == ["Sam - PT"]
+    assert path not in on_family(copy) and titles(copy) == ["Sam - appointment"]
     assert not events(copy, "family_copy_left_alone")
 
 
@@ -761,9 +729,9 @@ def test_our_copy_moves_when_the_list_and_a_get_disagree_on_its_etag(copy):
 
 def test_a_real_edit_is_still_left_alone_and_it_says_so(copy):
     start = when(copy, 5)
-    path = seed(copy, "Sam - PT", start)
+    path = seed(copy, "Sam - appointment", start)
     read(copy, occ(uid="u1", start=start))
-    copy.icloud.seed(path, copy.icloud.events[path][1].replace("Sam - PT", "Sam - PT moved"))
+    copy.icloud.seed(path, copy.icloud.events[path][1].replace("Sam - appointment", "Sam - PT moved"))
     read(copy, occ(uid="u1", start=when(copy, 7)))
     assert path in on_family(copy) and events(copy, "family_copy_left_alone") == 1
     assert "Left alone" in copy.copy.digest_line()
@@ -771,7 +739,7 @@ def test_a_real_edit_is_still_left_alone_and_it_says_so(copy):
 
 def test_a_note_added_after_the_read_stops_the_removal(copy):
     start = when(copy, 5)
-    path = seed(copy, "Sam - PT", start)
+    path = seed(copy, "Sam - appointment", start)
     read(copy, occ(uid="u1", start=start))
     different_etags(copy)
     item = copy.fa.client.items_between(when(copy, 4), when(copy, 6), TZ).items[0]
@@ -782,7 +750,7 @@ def test_a_note_added_after_the_read_stops_the_removal(copy):
 
 def test_his_copy_moves_when_a_get_writes_the_same_event_differently(copy):
     start = when(copy, 5)
-    path = seed(copy, "Sam - PT", start)
+    path = seed(copy, "Sam - appointment", start)
     read(copy, occ(uid="u1", start=start))
     different_etags(copy)
     original = copy.icloud.request
@@ -798,19 +766,19 @@ def test_his_copy_moves_when_a_get_writes_the_same_event_differently(copy):
         return out
     copy.icloud.request = request
     read(copy, occ(uid="u1", start=when(copy, 7)))
-    assert path not in on_family(copy) and titles(copy) == ["Sam - PT"]
+    assert path not in on_family(copy) and titles(copy) == ["Sam - appointment"]
 
 
 def test_his_copy_with_repeat_lines_in_its_time_zone_block_moves(copy):
     start = when(copy, 5)
-    path = seed(copy, "Sam - PT", start)
+    path = seed(copy, "Sam - appointment", start)
     zone = ("BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\nBEGIN:DAYLIGHT\r\nDTSTART:20070311T020000\r\n"
             "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU\r\nRDATE:20070311T020000\r\nTZOFFSETFROM:-0500\r\n"
             "TZOFFSETTO:-0400\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\n")
     copy.icloud.seed(path, copy.icloud.events[path][1].replace("BEGIN:VEVENT", zone + "BEGIN:VEVENT"))
     read(copy, occ(uid="u1", start=start))
     read(copy, occ(uid="u1", start=when(copy, 7)))
-    assert path not in on_family(copy) and titles(copy) == ["Sam - PT"]
+    assert path not in on_family(copy) and titles(copy) == ["Sam - appointment"]
     assert not events(copy, "family_copy_left_alone")
 
 
@@ -818,7 +786,7 @@ def test_his_copy_with_repeat_lines_in_its_time_zone_block_moves(copy):
                                   "ATTENDEE:", "RRULE:", "RDATE:"])
 def test_a_real_repeat_or_guest_still_stops_the_removal(copy, line):
     start = when(copy, 5)
-    path = seed(copy, "Sam - PT", start)
+    path = seed(copy, "Sam - appointment", start)
     read(copy, occ(uid="u1", start=start))
     item = copy.fa.client.items_between(when(copy, 4), when(copy, 6), TZ).items[0]
     copy.icloud.seed(path, copy.icloud.events[path][1].replace("END:VEVENT", f"{line}\r\nEND:VEVENT"))
@@ -828,7 +796,7 @@ def test_a_real_repeat_or_guest_still_stops_the_removal(copy, line):
 
 def test_a_refused_copy_logs_the_reason_in_names_only(copy, caplog):
     start = when(copy, 5)
-    path = seed(copy, "Sam - PT", start)
+    path = seed(copy, "Sam - appointment", start)
     read(copy, occ(uid="u1", start=start))
     different_etags(copy)
     item = copy.fa.client.items_between(when(copy, 4), when(copy, 6), TZ).items[0]
@@ -842,31 +810,31 @@ def test_a_refused_copy_logs_the_reason_in_names_only(copy, caplog):
 
 def test_a_copy_given_up_twice_is_named_once(copy):
     start = when(copy, 5)
-    path = seed(copy, "Sam - PT", start)
+    path = seed(copy, "Sam - appointment", start)
     read(copy, occ(uid="u1", start=start))
-    copy.icloud.seed(path, copy.icloud.events[path][1].replace("Sam - PT", "Sam - PT moved"))
+    copy.icloud.seed(path, copy.icloud.events[path][1].replace("Sam - appointment", "Sam - PT moved"))
     read(copy, occ(uid="u1", start=when(copy, 7)))
     row = copy.ledger.db.execute("SELECT * FROM family_copies").fetchone()
     copy.copy._note(row, "edited")
     assert events(copy, "family_copy_left_alone") == 2
-    assert copy.copy.digest_line().count("PT ") == 1
+    assert copy.copy.digest_line().count("appointment ") == 1
 
 
 def test_a_copy_given_up_by_mistake_is_followed_again_once(copy):
     start = when(copy, 5)
-    path = seed(copy, "Sam - PT", start)
+    path = seed(copy, "Sam - appointment", start)
     read(copy, occ(uid="u1", start=start))
     with copy.ledger.tx() as db:
         db.execute("UPDATE family_copies SET state='hands_off'")
         copy.ledger.set_meta(REVIVED, "", db)     # as it stands the first time the update runs
     read(copy, occ(uid="u1", start=when(copy, 7)))
-    assert path not in on_family(copy) and titles(copy) == ["Sam - PT"]
+    assert path not in on_family(copy) and titles(copy) == ["Sam - appointment"]
     assert copy.ledger.get_meta(REVIVED)
 
 
 def test_a_copy_left_alone_after_that_stays_left_alone(copy):
     start = when(copy, 5)
-    path = seed(copy, "Sam - PT", start)
+    path = seed(copy, "Sam - appointment", start)
     read(copy, occ(uid="u1", start=start))
     with copy.ledger.tx() as db:
         db.execute("UPDATE family_copies SET state='hands_off'")
@@ -876,12 +844,12 @@ def test_a_copy_left_alone_after_that_stays_left_alone(copy):
 
 def test_a_copy_he_really_edited_is_not_followed_again(copy):
     start = when(copy, 5)
-    path = seed(copy, "Sam - PT", start)
+    path = seed(copy, "Sam - appointment", start)
     read(copy, occ(uid="u1", start=start))
     with copy.ledger.tx() as db:
         db.execute("UPDATE family_copies SET state='hands_off'")
         copy.ledger.set_meta(REVIVED, "", db)
-    copy.icloud.seed(path, copy.icloud.events[path][1].replace("Sam - PT", "Sam - PT moved"))
+    copy.icloud.seed(path, copy.icloud.events[path][1].replace("Sam - appointment", "Sam - PT moved"))
     read(copy, occ(uid="u1", start=when(copy, 7)))
     assert path in on_family(copy)
 
@@ -907,7 +875,7 @@ def test_no_answer_on_the_second_look_does_not_give_up_on_a_copy(copy):
 
 def test_a_copy_whose_day_passed_while_given_up_gets_a_new_one(copy):
     start = when(copy, 5)
-    seed(copy, "Sam - PT", start)
+    seed(copy, "Sam - appointment", start)
     read(copy, occ(uid="u1", start=start))
     past = (copy.clock() - timedelta(days=5)).isoformat()
     with copy.ledger.tx() as db:
@@ -915,12 +883,12 @@ def test_a_copy_whose_day_passed_while_given_up_gets_a_new_one(copy):
         copy.ledger.set_meta(REVIVED, "", db)
     read(copy, occ(uid="u1", start=when(copy, 7)))
     assert copy.ledger.db.execute("SELECT state FROM family_copies").fetchone()[0] == "live"
-    assert titles(copy) == ["Sam - PT", "Sam - PT"]
+    assert titles(copy) == ["Sam - appointment", "Sam - appointment"]
 
 
 def test_a_read_with_nothing_in_it_does_not_use_up_the_one_try(copy):
     start = when(copy, 5)
-    seed(copy, "Sam - PT", start)
+    seed(copy, "Sam - appointment", start)
     read(copy, occ(uid="u1", start=start))
     with copy.ledger.tx() as db:
         db.execute("UPDATE family_copies SET state='hands_off'")
@@ -934,7 +902,7 @@ def test_a_read_with_nothing_in_it_does_not_use_up_the_one_try(copy):
 
 def test_two_rows_never_come_to_hold_one_event(copy):
     start = when(copy, 5)
-    seed(copy, "Sam - PT", start)
+    seed(copy, "Sam - appointment", start)
     read(copy, occ(uid="u1", start=start))
     with copy.ledger.tx() as db:
         db.execute("UPDATE family_copies SET state='hands_off'")
@@ -948,19 +916,19 @@ def test_two_rows_never_come_to_hold_one_event(copy):
 
 def test_a_revived_copy_still_takes_two_reads_to_come_off(copy):
     start = when(copy, 5)
-    seed(copy, "Sam - PT", start)
+    seed(copy, "Sam - appointment", start)
     other = occ("Lunch", start=when(copy, 2))
     read(copy, other, occ(uid="u1", start=start))
     with copy.ledger.tx() as db:
         db.execute("UPDATE family_copies SET state='hands_off', missing=2")
         copy.ledger.set_meta(REVIVED, "", db)
     read(copy, other)
-    assert titles(copy) == ["Sam - PT"]
+    assert titles(copy) == ["Sam - appointment"]
 
 
 def test_a_note_on_his_copy_stops_it_being_rebuilt_bare(copy):
     start = when(copy, 5)
-    path = seed(copy, "Sam - PT", start)
+    path = seed(copy, "Sam - appointment", start)
     read(copy, occ(uid="u1", start=start))
     copy.icloud.seed(path, copy.icloud.events[path][1].replace("END:VEVENT", "DESCRIPTION:note\r\nEND:VEVENT"))
     read(copy, occ(uid="u1", start=when(copy, 7)))
@@ -977,15 +945,15 @@ def test_a_note_on_our_copy_is_not_overwritten(copy):
 
 def test_his_copy_already_behind_gmail_moves_on_the_next_read(copy):
     start = when(copy, 5)
-    path = seed(copy, "Sam - PT", start)
+    path = seed(copy, "Sam - appointment", start)
     event = occ(uid="u1", start=start + timedelta(minutes=75))
     read(copy, event)
     assert path in on_family(copy)
     read(copy, event)
-    assert path not in on_family(copy) and titles(copy) == ["Sam - PT"]
+    assert path not in on_family(copy) and titles(copy) == ["Sam - appointment"]
 
 
-@pytest.mark.parametrize("title, hours", [("Sam drives Kim to PT", 1), ("Sam - PT", 3)])
+@pytest.mark.parametrize("title, hours", [("Sam drives Kim to PT", 1), ("Sam - appointment", 3)])
 def test_something_only_like_his_copy_is_not_rewritten(copy, title, hours):
     start = when(copy, 5)
     path = seed(copy, title, start, hours=hours)
@@ -998,19 +966,19 @@ def test_something_only_like_his_copy_is_not_rewritten(copy, title, hours):
 
 def test_a_row_from_before_catches_up_when_his_copy_is_behind(copy):
     start = when(copy, 5)
-    path = seed(copy, "Sam - PT", start)
+    path = seed(copy, "Sam - appointment", start)
     event = occ(uid="u1", start=start + timedelta(minutes=75))
     read(copy, occ(uid="u1", start=start))
     with copy.ledger.tx() as db:
         db.execute("UPDATE family_copies SET start=?, end=?",
                    (event.start.isoformat(), event.end.isoformat()))
     read(copy, event)
-    assert path not in on_family(copy) and titles(copy) == ["Sam - PT"]
+    assert path not in on_family(copy) and titles(copy) == ["Sam - appointment"]
 
 
 def test_a_row_from_before_also_sees_a_note_added_later(copy):
     start = when(copy, 5)
-    path = seed(copy, "Sam - PT", start)
+    path = seed(copy, "Sam - appointment", start)
     event = occ(uid="u1", start=start)
     read(copy, event)
     current = next(iter(copy.icloud.family()))
@@ -1027,7 +995,7 @@ def test_a_row_from_before_also_sees_a_note_added_later(copy):
 def test_a_given_up_copy_left_out_of_the_list_gets_more_reads_then_is_named(copy):
     start = when(copy, 5)
     keep_family_readable(copy)
-    path = seed(copy, "Sam - PT", start)
+    path = seed(copy, "Sam - appointment", start)
     event = occ(uid="u1", start=start)
     read(copy, event)
     saved = copy.icloud.events.pop(path)
@@ -1043,12 +1011,12 @@ def test_a_given_up_copy_left_out_of_the_list_gets_more_reads_then_is_named(copy
 
 def test_a_copy_really_given_up_is_named_once_after_the_update(copy):
     start = when(copy, 5)
-    path = seed(copy, "Sam - PT", start)
+    path = seed(copy, "Sam - appointment", start)
     read(copy, occ(uid="u1", start=start))
     with copy.ledger.tx() as db:
         db.execute("UPDATE family_copies SET state='hands_off'")
         copy.ledger.set_meta(REVIVED, "", db)
-    copy.icloud.seed(path, copy.icloud.events[path][1].replace("Sam - PT", "Sam - PT moved"))
+    copy.icloud.seed(path, copy.icloud.events[path][1].replace("Sam - appointment", "Sam - PT moved"))
     read(copy, occ(uid="u1", start=start))
     read(copy, occ(uid="u1", start=start))
     assert events(copy, "family_copy_left_alone") == 1
@@ -1057,7 +1025,7 @@ def test_a_copy_really_given_up_is_named_once_after_the_update(copy):
 
 def test_two_given_up_rows_on_one_event_only_one_comes_back(copy):
     start = when(copy, 5)
-    seed(copy, "Sam - PT", start)
+    seed(copy, "Sam - appointment", start)
     read(copy, occ(uid="u1", start=start))
     with copy.ledger.tx() as db:
         db.execute("INSERT INTO family_copies(key, uid, href, hand, seen, word, title, start, end, state,"
@@ -1097,8 +1065,8 @@ def test_a_problem_clears_when_copying_is_off(copy):
 
 def test_one_copy_that_will_not_come_off_does_not_hold_up_the_rest(copy):
     first, second = when(copy, 5), when(copy, 6)
-    bad = seed(copy, "Sam - PT", first)
-    good = seed(copy, "Sam - PT", second)
+    bad = seed(copy, "Sam - appointment", first)
+    good = seed(copy, "Sam - appointment", second)
     read(copy, occ(uid="u1", start=first), occ(uid="u2", start=second))
     original = copy.icloud.request
 
@@ -1115,7 +1083,7 @@ def test_one_copy_that_will_not_come_off_does_not_hold_up_the_rest(copy):
 
 def test_his_deleted_copy_is_not_taken_over_again_in_the_same_read(copy):
     start = when(copy, 5)
-    path = seed(copy, "Sam - PT", start)
+    path = seed(copy, "Sam - appointment", start)
     read(copy, occ(uid="u1", start=start))
     original = copy.icloud.request
 
@@ -1127,13 +1095,13 @@ def test_his_deleted_copy_is_not_taken_over_again_in_the_same_read(copy):
     assert path not in on_family(copy)
     copy.icloud.request = original
     read(copy, occ(uid="u1", start=start + timedelta(minutes=45)))
-    assert titles(copy) == ["Sam - PT"]
+    assert titles(copy) == ["Sam - appointment"]
 
 
 def test_a_part_of_family_unread_says_so_when_a_copy_is_missing(copy):
     start = when(copy, 5)
     keep_family_readable(copy)
-    path = seed(copy, "Sam - PT", start)
+    path = seed(copy, "Sam - appointment", start)
     read(copy, occ(uid="u1", start=start))
     del copy.icloud.events[path]
     seed(copy, "Bad", when(copy, 6), extra=["RRULE:FREQ=WEEKLY;BYSETPOS=1;BYDAY=MO"])
@@ -1161,12 +1129,12 @@ def test_a_crash_in_the_sync_says_so(copy, monkeypatch):
 
 def test_the_digest_names_which_was_left_alone(copy):
     start = when(copy, 5)
-    path = seed(copy, "Sam - PT", start)
+    path = seed(copy, "Sam - appointment", start)
     read(copy, occ(uid="u1", start=start))
-    copy.icloud.seed(path, copy.icloud.events[path][1].replace("Sam - PT", "Sam - PT moved"))
+    copy.icloud.seed(path, copy.icloud.events[path][1].replace("Sam - appointment", "Sam - PT moved"))
     read(copy, occ(uid="u1", start=when(copy, 7)))
     line = copy.copy.digest_line()
-    assert f"PT {start:%b} {start.day} (changed on Family)" in line
+    assert f"appointment {start:%b} {start.day} (changed on Family)" in line
 
 
 @pytest.mark.parametrize("href", [f"{FAMILY_PATH}%252e%252e/x.ics", f"{FAMILY_PATH}a%2Fb.ics", "//[bad/x.ics"])
@@ -1175,12 +1143,12 @@ def test_a_strange_address_is_refused_not_a_crash(copy, href):
 
 
 def test_a_copy_with_no_version_in_the_list_is_not_counted_as_moved(copy):
-    assert copy.fa.client.put_copy("hx-1", "Sam - PT", when(copy, 5), when(copy, 6), copy.clock(), etag="").kind == "failed"
+    assert copy.fa.client.put_copy("hx-1", "Sam - appointment", when(copy, 5), when(copy, 6), copy.clock(), etag="").kind == "failed"
 
 
 def test_an_escaped_or_whole_address_stays_inside_the_calendar(copy):
     icloud = copy.icloud
-    path = seed(copy, "Sam - PT", when(copy, 5))
+    path = seed(copy, "Sam - appointment", when(copy, 5))
     etag = icloud.events[path][0]
     assert copy.fa.client.remove_hand_copy(f"https://p1.example{path}", etag).kind == "ok"
     assert copy.fa.client.remove_hand_copy(f"{FAMILY_PATH}%2e%2e/x.ics", '"e"').kind == "failed"
@@ -1188,7 +1156,7 @@ def test_an_escaped_or_whole_address_stays_inside_the_calendar(copy):
 
 def test_his_copy_comes_off_when_gmail_cancels(copy):
     start = when(copy, 5)
-    seed(copy, "Sam - PT", start)
+    seed(copy, "Sam - appointment", start)
     other = occ("Lunch", start=when(copy, 2))     # a real Gmail calendar is never empty
     read(copy, other, occ(uid="u1", start=start))
     read(copy, other)
@@ -1198,7 +1166,7 @@ def test_his_copy_comes_off_when_gmail_cancels(copy):
 
 def test_after_taking_over_it_follows_as_its_own(copy):
     start = when(copy, 5)
-    seed(copy, "Sam - PT", start)
+    seed(copy, "Sam - appointment", start)
     read(copy, occ(uid="u1", start=start))
     read(copy, occ(uid="u1", start=when(copy, 7)))
     first = starts(copy)
@@ -1208,7 +1176,7 @@ def test_after_taking_over_it_follows_as_its_own(copy):
 
 def test_his_time_is_kept_until_gmail_moves(copy):
     start = when(copy, 5)
-    path = seed(copy, "Sam - Dentist", start + timedelta(minutes=15))
+    path = seed(copy, "Sam - appointment", start + timedelta(minutes=15))
     event = occ("Dentist", uid="u1", start=start)
     read(copy, event)
     read(copy, event)
@@ -1218,7 +1186,7 @@ def test_his_time_is_kept_until_gmail_moves(copy):
 def test_a_copy_he_removed_himself_is_not_a_signal(copy):
     start = when(copy, 5)
     keep_family_readable(copy)
-    path = seed(copy, "Sam - PT", start)
+    path = seed(copy, "Sam - appointment", start)
     event = occ(uid="u1", start=start)
     read(copy, event)
     del copy.icloud.events[path]
@@ -1232,7 +1200,7 @@ def test_a_copy_he_removed_himself_is_not_a_signal(copy):
 @pytest.mark.parametrize("extra", [["ATTENDEE:mailto:pat@example.com"], ["ORGANIZER:mailto:pat@example.com"]])
 def test_an_event_with_other_people_is_never_taken_over(copy, extra):
     start = when(copy, 5)
-    path = seed(copy, "Sam - PT", start, extra=extra)
+    path = seed(copy, "Sam - appointment", start, extra=extra)
     read(copy, occ(uid="u1", start=start))
     read(copy, occ(uid="u1", start=when(copy, 7)))
     read(copy)
@@ -1242,7 +1210,7 @@ def test_an_event_with_other_people_is_never_taken_over(copy, extra):
 
 def test_a_repeating_series_on_family_is_never_taken_over(copy):
     start = when(copy, 5)
-    path = seed(copy, "Sam - PT", start, extra=["RRULE:FREQ=WEEKLY"])
+    path = seed(copy, "Sam - appointment", start, extra=["RRULE:FREQ=WEEKLY"])
     read(copy, occ(uid="u1", start=start))
     read(copy, occ(uid="u1", start=when(copy, 8)))
     assert path in on_family(copy)
@@ -1250,7 +1218,7 @@ def test_a_repeating_series_on_family_is_never_taken_over(copy):
 
 def test_a_failed_put_after_removing_his_copy_tries_again(copy):
     start = when(copy, 5)
-    seed(copy, "Sam - PT", start)
+    seed(copy, "Sam - appointment", start)
     read(copy, occ(uid="u1", start=start))
     original = copy.icloud.request
 
@@ -1262,28 +1230,20 @@ def test_a_failed_put_after_removing_his_copy_tries_again(copy):
     copy.icloud.request = refuse_put
     moved = occ(uid="u1", start=when(copy, 7))
     read(copy, moved)
-    assert titles(copy) == ["Sam - PT"]        # the same pass writes it anew
+    assert titles(copy) == ["Sam - appointment"]        # the same pass writes it anew
     read(copy, moved)
-    assert titles(copy) == ["Sam - PT"]
+    assert titles(copy) == ["Sam - appointment"]
 
 
-def test_a_long_trip_title_is_not_taken_for_an_edit(copy):
+def test_a_long_title_is_not_taken_for_an_edit(copy, monkeypatch):
     first, last, events_ = trip(copy)
     copy.name = "Samantha Jane"
-    long_city = occ("Flight to Rancho Cucamonga West (ZZ 101)", start=events_[1].start, hours=2)
-    read(copy, events_[0], long_city, events_[2])
+    monkeypatch.setattr(family_copy, "fixed_title", lambda word, name: f"{name} away " + "x" * 80)
+    read(copy, *events_)
     assert len(titles(copy)[0]) > 80
     later = first + timedelta(days=1)
     read(copy, day_occ("Stay at the Grand Hotel", later, last, uid="s1"))
     assert starts(copy) == [f"DTSTART;VALUE=DATE:{later:%Y%m%d}"]
-
-
-def test_one_flight_on_a_one_day_stay_is_not_also_the_way_back():
-    first = date(2026, 11, 10)
-    out = datetime(2026, 11, 10, 9, tzinfo=NY)
-    wants = plan([day_occ("Stay at X", first, first), occ("Flight to Springfield (ZZ 1)", start=out)], "Sam", TZ)
-    title = next(iter(wants.values())).title
-    assert "out " in title and "back " not in title
 
 
 def test_his_own_wording_does_not_stop_it_following(copy):
@@ -1291,12 +1251,12 @@ def test_his_own_wording_does_not_stop_it_following(copy):
     path = seed(copy, "Sam - PT then errands", start)
     read(copy, occ(uid="u1", start=start))
     read(copy, occ(uid="u1", start=when(copy, 7)))
-    assert path not in on_family(copy) and titles(copy) == ["Sam - PT"]
+    assert path not in on_family(copy) and titles(copy) == ["Sam - appointment"]
 
 
 def test_a_new_name_does_not_rewrite_his_copy(copy):
     start = when(copy, 5)
-    path = seed(copy, "Sam - PT", start)
+    path = seed(copy, "Sam - appointment", start)
     event = occ(uid="u1", start=start)
     read(copy, event)
     copy.name = "Samuel"
@@ -1308,14 +1268,14 @@ def test_his_name_alone_is_not_a_match(copy):
     start = when(copy, 5)
     seed(copy, "Sam - PT", start)
     read(copy, occ("Dentist", uid="u1", start=start))
-    assert titles(copy) == ["Sam - Dentist", "Sam - PT"]
+    assert titles(copy) == ["Sam - PT", "Sam - appointment"]
 
 
 @pytest.mark.parametrize("extra", [["ATTENDEE:mailto:pat@example.com"], ["ORGANIZER:mailto:pat@example.com"],
                                    ["RRULE:FREQ=WEEKLY"]])
 def test_nothing_with_people_or_a_repeat_is_recorded_as_his_copy(copy, extra):
     start = when(copy, 5)
-    seed(copy, "Sam - PT", start, extra=extra)
+    seed(copy, "Sam - appointment", start, extra=extra)
     read(copy, occ(uid="u1", start=start))
     assert not copy.ledger.db.execute("SELECT 1 FROM family_copies").fetchone()
 
@@ -1327,7 +1287,7 @@ def test_a_family_members_event_is_never_taken_over(copy):
     path = seed(copy, "Mom - Doctor", start)
     event = occ("Doctor - Lee", uid="u1", start=start)
     read(copy, event)
-    assert sorted(titles(copy)) == ["Mom - Doctor", "Sam - Doctor"]
+    assert sorted(titles(copy)) == ["Mom - Doctor", "Sam - appointment"]
     read(copy)
     read(copy)
     assert titles(copy) == ["Mom - Doctor"] and path in on_family(copy)
@@ -1335,9 +1295,9 @@ def test_a_family_members_event_is_never_taken_over(copy):
 
 def test_his_copy_rewritten_since_is_left_alone(copy):
     start = when(copy, 5)
-    path = seed(copy, "Sam - PT", start)
+    path = seed(copy, "Sam - appointment", start)
     read(copy, occ(uid="u1", start=start))
-    copy.icloud.human_edit(path, "SUMMARY:Sam - PT", "SUMMARY:Sam - PT at Grandma's birthday")
+    copy.icloud.human_edit(path, "SUMMARY:Sam - appointment", "SUMMARY:Sam - PT at Grandma's birthday")
     read(copy, occ(uid="u1", start=when(copy, 7)))
     read(copy)
     read(copy)
@@ -1350,16 +1310,16 @@ def test_a_new_event_does_not_take_over_another_ones_copy(copy):
     b = occ("Dentist follow-up", uid="b", start=start + timedelta(minutes=20))
     read(copy, a)
     read(copy, a, b)
-    assert titles(copy) == ["Sam - Dentist", "Sam - Dentist"]
+    assert titles(copy) == ["Sam - appointment", "Sam - appointment"]
     read(copy, a)
     read(copy, a)
-    assert titles(copy) == ["Sam - Dentist"]
+    assert titles(copy) == ["Sam - appointment"]
     assert not events(copy, "family_copy_removed")
 
 
 def test_two_new_events_do_not_share_his_one_copy(copy):
     start = when(copy, 5)
-    path = seed(copy, "Sam - Dentist", start)
+    path = seed(copy, "Sam - appointment", start)
     a = occ("Dentist cleaning", uid="a", start=start)
     b = occ("Dentist follow-up", uid="b", start=start + timedelta(minutes=20))
     read(copy, a, b)
@@ -1368,9 +1328,9 @@ def test_two_new_events_do_not_share_his_one_copy(copy):
 
 def test_an_add_he_asked_for_is_not_doubled_or_taken_over(copy):
     start = when(copy, 5)
-    copy.add_one(title="Sam - PT", start=start.isoformat(), end=(start + timedelta(hours=1)).isoformat())
+    copy.add_one(title="Sam - appointment", start=start.isoformat(), end=(start + timedelta(hours=1)).isoformat())
     read(copy, occ(uid="u1", start=start))
-    assert titles(copy) == ["Sam - PT"]
+    assert titles(copy) == ["Sam - appointment"]
     assert not copy.ledger.db.execute("SELECT 1 FROM family_copies").fetchone()
 
 
@@ -1400,7 +1360,7 @@ def test_one_read_missing_a_copy_is_not_a_removal(copy):
     event = occ(uid="u1", start=when(copy, 5))
     keep_family_readable(copy)
     read(copy, event)
-    path = next(p for p, ics in on_family(copy).items() if "Sam - PT" in ics)
+    path = next(p for p, ics in on_family(copy).items() if "Sam - appointment" in ics)
     saved = copy.icloud.events.pop(path)
     read(copy, event)
     copy.icloud.events[path] = saved
@@ -1413,7 +1373,7 @@ def test_many_missing_from_family_at_once_is_a_bad_read(copy):
     events_ = [occ(f"PT {i}", start=when(copy, 3 + i)) for i in range(MAX_REMOVALS_AT_ONCE + 1)]
     keep_family_readable(copy)
     read(copy, *events_)
-    remove_copies(copy, "Sam - PT")
+    remove_copies(copy, "Sam - appointment")
     read(copy, *events_)
     read(copy, *events_)
     assert "bad read" in copy.ledger.get_meta(PROBLEM)
@@ -1424,7 +1384,7 @@ def test_many_really_gone_from_family_are_believed_after_a_while(copy):
     events_ = [occ(f"PT {i}", start=when(copy, 3 + i)) for i in range(MAX_REMOVALS_AT_ONCE + 1)]
     keep_family_readable(copy)
     read(copy, *events_)
-    remove_copies(copy, "Sam - PT")
+    remove_copies(copy, "Sam - appointment")
     for _ in range(HOLD_READS + 1):
         read(copy, *events_)
     assert {r[0] for r in copy.ledger.db.execute("SELECT state FROM family_copies")} == {"removed"}
@@ -1541,7 +1501,7 @@ def test_an_unreadable_event_on_family_means_no_removal_is_assumed(copy):
 def test_his_copy_back_after_one_bad_read_resets_the_count(copy):
     start = when(copy, 5)
     keep_family_readable(copy)
-    path = seed(copy, "Sam - PT", start)
+    path = seed(copy, "Sam - appointment", start)
     event = occ(uid="u1", start=start)
     read(copy, event)
     saved = copy.icloud.events.pop(path)
@@ -1555,7 +1515,7 @@ def test_his_copy_back_after_one_bad_read_resets_the_count(copy):
 
 def test_a_put_checks_the_calendar_name_first():
     icloud = FakeICloud(names={FAMILY_PATH: "Other"})
-    out = client(icloud).put_copy("hx-1", "Sam - PT", WINDOW[0], WINDOW[1], datetime(2026, 11, 3, tzinfo=NY))
+    out = client(icloud).put_copy("hx-1", "Sam - appointment", WINDOW[0], WINDOW[1], datetime(2026, 11, 3, tzinfo=NY))
     assert out.kind == "mismatch" and "PUT" not in icloud.methods()
 
 
@@ -1717,10 +1677,10 @@ def test_the_read_gives_where_each_event_lives():
     icloud = FakeICloud()
     now = datetime(2026, 11, 3, tzinfo=NY)
     c = client(icloud)
-    assert c.put_copy("hx-1", "Sam - PT", WINDOW[0] + timedelta(hours=9), WINDOW[0] + timedelta(hours=10), now).kind == "ok"
+    assert c.put_copy("hx-1", "Sam - appointment", WINDOW[0] + timedelta(hours=9), WINDOW[0] + timedelta(hours=10), now).kind == "ok"
     item = c.items_between(*WINDOW, TZ).items[0]
     assert item.href == f"{FAMILY_PATH}hx-1.ics" and item.etag == icloud.events[item.href][0]
-    assert item.occ.summary == "Sam - PT"
+    assert item.occ.summary == "Sam - appointment"
 
 
 @pytest.mark.parametrize("status, body", [(207, b"not xml"), (500, b'<D:multistatus xmlns:D="DAV:"/>')])
@@ -1771,5 +1731,5 @@ def test_a_put_to_a_changed_copy_is_refused():
     icloud = FakeICloud()
     now = datetime(2026, 11, 3, tzinfo=NY)
     c = client(icloud)
-    c.put_copy("hx-1", "Sam - PT", WINDOW[0], WINDOW[1], now)
-    assert c.put_copy("hx-1", "Sam - PT", WINDOW[0], WINDOW[1], now, etag='"old"').kind == "changed"
+    c.put_copy("hx-1", "Sam - appointment", WINDOW[0], WINDOW[1], now)
+    assert c.put_copy("hx-1", "Sam - appointment", WINDOW[0], WINDOW[1], now, etag='"old"').kind == "changed"

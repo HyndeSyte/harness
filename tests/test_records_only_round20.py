@@ -331,6 +331,81 @@ def _place_skip(m, mp):
     return target, check
 
 
+def with_copies(m):
+    """The Morning rig has no copier from Gmail; one is attached to the taps only (its run needs Family)."""
+    from types import SimpleNamespace
+    from harness.family_copy import FamilyCopy
+    from test_family_copy import Feeds
+    copier = FamilyCopy(m.ledger, SimpleNamespace(client=None), Feeds(), name_fn=lambda: "Sam", tz=TZ)
+    copier.chat_id = OWNER_ID
+    m.c.callbacks.family_copy = copier
+    return copier
+
+
+def copy_plan_card(m):
+    from harness import copy_words
+    copier = with_copies(m)
+    words = copy_words.load(m.ledger)
+    copier._preview(words, {}, m.clock(), first=True)
+    return copier, words.digest
+
+
+@setup("family_copy_go")
+def _family_copy_go(m, mp):
+    copier, digest = copy_plan_card(m)
+    target = minted(m, "family_copy_go")
+    assert target == digest
+
+    def check(said):
+        assert said.startswith("Going ahead.")
+        assert copier._plan()["approved"] == digest
+    return target, check
+
+
+@setup("family_copy_not_now")
+def _family_copy_not_now(m, mp):
+    copier, digest = copy_plan_card(m)
+    target = minted(m, "family_copy_not_now")
+
+    def check(said):
+        assert said.startswith("Not now.")
+        assert copier._plan()["said"] == "not_now" and not copier._plan().get("approved")
+    return target, check
+
+
+def copy_real_card(m):
+    from harness.family_copy import Want
+    copier = with_copies(m)
+    start = m.clock() + timedelta(days=2)
+    want = Want("k1", "appointment", "Sam - appointment", start, start + timedelta(hours=1), False,
+                "Sam - appointment", "Sam - Checkup (Telehealth)", "s1", "b1", "Checkup")
+    copier._send_ask(want, start, m.clock())
+    return copier
+
+
+@setup("family_copy_show")
+def _family_copy_show(m, mp):
+    copier = copy_real_card(m)
+    target = minted(m, "family_copy_show")
+    assert target == "s1"
+
+    def check(said):
+        assert said.startswith("Got it.")
+        assert copier._shown_series() == {"s1"}
+    return target, check
+
+
+@setup("family_copy_keep")
+def _family_copy_keep(m, mp):
+    copier = copy_real_card(m)
+    target = minted(m, "family_copy_keep")
+
+    def check(said):
+        assert said.startswith("Kept.")
+        assert not copier._shown_series() and copier._answers()["s1"]["state"] == "no"
+    return target, check
+
+
 def turn_on_card(m):
     """The smoke run passed and its card offers Turn on and Keep cards (sixth round)."""
     from test_handover_round6 import run_smoke

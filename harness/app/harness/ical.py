@@ -62,6 +62,9 @@ class Occurrence:
     # His own answer to it, upper-cased (ACCEPTED, TENTATIVE, ...), when the calendar names him
     # and he's on its guest list; "" otherwise. A declined one never gets this far.
     partstat: str = ""
+    # Google's Private class (CLASS:PRIVATE or CONFIDENTIAL): a copy of it on Family is only ever fixed
+    # words (family_copy.py).
+    private: bool = False
 
 
 @dataclass
@@ -77,6 +80,11 @@ class Window:
     # Of those, the ones whose repeat rule ends (UNTIL or COUNT): a series that can stop, so the
     # old half of a "this and following" split (family_gmail.py).
     bounded: set = field(default_factory=set)
+
+
+def _private(ev) -> bool:
+    cls = ev.first("CLASS")
+    return bool(cls) and cls.value.strip().upper() in ("PRIVATE", "CONFIDENTIAL")
 
 
 # -- lines and properties -------------------------------------------------------
@@ -566,7 +574,7 @@ def window(text: str, *, start: datetime, end: datetime, tz: str,
         out.occurrences.append(Occurrence(s, e, not isinstance(s, datetime), summary, name,
                                           bool(transp and transp.value.upper() == "TRANSPARENT"),
                                           ev.uid, instance, attendees, where, organizer,
-                                          _partstat(ev, me)))
+                                          _partstat(ev, me), _private(ev)))
 
     for ev in loose:
         try:

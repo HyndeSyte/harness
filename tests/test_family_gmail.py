@@ -1445,6 +1445,8 @@ def test_both_directions_run_together_without_chasing(g):
     g.name = "Sam"
     copier = FamilyCopy(g.ledger, g.fa, g.feeds, name_fn=lambda: g.name, tz=TZ)
     g.c.family_copy = copier
+    from test_family_copy import approve
+    approve(g)
     sit(g)
     g.feeds.window.occurrences = [occ("PT at the clinic", start=when(g, days=4))]
     go(g)
@@ -1453,7 +1455,7 @@ def test_both_directions_run_together_without_chasing(g):
     g.feeds.window.occurrences.append(occ(block["summary"], start=when(g), uid=block["id"]))
     for _ in range(3):
         go(g)
-    assert sorted(titles(g)) == ["Kid sitting", "Sam - PT"]
+    assert sorted(titles(g)) == ["Kid sitting", "Sam - appointment"]
     assert g.google.titles() == ["Busy (watching kids)"]
 
 

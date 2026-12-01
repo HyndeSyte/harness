@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.25.0
+
+- **Your therapy, appointments and time away now reach the Family calendar.** A timed event of yours goes on as "Dane - appointment" when its title has an appointment word (therapy, therapist, telehealth, doctor, dentist, PT, appointment, appt, consult and more), "Dane away" when it's at a street address that isn't home, and "Dane busy" for a few everyday words like haircut. Only the time goes with it, no text from Gmail.
+- **All-day events go on only for time away:** PTO, vacation, holiday, out of office, OOO, travel or trip in the title, as "Dane away". Trips no longer show the city or flights.
+- **Your own title and place, if you say so.** Once a fixed-words copy is on Family, you get one card for that event (one for a whole repeating series): Show it puts your real title and place there; Keep fixed words leaves it. Events you marked Private on Google always stay fixed words. Declined events and ones marked free are skipped.
+- **One card before anything changes.** The first time, and whenever the word lists change, you get one card listing what would go on and come off Family over the next 14 days, with Go ahead and Not now. Nothing is written until Go ahead, and then only a few changes per read.
+- **No burst of alerts on family phones.** Copies already on Family keep their words until their Gmail event next changes.
+- **The word lists are data Cain sends**, like the place book, so changing a word doesn't need an update. A list that can't be read is refused and the last good one stays.
+
 ## 0.24.6
 
 - **No more *Added to your Gmail* cards** for the blocks Harness makes from what your Family events mean: no card, no buttons, and no line about them in the morning digest. Cards that were still waiting to go out are dropped, never sent.

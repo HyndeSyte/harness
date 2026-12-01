@@ -40,7 +40,8 @@ REFUSALS = {
 class Callbacks:
     def __init__(self, ledger: Ledger, api, *, owner_user_id: int, policy_version: str,
                  settings_fn: Callable[[str, str], str] | None = None, family_add=None,
-                 calendar_change=None, mail_dates=None, meaning_live=None):
+                 calendar_change=None, mail_dates=None, meaning_live=None, family_copy=None):
+        self.family_copy = family_copy           # family_copy.FamilyCopy, or None
         self.meaning_live = meaning_live         # meaning_live.MeaningLive, or None
         self.calendar_change = calendar_change   # calendar_change.CalendarChange, or None
         self.mail_dates = mail_dates             # mail_dates.MailDates, or None
@@ -121,6 +122,8 @@ class Callbacks:
             return self.reconfirm_fn(target)                  # the tap he made before the restore, taken now
         if kind.startswith("family_add_") and self.family_add is not None:
             return self.family_add.on_choice(kind, target)   # plain text, no model words
+        if kind.startswith("family_copy_") and self.family_copy is not None:
+            return self.family_copy.on_choice(kind, target)   # its own fixed words and his own titles, escaped
         if kind.startswith("calendar_change_") and self.calendar_change is not None:
             return self.calendar_change.on_choice(kind, target)
         if kind.startswith("mail_dates_") and self.mail_dates is not None:

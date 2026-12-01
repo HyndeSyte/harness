@@ -26,7 +26,8 @@ message), /morning-posted (Cain's link says that message is out), /press
 /meanings (what Dane told Cain kinds of Family events mean, from his record:
 short rows, checked strictly here before anything is queued; meaning_live.py), and
 /places (his place book, where the places named on Family are; checked the same way;
-places.py). GET /health is for Cain's half of the mutual watch (watch.py): it
+places.py), and /copy_words (the word lists that pick his Gmail events for Family; checked the
+same way, a refused send keeps the last good set; copy_words.py). GET /health is for Cain's half of the mutual watch (watch.py): it
 answers "ok" while the controller loop is turning, and "stuck" when it hasn't
 for STUCK_S, so a hung loop counts as down. The clock starts at the loop's first
 turn ("starting" until then), and the loop beats between its phases.
@@ -70,8 +71,9 @@ UNRECORDED_TAP = "Not taken: Harness couldn't write your tap down, so nothing ch
 # Fifteenth round: the no-ledger degraded start refuses taps at once, through the link's answer route.
 DEGRADED_TAP = ("Not taken: Harness started without its records, so it takes nothing until it starts normally. "
                 "Nothing changed.")
-ROUTES = ("/handover", "/digest", "/press", "/morning-posted", "/meanings", "/places", "/fastpath")
-BIG = ("/meanings", "/places")
+ROUTES = ("/handover", "/digest", "/press", "/morning-posted", "/meanings", "/places", "/fastpath",
+          "/copy_words")
+BIG = ("/meanings", "/places", "/copy_words")
 STUCK_S = 10 * 60
 
 
@@ -1069,6 +1071,12 @@ def _handler(inbox: Inbox, wait_s: float):
                 if checked is None:
                     return self._reply(400, {"status": "refused", "said": why})
                 rows = checked
+            elif self.path == "/copy_words":
+                from .copy_words import validate as validate_words
+                lists, why = validate_words(body)
+                if lists is None:
+                    return self._reply(400, {"status": "refused", "said": why})
+                rows = [lists]
             h = Handover(kind=self.path.strip("/"), rows=rows,
                          suggestion=str(body.get("suggestion") or "")[:MAX_SUGGESTION].strip(),
                          paired=str(body.get("paired") or "").strip(),
