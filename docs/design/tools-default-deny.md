@@ -6,7 +6,7 @@ Cain's own Claude Code session (the one `cain/rootfs/opt/cain/session.sh` starts
 managed settings `cain/rootfs/opt/cain/settings.json`, installed by `c1/lock.sh managed` as
 `/etc/claude-code/managed-settings.json`) is not default deny today. It starts with
 `claude --permission-mode auto`, allows 12 rules by name (the five `/opt/cain/*.sh` scripts, each
-bare and with arguments, and two Discord reads), denies 64 rules by name, and leaves every other
+bare and with arguments, and two Discord reads), denies 66 rules by name, and leaves every other
 tool to auto mode's classifier.
 
 The goal: the allow list becomes the whole of what runs; anything else is refused at once, never
@@ -186,7 +186,7 @@ Added:
     "TaskCreate", "TaskGet", "TaskList", "TaskUpdate", "TaskStop", "TodoWrite", "Agent",
     "...each connector read tool by full name, from the capture..."
   ],
-  "deny": [ "...the 64 rules as they are...", "...the built-ins marked deny above...",
+  "deny": [ "...the 66 rules as they are...", "...the built-ins marked deny above...",
     "mcp__claude_ai_Canva", "mcp__claude_ai_Claude_Docs", "...connector writes from the capture..." ],
   "disableBypassPermissionsMode": "disable"
 },
@@ -240,7 +240,7 @@ Also:
   `--permission-mode dontAsk` (no `auto` anywhere on that line).
 - No tool is both allowed and denied.
 - Every allow rule names something reachable (a stale allow is a finding).
-- The existing deny rules are all still there (a copy of today's 64 in the test).
+- The existing deny rules are all still there (a copy of today's 66 in the test).
 - `AskUserQuestion`, `EnterPlanMode` and `ExitPlanMode` are denied (the on-screen waits).
 
 **Between captures.** A connector that adds a tool between releases makes it reachable but
