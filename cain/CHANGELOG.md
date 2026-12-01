@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.20.4
+
+- Record files can grow to 200 KB before the keeper refuses a write (was 60 KB, which forced daily trims by hand).
+
+## 0.20.3
+
+- Ordinary builds and reviews are no longer limited to 4 a day. A fifth, tenth or fiftieth one in a day now starts whenever the usage guard allows it.
+- What still holds ordinary work is unchanged: nothing ordinary starts when less than the reserve share of the week's plan is left, or when a review seat is near its monthly cap. Urgent work, fixes and work for you are never held.
+- Cain's daily usage line still shows how many ordinary and urgent builds and reviews started in the last day, now without the "of 4".
+
 ## 0.20.2
 
 - A Ship card shown again for a change that already landed but never installed no longer says it "can't be read right now" forever. The link now keeps a note of what main was just before each landing, and judges such a change against that note: if it only took in main and its version step, the card stands as before; anything else is refused by name.

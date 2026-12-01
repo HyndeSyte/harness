@@ -82,7 +82,9 @@ export function clean(s: unknown, max = 160): string {
 const okSegments = (p: string) => p.split("/").every((s) => s !== "" && s !== "." && s !== ".." && s === s.trim());
 const okPath = (p: string) => WRITABLE.test(p) && okSegments(p) && !KEEPERS.test(p) && !p.includes("..");
 const NOTE = /^areas\/[^/]+\/notes\/.+\.md$/;
-export const MAX_BYTES = 60_000;   // Notion pages died of size; nothing here grows that big
+// A limit that keeps a record file readable in one go: 200 KB, raised Dec 1 2026
+// because 60 KB forced daily trims of the open list by hand.
+export const MAX_BYTES = 200_000;
 
 // Who may send what. Only Cain's local queue may speak for cain (main.ts checks
 // where a request came from); a laptop session is laptop:<its Claude Code session id>.
