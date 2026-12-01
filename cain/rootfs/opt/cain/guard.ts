@@ -8,9 +8,9 @@
 // broken now) or other. A missing label is "other". The first three pass. "other" is refused while
 // either reading is below the reserve floor (the App's option `usage_reserve_percent`, default 25):
 //   - the plan: the week's allowance left (plan-usage.ts). Unknown, or read more than 2 hours ago,
-//     counts as below the floor (it fails closed). Since 0.20.0 the figure is advisory: it can hold
-//     "other" work, never release more than root's ordinary-work cap (other-cap.ts), which the link and
-//     the runner apply after this rule passes: at most 4 "other" starts in 24 hours;
+//     counts as below the floor (it fails closed). Since 0.20.0 the figure comes from Cain's own status
+//     line. The link and the runner record each start they let through (other-cap.ts) so review.sh guard
+//     shows the counts; since 0.20.3 no daily count holds "other" work, only this floor and the seat caps;
 //   - each review seat: its month-to-date spend against its monthly cap (the runner's caps, from
 //     /data/review-settings.json; Codex in runs). Caps or spend that can't be read count as below.
 // There is no tap or flag that bypasses it. Every refusal is one line appended to
@@ -31,7 +31,7 @@ import { capPaths } from "./capfiles.ts";
 
 // Cain 0.20.0: true. The plan reader returns a real fraction now, so the Build hook asks the link first
 // for every "other" run and starts it only on the link's "passes" (hooks/remote-trigger.ts decideWithGuard);
-// the link passes it only when this rule passes and root's cap (other-cap.ts) has room, and counts it.
+// the link passes it when this rule passes, and records the start (other-cap.ts; 0.20.3: never a refusal).
 export const LINK_DECIDES_BUILDS = true;
 export const LABELS = ["core", "commitment", "necessary-fix", "other"] as const;
 export type Label = typeof LABELS[number];
@@ -180,14 +180,14 @@ export async function fetchCounts(o: { url?: string; key?: string; keyFile?: str
     return { why: String(j?.why ?? `the link answered ${j?.status ?? r.status}`).slice(0, 200) };
   } catch (e) { return { why: `the link didn't answer (${String(e).slice(0, 60)})` }; }
 }
-export function countsLine(c: Counts, max: number): string {
+export function countsLine(c: Counts): string {
   if ("why" in c) return `Starts in the last 24 hours: unknown (${c.why})`;
-  return `Starts in the last 24 hours: ${c.other} of ${max} ordinary; ${c.urgent}${c.urgentFull ? " or more" : ""} urgent (core, commitment, necessary-fix; never capped)`;
+  return `Starts in the last 24 hours: ${c.other} ordinary; ${c.urgent}${c.urgentFull ? " or more" : ""} urgent (core, commitment, necessary-fix)`;
 }
 
 // The guard's reading in two lines, for Cain's daily usage row (review.sh guard). Round 2: with the
 // start counts, the second line shows the urgent count beside the ordinary one.
-export function guardLines(r: Readings, now: Date, counts?: Counts, max = 4): [string, string] {
+export function guardLines(r: Readings, now: Date, counts?: Counts): [string, string] {
   const p = r.plan;
   const plan = p.fraction === null
     ? `Plan: unknown (${p.reason}${p.tokens_week !== null ? `; ${p.tokens_week} tokens recorded in the last 7 days` : ""})`
@@ -196,5 +196,5 @@ export function guardLines(r: Readings, now: Date, counts?: Counts, max = 4): [s
   const seats = r.seats
     ? `Seats: ${r.seats.map((s) => `${SEAT_LABEL[s.seat as Seat] ?? s.seat} ${s.left === null ? "?" : `${Math.round(s.left * 100)}%`} left`).join(", ") || "none capped"}`
     : `Seats: unknown (${r.seatsWhy ?? "can't be read"})`;
-  return [`${plan}.`, `${seats}. Floor ${r.floor}%: ${v.ok ? "other work may run" : `other work is held (${v.floor})`}; core, commitment and necessary-fix work always may.${counts ? ` ${countsLine(counts, max)}.` : ""}`];
+  return [`${plan}.`, `${seats}. Floor ${r.floor}%: ${v.ok ? "other work may run" : `other work is held (${v.floor})`}; core, commitment and necessary-fix work always may.${counts ? ` ${countsLine(counts)}.` : ""}`];
 }
