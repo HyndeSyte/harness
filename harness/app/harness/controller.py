@@ -355,7 +355,8 @@ class Controller:
         (Outbox._lapse) until it is delivered, and one still in flight past its lease (Outbox.unreachable_lines)."""
         try:
             rows = self.ledger.db.execute(
-                "SELECT m.value, p.state FROM meta m JOIN proposals p ON m.key = 'calendar_change_unshown:' || p.id"
+                "SELECT m.key, m.value, p.state FROM meta m JOIN proposals p"
+                " ON m.key = 'calendar_change_unshown:' || p.id"
                 " WHERE p.state IN ('proposed','expired')").fetchall()
         except Exception:                      # noqa: BLE001: a count only; never stops the loop
             return
@@ -363,7 +364,7 @@ class Controller:
         # Round 1 of the successor's review: counted by distinct line (one per request), not by the state its mark is
         # in, so it holds at one through past its lease, owed and sent again, and clears once it is delivered.
         try:
-            unreachable = len(self.outbox.unreachable_lines())
+            unreachable = len(self.outbox.unreachable_lines(rows))
         except Exception:                      # noqa: BLE001: a count only
             unreachable = 0
         self.status_box["unshown"] = n or None

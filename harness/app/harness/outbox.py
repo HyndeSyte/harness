@@ -675,15 +675,18 @@ class Outbox:
             log.warning("a plain line in flight never heard back: it is owed again and sent again")
         return back
 
-    def unreachable_lines(self) -> set[str]:
+    def unreachable_lines(self, rows=None) -> set[str]:
         """Round 1 of the successor's review: the plain lines that haven't reached him, counted once each by the
         request they are about (one line per request, whatever row or state it is in now): one refused for good or
         aged out, one in flight past its lease, or one ever taken back or refused that isn't delivered yet (the
-        mark's `unreachable`, kept through owed and sent again until it is delivered or dropped)."""
+        mark's `unreachable`, kept through owed and sent again until it is delivered or dropped). `rows`: those
+        marks (key, value) when the caller already read them."""
         out = set()
-        for r in self.ledger.db.execute(
+        if rows is None:
+            rows = self.ledger.db.execute(
                 "SELECT m.key, m.value FROM meta m JOIN proposals p ON m.key = 'calendar_change_unshown:' || p.id"
-                " WHERE p.state IN ('proposed','expired')").fetchall():
+                " WHERE p.state IN ('proposed','expired')").fetchall()
+        for r in rows:
             try:
                 mark = json.loads(r["value"])
             except (TypeError, ValueError):
@@ -878,8 +881,6 @@ class Outbox:
                        (iso(now), mid, row["id"]))
             # A late answer (its lease taken back meanwhile) still counts as evidence the line reached him.
             self._notice(row, "delivered", db, attempt=attempt)
-        if attempt is not None:
-            self._inflight.pop(attempt, None)
             try:
                 self.ledger.record_outbound(chat_id=row["chat_id"], message_id=mid,
                                             kind=row["kind"], text=row["text"],
@@ -888,6 +889,8 @@ class Outbox:
                 # message id 0: nothing can bind to it; leave the buttons dead
                 binds = []
                 self.ledger.event("unbindable_message", {"outbox": row["id"]}, db=db)
+        if attempt is not None:
+            self._inflight.pop(attempt, None)
         for b in binds:
             try:
                 if b["type"] == "approval":
