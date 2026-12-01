@@ -1436,9 +1436,16 @@ turns it off. Adds must be on. There is no tap: after each read
 of your calendars, plain code keeps Family true to Gmail for the next 60 days. `/stop` stops it,
 and `/status` says if the Gmail calendar isn't being read.
 
-- **Appointments** go on as "Name - PT", "Name - Doctor" and so on: fixed words and times, no
-  text from Gmail. It picks by words in the title, so it will sometimes guess wrong. A wrong guess
-  blocks an hour on Family and says nothing private.
+- **Every timed event that takes your time** goes on: your own, or one you accepted. Not one you
+  declined or haven't answered, not one shown as free, and not the blocks Harness itself writes on
+  Gmail. All-day events go on only as a trip (below).
+- **A short label, judged for each event.** Claude reads the event (title, place, people, day and
+  times) and writes a label of at most 40 characters that starts with your name, like "Name -
+  appointment", "Name - work call" or "Name - dinner out". If it isn't sure, can't be reached, or
+  answers anything else, the label is "Name busy". An event marked private goes on as "Name busy"
+  and is never sent to Claude. Your real title goes on only when the event already has someone from
+  the Family calendar on it. Each event is judged once; when it changes, it's judged again and its
+  copy gets the new label. There is no card and nothing to review.
 - **Trips** are one block, from a "Stay at" event: "Name - Springfield (out Tue 3:15 PM ZZ 101, back
   Fri 1:40 PM ZZ 101)", or "Name - away".
 - **Moved or cancelled** on Gmail, the copy follows.
@@ -1472,7 +1479,8 @@ To turn this on, once, about 10 minutes:
    its card, as with any key.
 4. In the add-on's settings (Configuration tab), set `family_to_gmail`, then restart:
    `Family title => Gmail title`, with `;` between several. The Family title must match in full, not
-   counting capitals. The Gmail title must include a word that doesn't copy back to Family, like Busy.
+   counting capitals. The Gmail title must include a word that says it's a block, like Busy. Blocks
+   never copy back to Family.
    Clearing it turns this off, and leaves the blocks already there. Taking out one of several
    removes that one's blocks.
 

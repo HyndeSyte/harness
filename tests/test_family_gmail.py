@@ -321,10 +321,16 @@ def test_the_setting_is_read_from_the_options(tmp_path):
         assert rules_from_options(str(tmp_path)) == ()
 
 
+def harness_block(title):
+    """A block as Harness writes it on Gmail: its own id, which the feed gives with @google.com."""
+    return occ(title, uid=google_cal.event_id(title) + "@google.com")
+
+
 def test_a_block_can_never_copy_back_to_family():
+    """0.25.0: the copier knows Harness's blocks by their ids, whatever their titles say."""
     for r in parse_rules("A => Busy (watching kids)"), parse_rules("A => On a call"):
-        assert copy_plan([occ(r[0].title)], "Sam", TZ) == {}
-    assert copy_plan([occ(TEST_TITLE)], "Sam", TZ) == {}
+        assert copy_plan([harness_block(r[0].title)], "Sam", TZ) == {}
+    assert copy_plan([harness_block(TEST_TITLE)], "Sam", TZ) == {}
 
 
 # -- the key --------------------------------------------------------------------------
@@ -1443,7 +1449,8 @@ def test_a_model_cant_propose_it():
 def test_both_directions_run_together_without_chasing(g):
     """Copies to Family and blocks to Gmail, side by side, read after read."""
     g.name = "Sam"
-    copier = FamilyCopy(g.ledger, g.fa, g.feeds, name_fn=lambda: g.name, tz=TZ)
+    from test_family_copy import Labels
+    copier = FamilyCopy(g.ledger, g.fa, g.feeds, name_fn=lambda: g.name, tz=TZ, engine_fn=Labels)
     g.c.family_copy = copier
     sit(g)
     g.feeds.window.occurrences = [occ("PT at the clinic", start=when(g, days=4))]
@@ -1657,7 +1664,7 @@ def test_a_block_he_removed_stays_removed(school):
 
 
 def test_a_school_run_can_never_copy_back_to_family():
-    assert copy_plan([occ(DROP_TITLE), occ(PICK_TITLE)], "Sam", TZ) == {}
+    assert copy_plan([harness_block(DROP_TITLE), harness_block(PICK_TITLE)], "Sam", TZ) == {}
 
 
 def test_a_school_setting_alone_turns_it_on(school):

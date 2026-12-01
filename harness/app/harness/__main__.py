@@ -168,8 +168,13 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
                             requests=requests, calendar=calendar,
                             family=inbox if base.family_entity else None, mirror=None,   # retired: the work holds script does it
                             family_add=adds,
+                            # Its labels are judged by the same pinned engine as meaning.py, off the main loop.
                             family_copy=FamilyCopy(ledger, adds, calendar, tz=base.timezone,
-                                                   name_fn=lambda: name_from_options(data_dir)),
+                                                   name_fn=lambda: name_from_options(data_dir),
+                                                   engine_fn=lambda: judge_engine,
+                                                   executor=ThreadPoolExecutor(
+                                                       max_workers=1, thread_name_prefix="family_copy"),
+                                                   budget_ok=lambda provider: controller._budget_ok(provider)),
                             family_gmail=family_gmail,
                             calendar_change=CalendarChange(
                                 ledger, client, google,

@@ -1,7 +1,10 @@
-"""0.6.0: Family kept true to his Gmail calendar, with no tap and no model.
+"""0.6.0: Family kept true to his Gmail calendar, with no tap. 0.25.0: each event's label is
+judged by the engine (a fake here, answering by the title so the older tests read the same).
 
 All names and addresses are invented.
 """
+import json
+import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,8 +14,9 @@ import pytest
 
 from fakes import own
 from harness import caldav, effects, ical
+from harness.engines import EngineResult
 from harness.family_copy import (GIVE_UP_READS, HOLD_READS, MAX_REMOVALS_AT_ONCE, MAX_WRITES_PER_DAY, PROBLEM, REVIVED, FamilyCopy,
-                                 name_from_options, plan, word_for)
+                                 _key, _uid, name_from_options, plan)
 from harness.net import TransportError
 from harness.vault import FIELDS
 from fake_caldav import (APP_PASSWORD, APPLE_ID, FAMILY_PATH, FAMILY_URL, FakeICloud,  # noqa: F401
@@ -31,10 +35,35 @@ def when(rig, days=3, hour=9, minute=0):
 
 
 def occ(summary="PT at the clinic", start=None, hours=1, calendar=GMAIL, uid=None, organizer=GMAIL,
-        transparent=False, location="", instance=""):
+        transparent=False, location="", instance="", attendees=(), partstat="", private=False):
     start = start or datetime(2026, 11, 10, 9, tzinfo=NY)
     return ical.Occurrence(start, start + timedelta(hours=hours), False, summary, calendar,
-                           transparent, uid or summary, instance, (), location, organizer)
+                           transparent, uid or summary, instance, attendees, location, organizer,
+                           partstat, private)
+
+
+class Labels:
+    """The engine that writes labels, faked: it answers by the title, like the old fixed words,
+    or with `answer` (a dict, or an exception to raise) when a test sets one."""
+    spec = SimpleNamespace(provider="anthropic")
+    WORDS = (("PT", r"pt|physical therapy"), ("Dentist", r"dentist|dental"),
+             ("Doctor", r"doctor|clinic|consult\w*|echo"), ("Coffee", r"coffee|☕"))
+
+    def __init__(self):
+        self.calls, self.answer = [], None
+
+    def complete(self, *, system, user, schema):
+        sent = json.loads(user)
+        self.calls.append(sent)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        out = self.answer or {"label": f"{sent['name']} - " + next(
+            (w for w, rx in self.WORDS if re.search(rf"(?:\b|^)(?:{rx})(?:\b|$)", sent["title"], re.I)),
+            "event"), "sure": True}
+        return EngineResult("ok", out, "claude", "fake-model", 100, 10, 0.001)
+
+    def check_model(self):
+        return "ok"
 
 
 def day_occ(summary, first, last, uid=None, organizer=GMAIL):
@@ -84,7 +113,9 @@ class Feeds:
 def copy(on):
     on.feeds = Feeds()
     on.name = "Sam"
-    on.copy = FamilyCopy(on.ledger, on.fa, on.feeds, name_fn=lambda: on.name, tz=TZ)
+    on.labels = Labels()
+    on.copy = FamilyCopy(on.ledger, on.fa, on.feeds, name_fn=lambda: on.name, tz=TZ,
+                         engine_fn=lambda: on.labels)
     on.c.family_copy = on.copy
     on.bot.sent.clear()
     return on
@@ -127,30 +158,124 @@ def events(rig, kind):
 
 # -- which events, and what Family gets ------------------------------------------------------
 
-@pytest.mark.parametrize("title, word", [
-    ("PT at the clinic", "PT"), ("Physical therapy", "PT"), ("Dentist (Main St)", "Dentist"),
-    ("Doctor - Lee, PA", "Doctor"), ("Consultation with Jan Roe, MD", "Doctor"),
-    ("Echo (cardiology)", "Doctor"), ("Coffee with Pat", "Coffee"), ("Pat + Sam ☕", "Coffee"),
-    ("Computer Lab elective (Main St)", "Computer Lab"),
-    ("Appointment with the spa", "Appointment")])
-def test_the_word_is_fixed_by_what_the_title_says(title, word):
-    assert word_for(occ(title)) == word
+def test_every_timed_event_that_takes_his_time_goes_on_and_nothing_else():
+    from harness import google_cal
+    on = [occ("Lunch", uid="a"), occ("Budget review", uid="b", hours=10),
+          occ("Planning", uid="c", organizer="boss@work.example", partstat="ACCEPTED")]
+    off = [occ("Free time", uid="d", transparent=True),
+           occ("Maybe", uid="e", organizer="boss@work.example", partstat="TENTATIVE"),
+           occ("Declined", uid="f", organizer="boss@work.example", partstat="DECLINED"),
+           occ("Not answered", uid="g", organizer="boss@work.example"),
+           occ("Lunch", uid="h", calendar="sam@work.example", organizer=""),
+           occ("Busy (watching kids)", uid=google_cal.event_id("k") + "@google.com"),
+           occ("Sam - PT", uid="hx-1"), occ("Reminder", uid="i", hours=0),
+           day_occ("Birthday", date(2026, 11, 10), date(2026, 11, 10))]
+    got = plan(on + off, "Sam", TZ, lambda o: "Sam - x")
+    assert set(got) == {_key(o) for o in on}
 
 
-@pytest.mark.parametrize("title", ["Busy (interim)", "Call: P. Lee (phone)", "Session: P. Lee",
-                                   "Lunch", "Drive to the orthopedics clinic", "Budget review",
-                                   "Dentist call", "Meeting with the doctor"])
-def test_everything_else_gets_no_word(title):
-    assert word_for(occ(title)) is None
+def test_a_declined_or_free_event_in_the_feed_never_gets_here():
+    text = "\r\n".join(["BEGIN:VCALENDAR", f"X-WR-CALNAME:{GMAIL}",
+                         "BEGIN:VEVENT", "UID:d1", "DTSTART:20261110T140000Z", "DTEND:20261110T150000Z",
+                         "SUMMARY:Declined", "ORGANIZER:mailto:boss@work.example",
+                         f"ATTENDEE;PARTSTAT=DECLINED:mailto:{GMAIL}", "END:VEVENT",
+                         "BEGIN:VEVENT", "UID:p1", "DTSTART:20261110T160000Z", "DTEND:20261110T170000Z",
+                         "SUMMARY:Hidden", "CLASS:PRIVATE", "END:VEVENT", "END:VCALENDAR"])
+    w = ical.window(text, start=datetime(2026, 11, 9, tzinfo=NY), end=datetime(2026, 11, 12, tzinfo=NY), tz=TZ)
+    assert [(o.summary, o.private) for o in w.occurrences] == [("Hidden", True)]
 
 
-def test_not_transparent_long_another_calendar_or_someones_invite():
-    assert word_for(occ(transparent=True)) is None
-    assert word_for(occ(hours=9)) is None
-    assert word_for(occ(calendar="sam@work.example", organizer="")) is None
-    assert word_for(occ(calendar="Holidays", organizer="")) is None
-    assert word_for(occ(organizer="stranger@example.com")) is None
-    assert word_for(occ(organizer="")) == "PT"
+def test_a_new_event_goes_on_with_the_label_the_engine_judged(copy):
+    copy.labels.answer = {"label": "Sam - work call", "sure": True}
+    read(copy, occ("Q3 sync with vendor", start=when(copy), location="Zoom",
+                   attendees=("pat@vendor.example", GMAIL)))
+    assert titles(copy) == ["Sam - work call"]
+    sent = copy.labels.calls[-1]
+    assert sent["title"] == "Q3 sync with vendor" and sent["place"] == "Zoom"
+    assert sent["people"] == ["pat@vendor.example"] and sent["start"] == "09:00"
+    assert copy.ledger.db.execute("SELECT COUNT(*) FROM spend WHERE purpose='family_copy'").fetchone()[0] == 1
+
+
+def test_private_goes_on_as_busy_and_is_never_sent(copy):
+    read(copy, occ("Therapy", start=when(copy), private=True))
+    assert titles(copy) == ["Sam busy"]
+    assert copy.labels.calls == []
+
+
+@pytest.mark.parametrize("answer", [
+    {"label": "Sam - appointment", "sure": False}, {"label": "Pat - appointment", "sure": True},
+    {"label": "Sam - a very long label that runs well past forty", "sure": True},
+    {"label": "Sam - see https://evil.example", "sure": True}, {"label": "Sam\nsecret", "sure": True},
+    {"label": "Samantha's day", "sure": True}, {"label": 7, "sure": True}, {"nope": 1}])
+def test_a_bad_or_unsure_answer_is_busy(copy, answer):
+    copy.labels.answer = answer
+    read(copy, occ("Lunch", start=when(copy)))
+    assert titles(copy) == ["Sam busy"]
+
+
+def test_engine_failure_or_none_is_busy_and_asked_again_next_read(copy):
+    from harness.engines import EngineError
+    copy.labels.answer = EngineError("fatal", "auth")
+    read(copy, occ("Lunch", start=when(copy)))
+    assert titles(copy) == ["Sam busy"] and len(copy.labels.calls) == 1
+    copy.labels.answer = {"label": "Sam - lunch out", "sure": True}
+    read(copy, occ("Lunch", start=when(copy)))
+    assert titles(copy) == ["Sam - lunch out"] and len(copy.labels.calls) == 2
+    copy.labels.calls.clear()
+    copy.copy.engine_fn = lambda: None
+    read(copy, occ("Lunch", start=when(copy)), occ("Gym", uid="gym", start=when(copy, hour=15)))
+    assert titles(copy) == ["Sam - lunch out", "Sam busy"] and copy.labels.calls == []
+
+
+def test_an_unchanged_event_is_never_sent_again_and_a_changed_one_is_retitled(copy):
+    read(copy, occ("Lunch", start=when(copy)))
+    read(copy, occ("Lunch", start=when(copy)))
+    read(copy, occ("Lunch", start=when(copy)))
+    assert len(copy.labels.calls) == 1 and titles(copy) == ["Sam - event"]
+    uid = copy.ledger.db.execute("SELECT uid FROM family_copies").fetchone()[0]
+    copy.labels.answer = {"label": "Sam - dinner out", "sure": True}
+    read(copy, occ("Dinner at Rosa's", uid="Lunch", start=when(copy, hour=19)))
+    assert len(copy.labels.calls) == 2 and titles(copy) == ["Sam - dinner out"]
+    assert copy.ledger.db.execute("SELECT uid, word FROM family_copies").fetchall()[0][:] == (uid, "dinner out")
+    assert len(copy.icloud.family()) == 1
+
+
+def test_the_real_title_only_when_someone_from_family_is_on_it(copy):
+    seed(copy, "Soccer", when(copy, days=5), extra=("ORGANIZER:mailto:kid@home.example",))
+    read(copy, occ("Pick up Kai from Robin's", start=when(copy), attendees=("kid@home.example",)),
+         occ("Lunch", uid="l", start=when(copy, hour=12), attendees=("pat@else.example",)))
+    assert titles(copy) == ["Sam - Pick up Kai from Robin's", "Sam - event", "Soccer"]
+    assert [c["title"] for c in copy.labels.calls] == ["Lunch"]
+
+
+def test_a_copy_main_wrote_is_followed_and_retitled_not_duplicated(copy):
+    from harness.ledger import iso
+    o = occ("PT at the clinic", start=when(copy))
+    copy.labels.answer = None
+    copy.ledger.db.execute("INSERT INTO family_copies(key, uid, href, hand, seen, word, title, start, end,"
+                           " state, missing, created_at, updated_at) VALUES(?,?,'',0,'','PT','Sam - PT',?,?,"
+                           "'live',0,?,?)", (_key(o), _uid_of(o), o.start.isoformat(), o.end.isoformat(),
+                                             iso(copy.clock()), iso(copy.clock())))
+    copy.fa.client.put_copy(_uid_of(o), "Sam - PT", o.start, o.end, copy.clock())
+    copy.labels.answer = {"label": "Sam - physio", "sure": True}
+    read(copy, o)
+    assert titles(copy) == ["Sam - physio"] and len(copy.icloud.family()) == 1
+    assert copy.ledger.db.execute("SELECT COUNT(*) FROM family_copies").fetchone()[0] == 1
+
+
+def _uid_of(o):
+    return _uid(_key(o))
+
+
+def test_no_card_is_ever_made(copy):
+    sent = len(copy.bot.sent)
+    count = lambda: [copy.ledger.db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]  # noqa: E731
+                     for t in ("approvals", "choices", "proposals", "outbox")]
+    before = count()
+    copy.labels.answer = {"label": "Sam - appointment", "sure": False}
+    read(copy, occ("Lunch", start=when(copy)), occ("Private", uid="p", private=True, start=when(copy, hour=14)))
+    assert len(copy.bot.sent) == sent
+    assert count() == before and len(copy.icloud.family()) == 2
 
 
 def test_no_text_from_gmail_ever_reaches_family(copy):
@@ -309,7 +434,7 @@ def test_a_read_that_stays_empty_is_believed_after_a_while(copy):
 
 def test_many_visits_cancelled_with_the_rest_of_gmail_intact_all_come_off(copy):
     """What a discharge looks like. It used to be held for good as a bad read."""
-    others = [occ(f"Lunch {i}", start=when(copy, 2 + i)) for i in range(6)]
+    others = [occ(f"Lunch {i}", start=when(copy, 2 + i), transparent=True) for i in range(6)]
     visits = [occ(f"PT {i}", start=when(copy, 3 + i)) for i in range(MAX_REMOVALS_AT_ONCE + 2)]
     read(copy, *others, *visits)
     assert len(copy.icloud.family()) == len(visits)
@@ -328,7 +453,7 @@ def his_copies(rig, n):
 
 
 def test_his_own_copies_come_off_when_visits_really_end(copy):
-    others = [occ(f"Lunch {i}", start=when(copy, 2 + i)) for i in range(6)]
+    others = [occ(f"Lunch {i}", start=when(copy, 2 + i), transparent=True) for i in range(6)]
     visits = [occ("PT", uid=f"v{i}", start=when(copy, 3 + i)) for i in range(5)]
     his_copies(copy, 5)
     read(copy, *others, *visits)
@@ -351,7 +476,7 @@ def test_his_own_copy_stays_through_an_empty_gmail_read_for_good(copy):
 
 
 def test_his_own_copies_stay_while_the_rest_of_gmail_has_halved(copy):
-    others = [occ(f"Lunch {i}", start=when(copy, 2 + i)) for i in range(6)]
+    others = [occ(f"Lunch {i}", start=when(copy, 2 + i), transparent=True) for i in range(6)]
     visit = occ("PT", uid="v", start=when(copy, 3))
     his_copies(copy, 1)
     read(copy, *others, visit)
@@ -362,7 +487,7 @@ def test_his_own_copies_stay_while_the_rest_of_gmail_has_halved(copy):
 
 
 def test_if_gmail_stays_shorter_his_cancelled_copy_comes_off_in_time(copy):
-    others = [occ(f"Lunch {i}", start=when(copy, 2 + i)) for i in range(6)]
+    others = [occ(f"Lunch {i}", start=when(copy, 2 + i), transparent=True) for i in range(6)]
     visit = occ("PT", uid="v", start=when(copy, 3))
     his_copies(copy, 1)
     read(copy, *others, visit)
@@ -372,7 +497,7 @@ def test_if_gmail_stays_shorter_his_cancelled_copy_comes_off_in_time(copy):
 
 
 def test_many_swapped_for_as_many_with_the_rest_of_gmail_halved_is_held(copy):
-    others = [occ(f"Lunch {i}", start=when(copy, 2 + i)) for i in range(6)]
+    others = [occ(f"Lunch {i}", start=when(copy, 2 + i), transparent=True) for i in range(6)]
     n = MAX_REMOVALS_AT_ONCE + 1
     old = [occ(f"PT {i}", start=when(copy, 3 + i)) for i in range(n)]
     new = [occ(f"Dentist {i}", start=when(copy, 20 + i)) for i in range(n)]
@@ -383,7 +508,7 @@ def test_many_swapped_for_as_many_with_the_rest_of_gmail_halved_is_held(copy):
 
 
 def test_each_bad_read_gets_its_own_full_hold(copy):
-    others = [occ(f"Lunch {i}", start=when(copy, 2 + i)) for i in range(6)]
+    others = [occ(f"Lunch {i}", start=when(copy, 2 + i), transparent=True) for i in range(6)]
     visit = occ("PT", uid="v", start=when(copy, 3))
     his_copies(copy, 1)
     read(copy, *others, visit)
@@ -421,7 +546,7 @@ def test_status_says_when_a_kind_has_stopped(copy):
 
 
 def test_many_gone_with_the_rest_of_gmail_halved_is_held(copy):
-    others = [occ(f"Lunch {i}", start=when(copy, 2 + i)) for i in range(6)]
+    others = [occ(f"Lunch {i}", start=when(copy, 2 + i), transparent=True) for i in range(6)]
     visits = [occ(f"PT {i}", start=when(copy, 3 + i)) for i in range(MAX_REMOVALS_AT_ONCE + 2)]
     read(copy, *others, *visits)
     read(copy, others[0])
@@ -434,7 +559,7 @@ def test_many_gone_with_the_rest_of_gmail_halved_is_held(copy):
 
 
 def test_a_hold_doesnt_stop_new_copies(copy):
-    others = [occ(f"Lunch {i}", start=when(copy, 2 + i)) for i in range(6)]
+    others = [occ(f"Lunch {i}", start=when(copy, 2 + i), transparent=True) for i in range(6)]
     visits = [occ(f"PT {i}", start=when(copy, 3 + i)) for i in range(MAX_REMOVALS_AT_ONCE + 1)]
     read(copy, *others, *visits)
     new = occ("Dentist", start=when(copy, 20))
@@ -632,7 +757,8 @@ def test_a_long_or_wordy_city_gives_no_words():
                  "Buy now at my shop"):
         wants = plan([day_occ("Stay at X", first, first), occ(f"Flight to {city} (ZZ 1)", start=out)],
                      "Sam", TZ)
-        assert [w.title for w in wants.values()] == ["Sam - away"]
+        assert [w.title for w in wants.values() if w.word == "trip"] == ["Sam - away"]
+        assert all(w.quiet for w in wants.values() if w.word != "trip")   # the flight: during the trip
 
 
 def test_appointments_during_a_trip_are_not_copied(copy):
@@ -682,7 +808,7 @@ def test_a_flight_title_outside_the_pattern_gives_no_words(flight):
     first = date(2026, 11, 10)
     out = datetime(2026, 11, 10, 9, tzinfo=NY)
     wants = plan([day_occ("Stay at X", first, first), occ(flight, start=out)], "Sam", TZ)
-    assert [w.title for w in wants.values()] == ["Sam - away"]
+    assert [w.title for w in wants.values() if w.word == "trip"] == ["Sam - away"]
 
 
 def test_a_trip_block_of_his_own_is_not_doubled(copy):
@@ -949,7 +1075,7 @@ def test_two_rows_never_come_to_hold_one_event(copy):
 def test_a_revived_copy_still_takes_two_reads_to_come_off(copy):
     start = when(copy, 5)
     seed(copy, "Sam - PT", start)
-    other = occ("Lunch", start=when(copy, 2))
+    other = occ("Lunch", start=when(copy, 2), transparent=True)
     read(copy, other, occ(uid="u1", start=start))
     with copy.ledger.tx() as db:
         db.execute("UPDATE family_copies SET state='hands_off', missing=2")
@@ -1189,7 +1315,7 @@ def test_an_escaped_or_whole_address_stays_inside_the_calendar(copy):
 def test_his_copy_comes_off_when_gmail_cancels(copy):
     start = when(copy, 5)
     seed(copy, "Sam - PT", start)
-    other = occ("Lunch", start=when(copy, 2))     # a real Gmail calendar is never empty
+    other = occ("Lunch", start=when(copy, 2), transparent=True)   # a real Gmail calendar is never empty
     read(copy, other, occ(uid="u1", start=start))
     read(copy, other)
     read(copy, other)
@@ -1773,3 +1899,36 @@ def test_a_put_to_a_changed_copy_is_refused():
     c = client(icloud)
     c.put_copy("hx-1", "Sam - PT", WINDOW[0], WINDOW[1], now)
     assert c.put_copy("hx-1", "Sam - PT", WINDOW[0], WINDOW[1], now, etag='"old"').kind == "changed"
+
+
+def test_labels_are_judged_off_the_main_loop_and_land_when_they_come_back(copy):
+    """With a worker, nothing new goes on until its label is back; a copy already there keeps
+    its title meanwhile. The answer is looked at with the same read, at the next tick."""
+    from concurrent.futures import Future
+
+    class Later:
+        def __init__(self):
+            self.jobs = []
+
+        def submit(self, fn, *args):
+            fut = Future()
+            self.jobs.append((fut, fn, args))
+            return fut
+
+        def finish(self):
+            for fut, fn, args in self.jobs:
+                fut.set_result(fn(*args))
+            self.jobs.clear()
+
+    copy.copy.executor = later = Later()
+    read(copy, occ("Lunch", start=when(copy)))
+    assert not copy.icloud.family() and len(later.jobs) == 1
+    later.finish()
+    copy.tick()
+    assert titles(copy) == ["Sam - event"]
+    copy.labels.answer = {"label": "Sam - lunch out", "sure": True}
+    read(copy, occ("Lunch with Pat", uid="Lunch", start=when(copy)))
+    assert titles(copy) == ["Sam - event"]             # still out: the copy stays as it is
+    later.finish()
+    copy.tick()
+    assert titles(copy) == ["Sam - lunch out"] and len(copy.icloud.family()) == 1

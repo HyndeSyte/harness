@@ -1,15 +1,21 @@
-"""Keeping Family true to his Gmail calendar, with no tap and no model.
+"""Keeping Family true to his Gmail calendar, with no tap.
 
 After each read of his calendars, plain code works out which Gmail events belong on
 Family, then adds, moves and removes its own copies to match. His first name in the
 add-on's settings turns this on; adds must also be on, and /stop stops it.
 
+Every timed event of his that takes his time goes on: his own or one he accepted, not
+declined, not shown as free, and not a block Harness wrote. All-day events go on only as
+a trip ("Name - City"), built here as before.
+
 What keeps that safe without a tap:
 
-  * Family gets fixed words and times, never text from Gmail. An appointment is
-    "Name - Doctor". A trip is "Name - City", with flight times and numbers only when
-    they match a strict pattern. So private text and an outsider's wording can't get
-    there, and a wrong guess only blocks an hour.
+  * Family gets a short label, never the event as it is. The engine reads the event
+    (title, place, people, times) and writes at most 40 characters starting with his
+    name, like "Name - appointment". Anything else it answers, or no answer, is
+    "Name busy". A private event is "Name busy" and never sent. The real title goes on
+    only when the event already has someone from Family on it. Each label is judged once
+    per version of the event; a changed event is judged again and its copy retitled.
   * It changes only its own copies, and copies he made by hand that it took over. Those
     must carry his name, since Family holds everyone's events. A copy someone has since
     edited is left alone for good.
@@ -32,17 +38,18 @@ import json
 import logging
 import os
 import re
+import time
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from . import caldav, calendar_feed, ical
+from . import caldav, calendar_feed, google_cal, ical
+from .engines import call_with_retries
 from .ledger import Ledger, iso
 
 log = logging.getLogger("harness.family_copy")
 
 AHEAD_DAYS = 60                # read this far, so a move is followed, not taken for a cancel
-MAX_HOURS = 8                  # longer than this isn't an appointment
 MAX_WRITES_PER_DAY = 12
 MAX_REMOVALS_AT_ONCE = 3
 MAX_FAILED_WRITES = 3          # in one read, before it stops trying until the next
@@ -93,20 +100,18 @@ _WHY = {"edited": "changed on Family", "changed": "changed on Family",
         "not listed": "Family's list leaves it out", "gone": "no longer on Family",
         "off": "its time doesn't match Gmail", "earlier": "stopped following earlier"}
 
-# The word on Family, by what the title says. Checked in order.
-_WORDS = (("PT", r"pt|physical therapy|physio"),
-          ("Dentist", r"dentist|dental|orthodontist"),
-          ("Doctor", r"doctor|dr|clinic|hospital|surgery|echo|consult\w*|orthoped\w*|cardiolog\w*"
-                     r"|dermatolog\w*|pediatric\w*|optometrist|eye exam"),
-          ("Vet", r"vet|veterinar\w*"),
-          ("Haircut", r"haircut|barber"),
-          ("Coffee", r"coffee"),
-          ("Computer Lab", r"computer lab"),
-          ("Appointment", r"appt|appointment"))
-_WORD_RES = tuple((word, re.compile(rf"\b(?:{pattern})\b", re.I)) for word, pattern in _WORDS)
-_SKIP = re.compile(r"\b(busy|call|session|meeting|flight|stay|reservation|drive|transit|uber|lyft"
-                   r"|deadline|checkpoint|task|reminder|onboarding|keynote|webinar|reception"
-                   r"|interview|standup|sync)\b", re.I)
+LABEL = "family_copy_label:"   # meta, per source: the label judged, and a hash of what was sent
+MAX_LABEL = 40
+PURPOSE = "family_copy"        # its own line in the spend table
+SYSTEM = """You label one event from a person's own calendar for their family's shared calendar, \
+so the household can plan around it. The user message is the event as JSON: their name, its title, \
+place, the other people on it, and its local day and times. Answer with one plain label of at \
+most 40 characters that starts with their name and says what kind of thing it is, with a city \
+when that helps them plan. For example: "Sam - appointment", "Sam - work call", \
+"Sam - dinner out", "Sam away, Denver". Never put in other people's names, addresses, phone \
+numbers, links, codes or anything private. If you can't tell what it is, set sure to false."""
+SCHEMA = {"type": "object", "additionalProperties": False, "required": ["label", "sure"],
+          "properties": {"label": {"type": "string"}, "sure": {"type": "boolean"}}}
 _STAY = re.compile(r"stay at\b(?! home\b)", re.I)
 # A city of up to three words of letters: no dot or colon, so it can't look like an address.
 _FLIGHT = re.compile(r"flight to ((?:[A-Za-z'-]+ ){0,2}[A-Za-z'-]+) \(([A-Z0-9]{2} ?[0-9]{1,4})\)",
@@ -133,17 +138,44 @@ def is_gmail(occ: ical.Occurrence) -> bool:
     return occ.calendar.casefold().endswith("@gmail.com")
 
 
-def word_for(occ: ical.Occurrence) -> str | None:
-    """The word for Family, or None when this isn't an appointment to copy."""
-    if not is_gmail(occ) or occ.all_day or occ.transparent:
-        return None
-    if not _his(occ):
-        return None                    # someone else's invite: outside text
-    if occ.end - occ.start > timedelta(hours=MAX_HOURS) or _SKIP.search(occ.summary):
-        return None
-    if "☕" in occ.summary:
-        return "Coffee"
-    return next((word for word, rx in _WORD_RES if rx.search(occ.summary)), None)
+def takes_his_time(occ: ical.Occurrence) -> bool:
+    """A timed event of his on Gmail that he's busy for: his own or one he accepted (a declined
+    one never gets here), not shown free, and not a block or note Harness wrote there."""
+    return (is_gmail(occ) and not occ.all_day and not occ.transparent and occ.end > occ.start
+            and (_his(occ) or occ.partstat == "ACCEPTED") and not occ.uid.startswith("hx-")
+            and not google_cal.made_here(occ.uid.removesuffix("@google.com"), occ.summary, occ.transparent)
+            and not _STAY.match(occ.summary))      # a stay is the trip's block
+
+
+def facts(occ: ical.Occurrence, name: str, tz: str) -> dict:
+    """What the engine is sent about an event: its whole context, never its private mark."""
+    local = ZoneInfo(tz)
+    start, end = occ.start.astimezone(local), occ.end.astimezone(local)
+    me = occ.calendar.casefold()
+    return {"name": name, "title": occ.summary, "place": occ.location,
+            "people": sorted({a for a in (*occ.attendees, occ.organizer) if a and a != me})[:10],
+            "day": f"{start:%A}", "start": f"{start:%H:%M}",
+            "end": f"{end:%H:%M}" + ("" if end.date() == start.date() else f" on {end:%A}")}
+
+
+def judged(output, name: str) -> str:
+    """The engine's label if it's sure and it's a plain short label starting with his name,
+    else "Name busy"."""
+    busy = f"{name} busy"
+    if not isinstance(output, dict) or output.get("sure") is not True:
+        return busy
+    label = output.get("label")
+    label = label.strip() if isinstance(label, str) else ""
+    rest = label[len(name):]
+    if (len(label) > MAX_LABEL or not label.isprintable() or not label.startswith(name)
+            or (rest and rest[0].isalnum()) or "://" in label or "@" in label or "<" in label):
+        return busy
+    return label
+
+
+def word_of(label: str, name: str) -> str:
+    """The kind of a copy, for the record and the digest: its label after his name."""
+    return label[len(name):].strip(" -,:") or "busy" if label.startswith(name) else label
 
 
 @dataclass(frozen=True)
@@ -193,8 +225,10 @@ def _his(occ: ical.Occurrence) -> bool:
     return not occ.organizer or occ.organizer == occ.calendar.casefold()
 
 
-def plan(occurrences: list[ical.Occurrence], name: str, tz: str) -> dict[str, Want]:
-    """What Family should hold, from Gmail alone. Every title is built here."""
+def plan(occurrences: list[ical.Occurrence], name: str, tz: str,
+         label=lambda occ: None) -> dict[str, Want]:
+    """What Family should hold, from Gmail alone. A trip's title is built here; an event's is
+    `label(occ)`, or None while it waits to be judged (a Want with no title)."""
     local = ZoneInfo(tz)
     gmail = [o for o in occurrences if is_gmail(o) and _his(o)]
     flights = sorted((o for o in gmail if _is_flight(o)), key=lambda f: f.start)
@@ -216,14 +250,14 @@ def plan(occurrences: list[ical.Occurrence], name: str, tz: str) -> dict[str, Wa
         title = f"{name} - {place}" + (f" ({legs})" if legs else "")
         away.append((first, last))
         out[_key(stay)] = Want(_key(stay), TRIP, title, first, last + timedelta(days=1))
-    for o in gmail:
-        word = word_for(o)
-        if word is None:
+    for o in occurrences:
+        if not takes_his_time(o):
             continue
         day = _first_day(o.start, local)
         # The trip's block already says he's away.
         quiet = any(first <= day <= last for first, last in away)
-        out[_key(o)] = Want(_key(o), word, f"{name} - {word}", o.start, o.end, quiet)
+        title = label(o) or ""
+        out[_key(o)] = Want(_key(o), word_of(title, name) if title else "", title, o.start, o.end, quiet)
     return out
 
 
@@ -258,14 +292,23 @@ def match_on_family(want: Want, source_title: str, family: list[caldav.Item],
 
 
 class FamilyCopy:
-    def __init__(self, ledger: Ledger, family_add, calendar, *, name_fn=lambda: "", tz: str):
+    def __init__(self, ledger: Ledger, family_add, calendar, *, name_fn=lambda: "", tz: str,
+                 engine_fn=lambda: None, executor=None, budget_ok=lambda provider: True,
+                 sleep=time.sleep, monotonic=time.monotonic):
         self.ledger = ledger
         self.fa = family_add
         self.client = family_add.client
         self.calendar = calendar
         self.name_fn = name_fn             # the setting's first name; none means this is off
         self.tz = tz
+        self.engine_fn = engine_fn         # writes the labels; None: every label is "Name busy"
+        self.executor = executor           # the engine is asked here, off the main loop
+        self.budget_ok = budget_ok
+        self.sleep, self.monotonic = sleep, monotonic
         self._seen: int | None = None      # the calendar read last looked at
+        self._future = None                # labels being judged
+        self._asking: set[tuple[str, str]] = set()
+        self._busy: dict[str, str] = {}    # this read: asked, no answer, so "Name busy" for now
 
     def name(self) -> str:
         return (self.name_fn() or "").strip()
@@ -282,7 +325,11 @@ class FamilyCopy:
                                    ).fetchone()[0]
         line = f"Copies from Gmail: on, {n} on Family now"
         stopped = sorted(self._stopped_words())
-        return line + (f". Stopped for {', '.join(stopped)}, after two were removed" if stopped else "")
+        line += f". Stopped for {', '.join(stopped)}, after two were removed" if stopped else ""
+        if self._busy:
+            line += (f". {len(self._busy)} labels couldn't be judged, so they show as busy until "
+                     "the next read")
+        return line
 
     def digest_line(self) -> str:
         """Counts, and which were left alone. Silent when nothing changed and nothing is wrong."""
@@ -304,10 +351,14 @@ class FamilyCopy:
     def run(self, *, paused: bool) -> None:
         """Only after a new read. A bug here is a record, never a stopped loop."""
         gen = self.calendar.generation
-        if gen == self._seen:
-            return
-        self._seen = gen
         try:
+            # Labels that came back: the same read is looked at again, now with them.
+            judged_now = self._collect()
+            if gen == self._seen and not judged_now:
+                return
+            if gen != self._seen:
+                self._busy = {}            # no answer last read: asked again on this one
+            self._seen = gen
             if paused:
                 return
             if self.fa.enabled() and self.name():
@@ -352,7 +403,13 @@ class FamilyCopy:
         self._revive(family, now, until)
         self._tell_once(family)
         occ = feed.ahead.occurrences
-        planned = plan(occ, name, self.tz)
+        home = {a for i in family.items for a in (*i.occ.attendees, i.occ.organizer) if a}
+        home.discard(feed.window.calendar.casefold())
+        todo: list = []
+        planned = plan(occ, name, self.tz, lambda o: self._label(o, name, home, todo))
+        if todo and self._ask(todo) and self._collect():
+            planned = plan(occ, name, self.tz, lambda o: self._label(o, name, home, []))
+        planned = self._waiting(planned, name)
         wants = {k: w for k, w in planned.items() if self._ends(w) > now}
         sources = {_key(o): o.summary for o in occ}
         self.writes = self._writes_today()
@@ -362,6 +419,98 @@ class FamilyCopy:
         problems = [self._follow(wants, family, now, feed.ahead.unreadable == 0, until, odd)]
         problems.append(self._add_new(wants, sources, family.items, name))
         self._problem(next((p for p in problems if p), ""))
+
+    # -- the labels ------------------------------------------------------------------------
+    def _label(self, occ: ical.Occurrence, name: str, home: set, todo: list) -> str | None:
+        """The label for Family, or None while the engine is asked (added to `todo`)."""
+        busy = f"{name} busy"
+        if occ.private:
+            return busy                    # never sent anywhere
+        if home & {*occ.attendees, occ.organizer}:
+            return f"{name} - {occ.summary}"[:MAX_LABEL].rstrip()    # Family is on it already
+        key, sent = _key(occ), facts(occ, name, self.tz)
+        h = hashlib.sha256(json.dumps(sent, sort_keys=True).encode()).hexdigest()[:16]
+        try:
+            had = json.loads(self.ledger.get_meta(LABEL + key) or "{}")
+        except ValueError:
+            had = {}
+        if isinstance(had, dict) and had.get("h") == h and isinstance(had.get("label"), str):
+            return judged({"label": had["label"], "sure": True}, name)
+        if self._busy.get(key) == h:
+            return busy
+        engine = self.engine_fn()
+        if engine is None or not self.budget_ok(_provider(engine)):
+            return busy
+        if (key, h) not in self._asking:
+            todo.append((key, h, sent))
+        return None
+
+    def _ask(self, todo: list) -> bool:
+        """Off the main loop, unless there's no worker. False when a batch is still out."""
+        if self._future is not None:
+            return False
+        engine = self.engine_fn()
+        self._asking = {(k, h) for k, h, _ in todo}
+        if self.executor is None:
+            from concurrent.futures import Future
+            self._future = Future()
+            self._future.set_result(self._judge(engine, todo))
+        else:
+            self._future = self.executor.submit(self._judge, engine, todo)
+        return True
+
+    def _judge(self, engine, todo: list) -> list:
+        """In a worker: engine calls only, no ledger. After a key or billing refusal the rest
+        get no answer too."""
+        out, fatal = [], False
+        for key, h, sent in todo:
+            got = None
+            if not fatal:
+                try:
+                    got = call_with_retries(engine, system=SYSTEM, user=json.dumps(sent), schema=SCHEMA,
+                                            budget_s=60, sleep=self.sleep, monotonic=self.monotonic)
+                except Exception as e:
+                    log.warning("family copy: a label call failed: %s", type(e).__name__)
+                fatal = got is not None and got.result is None and got.error is not None \
+                    and got.error.kind == "fatal"
+            out.append((key, h, got.result if got is not None else None, _provider(engine)))
+        return out
+
+    def _collect(self) -> bool:
+        """Labels back from the engine go in the record: an answer of any kind is kept, so the
+        same event isn't sent again; no answer is "busy" for this read and asked again."""
+        if self._future is None or not self._future.done():
+            return False
+        fut, self._future, self._asking = self._future, None, set()
+        try:
+            results = fut.result()
+        except Exception as e:
+            log.warning("family copy: labelling stopped: %s", type(e).__name__)
+            return False
+        name = self.name()
+        for key, h, res, provider in results:
+            if res is None:
+                self._busy[key] = h
+                continue
+            self.ledger.add_spend(provider=provider, model=res.model, purpose=PURPOSE,
+                                  input_tokens=res.input_tokens, output_tokens=res.output_tokens,
+                                  usd=res.usd)
+            label = judged(res.output if res.status == "ok" else None, name)
+            with self.ledger.tx() as db:
+                self.ledger.set_meta(LABEL + key, json.dumps({"h": h, "label": label}), db)
+        return True
+
+    def _waiting(self, planned: dict, name: str) -> dict:
+        """An event whose label is still out keeps the title its copy has, and isn't added yet."""
+        out = {}
+        for key, want in planned.items():
+            if not want.title:
+                row = self.ledger.db.execute("SELECT word, title FROM family_copies WHERE key=?",
+                                             (key,)).fetchone()
+                title = row["title"] if row else f"{name} busy"
+                want = replace(want, title=title, word=row["word"] if row else "busy", quiet=True)
+            out[key] = want
+        return out
 
     def _thin(self, total: int, rest: int) -> bool:
         """Gmail holds more than what copies, so the rest of it doesn't suddenly halve, and it's
@@ -619,7 +768,7 @@ class FamilyCopy:
         return ""
 
     def _moved(self, row, uid: str, want: Want) -> None:
-        self._update(row, uid=uid, hand=0, href="", seen="", title=want.title,
+        self._update(row, uid=uid, hand=0, href="", seen="", word=want.word, title=want.title,
                      start=_text(want.start), end=_text(want.end), missing=0)
         self._log("family_copy_moved", row["key"])
         self.writes += 1
@@ -785,6 +934,10 @@ class FamilyCopy:
     def _log(self, kind: str, key: str) -> None:
         with self.ledger.tx() as db:
             self.ledger.event(kind, {"key": key}, db=db)
+
+
+def _provider(engine) -> str:
+    return getattr(getattr(engine, "spec", None), "provider", "anthropic")
 
 
 def _takeable(occ: ical.Occurrence) -> bool:

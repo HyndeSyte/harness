@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.25.0
+
+- **All your own events go on Family, not just appointments.** Every timed event on your Gmail calendar that takes your time (yours, or one you accepted) now gets a copy on Family. Declined, unanswered and free events stay off, and so do the blocks Harness writes on Gmail. All-day events still go on only as trips.
+- **Each copy gets a short label Claude judges from the whole event**, like "Name - appointment", "Name - work call" or "Name - dinner out", at most 40 characters and always starting with your name. Your real title goes on only when someone from the Family calendar is already on the event.
+- **"Name busy" whenever in doubt.** A private event is "Name busy" and is never sent to Claude. If Claude isn't sure, can't be reached or answers anything odd, the copy says "Name busy".
+- **No cards and nothing to review.** Each event is judged once. When it changes, it's judged again and its copy is retitled. Copies already on Family are kept and retitled, never doubled.
+- The limits stay as they were: at most 12 changes to Family a day, and many removals at once still wait.
+
 ## 0.24.7
 
 - **One card per ask.** When one message asks for the same change on several dates (a whole repeating series, "every Friday", a list of dates), you get one card that lists every date compactly, like "Fri Dec 4, 11, 18; Jan 8, 15". Approve applies to each date, and any that fail are listed; Decline does none.

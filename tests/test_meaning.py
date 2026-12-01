@@ -183,10 +183,13 @@ def test_unconfirmed_and_not_soon_gets_nothing():
                   now=T0 - timedelta(days=5)) == []
 
 
-def test_every_title_carries_a_word_family_copy_skips():
-    from harness.family_copy import _SKIP
+def test_no_block_title_copies_back_to_family():
+    """0.25.0: family_copy knows Harness's own blocks on Gmail by their ids, whatever the title."""
+    from harness import google_cal
+    from harness.family_copy import plan
+    from test_family_copy import occ
     for t in list(meaning.TITLE.values()) + list(meaning.MAYBE.values()):
-        assert _SKIP.search(t), t
+        assert plan([occ(t, uid=google_cal.event_id(t) + "@google.com")], "Sam", TZ) == {}, t
 
 
 # -- 3. examples and retrieval -----------------------------------------------------------------------------

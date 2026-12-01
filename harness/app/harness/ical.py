@@ -62,6 +62,8 @@ class Occurrence:
     # His own answer to it, upper-cased (ACCEPTED, TENTATIVE, ...), when the calendar names him
     # and he's on its guest list; "" otherwise. A declined one never gets this far.
     partstat: str = ""
+    # Marked private or confidential (CLASS): only "busy" goes anywhere from it (family_copy.py).
+    private: bool = False
 
 
 @dataclass
@@ -566,7 +568,9 @@ def window(text: str, *, start: datetime, end: datetime, tz: str,
         out.occurrences.append(Occurrence(s, e, not isinstance(s, datetime), summary, name,
                                           bool(transp and transp.value.upper() == "TRANSPARENT"),
                                           ev.uid, instance, attendees, where, organizer,
-                                          _partstat(ev, me)))
+                                          _partstat(ev, me),
+                                          bool(ev.first("CLASS") and ev.first("CLASS").value.strip().upper()
+                                               in ("PRIVATE", "CONFIDENTIAL"))))
 
     for ev in loose:
         try:

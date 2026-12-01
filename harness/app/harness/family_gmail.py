@@ -89,13 +89,18 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from . import caldav, calendar_feed, drive, drive_cards, family_rules, google_cal, ical, render
-from .family_copy import (_SKIP, _STAY, AHEAD_DAYS, GIVE_UP_READS, HOLD_READS, MAX_REMOVALS_AT_ONCE,
+from .family_copy import (_STAY, AHEAD_DAYS, GIVE_UP_READS, HOLD_READS, MAX_REMOVALS_AT_ONCE,
                           READS_BEFORE_REMOVING, _same, confirm_soon)
 from .ledger import Ledger, iso
 
 log = logging.getLogger("harness.family_gmail")
 
 MAX_WRITES_PER_DAY = 100       # two runs a school day for 60 days fit, and no one's alerted
+# A rule's Gmail title must say it's a block, as it always had to. (Until 0.25.0 these were the
+# words family_copy.py skipped; it now knows Harness's blocks by their ids.)
+_SKIP = re.compile(r"\b(busy|call|session|meeting|flight|stay|reservation|drive|transit|uber|lyft"
+                   r"|deadline|checkpoint|task|reminder|onboarding|keynote|webinar|reception"
+                   r"|interview|standup|sync)\b", re.I)
 MAX_RULES = 5
 DRIVE_ROUND = 15               # drive blocks are rounded up to whole quarter hours (Dane, Nov 9)
 DROP_TITLE = "Busy (school drop-off)"
