@@ -317,10 +317,10 @@ def test_three_failed_tries_stay_busy_and_ask_no_more(copy):
     assert len(copy.labels.calls) == 3 and titles(copy) == ["Sam busy"]
 
 
-def test_the_call_runs_under_the_http_clients_own_deadline_in_the_worker_thread(copy):
-    """Round 2 item 5: no helper thread is left behind a call; the call runs in the worker itself,
-    inside net.deadline(10 s), which the HTTP client applies to connect and every read
-    (test_family_copy_worker.py runs it over a real socket)."""
+def test_the_call_runs_in_its_own_thread_under_the_http_clients_deadline(copy):
+    """Gated round, item 2: each call runs in a thread of its own, waited on for 10 seconds in all
+    from outside; inside, the HTTP client's own deadline is a little sooner (net.deadline), so its
+    socket is shut first. Nothing is left running after an answer."""
     import threading
     from harness import net
     seen = []
@@ -333,9 +333,10 @@ def test_the_call_runs_under_the_http_clients_own_deadline_in_the_worker_thread(
     copy.labels.complete = look
     read(copy, occ("Coffee", start=when(copy)))
     [(left, thread)] = seen
-    assert left is not None and 9 < left <= 10
-    assert thread == threading.current_thread().name           # no thread of its own
+    assert left is not None and 8 < left <= 9
+    assert thread == "family_copy_call"
     assert not [t for t in threading.enumerate() if t.name == "family_copy_call"]
+    assert titles(copy) == ["Sam - social"]
 
 
 def test_the_three_tries_are_per_label_key_and_a_new_key_starts_again(copy):
@@ -512,18 +513,28 @@ def test_a_real_title_with_no_label_to_hand_goes_to_busy_first(copy):
     assert titles(copy) == ["Sam busy"]
 
 
-def test_an_event_without_class_in_a_feed_that_has_them_gets_no_real_title(copy):
-    """Round 2 item 2: the household on it isn't enough; it must be marked PUBLIC."""
+def test_an_event_without_class_in_a_feed_that_has_them_is_never_sent(copy):
+    """Gated round, item 1: the gate is per event. Others in the feed being PUBLIC doesn't let one
+    with no CLASS line of its own through: not sent, no real title, "Name busy"."""
     copy.copy.household_fn = lambda: frozenset({"kid@home.example"})
     read(copy, occ("Pick up Kai", start=when(copy), attendees=("kid@home.example",), klass=""),
-         occ("Kai's recital", uid="r", start=when(copy, hour=15), attendees=("kid@home.example",)))
-    assert sorted(titles(copy)) == ["Sam - Kai's recital", "Sam - work"]
+         occ("Oncology consult", uid="o", start=when(copy, hour=12), klass=""),
+         occ("Kai's recital", uid="r", start=when(copy, hour=15), attendees=("kid@home.example",)),
+         occ("Lunch", uid="l", start=when(copy, 2)))
+    assert sorted(titles(copy)) == ["Sam - Kai's recital", "Sam - work", "Sam busy", "Sam busy"]
+    assert [c["title"] for c in copy.labels.calls] == ["Lunch"]
+    for _ in range(3):                         # and not on any later read either
+        copy.advance(minutes=30)
+        read(copy, occ("Pick up Kai", start=when(copy), attendees=("kid@home.example",), klass=""),
+             occ("Oncology consult", uid="o", start=when(copy, hour=12), klass=""),
+             occ("Lunch", uid="l", start=when(copy, 2)))
+    assert [c["title"] for c in copy.labels.calls] == ["Lunch"]
 
 
 def test_a_feed_without_class_lines_makes_no_calls_and_writes_only_busy(copy):
-    """Round 2 item 2: a private event can't be told apart, so nothing is sent, every copy is
-    "Name busy" (a real title too), and the status line says so once."""
-    from harness.family_copy import CLASS_SEEN, NO_CLASS
+    """No event marked public: nothing is sent, every copy is "Name busy" (a real title too), and
+    the status line counts them. No feed-wide flag is kept: once an event is marked PUBLIC, it alone
+    is judged."""
     copy.feeds.window.classes = False
     copy.copy.household_fn = lambda: frozenset({"kid@home.example"})
     read(copy, occ("Lunch", uid="l", start=when(copy), klass=""),
@@ -532,14 +543,52 @@ def test_a_feed_without_class_lines_makes_no_calls_and_writes_only_busy(copy):
     assert copy.labels.calls == [] and titles(copy) == ["Sam busy"] * 3
     assert copy.ledger.db.execute("SELECT COUNT(*) FROM spend WHERE purpose='family_copy'").fetchone()[0] == 0
     line = copy.copy.status_line()
-    assert line.count(NO_CLASS) == 1 and "couldn't be judged" not in line
-    read(copy, occ("Lunch", uid="l", start=when(copy), klass=""))
-    assert copy.labels.calls == [] and copy.copy.status_line().count(NO_CLASS) == 1
-    # Once the feed carries a CLASS line, labels are judged and the line goes.
-    copy.feeds.window.classes = True
+    assert "3 events aren't marked public, so their copies show busy" in line
+    assert "couldn't be judged" not in line
+    assert copy.ledger.get_meta("family_copy_class_seen") is None
+    read(copy, occ("Lunch", uid="l", start=when(copy)), occ("Therapy", uid="t", start=when(copy, 2), klass=""))
+    assert [c["title"] for c in copy.labels.calls] == ["Lunch"]
+    assert sorted(titles(copy)) == ["Sam - work", "Sam busy", "Sam busy"]   # Kai's goes after two reads
+    assert "1 event isn't marked public, so its copy shows busy" in copy.copy.status_line()
     read(copy, occ("Lunch", uid="l", start=when(copy)))
-    assert titles(copy) == ["Sam - work"] and NO_CLASS not in copy.copy.status_line()
-    assert copy.ledger.get_meta(CLASS_SEEN) == "yes"
+    assert "marked public" not in copy.copy.status_line()
+
+
+@pytest.mark.parametrize("now", ["PRIVATE", "CONFIDENTIAL", ""])
+def test_public_to_anything_else_drops_the_label_and_goes_busy(copy, now):
+    """Gated round, item 1: re-checked on every read. Its cached label is dropped, so if it is
+    marked public again it is judged afresh."""
+    from harness.family_copy import LABELS
+    read(copy, occ("Coffee", start=when(copy)))
+    assert titles(copy) == ["Sam - social"] and len(json.loads(copy.ledger.get_meta(LABELS))) == 1
+    read(copy, occ("Coffee", start=when(copy), klass=now))
+    assert titles(copy) == ["Sam busy"]
+    assert json.loads(copy.ledger.get_meta(LABELS)) == {}
+    assert len(copy.labels.calls) == 1
+    read(copy, occ("Coffee", start=when(copy)))
+    assert titles(copy) == ["Sam - social"] and len(copy.labels.calls) == 2
+
+
+def test_googles_api_default_or_private_visibility_is_never_sent(copy):
+    from harness import google_cal
+    base = {"summary": "Oncology consult", "location": "Clinic, 1 Main St",
+            "start": {"dateTime": when(copy).isoformat()}, "end": {"dateTime": when(copy, hour=10).isoformat()}}
+    events = [google_cal._occurrence({**base, "iCalUID": f"v{i}", **extra}, GMAIL, GMAIL)
+              for i, extra in enumerate(({}, {"visibility": "default"}, {"visibility": "private"}))]
+    read(copy, *events)
+    assert titles(copy) == ["Sam busy"] * 3 and copy.labels.calls == []
+
+
+def test_a_mixed_attendee_list_gets_a_label_not_the_real_title(copy):
+    """Gated round, item 3: the real title only when everyone else on it is household."""
+    copy.copy.household_fn = lambda: frozenset({"kid@home.example"})
+    read(copy, occ("Kai and Robin playdate", start=when(copy),
+                   attendees=(GMAIL, "kid@home.example", "robin@else.example")),
+         occ("Kai's recital", uid="r", start=when(copy, hour=15), attendees=(GMAIL, "Kid@Home.example")),
+         occ("Kai's checkup", uid="c", start=when(copy, 2), attendees=("kid@home.example",),
+             organizer="desk@clinic.example", partstat="ACCEPTED"))
+    assert sorted(titles(copy)) == ["Sam - Kai's recital", "Sam - work", "Sam - work"]
+    assert sorted(c["title"] for c in copy.labels.calls) == ["Kai and Robin playdate", "Kai's checkup"]
 
 
 def test_the_real_parser_says_whether_the_feed_carries_class():

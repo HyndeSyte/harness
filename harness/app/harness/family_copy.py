@@ -14,15 +14,17 @@ What keeps that safe without a tap:
     "Name - travel", "Name - errand", "Name - social", "Name - family" or "Name busy". The
     engine only picks the kind; the words are written here, so no answer can carry a detail.
     It is sent the title and place only, fenced as data that is never an instruction.
-    Health, legal, money, interviews and anything unsure are "Name busy". A private event is
-    "Name busy" and never sent. If his feed has never carried a CLASS line, a private event
-    can't be told apart, so nothing is sent at all and every copy is "Name busy". The real
-    title goes on only when someone in the family_household option is on the event and the
-    event's CLASS is PUBLIC; nothing is inferred from Family's history.
+    Health, legal, money, interviews and anything unsure are "Name busy". Only an event that
+    itself carries CLASS:PUBLIC in this read is sent; one with no CLASS line, or marked private
+    or confidential (or default or private visibility from Google's API), is "Name busy" and
+    never sent, and a label it had is dropped. The real title goes on only when the event is
+    PUBLIC and everyone else on it is in the family_household option; nothing is inferred from
+    Family's history.
   * A label never holds a block back: a new event goes on at once as "Name busy" and is
     retitled when its label comes. A failure never churns: with no label, a copy there keeps
-    its title. The HTTP client itself gives each call 10 seconds, connect and read; one call
-    at a time; three tries per label key, backed off, then no more.
+    its title. Each call has 10 seconds in all, enforced from outside the HTTP read: a call
+    still going then is no answer and is abandoned, so it can't hold the worker. Three tries
+    per label key, backed off, then no more.
   * Labels are kept in meta per series, title and place (what is sent), so a restart or a
     moved occurrence asks nothing again.
   * Under the 12 a day: first titles that say more than a label may, then moves and missing
@@ -50,6 +52,7 @@ import json
 import logging
 import os
 import re
+import threading
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -119,7 +122,9 @@ PURPOSE = "family_copy"        # its own line in the spend table
 # written, so no answer can carry a name, place or detail onto Family. "busy" is "<Name> busy".
 CATEGORIES = ("work", "appointment", "travel", "errand", "social", "family")
 BUSY = "busy"
-CALL_TIMEOUT_S = 10            # one label call, connect and read, set on the HTTP client itself
+CALL_TIMEOUT_S = 10            # one label call in all, waited on from outside (_call)
+CLIENT_SHARE = 0.9             # the HTTP client's own deadline, inside it, so it closes its socket first
+MAX_STUCK = 2                  # calls abandoned and still running: past this the rest of a batch waits
 MAX_TRIES = 3                  # a label key judged nothing after this many stays as it is
 TRY_AGAIN = (timedelta(minutes=10), timedelta(hours=1))   # back-off between tries
 MAX_ASK = 25                   # labels asked in one batch, soonest first; the rest on the next read
@@ -145,12 +150,9 @@ SCHEMA = {"type": "object", "additionalProperties": False, "required": ["categor
           "properties": {"category": {"type": "string", "enum": [*CATEGORIES, BUSY]}}}
 # The fixed words copies had before 0.25.0 ("Sam - PT"): only cosmetic to retitle, never busy first.
 LEGACY = ("PT", "Dentist", "Doctor", "Vet", "Haircut", "Coffee", "Computer Lab", "Appointment")
-CLASS_SEEN = "family_copy_class_seen"   # meta: "yes" once his feed has carried a CLASS line
 DEFERRED = "family_copy_deferred"       # meta: privacy fixes and near blocks the day's limit holds
 SOON = timedelta(hours=48)              # a move or missing copy starting this soon goes first
 EXPOSED, NEAR, LATER, COSMETIC = range(4)   # the write order under the day's limit
-NO_CLASS = ("Your Gmail feed doesn't mark private events (no CLASS lines), so every copy shows "
-            "busy and nothing is sent to Claude")
 _STAY = re.compile(r"stay at\b(?! home\b)", re.I)
 # A city of up to three words of letters: no dot or colon, so it can't look like an address.
 _FLIGHT = re.compile(r"flight to ((?:[A-Za-z'-]+ ){0,2}[A-Za-z'-]+) \(([A-Z0-9]{2} ?[0-9]{1,4})\)",
@@ -400,7 +402,9 @@ class FamilyCopy:
         self._asking: set[str] = set()
         self._busy: set[str] = set()       # the last batch: no answer, so as it is for now
         self._used: set[str] = set()       # labels this read looked at
-        self._classes = True               # his feed has carried a CLASS line (_class_seen)
+        self._unmarked: set[str] = set()   # this read's events not marked public: busy, never sent
+        self._dropped: set[str] = set()    # labels of events no longer public, to forget
+        self._stuck: list = []             # call threads abandoned at the deadline, maybe still running
 
     def name(self) -> str:
         return (self.name_fn() or "").strip()
@@ -418,9 +422,12 @@ class FamilyCopy:
         line = f"Copies from Gmail: on, {n} on Family now"
         stopped = sorted(self._stopped_words())
         line += f". Stopped for {', '.join(stopped)}, after two were removed" if stopped else ""
-        if self.ledger.get_meta(CLASS_SEEN) == "no":
-            line += ". " + NO_CLASS
-        elif self._busy:
+        if self._unmarked:
+            n = len(self._unmarked)
+            line += (f". {n} {'event isn' if n == 1 else 'events aren'}'t marked public, so "
+                     f"{'its copy shows' if n == 1 else 'their copies show'} busy and nothing about "
+                     f"{'it' if n == 1 else 'them'} is sent to Claude")
+        if self._busy:
             line += (f". {len(self._busy)} labels couldn't be judged yet, so those copies show busy "
                      "or keep the label they had")
         deferred = self.ledger.get_meta(DEFERRED)
@@ -498,7 +505,7 @@ class FamilyCopy:
         self._revive(family, now, until)
         self._tell_once(family)
         occ = feed.ahead.occurrences
-        self._classes = self._class_seen(feed)
+        self._unmarked = set()
         home = self._household(feed.window.calendar)
         labels = self._labels()
         todo: list = []
@@ -536,18 +543,6 @@ class FamilyCopy:
         self._tell_held()
         return problem or (CAPPED if self._held else "")
 
-    def _class_seen(self, feed) -> bool:
-        """Whether his feed has ever carried a CLASS line. Never: a private event can't be told
-        from any other, so nothing is sent and every copy is "Name busy". Kept, once seen."""
-        if self.ledger.get_meta(CLASS_SEEN) == "yes":
-            return True
-        seen = any(getattr(w, "classes", False) for w in (feed.window, getattr(feed, "feed_ahead", None))
-                   if w is not None)
-        if self.ledger.get_meta(CLASS_SEEN) != ("yes" if seen else "no"):
-            with self.ledger.tx() as db:
-                self.ledger.set_meta(CLASS_SEEN, "yes" if seen else "no", db)
-        return seen
-
     def _household(self, his: str) -> frozenset[str]:
         """Who counts as his household on an event: only the addresses set in family_household,
         never inferred from Family. Never his own address, never Harness's accounts."""
@@ -567,13 +562,16 @@ class FamilyCopy:
         """Marks the ones this read used, and drops any not used for a long while."""
         day, old = now.date().isoformat(), (now - LABELS_KEEP).date().isoformat()
         used = self._used
+        gone = self._dropped - used        # an instance still public keeps the series' label
         out = {}
         for k, v in labels.items():
+            if k in gone:
+                continue
             if k in used:
                 v = {**v, "used": day}
             if str(v.get("used", day)) >= old:
                 out[k] = v
-        self._used = set()
+        self._used, self._dropped = set(), set()
         if out != labels:
             with self.ledger.tx() as db:
                 self.ledger.set_meta(LABELS, json.dumps(out, sort_keys=True), db)
@@ -583,11 +581,17 @@ class FamilyCopy:
         """The title for Family, or None when there's no label for it now: then a copy there keeps
         its title and a new one goes on as "Name busy" (_waiting). Asking is added to `todo`."""
         busy = f"{name} busy"
-        if not self._classes or occ.private:
-            return busy                    # never sent anywhere
-        if occ.klass == "PUBLIC" and home & {*occ.attendees, occ.organizer}:
-            return real_title(occ, name)   # someone he lives with is on it already
         lk = _label_key(occ)
+        if occ.klass != "PUBLIC":
+            # Only this event's own mark, in this read, counts: no CLASS, private, confidential, or
+            # Google's default or private visibility is never sent, and a label it had is forgotten.
+            self._unmarked.add(_key(occ))
+            self._dropped.add(lk)
+            return busy
+        his = occ.calendar.casefold()
+        others = {a.casefold() for a in (*occ.attendees, occ.organizer) if a} - {his}
+        if others and others <= home:
+            return real_title(occ, name)   # only people he lives with are on it
         had = labels.get(lk)
         if had is not None:
             self._used.add(lk)
@@ -625,11 +629,29 @@ class FamilyCopy:
         return True
 
     def _call(self, engine, user: str):
-        """One engine call, in this thread, so only one is ever in flight. The HTTP client itself
-        ends it: connect and every read get what's left of call_timeout_s, and a watchdog shuts the
-        socket at that deadline (net.deadline), so nothing is left running behind it."""
-        with net.deadline(self.call_timeout_s):
-            return engine.complete(system=SYSTEM, user=user, schema=SCHEMA)
+        """One engine call with a whole-call deadline of call_timeout_s, enforced from outside the
+        HTTP read: the call runs in its own thread, which is waited on that long and no longer. One
+        still going then is no answer (TimeoutError) and is abandoned, so a slow-dripping answer
+        can't hold the worker. Inside, the HTTP client has its own deadline a little sooner, and its
+        watchdog shuts the socket (net.deadline), so an abandoned call normally ends with it."""
+        box: dict = {}
+
+        def run():
+            try:
+                with net.deadline(self.call_timeout_s * CLIENT_SHARE):
+                    box["res"] = engine.complete(system=SYSTEM, user=user, schema=SCHEMA)
+            except Exception as e:         # noqa: BLE001 - handed back to the waiting thread
+                box["err"] = e
+
+        t = threading.Thread(target=run, name="family_copy_call", daemon=True)
+        t.start()
+        t.join(self.call_timeout_s)
+        if t.is_alive():
+            self._stuck.append(t)
+            raise TimeoutError("label call deadline")
+        if "err" in box:
+            raise box["err"]
+        return box.get("res")
 
     def _judge(self, engine, batch: list) -> list:
         """In a worker: engine calls only, no ledger, and never an exception out. One try each;
@@ -637,6 +659,9 @@ class FamilyCopy:
         out, stop = [], False
         for lk, sent in batch:
             res = None
+            self._stuck = [t for t in self._stuck if t.is_alive()]
+            if len(self._stuck) >= MAX_STUCK:
+                stop = True                # calls still stuck past their deadline: the rest wait
             if not stop:
                 try:
                     res = self._call(engine, message(sent))

@@ -1443,19 +1443,21 @@ and `/status` says if the Gmail calendar isn't being read.
   or times), as data it is told never to take as instructions, and picks one kind. Harness writes the label
   itself: "Name - work", "Name - appointment", "Name - travel", "Name - errand", "Name - social",
   "Name - family", or "Name busy". Health, legal, money, job interviews, and anything Claude isn't
-  sure of are "Name busy". An event marked private or confidential goes on as "Name busy" and is
-  never sent to Claude.
-- **No private mark, no Claude.** If your Gmail feed has never carried a CLASS line (the mark that
-  says an event is private or public), a private event can't be told from any other, so nothing is
-  sent to Claude and every copy is "Name busy". `/status` says so.
-- **Your real title** goes on only when someone in `family_household` is on the event and the event
-  is marked public (CLASS:PUBLIC). Nothing is guessed from who is on Family's events: with the
+  sure of are "Name busy".
+- **Only an event marked public goes to Claude.** Each event is checked on its own, on every read:
+  it is sent only when it carries CLASS:PUBLIC itself (Google's "public" visibility). No mark, private,
+  confidential, or Google's "default" visibility: "Name busy", and nothing about it is sent. An
+  event that stops being marked public loses its label and goes back to "Name busy". `/status` says
+  how many copies show busy for this reason.
+- **Your real title** goes on only when the event is marked public (CLASS:PUBLIC) and everyone else
+  on it is in `family_household`; with anyone else on it, it gets a label. Nothing is guessed from who is on Family's events: with the
   setting empty, no copy shows a real title, and one already showing one goes back to its label.
   Your own address and Harness's accounts never count.
 - **Nothing waits for a label.** A new event goes on at once as "Name busy" and gets its label when
   Claude answers. If Claude can't be reached, a copy already there keeps its label; a new one stays
   "Name busy". Each label is tried at most three times, spaced out; a changed title or place starts
-  again. Each call gets 10 seconds, one at a time. Labels are remembered across restarts by series,
+  again. Each call gets 10 seconds in all; one still going then counts as no answer and is let go,
+  so it can't hold up the next. Labels are remembered across restarts by series,
   title and place, so a repeating or moved event is judged once.
 - **The day's 12 changes** go first to titles that say more than a label may (a real title no
   longer allowed, an event newly marked private), then to moves and missing copies starting within
@@ -1466,8 +1468,8 @@ and `/status` says if the Gmail calendar isn't being read.
 - **Trips** are one block, from a "Stay at" event: "Name - Springfield (out Tue 3:15 PM ZZ 101, back
   Fri 1:40 PM ZZ 101)", or "Name - away".
 - **Moved or cancelled** on Gmail, the copy follows.
-- **Not verified:** whether Google's secret iCal feed carries the CLASS mark is unconfirmed. If it
-  never does, every copy is "Name busy" and Claude is never asked (above).
+- **Not verified:** whether Google's secret iCal feed marks events CLASS:PUBLIC is unconfirmed. If
+  it doesn't, every copy is "Name busy" and Claude is never asked (above).
 - **Yours by hand:** a matching event with your first name in it is taken over, not doubled. It's
   replaced only when the event changes on Gmail. Events with other people, repeating ones and
   anyone else's are never touched.
