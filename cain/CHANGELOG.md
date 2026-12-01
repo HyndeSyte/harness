@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.20.5
+
+- A calendar card too long to quote your whole message now comes as a reply to your message, which the calendar specialist posts just above it. The card never goes out before your message is out.
+
 ## 0.20.4
 
 - Record files can grow to 200 KB before the keeper refuses a write (was 60 KB, which forced daily trims by hand).
