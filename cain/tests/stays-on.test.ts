@@ -287,8 +287,8 @@ describe("the App restarts itself as a last resort (B)", () => {
     mkdirSync(p.dir, { recursive: true, mode: 0o700 });
     writeFileSync(p.boots, lines);
     checkBoots(p, T + 2100, n);
-    const told = notices.find((x) => x[1] === "asked-loop");
-    expect(told?.[2]).toBe("7 in 60 minutes, 2 of them the App's own restarts (for his Discord channel down 10 minutes)");
+    const told = notices.find((x) => x[1] === "restart-requested");
+    expect(told?.[2]).toBe("7 requested restarts in an hour, 2 of them the App's own restarts (for his Discord channel down 10 minutes), the last 5 minutes ago, 0 starts were the first of a new version and not counted");
   });
 });
 

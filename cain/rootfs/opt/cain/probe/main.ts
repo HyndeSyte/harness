@@ -4,8 +4,10 @@
 //   bun main.ts pass                 one pass, now
 //   bun main.ts install <version>    the version this start runs: an install when it changed (run
 //                                    before boot, so a start the update itself caused isn't counted)
-//   bun main.ts boot <start id>      the run script started (its own id for this start): the first in a
-//                                    container is kept in /data (boot, asked or update) and the
+//   bun main.ts boot <start id> [<version>]
+//                                    the run script started (its own id for this start): the first in a
+//                                    container is kept in /data (boot, asked or update, with the version it
+//                                    runs, and "new" when that version differs from the last start's) and the
 //                                    container-start alarm raised or down; every start clears any stop
 //                                    mark and keeps its id as the last start record
 //   bun main.ts stop-finish <code> <signal> [<t0>]
@@ -50,8 +52,9 @@ import { chainVerdicts, checkFolder, FolderTampered, folderWhy } from "./folder"
 import {
   afterStart, alarmFor, askDue, bootKind, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
   inWindow, lastCode, lastSlot, logLine, longTurn, parseBoots, pass, type Pass, PASS_EVERY_S, PROBE_LINE, pruneStarts, parseSelf, parseStarts,
-  parseAsked, parseUnseen, type Screen, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
+  parseAsked, parseUnseen, type Screen, allStarts, screenOf, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
   unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
+  askedTrip, everyTrip, freshStarts, isNewVersion, restartMessage,
 } from "./core";
 
 const env = process.env;
@@ -65,6 +68,8 @@ export const paths = (e: Record<string, string | undefined> = env) => {
     dir: D, run: R,
     starts: join(D, "starts"), install: join(D, "install.json"), passes: join(D, "passes.jsonl"), hourly: join(D, "hourly.json"),
     alive: join(D, "alive"), alarmed: join(D, "alarmed"), boots: join(D, "boots"),
+    // The Cain version kept at the last container start (Cain 0.20.6): the next start's is compared with it.
+    bootVersion: join(D, "boot-version"),
     // The Supervisor asked the App to stop (stop-asked): the next container start isn't counted, when the
     // mark names the last start of the run script (start.json, its id and time).
     stopAsked: join(D, "stop-asked"), start: join(D, "start.json"),
@@ -391,7 +396,7 @@ export function recordStart(p: Paths, now: number, end: string, notice: PassDeps
 const flagOf = (p: Paths, k: string) => `${p.alarmed}-${k}`;
 // The line that names the update: within a day of a version change, once for each new loop (it comes
 // down once neither loop stands, so the next loop says it again).
-function sayUpdate(p: Paths, now: number, kind: "update-exits" | "update-unseen" | "update-boots" | "update-asked" | "update-starts", notice: PassDeps["notice"]): void {
+function sayUpdate(p: Paths, now: number, kind: "update-exits" | "update-unseen" | "update-boots", notice: PassDeps["notice"]): void {
   const i = json<Install>(p.install);
   if (!inWindow(i, now)) return;
   if (notice("tell", kind, updateCause(i!, now)) <= 1) writeWhole(flagOf(p, "update"), `${now}\n`);
@@ -448,19 +453,38 @@ export function checkStarts(p: Paths, now: number, notice: PassDeps["notice"]): 
 }
 // Every start together, whatever its kind (eighth round): container starts (boot, asked, update) and his
 // session's restarts after an early exit, an unseen end or a late error exit, in one window. More than 8
-// in 60 minutes, or more than 12 in 24 hours: "Cain's App keeps starting", with the counts by kind, and
-// within a day of an install the update line; down once both are back under.
-export function checkAll(p: Paths, now: number, notice: PassDeps["notice"]): void {
-  const all = allStarts(text(p.boots) ?? "", text(p.starts) ?? "");
-  const flag = flagOf(p, "all");
-  if (tooManyAll(all, now)) {
-    if (!exists(flag) && notice("tell", "start-loop", allCount(all, now)) <= 1) {
-      writeWhole(flag, `${now}\n`);
-      sayUpdate(p, now, "update-starts", notice);
-    }
-  } else if (exists(flag)) {
-    if (notice("clear", "all") <= 1) rm(flag);
+// in 60 minutes, or more than 12 in 24 hours, trips it; down once both are back under.
+// Cain 0.20.6: the asked-restart count (checked from checkBoots, where asked starts are kept) and this one,
+// with their "since the update" lines, go to him as one message when either trips in a pass, at that
+// moment: the first start of a new version is in neither count. Each count keeps its own flag, raised at
+// its trip and cleared (with its own clear) once back under, as before; the one message comes down once
+// neither stands.
+export function checkAll(p: Paths, now: number, notice: PassDeps["notice"], withAsked = false): void {
+  const bootsText = text(p.boots) ?? "";
+  const all = allStarts(bootsText, text(p.starts) ?? "");
+  const flag = flagOf(p, "all"), aflag = flagOf(p, "asked");
+  const every = everyTrip(all, now);
+  let asked: ReturnType<typeof askedTrip> = null;
+  if (withAsked) {
+    asked = askedTrip(parseAsked(bootsText), now);
+    if (!asked && exists(aflag) && notice("clear", "asked") <= 1) rm(aflag);
   }
+  if (!every && exists(flag) && notice("clear", "all") <= 1) rm(flag);
+  const newAsked = !!asked && !exists(aflag), newEvery = !!every && !exists(flag);
+  if (newAsked || newEvery) {
+    // The App's own restarts among the asked ones are named with their cause (Cain 0.15.0).
+    const own = bootsText.split("\n").map((l) => l.trim().split(/\s+/))
+      .filter((f) => f[1] === "asked" && (f[2] ?? "").startsWith("self:") && !f.slice(2).includes("new") && now - Number(f[0]) < 24 * 3600)
+      .map((f) => selfWords(f[2].slice(5)));
+    const m = restartMessage({ all, fresh: freshStarts(bootsText), now, asked: newAsked ? asked : null, every: newEvery ? every : null,
+      install: json<Install>(p.install), own: newAsked ? own : [] });
+    if (notice("tell", m.kind, m.cause) <= 1) {
+      if (newAsked) writeWhole(aflag, `${now}\n`);
+      if (newEvery) writeWhole(flag, `${now}\n`);
+      writeWhole(flagOf(p, "loop"), `${now}\n`);
+    }
+  }
+  if (exists(flagOf(p, "loop")) && !exists(flag) && !exists(aflag) && notice("clear", "restartloop") <= 1) rm(flagOf(p, "loop"));
 }
 // The run script started (start: its own id for this start). The first start in a container (a mark in
 // /run, which a new container starts without) is kept as "boot", "asked" (the Supervisor asked the App
@@ -469,7 +493,7 @@ export function checkAll(p: Paths, now: number, notice: PassDeps["notice"]): voi
 // "Cain's App container keeps starting", and within a day of an install the line that names it.
 // Every start, an s6-only restart of the run script included, then clears any stop mark and the trap's
 // nonce, and keeps its id as the last start record, so a stale mark can never absorb a later crash.
-export function recordBoot(p: Paths, now: number, notice: PassDeps["notice"], start = ""): string | null {
+export function recordBoot(p: Paths, now: number, notice: PassDeps["notice"], start = "", version = ""): string | null {
   const prev = json<{ id?: unknown }>(p.start);
   const last = prev && typeof prev.id === "string" && START_ID.test(prev.id) ? prev.id : null;
   let kind: string | null = null;
@@ -478,8 +502,15 @@ export function recordBoot(p: Paths, now: number, notice: PassDeps["notice"], st
     const self = takeSelfMark(p, now, last);
     kind = self ? "asked" : bootKind({ now, stopAsked: takeStopMark(p, now, last), install: json<Install>(p.install), bootsText: text(p.boots) ?? "" });
     if (self) rm(p.stopAsked);
+    // Cain 0.20.6: the version this start runs is kept on its line, and the first start of a new version
+    // (its version differs from the one kept at the container start before it) says "new".
+    const before = (text(p.bootVersion) ?? "").trim();
+    const known = /^\d+\.\d+\.\d+$/.test(version);
+    const fresh = isNewVersion(version, before || null);
+    if (known) writeWhole(p.bootVersion, `${version}\n`); else rm(p.bootVersion);
+    if (fresh) log(`the first start of Cain ${version} (was ${before}): not counted as a restart`);
     // A restart the App asked for itself counts as an asked one, its requester and cause named.
-    addLine(p.boots, self ? `${now} asked self:${self}` : `${now} ${kind}`, now);
+    addLine(p.boots, `${now} ${self ? `asked self:${self}` : kind}${known ? ` v=${version}` : ""}${fresh ? " new" : ""}`, now);
     checkBoots(p, now, notice);
   } else if (exists(p.stopAsked)) log("a stop mark left by a restart of the run script alone: cleared");
   rm(p.stopAsked); rm(p.term);
@@ -500,23 +531,8 @@ export function checkBoots(p: Paths, now: number, notice: PassDeps["notice"]): n
     if (notice("clear", "boots") <= 1) rm(flag);
   }
   // Asked starts in their own windows (seventh round; the day window eighth): more than 6 in 60 minutes or
-  // more than 12 in 24 hours is "Cain's App keeps being restarted", each stop requested; within a day of an
-  // install the update line too.
-  const asked = parseAsked(text(p.boots) ?? "");
-  const aflag = flagOf(p, "asked");
-  if (tooManyAsked(asked, now)) {
-    // The App's own restarts among them are named with their cause (Cain 0.15.0).
-    const own = (text(p.boots) ?? "").split("\n").map((l) => l.trim().split(/\s+/))
-      .filter((f) => f[1] === "asked" && (f[2] ?? "").startsWith("self:") && now - Number(f[0]) < 24 * 3600).map((f) => f[2].slice(5));
-    const ownWords = own.length ? `, ${own.length} of them the App's own restarts (for ${[...new Set(own)].map((k) => selfWords(k)).join(", ")})` : "";
-    if (!exists(aflag) && notice("tell", "asked-loop", `${askedCount(asked, now)}${ownWords}`) <= 1) {
-      writeWhole(aflag, `${now}\n`);
-      sayUpdate(p, now, "update-asked", notice);
-    }
-  } else if (exists(aflag)) {
-    if (notice("clear", "asked") <= 1) rm(aflag);
-  }
-  checkAll(p, now, notice);
+  // more than 12 in 24 hours, each stop requested. Checked with every start together, in one message.
+  checkAll(p, now, notice, true);
   updateDown(p, notice);
   return n;
 }
@@ -609,7 +625,7 @@ if (import.meta.main) {
       const r = await runPass(deps());
       console.log(r.ok ? "passed" : `${r.status}: ${failedWords(r)}`);
     } else if (cmd === "boot") {
-      const k = recordBoot(p, now(), noticeCall(p), idArg(arg));
+      const k = recordBoot(p, now(), noticeCall(p), idArg(arg), /^\d+\.\d+\.\d+$/.test(process.argv[4] ?? "") ? process.argv[4] : "");
       console.log(k ? `this container's start kept as ${k}` : "this container's start was kept already");
     } else if (cmd === "session-asked") {
       console.log(markAsked(p, idArg(arg)) ? "marked: this run's end was asked for" : "no run of his to mark");
@@ -635,7 +651,7 @@ if (import.meta.main) {
       const i = recordInstall(p, arg ?? "", now());
       console.log(i ? `${i.version} since ${i.at || "before the probe"}` : "no version");
     } else {
-      console.error("usage: main.ts loop | pass | install <version> | boot <start id> | session-asked <id> | stop-asked <id> <start id> [t0] | stop-finish <code> <signal> [t0] | session-gone <id> | session-start <code> <id> | self-restart <kind> <on|off|unknown> <start id> <cause> | self-report | folders");
+      console.error("usage: main.ts loop | pass | install <version> | boot <start id> [version] | session-asked <id> | stop-asked <id> <start id> [t0] | stop-finish <code> <signal> [t0] | session-gone <id> | session-start <code> <id> | self-restart <kind> <on|off|unknown> <start id> <cause> | self-report | folders");
       process.exit(2);
     }
   } catch (e) {

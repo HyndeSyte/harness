@@ -31,6 +31,9 @@
 //     one combined window: more than 8 in 60 minutes, or more than 12 in 24 hours, alarm that the App keeps
 //     starting, with the counts by kind. A loop that mixes kinds (5 asked and 3 unseen in an hour) or
 //     paces one kind under its own limits can't stay under this one. The per-kind windows stay as they are.
+//   Cain 0.20.6: the first container start of a new Cain version (its version differs from the one kept
+//   at the container start before it) is left out of the asked and every-start counts, and only it; the
+//   two counts and their update lines tripping in one pass go to him as one message (restartMessage).
 // Within a day of a version change, the early-exit, unseen, container, asked-restart or combined-start loop also says so (a first record
 // counts as an install, Cain 0.15.0); outside that day an alarm gives the count, the window and what root saw only.
 // The owner's Stop (stop.json) stops jobs, cards and merges, not his session, so none of this reads it.
@@ -334,7 +337,27 @@ export function parseBoots(text: string): number[] { return startLines(text, /^b
 export function tooManyBoots(boots: number[], now: number): boolean { return startsIn(boots, now) > BOOTS_MAX; }
 // The asked starts (seventh round): a stop asked of the Supervisor is the same SIGTERM whoever asked, so a
 // loop of them (an automation, repeated restarts from the App's page, a watchdog) counts in its own window.
-export function parseAsked(text: string): number[] { return startLines(text, /^asked$/); }
+// A container start that is the first one of a new Cain version (Cain 0.20.6) carries the word "new" on its
+// line: it is left out of the asked and every-start counts, and only there. Nothing else is left out.
+export function parseAsked(text: string): number[] {
+  return startLines(text.split("\n").filter((l) => !isFresh(l)).join("\n"), /^asked$/);
+}
+// A boots line kept as the first start of a new version: "<at> <kind> [self:<kind>] v=<version> new".
+const isFresh = (line: string) => line.trim().split(/\s+/).slice(2).includes("new");
+export function freshStarts(bootsText: string): number[] {
+  return bootsText.split("\n").filter(isFresh).map((l) => Number(l.trim().split(/\s+/)[0])).filter((n) => Number.isSafeInteger(n) && n > 0);
+}
+// The version a boots line was kept with, or null (lines from before Cain 0.20.6 carry none).
+export function bootVersion(line: string): string | null {
+  const v = line.trim().split(/\s+/).slice(2).find((w) => w.startsWith("v="))?.slice(2) ?? "";
+  return VERSION.test(v) ? v : null;
+}
+// Whether this container start is the first of a new version: its version and the version kept at the
+// container start before it are both known and differ. A same-version start, an unknown version on either
+// side, or no start on record before it is never one.
+export function isNewVersion(version: string, before: string | null): boolean {
+  return VERSION.test(version) && before !== null && VERSION.test(before) && before !== version;
+}
 // Asked starts in two windows: more than 6 in 60 minutes, or (eighth round) more than 12 in 24 hours, so a
 // requested restart every 11 minutes (at most 6 an hour) all day can't stay under them.
 export function tooManyAsked(asked: number[], now: number): boolean {
@@ -363,7 +386,7 @@ export function allStarts(bootsText: string, startsText: string): AnyStart[] {
   const out: AnyStart[] = [];
   const rows = (t: string) => t.split("\n").map((l) => l.trim().split(/\s+/)).map((p) => ({ at: Number(p[0]), k: p[1] ?? "" }))
     .filter((r) => Number.isSafeInteger(r.at) && r.at > 0);
-  for (const r of rows(bootsText)) {
+  for (const r of rows(bootsText.split("\n").filter((l) => !isFresh(l)).join("\n"))) {
     if (r.k === "boot") out.push({ at: r.at, kind: "plain" });
     else if (r.k === "asked") out.push({ at: r.at, kind: "asked" });
     else if (r.k === "update") out.push({ at: r.at, kind: "update" });
@@ -387,6 +410,56 @@ export function allCount(all: AnyStart[], now: number): string {
   const inWin = hour ? in60 : all.filter((s) => s.at > now - ALL_DAY_S && s.at <= now);
   const parts = CLASS_WORDS.map(([k, w]) => [inWin.filter((s) => s.kind === k).length, w] as const).filter(([n]) => n > 0).map(([n, w]) => `${n} ${w}`);
   return `${inWin.length} starts in ${hour ? "an hour" : "24 hours"}: ${parts.join(", ")}`;
+}
+// -- one message for the restart alarms (Cain 0.20.6) -------------------------------------------------
+// The asked-restart and every-start alarms, and their two "since the update" lines, tripping in the same
+// pass go to him as one message: the counts by kind, the minutes since the last start, the update line
+// when it applies, the own restarts of the App among them, and how many first starts of a new version
+// were left out. It starts "This needs you:" when any start in it wasn't a requested one (a crash or
+// plain start, an end with no clean stop recorded, an early or error exit of his session, or a start of
+// the update with no requested stop); otherwise "Restarts are being requested:".
+export type Trip = "hour" | "day" | null;
+const SHORT_WORDS: [StartClass, string][] = [
+  ["asked", "requested"], ["unseen", "with no clean stop recorded"], ["early", "after an early exit"],
+  ["self", "after an error exit"], ["update", "at the update with no requested stop"], ["plain", "crash or plain start"],
+];
+export function restartMessage(o: { all: AnyStart[]; fresh: number[]; now: number; asked: Trip; every: Trip; install: Install | null; own?: string[] }):
+  { kind: "restart-needs" | "restart-requested"; cause: string } {
+  const span = (t: Trip) => (t === "hour" ? ALL_WINDOW_S : ALL_DAY_S);
+  const words = (t: Trip) => (t === "hour" ? "an hour" : "24 hours");
+  const inSpan = (t: Trip) => o.all.filter((s) => s.at > o.now - span(t) && s.at <= o.now);
+  const facts: string[] = [];
+  let unclean = false;
+  if (o.asked) {
+    const n = inSpan(o.asked).filter((s) => s.kind === "asked").length;
+    facts.push(`${n} requested ${n === 1 ? "restart" : "restarts"} in ${words(o.asked)}`);
+    if (o.own && o.own.length) facts.push(`${o.own.length} of them the App's own restarts (for ${[...new Set(o.own)].join(", ")})`);
+  }
+  if (o.every) {
+    const inWin = inSpan(o.every);
+    const parts = SHORT_WORDS.map(([k, w]) => [inWin.filter((s) => s.kind === k).length, w] as const).filter(([n]) => n > 0).map(([n, w]) => `${n} ${w}`);
+    facts.push(`${inWin.length} starts of every kind in ${words(o.every)} (${parts.join(", ")})`);
+    unclean = inWin.some((s) => s.kind !== "asked");
+  }
+  const last = Math.max(0, ...o.all.map((s) => s.at).filter((t) => t <= o.now), ...o.fresh.filter((t) => t <= o.now));
+  const mins = Math.max(0, Math.floor((o.now - last) / 60));
+  facts.push(`the last ${mins === 1 ? "1 minute" : `${mins} minutes`} ago`);
+  if (o.install && inWindow(o.install, o.now)) facts.push(`since the update to ${updateCause(o.install, o.now)}`);
+  const widest = o.asked === "day" || o.every === "day" ? ALL_DAY_S : ALL_WINDOW_S;
+  const fresh = o.fresh.filter((t) => t > o.now - widest && t <= o.now).length;
+  facts.push(`${fresh} ${fresh === 1 ? "start was the first" : "starts were the first"} of a new version and not counted`);
+  return { kind: unclean ? "restart-needs" : "restart-requested", cause: facts.join(", ") };
+}
+// Which window of the asked count tripped, if any.
+export function askedTrip(asked: number[], now: number): Trip {
+  if (startsIn(asked, now, 0, ASKED_WINDOW_S) > ASKED_MAX) return "hour";
+  return startsIn(asked, now, 0, ASKED_DAY_S) > ASKED_DAY_MAX ? "day" : null;
+}
+// Which window of the every-start count tripped, if any.
+export function everyTrip(all: AnyStart[], now: number): Trip {
+  const at = all.map((s) => s.at);
+  if (startsIn(at, now, 0, ALL_WINDOW_S) > ALL_MAX) return "hour";
+  return startsIn(at, now, 0, ALL_DAY_S) > ALL_DAY_MAX ? "day" : null;
 }
 // A file kept short: the last day, at most 500 lines.
 export function pruneStarts(text: string, now: number): string {

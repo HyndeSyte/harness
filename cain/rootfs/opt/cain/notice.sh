@@ -48,6 +48,9 @@
 # Since its third round, "decisions" (kind "review-decisions": the link's file of his answers at the review cap
 # didn't parse and was moved aside; cleared once the copy is gone) and "holds" (kind "review-holds": the usage
 # guard's hold route hit its cap; cleared after an hour without another).
+# Since 0.20.6, "restartloop" (kinds "restart-needs" and "restart-requested"): the asked-restart and
+# every-start counts, with their update lines, told as one message when either trips in a pass (the
+# probe); it comes down once neither count stands. Its cause may be longer than others (400 characters).
 # Within a group a newer
 # alarm replaces the last.
 # Each says what happened and the way back, in plain words: it reaches him as it is. When one
@@ -67,6 +70,7 @@
 #   notice.sh clear boots            the App's container starts are back under the limit: the boots group
 #   notice.sh clear asked            the App's asked restarts are back under the limit: the asked group
 #   notice.sh clear all              every start together is back under the limit: the all group
+#   notice.sh clear restartloop      neither the asked nor the every-start count stands: the one restart message
 #   notice.sh clear update           neither loop stands any more: the update group
 #   notice.sh clear unseen           his session's unseen restarts are back under the limit: the unseen group
 #   notice.sh clear turn             his long turn ended: the turn group
@@ -94,7 +98,7 @@ QUEUE="${RELAY_QUEUE:-$D/relay.queue}"
 OPTIONS="${NOTICE_OPTIONS:-$D/options.json}"
 URL="${NOTICE_URL:-http://homeassistant:8123}"
 DAY="${NOTICE_DAY_S:-86400}"
-GROUPS_ALL="stop session switch screen deliver phone probe restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds"
+GROUPS_ALL="stop session switch screen deliver phone probe restarts self boots asked all restartloop update unseen turn tamper watchdog selfrestart panel review decisions holds"
 export TZ="${CHECKIN_TZ:-America/New_York}"
 
 # What every alarm says (Cain 0.15.0): the real cause and the step the App takes itself, never a step
@@ -120,6 +124,7 @@ group_of() {
     boots) echo boots ;;
     asked-loop) echo asked ;;
     start-loop) echo all ;;
+    restart-needs|restart-requested) echo restartloop ;;
     update-exits|update-unseen|update-boots|update-asked|update-starts) echo update ;;
     unseen-loop) echo unseen ;;
     turn-long) echo turn ;;
@@ -208,6 +213,10 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
       M="Cain's App has been asked to restart several times since the update to ${2:-his last version}. $ASKED_WHO Nothing rolls back by itself. $DETAILS" ;;
     update-starts) T="Cain's App keeps starting since his update"
       M="Cain's App has started many times, counting every kind of start, since the update to ${2:-his last version}. It comes back each time, and nothing rolls back by itself. $DETAILS" ;;
+    restart-needs) T="Cain's App keeps starting"
+      M="This needs you: Cain's App keeps starting, and not every start was a requested one: ${2:-the counts are in the log}. A start that wasn't requested is a crash, an end with no clean stop recorded, or an early or error exit of his session. Nothing rolls back by itself. $DETAILS" ;;
+    restart-requested) T="Cain's App restarts are being requested"
+      M="Restarts are being requested: ${2:-the counts are in the log}. $ASKED_WHO Nothing rolls back by itself. $DETAILS" ;;
     update-boots) T="Cain's App keeps restarting since his update"
       M="Cain's App container has started several times since the update to ${2:-his last version}. It comes back each time, and nothing rolls back by itself. $DETAILS" ;;
     turn-long) local mins; mins="$(printf '%s' "${2:-}" | tr -cd '0-9' | cut -c1-5)"
@@ -235,6 +244,7 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     boots) CT="Cain's App stopped restarting"; CM="Cain's App container has stopped starting again and again." ;;
     asked) CT="Cain's App stopped being restarted"; CM="Cain's App is no longer being restarted again and again." ;;
     all) CT="Cain's App stopped starting again and again"; CM="Cain's App has stopped starting again and again, counting every kind of start." ;;
+    restartloop) CT="Cain's App stopped restarting again and again"; CM="Cain's App is no longer being restarted or starting again and again." ;;
     update) CT="Cain has settled since his update"; CM="Cain has settled since his update: his session and his App stay up." ;;
     unseen) CT="Cain's session stays up"; CM="Cain's session has stopped restarting again and again." ;;
     turn) CT="Cain's long turn ended"; CM="Cain's long turn ended: his screen is free again." ;;
@@ -248,7 +258,9 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     *) CT="Cain is back"; CM="Cain is running again." ;; esac
 }
 # A cause, as it may go to him: one line, plain, short.
-plain() { printf '%s' "$1" | tr '\r\n' '  ' | sed 's/ *\xe2\x80\x94 */, /g; s/add-on/App/g; s/  */ /g; s/ $//' | cut -c1-160; }
+plain() { printf '%s' "$1" | tr '\r\n' '  ' | sed 's/ *\xe2\x80\x94 */, /g; s/add-on/App/g; s/  */ /g; s/ $//' | cut -c1-"${2:-160}"; }
+# How long a kind's cause may be: the one restart message carries all its facts (Cain 0.20.6).
+cap_of() { case "$1" in restart-needs|restart-requested) echo 400 ;; *) echo 160 ;; esac; }
 
 # A group's state: the alarm raised and its cause, when Home Assistant last had it and from which
 # hook (its hash), whether Discord has it, whether Home Assistant shows a notification for the
@@ -335,12 +347,12 @@ finish_clear() {   # a group's cleared alarm: its notification comes down, then 
 # instead. The same rank, or a greater, replaces it.
 rank() {
   case "$1" in breach) echo 6 ;; switch-stopped) echo 5 ;; switch-blocked|damaged) echo 4 ;; setup) echo 3 ;; exited) echo 2 ;;
-    held|switch-restart|session|channel|server-gone|self-restart|self-off|self-refused|self-loops|switch-waits|waiting|stalled|signin|phone|probe|needs-signin|api-down|restarts|self-loop|boots|asked-loop|start-loop|update-exits|update-unseen|update-boots|update-asked|update-starts|unseen-loop|turn-long|tampered|nginx) echo 1 ;; *) echo 0 ;; esac
+    held|switch-restart|session|channel|server-gone|self-restart|self-off|self-refused|self-loops|switch-waits|waiting|stalled|signin|phone|probe|needs-signin|api-down|restarts|self-loop|boots|asked-loop|start-loop|update-exits|update-unseen|update-boots|update-asked|update-starts|restart-needs|restart-requested|unseen-loop|turn-long|tampered|nginx) echo 1 ;; *) echo 0 ;; esac
 }
 tell() {   # tell <kind> [cause]
   local g c
   g="$(group_of "$1")" || { echo "notice: no alarm called '$1'" >&2; return 2; }
-  c="$(plain "${2:-}")"
+  c="$(plain "${2:-}" "$(cap_of "$1")")"
   if load "$g" && [ "$clear" != 1 ]; then
     if [ "$kind" = "$1" ] && [ "$cause" = "$c" ]; then
       # The tamper alarm, told again (the probe does so daily while it lasts): his bot hears it again
@@ -362,10 +374,10 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
   local groups g rc=0
   case "$1" in running) groups="stop session" ;; switched) groups="stop session switch" ;; screen) groups="screen" ;;
     delivered) groups="deliver" ;; phone) groups="phone" ;; probe) groups="probe" ;; restarts) groups="restarts" ;;
-    self) groups="self" ;; boots) groups="boots" ;; asked) groups="asked" ;; all) groups="all" ;; update) groups="update" ;; unseen) groups="unseen" ;;
+    self) groups="self" ;; boots) groups="boots" ;; asked) groups="asked" ;; all) groups="all" ;; restartloop) groups="restartloop" ;; update) groups="update" ;; unseen) groups="unseen" ;;
     turn) groups="turn" ;; tampered) groups="tamper" ;; watchdog) groups="watchdog" ;; selfrestart) groups="selfrestart" ;; panel) groups="panel" ;;
     review) groups="review" ;; decisions) groups="decisions" ;; holds) groups="holds" ;;
-    *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions or holds" >&2; return 2 ;; esac
+    *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, restartloop, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions or holds" >&2; return 2 ;; esac
   for g in $groups; do
     load "$g" || continue
     if [ "$clear" != 1 ]; then
@@ -449,7 +461,7 @@ tick() {
   return "$rc"
 }
 
-case "${1:-}" in tell|clear|tick|probe) ;; text) alarm "${2:-}" "$(plain "${3:-}")" || exit 2; printf '%s\n%s\n' "$T" "$M"; exit 0 ;;
+case "${1:-}" in tell|clear|tick|probe) ;; text) alarm "${2:-}" "$(plain "${3:-}" "$(cap_of "${2:-}")")" || exit 2; printf '%s\n%s\n' "$T" "$M"; exit 0 ;;
   # A proof within two days, made with the hook set now (none set, or another, proves nothing).
   proven) t="$(head -n 1 "$PROVEN" 2>/dev/null | cut -d' ' -f1 | tr -cd '0-9')"
           f="$(head -n 1 "$PROVEN" 2>/dev/null | cut -s -d' ' -f2)"; h="$(hook)" || exit 1
@@ -461,7 +473,7 @@ case "${1:-}" in tell|clear|tick|probe) ;; text) alarm "${2:-}" "$(plain "${3:-}
     [ -n "$l" ] || exit 2
     if discord_send "$l"; then echo "[cain] the keeper's line went to his bot"; exit 0; fi
     echo "[cain] the keeper's line didn't reach his bot: tried again at the next start" >&2; exit 1 ;;
-  *) echo "usage: notice.sh tell <alarm> [cause] | clear running|switched|screen|delivered|phone|probe|restarts|self|boots|asked|all|update|unseen|turn|tampered|watchdog|selfrestart|review|decisions|holds | tick | probe | proven | hooked | say <line> | text <alarm> [cause]" >&2; exit 2 ;; esac
+  *) echo "usage: notice.sh tell <alarm> [cause] | clear running|switched|screen|delivered|phone|probe|restarts|self|boots|asked|all|restartloop|update|unseen|turn|tampered|watchdog|selfrestart|review|decisions|holds | tick | probe | proven | hooked | say <line> | text <alarm> [cause]" >&2; exit 2 ;; esac
 # One writer at a time: the start, the check and the ticks may all call it, and none goes on
 # without the lock.
 mkdir -p "$DIR" 2>/dev/null && exec 9>"$DIR/.lock" \

@@ -895,7 +895,24 @@ back anything, it has no Supervisor access, and no switch.
   more than 8 in 24 hours; late error exits, more than 4 in 60 minutes; counted container starts, more
   than 3 in 30 minutes; asked restarts, more than 6 in 60 minutes, or more than 12 in 24 hours; every
   start together, more than 8 in 60 minutes, or more than 12 in 24 hours.
-- **The line that names the update**: when a loop (early exits, unseen ends, container starts, asked restarts or every start together) begins
+- **Installs aren't restarts (0.20.6)**: each container start keeps the Cain version it runs. The first
+  container start whose version differs from the version of the container start before it is the new
+  version's first start, and only that one start is left out of the asked-restart and every-start
+  counts. Nothing else is: not the backup's start before an update, not a start by its timing, and a
+  reinstall of the same version leaves out nothing. A start whose version can't be read, or with no
+  start on record before it, is never left out. So a day with three installs (each a backup's stop and
+  start, then the update's stop and the new version's start) leaves out three starts. The thresholds
+  are unchanged.
+- **One message for restarts (0.20.6)**: when the asked-restart or every-start count trips (with its
+  update line within a day of an update), the owner gets one message at that moment instead of up to
+  four, from the same trigger times as before. It gives the counts by kind, the minutes since the last
+  restart, the update line when it applies, and how many starts were a new version's first start and
+  not counted. It starts "This needs you:" when any start in it wasn't a requested one (a crash or plain
+  start, an end with no clean stop recorded, an early or error exit of his session); otherwise
+  "Restarts are being requested:" with the facts. Each count still keeps its own flag, re-arms and
+  clears as before; the message comes down once neither count stands. The two counts tripping in
+  different passes each send it at their own moment.
+- **The line that names the update**: when a loop (early exits, unseen ends or container starts; since 0.20.6 asked restarts and every start together carry it inside their one message) begins
   within a day of a version change, a second alarm goes with it, for example: "Cain's session has
   exited early several times since the update to Cain 0.14.0, installed 3 hours ago. Nothing rolls
   back by itself. If a backup was made before the update, restoring it from Backups undoes the update

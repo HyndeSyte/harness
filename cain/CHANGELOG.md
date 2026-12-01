@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.20.6
+
+- Installing a new version of Cain no longer counts as a restart. Only the first start of the new version is left out; the backup's start before it still counts, and reinstalling the same version leaves nothing out.
+- A day with a few installs no longer sets off "Cain's App keeps being restarted" or "keeps starting" by itself.
+- When restarts do pass the limits, you get one message instead of up to four. It says how many restarts of each kind, how long since the last, the update when there was one, and how many new-version starts weren't counted.
+- It starts with "This needs you:" when any of those starts was a crash or an unclean exit; otherwise with "Restarts are being requested:".
+
 ## 0.20.5
 
 - A calendar card too long to quote your whole message now comes as a reply to your message, which the calendar specialist posts just above it. The card never goes out before your message is out.
