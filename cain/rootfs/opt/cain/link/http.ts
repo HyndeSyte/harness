@@ -31,7 +31,7 @@ export function linkRoutes(d: RouteDeps) {
     try { b = raw ? JSON.parse(raw) : {}; } catch { return json({ status: "not JSON" }, 400); }
     try {
       switch (url.pathname) {
-        case "/card": return json({ id: await link.addCard({ text: String(b.text ?? ""), rows: b.rows ?? [], kind: b.kind, expires: b.expires, req: reqId }) });
+        case "/card": return json({ id: await link.addCard({ text: String(b.text ?? ""), rows: b.rows ?? [], kind: b.kind, expires: b.expires, after: b.after, req: reqId }) });
         case "/buttons": await link.editButtons(Number(b.card), b.rows ?? []); return json({ status: "ok" });
         case "/answer": await link.followup(String(b.callback ?? ""), String(b.text ?? "")); return json({ status: "ok" });
         case "/relay": { const t = String(b.text ?? "").trim(); if (t) link.relayLine(t); return json({ status: "ok" }); }

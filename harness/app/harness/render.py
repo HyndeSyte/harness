@@ -375,11 +375,9 @@ def proposal_card(effect: EffectDef, params: dict, *, tz: str, expires: datetime
         return family_card(params, tz=tz, expires=expires, job_id=job_id, warnings=warnings)
     if effect.name == "calendar_change":
         if lines is None:
-            lines = [change_line(c, tz, now or expires) for c in params["changes"]]
-        return fit("\n".join([
-            "<b>Change your calendar?</b>",
-            *[f"\u26a0 <b>Check before approving:</b> {escape(w)}" for w in warnings],
-            *lines]))
+            from .calendar_change import changes_summary      # one line a set (0.24.7)
+            lines = changes_summary(params["changes"], tz, now or expires)
+        return change_card(lines, [escape(w) for w in warnings])
     if effect.name == "calendar_hold":
         lines = [
             "<b>Hold on your harness calendar</b>",
@@ -393,6 +391,175 @@ def proposal_card(effect: EffectDef, params: dict, *, tz: str, expires: datetime
     lines.append("Reversible." if effect.reversible
                  else "<b>Not reversible.</b>")
     return fit("\n".join(lines))
+
+
+# 0.24.7: a change card is the change in one line a set plus at most one warning line, each this short at most
+# (characters he sees); other warnings go into one short "also" phrase. Round 1: a set's line lists every date
+# and is never cut (calendar_change.SET_LINE_MAX, plus the card's heading), a warning that holds for only some
+# dates is a line of its own, and his words are quoted on a line of their own.
+CARD_LINE_MAX = 360
+CARD_WARN_MAX = 200
+QUOTE_MAX = 600
+CARD_MAX = CARD_LINE_MAX + 1 + CARD_WARN_MAX
+
+
+def clip(text: str, limit: int) -> str:
+    """At most `limit` characters he sees, with an ellipsis when cut. HTML-safe text in: never cuts inside an
+    entity or a tag, and closes any tag it cut inside."""
+    if len(plain(text)) <= limit:
+        return text
+    out, seen, i = [], 0, 0
+    while i < len(text) and seen < limit - 1:
+        if text[i] == "<":
+            j = text.find(">", i)
+            j = len(text) if j < 0 else j + 1
+            out.append(text[i:j])
+            i = j
+            continue
+        if text[i] == "&" and ";" in text[i:i + 10]:
+            j = text.index(";", i) + 1
+        else:
+            j = i + 1
+        out.append(text[i:j])
+        i = j
+        seen += 1
+    return _close_tags("".join(out).rstrip(" ,;:") + "\u2026")
+
+
+# Round 3: his words are quoted whole or not at all, never shortened (a cut quote could leave out a limit such as
+# "only the ones with Bob"). Review round 1 of #115: how long his message is never changes how a card groups; a
+# change card quotes it whole whenever the card still fits Discord's limit, and says so plainly when it doesn't.
+# QUOTE_MAX bounds only a newer note's quote (runner._note_reasks).
+DISCORD_LIMIT = 2000       # a Discord message's content (cards go as content, never embeds: Cain's link cuts at 2000)
+# Review round 2 of #115: never an Approve without his words in view. When the card can't hold his whole message,
+# his message goes first as messages of its own (quote_messages, split across messages when it is itself over the
+# limit, never cut), and the card, a reply to the last of them, says so in this line.
+QUOTE_ABOVE = "Your message is just above, whole. Every date and change it asks for is on this card."
+QUOTE_PART_LIMIT = DISCORD_LIMIT - 100     # room for the outbox's "Delayed: written ..." line
+# Round 2 of #117's review: a part of his words sent again (Outbox._resend) carries this mark right after its position
+# label ("You said, part 2 of 4 (sent again): ..."), and quote_messages keeps room for it, and for the longest
+# position label, in every part, so a part split right at the limit still fits when it goes again.
+RESENT_MARK = " (sent again)"
+QUOTE_PARTS_MAX = 999                      # the longest position label kept room for ("part 999 of 999")
+
+
+def resent(text: str) -> str:
+    """A part of his words marked as sent again, right after its position label (or after "You said" for a quote
+    in one message); any other text gets the mark at the end of its first line."""
+    t = str(text)
+    for head in ("You said, part ", "You said"):
+        if t.startswith(head):
+            at = t.find(":")
+            if at > 0:
+                return t[:at] + RESENT_MARK + t[at:]
+    first, nl, rest = t.partition("\n")
+    return first + RESENT_MARK + nl + rest
+
+
+def whole_quote(text: str, most: int | None = QUOTE_MAX) -> str:
+    """His words for a card, whole (round 3, plain text in and out): spaces run together, nothing dropped or
+    reworded. "" when they're longer than `most` characters (no bound when None): then they aren't quoted."""
+    words = " ".join(str(text or "").split())
+    return words if most is None or len(words) <= most else ""
+
+
+def inert(text: str) -> str:
+    """Review round 1 of #115: his words with every @ followed by a joiner he can't see, so no @everyone, @here,
+    <@id> or <@&role> in a quote reads as a mention, whatever the poster's allowed_mentions."""
+    return str(text).replace("@", "@" + WORD_JOINER)
+
+
+def fits_discord(card: str) -> bool:
+    """Round 3: whether a card's final text, as Discord gets it (discord_chat.to_markdown), is within Discord's
+    limit for a message, so the link never cuts text that sits above an Approve."""
+    from .discord_chat import to_markdown
+    return units(to_markdown(card)) <= DISCORD_LIMIT
+
+
+def delayed_line(when: str) -> str:
+    """The line the outbox puts first on a message sent more than 10 minutes after it was written."""
+    return f"<i>Delayed: written {when}.</i>\n"
+
+
+# Round 1 of #117's review: the Delayed line at its longest ("Wed 12:59 PM"), kept free on every change card when it
+# is measured, so the outbox can always add it after a long restart and the card still fits.
+DELAYED_ROOM = delayed_line("Wed 12:59 PM")
+
+
+def fits_card(card: str) -> bool:
+    """Whether a change card fits Discord's limit with room left for its Delayed line (fits_discord)."""
+    return fits_discord(DELAYED_ROOM + card)
+
+
+def _discord_units(html_text: str) -> int:
+    from .discord_chat import to_markdown
+    return units(to_markdown(html_text))
+
+
+def quote_messages(quote: str, limit: int | None = None) -> list[str]:
+    """Review round 2 of #115: his whole words (plain) as messages of their own, posted just above a card that can't
+    hold them: one message when it fits, else split across as many as it takes, at spaces where it can, never cut and
+    nothing dropped. Each is HTML-safe, mentions inert, and within `limit` (QUOTE_PART_LIMIT) as Discord gets it."""
+    limit = QUOTE_PART_LIMIT if limit is None else limit
+    words = " ".join(str(quote or "").split())
+    one = f"You said: \u201c{escape(inert(words))}\u201d"
+    if _discord_units(resent(one)) <= limit:                       # room for "(sent again)" too
+        return [one]
+    room = limit - _discord_units(resent(f"You said, part {QUOTE_PARTS_MAX} of {QUOTE_PARTS_MAX}: \u201c\u201d"))
+    pieces: list[str] = []          # plain text, each within `room` once escaped
+    cur, used = "", 0
+    for word in words.split(" "):
+        cost = _discord_units(escape(inert(word)))
+        if cur and used + 1 + cost > room:
+            pieces.append(cur)
+            cur, used = "", 0
+        if cost <= room:
+            cur, used = (f"{cur} {word}", used + 1 + cost) if cur else (word, cost)
+            continue
+        chunk = ""                    # a word longer than a message: split at a character, nothing dropped
+        for ch in word:
+            if chunk and _discord_units(escape(inert(chunk + ch))) > room:
+                pieces.append(chunk)
+                chunk = ""
+            chunk += ch
+        cur, used = chunk, _discord_units(escape(inert(chunk)))
+    if cur:
+        pieces.append(cur)
+    n = len(pieces)
+    if n > QUOTE_PARTS_MAX:                  # never with a message Discord takes (4000 characters at most)
+        raise ValueError("his words need more parts than a position label has room for")
+    return [f"You said, part {i} of {n}: \u201c{escape(inert(p))}\u201d" for i, p in enumerate(pieces, 1)]
+
+
+def change_card(lines: list[str], notes: list[str] = (), *, also: list[str] = (), quote: str = "",
+                above: bool = False) -> str:
+    """A calendar change card (0.24.7): what it does, one line for each set of changes (HTML-safe, a set's
+    line and a line naming dates never cut, and a warning for only some dates of a set on a line of its own
+    naming them), the most important of `notes` (HTML-safe: the warnings every date shares) on one warning line
+    with one short "also" phrase naming `also` (plain) and counting the other notes, and his words (`quote`,
+    plain, whole, mentions made inert) on a line of their own. `above`: his words don't fit on this card
+    whole, so they are posted just above it (quote_messages) and in place of the quote the card says so; every set
+    line stays. A note that quotes words
+    (a newer note's line) is never cut."""
+    notes = [x for x in notes if x]
+    quoted = bool(notes) and "\u201c" in notes[0]         # a newer note's line quotes the note already
+    lines = [x for x in lines if x] or ["a calendar change"]
+    out = ["<b>Change your calendar?</b> " + lines[0]] + list(lines[1:])
+    more = len(notes) - 1
+    extra = list(also) + ([f"{more} other note{'s' if more != 1 else ''}"] if more > 0 else [])
+    tail = f" (Also: {'; '.join(escape(x) for x in extra)}.)" if extra else ""
+    if notes and quoted:
+        out.append("\u26a0 <b>Check:</b> " + notes[0] + tail)
+    elif notes:
+        out.append(clip(clip("\u26a0 <b>Check:</b> " + notes[0], max(CARD_WARN_MAX - len(plain(tail)), 60)) + tail,
+                        CARD_WARN_MAX))
+    elif extra:
+        out.append(clip(f"Also: {'; '.join(escape(x) for x in extra)}.", CARD_WARN_MAX))
+    if notes and not quoted and above:
+        out.append(QUOTE_ABOVE)
+    elif quote and notes and not quoted:
+        out.append(f"You said: \u201c{escape(inert(quote))}\u201d")
+    return fit("\n".join(out))
 
 
 def proposal_buttons(nonce: str, *, approve: str = "Approve",
