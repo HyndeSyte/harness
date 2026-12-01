@@ -5,7 +5,11 @@
 - **One card per ask.** When one message asks for the same change on several dates (a whole repeating series, "every Friday", a list of dates), you get one card that lists every date compactly, like "Fri Dec 4, 11, 18; Jan 8, 15". Approve applies to each date, and any that fail are listed; Decline does none.
 - **Only true repeats are grouped.** Dates go on one line only when everything else is the same: the event, calendar, title, place, local times and length. A date that was already moved or edited on its own, or is cancelled, gets its own line, and a warning for just some dates names them.
 - **One reply and one receipt for the set.** One "Approved. Doing it now" line, then one receipt with one Undo for the whole set, plus a line naming the dates that didn't go, one line for each reason.
-- **Undo puts back exactly what went through.** A date you've changed since is left as you made it, and the reply names it.
+- **Undo puts back exactly what went through, and says how each date went:** put back, left as you made it because you changed it since, or not put back and why. A date that didn't go back is never called done, and Undo is offered again for it.
+- **A date kept out of the set says "not changed", and nothing is written there.** A cancelled day stays cancelled (no one is invited again), and a day already moved or edited on its own stays as it is.
+- **The card says what happens to the rest of the series**, like "The series continues at its old time after Jan 29", or that the listed dates are all that's left. Only the listed days change.
+- **Every change is on the card:** the new time, the new dates when it moves to another day, the length when it changes, and an added event's title and place.
+- **A time the clocks skip or repeat is never guessed.** 2:30 AM the night the clocks go forward, or 1:30 AM the night they go back, is refused for that date, on a line naming it.
 - **At most 12 dates in one message.** Each date counts toward the limit, so 13 dates are refused with a note to send them in two messages.
 - **Short cards.** Each change card is the change in one line and at most one warning line, the most important; any other warnings are only counted. The card quotes the parts of your message that say which dates (ranges, "except the 14th"), leaving out filler, and a receipt is one line.
 - Different changes in one message still come on their own cards, and which requests need a card is unchanged.

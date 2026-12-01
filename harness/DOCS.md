@@ -319,11 +319,20 @@ straight away when it's clear, with one receipt and an *Undo* button: "Moved PT 
   Doing it now" reply, and one receipt with one *Undo* for the whole set, plus a line naming the dates
   that didn't go, one for each reason (0.24.7). Dates are one set only when the event, calendar, title,
   place, local clock times and length are all the same (so a set can cross a change of clocks). A
-  date that's already moved or edited on its own, or cancelled, is its own line, and a warning that
-  holds for only some dates names them on a line of its own. *Undo* puts back each write that went
-  through, to what it was before, including half of a date (Gmail but not its Family copy); a date
-  you changed since is left as you made it and named in the reply. A message can change at most 12
-  dates, each date counted, so 13 are refused whole with a note to split them.
+  date that's already moved or edited on its own, or cancelled, is its own line saying it's *not
+  changed*, and nothing is written there: a cancelled day stays cancelled, and an edited one stays as
+  it is. A local time that a change of clocks skips or repeats (2:30 AM the night the clocks go
+  forward, 1:30 AM the night they go back) is refused for that date on a line naming it, never
+  guessed. When the dates are days of a repeating series, the card says what happens to the rest of
+  it ("The series continues at its old time after Jan 29", the days it keeps between them, or that
+  the listed dates are all that's left); only the listed days are written. Every field the write
+  changes is on the card: the new time, the new dates of a move to another day, the length when it
+  changes, and an add's title and place. A warning that holds for only some dates names them on a
+  line of its own. *Undo* puts back each write that went through, to what it was before, including
+  half of a date (Gmail but not its Family copy), and says each date's outcome: put back, left as you
+  made it because you changed it since, or not put back and why (a date that didn't go back is never
+  called done, and *Undo* is offered again for it). A message can change at most 12 dates, each date
+  counted, so 13 are refused whole with a note to split them.
 - **Short cards.** Every change card is the change in one line ("Move Computer Lab elective to 1:15
   to 3:00, Fri Dec 4, 11, 18, Gmail") and at most one warning line, the most important one; any
   others are only counted in a short "also". A card quotes your message on a line of its own, keeping
