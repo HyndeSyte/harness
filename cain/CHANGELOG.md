@@ -1,8 +1,14 @@
 # Changelog
 
-## 0.20.3
+## 0.20.4
 
 - **Nothing to tap after a calendar update.** Cain no longer starts a check of your calendars after Harness updates, asks you to start steps, approve test changes or turn anything back on, and nothing is held. A calendar change that can't be guarded comes on a card marked Unprotected, for your tap.
+
+## 0.20.3
+
+- Ordinary builds and reviews are no longer limited to 4 a day. A fifth, tenth or fiftieth one in a day now starts whenever the usage guard allows it.
+- What still holds ordinary work is unchanged: nothing ordinary starts when less than the reserve share of the week's plan is left, or when a review seat is near its monthly cap. Urgent work, fixes and work for you are never held.
+- Cain's daily usage line still shows how many ordinary and urgent builds and reviews started in the last day, now without the "of 4".
 
 ## 0.20.2
 
