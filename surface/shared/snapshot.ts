@@ -15,6 +15,9 @@ import {
 
 export {
   isCount,
+  READ_VERSIONS,
+  THREAD_FIELDS,
+  THREAD_FIELDS_V2,
   wellFormed,
   APP_ID,
   canonical,
@@ -34,9 +37,12 @@ export {
 // "someone" is any other person.
 export const WHO = ["you", "the assistant", "a build job", "a laptop session", "at his PC", "someone"] as const;
 export const STATES = ["running", "waiting on you", "at his PC", "moving"] as const;
+// Where a thread sits on the roadmap (surface/README.md, The roadmap), decided by the exporter's code.
+export const PHASES = ["in motion", "next", "later"] as const;
 
 export type Who = (typeof WHO)[number];
 export type State = (typeof STATES)[number];
+export type Phase = (typeof PHASES)[number];
 
 export interface Thread {
   id: string;
@@ -48,6 +54,7 @@ export interface Thread {
   outcome: string;
   last_moved: string;
   state: State;
+  phase: Phase;
 }
 
 export interface Signed {
