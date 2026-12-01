@@ -1,11 +1,18 @@
+import { useState } from "react";
 import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import type { Loaded, Thread } from "../snapshot";
+import { laterByArea, NEXT_ON_HOME, type Loaded, type Thread } from "../snapshot";
 import { useTheme } from "../theme";
 import { isStale, snapshotAge, staleBanner, stateLine } from "../time";
 import { Row } from "./Row";
 
-// The skeleton every screen shares: the state line, Needs you, Next, the screen's own list,
-// and the talk bar. Needs you and Next are empty for now and draw nothing.
+// The skeleton every screen shares: the state line with the one control that moves between Home and
+// the Roadmap (top right, the same place on every screen size), Needs you, the screen's own lists,
+// and the talk bar. Needs you is empty for now and draws nothing.
+//
+// Home: Needs you, Next (the first few of the Roadmap's Next), In motion.
+// Roadmap: In motion, Next (all of it, the record's order), Later (grouped by area, each area folded
+// until tapped).
+export type Screen = "home" | "roadmap";
 // Reloads the whole page, so Cloudflare Access can sign the owner in again.
 function reloadPage() {
   const loc = (globalThis as { location?: { reload(): void } }).location;
@@ -17,7 +24,8 @@ export function Surface({
   now,
   talkUrl,
   needsYou = [],
-  next = [],
+  view = "home",
+  onNavigate,
   onReload = reloadPage,
   onRetry,
   onRefresh,
@@ -26,7 +34,10 @@ export function Surface({
   now: Date;
   talkUrl: string;
   needsYou?: Thread[];
-  next?: Thread[];
+  // Which screen this is.
+  view?: Screen;
+  // The control's tap: to the Roadmap from Home, back to Home from the Roadmap.
+  onNavigate?: () => void;
   onReload?: () => void;
   // Fetches the snapshot again, for the offline line's Retry.
   onRetry?: () => void;
@@ -77,17 +88,51 @@ export function Surface({
     );
   }
   const { snapshot } = loaded;
+  const rows = (list: Thread[]) => list.map((t, i) => <Row key={`${t.id}-${i}`} thread={t} now={now} theme={theme} />);
+  const inMotion = (
+    <Section title="In motion" color={theme.text} testID="in-motion">
+      {snapshot.threads.length ? rows(snapshot.threads) : <Text style={[styles.quiet, { color: theme.muted }]}>Nothing open.</Text>}
+      {snapshot.hidden > 0 ? (
+        <Text style={[styles.quiet, { color: theme.muted }]} testID="not-shown">
+          {snapshot.hidden === 1 ? "1 item not shown" : `${snapshot.hidden} items not shown`}
+        </Text>
+      ) : null}
+    </Section>
+  );
+  const next = view === "home" ? snapshot.next.slice(0, NEXT_ON_HOME) : snapshot.next;
+  const nextSection = next.length ? (
+    <Section title="Next" color={theme.text} testID="next">
+      {rows(next)}
+    </Section>
+  ) : null;
   return (
     <View style={[styles.fill, { backgroundColor: theme.bg }]}>
       <ScrollView contentContainerStyle={styles.scroll}>
         <View style={styles.column}>
           {isStale(snapshot.made_at, now) ? <StaleBanner madeAt={snapshot.made_at} now={now} onRefresh={onRefresh} /> : null}
-          <Text style={[styles.stateLine, { color: theme.muted }]} testID="state-line">
-            {stateLine(snapshot.made_at, now)}
-          </Text>
-          <Text style={[styles.age, { color: theme.muted }]} testID="snapshot-age">
-            {snapshotAge(snapshot.made_at, now)}
-          </Text>
+          <View style={styles.head}>
+            <View style={styles.fill}>
+              <Text style={[styles.stateLine, { color: theme.muted }]} testID="state-line">
+                {stateLine(snapshot.made_at, now)}
+              </Text>
+              <Text style={[styles.age, { color: theme.muted }]} testID="snapshot-age">
+                {snapshotAge(snapshot.made_at, now)}
+              </Text>
+            </View>
+            <Pressable
+              accessibilityRole="link"
+              onPress={onNavigate}
+              testID={view === "home" ? "to-roadmap" : "to-home"}
+              style={[styles.nav, { borderColor: theme.rule }]}
+            >
+              <Text style={[styles.notice, { color: theme.text }]}>{view === "home" ? "Roadmap" : "Home"}</Text>
+            </Pressable>
+          </View>
+          {view === "roadmap" ? (
+            <Text style={[styles.heading, styles.title, { color: theme.text }]} accessibilityRole="header" testID="roadmap">
+              Roadmap
+            </Text>
+          ) : null}
           {needsYou.length ? (
             <Section title="Needs you" color={theme.accent} testID="needs-you">
               {needsYou.map((t) => (
@@ -95,25 +140,26 @@ export function Surface({
               ))}
             </Section>
           ) : null}
-          {next.length ? (
-            <Section title="Next" color={theme.text} testID="next">
-              {next.map((t) => (
-                <Row key={t.id} thread={t} now={now} theme={theme} />
-              ))}
-            </Section>
-          ) : null}
-          <Section title="In motion" color={theme.text} testID="in-motion">
-            {snapshot.threads.length ? (
-              snapshot.threads.map((t, i) => <Row key={`${t.id}-${i}`} thread={t} now={now} theme={theme} />)
-            ) : (
-              <Text style={[styles.quiet, { color: theme.muted }]}>Nothing open.</Text>
-            )}
-            {snapshot.hidden > 0 ? (
-              <Text style={[styles.quiet, { color: theme.muted }]} testID="not-shown">
-                {snapshot.hidden === 1 ? "1 item not shown" : `${snapshot.hidden} items not shown`}
-              </Text>
-            ) : null}
-          </Section>
+          {view === "home" ? (
+            <>
+              {nextSection}
+              {inMotion}
+            </>
+          ) : (
+            <>
+              {inMotion}
+              {nextSection}
+              {snapshot.later.length ? (
+                <Section title="Later" color={theme.text} testID="later">
+                  {laterByArea(snapshot.later).map((g) => (
+                    <AreaGroup key={g.area} area={g.area} count={g.threads.length}>
+                      {rows(g.threads)}
+                    </AreaGroup>
+                  ))}
+                </Section>
+              ) : null}
+            </>
+          )}
         </View>
       </ScrollView>
       <View style={[styles.bar, { backgroundColor: theme.bar, borderTopColor: theme.rule }]}>
@@ -148,6 +194,30 @@ function StaleBanner({ madeAt, now, onRefresh }: { madeAt: string; now: Date; on
   );
 }
 
+// One area of Later, folded until tapped: its name and how many items, then the items.
+function AreaGroup({ area, count, children }: { area: string; count: number; children: React.ReactNode }) {
+  const theme = useTheme();
+  const [open, setOpen] = useState(false);
+  const name = area.charAt(0).toUpperCase() + area.slice(1);
+  return (
+    <View testID={`area-${area}`}>
+      <Pressable
+        accessibilityRole="button"
+        aria-expanded={open}
+        onPress={() => setOpen(!open)}
+        testID={`fold-${area}`}
+        style={[styles.fold, { borderBottomColor: theme.rule }]}
+      >
+        <Text style={[styles.foldText, { color: theme.text }]}>{name}</Text>
+        <Text style={[styles.quiet, { color: theme.muted }]}>
+          {count} {open ? "· Hide" : "· Show"}
+        </Text>
+      </Pressable>
+      {open ? children : null}
+    </View>
+  );
+}
+
 function Section({ title, color, testID, children }: { title: string; color: string; testID: string; children: React.ReactNode }) {
   return (
     <View style={styles.section} testID={testID}>
@@ -169,6 +239,11 @@ const styles = StyleSheet.create({
   scroll: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 24 },
   // Phone first; on a wide screen the same list sits in a readable column.
   column: { width: "100%", maxWidth: 640, alignSelf: "center" },
+  head: { flexDirection: "row", alignItems: "flex-start", gap: 12 },
+  nav: { borderWidth: 1, borderRadius: 10, paddingVertical: 6, paddingHorizontal: 14 },
+  title: { marginTop: 8 },
+  fold: { flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
+  foldText: { fontSize: 16, fontWeight: "500" },
   stateLine: { fontSize: 13 },
   age: { fontSize: 13, marginBottom: 8 },
   banner: { borderWidth: 1, borderRadius: 10, padding: 12, marginBottom: 12, gap: 8, alignSelf: "stretch", maxWidth: 640 },

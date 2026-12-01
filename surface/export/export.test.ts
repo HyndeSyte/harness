@@ -84,13 +84,13 @@ describe("the open list", () => {
   });
 
   test("snapshot shape", () => {
-    expect(snap.version).toBe(2);
+    expect(snap.version).toBe(3);
     expect(snap.app).toBe("harness-surface");
     expect(snap.purpose).toBe("in-motion-snapshot");
     expect(snap.made_at).toBe(NOW.toISOString());
     for (const t of snap.threads)
       expect(Object.keys(t).sort()).toEqual(
-        ["area", "id", "last_moved", "outcome", "state", "step", "title", "waits_for", "who"].sort(),
+        ["area", "id", "last_moved", "outcome", "phase", "state", "step", "title", "waits_for", "who"].sort(),
       );
     expect(Object.keys(snap).sort()).toEqual(["app", "excluded_rows", "made_at", "purpose", "revision", "skipped_rows", "threads", "version"]);
     expect(snap.revision).toBeNull();
@@ -1039,7 +1039,7 @@ describe("sixth round: more stems", () => {
   test("the dry run gives the threads per area", async () => {
     const r = await capture(() => main(["--record", RECORD, "--private-terms", TERMS, "--config", CONFIG, "--dry-run"]));
     expect(r.code).toBe(0);
-    expect(r.err).toMatch(/threads per area: garden 1, harness 1, surface 1, other \d+\./);
+    expect(r.err).toMatch(/threads per area: garden 2, harness 1, surface 1, other \d+\./);
     expect(built.areas.surface).toBe(1);
   });
 });
@@ -1132,6 +1132,8 @@ describe("sixth round: the signed version follows the schema", () => {
     // app and purpose (sixth round), key_id and revision (seventh round), the revision's policy digest
     // (tenth round, follow-up 6; still never deployed, so settled in place again)
     2: "cca64b663c8a53f7",
+    // each thread's phase (the Roadmap)
+    3: "5a5d1e4f1cc94d07",
   };
   test("this version's schema is the one pinned for it", async () => {
     const fp = new Uint8Array(
@@ -1146,7 +1148,9 @@ describe("sixth round: the signed version follows the schema", () => {
     const signed = signSnapshot(signableSnap, privateKey(keys.privatePem), policy);
     const raw = rawPublicKey(keys.publicPem);
     expect(await verifySnapshot(signed, entry(raw))).toBe(true);
-    for (const over of [{ version: 1 }, { version: 3 }, { app: "other-app" }, { purpose: "command" }])
+    // Version 2 is still read, but these bytes were signed as 3 and carry a phase, which version 2's
+    // threads don't have.
+    for (const over of [{ version: 1 }, { version: 2 }, { version: 4 }, { app: "other-app" }, { purpose: "command" }])
       expect([over, await verifySnapshot({ ...signed, ...over }, entry(raw))]).toEqual([over, false]);
   });
   test("the key id is inside the signed bytes: moved under another listed key's id, it doesn't verify", async () => {
