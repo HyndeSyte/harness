@@ -51,7 +51,7 @@ import {
   afterStart, alarmFor, askDue, bootKind, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
   inWindow, lastCode, lastSlot, logLine, longTurn, parseBoots, pass, type Pass, PASS_EVERY_S, PROBE_LINE, pruneStarts, parseSelf, parseStarts,
   parseAsked, parseUnseen, type Screen, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
-  unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
+  unseenCount, updateCause, installWindows, plannedOut, shipPassTimes, burstVerdict, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
 } from "./core";
 
 const env = process.env;
@@ -63,6 +63,9 @@ export const paths = (e: Record<string, string | undefined> = env) => {
   GUARDED.add(D); GUARDED.add(R);
   return {
     dir: D, run: R,
+    // (Cain 0.20.6) each install's time and version, a line each (the last day), and the link's record of the
+    // Ship runs it let through (root's, read only): together they mark the starts an install made.
+    installs: join(D, "installs"), passes: e.PROBE_SHIP_PASSES ?? "/data/trust/ship-passes.json",
     starts: join(D, "starts"), install: join(D, "install.json"), passes: join(D, "passes.jsonl"), hourly: join(D, "hourly.json"),
     alive: join(D, "alive"), alarmed: join(D, "alarmed"), boots: join(D, "boots"),
     // The Supervisor asked the App to stop (stop-asked): the next container start isn't counted, when the
@@ -391,14 +394,14 @@ export function recordStart(p: Paths, now: number, end: string, notice: PassDeps
 const flagOf = (p: Paths, k: string) => `${p.alarmed}-${k}`;
 // The line that names the update: within a day of a version change, once for each new loop (it comes
 // down once neither loop stands, so the next loop says it again).
-function sayUpdate(p: Paths, now: number, kind: "update-exits" | "update-unseen" | "update-boots" | "update-asked" | "update-starts", notice: PassDeps["notice"]): void {
+function sayUpdate(p: Paths, now: number, kind: "update-exits" | "update-unseen" | "update-boots", notice: PassDeps["notice"]): void {
   const i = json<Install>(p.install);
   if (!inWindow(i, now)) return;
   if (notice("tell", kind, updateCause(i!, now)) <= 1) writeWhole(flagOf(p, "update"), `${now}\n`);
 }
 function updateDown(p: Paths, notice: PassDeps["notice"]): void {
   if (!exists(flagOf(p, "update")) || exists(flagOf(p, "starts")) || exists(flagOf(p, "boots")) || exists(flagOf(p, "unseen"))
-    || exists(flagOf(p, "asked")) || exists(flagOf(p, "all"))) return;
+    || exists(flagOf(p, "burst"))) return;
   if (notice("clear", "update") <= 1) rm(flagOf(p, "update"));
 }
 // Repeated early exits (more than 3 in 30 minutes): "Cain's session keeps exiting early", and within
@@ -442,25 +445,65 @@ export function checkStarts(p: Paths, now: number, notice: PassDeps["notice"]): 
   } else if (exists(uflag)) {
     if (notice("clear", "unseen") <= 1) rm(uflag);
   }
-  checkAll(p, now, notice);
+  checkBurst(p, now, notice);
   updateDown(p, notice);
   return n;
 }
-// Every start together, whatever its kind (eighth round): container starts (boot, asked, update) and his
-// session's restarts after an early exit, an unseen end or a late error exit, in one window. More than 8
-// in 60 minutes, or more than 12 in 24 hours: "Cain's App keeps starting", with the counts by kind, and
-// within a day of an install the update line; down once both are back under.
-export function checkAll(p: Paths, now: number, notice: PassDeps["notice"]): void {
-  const all = allStarts(text(p.boots) ?? "", text(p.starts) ?? "");
-  const flag = flagOf(p, "all");
-  if (tooManyAll(all, now)) {
-    if (!exists(flag) && notice("tell", "start-loop", allCount(all, now)) <= 1) {
-      writeWhole(flag, `${now}\n`);
-      sayUpdate(p, now, "update-starts", notice);
-    }
-  } else if (exists(flag)) {
-    if (notice("clear", "all") <= 1) rm(flag);
+// The boots file as the burst alarm counts it (Cain 0.20.6): the starts of each install (its cold backup's
+// and its own) taken out, from the probe's install history and the link's Ship passes (core.ts installWindows).
+export function countedBoots(p: Paths, now: number): { text: string; planned: number } {
+  const hist = (text(p.installs) ?? "").split("\n").map((l) => Number(l.trim().split(/\s+/)[0]));
+  const last = json<Install>(p.install);
+  const installs = [...hist, ...(last && Number.isSafeInteger(last.at) ? [last.at] : [])].filter((t) => Number.isSafeInteger(t) && t > 0 && t <= now + 60);
+  return plannedOut(text(p.boots) ?? "", installWindows(installs, shipPassTimes(text(p.passes)), now));
+}
+// One message per burst (Cain 0.20.6). Asked starts (more than 6 in 60 minutes or more than 12 in 24 hours)
+// and every start together (container starts and his session's restarts after an early exit, an unseen end or
+// a late error exit: more than 8 in 60 minutes or more than 12 in 24 hours), both without an install's own
+// starts. Either over its limit is a burst. It is told once, as one message, when it is settled enough to say
+// whether he is needed: the App has stayed up 15 minutes since its last counted start ("Nothing for you to
+// do"), or an hour after the burst tripped it still hasn't ("This needs you"). Its counts, the App's own
+// restarts among them and, within a day of an install, the update go in that one message. Down, once, when
+// both are back under; a burst never told goes down silently.
+export function checkBurst(p: Paths, now: number, notice: PassDeps["notice"]): void {
+  // The two groups this replaces, raised before 0.20.6: down once, and never raised again.
+  for (const k of ["asked", "all"]) if (exists(flagOf(p, k)) && notice("clear", k) <= 1) rm(flagOf(p, k));
+  const { text: boots, planned } = countedBoots(p, now);
+  const asked = parseAsked(boots);
+  const all = allStarts(boots, text(p.starts) ?? "");
+  const askedOver = tooManyAsked(asked, now), allOver = tooManyAll(all, now);
+  const flag = flagOf(p, "burst");
+  const st = json<{ at?: unknown; cause?: unknown; told?: unknown }>(flag);
+  const told = typeof st?.told === "string";
+  if (!askedOver && !allOver) {
+    // Back under: a told burst goes down; one never told (garbled, or from no trip) goes silently.
+    if (told) { if (notice("clear", "burst") <= 1) rm(flag); return; }
+    if (typeof st?.at !== "number" || typeof st?.cause !== "string") { if (st || exists(flag)) rm(flag); return; }
+    // A burst that tripped is told once even when its window slid back under before it settled.
   }
+  if (told) return;
+  const at = typeof st?.at === "number" && Number.isFinite(st.at) ? st.at : now;
+  let cause = typeof st?.cause === "string" ? st.cause : "";
+  if (askedOver || allOver) {
+    const parts: string[] = [];
+    if (askedOver) {
+      // The App's own restarts among the asked ones are named with their cause (Cain 0.15.0).
+      const own = boots.split("\n").map((l) => l.trim().split(/\s+/))
+        .filter((f) => f[1] === "asked" && (f[2] ?? "").startsWith("self:") && now - Number(f[0]) < 24 * 3600).map((f) => f[2].slice(5));
+      parts.push(`asked to restart ${askedCount(asked, now)}${own.length ? `, ${own.length} of them the App's own restarts (for ${[...new Set(own)].map((k) => selfWords(k)).join(", ")})` : ""}`);
+    }
+    if (allOver) parts.push(allCount(all, now));
+    if (!st) log(`a burst of starts (${parts.join("; ")}${planned ? `; ${planned} install start${planned === 1 ? "" : "s"} not counted` : ""}): told once it settles, or in an hour`);
+    if (!st || st.at !== at || st.cause !== parts.join("; ")) { cause = parts.join("; "); writeWhole(flag, JSON.stringify({ at, cause })); }
+  }
+  const seen = all.map((s) => s.at).filter((t) => t <= now);
+  const lastStart = seen.length ? Math.max(...seen) : at;
+  const kind = burstVerdict({ trippedAt: at, lastStart, now });
+  if (!kind) return;
+  const parts = [cause];
+  const i = json<Install>(p.install);
+  if (inWindow(i, now)) parts.push(`since the update to ${updateCause(i!, now)}`);
+  if (notice("tell", kind, parts.join("; ")) <= 1) writeWhole(flag, JSON.stringify({ at, cause, told: kind }));
 }
 // The run script started (start: its own id for this start). The first start in a container (a mark in
 // /run, which a new container starts without) is kept as "boot", "asked" (the Supervisor asked the App
@@ -499,24 +542,8 @@ export function checkBoots(p: Paths, now: number, notice: PassDeps["notice"]): n
   } else if (exists(flag)) {
     if (notice("clear", "boots") <= 1) rm(flag);
   }
-  // Asked starts in their own windows (seventh round; the day window eighth): more than 6 in 60 minutes or
-  // more than 12 in 24 hours is "Cain's App keeps being restarted", each stop requested; within a day of an
-  // install the update line too.
-  const asked = parseAsked(text(p.boots) ?? "");
-  const aflag = flagOf(p, "asked");
-  if (tooManyAsked(asked, now)) {
-    // The App's own restarts among them are named with their cause (Cain 0.15.0).
-    const own = (text(p.boots) ?? "").split("\n").map((l) => l.trim().split(/\s+/))
-      .filter((f) => f[1] === "asked" && (f[2] ?? "").startsWith("self:") && now - Number(f[0]) < 24 * 3600).map((f) => f[2].slice(5));
-    const ownWords = own.length ? `, ${own.length} of them the App's own restarts (for ${[...new Set(own)].map((k) => selfWords(k)).join(", ")})` : "";
-    if (!exists(aflag) && notice("tell", "asked-loop", `${askedCount(asked, now)}${ownWords}`) <= 1) {
-      writeWhole(aflag, `${now}\n`);
-      sayUpdate(p, now, "update-asked", notice);
-    }
-  } else if (exists(aflag)) {
-    if (notice("clear", "asked") <= 1) rm(aflag);
-  }
-  checkAll(p, now, notice);
+  // Asked starts and every start together: one message per burst (checkBurst).
+  checkBurst(p, now, notice);
   updateDown(p, notice);
   return n;
 }
@@ -560,6 +587,7 @@ export function recordInstall(p: Paths, version: string, now: number): Install |
   const prev = json<Install>(p.install);
   const { install, fresh } = afterStart(prev, version, now);
   if (install && install !== prev) writeWhole(p.install, JSON.stringify(install));
+  if (fresh && install && install.at > 0) addLine(p.installs, `${install.at} ${install.version}`, now);
   if (fresh && install) log(`installed: Cain ${install.version} (${install.previous ? `was ${install.previous}` : "no install on record before"}); the next 24 hours are watched`);
   return install;
 }

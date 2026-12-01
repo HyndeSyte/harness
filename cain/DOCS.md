@@ -895,7 +895,22 @@ back anything, it has no Supervisor access, and no switch.
   more than 8 in 24 hours; late error exits, more than 4 in 60 minutes; counted container starts, more
   than 3 in 30 minutes; asked restarts, more than 6 in 60 minutes, or more than 12 in 24 hours; every
   start together, more than 8 in 60 minutes, or more than 12 in 24 hours.
-- **The line that names the update**: when a loop (early exits, unseen ends, container starts, asked restarts or every start together) begins
+- **Installs aren't restarts, and one burst is one message** (0.20.6): the stops and starts an install
+  of Cain makes (Home Assistant's cold backup of the App, a stop and a start, then the update's stop
+  and the new version's start) don't count toward the asked-restart or the every-start window. An
+  install's window ends at the first start of the new version (the probe keeps each install's time in
+  `/data/probe/installs`) and opens at the link's Ship pass for it (root's record of each Ship run it
+  let through, `/data/trust/ship-passes.json`), at most 2 hours before; installed from Home
+  Assistant's own page, with no Ship pass, it opens 30 minutes before. In it, at most two asked or
+  update starts are excused (the backup's and the install's own); a plain start after a crash never
+  is. Everything else counts as before, with the same limits. When either window is over its limit,
+  that burst is one message, not one per kind with an update line each: it goes out once the App has
+  stayed up 15 minutes since its last counted start, starting "Nothing for you to do:", or, if an
+  hour after the burst began it still hasn't, starting "This needs you:". It carries the counts, the
+  App's own restarts among them, and, within a day of an install, the update. When the burst is over
+  it comes down; after a "Nothing for you to do" message that says nothing more to his bot. The
+  Supervisor's own log isn't read: the App has no Supervisor API access, by design.
+- **The line that names the update**: when a loop (early exits, unseen ends or container starts) begins
   within a day of a version change, a second alarm goes with it, for example: "Cain's session has
   exited early several times since the update to Cain 0.14.0, installed 3 hours ago. Nothing rolls
   back by itself. If a backup was made before the update, restoring it from Backups undoes the update

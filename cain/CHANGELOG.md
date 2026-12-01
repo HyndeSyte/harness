@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.20.6
+
+- Installing Cain no longer sets off "Cain's App keeps being restarted" or "keeps starting". The stop and start of the backup taken before each install, and the install's own restart, are no longer counted as restarts.
+- Real restart loops still raise an alarm with the same limits, but now as one message per burst instead of up to four.
+- That message starts by saying whether you need to do anything. When the App came back by itself and stayed up 15 minutes, it says nothing is needed, and no second message follows when it settles.
+- If the App is still being stopped and started an hour on, the message starts with "This needs you".
+
 ## 0.20.5
 
 - A calendar card too long to quote your whole message now comes as a reply to your message, which the calendar specialist posts just above it. The card never goes out before your message is out.

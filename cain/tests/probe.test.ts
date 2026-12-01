@@ -11,7 +11,7 @@ import {
   PROBE_REPLY, screenOf, shouldPing, startsIn, tooManyAsked, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen, unseenCount,
 } from "../rootfs/opt/cain/probe/core";
 import {
-  classify, markAsked, markGone, paths, since, recordBoot, recordInstall, recordStart, runPass, sessionLogLine, sessionStart, stopAsked, stopFinish, takeStopMark,
+  checkBoots, checkStarts, classify, markAsked, markGone, paths, since, recordBoot, recordInstall, recordStart, runPass, sessionLogLine, sessionStart, stopAsked, stopFinish, takeStopMark,
   writeWhole, type PassDeps,
 } from "../rootfs/opt/cain/probe/main";
 import { aboveWhy, chainVerdicts, folderWhy } from "../rootfs/opt/cain/probe/folder";
@@ -383,13 +383,17 @@ describe("early exits of his session, kept in /data", () => {
       }
       if (seenEvery) {
         expect(new Set(kinds)).toEqual(new Set(["early-unknown", "early-clean"]));
-        // once for the loop, not each start; the ninth start in the hour trips the combined window too (eighth round)
-        expect(tells(notices)).toEqual(["restarts", "update-exits", "start-loop", "update-starts"]);
+        // once for the loop, not each start; the ninth start in the hour trips the combined window too (eighth
+        // round), told as one message once it settles (0.20.6)
+        expect(tells(notices)).toEqual(["restarts", "update-exits"]);
       } else {
         // No exit recorded and no asked mark (the finish script suppressed): unseen, alarmed as a tight loop.
         expect(new Set(kinds)).toEqual(new Set(["unseen"]));
-        expect(tells(notices)).toEqual(["unseen-loop", "update-unseen", "start-loop", "update-starts"]);
+        expect(tells(notices)).toEqual(["unseen-loop", "update-unseen"]);
       }
+      checkStarts(p, T + 24 * 150 + 15 * 60, n);                         // up 15 minutes since: one message, nothing needed
+      expect(tells(notices).slice(2)).toEqual(["burst-settled"]);
+      expect(notices.filter((x) => x[0] === "tell")[2][2]).toBe(`18 starts in an hour: 18 ${seenEvery ? "after an early exit" : "with no clean stop recorded"}; since the update to Cain 0.13.4, installed 4 hours ago`);
       const told = notices.filter((x) => x[0] === "tell");
       expect(told[0][2]).toMatch(seenEvery ? /^4 in 30 minutes, last exit code (0|1)$/ : /^4 in 30 minutes$/);
       expect(told[1][2]).toBe("Cain 0.13.4, installed 3 hours ago");
@@ -434,14 +438,16 @@ describe("early exits of his session, kept in /data", () => {
     expect(new Set(kinds)).toEqual(new Set(["unseen"]));
     // The fourth, once for the stretch (4 in 30 minutes), and within a day of an install the update line too.
     // Eighth round: the ninth start in the hour trips the combined window as well, with its counts by kind.
-    expect(notices).toEqual([["tell", "unseen-loop", "4 in 30 minutes"], ["tell", "update-unseen", "Cain 0.14.0, installed 32 minutes ago"],
-      ["tell", "start-loop", "9 starts in an hour: 9 with no clean stop recorded"], ["tell", "update-starts", "Cain 0.14.0, installed 59 minutes ago"]]);
+    // (0.20.6) the combined window's burst is told once it settles, as one message.
+    expect(notices).toEqual([["tell", "unseen-loop", "4 in 30 minutes"], ["tell", "update-unseen", "Cain 0.14.0, installed 32 minutes ago"]]);
+    checkStarts(p, T + 12 * 330 + 900, n);
+    expect(notices.at(-1)).toEqual(["tell", "burst-settled", "9 starts in an hour: 9 with no clean stop recorded; since the update to Cain 0.14.0, installed 91 minutes ago"]);
     expect(parseStarts(readFileSync(p.starts, "utf8"))).toEqual([]);
     expect(parseSelf(readFileSync(p.starts, "utf8"))).toEqual([]);
     // Twelve unseen ends in a day stay over the 24-hour window (more than 8): still up an hour on.
     // The combined window (12 in a day is not more than 12) comes down; the unseen one stays.
     recordStart(p, T + 12 * 330 + 3600, "clean", n);
-    expect(notices.filter((x) => x[0] === "clear")).toEqual([["clear", "all"]]);
+    expect(notices.filter((x) => x[0] === "clear")).toEqual([["clear", "burst"]]);
     recordStart(p, T + 12 * 330 + 86400, "clean", n);
     expect(notices.slice(-2)).toEqual([["clear", "unseen"], ["clear", "update"]]);
   });
@@ -1271,17 +1277,25 @@ describe("asked restarts counted, a two-phase stop mark, a 24-hour unseen window
       if (i === 6) expect(notices.filter((x) => x[0] === "tell")).toEqual([]);   // six asked starts: under the limit
     }
     expect(kinds).toEqual(["boot", "asked", "asked", "asked", "asked", "asked", "asked", "asked"]);
-    // The seventh asked start alarms, once, with the update line; no container-start alarm (one boot).
-    expect(notices.filter((x) => x[0] === "tell")).toEqual([["tell", "asked-loop", "7 in 60 minutes"], ["tell", "update-asked", "Cain 0.14.0, installed 3 hours ago"]]);
+    // The seventh asked start is a burst; no container-start alarm (one boot). Told once, as one message with
+    // the update in it, when the App has stayed up 15 minutes (0.20.6).
+    expect(notices.filter((x) => x[0] === "tell")).toEqual([]);
     expect(parseAsked(readFileSync(at().boots, "utf8")).length).toBe(7);
-    // Down once the hour holds no more than 6, and the update line with it.
+    checkBoots(at("c7"), T + 7 * 150 + 899, n);
+    expect(notices.filter((x) => x[0] === "tell")).toEqual([]);
+    checkBoots(at("c7"), T + 7 * 150 + 900, n);
+    expect(notices.filter((x) => x[0] === "tell")).toEqual([["tell", "burst-settled", "asked to restart 7 in 60 minutes; since the update to Cain 0.14.0, installed 3 hours ago"]]);
+    checkBoots(at("c7"), T + 7 * 150 + 1200, n);                          // once
+    expect(tells(notices)).toEqual(["burst-settled"]);
+    // Down once the hour holds no more than 6.
     recordBoot(at("c9"), T + 7 * 150 + 3600, n, "9".padStart(16, "c"));
-    expect(notices.slice(-2)).toEqual([["clear", "asked"], ["clear", "update"]]);
+    expect(notices.at(-1)).toEqual(["clear", "burst"]);
   });
   test("outside a day of an install the asked-restart alarm carries no update line; the window's edges", () => {
     const { notices, n, at } = startsWorld();
     for (let i = 0; i <= 7; i++) askedStop(at, n, `c${i}`, T + i * 300, `${i}`.padStart(16, "d"));
-    expect(tells(notices)).toEqual(["asked-loop"]);
+    checkBoots(at("c7"), T + 7 * 300 + 900, n);
+    expect(notices.filter((x) => x[0] === "tell")).toEqual([["tell", "burst-settled", "asked to restart 7 in 60 minutes"]]);
     expect(tooManyAsked([T - 3599, T - 3000, T - 2000, T - 1000, T - 500, T - 10, T], T)).toBe(true);
     expect(tooManyAsked([T - 3600, T - 3000, T - 2000, T - 1000, T - 500, T - 10, T], T)).toBe(false);
   });
@@ -1447,20 +1461,21 @@ describe("one window over every start, asked restarts over a day, alarm texts th
     expect(stopFinish(p, t + stop + 1, 256, 15)).toBe(true);
     return kind;
   }
-  test("a requested restart every 11 minutes (at most 6 an hour) alarms within a day: the combined window, then the asked one", () => {
+  test("a requested restart every 11 minutes (at most 6 an hour) alarms within a day, once, as needing him when it doesn't stop", () => {
     const { notices, n, at } = startsWorld();
     const firstAt: Record<string, number> = {};
-    for (let i = 0; i <= 13; i++) {
+    for (let i = 0; i <= 20; i++) {
       expect(askedStop(at, n, `c${i}`, T + i * 660, `${i}`.padStart(16, "e"), 650)).toBe(i === 0 ? "boot" : "asked");
       for (const k of tells(notices)) firstAt[k] ??= i;
     }
     // Never more than 6 asked starts in any hour: the hour windows stay quiet.
     expect(tooManyAsked(parseAsked(readFileSync(at().boots, "utf8")), T + 6 * 660)).toBe(false);
-    // The thirteenth start (one plain, twelve asked) trips the combined day window; the thirteenth asked start the asked one.
-    expect(firstAt).toEqual({ "start-loop": 12, "asked-loop": 13 });
+    // The thirteenth start (one plain, twelve asked) trips the combined day window, the thirteenth asked start the
+    // asked one. 0.20.6: one burst, one message. The App never stays up 15 minutes, so an hour after the burst
+    // tripped (at the twelfth restart) the message says it needs him; nothing more comes while it lasts.
+    expect(firstAt).toEqual({ "burst-needs": 18 });
     expect(notices.filter((x) => x[0] === "tell")).toEqual([
-      ["tell", "start-loop", "13 starts in 24 hours: 12 asked, 1 plain"],
-      ["tell", "asked-loop", "13 in 24 hours"],
+      ["tell", "burst-needs", "asked to restart 18 in 24 hours; 19 starts in 24 hours: 18 asked, 1 plain"],
     ]);
     expect(13 * 660).toBeLessThan(86400);                                  // within a day: under two and a half hours
   });
@@ -1480,14 +1495,16 @@ describe("one window over every start, asked restarts over a day, alarm texts th
       if (k === 1) expect(notices.filter((x) => x[0] === "tell")).toEqual([]);   // 8 starts: under the limit
     }
     expect(t - T).toBeLessThan(3600);
-    // No one kind is over its own limit (5 asked, 3 unseen in half an hour), but all 9 together are.
+    // No one kind is over its own limit (5 asked, 3 unseen in half an hour), but all 9 together are: one message,
+    // with the update in it, once the App has stayed up 15 minutes (0.20.6).
+    expect(notices.filter((x) => x[0] === "tell")).toEqual([]);
+    checkBoots(c5, t + 5 + 900, n);
     expect(notices.filter((x) => x[0] === "tell")).toEqual([
-      ["tell", "start-loop", "9 starts in an hour: 5 asked, 3 with no clean stop recorded, 1 plain"],
-      ["tell", "update-starts", "Cain 0.14.0, installed 2 hours ago"],
+      ["tell", "burst-settled", "9 starts in an hour: 5 asked, 3 with no clean stop recorded, 1 plain; since the update to Cain 0.14.0, installed 3 hours ago"],
     ]);
-    // Down once the hour and the day are back under (9 in a day is not more than 12), and the update line with it.
+    // Down once the hour and the day are back under (9 in a day is not more than 12).
     recordBoot(at("c9"), t + 3600, n, "9".padStart(16, "a"));
-    expect(notices.filter((x) => x[0] === "clear")).toEqual([["clear", "all"], ["clear", "update"]]);
+    expect(notices.filter((x) => x[0] === "clear")).toEqual([["clear", "burst"]]);
   });
   test("a quiet day with a few restarts of each kind raises nothing", () => {
     const { notices, n, at } = startsWorld();
