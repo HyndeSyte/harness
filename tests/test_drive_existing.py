@@ -100,12 +100,13 @@ def test_a_drive_he_deleted_isnt_put_back(school):
         ("Busy (drive back)", start + 60 * M, start + 90 * M, "")]
 
 
-def test_a_drive_left_off_is_logged_by_title_and_day_and_named_in_the_digest(school, caplog):
+def test_a_drive_left_off_is_logged_by_id_and_day_and_named_in_the_digest(school, caplog):
     school.maps.fail = "down"
     with caplog.at_level(logging.WARNING, logger="harness.family_gmail"):
         go(school)
     lines = [r.getMessage() for r in caplog.records]
-    assert any("no drive blocks for Harvest share at school on " in m and "(failed)" in m for m in lines), lines
+    assert any("no drive blocks for event " in m and "(failed)" in m for m in lines), lines
+    assert not any("Harvest" in m for m in lines), lines          # its id and day, never its title
     assert "couldn't look up the drive for the event at" in school.gm.leg_note
     assert not leg_ids(school)
 

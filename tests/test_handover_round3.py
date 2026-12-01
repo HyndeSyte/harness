@@ -79,7 +79,10 @@ def test_a_read_back_that_disagrees_once_is_read_again_past_the_cache(m, monkeyp
     assert out["status"] == "executed" and m.seen()[-1].startswith("Done.")
     assert True in asked and pauses                          # the second read asked past any cache
     logged = [r.getMessage() for r in caplog.records if r.getMessage().startswith("read back of gmail")]
-    assert any("(first)" in x for x in logged) and any("(fresh)" in x and "Dentist" in x for x in logged)
+    first = next(x for x in logged if "(first)" in x)
+    fresh = next(x for x in logged if "(fresh)" in x)
+    assert "Dentist" not in first + fresh                         # titles are short hashes in the log
+    assert fresh.count("#") > first.count("#")                    # the fresh read saw one more event
 
 
 def test_a_move_whose_read_back_still_shows_the_old_time_is_said_so(m, monkeypatch):

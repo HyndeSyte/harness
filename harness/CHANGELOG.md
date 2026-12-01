@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.7
+
+- **Harness's log no longer names your events, mail or people.** Where it used to write an event's title, a mail's subject, an appointment's kind or the service account's address, it now writes a short id, the kind of thing, the day and the time, and counts.
+- **Error lines in the log keep what went wrong but leave out any quoted words**, so an error that quoted a title doesn't carry it.
+- Nothing you see changes: cards, messages, the digest and the status page read as before.
+
 ## 0.24.6
 
 - **No more *Added to your Gmail* cards** for the blocks Harness makes from what your Family events mean: no card, no buttons, and no line about them in the morning digest. Cards that were still waiting to go out are dropped, never sent.

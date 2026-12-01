@@ -53,6 +53,7 @@ from zoneinfo import ZoneInfo
 
 from . import caldav, family_rules, google_cal, ical, policy, render
 from .scrub import scrub as scrubbed   # twenty-sixth round: exception text, scrubbed
+from .scrub import tag   # titles as short hashes in the log
 from .engines import call_with_retries
 from .family_gmail import DROP_AFTER, DROP_BEFORE, DROP_TITLE, PICK_AFTER, PICK_BEFORE, PICK_TITLE, _is_real, _short, plan as old_plan, school_plan
 from .ledger import Ledger, iso
@@ -102,6 +103,8 @@ TITLE = {"supervision": "Busy (watching kids)", "presence": "Busy (family)",
 MAYBE = {"supervision": "Maybe busy (watching kids)", DROP_TITLE: "Maybe busy (school drop-off)",
          PICK_TITLE: "Maybe busy (school pickup)", "Busy (drive there)": "Maybe busy (drive there)",
          "Busy (drive back)": "Maybe busy (drive back)"}
+# A block's title in the log only when it is one of these fixed words; anything else is a short hash.
+_FIXED_TITLES = frozenset(TITLE.values()) | frozenset(MAYBE.values()) | {DROP_TITLE, PICK_TITLE}
 
 _UNTRUSTED = str.maketrans({"<": "‹", ">": "›"})
 _SPACE = re.compile(r"\s+")
@@ -925,7 +928,10 @@ class Score:
                 f" false-busy ~{self.false_busy_h:.1f}h;"
                 f" unsure {self.unsure} of {self.judged} ({share}%)")
 
-    def diff_lines(self, tz: str) -> list[str]:
+    def diff_lines(self, tz: str, logged: bool = False) -> list[str]:
+        """One line per event and kind. For the add-on page they name the block and the Family event; for the
+        log (logged=True) the event is a short hash (scrub.tag) and the block is named only by Harness's own fixed
+        words, so no title reaches it."""
         zone = ZoneInfo(tz)
         # Misses first (they decide the switch), then new blocks, then timing; one line per
         # event and kind, with how many occurrences it covers, so a series can't crowd out the rest.
@@ -942,7 +948,12 @@ class Score:
             more = f" (+{len(starts) - 1} more)" if len(starts) > 1 else ""
             why = whys[(kind, title, event)]
             reason = f" ({why})" if why else ""
-            out.append(f"meaning shadow diff: {kind} {title} {_day(s)} {_clock(s)}{more}{reason}, for {shown(event)}")
+            if logged:
+                block = title if title in _FIXED_TITLES else f"block #{tag(title)}"
+                out.append(f"meaning shadow diff: {kind} {block} {_day(s)} {_clock(s)}{more}{reason},"
+                           f" for event #{tag(event)}")
+            else:
+                out.append(f"meaning shadow diff: {kind} {title} {_day(s)} {_clock(s)}{more}{reason}, for {shown(event)}")
         return out
 
 
@@ -1202,7 +1213,7 @@ class MeaningShadow:
                 compare(old_blocks(item, rules, school, said), new, s, item.occ.summary, why)
         line, diffs = s.line(), s.diff_lines(self.tz)
         log.info("%s", line)
-        for d in diffs:
+        for d in s.diff_lines(self.tz, logged=True):
             log.info("%s", d)
         self.last = {"at": iso(now), "summary": line, "diffs": diffs,
                      "spent_month_usd": round(self.spent_month(), 4),

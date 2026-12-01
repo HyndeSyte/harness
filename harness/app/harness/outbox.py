@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 
 from . import approvals, choices, render
 from .scrub import scrub as scrubbed   # twenty-sixth round: exception text, scrubbed
+from .scrub import for_log   # exception text for the log: no secrets, no quoted titles
 from .chat import ChatError
 from .ledger import Ledger, LedgerError, iso
 
@@ -421,4 +422,4 @@ class Outbox:
                        (attempts, str(e)[:200], row["id"]))
             self.ledger.event("delivery_failed", {"outbox": row["id"], "kind": row["kind"],
                                                   "error": str(e)[:200]}, db=db)
-        log.warning("message %s undeliverable: %s", row["id"], e)
+        log.warning("message %s undeliverable: %s", row["id"], for_log(e))

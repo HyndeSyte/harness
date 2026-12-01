@@ -15,6 +15,7 @@ from typing import Callable
 
 from . import approvals, choices, commands, render, rules
 from .scrub import scrub_owner as owner_scrubbed   # twenty-seventh round: his own words, known secrets only
+from .scrub import for_log   # exception text for the log: no secrets, no quoted titles
 from .chat import ChatError
 from .ledger import Ledger
 
@@ -175,10 +176,10 @@ class Callbacks:
         try:
             self.api.answer_callback(inc.callback_id, text)
         except ChatError as e:
-            log.info("answering the tap failed: %s", e)
+            log.info("answering the tap failed: %s", for_log(e))
 
     def _strip_buttons(self, inc) -> None:
         try:
             self.api.edit_reply_markup(inc.chat_id, inc.message_id, None)
         except ChatError as e:
-            log.info("removing buttons failed: %s", e)
+            log.info("removing buttons failed: %s", for_log(e))

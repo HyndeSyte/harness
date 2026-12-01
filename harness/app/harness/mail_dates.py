@@ -996,10 +996,11 @@ class MailDates:
             row = self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=?", (key,)).fetchone()
             if row is not None and row["state"] == "found" and self._already(row):
                 self._set(key, "skipped")
-                log.info("mail date: %s %s (from %s), already found", f.day.isoformat(), title(f),
-                         clean(m.subject))
+                log.info("mail date %s: %s %s %s (mail uid %s), already found", key[:12], f.kind,
+                         f.day.isoformat(), f.at or "all day", m.uid)
                 continue
-            log.info("mail date: %s %s (from %s)", f.day.isoformat(), title(f), clean(m.subject))
+            log.info("mail date %s: %s %s %s (mail uid %s)", key[:12], f.kind, f.day.isoformat(),
+                     f.at or "all day", m.uid)
 
     def _failed(self, what: str, failed: str, words: str, why: str = "") -> None:
         """A read or look-up that failed: kept for the digest and his message (inputs.py), and said
@@ -1058,10 +1059,9 @@ class MailDates:
         for r in self.ledger.db.execute("SELECT key, what FROM mail_dates WHERE state='found'").fetchall():
             if non_event(r["what"]):               # found before that rule: let go
                 self._set(r["key"], "skipped")
-        for r in self.ledger.db.execute("SELECT what, day, kind FROM mail_dates WHERE state='found'"
+        for r in self.ledger.db.execute("SELECT key, day, kind FROM mail_dates WHERE state='found'"
                                         " ORDER BY day").fetchall():
-            log.info("mail date waiting: %s %s", r["day"],
-                     title(Found(r["what"], date.fromisoformat(r["day"]), r["kind"])))
+            log.info("mail date waiting %s: %s %s", str(r["key"])[:12], r["kind"], r["day"])
 
     # -- writing ----------------------------------------------------------------------------
     def _writes_today(self) -> int:
@@ -1477,8 +1477,8 @@ class MailDates:
                 self.ledger.enqueue(chat_id=self.chat_id, kind="reply", text=render.fit(text),
                                     buttons=[[(label, data) for label, data, _ in buttons]],
                                     binds=[{"type": "choice", "nonce": n} for _, _, n in buttons], db=db)
-            log.info("mail date for %s: %s %s, asked", "Family" if row["cal"] == FAMILY_CAL else "which calendar",
-                     row["day"], title(f))
+            log.info("mail date %s for %s: %s %s, asked", str(row["key"])[:12],
+                     "Family" if row["cal"] == FAMILY_CAL else "which calendar", f.kind, row["day"])
 
     def _where_chosen(self, kind: str, key: str) -> str:
         row = self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=?", (key,)).fetchone()

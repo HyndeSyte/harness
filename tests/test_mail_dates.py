@@ -2,6 +2,7 @@
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+import re
 import pytest
 
 from harness import choices, google_cal
@@ -144,12 +145,13 @@ def test_each_date_found_is_named_in_the_log_and_again_after_a_start(g, caplog):
     caplog.set_level(logging.INFO, logger="harness.mail_dates")
     rig_mail(g, [msg(1, "Your order of PC parts")], {"Your order of PC parts": RETURN}, writes=False)
     read(g)
-    assert "mail date: 2026-11-26 Last day: Amazon return: PC parts (from Your order of PC parts)" \
-        in caplog.text
+    assert re.search(r"mail date [0-9a-f]{12}: \w+ 2026-11-26 all day \(mail uid 1\)", caplog.text), caplog.text
+    assert "PC parts" not in caplog.text and "Amazon" not in caplog.text     # its id, kind and day, never its words
     caplog.clear()
     rig_mail(g, [], writes=False)                 # a restart: a fresh reader over the same ledger
     g.md.run(paused=False)
-    assert "mail date waiting: 2026-11-26 Last day: Amazon return: PC parts" in caplog.text
+    assert re.search(r"mail date waiting [0-9a-f]{12}: \w+ 2026-11-26", caplog.text), caplog.text
+    assert "PC parts" not in caplog.text
 
 
 def test_mail_that_isnt_picked_never_reaches_the_engine(g):

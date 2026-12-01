@@ -27,6 +27,7 @@ from .cain_relay import CainLink
 from .discord_chat import LinkChat
 from .discord_keeper import DiscordKeeper, KeeperStore
 from . import commands, handover, inputs, scrub, watch
+from .scrub import for_log   # exception text for the log: no secrets, no quoted titles
 from .engines import AnthropicEngine, OpenAIEngine
 from .family_add import FamilyAdd
 from .family_copy import AHEAD_DAYS, FamilyCopy, name_from_options
@@ -214,7 +215,7 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
                        port=int(os.environ.get("HARNESS_HANDOVER_PORT", handover.PORT)))
     except OSError as e:
         # Everything else still works; he hears about it in the digest and on the page.
-        logging.getLogger("harness").error("handover: can't listen: %s", e)
+        logging.getLogger("harness").error("handover: can't listen: %s", for_log(e))
         controller.notes["handover"] = "Cain can't hand requests to the keeper: its port is taken"
     return controller, web, listener
 
@@ -268,7 +269,7 @@ def degraded(data_dir: str, port: int, why: str, *, lock_wait: bool = False, fil
         srv = handover.serve(inbox, port=int(handover_port if handover_port is not None
                                              else os.environ.get("HARNESS_HANDOVER_PORT", handover.PORT)))
     except OSError as e:
-        log.error("handover: can't listen: %s", e)
+        log.error("handover: can't listen: %s", for_log(e))
     stop_now = []
     if threading.current_thread() is threading.main_thread():
         signal.signal(signal.SIGTERM, lambda *_: stop_now.append(1))
@@ -366,7 +367,7 @@ def main() -> int:
                 raise
             except (Exception, TransactionAborted) as e:   # never die quietly; never spin
                 failures += 1
-                log.error("tick failed (%d in a row): %s: %s", failures, type(e).__name__, e)
+                log.error("tick failed (%d in a row): %s", failures, for_log(e))
                 time.sleep(min(60, 2 ** min(failures, 6)))
     except Stop:
         pass
