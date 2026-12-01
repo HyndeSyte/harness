@@ -35,7 +35,12 @@ export interface Snapshot {
 // at all (no network, DNS, a timeout). unsupported: a version, app or purpose this app doesn't know,
 // refused before its signature is even read (its signed fields may not be these).
 export type Reason = "unreadable" | "unverified" | "unsupported" | "signin" | "notallowed" | "offline";
-export type Loaded = { ok: true; snapshot: Snapshot } | { ok: false; reason: Reason };
+// snapshotAt: the held snapshot's time from the Worker's own status header (pull request 109's
+// follow-up, item 2), when the Worker answered with one; so the app can say a snapshot is stale even when
+// it can't show it. The screen's age otherwise comes from the signed made_at.
+export type Loaded = { ok: true; snapshot: Snapshot; snapshotAt?: string } | { ok: false; reason: Reason; snapshotAt?: string };
+// The Worker's status header naming the held snapshot's time (surface/worker/src/worker.ts).
+export const SNAPSHOT_AT_HEADER = "x-surface-snapshot-at";
 
 const isCount = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 
@@ -115,7 +120,7 @@ export function check(raw: unknown, publicKeyB64: string): Loaded {
 type FetchLike = (
   u: string,
   init?: RequestInit,
-) => Promise<{ ok: boolean; status: number; type?: string; redirected?: boolean; json(): Promise<unknown> }>;
+) => Promise<{ ok: boolean; status: number; type?: string; redirected?: boolean; headers?: { get(name: string): string | null }; json(): Promise<unknown> }>;
 
 // The snapshot is read from the app's own origin. A redirect (Access sending an expired session
 // to sign in) is never followed. Only an opaque redirect, a 3xx, a 401 or a redirect flag means
@@ -139,11 +144,13 @@ export async function loadSnapshot(url: string, publicKeyB64: string, fetchImpl:
     return { ok: false, reason: fromWorker ? "notallowed" : "unreadable" };
   }
   if (!res.ok) return { ok: false, reason: "unreadable" };
+  const at = res.headers?.get(SNAPSHOT_AT_HEADER) ?? null;
+  const status = isTime(at) ? { snapshotAt: at } : {};
   let raw: unknown;
   try {
     raw = await res.json();
   } catch {
-    return { ok: false, reason: "unreadable" };
+    return { ok: false, reason: "unreadable", ...status };
   }
-  return check(raw, publicKeyB64);
+  return { ...check(raw, publicKeyB64), ...status };
 }
