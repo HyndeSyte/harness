@@ -677,6 +677,13 @@ read (`/opt/cain/keeper.sh store-host <host>` adds one); Amazon is refused in co
   reader goes and keep it polite to stores. They aren't a limit on you (you can already make https requests
   as your own user), so never work around them by reading a store some other way.
 
+## The surface feed
+Your App uploads a signed snapshot of the open list to his site after each change, by itself.
+`/opt/cain/surface-feed.sh status` says the last good upload, the last refusal and the next due.
+When it tells you an upload was refused, fix it as the line says: the terms file and the exporter
+config in /data/cain/surface are yours to keep, then `/opt/cain/surface-feed.sh rerun`. Never put a
+word it refused, a row, a snapshot or a dry run's output in a message, the record, a review or a job.
+
 ## Outside reviews
 Other models catch what you and the builders (all Claude) share as blind spots. Get a
 review by default for building, planning, research and any regular work where a

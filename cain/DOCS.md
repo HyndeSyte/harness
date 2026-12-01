@@ -965,6 +965,43 @@ step reruns alone: `bash probe-drill.sh 1b`.
 For a hand restore to be there when the update line asks for it, keep a backup taken before each
 update of Cain: the Ship job takes one, and Home Assistant's **Backup before update** does too.
 
+## The surface feed (since 0.21.0)
+
+Your site (surface/README.md in the repository) shows your open list as a signed snapshot. The App
+uploads a fresh one by itself after each change to the open list, with no approval asked per upload
+(your decision of Dec 1).
+
+- **When.** The feed (`/opt/cain/feed/main.ts`, root) looks at the record keeper's copy every 5
+  seconds. A commit the keeper has on GitHub that changed `state/PENDING.md`, `state/holds.json` or
+  `state/notes/` makes an upload due 10 seconds after the newest such change, and never sooner than a
+  minute after the last upload: a burst of changes is one upload of the list as the last one left it.
+  The first start uploads once (the store holds nothing yet).
+- **How.** As Cain's own user (`feed/side.ts`, through as-cain): his copy of the record
+  (`/data/cain/surface/record`) follows only what the keeper has confirmed on GitHub, the private
+  terms file and the exporter config (`/data/cain/surface/private-terms.txt` and `exporter.json`) are
+  committed in that folder's own repository (it tracks those two files and nothing else), and the
+  exporter the image carries (`/opt/cain/surface`, a copy of `surface/export`, committed at build)
+  runs `--put https://ingest.heycain.com/snapshot --unattended` with the key in
+  `/data/cain/surface/key/surface.key`. Unattended means no approval digest and always `--strict` with
+  the terms and the config; signing, the key check, the revision rules and the Worker are unchanged.
+  A missing terms file or config is made from the image's made-up starter on first start, with one
+  log line each; Cain fills them in.
+- **Keys.** `surface_access_client_id`, `surface_access_client_secret` and
+  `surface_publisher_token`, password options. The run script hands them to the feed alone, and the
+  feed to each upload on its stdin, as `SURFACE_ACCESS_CLIENT_ID`, `SURFACE_ACCESS_CLIENT_SECRET` and
+  `SURFACE_PUBLISHER_TOKEN` in the exporter's environment only. Never logged. With any empty the feed
+  is off, and its log says so once.
+- **A refusal.** Nothing is uploaded and the site keeps its last snapshot (its stale banner shows its
+  age). The exporter's last line names the refusal's class only (an unknown word, a capitalised word,
+  a row warning, a private term, the signer, the revision, the history, the site's answer), never the
+  word. Cain gets one task for each run of one class in his usual queue: fix the terms, the allowed
+  words or the row, then `/opt/cain/surface-feed.sh rerun`. `/data/cain/surface/last-run.txt` names
+  the refused places (file, line, field), never the words. Cain is told to pass you one line only when
+  the same class comes three uploads in a row. A lost answer or a moving record is tried again 5
+  minutes later by itself. No dry-run output, report or snapshot is relayed anywhere.
+- **Status.** `/opt/cain/surface-feed.sh status` (from `/data/surface-feed/status.txt`): the last good
+  upload, the last refusal's class, the next upload due.
+
 ## Your record: one hand on each item (since 0.6.0)
 
 The record keeper (`/opt/cain/record/main.ts`) is the record's only writer. Every

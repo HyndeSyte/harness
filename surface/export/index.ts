@@ -97,6 +97,10 @@ const USAGE = `usage:
       (with SURFACE_PUT_HOST (the ingest hostname), SURFACE_ACCESS_CLIENT_ID, SURFACE_ACCESS_CLIENT_SECRET and
       SURFACE_PUBLISHER_TOKEN set; --put implies --strict; the file and digest are the dry run's,
       the time is the file's own made_at, and an approval is good for 24 hours)
+  bun run surface/export --record <record checkout> --private-terms <file> --config <file> --key <private key PEM>
+      --put <url> --unattended
+      (no approval: made_at is the clock's, always --strict; with no surface.last-upload.json beside the key,
+      only into an empty store; every refusal ends with one line naming its class, never a word)
   bun run surface/export --record <record checkout> --private-terms <file> --dry-run [--config <file>] [--strict]
       [--key <private key PEM> --report [<file>]]   (prints the approval --put needs)
       [--report [<file>]]   (the private word list, mode 0600, outside any git work tree; without a
@@ -470,6 +474,18 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   const approve = flagValue(args, "--approve");
   const approvedFile = flagValue(args, "--approved");
   const firstUpload = args.includes("--first-upload");
+  // Unattended (Cain 0.21.0, Dane's decision of Dec 1): --put with no approval, for the App's feed. It
+  // always runs --strict with the private terms and the config, takes no approval, time or first-upload
+  // flag, and ends every refusal with one class line (refusalLine), never a word.
+  const unattended = args.includes("--unattended");
+  const refusal = (cls: RefusalClass, code: number) => (unattended && console.error(refusalLine(cls)), code);
+  if (unattended) {
+    if (!args.includes("--put")) return (console.error("--unattended goes only with --put; nothing sent.\n" + USAGE), refusal("usage", 2));
+    for (const f of ["--approve", "--approved", "--made-at", "--first-upload", "--replaces", "--dry-run", "--report"])
+      if (args.includes(f)) return (console.error(`--unattended takes no ${f}; nothing sent.\n` + USAGE), refusal("usage", 2));
+    if (!arg(args, "--config") || !arg(args, "--private-terms"))
+      return (console.error("--unattended needs --private-terms <file> and --config <file>; nothing sent.\n" + USAGE), refusal("config", 2));
+  }
   if (firstUpload && !args.includes("--put")) return (console.error("--first-upload goes only with --put; nothing written.\n" + USAGE), 2);
   // With --first-upload, the one snapshot the store may hold instead of nothing, named by its identity
   // (the synthetic snapshot the setup uploaded; surface/README.md, Deploy).
@@ -484,8 +500,8 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   if (dryRun && args.includes("--out")) return (console.error("--out and --dry-run don't go together; nothing written.\n" + USAGE), 2);
   if (dryRun && (approve !== undefined || approvedFile !== undefined))
     return (console.error("--approve and --approved go only with --put; nothing written.\n" + USAGE), 2);
-  if (args.includes("--put") && (!putUrl || putUrl.startsWith("--"))) return (console.error(USAGE), 2);
-  if (!record || (!dryRun && (!key || (!out && !putUrl)))) return (console.error(USAGE), 2);
+  if (args.includes("--put") && (!putUrl || putUrl.startsWith("--"))) return (console.error(USAGE), refusal("usage", 2));
+  if (!record || (!dryRun && (!key || (!out && !putUrl)))) return (console.error(USAGE), refusal("usage", 2));
   if (madeAtFlag !== undefined && !isIsoTime(madeAtFlag))
     return (console.error("--made-at: not a time as the dry run prints it (like 2026-11-19T10:00:00.000Z); nothing written."), 2);
   // With --put, the approved file's exact text and its made_at.
@@ -494,12 +510,17 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   if (putUrl) {
     // Every value the upload needs is checked before anything is read or sent.
     const bad = putUrlProblem(putUrl, io.env);
-    if (bad) return (console.error(`${bad}; upload: preflight rejection, nothing sent.`), EXIT_PREFLIGHT);
+    if (bad) return (console.error(`${bad}; upload: preflight rejection, nothing sent.`), refusal("preflight", EXIT_PREFLIGHT));
     const missing = PUT_ENV.filter((k) => !(io.env[k] ?? "").trim());
     if (missing.length) {
       console.error(`--put needs ${missing.join(", ")} in the environment; upload: preflight rejection, nothing sent.`);
-      return EXIT_PREFLIGHT;
+      return refusal("preflight", EXIT_PREFLIGHT);
     }
+  }
+  if (putUrl && unattended) {
+    // No approval: the time is this machine's clock, and the strict checks and the gate below decide.
+    madeAt = new Date((io.now ?? Date.now)()).toISOString();
+  } else if (putUrl) {
     // The owner approves the exact bytes the dry run showed him: the signed-bytes file it wrote and
     // that file's digest. The time is the file's own made_at, never the clock's or a flag's.
     if (!approve || !/^[0-9a-f]{64}$/.test(approve) || !approvedFile) {
@@ -529,21 +550,21 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   // Every check below runs the same in a dry run. Fail closed: no private terms file, or one with
   // no terms, and nothing is written or printed.
   if (!termsFile) return (console.error("--private-terms <file> is required; nothing written.\n" + USAGE), 2);
-  if (!existsSync(termsFile)) return (console.error(`${termsFile}: no such private terms file; nothing written.`), 2);
+  if (!existsSync(termsFile)) return (console.error(`${termsFile}: no such private terms file; nothing written.`), refusal("config", 2));
   // The config fails closed too: it must parse, name the owner and carry `names`.
   let config: unknown = {};
   let configText: string | undefined;
   if (configFile) {
-    if (!existsSync(configFile)) return (console.error(`${configFile}: no such config file; nothing written.`), 2);
+    if (!existsSync(configFile)) return (console.error(`${configFile}: no such config file; nothing written.`), refusal("config", 2));
     try {
       configText = readFileSync(configFile, "utf8");
       config = JSON.parse(configText);
     } catch {
-      return (console.error(`${configFile}: not valid JSON; nothing written.`), 2);
+      return (console.error(`${configFile}: not valid JSON; nothing written.`), refusal("config", 2));
     }
   }
   const problem = configProblem(config, io.env);
-  if (problem) return (console.error(`${problem}; nothing written.`), 2);
+  if (problem) return (console.error(`${problem}; nothing written.`), refusal("config", 2));
   let policy;
   // Each input is read once: the policy is made from these texts, and the revision's policy digest is
   // of these same bytes (follow-up 6).
@@ -552,14 +573,14 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     policy = makePolicy(termsText, config as ExporterConfig, io.env);
   } catch (e) {
     console.error(`${e instanceof Error ? e.message : String(e)}; nothing written.`);
-    return 2;
+    return refusal("config", 2);
   }
   let signingKey;
   if (key) {
     try {
       signingKey = privateKey(readFileSync(key, "utf8"));
     } catch {
-      return (console.error(`${key}: not a readable Ed25519 private key; nothing written.`), 2);
+      return (console.error(`${key}: not a readable Ed25519 private key; nothing written.`), refusal("key", 2));
     }
   }
   // Ninth round: the record's upstream is fetched first (a failed fetch fails --put closed), so a
@@ -567,7 +588,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   // input is committed (it then orders uploads in the Worker).
   let fetched: string | null = null;
   if (putUrl || dryRun) fetched = fetchUpstream(record);
-  if (fetched && putUrl) return (console.error(`--put: ${fetched}; upload: preflight rejection, nothing sent.`), EXIT_PREFLIGHT);
+  if (fetched && putUrl) return (console.error(`--put: ${fetched}; upload: preflight rejection, nothing sent.`), refusal("revision", EXIT_PREFLIGHT));
   const inputs = { config: configFile, terms: termsFile, configText, termsText, env: io.env };
   const rev = fetched ? { revision: null, why: fetched } : recordRevision(record, inputs);
   io.afterRevision?.();
@@ -575,14 +596,19 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     // The Worker refuses a snapshot without a revision once it holds one, and orders by revision: an
     // upload goes only with one.
     console.error(`--put: no record revision can be signed (${rev.why}); upload: preflight rejection, nothing sent.`);
-    return EXIT_PREFLIGHT;
+    return refusal("revision", EXIT_PREFLIGHT);
   }
   if (!rev.revision) console.error(`note: no record revision in the snapshot (${rev.why}); --put would refuse it.`);
   // Ninth round: the trusted machine keeps the last stored upload's commit; this one must descend
   // from it (a rewritten history, or a checkout on another line, is refused before anything is sent).
+  // Unattended, a machine with no record of a last upload goes only into an empty store (checked
+  // through the digest route before anything is put), with no --first-upload or --replaces.
+  let emptyStoreOnly = firstUpload;
   if (putUrl && rev.revision) {
-    const last = lastUploadProblem(lastUploadFile(key!), record, rev.revision.commit, firstUpload);
-    if (last) return (console.error(`--put: ${last}; upload: preflight rejection, nothing sent.`), EXIT_PREFLIGHT);
+    const noRecord = unattended && !existsSync(lastUploadFile(key!));
+    if (noRecord) emptyStoreOnly = true;
+    const last = lastUploadProblem(lastUploadFile(key!), record, rev.revision.commit, firstUpload || noRecord);
+    if (last) return (console.error(`--put: ${last}; upload: preflight rejection, nothing sent.`), refusal("history", EXIT_PREFLIGHT));
   }
   // The whole pipeline runs before anything is printed, written or sent. A signed revision's files
   // are read from that commit's tree, never the checkout.
@@ -595,12 +621,12 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     const msg = e instanceof Error ? e.message : String(e);
     const own = /^PENDING\.md has no open table/.test(msg) ? msg : "the record could not be read (state/PENDING.md, state/holds.json or a note)";
     console.error(`${own}; nothing written.`);
-    return 1;
+    return refusal("record", 1);
   }
   // Follow-up 6: everything is read; the revision is checked again (the same commit, sequence and policy
   // digest), so an input that changed while it was read means no upload and no approval.
   const still = rev.revision ? revisionStill(record, rev.revision, inputs) : null;
-  if (still && putUrl) return (console.error(`--put: ${still}; upload: preflight rejection, nothing sent.`), EXIT_PREFLIGHT);
+  if (still && putUrl) return (console.error(`--put: ${still}; upload: preflight rejection, nothing sent.`), refusal("revision", EXIT_PREFLIGHT));
   if (still) console.error(`note: ${still}; there is no approval for these bytes.`);
   const s = built.snapshot;
   const problems = strictProblems(built);
@@ -614,7 +640,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
         `${problems.unknown.length} unknown word(s); nothing written.` +
         (problems.leftovers.length || problems.unknown.length ? " A dry run with --report lists the words privately." : ""),
     );
-    return 1;
+    return refusal(strictClass(problems), 1);
   }
   for (const w of built.warnings) console.error("warning: " + w);
   // The run-time gate, without signing: the plain copy with the key id (a placeholder without --key),
@@ -673,7 +699,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   if (!gated) {
     // The run-time gate names the path only.
     console.error(`the gate refused to sign: ${gateRefusal}; nothing written.`);
-    return 1;
+    return refusal(gateClass(gateRefusal), 1);
   }
   // Built once: the identity of exactly this object is compared with the approval, and this same
   // object is signed and uploaded as one serialization, sent byte for byte on every try.
@@ -681,7 +707,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   // The approved file's bytes and these signed bytes, compared byte for byte (and so their digests).
   const same =
     approvedText !== undefined && Buffer.from(approvedText, "utf8").equals(Buffer.from(signedBytes(gated)));
-  if (putUrl && (identity !== approve || !same)) {
+  if (putUrl && !unattended && (identity !== approve || !same)) {
     console.error(
       "--put: these signed bytes are not the ones approved (the record, the config, the key or the time changed since the dry run); run the dry run again and read it. Upload: preflight rejection, nothing sent.",
     );
@@ -691,8 +717,9 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   try {
     snapshot = signGated(gated, signingKey!, policy);
   } catch (e) {
-    console.error(`the gate refused to sign: ${e instanceof Error ? e.message : String(e)}; nothing written.`);
-    return 1;
+    const why = e instanceof Error ? e.message : String(e);
+    console.error(`the gate refused to sign: ${why}; nothing written.`);
+    return refusal(gateClass(why), 1);
   }
   const body = JSON.stringify(snapshot, null, 2) + "\n";
   // With --put the file is written only once the upload is stored, so a failed run leaves it as it was.
@@ -701,23 +728,25 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     const pre = await uploadPreflight(body, own);
     if (pre) {
       console.error(`--put: ${pre}; upload: preflight rejection, nothing sent.`);
-      return EXIT_PREFLIGHT;
+      return refusal("preflight", EXIT_PREFLIGHT);
     }
     // Follow-up 4: a first upload from this machine goes only into an empty store, read first through
     // the digest route; anything held, or a read that fails, stops it with nothing sent.
-    if (firstUpload) {
+    if (emptyStoreOnly) {
       const h = await readHeld(putUrl, io);
       if (h.kind !== "empty" && !(h.kind === "held" && replaces && h.held.digest === replaces)) {
         console.error(
-          `--put --first-upload: ${h.kind === "held" ? `the store already holds a snapshot${replaces ? " other than the one --replaces names" : ""}` : `the store could not be read (${h.why})`}; a first upload goes only into an empty store, or over the one snapshot --replaces names (surface/README.md, the publish runbook). Upload: preflight rejection, nothing sent.`,
+          `--put ${unattended ? "(no record of a last upload here)" : "--first-upload"}: ${h.kind === "held" ? `the store already holds a snapshot${replaces ? " other than the one --replaces names" : ""}` : `the store could not be read (${h.why})`}; a first upload goes only into an empty store, or over the one snapshot --replaces names (surface/README.md, the publish runbook). Upload: preflight rejection, nothing sent.`,
         );
-        return EXIT_PREFLIGHT;
+        // A store that holds a snapshot this machine has no record of is history; one that couldn't be read
+        // is the upload's own check, tried again later.
+        return refusal(h.kind === "held" ? "history" : "preflight", EXIT_PREFLIGHT);
       }
     }
     const result = await upload(putUrl, body, identity, io, fileFailures(join(dirname(resolve(key!)), PUSH_FAILURES)));
-    if (result.kind === "rejected") return EXIT_REJECTED;
-    if (result.kind === "unresolved") return EXIT_UNRESOLVED;
-    if (result.kind !== "stored") return EXIT_UNKNOWN;
+    if (result.kind === "rejected") return refusal("rejected", EXIT_REJECTED);
+    if (result.kind === "unresolved") return refusal("unresolved", EXIT_UNRESOLVED);
+    if (result.kind !== "stored") return refusal("unknown-outcome", EXIT_UNKNOWN);
     // Kept on this (the trusted) machine: the next upload must descend from this commit.
     if (rev.revision) {
       try {
@@ -728,11 +757,34 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
       }
     }
   }
+  if (unattended) console.error(UNATTENDED_STORED);
   if (out) {
     writeWhole(out, body);
     console.log(`Wrote ${snapshot.threads.length} threads to ${out} (${s.excluded_rows} left out, ${s.skipped_rows} skipped).`);
   }
   return 0;
+}
+
+// Unattended refusals (Cain 0.21.0): one class a refusal, never the word, the row's text or a value.
+export const REFUSAL_CLASSES = [
+  "usage", "config", "key", "revision", "history", "record", "preflight",
+  "unknown-word", "capitalised-word", "row-warning", "private-term", "gate",
+  "rejected", "unknown-outcome", "unresolved",
+] as const;
+export type RefusalClass = (typeof REFUSAL_CLASSES)[number];
+export const refusalLine = (cls: RefusalClass) => `unattended: refused (${cls}); nothing sent.`;
+export const UNATTENDED_STORED = "unattended: stored.";
+// The strict checks' class: an unknown word first, then a capitalised one, then a row warning.
+export function strictClass(p: { warnings: unknown[]; leftovers: unknown[]; unknown: unknown[] }): RefusalClass {
+  return p.unknown.length ? "unknown-word" : p.leftovers.length ? "capitalised-word" : "row-warning";
+}
+// The signer's refusal names a path and the check, never the value: read its class from the check.
+export function gateClass(why: string | null): RefusalClass {
+  const w = why ?? "";
+  if (/an unknown lower-case or uncased word/.test(w)) return "unknown-word";
+  if (/a capitalised word/.test(w)) return "capitalised-word";
+  if (/a stem or a private term/.test(w)) return "private-term";
+  return "gate";
 }
 
 // The flags that make --put sign exactly the bytes the dry run showed: the file it wrote them to, and

@@ -446,8 +446,9 @@ describe("no alarm or notice hands the owner a manual step (C)", () => {
     for (const f of files) {
       // The App's own alarms and notices: everything but the parts this release leaves alone (the link,
       // the message gate, the record keeper, the review runner and its ChatGPT sign-in page, PC jobs),
-      // whose lines go to Cain or name a fix at his PC, and Cain's own instructions (CLAUDE.md).
-      if (/\/(link|gate|record|review|pcjobs)\/|\/(CLAUDE\.md|settings\.json|pin\.json|record\.sh|review\.sh|pcjobs\.sh|keeper\.sh)$/.test(f)) continue;
+      // whose lines go to Cain or name a fix at his PC, and Cain's own instructions (CLAUDE.md); and (0.21.0) the
+      // surface exporter's copy, whose output reaches only Cain's last-run.txt (the feed reads its class line alone).
+      if (/\/(link|gate|record|review|pcjobs|surface)\/|\/(CLAUDE\.md|settings\.json|pin\.json|record\.sh|review\.sh|pcjobs\.sh|keeper\.sh)$/.test(f)) continue;
       readFileSync(f, "utf8").split("\n").forEach((l, i) => {
         const s = l.trim();
         if (s.startsWith("#") || s.startsWith("//") || s.startsWith("*")) return;

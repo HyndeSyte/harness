@@ -85,9 +85,23 @@ with `--approve`), signs that same in-memory object and uploads its one serializ
 identical body on every reconciling try; when they differ (the record, the config, the key or the code
 changed since) it stops with exit 2 and nothing sent: run the dry run again and read it. A test runs the
 dry run, captures the request body the upload sends, and checks that the body's signed bytes are the
-file's, byte for byte; another changes the record between the two and checks nothing is sent. Every
-`--put` needs an approval, so wiring the record keeper to upload by itself after each change (Deploy,
-step 7) needs the owner's decision on how that approval is given.
+file's, byte for byte; another changes the record between the two and checks nothing is sent. An attended
+`--put` needs an approval; the unattended mode below needs none.
+
+**Unattended uploads (Cain 0.21.0; the owner's decision of Dec 1: no per-upload approval).** `--put
+--unattended` takes no `--approved`, `--approve`, `--made-at`, `--first-upload` or `--replaces` (each
+is exit 2), and needs `--private-terms` and `--config`. Its `made_at` is the clock's. It always runs
+`--strict`: any row warning, capitalised word off the allow list or unknown lower-case or uncased word
+refuses the upload (exit 1), and the signer's own checks (a private term, a stem, an amount or a number
+in a signed text, among the rest) refuse it too. A row holding a private term is left out whole, as in
+every run. With no `surface.last-upload.json` beside the key it goes only into an empty store, read first
+through the digest route (no `--first-upload` needed); with one, the ancestry rule holds as above.
+Signing, the key check, the revision rules and the Worker are unchanged. Every refusal ends with one
+stderr line, `unattended: refused (<class>); nothing sent.`, the class one of `usage`, `config`, `key`,
+`revision`, `history`, `record`, `preflight`, `unknown-word`, `capitalised-word`, `row-warning`,
+`private-term`, `gate`, `rejected`, `unknown-outcome` or `unresolved`; a stored upload ends with
+`unattended: stored.`. No line names a word. Cain's App runs it after each change to the open list
+(cain/DOCS.md, The surface feed).
 
 **An upload needs a revision (eighth round; ninth round: every input committed, the upstream fetched,
 the last upload's ancestry).** `--put` refuses with exit 2, nothing sent, when the record's revision
@@ -1025,9 +1039,9 @@ the app loads. Then the first upload (below).
    with the flags the dry run he read printed, within 24 hours of its `made_at` (after that the approval
    has expired: dry run again). The store holds only the synthetic snapshot, which a first upload may
    replace only when named. It prints `200 stored <time> (snapshot <id>)`; then the owner opens the app.
-4. Wiring the record keeper to run the exporter with `--put` after each change to the open list is a
-   later change to Cain's App; every `--put` needs an approval digest, so it needs the owner's decision
-   first on how later uploads are approved.
+4. Cain's App (0.21.0) runs the exporter with `--put --unattended` after each change to the open list,
+   by the owner's decision of Dec 1 (no per-upload approval, no synthetic stage): cain/DOCS.md, The
+   surface feed. Its first upload goes into the empty store with no `--first-upload`.
 
 **What protects what.** GET `/snapshot` is only on the app hostname, protected by its Access application
 (only the owner's identity gets through) and by the Worker's own check of Access's assertion (the owner's

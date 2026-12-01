@@ -60,6 +60,19 @@ RUN chmod a+x /etc/services.d/*/run /etc/services.d/*/finish /opt/cain/*.sh /opt
 # The record keeper's copy (/data/record) is root's; record.sh reads it as cain, and git refuses
 # a repository another user owns (Nov 19, Cain 0.13.5).
 RUN git config --system --add safe.directory /data/record
+# The surface feed (0.21.0) fetches from that copy as cain, and git's local transport checks its .git
+# folder by its own path too.
+RUN git config --system --add safe.directory /data/record/.git
+# The surface exporter (a copy of surface/export and surface/shared, cain/tools/vendor-surface.sh), in a
+# git work tree of its own, committed here: the exporter signs only with its own code committed (its
+# policy digest holds that tree). The feed runs it as cain, so git must accept a repository root owns.
+RUN git -C /opt/cain/surface init -q -b main \
+    && git -C /opt/cain/surface add -A \
+    && git -C /opt/cain/surface -c user.name=image -c user.email=image@localhost -c commit.gpgsign=false \
+         commit -q -m "The surface exporter, as this image carries it" \
+    && chmod -R a+rX,go-w /opt/cain/surface \
+    && git config --system --add safe.directory /opt/cain/surface \
+    && test -z "$(git -C /opt/cain/surface status --porcelain --untracked-files=all --ignored)"
 
 # The Discord plugin, pinned in the image (/opt/cain/discord/pin.json), fetched only here:
 #   - the seed Claude Code loads it from (CLAUDE_CODE_PLUGIN_SEED_DIR, read only, never
@@ -101,6 +114,6 @@ RUN find / -xdev -type f -perm /6000 -exec chmod ug-s {} + \
 
 LABEL \
     io.hass.type="addon" \
-    io.hass.version="0.20.5" \
+    io.hass.version="0.21.0" \
     org.opencontainers.image.title="Cain" \
     org.opencontainers.image.description="Claude Code answering a private Discord bot"

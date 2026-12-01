@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.21.0
+
+- Your site at heycain.com now fills itself. After each change to your open list, Cain's App uploads a fresh signed snapshot of it, at most once a minute, with no approval asked of you for each one.
+- Nothing leaves that the exporter's strict checks don't pass: an unknown word, an unlisted capitalised word or a private term stops the upload, nothing is sent, and the site keeps its last snapshot with its age showing. Cain gets the fix to do, and you hear one line only if the same kind of refusal comes three uploads in a row.
+- Three new keys in the App's options (surface_access_client_id, surface_access_client_secret, surface_publisher_token) turn it on. With any of them empty the feed stays off and the App's log says so once.
+
 ## 0.20.5
 
 - A calendar card too long to quote your whole message now comes as a reply to your message, which the calendar specialist posts just above it. The card never goes out before your message is out.
