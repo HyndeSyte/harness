@@ -1460,7 +1460,7 @@ def test_both_directions_run_together_without_chasing(g):
     g.feeds.window.occurrences.append(occ(block["summary"], start=when(g), uid=block["id"]))
     for _ in range(3):
         go(g)
-    assert sorted(titles(g)) == ["Kid sitting", "Sam - PT"]
+    assert sorted(titles(g)) == ["Kid sitting", "Sam - appointment"]     # the fake judges PT so
     assert g.google.titles() == ["Busy (watching kids)"]
 
 

@@ -312,7 +312,10 @@ def _occurrence(e: dict, address: str, me: str) -> "ical.Occurrence | None":
         start, end, not isinstance(start, datetime), summary, address,
         e.get("transparency") == "transparent", str(e["iCalUID"]), instance,
         tuple(str(a.get("email", "")).lower() for a in people),
-        str(e.get("location") or "").strip(), str((e.get("organizer") or {}).get("email", "")).lower())
+        str(e.get("location") or "").strip(), str((e.get("organizer") or {}).get("email", "")).lower(),
+        # The feed's CLASS, as Google's API names it; "default" names none, as a feed with no CLASS.
+        klass={"public": "PUBLIC", "private": "PRIVATE", "confidential": "CONFIDENTIAL"}.get(
+            str(e.get("visibility") or "").lower(), ""))
 
 
 def _ours(event: dict) -> bool:

@@ -470,11 +470,11 @@ def test_the_copys_sync_takes_the_move_as_its_own_and_a_read_from_before_cant_un
     assert times == ((at(12), at(13)),) and not gone
     # A read from before the change still has PT at 12:00: the copy stays where he put it.
     old = family_copy.Want(m.copy_key, "PT", COPY_TITLE, at(12), at(13))
-    copier._follow({m.copy_key: old}, family, m.clock(), True, at(23, 59), False)
+    copier._reconcile({m.copy_key: old}, family, m.clock(), True, at(23, 59), False)
     assert m.copy_times() == ("11:30", "12:30") and m.row("family_copies", m.copy_key)["state"] == "live"
     # The next read has it at 11:30: as written, nothing to do, and the hold is let go.
     new = family_copy.Want(m.copy_key, "PT", COPY_TITLE, at(11, 30), at(12, 30))
-    copier._follow({m.copy_key: new}, m.client.items_between(at(0), at(23), TZ), m.clock(), True,
+    copier._reconcile({m.copy_key: new}, m.client.items_between(at(0), at(23), TZ), m.clock(), True,
                    at(23, 59), False)
     assert m.copy_times() == ("11:30", "12:30") and m.row("family_copies", m.copy_key)["state"] == "live"
     assert m.copy_key not in copier._holds(m.clock()) and row["start"] == at(11, 30).isoformat()
@@ -650,7 +650,7 @@ def copier(m):
 
 
 def follow(m, c, *wants):
-    c._follow({w.key: w for w in wants}, m.client.items_between(at(0), at(23), TZ), m.clock(), True,
+    c._reconcile({w.key: w for w in wants}, m.client.items_between(at(0), at(23), TZ), m.clock(), True,
               at(23, 59), False)
 
 

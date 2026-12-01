@@ -3,10 +3,11 @@
 ## 0.25.0
 
 - **All your own events go on Family, not just appointments.** Every timed event on your Gmail calendar that takes your time (yours, or one you accepted) now gets a copy on Family. Declined, unanswered and free events stay off, and so do the blocks Harness writes on Gmail. All-day events still go on only as trips.
-- **Each copy gets one of a few fixed labels**: "Name - work", "Name - appointment", "Name - travel", "Name - errand", "Name - social", "Name - family", or "Name busy". Claude only picks which; it never writes the words, so no detail from the event can reach Family. Health, legal, money, job interviews and anything unsure are "Name busy", and a private event is "Name busy" and is never sent to Claude.
-- **Your real title goes on only with someone from your household on the event**: the people in the new `family_household` setting, or else people on at least two of Family's own events. A one-off outside guest never counts.
-- **Nothing waits.** A new event goes on at once as "Name busy" and gets its label when Claude answers. If Claude can't be reached, copies already there keep their labels. Labels are remembered across restarts, and a repeating event is judged once.
-- **The 12 changes a day go to what matters first**: moves and taking details off, then new copies soonest first, then nicer labels. Older copies like "Name - Doctor" become "Name busy" first.
+- **Each copy gets one of a few fixed labels**: "Name - work", "Name - appointment", "Name - travel", "Name - errand", "Name - social", "Name - family", or "Name busy". Claude only picks which, from the title and place alone; it never writes the words, so no detail from the event can reach Family. Health, legal, money, job interviews and anything unsure are "Name busy", and a private event is "Name busy" and is never sent to Claude.
+- **If your Gmail feed never marks private events**, nothing is sent to Claude and every copy is "Name busy". /status says so.
+- **Your real title goes on only with someone from the new `family_household` setting on the event**, and only when the event is marked public. Nothing is guessed from Family's own events: with the setting empty, no real title goes on, and one already there goes back to its label.
+- **Nothing waits.** A new event goes on at once as "Name busy" and gets its label when Claude answers. If Claude can't be reached, copies already there keep their labels. Labels are remembered across restarts, and a repeating or moved event is judged once.
+- **The 12 changes a day go to what matters first**: taking a real title or a newly private one off, then moves and missing copies in the next 48 hours, then the rest soonest first, then nicer labels. Older copies like "Name - Doctor" go straight to their new label, last. /status says when the limit holds back a privacy fix or a block in the next 48 hours.
 
 ## 0.24.7
 

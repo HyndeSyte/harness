@@ -62,8 +62,13 @@ class Occurrence:
     # His own answer to it, upper-cased (ACCEPTED, TENTATIVE, ...), when the calendar names him
     # and he's on its guest list; "" otherwise. A declined one never gets this far.
     partstat: str = ""
-    # Marked private or confidential (CLASS): only "busy" goes anywhere from it (family_copy.py).
-    private: bool = False
+    # Its CLASS, upper-cased (PUBLIC, PRIVATE, CONFIDENTIAL), or "" when it has none. Private or
+    # confidential: only "busy" goes anywhere from it; a real title needs PUBLIC (family_copy.py).
+    klass: str = ""
+
+    @property
+    def private(self) -> bool:
+        return self.klass in ("PRIVATE", "CONFIDENTIAL")
 
 
 @dataclass
@@ -79,6 +84,9 @@ class Window:
     # Of those, the ones whose repeat rule ends (UNTIL or COUNT): a series that can stop, so the
     # old half of a "this and following" split (family_gmail.py).
     bounded: set = field(default_factory=set)
+    # Whether any event in the feed has a CLASS line at all: without one, a private event can't be
+    # told from any other (family_copy.py).
+    classes: bool = False
 
 
 # -- lines and properties -------------------------------------------------------
@@ -525,6 +533,7 @@ def window(text: str, *, start: datetime, end: datetime, tz: str,
     name = unescape(cal.get("X-WR-CALNAME", "")).strip() or fallback_name
     me = name.lower() if "@" in name else None       # Google names a primary calendar by address
     out = Window(calendar=name)
+    out.classes = any(ev.first("CLASS") is not None for ev in events)
     window_end_date = end.astimezone(local).date() + timedelta(days=1)
 
     masters: dict[str, Event] = {}
@@ -569,8 +578,7 @@ def window(text: str, *, start: datetime, end: datetime, tz: str,
                                           bool(transp and transp.value.upper() == "TRANSPARENT"),
                                           ev.uid, instance, attendees, where, organizer,
                                           _partstat(ev, me),
-                                          bool(ev.first("CLASS") and ev.first("CLASS").value.strip().upper()
-                                               in ("PRIVATE", "CONFIDENTIAL"))))
+                                          ev.first("CLASS").value.strip().upper() if ev.first("CLASS") else ""))
 
     for ev in loose:
         try:

@@ -30,7 +30,7 @@ backup: cold
 timeout: 30
 # The first name on copies from Gmail (family_copy.py). Empty leaves copying off.
 # family_household: the addresses of the people he lives with, space between several. A copy carries the
-# real title only when one of them is on the event. Empty: the people on two or more Family events.
+# real title only when one of them is on the event and it is marked public. Empty: no real titles.
 # The Family events that block his Gmail calendar (family_gmail.py), as
 # "Family title => Gmail title". Empty leaves that off.
 # The Family events that mean a school day, with ";" between several, for

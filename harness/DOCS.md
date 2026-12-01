@@ -1439,28 +1439,35 @@ and `/status` says if the Gmail calendar isn't being read.
 - **Every timed event that takes your time** goes on: your own, or one you accepted. Not one you
   declined or haven't answered, not one shown as free, and not the blocks Harness itself writes on
   Gmail. All-day events go on only as a trip (below).
-- **A short label, never the event itself.** Claude reads only the event's title, place and times,
-  as data it is told never to take as instructions, and picks one kind. Harness writes the label
+- **A short label, never the event itself.** Claude reads only the event's title and place (no date
+  or times), as data it is told never to take as instructions, and picks one kind. Harness writes the label
   itself: "Name - work", "Name - appointment", "Name - travel", "Name - errand", "Name - social",
   "Name - family", or "Name busy". Health, legal, money, job interviews, and anything Claude isn't
   sure of are "Name busy". An event marked private or confidential goes on as "Name busy" and is
   never sent to Claude.
-- **Your real title** goes on only when someone from your household is on the event: the addresses
-  in `family_household`, or, if that's empty, people on at least two of the Family calendar's own
-  events. Your own address, Harness's accounts and Harness's own copies never count, so a one-off
-  outside guest (a plumber, a teacher, an office) never puts your real title on Family.
+- **No private mark, no Claude.** If your Gmail feed has never carried a CLASS line (the mark that
+  says an event is private or public), a private event can't be told from any other, so nothing is
+  sent to Claude and every copy is "Name busy". `/status` says so.
+- **Your real title** goes on only when someone in `family_household` is on the event and the event
+  is marked public (CLASS:PUBLIC). Nothing is guessed from who is on Family's events: with the
+  setting empty, no copy shows a real title, and one already showing one goes back to its label.
+  Your own address and Harness's accounts never count.
 - **Nothing waits for a label.** A new event goes on at once as "Name busy" and gets its label when
   Claude answers. If Claude can't be reached, a copy already there keeps its label; a new one stays
-  "Name busy". Each event is tried at most three times, spaced out. Labels are remembered across
-  restarts, and a repeating event is judged once for the whole series.
-- **The day's 12 changes** go to moves and taking details off first, then new copies, soonest first,
-  then labels that only read better.
+  "Name busy". Each label is tried at most three times, spaced out; a changed title or place starts
+  again. Each call gets 10 seconds, one at a time. Labels are remembered across restarts by series,
+  title and place, so a repeating or moved event is judged once.
+- **The day's 12 changes** go first to titles that say more than a label may (a real title no
+  longer allowed, an event newly marked private), then to moves and missing copies starting within
+  48 hours, then the other moves and missing copies, soonest first, and last to labels that only
+  read better. Copies from before 0.25.0 ("Name - Doctor") are in that last group and go straight
+  to their label. `/status` says when the limit holds back a title to take off or a block in the
+  next 48 hours.
 - **Trips** are one block, from a "Stay at" event: "Name - Springfield (out Tue 3:15 PM ZZ 101, back
   Fri 1:40 PM ZZ 101)", or "Name - away".
 - **Moved or cancelled** on Gmail, the copy follows.
-- **Not verified:** whether Google's secret iCal feed carries the private mark (CLASS) for your
-  private events is unconfirmed. If it doesn't, they are judged like any other event, so they
-  still get only one of the fixed labels above, never their title.
+- **Not verified:** whether Google's secret iCal feed carries the CLASS mark is unconfirmed. If it
+  never does, every copy is "Name busy" and Claude is never asked (above).
 - **Yours by hand:** a matching event with your first name in it is taken over, not doubled. It's
   replaced only when the event changes on Gmail. Events with other people, repeating ones and
   anyone else's are never touched.
