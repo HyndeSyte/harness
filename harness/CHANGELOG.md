@@ -2,9 +2,12 @@
 
 ## 0.24.7
 
-- **One card per ask.** When one message asks for the same change on several dates (a whole repeating series, "every Friday", a list of dates), you get one card that lists the dates compactly, like "12 Fridays Dec 4 to Mar 5". Approve does all of them; Decline does none.
-- **One reply and one receipt for the set.** One "Approved. Doing it now" line, then one receipt with one Undo for the whole set, plus one line naming any date that didn't go.
-- **Short cards.** Each change card is the change in one line and at most one warning line, the most important; any other warnings are only counted. A card quotes at most 8 words of your message, and a receipt is one line.
+- **One card per ask.** When one message asks for the same change on several dates (a whole repeating series, "every Friday", a list of dates), you get one card that lists every date compactly, like "Fri Dec 4, 11, 18; Jan 8, 15". Approve applies to each date, and any that fail are listed; Decline does none.
+- **Only true repeats are grouped.** Dates go on one line only when everything else is the same: the event, calendar, title, place, local times and length. A date that was already moved or edited on its own, or is cancelled, gets its own line, and a warning for just some dates names them.
+- **One reply and one receipt for the set.** One "Approved. Doing it now" line, then one receipt with one Undo for the whole set, plus a line naming the dates that didn't go, one line for each reason.
+- **Undo puts back exactly what went through.** A date you've changed since is left as you made it, and the reply names it.
+- **At most 12 dates in one message.** Each date counts toward the limit, so 13 dates are refused with a note to send them in two messages.
+- **Short cards.** Each change card is the change in one line and at most one warning line, the most important; any other warnings are only counted. The card quotes the parts of your message that say which dates (ranges, "except the 14th"), leaving out filler, and a receipt is one line.
 - Different changes in one message still come on their own cards, and which requests need a card is unchanged.
 
 ## 0.24.6

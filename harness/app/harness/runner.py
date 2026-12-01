@@ -602,7 +602,7 @@ class Runner:
             # 0.24.7: one card per ask. The same change to several dates (a series's days, "every Friday",
             # a list of dates) stays together on one card with one Approve; only different changes split.
             from .calendar_change import ask_groups
-            groups = ask_groups(params["changes"])
+            groups = ask_groups(params["changes"], self.config.timezone)
             if len(groups) > 1:
                 self._split(job, d, params, receipt, head, replaced=replaced_keys, groups=groups)
                 return
@@ -708,7 +708,9 @@ class Runner:
                 # his tap; what else of the message is done or on other cards last.
                 lead = [render.escape(x) for x in head if not x.startswith(_HEAD_KINDS)]
                 rest = [render.escape(x) for x in head if x.startswith(_HEAD_KINDS)]
-                notes = lead + ([note] if note else []) + [render.escape(w) for w in warnings] + rest
+                # Round 1: a warning the set's lines already name by date isn't said again undated.
+                dated = set(seen.dated) if seen is not None else set()
+                notes = lead + ([note] if note else []) + [render.escape(w) for w in warnings if w not in dated] + rest
                 card = render.change_card(summary, notes, also=["replaces the earlier card"] if replaced else [],
                                           quote=self._his_quote(job))
             else:
@@ -899,16 +901,18 @@ class Runner:
         return out, cains
 
     def _his_quote(self, job) -> str:
-        """At most 8 words of the message of his a handed-over request acts on (0.24.7), or "": a card never
-        restates his message in full."""
+        """The message of his a handed-over request acts on, as a card quotes it (0.24.7; round 1: its scope
+        clauses kept, filler dropped, render.scope_quote), or ""."""
         root = self.ledger.get_meta(f"job_parent:{job['id']}") or job["id"]
         raw = self.ledger.get_meta(f"job_origin:{job['id']}") or self.ledger.get_meta(f"job_origin:{root}")
         try:
             origin = json.loads(raw) if raw else {}
         except ValueError:
             origin = {}
-        quote = provenance.one_line(str(origin.get("quote", "") if isinstance(origin, dict) else ""))
-        return render.few_words(quote) if quote else ""
+        # Round 1: his scope clauses (dates, ranges, "except the 14th") kept whole, filler dropped, never a fixed
+        # count of words.
+        quote = " ".join(str(origin.get("quote", "") if isinstance(origin, dict) else "").split())
+        return render.scope_quote(quote) if quote else ""
 
     def _family_of(self, job) -> list[str]:
         root = self.ledger.get_meta(f"job_parent:{job['id']}") or job["id"]
@@ -1198,7 +1202,7 @@ class Runner:
         text = self.ledger.job_text(job["id"])
         seg = text.rsplit(NOTE_HEAD, 1)[1] if NOTE_HEAD in text else ""   # the newest note, as fenced
         note = (seg.split(": ", 1)[1] if ": " in seg else "").rstrip().removesuffix("]")
-        quote = render.escape(render.few_words(provenance.one_line(note, 100))) if note.strip() else ""
+        quote = render.escape(render.scope_quote(" ".join(note.split()))) if note.strip() else ""
         with self.ledger.tx() as db:
             for pid in pids:
                 self.ledger.set_meta(f"calendar_change_note_check:{pid}", "pending", db)
@@ -1212,7 +1216,7 @@ class Runner:
                         db.execute("UPDATE outbox SET buttons_json=? WHERE state IN ('queued','held') AND binds_json LIKE ?",
                                    (json.dumps(buttons), f'%{a["nonce"]}%'))
         log.info("job %s: a note that speaks to none of its %d open card(s): each asks once more", job["id"], len(pids))
-        # 0.24.7: short, quoting at most 8 words of the note; the earlier cards are on screen already.
+        # 0.24.7: short, quoting the note's scope clauses (round 1); the earlier cards are on screen already.
         return ("A newer note" + (f", \u201c{render.plain(quote)}\u201d," if quote else "") + " doesn't speak to "
                 + ("the earlier card" if len(pids) == 1 else "the earlier cards")
                 + ", so " + ("it stays" if len(pids) == 1 else "they stay") + " and Approve there asks once more.")

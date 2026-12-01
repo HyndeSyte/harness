@@ -369,7 +369,7 @@ def test_he_says_it_and_its_done_with_no_tap(r):
     assert not any(b for s in r.bot.sent for b in (s[2] or []) if any(t == "Approve" for t, _ in b))
     days = days_of(r.body())
     assert "2026-11-23" not in days and "2026-11-25" not in days and "2026-11-30" in days
-    assert "Nov 23, Nov 25" in r.texts()[-1] and "Done" in r.texts()[-1]
+    assert "Mon Nov 23, Wed Nov 25" in r.texts()[-1] and "Done" in r.texts()[-1]
     assert r.with_button("Undo")
 
 

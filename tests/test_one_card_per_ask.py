@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from harness import caldav, calendar_change, render
+from harness import caldav, calendar_change, effects, render
 from harness.calendar_change import ask_groups, dates_words
 from test_discord_keeper import OWNER
 from test_plain_commands import (DROP_OFF, GMAIL, MOVE_PT, NY, TZ, Morning, ask, change,
@@ -76,9 +76,13 @@ def _handed_over_late(m, text, changes):
 
 
 def _short(text):
-    lines = text.splitlines()
-    return len(render.plain(text)) <= render.CARD_MAX and len(lines) <= 2 \
-        and all(len(render.plain(x)) <= max(render.CARD_LINE_MAX, render.CARD_WARN_MAX) for x in lines)
+    """The change on one line (every date on it), at most one warning line, and his words on their own line."""
+    lines = [x for x in text.splitlines() if not x.startswith("You said: ")]
+    return len(lines) <= 2 and all(len(render.plain(x)) <= max(render.CARD_LINE_MAX, render.CARD_WARN_MAX)
+                                   for x in lines)
+
+
+ALL_FRIDAYS = "Fri Nov 13, 20, 27; Dec 4, 11, 18, 25; Jan 1, 8, 15, 22, 29"
 
 
 # -- what makes one set ------------------------------------------------------------------------------
@@ -90,16 +94,22 @@ def test_the_same_change_to_several_dates_is_one_set_and_different_changes_are_n
     other_time = change("gmail", "move", TITLE, dates="2026-11-13", start=_at(FRIDAYS[0], 9).isoformat(),
                         end=_at(FRIDAYS[0], 10).isoformat())
     assert ask_groups(moves[:2] + [other_time]) == [[0, 1], [2]]
-    # Its title spaced or cased another way is still the same event.
+    # Round 1: every other field he approves must be equal: a title written another way, or another place, is
+    # another change, never folded in under the first one's words.
     shouty = dict(moves[1], title="computer  LAB elective")
-    assert ask_groups([moves[0], shouty]) == [[0, 1]]
+    assert ask_groups([moves[0], shouty]) == [[0], [1]]
+    elsewhere = dict(moves[1], location="Room 12")
+    assert ask_groups([moves[0], elsewhere]) == [[0], [1]]
+    longer = dict(moves[1], end=_at(FRIDAYS[1], 15, 30).isoformat())          # same start, another length
+    assert ask_groups([moves[0], longer]) == [[0], [1]]
 
 
-def test_dates_are_said_compactly():
+def test_dates_are_listed_compactly_and_every_one_is_named():
     today = datetime(2026, 11, 11).date()
-    assert dates_words(FRIDAYS, today) == "12 Fridays Nov 13 to Jan 29"
-    assert dates_words(FRIDAYS[:3], today) == "Nov 13, Nov 20 and Nov 27"
-    assert dates_words([today + timedelta(days=n) for n in range(5)], today) == "5 days Nov 11 to Nov 15"
+    assert dates_words(FRIDAYS, today) == ALL_FRIDAYS
+    assert dates_words(FRIDAYS[:3], today) == "Fri Nov 13, 20, 27"
+    assert dates_words([today + timedelta(days=n) for n in range(3)], today) == \
+        "Wed Nov 11, Thu Nov 12, Fri Nov 13"
     assert dates_words([today], today) == "today"
 
 
@@ -113,7 +123,7 @@ def test_a_series_move_from_one_message_is_one_card_one_notice_and_one_receipt_w
     assert len(cards) == 1
     card = m.seen()[-1]
     assert card.startswith("Change your calendar? Move Computer Lab elective to 1:15 to 3:00, "
-                           "12 Fridays Nov 13 to Jan 29, Gmail")
+                           f"{ALL_FRIDAYS}, Gmail (applies to each date; any that fail are listed)")
     assert _short(card) and card.count("Check:") <= 1
     assert _starts(m, ids) == ["13:00"] * 12                 # nothing before his tap
     before = len(m.seen())
@@ -122,7 +132,7 @@ def test_a_series_move_from_one_message_is_one_card_one_notice_and_one_receipt_w
     after = m.seen()[before:]
     assert sum("Doing it now" in x for x in after) == 1
     receipts = [x for x in after if x.startswith(("Done.", "Only part", "Not "))]
-    assert receipts == ["Done. Moved Computer Lab elective to 1:15 to 3:00, 12 Fridays Nov 13 to Jan 29, Gmail"]
+    assert receipts == [f"Done. Moved Computer Lab elective to 1:15 to 3:00, {ALL_FRIDAYS}, Gmail"]
     assert m.labels().count("Undo") == 1
     m.tap("Undo")
     assert _starts(m, ids) == ["13:00"] * 12                 # one Undo puts back the whole set
@@ -134,7 +144,7 @@ def test_a_list_of_three_dates_is_one_card_and_decline_changes_none(m):
     out = _handed_over_late(m, "lab elective at 1:15 on the next three fridays", _moves(FRIDAYS[:3]))
     assert out["status"] == "waiting for his tap" and len(_approve_cards(m)) == 1
     card = m.seen()[-1]
-    assert "Move Computer Lab elective to 1:15 to 3:00, Nov 13, Nov 20 and Nov 27, Gmail" in card and _short(card)
+    assert "Move Computer Lab elective to 1:15 to 3:00, Fri Nov 13, 20, 27, Gmail" in card and _short(card)
     m.tap("Decline")
     assert _starts(m, ids) == ["13:00"] * 3
     assert m.ledger.db.execute("SELECT COUNT(*) FROM calendar_changes").fetchone()[0] == 0
@@ -147,7 +157,7 @@ def test_different_changes_in_one_message_still_split_but_each_set_stays_whole(m
     cards = _approve_cards(m)
     assert len(cards) == 2
     texts = sorted(render.plain(m.link.cards[c]["text"]) for c in cards)
-    assert any("Nov 13 and Nov 20" in t for t in texts) and any("PT" in t for t in texts)
+    assert any("Fri Nov 13, 20" in t for t in texts) and any("PT" in t for t in texts)
 
 
 def test_a_partial_failure_is_one_receipt_naming_the_date_that_failed(m):
@@ -169,15 +179,14 @@ def test_a_partial_failure_is_one_receipt_naming_the_date_that_failed(m):
     assert len(receipts) == 1
     lines = receipts[0].splitlines()
     assert lines[0] == ("Only part of that went through. Moved Computer Lab elective to 1:15 to 3:00, "
-                        "Nov 13 and Nov 27, Gmail")
+                        "Fri Nov 13, 27, Gmail")
     assert len(lines) == 2 and lines[1].startswith("Not done on Fri Nov 20: ")
     assert m.labels().count("Undo") == 1
 
 
 # -- short cards --------------------------------------------------------------------------------------
 
-def test_every_card_is_one_line_and_at_most_one_warning_line():
-    from harness import effects
+def test_every_card_is_one_line_and_at_most_one_warning_line_and_never_drops_a_date():
     long_title = "Computer Lab elective " + "x" * 190
     many = [change("gmail", "move", long_title, dates=d.isoformat(), start=_at(d, 13, 15).isoformat(),
                    end=_at(d, 15).isoformat()) for d in FRIDAYS]
@@ -185,15 +194,234 @@ def test_every_card_is_one_line_and_at_most_one_warning_line():
                                 expires=datetime(2026, 11, 12, tzinfo=NY), job_id="j",
                                 warnings=["one " * 80, "two", "three"], now=datetime(2026, 11, 11, 8, tzinfo=NY))
     assert _short(card) and card.count("⚠") == 1 and "2 other notes" in card
+    assert ALL_FRIDAYS in render.plain(card)                 # the long name is cut, never a date
     summary = calendar_change.changes_summary(many, TZ, datetime(2026, 11, 11, 8, tzinfo=NY))
-    assert len(summary) == 1 and "12 Fridays Nov 13 to Jan 29" in render.plain(summary[0])
+    assert len(summary) == 1 and ALL_FRIDAYS in render.plain(summary[0])
+    # Twelve dates on different weekdays (the longest list) still all fit, with the name cut to make room.
+    days = [FRIDAYS[0] + timedelta(days=5 * n) for n in range(12)]
+    mixed = [change("family", "move", long_title, dates=d.isoformat(), start=_at(d, 13, 15).isoformat(),
+                    end=_at(d, 15).isoformat()) for d in days]
+    line = render.plain(calendar_change.changes_summary(mixed, TZ, datetime(2026, 11, 11, 8, tzinfo=NY))[0])
+    assert calendar_change.dates_list(days) in line and "…" in line and len(line) <= calendar_change.SET_LINE_MAX
 
 
-def test_a_card_quotes_at_most_eight_words_of_his_message(m):
+def test_a_card_quotes_his_scope_clauses_and_drops_filler(m):
     _lab(m, FRIDAYS[:2])
-    words = "please move the computer lab elective to one fifteen on the next two fridays thanks"
+    words = ("hey could you please move the computer lab elective to one fifteen on the next two fridays "
+             "but not the 27th thanks so much")
     _handed_over_late(m, words, _moves(FRIDAYS[:2]))
     card = m.seen()[-1]
-    assert words not in card and _short(card)
-    quoted = card.split("“", 1)[1].split("”", 1)[0] if "“" in card else ""
-    assert len(quoted.replace("…", "").split()) <= 8
+    quoted = card.split("You said: “", 1)[1].split("”", 1)[0]
+    assert "on the next two fridays" in quoted and "but not the 27th" in quoted
+    assert not any(w in quoted.lower().split() for w in ("hey", "please", "thanks"))
+
+
+def test_a_long_message_keeps_every_scope_clause_and_leaves_out_the_rest():
+    text = ("so basically what I was thinking is that the computer lab elective has been running long and "
+            "the kids keep missing the bus home, which has been a real problem for everyone involved this "
+            "term, and the teacher agreed it could start later, so move it to 1:15 every Friday from Dec 4 "
+            "through Jan 29, except the 14th, and keep the room the same as it is now if that works for them")
+    quote = render.scope_quote(text)
+    for clause in ("every Friday from Dec 4 through Jan 29", "except the 14th"):
+        assert clause in quote
+    assert "teacher agreed" not in quote and "…" in quote
+    assert render.scope_quote("please move PT to 11:30 today thanks") == "move PT to 11:30 today"
+
+
+# -- round 1: exceptions, warnings by date, and the 12-date limit ---------------------------------------
+
+def test_a_day_already_moved_before_is_its_own_line_not_folded_into_the_set(m):
+    ids = _lab(m, FRIDAYS[:3])
+    moved = m.gmail.events[ids[1]]                          # Nov 20 was moved to 2:00 on its own before
+    moved["start"]["dateTime"] = _at(FRIDAYS[1], 14).isoformat()
+    moved["end"]["dateTime"] = _at(FRIDAYS[1], 15, 30).isoformat()
+    moves = _moves(FRIDAYS[:3])
+    _handed_over_late(m, "lab elective at 1:15 on the next three fridays", moves)
+    card = m.seen()[-1]
+    lines = card.splitlines()
+    assert "Move Computer Lab elective to 1:15 to 3:00, Fri Nov 13, 27, Gmail" in lines[0]
+    assert any(x.startswith("⚠ Fri Nov 20 is already moved on its own before: ") for x in lines), card
+
+
+def test_a_day_edited_on_its_own_is_its_own_line(m):
+    ids = _lab(m, FRIDAYS[:3])
+    m.gmail.events[ids[2]]["location"] = "Gym"               # Nov 27 edited on its own before
+    _handed_over_late(m, "lab elective at 1:15 on the next three fridays", _moves(FRIDAYS[:3]))
+    card = m.seen()[-1]
+    assert "Fri Nov 13, 20, Gmail" in card
+    assert any(x.startswith("⚠ Fri Nov 27 is already edited on its own before: ") for x in card.splitlines())
+
+
+def test_a_cancelled_day_is_named_on_its_own_line_and_nothing_is_written_there(m):
+    ids = _lab(m, FRIDAYS[:3])
+    m.gmail.events[ids[1]]["status"] = "cancelled"           # Nov 20 is off
+    _handed_over_late(m, "lab elective at 1:15 on the next three fridays", _moves(FRIDAYS[:3]))
+    card = m.seen()[-1]
+    assert "Fri Nov 13, 27, Gmail" in card
+    assert any(x.startswith("⚠ Fri Nov 20 is cancelled that day") for x in card.splitlines())
+    m.tap("Approve")
+    assert [m.gmail.events[i]["start"]["dateTime"][11:16] for i in (ids[0], ids[2])] == ["13:15", "13:15"]
+    assert m.gmail.events[ids[1]]["status"] == "cancelled"
+
+
+def test_a_warning_for_only_some_dates_names_them_and_a_shared_one_is_said_once(m):
+    from harness.calendar_change import Part
+    cc = m.cc
+    moves = _moves(FRIDAYS[:4])
+    parts = [Part(f"Move it {d}", f"Moved it {d}", [], name=TITLE, change=c,
+                  warns=["the room is booked then."] * (i in (1, 3)) + ["it's a school day."])
+             for i, (d, c) in enumerate(zip(FRIDAYS, moves))]
+    cc._check_words = ""
+    lines, dated = cc._summary(parts)
+    assert lines[0].startswith("Move Computer Lab elective to 1:15 to 3:00, Fri Nov 13, 20, 27; Dec 4")
+    assert lines[1] == "⚠ Fri Nov 20; Dec 4: the room is booked then."
+    assert len(lines) == 2 and dated == ["the room is booked then."]
+    assert "it's a school day." in cc._checks({"id": "j", "chat_id": 1}, parts)
+
+
+def test_a_set_crossing_a_change_of_clocks_is_one_set_and_lands_at_the_same_local_time(m):
+    days = [datetime(2027, 2, 26).date() + timedelta(weeks=n) for n in range(4)]   # clocks change Sun Mar 14
+    ids = _lab(m, days)
+    moves = _moves(days)
+    assert {x["start"][-6:] for x in moves} == {"-05:00", "-04:00"}
+    assert ask_groups(moves, TZ) == [[0, 1, 2, 3]]
+    # The same offset written for every date is another local time after the change: not the same set.
+    wrong = [dict(c, start=c["start"][:-6] + "-05:00", end=c["end"][:-6] + "-05:00") for c in moves]
+    assert ask_groups(wrong, TZ) == [[0, 1, 2], [3]]
+    _handed_over_late(m, "lab elective at 1:15 on those fridays", moves)
+    assert len(_approve_cards(m)) == 1 and "Fri Feb 26; Mar 5, 12, 19, Gmail" in m.seen()[-1]
+    m.tap("Approve")
+    for uid in ids:
+        e = m.gmail.events[uid]
+        assert datetime.fromisoformat(e["start"]["dateTime"]).astimezone(NY).strftime("%H:%M") == "13:15"
+        assert datetime.fromisoformat(e["end"]["dateTime"]).astimezone(NY).strftime("%H:%M") == "15:00"
+
+
+def test_the_limit_counts_each_date_and_a_thirteen_date_ask_is_refused_whole(m):
+    thirteen = FRIDAYS + [FRIDAYS[-1] + timedelta(weeks=1)]
+    with pytest.raises(effects.ChangeRefusal) as e:
+        effects.REGISTRY["calendar_change"].validate({"changes": _moves(thirteen)})
+    assert "13 dates" in str(e.value) and "at most 12" in str(e.value)
+    # Twelve dates in one removal and one more change is thirteen dates, though only two changes.
+    off = change("gmail", "remove", TITLE, dates=",".join(d.isoformat() for d in FRIDAYS))
+    with pytest.raises(effects.ChangeRefusal) as e:
+        effects.REGISTRY["calendar_change"].validate({"changes": [off] + _moves(FRIDAYS[:1])})
+    assert "13 dates" in str(e.value)
+    assert effects.REGISTRY["calendar_change"].validate({"changes": [off]}) == {"changes": [off]}
+    ids = _lab(m, thirteen)
+    _handed_over_late(m, "lab elective at 1:15 every friday", _moves(thirteen))
+    said = m.seen()[-1]
+    assert said.startswith("Nothing changed: that's 13 dates in one message") and "Two messages will do it" in said
+    assert not _approve_cards(m) and _starts(m, ids) == ["13:00"] * 13
+
+
+def test_card_and_tap_reply_say_each_date_applies_on_its_own(m):
+    _lab(m, FRIDAYS[:3])
+    _handed_over_late(m, "lab elective at 1:15 on the next three fridays", _moves(FRIDAYS[:3]))
+    assert "(applies to each date; any that fail are listed)" in m.seen()[-1]
+    before = len(m.seen())
+    m.tap("Approve")
+    notice = next(x for x in m.seen()[before:] if "Doing it now" in x)
+    assert "applies to each date; any that fail are listed" in notice
+
+
+def test_dates_failing_for_different_reasons_get_a_line_each(m):
+    ids = _lab(m, FRIDAYS[:4])
+    real = m.gmail.change
+
+    def refuses(address, uid, fields, etag):
+        if uid in (ids[1], ids[3]):
+            return caldav.Outcome("denied")
+        if uid == ids[2]:
+            return caldav.Outcome("failed", 500)
+        return real(address, uid, fields, etag)
+    m.gmail.change = refuses
+    _handed_over_late(m, "lab elective at 1:15 on the next four fridays", _moves(FRIDAYS[:4]))
+    before = len(m.seen())
+    m.tap("Approve")
+    receipt = next(x for x in m.seen()[before:] if x.startswith(("Done.", "Only part", "Not ", "That stopped")))
+    lines = receipt.splitlines()
+    assert any(x.startswith("Not done on Fri Nov 20; Dec 4: ") for x in lines)
+    assert any(x.startswith("Not done on Fri Nov 27: ") for x in lines)
+
+
+# -- round 1: one Undo puts back exactly what went through ---------------------------------------------
+
+def test_undo_after_8_of_12_went_through_puts_back_those_8(m):
+    ids = _lab(m)
+    real = m.gmail.change
+    bad = set(ids[2::3])                                     # 4 of the 12 dates are refused
+
+    def refuses(address, uid, fields, etag):
+        if uid in bad:
+            return caldav.Outcome("denied")
+        return real(address, uid, fields, etag)
+    m.gmail.change = refuses
+    _handed_over_late(m, "move computer lab elective to 1:15 every friday", _moves(FRIDAYS))
+    m.tap("Approve")
+    assert sum(t == "13:15" for t in _starts(m, ids)) == 8
+    m.gmail.change = real
+    assert m.labels().count("Undo") == 1
+    m.tap("Undo")
+    assert _starts(m, ids) == ["13:00"] * 12
+    assert m.seen()[-1] == "Undone. It's back the way it was."
+
+
+def test_undo_after_a_date_went_through_only_in_part_puts_back_what_landed(m):
+    from harness import family_copy, google_cal
+    from harness.ledger import iso
+    from test_plain_commands import COPY_TITLE, FAMILY_PATH, PT_ID, PT_TITLE, at
+    # PT today (with Harness's Family copy, from the rig) and the same PT tomorrow, with its copy.
+    tomorrow = "pt20261112"
+    m.gmail.events[tomorrow] = {**m.gmail.events[PT_ID], "id": tomorrow, "iCalUID": f"{tomorrow}@google.com",
+                                "start": {"dateTime": at(12, day=12).isoformat(), "timeZone": TZ},
+                                "end": {"dateTime": at(13, day=12).isoformat(), "timeZone": TZ}}
+    occ = google_cal._occurrence(m.gmail.events[tomorrow], "owner@gmail.com", "")
+    key = family_copy._key(occ)
+    uid = family_copy._uid(key)
+    path = FAMILY_PATH + uid + ".ics"
+    m.icloud.seed(path, caldav.build_copy_ics(uid, COPY_TITLE, at(12, day=12), at(13, day=12), m.clock()))
+    with m.ledger.tx() as db:
+        db.execute("INSERT INTO family_copies(key, uid, href, hand, seen, word, title, start, end, state,"
+                   " missing, created_at, updated_at) VALUES(?,?,'',0,'','PT',?,?,?,'live',0,?,?)",
+                   (key, uid, COPY_TITLE, at(12, day=12).isoformat(), at(13, day=12).isoformat(),
+                    iso(m.clock()), iso(m.clock())))
+    moves = [change("gmail", "move", "PT", dates=f"2026-11-{d}", start=at(11, 30, day=d).isoformat(),
+                    end=at(12, 30, day=d).isoformat()) for d in (11, 12)]
+    assert ask_groups(moves, TZ) == [[0, 1]]
+    writes = []
+
+    def second_copy_refused():                              # the second Family write (tomorrow's copy) fails
+        writes.append(1)
+        if len(writes) == 2:
+            m.icloud.force_status = 403
+        else:
+            m.icloud.before_write = second_copy_refused
+    m.icloud.before_write = second_copy_refused
+    _handed_over_late(m, "PT at 11:30 today and tomorrow", moves)
+    m.tap("Approve")
+    assert m.gmail_times(PT_ID) == ("11:30", "12:30") and m.gmail_times(tomorrow) == ("11:30", "12:30")
+    assert m.copy_times() == ("11:30", "12:30")
+    receipt = m.seen()[-1]
+    assert "Partly done" in receipt and m.labels().count("Undo") == 1
+    m.icloud.before_write = None
+    m.tap("Undo")
+    assert m.gmail_times(PT_ID) == ("12:00", "13:00") and m.gmail_times(tomorrow) == ("12:00", "13:00")
+    assert m.copy_times() == ("12:00", "13:00")
+    assert m.seen()[-1] == "Undone. It's back the way it was."
+    assert PT_TITLE  # the rig's title, unchanged
+
+
+def test_undo_skips_a_date_edited_since_and_names_it(m):
+    ids = _lab(m, FRIDAYS[:3])
+    _handed_over_late(m, "lab elective at 1:15 on the next three fridays", _moves(FRIDAYS[:3]))
+    m.tap("Approve")
+    assert _starts(m, ids) == ["13:15"] * 3
+    edited = m.gmail.events[ids[1]]                          # he moved Nov 20 to 1:30 himself since
+    edited["start"]["dateTime"] = _at(FRIDAYS[1], 13, 30).isoformat()
+    edited["etag"] = '"his"'
+    m.tap("Undo")
+    assert _starts(m, ids) == ["13:00", "13:30", "13:00"]   # his edit stands; the rest are back
+    said = m.seen()[-1]
+    assert said.startswith("Undone, except Fri Nov 20: that date was changed on the calendar since")
+    assert "The rest is back the way it was." in said

@@ -573,58 +573,98 @@ def _dates(text: str) -> list[date]:
 
 # One card per ask (0.24.7). The same change to several dates (a series's days, "every Friday", a list of
 # dates) is one set: one card with one Approve, one receipt with one Undo. Each card and receipt says it
-# in one line of at most SUMMARY_MAX characters he sees, plus at most one warning line.
+# in one line he sees, plus its warnings. Round 1: a set's line lists every date and is never cut, so it may
+# run to SET_LINE_MAX; only the event's name is shortened to make room.
 SUMMARY_MAX = 200
+SET_LINE_MAX = 320
 NAME_MAX = 60
+NAME_MIN = 20
+EACH_DATE = "applies to each date; any that fail are listed"
 
 
-def _clock_of(text: str) -> str:
-    """The wall clock an ISO time says ("13:15" of 2026-12-04T13:15:00-06:00), whatever its offset."""
-    return text.split("T", 1)[1][:5] if "T" in text else ""
+def _clock_of(text: str, tz: str | None = None) -> str:
+    """The wall clock an ISO time says in `tz` ("13:15" of 2026-12-04T13:15:00-05:00 in New York), or, with no
+    zone given, as written."""
+    if "T" not in text:
+        return ""
+    if tz:
+        try:
+            return datetime.fromisoformat(text).astimezone(ZoneInfo(tz)).strftime("%H:%M")
+        except (ValueError, TypeError):
+            return ""
+    return text.split("T", 1)[1][:5]
 
 
-def ask_key(c: dict) -> tuple:
-    """What makes changes one set: the same op on the same event, on the same calendar, to the same clock
-    times (and the same shift of day, for a move to another day); only the dates differ. A series's end, a
-    new series and a rule are each their own."""
+def ask_key(c: dict, tz: str | None = None) -> tuple:
+    """What makes changes one set (round 1): the same op on the same event, on the same calendar, with every
+    other field he approves exactly equal (title, location, how often, which weekdays, until), the same local
+    clock times in his time zone (so a set can cross a change of clocks) and the same length, and for a move to
+    another day the same shift of day; only the dates differ. A series's end, a new series and a rule are each
+    their own. An event that's already an exception (moved or edited before) or a cancelled day is kept apart
+    by the card's read (Part.exception), never here."""
     op = str(c.get("op", ""))
-    base = (op, c.get("calendar", ""), " ".join(str(c.get("title", "")).casefold().split()), c.get("location", ""))
+    rest = tuple(sorted((k, str(v)) for k, v in c.items() if k not in ("dates", "start", "end")))
     if op == "remove":
-        return base
+        return rest
     if op in ("move", "add"):
         start, end = str(c.get("start", "")), str(c.get("end", ""))
         try:
-            first = date.fromisoformat(start[:10])
+            s, e = datetime.fromisoformat(start), datetime.fromisoformat(end)
+            if "T" in start:
+                zone = ZoneInfo(tz) if tz else s.tzinfo
+                first = s.astimezone(zone).date()
+                length = int((e - s).total_seconds() // 60)
+            else:
+                first = s.date()
+                length = (e.date() - s.date()).days * 1440
             days = _dates(str(c.get("dates", "")))
             shift = (first - days[0]).days if days else None
-            span = (date.fromisoformat(end[:10]) - first).days
         except (ValueError, TypeError):
-            return base + (json.dumps(c, sort_keys=True),)
-        return base + (_clock_of(start), _clock_of(end), "T" in start, shift, span)
-    return base + (json.dumps(c, sort_keys=True),)
+            return rest + (json.dumps(c, sort_keys=True),)
+        return rest + (_clock_of(start, tz), _clock_of(end, tz), "T" in start, length, shift)
+    return rest + (json.dumps(c, sort_keys=True),)
 
 
-def ask_groups(changes: list[dict]) -> list[list[int]]:
+def ask_groups(changes: list[dict], tz: str | None = None) -> list[list[int]]:
     """The changes of one message as sets (ask_key), each a list of indexes, in the order first named."""
     groups: dict[tuple, list[int]] = {}
     for index, c in enumerate(changes):
-        groups.setdefault(ask_key(c), []).append(index)
+        groups.setdefault(ask_key(c, tz), []).append(index)
     return list(groups.values())
 
 
+def dates_list(days) -> str:
+    """Every date, compactly, never cut (round 1): "Fri Dec 4, 11, 18; Jan 8, 15" when they share a weekday,
+    "Mon Dec 1, Wed Dec 3; Fri Jan 2" when not. Each month names its year only when the dates span more than
+    ten months, so no month name can be read as another year's."""
+    days = sorted(set(days))
+    if not days:
+        return ""
+    same_day = len({d.weekday() for d in days}) == 1
+    months: list[list[date]] = []
+    for d in days:
+        if months and (months[-1][0].year, months[-1][0].month) == (d.year, d.month):
+            months[-1].append(d)
+        else:
+            months.append([d])
+    out = []
+    for month in months:
+        year = f" {month[0].year}" if (days[-1] - days[0]).days > 300 else ""
+        if same_day:
+            out.append(f"{month[0]:%b} " + ", ".join(str(d.day) for d in month) + year)
+        else:
+            out.append(", ".join(f"{d:%a %b} {d.day}" for d in month) + year)
+    return (f"{days[0]:%a} " if same_day else "") + "; ".join(out)
+
+
 def dates_words(days, today: date) -> str:
-    """today; on Fri Dec 4; Dec 4, Dec 11 and Dec 18; 12 Fridays Dec 4 to Mar 5; 22 days Dec 1 to Jan 29."""
+    """today; Fri Dec 4; then every date of a set: "Fri Dec 4, 11, 18; Jan 8, 15" (dates_list)."""
     days = sorted(set(days))
     if not days:
         return ""
     if len(days) == 1:
         return render.day_words(days[0], today)
-    if len(days) <= 3:
-        return ", ".join(_day_words(d) for d in days[:-1]) + " and " + _day_words(days[-1])
-    span = f"{_day_words(days[0])} to {_day_words(days[-1])}"
-    if len({d.weekday() for d in days}) == 1:
-        return f"{len(days)} {days[0]:%A}s {span}"
-    return f"{len(days)} days {span}"
+    return dates_list(days)
 
 
 def clip(text: str, limit: int = SUMMARY_MAX) -> str:
@@ -636,24 +676,24 @@ def changes_summary(changes: list[dict], tz: str, now: datetime) -> list[str]:
     read to say it from what's there): one change as render.change_line says it, a set by its dates."""
     today = now.astimezone(ZoneInfo(tz)).date()
     out = []
-    for group in ask_groups(changes):
+    for group in ask_groups(changes, tz):
         cs = [changes[i] for i in group]
         c = cs[0]
         days = [d for x in cs for d in _dates(str(x.get("dates", "")))] or \
             [date.fromisoformat(str(x["start"])[:10]) for x in cs if x.get("start")]
-        if len(cs) == 1 and len(days) <= 3:
+        if len(set(days)) <= 1:
             out.append(clip(render.change_line(c, tz, now)))
             continue
         title = render.family_text(render.no_dashes(str(c.get("title", ""))))
         where = f", {render.escape(str(c.get('calendar', '')).title())}"
-        out.append(clip(_set_words(str(c.get("op", "")), title, c, dates_words(days, today), where, tz)))
+        out.append(_set_words(str(c.get("op", "")), title, c, dates_words(days, today), where, tz))
     return out
 
 
 def _set_words(op: str, name: str, c: dict, when: str, where: str, tz: str, past: bool = False) -> str:
-    """Move Computer Lab elective to 1:15 to 3:00, 12 Fridays Dec 4 to Mar 5, Gmail and Family. A long name is
-    cut, so the times and dates always fit on the line."""
-    name = clip(name, NAME_MAX)
+    """Move Computer Lab elective to 1:15 to 3:00, Fri Dec 4, 11, 18; Jan 8, Gmail and Family. Every date is
+    always on the line: a long name is cut (to NAME_MIN at least) so the line fits SET_LINE_MAX, and if the dates
+    alone are longer than that the line runs long rather than drop one."""
     at = ""
     if op in ("move", "add") and c.get("start"):
         start, end = _when(str(c["start"])), _when(str(c["end"]))
@@ -667,13 +707,21 @@ def _set_words(op: str, name: str, c: dict, when: str, where: str, tz: str, past
         shift = (first - days[0]).days if days else 0
         if shift:
             at += f", {abs(shift)} day{'s' if abs(shift) != 1 else ''} {'later' if shift > 0 else 'earlier'}"
-    if op == "move":
-        return f"{'Moved' if past else 'Move'} {name} to {at}, {when}{where}"
-    if op == "remove":
-        return f"{'Took' if past else 'Take'} off {name}, {when}{where}"
-    if op == "add":
-        return f"{'Added' if past else 'Add'} {name} at {at}, {when}{where}"
-    return f"{'Changed' if past else 'Change'} {name}, {when}{where}"
+
+    # Round 1: a card says each date is its own write, never that it's all or nothing.
+    each = "" if past else f" ({EACH_DATE})"
+
+    def words(n: str) -> str:
+        if op == "move":
+            return f"{'Moved' if past else 'Move'} {n} to {at}, {when}{where}{each}"
+        if op == "remove":
+            return f"{'Took' if past else 'Take'} off {n}, {when}{where}{each}"
+        if op == "add":
+            return f"{'Added' if past else 'Add'} {n} at {at}, {when}{where}{each}"
+        return f"{'Changed' if past else 'Change'} {n}, {when}{where}{each}"
+
+    room = SET_LINE_MAX - len(render.plain(words("")))
+    return words(clip(name, max(NAME_MIN, min(NAME_MAX, room))))
 
 
 def _copy_line(c: dict, tz: str) -> str:
@@ -1145,6 +1193,10 @@ class Part:
     # 0.24.0, sixth round: an add already there, the id of the event found (Google's id, or the
     # iCloud UID), so a late write of an earlier approval found there is said as ours (_adopt_late).
     found_id: str = ""
+    # 0.24.7, round 1: the day it changes is already an exception to its series ("moved" or "edited" on its own
+    # before) or "cancelled", so it's never folded into a set of the same change to other dates.
+    exception: str = ""
+    found: Any = None                  # round 1: a move's event as the read found it (Found), for a set's cancelled day
 
 
 @dataclass
@@ -1156,6 +1208,8 @@ class Preview:
     loose: list[str] = field(default_factory=list)       # an event like an add's, already in its slot
     # 0.24.7: the card's one line for each set of changes (the same change to several dates is one line).
     summary: list[str] = field(default_factory=list)
+    # Round 1: the warnings the summary names by date, said there and not again on the warning line.
+    dated: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -1312,17 +1366,51 @@ class CalendarChange:
                 lines.append(p.will)
             if p.loose:
                 lines.append(p.loose)
+        summary, dated = self._summary(parts)
         return Preview(lines, checks, [b for p in parts for b in p.bound], [p.loose for p in parts if p.loose],
-                       self.summary_of(parts))
+                       summary, dated)
 
     def summary_of(self, parts: list[Part], past: bool = False) -> list[str]:
-        """One line for each set of parts (ask_key of the change each is for): a single part by its own
-        words, a set by its dates, "Move Computer Lab elective to 1:15 to 3:00, 12 Fridays Dec 4 to Mar 5,
-        Gmail and Family". `past`: as a receipt says it."""
+        """One line for each set of parts (set_key): a single part by its own words, a set by every one of its
+        dates, "Move Computer Lab elective to 1:15 to 3:00, Fri Dec 4, 11, 18; Jan 8, Gmail and Family". `past`:
+        as a receipt says it. On a card (not past), round 1: a warning that holds for only some dates of a set is
+        a line of its own naming those dates (dated_checks)."""
+        return self._summary(parts, past)[0]
+
+    def dated_checks(self, parts: list[Part]) -> list[str]:
+        """The warnings the card's set lines name by date (_summary), so they aren't said again undated."""
+        return self._summary(parts)[1]
+
+    def set_keys(self, parts: list[Part]) -> list[tuple]:
+        """Which set each part is in (round 1): ask_key of its change in his time zone; a day of a set that's
+        already an exception (moved or edited before) or cancelled is a set of its own. A part alone keeps
+        its own key, so a single change says what it always said."""
+        base = [ask_key(part.change, self.tz) if part.change else ("part", index) for index, part in enumerate(parts)]
+        return [("exception", index) if part.exception and base.count(key) > 1 else key
+                for index, (part, key) in enumerate(zip(parts, base))]
+
+    def _summary(self, parts: list[Part], past: bool = False) -> tuple[list[str], list[str]]:
         sets: dict[tuple, list[Part]] = {}
-        for index, part in enumerate(parts):
-            sets.setdefault(ask_key(part.change) if part.change else ("part", index), []).append(part)
-        return [self._set_line(group, past) for group in sets.values()]
+        for part, key in zip(parts, self.set_keys(parts)):
+            sets.setdefault(key, []).append(part)
+        lines: list[str] = []
+        dated: list[str] = []
+        for key, group in sets.items():
+            lines.append(self._set_line(group, past, apart=key[0] == "exception"))
+            if past or len(group) < 2:
+                continue
+            # Round 1: nothing approved unseen. A warning every date of the set shares is said once (the card's
+            # warning line); one that holds for only some dates is named with those dates on its own line.
+            each = [self._part_checks(part) for part in group]
+            common = set(each[0]).intersection(*each[1:])
+            for w in dict.fromkeys(x for ws in each for x in ws):
+                if w in common:
+                    continue
+                days = sorted({d for part, ws in zip(group, each) if w in ws for d in self._part_days(part)})
+                lines.append(clip(f"\u26a0 {render.escape(dates_list(days))}: {render.escape(w)}",
+                                  SET_LINE_MAX))
+                dated.append(w)
+        return lines, dated
 
     def _part_days(self, part: Part) -> list[date]:
         c = part.change or {}
@@ -1334,11 +1422,21 @@ class CalendarChange:
             days = [when.astimezone(ZoneInfo(self.tz)).date() if isinstance(when, datetime) else when]
         return days
 
-    def _set_line(self, parts: list[Part], past: bool = False) -> str:
+    EXCEPTION_WORDS = {"moved": "already moved on its own before", "edited": "already edited on its own before",
+                       "cancelled": "cancelled that day"}
+
+    def _set_line(self, parts: list[Part], past: bool = False, apart: bool = False) -> str:
         first = parts[0]
         c = first.change or {}
         days = sorted({d for part in parts for d in self._part_days(part)})
-        if len(parts) == 1 and (len(days) <= 3 or c.get("op") not in ("move", "remove", "add")):
+        if apart:
+            # Round 1: a day that's already an exception, or cancelled, is never folded into the set: its own
+            # line, naming the date and why.
+            when = dates_list(days) or "that day"
+            said = first.already or (first.done if past else first.will)
+            return clip(f"\u26a0 {render.escape(when)} is {self.EXCEPTION_WORDS.get(first.exception, 'different')}"
+                        + (f": {said}" if said else ""), SET_LINE_MAX)
+        if len(parts) == 1 and (len(days) <= 1 or c.get("op") not in ("move", "remove", "add")):
             return clip(first.already or (first.done if past else first.will))
         cals: list[str] = []
         for part in parts:
@@ -1349,12 +1447,13 @@ class CalendarChange:
         where = f", {' and '.join(cals)}" if cals else ""
         name = first.name or _safe(str(c.get("title", "")))
         line = _set_words(str(c.get("op", "")), name, c, dates_words(days, self._today()), where, self.tz, past)
-        already = sum(1 for part in parts if part.already)
-        if already and already < len(parts):
-            line += f" ({already} already so)"
+        already = [part for part in parts if part.already]
+        if already and len(already) < len(parts):
+            same = sorted({d for part in already for d in self._part_days(part)})
+            line += f" (already so on {dates_words(same, self._today())})"
         elif already:
             line = "Already so, nothing written: " + line
-        return clip(line)
+        return line
 
     def _bound_words(self, b: dict) -> str:
         """the Gmail event "Busy (school drop-off)", 8:00 AM Wed Nov 11, id ending 4f2a9c"""
@@ -1490,28 +1589,40 @@ class CalendarChange:
         """What a request found clear still can't do on its words alone. Not judging what he
         meant: the shape of the change. A length the model worked out and he never gave; three
         or more events off at once; a series ended, which takes off days he didn't name. Pasted
-        text can ask for any of those, so each gets his tap."""
-        out = []
-        words = self._his_words(job)
-        _, times = said(words)
-        for part in parts:
-            if not part.length:
-                continue
-            was, now, end, name = part.length
-            local = end.astimezone(ZoneInfo(self.tz))
-            gave_end = any(self._same_clock(local, t) for t in times)
-            if not gave_end and int(now.total_seconds() // 60) not in durations(words):
-                out.append(f"{render.plain(name)} would be {_length(now)} long instead of {_length(was)}, and you "
-                           "didn't give a new end or length.")
+        text can ask for any of those, so each gets his tap. Round 1: the same warning for several
+        dates of a set is said once."""
+        self._check_words = self._his_words(job)
+        out = [w for w in (self._length_check(part) for part in parts) if w]
         removes = sum(part.removes for part in parts)
         if removes >= 3:
             out.append(f"this takes off {removes} events at once.")
-        out += [f"it ends {render.plain(part.ends)}, taking off every day of it from then on." for part in parts
-                if part.ends]
-        out += [render.plain(w) for part in parts for w in part.warns]
-        out += ["an event like it is already at that time, so nothing is added unless you choose to add a second one."
-                for part in parts if part.loose]
-        return out
+        out += [w for part in parts for w in self._part_checks(part, length=False)]
+        return list(dict.fromkeys(out))
+
+    def _length_check(self, part: Part) -> str:
+        if not part.length:
+            return ""
+        words = getattr(self, "_check_words", "")
+        _, times = said(words)
+        was, now, end, name = part.length
+        local = end.astimezone(ZoneInfo(self.tz))
+        gave_end = any(self._same_clock(local, t) for t in times)
+        if gave_end or int(now.total_seconds() // 60) in durations(words):
+            return ""
+        return (f"{render.plain(name)} would be {_length(now)} long instead of {_length(was)}, and you "
+                "didn't give a new end or length.")
+
+    def _part_checks(self, part: Part, length: bool = True) -> list[str]:
+        """One part's own warnings (a length he didn't give, a series ended, the read's facts, a like event
+        already in an add's slot), so a set's card can name the dates each holds for (_summary)."""
+        out = [self._length_check(part)] if length else []
+        if part.ends:
+            out.append(f"it ends {render.plain(part.ends)}, taking off every day of it from then on.")
+        out += [render.plain(w) for w in part.warns]
+        if part.loose:
+            out.append("an event like it is already at that time, so nothing is added unless you choose to add a "
+                       "second one.")
+        return [w for w in out if w]
 
     def _his_words(self, job) -> str:
         """What he said himself in the last half hour, this message included: never Cain's notes."""
@@ -1635,8 +1746,9 @@ class CalendarChange:
             lines = [str(x) for x in json.loads(raw)]
         except ValueError:
             return None
-        # 0.24.7: one short line for the whole card, however many dates it covers.
-        return clip("Approved. Doing it now: " + "; ".join(lines), SUMMARY_MAX + 40)
+        # 0.24.7: one short line for the whole card, however many dates it covers. Round 1: every date stays
+        # (a set's line is never cut), and a set says each date applies on its own.
+        return "Approved. Doing it now: " + "; ".join(lines)
 
     def warnings(self, job, params: dict, *, pasted_recently: bool) -> list[str]:
         """What gets a tap. Words that may not be his: a change can't start from what a paste
@@ -3489,7 +3601,7 @@ class CalendarChange:
             self._refused(p, "interrupted", "The harness restarted before it did that, so nothing "
                                             "changed.")
         # An undo the restart cut short: his tap asked for it, so it's finished by itself. It reads
-        # each event first, and what's already back is left as it is (_undo_ready, _undo_step).
+        # each event first, and what's already back is left as it is (_undo_ready_each, _undo_step).
         with self.ledger.tx() as db:
             db.execute("UPDATE calendar_changes SET undo_state='requested', updated_at=? WHERE"
                        " undo_state='undoing'", (iso(self.ledger.now()),))
@@ -4757,12 +4869,22 @@ class CalendarChange:
         self._forcing = bool(self.ledger.get_meta(f"calendar_change_force:{pid}"))
         skip = self._skip_now(pid) if run else set()
         self._skipping = skip
+        deferred: list[tuple[int, dict, Unclear]] = []
         for index, change in enumerate(params["changes"]):
             if index in skip:
                 continue                       # the calendar shows it settled, read just now (skip_found)
             # Each add's fixed id comes from the proposal it was first offered under (keys_of), so a
             # change offered again writes to the same address and never makes a second event.
-            more, said_here = self._plan(change, keys[index] if index < len(keys) else f"{pid}:{index}")
+            try:
+                more, said_here = self._plan(change, keys[index] if index < len(keys) else f"{pid}:{index}")
+            except Unclear as why:
+                # Round 1: a day of a set that can't be found may be a cancelled day of its series; judged once
+                # the set's other days are found, and unclear as before when it isn't.
+                if change.get("op") == "move" and sum(1 for c in params["changes"]
+                                                      if ask_key(c, self.tz) == ask_key(change, self.tz)) > 1:
+                    deferred.append((index, change, why))
+                    continue
+                raise
             notes += said_here
             for part in more:
                 for b in part.bound:
@@ -4774,6 +4896,12 @@ class CalendarChange:
                 elif same.key != part.key:
                     raise Unclear(f"you asked for two different changes to one event: "
                                   f"{render.plain(same.will)}, and {render.plain(part.will)}", "Which one?")
+        for index, change, why in deferred:
+            key = ask_key(change, self.tz)
+            part = self._cancelled_day(change, [x for x in parts if x.change and ask_key(x.change, self.tz) == key])
+            if part is None:
+                raise why
+            parts.append(part)
         return parts, notes
 
     def keys_of(self, pid: str) -> list[str]:
@@ -5040,8 +5168,7 @@ class CalendarChange:
             lines += [_safe(x) for x in notes]
             read_as = self._read_as(p)
             # 0.24.7: a set's receipt names its dates already, so no line on how one word of his was read.
-            if read_as and done and len({ask_key(part.change) for part, _, _, _ in results if part.change}) \
-                    == sum(1 for part, _, _, _ in results if part.change):
+            if read_as and done and len(set(self.set_keys([part for part, _, _, _ in results]))) == len(results):
                 lines.append("Read from your words: " + "; ".join(read_as) + ".")
             if newer:
                 root = self.ledger.get_meta(f"job_parent:{p['job_id']}") or p["job_id"]
@@ -5100,36 +5227,38 @@ class CalendarChange:
                     log.warning("the fresh card after a refused write failed: %s", type(e).__name__)
 
     def _fold_failed(self, lines: list[str], marks: list[tuple], every: list[Part]) -> list[str]:
-        """0.24.7: in a receipt for a set (the same change to several dates), the dates that didn't go are one
-        line naming them, with the first one's reason, instead of a paragraph each. A part that isn't one of a
-        set, or went through in part, keeps its own lines."""
+        """0.24.7: in a receipt for a set (the same change to several dates), the dates that didn't go for the
+        same reason are one line naming every one of them, instead of a paragraph each. Round 1: a different
+        reason is a line of its own, and a part that isn't one of a set, or went through in part, keeps its own
+        lines."""
         if not marks:
             return lines
+        keys = dict(zip(map(id, every), self.set_keys(every)))
         size: dict[tuple, int] = {}
-        for part in every:
-            if part.change:
-                size[ask_key(part.change)] = size.get(ask_key(part.change), 0) + 1
+        for key in keys.values():
+            size[key] = size.get(key, 0) + 1
         ends = [m[2] for m in marks[1:]] + [len(lines)]
         out = lines[:marks[0][2]]
         folded: dict[tuple, list] = {}
         for (part, s, begin, landed), end in zip(marks, ends):
-            key = ask_key(part.change) if part.change else None
+            key = keys.get(id(part))
             # Part of it went through (on Gmail, not on Family, say): that keeps its own words.
             if key is None or size.get(key, 0) < 2 or landed:
                 out += lines[begin:end]
                 continue
-            if key not in folded:
-                folded[key] = [len(out), [], s]
-                out.append("")
-            folded[key][1].append(part)
-        for at, parts, s in folded.values():
-            days = sorted({d for part in parts for d in self._part_days(part)})
             label = "Not confirmed" if s.kind in ("read_back", "unconfirmed") else "Not done"
             why = render.plain(s.words) if s.kind == "read_back" else (s.words or WORDS.get(s.kind)
                                                                        or "the calendar refused it")
+            fold = (key, label, why)
+            if fold not in folded:
+                folded[fold] = [len(out), []]
+                out.append("")
+            folded[fold][1].append(part)
+        for (_, label, why), (at, parts) in folded.items():
+            days = sorted({d for part in parts for d in self._part_days(part)})
             when = dates_words(days, self._today())
-            when = when if len(days) == 1 else f"on {when}"      # "on Fri Nov 20", "today", "on Nov 13 and Nov 20"
-            out[at] = clip(f"{label} {when}: {_safe(why)}", SUMMARY_MAX)
+            when = when if len(days) == 1 else f"on {when}"      # "on Fri Nov 20", "today", "on Fri Nov 13, 20"
+            out[at] = f"{label} {when}: {clip(_safe(why), SUMMARY_MAX)}"
         return out
 
     @staticmethod
@@ -6039,10 +6168,114 @@ class CalendarChange:
                   for b in bound]
         part = Part(will, done, steps, (targets, ("move", _moment(start), _moment(end))), name=name,
                     bound=bound, expect=expect)
+        part.exception = self._exception_of(hit)
+        part.found = hit
         if isinstance(start, datetime) and isinstance(hit.start, datetime) and isinstance(hit.end, datetime) \
                 and end - start != hit.end - hit.start:
             part.length = (hit.end - hit.start, end - start, end, name)
         return [part], []
+
+    def _exception_of(self, f: Found) -> str:
+        """Round 1: "moved" or "edited" when this day of a series was already changed on its own before (an
+        exception: Google's day whose start isn't its original one, or whose title, place, notes or length
+        differ from its series; an iCloud override for that day), else "". Read only to keep such a day out of
+        a set; any error reads as "" (the day is then judged with the rest, as before)."""
+        try:
+            if not f.repeats:
+                return ""
+            if f.calendar == "gmail":
+                raw = f.raw if isinstance(f.raw, dict) else {}
+                if not raw.get("recurringEventId"):
+                    return ""
+                was = self._gmail_when(raw.get("originalStartTime"))
+                if was is not None and f.start is not None and not _same_start(was, f.start):
+                    return "moved"
+                kind, master = self.google.look(self._gmail_address(), raw["recurringEventId"])
+                if kind != "ok" or not isinstance(master, dict):
+                    return ""
+                for key in ("summary", "location", "description"):
+                    if (raw.get(key) or "") != (master.get(key) or ""):
+                        return "edited"
+                ms, me = self._gmail_when(master.get("start")), self._gmail_when(master.get("end"))
+                if isinstance(ms, datetime) and isinstance(me, datetime) and isinstance(f.start, datetime) \
+                        and isinstance(f.end, datetime) and (me - ms) != (f.end - f.start):
+                    return "edited"
+                return ""
+            data = getattr(f.raw, "data", "") or ""
+            if not data or not f.instance:
+                return ""
+            zone = ZoneInfo(self.tz)
+            for e in ical.parse_calendar(data)[1]:
+                rid = e.first("RECURRENCE-ID")
+                if rid is None or ical._key(ical.parse_when(rid, zone)) != f.instance:
+                    continue
+                start = e.first("DTSTART")
+                moved = start is not None and ical._key(ical.parse_when(start, zone)) != f.instance
+                return "moved" if moved else "edited"
+            return ""
+        except (Refuse, ValueError, KeyError, TypeError, AttributeError, ical.Unreadable):
+            return ""
+
+    def _cancelled_day(self, c: dict, siblings: list[Part]) -> Part | None:
+        """Round 1: a day of a set whose event can't be found because that day of its series is cancelled. The
+        series is the one the set's other days found; a day it can't show was cancelled stays unclear (None)."""
+        days = _dates(str(c.get("dates", "")))
+        if c.get("op") != "move" or len(days) != 1:
+            return None
+        day = days[0]
+        for part in siblings:
+            f = part.found
+            if f is None or not f.repeats:
+                continue
+            try:
+                gone = (self._gmail_cancelled(f.series, day) if f.calendar == "gmail"
+                        else self._family_cancelled(getattr(f.raw, "data", "") or "", day))
+            except (Refuse, ValueError, KeyError, TypeError, AttributeError, ical.Unreadable):
+                gone = False
+            if not gone:
+                continue
+            name = part.name or _safe(str(c.get("title", "")))
+            words = f"nothing to move: {name} is cancelled {render.day_words(day, self._today())}"
+            return Part(words, words, [], name=name, already=words, change=dict(c), exception="cancelled")
+        return None
+
+    def _gmail_cancelled(self, series: str, day: date) -> bool:
+        address = self._gmail_address()
+        kind, master = self.google.look(address, series)
+        if kind != "ok" or not isinstance(master, dict) or not master.get("recurrence"):
+            return False
+        first = self._gmail_when(master.get("start"))
+        if not isinstance(first, datetime):
+            return False
+        zone = ZoneInfo((master.get("start") or {}).get("timeZone") or self.tz)
+        local = first.astimezone(zone)
+        when = datetime.combine(day, local.time().replace(tzinfo=None), zone).astimezone(timezone.utc)
+        kind, ev = self.google.look(address, f"{series}_{when:%Y%m%dT%H%M%SZ}")
+        return kind == "gone" or (kind == "ok" and (ev or {}).get("status") == "cancelled")
+
+    def _family_cancelled(self, body: str, day: date) -> bool:
+        if not body:
+            return False
+        zone = ZoneInfo(self.tz)
+        _, events = ical.parse_calendar(body)
+        master = next((e for e in events if e.first("RECURRENCE-ID") is None and e.first("RRULE") is not None), None)
+        if master is None or master.first("DTSTART") is None:
+            return False
+        start = ical.parse_when(master.first("DTSTART"), zone)
+        if not isinstance(start, datetime):
+            return False
+        key = ical._key(datetime.combine(day, start.time().replace(tzinfo=None), start.tzinfo))
+        for xp in master.all("EXDATE"):
+            for v in xp.value.split(","):
+                if ical._key(ical.parse_when(ical.Prop("EXDATE", xp.params, v), zone)) == key:
+                    return True
+        for e in events:
+            rid = e.first("RECURRENCE-ID")
+            status = e.first("STATUS")
+            if rid is not None and ical._key(ical.parse_when(rid, zone)) == key and status is not None \
+                    and status.value.upper() == "CANCELLED":
+                return True
+        return False
 
     def _plan_remove(self, asked: str, days: list[date], chosen: list[Found], found: list[Found],
                      unreadable: int, unread: list[str]) -> tuple[list[Part], list[str]]:
@@ -7952,7 +8185,13 @@ class CalendarChange:
         if later:
             self._offer_both(row, later)
             return
-        problem = self._undo_ready(steps)
+        # Round 1: each date of a set is its own. A date edited since is left as it is and named; the rest are
+        # put back, each to the state its write recorded. Only when every date was edited is nothing undone.
+        groups = self._undo_groups(row, steps)
+        problem, edited = self._undo_ready_each(steps, groups)
+        if problem is None and edited and len(edited) == len(set(groups)):
+            problem = "changed"
+        skip = set(edited) if problem is None else set()
         if problem == "unknown":
             self._undo_not_yet(row)
             return
@@ -7978,8 +8217,14 @@ class CalendarChange:
         self._rcw_seen = set()               # twelfth round: an undo sent without If-Match says so too
         self._undoing = (row["proposal_id"], left)
         try:
-            for step in reversed(steps):
+            for step, group in reversed(list(zip(steps, groups))):
+                if group in skip:
+                    continue                 # round 1: edited since: left as it is, and named below
                 problem = self._undo_step(step, latest)
+                if problem == "changed" and len(set(groups) - skip) > 1:
+                    skip.add(group)          # edited between the check and this write: that date is left too
+                    problem = None
+                    continue
                 if problem != "ok":
                     break
                 problem = None
@@ -7998,8 +8243,9 @@ class CalendarChange:
             plan = _plan(row)
             plan.pop("undo", None)
             first: dict[tuple, dict] = {}          # one event written twice: back as before the first
-            for step in steps:
-                first.setdefault((step["cal"], step.get("href") or step.get("id") or step.get("said")), step)
+            for step, group in zip(steps, groups):
+                if group not in skip:
+                    first.setdefault((step["cal"], step.get("href") or step.get("id") or step.get("said")), step)
             back = [self._undone_reads(step) for step in first.values()]
             if any(b != "ok" for b in back):
                 # Read once more a few seconds on before saying it isn't back (0.24.0, third round).
@@ -8012,6 +8258,11 @@ class CalendarChange:
             elif "unread" in back:
                 words = (f"<b>Undone, not confirmed:</b> I put {self._names(plan)} back, but a read of "
                          "the calendar afterward didn't answer.")
+            elif skip:
+                when = self._undo_days(row, skip)
+                words = (f"<b>Undone, except {when}:</b> {'that date was' if len(skip) == 1 else 'those dates were'} "
+                         "changed on the calendar since, so I left " + ("it" if len(skip) == 1 else "them")
+                         + " as " + ("it is" if len(skip) == 1 else "they are") + ". The rest is back the way it was.")
             else:
                 words = "<b>Undone.</b> It's back the way it was."
                 plan["undone_at"] = iso(self.ledger.now())          # read back as it was (the smoke run)
@@ -8022,7 +8273,7 @@ class CalendarChange:
                            " WHERE proposal_id=?", (json.dumps(plan) if plan else "", iso(self.ledger.now()),
                                                     row["proposal_id"]))
                 self._carry_versions(db, row, latest)
-                if words != "<b>Undone.</b> It's back the way it was.":
+                if words != "<b>Undone.</b> It's back the way it was." and not words.startswith("<b>Undone, except"):
                     self.ledger.set_meta(PROBLEM, "Calendar change: an undo didn't read back", db)
                 if self._rcw_seen:
                     words += ("\n<i>Unprotected: " + " and ".join(provider_name(x) for x in sorted(self._rcw_seen))
@@ -8225,18 +8476,68 @@ class CalendarChange:
                 db.execute("UPDATE calendar_changes SET undo_json=? WHERE proposal_id=?",
                            (json.dumps(steps), other["proposal_id"]))
 
-    def _undo_ready(self, steps: list) -> str | None:
-        """Each event as the last step of this change left it, read before anything is written."""
+    def _undo_groups(self, row, steps: list) -> list[tuple]:
+        """Round 1: which date of a set each undo step is for: the part of the plan whose landed write it is (one
+        date, with its copies). When the change isn't one set (different changes, or a step the plan can't place),
+        every step is one group, so it's undone or left all together, as before."""
+        owner: dict[tuple, int] = {}
+        recs = _plan(row).get("parts", []) or []
+        keys = [ask_key(rec.get("change") or {}, self.tz) if rec.get("change") else ("none", pi)
+                for pi, rec in enumerate(recs)]
+        for pi, part in enumerate(recs):
+            if keys.count(keys[pi]) < 2:
+                continue                     # not a date of a set: undone with the rest, all or nothing
+            for rec in part.get("steps", []) or []:
+                e = rec.get("entry")
+                if isinstance(e, dict) and e.get("cal") in ("gmail", "family", "rule"):
+                    try:
+                        owner.setdefault((self._object_key(e), e.get("how")), pi)
+                    except (KeyError, TypeError):
+                        continue
+        out = []
+        for step in steps:
+            try:
+                key = (self._object_key(step), step.get("how"))
+            except (KeyError, TypeError):
+                key = (json.dumps(step, sort_keys=True), "")
+            out.append(("part", owner[key]) if key in owner else ("whole", ""))
+        # Only the dates of one set are undone each on its own; anything else in the change keeps it all or nothing.
+        if ("whole", "") in out or len({keys[g[1]] for g in out}) > 1:
+            return [("whole", "")] * len(out)
+        return out
+
+    def _undo_days(self, row, groups: set) -> str:
+        """The dates of the parts named by `groups`, as he reads them ("Fri Nov 20", "Fri Nov 13, 20")."""
+        parts = _plan(row).get("parts", []) or []
+        days: set[date] = set()
+        for kind, ident in groups:
+            if kind != "part" or not isinstance(ident, int) or ident >= len(parts):
+                continue
+            rec = parts[ident]
+            mine = set(_dates(str((rec.get("change") or {}).get("dates", ""))))
+            if not mine:
+                mine = {self._day_of(b) for b in rec.get("bound") or [] if b.get("start")}
+            days |= mine
+        return dates_list(days) if days else "one event"
+
+    def _undo_ready_each(self, steps: list, groups: list[tuple]) -> tuple[str | None, set]:
+        """Each event as the last step of this change left it, read before anything is written, date by date
+        (round 1): (the first problem that stops the whole Undo, or None; the dates
+        whose event was edited since, which are left as they are)."""
         seen: set[str] = set()
-        for step in reversed(steps):
+        edited: set = set()
+        for step, group in reversed(list(zip(steps, groups))):
             key = self._object_key(step)
             if step["cal"] == "rule" or key in seen:
                 continue                     # an earlier step on it is checked once the later one runs
             seen.add(key)
             problem = (self._gmail_ready if step["cal"] == "gmail" else self._family_ready)(step)
+            if problem == "changed":
+                edited.add(group)
+                continue
             if problem != "ok":
-                return problem
-        return None
+                return problem, edited
+        return None, edited
 
     def _family_ready(self, step: dict) -> str:
         out, body = self.client.fetch(step["href"])

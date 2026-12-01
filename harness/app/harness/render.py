@@ -393,10 +393,13 @@ def proposal_card(effect: EffectDef, params: dict, *, tz: str, expires: datetime
     return fit("\n".join(lines))
 
 
-# 0.24.7: a change card is the change in one line plus at most one warning line, each this short at most
-# (characters he sees); other warnings go into one short "also" phrase.
-CARD_LINE_MAX = 240
+# 0.24.7: a change card is the change in one line a set plus at most one warning line, each this short at most
+# (characters he sees); other warnings go into one short "also" phrase. Round 1: a set's line lists every date
+# and is never cut (calendar_change.SET_LINE_MAX, plus the card's heading), a warning that holds for only some
+# dates is a line of its own, and his words are quoted on a line of their own.
+CARD_LINE_MAX = 360
 CARD_WARN_MAX = 200
+QUOTE_MAX = 240
 CARD_MAX = CARD_LINE_MAX + 1 + CARD_WARN_MAX
 
 
@@ -423,32 +426,62 @@ def clip(text: str, limit: int) -> str:
     return _close_tags("".join(out).rstrip(" ,;:") + "\u2026")
 
 
-QUOTE_WORDS = 8
+# Round 1: what a quote of his drops, politeness and empty fillers only, never a word that could change which days
+# ("just", "maybe" and "actually" stay).
+_FILLER = re.compile(
+    r"\b(?:hey|hi|hello|please|pls|plz|kindly|thanks(?: so much| a lot)?|thank you(?: so much)?|thx|ty|cheers|"
+    r"um+|uh+|ok(?:ay)?|so|basically|lol|"
+    r"(?:can|could|would|will) you(?: please)?|i(?:'d| would) like (?:you )?to|i want (?:you )?to|i need (?:you )?to|"
+    r"if (?:possible|you can)|for me)\b[,!.]*", re.IGNORECASE)
+_MONTHS = "jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec"
+_SCOPE = re.compile(
+    r"\d|\b(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)(?:day)?s?\b|\b(?:" + _MONTHS + r")[a-z]*\b|"
+    r"\b(?:today|tonight|tomorrow|next|this|last|every|each|weekly|daily|weekdays?|weekends?|weeks?|months?|"
+    r"from|through|thru|until|till|between|starting|after|before|except|excluding|skip|skipping|not|but|only|"
+    r"first|second|third|fourth|fifth|rest)\b", re.IGNORECASE)
+_CLAUSE = re.compile(r"[,;.!?]+\s*|\s+(?=(?:and|but|except|excluding|not|apart from|other than|skip|skipping)\b)",
+                     re.IGNORECASE)
 
 
-def few_words(text: str, most: int = QUOTE_WORDS) -> str:
-    """At most `most` words of his, with an ellipsis when there were more (plain text in and out)."""
-    words = text.split()
-    return " ".join(words[:most]) + ("\u2026" if len(words) > most else "")
+def scope_quote(text: str, most: int = QUOTE_MAX) -> str:
+    """His words for a card (round 1, plain text in and out): filler dropped (please, could you, thanks...),
+    and every clause that says which days kept whole (dates, ranges, weekdays, "every", exclusions like
+    "except the 14th"). Only when that is still longer than `most` characters are the other clauses after the
+    first left out, marked with an ellipsis; a scope clause is never cut."""
+    cleaned = " ".join(_FILLER.sub(" ", text).split()).strip(" ,;")
+    if len(cleaned) <= most:
+        return cleaned
+    clauses = [c.strip() for c in _CLAUSE.split(cleaned) if c and c.strip()]
+    kept, gap = [], False
+    for index, clause in enumerate(clauses):
+        if index == 0 or _SCOPE.search(clause):
+            kept.append(("\u2026 " if gap else "") + clause)
+            gap = False
+        else:
+            gap = True
+    out = ", ".join(kept) + (" \u2026" if gap else "")
+    return out if len(out) <= most * 2 else out[:most * 2 - 1].rstrip() + "\u2026"
 
 
 def change_card(lines: list[str], notes: list[str] = (), *, also: list[str] = (), quote: str = "") -> str:
-    """A calendar change card (0.24.7): what it does, one line for each set of changes (HTML-safe), and the
-    most important of `notes` (HTML-safe) on one warning line, with at most 8 words of his message (`quote`,
-    plain) and one short "also" phrase naming `also` (plain) and counting the other notes."""
+    """A calendar change card (0.24.7): what it does, one line for each set of changes (HTML-safe, a set's
+    line and a line naming dates never cut), the most important of `notes` (HTML-safe) on one warning line
+    with one short "also" phrase naming `also` (plain) and counting the other notes, and his words (`quote`,
+    plain, already shaped by scope_quote) on a line of their own."""
     lines = [x for x in lines if x] or ["a calendar change"]
-    out = [clip("<b>Change your calendar?</b> " + lines[0], CARD_LINE_MAX)] + [clip(x, CARD_LINE_MAX) for x in lines[1:]]
+    out = ["<b>Change your calendar?</b> " + lines[0]] + list(lines[1:])
     notes = [x for x in notes if x]
     more = len(notes) - 1
     extra = list(also) + ([f"{more} other note{'s' if more != 1 else ''}"] if more > 0 else [])
     quoted = bool(notes) and "\u201c" in notes[0]         # a newer note's line quotes the note already
-    tail = (f" You said: \u201c{escape(few_words(quote))}\u201d." if quote and notes and not quoted else "") \
-        + (f" (Also: {'; '.join(escape(x) for x in extra)}.)" if extra else "")
+    tail = f" (Also: {'; '.join(escape(x) for x in extra)}.)" if extra else ""
     if notes:
         out.append(clip(clip("\u26a0 <b>Check:</b> " + notes[0], max(CARD_WARN_MAX - len(plain(tail)), 60)) + tail,
                         CARD_WARN_MAX))
     elif extra:
         out.append(clip(f"Also: {'; '.join(escape(x) for x in extra)}.", CARD_WARN_MAX))
+    if quote and notes and not quoted:
+        out.append(f"You said: \u201c{escape(quote)}\u201d")
     return fit("\n".join(out))
 
 

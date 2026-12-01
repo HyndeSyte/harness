@@ -233,7 +233,8 @@ def test_split_in_three_a_correction_to_part_two_leaves_parts_one_and_three_offe
     m.handover(paired=OWNER, message=mid)
     cards = [cid for cid in m.link.cards if m.link.cards[cid]["rows"]]
     assert len(cards) == 3
-    texts = {cid: m.link.cards[cid]["text"] for cid in cards}
+    # Each card by its change line (round 1: a card's quote of his message names the other parts too).
+    texts = {cid: m.link.cards[cid]["text"].split("\n", 1)[0] for cid in cards}
     pt = next(c for c, t in texts.items() if "Move PT" in t)
     drop = next(c for c, t in texts.items() if "8:00 drop" in t)
     pick = next(c for c, t in texts.items() if "pickup" in t)
