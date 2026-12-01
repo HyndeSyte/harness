@@ -4,7 +4,8 @@
 // owner only, tenth round) empties the store.
 // It serves two hostnames, each behind exactly one Cloudflare Access application (surface/README.md,
 // Access): the app's own Pages hostname, as a route, for the owner, and a separate ingest hostname for
-// the exporter (hostRole). It checks Access's own assertion itself: GET only for the owner's identity
+// the exporter (hostRole), each with its own table of method and path pairs (ROUTES; 404 or 405 outside
+// it). It checks Access's own assertion itself: GET only for the owner's identity
 // on the app hostname, PUT only for the exporter's service token carrying the publisher header, and a
 // valid signature, on the ingest hostname, and the digest for whichever hostname's caller. It holds
 // no GitHub token and no record access, and has no way into the home network: it only checks a
@@ -259,6 +260,9 @@ export interface Env {
 export interface Deps {
   fetch: (url: string) => Promise<Response>;
   now: () => number;
+  // Where the Worker's loud lines go (console.error, so Workers Logs and wrangler tail show them; tests
+  // pass their own).
+  log?: (line: string) => void;
 }
 
 export const MAX_BYTES = 512 * 1024;
@@ -436,55 +440,83 @@ const missingSettings = (env: Env) =>
 // secrets the Worker accepts now. The current one (PUBLISHER_TOKEN) always; the previous one
 // (PUBLISHER_TOKEN_PREVIOUS) only while the record is a time still ahead. A record that is missing,
 // "none" or unreadable means no previous secret: never a refusal of the current one.
+// Round 2, item 5: the record is also capped. A time more than ROTATION_MAX_MS (31 days) ahead of now
+// means no previous secret, so a mistyped year can't keep an old secret alive.
 export const ROTATION_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
+export const ROTATION_MAX_MS = 31 * 24 * 60 * 60_000;
 export function previousUntil(env: Pick<Env, "EXPORTER_ROTATION">): number | null {
   const record = typeof env.EXPORTER_ROTATION === "string" ? env.EXPORTER_ROTATION.trim() : "";
   const until = ROTATION_TIME.test(record) ? Date.parse(record) : NaN;
   return Number.isFinite(until) ? until : null;
+}
+// Whether the previous secret is accepted at nowMs: the record is a readable time in the future and no
+// more than 31 days ahead.
+export function previousAccepted(env: Pick<Env, "EXPORTER_ROTATION">, nowMs: number): boolean {
+  const until = previousUntil(env);
+  return until !== null && nowMs < until && until - nowMs <= ROTATION_MAX_MS;
 }
 export function publisherSecrets(env: Pick<Env, "PUBLISHER_TOKEN" | "PUBLISHER_TOKEN_PREVIOUS" | "EXPORTER_ROTATION">, nowMs: number): string[] {
   const out: string[] = [];
   const current = (env.PUBLISHER_TOKEN ?? "").trim();
   if (current) out.push(current);
   const previous = (env.PUBLISHER_TOKEN_PREVIOUS ?? "").trim();
-  const until = previousUntil(env);
-  if (previous && until !== null && nowMs < until) out.push(previous);
+  if (previous && previousAccepted(env, nowMs)) out.push(previous);
   return out;
 }
 
 // The two hostnames (surface/README.md, Access), each behind exactly one Access application of its
-// own, so no Access path rule overlaps another:
+// own, so no Access path rule overlaps another, and each with its own table of the method and path pairs
+// it takes (ROUTES, round 2 of pull request 109, item 2):
 // - the app hostname (APP_ORIGIN's host; Access: the owner's email only) takes the owner's routes,
-//   GET /snapshot, GET /snapshot/digest and the reset (DELETE /snapshot), and refuses the publish write,
-//   PUT /snapshot;
+//   GET /snapshot, GET /snapshot/digest and the reset (DELETE /snapshot);
 // - the ingest hostname (INGEST_HOSTNAME; Access: the exporter's service token only) takes the exporter's
-//   routes, PUT /snapshot and its digest-only read-back GET /snapshot/digest, and refuses every read of
-//   the snapshot (GET /snapshot) and the owner's reset;
+//   routes, PUT /snapshot and its digest-only read-back GET /snapshot/digest;
+// - a path outside a hostname's table is 404, a method outside it 405 (with Allow), before Access or the
+//   store is looked at;
 // - any other hostname (a workers.dev host, a preview or alias host) is a plain 404, checked first of all.
-// Null when the request may go on to its route, else the refusal.
 export type HostRole = "app" | "ingest";
+export const ROUTES: Readonly<Record<HostRole, Readonly<Record<string, readonly string[]>>>> = {
+  app: { "/snapshot": ["GET", "DELETE"], "/snapshot/digest": ["GET"] },
+  ingest: { "/snapshot": ["PUT"], "/snapshot/digest": ["GET"] },
+};
+// The table's answer for one request on a served hostname: null when the pair is in the table, else the
+// 404 or 405.
+export function routeRefusal(role: HostRole, method: string, path: string): Response | null {
+  const table = ROUTES[role];
+  const methods = Object.hasOwn(table, path) ? table[path] : undefined;
+  if (!methods) return json(404, { error: "not found" });
+  if (!methods.includes(method)) return new Response(null, { status: 405, headers: { allow: methods.join(", ") } });
+  return null;
+}
+const appHostOf = (env: Pick<Env, "APP_ORIGIN">): string => {
+  try {
+    return new URL((env.APP_ORIGIN ?? "").trim()).host.toLowerCase();
+  } catch {
+    return "";
+  }
+};
 export function hostRole(url: URL, env: Pick<Env, "APP_ORIGIN" | "INGEST_HOSTNAME">): HostRole | null {
   const host = url.host.toLowerCase();
-  let app = "";
-  try {
-    app = new URL((env.APP_ORIGIN ?? "").trim()).host.toLowerCase();
-  } catch {}
+  const app = appHostOf(env);
   const ingest = (env.INGEST_HOSTNAME ?? "").trim().toLowerCase();
   if (app && host === app && host !== ingest) return "app";
   if (ingest && host === ingest && host !== app) return "ingest";
   return null;
 }
+// Round 2 of pull request 109, item 4: no silent ingest stop. The loud line the Worker logs (Workers
+// Logs, wrangler tail) when a request is not served because a hostname setting is blank or unreadable, or
+// because its host matches neither setting. Its routes bind only the two hostnames, so either means the
+// settings and the routes disagree. Null when the request's host is served.
+export function hostAlarm(url: URL, env: Pick<Env, "APP_ORIGIN" | "INGEST_HOSTNAME">): string | null {
+  if (hostRole(url, env)) return null;
+  const blank: string[] = [];
+  if (!appHostOf(env)) blank.push("APP_ORIGIN");
+  if (!(env.INGEST_HOSTNAME ?? "").trim()) blank.push("INGEST_HOSTNAME");
+  if (blank.length) return `SURFACE ALARM: ${blank.join(" and ")} ${blank.length > 1 ? "are" : "is"} blank or unreadable, so the Worker serves nothing there (the exporter's uploads stop): set ${blank.length > 1 ? "them" : "it"} (surface/README.md, The Worker's settings)`;
+  return `SURFACE ALARM: a request for host ${JSON.stringify(url.host.slice(0, 100))} matches neither APP_ORIGIN nor INGEST_HOSTNAME, so it is not served (404): the Worker's settings and its routes disagree (surface/README.md, Deploy)`;
+}
 // The plain 404 every hostname outside the allowlist gets.
 export const NOT_SERVED = () => new Response("not found\n", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
-export const APP_WRITE_REFUSED = "writes are refused on the app hostname: the exporter publishes to the ingest hostname";
-export const INGEST_READ_REFUSED = "reads are refused on the ingest hostname: the owner reads on the app hostname";
-function hostRefusal(url: URL, method: string, digest: boolean, env: Env): Response | null {
-  const role = hostRole(url, env);
-  if (!role) return NOT_SERVED();
-  if (role === "app" && method === "PUT") return json(403, { error: APP_WRITE_REFUSED });
-  if (role === "ingest" && !digest && method !== "PUT") return json(403, { error: INGEST_READ_REFUSED });
-  return null;
-}
 
 // --- the store, from the Worker's side -------------------------------------------------------
 
@@ -694,20 +726,21 @@ function innerWorker(deps: Deps) {
       // (APP_ORIGIN's and INGEST_HOSTNAME) are served. Any other Host, a workers.dev host, a preview or
       // alias host, or any host at all while those settings are blank, is a plain 404 before anything else
       // is looked at, whatever the method or path.
-      if (!hostRole(url, env)) return NOT_SERVED();
-      // Exactly /snapshot and /snapshot/digest (fix 8): every other path, an encoded one, one with a
-      // suffix or a trailing slash included, is this Worker's own 404, with nothing fetched from the origin
-      // (the Worker never forwards a request).
+      const role = hostRole(url, env);
+      if (!role) {
+        (deps.log ?? console.error)(hostAlarm(url, env)!);
+        return NOT_SERVED();
+      }
+      // Each hostname's own table of method and path pairs (round 2 of pull request 109, item 2): exactly
+      // /snapshot and /snapshot/digest, with that hostname's methods. Every other path, an encoded one, one
+      // with a suffix or a trailing slash included, is this Worker's own 404, and a method outside the table
+      // 405, with nothing fetched from the origin (the Worker never forwards a request).
+      const outside = routeRefusal(role, request.method, url.pathname);
+      if (outside) return outside;
       const digest = url.pathname === DIGEST_PATH;
-      if (url.pathname !== "/snapshot" && !digest) return json(404, { error: "not found" });
-      const methods = digest ? ["GET"] : ["GET", "PUT", "DELETE"];
-      if (!methods.includes(request.method))
-        return new Response(null, { status: 405, headers: { allow: methods.join(", ") } });
       const missing = missingSettings(env);
       if (missing.length)
         return json(503, { error: `the Worker's Access settings are not configured: ${missing.join(", ")} ${missing.length > 1 ? "are" : "is"} blank` });
-      const refused = hostRefusal(url, request.method, digest, env);
-      if (refused) return refused;
       const unhealthy = await keysProblem(env);
       if (unhealthy) return json(503, { error: unhealthy });
       try {

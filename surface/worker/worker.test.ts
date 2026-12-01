@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { DIGEST_BODY_MAX, DIGEST_KEYS, lastUploadFile, main as exporter, parseDigest, REDIRECTED } from "../export/index";
 import { gitIn, gitRecord, gitRecordFrom, primeLastUpload, tempRecord } from "../export/fixtures/temp-record";
 import { execFileSync } from "node:child_process";
-import { wranglerProblems } from "./check-wrangler";
+import { routesFor, wranglerProblems } from "./check-wrangler";
+import { renderDeployConfig } from "./deploy-config";
 import { buildSnapshot, makeKeyPair, makePolicy, privateKey, signSnapshot } from "../export/lib";
 import { canonical, signedBytes, toBase64 } from "../shared/canonical";
 import { snapshotId } from "../shared/snapshot";
@@ -14,10 +15,13 @@ import {
   CANDIDATE_RETIRED,
   compareAndWrite,
   CACHE_CONTROL,
-  APP_WRITE_REFUSED,
   createWorker,
   hostRole,
-  INGEST_READ_REFUSED,
+  hostAlarm,
+  previousAccepted,
+  ROTATION_MAX_MS,
+  ROUTES,
+  routeRefusal,
   isOwner,
   MAX_AGE_MS,
   noStore,
@@ -124,6 +128,8 @@ let jwk: JsonWebKey & { kid: string };
 let certFetches = 0;
 const deps = {
   now: () => NOW,
+  // The loud lines (round 2, item 4) are tested on a worker of their own below.
+  log: () => {},
   fetch: async (url: string) => {
     certFetches++;
     if (url !== `${TEAM}/cdn-cgi/access/certs`) return new Response("no", { status: 404 });
@@ -249,7 +255,7 @@ describe("the store", () => {
     const X = "https://surface.example.com";
     expect((await worker.fetch(new Request(`${X}/other`), e)).status).toBe(404);
     expect((await worker.fetch(new Request(`${X}/snapshot`, { method: "POST" }), e)).status).toBe(405);
-    expect((await worker.fetch(new Request(`${X}/snapshot`, { method: "POST" }), e)).headers.get("allow")).toBe("GET, PUT, DELETE");
+    expect((await worker.fetch(new Request(`${X}/snapshot`, { method: "POST" }), e)).headers.get("allow")).toBe("GET, DELETE");
     expect((await worker.fetch(new Request(`${X}/snapshot/digest`, { method: "DELETE" }), e)).status).toBe(405);
     // An unknown host is the plain 404 before the method is looked at.
     expect((await worker.fetch(new Request("https://x/snapshot", { method: "POST" }), e)).status).toBe(404);
@@ -437,23 +443,70 @@ describe("wrangler.toml", () => {
   test("has workers_dev and preview_urls false", () => {
     expect(wranglerProblems(readFileSync(join(import.meta.dir, "wrangler.toml"), "utf8"))).toEqual([]);
   });
-  const DO = '[[durable_objects.bindings]]\nname = "STORE"\nclass_name = "SnapshotStore"\n[[migrations]]\ntag = "v1"\nnew_sqlite_classes = ["SnapshotStore"]\n';
+  const R = 'routes = ["app-hostname.invalid/snapshot", "app-hostname.invalid/snapshot/digest", "ingest-hostname.invalid/*"]\n';
+  const V = '[vars]\nAPP_ORIGIN = "https://app-hostname.invalid"\nINGEST_HOSTNAME = "ingest-hostname.invalid"\n';
+  const DO = '[[durable_objects.bindings]]\nname = "STORE"\nclass_name = "SnapshotStore"\n[[migrations]]\ntag = "v1"\nnew_sqlite_classes = ["SnapshotStore"]\n' + V;
   test("the check fails if either is missing or true", () => {
-    expect(wranglerProblems('name = "x"\nworkers_dev = false\n' + DO)).toEqual(["preview_urls is missing (it must be false)"]);
-    expect(wranglerProblems('workers_dev = true\npreview_urls = false\n' + DO)).toEqual(["workers_dev is true (it must be false)"]);
-    expect(wranglerProblems('workers_dev = false\npreview_urls = false\n' + DO + '[env.dev]\nworkers_dev = true\n')).toEqual([
+    expect(wranglerProblems('name = "x"\nworkers_dev = false\n' + R + DO)).toEqual(["preview_urls is missing (it must be false)"]);
+    expect(wranglerProblems('workers_dev = true\npreview_urls = false\n' + R + DO)).toEqual(["workers_dev is true (it must be false)"]);
+    expect(wranglerProblems('workers_dev = false\npreview_urls = false\n' + R + DO + '[env.dev]\nworkers_dev = true\n')).toEqual([
       "env.dev.workers_dev is true (it must be false)",
     ]);
   });
   test("the check fails without the Durable Object, or with a KV namespace", () => {
-    const flags = "workers_dev = false\npreview_urls = false\n";
-    expect(wranglerProblems(flags)).toEqual([
+    const flags = "workers_dev = false\npreview_urls = false\n" + R;
+    expect(wranglerProblems(flags + V)).toEqual([
       "the Durable Object binding STORE to SnapshotStore is missing",
       "no migration creates the SnapshotStore class",
     ]);
     expect(wranglerProblems(flags + '[[kv_namespaces]]\nbinding = "SNAPSHOTS"\nid = "x"\n' + DO)).toEqual([
       "a KV namespace is configured; the store is the Durable Object",
     ]);
+  });
+
+  // Round 2 of pull request 109, item 2: the Worker is bound only to the two data paths on the app
+  // hostname and to the ingest hostname.
+  const flags = "workers_dev = false\npreview_urls = false\n";
+  test("the template's routes are exactly the two data paths on the app hostname and the whole ingest hostname", () => {
+    const config = Bun.TOML.parse(readFileSync(join(import.meta.dir, "wrangler.toml"), "utf8")) as Record<string, unknown>;
+    expect(config.routes).toEqual(["app-hostname.invalid/snapshot", "app-hostname.invalid/snapshot/digest", "ingest-hostname.invalid/*"]);
+    expect(routesFor("a.example.com", "i.example.com")).toEqual(["a.example.com/snapshot", "a.example.com/snapshot/digest", "i.example.com/*"]);
+  });
+  test("the check fails on a broader, missing or extra route, a route in an environment, or a hostname setting that disagrees", () => {
+    for (const routes of [
+      '["app-hostname.invalid/*", "ingest-hostname.invalid/*"]',
+      '["app-hostname.invalid/snapshot*", "app-hostname.invalid/snapshot/digest", "ingest-hostname.invalid/*"]',
+      '["app-hostname.invalid/snapshot", "ingest-hostname.invalid/*"]',
+      '["app-hostname.invalid/snapshot", "app-hostname.invalid/snapshot/digest", "ingest-hostname.invalid/*", "app-hostname.invalid/"]',
+      '[{ pattern = "app-hostname.invalid/snapshot", custom_domain = true }]',
+    ])
+      expect([routes, wranglerProblems(flags + `routes = ${routes}\n` + DO).length]).toEqual([routes, 1]);
+    expect(wranglerProblems(flags + DO)).toEqual([expect.stringContaining("routes must be the plain list")]);
+    expect(wranglerProblems(flags + R + 'route = "app-hostname.invalid/*"\n' + DO)).toEqual([expect.stringContaining("a single route is set")]);
+    expect(wranglerProblems(flags + R + DO + '[env.dev]\nroutes = ["x.example.com/*"]\n')).toEqual(["env.dev.routes is set; routes and hostnames come from the top level only"]);
+    expect(wranglerProblems(flags + R + DO.replace('INGEST_HOSTNAME = "ingest-hostname.invalid"', 'INGEST_HOSTNAME = ""'))).toEqual([expect.stringContaining("vars.INGEST_HOSTNAME")]);
+    expect(wranglerProblems(flags + R + DO.replace("https://app-hostname.invalid", "https://other.example.com"))).toEqual([expect.stringContaining("vars.APP_ORIGIN")]);
+  });
+  test("the deploy file: the operator's two hostnames in the routes and the settings, refused when blank, the same or not plain", () => {
+    const template = readFileSync(join(import.meta.dir, "wrangler.toml"), "utf8");
+    const r = renderDeployConfig(template, " App.Example.com ", "ingest.example.com");
+    if (!("text" in r)) throw new Error(r.problems.join("; "));
+    const config = Bun.TOML.parse(r.text) as Record<string, Record<string, unknown>>;
+    expect(config.routes).toEqual(["app.example.com/snapshot", "app.example.com/snapshot/digest", "ingest.example.com/*"]);
+    expect([config.vars.APP_ORIGIN, config.vars.INGEST_HOSTNAME]).toEqual(["https://app.example.com", "ingest.example.com"]);
+    expect(r.text).not.toContain("hostname.invalid");
+    expect(wranglerProblems(r.text, { app: "app.example.com", ingest: "ingest.example.com" })).toEqual([]);
+    for (const [app, ingest, why] of [
+      ["", "ingest.example.com", "SURFACE_APP_HOST is blank"],
+      ["app.example.com", " ", "SURFACE_INGEST_HOST is blank"],
+      ["app.example.com", "app.example.com", "the same hostname"],
+      ["https://app.example.com", "ingest.example.com", "SURFACE_APP_HOST is not a plain hostname"],
+      ["app.example.com/x", "ingest.example.com", "SURFACE_APP_HOST is not a plain hostname"],
+      ["app.example.com", "app-hostname.invalid", "SURFACE_INGEST_HOST is not a plain hostname"],
+    ] as const) {
+      const bad = renderDeployConfig(template, app, ingest);
+      expect([app, ingest, "problems" in bad && bad.problems.some((p) => p.includes(why))]).toEqual([app, ingest, true]);
+    }
   });
 });
 
@@ -485,7 +538,7 @@ describe("Access on PUT", () => {
   });
   test("the publisher header is required and must match", async () => {
     const e = env();
-    const r = new Request("https://surface.example.com/snapshot", {
+    const r = new Request("https://ingest.example.com/snapshot", {
       method: "PUT",
       body: JSON.stringify(s()),
       headers: { "cf-access-jwt-assertion": await serviceJwt() },
@@ -495,7 +548,7 @@ describe("Access on PUT", () => {
     expect(e.store.held()).toBeUndefined();
   });
   test("no assertion at all can't upload", async () => {
-    const r = new Request("https://surface.example.com/snapshot", {
+    const r = new Request("https://ingest.example.com/snapshot", {
       method: "PUT",
       body: JSON.stringify(s()),
       headers: { "x-surface-publisher": PUBLISHER },
@@ -1142,7 +1195,7 @@ describe("sixth round: the synthetic deployment, a lost response reconciled", ()
     for (const t of titles) expect(reads[0].body).not.toContain(t);
     // The same credentials on the full body: refused.
     const full = await v.fetch(URL_, { method: "GET", headers: { "CF-Access-Client-Id": ID, "CF-Access-Client-Secret": SECRET, "x-surface-publisher": PUBLISHER } });
-    expect(full.status).toBe(403);
+    expect(full.status).toBe(405);
     expect(r.out).toContain("already stored");
     expect(r.out).toContain(`(snapshot ${flags[flags.length - 1]})`);
     expect(e.store.held()!.id).toBe(flags[flags.length - 1]);
@@ -2021,14 +2074,14 @@ describe("round 1 of pull request 109, item 1: default deny on hostnames", () =>
     const owner = await asOwner();
     const cases: [string, string, string, Record<string, string>, number][] = [
       [INGEST, "PUT", "/snapshot", publisher, 200],
-      [INGEST, "GET", "/snapshot", publisher, 403],
+      [INGEST, "GET", "/snapshot", publisher, 405],
       [INGEST, "GET", "/snapshot/digest", publisher, 200],
-      [INGEST, "DELETE", "/snapshot", { ...owner, origin: APP, [RESET_HEADER]: id }, 403],
+      [INGEST, "DELETE", "/snapshot", { ...owner, origin: APP, [RESET_HEADER]: id }, 405],
       [INGEST, "HEAD", "/snapshot", publisher, 405],
       [INGEST, "POST", "/snapshot", publisher, 405],
       [INGEST, "PUT", "/snapshot/digest", publisher, 405],
       [INGEST, "GET", "/other", publisher, 404],
-      [APP, "PUT", "/snapshot", publisher, 403],
+      [APP, "PUT", "/snapshot", publisher, 405],
       [APP, "GET", "/snapshot", owner, 200],
       [APP, "GET", "/snapshot/digest", owner, 200],
       [APP, "HEAD", "/snapshot", owner, 405],
@@ -2133,40 +2186,40 @@ describe("two hostnames, one Access application each: the app hostname refuses w
     expect(hostRole(new URL(`${APP}/snapshot`), { ...e, APP_ORIGIN: "not a url" })).toBeNull();
   });
 
-  test("a write on the app hostname is refused: the exporter's own valid PUT is 403 there and nothing is stored", async () => {
+  test("a write on the app hostname is outside its table: the exporter's own valid PUT is 405 there and nothing is stored", async () => {
     const e = env();
     const s = snap("2026-11-18T12:00:00Z");
     const r = await put(s);
     const res = await worker.fetch(new Request(`${APP}/snapshot`, { method: "PUT", headers: r.headers, body: await r.arrayBuffer() }), e);
-    expect(res.status).toBe(403);
-    expect(await res.json()).toEqual({ error: APP_WRITE_REFUSED });
+    expect(res.status).toBe(405);
+    expect(res.headers.get("allow")).toBe("GET, DELETE");
     expect(res.headers.get("cache-control")).toBe(CACHE_CONTROL);
     expect(e.store.held()).toBeUndefined();
     // The owner's assertion doesn't make it a write the app hostname takes either.
     const owned = await worker.fetch(new Request(`${APP}/snapshot`, { method: "PUT", headers: { ...(await asOwner()), "x-surface-publisher": PUBLISHER }, body: JSON.stringify(s) }), e);
-    expect(owned.status).toBe(403);
+    expect(owned.status).toBe(405);
     expect(e.store.held()).toBeUndefined();
     // The same PUT on the ingest hostname is stored.
     expect((await worker.fetch(await put(s), e)).status).toBe(200);
   });
 
-  test("a read on the ingest hostname is refused: the owner's GET /snapshot is 403 with nothing of the snapshot, and so is the reset", async () => {
+  test("a read on the ingest hostname is outside its table: the owner's GET /snapshot is 405 with nothing of the snapshot, and so is the reset", async () => {
     const e = env();
     const s = snap("2026-11-18T12:00:00Z", keys, { seq: 1, commit: "c".repeat(40) });
     expect((await worker.fetch(await put(s), e)).status).toBe(200);
     for (const headers of [await asOwner(), await asPublisher(), {}]) {
       for (const q of ["", "?x=1"]) {
         const res = await worker.fetch(new Request(`${INGEST}/snapshot${q}`, { headers }), e);
-        expect([q, res.status]).toEqual([q, 403]);
+        expect([q, res.status]).toEqual([q, 405]);
+        expect(res.headers.get("allow")).toBe("PUT");
         const text = await res.text();
-        expect(JSON.parse(text)).toEqual({ error: INGEST_READ_REFUSED });
-        expect(text).not.toContain(s.sig);
+        expect(text).toBe("");
         expect(res.headers.get("cache-control")).toBe(CACHE_CONTROL);
       }
     }
     const id = await snapshotId(s);
     const reset = await worker.fetch(new Request(`${INGEST}/snapshot`, { method: "DELETE", headers: { ...(await asOwner()), origin: APP, [RESET_HEADER]: id } }), e);
-    expect(reset.status).toBe(403);
+    expect(reset.status).toBe(405);
     expect(e.store.held()?.id).toBe(id);
     // The owner's digest isn't taken on the ingest hostname either: only the exporter's read-back is.
     expect((await worker.fetch(new Request(`${INGEST}/snapshot/digest`, { headers: await asOwner() }), e)).status).toBe(403);
@@ -2187,5 +2240,120 @@ describe("two hostnames, one Access application each: the app hostname refuses w
       const res = await worker.fetch(new Request(`https://surface-snapshot.example.workers.dev${path}`, { method, headers, ...(method === "PUT" ? { body: "{}" } : {}) }), e);
       expect([method, path, res.status]).toEqual([method, path, 404]);
     }
+  });
+});
+
+describe("round 2 of pull request 109, item 2: each hostname's table of method and path pairs", () => {
+  const APP = "https://surface.example.com";
+  const INGEST = "https://ingest.example.com";
+
+  test("the table is exactly the owner's three routes on the app hostname and the exporter's two on the ingest hostname", () => {
+    expect(ROUTES).toEqual({
+      app: { "/snapshot": ["GET", "DELETE"], "/snapshot/digest": ["GET"] },
+      ingest: { "/snapshot": ["PUT"], "/snapshot/digest": ["GET"] },
+    });
+  });
+
+  test("routeRefusal: null inside the table, 405 with Allow for another method, 404 for another path", async () => {
+    const METHODS = ["GET", "HEAD", "PUT", "POST", "DELETE", "PATCH", "OPTIONS"];
+    const PATHS = ["/snapshot", "/snapshot/digest", "/", "/latest", "/snapshot/", "/snapshot/other", "/Snapshot", "/%73napshot", "/constructor", "/__proto__", "/index.html"];
+    for (const role of ["app", "ingest"] as const)
+      for (const path of PATHS)
+        for (const method of METHODS) {
+          const r = routeRefusal(role, method, path);
+          const methods = Object.hasOwn(ROUTES[role], path) ? ROUTES[role][path] : null;
+          if (!methods) {
+            expect([role, method, path, r?.status]).toEqual([role, method, path, 404]);
+            expect(await r!.json()).toEqual({ error: "not found" });
+          } else if (!methods.includes(method)) {
+            expect([role, method, path, r?.status, r?.headers.get("allow")]).toEqual([role, method, path, 405, methods.join(", ")]);
+          } else expect([role, method, path, r]).toEqual([role, method, path, null]);
+        }
+  });
+
+  test("outside the table nothing reaches Access or the store: no key set fetched, nothing stored", async () => {
+    const e = env();
+    const before = certFetches;
+    for (const [host, method, path] of [
+      [APP, "PUT", "/snapshot"],
+      [APP, "GET", "/latest"],
+      [INGEST, "GET", "/snapshot"],
+      [INGEST, "DELETE", "/snapshot"],
+      [INGEST, "GET", "/"],
+    ] as const) {
+      const res = await worker.fetch(new Request(`${host}${path}`, { method, ...(method === "PUT" ? { body: "{}" } : {}) }), e);
+      expect([host, method, path, res.status]).toEqual([host, method, path, path === "/snapshot" ? 405 : 404]);
+      expect(res.headers.get("cache-control")).toBe(CACHE_CONTROL);
+    }
+    expect(certFetches).toBe(before);
+    expect(e.store.held()).toBeUndefined();
+  });
+});
+
+describe("round 2 of pull request 109, item 4: no silent ingest stop in the Worker", () => {
+  const logged: string[] = [];
+  const loud = createWorker({ ...deps, log: (l: string) => void logged.push(l) });
+
+  test("a blank or unreadable hostname setting is one loud line naming it, and the request is the plain 404", async () => {
+    for (const [over, names] of [
+      [{ INGEST_HOSTNAME: "" }, "INGEST_HOSTNAME is"],
+      [{ INGEST_HOSTNAME: "  " }, "INGEST_HOSTNAME is"],
+      [{ APP_ORIGIN: "" }, "APP_ORIGIN is"],
+      [{ APP_ORIGIN: "not a url" }, "APP_ORIGIN is"],
+      [{ APP_ORIGIN: "", INGEST_HOSTNAME: "" }, "APP_ORIGIN and INGEST_HOSTNAME are"],
+    ] as const) {
+      logged.length = 0;
+      const e = { ...env(), ...over };
+      const host = "APP_ORIGIN" in over ? "https://surface.example.com" : "https://ingest.example.com";
+      const res = await loud.fetch(new Request(`${host}/snapshot`, { method: "APP_ORIGIN" in over ? "GET" : "PUT", ...("APP_ORIGIN" in over ? {} : { body: "{}" }) }), e);
+      expect([JSON.stringify(over), res.status, await res.text()]).toEqual([JSON.stringify(over), 404, "not found\n"]);
+      expect(logged.length).toBe(1);
+      expect(logged[0]).toStartWith("SURFACE ALARM: ");
+      expect(logged[0]).toContain(`${names} blank or unreadable`);
+    }
+  });
+
+  test("a host matching neither setting is one loud line naming the host; a served host logs nothing", async () => {
+    logged.length = 0;
+    const res = await loud.fetch(new Request("https://ingest.example.org/snapshot", { method: "PUT", body: "{}" }), env());
+    expect(res.status).toBe(404);
+    expect(logged).toEqual([expect.stringContaining('host "ingest.example.org" matches neither APP_ORIGIN nor INGEST_HOSTNAME')]);
+    logged.length = 0;
+    await loud.fetch(new Request("https://surface.example.com/snapshot"), env());
+    await loud.fetch(new Request("https://ingest.example.com/snapshot/digest"), env());
+    expect(logged).toEqual([]);
+    expect(hostAlarm(new URL("https://surface.example.com/snapshot"), envBase())).toBeNull();
+  });
+});
+
+describe("round 2 of pull request 109, item 5: the rotation record is capped at 31 days ahead", () => {
+  const at = (ms: number) => new Date(NOW + ms).toISOString();
+  const DAY = 24 * 3_600_000;
+  const OLD = "publisher-value-previous-example";
+  const putWith = async (sent: string, record: string) => {
+    const e = { ...env(), PUBLISHER_TOKEN_PREVIOUS: OLD, EXPORTER_ROTATION: record };
+    const res = await worker.fetch(await put(snap(new Date(NOW - 60_000).toISOString()), { "x-surface-publisher": sent }), e);
+    return res.status;
+  };
+
+  test("the cap is 31 days", () => expect(ROTATION_MAX_MS).toBe(31 * DAY));
+
+  test("a far-future record means no previous secret; the current one still publishes", async () => {
+    for (const record of [at(31 * DAY + 1), at(32 * DAY), at(365 * DAY), "2126-12-01T00:00:00Z", "9999-12-31T23:59:59Z"]) {
+      expect([record, previousAccepted({ EXPORTER_ROTATION: record }, NOW)]).toEqual([record, false]);
+      expect([record, publisherSecrets({ PUBLISHER_TOKEN: PUBLISHER, PUBLISHER_TOKEN_PREVIOUS: OLD, EXPORTER_ROTATION: record }, NOW)]).toEqual([record, [PUBLISHER]]);
+      expect([record, await putWith(OLD, record)]).toEqual([record, 403]);
+      expect([record, await putWith(PUBLISHER, record)]).toEqual([record, 200]);
+    }
+  });
+
+  test("up to and including 31 days ahead the previous secret is accepted; at or after the end, unreadable or missing, it is not", async () => {
+    for (const record of [at(1), at(DAY), at(31 * DAY)]) {
+      expect([record, previousAccepted({ EXPORTER_ROTATION: record }, NOW)]).toEqual([record, true]);
+      expect([record, await putWith(OLD, record)]).toEqual([record, 200]);
+    }
+    for (const record of [at(0), at(-1), "none", "", "soon", "2026-13-40T00:00:00Z", "2026-12-01"])
+      expect([record, previousAccepted({ EXPORTER_ROTATION: record }, NOW)]).toEqual([record, false]);
+    expect(previousAccepted({}, NOW)).toBe(false);
   });
 });

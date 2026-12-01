@@ -1,19 +1,24 @@
 // The after-deploy check (surface/README.md, Deploy): a read-only script the operator runs by hand after
 // deploying from a main commit. It never writes anything: every request it makes is a GET, and the only
-// credentials it reads are a read-only Cloudflare API token (Access: Apps and Policies, Read) and, for the
-// one static file below, the owner's own short-lived Access token for the app hostname. It never reads or
+// credentials it reads are a read-only Cloudflare API token (Access: Apps and Policies, Read; Workers
+// Scripts, Read) and, for the build id file and the digest below, the owner's own short-lived Access
+// token for the app hostname. It never reads or
 // sends the exporter's credentials. It checks:
 // - the app hostname serves the expected build id (/build-id.txt, read through Access as the owner);
+// - the Worker, not Pages, answers the owner's GET /snapshot/digest on the app hostname, and serves that
+//   hostname (round 2 of pull request 109, items 2 and 4);
+// - the Worker's two hostname settings, read back through the API, are set and name the two hostnames
+//   (round 2, item 4: a blank or mismatched one silently stops the exporter's uploads);
 // - the data routes on both hostnames, asked anonymously, are refused by Access and carry Cache-Control
 //   no-store; on the ingest hostname the refusal must be Access's own 401 or 403, never a redirect to a
 //   sign-in page (that would mean its policy is Allow, not Service Auth: round 1 of pull request 109, item 3);
 // - the Worker's workers.dev host gives no Worker response;
 // - the Pages project's pages.dev hostnames (the production one, the main branch alias and a preview
-//   alias) are not open: each is refused by Access, or has no deployment (round 1 of pull request 109,
-//   item 6);
+//   alias) are each refused by Access, never served (round 2 of pull request 109, item 1);
 // - the account's Access applications, read through the API: exactly one application covers each hostname,
-//   on the whole hostname (no path), with exactly one policy: on the app hostname, allow the owner's email
-//   alone; on the ingest hostname, Service Auth for the exporter's service token alone.
+//   on the whole hostname (no path), with exactly one policy holding exactly one include and nothing else:
+//   on the app hostname, allow the owner's email alone; on the ingest hostname, Service Auth for the
+//   exporter's service token alone (round 2, item 3: anything broader fails).
 // One plain line per check; on any failure it exits 1, with a line on how to roll back.
 //
 // Run: bun surface/check-live.ts, with in the environment SURFACE_APP_HOST, SURFACE_INGEST_HOST,
@@ -131,40 +136,95 @@ export function coverageProblem(apps: App[], host: string, expectedId: string, l
   return null;
 }
 
-// The one policy's shape: what is wrong with it, or null.
-function onePolicy(app: App, decision: string, label: string): { rule: Rule } | string {
+// The one policy's shape: what is wrong with it, or null. Round 2 of pull request 109, item 3: exactly one
+// policy, with exactly one include rule of exactly the expected kind and fields, and no exclude or
+// require rules at all (an absent, null or empty list is none; anything else is broader and fails).
+const RULE_LISTS = ["include", "exclude", "require"];
+function onePolicy(app: App, decision: string, label: string, kind: string, field: string): { value: unknown } | string {
   const policies = app.policies;
   if (!Array.isArray(policies)) return `the ${label} Access application's policies could not be read`;
   if (policies.length !== 1) return `the ${label} Access application has ${policies.length} policies, not exactly one`;
   const p = policies[0] as Rule;
+  if (!p || typeof p !== "object") return `the ${label} Access application's policy could not be read`;
   if (p.decision !== decision) return `the ${label} Access policy's action is ${JSON.stringify(p.decision)}, not ${decision}`;
   if (!empty(p.exclude)) return `the ${label} Access policy has exclude rules`;
   if (!empty(p.require)) return `the ${label} Access policy has require rules`;
+  // Any other rule list (a field ending in _rules, or holding rules) is an extra rule.
+  for (const [k, v] of Object.entries(p))
+    if (!RULE_LISTS.includes(k) && /rules?$/.test(k) && !empty(v) && !(v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 0))
+      return `the ${label} Access policy has extra rules (${k})`;
   const include = p.include;
   if (!Array.isArray(include) || include.length !== 1) return `the ${label} Access policy's include is not exactly one rule`;
   const rule = include[0] as Rule;
   if (!rule || typeof rule !== "object" || Object.keys(rule).length !== 1) return `the ${label} Access policy's include is not exactly one rule`;
-  return { rule };
+  const inner = rule[kind] as Rule | null | undefined;
+  if (!inner || typeof inner !== "object" || Array.isArray(inner)) return "";
+  if (Object.keys(inner).length !== 1 || !(field in inner)) return `the ${label} Access policy's include rule has fields other than ${kind}.${field}`;
+  return { value: inner[field] };
 }
 
 // The app hostname: allow, the owner's email alone.
 export function ownerPolicyProblem(app: App, owner: string): string | null {
-  const p = onePolicy(app, "allow", "app");
+  const p = onePolicy(app, "allow", "app", "email", "email");
+  if (p === "") return "the app Access policy's include is not one email address";
   if (typeof p === "string") return p;
-  const email = (p.rule.email as Rule | null | undefined)?.email;
-  if (typeof email !== "string") return "the app Access policy's include is not one email address";
-  if (email.trim().toLowerCase() !== owner.trim().toLowerCase()) return "the app Access policy's include is an email other than the owner's";
+  if (typeof p.value !== "string") return "the app Access policy's include is not one email address";
+  if (p.value.trim().toLowerCase() !== owner.trim().toLowerCase()) return "the app Access policy's include is an email other than the owner's";
   return null;
 }
 
 // The ingest hostname: Service Auth (non_identity), the exporter's service token alone.
 export function servicePolicyProblem(app: App, tokenId: string): string | null {
-  const p = onePolicy(app, "non_identity", "ingest");
+  const p = onePolicy(app, "non_identity", "ingest", "service_token", "token_id");
+  if (p === "") return "the ingest Access policy's include is not one service token";
   if (typeof p === "string") return p;
-  const id = (p.rule.service_token as Rule | null | undefined)?.token_id;
-  if (typeof id !== "string") return "the ingest Access policy's include is not one service token";
-  if (id !== tokenId) return "the ingest Access policy's include is a service token other than the exporter's";
+  if (typeof p.value !== "string") return "the ingest Access policy's include is not one service token";
+  if (p.value !== tokenId) return "the ingest Access policy's include is a service token other than the exporter's";
   return null;
+}
+
+// --- the Worker's hostname settings (round 2 of pull request 109, item 4) -------------------------------
+
+// The Worker's two hostname settings, as the API's script settings give its bindings: what is wrong, or
+// null. Each must be a plain-text variable (the deploy file writes them), set, and name its hostname.
+export type Binding = { type?: unknown; name?: unknown; text?: unknown };
+export function hostSettingsProblems(bindings: unknown, appHost: string, ingestHost: string): string[] {
+  if (!Array.isArray(bindings)) return ["the Worker's settings could not be read"];
+  const out: string[] = [];
+  for (const [name, want] of [["APP_ORIGIN", `https://${appHost}`], ["INGEST_HOSTNAME", ingestHost]] as const) {
+    const b = (bindings as Binding[]).filter((x) => x && x.name === name);
+    const stop = "while it is, the Worker serves nothing there and the exporter's uploads stop";
+    if (b.length === 0) out.push(`the Worker's ${name} is not set (blank): ${stop}`);
+    else if (b.length > 1 || b[0].type !== "plain_text") out.push(`the Worker's ${name} is not the one plain-text setting the deploy file writes, so it can't be read back: redeploy with surface/worker/deploy-config.ts`);
+    else {
+      const v = typeof b[0].text === "string" ? b[0].text.trim().toLowerCase().replace(/\/+$/, "") : "";
+      if (!v) out.push(`the Worker's ${name} is blank: ${stop}`);
+      else if (v !== want) out.push(`the Worker's ${name} is ${JSON.stringify(v.slice(0, 100))}, not ${JSON.stringify(want)}: ${stop}`);
+    }
+  }
+  return out;
+}
+
+// The owner's GET /snapshot/digest on the app hostname, through Access with the owner's own token: what
+// is wrong, or null. The Worker's answer is JSON with Cache-Control private, no-store: the digest (200)
+// or "no snapshot yet" (404). Pages' answer (HTML, the app's own files) means the Worker's route is not
+// taking that path; the Worker's plain-text 404 means its APP_ORIGIN doesn't name this hostname.
+export async function digestProblem(res: Response | null): Promise<string | null> {
+  if (!res) return "no answer";
+  const type = (res.headers.get("content-type") ?? "").toLowerCase();
+  const cache = res.headers.get("cache-control") ?? "";
+  const text = await res.text().catch(() => "");
+  if (res.status === 404 && type.startsWith("text/plain") && text === "not found\n")
+    return "the Worker does not serve this hostname (its APP_ORIGIN names another, or is blank)";
+  if (!type.startsWith("application/json") || !/private, no-store/.test(cache))
+    return `${res.status} ${type || "with no content type"}, not the Worker's answer: Pages served it, so the Worker's route does not take /snapshot/digest`;
+  let body: Record<string, unknown> = {};
+  try {
+    body = JSON.parse(text);
+  } catch {}
+  if (res.status === 200 && typeof body.digest === "string") return null;
+  if (res.status === 404 && body.error === "no snapshot yet") return null;
+  return `the Worker answered ${res.status}${typeof body.error === "string" ? ` (${body.error.slice(0, 160)})` : ""}, not the owner's digest`;
 }
 
 async function api<T>(fetchFn: Fetch, s: Settings, path: string): Promise<{ result: T; info?: Rule } | string> {
@@ -196,6 +256,12 @@ export async function checkLive(s: Settings, fetchFn: Fetch = fetch, wait?: (ms:
     served === s.buildId ? null : `${app}/build-id.txt does not serve the expected build id (${served === null ? `not read: ${b ? b.status : "no answer"}` : `it serves ${JSON.stringify(served.slice(0, 80))}`})`,
     `${app} serves build ${s.buildId}`,
   );
+
+  // 1b. The Worker, not Pages, takes the owner's digest on the app hostname, and serves that hostname
+  // (round 2 of pull request 109, items 2 and 4). A GET; the answer holds a hash, a revision and a key id.
+  const dg = await ask(fetchFn, `${app}/snapshot/digest`, { "cf-access-token": s.ownerAccessToken }, 4, wait);
+  const dgWhy = await digestProblem(dg);
+  line(dgWhy ? `GET ${app}/snapshot/digest as the owner: ${dgWhy}` : null, `GET ${app}/snapshot/digest as the owner: the Worker answers, not Pages`);
 
   // 2. The data routes, anonymous: refused by Access, never cached.
   for (const url of [`${app}/snapshot`, `${app}/snapshot?x`, `${app}/snapshot/digest`, `${ingest}/snapshot`, `${ingest}/snapshot/digest`]) {
@@ -235,6 +301,15 @@ export async function checkLive(s: Settings, fetchFn: Fetch = fetch, wait?: (ms:
     line(p.problem, `${url}: ${p.okText}`);
   }
 
+  // 3c. The Worker's hostname settings, read back through the API (round 2, item 4).
+  const ws = await api<{ bindings?: unknown }>(fetchFn, s, `/workers/scripts/${WORKER}/settings`);
+  if (typeof ws === "string") line(`the Worker's settings could not be read (${ws}), so whether its hostname settings are blank is unknown`, "");
+  else {
+    const p = hostSettingsProblems(ws.result.bindings, s.appHost, s.ingestHost);
+    if (p.length) for (const x of p) line(x, "");
+    else line(null, `the Worker's APP_ORIGIN and INGEST_HOSTNAME name ${s.appHost} and ${s.ingestHost}`);
+  }
+
   // 4. The Access applications, read through the API (GET only).
   const all: App[] = [];
   let listProblem: string | null = null;
@@ -265,7 +340,7 @@ export async function checkLive(s: Settings, fetchFn: Fetch = fetch, wait?: (ms:
 
 // The pages.dev hostnames checked: the production one (it always serves the latest production deploy),
 // the production branch's alias, and a preview alias no deploy makes (so it shows whether Access covers
-// every preview hostname).
+// every preview hostname: Access answers before Pages looks for a deployment).
 export type PagesKind = "production" | "branch" | "preview";
 export const PREVIEW_PROBE = "check-live-preview";
 export function pagesHosts(project: string): [string, PagesKind][] {
@@ -275,16 +350,17 @@ export function pagesHosts(project: string): [string, PagesKind][] {
     [`${PREVIEW_PROBE}.${project}.pages.dev`, "preview"],
   ];
 }
-// Whether a pages.dev hostname is open: refused by Access is closed; a 404 is closed on an alias (no
-// deployment there); anything served, or redirected elsewhere, is open.
+// Whether a pages.dev hostname is open (round 2 of pull request 109, item 1): it must be refused by Access,
+// the production one and every alias alike (one Access application, the owner's email only, on
+// <project>.pages.dev and *.<project>.pages.dev). Anything else, the app served, a 404 or a redirect
+// elsewhere included, fails.
 export function pagesProblem(res: Response | null, team: string, kind: PagesKind): { problem: string | null; okText: string } {
   const host = kind === "production" ? "the production pages.dev hostname" : kind === "branch" ? "the main branch's pages.dev alias" : "a preview pages.dev hostname";
-  const fix = "turn on Access for the project's pages.dev hostnames and previews, or turn previews off (surface/README.md, One-time setup)";
+  const fix = "put the owner-only Access application on <project>.pages.dev and *.<project>.pages.dev (surface/README.md, One-time setup)";
   if (!res) return { problem: `${host} gave no answer, so whether pages.dev is open is unknown`, okText: "" };
   if (!refusalProblem(res, team)) return { problem: null, okText: `pages.dev is closed: ${host} is refused by Access` };
-  if (kind !== "production" && res.status === 404)
-    return { problem: null, okText: `pages.dev is closed: no deployment on ${host}${kind === "preview" ? " (Access does not cover preview hostnames, so previews must stay off)" : ""}` };
-  return { problem: `pages.dev is open: ${host} answered ${res.status} without Access; ${fix}`, okText: "" };
+  const served = res.status >= 200 && res.status < 300;
+  return { problem: `pages.dev is ${served ? "open" : "not behind Access"}: ${host} answered ${res.status} without Access${served ? " (the app itself)" : ""}; ${fix}`, okText: "" };
 }
 
 export const NEEDED = [

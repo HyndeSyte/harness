@@ -12,7 +12,7 @@ import { Miniflare } from "miniflare";
 import { buildSnapshot, makeKeyPair, makePolicy, privateKey, signSnapshot } from "../../export/lib";
 import { canonical, toBase64 } from "../../shared/canonical";
 import { snapshotId } from "../../shared/snapshot";
-import { APP_WRITE_REFUSED, INGEST_READ_REFUSED, REVISION_REQUIRED, SAME_REVISION, SAME_REVISION_TIME, SIGNATURE_REFUSED } from "../src/worker";
+import { REVISION_REQUIRED, SAME_REVISION, SAME_REVISION_TIME, SIGNATURE_REFUSED } from "../src/worker";
 import { keysLine, keysOfFile } from "../../check-keys";
 import { verifyVerdict } from "../../shared/snapshot";
 
@@ -510,6 +510,9 @@ describe("the Worker under workerd, with a real Durable Object", () => {
       [new Date(Date.now() - 1_000).toISOString(), false],
       [null, false],
       ["soon", false],
+      // Round 2 of pull request 109, item 5: a record more than 31 days ahead means no previous secret.
+      [new Date(Date.now() + 32 * 24 * 3_600_000).toISOString(), false],
+      ["9999-12-31T23:59:59Z", false],
     ] as const) {
       await withRecord(`rotation-${String(record)}`, record);
       const current = await putAs(PUBLISHER, -60_000);
@@ -526,14 +529,15 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     const publisher = { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER };
     const owner = { "cf-access-jwt-assertion": await jwt({ email: OWNER }) };
     const appPut = await dispatch(HOST, { method: "PUT", body: JSON.stringify(s), headers: publisher });
-    expect(appPut.status).toBe(403);
-    expect(String((await bodyOf(appPut)).error)).toBe(APP_WRITE_REFUSED);
+    // Round 2 of pull request 109, item 2: outside the app hostname's table.
+    expect(appPut.status).toBe(405);
+    expect(appPut.headers.get("allow")).toBe("GET, DELETE");
     expect((await get()).status).toBe(404);
     expect((await put(s)).status).toBe(200);
     const ingestGet = await dispatch(INGEST, { headers: owner });
-    expect(ingestGet.status).toBe(403);
+    expect(ingestGet.status).toBe(405);
     expect(ingestGet.headers.get("cache-control")).toBe("private, no-store");
-    expect(String((await bodyOf(ingestGet)).error)).toBe(INGEST_READ_REFUSED);
+    expect(ingestGet.headers.get("allow")).toBe("PUT");
     expect((await dispatch(INGEST_DIGEST, { headers: owner })).status).toBe(403);
     expect((await dispatch(INGEST_DIGEST, { headers: publisher })).status).toBe(200);
     // Round 1 of pull request 109, item 1: any other host is a plain 404, every method.

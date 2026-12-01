@@ -159,7 +159,7 @@ export type UploadOutcome =
   | { kind: "preflight"; reason: string }
   | { kind: "rejected"; status: number; message: string; held?: string }
   | { kind: "stored"; status: number; message: string; id: string }
-  | { kind: "unknown"; why: string }
+  | { kind: "unknown"; why: string; status?: number }
   | { kind: "unresolved"; why: string };
 
 // The uploader's own checks on the body, before anything is sent: its size, and that it verifies
@@ -201,7 +201,7 @@ async function putOnce(url: string, body: string, id: string, io: IO): Promise<U
   try {
     text = await res.text();
   } catch {
-    return { kind: "unknown", why: `${res.status}, and the answer was cut off` };
+    return { kind: "unknown", why: `${res.status}, and the answer was cut off`, status: res.status };
   }
   let message = "";
   let gotId: string | undefined;
@@ -213,7 +213,7 @@ async function putOnce(url: string, body: string, id: string, io: IO): Promise<U
     }
   } catch {}
   message = oneLine(message);
-  if (res.status >= 500) return { kind: "unknown", why: `${res.status}${message ? " " + message : ""}` };
+  if (res.status >= 500) return { kind: "unknown", why: `${res.status}${message ? " " + message : ""}`, status: res.status };
   if (res.status >= 200 && res.status < 300) {
     if (gotId === id) return { kind: "stored", status: res.status, message, id };
     return { kind: "unknown", why: `${res.status}, but the answer names another snapshot` };
@@ -314,12 +314,26 @@ export async function readBack(url: string, id: string, io: IO): Promise<boolean
 // the stored snapshot's digest back (readBack, the digest route): equal to this one is "already stored", exit 0; only
 // another digest, or a read that fails, leaves it unresolved. Prints one line per try and a last line
 // naming the outcome.
-export async function upload(url: string, body: string, id: string, io: IO): Promise<UploadOutcome> {
+export async function upload(url: string, body: string, id: string, io: IO, failures: PushFailures = memoryFailures()): Promise<UploadOutcome> {
   const u = new URL(url);
   const where = `PUT ${u.origin}${u.pathname}`;
   const sleep = io.sleep ?? defaultIO.sleep!;
   let out: UploadOutcome = { kind: "unknown", why: "not sent" };
   let unresolved = false;
+  let alerted = false;
+  // Round 2 of pull request 109, item 4: every push that isn't a 2xx is logged with its status, and the
+  // count of failed pushes in a row (kept beside the key, across runs) gives one clear line at 3.
+  const failed = (o: UploadOutcome) => {
+    const status = o.kind === "rejected" ? o.status : o.kind === "unknown" ? o.status : undefined;
+    console.error(`${where}: push failed: ${status === undefined ? "no answer" : `status ${status}`}`);
+    const n = failures.add();
+    if (n >= PUSH_FAILURES_ALERT && !alerted) {
+      alerted = true;
+      console.error(
+        `upload: ${n} pushes in a row have failed (the last: ${status === undefined ? "no answer" : `status ${status}`}): nothing is reaching the surface. Check the ingest hostname (SURFACE_PUT_HOST), the service token and the publisher secret, and the Worker's settings with the live check (surface/README.md, After a deploy).`,
+      );
+    }
+  };
   for (let i = 0; i < RECONCILE_TRIES; i++) {
     if (i > 0) {
       console.error(`${where}: the outcome is unknown; reconciling by sending the same signed snapshot again (${i + 1} of ${RECONCILE_TRIES})`);
@@ -327,13 +341,17 @@ export async function upload(url: string, body: string, id: string, io: IO): Pro
     }
     out = await putOnce(url, body, id, io);
     if (out.kind === "rejected" && out.status === 409 && out.held === id) {
+      failures.reset();
       console.log(`${where}: 409, naming this snapshot as the one held (snapshot ${id})`);
       return { kind: "stored", status: 409, message: out.message, id };
     }
     if (out.kind === "stored") {
+      failures.reset();
       console.log(`${where}: ${out.status}${out.message ? " " + out.message : ""} (snapshot ${id})`);
       return out;
     }
+    // A 2xx naming another snapshot is not a failed push (it answered); anything else is.
+    if (!(out.kind === "unknown" && out.status !== undefined && out.status >= 200 && out.status < 300)) failed(out);
     if (out.kind === "rejected") {
       console.error(`${where}: ${out.status}${out.message ? " " + out.message : ""}`);
       if (unresolved) return settle(url, id, io, `the first attempt's outcome is unresolved, a later try was refused (${out.status})`);
@@ -344,6 +362,41 @@ export async function upload(url: string, body: string, id: string, io: IO): Pro
     console.error(`${where}: ${out.kind === "unknown" ? out.why : "no outcome"}`);
   }
   return settle(url, id, io, "every try's outcome was unknown");
+}
+
+// The count of failed pushes in a row (round 2 of pull request 109, item 4). On the exporter's machine it
+// is kept in a file beside the key (surface.push-failures.json, mode 0600), so it carries across runs; a
+// stored push sets it back to 0. A file that can't be read counts from 0; one that can't be written
+// leaves this run's count in memory.
+export const PUSH_FAILURES = "surface.push-failures.json";
+export const PUSH_FAILURES_ALERT = 3;
+export interface PushFailures {
+  add(): number;
+  reset(): void;
+}
+export function memoryFailures(start = 0): PushFailures {
+  let n = start;
+  return { add: () => ++n, reset: () => void (n = 0) };
+}
+export function fileFailures(file: string): PushFailures {
+  let n = 0;
+  try {
+    const v = JSON.parse(readFileSync(file, "utf8")).count;
+    if (Number.isSafeInteger(v) && v > 0) n = v;
+  } catch {}
+  const save = () => {
+    try {
+      renameOver(writeTemp(file, JSON.stringify({ count: n, at: new Date().toISOString() }) + "\n", 0o600), file);
+    } catch {}
+  };
+  return {
+    add: () => (n++, save(), n),
+    reset: () => {
+      if (n === 0 && !existsSync(file)) return;
+      n = 0;
+      save();
+    },
+  };
 }
 
 // The read-back after an unresolved outcome (tenth round, follow-up 8: three distinct ends, each
@@ -661,7 +714,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
         return EXIT_PREFLIGHT;
       }
     }
-    const result = await upload(putUrl, body, identity, io);
+    const result = await upload(putUrl, body, identity, io, fileFailures(join(dirname(resolve(key!)), PUSH_FAILURES)));
     if (result.kind === "rejected") return EXIT_REJECTED;
     if (result.kind === "unresolved") return EXIT_UNRESOLVED;
     if (result.kind !== "stored") return EXIT_UNKNOWN;
