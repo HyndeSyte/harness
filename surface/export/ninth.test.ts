@@ -23,7 +23,7 @@ import {
   uncommitted,
 } from "./lib";
 import { APPROVAL_MAX_AGE_MS, lastUploadFile, main, type IO } from "./index";
-import { gitIn, gitRecordFrom } from "./fixtures/temp-record";
+import { gitIn, gitRecordFrom, primeLastUpload } from "./fixtures/temp-record";
 
 const FIX = join(import.meta.dir, "fixtures");
 const TERMS = join(FIX, "private-terms.txt");
@@ -68,6 +68,8 @@ async function setup() {
   const keyDir = mkdtempSync(join(tmpdir(), "surface-ninth-key-"));
   await capture(() => main(["--keygen", keyDir]));
   const record = gitRecordFrom(join(FIX, "synthetic"));
+  // This machine's record of an earlier upload (tenth round: without one, a --put needs --first-upload).
+  primeLastUpload(join(keyDir, "surface.key"), record);
   const base = ["--record", record, "--private-terms", TERMS, "--config", CONFIG, "--key", join(keyDir, "surface.key")];
   const approve = async (io?: IO) => {
     const report = join(mkdtempSync(join(tmpdir(), "surface-ninth-report-")), "report.txt");
@@ -158,7 +160,8 @@ describe("ninth round, item 2: every input that shapes the signed output is comm
     gitIn(repo, "init", "-q");
     cpSync(CONFIG, join(repo, "exporter.json"));
     cpSync(TERMS, join(repo, "terms.txt"));
-    expect(inputsProblem({ config: join(repo, "exporter.json") })).toMatch(/the config file has changes not committed/);
+    // Tenth round: an untracked file is named as that, before its status is read.
+    expect(inputsProblem({ config: join(repo, "exporter.json") })).toMatch(/the config file (has changes not committed|is not tracked by git)/);
     gitIn(repo, "add", "-A");
     gitIn(repo, "commit", "-qm", "policy");
     expect(inputsProblem({ config: join(repo, "exporter.json"), terms: join(repo, "terms.txt") })).toBeNull();

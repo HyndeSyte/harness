@@ -1,18 +1,33 @@
-# The surface's Worker (surface/README.md, Deploy). Not deployed yet: no account exists.
-# Cain fills in the variables below when he sets it up; the secrets go
-# in with `wrangler secret put`, never in this file. It runs as a route on the app's own Pages
-# hostname, behind Cloudflare Access; the policy is in the README.
+# The surface's Worker (surface/README.md, Deploy). Deployed by hand from a main commit with the
+# wrangler pinned in worker/workerd's lockfile. This file is the template: its hostnames are placeholders
+# under .invalid (a name that never resolves, so deploying this file as it is fails). The deploy writes
+# wrangler.deploy.toml beside it (bun surface/worker/deploy-config.ts, from SURFACE_APP_HOST and
+# SURFACE_INGEST_HOST; git ignores it) and deploys that. Its secrets are set by the operator with
+# `wrangler secret put` (none is written here). It serves the app's own Pages hostname (the owner) and a
+# separate ingest hostname (the exporter), each behind exactly one Cloudflare Access application; the
+# README has both.
 name = "surface-snapshot"
 main = "src/index.ts"
 compatibility_date = "2026-11-01"
-# No workers.dev host and no preview URLs: the Worker answers only on its route, behind Access.
+# No workers.dev host and no preview URLs: the Worker answers only on its two routes, behind Access. The
+# Worker itself serves only its two configured hostnames and answers any other Host with a plain 404.
 # CI (surface/worker/check-wrangler.ts) fails if either is missing or true.
 workers_dev = false
 preview_urls = false
 
-# The route sits on the app's own Pages hostname, so the app reads /snapshot from its own origin
-# (connect-src 'self', no CORS). /snapshot/digest is the exporter's digest-only read-back.
-# routes = [{ pattern = "<app hostname>/snapshot", zone_name = "<zone>" }, { pattern = "<app hostname>/snapshot/digest", zone_name = "<zone>" }]
+# Round 2 of pull request 109, item 2: the Worker's routes, here and nowhere else. On the app hostname,
+# exactly the two data paths the app and the owner use, /snapshot and /snapshot/digest (no wildcard:
+# Cloudflare matches a route against the whole URL, query string included, so /snapshot?x and every other
+# path on the app hostname are served by Pages, behind the same Access application). A Worker route takes
+# precedence over the hostname's other origin for the paths it matches (surface/README.md, Access: two
+# hostnames). The ingest hostname is the Worker's whole (nothing else serves it). The Worker's own table
+# (ROUTES in src/worker.ts) takes only its method and path pairs on each hostname: 404 or 405 otherwise.
+# CI (check-wrangler.ts) fails if these routes, or the two hostname settings below, are anything else.
+routes = [
+  "app-hostname.invalid/snapshot",
+  "app-hostname.invalid/snapshot/digest",
+  "ingest-hostname.invalid/*",
+]
 
 # The store: one Durable Object (SQLite-backed, as the free plan needs), which compares and writes
 # atomically. CI (check-wrangler.ts) fails if the binding or its migration is missing, or if a KV
@@ -26,17 +41,24 @@ tag = "v1"
 new_sqlite_classes = ["SnapshotStore"]
 
 [vars]
-# SNAPSHOT_PUBLIC_KEYS, the exporter's public keys, is not set here: it comes only from
-# surface/public-keys.txt, the one key list the app's build reads too, and the deploy job passes it
-# with --var (surface/check-keys.ts fails CI if this file sets it).
 # The store object's name. A new name starts an empty store (the recovery for a wedged one).
 STORE_NAME = "latest"
-# The Zero Trust team domain, like https://<team>.cloudflareaccess.com.
-ACCESS_TEAM_DOMAIN = "REPLACE_WITH_TEAM_DOMAIN"
-# The Access application's audience tag (AUD); comma-separated if more than one.
-ACCESS_AUD = "REPLACE_WITH_ACCESS_AUD"
+# The two hostnames the Worker serves (its allowlist), written into the deploy file from the same values
+# as its routes, so the two can't disagree (round 2 of pull request 109, item 4); the live check reads
+# them back through the API.
+APP_ORIGIN = "https://app-hostname.invalid"
+INGEST_HOSTNAME = "ingest-hostname.invalid"
+# SNAPSHOT_PUBLIC_KEYS is not set here: it comes only from surface/public-keys.txt, the one key list the
+# app's build reads too (surface/check-keys.ts fails CI if this file sets it).
 
-# Secrets, set with `wrangler secret put <NAME>` (never written here):
-#   OWNER_EMAIL          the one identity allowed to read
-#   PUBLISHER_CLIENT_ID  the exporter's service token Client ID
-#   PUBLISHER_TOKEN      the value the exporter sends in X-Surface-Publisher
+# The Worker's settings, set by the operator with `wrangler secret put` (never written here):
+#   OWNER_EMAIL           the one identity allowed to read
+#   PUBLISHER_CLIENT_ID   the exporter's service token Client ID
+#   PUBLISHER_TOKEN       the current exporter secret, sent in X-Surface-Publisher (always accepted)
+#   PUBLISHER_TOKEN_PREVIOUS  optional: the previous exporter secret, accepted until EXPORTER_ROTATION
+#   EXPORTER_ROTATION     when the previous secret stops being accepted: "<written at>/<end>" as printed by
+#                         surface/worker/rotation.ts (an end at most 31 days after its write), or "none"
+#   ACCESS_TEAM_DOMAIN    https://<team>.cloudflareaccess.com
+#   APP_ACCESS_AUD        the app hostname's Access application audience tag
+#   INGEST_ACCESS_AUD     the ingest hostname's Access application audience tag
+#   SNAPSHOT_PUBLIC_KEYS  surface/public-keys.txt's list (surface/check-keys.ts --line --require-active)
