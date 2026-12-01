@@ -25,7 +25,7 @@ export default function InMotion() {
   }, [load]);
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: theme.bg }}>
-      <Surface loaded={loaded} now={now} talkUrl={config.talkUrl} onRetry={retry} />
+      <Surface loaded={loaded} now={now} talkUrl={config.talkUrl} onRetry={retry} onRefresh={load} />
     </SafeAreaView>
   );
 }
