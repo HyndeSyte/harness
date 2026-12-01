@@ -31,11 +31,9 @@
 //     one combined window: more than 8 in 60 minutes, or more than 12 in 24 hours, alarm that the App keeps
 //     starting, with the counts by kind. A loop that mixes kinds (5 asked and 3 unseen in an hour) or
 //     paces one kind under its own limits can't stay under this one. The per-kind windows stay as they are.
-//   Cain 0.20.6: the first container start of a version seen at no earlier start in the stored history, after
-//   a clean, requested stop, is excused from the asked and every-start counts (at most 1 an hour, 3 a day,
-//   counting itself); the excuse is provisional until its run has lasted 10 minutes with no unclean end, and
-//   withdrawn if the run ends sooner; the two counts and their update lines are one standing message
-//   (restartMessage), headed "This needs you:".
+//   Cain 0.20.6: the first container start whose version differs from the start before it is left out of the
+//   asked and every-start counts, decided at that start and final (newVersion); every other start counts. The
+//   two counts and their update lines are one standing message (restartMessage), headed "This needs you:".
 // Within a day of a version change, the early-exit, unseen, container, asked-restart or combined-start loop also says so (a first record
 // counts as an install, Cain 0.15.0); outside that day an alarm gives the count, the window and what root saw only.
 // The owner's Stop (stop.json) stops jobs, cards and merges, not his session, so none of this reads it.
@@ -62,8 +60,6 @@ export const ASKED_DAY_MAX = 12;                 // or more than this many in a 
 export const ALL_WINDOW_S = 60 * 60;
 export const ALL_MAX = 8;                        // more than this many starts of every kind together in the hour
 export const ALL_DAY_S = 24 * 3600;
-export const EXCUSED_HOUR_MAX = 1;               // at most this many excused starts in an hour
-export const EXCUSED_DAY_MAX = 3;                // and in 24 hours
 export const ALL_DAY_MAX = 12;                   // or more than this many in a day (eighth round)
 export const DEFER_MAX_S = 2 * 3600;             // the hourly line waits for a turn at most this long
 export const TURN_LONG_S = 2 * 3600;             // a turn at work this long alarms, once a stretch
@@ -341,120 +337,34 @@ export function parseBoots(text: string): number[] { return startLines(text, /^b
 export function tooManyBoots(boots: number[], now: number): boolean { return startsIn(boots, now) > BOOTS_MAX; }
 // The asked starts (seventh round): a stop asked of the Supervisor is the same SIGTERM whoever asked, so a
 // loop of them (an automation, repeated restarts from the App's page, a watchdog) counts in its own window.
-// A container start excused as the first start of a new Cain version (Cain 0.20.6) carries the word "new" on
-// its line: it is left out of the asked and every-start counts, and only there, while its excuse stands
-// (excusedStarts, which needs the stored version history: ExcuseCtx). Nothing else is left out.
-export function parseAsked(text: string, startsText = "", ctx?: ExcuseCtx): number[] {
-  const ex = new Set(excusedStarts(text, startsText, ctx));
-  return startLines(text.split("\n").filter((l) => !ex.has(Number(l.trim().split(/\s+/)[0]))).join("\n"), /^asked$/);
-}
-// A boots line kept as an excused start: "<at> <kind> [self:<kind>] v=<version> new".
-const isFresh = (line: string) => line.trim().split(/\s+/).slice(2).includes("new");
-// The released App version a start runs, as config.yaml has it ("0.20.6"): a leading "v" and a pre-release
-// or build suffix ("-dev", "+abc") come off; anything else (an image or build id, a sha, "unknown") is no
-// version at all, "".
-export function normVersion(raw: string): string {
-  const m = /^v?(\d{1,4}\.\d{1,4}\.\d{1,4})(?:[-+][0-9A-Za-z.-]{0,40})?$/.exec((raw ?? "").trim());
-  return m ? m[1] : "";
-}
-// The version a boots line was kept with, or null (lines from before Cain 0.20.6 carry none).
+// Cain 0.20.6: exactly one start per new version is left out of the asked and every-start counts: the first
+// container start whose version differs from the version kept at the container start before it (newVersion).
+// It is decided at that start, kept as "new" on its line, and final. Every other start counts.
+export function parseAsked(text: string): number[] { return startLines(withoutNew(text), /^asked$/); }
+// A boots line: "<at> <kind> [self:<kind>] [v=<version>] [new]".
+const isNew = (line: string) => line.trim().split(/\s+/).slice(2).includes("new");
+const withoutNew = (text: string) => text.split("\n").filter((l) => !isNew(l)).join("\n");
+// The version a boots line was kept with, or null (none read, or a line from before Cain 0.20.6).
 export function bootVersion(line: string): string | null {
   const v = line.trim().split(/\s+/).slice(2).find((w) => w.startsWith("v="))?.slice(2) ?? "";
   return VERSION.test(v) ? v : null;
 }
-// Round 2: what an excuse is judged by. versionsText is the stored version history (/data/probe/versions,
-// "<at> <version>" for each container start, the last day's and always the last start's): when it is missing,
-// empty or unreadable ("" or null), nothing is excused. finalText holds "<at>" for each excuse made final
-// (/data/probe/excused). now is the time of the judgment.
-export interface ExcuseCtx { versionsText: string | null; finalText: string | null; now: number }
-// An excuse is provisional for this long after its start; a run that lasts it with no unclean end makes it final.
-export const EXCUSE_SETTLE_S = 10 * 60;
-// A start of his session after an end that wasn't clean: an unseen end, an early exit, a late error exit.
-const UNCLEAN_END = /^(unseen|early-(clean|unknown|\d{1,3})|self-\d{1,3})$/;
-export function uncleanEnds(startsText: string): number[] { return startLines(startsText, UNCLEAN_END); }
-// The stored history's rows, oldest first; [] when there is none.
-export function versionRows(versionsText: string | null): { t: number; v: string }[] {
-  return (versionsText ?? "").split("\n").map((l) => l.trim().split(/\s+/))
-    .filter((f) => VERSION.test(f[1] ?? "") && Number.isSafeInteger(Number(f[0])) && Number(f[0]) > 0)
-    .map((f) => ({ t: Number(f[0]), v: f[1] })).sort((a, b) => a.t - b.t);
+// The version a start runs as read ("X.Y.Z"), or "" when it can't be read (empty, "unknown", anything else).
+export const readVersion = (raw: string) => (VERSION.test((raw ?? "").trim()) ? raw.trim() : "");
+// Whether a container start now running `version` is the first of a new version: its version is read, the
+// container start before it (the last line kept, at most 48 hours back) had a version read too, and the two
+// differ. A version that can't be read, on either side, and a start with none before it, count.
+export function newVersion(bootsBefore: string, version: string, now: number): boolean {
+  if (!VERSION.test(version)) return false;
+  const prev = bootsBefore.split("\n").map((l) => ({ at: Number(l.trim().split(/\s+/)[0]), l }))
+    .filter((r) => Number.isSafeInteger(r.at) && r.at > now - BOOTS_KEEP_S && r.at <= now).sort((a, b) => a.at - b.at).at(-1);
+  const v = prev ? bootVersion(prev.l) : null;
+  return v !== null && v !== version;
 }
-// Every version seen at an earlier container start in the stored history: the versions file and the boots
-// lines' own versions, at any age they are kept (round 2: "older" means seen before, never a lower number).
-export function seenVersions(versionsText: string | null, bootsText: string, now: number): Set<string> {
-  const out = new Set<string>();
-  for (const r of versionRows(versionsText)) if (r.t <= now) out.add(r.v);
-  for (const l of bootsText.split("\n")) {
-    const t = Number(l.trim().split(/\s+/)[0]), v = bootVersion(l);
-    if (v && Number.isSafeInteger(t) && t > 0 && t <= now) out.add(v);
-  }
-  return out;
+// The starts left out: the times of the lines kept as "new".
+export function freshStarts(bootsText: string): number[] {
+  return bootsText.split("\n").filter(isNew).map((l) => Number(l.trim().split(/\s+/)[0])).filter((n) => Number.isSafeInteger(n) && n > 0);
 }
-// Whether a container start now is excused (marked "new"), all of: the stored history isn't missing or empty;
-// its version is known and was seen at no earlier start in it; the stop before it was a clean, requested stop
-// (the Supervisor's, the finish script's 256 with signal 15; not the App's own restart) and the run before it
-// had no unclean end of his session (an unseen end, an early or error exit) since its container start; and,
-// counting this start itself, no more than 1 start excused in the past hour and 3 in 24 hours (round 2: the
-// second in an hour and the fourth in a day count). Every excuse given counts toward the caps, one withdrawn
-// later too.
-export function excuseStart(o: { version: string; requested: boolean; history: string | null; bootsText: string; startsText: string; now: number }): boolean {
-  if (!versionRows(o.history).length) return false;
-  if (!VERSION.test(o.version) || !o.requested || seenVersions(o.history, o.bootsText, o.now).has(o.version)) return false;
-  const boots = o.bootsText.split("\n").map((l) => Number(l.trim().split(/\s+/)[0])).filter((t) => Number.isSafeInteger(t) && t > 0 && t <= o.now);
-  const prev = boots.length ? Math.max(...boots) : 0;
-  if (uncleanEnds(o.startsText).some((t) => t > prev && t <= o.now)) return false;
-  const given = o.bootsText.split("\n").filter(isFresh).map((l) => Number(l.trim().split(/\s+/)[0]));
-  const hour = given.filter((t) => t > o.now - 3600 && t <= o.now).length + 1;
-  const day = given.filter((t) => t > o.now - 86400 && t <= o.now).length + 1;
-  return hour <= EXCUSED_HOUR_MAX && day <= EXCUSED_DAY_MAX;
-}
-// The excused starts whose excuse stands at ctx.now (round 2). With no stored history, none. An excuse is
-// final once its run has lasted 10 minutes with no unclean end (the probe marks it so: settleExcuse). Until
-// then it is provisional, and stands only while its run is still the current one (no later container start),
-// under 10 minutes old, with no unclean end of his session yet. A run that ends before 10 minutes, for any
-// reason (a crash, a requested stop, a start of a version seen before), withdraws it, and the start counts.
-export function excusedStarts(bootsText: string, startsText = "", ctx?: ExcuseCtx): number[] {
-  if (!ctx || !versionRows(ctx.versionsText).length) return [];
-  const finals = new Set(finalTimes(ctx.finalText));
-  const rows = bootsText.split("\n").map((l) => ({ at: Number(l.trim().split(/\s+/)[0]), l }))
-    .filter((r) => Number.isSafeInteger(r.at) && r.at > 0 && r.at <= ctx.now).sort((a, b) => a.at - b.at);
-  const unclean = uncleanEnds(startsText);
-  const out: number[] = [];
-  rows.forEach((r, i) => {
-    if (!isFresh(r.l) || !bootVersion(r.l)) return;
-    if (finals.has(r.at)) { out.push(r.at); return; }
-    if (i !== rows.length - 1 || ctx.now >= r.at + EXCUSE_SETTLE_S) return;
-    if (unclean.some((t) => t > r.at && t <= ctx.now)) return;
-    out.push(r.at);
-  });
-  return out;
-}
-// The excuses made final: "<at>" a line.
-export function finalTimes(finalText: string | null): number[] {
-  return (finalText ?? "").split("\n").map((l) => Number(l.trim())).filter((n) => Number.isSafeInteger(n) && n > 0);
-}
-// The provisional excuse that becomes final at now, if any: the last container start, excused, 10 minutes old
-// or more, with no unclean end of his session in its first 10 minutes. Called only from within that run (a pass
-// of the probe, a session start, the stop's trap), so its run lasted those 10 minutes.
-export function excuseToSettle(bootsText: string, startsText: string, finalText: string | null, now: number): number | null {
-  const rows = bootsText.split("\n").map((l) => ({ at: Number(l.trim().split(/\s+/)[0]), l }))
-    .filter((r) => Number.isSafeInteger(r.at) && r.at > 0 && r.at <= now).sort((a, b) => a.at - b.at);
-  const last = rows.at(-1);
-  if (!last || !isFresh(last.l) || !bootVersion(last.l) || now < last.at + EXCUSE_SETTLE_S) return null;
-  if (finalTimes(finalText).includes(last.at)) return null;
-  if (uncleanEnds(startsText).some((t) => t > last.at && t <= last.at + EXCUSE_SETTLE_S)) return null;
-  return last.at;
-}
-// Seconds until the current provisional excuse is decided, or null when none is pending.
-export function excuseDueIn(bootsText: string, startsText: string, finalText: string | null, now: number): number | null {
-  const rows = bootsText.split("\n").map((l) => ({ at: Number(l.trim().split(/\s+/)[0]), l }))
-    .filter((r) => Number.isSafeInteger(r.at) && r.at > 0 && r.at <= now).sort((a, b) => a.at - b.at);
-  const last = rows.at(-1);
-  if (!last || !isFresh(last.l) || now >= last.at + EXCUSE_SETTLE_S) return null;
-  if (finalTimes(finalText).includes(last.at)) return null;
-  if (uncleanEnds(startsText).some((t) => t > last.at && t <= now)) return null;
-  return last.at + EXCUSE_SETTLE_S - now;
-}
-export function freshStarts(bootsText: string, startsText = "", ctx?: ExcuseCtx): number[] { return excusedStarts(bootsText, startsText, ctx); }
 // Asked starts in two windows: more than 6 in 60 minutes, or (eighth round) more than 12 in 24 hours, so a
 // requested restart every 11 minutes (at most 6 an hour) all day can't stay under them.
 export function tooManyAsked(asked: number[], now: number): boolean {
@@ -479,12 +389,11 @@ const CLASS_WORDS: [StartClass, string][] = [
   ["asked", "asked"], ["unseen", "with no clean stop recorded"], ["early", "after an early exit"],
   ["self", "after an error exit"], ["update", "after the update"], ["plain", "plain"],
 ];
-export function allStarts(bootsText: string, startsText: string, ctx?: ExcuseCtx): AnyStart[] {
+export function allStarts(bootsText: string, startsText: string): AnyStart[] {
   const out: AnyStart[] = [];
-  const ex = new Set(excusedStarts(bootsText, startsText, ctx));
   const rows = (t: string) => t.split("\n").map((l) => l.trim().split(/\s+/)).map((p) => ({ at: Number(p[0]), k: p[1] ?? "" }))
     .filter((r) => Number.isSafeInteger(r.at) && r.at > 0);
-  for (const r of rows(bootsText).filter((r) => !ex.has(r.at))) {
+  for (const r of rows(withoutNew(bootsText))) {
     if (r.k === "boot") out.push({ at: r.at, kind: "plain" });
     else if (r.k === "asked") out.push({ at: r.at, kind: "asked" });
     else if (r.k === "update") out.push({ at: r.at, kind: "update" });
@@ -516,7 +425,7 @@ export function allCount(all: AnyStart[], now: number): string {
 // the widest window that stands, with their counts by kind (crashes or plain starts named first when there are
 // any), the requested restarts when that count stands, the minutes since the last restart, the limits crossed,
 // the App's own restarts among them, the update line when it applies, and how many first starts of a new
-// version were excused. unrequested says whether any start in that window wasn't a requested one (a crash or
+// version were left out. unrequested says whether any start in that window wasn't a requested one (a crash or
 // plain start, an end with no clean stop recorded, an early or error exit, a start at the update with no
 // requested stop): a message re-sent when that turns true is an escalation.
 export type Trip = "hour" | "day" | null;
@@ -564,9 +473,10 @@ export function everyTrip(all: AnyStart[], now: number): Trip {
   if (startsIn(at, now, 0, ALL_WINDOW_S) > ALL_MAX) return "hour";
   return startsIn(at, now, 0, ALL_DAY_S) > ALL_DAY_MAX ? "day" : null;
 }
-// A file kept short: the last day, at most 500 lines.
-export function pruneStarts(text: string, now: number): string {
-  const keep = text.split("\n").filter((l) => { const n = Number(l.trim().split(/\s+/)[0]); return Number.isSafeInteger(n) && n > now - 86400; });
+// A file kept short: the last day (the boots file 48 hours, BOOTS_KEEP_S), at most 500 lines.
+export const BOOTS_KEEP_S = 48 * 3600;   // Cain 0.20.6: the version of the start before is known across a restart
+export function pruneStarts(text: string, now: number, keepS = 86400): string {
+  const keep = text.split("\n").filter((l) => { const n = Number(l.trim().split(/\s+/)[0]); return Number.isSafeInteger(n) && n > now - keepS; });
   return keep.slice(-500).map((l) => `${l}\n`).join("");
 }
 

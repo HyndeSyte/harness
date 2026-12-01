@@ -2,9 +2,9 @@
 
 ## 0.20.6
 
-- Installing a new version of Cain no longer counts as a restart. Only the first start of the new version is left out, and only when that version never started before in the App's version history, the stop before it was a requested one with no crash in the run before it, and it is no more than the 1st left out in an hour and the 3rd in a day.
-- That start is left out for good only once the new version has run 10 minutes without a crash. If it crashes, exits early, is stopped or goes back to an earlier version sooner, the start counts after all, and the message goes out at once: a real restart loop alarms at most 10 minutes later than before.
-- With no version history kept, nothing is left out.
+- Installing a new version of Cain no longer counts as a restart. Exactly one start per new version is left out of the restart count: the first start whose version differs from the start before it. That is decided at that start and is final, with no 10 minute wait.
+- Every other start counts, and the alarms are decided at each start just as before, with no delay. A crash loop after an install still alarms, because only the first start of the version is left out.
+- If the version can't be read, the start counts. The version of each start is kept for 48 hours, so it is known across a restart.
 - The backup's start before each update still counts, so a busy install day can still raise one message.
 - When restarts pass the limits, you get one message instead of up to four, always headed "This needs you: Cain's App keeps restarting." It gives the counts by kind (crashes first), how long since the last restart, the limits crossed, the update when there was one, and how many new-version starts weren't counted.
 - It is sent again only when another limit is crossed or a crash joins it, with all the counts, and says which earlier message it replaces. It comes down once neither count is over.

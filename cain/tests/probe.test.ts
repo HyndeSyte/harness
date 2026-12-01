@@ -9,10 +9,10 @@ import {
   afterStart, ago, allCount, allStarts, alarmFor, askDue, askedCount, bootKind, tooManyAll, endKind, exitCause, type Facts, hourlyState, inWindow, type Install,
   lastCode, lastSlot, layers, localTime, logLine, parseAsked, parseBoots, parseSelf, parseStarts, parseUnseen, pass, PROBE_CHAT, PROBE_LINE,
   PROBE_REPLY, screenOf, shouldPing, startsIn, tooManyAsked, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen, unseenCount,
-  excusedStarts, excuseStart, freshStarts, normVersion, restartMessage, type ExcuseCtx,
+  BOOTS_KEEP_S, freshStarts, newVersion, pruneStarts, restartMessage,
 } from "../rootfs/opt/cain/probe/core";
 import {
-  checkBoots, checkStarts, classify, excuseDue, markAsked, markGone, paths, since, recordBoot, recordInstall, recordStart, runPass, sessionLogLine, sessionStart, stopAsked, stopFinish, takeStopMark,
+  checkBoots, checkStarts, classify, markAsked, markGone, paths, since, recordBoot, recordInstall, recordStart, runPass, sessionLogLine, sessionStart, stopAsked, stopFinish, takeStopMark,
   writeWhole, type PassDeps,
 } from "../rootfs/opt/cain/probe/main";
 import { aboveWhy, chainVerdicts, folderWhy } from "../rootfs/opt/cain/probe/folder";
@@ -1615,23 +1615,21 @@ describe("the first start of a new version isn't counted, and the restart alarms
   type At = (r?: string) => ReturnType<typeof paths>;
   // One container start whose stop is requested `stop` seconds later (the trap, then the finish script with
   // 256/15), so the next container start is an asked one. The run script runs install, then boot, each start.
-  function start(at: At, n: (...a: string[]) => number, c: string, t: number, sid: string, version: string, stop: number) {
+  // A null stop is a crash: the container ends with no stop recorded, so the next container start is a plain one.
+  function start(at: At, n: (...a: string[]) => number, c: string, t: number, sid: string, version: string, stop: number | null) {
     const p = at(c);
-    if (version) recordInstall(p, version, t);
+    if (version && version !== "unknown") recordInstall(p, version, t);
     const kind = recordBoot(p, t, n, sid, version);
     const r = sessionStart(p, t + 5, null, n, "");
-    stopAsked(p, t + stop, r.id, sid);
-    expect(stopFinish(p, t + stop + 1, 256, 15)).toBe(true);
+    if (stop !== null) {
+      stopAsked(p, t + stop, r.id, sid);
+      expect(stopFinish(p, t + stop + 1, 256, 15)).toBe(true);
+    }
     return kind;
   }
   const bootsOf = (at: At) => readFileSync(at().boots, "utf8");
   const startsOf = (at: At) => (existsSync(at().starts) ? readFileSync(at().starts, "utf8") : "");
   const read = (f: string) => { try { return readFileSync(f, "utf8"); } catch { return null; } };
-  // What the probe judges an excuse by at `now`: the stored version history and the excuses made final.
-  const ctxOf = (at: At, now: number): ExcuseCtx => ({ versionsText: read(at().versions), finalText: read(at().excused), now });
-  const excused = (at: At, now: number) => freshStarts(bootsOf(at), startsOf(at), ctxOf(at, now));
-  // A pass of the probe's loop at t, as the loop runs it (the start counts, then the boots).
-  const pass = (p: ReturnType<typeof paths>, n: (...a: string[]) => number, t: number) => { checkStarts(p, t, n); checkBoots(p, t, n); };
   // The Dec 1 day: the App had run since the day before; seven ordinary requested restarts, and three
   // installs, each a cold backup stop and start (the old version) and then the update's stop and the new
   // version's start. 13 requested starts in 24 hours, against a limit of 12.
@@ -1657,251 +1655,168 @@ describe("the first start of a new version isn't counted, and the restart alarms
     return { ...w, firstAt, boots: bootsOf(at), starts: startsOf(at) };
   }
   test("the Dec 1 day: three installs among ordinary restarts raise no alarm; 10 counted, the margin the DOCS give", () => {
-    const { notices, boots, starts, at } = day();
+    const { notices, boots } = day();
     expect(notices.filter((x) => x[0] === "tell")).toEqual([]);
-    const ctx = ctxOf(at, T + 17 * H + 60);
-    expect(parseAsked(boots, starts, ctx).length).toBe(10);                // 13 requested starts, 3 not counted
-    expect(freshStarts(boots, starts, ctx)).toEqual([T + 2 * H + 600, T + 8 * H + 600, T + 14 * H + 600]);
-    // Each ran well over 10 minutes with no unclean end: made final at its stop's trap.
-    expect(read(at().excused)).toBe(`${T + 2 * H + 600}\n${T + 8 * H + 600}\n${T + 14 * H + 600}\n`);
+    expect(parseAsked(boots).length).toBe(10);                             // 13 requested starts, 3 left out
+    expect(freshStarts(boots)).toEqual([T + 2 * H + 600, T + 8 * H + 600, T + 14 * H + 600]);
     // Only the update's start is left out: each backup's start (the old version) is counted.
     expect(boots).toContain(`${T + 2 * H} asked v=0.20.3\n`);
     expect(boots).toContain(`${T + 2 * H + 600} asked v=0.20.4 new\n`);
     // The same day with no version kept on the starts (as before this release) alarms: 13 against 12.
     expect(tells(day([], false).notices).length).toBeGreaterThan(0);
-    // 6: the DOCS give that margin, and say the backup's start still counts.
     const docs = src("DOCS.md").replace(/\s+/g, " ");
     expect(docs).toContain("The real Dec 1 day had 13 requested starts, 10 of them counted");
-    expect(docs).toContain("a real restart loop can alarm at most 10 minutes later than it did before this release, and never more");
     expect(docs).toContain("more than 12 counted starts in 24 hours raises one message");
   });
 
-  // -- 1. a provisional excuse, a bounded delay --------------------------------------------------------
-  test("1: the released App version is what's kept: a suffix comes off, an image or build id is no version", () => {
-    expect(normVersion("0.20.6")).toBe("0.20.6");
-    expect(normVersion("v0.20.6")).toBe("0.20.6");
-    expect(normVersion("0.20.6-dev")).toBe("0.20.6");
-    expect(normVersion("0.20.6+b1a2")).toBe("0.20.6");
-    for (const bad of ["unknown", "", "ghcr.io/hyndesyte/cain:0.20.6", "sha256:abcdef0123", "b389c30b304c", "0.20", "latest"]) expect(normVersion(bad)).toBe("");
-    const { at, n } = startsWorld();
+  // -- the rule: the first start whose version differs from the start before it -----------------------
+  test("an install's start is left out, decided at that start and final, and raises no alarm", () => {
+    const { at, n, notices } = startsWorld();
     start(at, n, "c0", T, "0".padStart(16, "a"), "0.20.5", 600);
-    expect(start(at, n, "c1", T + 601 + 10, "1".padStart(16, "a"), "0.20.6-dev", 600)).toBe("asked");
-    expect(bootsOf(at)).toContain(` asked v=0.20.6 new\n`);
-    expect(readFileSync(at().versions, "utf8")).toBe(`${T} 0.20.5\n${T + 611} 0.20.6\n`);
-    // The run script passes the version from bashio's addon.version (the line this start reads it from).
-    const run = src("rootfs/etc/services.d/cain/run");
-    expect(run).toContain(`timeout 30 bun "$OPT/probe/main.ts" boot "\${start_id:-}" "$version"`);
+    expect(start(at, n, "c1", T + 610, "1".padStart(16, "a"), "0.20.6", 600)).toBe("asked");
+    expect(bootsOf(at)).toBe(`${T} update v=0.20.5\n${T + 610} asked v=0.20.6 new\n`);
+    expect(tells(notices)).toEqual([]);
+    // The next start of the same version counts, and so does a crash of it: the line already kept stays as it is.
+    start(at, n, "c2", T + 1220, "2".padStart(16, "a"), "0.20.6", null);
+    start(at, n, "c3", T + 1300, "3".padStart(16, "a"), "0.20.6", 600);
+    expect(bootsOf(at)).toBe(`${T} update v=0.20.5\n${T + 610} asked v=0.20.6 new\n${T + 1220} asked v=0.20.6\n${T + 1300} boot v=0.20.6\n`);
+    expect(freshStarts(bootsOf(at))).toEqual([T + 610]);
+    expect(parseAsked(bootsOf(at))).toEqual([T + 1220]);
+    expect(allStarts(bootsOf(at), startsOf(at)).map((s) => s.at)).toEqual([T, T + 1220, T + 1300]);
+    // The rule directly: read on both sides and different, nothing else.
+    expect(newVersion(`${T - 60} asked v=0.20.5\n`, "0.20.6", T)).toBe(true);
+    expect(newVersion(`${T - 60} asked v=0.20.6\n`, "0.20.6", T)).toBe(false);
+    expect(newVersion(`${T - 60} boot v=0.20.7 new\n`, "0.20.5", T)).toBe(true);    // a rollback is a new version too
+    expect(newVersion("", "0.20.6", T)).toBe(false);                                 // no start before it
+    expect(newVersion(`${T - 60} asked\n`, "0.20.6", T)).toBe(false);                // the start before kept no version
+    // The run script passes the version from bashio's addon.version.
+    expect(src("rootfs/etc/services.d/cain/run")).toContain(`timeout 30 bun "$OPT/probe/main.ts" boot "\${start_id:-}" "$version"`);
+    // No settle, no later re-evaluation: nothing in the probe waits on a new version.
+    const main = src("rootfs/opt/cain/probe/main.ts"), core = src("rootfs/opt/cain/probe/core.ts");
+    for (const gone of ["settleExcuse", "excuseDue", "EXCUSE_SETTLE_S", "p.excused", "p.versions"]) expect(main + core).not.toContain(gone);
   });
-  // The boundary: one ordinary start, then 6 requested restarts in the hour, so the 7th requested start (a
-  // new version's first) is exactly the one that trips the asked count on main (more than 6 in 60 minutes).
-  function boundary(versions = true) {
-    const w = startsWorld();
-    const { at, n } = w;
-    for (let i = 0; i <= 6; i++) start(at, n, `c${i}`, T + i * 300, `${i}`.padStart(16, "9"), versions ? "0.20.5" : "", 290);
-    const t7 = T + 7 * 300;
-    const p7 = at("c7");
-    if (versions) recordInstall(p7, "0.20.6", t7);
-    expect(recordBoot(p7, t7, n, "7".padStart(16, "9"), versions ? "0.20.6" : "")).toBe("asked");
-    sessionStart(p7, t7 + 5, null, n, "");
-    return { ...w, t7, p7 };
-  }
-  test("1: at the exact threshold: on main the new version's start alarms at once; here it waits, at most 10 minutes", () => {
-    const main = boundary(false);
-    expect(tells(main.notices)).toEqual(["restart-needs"]);                  // the old alarm time, t7
-    const w = boundary();
-    expect(tells(w.notices)).toEqual([]);
-    expect(w.notices.filter((x) => x[0] === "tell")).toEqual([]);
-    expect(excused(w.at, w.t7 + 5)).toEqual([w.t7]);                         // provisional
-    expect(excuseDue(w.p7, w.t7 + 5)).toBe(595);                             // the loop wakes at its 10 minutes
-    // Passes before the 10 minutes change nothing.
-    pass(w.p7, w.n, w.t7 + 300);
-    expect(tells(w.notices)).toEqual([]);
-    expect(read(w.p7.excused)).toBeNull();
+  test("three installs in a day raise no alarm, and a fourth neither: every install's first start is left out", () => {
+    const { at, n, notices } = startsWorld();
+    const plan: [number, string][] = [[0, "0.21.0"], [600, "0.21.1"], [1200, "0.21.2"], [1800, "0.21.3"], [2400, "0.21.4"], [3000, "0.21.4"]];
+    plan.forEach(([d, v], i) => start(at, n, `c${i}`, T + d, `${i}`.padStart(16, "5"), v, 590));
+    expect(freshStarts(bootsOf(at))).toEqual([T + 600, T + 1200, T + 1800, T + 2400]);
+    expect(tells(notices)).toEqual([]);
+    // A plain one-a-day story: the backup's start (the old version) counts, the update's start doesn't.
+    const d = day();
+    expect(freshStarts(d.boots).length).toBe(3);
   });
-  test("1: a new-version run still in progress that then crashes alarms within 10 minutes of the old alarm time", () => {
-    // The container killed at 5 minutes: the next container start is a plain one, and the alarm goes with it.
-    const a = boundary();
-    // Within 10 minutes of the install record it is kept as a start at the update; never a requested one.
-    expect(recordBoot(a.at("c8"), a.t7 + 330, a.n, "8".padStart(16, "9"), "0.20.6")).toBe("update");
-    expect(tells(a.notices)).toEqual(["restart-needs"]);
-    expect(excused(a.at, a.t7 + 330)).toEqual([]);
-    expect(parseAsked(bootsOf(a.at), startsOf(a.at), ctxOf(a.at, a.t7 + 330))).toContain(a.t7);
-    // His session exits early at 3 minutes: the alarm goes out at once, at that start of his session.
-    const b = boundary();
-    recordStart(b.p7, b.t7 + 180, "early-1", b.n);
-    expect(tells(b.notices)).toEqual(["restart-needs"]);
-    // A requested stop at 9 minutes and a start again: a run shorter than 10 minutes counts, whatever ended it.
-    const c = boundary();
-    stopAsked(c.p7, c.t7 + 540, "", "7".padStart(16, "9"));
-    expect(stopFinish(c.p7, c.t7 + 541, 256, 15)).toBe(true);
-    expect(recordBoot(c.at("c8"), c.t7 + 560, c.n, "8".padStart(16, "9"), "0.20.6")).toBe("asked");
-    expect(tells(c.notices)).toEqual(["restart-needs"]);
-    // Each alarm went out within 10 minutes of t7.
-    for (const [w, t] of [[a, a.t7 + 330], [b, b.t7 + 180], [c, c.t7 + 560]] as const) expect(t - w.t7).toBeLessThanOrEqual(600);
-  });
-  test("1: one that stays up 10 minutes is excused, final: a later crash doesn't take it back", () => {
-    const w = boundary();
-    pass(w.p7, w.n, w.t7 + 600);                                             // the loop's wakeup at the 10 minutes
-    expect(read(w.p7.excused)).toBe(`${w.t7}\n`);
-    expect(tells(w.notices)).toEqual([]);
-    expect(excuseDue(w.p7, w.t7 + 600)).toBeNull();
-    // A crash 2 minutes later: the next start is a plain one, counted; the excuse stands.
-    expect(recordBoot(w.at("c8"), w.t7 + 720, w.n, "8".padStart(16, "9"), "0.20.6")).toBe("boot");
-    expect(excused(w.at, w.t7 + 720)).toEqual([w.t7]);
-    expect(tells(w.notices)).not.toContain("restart-needs");
-    // An unclean end of his session in the first 10 minutes keeps it from becoming final, even if seen late.
-    const u = boundary();
-    recordStart(u.p7, u.t7 + 590, "unseen", u.n);
-    pass(u.p7, u.n, u.t7 + 610);
-    expect(read(u.p7.excused)).toBeNull();
-    expect(tells(u.notices)).toEqual(["restart-needs"]);
-    // A container whose own start line wasn't kept (its boot step failed) can't make the run before it final.
-    const f = boundary();
-    const p8 = f.at("c8");
-    pass(p8, f.n, f.t7 + 900);
-    expect(read(f.p7.excused)).toBeNull();
-    // The loop wakes for it: the decision is made at the 10 minutes, not at the next 5-minute pass.
-    const main = src("rootfs/opt/cain/probe/main.ts");
-    expect(main).toContain("due = excuseDue(p, now());");
-    expect(main).toContain("if (due !== null && due < left) { await Bun.sleep((due + 1) * 1000); counts();");
-  });
-  test("1: a sequence of distinct new versions with clean requested stops alarms no later than one start after the old point", () => {
-    // `from`: the first start of a new version; from 7 on, the very start that trips the count on main is one,
-    // provisional when it would trip, so the alarm comes at the next start.
-    for (const every of [150, 500]) for (const from of [1, 7]) {
-      const run = (versions: boolean) => {
-        const { at, n, notices } = startsWorld();
-        let first = -1;
-        for (let i = 0; i < 16 && first < 0; i++) {
-          start(at, n, `c${i}`, T + i * every, `${i}`.padStart(16, "6"), versions ? (i < from ? "0.29.0" : `0.3${i}.0`) : "", every - 10);
-          if (tells(notices).includes("restart-needs")) first = i;
-        }
-        return first;
-      };
-      const onMain = run(false), withV = run(true);
-      expect(onMain).toBe(7);
-      expect(withV).toBe(from === 7 ? onMain + 1 : onMain);                  // the hour cap: one excuse an hour
-      expect((withV - onMain) * every).toBeLessThanOrEqual(600);
-    }
-  });
-
-  // -- 2. the caps count the candidate -----------------------------------------------------------------
-  test("2: the second excused start in an hour and the fourth in 24 hours count", () => {
-    const { at, n } = startsWorld();
-    // Each run lasts well over 10 minutes and ends with a requested stop.
-    const plan: [number, string][] = [[T, "0.21.0"], [T + 1000, "0.21.1"], [T + 2000, "0.21.2"], [T + 4700, "0.21.3"], [T + 9 * H, "0.21.4"], [T + 15 * H, "0.21.5"]];
-    plan.forEach(([t, v], i) => start(at, n, `c${i}`, t, `${i}`.padStart(16, "5"), v, (plan[i + 1]?.[0] ?? t + H) - t - 10));
-    const marked = bootsOf(at).split("\n").filter((l) => l.endsWith(" new")).map((l) => l.split(" ")[2]);
-    // 0.21.1 excused; 0.21.2 the second in its hour; 0.21.3 and 0.21.4 excused (3 in the day); 0.21.5 the fourth.
-    expect(marked).toEqual(["v=0.21.1", "v=0.21.3", "v=0.21.4"]);
-    expect(bootsOf(at)).toContain(`${T + 2000} asked v=0.21.2\n`);
-    expect(bootsOf(at)).toContain(`${T + 15 * H} asked v=0.21.5\n`);
-    // The boundaries, directly: an excuse 3599 seconds ago fills the hour; 3600 seconds ago it doesn't.
-    const base = { version: "0.22.0", requested: true, history: `${T - 99999} 0.21.0\n`, startsText: "", now: T };
-    expect(excuseStart({ ...base, bootsText: `${T - 3599} asked v=0.21.9 new\n` })).toBe(false);
-    expect(excuseStart({ ...base, bootsText: `${T - 3600} asked v=0.21.9 new\n` })).toBe(true);
-    const three = [20000, 40000, 60000].map((d) => `${T - d} asked v=0.21.${d / 10000} new`).join("\n");
-    expect(excuseStart({ ...base, bootsText: `${three}\n` })).toBe(false);
-    expect(excuseStart({ ...base, bootsText: `${three.split("\n").slice(1).join("\n")}\n` })).toBe(true);
-  });
-
-  // -- 3. "older" means seen before; no history, no excuse ---------------------------------------------
-  test("3: version A ends unclean (a crash, or an unseen end) and the next start is new version B: B counts toward both totals and the heading", () => {
-    // A crash: no stop finished, so B's start is a plain one.
-    const a = startsWorld();
-    start(a.at, a.n, "c0", T, "0".padStart(16, "4"), "0.20.5", 700);
-    recordBoot(a.at("c1"), T + 1000, a.n, "1".padStart(16, "4"), "0.20.5");
-    expect(recordBoot(a.at("c2"), T + 1100, a.n, "2".padStart(16, "4"), "0.20.6")).toBe("boot");
-    // An unseen end of his session in A's run, then a requested stop: B's start is asked, and still counts.
-    const b = startsWorld();
-    start(b.at, b.n, "c0", T, "0".padStart(16, "3"), "0.20.5", 700);
-    const p1 = b.at("c1");
-    recordBoot(p1, T + 1000, b.n, "1".padStart(16, "3"), "0.20.5");
-    sessionStart(p1, T + 1005, null, b.n, "");
-    recordStart(p1, T + 1200, "unseen", b.n);
-    stopAsked(p1, T + 1800, "", "1".padStart(16, "3"));
-    expect(stopFinish(p1, T + 1801, 256, 15)).toBe(true);
-    expect(recordBoot(b.at("c2"), T + 1810, b.n, "2".padStart(16, "3"), "0.20.6")).toBe("asked");
-    for (const [w, t, kind] of [[a, T + 1100, "plain"], [b, T + 1810, "asked"]] as const) {
-      expect(bootsOf(w.at)).not.toContain("new");
-      const ctx = ctxOf(w.at, t + 60);
-      const all = allStarts(bootsOf(w.at), startsOf(w.at), ctx);
-      expect(all).toContainEqual({ at: t, kind });                           // in every start together
-      if (kind === "asked") expect(parseAsked(bootsOf(w.at), startsOf(w.at), ctx)).toContain(t);   // and in the requested ones
-      const m = restartMessage({ all, fresh: freshStarts(bootsOf(w.at), startsOf(w.at), ctx), now: t + 60, asked: null, every: "hour", install: null });
-      expect(m.cause).toContain("0 starts were the first of a new version and not counted");
-      // Named first when it is a crash or plain start; the unclean end in A's run is named too.
-      expect(m.cause).toMatch(kind === "plain" ? /^\d+ starts of every kind in an hour \(1 crash or plain start, / : /\(1 with no clean stop recorded, .*2 requested\)/);
-    }
-  });
-  test("3: \"older\" is any version seen at an earlier start in the history, never a lower number", () => {
-    const history = `${T - 7200} 0.20.6\n${T - 3600} 0.20.7\n`;
-    const base = { requested: true, history, bootsText: "", startsText: "", now: T };
-    expect(excuseStart({ ...base, version: "0.20.5" })).toBe(true);           // lower, never seen: new
-    expect(excuseStart({ ...base, version: "0.20.6" })).toBe(false);          // seen before, higher than none of them
-    expect(excuseStart({ ...base, version: "0.20.7" })).toBe(false);
-    expect(excuseStart({ ...base, version: "0.20.8" })).toBe(true);
-    // The boots lines' own versions are history too.
-    expect(excuseStart({ ...base, version: "0.20.5", bootsText: `${T - 600} asked v=0.20.5\n` })).toBe(false);
-  });
-  test("3: a missing, empty or unreadable history excuses nothing", () => {
-    const base = { version: "0.20.6", requested: true, bootsText: `${T - 900} asked v=0.20.5\n`, startsText: "", now: T };
-    for (const history of [null, "", "\n", "garbage line\n"]) expect(excuseStart({ ...base, history })).toBe(false);
-    // At a real start: the history file missing, empty, or a folder where it should be.
-    for (const how of ["missing", "empty", "unreadable", "garbled"] as const) {
-      const { at, n } = startsWorld();
-      start(at, n, "c0", T, "0".padStart(16, "2"), "0.20.5", 700);
-      const p = at("c1");
-      rmSync(p.versions);
-      if (how === "empty") writeFileSync(p.versions, "");
-      if (how === "unreadable") mkdirSync(p.versions);
-      if (how === "garbled") writeFileSync(p.versions, Buffer.from([0xff, 0xfe, 0x00, 0x41, 0x0a]));
-      expect(() => recordBoot(p, T + 710, n, "1".padStart(16, "2"), "0.20.6")).not.toThrow();
-      expect(bootsOf(at)).toContain(`${T + 710} asked v=0.20.6\n`);
-      expect(bootsOf(at)).not.toContain("new");
-    }
-    // An excuse already given stands no more once the history is gone.
-    const { at, n } = startsWorld();
-    start(at, n, "c0", T, "0".padStart(16, "1"), "0.20.5", 700);
-    recordBoot(at("c1"), T + 710, n, "1".padStart(16, "1"), "0.20.6");
-    expect(excused(at, T + 720)).toEqual([T + 710]);
-    rmSync(at().versions);
-    expect(excused(at, T + 720)).toEqual([]);
-    expect(parseAsked(bootsOf(at), startsOf(at), ctxOf(at, T + 720))).toContain(T + 710);
-  });
-  test("3: A to B to A with the history cleared mid-loop alarms no more than one start later than before", () => {
-    const run = (versions: boolean, clearAt: number) => {
+  test("restarts below the line, then an install: no alarm, by design (the install's start is left out)", () => {
+    // One plain start, then 6 requested restarts in the hour: the 7th requested start, the install's, would trip
+    // the asked count before this release (more than 6 in 60 minutes). It is left out, so it doesn't.
+    const run = (versions: boolean) => {
       const { at, n, notices } = startsWorld();
-      let first = -1;
-      for (let i = 0; i < 14 && first < 0; i++) {
-        if (i === clearAt) rmSync(at().versions, { force: true });
-        start(at, n, `c${i}`, T + i * 150, `${i}`.padStart(16, "f"), versions ? (i % 2 ? "0.20.6" : "0.20.5") : "", 140);
-        if (tells(notices).includes("restart-needs")) first = i;
-      }
-      return first;
+      for (let i = 0; i <= 6; i++) start(at, n, `c${i}`, T + i * 300, `${i}`.padStart(16, "9"), versions ? "0.20.5" : "", 290);
+      start(at, n, "c7", T + 7 * 300, "7".padStart(16, "9"), versions ? "0.20.6" : "", 290);
+      return { notices, at, n };
     };
-    const onMain = run(false, -1);
-    expect(onMain).toBeGreaterThan(0);
-    for (const clearAt of [-1, 2, 3, 4, 5, 6]) {
-      const withV = run(true, clearAt);
-      expect(withV).toBeGreaterThanOrEqual(onMain);
-      expect(withV).toBeLessThanOrEqual(onMain + 1);
+    expect(tells(run(false).notices)).toEqual(["restart-needs"]);        // before: the install's start tripped it
+    const w = run(true);
+    expect(tells(w.notices)).toEqual([]);
+    // The next requested start of the new version is the 7th counted: it alarms at once.
+    start(w.at, w.n, "c8", T + 8 * 300, "8".padStart(16, "9"), "0.20.6", 290);
+    expect(tells(w.notices)).toEqual(["restart-needs"]);
+    expect(w.notices.find((x) => x[0] === "tell")![2]).toContain("1 start was the first of a new version and not counted");
+  });
+  // A sequence of container starts: [gap before it, version, how its run ends: "stop" (requested) or "crash"].
+  type Step = [number, string, "stop" | "crash"];
+  // The probe driven through the sequence, and at each start the pre-131 decision (no start left out: the
+  // container-start, asked and every-start counts as main had them) and this one's, on the same files.
+  function drive(steps: Step[]) {
+    const { at, n, notices } = startsWorld();
+    let t = T;
+    const out: { probe: boolean; before: boolean; now: boolean; fresh: boolean }[] = [];
+    steps.forEach(([gap, v, end], i) => {
+      t += gap;
+      const next = steps[i + 1]?.[0] ?? 600;
+      start(at, n, `c${i}`, t, `${i}`.padStart(16, "7"), v, end === "stop" ? next - 10 : null);
+      const b = bootsOf(at), s = startsOf(at), plain = b.replace(/ new$/gm, "");
+      const decide = (x: string) => tooManyBoots(parseBoots(x), t + 5) || tooManyAsked(parseAsked(x), t + 5) || tooManyAll(allStarts(x, s), t + 5);
+      out.push({ probe: tells(notices).some((k) => k === "boots" || k === "restart-needs"), before: decide(plain), now: decide(b), fresh: freshStarts(b).includes(t) });
+    });
+    return out;
+  }
+  const first = (xs: boolean[]) => xs.indexOf(true);
+  test("a loop of the new version after an install alarms at the same start it would have before", () => {
+    // Container crashes of the new version, every 150 seconds, after its install.
+    const crash: Step[] = [[0, "0.20.5", "stop"], [600, "0.20.6", "crash"], ...Array.from({ length: 10 }, (): Step => [150, "0.20.6", "crash"])];
+    const r = drive(crash);
+    expect(r.filter((x) => x.fresh).length).toBe(1);
+    expect(first(r.map((x) => x.probe))).toBe(first(r.map((x) => x.before)));
+    expect(first(r.map((x) => x.probe))).toBeGreaterThan(1);
+    // His session exiting early, again and again, in the new version's first container.
+    const w = startsWorld();
+    start(w.at, w.n, "c0", T, "0".padStart(16, "e"), "0.20.5", 600);
+    start(w.at, w.n, "c1", T + 610, "1".padStart(16, "e"), "0.20.6", null);
+    const p1 = w.at("c1");
+    let exits = 0;
+    for (let k = 1; k <= 6 && !tells(w.notices).includes("restarts"); k++) { recordStart(p1, T + 610 + k * 60, "early-1", w.n); exits = k; }
+    expect(tells(w.notices)).toContain("restarts");
+    expect(exits).toBe(4);                                                    // more than 3 in 30 minutes, as before
+  });
+  test("a version that can't be read counts, and so does the start after it", () => {
+    for (const bad of ["", "unknown", "ghcr.io/hyndesyte/cain:0.20.6", "0.20", "v0.20.6", "0.20.6-dev"]) {
+      const { at, n } = startsWorld();
+      start(at, n, "c0", T, "0".padStart(16, "d"), "0.20.5", 600);
+      start(at, n, "c1", T + 610, "1".padStart(16, "d"), bad, 600);
+      start(at, n, "c2", T + 1220, "2".padStart(16, "d"), "0.20.6", 600);
+      expect(bootsOf(at)).toBe(`${T} update v=0.20.5\n${T + 610} asked\n${T + 1220} asked v=0.20.6\n`);
+      expect(freshStarts(bootsOf(at))).toEqual([]);
+      expect(parseAsked(bootsOf(at))).toEqual([T + 610, T + 1220]);
     }
   });
-  test("1, 3: a probe that dies after noting a new version's start, before keeping its line, doesn't excuse the next start", () => {
-    const { at, n } = startsWorld();
-    start(at, n, "c0", T, "0".padStart(16, "8"), "0.20.5", 600);
-    const p1 = at("c1");
-    const saved = readFileSync(p1.boots, "utf8");
-    rmSync(p1.boots); mkdirSync(p1.boots);
-    expect(() => recordBoot(p1, T + 611, n, "1".padStart(16, "8"), "0.20.6")).toThrow();
-    rmSync(p1.boots, { recursive: true }); writeFileSync(p1.boots, saved);
-    expect(readFileSync(p1.versions, "utf8")).toContain(`${T + 611} 0.20.6\n`);
-    stopAsked(p1, T + 1200, "", "0".padStart(16, "8"));
-    expect(stopFinish(p1, T + 1201, 256, 15)).toBe(true);
-    expect(recordBoot(at("c2"), T + 1210, n, "2".padStart(16, "8"), "0.20.6")).toBe("asked");
-    expect(bootsOf(at)).toContain(`${T + 1210} asked v=0.20.6\n`);
-    expect(bootsOf(at)).not.toContain("new");
+  test("the history survives a probe restart and keeps 48 hours, so the version before is known", () => {
+    const { at, n, dir } = startsWorld();
+    start(at, n, "c0", T, "0".padStart(16, "1"), "0.20.5", 47 * H - 10);
+    // A new probe (another process, fresh paths) reads what the last one kept.
+    const again = paths({ PROBE_DIR: join(dir, "probe"), PROBE_RUN: join(dir, "c1") });
+    expect(recordBoot(again, T + 47 * H, n, "1".padStart(16, "1"), "0.20.6")).toBe("asked");
+    expect(bootsOf(at)).toBe(`${T} update v=0.20.5\n${T + 47 * H} asked v=0.20.6 new\n`);
+    // A start more than 48 hours after the one before: that one is gone, so nothing is known before it, and it counts.
+    const late = startsWorld();
+    start(late.at, late.n, "c0", T, "0".padStart(16, "2"), "0.20.5", 49 * H - 10);
+    start(late.at, late.n, "c1", T + 49 * H, "1".padStart(16, "2"), "0.20.6", 600);
+    expect(bootsOf(late.at)).toBe(`${T + 49 * H} asked v=0.20.6\n`);
+    // The boots file keeps 48 hours; the other files a day, as before.
+    expect(BOOTS_KEEP_S).toBe(48 * 3600);
+    expect(pruneStarts(`${T - 48 * H} a\n${T - 48 * H + 1} b\n${T - 24 * H} c\n`, T, BOOTS_KEEP_S)).toBe(`${T - 48 * H + 1} b\n${T - 24 * H} c\n`);
+    expect(pruneStarts(`${T - 24 * H} c\n${T - 24 * H + 1} d\n`, T)).toBe(`${T - 24 * H + 1} d\n`);
+  });
+  test("alarm timing: at every start the pre-131 decision on that start's counts, with no delay (table)", () => {
+    // A small seeded table of sequences: requested restarts and crashes, some with installs, some with none.
+    let seed = 20261201;
+    const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+    const table: Step[][] = [];
+    for (let k = 0; k < 40; k++) {
+      let ver = 5;
+      const installs = k % 4 !== 0;                                        // a quarter of them never change version
+      table.push(Array.from({ length: 16 }, (_, i): Step => {
+        if (installs && i > 0 && rnd() < 0.25) ver++;
+        return [i === 0 ? 0 : 60 + Math.floor(rnd() * 900), `0.20.${ver}`, rnd() < 0.3 ? "crash" : "stop"];
+      }));
+    }
+    let differs = 0;
+    for (const steps of table) {
+      const r = drive(steps);
+      const changes = steps.filter((s, i) => i > 0 && s[1] !== steps[i - 1][1]).length;
+      // At most one start left out per new version, and only a start whose version changed.
+      expect(r.filter((x) => x.fresh).length).toBeLessThanOrEqual(changes);
+      r.forEach((x, i) => { if (x.fresh) expect(steps[i][1]).not.toBe(steps[i - 1][1]); });
+      // The probe alarms at the very start its counts cross a line, never later: no settle, no wait.
+      expect(first(r.map((x) => x.probe))).toBe(first(r.map((x) => x.now)));
+      // With no version change, every start counts, and the alarm comes at the same start as before 131.
+      if (!changes) expect(first(r.map((x) => x.probe))).toBe(first(r.map((x) => x.before)));
+      // With installs, the only difference from before is the starts left out: never an earlier alarm, and a
+      // later one only when a left-out start is in the window that would have tripped.
+      const a = first(r.map((x) => x.probe)), b = first(r.map((x) => x.before));
+      if (b >= 0) expect(a === -1 || a >= b).toBe(true);
+      if (a !== b) { differs++; expect(b).toBeGreaterThanOrEqual(0); expect(r.slice(0, b + 1).some((x) => x.fresh)).toBe(true); }
+    }
+    expect(differs).toBeGreaterThan(0);                                    // the table does reach the left-out case
   });
 
   // -- one standing message, as the probe decides it -----------------------------------------------------
@@ -2082,9 +1997,10 @@ describe("the first start of a new version isn't counted, and the restart alarms
       + "over the limit of more than 12 requested restarts in 24 hours and more than 12 starts of every kind in 24 hours, "
       + "since the update to Cain 0.20.6, installed 5 hours ago, 3 starts were the first of a new version and not counted");
     expect(boots).toContain(`${T + 14 * H} asked v=0.20.5\n`);
+    // A fourth install that day is left out too: there is no cap on installs, only on the starts that count.
     const four = day([[18 * H, "0.20.6"], [18 * H + 600, "0.20.7"], [19 * H, "0.20.7"]]);
-    expect(four.boots).toContain(`${T + 18 * H + 600} asked v=0.20.7\n`);
-    expect(tells(four.notices)).toEqual(["restart-needs"]);
+    expect(four.boots).toContain(`${T + 18 * H + 600} asked v=0.20.7 new\n`);
+    expect(tells(four.notices)).toEqual([]);
   });
   test("a crash loop: one \"This needs you\" message, at the same start as the every-start alarm before", () => {
     const { at, n, notices } = startsWorld();
@@ -2097,7 +2013,7 @@ describe("the first start of a new version isn't counted, and the restart alarms
       if (before < 0 && tooManyAll(allStarts(readFileSync(p.boots, "utf8"), ""), T + i * 150)) before = i;
       if (tripped < 0 && tells(notices).includes("restart-needs")) tripped = i;
     }
-    expect(excused(at, T + 14 * 150)).toEqual([]);
+    expect(freshStarts(bootsOf(at))).toEqual([]);                         // no start before it kept a version
     expect(tripped).toBe(8);
     expect(before).toBe(8);
     expect(notices.filter((x) => x[0] === "tell" && x[1].startsWith("restart-")).length).toBe(1);

@@ -7,7 +7,7 @@
 //   bun main.ts boot <start id> [<version>]
 //                                    the run script started (its own id for this start): the first in a
 //                                    container is kept in /data (boot, asked or update, with the version it
-//                                    runs, and "new" when excuseStart excuses it) and the
+//                                    runs, and "new" when newVersion leaves it out) and the
 //                                    container-start alarm raised or down; every start clears any stop
 //                                    mark and keeps its id as the last start record
 //   bun main.ts stop-finish <code> <signal> [<t0>]
@@ -54,7 +54,7 @@ import {
   inWindow, lastCode, lastSlot, logLine, longTurn, parseBoots, pass, type Pass, PASS_EVERY_S, PROBE_LINE, pruneStarts, parseSelf, parseStarts,
   parseAsked, parseUnseen, type Screen, allStarts, screenOf, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
   unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
-  askedTrip, everyTrip, excuseStart, freshStarts, normVersion, restartMessage, seenVersions, type ExcuseCtx, excuseToSettle, excuseDueIn,
+  askedTrip, everyTrip, BOOTS_KEEP_S, freshStarts, newVersion, readVersion, restartMessage,
 } from "./core";
 
 const env = process.env;
@@ -68,12 +68,6 @@ export const paths = (e: Record<string, string | undefined> = env) => {
     dir: D, run: R,
     starts: join(D, "starts"), install: join(D, "install.json"), passes: join(D, "passes.jsonl"), hourly: join(D, "hourly.json"),
     alive: join(D, "alive"), alarmed: join(D, "alarmed"), boots: join(D, "boots"),
-    // The Cain version of each container start in the last day, "<at> <version>" (Cain 0.20.6), written before
-    // the start's own line, so a start cut off between the two still counts as seen.
-    versions: join(D, "versions"),
-    // The excuses made final (round 2): "<at>" of each new version's first start whose run lasted 10 minutes
-    // with no unclean end.
-    excused: join(D, "excused"),
     // The Supervisor asked the App to stop (stop-asked): the next container start isn't counted, when the
     // mark names the last start of the run script (start.json, its id and time).
     stopAsked: join(D, "stop-asked"), start: join(D, "start.json"),
@@ -317,8 +311,6 @@ export function stopAsked(p: Paths, now: number, mem: string, start: string, t0?
     writeWhole(p.stopAsked, `${JSON.stringify({ at: now, id: start, state: "pending" } satisfies StopMark)}\n`);
   } else log("a stop with no start id: not kept as asked");
   const marked = mem !== "" && markAsked(p, mem);
-  // Round 2: a run stopped 10 minutes or more after a new version's first start makes its excuse final.
-  try { settleExcuse(p, now); } catch (e) { if (e instanceof FolderTampered) throw e; }
   stopTime(p, now, "trap", since(t0));
   return marked;
 }
@@ -389,8 +381,8 @@ export function sessionStart(p: Paths, now: number, code: number | null, notice:
   return { kind, id };
 }
 // A line added to a file of root's, the whole file rewritten (never appended in place).
-function addLine(path: string, line: string, now: number): string {
-  const body = pruneStarts(`${text(path) ?? ""}${line}\n`, now);
+function addLine(path: string, line: string, now: number, keepS?: number): string {
+  const body = pruneStarts(`${text(path) ?? ""}${line}\n`, now, keepS);
   writeWhole(path, body);
   return body;
 }
@@ -466,23 +458,20 @@ export function checkStarts(p: Paths, now: number, notice: PassDeps["notice"]): 
 // (a start that wasn't a requested one enters its window while it is up; its flag notes whether one was in it):
 // one per such event, never one per start. notice.sh says in it which restart message it replaces. Each count
 // keeps its own flag, raised at its trip and cleared (with its own clear) once back under; the message comes
-// down only once neither count stands. An excused start (a new version's first) is in neither count while its
-// excuse stands: provisional for 10 minutes, final after (settleExcuse), withdrawn when its run ends sooner.
+// down only once neither count stands. The first start of a new version (kept "new" at its start) is in neither.
 export function checkAll(p: Paths, now: number, notice: PassDeps["notice"]): void {
-  settleExcuse(p, now);
   const bootsText = text(p.boots) ?? "", startsText = text(p.starts) ?? "";
-  const ctx = excuseCtx(p, now);
-  const all = allStarts(bootsText, startsText, ctx);
+  const all = allStarts(bootsText, startsText);
   const flag = flagOf(p, "all"), aflag = flagOf(p, "asked"), lflag = flagOf(p, "loop");
   const every = everyTrip(all, now);
-  const asked = askedTrip(parseAsked(bootsText, startsText, ctx), now);
+  const asked = askedTrip(parseAsked(bootsText), now);
   if (!asked && exists(aflag) && notice("clear", "asked") <= 1) rm(aflag);
   if (!every && exists(flag) && notice("clear", "all") <= 1) rm(flag);
   const newAsked = !!asked && !exists(aflag), newEvery = !!every && !exists(flag);
   const up = exists(lflag) ? (text(lflag) ?? "").trim() : null;
   if (asked || every) {
     // The App's own restarts among the asked ones are named with their cause (Cain 0.15.0).
-    const fresh = freshStarts(bootsText, startsText, ctx);
+    const fresh = freshStarts(bootsText);
     const own = bootsText.split("\n").map((l) => l.trim().split(/\s+/))
       .filter((f) => f[1] === "asked" && (f[2] ?? "").startsWith("self:") && !fresh.includes(Number(f[0])) && now - Number(f[0]) < 24 * 3600)
       .map((f) => selfWords(f[2].slice(5)));
@@ -497,27 +486,6 @@ export function checkAll(p: Paths, now: number, notice: PassDeps["notice"]): voi
     }
   }
   if (exists(lflag) && !exists(flag) && !exists(aflag) && notice("clear", "restartloop") <= 1) rm(lflag);
-}
-// What an excuse is judged by now (round 2): the stored version history and the excuses made final.
-export function excuseCtx(p: Paths, now: number): ExcuseCtx {
-  return { versionsText: text(p.versions), finalText: text(p.excused), now };
-}
-// A provisional excuse becomes final once its run has lasted 10 minutes with no unclean end (round 2). Only
-// called from within that run: a pass of the probe (the loop wakes at the 10 minutes), a start of his session,
-// the stop's trap. Nothing is excused by being late to look: a run that ended before this was called counts.
-export function settleExcuse(p: Paths, now: number): number | null {
-  const at = excuseToSettle(text(p.boots) ?? "", text(p.starts) ?? "", text(p.excused), now);
-  if (at === null) return null;
-  // Only this container's own start: its boot mark in /run is that start's time. A container whose own start
-  // line wasn't kept (its boot step failed) can't make the run before it final.
-  if (num(p.booted) !== at) return null;
-  addLine(p.excused, `${at}`, now);
-  log("the first start of a new version ran 10 minutes with no unclean end: its excuse is final");
-  return at;
-}
-// Seconds until the provisional excuse of this run is decided, or null (the loop wakes then).
-export function excuseDue(p: Paths, now: number): number | null {
-  return excuseDueIn(text(p.boots) ?? "", text(p.starts) ?? "", text(p.excused), now);
 }
 // The run script started (start: its own id for this start). The first start in a container (a mark in
 // /run, which a new container starts without) is kept as "boot", "asked" (the Supervisor asked the App
@@ -535,23 +503,15 @@ export function recordBoot(p: Paths, now: number, notice: PassDeps["notice"], st
     const self = takeSelfMark(p, now, last);
     kind = self ? "asked" : bootKind({ now, stopAsked: takeStopMark(p, now, last), install: json<Install>(p.install), bootsText: text(p.boots) ?? "" });
     if (self) rm(p.stopAsked);
-    // Cain 0.20.6: the version this start runs, the released App version (normVersion), is noted in the
-    // versions file first, then kept on its line; the start is excused ("new") only as excuseStart says.
-    // Round 2: judged against the stored history as it was before this start; none kept, nothing is excused.
-    const v = normVersion(version);
-    const bootsBefore = text(p.boots) ?? "";
-    const history = text(p.versions);
-    const seen = seenVersions(history, bootsBefore, now);
-    // A history that can't be written (a folder in its place) doesn't stop the start's own line, which keeps
-    // the version too.
-    if (v) { try { addLine(p.versions, `${now} ${v}`, now); } catch (e) { if (e instanceof FolderTampered) throw e; log("the version history couldn't be written: nothing is excused until it can"); } }
-    const fresh = excuseStart({ version: v, requested: kind === "asked" && !self, history, bootsText: bootsBefore, startsText: text(p.starts) ?? "", now });
-    const raw = version.replace(/[^0-9A-Za-z.+-]/g, "").slice(0, 40);
-    log(`this container start runs ${v ? `Cain ${v}` : "an unknown version"}${raw && raw !== v ? ` (read "${raw}")` : ""}, kept as ${self ? "asked (the App's own restart)" : kind}`
-      + (fresh ? ": the first start of a new version, not counted as a restart while its run lasts 10 minutes with no unclean end"
-        : v && seen.has(v) ? "" : v ? ": a new version, counted (no version history kept, the stop or the run before it wasn't clean, or enough starts were excused already)" : ""));
+    // Cain 0.20.6: the version this start runs (bashio's addon.version, "X.Y.Z"; anything else is none) is kept
+    // on its line, and the line is kept "new" when newVersion says so, decided here and final. The boots file
+    // keeps 48 hours, so the start before is known across a restart.
+    const v = readVersion(version);
+    const fresh = newVersion(text(p.boots) ?? "", v, now);
+    log(`this container start runs ${v ? `Cain ${v}` : "a version that couldn't be read"}, kept as ${self ? "asked (the App's own restart)" : kind}`
+      + (fresh ? ": the first start of a new version, left out of the restart counts" : ""));
     // A restart the App asked for itself counts as an asked one, its requester and cause named.
-    addLine(p.boots, `${now} ${self ? `asked self:${self}` : kind}${v ? ` v=${v}` : ""}${fresh ? " new" : ""}`, now);
+    addLine(p.boots, `${now} ${self ? `asked self:${self}` : kind}${v ? ` v=${v}` : ""}${fresh ? " new" : ""}`, now, BOOTS_KEEP_S);
     checkBoots(p, now, notice);
   } else if (exists(p.stopAsked)) log("a stop mark left by a restart of the run script alone: cleared");
   rm(p.stopAsked); rm(p.term);
@@ -659,14 +619,8 @@ if (import.meta.main) {
         try { tamperCleared(p, noticeCall(p), first); } catch { /* told at the next pass */ }
         first = false;
         try { await runPass(deps()); } catch (e) { if (!onTamper(e, noticeCall(p))) log(`a pass failed: ${(e as Error).name}`); }
-        const counts = () => { try { checkStarts(p, now(), noticeCall(p)); checkBoots(p, now(), noticeCall(p)); } catch (e) { if (!onTamper(e, noticeCall(p))) log(`the start count failed: ${(e as Error).name}`); } };
-        counts();
-        // Round 2: a new version's provisional excuse is decided at its 10 minutes, not at the next pass.
-        let left = PASS_EVERY_S;
-        let due: number | null = null;
-        try { due = excuseDue(p, now()); } catch { /* the next pass */ }
-        if (due !== null && due < left) { await Bun.sleep((due + 1) * 1000); counts(); left -= due + 1; }
-        await Bun.sleep(Math.max(1, left) * 1000);
+        try { checkStarts(p, now(), noticeCall(p)); checkBoots(p, now(), noticeCall(p)); } catch (e) { if (!onTamper(e, noticeCall(p))) log(`the start count failed: ${(e as Error).name}`); }
+        await Bun.sleep(PASS_EVERY_S * 1000);
       }
     } else if (cmd === "pass") {
       const r = await runPass(deps());
