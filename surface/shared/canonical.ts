@@ -19,7 +19,12 @@ export function canonical(value: unknown): string {
 // (SCHEMA below; a test pins each version to its schema's fingerprint), and the app and the Worker
 // refuse any version they don't know. Version 2 was never deployed, so the seventh round settled its
 // fields (key_id and revision joined the signed bytes) without a new number; version 1 is refused.
-export const SNAPSHOT_VERSION = 2;
+// Version 3 (the Roadmap) adds each thread's phase. The exporter signs only SNAPSHOT_VERSION; the
+// Worker and the app also read version 2, whose threads have no phase (all of them in motion), so a
+// snapshot made before the change still draws In motion.
+export const SNAPSHOT_VERSION = 3;
+// Every version a reader (the Worker, the app) takes: this one and the one before it.
+export const READ_VERSIONS: readonly number[] = [2, 3];
 // Fixed identifiers inside the signed bytes: which app the bytes are for and what they are for. A
 // later command envelope gets its own purpose (and its own key), so a snapshot's signature can never
 // be replayed as a command, nor a command's as a snapshot.
@@ -31,8 +36,15 @@ export const PURPOSE_SNAPSHOT = "in-motion-snapshot";
 // record's commit when the exporter knows it ({seq, commit, policy}: seq the commit's count of
 // ancestors, commit its hash, policy the SHA-256 of every other input that shaped the bytes), else null.
 export const SIGNED_FIELDS = ["version", "app", "purpose", "key_id", "made_at", "revision", "threads", "excluded_rows", "skipped_rows"] as const;
-// A thread's fields, every one of them signed.
-export const THREAD_FIELDS = ["id", "title", "area", "who", "step", "waits_for", "outcome", "last_moved", "state"] as const;
+// A thread's fields, every one of them signed. `phase` (version 3) is one fixed word: "in motion",
+// "next" or "later" (surface/README.md, The roadmap).
+export const THREAD_FIELDS = ["id", "title", "area", "who", "step", "waits_for", "outcome", "last_moved", "state", "phase"] as const;
+// Version 2's thread fields: no phase.
+export const THREAD_FIELDS_V2 = ["id", "title", "area", "who", "step", "waits_for", "outcome", "last_moved", "state"] as const;
+// Each read version's thread fields.
+export function threadFieldsOf(version: unknown): readonly string[] | null {
+  return version === SNAPSHOT_VERSION ? THREAD_FIELDS : version === 2 ? THREAD_FIELDS_V2 : null;
+}
 // A revision's fields. The policy digest (tenth round, follow-up 6) is the SHA-256 of the exporter's
 // code trees, the config file and the private terms file the export read, so one revision with two
 // policies is told apart from one revision exported twice (surface/README.md, The signature).
@@ -41,9 +53,10 @@ export const REVISION_FIELDS = ["seq", "commit", "policy"] as const;
 export const SCHEMA = { version: SNAPSHOT_VERSION, signed: SIGNED_FIELDS, thread: THREAD_FIELDS, revision: REVISION_FIELDS } as const;
 
 // The version and the two identifiers, checked before a signature is: an unknown version is
-// refused whatever it carries, since its signed fields may not be these.
+// refused whatever it carries, since its signed fields may not be these. Versions 2 and 3 have the
+// same signed fields; only a thread's fields differ.
 export function knownEnvelope(s: Record<string, unknown>): boolean {
-  return s.version === SNAPSHOT_VERSION && s.app === APP_ID && s.purpose === PURPOSE_SNAPSHOT;
+  return READ_VERSIONS.includes(s.version as number) && s.app === APP_ID && s.purpose === PURPOSE_SNAPSHOT;
 }
 
 export interface Revision {
@@ -93,11 +106,17 @@ export function signedBytesOf(s: object): Uint8Array {
   return new TextEncoder().encode(canonical(picked));
 }
 
+function hasExactly(o: Record<string, unknown>, fields: readonly string[]): boolean {
+  const keys = Object.keys(o);
+  return keys.length === fields.length && keys.every((k) => fields.includes(k));
+}
+
 export const isCount = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 
 // A received snapshot's shape before its signature: exactly the signed fields and sig (no other
 // field), a known version, app and purpose, a 16-hex key id, an exact ISO made_at, a revision or
-// null, a list of threads and two counts. The Worker and the app both check it.
+// null, a list of threads each with exactly its version's thread fields, and two counts. The Worker
+// and the app both check it.
 export function wellFormed(s: unknown): s is { sig: string; key_id: string; made_at: string; threads: unknown[]; revision: Revision | null } & Record<string, unknown> {
   if (!isPlainObject(s)) return false;
   const keys = Object.keys(s);
@@ -106,6 +125,8 @@ export function wellFormed(s: unknown): s is { sig: string; key_id: string; made
   if (!knownEnvelope(s)) return false;
   if (typeof s.sig !== "string" || typeof s.key_id !== "string" || !/^[0-9a-f]{16}$/.test(s.key_id)) return false;
   if (!isIsoTime(s.made_at) || !Array.isArray(s.threads)) return false;
+  const fields = threadFieldsOf(s.version);
+  if (!fields || !s.threads.every((t) => isPlainObject(t) && hasExactly(t, fields))) return false;
   if (s.revision !== null && !isRevision(s.revision)) return false;
   return isCount(s.excluded_rows) && isCount(s.skipped_rows);
 }
