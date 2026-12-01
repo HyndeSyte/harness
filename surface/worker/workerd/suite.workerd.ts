@@ -146,6 +146,9 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     expect((await bodyOf(res)).id).toBe(await snapshotId(s));
     const g = await get();
     expect(g.headers.get("cache-control")).toBe("private, no-store");
+    // The Worker's status for the app (pull request 109's follow-up, item 2): the snapshot's time.
+    expect(g.headers.get("x-surface-snapshot-at")).toBe(s.made_at);
+    expect(Number.isNaN(Date.parse(g.headers.get("x-surface-received-at") ?? ""))).toBe(false);
     expect(await g.json()).toEqual(s);
   });
 
@@ -504,15 +507,25 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     const putAs = async (sent: string, ms: number) =>
       dispatch(INGEST, { method: "PUT", body: JSON.stringify(snap(ms)), headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": sent } });
     // [record, the previous secret accepted?]: idle, overlap, after the window, missing, unreadable.
+    // A record is "<written at>/<end>" (rotation.ts; pull request 109's follow-up, item 1).
+    const t = (ms: number) => new Date(Date.now() + ms).toISOString();
+    const DAY = 24 * 3_600_000;
     for (const [record, previous] of [
       ["none", false],
-      [new Date(Date.now() + 3_600_000).toISOString(), true],
-      [new Date(Date.now() - 1_000).toISOString(), false],
+      [`${t(-60_000)}/${t(3_600_000)}`, true],
+      [`${t(-3_600_000)}/${t(-1_000)}`, false],
       [null, false],
       ["soon", false],
-      // Round 2 of pull request 109, item 5: a record more than 31 days ahead means no previous secret.
-      [new Date(Date.now() + 32 * 24 * 3_600_000).toISOString(), false],
-      ["9999-12-31T23:59:59Z", false],
+      // A bare end time (the earlier form) is unreadable.
+      [t(3_600_000), false],
+      // The end set once: more than 31 days after its own write time is refused, even once it is near
+      // (written 20 days ago, ending in 20 days: 40 days after the write).
+      [`${t(-20 * DAY)}/${t(20 * DAY)}`, false],
+      [`${t(0)}/${t(40 * DAY)}`, false],
+      // An in-range record written 20 days ago, ending in 10: still accepted.
+      [`${t(-20 * DAY)}/${t(10 * DAY)}`, true],
+      // Written ahead of the Worker's clock: unreadable.
+      [`${t(DAY)}/${t(2 * DAY)}`, false],
     ] as const) {
       await withRecord(`rotation-${String(record)}`, record);
       const current = await putAs(PUBLISHER, -60_000);

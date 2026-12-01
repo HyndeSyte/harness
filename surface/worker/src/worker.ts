@@ -436,24 +436,56 @@ export const ACCESS_SETTINGS = ["ACCESS_TEAM_DOMAIN", "APP_ACCESS_AUD", "INGEST_
 const missingSettings = (env: Env) =>
   ACCESS_SETTINGS.filter((k) => typeof env[k] !== "string" || !env[k].trim().replace(/\/+$/, ""));
 
-// The rotation record, read (EXPORTER_ROTATION; round 1 of pull request 109, item 4): the exporter
-// secrets the Worker accepts now. The current one (PUBLISHER_TOKEN) always; the previous one
-// (PUBLISHER_TOKEN_PREVIOUS) only while the record is a time still ahead. A record that is missing,
-// "none" or unreadable means no previous secret: never a refusal of the current one.
-// Round 2, item 5: the record is also capped. A time more than ROTATION_MAX_MS (31 days) ahead of now
-// means no previous secret, so a mistyped year can't keep an old secret alive.
+// The rotation record (EXPORTER_ROTATION; round 1 of pull request 109, item 4): the exporter secrets
+// the Worker accepts now. The current one (PUBLISHER_TOKEN) always; the previous one
+// (PUBLISHER_TOKEN_PREVIOUS) only until the record's end time. A record that is missing, "none" or
+// unreadable means no previous secret: never a refusal of the current one.
+// The end time is set once (pull request 109's follow-up, item 1). The record is written by
+// surface/worker/rotation.ts, which refuses an end more than ROTATION_MAX_MS (31 days) after the moment
+// it writes, and stores that moment with it: "<written at>/<end>", two UTC times (an ISO 8601 interval).
+// At request time the end is judged against the record's own write time, never against now, so an end
+// that was ever out of range stays refused for good (it can't become valid later as the clock catches
+// up, and a retired secret can't come back). A record is unreadable, so no previous secret, when:
+// either time is malformed, the end is not after the write time or more than 31 days after it, or the
+// write time is more than MAX_AHEAD_MS ahead of the Worker's clock (a record dated ahead can't stretch
+// the window). A bare end time (the earlier form) is unreadable too.
 export const ROTATION_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
 export const ROTATION_MAX_MS = 31 * 24 * 60 * 60_000;
-export function previousUntil(env: Pick<Env, "EXPORTER_ROTATION">): number | null {
-  const record = typeof env.EXPORTER_ROTATION === "string" ? env.EXPORTER_ROTATION.trim() : "";
-  const until = ROTATION_TIME.test(record) ? Date.parse(record) : NaN;
-  return Number.isFinite(until) ? until : null;
+export interface RotationRecord {
+  writtenAt: number;
+  until: number;
 }
-// Whether the previous secret is accepted at nowMs: the record is a readable time in the future and no
-// more than 31 days ahead.
+const rotationTime = (s: string): number => (ROTATION_TIME.test(s) ? Date.parse(s) : NaN);
+// The record's two times, when its end is in range relative to its own write time; else null.
+export function readRotation(env: Pick<Env, "EXPORTER_ROTATION">): RotationRecord | null {
+  const record = typeof env.EXPORTER_ROTATION === "string" ? env.EXPORTER_ROTATION.trim() : "";
+  const parts = record.split("/");
+  if (parts.length !== 2) return null;
+  const writtenAt = rotationTime(parts[0]);
+  const until = rotationTime(parts[1]);
+  if (!Number.isFinite(writtenAt) || !Number.isFinite(until)) return null;
+  if (until <= writtenAt || until - writtenAt > ROTATION_MAX_MS) return null;
+  return { writtenAt, until };
+}
+// The record's end time, or null when there is no readable record.
+export function previousUntil(env: Pick<Env, "EXPORTER_ROTATION">): number | null {
+  return readRotation(env)?.until ?? null;
+}
+// Whether the previous secret is accepted at nowMs: a readable record, written no later than the
+// Worker's clock allows, whose end is still ahead.
 export function previousAccepted(env: Pick<Env, "EXPORTER_ROTATION">, nowMs: number): boolean {
-  const until = previousUntil(env);
-  return until !== null && nowMs < until && until - nowMs <= ROTATION_MAX_MS;
+  const r = readRotation(env);
+  return r !== null && r.writtenAt <= nowMs + MAX_AHEAD_MS && nowMs < r.until;
+}
+// The writer's rule (rotation.ts): the record for an end time, written at nowMs, or why not. The end
+// must be a UTC time after nowMs and no more than 31 days after it.
+export function writeRotation(untilText: string, nowMs: number): { record: string } | { error: string } {
+  const text = untilText.trim();
+  const until = rotationTime(text);
+  if (!Number.isFinite(until)) return { error: "the end time must be a UTC time like 2026-12-08T12:00:00Z" };
+  if (until <= nowMs) return { error: "the end time is not in the future" };
+  if (until - nowMs > ROTATION_MAX_MS) return { error: "the end time is more than 31 days from now" };
+  return { record: `${new Date(nowMs).toISOString()}/${new Date(until).toISOString()}` };
 }
 export function publisherSecrets(env: Pick<Env, "PUBLISHER_TOKEN" | "PUBLISHER_TOKEN_PREVIOUS" | "EXPORTER_ROTATION">, nowMs: number): string[] {
   const out: string[] = [];
@@ -640,8 +672,18 @@ async function get(request: Request, env: Env, deps: Deps): Promise<Response> {
   if (!routeAllows("GET /snapshot", request, who, env, deps.now())) return json(403, { error: "not the owner" });
   const current = await readStored(env);
   if (!current) return json(404, { error: "no snapshot yet" });
-  return json(200, current.snapshot);
+  // The Worker's status for the app (pull request 109's follow-up, item 2): the held snapshot's time and
+  // when the Worker received it, in headers beside the signed body (which may carry no other field), so
+  // the app can tell its age and say when it is stale from the Worker's answer alone, whatever became of
+  // the exporter.
+  const res = json(200, current.snapshot);
+  res.headers.set(SNAPSHOT_AT_HEADER, current.made_at);
+  res.headers.set(RECEIVED_AT_HEADER, current.received_at);
+  return res;
 }
+// The two status headers on GET /snapshot (the app reads them; surface/app/src/snapshot.ts).
+export const SNAPSHOT_AT_HEADER = "x-surface-snapshot-at";
+export const RECEIVED_AT_HEADER = "x-surface-received-at";
 
 // The fields GET /snapshot/digest returns, and only these: what the exporter's read-back needs to
 // tell whether the stored snapshot is the one it sent, and nothing of its text.

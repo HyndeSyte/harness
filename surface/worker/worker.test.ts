@@ -19,6 +19,10 @@ import {
   hostRole,
   hostAlarm,
   previousAccepted,
+  readRotation,
+  RECEIVED_AT_HEADER,
+  SNAPSHOT_AT_HEADER,
+  writeRotation,
   ROTATION_MAX_MS,
   ROUTES,
   routeRefusal,
@@ -1970,7 +1974,9 @@ describe("review round 2 of pull request 101, item 4: no shared cache on data ro
 });
 
 describe("round 1 of pull request 109, item 4: rotation without an outage (the current exporter secret always, the previous one until its recorded end)", () => {
-  const at = (ms: number) => new Date(NOW + ms).toISOString();
+  // A rotation record (rotation.ts's form) ending ms from NOW, written an hour before the earlier of NOW
+  // and its end.
+  const at = (ms: number) => `${new Date(NOW + Math.min(0, ms) - 3_600_000).toISOString()}/${new Date(NOW + ms).toISOString()}`;
   const OLD = "publisher-value-previous-example";
   // A PUT sending the given publisher value, with the given rotation record and previous secret.
   const putWith = async (sent: string, record: string | undefined, previous: string | undefined = OLD) => {
@@ -2011,7 +2017,7 @@ describe("round 1 of pull request 109, item 4: rotation without an outage (the c
   });
 
   test("a missing or unreadable record means no previous secret, never a refusal of the current one", async () => {
-    for (const record of [undefined, "", "  ", "None", "no", "0", "2026-13-40T00:00:00Z", "2026-11-18 12:00:00", "2026-11-18T12:00:00+01:00", "1763467200", "null", "none,2027-01-01T00:00:00Z"]) {
+    for (const record of [undefined, "", "  ", "None", "no", "0", "2026-13-40T00:00:00Z", "2026-11-18 12:00:00", "2026-11-18T12:00:00+01:00", "1763467200", "null", "none,2027-01-01T00:00:00Z", new Date(NOW + 60_000).toISOString(), "2026-11-18T11:00:00Z/", "/2026-11-18T13:00:00Z", "2026-11-18T11:00:00Z/2026-11-18T13:00:00Z/2026-11-18T14:00:00Z", "2026-11-18T11:00:00Z / 2026-11-18T13:00:00Z"]) {
       expect([record, (await putWith(PUBLISHER, record)).status]).toEqual([record, 200]);
       expect([record, (await putWith(OLD, record)).status]).toEqual([record, 403]);
     }
@@ -2326,34 +2332,102 @@ describe("round 2 of pull request 109, item 4: no silent ingest stop in the Work
   });
 });
 
-describe("round 2 of pull request 109, item 5: the rotation record is capped at 31 days ahead", () => {
-  const at = (ms: number) => new Date(NOW + ms).toISOString();
+describe("pull request 109's follow-up, item 1: the rotation end time is set once, against the record's own write time", () => {
   const DAY = 24 * 3_600_000;
+  const iso = (ms: number) => new Date(NOW + ms).toISOString();
   const OLD = "publisher-value-previous-example";
+  // A PUT at NOW with the given record and the previous secret set. "Later by ms" is tested by moving the
+  // record ms into the past (the Access assertion is dated at NOW): the same as the clock moving on.
   const putWith = async (sent: string, record: string) => {
     const e = { ...env(), PUBLISHER_TOKEN_PREVIOUS: OLD, EXPORTER_ROTATION: record };
-    const res = await worker.fetch(await put(snap(new Date(NOW - 60_000).toISOString()), { "x-surface-publisher": sent }), e);
+    const res = await worker.fetch(await put(snap(iso(-60_000)), { "x-surface-publisher": sent }), e);
     return res.status;
   };
+  // A record written at NOW - ms, ending untilMs after that.
+  const shifted = (untilMs: number, ms: number) => `${iso(-ms)}/${iso(untilMs - ms)}`;
 
   test("the cap is 31 days", () => expect(ROTATION_MAX_MS).toBe(31 * DAY));
 
-  test("a far-future record means no previous secret; the current one still publishes", async () => {
-    for (const record of [at(31 * DAY + 1), at(32 * DAY), at(365 * DAY), "2126-12-01T00:00:00Z", "9999-12-31T23:59:59Z"]) {
-      expect([record, previousAccepted({ EXPORTER_ROTATION: record }, NOW)]).toEqual([record, false]);
-      expect([record, publisherSecrets({ PUBLISHER_TOKEN: PUBLISHER, PUBLISHER_TOKEN_PREVIOUS: OLD, EXPORTER_ROTATION: record }, NOW)]).toEqual([record, [PUBLISHER]]);
-      expect([record, await putWith(OLD, record)]).toEqual([record, 403]);
-      expect([record, await putWith(PUBLISHER, record)]).toEqual([record, 200]);
+  test("the writer stores its own time with the end: <written at>/<end>", () => {
+    expect(writeRotation(iso(7 * DAY), NOW)).toEqual({ record: `${iso(0)}/${iso(7 * DAY)}` });
+    expect(writeRotation(` ${iso(31 * DAY)}\n`, NOW)).toEqual({ record: `${iso(0)}/${iso(31 * DAY)}` });
+    const r = writeRotation(iso(DAY), NOW);
+    expect("record" in r && readRotation({ EXPORTER_ROTATION: r.record })).toEqual({ writtenAt: NOW, until: NOW + DAY });
+  });
+
+  test("the writer refuses an end more than 31 days from the moment it writes, in the past, now, or malformed", () => {
+    for (const until of [iso(31 * DAY + 1), iso(40 * DAY), "9999-12-31T23:59:59Z", iso(0), iso(-1), "soon", "2026-12-01", "", iso(DAY) + "/x"])
+      expect([until, "error" in writeRotation(until, NOW)]).toEqual([until, true]);
+  });
+
+  test("an end 40 days out is refused at write and stays refused later, whenever the request comes", async () => {
+    expect("error" in writeRotation(iso(40 * DAY), NOW)).toBe(true);
+    // The same end in a hand-made record with the true write time: never readable, never accepted.
+    const record = `${iso(0)}/${iso(40 * DAY)}`;
+    expect(readRotation({ EXPORTER_ROTATION: record })).toBeNull();
+    for (const ms of [0, DAY, 9 * DAY, 10 * DAY, 20 * DAY, 39 * DAY, 40 * DAY - 1]) {
+      expect([ms, previousAccepted({ EXPORTER_ROTATION: record }, NOW + ms)]).toEqual([ms, false]);
+      expect([ms, publisherSecrets({ PUBLISHER_TOKEN: PUBLISHER, PUBLISHER_TOKEN_PREVIOUS: OLD, EXPORTER_ROTATION: record }, NOW + ms)]).toEqual([ms, [PUBLISHER]]);
+      const later = shifted(40 * DAY, ms);
+      expect([ms, await putWith(OLD, later)]).toEqual([ms, 403]);
+      expect([ms, await putWith(PUBLISHER, later)]).toEqual([ms, 200]);
     }
   });
 
-  test("up to and including 31 days ahead the previous secret is accepted; at or after the end, unreadable or missing, it is not", async () => {
-    for (const record of [at(1), at(DAY), at(31 * DAY)]) {
-      expect([record, previousAccepted({ EXPORTER_ROTATION: record }, NOW)]).toEqual([record, true]);
-      expect([record, await putWith(OLD, record)]).toEqual([record, 200]);
+  test("a record with an in-range end accepts the previous secret until then and not after; the current one always", async () => {
+    const w = writeRotation(iso(10 * DAY), NOW);
+    if (!("record" in w)) throw new Error("the writer refused an in-range end");
+    for (const ms of [0, 1, DAY, 10 * DAY - 60_000, 10 * DAY - 1]) {
+      expect([ms, previousAccepted({ EXPORTER_ROTATION: w.record }, NOW + ms)]).toEqual([ms, true]);
+      expect([ms, await putWith(OLD, shifted(10 * DAY, ms))]).toEqual([ms, 200]);
     }
-    for (const record of [at(0), at(-1), "none", "", "soon", "2026-13-40T00:00:00Z", "2026-12-01"])
-      expect([record, previousAccepted({ EXPORTER_ROTATION: record }, NOW)]).toEqual([record, false]);
+    for (const ms of [10 * DAY, 10 * DAY + 1, 11 * DAY, 60 * DAY]) {
+      expect([ms, previousAccepted({ EXPORTER_ROTATION: w.record }, NOW + ms)]).toEqual([ms, false]);
+      expect([ms, await putWith(OLD, shifted(10 * DAY, ms))]).toEqual([ms, 403]);
+    }
+    for (const ms of [0, 10 * DAY, 60 * DAY]) expect([ms, await putWith(PUBLISHER, shifted(10 * DAY, ms))]).toEqual([ms, 200]);
+  });
+
+  test("exactly 31 days from the write is in range; a millisecond more is out for good", () => {
+    expect(previousAccepted({ EXPORTER_ROTATION: `${iso(0)}/${iso(31 * DAY)}` }, NOW + 30 * DAY)).toBe(true);
+    for (const ms of [0, 30 * DAY, 31 * DAY - 1])
+      expect([ms, previousAccepted({ EXPORTER_ROTATION: `${iso(0)}/${iso(31 * DAY + 1)}` }, NOW + ms)]).toEqual([ms, false]);
+  });
+
+  test("a record dated ahead of the Worker's clock, an end not after its write time, or a bare end time is unreadable", () => {
+    // Written more than 5 minutes ahead: refused (a forged write time can't stretch the window).
+    expect(previousAccepted({ EXPORTER_ROTATION: `${iso(DAY)}/${iso(2 * DAY)}` }, NOW)).toBe(false);
+    expect(previousAccepted({ EXPORTER_ROTATION: `${iso(5 * 60_000 + 1)}/${iso(DAY)}` }, NOW)).toBe(false);
+    // Within the 5-minute clock allowance: taken.
+    expect(previousAccepted({ EXPORTER_ROTATION: `${iso(60_000)}/${iso(DAY)}` }, NOW)).toBe(true);
+    for (const record of [`${iso(0)}/${iso(0)}`, `${iso(DAY)}/${iso(0)}`, iso(DAY), "none", "", "2026-13-40T00:00:00Z/2026-13-41T00:00:00Z"])
+      expect([record, readRotation({ EXPORTER_ROTATION: record })]).toEqual([record, null]);
     expect(previousAccepted({}, NOW)).toBe(false);
+  });
+});
+
+describe("pull request 109's follow-up, item 2: the Worker's status for the app carries the snapshot's time", () => {
+  test("GET /snapshot names the held snapshot's made_at and when the Worker received it, the body unchanged", async () => {
+    const e = env();
+    const s = snap("2026-11-18T11:30:00Z");
+    expect((await worker.fetch(await put(s), e)).status).toBe(200);
+    const res = await worker.fetch(await get(), e);
+    expect(res.status).toBe(200);
+    expect(res.headers.get(SNAPSHOT_AT_HEADER)).toBe(s.made_at);
+    expect(res.headers.get(RECEIVED_AT_HEADER)).toBe(new Date(NOW).toISOString());
+    expect(res.headers.get("cache-control")).toBe(CACHE_CONTROL);
+    expect(await res.json()).toEqual(s);
+  });
+
+  test("no status header on a refusal or before any snapshot", async () => {
+    const e = env();
+    const none = await worker.fetch(await get(), e);
+    expect([none.status, none.headers.get(SNAPSHOT_AT_HEADER)]).toEqual([404, null]);
+    expect((await worker.fetch(await put(snap("2026-11-18T11:30:00Z")), e)).status).toBe(200);
+    const stranger = await worker.fetch(await get({ "cf-access-jwt-assertion": await jwt({ ...base, email: "someone@example.com" }) }), e);
+    expect([stranger.status, stranger.headers.get(SNAPSHOT_AT_HEADER), stranger.headers.get(RECEIVED_AT_HEADER)]).toEqual([403, null, null]);
+    // The exporter's digest read-back is unchanged: exactly its four keys, no status header.
+    const digest = await worker.fetch(await digestGet(), e);
+    expect(digest.headers.get(SNAPSHOT_AT_HEADER)).toBeNull();
   });
 });

@@ -583,6 +583,21 @@ workerd suite): the current exporter secret always publishes; the previous one p
 rotation record's end time is ahead. Idle (`none`), overlap, after the window, and a missing or
 unreadable record (no previous secret, the current one still accepted) are each tested.
 
+**The rotation end time set once** (pull request 109's follow-up, item 1; `worker/worker.test.ts` and the
+workerd suite): `worker/rotation.ts` refuses an end more than 31 days from the moment it writes (40 days
+out is refused at write), in the past or malformed; the record it writes carries its write time, and the
+Worker judges the end against that, so a record ending 40 days after its write is refused at once and
+stays refused as the end comes near. An in-range record accepts the previous secret until its end and not
+after; the current secret always publishes. A record dated more than 5 minutes ahead of the Worker's
+clock, an end not after its write time, and a bare end time (the earlier form) are unreadable.
+
+**Never stale without saying so** (pull request 109's follow-up, item 2; `app/__tests__` and
+`worker/worker.test.ts`): `GET /snapshot` carries the held snapshot's time (`X-Surface-Snapshot-At`) and
+when the Worker received it (`X-Surface-Received-At`), the body unchanged; the app always shows the
+snapshot's age, and a stale banner (with Check again) once the newest snapshot is older than 30 minutes
+(`STALE_BANNER_AFTER` in `app/src/time.ts`), not at or before it, including on an open page as time
+passes, and from the Worker's header when the snapshot can't be shown.
+
 **Default deny and Access in the Worker** (round 1 of pull request 109, items 1 and 2): every method on
 an unknown host, `workers.dev` hosts and `pages.dev` preview or alias hosts is a plain 404; each method
 on each configured hostname gets its own answer; and on each hostname a valid assertion for that
@@ -602,7 +617,7 @@ request 109, item 2), the routes in `wrangler.toml` and the deploy file, the dig
 exporter only on the ingest hostname, any other hostname a plain 404, and a blank `APP_ORIGIN` or
 `INGEST_HOSTNAME` leaves its own hostname unserved (404, with a loud `SURFACE ALARM` line in the Worker's
 logs) and the other 503; a previous exporter secret refused when its recorded end is more than 31 days
-ahead.
+after the record's write time.
 
 **The live check's decisions** (`check-live.test.ts`), against a made-up Cloudflare: each check passing,
 and each failing by name (another build id, a route served without Access or without `no-store`,
@@ -1016,15 +1031,22 @@ repository or GitHub.
   exporter's `SURFACE_PUBLISHER_TOKEN`). Always accepted.
 - `PUBLISHER_TOKEN_PREVIOUS` (optional) and `EXPORTER_ROTATION`: rotation without an outage (round 1 of
   pull request 109, item 4). `EXPORTER_ROTATION` is the record of when the previous exporter secret stops
-  being accepted: an ISO time in UTC (`2026-12-08T12:00:00Z`), no more than 31 days ahead, or `none`. The
-  Worker always accepts the current secret, and the previous one only while that recorded end time is in
-  the future and no more than 31 days ahead (round 2 of pull request 109, item 5). A record further ahead
-  (a mistyped year, say), missing, `none` or unreadable means there is no previous secret: the previous one is refused and the current one
+  being accepted, or `none`. Its end time is set once (pull request 109's follow-up, item 1): the record
+  is written by `bun surface/worker/rotation.ts <end>`, which refuses an end more than 31 days from that
+  moment (or in the past, or malformed) and prints `<written at>/<end>`, two UTC times
+  (`2026-12-01T12:00:00.000Z/2026-12-08T12:00:00.000Z`), to pipe straight into `wrangler secret put
+  EXPORTER_ROTATION`. Never type the record by hand. The Worker always accepts the current secret, and
+  the previous one only until the record's end; the end is judged against the record's own write time,
+  never against the time of a request, so a record whose end was ever more than 31 days after its write
+  is refused for good and a retired secret can't come back as the clock moves on. A record that is
+  missing, `none`, unreadable, dated more than 5 minutes ahead of the Worker's clock, or a bare end time
+  (the earlier form) means there is no previous secret: the previous one is refused and the current one
   still publishes; nothing ever refuses the current secret. (The Access service token's own client secret
   rotates in Cloudflare, which keeps the previous client secret working until the end it was given; the
   Worker doesn't see which one was used.) Rotation, step by step: put the new value as
-  `PUBLISHER_TOKEN`, the old one as `PUBLISHER_TOKEN_PREVIOUS` and the end time as `EXPORTER_ROTATION`
-  (all with `wrangler secret put`); switch the Pi's `SURFACE_PUBLISHER_TOKEN` to the new value; after
+  `PUBLISHER_TOKEN`, the old one as `PUBLISHER_TOKEN_PREVIOUS` and the record as `EXPORTER_ROTATION`
+  (`bun surface/worker/rotation.ts 2026-12-08T12:00:00Z | wrangler secret put EXPORTER_ROTATION`; all
+  with `wrangler secret put`); switch the Pi's `SURFACE_PUBLISHER_TOKEN` to the new value; after
   the end time, `wrangler secret delete PUBLISHER_TOKEN_PREVIOUS` and put `none`.
 - `APP_ORIGIN` (variable, in the deploy file): `https://<app hostname>`: the hostname the owner's routes
   are taken on, and the one Origin the owner's reset is taken from.

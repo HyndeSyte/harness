@@ -56,8 +56,8 @@ INGEST_HOSTNAME = "ingest-hostname.invalid"
 #   PUBLISHER_CLIENT_ID   the exporter's service token Client ID
 #   PUBLISHER_TOKEN       the current exporter secret, sent in X-Surface-Publisher (always accepted)
 #   PUBLISHER_TOKEN_PREVIOUS  optional: the previous exporter secret, accepted until EXPORTER_ROTATION
-#   EXPORTER_ROTATION     when the previous secret stops being accepted, a UTC time no more than 31 days
-#                         ahead, or "none"
+#   EXPORTER_ROTATION     when the previous secret stops being accepted: "<written at>/<end>" as printed by
+#                         surface/worker/rotation.ts (an end at most 31 days after its write), or "none"
 #   ACCESS_TEAM_DOMAIN    https://<team>.cloudflareaccess.com
 #   APP_ACCESS_AUD        the app hostname's Access application audience tag
 #   INGEST_ACCESS_AUD     the ingest hostname's Access application audience tag
