@@ -4,6 +4,14 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 export const STALE_AFTER = 6 * HOUR;
 export const OLD_AFTER = 14 * DAY;
+// The stale banner (pull request 109's follow-up, item 2): once the newest snapshot is older than this,
+// the app says so in a banner above everything. Ingest can stop without anyone seeing it (an unreadable
+// rotation record, a hostname mismatch, the exporter down), and the Worker keeps serving the last
+// snapshot; the only signals otherwise are Worker logs and the exporter's own log. 30 minutes is a few
+// export cycles once uploads run after each change: long enough that a slow or retried upload doesn't
+// raise it, short enough that a stop shows the same morning, well inside the 6-hour line in the state
+// line and the Worker's 24-hour limit on a PUT's made_at.
+export const STALE_BANNER_AFTER = 30 * MINUTE;
 
 const WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
 const word = (n: number) => WORDS[n] ?? String(n);
@@ -50,4 +58,21 @@ export function stateLine(madeAt: string, now: Date): string {
   if (age < -MINUTE) return `As of ${clock(made, now)}, dated ahead of this device's clock`;
   if (age > STALE_AFTER) return `as of ${clock(made, now)}, ${plural(Math.floor(age / HOUR), "hour")} old`;
   return `As of ${clock(made, now)}`;
+}
+
+// Whether a snapshot made at madeAt is stale at now: older than STALE_BANNER_AFTER. Exactly at the
+// threshold is not yet stale; one dated ahead of this device's clock is not stale.
+export function isStale(madeAt: string, now: Date): boolean {
+  const made = Date.parse(madeAt);
+  return Number.isFinite(made) && now.getTime() - made > STALE_BANNER_AFTER;
+}
+
+// The snapshot's age, always shown under the state line: "Snapshot made 12 minutes ago".
+export function snapshotAge(madeAt: string, now: Date): string {
+  return `Snapshot made ${relative(madeAt, now)}`;
+}
+
+// The stale banner's words.
+export function staleBanner(madeAt: string, now: Date): string {
+  return `Stale: the newest snapshot was made ${relative(madeAt, now)}. Updates may have stopped.`;
 }

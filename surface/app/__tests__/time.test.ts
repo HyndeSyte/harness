@@ -1,4 +1,4 @@
-import { ageInWords, isOld, relative, stateLine } from "../src/time";
+import { ageInWords, isOld, isStale, relative, snapshotAge, STALE_BANNER_AFTER, staleBanner, stateLine } from "../src/time";
 
 const now = new Date("2026-11-18T12:00:00Z");
 const ago = (ms: number) => new Date(now.getTime() - ms).toISOString();
@@ -45,5 +45,22 @@ describe("the state line", () => {
   });
   test("another day names the day", () => {
     expect(stateLine("2026-11-17T23:00:00Z", now)).toBe("as of Tue, Nov 17, 11:00 PM, 13 hours old");
+  });
+});
+
+describe("the stale threshold (pull request 109's follow-up, item 2)", () => {
+  test("is 30 minutes", () => expect(STALE_BANNER_AFTER).toBe(30 * M));
+  test("stale only once older than the threshold", () => {
+    expect(isStale(ago(0), now)).toBe(false);
+    expect(isStale(ago(29 * M), now)).toBe(false);
+    expect(isStale(ago(30 * M), now)).toBe(false);
+    expect(isStale(ago(30 * M + 1), now)).toBe(true);
+    expect(isStale(ago(3 * H), now)).toBe(true);
+    expect(isStale("2026-11-18T13:00:00Z", now)).toBe(false);
+    expect(isStale("not a time", now)).toBe(false);
+  });
+  test("the age and the banner in words", () => {
+    expect(snapshotAge(ago(12 * M), now)).toBe("Snapshot made 12 minutes ago");
+    expect(staleBanner(ago(2 * H), now)).toBe("Stale: the newest snapshot was made 2 hours ago. Updates may have stopped.");
   });
 });
