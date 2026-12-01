@@ -83,7 +83,7 @@ class Param:
             if not isinstance(value, list):
                 raise ParamError(f"{name}: list required")
             if self.maximum is not None and len(value) > self.maximum:
-                raise ChangeRefusal("that's too many changes for one message. Send them in parts")
+                raise ChangeRefusal(too_many_words(len(value), self.maximum))
             return value
         raise ParamError(f"{name}: unknown param kind {self.kind}")
 
@@ -378,11 +378,27 @@ def repair(output) -> dict | None:
     return repair_fields(output)[0]
 
 
+def too_many_words(count: int, most: int = MAX_CHANGES) -> str:
+    """0.24.7, round 1: the limit counts each date, so a set of 13 dates is refused whole, never cut short."""
+    return (f"that's {count} dates in one message, and one message can change at most {most}, each date counted "
+            f"on its own. Two messages will do it: the first {most} dates in one, the rest in the next")
+
+
+def change_dates(c: dict) -> int:
+    """How many dates one change counts for toward MAX_CHANGES: each date of a removal, one for anything else."""
+    if c.get("op") == "remove":
+        return max(1, len([x for x in str(c.get("dates", "")).split(",") if x]))
+    return 1
+
+
 def _changes_shape(p: dict) -> str | None:
     if not p["changes"]:
         raise ChangeRefusal("I couldn't tell what to change")
     for c in p["changes"]:
         _one_change(c)
+    count = sum(change_dates(c) for c in p["changes"])
+    if count > MAX_CHANGES:
+        raise ChangeRefusal(too_many_words(count))
     return None
 
 
