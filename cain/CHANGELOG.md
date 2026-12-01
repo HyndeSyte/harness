@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.20.4
+
+- Record files can grow to 200 KB before the keeper refuses a write (was 60 KB, which forced daily trims by hand).
+
 ## 0.20.3
 
 - Ordinary builds and reviews are no longer limited to 4 a day. A fifth, tenth or fiftieth one in a day now starts whenever the usage guard allows it.
