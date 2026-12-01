@@ -345,6 +345,7 @@ export interface Card {
   lapseTold?: boolean;               // Cain was told it expired before it reached him
   req?: string;                      // the specialist's signed request that made it (C1): one request, one card
   announce?: string;                 // Cain's line about it, kept until it went (C1 re-check F1)
+  after?: number;                    // 0.20.3: the specialist's card it goes under (his words): posted as a reply to it
 }
 // A card's post that began and never heard back: when (at), its buttons then (rows, as a
 // digest), who made it (the link by itself, or Cain's show) and the item it went under.
@@ -1333,7 +1334,7 @@ export class Link {
   }
 
   // -- cards from specialists -------------------------------------------------
-  async addCard(c: { text: string; rows?: any[]; kind?: string; expires?: unknown; req?: string }): Promise<number> {
+  async addCard(c: { text: string; rows?: any[]; kind?: string; expires?: unknown; after?: unknown; req?: string }): Promise<number> {
     // A request already made a card (the link stopped before it could answer, or failed): that
     // card, never a second one. A notice that goes out at once and isn't out yet goes now: its
     // post is once only, by its posting mark and a look in his DM first (C1 re-check R2, R3).
@@ -1347,6 +1348,11 @@ export class Link {
       }
     }
     const kind = String(c.kind ?? "reply");
+    // 0.20.3: a card that goes under another of the specialist's cards (his whole message, posted just above it)
+    // names that card; it is posted as a reply to it, and never before it is out (postSpecialist).
+    const after = c.after === undefined || c.after === null || c.after === "" ? undefined : Number(c.after);
+    if (after !== undefined && (!Number.isInteger(after) || !this.d.load().cards[String(after)]))
+      throw new Refusal("after must be a card of the specialist's the link holds");
     const comps = (c.rows ?? []).filter((r: any) => (r.components ?? []).every((b: any) =>
       String(b.custom_id ?? "").startsWith("k:")));                  // a specialist can't make Cain's buttons
     // The specialist's words: em dashes and "add-on" fixed, and stored that way, so the card
@@ -1390,7 +1396,7 @@ export class Link {
       const flag = flagged ? ` The message gate flags its words: ${flagged}. It goes out as it is; if it matters, set it right in one line of your own after it.` : "";
       announce = `The calendar specialist has a card for Dane (card ${id}): "${excerpt(text, 120)}". ${buttonsLine(labelsOf(comps))}${flag} ${ask} Run /opt/cain/keeper.sh show ${id} --item <its PENDING id, or none> (add --reply-to <his message id> when it answers a message of his). The item is only its label: the card goes out whoever holds the item, open or closed.`;
     }
-    s.cards[String(id)] = { text, rows: comps, kind, created: now, shown: null, expires, due, ...(c.req ? { req: c.req } : {}), ...(announce ? { announce } : {}) };
+    s.cards[String(id)] = { text, rows: comps, kind, created: now, shown: null, expires, due, ...(c.req ? { req: c.req } : {}), ...(announce ? { announce } : {}), ...(after !== undefined ? { after } : {}) };
     for (const [k, v] of Object.entries(s.cards)) if (v.created + REMEMBER_MS <= now) delete s.cards[k];
     this.d.save(s);
     if (DIRECT_KINDS.has(kind)) await this.deliverDirect(id, kind);
@@ -1483,6 +1489,14 @@ export class Link {
     const before = this.d.load().cards[String(id)];
     if (!before) throw new Error(`no card ${id}`);
     if (before.shown) return { message: before.shown, first: false };
+    // 0.20.3: a card that goes under the specialist's card of his words goes only once that one is out, as a reply
+    // to it. One that is gone from the link's memory, or expired, holds it back no longer.
+    let replyTo = meta.replyTo;
+    if (before.after !== undefined) {
+      const lead = this.d.load().cards[String(before.after)];
+      if (lead && !lead.shown && lead.outcome !== "expired") throw new Unsure(`card ${before.after}, which it goes under, isn't out yet`);
+      if (lead?.shown) replyTo = lead.shown;
+    }
     // A post whose answer never came may be on Discord already, from longer ago than
     // Discord's nonce remembers: look in his DM first, expired or not, and post nothing
     // while it can't be read.
@@ -1506,7 +1520,7 @@ export class Link {
         card.posting = { at: this.d.now(), rows: digest("", card.rows), byItself, item: meta.item, question: meta.question };
         this.d.save(s);
       }
-      msg = await this.postCard(card.text, card.rows, { replyTo: meta.replyTo, nonce: stableNonce("card", String(id)) });
+      msg = await this.postCard(card.text, card.rows, { replyTo, nonce: stableNonce("card", String(id)) });
     }
     // The specialist changed its buttons while it was on its way: the message follows.
     const rows = this.d.load().cards[String(id)]?.rows;

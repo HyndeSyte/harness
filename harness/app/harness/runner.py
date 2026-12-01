@@ -742,10 +742,13 @@ class Runner:
                 also = ["replaces the earlier card"] if replaced else []
                 quote = self._his_quote(job)
                 card = render.change_card(summary, notes, also=also, quote=quote)
+                above: list[str] = []
                 if quote and not render.fits_discord(card):
-                    # Review round 1 of #115: his whole words don't fit with every date and change, so the card
-                    # says so in their place; the sets stay grouped and every line of them stays.
-                    card = render.change_card(summary, notes, also=also, too_long=True)
+                    # Review round 2 of #115: never an Approve without his words in view. His whole message goes
+                    # first as its own message (split across messages when it is itself over the limit, never
+                    # cut), and the card, a reply to it, says it is just above; the sets stay grouped.
+                    card = render.change_card(summary, notes, also=also, above=True)
+                    above = render.quote_messages(quote)
                 if not render.fits_discord(card):
                     raise _CardTooLong()             # rolls this back: _offer splits it or refuses it
             else:
@@ -755,10 +758,16 @@ class Runner:
                                             now=self.ledger.now())
             self.ledger.event("proposal", {"job": job["id"], "proposal": pid,
                                            "receipt": receipt}, db=db)
-            self.ledger.enqueue(chat_id=job["chat_id"], kind="card", text=card,
-                                job_id=job["id"], buttons=render.proposal_buttons(
-                                    nonce, **({"approve": "Add anyway", "decline": "Leave it"} if loose else {})),
-                                binds=[{"type": "approval", "nonce": nonce}], db=db)
+            # His words first, in the same transaction as the card: the outbox sends the card only once every one
+            # of them is out, as a reply to the last (Outbox._lead), and never if one of them can't go.
+            lead = [self.ledger.enqueue(chat_id=job["chat_id"], kind="quote", text=t, job_id=job["id"], db=db)
+                    for t in (above if change else [])]
+            oid = self.ledger.enqueue(chat_id=job["chat_id"], kind="card", text=card,
+                                      job_id=job["id"], buttons=render.proposal_buttons(
+                                          nonce, **({"approve": "Add anyway", "decline": "Leave it"} if loose else {})),
+                                      binds=[{"type": "approval", "nonce": nonce}], db=db)
+            if lead:
+                self.ledger.set_meta(f"outbox_after:{oid}", json.dumps(lead), db)
 
     def reoffer(self, kind: str, target: str) -> str:
         """His tap on a card that offers requests again (0.24.0, fourth round): Propose again on the

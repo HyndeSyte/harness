@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.20.3
+
+- A calendar card too long to quote your whole message now comes as a reply to your message, which the calendar specialist posts just above it. The card never goes out before your message is out.
+
 ## 0.20.2
 
 - A Ship card shown again for a change that already landed but never installed no longer says it "can't be read right now" forever. The link now keeps a note of what main was just before each landing, and judges such a change against that note: if it only took in main and its version step, the card stands as before; anything else is refused by name.

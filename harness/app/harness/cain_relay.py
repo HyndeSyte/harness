@@ -120,13 +120,15 @@ class CainLink:
         return data
 
     def card(self, text: str, rows: list, kind: str, *, expires: str | None = None,
-             op: str | None = None) -> int:
+             op: str | None = None, after: int | None = None) -> int:
         """A card for Cain to show. `expires` (ISO time): when its buttons lapse, so the link takes
         them off then instead of leaving dead buttons for days (Cain 0.7.0; older links ignore it).
         `op`: the operation it is (its outbox row), so every retry is the same request to the link."""
         body = {"text": text, "rows": rows, "kind": kind}
         if expires:
             body["expires"] = expires
+        if after is not None:
+            body["after"] = int(after)      # posted as a reply to that card's message (Cain 0.20.3)
         out = self._call("POST", "/card", body, op=op)
         if not isinstance(out.get("id"), int):
             raise LinkError(0, "no card id")

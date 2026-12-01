@@ -338,9 +338,13 @@ straight away when it's clear, with one receipt and an *Undo* button: "Moved PT 
   dates (naming those dates), and at most one more warning line, the most important of those every
   date shares; any others are only counted in a short "also". A card quotes your message whole on a
   line of its own, never shortened, and with any @everyone, @here or mention made inert. How long your
-  message is never changes how its dates are grouped: only when the card can't hold your whole message
-  within Discord's limit for one message (2000 characters) does it say the message is too long to
-  quote whole here, still showing every date and change. A card that's still over the limit and holds
+  message is never changes how its dates are grouped. When the card can't hold your whole message
+  within Discord's limit for one message (2000 characters), your whole message comes first as a
+  message of its own (over several messages, never cut, when it is itself over the limit), and the
+  card with Approve comes as a reply to it, saying your message is just above and still showing every
+  date and change. The card never goes out before your message does, and never without it. A card
+  for several dates is bound to every one of them: if any of them changed on the calendar since the
+  card, Approve writes nothing at all and a fresh card follows. A card that's still over the limit and holds
   several different changes comes as one card per change, a set of dates staying one change on one
   card; a single change still too long is refused in one line. A receipt for what went through is one
   line. The full detail (which events, by id) is still kept and still binds what's written.

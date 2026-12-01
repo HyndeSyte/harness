@@ -64,7 +64,7 @@ def test_a_long_message_still_groups_one_change_on_several_dates_and_is_quoted_w
     assert [m.gmail.events[i]["start"]["dateTime"][11:16] for i in ids] == ["13:15"] * 3
 
 
-def test_a_message_too_long_for_the_card_says_so_and_still_shows_every_date_and_change(m):
+def test_a_message_too_long_for_the_card_is_just_above_it_and_every_date_and_change_is_on_it(m):
     ids = _lab(m, FRIDAYS)
     words = (f"move the lab elective to 1:15 on every friday through january ({BOB}) " * 30).strip()
     assert render.units(words) > render.DISCORD_LIMIT
@@ -73,19 +73,20 @@ def test_a_message_too_long_for_the_card_says_so_and_still_shows_every_date_and_
     assert len(texts) == 1                                    # still grouped: only the quote is affected
     shown = _shown(texts[0])
     assert ALL_FRIDAYS in shown.splitlines()[0] and "1:15 to 3:00" in shown.splitlines()[0]
-    assert render.TOO_LONG_TO_QUOTE in shown.splitlines() and "You said" not in shown
+    # Review round 2 of #115: his whole message is just above, and the card says so (test_cards_round2.py).
+    assert render.QUOTE_ABOVE in shown.splitlines() and "You said" not in shown
     assert _never_cut(texts[0])
     m.tap("Approve")
     assert [m.gmail.events[i]["start"]["dateTime"][11:16] for i in ids] == ["13:15"] * 12
 
 
-def test_the_too_long_line_keeps_every_set_line():
+def test_the_just_above_line_keeps_every_set_line():
     sets = ["Move PT to 1:15, Fri Nov 13, 20", "⚠ Fri Nov 20: the room is booked then."]
-    card = render.plain(render.change_card(sets, ["it's a school day."], too_long=True))
+    card = render.plain(render.change_card(sets, ["it's a school day."], above=True))
     assert card.splitlines() == ["Change your calendar? Move PT to 1:15, Fri Nov 13, 20",
                                  "⚠ Fri Nov 20: the room is booked then.", "⚠ Check: it's a school day.",
-                                 render.TOO_LONG_TO_QUOTE]
-    assert not hasattr(render, "scope_quote")
+                                 render.QUOTE_ABOVE]
+    assert not hasattr(render, "scope_quote") and not hasattr(render, "TOO_LONG_TO_QUOTE")
 
 
 def test_a_newer_notes_quote_on_a_card_is_never_cut():
@@ -112,7 +113,7 @@ def _crowded(m):
     return ids, words
 
 
-def test_a_crowded_twelve_date_card_stays_one_card_and_drops_only_the_quote(m):
+def test_a_crowded_twelve_date_card_stays_one_card_with_his_words_just_above(m):
     # Review round 1 of #115: the same change on twelve dates is one change, never a card per date. With his
     # words it would be over Discord's limit, so it says it can't quote them and keeps every line.
     ids, words = _crowded(m)
@@ -120,7 +121,7 @@ def test_a_crowded_twelve_date_card_stays_one_card_and_drops_only_the_quote(m):
     assert len(texts) == 1
     assert _never_cut(texts[0]), render.units(texts[0])
     shown = _shown(texts[0])
-    assert render.TOO_LONG_TO_QUOTE in shown.splitlines() and "You said" not in shown
+    assert render.QUOTE_ABOVE in shown.splitlines() and "You said" not in shown
     lines = shown.splitlines()
     assert "1:15 to 3:00 Friday" in lines[0]                 # the first Friday is this week's
     for day in FRIDAYS[1:]:                                  # each day edited before still has its line

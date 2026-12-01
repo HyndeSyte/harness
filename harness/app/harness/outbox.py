@@ -275,6 +275,9 @@ class Outbox:
             # He should know this isn't fresh: say when it was written.
             when = written.astimezone(self.tz).strftime("%a %-I:%M %p")
             text = render.fit(f"<i>Delayed: written {when}.</i>\n" + text)
+        lead = self._lead(row)
+        if lead is False:
+            return False
         binds = json.loads(row["binds_json"]) if row["binds_json"] else []
         if binds and self.ledger.fenced:
             # Fifteenth round: no card with buttons goes out while a staged restore fences the records, so no
@@ -285,11 +288,16 @@ class Outbox:
             # One operation, one id at the link across every retry, though the text may gain its
             # "Delayed" line: the row and when it was written (unique even if the database is new).
             mid = self._deliver(row["chat_id"], text, buttons, row["kind"], self._expires(binds),
-                                op=f"outbox-{row['id']}-{row['created_at']}")
+                                op=f"outbox-{row['id']}-{row['created_at']}", after=lead)
         except ChatError as e:
             labels = refused_labels(e)
             if not labels:
                 self._failed(row, e)
+                return False
+            if row["kind"] == "quote":
+                # Review round 2 of #115: his words are never cut, so a quote the link refuses isn't sent shortened;
+                # it is dead, and so is the card waiting on it (_lead): no Approve without his words.
+                self._failed(row, ChatError(400, f"his quote was refused by the link ({', '.join(labels)})"))
                 return False
             # Eighteenth round: the link refused it for naming a button it doesn't carry. Not dead: it goes once
             # more as plain words with those sentences taken out, its own buttons kept, and the refusal is
@@ -308,7 +316,7 @@ class Outbox:
                 self.ledger.event("link_refused_card", {"outbox": row["id"], "labels": labels[:5],
                                                         "said": e.description[:200], "template": bool(templated)})
             try:
-                mid = self._deliver(row["chat_id"], text, buttons, row["kind"], self._expires(binds))
+                mid = self._deliver(row["chat_id"], text, buttons, row["kind"], self._expires(binds), after=lead)
             except ChatError as e2:
                 again = refused_labels(e2)
                 if not again or templated:
@@ -324,7 +332,7 @@ class Outbox:
                                                             "second": True})
                 try:
                     mid = self._deliver(row["chat_id"], render.fit(self._template(row)), buttons, row["kind"],
-                                        self._expires(binds))
+                                        self._expires(binds), after=lead)
                 except ChatError as e3:
                     self._failed(row, e3)
                     return False
@@ -385,11 +393,37 @@ class Outbox:
             ends.append(datetime.fromisoformat(row["expires_at"]))
         return max(ends).isoformat() if ends else None
 
+    def _lead(self, row):
+        """Review round 2 of #115: a card posted under his whole words (runner._offer_card) goes only once every
+        message of them is out, as a reply to the last: that one's card id at the link, or None for a row with no
+        words above it. False while one isn't out yet; and a card whose words can never go is dead, never posted
+        without them."""
+        raw = self.ledger.get_meta(f"outbox_after:{row['id']}")
+        if not raw:
+            return None
+        ids = [int(x) for x in json.loads(raw)]
+        marks = ",".join("?" * len(ids))
+        got = {r["id"]: r for r in self.ledger.db.execute(
+            f"SELECT id, state, message_id FROM outbox WHERE id IN ({marks})", ids)}
+        if any(i not in got or got[i]["state"] == "dead" for i in ids):
+            with self.ledger.outbox_tx() as db:
+                db.execute("UPDATE outbox SET state='dead', last_error=? WHERE id=?",
+                           ("his words above it couldn't be posted, so it isn't either", row["id"]))
+                self.ledger.event("delivery_failed", {"outbox": row["id"], "kind": row["kind"],
+                                                      "error": "quote_not_posted"}, db=db)
+            log.warning("message %s not sent: his words above it couldn't be posted", row["id"])
+            return False
+        if any(got[i]["state"] != "sent" for i in ids):
+            return False                     # waits for his words; the next flush looks again
+        return got[ids[-1]]["message_id"]
+
     def _deliver(self, chat_id: int, text: str, buttons, kind: str | None = None,
-                 expires: str | None = None, op: str | None = None) -> int:
+                 expires: str | None = None, op: str | None = None, after=None) -> int:
         lapse = {"expires": expires} if expires else {}
         if op:
             lapse["op"] = op
+        if after is not None:
+            lapse["after"] = after
         try:
             return self.api.send_message(chat_id, text, buttons, kind=kind, **lapse)
         except ChatError as e:

@@ -1445,9 +1445,22 @@ class CalendarChange:
         already an exception (moved or edited before) or cancelled is a set of its own. A part alone keeps
         its own key, so a single change says what it always said."""
         base = [ask_key(part.change, self.tz) if part.change else ("part", index) for index, part in enumerate(parts)]
+        # Review round 2 of #115: one line only for dates whose events come out alike, not only alike requests: a
+        # date whose event has another title or room, or another length now (so "instead of" would be wrong for
+        # it), is a line of its own on the card. The request alone decides the cards (ask_groups).
         # Round 2: a date refused for its clock (a time that doesn't exist or happens twice) is always its own line.
         return [("exception", index) if part.exception and (base.count(key) > 1 or part.exception == "clock")
-                else key for index, (part, key) in enumerate(zip(parts, base))]
+                else key + (self._resolved(part),) if part.change else key
+                for index, (part, key) in enumerate(zip(parts, base))]
+
+    @staticmethod
+    def _resolved(part: Part) -> tuple:
+        """Review round 2 of #115: what of a date's event its write keeps or shows, beyond the request: its title
+        and room as the card's read found them (the print it is bound to), and its length now when the change
+        changes it. () when nothing was read (an add, a kept-out day)."""
+        shown = next((b.get("print") for b in part.bound if b.get("print")), None) or {}
+        return (exact_title(shown.get("title", "")) if shown else "", shown.get("location", ""),
+                part.length[0] if part.length else None) if shown or part.length else ()
 
     def _summary(self, parts: list[Part], past: bool = False) -> tuple[list[str], list[str]]:
         sets: dict[tuple, list[Part]] = {}
@@ -1881,6 +1894,35 @@ class CalendarChange:
         if kept.get("already", 0) > sum(1 for part in parts if part.already):
             return "what's on the calendar in that slot changed since the card."
         return ""
+
+    def _moved_since_card(self, proposal_id: str, parts: list[Part]) -> list[str]:
+        """Review round 2 of #115: on a card for several dates, each date the run's read finds changed since the
+        card (by _card_etag's own rule: a field the card bound reads otherwise, or a new version, except a day of
+        a series whose bound fields all read the same, which another day's edit moves on), as words ("Fri Nov 20").
+        [] when nothing moved, for a card with one date (its write is checked as it goes, _card_etag), or for a
+        proposal from before."""
+        kept = self.bound_of(proposal_id)
+        if kept is None:
+            return []
+        key = lambda b: (b["calendar"], b["series"], b["instance"], b.get("id"))   # noqa: E731
+        was = {key(b): b for b in kept.get("bound", []) if b.get("etag") or b.get("print")}
+        now = {key(b): b for part in parts for b in part.bound}
+        if len({(k[0], k[2]) for k in now}) < 2:
+            return []
+        out = []
+        for k, b in was.items():
+            n = now.get(k)
+            if n is None:
+                continue                          # not in the run: _drifted's to judge
+            printed = bool(b.get("print")) and bool(n.get("print"))
+            fields_same = printed and _print_same(n.get("print"), b.get("print"))
+            versions_same = not b.get("etag") or not n.get("etag") or _etag_same(b["etag"], n["etag"])
+            if (printed and not fields_same) or (not versions_same and not (b.get("recurrence") and fields_same)):
+                when = _when(b["start"]) if b.get("start") else None
+                if isinstance(when, datetime):
+                    when = when.astimezone(ZoneInfo(self.tz)).date()
+                out.append(f"{when:%a %b} {when.day}" if isinstance(when, date) else f"\u201c{_safe(b['title'])}\u201d")
+        return list(dict.fromkeys(out))
 
     def tap_words(self, proposal_id: str) -> str | None:
         """His Approve tap's reply: what will happen now. The receipt follows once it's done
@@ -4201,6 +4243,23 @@ class CalendarChange:
         if drift:
             self._refused(p, "changed", f"Nothing changed: {drift}")
             return
+        moved = self._moved_since_card(p["id"], parts)
+        if moved:
+            # Review round 2 of #115: a card for several dates binds every one of them. A date edited, cancelled or
+            # changed by anyone since the card stops the whole run before any write, and one fresh card follows,
+            # read anew (at most one per change family, as for a write refused as stale in _finish).
+            self._refused(p, "changed", f"Nothing changed: {_and(moved)} changed on the calendar since your card, "
+                                        "so nothing was written. A fresh card follows with the dates as they are now.")
+            root = self.family_root(p["id"])
+            if self.recard is not None and self.ledger.get_meta(f"calendar_change_recarded:{root}") is None:
+                with self.ledger.tx() as db:
+                    self.ledger.set_meta(f"calendar_change_recarded:{root}", p["id"], db)
+                try:
+                    self.recard(p, list(params["changes"]), "a date changed since your earlier card, so this is a "
+                                                            "fresh card with every date as it is now", False)
+                except (Refuse, ValueError, KeyError, TypeError) as e:
+                    log.warning("the fresh card after a date changed failed: %s", type(e).__name__)
+            return
         # Every write it will make, recorded before the first: a restart from here on is read, step
         # by step, never guessed at and never run twice (_fail_orphans, _settle).
         plan = {"notes": notes, "since": None, "read_at": None, "passes": 0, "told": False,
@@ -6485,18 +6544,23 @@ class CalendarChange:
             will, done = self._remove_words(self._name(asked, f), [f], [f.first], self._where(f, bool(f.copies)))
             targets = frozenset((x.calendar, x.series, x.instance) for x in [f, *f.copies])
             bound = self._bound_of(f)
-            parts.append((f.first, Part(will, done, steps, (targets, ("remove",)), removes=1,
-                                        name=self._name(asked, f), bound=bound,
-                                        expect=[{"kind": "gone", **b} for b in bound], found=f)))
+            part = Part(will, done, steps, (targets, ("remove",)), removes=1, name=self._name(asked, f), bound=bound,
+                        expect=[{"kind": "gone", **b} for b in bound], found=f)
+            # Review round 2 of #115: a day of a series already moved or edited on its own is never folded into a
+            # set of removals either: it is kept out on its own line, as for a move (_plan_all, _keep_out).
+            part.exception = self._exception_of(f)
+            parts.append((f.first, part))
         for group in series.values():
             will, done = self._remove_words(self._name(asked, group[0]), group, [g.first for g in group],
                                             " (Family)")
             targets = frozenset(("family", g.series, g.instance) for g in group)
             bound = [b for g in group for b in self._bound_of(g)]
-            parts.append((min(g.first for g in group),
-                          Part(will, done, [self._family_remove_days(group)], (targets, ("remove",)),
-                               removes=len(group), name=self._name(asked, group[0]), bound=bound,
-                               expect=[{"kind": "gone", **b} for b in bound], found=group[0])))
+            part = Part(will, done, [self._family_remove_days(group)], (targets, ("remove",)),
+                        removes=len(group), name=self._name(asked, group[0]), bound=bound,
+                        expect=[{"kind": "gone", **b} for b in bound], found=group[0])
+            if len(group) == 1:
+                part.exception = self._exception_of(group[0])    # round 2 of #115, as above
+            parts.append((min(g.first for g in group), part))
         return [part for _, part in sorted(parts, key=lambda x: x[0])], notes
 
     def _series_facts(self, calendar: str, f: Found) -> tuple[date, set[int]]:

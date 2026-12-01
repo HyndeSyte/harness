@@ -431,8 +431,11 @@ def clip(text: str, limit: int) -> str:
 # change card quotes it whole whenever the card still fits Discord's limit, and says so plainly when it doesn't.
 # QUOTE_MAX bounds only a newer note's quote (runner._note_reasks).
 DISCORD_LIMIT = 2000       # a Discord message's content (cards go as content, never embeds: Cain's link cuts at 2000)
-TOO_LONG_TO_QUOTE = ("Your message is too long to quote whole here, so it isn't quoted. Every date and change it "
-                     "asks for is on this card.")
+# Review round 2 of #115: never an Approve without his words in view. When the card can't hold his whole message,
+# his message goes first as messages of its own (quote_messages, split across messages when it is itself over the
+# limit, never cut), and the card, a reply to the last of them, says so in this line.
+QUOTE_ABOVE = "Your message is just above, whole. Every date and change it asks for is on this card."
+QUOTE_PART_LIMIT = DISCORD_LIMIT - 100     # room for the outbox's "Delayed: written ..." line
 
 
 def whole_quote(text: str, most: int | None = QUOTE_MAX) -> str:
@@ -455,14 +458,53 @@ def fits_discord(card: str) -> bool:
     return units(to_markdown(card)) <= DISCORD_LIMIT
 
 
+def _discord_units(html_text: str) -> int:
+    from .discord_chat import to_markdown
+    return units(to_markdown(html_text))
+
+
+def quote_messages(quote: str, limit: int | None = None) -> list[str]:
+    """Review round 2 of #115: his whole words (plain) as messages of their own, posted just above a card that can't
+    hold them: one message when it fits, else split across as many as it takes, at spaces where it can, never cut and
+    nothing dropped. Each is HTML-safe, mentions inert, and within `limit` (QUOTE_PART_LIMIT) as Discord gets it."""
+    limit = QUOTE_PART_LIMIT if limit is None else limit
+    words = " ".join(str(quote or "").split())
+    one = f"You said: \u201c{escape(inert(words))}\u201d"
+    if _discord_units(one) <= limit:
+        return [one]
+    room = limit - _discord_units("You said, part 999 of 999: \u201c\u201d")
+    pieces: list[str] = []          # plain text, each within `room` once escaped
+    cur, used = "", 0
+    for word in words.split(" "):
+        cost = _discord_units(escape(inert(word)))
+        if cur and used + 1 + cost > room:
+            pieces.append(cur)
+            cur, used = "", 0
+        if cost <= room:
+            cur, used = (f"{cur} {word}", used + 1 + cost) if cur else (word, cost)
+            continue
+        chunk = ""                    # a word longer than a message: split at a character, nothing dropped
+        for ch in word:
+            if chunk and _discord_units(escape(inert(chunk + ch))) > room:
+                pieces.append(chunk)
+                chunk = ""
+            chunk += ch
+        cur, used = chunk, _discord_units(escape(inert(chunk)))
+    if cur:
+        pieces.append(cur)
+    n = len(pieces)
+    return [f"You said, part {i} of {n}: \u201c{escape(inert(p))}\u201d" for i, p in enumerate(pieces, 1)]
+
+
 def change_card(lines: list[str], notes: list[str] = (), *, also: list[str] = (), quote: str = "",
-                too_long: bool = False) -> str:
+                above: bool = False) -> str:
     """A calendar change card (0.24.7): what it does, one line for each set of changes (HTML-safe, a set's
     line and a line naming dates never cut, and a warning for only some dates of a set on a line of its own
     naming them), the most important of `notes` (HTML-safe: the warnings every date shares) on one warning line
     with one short "also" phrase naming `also` (plain) and counting the other notes, and his words (`quote`,
-    plain, whole, mentions made inert) on a line of their own. `too_long`: his words don't fit on this card
-    whole, so in place of the quote the card says so plainly; every set line stays. A note that quotes words
+    plain, whole, mentions made inert) on a line of their own. `above`: his words don't fit on this card
+    whole, so they are posted just above it (quote_messages) and in place of the quote the card says so; every set
+    line stays. A note that quotes words
     (a newer note's line) is never cut."""
     notes = [x for x in notes if x]
     quoted = bool(notes) and "\u201c" in notes[0]         # a newer note's line quotes the note already
@@ -478,8 +520,8 @@ def change_card(lines: list[str], notes: list[str] = (), *, also: list[str] = ()
                         CARD_WARN_MAX))
     elif extra:
         out.append(clip(f"Also: {'; '.join(escape(x) for x in extra)}.", CARD_WARN_MAX))
-    if notes and not quoted and too_long:
-        out.append(TOO_LONG_TO_QUOTE)
+    if notes and not quoted and above:
+        out.append(QUOTE_ABOVE)
     elif quote and notes and not quoted:
         out.append(f"You said: \u201c{escape(inert(quote))}\u201d")
     return fit("\n".join(out))
