@@ -30,7 +30,7 @@ the oldest first whenever the inbox passes 200 MB.
 Only one place may run the bot at a time. Stop any other session using the same
 token first, or both will answer.
 
-## What Cain keeps, and for how long (since 0.20.4)
+## What Cain keeps, and for how long (since 0.20.5)
 
 The App's log carries ids, kinds, counts and times, never a calendar event's title, a place, a
 person's name or the words of a message. The Discord plugin's own error lines are logged by their
@@ -1085,7 +1085,7 @@ Words about P33 for whoever holds it, oldest first, filed by the record keeper f
 | 2026-11-11T13:20:00.000Z | laptop:9a1b2c3d-0000-4000-8000-000000000002 | Dane, laptop chat 9:12 AM: make the card say P08 Q2 |
 ```
 
-- `When` is the keeper's ISO time. Past 60 KB the oldest notes roll off (git keeps
+- `When` is the keeper's ISO time. Past 200 KB the oldest notes roll off (git keeps
   them); a new note is never refused for size.
 - Cain reads them with `/opt/cain/record.sh notes [<item>|-] [<since>]`: one table row
   per note, oldest first; nothing when there are none.
