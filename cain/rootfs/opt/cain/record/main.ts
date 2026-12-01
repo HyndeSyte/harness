@@ -437,7 +437,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
       return { applied: 0, ok: false };
     }
     try {
-      git(cfg, ["push", "--quiet", "origin", `HEAD:${cfg.branch}`]);
+      git(cfg, ["push", "--quiet", "origin", "HEAD:refs/heads/elsewhere"]);
     } catch (e) {
       // A lost race, or a push GitHub refused. Confirm before deciding.
       try { git(cfg, ["fetch", "--quiet", "origin", cfg.branch]); git(cfg, ["merge-base", "--is-ancestor", "HEAD", `origin/${cfg.branch}`]); }
