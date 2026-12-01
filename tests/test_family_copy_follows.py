@@ -271,9 +271,12 @@ def test_a_question_about_the_copy_with_cains_note_makes_a_card_never_change_it_
     text = m.seen()[-1]
     # Left alone, so a take-back part of its own (round 3 of the second review): it says approving discards it.
     assert ("Take back the Family copy of Coffee with Chris (left alone earlier, though nothing on it changed). "
-            "Approving discards that and writes Harness's copy over it at 2:15 to 3:45 tomorrow, to match your Gmail "
-            "calendar") in text
-    assert "Cain" in text                                                     # marked as from his note
+            "Approving discards that and writes Harness's copy over it at 2:15 to 3:45 tomorrow") in text
+    assert "Check: approving discards what is on the Family copy of Coffee with Chris now" in text
+    # Marked as from his note: since 0.24.7's short cards that mark is one of the counted notes, after the
+    # take-back's own warning, which is what makes the card need his tap.
+    job = m.ledger.db.execute("SELECT job_id FROM proposals ORDER BY created_at DESC LIMIT 1").fetchone()[0]
+    assert any("Cain" in w for w in m.c.runner._provenance(m.ledger.job(job))) and "other notes" in text
     assert "Change the event on Gmail" not in " ".join(m.seen())
     m.tap("Approve")
     assert copy_times(m) == (at(14, 15, day=DAY), at(15, 45, day=DAY))

@@ -213,8 +213,7 @@ def test_4_the_purged_copys_card_takes_it_off_only_on_his_tap(m):
     assert m.c._purged_copy_cards() == 1 and m.copier.purged_due() == []
     m.c.tick()                                                         # the card goes out
     card = m.seen()[-1]
-    assert "Google no longer has the Gmail event this copies" in card and copy_path(m) in m.icloud.events
-    assert "is no longer known to Google" in card
+    assert "is no longer known to Google" in card and copy_path(m) in m.icloud.events
     shown = m.icloud.events[copy_path(m)][0]
     m.tap("Approve")
     dels = [x for x in copy_writes(m) if x[0] == "DELETE"]

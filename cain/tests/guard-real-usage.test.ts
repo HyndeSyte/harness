@@ -1,10 +1,10 @@
 // Cain 0.20.0: the usage guard reads the week's real usage, from Claude Code's own figure that Cain's
 // status line keeps (statusline.ts, plan-usage.ts), and the link decides every "other" Build run
 // (guard.ts LINK_DECIDES_BUILDS, hooks/remote-trigger.ts decideWithGuard).
-// Round 1 of its review: the figure is in Cain's own home, so it is advisory. Root's ordinary-work cap
-// (other-cap.ts), kept by the link and the review runner where he can't reach, is the protection: at most
-// 4 "other" starts in 24 hours, Builds and reviews together, whatever the figure says. The tests below
-// forge the figure the ways Cain's own user could.
+// Round 1 of its review: the figure is in Cain's own home, so it is advisory: it can only hold work.
+// Cain 0.20.3: there is no daily count of "other" starts any more (the owner never agreed to one). The
+// link and the review runner record each start (other-cap.ts) for review.sh guard's line; what holds
+// ordinary work is the reserve floor and the seats' monthly caps. Urgent work is never held.
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decide as guardDecide, fetchCounts, guard, guardLines, LINK_DECIDES_BUILDS, postHold, type Verdict } from "../rootfs/opt/cain/guard.ts";
 import { MAX_PLAN_BYTES, planFraction, planRecord, readPlanFile, readPlanUsage } from "../rootfs/opt/cain/plan-usage.ts";
-import { OTHER_PER_DAY, capCounts, capUsed, recordUrgent, takeStart } from "../rootfs/opt/cain/other-cap.ts";
+import { countStarts, recordStart } from "../rootfs/opt/cain/other-cap.ts";
 import { keep } from "../rootfs/opt/cain/statusline.ts";
 import { BUILD, decideWithGuard } from "../rootfs/opt/cain/hooks/remote-trigger.ts";
 import { DEFAULTS, Runner, type RunnerConfig } from "../rootfs/opt/cain/review/runner.ts";
@@ -117,33 +117,35 @@ describe("the reader turns the kept figure into the guard's fraction, and holds 
   });
 });
 
-describe("root's ordinary-work cap", () => {
-  test("4 starts in 24 hours, then refused; a start leaves the window after a day", () => {
+describe("root's start counts: a count, never a cap", () => {
+  test("the 5th, 10th and 50th ordinary start in a day are recorded, never refused; a start leaves the count after a day", () => {
     const file = join(mkdtempSync(join(tmpdir(), "cap-")), "other-starts.json");
     let t = NOW.getTime();
     const now = () => t;
-    for (let i = 1; i <= OTHER_PER_DAY; i++) expect(takeStart(file, "build", `b${i}`, { now })).toEqual({ ok: true, used: i });
-    const no = takeStart(file, "review", "r", { now });
-    expect(no.ok).toBe(false);
-    expect((no as any).why).toContain("4 ordinary runs already started in the last 24 hours");
-    expect(capUsed(file, t)).toBe(4);
+    for (let i = 1; i <= 50; i++) expect(recordStart(file, i % 2 ? "build" : "review", "other", `s${i}`, { now })).toEqual({ ok: true, other: i, urgent: 0 });
+    expect(countStarts(file, t)).toMatchObject({ other: 50 });
     t += 24 * 3_600_000 + 1000;
-    expect(takeStart(file, "build", "next day", { now })).toEqual({ ok: true, used: 1 });
+    expect(recordStart(file, "build", "other", "next day", { now })).toEqual({ ok: true, other: 1, urgent: 0 });
   });
-  test("a file that can't be read or doesn't parse refuses (fails closed), naming it", () => {
+  test("a file that can't be read or doesn't parse records nothing and names itself; the work isn't the counter's to hold", () => {
     const file = join(mkdtempSync(join(tmpdir(), "cap-")), "other-starts.json");
     writeFileSync(file, "{ not json");
-    expect(takeStart(file, "build", "x")).toMatchObject({ ok: false });
-    expect((takeStart(file, "build", "x") as any).why).toContain("doesn't parse");
+    expect((recordStart(file, "build", "other", "x") as any).why).toContain("doesn't parse");
+    expect(countStarts(file) as string).toContain("doesn't parse");
     mkdirSync(join(file + "-dir"));
-    expect(takeStart(join(file + "-dir"), "build", "x").ok).toBe(false);
+    expect(recordStart(join(file + "-dir"), "build", "other", "x").ok).toBe(false);
+  });
+  test("no daily count is left in the code", () => {
+    const src = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/other-cap.ts"), "utf8");
+    expect(src).not.toMatch(/OTHER_PER_DAY|takeStart|already started in the last 24 hours/);
   });
 });
 
-// The whole path, as Cain's own user would try it: the plan file forged, the Build hook asking the link
-// over its port (the link's guard reads the forged file; its cap is in a folder of the test's own), and
-// the review runner taking an "other" review against the same cap.
-describe("a forged figure meets the cap (Builds and reviews together)", () => {
+// The whole path: the plan file written as Cain's status line would, the Build hook asking the link over
+// its port (the link's guard reads that file; its start counts are in a folder of the test's own), and the
+// review runner queueing reviews that are recorded in the same file. Cain 0.20.3: only the floor and the
+// seats' caps hold ordinary work; no daily count does.
+describe("the floor holds ordinary work, no daily count does (Builds and reviews together)", () => {
   function world() {
     const dir = mkdtempSync(join(tmpdir(), "forged-"));
     const home = join(dir, "cain"), linkDir = join(dir, "link");
@@ -159,9 +161,8 @@ describe("a forged figure meets the cap (Builds and reviews together)", () => {
     const r = rig({ holds: keeperHolds({}) });
     Object.assign((r.link as any).d, {
       guardHold: (label: any, what: string) => guard(label, what, { ...o, now: new Date() }),
-      otherStart: (what: string) => takeStart(capFile, "build", what),
-      urgentStart: (label: string, what: string) => recordUrgent(capFile, "build", label, what),
-      startCounts: () => capCounts(capFile),
+      recordStart: (label: string, what: string) => recordStart(capFile, "build", label, what),
+      startCounts: () => countStarts(capFile),
       holdLog: (l: string) => { writeFileSync(log, readFileSync(log, "utf8") + l); },
     });
     const routes = linkRoutes({ link: r.link, toHarness: async () => true });
@@ -176,7 +177,8 @@ describe("a forged figure meets the cap (Builds and reviews together)", () => {
       body: { text: `Branch: claude/x\nLabel: ${label}\nTitle: job ${n}\nDo it.` } } });
     // The hook's own reading (it reads the forged file too, and passes it): never what starts an ordinary run.
     const own = (label: any) => guardDecide(label, { plan: reader(), seats: [], floor: 25 }, new Date());
-    const build = (label: string, n: number) => decideWithGuard(call(label, n), holds, env, own, post);
+    // Each Build a minute after the last on the link's clock, under its hold route's flood bound (HOLDS_PER_MINUTE).
+    const build = (label: string, n: number) => { r.later(61_000); return decideWithGuard(call(label, n), holds, env, own, post); };
     const runner = () => {
       const q = join(dir, "q");
       const cfg: RunnerConfig = { ...DEFAULTS, queueDir: q, spendFile: spend, healthFile: join(dir, "health.json"), termsFile: join(dir, "terms.txt"),
@@ -187,80 +189,95 @@ describe("a forged figure meets the cap (Builds and reviews together)", () => {
     };
     const brief = (id: string, label: Brief["label"], pr: number): Brief => ({ id, topic: "A change", question: "Is this sound?", body: "Keep it small.",
       needs_facts: false, consequential: false, seats: ["gemini"], pr: `https://github.com/HyndeSyte/harness/pull/${pr}`, label });
-    return { dir, home, plan, capFile, log, build, runner, brief, server, reader, url: `http://127.0.0.1:${server.port}` };
+    return { dir, home, plan, capFile, log, spend, build, runner, brief, server, reader, url: `http://127.0.0.1:${server.port}` };
   }
   const forge = (file: string) => {
     const now = new Date();
     writeFileSync(file, JSON.stringify({ used_percentage: 0, resets_at: sec(new Date(now.getTime() + 3 * 86_400_000)), at: now.toISOString() }));
   };
 
-  test("a forged file with 0% and a future reset reads as 0% used, and a fifth ordinary Build in 24 hours is still refused", async () => {
+  const used = (file: string, pct: number) => {
+    const now = new Date();
+    writeFileSync(file, JSON.stringify({ used_percentage: pct, resets_at: sec(new Date(now.getTime() + 3 * 86_400_000)), at: now.toISOString() }));
+  };
+
+  test("with the floor allowing it, the 5th, 10th and 50th ordinary Build in a day all start, and each is counted", async () => {
     const w = world();
     try {
-      forge(w.plan);
-      expect(w.reader().fraction).toBe(0);
-      for (let n = 1; n <= 4; n++) expect(await w.build("other", n)).toBe("");
-      const fifth = await w.build("other", 5);
-      expect(fifth).toContain("Held by the usage guard");
-      expect(fifth).toContain("4 ordinary runs already started in the last 24 hours");
-      expect(capUsed(w.capFile)).toBe(4);
-      expect(readFileSync(w.log, "utf8")).toContain("cap: 4 ordinary runs already started");
+      used(w.plan, 40);
+      for (let n = 1; n <= 50; n++) expect(await w.build("other", n)).toBe("");
+      expect(countStarts(w.capFile)).toMatchObject({ other: 50 });
+      expect(readFileSync(w.log, "utf8")).toBe("");
     } finally { w.server.stop(true); }
-  });
+  }, 30_000);
 
-  test("made-up JSON piped into statusline.ts, as Cain's user could, meets the same cap", async () => {
+  test("made-up JSON piped into statusline.ts reads as that figure; ordinary Builds past 4 still start", async () => {
     const w = world();
     try {
       const forged = JSON.stringify(input(0, sec(new Date(Date.now() + 3 * 86_400_000))));
       const out = spawnSync("bun", [STATUSLINE], { input: forged, env: { ...process.env, CAIN_TEST_MODE: "1", CAIN_HOME: w.home }, encoding: "utf8" });
       expect(out.stdout).toBe("Cain, week 0% used");
       expect(w.reader().fraction).toBe(0);
-      for (let n = 1; n <= 4; n++) expect(await w.build("other", n)).toBe("");
-      expect(await w.build("other", 5)).toContain("4 ordinary runs already started");
+      for (let n = 1; n <= 10; n++) expect(await w.build("other", n)).toBe("");
     } finally { w.server.stop(true); }
   });
 
-  test("an ordinary review counts against the same cap, both ways", async () => {
+  test("ordinary reviews: the 5th, 10th and 50th in a day are queued, beside Builds, and all counted", async () => {
     const w = world();
     try {
       forge(w.plan);
       const r = w.runner();
-      expect(r.admitAndQueue(w.brief("rv-1", "other", 61))).toBeNull();
-      for (let n = 1; n <= 3; n++) expect(await w.build("other", n)).toBe("");
-      expect(capUsed(w.capFile)).toBe(4);
-      expect(await w.build("other", 4)).toContain("4 ordinary runs already started");
-      const held = r.admitAndQueue(w.brief("rv-2", "other", 62))!;
-      expect(held).toContain("held by the usage guard");
-      expect(held).toContain("4 ordinary runs already started");
-      expect(readFileSync(w.log, "utf8")).toContain("review rv-2");
+      for (let n = 1; n <= 4; n++) expect(await w.build("other", n)).toBe("");
+      for (let n = 1; n <= 50; n++) expect(r.admitAndQueue(w.brief(`rv-${n}`, "other", 100 + n))).toBeNull();
       const starts = JSON.parse(readFileSync(w.capFile, "utf8")).starts.map((s: any) => s.by);
-      expect(starts).toEqual(["review", "build", "build", "build"]);
-      // core and necessary-fix reviews still go, and leave the cap as it was.
-      expect(r.admitAndQueue(w.brief("rv-3", "core", 63))).toBeNull();
-      expect(r.admitAndQueue(w.brief("rv-4", "necessary-fix", 64))).toBeNull();
-      expect(capUsed(w.capFile)).toBe(4);
+      expect(starts.filter((b: string) => b === "build").length).toBe(4);
+      expect(starts.filter((b: string) => b === "review").length).toBe(50);
+      expect(countStarts(w.capFile)).toMatchObject({ other: 54, urgent: 0 });
+    } finally { w.server.stop(true); }
+  }, 30_000);
+
+  test("below the floor ordinary Builds and reviews are still held, and nothing is counted for them", async () => {
+    const w = world();
+    try {
+      used(w.plan, 80);
+      const fifth = await w.build("other", 1);
+      expect(fifth).toContain("Held by the usage guard");
+      expect(fifth).toContain("below the 25% reserve floor");
+      const held = w.runner().admitAndQueue(w.brief("rv-1", "other", 61))!;
+      expect(held).toContain("held by the usage guard");
+      expect(readFileSync(w.log, "utf8")).toContain("review rv-1");
+      expect(existsSync(w.capFile)).toBe(false);
+      // A review seat near its monthly cap holds ordinary reviews too, with the plan well above the floor.
+      used(w.plan, 10);
+      const month = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" }).slice(0, 7);
+      writeFileSync(w.spend, JSON.stringify({ [month]: { gemini: { usd: 9.5 } } }));
+      expect(w.runner().admitAndQueue(w.brief("rv-2", "other", 62))!).toContain("Gemini has 5% of its monthly cap left");
+      expect(await w.build("other", 2)).toContain("Held by the usage guard");
     } finally { w.server.stop(true); }
   });
 
-  test("core and necessary-fix Builds never take from the cap, full or empty; round 2: each is recorded beside it", async () => {
+  test("urgent work is never held: below the floor, after 50 ordinary starts, or with a count file that can't be read", async () => {
     const w = world();
     try {
       forge(w.plan);
+      for (let n = 1; n <= 50; n++) expect(await w.build("other", n)).toBe("");
+      used(w.plan, 99);
       for (const label of ["core", "commitment", "necessary-fix"]) expect(await w.build(label, 1)).toBe("");
-      expect(capCounts(w.capFile)).toMatchObject({ other: 0, urgent: 3 });
-      for (let n = 1; n <= 4; n++) expect(await w.build("other", n)).toBe("");
-      for (const label of ["core", "necessary-fix"]) expect(await w.build(label, 9)).toBe("");
-      expect(capCounts(w.capFile)).toMatchObject({ other: 4, urgent: 5 });
-      expect(await w.build("other", 5)).toContain("4 ordinary runs already started");
+      expect(w.runner().admitAndQueue(w.brief("rv-u", "core", 70))).toBeNull();
+      expect(countStarts(w.capFile)).toMatchObject({ other: 50, urgent: 4 });
       const kept = JSON.parse(readFileSync(w.capFile, "utf8"));
-      expect(kept.urgent.map((u: any) => `${u.by} ${u.label}`)).toEqual(["build core", "build commitment", "build necessary-fix", "build core", "build necessary-fix"]);
-      // A cap file that can't be read still lets urgent work start (nothing is recorded, nothing held).
+      expect(kept.urgent.map((u: any) => `${u.by} ${u.label}`)).toEqual(["build core", "build commitment", "build necessary-fix", "review core"]);
+      spawnSync("rm", ["-f", w.plan]);
+      expect(await w.build("necessary-fix", 2)).toBe("");
+      // A count file that can't be read holds nothing, urgent or ordinary.
       writeFileSync(w.capFile, "{ broken");
       expect(await w.build("core", 10)).toBe("");
+      forge(w.plan);
+      expect(await w.build("other", 51)).toBe("");
     } finally { w.server.stop(true); }
-  });
+  }, 30_000);
 
-  test("a stale, symlinked, FIFO or past-reset file holds every ordinary Build, and takes nothing from the cap", async () => {
+  test("a stale, symlinked, FIFO or past-reset file holds every ordinary Build, and counts nothing", async () => {
     const w = world();
     try {
       const now = new Date();
@@ -294,15 +311,16 @@ describe("a forged figure meets the cap (Builds and reviews together)", () => {
       forge(w.plan);
       const r = rig({ holds: keeperHolds({}) });
       let taken = 0;
-      Object.assign((r.link as any).d, { guardHold: () => ({ ok: true }), otherStart: () => { taken++; return { ok: true }; } });
+      Object.assign((r.link as any).d, { guardHold: () => ({ ok: true }), recordStart: () => { taken++; return { ok: true }; } });
       expect((r.link as any).guardHoldFor({ label: "other", what: "review x" })).toEqual({ status: "passes" });
       expect(taken).toBe(0);
       expect((r.link as any).guardHoldFor({ label: "other", what: "Build on claude/x", kind: "build" })).toEqual({ status: "passes" });
       expect(taken).toBe(1);
-      // A link with no cap to count with refuses an ordinary Build (fails closed).
-      delete (r.link as any).d.otherStart;
-      Object.assign((r.link as any).d, { holdLog: () => {} });
-      expect((r.link as any).guardHoldFor({ label: "other", what: "Build on claude/y", kind: "build" })).toMatchObject({ status: "held" });
+      // A start that can't be recorded never holds the Build (0.20.3: the count is for visibility only).
+      Object.assign((r.link as any).d, { recordStart: () => ({ ok: false, why: "the start counts' lock couldn't be taken" }) });
+      expect((r.link as any).guardHoldFor({ label: "other", what: "Build on claude/y", kind: "build" })).toEqual({ status: "passes" });
+      delete (r.link as any).d.recordStart;
+      expect((r.link as any).guardHoldFor({ label: "other", what: "Build on claude/z", kind: "build" })).toEqual({ status: "passes" });
     } finally { w.server.stop(true); }
   });
 });
