@@ -62,8 +62,8 @@ class Occurrence:
     # His own answer to it, upper-cased (ACCEPTED, TENTATIVE, ...), when the calendar names him
     # and he's on its guest list; "" otherwise. A declined one never gets this far.
     partstat: str = ""
-    # Google's Private class (CLASS:PRIVATE or CONFIDENTIAL): a copy of it on Family is only ever fixed
-    # words (family_copy.py).
+    # Any CLASS but PUBLIC (PRIVATE, CONFIDENTIAL or one it doesn't know): a copy of it on Family is only
+    # ever "Name busy" (family_copy.py).
     private: bool = False
 
 
@@ -83,8 +83,9 @@ class Window:
 
 
 def _private(ev) -> bool:
+    """PRIVATE, CONFIDENTIAL, or any CLASS it doesn't know: only PUBLIC, or none, is public."""
     cls = ev.first("CLASS")
-    return bool(cls) and cls.value.strip().upper() in ("PRIVATE", "CONFIDENTIAL")
+    return bool(cls) and cls.value.strip().upper() != "PUBLIC"
 
 
 # -- lines and properties -------------------------------------------------------

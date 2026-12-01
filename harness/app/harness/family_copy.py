@@ -6,20 +6,26 @@ add-on's settings turns this on; adds must also be on, and /stop stops it.
 
 Which events, and what Family gets (0.25.0, the second version of the copy rule):
 
-  * Fixed words, no tap: a timed event he's away or occupied for goes on as
-    "Name - appointment" (a word from the appointment list in its title), "Name away" (its
-    location is a street address that isn't home) or "Name busy" (a word from the busy list).
-    An all-day event goes on as "Name away" only with a word from the all-day list. Only the
-    feed's own signals decide: the title, LOCATION, his PARTSTAT (declined is skipped), CLASS,
-    TRANSP (free is skipped) and the times. The lists are data (copy_words.py).
-  * His real title and place, by his tap: once a fixed-words copy is on Family, he gets one
-    card for that event (one for a whole repeating series) offering to show it as
-    "Name - Title (Place)". Until he taps, and after Keep, the fixed words stay. A Private
-    event (CLASS PRIVATE or CONFIDENTIAL) is only ever fixed words and gets no card.
-  * The first run, and any change to the word lists, posts one card listing what would go on
-    and come off over the next 14 days, and nothing is written until his Go ahead. After that,
-    at most a few writes a read. A copy already on Family keeps its words until its Gmail event
-    next changes, so an update brings no burst of alerts to family phones.
+  * Fixed words, no tap: a timed event he's away or occupied for goes on as "Name away" (its
+    location is a street address that isn't home), "Name - appointment" (a word from the
+    appointment list in its title) or "Name busy" (a word from the busy list), in that order of
+    precedence. An all-day event goes on as "Name away" only with a word from the all-day list,
+    marked free or not. A NEGATIVE word (copy_words.py) keeps any title off. Only the feed's own
+    signals decide: the title, LOCATION, the guest list and his PARTSTAT (only what he made or
+    accepted counts), CLASS, TRANSP (a timed free event is skipped) and the times. Each occurrence
+    of a series is judged on its own, keyed by uid and recurrence id. The lists are data.
+  * Private (any CLASS but PUBLIC): only ever "Name busy", never a card; checked again at his tap
+    and just before each write.
+  * His real title and place, by his tap: once a fixed-words copy is on Family, he gets a card in his
+    private chat showing exactly the text it would write, for that event or a whole series. His
+    answer covers occurrences that show that same text; one whose title or place differs gets its
+    own card. Until he taps, and after Keep, the fixed words stay.
+  * The first run, and any change to the word lists, posts one card listing the new copies over the
+    next 14 days, and no new copy is written until his Go ahead on that very list and those lists.
+    Copies already there are followed meanwhile (moves, retitles after a change, cancellations), and
+    only new copies count toward the per-read and daily limits. A copy keeps its words until its
+    Gmail event changes in title, time, place or class (source_basis), so an update brings no burst
+    of alerts to family phones.
 
 What keeps that safe without a tap:
 
@@ -112,7 +118,7 @@ WAITING = ("Copies from Gmail: waiting for your Go ahead on the card listing wha
            "nothing changed.")
 # meta, per copy: what its Gmail event looked like (title, place, times, class) and which tier it was
 # written in, when it was last written. A copy is retitled only once that changes.
-BASIS = "family_copy_basis:"
+BASIS = "family_copy_src:"       # source_basis (round 1 of review: the source alone, not the tier)
 # meta, per Gmail event or repeating series: his answer on its real-title card.
 REAL = "family_copy_real:"
 ASK_AHEAD = timedelta(days=14)
@@ -164,32 +170,50 @@ def is_gmail(occ: ical.Occurrence) -> bool:
 
 def word_for(occ: ical.Occurrence, words: copy_words.Words | None = None, home: str = "") -> str | None:
     """What kind of copy this is (APPOINTMENT, AWAY, BUSY or TRIP), or None when it isn't one.
-    Only signals the secret iCal feed really carries: the title, LOCATION, his PARTSTAT, CLASS
-    (which decides the tier, not this), TRANSP, the times and whether it's all day. Someone else's
-    invitation he hasn't declined counts: the fixed words carry none of its text."""
+    Only signals the secret iCal feed really carries: the title, LOCATION, his ATTENDEE and
+    ORGANIZER lines, CLASS (which decides the words, not this), TRANSP, the times and whether it's
+    all day. Each occurrence of a repeating event is judged on its own, an exception by its own
+    title and place.
+
+    Round 1 of review: only an event he made or accepted counts (_his); a title with a NEGATIVE
+    word never counts; away (a street address) beats appointment, which beats busy; and an all-day
+    event with an all-day word counts even when it's marked free, since Google marks every all-day
+    event free unless told otherwise. A timed one marked free still doesn't."""
     words = words or _DEFAULT_WORDS
-    if not is_gmail(occ) or occ.transparent or occ.partstat == "DECLINED":
+    if not is_gmail(occ) or not _his(occ):
         return None
     if google_cal.made_here(occ.uid.removesuffix("@google.com"), occ.summary, occ.transparent):
         return None                    # a block Harness wrote there from Family: never copied back
     title = occ.summary
+    if copy_words.NEGATIVES.search(title):
+        return None                    # "PTO planning", "Holiday party", "Trip budget"
     if occ.all_day:
         if _HARD.search(title):
             return None
         if _STAY.match(title) or (words.all_day is not None and words.all_day.search(title)):
             return TRIP
         return None
-    if occ.end - occ.start > timedelta(hours=MAX_HOURS) or _HARD.search(title):
+    if occ.transparent or occ.end - occ.start > timedelta(hours=MAX_HOURS) or _HARD.search(title):
         return None
-    if words.appointment is not None and words.appointment.search(title):
-        return APPOINTMENT
     if away_from_home(occ.location, home):
         return AWAY
+    if words.appointment is not None and words.appointment.search(title):
+        return APPOINTMENT
     if _SOFT.search(title):
         return None
     if "☕" in title or (words.busy is not None and words.busy.search(title)):
         return BUSY
     return None
+
+
+def _his(occ: ical.Occurrence) -> bool:
+    """He made it (no guest list, or he's its organizer) or he accepted it. An invitation he hasn't
+    answered, answered maybe or declined, or one that doesn't name him, never goes on: anyone can
+    put an invitation on his calendar."""
+    me = occ.calendar.casefold()
+    if not occ.attendees or occ.organizer == me:
+        return True
+    return occ.partstat == "ACCEPTED"
 
 
 def away_from_home(location: str, home: str) -> bool:
@@ -200,18 +224,25 @@ def away_from_home(location: str, home: str) -> bool:
     return not (home and drive.same_place(place, home))
 
 
-def fixed_title(word: str, name: str) -> str:
+def fixed_title(word: str, name: str, private: bool = False) -> str:
+    """A private event is only ever "Name busy": "appointment" or "away" would say what kind it is."""
+    if private:
+        return f"{name} busy"
     return {APPOINTMENT: f"{name} - appointment", BUSY: f"{name} busy"}.get(word, f"{name} away")
 
 
 def real_title(occ: ical.Occurrence, name: str) -> str:
-    """His own title, and the place unless it's a link. Only ever written after his tap."""
+    """His own title, and the place unless it's a link. Only ever written after his tap, and exactly
+    as his card showed it: cut here, never later, so what the card says is what Family gets."""
     place = " ".join((occ.location or "").split())
     if "://" in place or place.casefold().startswith("www."):
         place = ""
     if len(place) > MAX_PLACE:
         place = place[:MAX_PLACE - 1].rstrip(" ,") + "…"
-    return f"{name} - {occ.summary}" + (f" ({place})" if place else "")
+    title = f"{name} - {' '.join(occ.summary.split())}" + (f" ({place})" if place else "")
+    if len(title) > ical.MAX_SUMMARY:
+        title = title[:ical.MAX_SUMMARY - 1].rstrip(" ,(") + "…"
+    return title
 
 
 def series_of(occ: ical.Occurrence) -> str:
@@ -219,9 +250,17 @@ def series_of(occ: ical.Occurrence) -> str:
     return hashlib.sha256(f"series|{occ.uid or occ.summary}".encode()).hexdigest()[:24]
 
 
-def _basis(occ: ical.Occurrence, start, end, tier: str) -> str:
-    text = "|".join((occ.summary, " ".join(occ.location.split()), _text(start), _text(end),
-                     "private" if occ.private else "", tier))
+def ask_key(series: str, real: str) -> str:
+    """His answer is for this series showing this exact text. An occurrence whose title or place differs
+    shows other text, so it isn't covered and gets its own card."""
+    return hashlib.sha256(f"ask|{series}|{real}".encode()).hexdigest()[:24]
+
+
+def source_basis(occ: ical.Occurrence) -> str:
+    """The Gmail event as a copy follows it: title, time, place and class. Not its description or
+    Google's own stamps, which don't change what Family shows."""
+    text = "|".join((" ".join(occ.summary.split()), " ".join((occ.location or "").split()), _text(occ.start),
+                     _text(occ.end), "private" if occ.private else ""))
     return hashlib.sha256(text.encode()).hexdigest()[:24]
 
 
@@ -236,9 +275,11 @@ class Want:
     fixed: str = ""            # the fixed words
     real: str = ""             # his own title and place, offered on a card ("" for a Private event)
     series: str = ""           # what his answer on that card covers (series_of)
-    basis: str = ""            # the Gmail event as it is now, and the tier (_basis)
+    basis: str = ""            # the Gmail event as it is now (source_basis)
     source: str = ""           # the Gmail event's title, for his card only
     repeats: bool = False
+    private: bool = False      # CLASS other than PUBLIC: "Name busy" only, never a card
+    ask: str = ""              # ask_key: his answer for this series and this exact text
 
 
 def _key(occ: ical.Occurrence) -> str:
@@ -263,8 +304,8 @@ def _last_day(occ: ical.Occurrence, tz: ZoneInfo) -> date:
 def plan(occurrences: list[ical.Occurrence], name: str, tz: str,
          words: copy_words.Words | None = None, home: str = "",
          real: frozenset = frozenset()) -> dict[str, Want]:
-    """What Family should hold, from Gmail alone. Every title is built here. `real`: the events and
-    series he said Show it for (series_of)."""
+    """What Family should hold, from Gmail alone. Every title is built here. `real`: the ask_keys he
+    said Show it for: a series showing exactly that text."""
     local = ZoneInfo(tz)
     picked = [(o, word_for(o, words, home)) for o in occurrences if is_gmail(o)]
     out: dict[str, Want] = {}
@@ -284,13 +325,13 @@ def plan(occurrences: list[ical.Occurrence], name: str, tz: str,
             start, end = o.start, o.end
             day = _first_day(o.start, local)
             quiet = any(first <= day <= last for first, last in away)   # the trip's block says it
-        fixed = fixed_title(word, name)
+        fixed = fixed_title(word, name, o.private)
         mine = "" if o.private else real_title(o, name)
         series = series_of(o)
-        shown = mine if mine and series in real else fixed
+        ask = ask_key(series, mine) if mine else ""
+        shown = mine if ask and ask in real else fixed
         out[_key(o)] = Want(_key(o), word, shown, start, end, quiet, fixed, mine, series,
-                            _basis(o, start, end, "real" if shown == mine else "fixed"), o.summary,
-                            bool(o.instance))
+                            source_basis(o), o.summary, bool(o.instance), o.private, ask)
     return out
 
 
@@ -352,7 +393,10 @@ class FamilyCopy:
         n = self.ledger.db.execute("SELECT COUNT(*) FROM family_copies WHERE state='live'"
                                    ).fetchone()[0]
         line = f"Copies from Gmail: on, {n} on Family now"
-        if self._plan().get("approved") != copy_words.load(self.ledger).digest:
+        words = copy_words.load(self.ledger)
+        if words is None:
+            return f"Copies from Gmail: no new copies, the stored word lists couldn't be read, {n} on Family now"
+        if self._plan().get("approved") != words.digest:
             line = (f"Copies from Gmail: waiting for your Go ahead on the list card, {n} on Family now"
                     if self._plan().get("said") != "not_now" else
                     f"Copies from Gmail: not started, you said Not now on the list card, {n} on Family now")
@@ -428,17 +472,26 @@ class FamilyCopy:
         self._tell_once(family)
         occ = feed.ahead.occurrences
         words = copy_words.load(self.ledger)
-        planned = plan(occ, name, self.tz, words, self._home(), self._shown_series())
+        if words is None:
+            # Never the defaults in place of his lists: nothing changes until a good set is sent.
+            self._problem(copy_words.NONE_READABLE)
+            return
+        planned = plan(occ, name, self.tz, words, self._home(), self._shown())
         wants = {k: w for k, w in planned.items() if self._ends(w) > now}
         sources = {_key(o): o.summary for o in occ}
+        # Each Gmail event as a copy follows it, so a copy keeps its words until its event changes.
+        self.bases = {_key(o): source_basis(o) for o in occ if is_gmail(o)}
         self.writes = self.read_start = self._writes_today()
-        if not self._approved(words, wants, now):
-            return
+        self._seed_bases()
+        # Round 1 of review: the list card holds back only new copies. Moves, retitles after a change
+        # on Gmail, and cancellations of copies already on Family go on while it waits.
+        go, gate = self._approved(words, wants, now)
         odd = self._thin(len(occ), len(occ) - len(planned)) or not occ
         if not odd and feed.ahead.unreadable == 0:
             self._let_go(planned)
         problems = [self._follow(wants, family, now, feed.ahead.unreadable == 0, until, odd)]
-        problems.append(self._add_new(wants, sources, family.items, name))
+        problems.append(self._add_new(wants, sources, family.items, name) if go else gate)
+        problems.append(words.problem)
         self._ask_real(wants, now)
         self._forget_bases()
         self._problem(next((p for p in problems if p), ""))
@@ -478,11 +531,12 @@ class FamilyCopy:
         local = self.ledger.now().astimezone(ZoneInfo(self.tz))
         midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
         return self.ledger.db.execute(
-            "SELECT COUNT(*) FROM events WHERE kind IN ('family_copy_added','family_copy_moved',"
-            "'family_copy_cancelled') AND at>=?",
+            "SELECT COUNT(*) FROM events WHERE kind='family_copy_added' AND at>=?",
             (iso(midnight.astimezone(timezone.utc)),)).fetchone()[0]
 
     def _room(self) -> bool:
+        """Only new copies count and wait (round 1 of review): a move or a removal of one already on
+        Family always goes through, since a stale copy is a wrong calendar."""
         return self.writes < MAX_WRITES_PER_DAY and self.writes - self.read_start < MAX_WRITES_PER_READ
 
     def _capped(self) -> str:
@@ -500,7 +554,7 @@ class FamilyCopy:
         held = self._holds(now)
         gone, absent = [], []
         problem = ""
-        waiting = tries = 0
+        tries = 0
         for row in self._live():
             start, end = self._when(row["start"]), self._when(row["end"])
             if self._moment(end) <= now:
@@ -524,8 +578,10 @@ class FamilyCopy:
                 # Already as it should be: a write whose answer was lost, or a change he asked for.
                 if not (_same(want.start, start) and _same(want.end, end)):
                     self._moved(row, row["uid"], want)
-                elif row["missing"]:
-                    self._update(row, missing=0)
+                else:
+                    if row["missing"]:
+                        self._update(row, missing=0)
+                    self._set_basis(row["key"], want)
                 if row["key"] in held:
                     self._unhold(row["key"])
                 continue
@@ -534,6 +590,12 @@ class FamilyCopy:
                 continue
             stale_times, stale_gone = held.get(row["key"], ((), False))
             if want is None:
+                if row["key"] in self.bases and not self._changed(row["key"]):
+                    # Its event is still on Gmail, unchanged, and only the words have moved on: it
+                    # keeps the words it has until its event changes.
+                    if row["missing"]:
+                        self._update(row, missing=0)
+                    continue
                 if gmail_clean and not stale_gone:   # gone in a read from before his Undo: not gone
                     gone.append((row, item))
                 continue
@@ -542,16 +604,15 @@ class FamilyCopy:
             if any(_same(want.start, a) and _same(want.end, b) for a, b in stale_times):
                 continue                       # a read from before the change he asked for: the next shows it
             # Once begun, a trip's flights have left the read: that's not a change.
-            # 0.25.0: and only once its Gmail event (or his answer on its card) has changed since it was
-            # written, so new words don't rewrite every copy at once.
+            # 0.25.0: and only once its Gmail event's title, time, place or class has changed since it
+            # was written, or he tapped Show it for exactly this text, so new words don't rewrite every
+            # copy at once.
+            changed = self._changed(row["key"])
             retitled = not row["hand"] and want.title != row["title"] and begins > now \
-                and self._changed(row["key"], want)
+                and (changed or (bool(want.ask) and want.title == want.real))
             # Taken over when Gmail had already moved on: the row can't show that, the event can.
             behind = row["hand"] and _off_time(item, want) and _clearly_same(item, want)
             if retitled or behind or not (_same(want.start, start) and _same(want.end, end)):
-                if not self._room():
-                    waiting += 1
-                    continue
                 failed = self._move(row, item, want)
                 if failed:
                     # One copy's trouble shouldn't hold up the rest, but don't hammer iCloud.
@@ -559,10 +620,12 @@ class FamilyCopy:
                     tries += 1
                     if tries >= MAX_FAILED_WRITES:
                         break
+            elif changed and want.title == row["title"]:
+                self._set_basis(row["key"], want)      # changed in a way Family doesn't show
         if not problem:
             problem = self._absent(absent, family.unreadable == 0)
             problem = self._cancel(gone, wants, odd) or problem
-        return problem or (self._capped() if waiting else "")
+        return problem
 
     def _moment(self, value) -> datetime:
         if isinstance(value, datetime):
@@ -656,16 +719,12 @@ class FamilyCopy:
             if row["hand"] and odd:
                 kept += 1      # his own copy can't be rebuilt from a bad read's mistake
                 continue
-            if not self._room():
-                problem = self._capped()
-                break
             out = (self.client.remove_hand_copy(item.href, item.etag, item.data) if row["hand"]
                    else self.client.undo(row["uid"], item.etag, item.data))
             if out.kind in ("ok", "gone"):
                 self.deleted.add(item.href)
                 self._set(row, "cancelled")
                 self._log("family_copy_cancelled", row["key"])
-                self.writes += 1
             elif out.kind == "changed":
                 self._leave(row, "changed")
             else:
@@ -700,6 +759,7 @@ class FamilyCopy:
         else:
             etag, data = item.etag, item.data
         uid = _uid(row["key"]) if row["hand"] else row["uid"]
+        want = self._checked(row["key"], want)
         out = self.client.put_copy(uid, want.title, want.start, want.end, now, etag=etag, data=data)
         if out.kind == "changed":
             self._leave(row, "changed")
@@ -716,7 +776,6 @@ class FamilyCopy:
                      start=_text(want.start), end=_text(want.end), missing=0)
         self._set_basis(row["key"], want)
         self._log("family_copy_moved", row["key"])
-        self.writes += 1
 
     # -- what's new ----------------------------------------------------------------------
     def _add_new(self, wants: dict, sources: dict, family: list, name: str) -> str:
@@ -726,12 +785,21 @@ class FamilyCopy:
         claimed = {caldav.href_path(r["href"]) for r in live if r["hand"]} | {r["uid"] for r in live}
         free = [i for i in family if caldav.href_path(i.href) not in claimed
                 and i.occ.uid not in claimed and i.href not in self.deleted]
+        ours = {i.occ.uid: i for i in free}
         for key, want in sorted(wants.items(), key=lambda kv: _text(kv[1].start)):
             row = self.ledger.db.execute("SELECT state, start FROM family_copies WHERE key=?",
                                          (key,)).fetchone()
             again = row is not None and row["state"] == "done" and row["start"] != _text(want.start)
             if want.word in stopped or want.quiet or (
                     row is not None and not again and row["state"] not in ("cancelled", "lost")):
+                continue
+            # A finished copy is still on Family, so its event needs a new one.
+            uid = _uid(f"{key}:{_text(want.start)}") if again else _uid(key)
+            if uid in ours:
+                # Written before, and the record of it lost (a crash between the write and the record):
+                # this copy, not a second one.
+                self._adopt(key, want, ours[uid])
+                free = [i for i in free if i.href != ours[uid].href]
                 continue
             match = match_on_family(want, sources.get(key, ""), free, name)
             if match is not None:
@@ -750,8 +818,7 @@ class FamilyCopy:
                 continue
             if not self._room():
                 return self._capped()
-            # A finished copy is still on Family, so its event needs a new one.
-            uid = _uid(f"{key}:{_text(want.start)}") if again else _uid(key)
+            want = self._checked(key, want)
             out = self.client.put_copy(uid, want.title, want.start, want.end, now)
             if out.kind != "ok":
                 return self._write_problem(out)
@@ -760,12 +827,36 @@ class FamilyCopy:
             self.writes += 1
         return ""
 
+    def _adopt(self, key: str, want: Want, item: caldav.Item) -> None:
+        self._insert(key, want, item.occ.uid, "", hand=0)
+        if not self._landed(item.occ, want):
+            # Not as this read wants it: recorded as it is, and its basis unknown, so the next look moves
+            # or retitles it.
+            self._update({"key": key}, title=item.occ.summary, start=_text(item.occ.start),
+                         end=_text(item.occ.end))
+            with self.ledger.tx() as db:
+                self.ledger.set_meta(BASIS + key, "adopted", db)
+        self._log("family_copy_adopted", key)
+
+    def _checked(self, key: str, want: Want) -> Want:
+        """The last look before a write: if its Gmail event is private now, only "Name busy" goes."""
+        if want.private or self._private_now(key):
+            busy = fixed_title(want.word, self.name(), True)
+            return replace(want, title=busy, fixed=busy, real="", ask="", private=True)
+        return want
+
+    def _private_now(self, key: str) -> bool:
+        feeds = self._gmail_feeds()
+        if len(feeds) != 1 or feeds[0].ahead is None:
+            return False                   # nothing newer to go by than the read the want came from
+        return any(o.private for o in feeds[0].ahead.occurrences if _key(o) == key)
+
     def _write_problem(self, out: caldav.Outcome) -> str:
         log.warning("family copy: a write answered %s (%s)", out.kind, out.status)
         return ("Copies from Gmail: the last change to Family didn't go through ("
                 f"{out.kind}). I'll try again at the next read.")
 
-    # -- the list card, before anything is written (0.25.0) ------------------------------------
+    # -- the list card, before any new copy is written (0.25.0) -------------------------------
     def _plan(self) -> dict:
         try:
             d = json.loads(self.ledger.get_meta(PLAN) or "{}")
@@ -780,79 +871,81 @@ class FamilyCopy:
         with self.ledger.tx() as d2:
             self.ledger.set_meta(PLAN, json.dumps(d, sort_keys=True), d2)
 
-    def _approved(self, words: copy_words.Words, wants: dict, now: datetime) -> bool:
-        """His Go ahead for these word lists. The first run, and any change of the lists, gets one
-        card listing what would go on and come off in the next 14 days; nothing is written until he
-        taps Go ahead. Not now waits a week, or for the next change of the lists."""
+    def _approved(self, words: copy_words.Words, wants: dict, now: datetime) -> tuple[bool, str]:
+        """His Go ahead for these word lists, and what to tell while there isn't one. The first run, and
+        any change of the lists, gets one card listing the new copies over the next 14 days; no new copy
+        is written until he taps Go ahead on that very list. Not now waits a week, or for the next change
+        of the lists. Copies already on Family are followed all the while."""
         d = self._plan()
         if d.get("approved") == words.digest:
-            return True
-        asked = d.get("asked") == words.digest
+            return True, ""
+        asked = d.get("asked") == words.digest and not d.get("stale")
         if asked and d.get("said") == "not_now":
             try:
                 again = now - datetime.fromisoformat(d.get("said_at", "")) >= NOT_NOW_FOR
             except (TypeError, ValueError):
                 again = True
             if not again:
-                self._problem("")
-                return False
+                return False, ""
         elif asked:
             try:
                 live = now - datetime.fromisoformat(d.get("asked_at", "")) < timedelta(seconds=MAX_TTL_S)
             except (TypeError, ValueError):
                 live = False
             if live:                       # the card is still there to tap; one past its time is asked again
-                self._problem(WAITING)
-                return False
+                return False, WAITING
         if self.chat_id is None:
-            self._problem(WAITING)
-            return False
+            return False, WAITING
         self._preview(words, wants, now, first=not d.get("approved"))
-        self._problem(WAITING)
-        return False
+        return False, WAITING
 
-    def _preview(self, words: copy_words.Words, wants: dict, now: datetime, *, first: bool) -> None:
+    def _preview_items(self, wants: dict, now: datetime) -> list[tuple]:
+        """The new copies the card lists: (start, when in words, the title that would be written)."""
         local = ZoneInfo(self.tz)
         horizon = now + timedelta(days=PREVIEW_DAYS)
-        rows = {r["key"]: r for r in self.ledger.db.execute("SELECT * FROM family_copies").fetchall()}
+        rows = {r["key"]: r for r in self.ledger.db.execute("SELECT key, state FROM family_copies").fetchall()}
+        stopped = self._stopped_words()
         on = []
         for key, w in wants.items():
             begins = self._moment(w.start)
             row = rows.get(key)
-            if w.quiet or not (now < begins < horizon) or w.word in self._stopped_words():
+            if w.quiet or not (now < begins < horizon) or w.word in stopped:
                 continue
             if row is None or row["state"] in ("cancelled", "lost"):
                 on.append((begins, self._when_words(w.start, local), w.title))
-        off = []
-        for key, row in rows.items():
-            if row["state"] != "live" or row["hand"] or key in wants:
-                continue
-            start = self._when(row["start"])
-            begins = self._moment(start)
-            if now < begins < horizon:
-                off.append((begins, self._when_words(start, local), row["title"]))
+        return sorted(on)
+
+    @staticmethod
+    def _revision(items: list[tuple]) -> str:
+        """The list exactly as the card shows it."""
+        return hashlib.sha256(json.dumps([[when, title] for _, when, title in items]).encode()).hexdigest()[:12]
+
+    def _preview(self, words: copy_words.Words, wants: dict, now: datetime, *, first: bool) -> None:
+        on = self._preview_items(wants, now)
+        rev = self._revision(on)
         head = ("Copies from your Gmail calendar to Family now pick by new rules." if first else
                 "The word lists for copies from your Gmail calendar to Family changed.")
-        parts = [head, f"Over the next {PREVIEW_DAYS} days this would go on Family:"]
+        parts = [head, f"Over the next {PREVIEW_DAYS} days these new copies would go on Family:"]
         parts += _lines(on) or ["(nothing)"]
-        parts.append("And come off:")
-        parts += _lines(off) or ["(nothing)"]
-        parts.append("Copies already there keep their words until their Gmail event changes. Nothing is "
-                     "written until you tap Go ahead, and then a few at a time.")
+        parts.append("Copies already on Family keep their words until their Gmail event changes, and they keep "
+                     "following moves and cancellations while this waits. No new copy is written until you tap "
+                     "Go ahead, and then a few at a time.")
         text = "\n".join(parts)
         stamp = iso(now)
+        target = f"{words.digest}:{rev}"
         with self.ledger.tx() as db:
-            go = choices.mint(self.ledger, kind="family_copy_go", target=words.digest, chat_id=self.chat_id,
+            go = choices.mint(self.ledger, kind="family_copy_go", target=target, chat_id=self.chat_id,
                               ttl_s=MAX_TTL_S, db=db)
-            later = choices.mint(self.ledger, kind="family_copy_not_now", target=words.digest,
+            later = choices.mint(self.ledger, kind="family_copy_not_now", target=target,
                                  chat_id=self.chat_id, ttl_s=MAX_TTL_S, db=db)
             self.ledger.enqueue(chat_id=self.chat_id, kind="reply", text=render.fit(render.escape(text)), db=db,
                                 buttons=[[("Go ahead", choices.callback_data(go)),
                                           ("Not now", choices.callback_data(later))]],
                                 binds=[{"type": "choice", "nonce": go}, {"type": "choice", "nonce": later}])
             d = self._plan()
-            self._set_plan({"approved": d.get("approved", ""), "asked": words.digest, "asked_at": stamp}, db)
-            self.ledger.event("family_copy_plan_asked", {"on": len(on), "off": len(off)}, db=db)
+            self._set_plan({"approved": d.get("approved", ""), "asked": words.digest, "asked_rev": rev,
+                            "asked_at": stamp}, db)
+            self.ledger.event("family_copy_plan_asked", {"on": len(on)}, db=db)
 
     def _when_words(self, value, local: ZoneInfo) -> str:
         if isinstance(value, datetime):
@@ -861,15 +954,32 @@ class FamilyCopy:
             return f"{t:%a %b} {t.day}, {hour}:{t:%M} {'PM' if t.hour >= 12 else 'AM'}"
         return f"{value:%a %b} {value.day}"
 
+    def _wants_now(self, now: datetime) -> dict | None:
+        """What the last read wants, worked out again for a tap; None when it can't be."""
+        feeds = self._gmail_feeds()
+        words = copy_words.load(self.ledger)
+        if len(feeds) != 1 or feeds[0].ahead is None or words is None or not self.name():
+            return None
+        planned = plan(feeds[0].ahead.occurrences, self.name(), self.tz, words, self._home(), self._shown())
+        return {k: w for k, w in planned.items() if self._ends(w) > now}
+
     # -- a copy's words change only with its event ----------------------------------------
-    def _changed(self, key: str, want: Want) -> bool:
-        """Its Gmail event, or the tier he chose, differs from when the copy was last written. A copy
-        from before this was kept has its event as it is now taken as written."""
+    def _changed(self, key: str) -> bool:
+        """Its Gmail event's title, time, place or class differs from when the copy was last written."""
         old = self.ledger.get_meta(BASIS + key)
-        if old is None:
-            self._set_basis(key, want)
-            return False
-        return old != want.basis
+        new = getattr(self, "bases", {}).get(key)
+        return old is not None and new is not None and old != new
+
+    def _seed_bases(self) -> None:
+        """A copy from before bases were kept has its event as it is now taken as written: a basis is
+        recorded, and nothing is written to Family."""
+        have = {r["key"][len(BASIS):] for r in self.ledger.db.execute(
+            "SELECT key FROM meta WHERE substr(key, 1, ?)=?", (len(BASIS), BASIS)).fetchall()}
+        missing = [r["key"] for r in self._live() if r["key"] not in have and r["key"] in self.bases]
+        if missing:
+            with self.ledger.tx() as db:
+                for key in missing:
+                    self.ledger.set_meta(BASIS + key, self.bases[key], db)
 
     def _set_basis(self, key: str, want: Want) -> None:
         if want.basis:
@@ -895,12 +1005,13 @@ class FamilyCopy:
                 out[r["key"][len(REAL):]] = d
         return out
 
-    def _shown_series(self) -> frozenset:
+    def _shown(self) -> frozenset:
+        """The ask_keys he said Show it for."""
         return frozenset(k for k, d in self._answers().items() if d.get("state") == "yes")
 
     def _ask_real(self, wants: dict, now: datetime) -> None:
-        """One card per event or series whose fixed-words copy is on Family: show his own title and
-        place there instead? Private events never get one."""
+        """One card per series and exact text whose fixed-words copy is on Family: show his own title and
+        place there instead? Private events never get one. Only ever to his private chat."""
         if self.chat_id is None:
             return
         answers = self._answers()
@@ -912,11 +1023,11 @@ class FamilyCopy:
             if sent >= MAX_ASKS_PER_READ or open_n >= MAX_OPEN_ASKS:
                 return
             begins = self._moment(w.start)
-            if not w.real or w.title == w.real or key not in live or w.series in answers \
-                    or not (now < begins < now + ASK_AHEAD):
+            if w.private or not w.real or not w.ask or w.title == w.real or key not in live \
+                    or w.ask in answers or not (now < begins < now + ASK_AHEAD):
                 continue
             self._send_ask(w, begins, now)
-            answers[w.series] = {"state": "asked"}
+            answers[w.ask] = {"state": "asked"}
             sent += 1
             open_n += 1
 
@@ -924,19 +1035,21 @@ class FamilyCopy:
         when = self._when_words(w.start, ZoneInfo(self.tz))
         text = (f"Your <b>{render.escape(w.source)}</b> ({when}) is on Family as "
                 f"<b>{render.escape(w.fixed)}</b>. Show it there as <b>{render.escape(w.real)}</b> instead?"
-                + (" Your answer covers every one in the series." if w.repeats else ""))
+                + (" Your answer covers every one in the series with this same title and place."
+                   if w.repeats else ""))
         ttl = int(min(MAX_TTL_S, max(MIN_TTL_S, (begins - now).total_seconds())))
         with self.ledger.tx() as db:
-            show = choices.mint(self.ledger, kind="family_copy_show", target=w.series, chat_id=self.chat_id,
+            show = choices.mint(self.ledger, kind="family_copy_show", target=w.ask, chat_id=self.chat_id,
                                 ttl_s=ttl, db=db)
-            keep = choices.mint(self.ledger, kind="family_copy_keep", target=w.series, chat_id=self.chat_id,
+            keep = choices.mint(self.ledger, kind="family_copy_keep", target=w.ask, chat_id=self.chat_id,
                                 ttl_s=ttl, db=db)
             self.ledger.enqueue(chat_id=self.chat_id, kind="reply", text=render.fit(text), db=db,
                                 buttons=[[("Show it", choices.callback_data(show)),
                                           ("Keep fixed words", choices.callback_data(keep))]],
                                 binds=[{"type": "choice", "nonce": show}, {"type": "choice", "nonce": keep}])
-            self.ledger.set_meta(REAL + w.series, json.dumps(
-                {"state": "asked", "at": iso(now), "starts": iso(begins), "fixed": w.fixed}), db)
+            self.ledger.set_meta(REAL + w.ask, json.dumps(
+                {"state": "asked", "at": iso(now), "starts": iso(begins), "fixed": w.fixed, "series": w.series,
+                 "real": w.real}), db)
             self.ledger.event("family_copy_real_asked", {}, db=db)
 
     def on_choice(self, kind: str, target: str) -> str:
@@ -944,19 +1057,30 @@ class FamilyCopy:
         read, by the same plain code and limits as every copy."""
         now = self.ledger.now()
         if kind in ("family_copy_go", "family_copy_not_now"):
-            current = copy_words.load(self.ledger).digest
+            words = copy_words.load(self.ledger)
             d = self._plan()
-            if target != current:
+            digest, _, rev = (target or "").partition(":")
+            if words is None or digest != words.digest:
                 return "The word lists changed since this card, so nothing changed. A new card comes at the next read."
-            if d.get("approved") == current:
+            if d.get("approved") == words.digest:
                 return "Already going ahead. Nothing changed."
             if kind == "family_copy_go":
-                self._set_plan({"approved": current, "asked": current, "said": "go", "said_at": iso(now)})
+                wants = self._wants_now(now)
+                current = self._revision(self._preview_items(wants, now)) if wants is not None else None
+                if rev != d.get("asked_rev") or rev != current:
+                    # Go ahead is for the very list he read: a list that has changed since is asked anew.
+                    self._set_plan({**d, "stale": True})
+                    self.calendar.read_soon(CONFIRM_AFTER)
+                    return ("What would go on Family changed since this card, so nothing changed. A card with "
+                            "the new list comes at the next read.")
+                self._set_plan({"approved": words.digest, "asked": words.digest, "asked_rev": rev, "said": "go",
+                                "said_at": iso(now)})
                 self.calendar.read_soon(CONFIRM_AFTER)
-                return ("Going ahead. Copies from your Gmail calendar change on Family from the next read, a "
+                return ("Going ahead. New copies from your Gmail calendar go on Family from the next read, a "
                         "few at a time.")
             self._set_plan({**d, "said": "not_now", "said_at": iso(now)})
-            return "Not now. Nothing changes on Family. I'll ask again in a week, or when the word lists change."
+            return ("Not now. No new copies go on Family; ones already there keep following your Gmail "
+                    "calendar. I'll ask again in a week, or when the word lists change.")
         if kind in ("family_copy_show", "family_copy_keep"):
             raw = self.ledger.get_meta(REAL + (target or ""))
             try:
@@ -968,15 +1092,30 @@ class FamilyCopy:
             if d.get("state") != "asked":
                 return "Already settled. Nothing changed."
             yes = kind == "family_copy_show"
+            if yes and self._private_series(d.get("series", ""), now):
+                with self.ledger.tx() as db:
+                    self.ledger.set_meta(REAL + target, json.dumps({**d, "state": "private",
+                                                                    "said_at": iso(now)}), db)
+                    self.ledger.event("family_copy_real_private", {}, db=db)
+                return "It's marked private on Gmail now, so Family keeps only busy. Nothing changed."
             with self.ledger.tx() as db:
                 self.ledger.set_meta(REAL + target, json.dumps({**d, "state": "yes" if yes else "no",
                                                                 "said_at": iso(now)}), db)
                 self.ledger.event("family_copy_real_" + ("shown" if yes else "kept"), {}, db=db)
             if yes:
                 self.calendar.read_soon(CONFIRM_AFTER)
-                return "Got it. Family will show your own title and place from the next read."
+                return (f"Got it. Family will show {render.escape(d.get('real') or 'your own title')} from the "
+                        "next read, where your event still reads exactly that.")
             return f"Kept. Family keeps {render.escape(d.get('fixed') or 'the fixed words')}."
         return "Nothing changed."
+
+    def _private_series(self, series: str, now: datetime) -> bool:
+        """At his tap: is any event of this series private now, or can't that be told?"""
+        wants = self._wants_now(now)
+        if wants is None:
+            return True
+        feeds = self._gmail_feeds()
+        return any(o.private for o in feeds[0].ahead.occurrences if series_of(o) == series)
 
     # -- the record ----------------------------------------------------------------------
     def _insert(self, key: str, want: Want, uid: str, href: str, *, hand: int,

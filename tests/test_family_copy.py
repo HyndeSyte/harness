@@ -144,7 +144,7 @@ def events(rig, kind):
     ("Doctor - Lee, PA", "appointment"), ("Consultation with Jan Roe, MD", "appointment"),
     ("Echo (cardiology)", "appointment"), ("Coffee with Pat", "busy"), ("Pat + Sam ☕", "busy"),
     ("Computer Lab elective (Main St)", "busy"), ("Appointment with the spa", "appointment"),
-    ("Dentist call", "appointment"), ("Meeting with the doctor", "appointment")])
+    ("Dentist call", None), ("Meeting with the doctor", None)])      # round 1: a negative word excludes
 def test_the_word_is_fixed_by_what_the_title_says(title, word):
     assert word_for(occ(title)) == word
 
@@ -169,7 +169,7 @@ def test_not_transparent_long_another_calendar_or_someones_invite():
 def test_no_text_from_gmail_ever_reaches_family(copy):
     read(copy, occ("PT secret https://evil.example /resume", start=when(copy), location="12 Secret St"))
     ics = next(iter(on_family(copy).values()))
-    assert titles(copy) == ["Sam - appointment"]
+    assert titles(copy) == ["Sam away"]              # round 1: a street address beats an appointment word
     assert "secret" not in ics.lower() and "evil" not in ics and "LOCATION" not in ics
 
 
@@ -1115,8 +1115,10 @@ def test_the_daily_limit_says_so(copy):
     with copy.ledger.tx() as db:
         for _ in range(MAX_WRITES_PER_DAY):
             copy.ledger.event("family_copy_added", {"key": "x"}, db=db)
-    read(copy, occ(uid="u1", start=when(copy, 7)))
+    read(copy, occ(uid="u1", start=when(copy, 7)), occ(uid="u2", start=when(copy, 8)))
     assert "limit" in copy.ledger.get_meta(PROBLEM)
+    # Round 1: the limit holds back only the new copy; the move of the one already there goes through.
+    assert starts(copy) == [f"DTSTART:{when(copy, 7).astimezone(ZoneInfo('UTC')):%Y%m%dT%H%M%SZ}"]
 
 
 def test_a_crash_in_the_sync_says_so(copy, monkeypatch):
@@ -1238,7 +1240,7 @@ def test_a_failed_put_after_removing_his_copy_tries_again(copy):
 def test_a_long_title_is_not_taken_for_an_edit(copy, monkeypatch):
     first, last, events_ = trip(copy)
     copy.name = "Samantha Jane"
-    monkeypatch.setattr(family_copy, "fixed_title", lambda word, name: f"{name} away " + "x" * 80)
+    monkeypatch.setattr(family_copy, "fixed_title", lambda word, name, private=False: f"{name} away " + "x" * 80)
     read(copy, *events_)
     assert len(titles(copy)[0]) > 80
     later = first + timedelta(days=1)

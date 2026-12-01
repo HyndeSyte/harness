@@ -23,10 +23,10 @@ OTHER = "200 Oak Ave, Springfield, VA 22150"
 
 
 def occ(summary="Therapy", start=None, hours=1, uid=None, location="", organizer=GMAIL, transparent=False,
-        partstat="", private=False, instance=""):
+        partstat="", private=False, instance="", attendees=()):
     start = start or datetime(2026, 12, 3, 15, tzinfo=NY)
     return ical.Occurrence(start, start + timedelta(hours=hours), False, summary, GMAIL, transparent,
-                           uid or summary, instance, (), location, organizer, partstat, private)
+                           uid or summary, instance, tuple(attendees), location, organizer, partstat, private)
 
 
 @pytest.fixture
@@ -89,14 +89,16 @@ def test_home_a_link_a_room_phone_or_telehealth_is_not_away(location):
     assert word_for(occ("Lunch with Pat", location=location), home=HOME) is None
 
 
-def test_a_private_event_stays_fixed_words_even_with_his_yes():
+def test_a_private_event_is_only_ever_name_busy_even_with_his_yes():
     e = occ("Therapy", location="Telehealth", private=True)
-    (w,) = plan([e], "Sam", TZ, real=frozenset({family_copy.series_of(e)})).values()
-    assert w.title == "Sam - appointment" and w.real == ""
+    yes = family_copy.ask_key(family_copy.series_of(e), "Sam - Therapy (Telehealth)")
+    (w,) = plan([e], "Sam", TZ, real=frozenset({yes})).values()
+    assert w.title == w.fixed == "Sam busy" and w.real == "" and w.ask == ""
 
 
 def test_a_declined_or_free_event_is_skipped():
-    assert word_for(occ("Therapy", partstat="DECLINED")) is None
+    assert word_for(occ("Therapy", partstat="DECLINED", organizer="clinic@example.com",
+                        attendees=(GMAIL, "clinic@example.com"))) is None
     assert word_for(occ("Therapy", transparent=True)) is None
     assert word_for(occ("Lunch", location=OTHER, transparent=True), home=HOME) is None
 
@@ -142,7 +144,7 @@ def test_the_feed_carries_class_partstat_and_transp():
     assert by["a"].private and by["b"].private and not by["e"].private
     assert by["c"].transparent and word_for(by["c"]) is None
     wants = plan(got, "Sam", TZ)
-    assert sorted(w.title for w in wants.values()) == ["Sam - appointment"] * 3
+    assert sorted(w.title for w in wants.values()) == ["Sam - appointment", "Sam busy", "Sam busy"]
     assert {w.real for w in wants.values()} == {"", "Sam - Therapy"}
 
 
@@ -240,10 +242,14 @@ def test_a_list_that_cant_be_read_is_refused_and_the_last_good_one_stays(fresh, 
     assert copy_words.load(fresh.ledger).lists == good
 
 
-def test_a_stored_list_that_cant_be_read_is_the_defaults(fresh):
+def test_a_stored_list_that_cant_be_read_keeps_the_last_good_set_and_says_so(fresh):
+    good, _ = copy_words.validate(dict(copy_words.DEFAULTS, busy=["haircut"]))
+    copy_words.store(fresh.ledger, good)
     with fresh.ledger.tx() as db:
         fresh.ledger.set_meta(copy_words.META, "{not json", db)
-    assert copy_words.load(fresh.ledger).digest == copy_words.compile_words(copy_words.DEFAULTS).digest
+    words = copy_words.load(fresh.ledger)
+    assert words.lists == good and words.digest != copy_words.digest(copy_words.DEFAULTS)
+    assert words.problem == copy_words.UNREADABLE
 
 
 def test_the_same_lists_in_another_order_are_the_same_lists():
@@ -297,7 +303,7 @@ def test_one_answer_covers_a_repeating_series(going):
 def test_a_private_event_gets_no_card(going):
     read(going, occ("Therapy", start=when(going, 2, 15), private=True))
     going.tick()
-    assert titles(going) == ["Sam - appointment"] and not cards(going, "Show it")
+    assert titles(going) == ["Sam busy"] and not cards(going, "Show it")
 
 
 # -- copies already there keep their words until their event changes ---------------------------------------
@@ -307,7 +313,7 @@ def test_copies_from_before_are_not_rewritten_on_install(fresh, monkeypatch):
     # As the first picker left it: "Sam - PT" on Family, followed, with no record of the event as written.
     with fresh.ledger.tx() as db:
         fresh.ledger.set_meta(PLAN, json.dumps({"approved": copy_words.load(fresh.ledger).digest}), db)
-    monkeypatch.setattr(family_copy, "fixed_title", lambda word, name: f"{name} - PT")
+    monkeypatch.setattr(family_copy, "fixed_title", lambda word, name, private=False: f"{name} - PT")
     read(fresh, e)
     assert titles(fresh) == ["Sam - PT"]
     with fresh.ledger.tx() as db:
