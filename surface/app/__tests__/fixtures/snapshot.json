@@ -1,8 +1,8 @@
 {
-  "version": 2,
+  "version": 3,
   "app": "harness-surface",
   "purpose": "in-motion-snapshot",
-  "key_id": "90a02af672d86579",
+  "key_id": "379d6a777fab0941",
   "made_at": "2026-11-18T10:00:00.000Z",
   "revision": null,
   "threads": [
@@ -15,7 +15,8 @@
       "waits_for": null,
       "outcome": "A pull request with CI green.",
       "last_moved": "2026-11-18T09:40:00.000Z",
-      "state": "running"
+      "state": "running",
+      "phase": "in motion"
     },
     {
       "id": "P41",
@@ -26,7 +27,8 @@
       "waits_for": "your pick",
       "outcome": "The reminder fires at the chosen time.",
       "last_moved": "2026-11-17T18:22:00.000Z",
-      "state": "waiting on you"
+      "state": "waiting on you",
+      "phase": "in motion"
     },
     {
       "id": "P42",
@@ -37,7 +39,8 @@
       "waits_for": "CI on the branch",
       "outcome": "Digest reads in one glance.",
       "last_moved": "2026-11-13T09:00:00.000Z",
-      "state": "moving"
+      "state": "moving",
+      "phase": "in motion"
     },
     {
       "id": "P43",
@@ -48,7 +51,8 @@
       "waits_for": null,
       "outcome": "A test page prints.",
       "last_moved": "2026-11-12T20:15:00.000Z",
-      "state": "moving"
+      "state": "moving",
+      "phase": "in motion"
     },
     {
       "id": "P44",
@@ -59,7 +63,8 @@
       "waits_for": null,
       "outcome": "Two copies exist.",
       "last_moved": "2026-11-14T00:00:00.000Z",
-      "state": "at his PC"
+      "state": "at his PC",
+      "phase": "in motion"
     },
     {
       "id": "P45",
@@ -70,7 +75,8 @@
       "waits_for": "your OK on the draft",
       "outcome": "Fence repair is booked.",
       "last_moved": "2026-11-11T10:00:00.000Z",
-      "state": "waiting on you"
+      "state": "waiting on you",
+      "phase": "in motion"
     },
     {
       "id": "P48",
@@ -81,7 +87,8 @@
       "waits_for": null,
       "outcome": "Shelves sorted.",
       "last_moved": "2026-10-20T00:00:00.000Z",
-      "state": "moving"
+      "state": "moving",
+      "phase": "later"
     },
     {
       "id": "P49",
@@ -92,7 +99,8 @@
       "waits_for": "The registrar's notice",
       "outcome": "Domain renewed for a year.",
       "last_moved": "2026-11-01T00:00:00.000Z",
-      "state": "moving"
+      "state": "moving",
+      "phase": "later"
     },
     {
       "id": "P54",
@@ -103,7 +111,8 @@
       "waits_for": "A reply at an address",
       "outcome": "Notes saved at a link for another item.",
       "last_moved": "2026-11-06T00:00:00.000Z",
-      "state": "moving"
+      "state": "moving",
+      "phase": "later"
     },
     {
       "id": "P56",
@@ -114,7 +123,8 @@
       "waits_for": "your pick",
       "outcome": "your form signed and someone told.",
       "last_moved": "2026-11-04T00:00:00.000Z",
-      "state": "waiting on you"
+      "state": "waiting on you",
+      "phase": "in motion"
     },
     {
       "id": "P77",
@@ -125,7 +135,8 @@
       "waits_for": "someone's reply",
       "outcome": "Drill returned to someone.",
       "last_moved": "2026-11-03T00:00:00.000Z",
-      "state": "moving"
+      "state": "moving",
+      "phase": "in motion"
     },
     {
       "id": "P99",
@@ -136,7 +147,8 @@
       "waits_for": null,
       "outcome": "Skip moved.",
       "last_moved": "2026-11-03T00:00:00.000Z",
-      "state": "moving"
+      "state": "moving",
+      "phase": "later"
     },
     {
       "id": "P100",
@@ -147,7 +159,8 @@
       "waits_for": null,
       "outcome": "Ladder returned.",
       "last_moved": "2026-11-03T00:00:00.000Z",
-      "state": "moving"
+      "state": "moving",
+      "phase": "later"
     },
     {
       "id": "P101",
@@ -158,7 +171,8 @@
       "waits_for": "someone to send the draft",
       "outcome": "Draft read.",
       "last_moved": "2026-11-03T00:00:00.000Z",
-      "state": "moving"
+      "state": "moving",
+      "phase": "later"
     },
     {
       "id": "P102",
@@ -169,7 +183,8 @@
       "waits_for": null,
       "outcome": "Gate shut.",
       "last_moved": "2026-11-03T00:00:00.000Z",
-      "state": "moving"
+      "state": "moving",
+      "phase": "later"
     },
     {
       "id": "P103",
@@ -180,7 +195,8 @@
       "waits_for": null,
       "outcome": "someone back.",
       "last_moved": "2026-11-03T00:00:00.000Z",
-      "state": "moving"
+      "state": "moving",
+      "phase": "later"
     },
     {
       "id": "P104",
@@ -191,7 +207,8 @@
       "waits_for": null,
       "outcome": "someone back.",
       "last_moved": "2026-11-03T00:00:00.000Z",
-      "state": "moving"
+      "state": "moving",
+      "phase": "later"
     },
     {
       "id": "P105",
@@ -202,7 +219,8 @@
       "waits_for": null,
       "outcome": "Ladder back.",
       "last_moved": "2026-11-03T00:00:00.000Z",
-      "state": "moving"
+      "state": "moving",
+      "phase": "later"
     },
     {
       "id": "P106",
@@ -213,7 +231,8 @@
       "waits_for": null,
       "outcome": "Ladder back.",
       "last_moved": "2026-11-03T00:00:00.000Z",
-      "state": "moving"
+      "state": "moving",
+      "phase": "later"
     },
     {
       "id": "P107",
@@ -224,7 +243,8 @@
       "waits_for": null,
       "outcome": "Drill here.",
       "last_moved": "2026-11-03T00:00:00.000Z",
-      "state": "moving"
+      "state": "moving",
+      "phase": "later"
     },
     {
       "id": "P108",
@@ -235,7 +255,8 @@
       "waits_for": null,
       "outcome": "Drill lent.",
       "last_moved": "2026-11-03T00:00:00.000Z",
-      "state": "moving"
+      "state": "moving",
+      "phase": "later"
     },
     {
       "id": "P109",
@@ -246,7 +267,8 @@
       "waits_for": null,
       "outcome": "Done.",
       "last_moved": "2026-11-03T00:00:00.000Z",
-      "state": "moving"
+      "state": "moving",
+      "phase": "later"
     },
     {
       "id": "P113",
@@ -257,7 +279,8 @@
       "waits_for": null,
       "outcome": "Done.",
       "last_moved": "2026-11-03T00:00:00.000Z",
-      "state": "moving"
+      "state": "moving",
+      "phase": "later"
     },
     {
       "id": "P114",
@@ -268,7 +291,8 @@
       "waits_for": null,
       "outcome": "Done.",
       "last_moved": "2026-11-03T00:00:00.000Z",
-      "state": "moving"
+      "state": "moving",
+      "phase": "later"
     },
     {
       "id": "P115",
@@ -279,7 +303,8 @@
       "waits_for": null,
       "outcome": "Done.",
       "last_moved": "2026-11-03T00:00:00.000Z",
-      "state": "moving"
+      "state": "moving",
+      "phase": "later"
     },
     {
       "id": "P116",
@@ -290,7 +315,8 @@
       "waits_for": null,
       "outcome": "OK, done.",
       "last_moved": "2026-11-03T00:00:00.000Z",
-      "state": "moving"
+      "state": "moving",
+      "phase": "later"
     },
     {
       "id": "P117",
@@ -301,7 +327,8 @@
       "waits_for": null,
       "outcome": "Done.",
       "last_moved": "2026-11-03T00:00:00.000Z",
-      "state": "moving"
+      "state": "moving",
+      "phase": "later"
     },
     {
       "id": "P118",
@@ -312,7 +339,8 @@
       "waits_for": null,
       "outcome": "Done.",
       "last_moved": "2026-11-03T00:00:00.000Z",
-      "state": "moving"
+      "state": "moving",
+      "phase": "later"
     },
     {
       "id": "P119",
@@ -323,7 +351,8 @@
       "waits_for": null,
       "outcome": "Done.",
       "last_moved": "2026-11-03T00:00:00.000Z",
-      "state": "moving"
+      "state": "moving",
+      "phase": "later"
     },
     {
       "id": "P121",
@@ -334,10 +363,35 @@
       "waits_for": null,
       "outcome": "DONE.",
       "last_moved": "2026-11-03T00:00:00.000Z",
-      "state": "moving"
+      "state": "moving",
+      "phase": "later"
+    },
+    {
+      "id": "P122",
+      "title": "Sort the garage bins for projects/garden.",
+      "area": "garden",
+      "who": "the assistant",
+      "step": "Sort them.",
+      "waits_for": null,
+      "outcome": "Done.",
+      "last_moved": "2026-11-16T00:00:00.000Z",
+      "state": "moving",
+      "phase": "next"
+    },
+    {
+      "id": "P123",
+      "title": "Fix the shed latch.",
+      "area": "other",
+      "who": "the assistant",
+      "step": "Ask for the latch.",
+      "waits_for": "the spare drive",
+      "outcome": "Gate shut.",
+      "last_moved": "2026-11-15T00:00:00.000Z",
+      "state": "moving",
+      "phase": "next"
     }
   ],
   "excluded_rows": 47,
   "skipped_rows": 2,
-  "sig": "02c29c+FDDv+xySye2sElTDdaCiHag3dDFAlmu5huUKNEVIYbCqr3oizfdXhmY0J4v4rjYS8aDiUVTPwDmprAw=="
+  "sig": "1TFqI9QEwMkDRmVZgc6Fmd2/vcbPsEbNsomQeiswwyH3l9EqLOgI882uBE8rUvrEFQ5qpMKClFLCpihwYhO8Cw=="
 }
