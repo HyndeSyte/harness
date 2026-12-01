@@ -1129,7 +1129,9 @@ describe("sixth round: the signed version follows the schema", () => {
   // line added (version 2 was never deployed, so the seventh round settled it in place).
   const KNOWN: Record<number, string> = {
     1: "c21887ca052ccae6", // no app or purpose
-    2: "e63f824979560014", // app and purpose (sixth round), key_id and revision (seventh round)
+    // app and purpose (sixth round), key_id and revision (seventh round), the revision's policy digest
+    // (tenth round, follow-up 6; still never deployed, so settled in place again)
+    2: "cca64b663c8a53f7",
   };
   test("this version's schema is the one pinned for it", async () => {
     const fp = new Uint8Array(
@@ -1265,7 +1267,7 @@ describe("seventh round: the record's revision (eighth round: a stable property 
     const out = join(dir, "o.json");
     expect((await capture(() => main(["--record", rec, "--private-terms", TERMS, "--config", CONFIG, "--out", out, "--key", join(dir, "surface.key")]))).code).toBe(0);
     const s = JSON.parse(readFileSync(out, "utf8"));
-    expect(s.revision).toEqual(recordRevision(rec).revision);
+    expect(s.revision).toEqual(recordRevision(rec, { config: CONFIG, terms: TERMS }).revision);
     const keys = await keyList(readFileSync(join(dir, "surface.pub.entry"), "utf8"));
     expect(await verifySnapshot(s, keys)).toBe(true);
     expect(await verifySnapshot({ ...s, revision: { ...s.revision, seq: s.revision.seq + 1 } }, keys)).toBe(false);
