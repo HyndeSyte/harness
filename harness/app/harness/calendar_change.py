@@ -571,6 +571,111 @@ def _dates(text: str) -> list[date]:
     return sorted({date.fromisoformat(x) for x in text.split(",") if x})
 
 
+# One card per ask (0.24.7). The same change to several dates (a series's days, "every Friday", a list of
+# dates) is one set: one card with one Approve, one receipt with one Undo. Each card and receipt says it
+# in one line of at most SUMMARY_MAX characters he sees, plus at most one warning line.
+SUMMARY_MAX = 200
+NAME_MAX = 60
+
+
+def _clock_of(text: str) -> str:
+    """The wall clock an ISO time says ("13:15" of 2026-12-04T13:15:00-06:00), whatever its offset."""
+    return text.split("T", 1)[1][:5] if "T" in text else ""
+
+
+def ask_key(c: dict) -> tuple:
+    """What makes changes one set: the same op on the same event, on the same calendar, to the same clock
+    times (and the same shift of day, for a move to another day); only the dates differ. A series's end, a
+    new series and a rule are each their own."""
+    op = str(c.get("op", ""))
+    base = (op, c.get("calendar", ""), " ".join(str(c.get("title", "")).casefold().split()), c.get("location", ""))
+    if op == "remove":
+        return base
+    if op in ("move", "add"):
+        start, end = str(c.get("start", "")), str(c.get("end", ""))
+        try:
+            first = date.fromisoformat(start[:10])
+            days = _dates(str(c.get("dates", "")))
+            shift = (first - days[0]).days if days else None
+            span = (date.fromisoformat(end[:10]) - first).days
+        except (ValueError, TypeError):
+            return base + (json.dumps(c, sort_keys=True),)
+        return base + (_clock_of(start), _clock_of(end), "T" in start, shift, span)
+    return base + (json.dumps(c, sort_keys=True),)
+
+
+def ask_groups(changes: list[dict]) -> list[list[int]]:
+    """The changes of one message as sets (ask_key), each a list of indexes, in the order first named."""
+    groups: dict[tuple, list[int]] = {}
+    for index, c in enumerate(changes):
+        groups.setdefault(ask_key(c), []).append(index)
+    return list(groups.values())
+
+
+def dates_words(days, today: date) -> str:
+    """today; on Fri Dec 4; Dec 4, Dec 11 and Dec 18; 12 Fridays Dec 4 to Mar 5; 22 days Dec 1 to Jan 29."""
+    days = sorted(set(days))
+    if not days:
+        return ""
+    if len(days) == 1:
+        return render.day_words(days[0], today)
+    if len(days) <= 3:
+        return ", ".join(_day_words(d) for d in days[:-1]) + " and " + _day_words(days[-1])
+    span = f"{_day_words(days[0])} to {_day_words(days[-1])}"
+    if len({d.weekday() for d in days}) == 1:
+        return f"{len(days)} {days[0]:%A}s {span}"
+    return f"{len(days)} days {span}"
+
+
+def clip(text: str, limit: int = SUMMARY_MAX) -> str:
+    return render.clip(text, limit)
+
+
+def changes_summary(changes: list[dict], tz: str, now: datetime) -> list[str]:
+    """The card's line for each set of changes, from the request alone (when the calendar couldn't be
+    read to say it from what's there): one change as render.change_line says it, a set by its dates."""
+    today = now.astimezone(ZoneInfo(tz)).date()
+    out = []
+    for group in ask_groups(changes):
+        cs = [changes[i] for i in group]
+        c = cs[0]
+        days = [d for x in cs for d in _dates(str(x.get("dates", "")))] or \
+            [date.fromisoformat(str(x["start"])[:10]) for x in cs if x.get("start")]
+        if len(cs) == 1 and len(days) <= 3:
+            out.append(clip(render.change_line(c, tz, now)))
+            continue
+        title = render.family_text(render.no_dashes(str(c.get("title", ""))))
+        where = f", {render.escape(str(c.get('calendar', '')).title())}"
+        out.append(clip(_set_words(str(c.get("op", "")), title, c, dates_words(days, today), where, tz)))
+    return out
+
+
+def _set_words(op: str, name: str, c: dict, when: str, where: str, tz: str, past: bool = False) -> str:
+    """Move Computer Lab elective to 1:15 to 3:00, 12 Fridays Dec 4 to Mar 5, Gmail and Family. A long name is
+    cut, so the times and dates always fit on the line."""
+    name = clip(name, NAME_MAX)
+    at = ""
+    if op in ("move", "add") and c.get("start"):
+        start, end = _when(str(c["start"])), _when(str(c["end"]))
+        if isinstance(start, datetime):
+            zone = ZoneInfo(tz)
+            at = render.span_words(start.astimezone(zone), end.astimezone(zone))
+        else:
+            at = "all day"
+        days = _dates(str(c.get("dates", "")))
+        first = start.astimezone(ZoneInfo(tz)).date() if isinstance(start, datetime) else start
+        shift = (first - days[0]).days if days else 0
+        if shift:
+            at += f", {abs(shift)} day{'s' if abs(shift) != 1 else ''} {'later' if shift > 0 else 'earlier'}"
+    if op == "move":
+        return f"{'Moved' if past else 'Move'} {name} to {at}, {when}{where}"
+    if op == "remove":
+        return f"{'Took' if past else 'Take'} off {name}, {when}{where}"
+    if op == "add":
+        return f"{'Added' if past else 'Add'} {name} at {at}, {when}{where}"
+    return f"{'Changed' if past else 'Change'} {name}, {when}{where}"
+
+
 def _copy_line(c: dict, tz: str) -> str:
     """One requested change as a ready-to-copy line (eleventh round): calendar, what, title, when."""
     name = provider_name(c.get("calendar", ""))
@@ -1049,6 +1154,8 @@ class Preview:
     checks: list[str] = field(default_factory=list)
     bound: list[dict] = field(default_factory=list)      # each removal's events, as found (Part.bound)
     loose: list[str] = field(default_factory=list)       # an event like an add's, already in its slot
+    # 0.24.7: the card's one line for each set of changes (the same change to several dates is one line).
+    summary: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -1205,7 +1312,49 @@ class CalendarChange:
                 lines.append(p.will)
             if p.loose:
                 lines.append(p.loose)
-        return Preview(lines, checks, [b for p in parts for b in p.bound], [p.loose for p in parts if p.loose])
+        return Preview(lines, checks, [b for p in parts for b in p.bound], [p.loose for p in parts if p.loose],
+                       self.summary_of(parts))
+
+    def summary_of(self, parts: list[Part], past: bool = False) -> list[str]:
+        """One line for each set of parts (ask_key of the change each is for): a single part by its own
+        words, a set by its dates, "Move Computer Lab elective to 1:15 to 3:00, 12 Fridays Dec 4 to Mar 5,
+        Gmail and Family". `past`: as a receipt says it."""
+        sets: dict[tuple, list[Part]] = {}
+        for index, part in enumerate(parts):
+            sets.setdefault(ask_key(part.change) if part.change else ("part", index), []).append(part)
+        return [self._set_line(group, past) for group in sets.values()]
+
+    def _part_days(self, part: Part) -> list[date]:
+        c = part.change or {}
+        if c.get("op") == "remove" and part.bound:
+            return sorted({self._day_of(b) for b in part.bound if b.get("start")})
+        days = _dates(str(c.get("dates", "")))
+        if not days and c.get("start"):
+            when = _when(str(c["start"]))
+            days = [when.astimezone(ZoneInfo(self.tz)).date() if isinstance(when, datetime) else when]
+        return days
+
+    def _set_line(self, parts: list[Part], past: bool = False) -> str:
+        first = parts[0]
+        c = first.change or {}
+        days = sorted({d for part in parts for d in self._part_days(part)})
+        if len(parts) == 1 and (len(days) <= 3 or c.get("op") not in ("move", "remove", "add")):
+            return clip(first.already or (first.done if past else first.will))
+        cals: list[str] = []
+        for part in parts:
+            m = re.search(r"\(([^()]*)\)$", part.will)
+            for cal in (m.group(1).split(" and ") if m else []):
+                if cal not in cals:
+                    cals.append(cal)
+        where = f", {' and '.join(cals)}" if cals else ""
+        name = first.name or _safe(str(c.get("title", "")))
+        line = _set_words(str(c.get("op", "")), name, c, dates_words(days, self._today()), where, self.tz, past)
+        already = sum(1 for part in parts if part.already)
+        if already and already < len(parts):
+            line += f" ({already} already so)"
+        elif already:
+            line = "Already so, nothing written: " + line
+        return clip(line)
 
     def _bound_words(self, b: dict) -> str:
         """the Gmail event "Busy (school drop-off)", 8:00 AM Wed Nov 11, id ending 4f2a9c"""
@@ -1424,12 +1573,15 @@ class CalendarChange:
                        f"{'; '.join(render.plain(x) for x in lines)}. Outcome: {state}.{told}")
         return out[-RECENT_MAX:]
 
-    def note_lines(self, proposal_id: str, lines: list[str], db, seen: "Preview | None" = None) -> None:
+    def note_lines(self, proposal_id: str, lines: list[str], db, seen: "Preview | None" = None,
+                   summary: list[str] | None = None) -> None:
         """What a card offered, so the tap's reply says what will happen; and the events a removal
         takes off and the adds already there, as the read for it found them, so the run does
-        exactly that (_drifted)."""
+        exactly that (_drifted). 0.24.7: the card's short line for each set, for the tap's reply."""
         if lines:
             self.ledger.set_meta(f"calendar_change_lines:{proposal_id}", json.dumps(lines), db)
+        if summary:
+            self.ledger.set_meta(f"calendar_change_summary:{proposal_id}", json.dumps(summary), db)
         if seen is not None:
             self.ledger.set_meta(f"calendar_change_bound:{proposal_id}", json.dumps(
                 {"bound": seen.bound, "already": sum(1 for x in seen.lines if x.startswith("Already there")),
@@ -1475,14 +1627,16 @@ class CalendarChange:
     def tap_words(self, proposal_id: str) -> str | None:
         """His Approve tap's reply: what will happen now. The receipt follows once it's done
         and read back."""
-        raw = self.ledger.get_meta(f"calendar_change_lines:{proposal_id}")
+        raw = self.ledger.get_meta(f"calendar_change_summary:{proposal_id}") \
+            or self.ledger.get_meta(f"calendar_change_lines:{proposal_id}")
         if not raw:
             return None
         try:
             lines = [str(x) for x in json.loads(raw)]
         except ValueError:
             return None
-        return "Approved. Doing it now:\n" + "\n".join(lines)
+        # 0.24.7: one short line for the whole card, however many dates it covers.
+        return clip("Approved. Doing it now: " + "; ".join(lines), SUMMARY_MAX + 40)
 
     def warnings(self, job, params: dict, *, pasted_recently: bool) -> list[str]:
         """What gets a tap. Words that may not be his: a change can't start from what a paste
@@ -4796,10 +4950,13 @@ class CalendarChange:
                         else "<b>Not confirmed.</b>" if any(s.kind in ("unconfirmed", "read_back")
                                                             for _, _, s, _ in failed)
                         else "<b>Nothing changed.</b>")
-            lines = [head] + [part.done for part in done]
+            # 0.24.7: one line for what went through, one line a set (the same change to several dates is one).
+            lines = [head + (" " + "; ".join(self.summary_of(done, past=True)) if done else "")]
             retry = restart = False
             weak: list[str] = []                  # ninth round: refused on an unchanged event after an override
+            marks: list[tuple] = []               # 0.24.7: where each failed part's own lines start
             for part, landed, s, at in failed:
+                marks.append((part, s, len(lines), bool(landed)))
                 why = _safe(s.words or WORDS.get(s.kind) or "the calendar refused it")
                 went = " and ".join(dict.fromkeys(x.what for x in landed))
                 # Writes on one calendar (two series of one title, say) are part of it there,
@@ -4879,9 +5036,12 @@ class CalendarChange:
                                  f"because {why}.")
                 else:
                     lines.append(f"Not done: {part.will}, because {why}.")
+            lines = self._fold_failed(lines, marks, [part for part, _, _, _ in results])
             lines += [_safe(x) for x in notes]
             read_as = self._read_as(p)
-            if read_as and done:
+            # 0.24.7: a set's receipt names its dates already, so no line on how one word of his was read.
+            if read_as and done and len({ask_key(part.change) for part, _, _, _ in results if part.change}) \
+                    == sum(1 for part, _, _, _ in results if part.change):
                 lines.append("Read from your words: " + "; ".join(read_as) + ".")
             if newer:
                 root = self.ledger.get_meta(f"job_parent:{p['job_id']}") or p["job_id"]
@@ -4938,6 +5098,39 @@ class CalendarChange:
                                             "with it as it is now", False)
                 except (Refuse, ValueError, KeyError, TypeError) as e:
                     log.warning("the fresh card after a refused write failed: %s", type(e).__name__)
+
+    def _fold_failed(self, lines: list[str], marks: list[tuple], every: list[Part]) -> list[str]:
+        """0.24.7: in a receipt for a set (the same change to several dates), the dates that didn't go are one
+        line naming them, with the first one's reason, instead of a paragraph each. A part that isn't one of a
+        set, or went through in part, keeps its own lines."""
+        if not marks:
+            return lines
+        size: dict[tuple, int] = {}
+        for part in every:
+            if part.change:
+                size[ask_key(part.change)] = size.get(ask_key(part.change), 0) + 1
+        ends = [m[2] for m in marks[1:]] + [len(lines)]
+        out = lines[:marks[0][2]]
+        folded: dict[tuple, list] = {}
+        for (part, s, begin, landed), end in zip(marks, ends):
+            key = ask_key(part.change) if part.change else None
+            # Part of it went through (on Gmail, not on Family, say): that keeps its own words.
+            if key is None or size.get(key, 0) < 2 or landed:
+                out += lines[begin:end]
+                continue
+            if key not in folded:
+                folded[key] = [len(out), [], s]
+                out.append("")
+            folded[key][1].append(part)
+        for at, parts, s in folded.values():
+            days = sorted({d for part in parts for d in self._part_days(part)})
+            label = "Not confirmed" if s.kind in ("read_back", "unconfirmed") else "Not done"
+            why = render.plain(s.words) if s.kind == "read_back" else (s.words or WORDS.get(s.kind)
+                                                                       or "the calendar refused it")
+            when = dates_words(days, self._today())
+            when = when if len(days) == 1 else f"on {when}"      # "on Fri Nov 20", "today", "on Nov 13 and Nov 20"
+            out[at] = clip(f"{label} {when}: {_safe(why)}", SUMMARY_MAX)
+        return out
 
     @staticmethod
     def _step_provider(step) -> str:
@@ -6605,9 +6798,9 @@ class CalendarChange:
         if not got:
             return ""
         names = " and ".join(provider_name(x) for x in got)
-        return (f"<i>Unprotected: {names} is changed without the calendar's version check. It's read and compared "
-                "with this card just before writing, but an edit made at the same time by someone else can be "
-                "overwritten or deleted.</i>")
+        # 0.24.7: short, for the card's one warning line.
+        return (f"Unprotected: {names} has no version check, so an edit made at the same time by someone else can be "
+                "overwritten or deleted.")
 
     def _unprotected(self, provider: str) -> bool:
         """Eleventh round: he opened this calendar without protection (Open without protection)."""

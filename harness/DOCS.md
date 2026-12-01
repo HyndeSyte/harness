@@ -310,9 +310,18 @@ straight away when it's clear, with one receipt and an *Undo* button: "Moved PT 
   you didn't give, three or more events off at once, or ending a series. The card says what will
   happen, in plain words; your tap's reply says it again. Until the smoke test after an install has
   passed and you've tapped *Turn on* on its card (below), every change comes on a card.
-- **One card per change.** When a message with two or more changes needs your tap, each change
-  comes on its own card, so you can take one and not the other, even one that would be clear on
-  its own. Two clear changes in your own fresh message still land together in one receipt.
+- **One card per change, and one card per ask.** When a message with two or more different changes
+  needs your tap, each change comes on its own card, so you can take one and not the other, even one
+  that would be clear on its own. Two clear changes in your own fresh message still land together in
+  one receipt. The same change to several dates (a whole repeating series, "every Friday", a list of
+  dates) is one change: one card listing the dates compactly ("12 Fridays Dec 4 to Mar 5"), where
+  *Approve* does all of them and *Decline* none, one "Approved. Doing it now" reply, and one receipt
+  with one *Undo* for the whole set, plus one line naming any date that didn't go (0.24.7).
+- **Short cards.** Every change card is the change in one line ("Move Computer Lab elective to 1:15
+  to 3:00, 12 Fridays Dec 4 to Mar 5, Gmail") and at most one warning line, the most important one;
+  any others are only counted in a short "also". A card quotes at most 8 words of your message. A
+  receipt for what went through is one line. The full detail (which events, by id) is still kept and
+  still binds what's written.
 - **Done means the calendar says so.** After every change (an add, a move, which is how a time is
   edited, a removal, a series added or ended, and the Undo of each), the days it touched are read
   again, the way you'd see them. It's called done, with its receipt, only when that read shows it

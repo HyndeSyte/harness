@@ -375,11 +375,9 @@ def proposal_card(effect: EffectDef, params: dict, *, tz: str, expires: datetime
         return family_card(params, tz=tz, expires=expires, job_id=job_id, warnings=warnings)
     if effect.name == "calendar_change":
         if lines is None:
-            lines = [change_line(c, tz, now or expires) for c in params["changes"]]
-        return fit("\n".join([
-            "<b>Change your calendar?</b>",
-            *[f"\u26a0 <b>Check before approving:</b> {escape(w)}" for w in warnings],
-            *lines]))
+            from .calendar_change import changes_summary      # one line a set (0.24.7)
+            lines = changes_summary(params["changes"], tz, now or expires)
+        return change_card(lines, [escape(w) for w in warnings])
     if effect.name == "calendar_hold":
         lines = [
             "<b>Hold on your harness calendar</b>",
@@ -393,6 +391,65 @@ def proposal_card(effect: EffectDef, params: dict, *, tz: str, expires: datetime
     lines.append("Reversible." if effect.reversible
                  else "<b>Not reversible.</b>")
     return fit("\n".join(lines))
+
+
+# 0.24.7: a change card is the change in one line plus at most one warning line, each this short at most
+# (characters he sees); other warnings go into one short "also" phrase.
+CARD_LINE_MAX = 240
+CARD_WARN_MAX = 200
+CARD_MAX = CARD_LINE_MAX + 1 + CARD_WARN_MAX
+
+
+def clip(text: str, limit: int) -> str:
+    """At most `limit` characters he sees, with an ellipsis when cut. HTML-safe text in: never cuts inside an
+    entity or a tag, and closes any tag it cut inside."""
+    if len(plain(text)) <= limit:
+        return text
+    out, seen, i = [], 0, 0
+    while i < len(text) and seen < limit - 1:
+        if text[i] == "<":
+            j = text.find(">", i)
+            j = len(text) if j < 0 else j + 1
+            out.append(text[i:j])
+            i = j
+            continue
+        if text[i] == "&" and ";" in text[i:i + 10]:
+            j = text.index(";", i) + 1
+        else:
+            j = i + 1
+        out.append(text[i:j])
+        i = j
+        seen += 1
+    return _close_tags("".join(out).rstrip(" ,;:") + "\u2026")
+
+
+QUOTE_WORDS = 8
+
+
+def few_words(text: str, most: int = QUOTE_WORDS) -> str:
+    """At most `most` words of his, with an ellipsis when there were more (plain text in and out)."""
+    words = text.split()
+    return " ".join(words[:most]) + ("\u2026" if len(words) > most else "")
+
+
+def change_card(lines: list[str], notes: list[str] = (), *, also: list[str] = (), quote: str = "") -> str:
+    """A calendar change card (0.24.7): what it does, one line for each set of changes (HTML-safe), and the
+    most important of `notes` (HTML-safe) on one warning line, with at most 8 words of his message (`quote`,
+    plain) and one short "also" phrase naming `also` (plain) and counting the other notes."""
+    lines = [x for x in lines if x] or ["a calendar change"]
+    out = [clip("<b>Change your calendar?</b> " + lines[0], CARD_LINE_MAX)] + [clip(x, CARD_LINE_MAX) for x in lines[1:]]
+    notes = [x for x in notes if x]
+    more = len(notes) - 1
+    extra = list(also) + ([f"{more} other note{'s' if more != 1 else ''}"] if more > 0 else [])
+    quoted = bool(notes) and "\u201c" in notes[0]         # a newer note's line quotes the note already
+    tail = (f" You said: \u201c{escape(few_words(quote))}\u201d." if quote and notes and not quoted else "") \
+        + (f" (Also: {'; '.join(escape(x) for x in extra)}.)" if extra else "")
+    if notes:
+        out.append(clip(clip("\u26a0 <b>Check:</b> " + notes[0], max(CARD_WARN_MAX - len(plain(tail)), 60)) + tail,
+                        CARD_WARN_MAX))
+    elif extra:
+        out.append(clip(f"Also: {'; '.join(escape(x) for x in extra)}.", CARD_WARN_MAX))
+    return fit("\n".join(out))
 
 
 def proposal_buttons(nonce: str, *, approve: str = "Approve",

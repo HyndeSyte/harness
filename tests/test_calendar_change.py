@@ -1089,7 +1089,8 @@ def test_something_unreadable_is_said_when_ending(r):
     r.icloud.seed(FAMILY_PATH + "odd.ics", SERIES.replace(UID, "ODD").replace("BYDAY=MO,WE", "BYSETPOS=1;BYDAY=TU"))
     r.tell(change(op="end_series", dates="2026-12-01"))
     card = r.with_button("Approve")[1]
-    assert "can't be read, so another series called" in card and "School Day may keep going" in card   # a fact
+    # 0.24.7: one warning line (the series's end); the other fact is counted, and the receipt says it.
+    assert "taking off every day of it from then on" in card and "1 other note" in card
     r.approve()                                # ending a series is tapped
     assert "can't be read" in r.texts()[-1] and "check" not in r.texts()[-1].lower()
 

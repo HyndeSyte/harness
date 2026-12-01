@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.24.7
+
+- **One card per ask.** When one message asks for the same change on several dates (a whole repeating series, "every Friday", a list of dates), you get one card that lists the dates compactly, like "12 Fridays Dec 4 to Mar 5". Approve does all of them; Decline does none.
+- **One reply and one receipt for the set.** One "Approved. Doing it now" line, then one receipt with one Undo for the whole set, plus one line naming any date that didn't go.
+- **Short cards.** Each change card is the change in one line and at most one warning line, the most important; any other warnings are only counted. A card quotes at most 8 words of your message, and a receipt is one line.
+- Different changes in one message still come on their own cards, and which requests need a card is unchanged.
+
 ## 0.24.6
 
 - **No more *Added to your Gmail* cards** for the blocks Harness makes from what your Family events mean: no card, no buttons, and no line about them in the morning digest. Cards that were still waiting to go out are dropped, never sent.
