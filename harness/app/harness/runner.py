@@ -68,6 +68,13 @@ def _change_key(c: dict) -> tuple:
 
 log = logging.getLogger("harness.runner")
 
+
+class _CardTooLong(Exception):
+    """Round 3: a change card's final text is over Discord's limit (Runner._offer)."""
+
+# The lines about the rest of his message a card can carry (0.24.7: shown after its own warnings).
+_HEAD_KINDS = ("Already done: ", "In progress: ", "Still on its own card: ")
+
 PROVIDER_NAME = {"anthropic": "Claude", "openai": "GPT"}
 
 # What a failure reason means, in words he can act on.
@@ -105,7 +112,7 @@ PROVENANCE = {
     "late": "it was handed over a while after you sent it.",
     "repaired": "my first reading of your message needed tidying before it fit.",
     "not_newest": "it acts on an earlier message of yours, not your newest.",
-    "split": "it's one of several changes in one message, so each comes on its own card.",
+    "split": "it's one of several changes in one message, each on its own card.",
     "correction": "you sent it while the change just before it was being made, so it's read as a correction of that change.",
 }
 
@@ -654,24 +661,54 @@ class Runner:
             warnings.append("your tap on the earlier card for this is being carried out; this one is "
                             "checked against what that does.")
         if change and warnings and len(params["changes"]) > 1:
-            self._split(job, d, params, receipt, head, replaced=replaced_keys)
-            return
+            # 0.24.7: one card per ask. The same change to several dates (a series's days, "every Friday",
+            # a list of dates) stays together on one card with one Approve; only different changes split.
+            from .calendar_change import ask_groups
+            # Review round 1 of #115: never by how long his message is; a long one only changes the quote.
+            groups = ask_groups(params["changes"], self.config.timezone)
+            if len(groups) > 1:
+                self._split(job, d, params, receipt, head, replaced=replaced_keys, groups=groups)
+                return
         self._offer(job, d, params, receipt, warnings, lines, seen=seen, head=head,
-                    replaced=bool(replaced_keys) or None if change else None)
+                    replaced=bool(replaced_keys) or None if change else None,
+                    may_split=replaced_keys if change else None)
 
-    def _offer(self, job, d, params, receipt, warnings, lines, *, seen=None, head=(),
-               replaced: bool | None = None, keep_versions: bool = True, new_family: bool = False,
-               keys: list[str] | None = None) -> None:
+    def _offer(self, job, d, params, receipt, warnings, lines, *, may_split: set | None = None, **kw) -> None:
+        """_offer_card, and (round 3) when a change card's final text is over Discord's limit for a message:
+        nothing of it is kept or posted (no cut text above an Approve). A card holding several different changes
+        comes as one card per change instead (`may_split`: the main path, with the keys of the cards it
+        replaces), where the same change to several dates stays one change on one card, never a card per date
+        (review round 1 of #115); anything else is refused with one plain line."""
+        try:
+            self._offer_card(job, d, params, receipt, warnings, lines, **kw)
+            return
+        except _CardTooLong:
+            pass
+        from .calendar_change import ask_groups
+        groups = ask_groups(params["changes"], self.config.timezone) if may_split is not None else []
+        if len(groups) > 1:
+            log.info("job %s: its card is over Discord's limit, so each change comes on its own card", job["id"])
+            self._split(job, d, params, receipt, kw.get("head", ()), replaced=may_split, groups=groups)
+            return
+        log.info("job %s: its card is over Discord's limit, so it's refused", job["id"])
+        self.calendar_change.refuse_in_words(
+            job, receipt, "the card for this is longer than Discord shows in one message, and I never post a cut "
+                          "card with an Approve. Fewer dates or changes in a message will do it")
+
+    def _offer_card(self, job, d, params, receipt, warnings, lines, *, seen=None, head=(),
+                    replaced: bool | None = None, keep_versions: bool = True, new_family: bool = False,
+                    keys: list[str] | None = None) -> None:
         """The proposal, and the card that tells him about it, or its run with no tap. Only his
         own newest message, under 2 minutes old, with nothing of Cain's and not split, runs with
         no tap: anything else carries a flag (_provenance) and comes on a card."""
         family = d.name == effects.FAMILY_ADD
         change = d.name == effects.CALENDAR_CHANGE
-        top: list[str] = []
         if receipt.get("source") == "mail" and not receipt.get("tapped") and not warnings:
             warnings = ["it comes from your mail, and mail never changes a calendar without your tap."]
         if change:
-            top, cains = self._origin(job, params)
+            # 0.24.7: its field-by-field lines no longer go on the card; whether any field is Cain's still
+            # makes it a card.
+            _, cains = self._origin(job, params)
             if cains and not warnings:
                 warnings = ["a detail on this card is from Cain or isn't in your own words."]
         # One transaction: the proposal and the card that tells him about it
@@ -701,9 +738,12 @@ class Runner:
                     # so no card is ever approvable while its write would go to another id.
                     self.ledger.set_meta(f"calendar_change_keys:{pid}", json.dumps([str(k) for k in keys]), db)
             if change:                      # what it says it will do, for his tap and the record
+                from .calendar_change import changes_summary
+                summary = (seen.summary if seen is not None and seen.summary else None) \
+                    or changes_summary(params["changes"], self.config.timezone, self.ledger.now())
                 self.calendar_change.note_lines(
                     pid, lines or [render.change_line(c, self.config.timezone, self.ledger.now())
-                                   for c in params["changes"]], db, seen=seen)
+                                   for c in params["changes"]], db, seen=seen, summary=summary)
                 if keep_versions and olds:
                     # And, for a move or removal, the version its first card was bound to (sixth round),
                     # so the first write landing just before or after this one's can't make two. Not
@@ -729,12 +769,10 @@ class Runner:
                 self.calendar_change.tell_held(held, db)      # tenth round: once per calendar, why and what unblocks
                 from .calendar_change import provider_name
                 names = " and ".join(provider_name(x) for x in held)
-                body = lines or [render.change_line(c, self.config.timezone, self.ledger.now())
-                                 for c in params["changes"]]
-                text = (f"<b>Waiting for the check after installing on {names}.</b> Harness was updated, and "
-                        f"calendar changes on {names} wait until that check has finished there, so this has no "
-                        "Approve yet. Nothing has changed. Once it's done, this comes back on a fresh card, read "
-                        "again then, for your tap.\n" + "\n".join(top + [render.escape(x) for x in head] + body))
+                # 0.24.7: short, like every change card: why it waits, then the change in one line a set.
+                text = (f"<b>Waiting for the check after installing on {names}.</b> No Approve yet and nothing has "
+                        "changed; it comes back on a fresh card once that check is done.\n"
+                        + "\n".join(render.clip(x, render.CARD_LINE_MAX) for x in summary))
                 self.ledger.event("proposal", {"job": job["id"], "proposal": pid, "receipt": receipt,
                                                "held": held}, db=db)
                 self.ledger.enqueue(chat_id=job["chat_id"], kind="card", text=render.fit(text), job_id=job["id"],
@@ -747,24 +785,54 @@ class Runner:
             row = db.execute("SELECT expires_at FROM approvals WHERE nonce=?",
                              (nonce,)).fetchone()
             if change:
-                body = lines or [render.change_line(c, self.config.timezone, self.ledger.now())
-                                 for c in params["changes"]]
-                lines = (["Replaces the earlier card."] if replaced else []) + top \
-                    + [render.escape(x) for x in head] + body
+                # 0.24.7: the change in one line (one line for each set: the same change to several dates is
+                # one), and the most important warning on one more line; the rest are only counted. The full
+                # lines stay in the record (note_lines) for the run and for what he's told later.
                 # Twelfth round: a card for a calendar written without its version check says so before his tap.
                 note = self.calendar_change.unprotected_note(params, seen.bound if seen is not None else None)
-                if note:
-                    lines = lines + [note]
-            card = render.proposal_card(d, params, tz=self.config.timezone,
-                                        expires=datetime.fromisoformat(row["expires_at"]),
-                                        job_id=job["id"], warnings=warnings, lines=lines or None,
-                                        now=self.ledger.now())
+                # First what this card answers (a newer note's line), then the calendar's risk, then why it needs
+                # his tap; what else of the message is done or on other cards last.
+                lead = [render.escape(x) for x in head if not x.startswith(_HEAD_KINDS)]
+                rest = [render.escape(x) for x in head if x.startswith(_HEAD_KINDS)]
+                # Round 1: a warning the set's lines already name by date isn't said again undated.
+                dated = set(seen.dated) if seen is not None else set()
+                notes = lead + ([note] if note else []) + [render.escape(w) for w in warnings if w not in dated] + rest
+                also = ["replaces the earlier card"] if replaced else []
+                # A change resting on Cain's note says so on its face, even when that warning is only counted
+                # (Nov 27: a copy fix from his note is marked as from it).
+                cain_notes = [render.escape(PROVENANCE[k]) for k in CAIN_NOTE]
+                if any(x in cain_notes for x in notes) and notes[0] not in cain_notes:
+                    also.append("from Cain's note")
+                quote = self._his_quote(job)
+                card = render.change_card(summary, notes, also=also, quote=quote)
+                above: list[str] = []
+                if quote and not render.fits_card(card):
+                    # Review round 2 of #115: never an Approve without his words in view. His whole message goes
+                    # first as its own message (split across messages when it is itself over the limit, never
+                    # cut), and the card, a reply to it, says it is just above; the sets stay grouped.
+                    card = render.change_card(summary, notes, also=also, above=True)
+                    above = render.quote_messages(quote)
+                if not render.fits_card(card):
+                    raise _CardTooLong()             # rolls this back: _offer splits it or refuses it
+                # Round 1 of #117's review: both measures keep room for the outbox's Delayed line (fits_card), so a
+                # card that waits out a long restart still says so and never goes over Discord's limit.
+            else:
+                card = render.proposal_card(d, params, tz=self.config.timezone,
+                                            expires=datetime.fromisoformat(row["expires_at"]),
+                                            job_id=job["id"], warnings=warnings, lines=lines or None,
+                                            now=self.ledger.now())
             self.ledger.event("proposal", {"job": job["id"], "proposal": pid,
                                            "receipt": receipt}, db=db)
-            self.ledger.enqueue(chat_id=job["chat_id"], kind="card", text=card,
-                                job_id=job["id"], buttons=render.proposal_buttons(
-                                    nonce, **({"approve": "Add anyway", "decline": "Leave it"} if loose else {})),
-                                binds=[{"type": "approval", "nonce": nonce}], db=db)
+            # His words first, in the same transaction as the card: the outbox sends the card only once every one
+            # of them is out, as a reply to the last (Outbox._lead), and never if one of them can't go.
+            lead = [self.ledger.enqueue(chat_id=job["chat_id"], kind="quote", text=t, job_id=job["id"], db=db)
+                    for t in (above if change else [])]
+            oid = self.ledger.enqueue(chat_id=job["chat_id"], kind="card", text=card,
+                                      job_id=job["id"], buttons=render.proposal_buttons(
+                                          nonce, **({"approve": "Add anyway", "decline": "Leave it"} if loose else {})),
+                                      binds=[{"type": "approval", "nonce": nonce}], db=db)
+            if lead:
+                self.ledger.set_meta(f"outbox_after:{oid}", json.dumps(lead), db)
 
     def reoffer(self, kind: str, target: str) -> str:
         """His tap on a card that offers requests again (0.24.0, fourth round): Propose again on the
@@ -864,17 +932,21 @@ class Runner:
                     [f"{why}, so this waits for your tap. Nothing has changed."], lines, seen=seen,
                     replaced=False)
 
-    def _split(self, job, d, params, receipt, head=(), replaced: set | frozenset = frozenset()) -> None:
+    def _split(self, job, d, params, receipt, head=(), replaced: set | frozenset = frozenset(),
+               groups: list[list[int]] | None = None) -> None:
         """A message with several changes that needs his tap: each change on its own card, so he
         can take one and not the other (Nov 15: a drop-off removal and a term schedule change in
         one message). Every part of a split comes on a card, even one clear on its own: the
         message as a whole wasn't. The first stays with his message's request; each other one is a
-        part of it (ledger.part_job). A rerun reuses the parts it already has."""
+        part of it (ledger.part_job). A rerun reuses the parts it already has. 0.24.7: `groups`, the
+        sets of changes (calendar_change.ask_groups): the same change to several dates is one card."""
         cc = self.calendar_change
         pasted = self.family_add is not None and self.family_add._pasted_recently()
+        if groups is None:
+            groups = [[i] for i in range(len(params["changes"]))]
         parts = []
-        for c in params["changes"]:
-            sub = {"changes": [c]}
+        for group in groups:
+            sub = {"changes": [params["changes"][i] for i in group]}
             seen = cc.preview_quiet(job, sub)
             warnings = list(cc.warnings(job, sub, pasted_recently=pasted)) + (seen.checks if seen else [])
             flags = self._provenance(job)
@@ -903,7 +975,7 @@ class Runner:
         for (sub, warnings, lines, seen), jid in zip(parts, [job["id"]] + others):
             self._offer(self.ledger.job(jid), d, sub, dict(receipt, part=True), warnings, lines,
                         seen=seen, head=head if jid == job["id"] else (),
-                        replaced=_change_key(sub["changes"][0]) in replaced or None)
+                        replaced=any(_change_key(c) in replaced for c in sub["changes"]) or None)
 
     # -- where it came from, and what's already done --------------------------------------------
     def _origin(self, job, params) -> tuple[list[str], bool]:
@@ -936,6 +1008,18 @@ class Runner:
             out.append(line)
             cains = cains or theirs
         return out, cains
+
+    def _his_quote(self, job) -> str:
+        """The message of his a handed-over request acts on, whole, as a card quotes it (0.24.7), or "". Never
+        shortened; whether it fits is the card's own measure (_offer_card), never its length alone."""
+        root = self.ledger.get_meta(f"job_parent:{job['id']}") or job["id"]
+        raw = self.ledger.get_meta(f"job_origin:{job['id']}") or self.ledger.get_meta(f"job_origin:{root}")
+        try:
+            origin = json.loads(raw) if raw else {}
+        except ValueError:
+            origin = {}
+        said = " ".join(str(origin.get("quote", "") if isinstance(origin, dict) else "").split())
+        return render.whole_quote(said, most=None)
 
     def _family_of(self, job) -> list[str]:
         root = self.ledger.get_meta(f"job_parent:{job['id']}") or job["id"]
@@ -1222,17 +1306,13 @@ class Runner:
         rounds): each stands, its Approve relabeled "Approve as shown", and Approve on each then asks
         once more before it does anything (approvals: calendar_change_note_check). The line saying so,
         quoting the note, is returned for the note's own response (its card)."""
-        said = []
         text = self.ledger.job_text(job["id"])
         seg = text.rsplit(NOTE_HEAD, 1)[1] if NOTE_HEAD in text else ""   # the newest note, as fenced
         note = (seg.split(": ", 1)[1] if ": " in seg else "").rstrip().removesuffix("]")
-        quote = provenance.one_line(note, 100) if note.strip() else ""
+        quote = render.escape(render.inert(render.whole_quote(note)))   # round 3: whole, or not quoted at all
         with self.ledger.tx() as db:
             for pid in pids:
                 self.ledger.set_meta(f"calendar_change_note_check:{pid}", "pending", db)
-                raw = self.ledger.get_meta(f"calendar_change_lines:{pid}")
-                if raw:
-                    said.append(render.plain(json.loads(raw)[0]))
                 for a in db.execute("SELECT nonce, message_id FROM approvals WHERE proposal_id=? AND consumed_at IS NULL",
                                     (pid,)).fetchall():
                     buttons = render.proposal_buttons(a["nonce"], approve="Approve as shown")
@@ -1243,10 +1323,10 @@ class Runner:
                         db.execute("UPDATE outbox SET buttons_json=? WHERE state IN ('queued','held') AND binds_json LIKE ?",
                                    (json.dumps(buttons), f'%{a["nonce"]}%'))
         log.info("job %s: a note that speaks to none of its %d open card(s): each asks once more", job["id"], len(pids))
-        return ("A newer note" + (f", \u201c{quote}\u201d," if quote else "") + " doesn't speak to "
-                + ("the earlier card" if len(pids) == 1 else "the earlier cards") + (" (" + "; ".join(said) + ")" if said else "")
-                + ", so " + ("it stays" if len(pids) == 1 else "they stay") + " as shown, Approve there asks once more, "
-                "and the note is this request of its own.")
+        # 0.24.7: short, quoting the note whole when it fits (round 3); the earlier cards are on screen already.
+        return ("A newer note" + (f", \u201c{render.plain(quote)}\u201d," if quote else "") + " doesn't speak to "
+                + ("the earlier card" if len(pids) == 1 else "the earlier cards")
+                + ", so " + ("it stays" if len(pids) == 1 else "they stay") + " and Approve there asks once more.")
 
     def _all_done(self, job, receipt, done_lines, busy_lines=(), waiting_lines=()) -> None:
         receipt["reason"] = "already_done"

@@ -310,9 +310,79 @@ straight away when it's clear, with one receipt and an *Undo* button: "Moved PT 
   you didn't give, three or more events off at once, or ending a series. The card says what will
   happen, in plain words; your tap's reply says it again. Until the smoke test after an install has
   passed and you've tapped *Turn on* on its card (below), every change comes on a card.
-- **One card per change.** When a message with two or more changes needs your tap, each change
-  comes on its own card, so you can take one and not the other, even one that would be clear on
-  its own. Two clear changes in your own fresh message still land together in one receipt.
+- **One card per change, and one card per ask.** When a message with two or more different changes
+  needs your tap, each change comes on its own card, so you can take one and not the other, even one
+  that would be clear on its own. Two clear changes in your own fresh message still land together in
+  one receipt. The same change to several dates (a whole repeating series, "every Friday", a list of
+  dates) is one change: one card listing every date compactly ("Fri Dec 4, 11, 18; Jan 8, 15"), where
+  *Approve* applies to each date, any that fail are listed, and *Decline* does none; one "Approved.
+  Doing it now" reply, and one receipt with one *Undo* for the whole set, plus a line naming the dates
+  that didn't go, one for each reason (0.24.7). Dates are one set only when the event, calendar, title,
+  place, local clock times and length are all the same (so a set can cross a change of clocks). A
+  date that's already moved or edited on its own, or cancelled, is its own line saying it's *not
+  changed*, and nothing is written there: a cancelled day stays cancelled, and an edited one stays as
+  it is. A local time that a change of clocks skips or repeats (2:30 AM the night the clocks go
+  forward, 1:30 AM the night they go back) is refused for that date on a line naming it, never
+  guessed. When the dates are days of a repeating series, the card says what happens to the rest of
+  it ("The series continues at its old time after Jan 29", the days it keeps between them, or that
+  the listed dates are all that's left); only the listed days are written. Every field the write
+  changes is on the card: the new time, the new dates of a move to another day, the length when it
+  changes, and an add's title and place. A warning that holds for only some dates names them on a
+  line of its own. *Undo* puts back each write that went through, to what it was before, including
+  half of a date (Gmail but not its Family copy), and says each date's outcome: put back, left as you
+  made it because you changed it since, or not put back and why (a date that didn't go back is never
+  called done, and *Undo* is offered again for it). A message can change at most 12 dates, each date
+  counted, so 13 are refused whole with a note to split them.
+- **Short cards.** Every change card is the change in one line ("Move Computer Lab elective to 1:15
+  to 3:00, Fri Dec 4, 11, 18, Gmail"), a line of its own for each warning that holds for only some
+  dates (naming those dates), and at most one more warning line, the most important of those every
+  date shares; any others are only counted in a short "also". A card quotes your message whole on a
+  line of its own, never shortened, and with any @everyone, @here or mention made inert. How long your
+  message is never changes how its dates are grouped. When the card can't hold your whole message
+  within Discord's limit for one message (2000 characters), your whole message comes first as a
+  message of its own (over several messages, never cut, when it is itself over the limit), and the
+  card with Approve comes as a reply to it, saying your message is just above and still showing every
+  date and change. The card never goes out before your message does, and never without it: it goes
+  only once every part of your message is known to be posted (Discord gave it a message id). A part
+  whose outcome Cain's link can't confirm is never counted as posted; it is posted again, and so is
+  every part after it, in order, so your message always reads top to bottom and the card replies to
+  its true last part. Each part of a message split over several says where it is ("part 2 of 4"),
+  and a part posted again says "(sent again)" right after that, so you may see a part twice but never
+  miss one. Every part keeps room for those words and the Delayed line, so a part sent again is never
+  too long for Discord. One message gets at most 3 rounds of posting again, a little later each time;
+  a round is a part posted again together with the parts after it, counted once however many parts
+  it holds. After 3 rounds it counts as refused; when some parts are already posted, the plain line
+  below says your message above is incomplete and no approval card will follow. If your message or
+  its card can never go out, you get one plain line instead, with no buttons: the change you asked
+  for couldn't be shown with your words, so nothing was changed, naming the change; it's kept,
+  unapproved, for Cain to bring back (Harness's /health and status page count these as `unshown`).
+  That line is sent once, even across a restart. Just before it goes, Harness checks the request
+  wasn't approved, replaced or declined, and marks the line as on its way in the same step, so
+  nothing slips in between; if you acted on it or it was replaced, no line goes. A request that only
+  ran out still gets its line, saying it ran out before it could be shown with your words, so
+  nothing was changed, naming the change the same way; running out never makes it silent, and it is
+  the only message about it (no "That offer expired" for a card you never saw). Only a line never yet
+  tried is worded as ran out: a line Harness already tried keeps its words and its key, so if its
+  outcome wasn't heard it is settled first under that key, and a line Discord already posted is never
+  posted twice. A line marked as on its way that never hears back (Harness stopped right then) is
+  taken back at the next start, or after 5 minutes, and sent again under the same key, so it still
+  comes once; until it does, it counts as `owner_unreachable`. Each try carries its own token: a
+  send to Cain's link gives up within a minute, well inside those 5 minutes, and an answer that comes
+  back from a try already taken back is ignored, except that a late "posted" still counts as
+  delivered. If that line itself can't reach you (refused, or still unsent after 7
+  days), /health and the status page show `owner_unreachable` with how many, apart from `unshown`,
+  so Cain knows you weren't told. Such a line is kept, not lost: as soon as a message to you goes
+  through again, or you next write, the lines you're owed come, oldest first, each once.
+  `owner_unreachable` counts each line once, from when it is known not to have reached you (refused,
+  aged out, or on its way past its 5 minutes) until it is delivered, whatever retries it goes through. A restart
+  part way through never drops the card: it goes as a reply to the last part of your message. Every
+  card that waits more than 10 minutes starts with "Delayed: written" and when, a card under your
+  message included; each card is measured with room kept for that line, so it always fits. A card
+  for several dates is bound to every one of them: if any of them changed on the calendar since the
+  card, Approve writes nothing at all and a fresh card follows. A card that's still over the limit and holds
+  several different changes comes as one card per change, a set of dates staying one change on one
+  card; a single change still too long is refused in one line. A receipt for what went through is one
+  line. The full detail (which events, by id) is still kept and still binds what's written.
 - **Done means the calendar says so.** After every change (an add, a move, which is how a time is
   edited, a removal, a series added or ended, and the Undo of each), the days it touched are read
   again, the way you'd see them. It's called done, with its receipt, only when that read shows it
@@ -1593,7 +1663,7 @@ how many blocks are on Gmail.
   there and a drive back, each from the real drive time rounded up to the quarter hour, one drive between
   back-to-back places, and the last drive home. A moved or cancelled event takes its drive blocks with it.
   The switch is kept in Harness's own record, never in the settings, and no setting turns it on. After
-  installing 0.24.7, while they're only logged, one card asks once: "Drive blocks: add them to your Gmail
+  installing 0.24.8, while they're only logged, one card asks once: "Drive blocks: add them to your Gmail
   calendar from now on? Last week's dry run would have added N.", with Turn on and Keep logging; it isn't
   sent again, answered or not. Turn on's receipt carries Turn off, which puts them back to the log. A note
   from Cain on your message that names a drive block gets one card about them (marked as from his note):

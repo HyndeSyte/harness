@@ -347,6 +347,35 @@ class Controller:
                                                "from the provider")
         self._publish()
 
+    def _count_unshown(self) -> None:
+        """0.24.7 (#115 follow-up): how many requests wait unapproved because their card couldn't be shown with his
+        words (Outbox.tell_unshown), on the status page and Cain's /health, so Cain can bring them back. Round 1 of
+        #117's review: apart from them, how many of those he wasn't told about either, the plain line itself refused
+        for good or aged out (`owner_unreachable`), so Cain knows the owner wasn't reached.
+
+        #117's successor: a request that ran out before it could be shown is no longer kept, but while its line
+        hasn't reached him it still counts as owner_unreachable; so does a line whose in-flight mark lapsed
+        (Outbox._lapse) until it is delivered, and one still in flight past its lease (Outbox.unreachable_lines)."""
+        try:
+            rows = self.ledger.db.execute(
+                "SELECT m.key, m.value, p.state FROM meta m JOIN proposals p"
+                " ON m.key = 'calendar_change_unshown:' || p.id"
+                " WHERE p.state IN ('proposed','expired')").fetchall()
+        except Exception:                      # noqa: BLE001: a count only; never stops the loop
+            return
+        n = sum(r["state"] == "proposed" for r in rows)
+        # Round 1 of the successor's review: counted by distinct line (one per request), not by the state its mark is
+        # in, so it holds at one through past its lease, owed and sent again, and clears once it is delivered.
+        try:
+            unreachable = len(self.outbox.unreachable_lines(rows))
+        except Exception:                      # noqa: BLE001: a count only
+            unreachable = 0
+        self.status_box["unshown"] = n or None
+        self.status_box["owner_unreachable"] = unreachable or None
+        if self.handovers is not None:
+            self.handovers.unshown = n
+            self.handovers.owner_unreachable = unreachable
+
     def _reconcile(self) -> None:
         if self._reconciled:
             return
@@ -469,6 +498,7 @@ class Controller:
         self._watch_inputs()
         self._daily(paused)
         self.outbox.flush()
+        self._count_unshown()
         self._publish()
 
     def _clarify_timeouts(self, *, restart: bool = False) -> None:
