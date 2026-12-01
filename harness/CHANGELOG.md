@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.25.0
+
+- **After an update, your Gmail calendar opens again by itself.** Harness checks Gmail by itself right after installing, on quiet test events of its own (private, no alerts, no guests, at 3 AM) that it takes off after. No Open, no tap, nothing for Cain to start.
+- **Gmail opens only when it proves it's safe:** an edit, a removal and one day of a series, each sent with an out of date version, must be turned down with Google's own version answer, and each sent with the version just read must go through. Each change still carries the version just read.
+- **Family is never written to for this check.** Your Family calendar is shared, so Harness makes no test events there. Family stays closed after an update until Cain's check after installing or your tap opens it, as before.
+- **No tap for a blip.** A check that couldn't finish is tried again up to 3 more times over about an hour before you hear about it.
+- **If Gmail doesn't pass, you get one message** saying what failed and that nothing of yours was written. Where it took an out of date change or gives loose versions, its button is Open without protection, and the message says changes there would then go without the safety check.
+- **Nothing from before an update is written after it.** Requests that were waiting come back on fresh cards, read again.
+- **No second tap for a move or removal you already approved.** One you approved just before an update is read again after it; if the event hasn't changed and it would write exactly what you approved, it's written with no new card, and its receipt says you approved it before the update. An add you approved before an update always comes back on one card, so it can never be added twice.
+- **A change on both Gmail and Family waits for both.** It's never done on one calendar alone because one opened first.
+
 ## 0.24.7
 
 - **One card per ask.** When one message asks for the same change on several dates (a whole repeating series, "every Friday", a list of dates), you get one card that lists every date compactly, like "Fri Dec 4, 11, 18; Jan 8, 15". Approve applies to each date, and any that fail are listed; Decline does none.

@@ -534,6 +534,48 @@ Cain doesn't pass your words on: Harness reads your DM itself.
   a write of Harness's on that calendar is younger than the listing lag the smoke test measured,
   since the reads that judge duplicates may not show it yet; an add of the same event read back
   within that lag is looked for by its own id first.
+- **After every install, Harness checks your Gmail calendar by itself and opens it when the check passes**
+  (0.25.0). Right after an install, in the background and with no tap or command, it runs the
+  conformance item (below) on Gmail while its cards are held, on test events of its own that are
+  private, with no alerts and no attendees, at 3 AM, and that it takes off after: an edit, a removal
+  and an edit of one day of a series, each sent with a version it made out of date itself. A stale
+  write counts as refused only on Google's own version answer (412); each of the three also has its
+  fresh control, sent with the version just read, which must go through and read back. When Gmail
+  passed all of it with strong versions it opens: its held changes come back on fresh cards, and
+  nothing is said. A check that couldn't finish (any other refusal, no answer, an error) is tried
+  again up to 3 more times about 20 minutes apart before he hears of it. A clear failure is told at
+  once. Either way one plain message says what failed and that nothing of his was written, with the
+  one tap that opens it anyway, kept in the log: *Open without protection* where Gmail took a stale
+  write or removal, gave weak versions or turned down a fresh one, with a line saying changes there
+  would then go without the safety check (every receipt there then says Unprotected); *Open cards
+  without the check* otherwise. The result is kept with the build and version that ran it: only a
+  result of this very build and version counts, and an older copy still running after a newer install
+  checks and opens nothing. A restart partway through runs it again, and its message is never said
+  twice. Every run's test events are kept by id before they're made and swept at every start and
+  around each try, so a restart mid-check leaves nothing behind.
+- **Family is not checked by Harness itself** (0.25.0). Family is a shared calendar, and the check
+  writes test events that anyone in the family could see, and an answer that is lost can leave one
+  behind. No write that leaves nothing behind proves a CalDAV calendar refuses an out of date edit,
+  removal and series-day edit: an out of date write aimed at an event that isn't there either is
+  refused with nothing proved, or creates the very event it must not. So Family stays closed after an
+  install, with the one held message, until Cain's check after installing or his *Open cards without
+  the check* opens it, as before 0.25.0.
+- **What was waiting at the install** (0.25.0). Every write still carries the version just read, and
+  at the moment of each write Harness compares the build installed now with its own and with the build
+  that planned the change: nothing from an old plan is ever written. Requests held before an install
+  come back like any held request, re-planned by this build from the event as it is now. A move or
+  removal he approved before the install that wasn't written is re-planned by this build too: when
+  every step of it edits or removes an event named by its id and version, the events are at the same
+  versions his card was bound to, and the new plan sends exactly the fields and values his card's did
+  (a digest of its writes is kept with every card), it is written with no new card, once its
+  calendars are open, and its receipt says it was approved before the update. An add has no version
+  to bind to, so one whose first try went unheard can't be told from one that never went: a request
+  with an add always comes back on one card, never written without his tap. Anything else comes back
+  on one card saying so too. A request that changes both Gmail and Family is held until both are open,
+  never written on one alone. An older copy still running after a newer install is refused at the
+  write itself, before anything is sent (when its attempt is recorded and again just before it goes),
+  for an add, a move, a removal and one day of a series alike, whichever build made the plan. The
+  smoke run and Cain's `gate-open` below still work as before.
 - **After every install, cards are held per calendar until the smoke test has passed there.** Until
   the smoke run has read back, on that calendar, a move or removal sent with If-Match on an event that
   was there and an edit of one day of a repeating event, and the calendar has passed the conformance
@@ -542,7 +584,8 @@ Cain doesn't pass your words on: Harness reads your DM itself.
   that says it's waiting for the check after installing, with no *Approve*, and nothing changes. The
   first time a request is held on a calendar after an install, one message for that calendar says
   "Calendar changes on Gmail are held for now" (or Family), why (the check hasn't finished there yet, or
-  what it found) and what lets them through (Cain finishing the check, your *Open cards without the
+  what it found) and what lets them through (Harness finishing its own check on Gmail, Cain finishing the
+  check on Family, your *Open cards without the
   check*, or *Test again*); further holds there aren't told one by one. While any wait, one reminder a
   day gives the count per calendar, and a held request whose day comes gets a reminder that day. A card
   offered before the install and tapped meanwhile is held the same way. Held cards don't run out. Once
