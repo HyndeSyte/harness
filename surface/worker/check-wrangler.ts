@@ -1,12 +1,38 @@
 // CI: the Worker must have no workers.dev host and no preview URLs, so it answers only on its
 // route behind Access. Fails if workers_dev or preview_urls is missing, or anything but false. The
 // store must be the Durable Object: the STORE binding to SnapshotStore with its migration, and no
-// KV namespace.
+// KV namespace. Round 2 of pull request 109, item 2: its routes are exactly the two data paths on the
+// app hostname and the whole ingest hostname, and its two hostname settings name the same hostnames
+// (placeholders in the template, the operator's in the deploy file deploy-config.ts writes).
 // Run: bun surface/worker/check-wrangler.ts [path to wrangler.toml]
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-export function wranglerProblems(text: string): string[] {
+// The template's placeholder hostnames (.invalid never resolves, so the template can't deploy as it is).
+export const APP_PLACEHOLDER = "app-hostname.invalid";
+export const INGEST_PLACEHOLDER = "ingest-hostname.invalid";
+// The only routes the Worker is bound to.
+export const routesFor = (app: string, ingest: string) => [`${app}/snapshot`, `${app}/snapshot/digest`, `${ingest}/*`];
+
+// What is wrong with a parsed config's routes and hostname settings for these two hostnames.
+export function routesProblems(config: Record<string, unknown>, app: string, ingest: string): string[] {
+  const problems: string[] = [];
+  const want = routesFor(app, ingest);
+  const routes = config.routes;
+  if ("route" in config) problems.push("a single route is set; the routes are the list in routes only");
+  if (!Array.isArray(routes) || routes.some((r) => typeof r !== "string"))
+    problems.push(`routes must be the plain list ${JSON.stringify(want)}`);
+  else if (routes.length !== want.length || want.some((w) => !routes.includes(w)))
+    problems.push(`routes are ${JSON.stringify(routes)}, not exactly ${JSON.stringify(want)}`);
+  const vars = (config.vars ?? {}) as Record<string, unknown>;
+  if (vars.APP_ORIGIN !== `https://${app}`) problems.push(`vars.APP_ORIGIN is ${JSON.stringify(vars.APP_ORIGIN)}, not "https://${app}"`);
+  if (vars.INGEST_HOSTNAME !== ingest) problems.push(`vars.INGEST_HOSTNAME is ${JSON.stringify(vars.INGEST_HOSTNAME)}, not "${ingest}"`);
+  for (const [name, v] of Object.entries((config.env ?? {}) as Record<string, Record<string, unknown>>))
+    for (const key of ["route", "routes", "vars"]) if (v && key in v) problems.push(`env.${name}.${key} is set; routes and hostnames come from the top level only`);
+  return problems;
+}
+
+export function wranglerProblems(text: string, hosts: { app: string; ingest: string } = { app: APP_PLACEHOLDER, ingest: INGEST_PLACEHOLDER }): string[] {
   let config: Record<string, unknown>;
   try {
     config = Bun.TOML.parse(text) as Record<string, unknown>;
@@ -25,6 +51,7 @@ export function wranglerProblems(text: string): string[] {
   if (!migrations.some((m) => [...(m.new_sqlite_classes ?? []), ...(m.new_classes ?? [])].includes("SnapshotStore")))
     problems.push("no migration creates the SnapshotStore class");
   if ("kv_namespaces" in config) problems.push("a KV namespace is configured; the store is the Durable Object");
+  problems.push(...routesProblems(config, hosts.app, hosts.ingest));
   // An environment section can turn either back on.
   for (const [name, v] of Object.entries((config.env ?? {}) as Record<string, Record<string, unknown>>))
     for (const key of ["workers_dev", "preview_urls"])
@@ -39,5 +66,5 @@ if (import.meta.main) {
     for (const p of problems) console.error(`wrangler check: ${file}: ${p}`);
     process.exit(1);
   }
-  console.log(`wrangler check: ${file}: workers_dev and preview_urls are false; the store is the Durable Object`);
+  console.log(`wrangler check: ${file}: workers_dev and preview_urls are false; the store is the Durable Object; the routes are the two data paths and the ingest hostname`);
 }

@@ -3,7 +3,7 @@
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 export function tempRecord(rows: string[]): string {
   const dir = mkdtempSync(join(tmpdir(), "surface-record-"));
@@ -58,3 +58,18 @@ export function gitRecordFrom(src: string): string {
   return gitRecord(dir);
 }
 export { git as gitIn };
+
+// Tenth round (follow-up 4): a --put needs this machine's record of its last upload, or --first-upload
+// into an empty store. For tests that aren't about that rule: the record's own head written as the last
+// upload beside the key (the same commit counts as its own ancestor). Nothing for a folder that isn't a
+// git checkout.
+export function primeLastUpload(keyFile: string, record: string) {
+  let commit: string;
+  try {
+    commit = git(record, "rev-parse", "HEAD");
+  } catch {
+    return;
+  }
+  const seq = Number(git(record, "rev-list", "--count", commit));
+  writeFileSync(join(dirname(keyFile), "surface.last-upload.json"), JSON.stringify({ commit, seq, id: "0".repeat(64), at: new Date().toISOString() }) + "\n");
+}

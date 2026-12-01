@@ -226,3 +226,27 @@ describe("one canonical form", () => {
     expect(verify(v, pub)).toBe(false);
   });
 });
+
+describe("the Worker's status header (pull request 109's follow-up, item 2)", () => {
+  const withHeader = (body: unknown, value: string | null) =>
+    fetchOf(body, true, { headers: { get: (n: string) => (n.toLowerCase() === "x-surface-snapshot-at" ? value : null) } });
+
+  test("the snapshot's time from the Worker is kept beside the verified snapshot", async () => {
+    const loaded = await loadSnapshot("/s", pub, withHeader(raw, raw.made_at));
+    expect(loaded.ok && loaded.snapshotAt).toBe(raw.made_at);
+  });
+
+  test("kept when the snapshot can't be shown, so the app can still say it is stale", async () => {
+    const s = clone();
+    s.threads[0].title += "!";
+    expect(await loadSnapshot("/s", pub, withHeader(s, "2026-11-18T09:00:00Z"))).toEqual({ ok: false, reason: "unverified", snapshotAt: "2026-11-18T09:00:00Z" });
+  });
+
+  test("an absent or unreadable header is left out", async () => {
+    for (const v of [null, "", "soon"]) {
+      const loaded = await loadSnapshot("/s", pub, withHeader(raw, v));
+      expect([v, "snapshotAt" in loaded]).toEqual([v, false]);
+    }
+    expect("snapshotAt" in (await loadSnapshot("/s", pub, fetchOf(raw)))).toBe(false);
+  });
+});
