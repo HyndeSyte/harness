@@ -2,11 +2,12 @@
 
 ## 0.20.6
 
-- Installing a new version of Cain no longer counts as a restart. Only the first start of the new version is left out, and only when that version hasn't started in the past day, the stop before it was a requested one, and no more than 1 start an hour and 3 a day were left out already.
-- If that new version then crashes, exits early or is stopped uncleanly, or Cain goes back to an older version, the start is counted after all.
+- Installing a new version of Cain no longer counts as a restart. Only the first start of the new version is left out, and only when that version never started before in the App's version history, the stop before it was a requested one with no crash in the run before it, and it is no more than the 1st left out in an hour and the 3rd in a day.
+- That start is left out for good only once the new version has run 10 minutes without a crash. If it crashes, exits early, is stopped or goes back to an earlier version sooner, the start counts after all, and the message goes out at once: a real restart loop alarms at most 10 minutes later than before.
+- With no version history kept, nothing is left out.
 - The backup's start before each update still counts, so a busy install day can still raise one message.
-- When restarts do pass the limits, you get one message that stays up instead of up to four. It is updated only when another limit is crossed or it gets more serious, and comes down once neither count is over.
-- It starts with "This needs you:" when any of those starts was a crash or an unclean exit; otherwise with "Restart loop: something keeps restarting Cain's App." Both give the counts by kind, how long since the last restart, the limits crossed, the update when there was one, and how many new-version starts weren't counted.
+- When restarts pass the limits, you get one message instead of up to four, always headed "This needs you: Cain's App keeps restarting." It gives the counts by kind (crashes first), how long since the last restart, the limits crossed, the update when there was one, and how many new-version starts weren't counted.
+- It is sent again only when another limit is crossed or a crash joins it, with all the counts, and says which earlier message it replaces. It comes down once neither count is over.
 
 ## 0.20.5
 

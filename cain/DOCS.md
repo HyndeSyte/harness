@@ -896,25 +896,39 @@ back anything, it has no Supervisor access, and no switch.
   than 3 in 30 minutes; asked restarts, more than 6 in 60 minutes, or more than 12 in 24 hours; every
   start together, more than 8 in 60 minutes, or more than 12 in 24 hours.
 - **Installs aren't restarts (0.20.6)**: each container start keeps the released Cain version it runs (the
-  App's version from config.yaml, a "-dev" or "+build" suffix taken off; an image or build id is no version),
-  noted in `/data/probe/versions` before the start's own line, and the log says what was kept. A start is
-  excused from the asked-restart and every-start counts only when all hold: its version was seen at no
-  start in the past 24 hours (the version running before it always counts as seen); the stop before it was
-  a clean, requested stop (not a crash and not the App's own restart); and at most 1 start was excused in
-  the past hour and 3 in 24 hours (beyond that, starts count as usual). An excused start is counted after
-  all when its run ends unclean (the next container start isn't a requested one, or his session had an
-  end with no clean stop recorded, an early exit or an error exit first) or when a later start goes back to
-  a version seen before it (A to B to A). The backup's start before an update still counts, so a busy
-  install day can still raise the message below. The thresholds are unchanged.
-- **One standing message for restarts (0.20.6)**: the asked-restart and every-start counts, with their
-  update lines, are one message (its own notice group) that stays up while either count stands. An
-  updated message goes out only when a count newly trips, trips again after its own re-arm, or the
-  heading escalates while it is up: one per such event, never one per start. It comes down only once
-  neither count stands. Its heading is "This needs you:" when any start in its window wasn't a requested
-  one (a crash or plain start, an end with no clean stop recorded, an early or error exit of his session);
-  otherwise "Restart loop: something keeps restarting Cain's App." Both give the facts: the starts of
-  every kind with counts by kind, the minutes since the last restart, the limits crossed, the update line
-  when it applies, and how many new-version starts were excused.
+  App's version from config.yaml, which the run script reads from bashio's addon.version; a "-dev" or "+build"
+  suffix taken off; an image or build id is no version), noted in the version history `/data/probe/versions`
+  before the start's own line, and the log says what was kept. A start is excused from the asked-restart and
+  every-start counts only when all hold: the version history is there and readable (missing, empty or
+  unreadable, nothing is excused); its version was seen at no earlier start in that history (an "older"
+  version means one seen before, never a lower number); the stop before it was a clean, requested stop (not a
+  crash and not the App's own restart) and the run before it had no unclean end of his session (an end with
+  no clean stop recorded, an early or error exit); and, counting itself, it is no more than the 1st excused
+  start in an hour and the 3rd in 24 hours (the 2nd in an hour and the 4th in a day count).
+- **An excuse is provisional for 10 minutes**: it becomes final only once the new version's run has lasted 10
+  minutes with no unclean end (the probe wakes at the 10 minutes to say so, and keeps it in
+  `/data/probe/excused`). A run shorter than 10 minutes, for any reason (a crash, a requested stop, a start
+  of a version seen before, an unclean end of his session), counts after all, and when counting it crosses a
+  limit the message goes out at once. So a real restart loop can alarm at most 10 minutes later than it
+  did before this release, and never more, while the App is running: an App that is down sends nothing until
+  it starts again, and that start sends it. A final excuse stays: a crash after the 10 minutes counts as a
+  start of its own.
+- **The backup's start still counts**: Home Assistant's backup before an update stops and starts the old
+  version, and that start is an ordinary requested restart. So a day of planned work with more than 12
+  counted starts in 24 hours raises one message. The real Dec 1 day had 13 requested starts, 10 of them
+  counted (three installs excused): a margin of 2 more restarts that day before the message. The thresholds
+  are unchanged.
+- **One message for restarts (0.20.6)**: the asked-restart and every-start counts, with their update lines,
+  are one message (its own notice group) that stays up while either count stands. Every breach has one
+  heading, "This needs you: Cain's App keeps restarting.", followed by the facts: the starts of every kind
+  with counts by kind (crashes or plain starts named first when there are any), the minutes since the last
+  restart, the limits crossed, the update line when it applies, and how many new-version starts were
+  excused. A re-send goes out only when a count newly trips, trips again after its own re-arm, or a start
+  that wasn't requested joins the message while it is up: one per such event, never one per start. A
+  re-send carries the full combined counts and says which message it replaces ("Replaces the restart
+  message from 3:12 PM"), so the earlier one is never left as the latest word. A re-send his bot can't take
+  stays queued and is tried again every 10 minutes like every alarm; the earlier message stands until it
+  goes. It comes down only once neither count stands.
 - **The line that names the update**: when a loop (early exits, unseen ends or container starts; since 0.20.6 asked restarts and every start together carry it inside their one message) begins
   within a day of a version change, a second alarm goes with it, for example: "Cain's session has
   exited early several times since the update to Cain 0.14.0, installed 3 hours ago. Nothing rolls

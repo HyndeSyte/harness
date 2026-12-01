@@ -260,8 +260,9 @@ bashio::log.info "Cain's start: ${mode/own/as his own user}${held:+, his session
 # are counted in their own window instead (more than 6 in 60 minutes: the App keeps being restarted).
 # Nothing here restores or rolls back anything.
 [ "$version" = unknown ] || timeout 30 bun "$OPT/probe/main.ts" install "$version" 2>&1 || true
-# Cain 0.20.6: the version goes with the start, so the first start of a version not seen in a day, after a
-# requested stop, can be left out of the asked-restart and every-start counts (at most 1 an hour, 3 a day).
+# Cain 0.20.6: the version (bashio's addon.version, above) goes with the start, so the first start of a version
+# seen at no earlier start, after a requested stop, can be left out of the asked-restart and every-start counts
+# (at most 1 an hour, 3 a day), for good once it has run 10 minutes with no unclean end.
 timeout 30 bun "$OPT/probe/main.ts" boot "${start_id:-}" "$version" 2>&1 || true
 
 # What each way of running reads where. The old way keeps 0.11.0's places; the new one the
