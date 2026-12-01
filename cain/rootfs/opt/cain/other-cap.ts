@@ -1,38 +1,28 @@
-// The ordinary-work cap (Cain 0.20.0, round 1 of its review): the protection the usage guard rests on.
-// The plan figure (plan-usage.ts) comes from a file in Cain's own home, written by his status line as
-// his user, so he could write any figure there. It is advisory: it can hold "other" work, never release
-// more than this cap. The cap is root's: the link (an "other" Build it lets through) and the review
-// runner (an "other" review it queues) each take one start from it, and once OTHER_PER_DAY starts are
-// counted in the last 24 hours, "other" work is refused whatever the plan figure says.
-//
-// Round 2: core, commitment and necessary-fix starts are recorded in the same file too (recordUrgent),
-// counted apart and never capped, so relabelling ordinary work as urgent shows in review.sh guard's line.
-// A record that can't be kept never holds that work.
+// Root's start counts (Cain 0.20.0; Cain 0.20.3: a count, no longer a cap). The link (a Build it lets
+// through) and the review runner (a review it queues) record each start here: "other" starts and core,
+// commitment and necessary-fix starts, counted apart over the last 24 hours, so review.sh guard's line
+// shows both and relabelling ordinary work as urgent shows. Nothing here refuses work: since 0.20.3 there
+// is no daily count that holds ordinary runs. What holds them is the usage guard's reserve floor
+// (guard.ts) and the review seats' monthly caps. A start that can't be recorded never holds its work.
 //
 // Where it lives: /data/link/other-starts.json (capfiles.ts FILES.otherStarts), in the link's own state
 // folder, root:root 0700, which Cain's user can't list, read or write (c1/check.ts proves the folder).
-// Written whole, then renamed, under a lock, so the link and the runner, two root processes, can't both
-// take the last start. Round 2: the lock is the kernel's (flock on <file>.lock, through bun:ffi), held for
-// the whole read, prune, compare, append, write and rename. Only one holder at a time, however long it
-// takes: nothing judges a lock by its age, so a stalled holder is never taken over. The kernel lets it go
-// when its holder's process ends, so a dead holder never blocks the next. A lock that can't be taken in
-// about a second, or a system where flock can't be called, refuses "other" starts (fails closed).
-// A file that can't be read or doesn't parse refuses every "other" start (it fails closed) and names
-// itself; removing it on the Pi starts the count afresh.
+// Written whole, then renamed, under the kernel's lock (flock on <file>.lock, through bun:ffi), held for
+// the whole read, prune, append, write and rename, so the link and the runner, two root processes, never
+// lose each other's records. A file that can't be read or doesn't parse shows as unknown in the count
+// and keeps nothing new; removing it on the Pi starts the count afresh.
 import { closeSync, constants, fstatSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dlopen, FFIType } from "bun:ffi";
 
-export const OTHER_PER_DAY = 4;
 export const WINDOW_MS = 24 * 3_600_000;
 export const CAP_FORMAT = 1;
-export const URGENT_KEPT = 500;            // the urgent starts kept in the window (the route is bounded; this bounds the file)
+export const KEPT = 500;                   // the starts of each kind kept in the window (this bounds the file; 500 ordinary in a day reads as 500)
 const LOCK_TRIES = 50;
 const LOCK_EX = 2, LOCK_NB = 4, LOCK_UN = 8;
 
 export type Start = { at: string; by: "build" | "review"; what: string };
 export type UrgentLabel = "core" | "commitment" | "necessary-fix";
 export type Urgent = Start & { label: UrgentLabel };
-export type CapAnswer = { ok: true; used: number } | { ok: false; why: string };
 type Kept = { starts: Start[]; urgent: Urgent[] };
 
 let flockFn: ((fd: number, op: number) => number) | null | undefined;
@@ -51,13 +41,13 @@ const URGENT = new Set(["core", "commitment", "necessary-fix"]);
 function readKept(file: string): Kept | string {
   let text: string;
   try { text = readFileSync(file, "utf8"); }
-  catch (e: any) { return e?.code === "ENOENT" ? { starts: [], urgent: [] } : `the ordinary-work cap's file (${file}) can't be read`; }
+  catch (e: any) { return e?.code === "ENOENT" ? { starts: [], urgent: [] } : `the start counts' file (${file}) can't be read`; }
   try {
     const j = JSON.parse(text);
     if (j?.format !== CAP_FORMAT || !Array.isArray(j.starts) || (j.urgent !== undefined && !Array.isArray(j.urgent))) throw new Error("shape");
     return { starts: j.starts.filter((s: any) => s && typeof s.at === "string"),
       urgent: (j.urgent ?? []).filter((s: any) => s && typeof s.at === "string" && URGENT.has(s.label)) };
-  } catch { return `the ordinary-work cap's file (${file}) doesn't parse; remove it on the Pi to start the count afresh`; }
+  } catch { return `the start counts' file (${file}) doesn't parse; remove it on the Pi to start the count afresh`; }
 }
 
 export function startsIn<T extends { at: string }>(starts: T[], now: number): T[] {
@@ -94,57 +84,36 @@ function writeKept(file: string, k: Kept): string | null {
 
 const clean = (what: string) => String(what).replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 160);
 
-// How many starts the cap holds now, read only.
-export function capUsed(file: string, now = Date.now()): number | string {
-  const s = readKept(file);
-  return typeof s === "string" ? s : startsIn(s.starts, now).length;
-}
-// Both counts in the last 24 hours, read only: ordinary (capped) and urgent (recorded, never capped).
-export function capCounts(file: string, now = Date.now()): { other: number; urgent: number; urgentFull: boolean } | string {
+// Both counts in the last 24 hours, read only: ordinary and urgent.
+export function countStarts(file: string, now = Date.now()): { other: number; urgent: number; urgentFull: boolean } | string {
   const s = readKept(file);
   if (typeof s === "string") return s;
   const u = startsIn(s.urgent, now).length;
-  return { other: startsIn(s.starts, now).length, urgent: u, urgentFull: u >= URGENT_KEPT };
+  return { other: startsIn(s.starts, now).length, urgent: u, urgentFull: u >= KEPT };
 }
 
 // Tests only: `inside` runs while the lock is held, after the file is read (a stalled or killed holder).
-type Opts = { now?: () => number; max?: number; inside?: () => void };
+type Opts = { now?: () => number; inside?: () => void };
+export type Recorded = { ok: true; other: number; urgent: number } | { ok: false; why: string };
 
-// One "other" start taken from the cap, or why not. The start is kept before the work starts, so a
-// stop between the two counts a start that never ran (fails safe), never runs one that wasn't counted.
-export function takeStart(file: string, by: Start["by"], what: string, o: Opts = {}): CapAnswer {
+// One start recorded: "other" or an urgent label. The answer only says whether the record was kept: the
+// work runs either way.
+export function recordStart(file: string, by: Start["by"], label: string, what: string, o: Opts = {}): Recorded {
+  if (label !== "other" && !URGENT.has(label)) return { ok: false, why: `${String(label).slice(0, 20)} isn't a label` };
   const now = o.now ?? Date.now;
-  const max = o.max ?? OTHER_PER_DAY;
-  const r = withLock(file, (): CapAnswer => {
+  const r = withLock(file, (): Recorded => {
     const all = readKept(file);
-    if (typeof all === "string") return { ok: false, why: `${all}, which holds ordinary work` };
+    if (typeof all === "string") return { ok: false, why: all };
     o.inside?.();
     const t = now();
-    const live = startsIn(all.starts, t);
-    if (live.length >= max)
-      return { ok: false, why: `${live.length} ordinary runs already started in the last 24 hours, the most the cap allows (${max}), whatever the plan's reading says` };
-    live.push({ at: new Date(t).toISOString(), by, what: clean(what) });
-    const bad = writeKept(file, { starts: live, urgent: startsIn(all.urgent, t) });
-    if (bad) return { ok: false, why: `the ordinary-work cap's file couldn't be written (${bad}), which holds ordinary work` };
-    return { ok: true, used: live.length };
+    const at = new Date(t).toISOString();
+    const starts = startsIn(all.starts, t), urgent = startsIn(all.urgent, t);
+    if (label === "other") starts.push({ at, by, what: clean(what) });
+    else urgent.push({ at, by, label: label as UrgentLabel, what: clean(what) });
+    const kept = { starts: starts.slice(-KEPT), urgent: urgent.slice(-KEPT) };
+    const bad = writeKept(file, kept);
+    return bad ? { ok: false, why: `the start counts' file couldn't be written (${bad})` }
+      : { ok: true, other: kept.starts.length, urgent: kept.urgent.length };
   });
-  return r ?? { ok: false, why: "the ordinary-work cap's lock couldn't be taken, which holds ordinary work; try again in a minute" };
-}
-
-// Round 2: one core, commitment or necessary-fix start recorded beside the cap, never refused by it. The
-// answer only says whether the record was kept: the work runs either way.
-export function recordUrgent(file: string, by: Start["by"], label: string, what: string, o: Opts = {}): { ok: true; urgent: number } | { ok: false; why: string } {
-  if (!URGENT.has(label)) return { ok: false, why: `${String(label).slice(0, 20)} isn't an urgent label` };
-  const now = o.now ?? Date.now;
-  const r = withLock(file, () => {
-    const all = readKept(file);
-    if (typeof all === "string") return { ok: false as const, why: all };
-    o.inside?.();
-    const t = now();
-    const urgent = startsIn(all.urgent, t);
-    urgent.push({ at: new Date(t).toISOString(), by, label: label as UrgentLabel, what: clean(what) });
-    const bad = writeKept(file, { starts: startsIn(all.starts, t), urgent: urgent.slice(-URGENT_KEPT) });
-    return bad ? { ok: false as const, why: `the cap's file couldn't be written (${bad})` } : { ok: true as const, urgent: Math.min(urgent.length, URGENT_KEPT) };
-  });
-  return r ?? { ok: false, why: "the cap's lock couldn't be taken" };
+  return r ?? { ok: false, why: "the start counts' lock couldn't be taken" };
 }
