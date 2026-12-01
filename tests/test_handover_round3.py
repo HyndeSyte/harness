@@ -236,10 +236,11 @@ def test_split_in_three_a_correction_to_part_two_leaves_parts_one_and_three_offe
     m.handover(paired=OWNER, message=mid)
     cards = [cid for cid in m.link.cards if m.link.cards[cid]["rows"]]
     assert len(cards) == 3
-    texts = {cid: m.link.cards[cid]["text"] for cid in cards}
-    pt = next(c for c, t in texts.items() if "Exactly: Move" in t)
-    drop = next(c for c, t in texts.items() if "event school drop" in t)
-    pick = next(c for c, t in texts.items() if "event the pickup" in t)
+    # Each card by its change line (round 1: a card's quote of his message names the other parts too).
+    texts = {cid: m.link.cards[cid]["text"].split("\n", 1)[0] for cid in cards}
+    pt = next(c for c, t in texts.items() if "Move PT" in t)
+    drop = next(c for c, t in texts.items() if "8:00 drop" in t)
+    pick = next(c for c, t in texts.items() if "pickup" in t)
     m.claude.script = [ask(MOVE_PT, MOVE_DROP, PICK_OFF)]
     out = m.handover(paired=OWNER, message=mid, suggestion="He means the drop-off moved to 8:30, not off.")
     assert out["status"] == "waiting for his tap"
@@ -247,7 +248,7 @@ def test_split_in_three_a_correction_to_part_two_leaves_parts_one_and_three_offe
     assert m.link.cards[drop]["rows"] == []                           # replaced
     new = card_with(m, "Approve")
     assert new not in (pt, drop, pick) and "Move" in m.seen()[-1] and "8:30" in m.seen()[-1]
-    assert "Replaces the earlier card." in m.seen()[-1]
+    assert "replaces the earlier card" in m.seen()[-1].lower()
     press(m, pick, "Approve")
     assert m.block_state("pick") == "cancelled"
     press(m, pt, "Approve")
@@ -361,7 +362,7 @@ def test_taking_off_one_day_of_a_series_binds_that_occurrence_and_undo_puts_back
     m.claude.script = [ask(change("gmail", "remove", "Swim"))]
     m.handover(paired=OWNER, message=mid)
     card = m.seen()[-1]
-    assert "this occurrence only (the rest of the series stays)" in card and "id ending 1230000Z"[-6:] in card
+    assert "Take off today's 6:00 Swim (Gmail)" in card         # 0.24.7: one line; the binding is in the record
     bound = m.cc.bound_of(m.ledger.db.execute("SELECT id FROM proposals WHERE state='proposed'").fetchone()[0])
     assert bound["bound"][0]["recurrence"] == today and bound["bound"][0]["scope"] == "occurrence"
     m.tap("Approve")
@@ -390,7 +391,9 @@ def test_ending_a_series_shows_the_whole_series_and_undo_restores_it_read_back(m
     mid = m.he_says("swim is over after this week, end it from the 18th", ago=10 * 60)
     m.claude.script = [ask(change("gmail", "end_series", "Swim", dates="2026-11-18"))]
     m.handover(paired=OWNER, message=mid)
-    assert "the whole series from then on" in m.seen()[-1]
+    assert "End Swim from Wed Nov 18 on" in m.seen()[-1] and "taking off every day of it from then on" in m.seen()[-1]
+    bound = m.cc.bound_of(m.ledger.db.execute("SELECT id FROM proposals WHERE state='proposed'").fetchone()[0])
+    assert bound["bound"][0]["scope"] == "series"
     m.tap("Approve")
     assert m.seen()[-1].startswith("Done.") and "UNTIL" in m.gmail.events["swim0series"]["recurrence"][0]
     m.tap("Undo")
