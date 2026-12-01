@@ -541,16 +541,21 @@ def test_the_digest_goes_out_even_when_the_inputs_cant_be_checked(ledger):
 
 
 class Receipts:
+    """Family to Gmail, as far as the digest sees it: the drive cards that go with it (Harness 0.24.6: the
+    only receipts left; blocks from what Family events mean get none)."""
     def __init__(self):
         self.sent = 0
 
-    def tick(self, paused):
+    def run(self, paused):
         pass
 
     def digest_line(self):
         return ""
 
-    def send_receipts(self):
+    def status_line(self):
+        return ""
+
+    def send_drive_receipts(self):
         self.sent += 1
 
 
@@ -561,10 +566,10 @@ class Unsendable(inputs.Watch):
 
 def test_a_failure_after_the_digest_never_skips_the_receipts(on):
     on.c.inputs = Unsendable(on.ledger, tz=TZ)
-    on.c.meaning_live = Receipts()
+    on.c.family_gmail = Receipts()
     on.ledger.set_meta("digest_date", "")
     on.tick()
-    assert on.c.meaning_live.sent == 1 and on.ledger.get_meta("last_digest_text")
+    assert on.c.family_gmail.sent == 1 and on.ledger.get_meta("last_digest_text")
 
 
 # -- 4. the log --------------------------------------------------------------------------------------
