@@ -149,10 +149,10 @@ def he_sees_no_broken_rule(request, monkeypatch):
 
     real_card = discord_chat.LinkChat.send_message
 
-    def card_send(self, chat_id, text, buttons=None, *, html=True, kind=None, expires=None, op=None):
+    def card_send(self, chat_id, text, buttons=None, *, html=True, kind=None, expires=None, op=None, **more):
         shown = discord_chat.to_markdown(text) if html else escape(text)
         found.extend(rule_problems("card", shown, labels_of(self._rows(buttons, kind))))
-        return real_card(self, chat_id, text, buttons, html=html, kind=kind, expires=expires, op=op)
+        return real_card(self, chat_id, text, buttons, html=html, kind=kind, expires=expires, op=op, **more)
 
     real_note = discord_chat.LinkChat.answer_callback
 

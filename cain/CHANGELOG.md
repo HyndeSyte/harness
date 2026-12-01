@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.20.5
+## 0.20.6
 
 - **Nothing to tap after a calendar update.** Cain no longer starts a check of your calendars after Harness updates, asks you to start steps, approve test changes or turn anything back on, and nothing is held. A calendar change that can't be guarded comes on a card marked Unprotected, for your tap.
+
+## 0.20.5
+
+- A calendar card too long to quote your whole message now comes as a reply to your message, which the calendar specialist posts just above it. The card never goes out before your message is out.
 
 ## 0.20.4
 

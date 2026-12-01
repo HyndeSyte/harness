@@ -95,8 +95,8 @@ def test_an_update_with_a_broken_version_check_goes_on_a_card_not_silently_throu
     assert out["status"] == "waiting for his tap"
     assert swim_at(m) == "20261111T220000Z"
     card = m.seen()[-1]
-    assert "Unprotected: Family is changed without the calendar's version check" in card
-    assert "An earlier write found Family doesn't honour that check" in card
+    assert "Unprotected: Family has no version check" in card
+    assert "an earlier write found Family doesn't honour it" in card
     m.tap("Approve")
     m.c.tick()
     m.c.outbox.flush()
@@ -116,7 +116,7 @@ def test_no_version_offered_sends_nothing_and_comes_on_an_unprotected_card(m):
     said = "\n".join(m.seen())
     assert "Not applied" in said and "offered no version to guard it" in said
     assert "It follows on a card marked Unprotected" in said
-    assert "Unprotected: Family is changed without the calendar's version check" in m.seen()[-1]
+    assert "Unprotected: Family has no version check" in m.seen()[-1]
     assert "family" in calendar_change.unprotected_seen(m.ledger)
     m.tap("Approve")
     m.c.tick()
