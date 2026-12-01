@@ -306,7 +306,11 @@ def closed_providers(ledger: Ledger) -> list[str]:
     edit of one day of a series, and the calendar refused the run's own stale write (the conformance item),
     or until his logged Open cards without the check (or keeper.sh fastpath gate-open) for it. [] when
     there's no gate."""
-    gate = card_gate(ledger)
+    return _closed_of(card_gate(ledger))
+
+
+def _closed_of(gate: dict) -> list[str]:
+    """closed_providers over a gate already read."""
     if not gate:
         return []
     verified, override = gate.get("verified") or {}, gate.get("override") or {}
@@ -866,6 +870,17 @@ def _no_alarm(ics: str) -> str:
 
 # 0.25.0 round 1: the check's own test events are quiet: no alert, no attendee, private, at 3 AM.
 QUIET_GMAIL = {"visibility": "private", "reminders": {"useDefault": False, "overrides": []}}
+# 0.25.0 round 3: and far in the past, so no week he looks at ever shows one: 3 AM on this day, in his zone.
+CONFORM_DAY = date(2001, 1, 2)
+
+
+def self_check_ids(run_id: str) -> tuple[str, str]:
+    """0.25.0 round 3: the ids the check after installing gives its Gmail test events (the one-off, the series),
+    derived from its run id, which is kept before anything is made: a crash between an insert and any other
+    record still leaves an event its sweep reads by that very id. Google's own id alphabet (base32hex)."""
+    def one(kind: str) -> str:
+        return "cm" + hashlib.sha256(f"{run_id}:{kind}".encode()).hexdigest()[:32]
+    return one("one"), one("series")
 
 
 def _quiet_ics(ics: str) -> str:
@@ -2416,9 +2431,8 @@ class CalendarChange:
         """The conformance item itself, on the calendar's own test events tagged with run_id (the smoke run's
         id, or the check after installing's): what it read, and the record kept of it, bound to this build
         and version so a record from another build never counts (self_check)."""
-        zone = ZoneInfo(self.tz)
-        start = (self.ledger.now().astimezone(zone) + timedelta(days=1)).replace(hour=3, minute=0, second=0,
-                                                                                 microsecond=0)
+        # Round 3: far in the past, at 3 AM in his zone, so no week he looks at shows one.
+        start = datetime.combine(CONFORM_DAY, datetime.min.time().replace(hour=3), ZoneInfo(self.tz))
         end = start + timedelta(minutes=15)
         title = SMOKE_PREFIX + "safety check"
         import secrets
@@ -2562,14 +2576,18 @@ class CalendarChange:
     def _conform_gmail(self, run_id: str, nonce: str, title: str, start: datetime, end: datetime) -> dict:
         import secrets
         address = self._gmail_address()
-        uid, sid = "cm" + secrets.token_hex(16), "cm" + secrets.token_hex(16)
+        # 0.25.0 round 3: the check after installing's ids are derived from its run id (self_check_ids), kept before
+        # anything is made, so its sweep finds them by id alone. A smoke run's are random, kept by id before each
+        # insert, as before.
+        uid, sid = (self_check_ids(run_id) if run_id.startswith("install-")
+                    else ("cm" + secrets.token_hex(16), "cm" + secrets.token_hex(16)))
         private = {SMOKE_PROP: run_id, SMOKE_NONCE_PROP: nonce}
         side = lambda t: {k: v for k, v in self._gmail_side(t).items() if v}   # noqa: E731
         kinds: dict = {}
         answers: dict = {}
         got: dict = {"id": uid, "kinds": kinds, "answers": answers}
         when = start.astimezone(timezone.utc) + timedelta(days=1)
-        inst = f"{sid}_{when:%Y%m%dT%H%M%SZ}"
+        inst = f"{sid}_{when:%Y%m%dT%H%M%SZ}"      # one day of the series: that day's own instance id
 
         etags: list = got.setdefault("etags", [])   # twelfth round: each version read, for its strength
 
@@ -2580,6 +2598,14 @@ class CalendarChange:
                 etags.append((ev or {}).get("etag") or "")
             return ("gone" if gone else kind), ev
 
+        def write(how: str, ident: str, fields: dict | None, version: str | None):
+            # Round 3: every test write goes through the production writer (_gmail_write): the same If-Match
+            # decision, from the same `etag` field of the read just before, sent the same way.
+            return self._gmail_write(how, address, ident, fields, version)[1]
+
+        def insert(event: dict):
+            return self._bounded("gmail", self.google.insert, address, {**event, **QUIET_GMAIL})
+
         def stale_kind(label: str, ident: str, fresh_body: dict, stale_body: dict, mark: str) -> str:
             kind, ev = desc(ident)
             old = (ev or {}).get("etag") or ""
@@ -2587,7 +2613,13 @@ class CalendarChange:
                 kinds[label] = "unknown"
                 answers[label] = "its test event couldn't be read back"
                 return ""
-            out = self.google.change(address, ident, fresh_body, old)
+            if label == "instance" and (ev.get("recurringEventId") != sid or ev.get("recurrence")):
+                # Round 3: one day of a series is written by that day's own instance id, as his changes are
+                # (_instance_only); a read that gives back the whole series proves nothing.
+                kinds[label] = "unknown"
+                answers[label] = "the day of its test series didn't read back as one day"
+                return ""
+            out = write("change", ident, fresh_body, old)
             if out.kind != "ok":
                 kinds[label] = _fresh_refused("gmail", out)
                 answers[label] = _out_words(out, "the fresh edit")
@@ -2602,7 +2634,7 @@ class CalendarChange:
                 kinds[label] = "ignored"
                 answers[label] = "the event's version didn't change when it was edited"
                 return old
-            out = self.google.change(address, ident, stale_body, old)
+            out = write("change", ident, stale_body, old)
             kind, ev = desc(ident)
             applied = kind == "ok" and mark in str((ev or {}).get("description") or "")
             kinds[label] = _classify("gmail", out, applied, kind == "ok")
@@ -2616,9 +2648,8 @@ class CalendarChange:
             # Round 1: the check after installing's day of the series too, so its sweep reads it by id.
             self._note_created(run_id, {"cal": "gmail", "id": inst, "nonce": nonce, "day": start.date().isoformat()})
         try:
-            out = self.google.insert(address, {"id": uid, "summary": title, "status": "confirmed",
-                                               "transparency": "transparent", "start": side(start), "end": side(end),
-                                               **QUIET_GMAIL, "extendedProperties": {"private": dict(private)}})
+            out = insert({"id": uid, "summary": title, "status": "confirmed", "transparency": "transparent",
+                          "start": side(start), "end": side(end), "extendedProperties": {"private": dict(private)}})
             if out.kind != "ok":
                 return {**got, "why": "its test event couldn't be added"}
             self._zone_form = None
@@ -2628,23 +2659,22 @@ class CalendarChange:
                              {"description": f"{CONFORM_MARK} 2"}, f"{CONFORM_MARK} 2")
             if kinds.get("edit") in ("enforced", "ignored") and old:
                 # The removal is sent with the version from before both edits: out of date.
-                out = self.google.drop(address, uid, old)
+                out = write("drop", uid, None, old)
                 kind, ev = desc(uid)
                 kinds["remove"] = _classify("gmail", out, kind == "gone", kind in ("ok", "gone"))
                 answers["remove"] = _out_words(out, "the out of date removal")
                 if kinds["remove"] == "enforced":
                     # 0.25.0 round 1: the removal's fresh control, sent with the version just read, must go
                     # through and read back gone.
-                    out = self.google.drop(address, uid, (ev or {}).get("etag") or "")
+                    out = write("drop", uid, None, (ev or {}).get("etag") or "")
                     kind, _ = desc(uid)
                     if out.kind != "ok" or kind != "gone":
                         kinds["remove"] = _fresh_refused("gmail", out) if out.kind != "ok" else "unknown"
                         answers["remove"] = _out_words(out, "the fresh removal") + (
                             "" if out.kind != "ok" else ", but the event still reads back")
-            out = self.google.insert(address, {"id": sid, "summary": title, "status": "confirmed",
-                                               "transparency": "transparent", "start": side(start), "end": side(end),
-                                               "recurrence": ["RRULE:FREQ=DAILY;COUNT=3"], **QUIET_GMAIL,
-                                               "extendedProperties": {"private": dict(private)}})
+            out = insert({"id": sid, "summary": title, "status": "confirmed", "transparency": "transparent",
+                          "start": side(start), "end": side(end), "recurrence": ["RRULE:FREQ=DAILY;COUNT=3"],
+                          "extendedProperties": {"private": dict(private)}})
             if out.kind != "ok":
                 kinds.setdefault("instance", "unknown")
                 answers["instance"] = "its test series couldn't be added"
@@ -2653,6 +2683,7 @@ class CalendarChange:
                            {"description": f"{CONFORM_MARK} 4"}, f"{CONFORM_MARK} 4")
             return got
         finally:
+            # Teardown, on a pass, a failure or an error alike: each of its own events, by id and tag.
             cleared = True
             for ident in (uid, inst, sid):
                 kind, ev = desc(ident)
@@ -2660,7 +2691,7 @@ class CalendarChange:
                     continue
                 tags = (ev.get("extendedProperties") or {}).get("private") or {}
                 if self._tag_ok(run_id, nonce, tags.get(SMOKE_PROP), tags.get(SMOKE_NONCE_PROP, "")):
-                    cleared = self.google.drop(address, ident, ev.get("etag")).kind == "ok" and cleared
+                    cleared = write("drop", ident, None, ev.get("etag")).kind == "ok" and cleared
             got["cleared"] = cleared
 
     def _conform_family(self, run_id: str, nonce: str, title: str, start: datetime, end: datetime) -> dict:
@@ -2834,7 +2865,7 @@ class CalendarChange:
         if kind != "ok" or not ev:
             return None
         same = {k: v for k, v in ev.items() if k not in IGNORED_STAMPS["gmail"] and k not in _GMAIL_READ_ONLY}
-        if self.google.change(address, uid, same, ev.get("etag")).kind != "ok":
+        if self._gmail_write("change", address, uid, same, ev.get("etag"))[1].kind != "ok":   # round 3: the one writer
             return None
         kind, now = desc(uid)
         if kind != "ok" or not now:
@@ -2961,6 +2992,15 @@ class CalendarChange:
         kept in the gate with the build and version that ran it, and only a result of this very build and
         version counts. A restart mid-check sweeps what the check left and runs it again; its message is
         said in the same transaction that marks it said, so never twice. The calendars it opened."""
+        where = self._gmail_where()
+        if where != getattr(self, "_where_seen", None):
+            # Round 3: Gmail's account or calendar (or API) isn't what this process last saw (a start included): a
+            # pass for another closes Gmail until the check runs again. Read only when it changes, so a tick costs
+            # nothing more.
+            gate = card_gate(self.ledger)
+            if gate and "gmail" not in _closed_of(gate) and self._gmail_moved(gate):
+                self._reclose_moved()
+            self._where_seen = where
         if not any(x in closed_providers(self.ledger) for x in SELF_CHECK_PROVIDERS):
             return []                       # nothing of its to check: one gate read a tick, no more
         if not self.on() or not self.this_install():
@@ -2973,7 +3013,9 @@ class CalendarChange:
             if (provider == "gmail" and self.google is None) or (provider == "family" and self.client is None):
                 continue
             done = (card_gate(self.ledger).get("self_check") or {}).get(provider) or {}
-            mine = done.get("build") == build and done.get("version") == version
+            # Round 3: a result counts only for this build, this version, this API, account and calendar.
+            mine = done.get("build") == build and done.get("version") == version \
+                and (done.get("where") or {}) == self._gmail_where()
             if mine and done.get("result") and not done.get("retry_at"):
                 continue
             if mine and done.get("retry_at") and iso(self.ledger.now()) < str(done["retry_at"]):
@@ -2981,25 +3023,83 @@ class CalendarChange:
             tries = int(done.get("tries") or 0) if mine else 0
             # Round 1: what an earlier try of this check left (a restart mid-check included) comes off first.
             self.sweep_self_check()
-            run_id = f"install-{build[:16]}-{provider}-{tries + 1}"
+            # Round 3: a fresh run id for every try, kept before anything is made: its test events' ids are derived
+            # from it (self_check_ids), so a try after a restart never meets the ids of one before.
+            import secrets
+            run_id = f"install-{build[:16]}-{provider}-{tries + 1}-{secrets.token_hex(4)}"
             with self.ledger.tx() as db:
                 gate = card_gate(self.ledger)
                 gate.setdefault("self_check", {})[provider] = {"build": build, "version": version, "tries": tries,
-                                                               "started": iso(self.ledger.now()), "run": run_id}
+                                                               "started": iso(self.ledger.now()), "run": run_id,
+                                                               "where": self._gmail_where()}
                 self.ledger.set_meta(CARD_GATE, json.dumps(gate), db)
                 runs = self._self_check_runs()
                 if run_id not in runs:
                     self.ledger.set_meta(SELF_CHECK_RUNS, json.dumps(runs + [run_id]), db)
             try:
-                _, record = self._conform_record(run_id, provider)
-            except Exception as e:             # noqa: BLE001: kept as a check that couldn't finish, tried again later
-                record = {"result": "unknown", "kinds": {}, "at": iso(self.ledger.now()), "run": run_id,
-                          "why": f"the check stopped ({type(e).__name__})", "answers": {}, "fresh_failed": False,
-                          "etag_strength": "", "build": build, "version": version}
-            if self._self_check_done(provider, record):
-                opened.append(provider)
-            self.sweep_self_check()
+                try:
+                    _, record = self._conform_record(run_id, provider)
+                except Exception as e:         # noqa: BLE001: kept as a check that couldn't finish, tried again later
+                    record = {"result": "unknown", "kinds": {}, "at": iso(self.ledger.now()), "run": run_id,
+                              "why": f"the check stopped ({type(e).__name__})", "answers": {}, "fresh_failed": False,
+                              "etag_strength": "", "build": build, "version": version}
+                record["where"] = self._gmail_where()
+                if self._self_check_done(provider, record):
+                    opened.append(provider)
+            finally:
+                self.sweep_self_check()        # round 3: on a pass, a failure or an error alike
         return opened
+
+    # -- what a pass is bound to (round 3) ------------------------------------------------------------
+    def _gmail_where(self) -> dict:
+        """Round 3: what a Gmail pass of the check after installing is bound to besides this build and version:
+        the Google Calendar API it spoke to, the Google account Harness writes as, and his calendar's id."""
+        account = ""
+        try:
+            account = str(self.google.account() or "") if hasattr(self.google, "account") else ""
+        except Exception:                      # noqa: BLE001: an account that can't be read is no account
+            account = ""
+        try:
+            calendar = str(self.address() or "")
+        except Exception:                      # noqa: BLE001
+            calendar = ""
+        return {"api": google_cal.API, "account": account, "calendar": calendar}
+
+    def gmail_check_passed(self, gate: dict | None = None) -> bool:
+        """Round 3: whether this build's own check after installing passed on Gmail, for this build, version,
+        API, account and calendar, and Gmail is open on it. Only then does a change he approved before the
+        update replay on Gmail with no new card (approval_holds); never before that check or after it failed."""
+        gate = card_gate(self.ledger) if gate is None else gate
+        mine = (gate.get("self_check") or {}).get("gmail") or {}
+        return bool(gate) and "gmail" not in closed_providers(self.ledger) and mine.get("kind") == "passed" \
+            and not mine.get("retry_at") and mine.get("build") == app_build() == gate.get("build") \
+            and mine.get("version") == app_version() == gate.get("version") \
+            and (mine.get("where") or {}) == self._gmail_where()
+
+    def _gmail_moved(self, gate: dict) -> bool:
+        """Round 3: Gmail is open on a pass of the check after installing whose account or calendar (or API) is not
+        the one Harness has now."""
+        mine = (gate.get("self_check") or {}).get("gmail") or {}
+        if mine.get("kind") != "passed" or (gate.get("override") or {}).get("gmail"):
+            return False
+        return (mine.get("where") or {}) != self._gmail_where()
+
+    def _reclose_moved(self) -> bool:
+        """Round 3: Gmail closed again when its account or calendar changed since its pass, until the check runs
+        again for the new one (self_check runs it on the next tick). Whether it closed."""
+        with self.ledger.tx() as db:
+            gate = card_gate(self.ledger)
+            if not gate or "gmail" in _closed_of(gate) or not self._gmail_moved(gate):
+                return False
+            (gate.get("verified") or {}).pop("gmail", None)
+            mine = (gate.get("self_check") or {}).get("gmail") or {}
+            mine.update(kind="moved", result="", moved=iso(self.ledger.now()))
+            mine.pop("told", None)
+            self.ledger.set_meta(CARD_GATE, json.dumps(gate), db)
+            self.ledger.event("calendar_self_check_moved", {"calendar": "gmail"}, db=db)
+        log.warning("Gmail's account or calendar changed since its check after installing passed: Gmail is closed "
+                    "until the check runs again")
+        return True
 
     @staticmethod
     def _self_check_kind(record: dict) -> str:
@@ -3026,6 +3126,10 @@ class CalendarChange:
         if not self.this_install() or record.get("build") != build or record.get("version") != version:
             log.warning("the check after installing on %s finished under another build: not kept", provider)
             return False
+        if "where" in record and record["where"] != self._gmail_where():
+            # Round 3: the account or calendar changed while it ran: its result is for another calendar.
+            log.warning("the check after installing on %s ran on another account or calendar: not kept", provider)
+            return False
         name = provider_name(provider)
         result, strength = record.get("result"), record.get("etag_strength")
         kind = self._self_check_kind(record)
@@ -3038,7 +3142,7 @@ class CalendarChange:
             again = kind == "unfinished" and tries <= SELF_CHECK_RETRIES
             gate.setdefault("conformance", {})[provider] = record
             mine.update(build=build, version=version, result=result, strength=strength, at=now, tries=tries,
-                        kind=kind, dangerous=kind == "dangerous")
+                        kind=kind, dangerous=kind == "dangerous", where=record.get("where") or self._gmail_where())
             mine.pop("retry_at", None)
             if again:
                 # Round 1: no tap for a blip. Tried again on a later tick; nothing is said yet.
@@ -3050,8 +3154,9 @@ class CalendarChange:
             told = False
             if not passed and not again and not mine.get("told") and provider in closed_providers(self.ledger):
                 mine["told"] = now
-                if result == "ignored" or record.get("fresh_failed"):
-                    # The same calendar Harness can't change safely (eleventh round): said once, here.
+                if (result == "ignored" and strength not in ("weak", "none")) or record.get("fresh_failed"):
+                    # The same calendar Harness can't change safely (eleventh round): said once, here. Round 3: with
+                    # loose versions the writer sends no If-Match, so a stale test write is taken: said as loose.
                     gate.setdefault("cannot_told", {})[provider] = now
                 told = True
             self.ledger.set_meta(CARD_GATE, json.dumps(gate), db)
@@ -3088,15 +3193,17 @@ class CalendarChange:
         result, strength = record.get("result"), record.get("etag_strength")
         kind = self._self_check_kind(record)
         unprotected = kind in ("dangerous", "incompatible")
-        if result == "ignored":
+        if strength in ("weak", "none"):
+            # Round 3: first, since with loose versions the one writer sends no If-Match and a stale test write goes.
+            what = (f"the versions {name} gives are loose ones, which can match an event that changed, so its "
+                    "protection against out of date changes can't be relied on")
+        elif result == "ignored":
             what = (f"{name} took a change sent with an out of date version of the test event, so it wouldn't "
                     "stop a change that overwrites an edit made elsewhere")
         elif result == "partial":
             what = (f"{name} refused out of date edits of the test event but took an out of date removal, so a "
                     "removal there could take off an event someone changed in between")
-        elif strength in ("weak", "none"):
-            what = (f"the versions {name} gives are loose ones, which can match an event that changed, so its "
-                    "protection against out of date changes can't be relied on")
+
         elif record.get("fresh_failed"):
             what = (f"{name} turned down a change to the test event sent with the version {name} had just given, "
                     "so every protected change there would be turned down the same way")
@@ -3136,7 +3243,7 @@ class CalendarChange:
         left_runs, left = [], 0
         for run_id in runs:
             n = 0
-            for x in self.created_by(run_id):
+            for x in self._self_check_events(run_id):
                 try:
                     gone = self._sweep_one(run_id, x)
                 except Exception as e:          # noqa: BLE001: kept, and swept again next time
@@ -3157,6 +3264,20 @@ class CalendarChange:
             log.warning("%d test event(s) of the check after installing still on a calendar: swept again later", left)
         return left
 
+    def _self_check_events(self, run_id: str) -> list[dict]:
+        """Round 3: every test event a run of the check after installing may have made: those kept by id before
+        they were sent, and on Gmail the ids derived from its run id (self_check_ids), so one whose insert went
+        out but whose id was never recorded is still found by that id. Only ever by id: never by title or time."""
+        got = self.created_by(run_id)
+        if run_id.startswith("install-") and "-gmail-" in run_id:
+            uid, sid = self_check_ids(run_id)
+            start = datetime.combine(CONFORM_DAY, datetime.min.time().replace(hour=3), ZoneInfo(self.tz))
+            inst = f"{sid}_{start.astimezone(timezone.utc) + timedelta(days=1):%Y%m%dT%H%M%SZ}"
+            for ident in (uid, inst, sid):
+                if not any(x.get("cal") == "gmail" and x.get("id") == ident for x in got):
+                    got.append({"cal": "gmail", "id": ident})
+        return got
+
     def _sweep_one(self, run_id: str, x: dict) -> bool:
         """One test event of a check run, taken off if it's still there and its own. Whether it reads gone."""
         if x.get("cal") == "gmail":
@@ -3170,7 +3291,7 @@ class CalendarChange:
                 return False
             if ((ev.get("extendedProperties") or {}).get("private") or {}).get(SMOKE_PROP) != run_id:
                 return True                     # not its own: never touched, and not counted as left
-            self.google.drop(address, x["id"], ev.get("etag"))
+            self._gmail_write("drop", address, x["id"], None, ev.get("etag"))     # round 3: the one writer
             kind, ev = self.google.look(address, x["id"])
             return kind == "gone" or (kind == "ok" and (ev or {}).get("status") == "cancelled")
         if self.client is None:
@@ -3584,7 +3705,13 @@ class CalendarChange:
                 or any(not isinstance(c, dict) or str(c.get("op", "")).startswith("add") for c in changes):
             return False
         closed = closed_providers(self.ledger)
-        if any(x in closed for x in self.providers_of(params, kept.get("bound"))) or self._removal_held(p):
+        calendars = self.providers_of(params, kept.get("bound"))
+        if any(x in closed for x in calendars) or self._removal_held(p):
+            return False              # round 3: one approval is never split: every calendar it writes is open now
+        if "gmail" in calendars and not self.gmail_check_passed():
+            # Round 3: the same gate as a fresh write, and stricter: Gmail's part replays with no card only after this
+            # build's own Gmail check has passed (for this account and calendar), never before it or after it failed,
+            # even once Gmail was opened another way. Family's waits until Family is open (Cain's check or his tap).
             return False
         try:
             parts, _ = self._plan_all(params, p["id"])
@@ -4728,8 +4855,10 @@ class CalendarChange:
         # read back a fenced edit and a series-day edit there (closed_providers). A card from before that
         # (offered before the install) isn't applied: it's held the same way, with no Approve, and comes
         # back on a fresh card once that calendar's gate opens (release_held).
-        closed = [x for x in self.providers_of(params, (self.bound_of(p["id"]) or {}).get("bound"))
-                  if x in closed_providers(self.ledger)]
+        calendars = self.providers_of(params, (self.bound_of(p["id"]) or {}).get("bound"))
+        if "gmail" in calendars and self._gmail_moved(card_gate(self.ledger)):
+            self._reclose_moved()           # round 3: Gmail's account or calendar changed since its pass
+        closed = [x for x in calendars if x in closed_providers(self.ledger)]
         if closed and not self._smoke_tag(p):
             names = " and ".join(provider_name(x) for x in closed)
             log.info("calendar change job %s: held, the card path waits for the smoke run (%s)",
@@ -8260,19 +8389,34 @@ class CalendarChange:
                       if start is not None and end is not None else "")
         return same
 
-    def _gmail_guard(self, e: dict) -> str:
-        """The If-Match for a Gmail move or removal of `e`, the event as just read (_card_etag)."""
-        return self._send_guard("gmail", self._card_etag("gmail", e["id"], e.get("etag") or "", self._gmail_same(e),
-                                                         self._shared("gmail", e)) or e.get("etag"))
+    def _gmail_version(self, e: dict) -> str:
+        """The version a Gmail move or removal of `e` is sent with, from its `etag` field as just read
+        (_card_etag). What goes as If-Match is decided from it by the one writer (_gmail_write)."""
+        return self._card_etag("gmail", e["id"], e.get("etag") or "", self._gmail_same(e),
+                               self._shared("gmail", e)) or e.get("etag")
+
+    def _gmail_write(self, how: str, address: str, ident: str, fields: dict | None, version: str | None,
+                     before: Callable[[str | None], None] | None = None):
+        """0.25.0 round 3: the one writer every Gmail edit and removal goes through, his changes, their Undo and the
+        check after installing's own test writes alike: the If-Match is decided from `version` (the `etag` field
+        of the read just before) by _send_guard, `before` runs with it (a change records its attempt there), and
+        the write goes by _bounded to the event's own id (one day of a series: that day's instance id). So the
+        check proves this very writer: one that dropped If-Match would have its stale test writes taken, and
+        Gmail would stay closed. (the If-Match sent, the calendar's answer)."""
+        guard = self._send_guard("gmail", version)
+        if before is not None:
+            before(guard)
+        if how == "drop":
+            return guard, self._bounded("gmail", self.google.drop, address, ident, guard)
+        return guard, self._bounded("gmail", self.google.change, address, ident, fields, guard)
 
     def _gmail_drop(self, address: str, e: dict) -> dict:
         entry = {"cal": "gmail", "how": "restore", "id": e["id"], "was": e.get("etag"),
                  "fields": {**{k: e[k] for k in _RESTORED if k in e}, "status": "confirmed"}}
         if e.get("recurringEventId"):
             entry["series"] = e["recurringEventId"]
-        guard = self._gmail_guard(e)               # stale since the card: nothing is sent (eighth round)
-        self._attempt(entry)
-        out = self._bounded("gmail", self.google.drop, address, e["id"], guard)
+        version = self._gmail_version(e)           # stale since the card: nothing is sent (eighth round)
+        guard, out = self._gmail_write("drop", address, e["id"], None, version, lambda g: self._attempt(entry))
         self._sent("gmail", "removal", guard, out)
         if out.kind == "changed":
             self._fenced("gmail", e["id"], {"kind": "gone"}, e.get("summary", ""), sent=guard or "")
@@ -8327,12 +8471,12 @@ class CalendarChange:
             entry = {"cal": "gmail", "how": "change", "id": series, "fields": {"recurrence": before},
                      "wrote": {"recurrence": after}, "was": master.get("etag"),
                      "check": {"kind": "rrule", "value": after}}
-            guard = self._send_guard("gmail", master.get("etag"))
-            if not guard:
-                entry["snap"] = _gmail_fields(master)
-            self._attempt(entry)
-            self._gmail_send(self._bounded("gmail", self.google.change, address, series, {"recurrence": after},
-                                           guard), entry)
+            def before(guard: str | None) -> None:
+                if not guard:
+                    entry["snap"] = _gmail_fields(master)
+                self._attempt(entry)
+            self._gmail_send(self._gmail_write("change", address, series, {"recurrence": after}, master.get("etag"),
+                                               before)[1], entry)
             return self._gmail_reread(address, series, entry)
         return Step(f"Gmail: {_safe(f.title)} ends, with nothing on or after {_day_words(day)}.", run,
                     [("gmail", series, "*", f.title, day)], what="Gmail",
@@ -8355,11 +8499,13 @@ class CalendarChange:
             self._instance_only(f, now)
             entry = {"cal": "gmail", "how": "change", "id": e["id"], "fields": old, "wrote": fields,
                      "was": now.get("etag"), "check": {"kind": "starts", "start": _text(start), "end": _text(end)}}
-            guard = self._gmail_guard(now)         # stale since the card: nothing is sent (eighth round)
-            if not guard:
-                entry["snap"] = _gmail_fields(now)  # twelfth round: for the lost-update compare (_check_lost)
-            self._attempt(entry)
-            out = self._bounded("gmail", self.google.change, address, e["id"], fields, guard)
+            version = self._gmail_version(now)     # stale since the card: nothing is sent (eighth round)
+
+            def before(guard: str | None) -> None:
+                if not guard:
+                    entry["snap"] = _gmail_fields(now)   # twelfth round: for the lost-update compare (_check_lost)
+                self._attempt(entry)
+            guard, out = self._gmail_write("change", address, e["id"], fields, version, before)
             self._sent("gmail", "move", guard, out)
             if out.kind == "changed":
                 self._fenced("gmail", e["id"], {"kind": "starts", "start": _text(start), "end": _text(end),
@@ -9621,9 +9767,8 @@ class CalendarChange:
                 return "not_landed"
             # Eighteenth round: sent over the version the change left (journaled with its step), so his edit
             # since is refused by the calendar itself, never overwritten.
-            guard = self._send_guard("gmail", journaled or cur.get("etag"))
-            out = (self._bounded("gmail", self.google.drop, address, uid, guard) if step["how"] == "drop"
-                   else self._bounded("gmail", self.google.change, address, uid, step["fields"], guard))
+            _, out = self._gmail_write("drop" if step["how"] == "drop" else "change", address, uid, step.get("fields"),
+                                       journaled or cur.get("etag"))
         if out.kind == "ok":
             latest[uid] = (self.google.look(address, uid)[1] or {}).get("etag") or ""
         return out.kind

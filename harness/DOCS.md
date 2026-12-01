@@ -537,7 +537,8 @@ Cain doesn't pass your words on: Harness reads your DM itself.
 - **After every install, Harness checks your Gmail calendar by itself and opens it when the check passes**
   (0.25.0). Right after an install, in the background and with no tap or command, it runs the
   conformance item (below) on Gmail while its cards are held, on test events of its own that are
-  private, with no alerts and no attendees, at 3 AM, and that it takes off after: an edit, a removal
+  private, free (they don't block time), with no alerts, no attendees and no updates sent, at 3 AM on a
+  day far in the past (January 2001), and that it takes off after: an edit, a removal
   and an edit of one day of a series, each sent with a version it made out of date itself. A stale
   write counts as refused only on Google's own version answer (412); each of the three also has its
   fresh control, sent with the version just read, which must go through and read back. When Gmail
@@ -553,6 +554,17 @@ Cain doesn't pass your words on: Harness reads your DM itself.
   checks and opens nothing. A restart partway through runs it again, and its message is never said
   twice. Every run's test events are kept by id before they're made and swept at every start and
   around each try, so a restart mid-check leaves nothing behind.
+  Round 3: every test write goes through the very writer his own Gmail changes use (the same If-Match
+  decision from the same version field of the read just before, and one day of a series by that
+  day's own instance id), so the check proves this build's writer: a writer that dropped If-Match
+  would have its out of date test writes taken, and Gmail would stay closed. The test events' ids are
+  derived from the check's run id, which is saved before anything is made, and each carries the run's
+  private tag: the sweep finds and removes them by that id and tag alone, never by title or time, so an
+  event of his with the same title is never touched, and one made just before a crash is still found.
+  Teardown runs whether the check passed, failed or stopped with an error. A pass counts only for this
+  build and version, the Google Calendar API it spoke to, the Google account Harness writes as and his
+  calendar's id: when the account or calendar changes, Gmail closes again until the check has run for
+  the new one.
 - **Family is not checked by Harness itself** (0.25.0). Family is a shared calendar, and the check
   writes test events that anyone in the family could see, and an answer that is lost can leave one
   behind. No write that leaves nothing behind proves a CalDAV calendar refuses an out of date edit,
@@ -568,7 +580,13 @@ Cain doesn't pass your words on: Harness reads your DM itself.
   every step of it edits or removes an event named by its id and version, the events are at the same
   versions his card was bound to, and the new plan sends exactly the fields and values his card's did
   (a digest of its writes is kept with every card), it is written with no new card, once its
-  calendars are open, and its receipt says it was approved before the update. An add has no version
+  calendars are open, and its receipt says it was approved before the update. Round 3: that is the same
+  open or closed gate a fresh write goes through, and on Gmail stricter: a Gmail part replays with no
+  card only after this build's own Gmail check has passed, never before it and never after it failed
+  (even once Gmail was opened another way, it comes back on a card); a Family part stays held until
+  Family is opened, by Cain's check after installing or his tap. One approval is never split: it
+  replays with no card only when every calendar it writes is open now; otherwise the whole approval
+  comes back on one card, or stays held whole. An add has no version
   to bind to, so one whose first try went unheard can't be told from one that never went: a request
   with an add always comes back on one card, never written without his tap. Anything else comes back
   on one card saying so too. A request that changes both Gmail and Family is held until both are open,
@@ -576,6 +594,14 @@ Cain doesn't pass your words on: Harness reads your DM itself.
   write itself, before anything is sent (when its attempt is recorded and again just before it goes),
   for an add, a move, a removal and one day of a series alike, whichever build made the plan. The
   smoke run and Cain's `gate-open` below still work as before.
+- **Not verified about the check after installing** (0.25.0). The check has not yet run against live
+  Google: only against a stand-in for its API. What it accepts is fixed in code. A stale write counts
+  as refused only on status 412 (Precondition Failed); a 409 or any other refusal is a check that
+  couldn't finish, never a pass. Versions count only in their strong form (`"..."`): a weak one
+  (`W/"..."`) or none is a failure, since If-Match compares strongly and the writer then sends no
+  If-Match at all. If live Google answers otherwise (another status for a stale write, weak versions,
+  or a fresh write turned down), Gmail fails closed: it stays closed, and he gets the one message
+  saying what failed and that nothing of his was written.
 - **After every install, cards are held per calendar until the smoke test has passed there.** Until
   the smoke run has read back, on that calendar, a move or removal sent with If-Match on an event that
   was there and an edit of one day of a repeating event, and the calendar has passed the conformance
