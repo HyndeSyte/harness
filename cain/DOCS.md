@@ -1082,7 +1082,7 @@ Words about P33 for whoever holds it, oldest first, filed by the record keeper f
 | 2026-11-11T13:20:00.000Z | laptop:9a1b2c3d-0000-4000-8000-000000000002 | Dane, laptop chat 9:12 AM: make the card say P08 Q2 |
 ```
 
-- `When` is the keeper's ISO time. Past 60 KB the oldest notes roll off (git keeps
+- `When` is the keeper's ISO time. Past 200 KB the oldest notes roll off (git keeps
   them); a new note is never refused for size.
 - Cain reads them with `/opt/cain/record.sh notes [<item>|-] [<since>]`: one table row
   per note, oldest first; nothing when there are none.
