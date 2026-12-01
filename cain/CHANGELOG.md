@@ -1,8 +1,14 @@
 # Changelog
 
-## 0.20.3
+## 0.20.4
 
 - A calendar card too long to quote your whole message now comes as a reply to your message, which the calendar specialist posts just above it. The card never goes out before your message is out.
+
+## 0.20.3
+
+- Ordinary builds and reviews are no longer limited to 4 a day. A fifth, tenth or fiftieth one in a day now starts whenever the usage guard allows it.
+- What still holds ordinary work is unchanged: nothing ordinary starts when less than the reserve share of the week's plan is left, or when a review seat is near its monthly cap. Urgent work, fixes and work for you are never held.
+- Cain's daily usage line still shows how many ordinary and urgent builds and reviews started in the last day, now without the "of 4".
 
 ## 0.20.2
 
