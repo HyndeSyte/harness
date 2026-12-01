@@ -157,7 +157,8 @@ def test_live_judgments_keep_the_same_horizon_and_school_runs_get_no_receipt(liv
     assert receipts(live) == []
 
 
-def test_another_block_still_gets_its_receipt(live_school):
+def test_another_block_gets_no_receipt_either(live_school):
+    """Harness 0.24.6: no block from what Family events mean gets a receipt any more."""
     live = live_school
     sitting = when(live, days=3, hour=18)
     seed(live, "Kid sitting", sitting)
@@ -166,7 +167,7 @@ def test_another_block_still_gets_its_receipt(live_school):
     go(live)
     go(live)
     assert live.google.titles() == ["Busy (watching kids)"]
-    assert receipts(live) == ["Busy (watching kids)"]
+    assert receipts(live) == []
 
 
 def test_live_blocks_further_out_are_left_as_they_are(live_school, monkeypatch):
