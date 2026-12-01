@@ -334,6 +334,12 @@ def details(ics: str) -> tuple[str, ...]:
     return tuple(x for x, name in zip(lines, names) if name in ("DESCRIPTION", "LOCATION"))
 
 
+def is_own_copy(ics: str, uid: str) -> bool:
+    """A copy Harness wrote from Gmail (build_copy_ics): this uid, its copy marker, and nothing added.
+    Only such a one is adopted after a lost record (family_copy.py)."""
+    return bool(ics) and _is_ours(ics, uid)
+
+
 def _is_ours(ics: str, uid: str) -> bool:
     """Still one plain event of ours: right uid, marker kept."""
     lines, names = _lines(ics)

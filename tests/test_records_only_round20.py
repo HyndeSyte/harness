@@ -406,6 +406,44 @@ def _family_copy_keep(m, mp):
     return target, check
 
 
+def copy_bulk_card(m):
+    """Round 2 of review: more than ten changes to copies already on Family in one read, held on one card."""
+    from harness.family_copy import Want
+    copier = with_copies(m)
+    start = m.clock() + timedelta(days=2)
+    rest = []
+    for i in range(11):
+        at = start + timedelta(hours=i)
+        row = {"key": f"k{i}", "title": "Sam busy", "start": at.isoformat()}
+        rest.append((row, None, Want(f"k{i}", "busy", "Sam busy", at + timedelta(minutes=30),
+                                     at + timedelta(minutes=90), fixed="Sam busy")))
+    copier._ask_bulk(rest, m.clock())
+    return copier
+
+
+@setup("family_copy_bulk_go")
+def _family_copy_bulk_go(m, mp):
+    copier = copy_bulk_card(m)
+    target = minted(m, "family_copy_bulk_go")
+    assert target == copier._bulk_state()["asked_rev"]
+
+    def check(said):
+        assert said.startswith("Making them.")
+        assert len(copier._bulk_state()["approved"]) == 11
+    return target, check
+
+
+@setup("family_copy_bulk_wait")
+def _family_copy_bulk_wait(m, mp):
+    copier = copy_bulk_card(m)
+    target = minted(m, "family_copy_bulk_wait")
+
+    def check(said):
+        assert said.startswith("Not now.")
+        assert copier._bulk_state()["said"] == "not_now" and not copier._bulk_state()["approved"]
+    return target, check
+
+
 def turn_on_card(m):
     """The smoke run passed and its card offers Turn on and Keep cards (sixth round)."""
     from test_handover_round6 import run_smoke

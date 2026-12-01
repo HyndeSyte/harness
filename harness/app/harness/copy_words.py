@@ -9,9 +9,10 @@ matches "tripod"):
   * busy: a timed event with one of these goes on as "Name busy".
   * all_day: an all-day event goes on (as "Name away") only with one of these.
 
-A title with one of the fixed NEGATIVE words (planning, budget, party, meeting, review, sync,
-call) is never picked, whatever else it says: "PTO planning", "Holiday party" and "Trip budget"
-aren't time away.
+An all-day title with one of the fixed NEGATIVE words (planning, budget, party) is never a day
+away, whatever else it says: "PTO planning", "Holiday party" and "Trip budget" aren't time away.
+They never touch appointment or busy words: "Dentist call" and "Meeting with the doctor" are
+appointments (round 2 of review).
 
 Cain keeps them in his record and sends the whole set here when it changes (handover.py
 /copy_words), like the place book: a later tweak is a data change, not a build. A send is
@@ -46,8 +47,9 @@ SHORT = frozenset({"pt", "ooo"})
 _WORD = re.compile(r"[^\W_]+(?:[ '&-][^\W_]+){0,4}")
 _TOKEN = re.compile(r"[^\W_]+")
 _WILD = re.compile(r"[*?%]")
-# Never time away or an appointment, whatever else the title says (round 1 of review, 0.25.0).
-NEGATIVE = ("planning", "budget", "party", "meeting", "review", "sync", "call")
+# Never a day away, whatever else an all-day title says (round 1 of review, 0.25.0). Only for the all-day
+# words: round 2 took meeting, review, sync and call out, and an appointment word is never undone by these.
+NEGATIVE = ("planning", "budget", "party")
 UNREADABLE = ("Copies from Gmail: the stored word lists couldn't be read, so the last good set is in use. "
               "Send the lists again to fix it.")
 NONE_READABLE = ("Copies from Gmail: the stored word lists couldn't be read and no good copy is kept, so no "

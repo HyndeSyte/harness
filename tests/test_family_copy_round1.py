@@ -349,8 +349,7 @@ def test_trip_never_matches_tripod():
     assert word_for(all_day("Ski TRIP", first)) == "trip"
 
 
-@pytest.mark.parametrize("title", ["PTO planning", "Holiday party", "Trip budget", "Vacation review",
-                                   "Out of office sync", "Travel call"])
+@pytest.mark.parametrize("title", ["PTO planning", "Holiday party", "Trip budget"])
 def test_a_negative_word_means_not_an_absence(title):
     assert word_for(all_day(title, date(2026, 12, 10))) is None
 

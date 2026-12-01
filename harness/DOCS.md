@@ -1380,15 +1380,17 @@ read, or if it's waiting for your Go ahead.
   travel or trip in its title (or a "Stay at" event from a booking), even though Google marks all-day
   events free. Each day of it is on Family. All-day words count only on all-day events.
 - When more than one fits, away (a street address) wins over appointment, and appointment over busy.
-- **Never**, whatever else the title says: planning, budget, party, meeting, review, sync or call in
-  it ("PTO planning", "Holiday party", "Trip budget", "Dentist call").
+- **Not time away**: an all-day event with planning, budget or party in its title ("PTO planning",
+  "Holiday party", "Trip budget"). Those words never undo an appointment word: "Dentist call" and
+  "Meeting with the doctor" go on as appointments.
 - **Skipped**: timed events marked free (Show as available), anything longer than 8 hours,
   flights, drives and holds marked busy, and blocks Harness itself put on your Gmail. Sessions,
   interviews and the like are skipped unless an appointment word is there too ("Therapy session"
   goes on) or they're at a street address away from home. Ordinary meetings stay off Family.
-- **Invitations** count only if you made the event (no guests, or you're the organizer) or you
-  accepted it. One you haven't answered, said maybe to, declined, or that doesn't name you never
-  goes on, so an invitation someone sends you can't reach Family.
+- **Invitations**: an event is yours only if you're its organizer, or it has no organizer and no
+  guests at all. Someone else's counts only if you accepted it. One you haven't answered, said
+  maybe to, or that doesn't name you never goes on, nor does one whose guest list was left out, so
+  an invitation someone sends you can't reach Family. If you declined, it never goes on, even your own.
 - **Private**: an event marked Private or Confidential on Google, or with any mark other than
   Public, goes on only as "Name busy", never "appointment" or "away", and never gets a card.
 - Each day of a repeating event is judged on its own, a changed day by its own title and place.
@@ -1401,19 +1403,26 @@ that event, or one for a whole repeating series, in your private Discord chat on
 (Thu Dec 3, 3:00 PM) is on Family as Name - appointment. Show it there as Name - Therapy (Telehealth)
 instead?" The card shows exactly what would be written. **Show it** puts that text on Family from
 the next read (a link isn't shown as a place), for each day whose title and place still match the
-card; a day that's changed keeps the fixed words and gets its own card. **Keep fixed words**, or no
+card; a day that's changed keeps the fixed words and gets its own card. Your answer is tied to the
+whole title and place on Gmail, not just the part the card shows, so a long title that differs only
+past what fits on the card is a different text with its own card. **Keep fixed words**, or no
 tap, leaves the fixed words. An event marked **Private** never gets a card, and if it's made private
-after its card, Show it does nothing and says so. At most two cards a read, five open at once, for
-events in the next 14 days.
+after its card, Show it does nothing and says so. At most two cards a read, three new ones a day,
+five open at once, for events in the next 14 days.
 
 **Before any new copy is written.** The first time, and whenever the word lists change, one card lists
 the new copies that would go on Family over the next 14 days, with **Go ahead** and **Not now**. No
 new copy is written until Go ahead, and Go ahead counts only for that very list and word lists: if
-either has changed since the card, nothing changes and a card with the new list comes. Not now holds
-back new copies and asks again in a week (or when the lists change). Copies already on Family keep
-following moves and cancellations all the while. New copies go on at most three per read and twelve
-a day, so family phones get a few alerts at a time; moves and removals of copies already there are
-never held back by those limits. Copies already on Family keep their words until their Gmail event
+either has changed since the card, nothing changes and a card with the new list comes. Go ahead covers
+exactly the events listed (each day of a repeating one on its own) in the 14 days shown: those go on
+at up to twelve a read. Anything else, a new event after the card or a listed one moved past those
+14 days, waits for the usual limits. Not now holds back new copies and asks again in a week (or when
+the lists change). Copies already on Family keep following moves and cancellations all the while.
+Other new copies go on at most three per read and twelve a day, so family phones get a few alerts at
+a time; moves and removals of copies already there are never held back by those limits. But more than
+ten moves or retitles of copies already on Family in one read are held, like many cancels at once,
+and one card asks, with the count and a few examples: **Make them** or **Not now** (asked again the
+next day). Copies already on Family keep their words until their Gmail event
 next changes (its title, place, time or Private mark; not its notes), so an update doesn't rewrite
 them all at once, and one the new words no longer pick stays until then.
 
@@ -1428,6 +1437,9 @@ until Cain sends the lists again.
 The rest is as before:
 
 - **Moved or cancelled** on Gmail, the copy follows.
+- **Never someone else's:** after a lost record, only a copy Harness itself wrote for that very
+  event (and that day of a series) is picked up again. Anyone else's event on Family, your partner's
+  copy of the same invitation included, is never taken as Harness's.
 - **Yours by hand:** a matching event with your first name in it is taken over, not doubled. It's
   replaced only when the event changes on Gmail. Events with other people, repeating ones and
   anyone else's are never touched.

@@ -144,7 +144,7 @@ def events(rig, kind):
     ("Doctor - Lee, PA", "appointment"), ("Consultation with Jan Roe, MD", "appointment"),
     ("Echo (cardiology)", "appointment"), ("Coffee with Pat", "busy"), ("Pat + Sam ☕", "busy"),
     ("Computer Lab elective (Main St)", "busy"), ("Appointment with the spa", "appointment"),
-    ("Dentist call", None), ("Meeting with the doctor", None)])      # round 1: a negative word excludes
+    ("Dentist call", "appointment"), ("Meeting with the doctor", "appointment")])   # round 2: negatives are all-day only
 def test_the_word_is_fixed_by_what_the_title_says(title, word):
     assert word_for(occ(title)) == word
 
@@ -161,8 +161,8 @@ def test_not_transparent_long_another_calendar_or_someones_invite():
     assert word_for(occ(hours=9)) is None
     assert word_for(occ(calendar="sam@work.example", organizer="")) is None
     assert word_for(occ(calendar="Holidays", organizer="")) is None
-    # 0.25.0: an invitation he hasn't declined counts: the fixed words carry none of its text.
-    assert word_for(occ(organizer="stranger@example.com")) == "appointment"
+    # Round 2 of review: another organizer's invitation with its guest list left out never counts.
+    assert word_for(occ(organizer="stranger@example.com")) is None
     assert word_for(occ(organizer="")) == "appointment"
 
 

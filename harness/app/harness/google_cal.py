@@ -307,12 +307,14 @@ def _occurrence(e: dict, address: str, me: str) -> "ical.Occurrence | None":
         raise ValueError("mixed times")
     original = e.get("originalStartTime")
     instance = ical._key(_when(original)) if e.get("recurringEventId") and original else ""
-    summary = " ".join(str(e.get("summary") or "").split())[:ical.MAX_SUMMARY] or "(no title)"
+    full = str(e.get("summary") or "").strip()
+    summary = " ".join(full.split())[:ical.MAX_SUMMARY] or "(no title)"
     return ical.Occurrence(
         start, end, not isinstance(start, datetime), summary, address,
         e.get("transparency") == "transparent", str(e["iCalUID"]), instance,
         tuple(str(a.get("email", "")).lower() for a in people),
-        str(e.get("location") or "").strip(), str((e.get("organizer") or {}).get("email", "")).lower())
+        str(e.get("location") or "").strip(), str((e.get("organizer") or {}).get("email", "")).lower(),
+        full_summary=full)
 
 
 def _ours(event: dict) -> bool:

@@ -1037,7 +1037,8 @@ class Controller:
                                 "calendar_change_fast_off", "calendar_change_gate_open", "calendar_change_which",
                                 "calendar_change_propose_again", "family_add_keep", "family_add_enable",
                                 "family_add_loosen", "stopped_drop", "family_copy_go", "family_copy_not_now",
-                                "family_copy_show", "family_copy_keep"})
+                                "family_copy_show", "family_copy_keep", "family_copy_bulk_go",
+                                "family_copy_bulk_wait"})
 
     def _tap_op(self, p: dict) -> dict:
         """What the tap leads to on a calendar, named by a stable identity read from the records before it's acted

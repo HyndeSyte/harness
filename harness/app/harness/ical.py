@@ -65,6 +65,9 @@ class Occurrence:
     # Any CLASS but PUBLIC (PRIVATE, CONFIDENTIAL or one it doesn't know): a copy of it on Family is only
     # ever "Name busy" (family_copy.py).
     private: bool = False
+    # The title before it's cut to MAX_SUMMARY: only for telling one text from another (family_copy.py's tap
+    # keys), never shown. "" when the reader didn't keep it; `summary` is then the whole of it.
+    full_summary: str = ""
 
 
 @dataclass
@@ -558,8 +561,8 @@ def window(text: str, *, start: datetime, end: datetime, tz: str,
         if (ev.first("STATUS") and ev.first("STATUS").value.upper() == "CANCELLED") \
                 or _declined(ev, me):
             return
-        summary = unescape(ev.first("SUMMARY").value).strip() if ev.first("SUMMARY") else ""
-        summary = " ".join(summary.split())[:MAX_SUMMARY] or "(no title)"
+        full = unescape(ev.first("SUMMARY").value).strip() if ev.first("SUMMARY") else ""
+        summary = " ".join(full.split())[:MAX_SUMMARY] or "(no title)"
         transp = ev.first("TRANSP")
         rid = ev.first("RECURRENCE-ID")
         try:
@@ -575,7 +578,7 @@ def window(text: str, *, start: datetime, end: datetime, tz: str,
         out.occurrences.append(Occurrence(s, e, not isinstance(s, datetime), summary, name,
                                           bool(transp and transp.value.upper() == "TRANSPARENT"),
                                           ev.uid, instance, attendees, where, organizer,
-                                          _partstat(ev, me), _private(ev)))
+                                          _partstat(ev, me), _private(ev), full))
 
     for ev in loose:
         try:

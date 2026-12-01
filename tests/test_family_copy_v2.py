@@ -104,7 +104,8 @@ def test_a_declined_or_free_event_is_skipped():
 
 
 def test_an_invitation_he_accepted_counts():
-    assert word_for(occ("Therapy", organizer="clinic@example.com", partstat="ACCEPTED")) == "appointment"
+    assert word_for(occ("Therapy", organizer="clinic@example.com", partstat="ACCEPTED",
+                        attendees=(GMAIL, "clinic@example.com"))) == "appointment"
 
 
 def test_all_day_goes_on_only_by_its_words():

@@ -10,7 +10,7 @@ Which events, and what Family gets (0.25.0, the second version of the copy rule)
     location is a street address that isn't home), "Name - appointment" (a word from the
     appointment list in its title) or "Name busy" (a word from the busy list), in that order of
     precedence. An all-day event goes on as "Name away" only with a word from the all-day list,
-    marked free or not. A NEGATIVE word (copy_words.py) keeps any title off. Only the feed's own
+    marked free or not. A NEGATIVE word (copy_words.py) keeps an all-day title off. Only the feed's own
     signals decide: the title, LOCATION, the guest list and his PARTSTAT (only what he made or
     accepted counts), CLASS, TRANSP (a timed free event is skipped) and the times. Each occurrence
     of a series is judged on its own, keyed by uid and recurrence id. The lists are data.
@@ -66,7 +66,9 @@ AHEAD_DAYS = 60                # read this far, so a move is followed, not taken
 MAX_HOURS = 8                  # longer than this isn't an appointment
 MAX_WRITES_PER_DAY = 12
 MAX_WRITES_PER_READ = 3        # so a change of rules reaches family phones a few at a time
+MAX_APPROVED_PER_READ = 12     # new copies his Go ahead listed, by name: not starved by the few (round 2)
 MAX_REMOVALS_AT_ONCE = 3
+MAX_CHANGES_AT_ONCE = 10       # moves and retitles of copies already on Family in one read (round 2)
 MAX_FAILED_WRITES = 3          # in one read, before it stops trying until the next
 READS_BEFORE_REMOVING = 2
 STOP_AFTER_REMOVED = 2
@@ -119,10 +121,16 @@ WAITING = ("Copies from Gmail: waiting for your Go ahead on the card listing wha
 # meta, per copy: what its Gmail event looked like (title, place, times, class) and which tier it was
 # written in, when it was last written. A copy is retitled only once that changes.
 BASIS = "family_copy_src:"       # source_basis (round 1 of review: the source alone, not the tier)
+# meta: many changes to copies already on Family in one read, held for his answer (round 2 of review).
+BULK = "family_copy_bulk"
+BULK_ASK_AGAIN = timedelta(hours=6)    # a different held set gets a new card no sooner than this
+BULK_TTL_S = 24 * 3600                 # the same held set is asked again after this
+BULK_EXAMPLES = 3
 # meta, per Gmail event or repeating series: his answer on its real-title card.
 REAL = "family_copy_real:"
 ASK_AHEAD = timedelta(days=14)
 MAX_ASKS_PER_READ = 2
+MAX_ASKS_PER_DAY = 3           # new real-title cards a day (round 2 of review)
 MAX_OPEN_ASKS = 5
 MIN_TTL_S = 3600
 MAX_TTL_S = 14 * 24 * 3600
@@ -175,8 +183,9 @@ def word_for(occ: ical.Occurrence, words: copy_words.Words | None = None, home: 
     all day. Each occurrence of a repeating event is judged on its own, an exception by its own
     title and place.
 
-    Round 1 of review: only an event he made or accepted counts (_his); a title with a NEGATIVE
-    word never counts; away (a street address) beats appointment, which beats busy; and an all-day
+    Round 1 of review: only an event he made or accepted counts (_his); an all-day title with a
+    NEGATIVE word never counts (round 2: only all-day ones); away (a street address) beats
+    appointment, which beats busy; and an all-day
     event with an all-day word counts even when it's marked free, since Google marks every all-day
     event free unless told otherwise. A timed one marked free still doesn't."""
     words = words or _DEFAULT_WORDS
@@ -185,10 +194,10 @@ def word_for(occ: ical.Occurrence, words: copy_words.Words | None = None, home: 
     if google_cal.made_here(occ.uid.removesuffix("@google.com"), occ.summary, occ.transparent):
         return None                    # a block Harness wrote there from Family: never copied back
     title = occ.summary
-    if copy_words.NEGATIVES.search(title):
-        return None                    # "PTO planning", "Holiday party", "Trip budget"
     if occ.all_day:
-        if _HARD.search(title):
+        # Round 2 of review: the negative words are only for the all-day words ("PTO planning", "Holiday
+        # party", "Trip budget"), never for appointment words ("Dentist call" is an appointment).
+        if _HARD.search(title) or copy_words.NEGATIVES.search(title):
             return None
         if _STAY.match(title) or (words.all_day is not None and words.all_day.search(title)):
             return TRIP
@@ -207,13 +216,18 @@ def word_for(occ: ical.Occurrence, words: copy_words.Words | None = None, home: 
 
 
 def _his(occ: ical.Occurrence) -> bool:
-    """He made it (no guest list, or he's its organizer) or he accepted it. An invitation he hasn't
-    answered, answered maybe or declined, or one that doesn't name him, never goes on: anyone can
-    put an invitation on his calendar."""
+    """Round 2 of review: his only when he's its ORGANIZER, or it has no ORGANIZER and no ATTENDEE at
+    all (one he made alone). Another organizer's counts only when his own PARTSTAT says ACCEPTED, so
+    an invitation with its guest list left out is skipped, and so is one with a guest list but no
+    organizer. His DECLINED wins over everything. Anyone can put an invitation on his calendar."""
     me = occ.calendar.casefold()
-    if not occ.attendees or occ.organizer == me:
+    if occ.partstat == "DECLINED":
+        return False
+    if occ.organizer == me:
         return True
-    return occ.partstat == "ACCEPTED"
+    if not occ.organizer:
+        return not occ.attendees
+    return bool(occ.attendees) and occ.partstat == "ACCEPTED"
 
 
 def away_from_home(location: str, home: str) -> bool:
@@ -250,16 +264,24 @@ def series_of(occ: ical.Occurrence) -> str:
     return hashlib.sha256(f"series|{occ.uid or occ.summary}".encode()).hexdigest()[:24]
 
 
-def ask_key(series: str, real: str) -> str:
-    """His answer is for this series showing this exact text. An occurrence whose title or place differs
-    shows other text, so it isn't covered and gets its own card."""
-    return hashlib.sha256(f"ask|{series}|{real}".encode()).hexdigest()[:24]
+def source_text(occ: ical.Occurrence) -> str:
+    """The Gmail event's whole title and place, as the feed has them: not cut to the 80 characters the
+    card and Family show (round 2 of review), so two texts that differ only past the cut differ here."""
+    return hashlib.sha256(json.dumps([occ.full_summary or occ.summary, occ.location or ""]).encode()).hexdigest()
+
+
+def ask_key(series: str, text: str) -> str:
+    """His answer is for this series with this exact source text (source_text): the whole title and
+    place, not the display. An occurrence whose title or place differs at all isn't covered and gets
+    its own card."""
+    return hashlib.sha256(f"ask|{series}|{text}".encode()).hexdigest()[:24]
 
 
 def source_basis(occ: ical.Occurrence) -> str:
     """The Gmail event as a copy follows it: title, time, place and class. Not its description or
     Google's own stamps, which don't change what Family shows."""
-    text = "|".join((" ".join(occ.summary.split()), " ".join((occ.location or "").split()), _text(occ.start),
+    title = occ.full_summary or occ.summary         # whole, so a change past the 80th character is one too
+    text = "|".join((" ".join(title.split()), " ".join((occ.location or "").split()), _text(occ.start),
                      _text(occ.end), "private" if occ.private else ""))
     return hashlib.sha256(text.encode()).hexdigest()[:24]
 
@@ -328,7 +350,7 @@ def plan(occurrences: list[ical.Occurrence], name: str, tz: str,
         fixed = fixed_title(word, name, o.private)
         mine = "" if o.private else real_title(o, name)
         series = series_of(o)
-        ask = ask_key(series, mine) if mine else ""
+        ask = ask_key(series, source_text(o)) if mine else ""
         shown = mine if ask and ask in real else fixed
         out[_key(o)] = Want(_key(o), word, shown, start, end, quiet, fixed, mine, series,
                             source_basis(o), o.summary, bool(o.instance), o.private, ask)
@@ -529,16 +551,35 @@ class FamilyCopy:
             self.ledger.set_meta(PROBLEM, text, db)
 
     def _writes_today(self) -> int:
+        return self._today("family_copy_added")
+
+    def _today(self, kind: str) -> int:
+        """How many of these were recorded since his midnight."""
         local = self.ledger.now().astimezone(ZoneInfo(self.tz))
         midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
         return self.ledger.db.execute(
-            "SELECT COUNT(*) FROM events WHERE kind='family_copy_added' AND at>=?",
-            (iso(midnight.astimezone(timezone.utc)),)).fetchone()[0]
+            "SELECT COUNT(*) FROM events WHERE kind=? AND at>=?",
+            (kind, iso(midnight.astimezone(timezone.utc)))).fetchone()[0]
 
-    def _room(self) -> bool:
+    def _room(self, listed: int = 0) -> bool:
         """Only new copies count and wait (round 1 of review): a move or a removal of one already on
-        Family always goes through, since a stale copy is a wrong calendar."""
-        return self.writes < MAX_WRITES_PER_DAY and self.writes - self.read_start < MAX_WRITES_PER_READ
+        Family always goes through, since a stale copy is a wrong calendar. Ones his Go ahead listed
+        (`listed` of them this read) have their own room and don't take this read's few."""
+        return self.writes < MAX_WRITES_PER_DAY and self.writes - self.read_start - listed < MAX_WRITES_PER_READ
+
+    def _listed(self) -> tuple[frozenset, datetime]:
+        """The events his Go ahead was for (uid and recurrence id, as copy keys) and the end of the window
+        its card showed. Empty when there's none for the word lists in use."""
+        d = self._plan()
+        words = copy_words.load(self.ledger)
+        try:
+            until = datetime.fromisoformat(d.get("until") or "")
+        except (TypeError, ValueError):
+            until = None
+        keys = d.get("keys")
+        if words is None or d.get("approved") != words.digest or until is None or not isinstance(keys, list):
+            return frozenset(), self.ledger.now()
+        return frozenset(k for k in keys if isinstance(k, str)), until
 
     def _capped(self) -> str:
         """Only the day's limit is a problem to tell: a read's few is how it's meant to go."""
@@ -553,7 +594,7 @@ class FamilyCopy:
         items = {caldav.href_path(i.href): i for i in family.items}
         by_uid = {i.occ.uid: i for i in family.items}
         held = self._holds(now)
-        gone, absent = [], []
+        gone, absent, changes = [], [], []
         problem = ""
         tries = 0
         for row in self._live():
@@ -614,19 +655,22 @@ class FamilyCopy:
             # Taken over when Gmail had already moved on: the row can't show that, the event can.
             behind = row["hand"] and _off_time(item, want) and _clearly_same(item, want)
             if retitled or behind or not (_same(want.start, start) and _same(want.end, end)):
-                failed = self._move(row, item, want)
-                if failed:
-                    # One copy's trouble shouldn't hold up the rest, but don't hammer iCloud.
-                    problem = problem or failed
-                    tries += 1
-                    if tries >= MAX_FAILED_WRITES:
-                        break
+                changes.append((row, item, want))
             elif changed and want.title == row["title"]:
                 self._set_basis(row["key"], want)      # changed in a way Family doesn't show
+        go, held_back = self._bulk(changes, now)
+        for row, item, want in go:
+            failed = self._move(row, item, want)
+            if failed:
+                # One copy's trouble shouldn't hold up the rest, but don't hammer iCloud.
+                problem = problem or failed
+                tries += 1
+                if tries >= MAX_FAILED_WRITES:
+                    break
         if not problem:
             problem = self._absent(absent, family.unreadable == 0)
             problem = self._cancel(gone, wants, odd) or problem
-        return problem
+        return problem or held_back
 
     def _moment(self, value) -> datetime:
         if isinstance(value, datetime):
@@ -778,6 +822,86 @@ class FamilyCopy:
         self._set_basis(row["key"], want)
         self._log("family_copy_moved", row["key"])
 
+    # -- many changes at once (round 2 of review) ---------------------------------------------
+    def _bulk_state(self) -> dict:
+        try:
+            d = json.loads(self.ledger.get_meta(BULK) or "{}")
+        except ValueError:
+            d = {}
+        return d if isinstance(d, dict) else {}
+
+    def _set_bulk(self, d: dict, db=None) -> None:
+        if db is not None:
+            self.ledger.set_meta(BULK, json.dumps(d, sort_keys=True), db)
+            return
+        with self.ledger.tx() as d2:
+            self.ledger.set_meta(BULK, json.dumps(d, sort_keys=True), d2)
+
+    def _bulk(self, changes: list, now: datetime) -> tuple[list, str]:
+        """Moves and retitles of copies already on Family flow, a few at a time or many. More than
+        MAX_CHANGES_AT_ONCE in one read, past those his tap already let through, is held, like many
+        cancels at once: it may be a bad read or a change of rules, and it would ring every family
+        phone. One card asks, with the count and a few examples."""
+        if len(changes) <= MAX_CHANGES_AT_ONCE:
+            return changes, ""
+        ok = set(self._bulk_state().get("approved") or [])
+        rest = [c for c in changes if _change_sig(*c) not in ok]
+        if len(rest) <= MAX_CHANGES_AT_ONCE:
+            return changes, ""
+        self._ask_bulk(rest, now)
+        return [c for c in changes if _change_sig(*c) in ok], (
+            f"Copies from Gmail: {len(rest)} changes to copies already on Family came at once, so they wait "
+            "for your answer on the card.")
+
+    def _ask_bulk(self, rest: list, now: datetime) -> None:
+        d = self._bulk_state()
+        sigs = sorted(_change_sig(*c) for c in rest)
+        rev = hashlib.sha256("|".join(sigs).encode()).hexdigest()[:12]
+        try:
+            since = now - datetime.fromisoformat(d.get("asked_at", ""))
+        except (TypeError, ValueError):
+            since = None
+        if since is not None and (since < BULK_ASK_AGAIN or (
+                d.get("asked_rev") == rev and since < timedelta(seconds=BULK_TTL_S))):
+            return                         # asked lately: one card, not one a read
+        if self.chat_id is None:
+            return
+        local = ZoneInfo(self.tz)
+        examples = []
+        for row, _, want in sorted(rest, key=lambda c: _text(c[2].start))[:BULK_EXAMPLES]:
+            was = f"{self._when_words(self._when(row['start']), local)}: {row['title']}"
+            examples.append(f"{was}, becomes {self._when_words(want.start, local)}: {want.title}")
+        text = "\n".join([
+            f"{len(rest)} copies already on Family would change at once to follow your Gmail calendar "
+            "(moved or retitled). That many at once can be a bad read, so they wait for you. For example:",
+            *examples,
+            "Make them changes them at the next read. Not now leaves them as they are, and I'll ask again tomorrow "
+            "if they still wait."])
+        with self.ledger.tx() as db:
+            go = choices.mint(self.ledger, kind="family_copy_bulk_go", target=rev, chat_id=self.chat_id,
+                              ttl_s=BULK_TTL_S, db=db)
+            wait = choices.mint(self.ledger, kind="family_copy_bulk_wait", target=rev, chat_id=self.chat_id,
+                                ttl_s=BULK_TTL_S, db=db)
+            self.ledger.enqueue(chat_id=self.chat_id, kind="reply", text=render.fit(render.escape(text)), db=db,
+                                buttons=[[("Make them", choices.callback_data(go)),
+                                          ("Not now", choices.callback_data(wait))]],
+                                binds=[{"type": "choice", "nonce": go}, {"type": "choice", "nonce": wait}])
+            self._set_bulk({"approved": d.get("approved") or [], "asked_rev": rev, "asked_sigs": sigs,
+                            "asked_at": iso(now)}, db)
+            self.ledger.event("family_copy_bulk_asked", {"n": len(rest)}, db=db)
+
+    def _on_bulk(self, kind: str, target: str) -> str:
+        d = self._bulk_state()
+        if not target or target != d.get("asked_rev"):
+            return "These changes aren't the ones waiting now, so nothing changed."
+        if kind == "family_copy_bulk_go":
+            self._set_bulk({**d, "approved": list(d.get("asked_sigs") or []), "said": "go",
+                            "said_at": iso(self.ledger.now())})
+            self.calendar.read_soon(CONFIRM_AFTER)
+            return "Making them. These copies on Family change at the next read; any others get their own card."
+        self._set_bulk({**d, "said": "not_now", "said_at": iso(self.ledger.now())})
+        return "Not now. Those copies stay as they are, and I'll ask again tomorrow if they still wait."
+
     # -- what's new ----------------------------------------------------------------------
     def _add_new(self, wants: dict, sources: dict, family: list, name: str) -> str:
         now = self.ledger.now()
@@ -787,6 +911,8 @@ class FamilyCopy:
         free = [i for i in family if caldav.href_path(i.href) not in claimed
                 and i.occ.uid not in claimed and i.href not in self.deleted]
         ours = {i.occ.uid: i for i in free}
+        listed_keys, listed_until = self._listed()
+        listed_n, capped = 0, ""
         for key, want in sorted(wants.items(), key=lambda kv: _text(kv[1].start)):
             row = self.ledger.db.execute("SELECT state, start FROM family_copies WHERE key=?",
                                          (key,)).fetchone()
@@ -798,7 +924,15 @@ class FamilyCopy:
             uid = _uid(f"{key}:{_text(want.start)}") if again else _uid(key)
             if uid in ours:
                 # Written before, and the record of it lost (a crash between the write and the record):
-                # this copy, not a second one.
+                # this copy, not a second one. Round 2 of review: only a copy Harness itself wrote for
+                # this very Gmail event (the uid made from its uid and recurrence id, and Harness's own
+                # copy marker on it). An event someone else made on Family is never adopted, whatever
+                # its uid: nothing is written over it either.
+                if not caldav.is_own_copy(ours[uid].data, uid):
+                    log.warning("family copy: an event that isn't Harness's holds a copy's id; left alone")
+                    with self.ledger.tx() as db:
+                        self.ledger.event("family_copy_not_adopted", {"key": key}, db=db)
+                    continue
                 self._adopt(key, want, ours[uid])
                 free = [i for i in free if i.href != ours[uid].href]
                 continue
@@ -817,8 +951,15 @@ class FamilyCopy:
                                                      (key,)).fetchone()
                         self._leave(row, "off")    # may be another thing that looks like it
                 continue
-            if not self._room():
-                return self._capped()
+            # Round 2 of review: one his Go ahead listed by name, in the window it showed, goes on up to
+            # MAX_APPROVED_PER_READ a read; any other new one waits for the usual few a read and a day's limit.
+            listed = key in listed_keys and self._moment(want.start) < listed_until
+            if listed:
+                if listed_n >= MAX_APPROVED_PER_READ:
+                    continue
+            elif not self._room(listed_n):
+                capped = capped or self._capped()
+                continue
             want = self._checked(key, want)
             out = self.client.put_copy(uid, want.title, want.start, want.end, now)
             if out.kind != "ok":
@@ -826,7 +967,8 @@ class FamilyCopy:
             self._insert(key, want, uid, "", hand=0)
             self._log("family_copy_added", key)
             self.writes += 1
-        return ""
+            listed_n += listed
+        return capped
 
     def _adopt(self, key: str, want: Want, item: caldav.Item) -> None:
         self._insert(key, want, item.occ.uid, "", hand=0)
@@ -901,7 +1043,8 @@ class FamilyCopy:
         return False, WAITING
 
     def _preview_items(self, wants: dict, now: datetime) -> list[tuple]:
-        """The new copies the card lists: (start, when in words, the title that would be written)."""
+        """The new copies the card lists: (start, when in words, the title that would be written, its copy key:
+        the Gmail event's uid and recurrence id)."""
         local = ZoneInfo(self.tz)
         horizon = now + timedelta(days=PREVIEW_DAYS)
         rows = {r["key"]: r for r in self.ledger.db.execute("SELECT key, state FROM family_copies").fetchall()}
@@ -913,13 +1056,14 @@ class FamilyCopy:
             if w.quiet or not (now < begins < horizon) or w.word in stopped:
                 continue
             if row is None or row["state"] in ("cancelled", "lost"):
-                on.append((begins, self._when_words(w.start, local), w.title))
+                on.append((begins, self._when_words(w.start, local), w.title, key))
         return sorted(on)
 
     @staticmethod
     def _revision(items: list[tuple]) -> str:
-        """The list exactly as the card shows it."""
-        return hashlib.sha256(json.dumps([[when, title] for _, when, title in items]).encode()).hexdigest()[:12]
+        """The list exactly as the card shows it, and the very events behind each line."""
+        return hashlib.sha256(json.dumps([[when, title, key] for _, when, title, key in items]
+                                         ).encode()).hexdigest()[:12]
 
     def _preview(self, words: copy_words.Words, wants: dict, now: datetime, *, first: bool) -> None:
         on = self._preview_items(wants, now)
@@ -930,7 +1074,8 @@ class FamilyCopy:
         parts += _lines(on) or ["(nothing)"]
         parts.append("Copies already on Family keep their words until their Gmail event changes, and they keep "
                      "following moves and cancellations while this waits. No new copy is written until you tap "
-                     "Go ahead, and then a few at a time.")
+                     f"Go ahead. Then these go on, up to {MAX_APPROVED_PER_READ} a read, and any others a few at a "
+                     "time.")
         text = "\n".join(parts)
         stamp = iso(now)
         target = f"{words.digest}:{rev}"
@@ -944,8 +1089,10 @@ class FamilyCopy:
                                           ("Not now", choices.callback_data(later))]],
                                 binds=[{"type": "choice", "nonce": go}, {"type": "choice", "nonce": later}])
             d = self._plan()
+            # Round 2 of review: Go ahead is for exactly these events (uid and recurrence id) in this window.
             self._set_plan({"approved": d.get("approved", ""), "asked": words.digest, "asked_rev": rev,
-                            "asked_at": stamp}, db)
+                            "asked_at": stamp, "asked_keys": sorted(k for *_, k in on),
+                            "asked_until": iso(now + timedelta(days=PREVIEW_DAYS))}, db)
             self.ledger.event("family_copy_plan_asked", {"on": len(on)}, db=db)
 
     def _when_words(self, value, local: ZoneInfo) -> str:
@@ -1020,8 +1167,9 @@ class FamilyCopy:
         open_n = sum(1 for d in answers.values() if d.get("state") == "asked" and d.get("starts", "") > stamp)
         live = {r["key"]: r for r in self._live() if not r["hand"]}
         sent = 0
+        today = self._today("family_copy_real_asked")
         for key, w in sorted(wants.items(), key=lambda kv: _text(kv[1].start)):
-            if sent >= MAX_ASKS_PER_READ or open_n >= MAX_OPEN_ASKS:
+            if sent >= MAX_ASKS_PER_READ or open_n >= MAX_OPEN_ASKS or today + sent >= MAX_ASKS_PER_DAY:
                 return
             begins = self._moment(w.start)
             if w.private or not w.real or not w.ask or w.title == w.real or key not in live \
@@ -1075,13 +1223,16 @@ class FamilyCopy:
                     return ("What would go on Family changed since this card, so nothing changed. A card with "
                             "the new list comes at the next read.")
                 self._set_plan({"approved": words.digest, "asked": words.digest, "asked_rev": rev, "said": "go",
-                                "said_at": iso(now)})
+                                "said_at": iso(now), "keys": list(d.get("asked_keys") or []),
+                                "until": d.get("asked_until", "")})
                 self.calendar.read_soon(CONFIRM_AFTER)
                 return ("Going ahead. New copies from your Gmail calendar go on Family from the next read, a "
                         "few at a time.")
             self._set_plan({**d, "said": "not_now", "said_at": iso(now)})
             return ("Not now. No new copies go on Family; ones already there keep following your Gmail "
                     "calendar. I'll ask again in a week, or when the word lists change.")
+        if kind in ("family_copy_bulk_go", "family_copy_bulk_wait"):
+            return self._on_bulk(kind, target)
         if kind in ("family_copy_show", "family_copy_keep"):
             raw = self.ledger.get_meta(REAL + (target or ""))
             try:
@@ -1238,7 +1389,13 @@ class FamilyCopy:
 
 def _lines(items: list) -> list[str]:
     """Every one by name: 14 days of his copies is a short list."""
-    return [f"{when}: {title}" for _, when, title in sorted(items)]
+    return [f"{when}: {title}" for _, when, title, *_ in sorted(items)]
+
+
+def _change_sig(row, item, want: Want) -> str:
+    """One change to a copy already on Family: that copy, to exactly this title and these times."""
+    return hashlib.sha256(f"{row['key']}|{want.title}|{_text(want.start)}|{_text(want.end)}".encode()
+                          ).hexdigest()[:16]
 
 
 def _takeable(occ: ical.Occurrence) -> bool:
