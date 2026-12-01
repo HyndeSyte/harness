@@ -397,65 +397,135 @@ export function pruneStarts(text: string, now: number): string {
 // -- planned stops and one message per burst (Cain 0.20.6) ------------------------------------------
 // On Dec 1 three installs of Cain in a day (each with Home Assistant's cold backup of the App: a stop and a
 // start, then the update's stop and the new version's start) made 13 asked starts in 24 hours, and four
-// alarms went out at once, all false. Now a start that belongs to an install is not counted toward the
-// asked-restart or the combined-start alarm. An install window ends at the first start of a new version
-// (the probe's install history) and opens at the link's Ship pass for it (root's record of every Ship run
-// it let through, kept before the run starts), at most INSTALL_SPAN_S before; with no Ship pass (an
-// install from Home Assistant's own page) it opens BACKUP_LEAD_S before. Inside a window only asked and
-// update starts are excused, at most PLANNED_MAX of them (the backup's and the update's own); a plain
-// boot (a crash) never is. A Ship pass with no install yet keeps its window open up to now, until its
-// span runs out: what it held counts again if no install followed. Anything else counts as before.
-export const INSTALL_SPAN_S = 2 * 3600;          // a Ship pass's window, at most (a Ship token lasts 2 hours)
-export const BACKUP_LEAD_S = 30 * 60;            // with no Ship pass, the window opens this long before the install
-export const INSTALL_SETTLE_S = 120;             // the update's own start, kept a moment after the install record
-export const PLANNED_MAX = 2;                    // starts one install may excuse: its cold backup's and its own
-export interface Window { from: number; to: number }
-export function installWindows(installs: number[], passes: number[], now: number): Window[] {
-  const ins = [...new Set(installs.filter((t) => Number.isSafeInteger(t) && t > 0))].sort((a, b) => a - b);
-  const ps = passes.filter((t) => Number.isFinite(t) && t > 0).sort((a, b) => a - b);
-  const out: Window[] = [];
-  let prev = 0;
-  for (const t of ins) {
-    const pass = ps.filter((x) => x > prev && x <= t && x >= t - INSTALL_SPAN_S).at(0);
-    out.push({ from: pass ?? t - BACKUP_LEAD_S, to: t + INSTALL_SETTLE_S });
-    prev = t;
-  }
-  // A Ship pass after the last install, still within its span: its install hasn't come yet.
-  const open = ps.filter((x) => x > prev && x <= now && now - x < INSTALL_SPAN_S).at(0);
-  if (open !== undefined) out.push({ from: open, to: now });
-  return out;
-}
-// The boots file with each install's planned starts taken out: in each window, the asked and update starts,
-// at most PLANNED_MAX, the latest first (the update's own and its backup's sit at the window's end).
-export function plannedOut(bootsText: string, windows: Window[]): { text: string; planned: number } {
-  const lines = bootsText.split("\n");
-  const drop = new Set<number>();
-  for (const w of windows) {
-    const hit = lines.map((l, i) => ({ i, f: l.trim().split(/\s+/) })).filter(({ i, f }) => !drop.has(i)
-      && (f[1] === "asked" || f[1] === "update") && Number(f[0]) >= w.from && Number(f[0]) <= w.to);
-    for (const { i } of hit.slice(-PLANNED_MAX)) drop.add(i);
-  }
-  return { text: lines.filter((_, i) => !drop.has(i)).join("\n"), planned: drop.size };
-}
-// The times the link let a Ship run through, from its pass record (/data/trust/ship-passes.json): seconds.
-export function shipPassTimes(text: string | null): number[] {
-  if (!text) return [];
+// alarms went out at once, all false. Now the starts an install makes are not counted toward the asked-restart
+// or the combined-start alarm. They are found by role, not by position (round 1 of its review):
+// - the update's start is the first container start of the new version: the first start at or after the
+//   install record (the probe's install history, kept at the new version's first start), within
+//   INSTALL_SETTLE_S, when it is asked or update;
+// - the backup's start is the start just before that one, when it is asked and no earlier than the window's
+//   opening: the link's Ship pass for the run (root's record of every Ship run it let through, kept before the
+//   run starts), at most INSTALL_SPAN_S before the install, or BACKUP_LEAD_S before it with no pass (an install
+//   from Home Assistant's own page).
+// An asked restart after the new version is already running is not excused, a plain boot (a crash) never is, no
+// start is excused twice, and at most INSTALLS_DAY_MAX installs in any 24 hours are excused (6 starts): past that
+// the starts count, and the message names the installs. A Ship pass with no install yet excuses at most one start
+// (its backup's: the first asked start after it) for OPEN_PASS_S, and then nothing: what it held counts again.
+export const INSTALL_SPAN_S = 2 * 3600;          // a Ship pass belongs to an install at most this long after it
+export const OPEN_PASS_S = 45 * 60;              // a Ship pass with no install yet stays open this long
+export const BACKUP_LEAD_S = 30 * 60;            // with no Ship pass, the backup's start is at most this long before
+export const INSTALL_SETTLE_S = 120;             // the update's own start, at most this long after the install record
+export const INSTALLS_DAY_MAX = 3;               // installs excused in any 24 hours (two starts each)
+// Units (round 1, item 7): the probe's boots, starts and installs files keep epoch seconds (main.ts writes
+// Math.floor(Date.now() / 1000)); the link's Ship pass record keeps "at" in milliseconds (ship-pass.ts writes
+// d.now(), Date.now). A value off by 1000x is ignored and logged, never used to place a window.
+export const isSeconds = (t: unknown): t is number => typeof t === "number" && Number.isSafeInteger(t) && t >= 1e9 && t < 1e10;
+export const isMillis = (t: unknown): t is number => typeof t === "number" && Number.isSafeInteger(t) && t >= 1e12 && t < 1e13;
+// The times the link let a Ship run through, from its pass record (/data/trust/ship-passes.json), in seconds,
+// with the values that weren't milliseconds set aside.
+export function shipPassTimes(text: string | null): { times: number[]; odd: unknown[] } {
+  const odd: unknown[] = [];
+  if (!text) return { times: [], odd };
   try {
     const j = JSON.parse(text);
-    if (!Array.isArray(j?.spent)) return [];
-    return j.spent.filter((x: any) => x && x.state === "passed" && Number.isFinite(x.at) && x.at > 0).map((x: any) => Math.floor(x.at / 1000));
-  } catch { return []; }
+    if (!Array.isArray(j?.spent)) return { times: [], odd };
+    const times: number[] = [];
+    for (const x of j.spent) {
+      if (!x || x.state !== "passed" || x.at === 0 || x.at === undefined) continue;   // format 1 entries carry no time
+      if (isMillis(x.at)) times.push(Math.floor(x.at / 1000)); else odd.push(x.at);
+    }
+    return { times, odd };
+  } catch { return { times: [], odd }; }
 }
-// The four alarms that fired on one burst (asked restarts, every start together, and each one's line
-// naming the update) are now one message, told once the burst is settled enough to say whether he is
-// needed: when the App has stayed up QUIET_S since its last counted start, nothing is needed; when it
-// hasn't by BURST_WAIT_S after the burst tripped, it may need him. Thresholds are unchanged.
+// The install history (/data/probe/installs, "<seconds> <version>" a line), with odd values set aside.
+export function installTimes(text: string, extra: unknown[] = []): { times: number[]; odd: unknown[] } {
+  const odd: unknown[] = [];
+  const times: number[] = [];
+  for (const v of [...text.split("\n").filter((l) => l.trim()).map((l) => Number(l.trim().split(/\s+/)[0])), ...extra]) {
+    if (v === 0) continue;                                                // 0.14.0's "at 0": no time
+    if (isSeconds(v)) times.push(v); else odd.push(v);
+  }
+  return { times: [...new Set(times)].sort((a, b) => a - b), odd };
+}
+export interface Excused { text: string; planned: number; installs: number; unexcused: number; odd: unknown[] }
+// The boots file with the starts of installs taken out (see above). installs and unexcused: the installs in the
+// 24 hours before now, and how many of them were past the bound.
+export function excuseInstalls(bootsText: string, installs: number[], passes: number[], now: number): Excused {
+  const lines = bootsText.split("\n");
+  const odd: unknown[] = [];
+  const rows: { i: number; at: number; k: string }[] = [];
+  lines.forEach((l, i) => {
+    const f = l.trim().split(/\s+/);
+    if (!l.trim()) return;
+    const at = Number(f[0]);
+    if (!isSeconds(at)) { odd.push(f[0]); return; }
+    rows.push({ i, at, k: f[1] ?? "" });
+  });
+  rows.sort((a, b) => a.at - b.at || a.i - b.i);
+  const drop = new Set<number>();
+  const ok = (r: { i: number; k: string } | undefined, kinds: string[]) => !!r && !drop.has(r.i) && kinds.includes(r.k);
+  const ins = installs.filter((t) => t <= now + 60).sort((a, b) => a - b);
+  const ps = [...passes].filter((t) => t <= now).sort((a, b) => a - b);
+  const used = new Set<number>();
+  const excusedAt: number[] = [];
+  let prev = 0;
+  for (const t of ins) {
+    const pi = ps.findIndex((x, j) => !used.has(j) && x > prev && x <= t && x >= t - INSTALL_SPAN_S);
+    if (pi >= 0) used.add(pi);
+    prev = t;
+    if (excusedAt.filter((x) => x > t - 86400).length >= INSTALLS_DAY_MAX) continue;   // past the bound: counted
+    excusedAt.push(t);
+    const from = pi >= 0 ? ps[pi] : t - BACKUP_LEAD_S;
+    const ui = rows.findIndex((r) => r.at >= t && r.at <= t + INSTALL_SETTLE_S);
+    const upd = ui >= 0 ? rows[ui] : undefined;
+    if (ok(upd, ["asked", "update"])) drop.add(upd!.i);
+    // The start just before the update's (or before the install record, with no update start seen).
+    const before = rows.filter((r) => r.at < (upd ? upd.at : t) && (!upd || r.i !== upd.i)).at(-1);
+    if (before && before.at >= from && ok(before, ["asked"])) drop.add(before.i);
+  }
+  // A Ship pass after the last install, with no install yet: one start, the backup's, while it is open.
+  const pi = ps.findIndex((x, j) => !used.has(j) && x > prev && now - x < OPEN_PASS_S);
+  if (pi >= 0 && excusedAt.filter((x) => x > now - 86400).length < INSTALLS_DAY_MAX) {
+    const b = rows.find((r) => r.at >= ps[pi] && r.at <= now && ok(r, ["asked"]));
+    if (b) drop.add(b.i);
+  }
+  const day = ins.filter((t) => t > now - 86400 && t <= now + 60);
+  return {
+    text: lines.filter((l, i) => !drop.has(i) && l.trim() && isSeconds(Number(l.trim().split(/\s+/)[0]))).join("\n"), planned: drop.size,
+    installs: day.length, unexcused: Math.max(0, day.length - INSTALLS_DAY_MAX), odd,
+  };
+}
+// One message per burst. The four alarms that fired on one burst (asked restarts, every start together, and each
+// one's line naming the update) are one message, told once it is clear whether he is needed (round 1, items 1,
+// 2 and 6):
+// - "Nothing for you to do" (burst-settled) only when, at the verdict, the counts are back under every threshold,
+//   the App has been up QUIET_S since its last start, and no start in the burst was unclean (a plain boot, an end
+//   with no clean stop, an early or an error exit);
+// - "This needs you" (burst-needs) at once when the burst has an unclean start or is fast (BURST_FAST_N or more
+//   counted starts within BURST_FAST_S of the trip), and otherwise once BURST_WAIT_S have passed since the trip
+//   without settling;
+// - at most one message per BURST_GAP_S: a later burst waits for that.
+// A burst ends when it is told and its counts are back under every threshold; a counted start after that which
+// takes the counts over again is a new burst, with its own id and trip time.
 export const QUIET_S = 15 * 60;
 export const BURST_WAIT_S = 60 * 60;
+export const BURST_FAST_S = 10 * 60;
+export const BURST_FAST_N = 4;
+export const BURST_GAP_S = 3 * 3600;
 export type BurstKind = "burst-settled" | "burst-needs";
-export function burstVerdict(o: { trippedAt: number; lastStart: number; now: number }): BurstKind | null {
-  if (o.now - o.lastStart >= QUIET_S) return "burst-settled";
-  if (o.now - o.trippedAt >= BURST_WAIT_S) return "burst-needs";
+export const UNCLEAN: StartClass[] = ["plain", "unseen", "early", "self"];
+export function overAt(asked: number[], all: AnyStart[], t: number): boolean { return tooManyAsked(asked, t) || tooManyAll(all, t); }
+// When the counts last went over: the latest counted start after `after` at which they went from under to over
+// (a count only rises at a start, so a crossing is always at one). null when they aren't over at `now`.
+export function crossingAt(asked: number[], all: AnyStart[], now: number, after = 0): number | null {
+  if (!overAt(asked, all, now)) return null;
+  const ts = [...new Set(all.map((s) => s.at).filter((t) => t > after && t <= now))].sort((a, b) => a - b);
+  let cross: number | null = null;
+  for (const t of ts) if (overAt(asked, all, t) && !overAt(asked, all, t - 1)) cross = t;
+  return cross ?? ts.find((t) => overAt(asked, all, t)) ?? null;
+}
+export function burstVerdict(o: { trippedAt: number; lastStart: number; over: boolean; unclean: boolean; fast: boolean; now: number }): BurstKind | null {
+  if (!o.over && !o.unclean && o.now - o.lastStart >= QUIET_S) return "burst-settled";
+  if (o.unclean || o.fast || o.now - o.trippedAt >= BURST_WAIT_S) return "burst-needs";
   return null;
 }
 

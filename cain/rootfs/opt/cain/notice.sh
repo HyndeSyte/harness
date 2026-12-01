@@ -51,7 +51,8 @@
 # Since 0.20.6, "burst" (kinds "burst-settled" and "burst-needs": asked restarts of the App or every start
 # together over their limits, without the stops and starts of an install of Cain and its cold backup, told as
 # one message once it is clear whether he is needed; it replaces the asked, all and their update lines, which
-# the probe no longer raises). Its first words say whether he needs to do anything. A settled burst goes to
+# the probe no longer raises). Its first words say whether he needs to do anything. Round 1: the probe tells it
+# with the burst's id, so a send its caller couldn't record (a crash) isn't doubled. A settled burst goes to
 # Home Assistant once, and its clearing says nothing to his bot: there was nothing for him to do.
 # Within a group a newer
 # alarm replaces the last.
@@ -73,6 +74,7 @@
 #   notice.sh clear asked            the App's asked restarts are back under the limit: the asked group
 #   notice.sh clear all              every start together is back under the limit: the all group
 #   notice.sh clear burst            a burst of restarts is over (0.20.6): the burst group
+#   notice.sh tell <alarm> <cause> <id>  (0.20.6) told once for that id: again, only what is still owed of it goes
 #   notice.sh clear update           neither loop stands any more: the update group
 #   notice.sh clear unseen           his session's unseen restarts are back under the limit: the unseen group
 #   notice.sh clear turn             his long turn ended: the turn group
@@ -208,9 +210,9 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
     start-loop) T="Cain's App keeps starting"
       M="Cain's App keeps starting: counting every start together, whatever its kind (requested restarts, restarts with no clean stop recorded, restarts of his session after an early or an error exit, and plain starts), it started more than 8 times in an hour or more than 12 times in a day${c}. Each kind is also counted on its own; this count catches a mix of them. Requested ones are named in the Supervisor's log. Nothing rolls back by itself. $DETAILS" ;;
     burst-settled) T="Cain's App is back after many restarts"
-      M="Nothing for you to do: Cain's App was stopped and started many times${c}, came back by itself each time, and has stayed up for 15 minutes since. Stops and starts for an install of Cain and its backup aren't counted. $ASKED_WHO $DETAILS" ;;
+      M="Nothing for you to do: Cain's App was stopped and started many times${c}, each stop asked for, came back by itself each time, and has stayed up for 15 minutes since, with its restarts back under their limits. Stops and starts for an install of Cain and its backup aren't counted, up to 3 installs a day. $ASKED_WHO $DETAILS" ;;
     burst-needs) T="Cain's App keeps being restarted"
-      M="This needs you: something keeps stopping and starting Cain's App, and the App can't end that by itself. It was stopped and started many times${c}, and an hour on it still hasn't stayed up for 15 minutes. Stops and starts for an install of Cain and its backup aren't counted. $ASKED_WHO Nothing rolls back by itself. $DETAILS" ;;
+      M="This needs you: something keeps stopping or crashing Cain's App, and the App can't end that by itself. It was stopped and started many times${c}, and it hasn't settled. Stops and starts for an install of Cain and its backup aren't counted, up to 3 installs a day. $ASKED_WHO Nothing rolls back by itself. $DETAILS" ;;
     update-exits) T="Cain keeps exiting early since his update"
       M="Cain's session has exited early several times since the update to ${2:-his last version}. The App keeps starting it by itself, and nothing rolls back by itself. $DETAILS" ;;
     update-unseen) T="Cain's session keeps restarting since his update"
@@ -267,22 +269,23 @@ plain() { printf '%s' "$1" | tr '\r\n' '  ' | sed 's/ *\xe2\x80\x94 */, /g; s/ad
 # group (any alarm of it, a replaced one included: it stays to be taken down), and whether it has
 # cleared (its notification still to come down).
 load() {   # load <group>
-  kind=""; cause=""; sent=0; fp=""; discord=0; clear=0; shown=0; told=0; G="$1"
+  kind=""; cause=""; sent=0; fp=""; discord=0; clear=0; shown=0; told=0; bid=""; G="$1"
   [ -f "$DIR/$G" ] || return 1
   local k v
   while IFS=' ' read -r k v; do
     case "$k" in kind) kind="$v" ;; cause) cause="$v" ;; sent) sent="$v" ;; fp) fp="$v" ;; discord) discord="$v" ;;
-      clear) clear="$v" ;; shown) shown="$v" ;; told) told="$v" ;; esac
+      clear) clear="$v" ;; shown) shown="$v" ;; told) told="$v" ;; bid) bid="$v" ;; esac
   done < "$DIR/$G"
   case "$sent" in ''|*[!0-9]*) sent=0 ;; esac
   case "$told" in ''|*[!0-9]*) told=0 ;; esac
   [[ "$fp" =~ ^[0-9a-f]{16}$ ]] || fp=""
+  [[ "$bid" =~ ^[0-9A-Za-z-]{1,64}$ ]] || bid=""
   [ "$shown" = 1 ] || shown=0
   [ "$(group_of "$kind" 2>/dev/null)" = "$G" ] && alarm "$kind" "$cause"
 }
 save() {
   if mkdir -p "$DIR" 2>/dev/null \
-     && printf 'kind %s\ncause %s\nsent %s\nfp %s\ndiscord %s\nclear %s\nshown %s\ntold %s\n' "$kind" "$cause" "$sent" "$fp" "$discord" "$clear" "$shown" "$told" > "$DIR/.$G.tmp" 2>/dev/null \
+     && printf 'kind %s\ncause %s\nsent %s\nfp %s\ndiscord %s\nclear %s\nshown %s\ntold %s\nbid %s\n' "$kind" "$cause" "$sent" "$fp" "$discord" "$clear" "$shown" "$told" "${bid:-}" > "$DIR/.$G.tmp" 2>/dev/null \
      && mv -fT "$DIR/.$G.tmp" "$DIR/$G" 2>/dev/null; then return 0; fi
   rm -f "$DIR/.$G.tmp" 2>/dev/null
   echo "[cain] alarm '$kind': its state couldn't be kept ($DIR/$G), so its caller raises it again" >&2
@@ -350,12 +353,19 @@ rank() {
   case "$1" in breach) echo 6 ;; switch-stopped) echo 5 ;; switch-blocked|damaged) echo 4 ;; setup) echo 3 ;; exited) echo 2 ;;
     held|switch-restart|session|channel|server-gone|self-restart|self-off|self-refused|self-loops|switch-waits|waiting|stalled|signin|phone|probe|needs-signin|api-down|restarts|self-loop|boots|asked-loop|start-loop|burst-settled|burst-needs|update-exits|update-unseen|update-boots|update-asked|update-starts|unseen-loop|turn-long|tampered|nginx) echo 1 ;; *) echo 0 ;; esac
 }
-tell() {   # tell <kind> [cause]
-  local g c
+tell() {   # tell <kind> [cause] [id]
+  local g c i
   g="$(group_of "$1")" || { echo "notice: no alarm called '$1'" >&2; return 2; }
   c="$(plain "${2:-}")"
+  i="${3:-}"; [[ "$i" =~ ^[0-9A-Za-z-]{1,64}$ ]] || i=""
+  # (0.20.6 round 1) An alarm told with an id (a burst's) is told once for that id: told again (its caller was cut
+  # off before it kept that it was told), only what is still owed of it goes, never a second message.
+  if [ -n "$i" ] && load "$g" && [ "$bid" = "$i" ]; then
+    if [ "$clear" = 1 ]; then return 0; fi
+    deliver; return
+  fi
   if load "$g" && [ "$clear" != 1 ]; then
-    if [ "$kind" = "$1" ] && [ "$cause" = "$c" ]; then
+    if [ "$kind" = "$1" ] && [ "$cause" = "$c" ] && { [ -z "$i" ] || [ "$bid" = "$i" ]; }; then
       # The tamper alarm, told again (the probe does so daily while it lasts): his bot hears it again
       # once a day has passed since it last did, as Home Assistant does.
       if [ "$1" = tampered ] && [ "$discord" = 1 ] && [ $(( $(date +%s) - told )) -ge "$DAY" ]; then discord=0; fi
@@ -368,7 +378,7 @@ tell() {   # tell <kind> [cause]
   fi
   # A new alarm for the group: delivered afresh, but what Home Assistant shows for the group is
   # kept (shown), so a notification of the alarm it replaces still comes down when it clears.
-  G="$g"; kind="$1"; cause="$c"; sent=0; fp=""; discord=0; clear=0; told=0
+  G="$g"; kind="$1"; cause="$c"; sent=0; fp=""; discord=0; clear=0; told=0; bid="$i"
   deliver
 }
 clear_groups() {   # clear_groups running|switched|screen|delivered|phone
@@ -482,7 +492,7 @@ mkdir -p "$DIR" 2>/dev/null && exec 9>"$DIR/.lock" \
   || { echo "[cain] alarms: no place for their state ($DIR)" >&2; exit 75; }
 flock -w "${NOTICE_LOCK_S:-30}" 9 || { echo "[cain] alarms: another writer kept the lock; this one is raised again by its caller or the next tick" >&2; exit 75; }
 case "$1" in
-  tell) tell "${2:-}" "${3:-}" ;;
+  tell) tell "${2:-}" "${3:-}" "${4:-}" ;;
   clear) clear_groups "${2:-}" ;;
   tick) tick ;;
   probe) probe ;;

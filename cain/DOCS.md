@@ -897,19 +897,28 @@ back anything, it has no Supervisor access, and no switch.
   start together, more than 8 in 60 minutes, or more than 12 in 24 hours.
 - **Installs aren't restarts, and one burst is one message** (0.20.6): the stops and starts an install
   of Cain makes (Home Assistant's cold backup of the App, a stop and a start, then the update's stop
-  and the new version's start) don't count toward the asked-restart or the every-start window. An
-  install's window ends at the first start of the new version (the probe keeps each install's time in
-  `/data/probe/installs`) and opens at the link's Ship pass for it (root's record of each Ship run it
-  let through, `/data/trust/ship-passes.json`), at most 2 hours before; installed from Home
-  Assistant's own page, with no Ship pass, it opens 30 minutes before. In it, at most two asked or
-  update starts are excused (the backup's and the install's own); a plain start after a crash never
-  is. Everything else counts as before, with the same limits. When either window is over its limit,
-  that burst is one message, not one per kind with an update line each: it goes out once the App has
-  stayed up 15 minutes since its last counted start, starting "Nothing for you to do:", or, if an
-  hour after the burst began it still hasn't, starting "This needs you:". It carries the counts, the
-  App's own restarts among them, and, within a day of an install, the update. When the burst is over
-  it comes down; after a "Nothing for you to do" message that says nothing more to his bot. The
-  Supervisor's own log isn't read: the App has no Supervisor API access, by design.
+  and the new version's start) don't count toward the asked-restart or the every-start window. They are
+  found by role: the update's start is the first container start at or after the install record (the
+  probe keeps each install's time in `/data/probe/installs`), within 2 minutes, when it is asked or an
+  update start; the backup's start is the start just before it, when it is asked and no earlier than the
+  link's Ship pass for the run (root's record of each Ship run it let through,
+  `/data/trust/ship-passes.json`, at most 2 hours before the install) or, with no pass (an install from
+  Home Assistant's own page), 30 minutes before. An asked restart after the new version is running is
+  counted, a plain start after a crash always is, and no start is excused twice. At most 3 installs in
+  any 24 hours are excused (6 starts); past that their starts count, and the message names the installs.
+  A Ship pass with no install yet excuses one start (the first asked start after it) for 45 minutes, then
+  nothing. When either window is over its limit, that burst is one message, kept in
+  `/data/probe/alarmed-burst` (its id, trip time and kinds) before anything is sent. It starts "Nothing
+  for you to do:" only once the counts are back under every limit, the App has stayed up 15 minutes and
+  no start in it was unclean (a plain boot, an end with no clean stop, an early or an error exit). It
+  starts "This needs you:" at once when one was, or when 4 or more counted starts came within 10 minutes
+  of the trip, and otherwise an hour after the trip if it hasn't settled. It is judged at every start of
+  the App, early, and at each probe pass, so a message cut off by a crash goes at the next start; it is
+  told with the burst's id, so notice.sh never sends it twice. It carries the counts, the App's own
+  restarts among them, and, within a day of an install, the update. A burst ends once it is told and back
+  under every limit (it comes down; after a "Nothing for you to do" message that says nothing more to his
+  bot); a later one is a new burst, and at most one burst message goes every 3 hours. The Supervisor's own
+  log isn't read: the App has no Supervisor API access, by design.
 - **The line that names the update**: when a loop (early exits, unseen ends or container starts) begins
   within a day of a version change, a second alarm goes with it, for example: "Cain's session has
   exited early several times since the update to Cain 0.14.0, installed 3 hours ago. Nothing rolls

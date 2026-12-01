@@ -288,7 +288,9 @@ describe("the App restarts itself as a last resort (B)", () => {
     writeFileSync(p.boots, lines);
     checkBoots(p, T + 2100, n);
     expect(notices.find((x) => x[1] === "burst-settled")).toBeUndefined();   // up 5 minutes: not yet settled
-    checkBoots(p, T + 2700, n);
+    checkBoots(p, T + 2700, n);                                            // up 15 minutes, but the hour still holds 7
+    expect(notices.find((x) => x[1] === "burst-settled")).toBeUndefined();
+    checkBoots(p, T + 3600, n);                                            // back under: settled, with the counts at the trip
     const told = notices.find((x) => x[1] === "burst-settled");
     expect(told?.[2]).toBe("asked to restart 7 in 60 minutes, 2 of them the App's own restarts (for his Discord channel down 10 minutes)");
   });

@@ -51,7 +51,8 @@ import {
   afterStart, alarmFor, askDue, bootKind, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
   inWindow, lastCode, lastSlot, logLine, longTurn, parseBoots, pass, type Pass, PASS_EVERY_S, PROBE_LINE, pruneStarts, parseSelf, parseStarts,
   parseAsked, parseUnseen, type Screen, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
-  unseenCount, updateCause, installWindows, plannedOut, shipPassTimes, burstVerdict, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
+  unseenCount, updateCause, excuseInstalls, installTimes, shipPassTimes, burstVerdict, crossingAt, type AnyStart, type BurstKind, BURST_FAST_N, BURST_FAST_S, BURST_GAP_S,
+  UNCLEAN, ASKED_WINDOW_S, ASKED_MAX, ALL_WINDOW_S, ALL_MAX, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
 } from "./core";
 
 const env = process.env;
@@ -65,7 +66,9 @@ export const paths = (e: Record<string, string | undefined> = env) => {
     dir: D, run: R,
     // (Cain 0.20.6) each install's time and version, a line each (the last day), and the link's record of the
     // Ship runs it let through (root's, read only): together they mark the starts an install made.
-    installs: join(D, "installs"), passes: e.PROBE_SHIP_PASSES ?? "/data/trust/ship-passes.json",
+    // Round 1: its own name (it was "passes", which the probe's own passes.jsonl below took over, so the link's record
+    // was never read).
+    installs: join(D, "installs"), shipPasses: e.PROBE_SHIP_PASSES ?? "/data/trust/ship-passes.json",
     starts: join(D, "starts"), install: join(D, "install.json"), passes: join(D, "passes.jsonl"), hourly: join(D, "hourly.json"),
     alive: join(D, "alive"), alarmed: join(D, "alarmed"), boots: join(D, "boots"),
     // The Supervisor asked the App to stop (stop-asked): the next container start isn't counted, when the
@@ -401,7 +404,7 @@ function sayUpdate(p: Paths, now: number, kind: "update-exits" | "update-unseen"
 }
 function updateDown(p: Paths, notice: PassDeps["notice"]): void {
   if (!exists(flagOf(p, "update")) || exists(flagOf(p, "starts")) || exists(flagOf(p, "boots")) || exists(flagOf(p, "unseen"))
-    || exists(flagOf(p, "burst"))) return;
+    || readBurst(p).cur) return;
   if (notice("clear", "update") <= 1) rm(flagOf(p, "update"));
 }
 // Repeated early exits (more than 3 in 30 minutes): "Cain's session keeps exiting early", and within
@@ -450,60 +453,125 @@ export function checkStarts(p: Paths, now: number, notice: PassDeps["notice"]): 
   return n;
 }
 // The boots file as the burst alarm counts it (Cain 0.20.6): the starts of each install (its cold backup's
-// and its own) taken out, from the probe's install history and the link's Ship passes (core.ts installWindows).
-export function countedBoots(p: Paths, now: number): { text: string; planned: number } {
-  const hist = (text(p.installs) ?? "").split("\n").map((l) => Number(l.trim().split(/\s+/)[0]));
-  const last = json<Install>(p.install);
-  const installs = [...hist, ...(last && Number.isSafeInteger(last.at) ? [last.at] : [])].filter((t) => Number.isSafeInteger(t) && t > 0 && t <= now + 60);
-  return plannedOut(text(p.boots) ?? "", installWindows(installs, shipPassTimes(text(p.passes)), now));
+// and its own) taken out, from the probe's install history and the link's Ship passes (core.ts excuseInstalls).
+// A time in the wrong unit is logged once and ignored (round 1, item 7).
+const oddSeen = new Set<string>();
+function oddUnits(where: string, odd: unknown[]): void {
+  for (const v of odd) {
+    const k = `${where}:${String(v)}`;
+    if (oddSeen.has(k)) continue;
+    oddSeen.add(k);
+    log(`a time in ${where} isn't in the unit it should be (${String(v).slice(0, 20)}): ignored`);
+  }
 }
-// One message per burst (Cain 0.20.6). Asked starts (more than 6 in 60 minutes or more than 12 in 24 hours)
-// and every start together (container starts and his session's restarts after an early exit, an unseen end or
-// a late error exit: more than 8 in 60 minutes or more than 12 in 24 hours), both without an install's own
-// starts. Either over its limit is a burst. It is told once, as one message, when it is settled enough to say
-// whether he is needed: the App has stayed up 15 minutes since its last counted start ("Nothing for you to
-// do"), or an hour after the burst tripped it still hasn't ("This needs you"). Its counts, the App's own
-// restarts among them and, within a day of an install, the update go in that one message. Down, once, when
-// both are back under; a burst never told goes down silently.
+export function countedBoots(p: Paths, now: number) {
+  const last = json<Install>(p.install);
+  const hist = installTimes(text(p.installs) ?? "", last && typeof last.at === "number" ? [last.at] : []);
+  const passes = shipPassTimes(text(p.shipPasses));
+  const out = excuseInstalls(text(p.boots) ?? "", hist.times, passes.times, now);
+  oddUnits(p.installs, hist.odd); oddUnits(p.shipPasses, passes.odd); oddUnits(p.boots, out.odd);
+  return out;
+}
+// The burst record (round 1, item 2), in /data so it outlives the App: the burst in hand (cur) with its id, trip
+// time, kinds, whether an unclean start was in it, the message being sent (sending: kind, words, kept before the
+// send, so a send cut off by a crash goes again with the same id and notice.sh doesn't double it) and the one told;
+// and, across bursts, when the last message went (lastToldAt) and when the last burst ended (lastEnd).
+export interface Burst { id: string; trippedAt: number; kinds: string[]; unclean: boolean; sending?: { kind: BurstKind; cause: string }; told?: BurstKind; toldAt?: number }
+export interface BurstFile { v: 2; cur: Burst | null; lastToldAt: number; lastEnd: number }
+export function readBurst(p: Paths): BurstFile {
+  const j = json<any>(flagOf(p, "burst"));
+  const none: BurstFile = { v: 2, cur: null, lastToldAt: 0, lastEnd: 0 };
+  if (!j || j.v !== 2) return none;
+  const c = j.cur;
+  const cur = c && typeof c.id === "string" && Number.isSafeInteger(c.trippedAt) ? {
+    id: c.id, trippedAt: c.trippedAt, kinds: Array.isArray(c.kinds) ? c.kinds.filter((k: unknown) => typeof k === "string") : [], unclean: c.unclean === true,
+    ...(c.sending && (c.sending.kind === "burst-settled" || c.sending.kind === "burst-needs") && typeof c.sending.cause === "string" ? { sending: { kind: c.sending.kind, cause: c.sending.cause } } : {}),
+    ...(c.told === "burst-settled" || c.told === "burst-needs" ? { told: c.told, toldAt: Number.isSafeInteger(c.toldAt) ? c.toldAt : 0 } : {}),
+  } as Burst : null;
+  return { v: 2, cur, lastToldAt: Number.isSafeInteger(j.lastToldAt) ? j.lastToldAt : 0, lastEnd: Number.isSafeInteger(j.lastEnd) ? j.lastEnd : 0 };
+}
+const writeBurst = (p: Paths, b: BurstFile) => writeWhole(flagOf(p, "burst"), JSON.stringify(b));
+// One message per burst (Cain 0.20.6; round 1). Asked starts (more than 6 in 60 minutes or more than 12 in 24
+// hours) and every start together (container starts and his session's restarts after an early exit, an unseen
+// end or a late error exit: more than 8 in 60 minutes or more than 12 in 24 hours), both without an install's
+// own starts. Either over its limit is a burst, kept in /data the moment it trips, before anything is sent. It is
+// told once, as one message, by core.ts burstVerdict; this runs at every container start (early in the run
+// script, so a burst left untold by a crash or a restart goes on the next start) and at every pass of the probe.
 export function checkBurst(p: Paths, now: number, notice: PassDeps["notice"]): void {
   // The two groups this replaces, raised before 0.20.6: down once, and never raised again.
   for (const k of ["asked", "all"]) if (exists(flagOf(p, k)) && notice("clear", k) <= 1) rm(flagOf(p, k));
-  const { text: boots, planned } = countedBoots(p, now);
-  const asked = parseAsked(boots);
-  const all = allStarts(boots, text(p.starts) ?? "");
+  const ex = countedBoots(p, now);
+  const startsText = text(p.starts) ?? "";
+  const asked = parseAsked(ex.text);
+  const all = allStarts(ex.text, startsText);
   const askedOver = tooManyAsked(asked, now), allOver = tooManyAll(all, now);
-  const flag = flagOf(p, "burst");
-  const st = json<{ at?: unknown; cause?: unknown; told?: unknown }>(flag);
-  const told = typeof st?.told === "string";
-  if (!askedOver && !allOver) {
-    // Back under: a told burst goes down; one never told (garbled, or from no trip) goes silently.
-    if (told) { if (notice("clear", "burst") <= 1) rm(flag); return; }
-    if (typeof st?.at !== "number" || typeof st?.cause !== "string") { if (st || exists(flag)) rm(flag); return; }
-    // A burst that tripped is told once even when its window slid back under before it settled.
+  const over = askedOver || allOver;
+  const b = readBurst(p);
+  // A told burst whose counts are back under every threshold has ended: it comes down, once.
+  if (b.cur?.told) {
+    // Not in the very check that told it: his message stands at least until the next one.
+    if (over || b.cur.toldAt === now) return;
+    if (notice("clear", "burst") > 1) return;
+    writeBurst(p, { v: 2, cur: null, lastToldAt: b.cur.toldAt ?? now, lastEnd: now });
+    log("the burst of starts is over");
+    return;
   }
-  if (told) return;
-  const at = typeof st?.at === "number" && Number.isFinite(st.at) ? st.at : now;
-  let cause = typeof st?.cause === "string" ? st.cause : "";
-  if (askedOver || allOver) {
-    const parts: string[] = [];
-    if (askedOver) {
-      // The App's own restarts among the asked ones are named with their cause (Cain 0.15.0).
-      const own = boots.split("\n").map((l) => l.trim().split(/\s+/))
-        .filter((f) => f[1] === "asked" && (f[2] ?? "").startsWith("self:") && now - Number(f[0]) < 24 * 3600).map((f) => f[2].slice(5));
-      parts.push(`asked to restart ${askedCount(asked, now)}${own.length ? `, ${own.length} of them the App's own restarts (for ${[...new Set(own)].map((k) => selfWords(k)).join(", ")})` : ""}`);
-    }
-    if (allOver) parts.push(allCount(all, now));
-    if (!st) log(`a burst of starts (${parts.join("; ")}${planned ? `; ${planned} install start${planned === 1 ? "" : "s"} not counted` : ""}): told once it settles, or in an hour`);
-    if (!st || st.at !== at || st.cause !== parts.join("; ")) { cause = parts.join("; "); writeWhole(flag, JSON.stringify({ at, cause })); }
+  const fresh = !b.cur;
+  if (!b.cur) {
+    if (!over) return;
+    // A new burst: tripped when the counts last crossed a limit after the last burst ended (an expired Ship
+    // pass's starts, counted again, trip it when they crossed, not now).
+    const at = crossingAt(asked, all, now, b.lastEnd) ?? now;
+    b.cur = { id: `${at}-${randomBytes(4).toString("hex")}`, trippedAt: at, kinds: [], unclean: false };
   }
-  const seen = all.map((s) => s.at).filter((t) => t <= now);
-  const lastStart = seen.length ? Math.max(...seen) : at;
-  const kind = burstVerdict({ trippedAt: at, lastStart, now });
+  const cur = b.cur;
+  // What the burst holds: the kinds over their limits, and whether an unclean start is in it (the starts in the
+  // hour before its trip, or the day when only a day window tripped, and every one since).
+  const kinds = new Set(cur.kinds);
+  if (askedOver) kinds.add("asked");
+  if (allOver) kinds.add("all");
+  const dayOnly = !(startsIn(asked, cur.trippedAt, 0, ASKED_WINDOW_S) > ASKED_MAX || startsIn(all.map((s) => s.at), cur.trippedAt, 0, ALL_WINDOW_S) > ALL_MAX);
+  const reach = dayOnly ? 86400 : 3600;
+  // Only the combined window counts unclean starts: an asked-restart burst holds none.
+  const unclean = cur.unclean || (kinds.has("all") && all.some((s) => s.at > cur.trippedAt - reach && s.at <= now && UNCLEAN.includes(s.kind)));
+  const changed = fresh || kinds.size !== cur.kinds.length || unclean !== cur.unclean;
+  cur.kinds = [...kinds]; cur.unclean = unclean;
+  if (changed) {
+    writeBurst(p, b);
+    log(`a burst of starts (${cur.kinds.join(" and ")} over the limit${cur.unclean ? ", unclean starts among them" : ""}${ex.planned ? `; ${ex.planned} install start${ex.planned === 1 ? "" : "s"} not counted` : ""}): kept, told once it is clear whether he is needed`);
+  }
+  // At most one message per BURST_GAP_S.
+  if (!cur.sending && b.lastToldAt && now - b.lastToldAt < BURST_GAP_S) return;
+  // The verdict, judged afresh each time (after a crash too: the id keeps notice.sh from sending twice).
+  const ats = [...(text(p.boots) ?? "").split("\n"), ...startsText.split("\n")].map((l) => Number(l.trim().split(/\s+/)[0])).filter((t) => Number.isSafeInteger(t) && t > 0 && t <= now);
+  const lastStart = ats.length ? Math.max(...ats) : cur.trippedAt;
+  const fast = all.filter((s) => Math.abs(s.at - cur.trippedAt) <= BURST_FAST_S && s.at <= now).length >= BURST_FAST_N;
+  const kind = burstVerdict({ trippedAt: cur.trippedAt, lastStart, over, unclean: cur.unclean, fast, now }) ?? cur.sending?.kind;
   if (!kind) return;
-  const parts = [cause];
+  // The counts as they stand while over, or as they stood at the trip once back under.
+  const send = { kind, cause: burstCause(p, now, over ? now : cur.trippedAt, asked, all, ex, cur.kinds) };
+  if (cur.sending?.kind !== send.kind || cur.sending?.cause !== send.cause) { cur.sending = send; writeBurst(p, b); }
+  // Told only once notice.sh took it; the same id again (after a crash) is not sent twice.
+  if (notice("tell", send.kind, send.cause, cur.id) !== 0) return;
+  delete cur.sending;
+  cur.told = send.kind; cur.toldAt = now;
+  writeBurst(p, b);
+}
+// The words of a burst's message: the counts over their limits (the App's own restarts named), the installs when
+// more than the bound, and within a day of an install, the update.
+function burstCause(p: Paths, now: number, ct: number, asked: number[], all: AnyStart[], ex: ReturnType<typeof countedBoots>, kinds: string[]): string {
+  const parts: string[] = [];
+  if (kinds.includes("asked")) {
+    // The App's own restarts among the asked ones are named with their cause (Cain 0.15.0).
+    const own = ex.text.split("\n").map((l) => l.trim().split(/\s+/))
+      .filter((f) => f[1] === "asked" && (f[2] ?? "").startsWith("self:") && ct - Number(f[0]) < 24 * 3600 && Number(f[0]) <= ct).map((f) => f[2].slice(5));
+    parts.push(`asked to restart ${askedCount(asked, ct)}${own.length ? `, ${own.length} of them the App's own restarts (for ${[...new Set(own)].map((k) => selfWords(k)).join(", ")})` : ""}`);
+  }
+  if (kinds.includes("all")) parts.push(allCount(all, ct));
+  if (ex.unexcused) parts.push(`${ex.installs} installs of Cain in 24 hours, the starts of ${ex.unexcused} counted`);
   const i = json<Install>(p.install);
   if (inWindow(i, now)) parts.push(`since the update to ${updateCause(i!, now)}`);
-  if (notice("tell", kind, parts.join("; ")) <= 1) writeWhole(flag, JSON.stringify({ at, cause, told: kind }));
+  return parts.join("; ");
 }
 // The run script started (start: its own id for this start). The first start in a container (a mark in
 // /run, which a new container starts without) is kept as "boot", "asked" (the Supervisor asked the App
@@ -524,7 +592,11 @@ export function recordBoot(p: Paths, now: number, notice: PassDeps["notice"], st
     // A restart the App asked for itself counts as an asked one, its requester and cause named.
     addLine(p.boots, self ? `${now} asked self:${self}` : `${now} ${kind}`, now);
     checkBoots(p, now, notice);
-  } else if (exists(p.stopAsked)) log("a stop mark left by a restart of the run script alone: cleared");
+  } else {
+    if (exists(p.stopAsked)) log("a stop mark left by a restart of the run script alone: cleared");
+    // Round 1, item 2: a burst kept untold is judged at every start, early in the run script.
+    checkBurst(p, now, notice);
+  }
   rm(p.stopAsked); rm(p.term);
   if (START_ID.test(start)) writeWhole(p.start, JSON.stringify({ id: start, at: now }));
   else rm(p.start);
