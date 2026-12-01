@@ -13,6 +13,10 @@
 - The Chrome 158 component exception and the component check from the earlier, unshipped design are gone.
 - After installing this update, do the Edge setup steps in order (pc-jobs.md), then bind-profile, the probe and confirm-profile again.
 
+## 0.20.5
+
+- A calendar card too long to quote your whole message now comes as a reply to your message, which the calendar specialist posts just above it. The card never goes out before your message is out.
+
 ## 0.20.4
 
 - Record files can grow to 200 KB before the keeper refuses a write (was 60 KB, which forced daily trims by hand).
