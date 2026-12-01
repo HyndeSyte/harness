@@ -5,8 +5,12 @@
 // sends the exporter's credentials. It checks:
 // - the app hostname serves the expected build id (/build-id.txt, read through Access as the owner);
 // - the data routes on both hostnames, asked anonymously, are refused by Access and carry Cache-Control
-//   no-store;
+//   no-store; on the ingest hostname the refusal must be Access's own 401 or 403, never a redirect to a
+//   sign-in page (that would mean its policy is Allow, not Service Auth: round 1 of pull request 109, item 3);
 // - the Worker's workers.dev host gives no Worker response;
+// - the Pages project's pages.dev hostnames (the production one, the main branch alias and a preview
+//   alias) are not open: each is refused by Access, or has no deployment (round 1 of pull request 109,
+//   item 6);
 // - the account's Access applications, read through the API: exactly one application covers each hostname,
 //   on the whole hostname (no path), with exactly one policy: on the app hostname, allow the owner's email
 //   alone; on the ingest hostname, Service Auth for the exporter's service token alone.
@@ -15,7 +19,7 @@
 // Run: bun surface/check-live.ts, with in the environment SURFACE_APP_HOST, SURFACE_INGEST_HOST,
 //   SURFACE_BUILD_ID, SURFACE_OWNER_ACCESS_TOKEN, SURFACE_OWNER_EMAIL, SURFACE_ACCESS_TEAM_DOMAIN,
 //   SURFACE_APP_ACCESS_APP_ID, SURFACE_INGEST_ACCESS_APP_ID, SURFACE_EXPORTER_SERVICE_TOKEN_ID,
-//   SURFACE_WORKERS_SUBDOMAIN, SURFACE_CHECK_API_TOKEN, CLOUDFLARE_ACCOUNT_ID.
+//   SURFACE_WORKERS_SUBDOMAIN, SURFACE_PAGES_PROJECT, SURFACE_CHECK_API_TOKEN, CLOUDFLARE_ACCOUNT_ID.
 
 export const ROLLBACK =
   "Cloudflare's dashboard rollback (Workers and Pages: the deployment's Rollback) restores the last good deployment.";
@@ -33,6 +37,7 @@ export interface Settings {
   ingestAccessId: string;
   exporterTokenId: string;
   workersSubdomain: string;
+  pagesProject: string;
   apiToken: string;
   account: string;
 }
@@ -55,10 +60,15 @@ export async function ask(fetchFn: Fetch, url: string, headers: Record<string, s
 }
 
 // Access's refusal of an anonymous request: a redirect to the team's /cdn-cgi/access/login/, or a 401 or
-// 403 that Access served itself (its cf-access-domain header names the team). Null when it is one.
-export function refusalProblem(res: Response | null, team: string): string | null {
+// 403 that Access served itself (its cf-access-domain header names the team). Null when it is one. With
+// login false (the ingest hostname, whose one policy is Service Auth) any redirect is wrong: a redirect to
+// a sign-in page there means the policy is Allow, and the exporter would get a login page too.
+export const INGEST_LOGIN =
+  "Access sent it to a sign-in page: the ingest application's policy action must be Service Auth, not Allow (surface/README.md, One-time setup)";
+export function refusalProblem(res: Response | null, team: string, login = true): string | null {
   if (!res) return "no answer";
   if ([301, 302, 303, 307, 308].includes(res.status)) {
+    if (!login) return `${res.status}: ${INGEST_LOGIN}`;
     let to: URL;
     try {
       to = new URL(res.headers.get("location") ?? "");
@@ -190,7 +200,7 @@ export async function checkLive(s: Settings, fetchFn: Fetch = fetch, wait?: (ms:
   // 2. The data routes, anonymous: refused by Access, never cached.
   for (const url of [`${app}/snapshot`, `${app}/snapshot?x`, `${app}/snapshot/digest`, `${ingest}/snapshot`, `${ingest}/snapshot/digest`]) {
     const res = await ask(fetchFn, url, {}, 4, wait);
-    const why = refusalProblem(res, s.team);
+    const why = refusalProblem(res, s.team, !url.startsWith(`${ingest}/`));
     const cache = res?.headers.get("cache-control") ?? "";
     await res?.body?.cancel();
     line(
@@ -215,6 +225,15 @@ export async function checkLive(s: Settings, fetchFn: Fetch = fetch, wait?: (ms:
       devProblem = `${dev} answered as the Worker (${d.status}): workers.dev must be off`;
   }
   line(devProblem, `${dev}: no Worker response`);
+
+  // 3b. The Pages project's pages.dev hostnames, anonymous: never open (round 1 of pull request 109, item 6).
+  for (const [host, kind] of pagesHosts(s.pagesProject)) {
+    const url = `https://${host}/build-id.txt`;
+    const res = await ask(fetchFn, url, {}, 4, wait);
+    const p = pagesProblem(res, s.team, kind);
+    await res?.body?.cancel();
+    line(p.problem, `${url}: ${p.okText}`);
+  }
 
   // 4. The Access applications, read through the API (GET only).
   const all: App[] = [];
@@ -244,6 +263,30 @@ export async function checkLive(s: Settings, fetchFn: Fetch = fetch, wait?: (ms:
   return lines;
 }
 
+// The pages.dev hostnames checked: the production one (it always serves the latest production deploy),
+// the production branch's alias, and a preview alias no deploy makes (so it shows whether Access covers
+// every preview hostname).
+export type PagesKind = "production" | "branch" | "preview";
+export const PREVIEW_PROBE = "check-live-preview";
+export function pagesHosts(project: string): [string, PagesKind][] {
+  return [
+    [`${project}.pages.dev`, "production"],
+    [`main.${project}.pages.dev`, "branch"],
+    [`${PREVIEW_PROBE}.${project}.pages.dev`, "preview"],
+  ];
+}
+// Whether a pages.dev hostname is open: refused by Access is closed; a 404 is closed on an alias (no
+// deployment there); anything served, or redirected elsewhere, is open.
+export function pagesProblem(res: Response | null, team: string, kind: PagesKind): { problem: string | null; okText: string } {
+  const host = kind === "production" ? "the production pages.dev hostname" : kind === "branch" ? "the main branch's pages.dev alias" : "a preview pages.dev hostname";
+  const fix = "turn on Access for the project's pages.dev hostnames and previews, or turn previews off (surface/README.md, One-time setup)";
+  if (!res) return { problem: `${host} gave no answer, so whether pages.dev is open is unknown`, okText: "" };
+  if (!refusalProblem(res, team)) return { problem: null, okText: `pages.dev is closed: ${host} is refused by Access` };
+  if (kind !== "production" && res.status === 404)
+    return { problem: null, okText: `pages.dev is closed: no deployment on ${host}${kind === "preview" ? " (Access does not cover preview hostnames, so previews must stay off)" : ""}` };
+  return { problem: `pages.dev is open: ${host} answered ${res.status} without Access; ${fix}`, okText: "" };
+}
+
 export const NEEDED = [
   "SURFACE_APP_HOST",
   "SURFACE_INGEST_HOST",
@@ -255,6 +298,7 @@ export const NEEDED = [
   "SURFACE_INGEST_ACCESS_APP_ID",
   "SURFACE_EXPORTER_SERVICE_TOKEN_ID",
   "SURFACE_WORKERS_SUBDOMAIN",
+  "SURFACE_PAGES_PROJECT",
   "SURFACE_CHECK_API_TOKEN",
   "CLOUDFLARE_ACCOUNT_ID",
 ] as const;
@@ -265,6 +309,7 @@ export function settingsFromEnv(env: Record<string, string | undefined>): Settin
   const v = (name: string) => (env[name] ?? "").trim();
   const bad: string[] = NEEDED.filter((n) => !v(n));
   for (const n of ["SURFACE_APP_HOST", "SURFACE_INGEST_HOST"]) if (v(n) && !HOST.test(v(n).toLowerCase())) bad.push(`${n} (not a plain hostname)`);
+  if (v("SURFACE_PAGES_PROJECT") && !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(v("SURFACE_PAGES_PROJECT"))) bad.push("SURFACE_PAGES_PROJECT (not a Pages project name)");
   if (v("SURFACE_APP_HOST") && v("SURFACE_APP_HOST").toLowerCase() === v("SURFACE_INGEST_HOST").toLowerCase()) bad.push("SURFACE_INGEST_HOST (the same as SURFACE_APP_HOST)");
   if (bad.length) return bad;
   return {
@@ -278,6 +323,7 @@ export function settingsFromEnv(env: Record<string, string | undefined>): Settin
     ingestAccessId: v("SURFACE_INGEST_ACCESS_APP_ID"),
     exporterTokenId: v("SURFACE_EXPORTER_SERVICE_TOKEN_ID"),
     workersSubdomain: v("SURFACE_WORKERS_SUBDOMAIN"),
+    pagesProject: v("SURFACE_PAGES_PROJECT"),
     apiToken: v("SURFACE_CHECK_API_TOKEN"),
     account: v("CLOUDFLARE_ACCOUNT_ID"),
   };

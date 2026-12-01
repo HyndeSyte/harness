@@ -1,8 +1,7 @@
 // The Worker's suite under workerd, the runtime Cloudflare runs it on (surface/README.md, Tests):
 // the Worker bundled as it deploys (wrangler deploy --dry-run, the pinned wrangler from this folder's
 // lockfile, the same version the deploy job runs), run by Miniflare with a real SQLite-backed Durable
-// Object bound as STORE, Access's certs served by an outbound stub. CI runs it before the deploy job,
-// which needs it.
+// Object bound as STORE, Access's certs served by an outbound stub.
 // Run: cd surface/worker/workerd && bun install --frozen-lockfile && bun test ./suite.workerd.ts
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -20,6 +19,7 @@ import { verifyVerdict } from "../../shared/snapshot";
 // Made-up values only.
 const TEAM = "https://example-team.cloudflareaccess.com";
 const AUD = "aud-tag-example-0001";
+const INGEST_AUD = "aud-tag-example-ingest-0002";
 const OWNER = "owner@example.com";
 const CLIENT_ID = "client-id-example.access";
 const PUBLISHER = "publisher-value-example";
@@ -61,7 +61,7 @@ let jwk: JsonWebKey & { kid: string };
 const b64u = (b: Uint8Array | string) => Buffer.from(typeof b === "string" ? new TextEncoder().encode(b) : b).toString("base64url");
 async function jwt(claims: Record<string, unknown>, kid = "kid-1") {
   const head = b64u(JSON.stringify({ alg: "RS256", kid, typ: "JWT" }));
-  const body = b64u(JSON.stringify({ aud: [AUD], iss: TEAM, exp: Date.now() / 1000 + 3600, iat: Date.now() / 1000, ...claims }));
+  const body = b64u(JSON.stringify({ aud: ["common_name" in claims ? INGEST_AUD : AUD], iss: TEAM, exp: Date.now() / 1000 + 3600, iat: Date.now() / 1000, ...claims }));
   const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", rsa.privateKey, new TextEncoder().encode(head + "." + body));
   return `${head}.${body}.${b64u(new Uint8Array(sig))}`;
 }
@@ -74,7 +74,8 @@ const bindings = (publicKeys: string) => ({
   SNAPSHOT_PUBLIC_KEYS: publicKeys,
   STORE_NAME: "latest",
   ACCESS_TEAM_DOMAIN: TEAM,
-  ACCESS_AUD: AUD,
+  APP_ACCESS_AUD: AUD,
+  INGEST_ACCESS_AUD: INGEST_AUD,
   OWNER_EMAIL: OWNER,
   PUBLISHER_CLIENT_ID: CLIENT_ID,
   PUBLISHER_TOKEN: PUBLISHER,
@@ -398,7 +399,8 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     // Review round 1: the publisher's credentials can't read the full body; the read-back is the
     // digest route, which returns the four fields and nothing else.
     const asPublisher = { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER };
-    const full = await dispatch(HOST, { headers: asPublisher });
+    // With the app hostname's audience, so the identity rule is what refuses it there.
+    const full = await dispatch(HOST, { headers: { ...asPublisher, "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID, aud: [AUD] }) } });
     expect(full.status).toBe(403);
     expect(await full.json()).toEqual({ error: "not the owner" });
     const want = { digest: await snapshotId(first), seq: 30, commit: rev.commit, key_id: first.key_id };
@@ -489,28 +491,34 @@ describe("the Worker under workerd, with a real Durable Object", () => {
       await r.arrayBuffer();
     }
   });
-  test("review round 3 of pull request 101: no publishing while a previous exporter secret is accepted, or while the record is unknown", async () => {
+  test("round 1 of pull request 109, item 4: the current exporter secret always publishes; the previous one only until its recorded end", async () => {
+    const OLD = "publisher-value-previous-example";
     const withRecord = async (name: string, record: string | null) => {
       await mf.dispose();
-      const b: Record<string, string> = { ...bindings(keys.publicEntry), STORE_NAME: name };
+      const b: Record<string, string> = { ...bindings(keys.publicEntry), STORE_NAME: name, PUBLISHER_TOKEN_PREVIOUS: OLD };
       if (record === null) delete b.EXPORTER_ROTATION;
       else b.EXPORTER_ROTATION = record;
       mf = new Miniflare({ ...options(keys.publicEntry), bindings: b });
       await mf.ready;
     };
-    for (const [record, why] of [
-      [new Date(Date.now() + 3_600_000).toISOString(), /still accepted until/],
-      [null, /missing or unreadable/],
-      ["soon", /missing or unreadable/],
+    const putAs = async (sent: string, ms: number) =>
+      dispatch(INGEST, { method: "PUT", body: JSON.stringify(snap(ms)), headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": sent } });
+    // [record, the previous secret accepted?]: idle, overlap, after the window, missing, unreadable.
+    for (const [record, previous] of [
+      ["none", false],
+      [new Date(Date.now() + 3_600_000).toISOString(), true],
+      [new Date(Date.now() - 1_000).toISOString(), false],
+      [null, false],
+      ["soon", false],
     ] as const) {
       await withRecord(`rotation-${String(record)}`, record);
-      const res = await put(snap(-60_000));
-      expect([record, res.status]).toEqual([record, 503]);
-      expect(String((await bodyOf(res)).error)).toMatch(why);
-      expect((await get()).status).toBe(404);
+      const current = await putAs(PUBLISHER, -60_000);
+      expect([record, current.status]).toEqual([record, 200]);
+      await current.arrayBuffer();
+      const old = await putAs(OLD, -30_000);
+      expect([record, old.status]).toEqual([record, previous ? 200 : 403]);
+      await old.arrayBuffer();
     }
-    await withRecord("rotation-ended", new Date(Date.now() - 1_000).toISOString());
-    expect((await put(snap(-60_000))).status).toBe(200);
   }, 60_000);
   test("two hostnames: a write on the app hostname and a read on the ingest hostname are refused, and any other hostname is 404", async () => {
     await fresh("hosts", keys.publicEntry);
@@ -528,9 +536,33 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     expect(String((await bodyOf(ingestGet)).error)).toBe(INGEST_READ_REFUSED);
     expect((await dispatch(INGEST_DIGEST, { headers: owner })).status).toBe(403);
     expect((await dispatch(INGEST_DIGEST, { headers: publisher })).status).toBe(200);
-    const dev = await dispatch("https://surface-snapshot.example.workers.dev/snapshot", { headers: owner });
-    expect(dev.status).toBe(404);
-    await dev.arrayBuffer();
+    // Round 1 of pull request 109, item 1: any other host is a plain 404, every method.
+    for (const host of ["https://surface-snapshot.example.workers.dev", "https://unknown.example.com", "https://abc123.surface.pages.dev"])
+      for (const method of ["GET", "PUT", "DELETE", "POST"]) {
+        const dev = await dispatch(`${host}/snapshot`, { method, headers: owner, ...(method === "PUT" || method === "POST" ? { body: "{}" } : {}) });
+        expect([host, method, dev.status]).toEqual([host, method, 404]);
+        expect(await dev.text()).toBe("not found\n");
+      }
     expect((await get()).status).toBe(200);
+  });
+  test("round 1 of pull request 109, item 2: each hostname takes only its own Access application's audience", async () => {
+    await fresh("audiences", keys.publicEntry);
+    const s = snap(-60_000);
+    const send = async (url: string, method: string, token: string | null, extra: Record<string, string> = {}) => {
+      const headers: Record<string, string> = { ...extra };
+      if (token !== null) headers["cf-access-jwt-assertion"] = token;
+      const r = await dispatch(url, { method, headers, ...(method === "PUT" ? { body: JSON.stringify(s) } : {}) });
+      return { status: r.status, error: (await bodyOf(r)).error };
+    };
+    const pub = { "x-surface-publisher": PUBLISHER };
+    // Ingest: missing, wrong audience (the app's), valid.
+    expect(await send(INGEST, "PUT", null, pub)).toEqual({ status: 403, error: "no Access assertion" });
+    expect(await send(INGEST, "PUT", await jwt({ common_name: CLIENT_ID, aud: [AUD] }), pub)).toEqual({ status: 403, error: "an Access assertion for another application" });
+    expect((await get()).status).toBe(404);
+    expect((await send(INGEST, "PUT", await jwt({ common_name: CLIENT_ID }), pub)).status).toBe(200);
+    // App: missing, wrong audience (the ingest one's), valid.
+    expect(await send(HOST, "GET", null)).toEqual({ status: 403, error: "no Access assertion" });
+    expect(await send(HOST, "GET", await jwt({ email: OWNER, aud: [INGEST_AUD] }))).toEqual({ status: 403, error: "an Access assertion for another application" });
+    expect((await send(HOST, "GET", await jwt({ email: OWNER }))).status).toBe(200);
   });
 });

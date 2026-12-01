@@ -1,6 +1,6 @@
 // The after-deploy check's decisions (surface/check-live.ts), against a made-up Cloudflare in memory.
 import { describe, expect, test } from "bun:test";
-import { checkLive, coverageProblem, ownerPolicyProblem, refusalProblem, report, ROLLBACK, servicePolicyProblem, settingsFromEnv, type App, type Fetch, type Settings } from "./check-live";
+import { checkLive, coverageProblem, INGEST_LOGIN, pagesProblem, PREVIEW_PROBE, ownerPolicyProblem, refusalProblem, report, ROLLBACK, servicePolicyProblem, settingsFromEnv, type App, type Fetch, type Settings } from "./check-live";
 
 // Made-up values only.
 const TEAM = "https://example-team.cloudflareaccess.com";
@@ -17,6 +17,7 @@ const S: Settings = {
   ingestAccessId: "ingest-access-example",
   exporterTokenId: TOKEN_ID,
   workersSubdomain: "example",
+  pagesProject: "surface",
   apiToken: "read-token-example",
   account: "account-example",
 };
@@ -48,6 +49,8 @@ function cloudflare(over: Record<string, () => Response> = {}, apps: App[] = APP
     if (url.startsWith("https://surface.example.com/")) return challenge();
     if (url.startsWith("https://ingest.example.com/")) return serviceRefusal();
     if (url.endsWith(".workers.dev/snapshot")) return new Response("error code: 1042", { status: 404 });
+    // The pages.dev hostnames, behind Access (the project's own application, previews included).
+    if (/^https:\/\/([a-z0-9-]+\.)?surface\.pages\.dev\//.test(url)) return challenge();
     return new Response("unexpected", { status: 599 });
   };
   return { f, seen };
@@ -60,10 +63,10 @@ describe("the after-deploy check", () => {
   test("everything as it should be passes, one line per check", async () => {
     const lines = await checkLive(S, cloudflare().f, noWait);
     expect(lines.every((l) => l.ok)).toBe(true);
-    expect(lines).toHaveLength(11);
+    expect(lines).toHaveLength(14);
     const r = report(lines);
     expect(r.code).toBe(0);
-    expect(r.text).toHaveLength(12);
+    expect(r.text).toHaveLength(15);
   });
 
   test("it never writes: every request is a GET; the API token goes only to the API, the owner's Access token only to the build id", async () => {
@@ -99,8 +102,42 @@ describe("the after-deploy check", () => {
     for (const url of ["https://surface.example.com/snapshot", "https://surface.example.com/snapshot?x", "https://surface.example.com/snapshot/digest", "https://ingest.example.com/snapshot", "https://ingest.example.com/snapshot/digest"]) {
       expect(await failures({ [url]: () => Response.json({ error: "x" }, { status: 403 }) })).toEqual([`GET ${url} without credentials was not refused by Access: 403, but not from Access`]);
       expect((await failures({ [url]: () => Response.json({}) }))[0]).toMatch(/served without Access/);
-      expect(await failures({ [url]: () => new Response(null, { status: 302, headers: { location: `${TEAM}/cdn-cgi/access/login/x` } }) })).toEqual([`GET ${url} has no Cache-Control no-store`]);
     }
+    for (const url of ["https://surface.example.com/snapshot", "https://surface.example.com/snapshot?x", "https://surface.example.com/snapshot/digest"])
+      expect(await failures({ [url]: () => new Response(null, { status: 302, headers: { location: `${TEAM}/cdn-cgi/access/login/x` } }) })).toEqual([`GET ${url} has no Cache-Control no-store`]);
+  });
+
+  test("round 1 of pull request 109, item 3: on the ingest hostname a 302 to a login page is wrong (the policy must be Service Auth, not Allow)", async () => {
+    for (const url of ["https://ingest.example.com/snapshot", "https://ingest.example.com/snapshot/digest"])
+      for (const status of [302, 303, 307]) {
+        const login = () => new Response(null, { status, headers: { location: `${TEAM}/cdn-cgi/access/login/ingest.example.com?kid=x`, "cache-control": "no-store" } });
+        expect(await failures({ [url]: login })).toEqual([`GET ${url} without credentials was not refused by Access: ${status}: ${INGEST_LOGIN}`]);
+      }
+    expect(INGEST_LOGIN).toMatch(/Service Auth, not Allow/);
+    // The same redirect on the app hostname is the right refusal there.
+    expect(refusalProblem(challenge(), TEAM, true)).toBeNull();
+    expect(refusalProblem(challenge(), TEAM, false)).toBe(`302: ${INGEST_LOGIN}`);
+    expect(refusalProblem(serviceRefusal(), TEAM, false)).toBeNull();
+  });
+
+  test("round 1 of pull request 109, item 6: whether pages.dev is open is reported", async () => {
+    const prod = "https://surface.pages.dev/build-id.txt";
+    const main = "https://main.surface.pages.dev/build-id.txt";
+    const preview = `https://${PREVIEW_PROBE}.surface.pages.dev/build-id.txt`;
+    const lines = await checkLive(S, cloudflare().f, noWait);
+    for (const u of [prod, main, preview]) expect(lines.find((l) => l.text.startsWith(u))?.text).toMatch(/pages\.dev is closed: .* refused by Access/);
+    // Served without Access: open, on each hostname.
+    for (const u of [prod, main, preview]) {
+      const f = await failures({ [u]: () => new Response("0123abcd\n") });
+      expect([u, f.length, f[0]]).toEqual([u, 1, expect.stringMatching(/^pages\.dev is open: .* answered 200 without Access; turn on Access/)]);
+    }
+    // Previews off, no Access on them: a 404 on an alias is closed, and says previews must stay off.
+    const off = await checkLive(S, cloudflare({ [preview]: () => new Response("not found", { status: 404 }), [main]: () => new Response("not found", { status: 404 }) }).f, noWait);
+    expect(off.every((l) => l.ok)).toBe(true);
+    expect(off.find((l) => l.text.startsWith(preview))?.text).toMatch(/no deployment .* previews must stay off/);
+    // A 404 on the production pages.dev hostname isn't Access's refusal: reported as open.
+    expect((await failures({ [prod]: () => new Response("x", { status: 404 }) }))[0]).toMatch(/pages\.dev is open: the production pages\.dev hostname answered 404/);
+    expect(pagesProblem(null, TEAM, "preview").problem).toMatch(/unknown/);
   });
 
   test("workers.dev must answer, and never as the Worker", async () => {
@@ -180,6 +217,7 @@ describe("the settings", () => {
     SURFACE_INGEST_ACCESS_APP_ID: "i",
     SURFACE_EXPORTER_SERVICE_TOKEN_ID: "t",
     SURFACE_WORKERS_SUBDOMAIN: "w",
+    SURFACE_PAGES_PROJECT: "surface",
     SURFACE_CHECK_API_TOKEN: "r",
     CLOUDFLARE_ACCOUNT_ID: "c",
   };
@@ -190,5 +228,7 @@ describe("the settings", () => {
     expect(settingsFromEnv({ ...env, SURFACE_OWNER_EMAIL: " " })).toEqual(["SURFACE_OWNER_EMAIL"]);
     expect(settingsFromEnv({ ...env, SURFACE_INGEST_HOST: "surface.example.com" })).toEqual(["SURFACE_INGEST_HOST (the same as SURFACE_APP_HOST)"]);
     expect(settingsFromEnv({ ...env, SURFACE_APP_HOST: "https://surface.example.com/" })).toEqual(["SURFACE_APP_HOST (not a plain hostname)"]);
+    expect(settingsFromEnv({ ...env, SURFACE_PAGES_PROJECT: "" })).toEqual(["SURFACE_PAGES_PROJECT"]);
+    expect(settingsFromEnv({ ...env, SURFACE_PAGES_PROJECT: "surface.pages.dev" })).toEqual(["SURFACE_PAGES_PROJECT (not a Pages project name)"]);
   });
 });

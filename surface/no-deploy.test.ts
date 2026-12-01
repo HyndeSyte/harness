@@ -29,3 +29,24 @@ test("the check catches what it is for", () => {
     expect(FORBIDDEN.some(([re]) => re.test(bad))).toBe(true);
   expect(FORBIDDEN.some(([re]) => re.test("run: ./node_modules/.bin/wrangler deploy --dry-run --outdir x"))).toBe(false);
 });
+
+// Round 1 of pull request 109, item 5: the manual deploy runbook names the wrangler the lockfile pins, from
+// a clean checkout of main, and runs the Worker first, then the app, then the live check.
+test("the deploy runbook pins the lockfile's wrangler and keeps its order", () => {
+  const lock = readFileSync(join(import.meta.dir, "worker", "workerd", "bun.lock"), "utf8");
+  const pinned = /"wrangler": \["wrangler@(\d+\.\d+\.\d+)"/.exec(lock)?.[1];
+  expect(pinned).toMatch(/^\d+\.\d+\.\d+$/);
+  const readme = readFileSync(join(import.meta.dir, "README.md"), "utf8");
+  const section = readme.slice(readme.indexOf("### Deploy by hand, from main"), readme.indexOf("### After a deploy: the live check"));
+  expect(section).toContain(`wrangler ${pinned}`);
+  expect(section).toContain(`# must print ${pinned}`);
+  // No other wrangler version is named anywhere in the README.
+  for (const m of readme.matchAll(/wrangler@?\s?(\d+\.\d+\.\d+)/g)) expect(m[1]).toBe(pinned!);
+  expect(section).toContain("git clone --branch main --single-branch");
+  const worker = section.indexOf('"$W" deploy --config surface/worker/wrangler.toml');
+  const app = section.indexOf('"$W" pages deploy surface/app/dist --branch main --project-name surface');
+  const check = section.indexOf("bun surface/check-live.ts");
+  expect([worker > 0, app > worker, check > app]).toEqual([true, true, true]);
+  // The live check after it is one line.
+  expect(section).toContain('SURFACE_BUILD_ID="$SHA" bun surface/check-live.ts\n');
+});

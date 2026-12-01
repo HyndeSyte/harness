@@ -227,25 +227,32 @@ export interface Env {
   // The Zero Trust team domain, like https://<team>.cloudflareaccess.com (the https:// may be left
   // off; it is normalised to that form). A setting the operator puts.
   ACCESS_TEAM_DOMAIN: string;
-  // The two Access applications' audience tags (AUD), comma-separated. A setting the operator puts.
-  ACCESS_AUD: string;
+  // Each hostname's own Access application audience tag (AUD), round 1 of pull request 109, item 2: an
+  // assertion is taken on a hostname only when it was issued for that hostname's application, so the
+  // ingest application's token never passes on the app hostname, nor the owner's on the ingest one.
+  // Settings the operator puts.
+  APP_ACCESS_AUD: string;
+  INGEST_ACCESS_AUD: string;
   // The one identity allowed to read. A secret.
   OWNER_EMAIL: string;
   // The exporter's service token Client ID (Access puts it in the assertion's common_name). A secret.
   PUBLISHER_CLIENT_ID: string;
-  // The value the exporter sends in X-Surface-Publisher with each PUT. A secret.
+  // The value the exporter sends in X-Surface-Publisher with each PUT (the current exporter secret,
+  // always accepted). A secret.
   PUBLISHER_TOKEN: string;
+  // The previous exporter secret during a rotation (round 1 of pull request 109, item 4), accepted only
+  // until the time EXPORTER_ROTATION records. Optional. A secret.
+  PUBLISHER_TOKEN_PREVIOUS?: string;
   // The app's own origin, https://<app hostname> (tenth round): its hostname is the one the owner's
   // routes are taken on, and the one Origin the owner's reset is taken from.
   APP_ORIGIN: string;
   // The exporter's ingest hostname (surface/README.md, Access): the one hostname PUT /snapshot is
   // taken on, behind its own Access application (service token only). Lower case, no scheme.
   INGEST_HOSTNAME: string;
-  // The exporter's rotation record (review round 3 of pull request 101): whether the exporter's Access
-  // service token still accepts a previous secret. Exactly "none" (no previous secret is accepted), or
-  // the time Cloudflare says the previous secret stops being accepted (the token's
-  // previous_client_secret_expires_at, as an ISO time in UTC). Publishing is refused until that time has
-  // passed, and while the record is missing or unreadable (unknown). A secret, set by the operator.
+  // The exporter's rotation record (round 1 of pull request 109, item 4): when the previous exporter
+  // secret (PUBLISHER_TOKEN_PREVIOUS) stops being accepted, an ISO time in UTC, or "none". The current
+  // secret is always accepted; the previous one only before that time. A record that is missing, "none"
+  // or unreadable means no previous secret, never a refusal of the current one. A secret.
   EXPORTER_ROTATION?: string;
 }
 
@@ -334,6 +341,13 @@ async function signingKey(team: string, kid: string, deps: Deps): Promise<JsonWe
   return keys.get(kid);
 }
 
+// The one audience tag an assertion must carry on a hostname: its own Access application's.
+export function audienceOf(role: HostRole | null, env: Pick<Env, "APP_ACCESS_AUD" | "INGEST_ACCESS_AUD">): string {
+  if (role === "app") return (env.APP_ACCESS_AUD ?? "").trim();
+  if (role === "ingest") return (env.INGEST_ACCESS_AUD ?? "").trim();
+  return "";
+}
+
 export type Identity = { email?: unknown; common_name?: unknown; sub?: unknown; iat?: unknown; aud?: unknown };
 
 // Checks Access's assertion: signed by one of the team's keys (RS256), for our audience, from our
@@ -372,9 +386,10 @@ export async function accessClaims(request: Request, env: Env, deps: Deps): Prom
     ok = false;
   }
   if (!ok) return "an Access assertion that does not verify";
-  const auds = (env.ACCESS_AUD || "").split(",").map((a) => a.trim()).filter(Boolean);
+  // The audience of this hostname's own application only (round 1 of pull request 109, item 2).
+  const aud = audienceOf(hostRole(new URL(request.url), env), env);
   const got = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
-  if (!got.some((a: unknown) => typeof a === "string" && auds.includes(a))) return "an Access assertion for another application";
+  if (!aud || !got.some((a: unknown) => a === aud)) return "an Access assertion for another application";
   // The issuer must be the team's full https form.
   if (typeof claims.iss !== "string" || claims.iss.replace(/\/+$/, "").toLowerCase() !== team) return "an Access assertion from another team";
   const nowS = deps.now() / 1000;
@@ -413,22 +428,28 @@ export async function keysProblem(env: Pick<Env, "SNAPSHOT_PUBLIC_KEYS">): Promi
 }
 
 // The Access settings the Worker can't run without, by name, so a blank one is named.
-export const ACCESS_SETTINGS = ["ACCESS_TEAM_DOMAIN", "ACCESS_AUD", "OWNER_EMAIL", "PUBLISHER_CLIENT_ID", "PUBLISHER_TOKEN", "APP_ORIGIN", "INGEST_HOSTNAME"] as const;
+export const ACCESS_SETTINGS = ["ACCESS_TEAM_DOMAIN", "APP_ACCESS_AUD", "INGEST_ACCESS_AUD", "OWNER_EMAIL", "PUBLISHER_CLIENT_ID", "PUBLISHER_TOKEN", "APP_ORIGIN", "INGEST_HOSTNAME"] as const;
 const missingSettings = (env: Env) =>
   ACCESS_SETTINGS.filter((k) => typeof env[k] !== "string" || !env[k].trim().replace(/\/+$/, ""));
 
-// The rotation record, read (EXPORTER_ROTATION): null when publishing may go on, else why it may not.
-// No grace window: while any previous exporter secret is still accepted, nothing is published, and a
-// record that is missing or doesn't read as "none" or a time counts as unknown and refuses too.
+// The rotation record, read (EXPORTER_ROTATION; round 1 of pull request 109, item 4): the exporter
+// secrets the Worker accepts now. The current one (PUBLISHER_TOKEN) always; the previous one
+// (PUBLISHER_TOKEN_PREVIOUS) only while the record is a time still ahead. A record that is missing,
+// "none" or unreadable means no previous secret: never a refusal of the current one.
 export const ROTATION_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
-export function rotationProblem(env: Pick<Env, "EXPORTER_ROTATION">, nowMs: number): string | null {
+export function previousUntil(env: Pick<Env, "EXPORTER_ROTATION">): number | null {
   const record = typeof env.EXPORTER_ROTATION === "string" ? env.EXPORTER_ROTATION.trim() : "";
-  if (record === "none") return null;
   const until = ROTATION_TIME.test(record) ? Date.parse(record) : NaN;
-  if (!Number.isFinite(until))
-    return "publishing is refused: the exporter's rotation record is missing or unreadable, so whether a previous exporter secret is still accepted is unknown";
-  if (nowMs < until) return `publishing is refused: a previous exporter secret is still accepted until ${new Date(until).toISOString()}`;
-  return null;
+  return Number.isFinite(until) ? until : null;
+}
+export function publisherSecrets(env: Pick<Env, "PUBLISHER_TOKEN" | "PUBLISHER_TOKEN_PREVIOUS" | "EXPORTER_ROTATION">, nowMs: number): string[] {
+  const out: string[] = [];
+  const current = (env.PUBLISHER_TOKEN ?? "").trim();
+  if (current) out.push(current);
+  const previous = (env.PUBLISHER_TOKEN_PREVIOUS ?? "").trim();
+  const until = previousUntil(env);
+  if (previous && until !== null && nowMs < until) out.push(previous);
+  return out;
 }
 
 // The two hostnames (surface/README.md, Access), each behind exactly one Access application of its
@@ -439,7 +460,7 @@ export function rotationProblem(env: Pick<Env, "EXPORTER_ROTATION">, nowMs: numb
 // - the ingest hostname (INGEST_HOSTNAME; Access: the exporter's service token only) takes the exporter's
 //   routes, PUT /snapshot and its digest-only read-back GET /snapshot/digest, and refuses every read of
 //   the snapshot (GET /snapshot) and the owner's reset;
-// - any other hostname (a workers.dev host, a preview) is 404.
+// - any other hostname (a workers.dev host, a preview or alias host) is a plain 404, checked first of all.
 // Null when the request may go on to its route, else the refusal.
 export type HostRole = "app" | "ingest";
 export function hostRole(url: URL, env: Pick<Env, "APP_ORIGIN" | "INGEST_HOSTNAME">): HostRole | null {
@@ -453,11 +474,13 @@ export function hostRole(url: URL, env: Pick<Env, "APP_ORIGIN" | "INGEST_HOSTNAM
   if (ingest && host === ingest && host !== app) return "ingest";
   return null;
 }
+// The plain 404 every hostname outside the allowlist gets.
+export const NOT_SERVED = () => new Response("not found\n", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
 export const APP_WRITE_REFUSED = "writes are refused on the app hostname: the exporter publishes to the ingest hostname";
 export const INGEST_READ_REFUSED = "reads are refused on the ingest hostname: the owner reads on the app hostname";
 function hostRefusal(url: URL, method: string, digest: boolean, env: Env): Response | null {
   const role = hostRole(url, env);
-  if (!role) return json(404, { error: "not found" });
+  if (!role) return NOT_SERVED();
   if (role === "app" && method === "PUT") return json(403, { error: APP_WRITE_REFUSED });
   if (role === "ingest" && !digest && method !== "PUT") return json(403, { error: INGEST_READ_REFUSED });
   return null;
@@ -495,9 +518,7 @@ async function put(request: Request, env: Env, deps: Deps): Promise<Response> {
   const client = publisherClient(who);
   if (client === null || !sameSecret(client, env.PUBLISHER_CLIENT_ID.trim()))
     return json(403, { error: "only the exporter's service token may upload" });
-  if (!routeAllows("PUT /snapshot", request, who, env)) return json(403, { error: "the publisher header is missing or wrong" });
-  const rotation = rotationProblem(env, deps.now());
-  if (rotation) return json(503, { error: rotation });
+  if (!routeAllows("PUT /snapshot", request, who, env, deps.now())) return json(403, { error: "the publisher header is missing or wrong" });
 
   const length = Number(request.headers.get("content-length") || "0");
   if (length > MAX_BYTES) return json(413, { error: "too large" });
@@ -561,29 +582,30 @@ export const isOwner = (who: Identity, env: Pick<Env, "OWNER_EMAIL">) =>
 
 // The exporter: its service token's client id in the verified assertion's common_name (publisherClient,
 // never a request header or sub) and the right publisher header, the same two checks a PUT needs.
-const isPublisher = (request: Request, who: Identity, env: Env) => {
+// The header is compared with each accepted secret (publisherSecrets), every one in constant time.
+const isPublisher = (request: Request, who: Identity, env: Env, nowMs: number) => {
   const client = publisherClient(who);
-  return (
-    client !== null &&
-    sameSecret(client, env.PUBLISHER_CLIENT_ID.trim()) &&
-    sameSecret(request.headers.get(PUBLISHER_HEADER) ?? "", env.PUBLISHER_TOKEN.trim())
-  );
+  if (client === null || !sameSecret(client, env.PUBLISHER_CLIENT_ID.trim())) return false;
+  const sent = request.headers.get(PUBLISHER_HEADER) ?? "";
+  let ok = false;
+  for (const secret of publisherSecrets(env, nowMs)) ok = sameSecret(sent, secret) || ok;
+  return ok;
 };
 
 // Who each data route takes, in one table.
 export type DataRoute = "GET /snapshot" | "DELETE /snapshot" | "PUT /snapshot" | "GET /snapshot/digest";
-export function routeAllows(route: DataRoute, request: Request, who: Identity, env: Env): boolean {
-  if (route === "PUT /snapshot") return isPublisher(request, who, env);
+export function routeAllows(route: DataRoute, request: Request, who: Identity, env: Env, nowMs: number): boolean {
+  if (route === "PUT /snapshot") return isPublisher(request, who, env, nowMs);
   // The digest: the owner on the app hostname, the exporter on the ingest hostname.
   if (route === "GET /snapshot/digest")
-    return hostRole(new URL(request.url), env) === "ingest" ? isPublisher(request, who, env) : isOwner(who, env);
+    return hostRole(new URL(request.url), env) === "ingest" ? isPublisher(request, who, env, nowMs) : isOwner(who, env);
   return isOwner(who, env);
 }
 
 async function get(request: Request, env: Env, deps: Deps): Promise<Response> {
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
-  if (!routeAllows("GET /snapshot", request, who, env)) return json(403, { error: "not the owner" });
+  if (!routeAllows("GET /snapshot", request, who, env, deps.now())) return json(403, { error: "not the owner" });
   const current = await readStored(env);
   if (!current) return json(404, { error: "no snapshot yet" });
   return json(200, current.snapshot);
@@ -598,7 +620,7 @@ export const DIGEST_FIELDS = ["digest", "seq", "commit", "key_id"] as const;
 async function getDigest(request: Request, env: Env, deps: Deps): Promise<Response> {
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
-  if (!routeAllows("GET /snapshot/digest", request, who, env)) return json(403, { error: "not the owner or the exporter" });
+  if (!routeAllows("GET /snapshot/digest", request, who, env, deps.now())) return json(403, { error: "not the owner or the exporter" });
   const current = await readStored(env);
   if (!current) return json(404, { error: "no snapshot yet" });
   return json(200, {
@@ -620,7 +642,7 @@ export const RESET_HEADER = "x-surface-reset";
 async function reset(request: Request, env: Env, deps: Deps): Promise<Response> {
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
-  if (!routeAllows("DELETE /snapshot", request, who, env)) return json(403, { error: "not the owner" });
+  if (!routeAllows("DELETE /snapshot", request, who, env, deps.now())) return json(403, { error: "not the owner" });
   const appOrigin = (env.APP_ORIGIN ?? "").trim();
   if (!/^https:\/\/[a-z0-9.-]+$/.test(appOrigin)) return json(503, { error: "the Worker's APP_ORIGIN is not set, so the reset is off" });
   if (request.headers.get("origin") !== appOrigin) return json(403, { error: "the Origin header is missing or not this host" });
@@ -668,6 +690,11 @@ function innerWorker(deps: Deps) {
   return {
     async fetch(request: Request, env: Env): Promise<Response> {
       const url = new URL(request.url);
+      // Default deny on hostnames (round 1 of pull request 109, item 1): only the two configured hostnames
+      // (APP_ORIGIN's and INGEST_HOSTNAME) are served. Any other Host, a workers.dev host, a preview or
+      // alias host, or any host at all while those settings are blank, is a plain 404 before anything else
+      // is looked at, whatever the method or path.
+      if (!hostRole(url, env)) return NOT_SERVED();
       // Exactly /snapshot and /snapshot/digest (fix 8): every other path, an encoded one, one with a
       // suffix or a trailing slash included, is this Worker's own 404, with nothing fetched from the origin
       // (the Worker never forwards a request).
