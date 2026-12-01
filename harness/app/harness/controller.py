@@ -41,7 +41,6 @@ from .discord_api import DiscordError, escape
 from .discord_chat import PREFIX as DISCORD_PREFIX, RESUME, STOP
 from .engines import Engine
 from .ledger import TERMINAL, Ledger, LedgerBusy, LedgerFenced, TransactionAborted, iso
-from . import outbox as outbox_mod
 from .outbox import Outbox
 from .runner import CLARIFY_WAIT_S, Runner
 from .vault import LABELS, Vault
@@ -353,34 +352,20 @@ class Controller:
 
         #117's successor: a request that ran out before it could be shown is no longer kept, but while its line
         hasn't reached him it still counts as owner_unreachable; so does a line whose in-flight mark lapsed
-        (Outbox._lapse) until it is delivered, and one still in flight past its lease."""
+        (Outbox._lapse) until it is delivered, and one still in flight past its lease (Outbox.unreachable_lines)."""
         try:
             rows = self.ledger.db.execute(
                 "SELECT m.value, p.state FROM meta m JOIN proposals p ON m.key = 'calendar_change_unshown:' || p.id"
                 " WHERE p.state IN ('proposed','expired')").fetchall()
         except Exception:                      # noqa: BLE001: a count only; never stops the loop
             return
-        unreachable = n = 0
-        now = self.ledger.now()
-        for r in rows:
-            n += r["state"] == "proposed"
-            try:
-                mark = json.loads(r["value"])
-            except (TypeError, ValueError):
-                continue
-            if not isinstance(mark, dict):
-                continue
-            notice = mark.get("notice")
-            if notice in ("delivered", "dropped"):
-                continue
-            stale = False
-            if notice == "sending":
-                try:
-                    stale = (now - datetime.fromisoformat(mark.get("sending_at") or "")).total_seconds() \
-                        >= outbox_mod.LEASE_S
-                except (TypeError, ValueError):
-                    stale = True
-            unreachable += bool(notice == "failed" or mark.get("lapsed") or stale)
+        n = sum(r["state"] == "proposed" for r in rows)
+        # Round 1 of the successor's review: counted by distinct line (one per request), not by the state its mark is
+        # in, so it holds at one through past its lease, owed and sent again, and clears once it is delivered.
+        try:
+            unreachable = len(self.outbox.unreachable_lines())
+        except Exception:                      # noqa: BLE001: a count only
+            unreachable = 0
         self.status_box["unshown"] = n or None
         self.status_box["owner_unreachable"] = unreachable or None
         if self.handovers is not None:

@@ -29,6 +29,13 @@ from test_plain_commands import plain_prompt  # noqa: F401  (autouse)
 from fake_caldav import no_network  # noqa: F401  (autouse)
 
 RAN_OUT = "The change you asked for ran out before it could be shown with your words, so nothing was changed: "
+UNSHOWN = "The change you asked for couldn't be shown with your words, so nothing was changed."
+
+
+@pytest.fixture(autouse=True)
+def lease_clock(monkeypatch):
+    """A lease's age follows the test's clock (in the App it is the process's monotonic clock)."""
+    monkeypatch.setattr(Outbox, "mono", lambda self: self.ledger.now().timestamp())
 
 
 def _ran_out_lines(m):
@@ -65,6 +72,16 @@ def test_dms_refused_past_the_proposals_expiry_then_working_again_delivers_that_
     link.script = lambda op, kind, text: None                      # his DMs work again
     _he_writes(m)
     _flush(m, 6)
+    if how == "down":
+        # Round 1 of its review: a line already tried under its key keeps its words there (never rewritten under a
+        # key already tried), so the line he gets is the one first tried, exactly once.
+        assert not _ran_out_lines(m)
+        told = [c for c in sorted(m.link.cards) if UNSHOWN in _shown(m.link.cards[c]["text"])]
+        assert len(told) == 1
+        assert _shown(m.link.cards[told[0]]["text"]).endswith(_shown(m.ledger.outbox_row(
+            _mark(m, pid)["notice_row"])["text"]))
+        assert _mark(m, pid)["notice"] == "delivered" and not _unreachable(m)
+        return
     told = _ran_out_lines(m)
     assert len(told) == 1 and not _unshown(m)                      # exactly once, worded as ran out
     note = m.link.cards[told[0]]
@@ -193,6 +210,7 @@ def test_a_mark_older_than_its_lease_goes_back_to_owed_without_a_restart(m, monk
 # -- 3. the copies sent again for one quote are capped ----------------------------------------------------------------
 
 def test_several_unknown_parts_in_one_quote_stay_within_the_cap(m, monkeypatch):
+    """Round 1 of its review: the cap is on rounds of sending again (a part and every part after it), 3 per quote."""
     ids = _lab(m, FRIDAYS)
     link = Link(m, monkeypatch)
     m.link.up = False
@@ -200,15 +218,15 @@ def test_several_unknown_parts_in_one_quote_stay_within_the_cap(m, monkeypatch):
     parts = _rows(m)
     assert len(parts) >= 3
     heads = tuple(f"outbox-{p['id']}-" for p in parts)
-    # Every part is posted and then lost by the link until it has been sent again three times: each part on its own
-    # stays within its own limit of 3, but together they would send more than 6 copies again.
+    # Every part is posted and then lost by the link until it has been sent again three times: three rounds go on the
+    # first part alone, so the second part's first loss would be a fourth round.
     link.script = lambda op, kind, text: "lose_after" if op.startswith(heads) and not op.endswith("-again3") else None
     m.link.up = True
     _flush(m, 40)
     again = {c for c in link.calls if c and c.startswith(heads) and re.search(r"-again\d+$", c)}
-    assert 0 < len(again) <= Outbox.QUOTE_RESEND_MAX
-    posted_again = [c for c in m.link.cards if m.link.cards[c]["kind"] == "alert"
-                    and "(sent again)" in _shown(m.link.cards[c]["text"])]
-    assert len(posted_again) <= Outbox.QUOTE_RESEND_MAX
+    assert again == {f"outbox-{parts[0]['id']}-{parts[0]['created_at']}-again{n}" for n in (1, 2, 3)}
+    assert int(m.ledger.get_meta(f"quote_rounds:{parts[0]['id']}")) == Outbox.ROUNDS_MAX
     assert not _approve_cards(m)                                   # past the cap: no card,
-    _told_and_kept(m, ids)                                         # the plain line instead
+    told = [c for c in sorted(m.link.cards) if "Your message above is incomplete" in _shown(m.link.cards[c]["text"])]
+    assert len(told) == 1 and not _unshown(m)                      # the plain line, saying the parts are incomplete
+    assert _proposal(m)["state"] == "proposed" and _starts(m, ids) == ["13:00"] * 12

@@ -28,6 +28,7 @@ import hmac
 import http.client
 import json
 import logging
+import threading
 import time
 from typing import Callable
 from urllib.parse import quote
@@ -38,6 +39,11 @@ HOST, PORT = "0fcc2575-cain", 8097
 KEY_CONTEXT = b"harness-relay-v1"          # the old key: 0.24.0 never sends or signs with it
 SIGN_CONTEXT = b"harness-link-sign-v2"
 SIG_HEADER = "x-harness-sig"
+# Round 1 of the successor's review (0.24.7): a card's whole send, connect to last byte, has this long; when it runs
+# out the connection is closed under it, so the send is aborted (an answer that trickles in can't keep it alive past
+# the socket timeout). Well inside the outbox's in-flight lease (outbox.LEASE_S), so a send is never still running
+# when its line is taken back and sent again.
+SEND_DEADLINE_S = 60
 
 
 def key_for(token: str) -> str:
@@ -88,26 +94,51 @@ class CainLink:
         self.host, self.port, self.timeout = host, port, timeout
 
     def _call(self, method: str, path: str, body: dict | None = None, *,
-              timeout: float | None = None, op: str | None = None):
+              timeout: float | None = None, op: str | None = None, deadline: float | None = None):
         token = self._token_fn()
         if not token:
             raise LinkError(0, "no bot token set")
         key = sign_key_for(token)
         text = json.dumps(body) if body is not None else ""
         rid, sig = sign_request(key, method, path, text, op=op)
+        c = http.client.HTTPConnection(self.host, self.port, timeout=timeout or self.timeout)
+        fired = threading.Event()
+        held: list = []                  # the socket, kept past getresponse (which may let go of it)
+
+        def abort() -> None:
+            # The whole send's deadline: shut the socket under the call, so whatever step it is in fails now.
+            fired.set()
+            for sock in held:
+                try:
+                    sock.shutdown(2)
+                except OSError:
+                    pass
+        timer = threading.Timer(deadline, abort) if deadline else None
+        if timer is not None:
+            timer.daemon = True
+            timer.start()
         try:
-            c = http.client.HTTPConnection(self.host, self.port,
-                                           timeout=timeout or self.timeout)
+            if timer is not None and hasattr(c, "connect"):
+                c.connect()
+                held.append(c.sock)
+                if fired.is_set():
+                    raise OSError("deadline")
             c.request(method, path, body=text.encode() if body is not None else None,
                       headers={"content-type": "application/json", SIG_HEADER: sig})
             r = c.getresponse()
             raw = r.read()
             got = r.getheader(SIG_HEADER) or ""
-            c.close()
+            if fired.is_set():
+                raise OSError("deadline")
         except (OSError, http.client.HTTPException) as e:
             # A broken answer (BadStatusLine, IncompleteRead) is the link failing too: tried again
             # later like no answer, never a stop that strands the outbox (Nov 11 review).
-            raise LinkError(0, type(e).__name__) from None
+            raise LinkError(0, "SendDeadline" if fired.is_set() else type(e).__name__) from None
+        finally:
+            if timer is not None:
+                timer.cancel()
+            if hasattr(c, "close"):
+                c.close()
         # Only the link can sign its answer: anything else holding its port isn't it.
         if not hmac.compare_digest(got, sign_response(key, rid, r.status, raw.decode("utf-8", "replace"))):
             raise LinkError(0, "an answer the link didn't sign")
@@ -129,7 +160,7 @@ class CainLink:
             body["expires"] = expires
         if after is not None:
             body["after"] = int(after)      # posted as a reply to that card's message (Cain 0.20.3)
-        out = self._call("POST", "/card", body, op=op)
+        out = self._call("POST", "/card", body, op=op, deadline=SEND_DEADLINE_S)
         if not isinstance(out.get("id"), int):
             raise LinkError(0, "no card id")
         return out["id"]

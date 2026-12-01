@@ -349,9 +349,10 @@ straight away when it's clear, with one receipt and an *Undo* button: "Moved PT 
   its true last part. Each part of a message split over several says where it is ("part 2 of 4"),
   and a part posted again says "(sent again)" right after that, so you may see a part twice but never
   miss one. Every part keeps room for those words and the Delayed line, so a part sent again is never
-  too long for Discord. A part is posted again at most 3 times, a little later each time, and all the
-  parts of one message together at most 6 times, so a bad spell can't make a burst of copies; after
-  that it counts as refused. If your message or
+  too long for Discord. One message gets at most 3 rounds of posting again, a little later each time;
+  a round is a part posted again together with the parts after it, counted once however many parts
+  it holds. After 3 rounds it counts as refused; when some parts are already posted, the plain line
+  below says your message above is incomplete and no approval card will follow. If your message or
   its card can never go out, you get one plain line instead, with no buttons: the change you asked
   for couldn't be shown with your words, so nothing was changed, naming the change; it's kept,
   unapproved, for Cain to bring back (Harness's /health and status page count these as `unshown`).
@@ -359,14 +360,21 @@ straight away when it's clear, with one receipt and an *Undo* button: "Moved PT 
   wasn't approved, replaced or declined, and marks the line as on its way in the same step, so
   nothing slips in between; if you acted on it or it was replaced, no line goes. A request that only
   ran out still gets its line, saying it ran out before it could be shown with your words, so
-  nothing was changed, naming the change the same way; running out never makes it silent. A line
-  marked as on its way that never hears back (Harness stopped right then) is taken back at the next
-  start, or after 5 minutes, and sent again under the same key, so it still comes once; until it
-  does, it counts as `owner_unreachable`. If that line itself can't reach you (refused, or still unsent after 7
+  nothing was changed, naming the change the same way; running out never makes it silent, and it is
+  the only message about it (no "That offer expired" for a card you never saw). Only a line never yet
+  tried is worded as ran out: a line Harness already tried keeps its words and its key, so if its
+  outcome wasn't heard it is settled first under that key, and a line Discord already posted is never
+  posted twice. A line marked as on its way that never hears back (Harness stopped right then) is
+  taken back at the next start, or after 5 minutes, and sent again under the same key, so it still
+  comes once; until it does, it counts as `owner_unreachable`. Each try carries its own token: a
+  send to Cain's link gives up within a minute, well inside those 5 minutes, and an answer that comes
+  back from a try already taken back is ignored, except that a late "posted" still counts as
+  delivered. If that line itself can't reach you (refused, or still unsent after 7
   days), /health and the status page show `owner_unreachable` with how many, apart from `unshown`,
   so Cain knows you weren't told. Such a line is kept, not lost: as soon as a message to you goes
-  through again, or you next write, the lines you're owed come, oldest first, each once, and
-  `owner_unreachable` clears for them. A restart
+  through again, or you next write, the lines you're owed come, oldest first, each once.
+  `owner_unreachable` counts each line once, from when it is known not to have reached you (refused,
+  aged out, or on its way past its 5 minutes) until it is delivered, whatever retries it goes through. A restart
   part way through never drops the card: it goes as a reply to the last part of your message. Every
   card that waits more than 10 minutes starts with "Delayed: written" and when, a card under your
   message included; each card is measured with room kept for that line, so it always fits. A card

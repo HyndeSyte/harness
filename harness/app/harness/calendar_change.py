@@ -3836,7 +3836,27 @@ class CalendarChange:
                 db.execute("UPDATE proposals SET state='expired' WHERE id=?", (p["id"],))
                 self.ledger.transition(p["job_id"], "expired",
                                        receipt="expired before it was approved", db=db)
+                if self._never_shown(db, p["id"]):
+                    # Round 1 of the successor's review (0.24.7): a request whose card he never saw gets no "That
+                    # offer expired": its plain line saying it ran out (Outbox.EXPIRED) is the only message.
+                    self.ledger.event("expired_unshown", {"proposal": p["id"]}, db=db)
+                    continue
                 self._say(db, self.chat_id, p["job_id"], "That offer expired, so nothing changed.")
+
+    def _never_shown(self, db, pid: str) -> bool:
+        """Whether a proposal's card can never have been seen and he is told by its plain line instead: no approval of
+        it was ever bound to a posted message, and it is marked unshown, or its card under his words is dead (the
+        plain line follows, Outbox.tell_unshown)."""
+        if db.execute("SELECT 1 FROM approvals WHERE proposal_id=? AND message_id IS NOT NULL", (pid,)).fetchone():
+            return False
+        if db.execute("SELECT 1 FROM meta WHERE key=?", (f"calendar_change_unshown:{pid}",)).fetchone():
+            return True
+        for a in db.execute("SELECT nonce FROM approvals WHERE proposal_id=?", (pid,)).fetchall():
+            if db.execute("SELECT 1 FROM outbox o JOIN meta m ON m.key = 'outbox_after:' || o.id"
+                          " WHERE o.kind='card' AND o.state='dead' AND instr(o.binds_json, ?) > 0",
+                          (json.dumps(a["nonce"]),)).fetchone():
+                return True
+        return False
 
     def _fail_orphans(self) -> None:
         """Writes are synchronous, so a row still "sending" belongs to a run that died mid-request.
