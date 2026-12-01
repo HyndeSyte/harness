@@ -48,7 +48,7 @@ import { TEST_MODE_VAR, testMode } from "../capfiles.ts";
 export const BUILD = "trig_015FTxexzFDZyjYjzw39bPv8";
 export const SHIP = "trig_015NTtUUC5DN82zDJBwmcq1r";
 const ACTIONS = new Set(["run", "list_runs", "get_run_log"]);
-const HOLDS = process.env.CAIN_HOLDS ?? "/data/record-holds.json";
+const HOLDS = process.env.CAIN_HOLDS ?? "/data/record-holds.jsn";
 // The paths can be moved only for the tests: the hook runs in the environment Claude Code
 // was started with, which Cain's session doesn't set.
 const SHIP_PUB = process.env.CAIN_SHIP_PUB ?? "/data/trust/ship.pub";
