@@ -231,13 +231,15 @@ def test_a_412_whose_read_back_shows_the_stale_write_applied_is_ignored(m, monke
 
 @pytest.mark.card_only
 @pytest.mark.install_gate
-def test_gmails_409_for_a_stale_write_counts_as_its_stale_answer(m, monkeypatch):
+def test_gmails_409_for_a_stale_write_is_not_its_version_answer(m, monkeypatch):
+    # 0.25.0 round 1: only Google's 412 counts as a refusal of a stale write; a 409 is a check that couldn't finish.
     run = start(m)
     seen_both(m, "gmail")
     _gmail_stale(m, monkeypatch, on="change", answer=caldav.Outcome("exists", 409))
     _gmail_stale(m, monkeypatch, on="drop", answer=caldav.Outcome("exists", 409))
     out = conform(m, run, "gmail")
-    assert out["result"] == "enforced" and "gmail" not in calendar_change.closed_providers(m.ledger)
+    assert out["result"] == "unknown" and out["kinds"]["edit"] == "unknown"
+    assert "gmail" in calendar_change.closed_providers(m.ledger)
 
 
 @pytest.mark.card_only

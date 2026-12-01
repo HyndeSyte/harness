@@ -106,7 +106,9 @@ def test_weak_versions_keep_that_calendar_closed_with_one_plain_message(m, monke
     assert len(told) == 1
     assert "Harness checked Gmail by itself after installing" in told[0]
     assert "loose ones" in told[0] and "Nothing of yours was written or changed." in told[0]
-    assert "Open cards without the check" in m.labels()
+    # Round 1: weak versions are a dangerous failure: told at once, with the open-without-protection path.
+    assert "If you open it, changes on Gmail go without the safety check" in told[0]
+    assert "Open without protection" in m.labels() and "Open cards without the check" not in m.labels()
     assert not closed_told(m, "Family")
     # Every later tick, and a restart, says nothing more.
     for _ in range(3):
@@ -114,7 +116,7 @@ def test_weak_versions_keep_that_calendar_closed_with_one_plain_message(m, monke
     m.cc.self_check()
     assert len(closed_told(m, "Gmail")) == 1
     # His one tap opens it, as before.
-    m.tap("Open cards without the check")
+    m.tap("Open without protection")
     assert calendar_change.closed_providers(m.ledger) == []
 
 
@@ -131,6 +133,7 @@ def test_a_calendar_that_takes_a_stale_write_stays_closed_and_his_events_are_unt
     told = closed_told(m, name)
     assert len(told) == 1 and "out of date version of the test event" in told[0]
     assert "Nothing of yours was written or changed." in told[0]
+    assert f"If you open it, changes on {name} go without the safety check" in told[0]
     # One message only: not the older "can't change safely" one as well.
     assert not [t for t in m.seen() if t.startswith(f"Harness can't change {name} safely.")]
     m.tap("Open without protection")
@@ -144,9 +147,14 @@ def test_a_check_that_cannot_finish_stays_closed_with_one_message(m, monkeypatch
         raise ValueError("no answer")
     monkeypatch.setattr(m.cc, "_conform_gmail", broken)
     assert run_check(m, monkeypatch) == ["family"]
+    assert not closed_told(m, "Gmail")                   # round 1: tried again first, nothing said yet
+    for _ in range(calendar_change.SELF_CHECK_RETRIES):
+        m.clock.t += calendar_change.timedelta(seconds=calendar_change.SELF_CHECK_RETRY_S)
+        m.cc.self_check()
     told = closed_told(m, "Gmail")
     assert len(told) == 1 and "the check couldn't finish on Gmail" in told[0]
     assert "ValueError" not in told[0]
+    assert "Open cards without the check" in m.labels() and "without the safety check" not in told[0]
 
 
 @pytest.mark.card_only
@@ -271,8 +279,14 @@ def test_a_plan_kept_by_an_older_build_is_never_written_by_this_one(m, monkeypat
     m.tap("Approve")
     m.cc.join_abandoned()
     assert sent == [] and haircut_at(m) == "10:00"
-    receipt = next(t for t in m.seen() if t.startswith("Nothing changed."))
-    assert "Harness was updated after this was started, so it wasn't written" in receipt
+    # Round 1: nothing from the old plan is written; the change comes back on one card, read anew, saying so.
+    m.c.outbox.flush()
+    card = last_card(m)
+    assert "Approve" in labels_of(card) and "approved this before Harness was updated" in card["text"]
+    assert not [t for t in m.seen() if t.startswith("Nothing changed.")]
+    m.tap("Approve")
+    m.cc.join_abandoned()
+    assert haircut_at(m) == "10:30"                                 # written by this build's own plan
 
 
 @pytest.mark.card_only
@@ -290,7 +304,9 @@ def test_a_plan_of_this_build_still_writes(m):
 
 @pytest.mark.card_only
 @pytest.mark.install_gate
-def test_a_request_held_before_the_install_is_left_in_the_record_not_carded(m, monkeypatch):
+def test_a_request_held_before_the_install_comes_back_on_a_fresh_card_replanned(m, monkeypatch):
+    # Round 1: held under the build before, it isn't left for re-asking: once this build's check opens the
+    # calendar it comes back like any held request, read again from the event as it is now, with no other ask.
     m.tells("add the dentist at 3 today", ask(DENTIST))
     pid = m.ledger.db.execute("SELECT id FROM proposals ORDER BY created_at DESC LIMIT 1").fetchone()[0]
     m.clock.t += calendar_change.timedelta(minutes=5)
@@ -299,13 +315,15 @@ def test_a_request_held_before_the_install_is_left_in_the_record_not_carded(m, m
     m.c.outbox.flush()
     cards = len(m.link.cards)
     assert run_check(m, monkeypatch) == ["gmail", "family"]
-    assert m.cc.release_held() == 0
+    assert m.cc.release_held() == 1
     m.c.outbox.flush()
-    assert len(m.link.cards) == cards                               # no card made for it by code
+    assert len(m.link.cards) == cards + 1
+    card = last_card(m)
+    assert "Approve" in labels_of(card) and "for the check after installing" in card["text"]
+    assert "read again just now" in card["text"]
     assert not m.ledger.db.execute("SELECT 1 FROM meta WHERE key=?", (calendar_change.HELD + pid,)).fetchone()
-    assert m.ledger.db.execute("SELECT 1 FROM proposals WHERE id=?", (pid,)).fetchone()    # still in the record
-    ev = m.ledger.db.execute("SELECT detail FROM events WHERE kind='calendar_change_held_left'").fetchall()
-    assert ev and pid in ev[-1][0]
+    assert not m.ledger.db.execute("SELECT 1 FROM events WHERE kind='calendar_change_held_left'").fetchone()
+    assert not [lab for lab in m.labels() if lab == "Propose again"]      # no separate ask
 
 
 def test_the_docs_and_changelog_say_the_calendars_reopen_by_themselves():
@@ -332,4 +350,283 @@ def test_an_error_partway_is_kept_as_a_failed_check_and_not_run_again_every_tick
     for _ in range(3):
         m.c.tick()
     assert len(calls) == 1 and "gmail" in calendar_change.closed_providers(m.ledger)
+    assert not closed_told(m, "Gmail")
+    # Round 1: tried again about every 20 minutes, 3 more times, then told once; never again after.
+    for _ in range(8):
+        m.clock.t += calendar_change.timedelta(minutes=10)
+        m.c.tick()
+    assert len(calls) == 1 + calendar_change.SELF_CHECK_RETRIES
     assert len(closed_told(m, "Gmail")) == 1
+
+
+# -- round 1 -----------------------------------------------------------------------------------------------------
+
+from harness import caldav  # noqa: E402
+
+
+def _gmail_answers(m, monkeypatch, *, on, when, answer):
+    """The fake Gmail answers a write of kind `on` ("change" or "drop") with `answer` when when(uid, fields, etag)."""
+    real = getattr(m.gmail, on)
+
+    def write(address, uid, *rest):
+        if when(uid, rest[0] if len(rest) > 1 else None, rest[-1]):
+            return answer
+        return real(address, uid, *rest)
+    monkeypatch.setattr(m.gmail, on, write)
+
+
+def _record(m, provider="gmail"):
+    return calendar_change.card_gate(m.ledger)["conformance"][provider]
+
+
+# 1. Proof, not just refusal.
+
+@pytest.mark.card_only
+@pytest.mark.install_gate
+@pytest.mark.parametrize("answer", [caldav.Outcome("exists", 409), caldav.Outcome("auth", 403),
+                                    caldav.Outcome("failed", 400)])
+def test_a_stale_write_refused_other_than_by_412_is_couldnt_finish_never_a_pass(m, monkeypatch, answer):
+    _gmail_answers(m, monkeypatch, on="change", answer=answer,
+                   when=lambda uid, f, etag: m.gmail._stale(uid, etag))
+    assert run_check(m, monkeypatch) == ["family"]
+    rec = _record(m)
+    assert rec["kinds"]["edit"] == "unknown" and rec["result"] == "unknown" and not rec["fresh_failed"]
+    assert calendar_change.card_gate(m.ledger)["self_check"]["gmail"]["kind"] == "unfinished"
+    assert "gmail" in calendar_change.closed_providers(m.ledger)
+
+
+@pytest.mark.card_only
+@pytest.mark.install_gate
+@pytest.mark.parametrize("op", ["edit", "remove", "instance"])
+def test_each_operation_needs_its_fresh_version_control_to_go_through(m, monkeypatch, op):
+    # The stale write is refused with 412 as it should be, but the same operation sent with the version just
+    # read is turned down for a permission reason: not a pass, and not called incompatible either.
+    no = caldav.Outcome("auth", 403)
+    if op == "remove":
+        _gmail_answers(m, monkeypatch, on="drop", answer=no,
+                       when=lambda uid, f, etag: not m.gmail._stale(uid, etag) and m.gmail.events[uid]
+                       .get("status") != "cancelled" and "check" in str(m.gmail.events[uid].get("description")))
+    else:
+        _gmail_answers(m, monkeypatch, on="change", answer=no,
+                       when=lambda uid, f, etag: ("_" in uid) == (op == "instance") and not m.gmail._stale(uid, etag)
+                       and "check" in str((f or {}).get("description")))
+    assert run_check(m, monkeypatch) == ["family"]
+    rec = _record(m)
+    assert rec["kinds"][op] == "unknown" and rec["result"] == "unknown"
+    assert "fresh" in rec["answers"][op]
+    assert "gmail" in calendar_change.closed_providers(m.ledger)
+
+
+@pytest.mark.card_only
+@pytest.mark.install_gate
+def test_a_fresh_control_refused_with_412_is_incompatible(m, monkeypatch):
+    _gmail_answers(m, monkeypatch, on="change", answer=caldav.Outcome("changed", 412),
+                   when=lambda uid, f, etag: "_" not in uid and "check 1" in str((f or {}).get("description")))
+    run_check(m, monkeypatch)
+    rec = _record(m)
+    assert rec["kinds"]["edit"] == "incompatible" and rec["fresh_failed"]
+    assert len(closed_told(m, "Gmail")) == 1                       # a clear failure: told at once
+
+
+@pytest.mark.card_only
+@pytest.mark.install_gate
+def test_a_passing_check_sent_every_fresh_control_and_each_went_through(m, monkeypatch):
+    drops = []
+    real = m.gmail.drop
+    monkeypatch.setattr(m.gmail, "drop", lambda a, uid, etag: drops.append(
+        (uid, m.gmail._stale(uid, etag))) or real(a, uid, etag))
+    assert run_check(m, monkeypatch) == ["gmail", "family"]
+    rec = _record(m)
+    assert rec["kinds"] == {"edit": "enforced", "remove": "enforced", "instance": "enforced"}
+    uid = rec["id"]
+    assert [s for u, s in drops if u == uid][:2] == [True, False]   # the stale removal, then the fresh one
+
+
+# 2. No tap for a blip.
+
+@pytest.mark.card_only
+@pytest.mark.install_gate
+def test_a_blip_is_tried_again_and_a_later_pass_opens_with_no_message(m, monkeypatch):
+    real = calendar_change.CalendarChange._conform_gmail
+    tries = []
+
+    def flaky(self, *a):
+        tries.append(1)
+        if len(tries) < 3:
+            raise OSError("no answer")
+        return real(self, *a)
+    monkeypatch.setattr(calendar_change.CalendarChange, "_conform_gmail", flaky)
+    assert run_check(m, monkeypatch) == ["family"]
+    mine = calendar_change.card_gate(m.ledger)["self_check"]["gmail"]
+    assert mine["tries"] == 1 and mine["retry_at"]
+    m.c.tick()
+    assert len(tries) == 1                                         # not before its time
+    m.clock.t += calendar_change.timedelta(seconds=calendar_change.SELF_CHECK_RETRY_S)
+    m.c.tick()
+    assert len(tries) == 2 and "gmail" in calendar_change.closed_providers(m.ledger)
+    m.clock.t += calendar_change.timedelta(seconds=calendar_change.SELF_CHECK_RETRY_S)
+    m.c.tick()
+    assert len(tries) == 3 and "gmail" not in calendar_change.closed_providers(m.ledger)
+    assert not closed_told(m, "Gmail")
+
+
+@pytest.mark.card_only
+@pytest.mark.install_gate
+def test_a_clear_failure_is_told_at_once_with_no_retry(m, monkeypatch):
+    _gmail_takes_any_if_match(m, monkeypatch)
+    run_check(m, monkeypatch)
+    assert len(closed_told(m, "Gmail")) == 1
+    mine = calendar_change.card_gate(m.ledger)["self_check"]["gmail"]
+    assert mine["tries"] == 1 and not mine.get("retry_at")
+
+
+# 3. Held requests and changes approved before the install.
+
+def _approved_not_written(m, monkeypatch):
+    """He approves the haircut move under the build before; the update lands before it's written."""
+    assert run_check(m, monkeypatch) == ["gmail", "family"]       # that build's calendars were open
+    seed_haircut(m)
+    m.tells("haircut moved to 10:30 today", ask(MOVE_HAIRCUT))
+    m.cc._execute = lambda p, paused: None
+    m.tap("Approve")
+    del m.cc._execute
+    pid = m.ledger.db.execute("SELECT id FROM proposals WHERE state='approved'").fetchone()[0]
+    m.clock.t += calendar_change.timedelta(minutes=5)
+    migrate.install(m.ledger, m.cc, build=calendar_change.app_build() + "x")
+    monkeypatch.setattr(calendar_change, "app_build", lambda: calendar_change._BUILD + "x")
+    m.c.outbox.flush()
+    return pid
+
+
+@pytest.mark.card_only
+@pytest.mark.install_gate
+def test_a_change_approved_before_the_update_comes_back_on_one_card_and_nothing_old_is_written(m, monkeypatch):
+    pid = _approved_not_written(m, monkeypatch)
+    sent = []
+    chg = m.gmail.change
+    monkeypatch.setattr(m.gmail, "change", lambda a, uid, f, etag: sent.append(uid) or chg(a, uid, f, etag))
+    m.cc.reconcile_after_restart()                                 # the restart that the install is
+    assert m.ledger.db.execute("SELECT state FROM proposals WHERE id=?", (pid,)).fetchone()[0] == "superseded"
+    assert "haircut1" not in sent and haircut_at(m) == "10:00"
+    monkeypatch.setattr(calendar_change.CalendarChange, "self_check", SELF_CHECK)
+    m.c.tick()                                                     # this build's own check opens both calendars
+    m.c.outbox.flush()
+    cards = [c for c in m.seen() if "approved this before Harness was updated" in c]
+    assert len(cards) == 1 and "Approve" in labels_of(last_card(m))
+    assert not [t for t in m.seen() if t.startswith("Nothing changed.")]
+    assert "haircut1" not in sent and haircut_at(m) == "10:00"
+    m.tap("Approve")
+    m.cc.join_abandoned()
+    assert haircut_at(m) == "10:30"
+
+
+@pytest.mark.card_only
+@pytest.mark.install_gate
+def test_a_change_approved_before_the_update_found_by_a_tick_is_not_written_either(m, monkeypatch):
+    _approved_not_written(m, monkeypatch)
+    monkeypatch.setattr(calendar_change.CalendarChange, "self_check", SELF_CHECK)
+    m.c.tick()
+    m.c.tick()
+    m.c.outbox.flush()
+    assert haircut_at(m) == "10:00"
+    assert len([c for c in m.seen() if "approved this before Harness was updated" in c]) == 1
+
+
+# 4. Dangerous failures say so, and receipts there say Unprotected.
+
+@pytest.mark.card_only
+@pytest.mark.install_gate
+@pytest.mark.parametrize("how", ["stale_write", "stale_removal", "weak"])
+def test_a_dangerous_failure_opens_only_without_protection_and_receipts_say_unprotected(m, monkeypatch, how):
+    seed_haircut(m)
+    if how == "stale_write":
+        _gmail_takes_any_if_match(m, monkeypatch)
+    elif how == "stale_removal":
+        real = m.gmail.drop
+        monkeypatch.setattr(m.gmail, "drop", lambda a, uid, etag: real(a, uid, None))
+    else:
+        _gmail_gives_weak_versions(m, monkeypatch)
+    run_check(m, monkeypatch)
+    told = closed_told(m, "Gmail")
+    assert len(told) == 1
+    assert "If you open it, changes on Gmail go without the safety check" in told[0]
+    assert "Open without protection" in m.labels() and "Open cards without the check" not in m.labels()
+    # Cain's gate-open doesn't open it: it's his tap alone.
+    m.cc.open_gate("gmail", by="cain")
+    assert "gmail" in calendar_change.closed_providers(m.ledger)
+    m.tap("Open without protection")
+    assert "gmail" not in calendar_change.closed_providers(m.ledger)
+    assert calendar_change.card_gate(m.ledger)["override"]["gmail"].get("unprotected") is True
+    m.tells("haircut moved to 10:30 today", ask(MOVE_HAIRCUT))
+    m.tap("Approve")
+    m.cc.join_abandoned()
+    m.c.outbox.flush()
+    assert haircut_at(m) == "10:30"
+    assert "Unprotected: Gmail was changed without the calendar's version check" in m.seen()[-1]
+
+
+# 5. Test events are quiet, and swept.
+
+@pytest.mark.card_only
+@pytest.mark.install_gate
+def test_the_checks_test_events_are_quiet_private_and_at_3_am(m, monkeypatch):
+    inserted, put = [], []
+    ins = m.gmail.insert
+    monkeypatch.setattr(m.gmail, "insert", lambda a, ev: inserted.append(ev) or ins(a, ev))
+    real = m.icloud.request
+
+    def request(method, url, *, headers=None, **kw):
+        if method == "PUT" and "If-None-Match" in (headers or {}):
+            put.append(kw.get("body") or kw.get("data") or "")
+        return real(method, url, headers=headers, **kw)
+    m.icloud.request = request
+    run_check(m, monkeypatch)
+    assert len(inserted) == 2 and len(put) >= 2
+    for ev in inserted:
+        assert ev["visibility"] == "private" and ev["reminders"] == {"useDefault": False, "overrides": []}
+        assert not ev.get("attendees")
+        assert calendar_change.datetime.fromisoformat(ev["start"]["dateTime"]).astimezone(
+            calendar_change.ZoneInfo(TZ)).hour == 3
+    for body in put:
+        text = body.decode() if isinstance(body, bytes) else str(body)
+        assert "CLASS:PRIVATE" in text and "VALARM" not in text and "ATTENDEE" not in text
+        line = next(x for x in text.split("BEGIN:VEVENT", 1)[1].split("\r\n") if x.startswith("DTSTART"))
+        value = line.split(":", 1)[1]
+        when = calendar_change.datetime.strptime(value.rstrip("Z"), "%Y%m%dT%H%M%S")
+        if value.endswith("Z"):
+            when = when.replace(tzinfo=calendar_change.timezone.utc).astimezone(calendar_change.ZoneInfo(TZ))
+        assert when.hour == 3
+
+
+@pytest.mark.card_only
+@pytest.mark.install_gate
+@pytest.mark.parametrize("calendar", ["gmail", "family"])
+@pytest.mark.parametrize("after", ["start", "restart_mid_check"])
+def test_leftovers_of_a_check_cut_short_are_swept(m, monkeypatch, calendar, after):
+    # The process dies partway, after the calendar's test events were made and before its own cleanup.
+
+    def dead(*a, **k):
+        raise KeyboardInterrupt
+    target, name = (m.gmail, "drop") if calendar == "gmail" else (m.client, "remove_at")
+    setattr(target, name, dead)
+    other = "client" if calendar == "gmail" else "google"
+    kept = getattr(m.cc, other)
+    setattr(m.cc, other, None)                                     # only this calendar is checked this time
+    with pytest.raises(KeyboardInterrupt):
+        run_check(m, monkeypatch)
+    setattr(m.cc, other, kept)
+    delattr(target, name)
+    assert len(m.cc._self_check_runs()) == 1
+
+    def left():
+        g = [e for e in m.gmail.events.values() if "Smoke test" in str(e.get("summary"))
+             and e.get("status") != "cancelled"]
+        f = [p for p, (_, body) in m.icloud.events.items() if "X-HARNESS-SMOKE:install-" in body]
+        return g, f
+    assert left()[0 if calendar == "gmail" else 1]
+    if after == "start":
+        m.cc.sweep_test_events()                                   # every start
+    else:
+        assert run_check(m, monkeypatch) == ["gmail", "family"]   # the check run again after the restart
+    assert left() == ([], [])
+    assert m.cc._self_check_runs() == []

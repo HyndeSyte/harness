@@ -181,7 +181,10 @@ CONFORMANCE = "conformance"
 # "incompatible" when the fresh edit itself, sent with the version just read, was turned down; anything
 # else (authentication, validation, throttling, unsupported) is "unknown" and keeps the gate closed.
 CONFORMANCE_KINDS = ("edit", "remove", "instance")
-STALE_CODES = {"gmail": (412, 409), "family": (412,)}
+# 0.25.0 round 1: only the calendar's own version answer counts as a refusal of a stale write: Google's 412
+# and CalDAV's 412 Precondition Failed. Any other refusal (a 409, permission, a bad request, a series path it
+# won't take) is a check that couldn't finish, never a pass.
+STALE_CODES = {"gmail": (412,), "family": (412,)}
 CONFORM_MARK = "Harness safety check"
 SMOKE_NONCE_PROP = "harness_smoke_nonce"   # tenth round: the step's nonce; on Family, X-HARNESS-SMOKE-NONCE
 SMOKE_ITEMS = tuple(f"{p}.{s}" for p in SMOKE_PROVIDERS for s in SMOKE_STEPS) + (SMOKE_SERIES, SMOKE_LATE,
@@ -206,6 +209,7 @@ INSTALLED = "calendar_installed"       # {"version", "build", "schema", "at"}: t
 CARD_GATE = "calendar_card_gate"       # {"version", "build", "at", "verified", "seen", "blocked", "override"}
 HELD = "calendar_change_held:"          # + proposal: a card held for the check after installing (eighth round)
 PASSED_BACK = "calendar_change_passed_back:"   # + proposal: its ready-to-copy summary went to him (eleventh round)
+APPROVED_BEFORE = "calendar_change_approved_before:"   # + job: its card is a change approved before the update
 HELD_DAY_TOLD = "calendar_change_held_day:"   # + proposal: told on its day while held (tenth round)
 RELEASE_SUMMARY = 3                     # more held changes than this coming back at once: one message first
 LEFTOVERS = "calendar_smoke_leftovers:"  # + run id: what its one-tap removal takes off
@@ -221,6 +225,12 @@ SMOKE_CREATED = "calendar_smoke_created:"  # + run id: every event the run itsel
 # until a read shows it gone: {href: {"run", "nonce", "at", "tries"}}. Each start retries the removal
 # (sweep_test_events); one still there shows on the status page.
 UNGUARDED_LEFT = "calendar_unguarded_test_left"
+# 0.25.0 round 1: the check after installing. A try that couldn't finish is tried again this many more times,
+# this far apart (about an hour in all), before he's told; and every run's test events are kept by run id
+# (SMOKE_CREATED) until a sweep reads them gone (sweep_self_check).
+SELF_CHECK_RETRIES = 3
+SELF_CHECK_RETRY_S = 20 * 60
+SELF_CHECK_RUNS = "calendar_self_check_runs"
 _STEP_FN = {"gmail_add": ("gmail", "add"), "family_add": ("family", "add"), "gmail_move": ("gmail", "move"),
             "family_move": ("family", "move"), "gmail_remove": ("gmail", "remove"),
             "family_remove_one": ("family", "remove"), "family_remove_days": ("family", "remove")}
@@ -632,6 +642,19 @@ UNGUARDED_TITLE = SMOKE_PREFIX + "Harness write test (safe to delete)"
 def _no_alarm(ics: str) -> str:
     """An iCalendar body without any VALARM."""
     return re.sub(r"BEGIN:VALARM\r?\n.*?END:VALARM\r?\n", "", ics, flags=re.S)
+
+
+# 0.25.0 round 1: the check's own test events are quiet: no alert, no attendee, private, at 3 AM.
+QUIET_GMAIL = {"visibility": "private", "reminders": {"useDefault": False, "overrides": []}}
+
+
+def _quiet_ics(ics: str) -> str:
+    """A test event's iCalendar body made quiet: no VALARM, no ATTENDEE or ORGANIZER, and CLASS:PRIVATE on each
+    VEVENT."""
+    body = _no_alarm(ics)
+    body = re.sub(r"(?m)^(ATTENDEE|ORGANIZER)[;:].*\r?\n", "", body)
+    body = re.sub(r"(?m)^CLASS:.*\r?\n", "", body)
+    return body.replace("END:VEVENT", "CLASS:PRIVATE\r\nEND:VEVENT")
 
 
 def _ics_fields(body: str) -> dict:
@@ -1866,7 +1889,7 @@ class CalendarChange:
         version from before that (a counter in the note, so its body differs from both earlier versions),
         a removal sent with that same out of date version, and on its own short series an edit of one day,
         fresh then stale. A write kind counts as enforced only when the calendar gave its documented stale
-        answer (412, or Gmail's 409 for that case) and a read afterwards shows the stale write wasn't
+        answer (412 only, since 0.25.0 round 1) and a read afterwards shows the stale write wasn't
         applied; any other answer is unknown (CONFORMANCE_KINDS). The gate opens only when all three are
         enforced. A refused fresh edit means the specialist and the calendar don't agree on versions:
         said plainly, with Test again, and no override (open_gate). (status, said, extra)."""
@@ -2098,10 +2121,15 @@ class CalendarChange:
                 return ""
             out = self.google.change(address, ident, fresh_body, old)
             if out.kind != "ok":
-                kinds[label] = "incompatible"
+                kinds[label] = _fresh_refused("gmail", out)
                 answers[label] = _out_words(out, "the fresh edit")
                 return old
             kind, ev = desc(ident)
+            if kind != "ok" or fresh_body["description"] not in str((ev or {}).get("description") or ""):
+                # 0.25.0 round 1: the fresh control must read back as sent, or nothing is proved.
+                kinds[label] = "unknown"
+                answers[label] = "the fresh edit didn't read back as sent"
+                return old
             if kind == "ok" and (ev or {}).get("etag") == old:
                 kinds[label] = "ignored"
                 answers[label] = "the event's version didn't change when it was edited"
@@ -2116,10 +2144,13 @@ class CalendarChange:
         self._note_created(run_id, {"cal": "gmail", "id": uid, "nonce": nonce, "day": start.date().isoformat()})
         self._note_created(run_id, {"cal": "gmail", "id": sid, "nonce": nonce, "day": start.date().isoformat(),
                                     "until": (start + timedelta(days=2)).date().isoformat()})
+        if run_id.startswith("install-"):
+            # Round 1: the check after installing's day of the series too, so its sweep reads it by id.
+            self._note_created(run_id, {"cal": "gmail", "id": inst, "nonce": nonce, "day": start.date().isoformat()})
         try:
             out = self.google.insert(address, {"id": uid, "summary": title, "status": "confirmed",
                                                "transparency": "transparent", "start": side(start), "end": side(end),
-                                               "extendedProperties": {"private": dict(private)}})
+                                               **QUIET_GMAIL, "extendedProperties": {"private": dict(private)}})
             if out.kind != "ok":
                 return {**got, "why": "its test event couldn't be added"}
             self._zone_form = None
@@ -2133,9 +2164,18 @@ class CalendarChange:
                 kind, ev = desc(uid)
                 kinds["remove"] = _classify("gmail", out, kind == "gone", kind in ("ok", "gone"))
                 answers["remove"] = _out_words(out, "the out of date removal")
+                if kinds["remove"] == "enforced":
+                    # 0.25.0 round 1: the removal's fresh control, sent with the version just read, must go
+                    # through and read back gone.
+                    out = self.google.drop(address, uid, (ev or {}).get("etag") or "")
+                    kind, _ = desc(uid)
+                    if out.kind != "ok" or kind != "gone":
+                        kinds["remove"] = _fresh_refused("gmail", out) if out.kind != "ok" else "unknown"
+                        answers["remove"] = _out_words(out, "the fresh removal") + (
+                            "" if out.kind != "ok" else ", but the event still reads back")
             out = self.google.insert(address, {"id": sid, "summary": title, "status": "confirmed",
                                                "transparency": "transparent", "start": side(start), "end": side(end),
-                                               "recurrence": ["RRULE:FREQ=DAILY;COUNT=3"],
+                                               "recurrence": ["RRULE:FREQ=DAILY;COUNT=3"], **QUIET_GMAIL,
                                                "extendedProperties": {"private": dict(private)}})
             if out.kind != "ok":
                 kinds.setdefault("instance", "unknown")
@@ -2160,9 +2200,10 @@ class CalendarChange:
         uid, sid = "hm-" + secrets.token_hex(16), "hm-" + secrets.token_hex(16)
         href, shref = self.client.href_for(uid), self.client.href_for(sid)
         tag = f"X-HARNESS-SMOKE:{run_id}\r\nX-HARNESS-SMOKE-NONCE:{nonce}\r\nEND:VEVENT"
-        one = ics_edit.build(uid, title, start, end, "", "", self.tz, self.ledger.now()).replace("END:VEVENT", tag, 1)
-        series = ics_edit.build(sid, title, start, end, "", "FREQ=DAILY;COUNT=3", self.tz,
-                                self.ledger.now()).replace("END:VEVENT", tag, 1)
+        one = _quiet_ics(ics_edit.build(uid, title, start, end, "", "", self.tz,
+                                        self.ledger.now())).replace("END:VEVENT", tag, 1)
+        series = _quiet_ics(ics_edit.build(sid, title, start, end, "", "FREQ=DAILY;COUNT=3", self.tz,
+                                           self.ledger.now())).replace("END:VEVENT", tag, 1)
         kinds: dict = {}
         answers: dict = {}
         got: dict = {"id": href, "kinds": kinds, "answers": answers}
@@ -2184,23 +2225,29 @@ class CalendarChange:
             ev = "\r\n".join(["BEGIN:VEVENT", f"UID:{sid}", f"DTSTAMP:{stamp}",
                               f"RECURRENCE-ID:{day2:%Y%m%dT%H%M%SZ}", f"DTSTART:{day2:%Y%m%dT%H%M%SZ}",
                               f"DTEND:{day2 + (end - start):%Y%m%dT%H%M%SZ}", f"SUMMARY:{ics_edit._esc(title)}",
-                              f"DESCRIPTION:{words}", "END:VEVENT", "END:VCALENDAR"])
+                              f"DESCRIPTION:{words}", "CLASS:PRIVATE", "END:VEVENT", "END:VCALENDAR"])
             return body.replace("END:VCALENDAR", ev, 1)
 
         def stale_kind(label: str, at: str, fresh: Callable[[str], str], stale: Callable[[str], str],
-                       mark: str) -> str:
+                       mark: str, fresh_mark: str) -> str:
             back, body = fetch(at)
             old = back.etag or ""
             if back.kind != "ok" or not old or "END:VEVENT" not in (body or ""):
                 kinds[label] = "unknown"
                 answers[label] = "its test event couldn't be read back"
                 return ""
-            out = self.client.replace(at, old, fresh(body))
+            sent = fresh(body)
+            out = self.client.replace(at, old, sent)
             if out.kind != "ok":
-                kinds[label] = "incompatible"
+                kinds[label] = _fresh_refused("family", out)
                 answers[label] = _out_words(out, "the fresh edit")
                 return old
-            back, _ = fetch(at)
+            back, now = fetch(at)
+            if back.kind != "ok" or fresh_mark not in (now or ""):
+                # 0.25.0 round 1: the fresh control must read back as sent, or nothing is proved.
+                kinds[label] = "unknown"
+                answers[label] = "the fresh edit didn't read back as sent"
+                return old
             if back.kind == "ok" and (back.etag or "") == old:
                 kinds[label] = "ignored"
                 answers[label] = "the event's version didn't change when it was edited"
@@ -2217,9 +2264,9 @@ class CalendarChange:
         phref = self.client.href_for(pid_)
         # Thirteenth round: the PUT with no If-Match goes to a test event of its own far in the past, with no
         # alarm and a title that says what it is, so it can't remind anyone or sit in the week ahead.
-        past = UNGUARDED_AT
-        plain = _no_alarm(ics_edit.build(pid_, UNGUARDED_TITLE, past, past + timedelta(minutes=15), "", "", self.tz,
-                                         self.ledger.now())).replace("END:VEVENT", tag, 1)
+        past = UNGUARDED_AT.replace(tzinfo=ZoneInfo(self.tz))     # 0.25.0 round 1: 3 AM in his zone
+        plain = _quiet_ics(ics_edit.build(pid_, UNGUARDED_TITLE, past, past + timedelta(minutes=15), "", "", self.tz,
+                                          self.ledger.now())).replace("END:VEVENT", tag, 1)
         self._note_created(run_id, {"cal": "family", "href": phref, "nonce": nonce, "day": past.date().isoformat()})
         self._note_created(run_id, {"cal": "family", "href": href, "nonce": nonce, "day": day})   # before sending
         self._note_created(run_id, {"cal": "family", "href": shref, "nonce": nonce, "day": day,
@@ -2236,19 +2283,28 @@ class CalendarChange:
             got["baseline"] = self._baseline_family(href, fetch)             # thirteenth round
             got["zone_form"] = self._zone_form
             old = stale_kind("edit", href, lambda b: note(b, f"{CONFORM_MARK} 1"),
-                             lambda b: note(b, f"{CONFORM_MARK} 2"), f"{CONFORM_MARK} 2")
+                             lambda b: note(b, f"{CONFORM_MARK} 2"), f"{CONFORM_MARK} 2", f"{CONFORM_MARK} 1")
             if kinds.get("edit") in ("enforced", "ignored") and old:
                 out = self.client.remove_at(href, old)
                 back, _ = fetch(href)
                 kinds["remove"] = _classify("family", out, back.kind == "gone", back.kind in ("ok", "gone"))
                 answers["remove"] = _out_words(out, "the out of date removal")
+                if kinds["remove"] == "enforced":
+                    # 0.25.0 round 1: the removal's fresh control, sent with the version just read, must go
+                    # through and read back gone.
+                    out = self.client.remove_at(href, back.etag or "")
+                    again, _ = fetch(href)
+                    if out.kind != "ok" or again.kind != "gone":
+                        kinds["remove"] = _fresh_refused("family", out) if out.kind != "ok" else "unknown"
+                        answers["remove"] = _out_words(out, "the fresh removal") + (
+                            "" if out.kind != "ok" else ", but the event still reads back")
             out = self.client.put_new(shref, series)
             if out.kind != "ok":
                 kinds.setdefault("instance", "unknown")
                 answers["instance"] = "its test series couldn't be added"
             else:
                 stale_kind("instance", shref, lambda b: override(b, f"{CONFORM_MARK} 3"),
-                           lambda b: override(b, f"{CONFORM_MARK} 4"), f"{CONFORM_MARK} 4")
+                           lambda b: override(b, f"{CONFORM_MARK} 4"), f"{CONFORM_MARK} 4", f"{CONFORM_MARK} 3")
             return got
         finally:
             cleared = True
@@ -2365,6 +2421,10 @@ class CalendarChange:
         gone, it's forgotten; there and still carrying its run's tag and nonce, it's removed with the version just
         read and read again, and forgotten once shown gone. Anything else (no answer, a removal turned down, a
         body without its tag) keeps it, counted, for the next start. What's still left, for the status page."""
+        try:
+            self.sweep_self_check()          # 0.25.0 round 1: the check after installing's own, on both calendars
+        except Exception as e:               # noqa: BLE001: kept, and swept again next time
+            log.warning("the check after installing's test events couldn't be swept: %s", type(e).__name__)
         left = self._tracked_tests()
         if not left or self.client is None:
             return test_events_left(self.ledger)
@@ -2418,13 +2478,15 @@ class CalendarChange:
         """0.25.0: after an install, each calendar whose cards are held is checked by Harness itself, in the
         background, with no tap or command: the conformance item on its own test events (an edit, a removal
         and an edit of one day of a series, each sent with a version it made stale itself, which the
-        calendar must refuse before anything is written). A calendar that refused all three, with strong
-        versions, opens by itself, and what was held for it comes back (release_held). Any other result
-        keeps it closed, and he gets one plain message for it: which calendar, what failed, and that
-        nothing of his was written. Once per install and calendar: the result is kept in the gate with the
-        build and version that ran it, and only a result of this very build and version counts. A restart
-        mid-check runs it again; its message is said in the same transaction that marks it said, so never
-        twice. The calendars it opened."""
+        calendar must refuse with its version answer before anything is written, and each with a fresh
+        version control that must go through). A calendar that refused all three, with strong versions,
+        opens by itself, and what was held for it comes back (release_held). A clear failure keeps it
+        closed and he gets one plain message for it at once: which calendar, what failed, and that nothing
+        of his was written. Round 1: a check that couldn't finish is tried again on later ticks, up to
+        SELF_CHECK_RETRIES more times about SELF_CHECK_RETRY_S apart, before that one message. The result is
+        kept in the gate with the build and version that ran it, and only a result of this very build and
+        version counts. A restart mid-check sweeps what the check left and runs it again; its message is
+        said in the same transaction that marks it said, so never twice. The calendars it opened."""
         if not self.this_install():
             return []
         build, version = app_build(), app_version()
@@ -2435,23 +2497,48 @@ class CalendarChange:
             if (provider == "gmail" and self.google is None) or (provider == "family" and self.client is None):
                 continue
             done = (card_gate(self.ledger).get("self_check") or {}).get(provider) or {}
-            if done.get("build") == build and done.get("version") == version and done.get("result"):
+            mine = done.get("build") == build and done.get("version") == version
+            if mine and done.get("result") and not done.get("retry_at"):
                 continue
+            if mine and done.get("retry_at") and iso(self.ledger.now()) < str(done["retry_at"]):
+                continue
+            tries = int(done.get("tries") or 0) if mine else 0
+            # Round 1: what an earlier try of this check left (a restart mid-check included) comes off first.
+            self.sweep_self_check()
+            run_id = f"install-{build[:16]}-{provider}-{tries + 1}"
             with self.ledger.tx() as db:
                 gate = card_gate(self.ledger)
-                gate.setdefault("self_check", {})[provider] = {"build": build, "version": version,
-                                                               "started": iso(self.ledger.now())}
+                gate.setdefault("self_check", {})[provider] = {"build": build, "version": version, "tries": tries,
+                                                               "started": iso(self.ledger.now()), "run": run_id}
                 self.ledger.set_meta(CARD_GATE, json.dumps(gate), db)
-            run_id = "install-" + build[:16]
+                runs = self._self_check_runs()
+                if run_id not in runs:
+                    self.ledger.set_meta(SELF_CHECK_RUNS, json.dumps(runs + [run_id]), db)
             try:
                 _, record = self._conform_record(run_id, provider)
-            except Exception as e:             # noqa: BLE001: kept as a check that couldn't finish, never rerun each tick
+            except Exception as e:             # noqa: BLE001: kept as a check that couldn't finish, tried again later
                 record = {"result": "unknown", "kinds": {}, "at": iso(self.ledger.now()), "run": run_id,
                           "why": f"the check stopped ({type(e).__name__})", "answers": {}, "fresh_failed": False,
                           "etag_strength": "", "build": build, "version": version}
             if self._self_check_done(provider, record):
                 opened.append(provider)
+            self.sweep_self_check()
         return opened
+
+    @staticmethod
+    def _self_check_kind(record: dict) -> str:
+        """Round 1: "passed"; "dangerous" (a stale write or removal was taken, or the versions are weak or
+        missing: opening it means changes there go without the safety check); "incompatible" (it turned down
+        the check's own fresh version control with its version answer); or "unfinished" (anything else: a
+        refusal that wasn't the version answer, no answer, an error), which is tried again before he's told."""
+        result, strength = record.get("result"), record.get("etag_strength")
+        if result == "enforced" and strength == "strong":
+            return "passed"
+        if result in ("ignored", "partial") or strength in ("weak", "none"):
+            return "dangerous"
+        if record.get("fresh_failed"):
+            return "incompatible"
+        return "unfinished"
 
     def _self_check_done(self, provider: str, record: dict) -> bool:
         """Its result, kept in one transaction with what follows from it. Bound to this install at the
@@ -2463,19 +2550,27 @@ class CalendarChange:
             return False
         name = provider_name(provider)
         result, strength = record.get("result"), record.get("etag_strength")
-        passed = result == "enforced" and strength == "strong"
+        kind = self._self_check_kind(record)
+        passed = kind == "passed"
         now = iso(self.ledger.now())
         with self.ledger.tx() as db:
             gate = card_gate(self.ledger)
             mine = (gate.get("self_check") or {}).get(provider) or {}
+            tries = int(mine.get("tries") or 0) + 1
+            again = kind == "unfinished" and tries <= SELF_CHECK_RETRIES
             gate.setdefault("conformance", {})[provider] = record
-            mine.update(build=build, version=version, result=result, strength=strength, at=now)
+            mine.update(build=build, version=version, result=result, strength=strength, at=now, tries=tries,
+                        kind=kind, dangerous=kind == "dangerous")
+            mine.pop("retry_at", None)
+            if again:
+                # Round 1: no tap for a blip. Tried again on a later tick; nothing is said yet.
+                mine["retry_at"] = iso(self.ledger.now() + timedelta(seconds=SELF_CHECK_RETRY_S))
             gate.setdefault("self_check", {})[provider] = mine
             opened = passed and provider in closed_providers(self.ledger)
             if opened:
                 gate.setdefault("verified", {})[provider] = now
             told = False
-            if not passed and not mine.get("told") and provider in closed_providers(self.ledger):
+            if not passed and not again and not mine.get("told") and provider in closed_providers(self.ledger):
                 mine["told"] = now
                 if result == "ignored" or record.get("fresh_failed"):
                     # The same calendar Harness can't change safely (eleventh round): said once, here.
@@ -2483,47 +2578,139 @@ class CalendarChange:
                 told = True
             self.ledger.set_meta(CARD_GATE, json.dumps(gate), db)
             self.ledger.event("calendar_self_check", {"calendar": provider, "result": result, "strength": strength,
+                                                      "kind": kind, "tries": tries, "again": again,
                                                       "open": opened, "build": build, "version": version}, db=db)
             if told:
                 self._tell_self_check_failed(db, provider, record)
         if opened:
             log.info("the check after installing passed on %s: it refused every out of date write, with strong "
                      "versions, so %s cards are open", provider, name)
+        elif again:
+            log.warning("the check after installing on %s couldn't finish (try %d): tried again in %d minutes",
+                        provider, tries, SELF_CHECK_RETRY_S // 60)
         else:
             log.warning("the check after installing on %s didn't pass (%s, %s versions): %s cards stay held",
                         provider, result, strength or "no", name)
         return opened
 
+    def self_check_dangerous(self, provider: str) -> bool:
+        """Round 1: this install's own check found this calendar takes a stale write or removal, or gives weak
+        versions: opening it is the open-without-protection path (open_gate), every receipt saying Unprotected."""
+        gate = card_gate(self.ledger)
+        mine = (gate.get("self_check") or {}).get(provider) or {}
+        return bool(mine.get("dangerous")) and mine.get("build") == gate.get("build") \
+            and mine.get("version") == gate.get("version")
+
     def _tell_self_check_failed(self, db, provider: str, record: dict) -> None:
         """His one message when the check after installing doesn't pass on a calendar: which, what failed,
-        that nothing of his was written, and the one tap that opens it anyway (open_gate, logged)."""
+        that nothing of his was written, and the one tap that opens it anyway (open_gate, logged). Round 1:
+        where a stale write or removal was taken, or the versions are weak, that tap is Open without
+        protection, and one plain line says changes there would then go without the safety check."""
         name = provider_name(provider)
-        result = record.get("result")
-        unprotected = result == "ignored" or bool(record.get("fresh_failed"))
-        if record.get("fresh_failed"):
-            what = (f"{name} turned down a change to the test event sent with the version {name} had just given, "
-                    "so every protected change there would be turned down the same way")
-        elif result == "ignored":
+        result, strength = record.get("result"), record.get("etag_strength")
+        kind = self._self_check_kind(record)
+        unprotected = kind in ("dangerous", "incompatible")
+        if result == "ignored":
             what = (f"{name} took a change sent with an out of date version of the test event, so it wouldn't "
                     "stop a change that overwrites an edit made elsewhere")
         elif result == "partial":
             what = (f"{name} refused out of date edits of the test event but took an out of date removal, so a "
                     "removal there could take off an event someone changed in between")
-        elif result == "enforced":
-            what = (f"{name} refused every out of date change, but the versions it gives are loose ones, which "
-                    "can match an event that changed, so that protection can't be relied on")
+        elif strength in ("weak", "none"):
+            what = (f"the versions {name} gives are loose ones, which can match an event that changed, so its "
+                    "protection against out of date changes can't be relied on")
+        elif record.get("fresh_failed"):
+            what = (f"{name} turned down a change to the test event sent with the version {name} had just given, "
+                    "so every protected change there would be turned down the same way")
         else:
-            what = f"the check couldn't finish on {name}, so it couldn't show that {name} refuses out of date changes"
+            what = (f"the check couldn't finish on {name} after {SELF_CHECK_RETRIES + 1} tries, so it couldn't "
+                    f"show that {name} refuses out of date changes")
         label = "Open without protection" if unprotected else "Open cards without the check"
         nonce = choices.mint(self.ledger, kind="calendar_change_gate_open", target=provider,
                              chat_id=self.chat_id, ttl_s=TURN_OFF_TTL_S, db=db)
         text = (f"<b>{name} stays closed after the update.</b> Harness checked {name} by itself after installing, "
                 f"on a test event of its own, and {render.escape(what)}. Nothing of yours was written or changed. "
-                f"Calendar changes for {name} wait until it's opened. {label} lets them through anyway"
-                + (", each sent without the calendar's own version check" if unprotected else "")
-                + "; that tap is kept in the log.")
+                f"Calendar changes for {name} wait until it's opened. {label} lets them through anyway; that tap "
+                "is kept in the log.")
+        if unprotected:
+            text += (f"\nIf you open it, changes on {name} go without the safety check, and every receipt there "
+                     "says Unprotected.")
         self._say(db, self.chat_id, None, text, buttons=[[(label, choices.callback_data(nonce))]],
                   binds=[{"type": "choice", "nonce": nonce}])
+
+    # -- the check's own test events, swept (round 1) -------------------------------------------------
+    def _self_check_runs(self) -> list[str]:
+        try:
+            got = json.loads(self.ledger.get_meta(SELF_CHECK_RUNS) or "[]")
+        except ValueError:
+            return []
+        return [str(x) for x in got] if isinstance(got, list) else []
+
+    def sweep_self_check(self) -> int:
+        """Round 1: every test event a check after installing made (kept by id before it was sent,
+        _note_created), on both calendars, is read by its id; one still there carrying its run's tag is
+        removed with the version just read and read again. A run whose events all read back gone is
+        forgotten; anything else is kept for the next sweep. Run at every start, before and after each try
+        of the check, and so after a restart mid-check. How many test events are still left."""
+        runs = self._self_check_runs()
+        if not runs:
+            return 0
+        left_runs, left = [], 0
+        for run_id in runs:
+            n = 0
+            for x in self.created_by(run_id):
+                try:
+                    gone = self._sweep_one(run_id, x)
+                except Exception as e:          # noqa: BLE001: kept, and swept again next time
+                    log.warning("a test event of the check after installing couldn't be swept: %s",
+                                type(e).__name__)
+                    gone = False
+                n += 0 if gone else 1
+            if n:
+                left_runs.append(run_id)
+                left += n
+        if left_runs != runs:
+            with self.ledger.tx() as db:
+                for run_id in runs:
+                    if run_id not in left_runs:
+                        db.execute("DELETE FROM meta WHERE key=?", (SMOKE_CREATED + run_id,))
+                self.ledger.set_meta(SELF_CHECK_RUNS, json.dumps(left_runs), db)
+        if left:
+            log.warning("%d test event(s) of the check after installing still on a calendar: swept again later", left)
+        return left
+
+    def _sweep_one(self, run_id: str, x: dict) -> bool:
+        """One test event of a check run, taken off if it's still there and its own. Whether it reads gone."""
+        if x.get("cal") == "gmail":
+            if self.google is None:
+                return False
+            address = self._gmail_address()
+            kind, ev = self.google.look(address, x["id"])
+            if kind == "gone" or (kind == "ok" and (ev or {}).get("status") == "cancelled"):
+                return True
+            if kind != "ok" or not ev:
+                return False
+            if ((ev.get("extendedProperties") or {}).get("private") or {}).get(SMOKE_PROP) != run_id:
+                return True                     # not its own: never touched, and not counted as left
+            self.google.drop(address, x["id"], ev.get("etag"))
+            kind, ev = self.google.look(address, x["id"])
+            return kind == "gone" or (kind == "ok" and (ev or {}).get("status") == "cancelled")
+        if self.client is None:
+            return False
+        href = x.get("href") or ""
+        back, body = self.client.fetch(href)
+        if back.kind == "gone":
+            return True
+        if back.kind != "ok":
+            return False
+        flat = (body or "").replace("\r\n", "\n")
+        if f"X-HARNESS-SMOKE:{run_id}\n" not in flat + "\n":
+            return True                         # not its own: never touched
+        self.client.remove_at(href, back.etag or "")
+        back, _ = self.client.fetch(href)
+        if back.kind == "gone":
+            self._untrack_test(href)
+        return back.kind == "gone"
 
     def install_moved(self, plan: dict | None) -> str:
         """0.25.0, at the moment of each write: why it mustn't go, or "". This process isn't the build the
@@ -2641,7 +2828,16 @@ class CalendarChange:
         if provider not in closed_providers(self.ledger):
             return f"{name} cards aren't waiting for the check, so nothing changed."
         record = (gate.get("conformance") or {}).get(provider) or {}
-        unprotected = record.get("result") == "ignored" or bool(record.get("fresh_failed"))
+        dangerous = self.self_check_dangerous(provider)
+        unprotected = record.get("result") == "ignored" or bool(record.get("fresh_failed")) or dangerous
+        if dangerous and by == "cain" and not (record.get("result") == "ignored" or record.get("fresh_failed")):
+            # Round 1: a weak or removal-taking calendar found by the check after installing is his tap alone too;
+            # Cain's gate-open sends him that message again.
+            with self.ledger.tx() as db:
+                self._tell_self_check_failed(db, provider, record)
+                self.ledger.event("calendar_card_gate_unprotected_asked", {"calendar": provider, "by": by}, db=db)
+            return (f"Opening {name} is his call: he has a message with Open without protection, which lets changes "
+                    "there go without the safety check, each receipt saying so. Nothing changed yet.")
         if unprotected and by == "cain":
             # Eleventh round: Open without protection is his tap alone, and never refused outright: Cain's
             # gate-open on such a calendar sends him that card again.
@@ -2754,7 +2950,6 @@ class CalendarChange:
             return 0
         closed = closed_providers(self.ledger)
         from . import approvals
-        gate = card_gate(self.ledger)
         due = []
         for key, value in rows:
             try:
@@ -2762,15 +2957,8 @@ class CalendarChange:
             except ValueError:
                 held = {}
             pid = key[len(HELD):]
-            if gate and not self._held_since_install(held, gate):
-                # 0.25.0: held before this install. No card is made for it by code: the request stays in the
-                # record as it was, for Cain to ask again from, and only its hold mark comes off.
-                with self.ledger.tx() as db:
-                    db.execute("DELETE FROM meta WHERE key=?", (key,))
-                    self.ledger.event("calendar_change_held_left", {"proposal": pid, "held_at": held.get("at", ""),
-                                                                    "build": held.get("build", "")}, db=db)
-                log.info("a request held before this install is left in the record, not offered again by itself")
-                continue
+            # 0.25.0 round 1: one held before this install comes back the same way, re-planned by this build from
+            # the event as it is now on its fresh card (recard reads it anew); nothing of its old plan is kept.
             row = self.ledger.db.execute("SELECT * FROM proposals WHERE id=?", (pid,)).fetchone()
             if any(p in closed for p in held.get("providers") or []) or self._removal_held(row):
                 continue
@@ -2825,20 +3013,70 @@ class CalendarChange:
                 continue
             names = " and ".join(provider_name(x) for x in held.get("providers") or [])
             log.info("calendar change job %s: no longer held for the check after installing", render.short(p["job_id"]))
+            before = self.ledger.get_meta(f"{APPROVED_BEFORE}{p['job_id']}") is not None
+            why = (f"you approved this before Harness was updated, and it wasn't written then; it waited "
+                   f"{self._held_for(held)} for the check after installing, which is done on "
+                   f"{names or 'that calendar'}, so here it is, read again just now, for your tap" if before else
+                   f"it waited {self._held_for(held)} for the check after installing, which is "
+                   f"done on {names or 'that calendar'}, so here it is, read again just now")
             try:
-                self.recard(p, changes, f"it waited {self._held_for(held)} for the check after installing, which is "
-                                        f"done on {names or 'that calendar'}, so here it is, read again just now",
-                            False)
+                self.recard(p, changes, why, False)
                 n += 1
             except (Refuse, ValueError, KeyError, TypeError) as e:
                 log.warning("offering a held change again failed: %s", type(e).__name__)
         return n
 
-    @staticmethod
-    def _held_since_install(held: dict, gate: dict) -> bool:
-        """Whether a hold was made under this install: at or after the install set this gate (its build is
-        kept beside it for the log)."""
-        return str(held.get("at") or "") >= str(gate.get("at") or "")
+    # -- approved before the update, never written from an old plan (round 1) ---------------------------
+    def approved_before_install(self, p) -> bool:
+        """Round 1: whether his approval of this change came before the install this ledger is on now (and this
+        process is that install's build). Such a change is never written from what was planned then: it comes
+        back on one card, re-planned by this build from the event as it is now (back_on_card_approved_before)."""
+        installed = _meta_json(self.ledger, INSTALLED)
+        if not installed.get("at") or installed.get("build") != app_build():
+            return False
+        if self._smoke_tag(p):
+            return False
+        when = self._approved_at(p)
+        try:
+            return when is not None and when < datetime.fromisoformat(installed["at"])
+        except (ValueError, TypeError):
+            return False
+
+    def back_on_card_approved_before(self, p) -> bool:
+        """Round 1: a change he approved before the update and that wasn't written: nothing of it is written;
+        its request closes quietly and the change comes back on one fresh card for his tap, read anew by this
+        build, saying it was approved before the update. While its calendar is still closed, that card is
+        held like any other and comes back by release_held, saying the same. Whether it was taken."""
+        try:
+            changes = json.loads(p["params_json"])["changes"]
+        except (ValueError, KeyError, TypeError):
+            return False
+        if self.recard is None or not changes:
+            return False
+        with self.ledger.tx() as db:
+            took = db.execute("UPDATE proposals SET state='superseded' WHERE id=? AND state IN"
+                              " ('approved','auto_approved','executing')", (p["id"],)).rowcount == 1
+            if not took:
+                return False
+            db.execute("UPDATE calendar_changes SET state='installed', updated_at=? WHERE proposal_id=?",
+                       (iso(self.ledger.now()), p["id"]))
+            job = db.execute("SELECT state FROM jobs WHERE id=?", (p["job_id"],)).fetchone()
+            if job is not None and job["state"] not in ("failed", "executed", "expired", "cancelled"):
+                self.ledger.transition(p["job_id"], "failed", db=db, receipt=json.dumps(
+                    {"effect": effects.CALENDAR_CHANGE, "outcome": "approved_before_update"}))
+            self.ledger.event("calendar_change_approved_before_update", {"proposal": p["id"]}, db=db)
+        log.info("calendar change job %s: approved before the update and not written: back on a card",
+                 render.short(p["job_id"]))
+        try:
+            new = self.recard(p, changes, "you approved this before Harness was updated, and it wasn't written "
+                                          "then, so here it is, read again just now, for your tap", False)
+        except (Refuse, ValueError, KeyError, TypeError) as e:
+            log.warning("offering a change approved before the update again failed: %s", type(e).__name__)
+            return True
+        if new:
+            with self.ledger.tx() as db:
+                self.ledger.set_meta(f"{APPROVED_BEFORE}{new}", iso(self.ledger.now()), db)
+        return True
 
     # -- held requests are told at hold time (tenth round) ---------------------------------------
     def _held_why(self, provider: str) -> tuple[str, str]:
@@ -3497,6 +3735,8 @@ class CalendarChange:
     def reconcile_after_restart(self) -> None:
         self._fail_orphans()
         for p in self._approved():
+            if p["state"] == "approved" and self.approved_before_install(p) and self.back_on_card_approved_before(p):
+                continue                             # 0.25.0 round 1: approved before the update: one fresh card
             # Never a resend ask: an interrupted job is run again by itself (runner.RETRYABLE).
             self._refused(p, "interrupted", "The harness restarted before it did that, so nothing "
                                             "changed.")
@@ -3873,6 +4113,8 @@ class CalendarChange:
         if checked != params or canonical_hash(params) != p["params_hash"]:
             self._refused(p, "changed", "That changed after you saw it, so nothing changed.")
             return
+        if p["state"] == "approved" and self.approved_before_install(p) and self.back_on_card_approved_before(p):
+            return                                   # 0.25.0 round 1: never written from before the update
         # Seventh and eighth rounds: after an install, a calendar's cards are held until the smoke run has
         # read back a fenced edit and a series-day edit there (closed_providers). A card from before that
         # (offered before the install) isn't applied: it's held the same way, with no Approve, and comes
@@ -4908,6 +5150,10 @@ class CalendarChange:
         changed" when something did (Nov 11). Only known outcomes come here: one a read hasn't
         settled waits for it (_settle)."""
         results, notes = self._read_back(results, list(notes))
+        if results and not undo and all(s is not None and s.kind == "installed" and not landed
+                                        for _, landed, s, _ in results) \
+                and not self.install_moved(None) and self.back_on_card_approved_before(p):
+            return                                   # 0.25.0 round 1: planned before the update, nothing written
         newer = self._newer_after_write(p)
         failed = [(part, landed, s, at) for part, landed, s, at in results if s is not None]
         done = [part for part, _, s, _ in results if s is None]
@@ -8519,10 +8765,17 @@ def _classify(provider: str, out, applied: bool, readable: bool) -> str:
     return "unknown"
 
 
+def _fresh_refused(provider: str, out) -> str:
+    """0.25.0 round 1: a fresh-version control turned down. "incompatible" only on the calendar's own version
+    answer (it refused a version it had just given); any other refusal (permission, a bad request, a series
+    path it won't take, no answer) is "unknown": the check couldn't finish."""
+    return "incompatible" if getattr(out, "status", None) in STALE_CODES.get(provider, ()) else "unknown"
+
+
 def _conformance_result(kinds: dict) -> str:
     """The conformance item's verdict over its write kinds: "enforced" only when every kind is; "ignored"
     when an edit (one-off or one day of a series) was applied though stale; "partial" when only the
-    removal isn't enforced; else "unknown" (a refused fresh edit included: record["fresh_failed"])."""
+    removal was taken though stale; else "unknown" (a refused fresh edit included: record["fresh_failed"])."""
     got = [kinds.get(k, "unknown") for k in CONFORMANCE_KINDS]
     if all(x == "enforced" for x in got):
         return "enforced"
@@ -8530,8 +8783,8 @@ def _conformance_result(kinds: dict) -> str:
         return "unknown"
     if kinds.get("edit") == "ignored" or kinds.get("instance") == "ignored":
         return "ignored"
-    if kinds.get("edit") == "enforced" and kinds.get("instance") == "enforced":
-        return "partial"
+    if kinds.get("edit") == "enforced" and kinds.get("instance") == "enforced" and kinds.get("remove") == "ignored":
+        return "partial"               # round 1: only a stale removal shown taken; any other answer is unknown
     return "unknown"
 
 

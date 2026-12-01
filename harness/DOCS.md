@@ -466,23 +466,29 @@ Cain doesn't pass your words on: Harness reads your DM itself.
   within that lag is looked for by its own id first.
 - **After every install, Harness checks each calendar by itself and opens it when the check passes**
   (0.25.0). Right after an install, in the background and with no tap or command, it runs the
-  conformance item (below) on each calendar whose cards are held, on test events of its own that it
-  takes off after: an edit, a removal and an edit of one day of a series, each sent with a version it
-  made out of date itself. A calendar that refused all three before anything was written, and gave
-  strong versions, opens: its held changes come back on fresh cards, and nothing is said. Any other
-  result (a stale write taken, a removal taken, weak versions, the check's own fresh edit turned down,
-  or a check that couldn't finish) keeps that calendar closed, and one plain message says which
-  calendar, what failed and that nothing of yours was written, with the one tap that opens it anyway
-  (*Open cards without the check*, or *Open without protection* where the calendar takes stale writes),
-  kept in the log. The result is kept with the build and version that ran it: only a result of this
-  very build and version counts, and an older copy still running after a newer install checks and
-  opens nothing. The check runs once per install; a restart partway through runs it again, and its
-  message is never said twice. Every write still carries the version just read, and at the moment of
-  each write Harness compares the build installed now with its own and with the build that planned
-  the change: a change approved or started before an install is never written after it, and its
-  receipt says so. Requests held before an install aren't put back on cards by Harness: they stay in
-  the record for Cain to ask about again. The smoke run and Cain's `gate-open` below still work as
-  before.
+  conformance item (below) on each calendar whose cards are held, on test events of its own that are
+  private, with no alerts and no attendees, at 3 AM, and that it takes off after: an edit, a removal
+  and an edit of one day of a series, each sent with a version it made out of date itself. A stale
+  write counts as refused only on the calendar's own version answer (412 on Google and on CalDAV);
+  each of the three also has its fresh control, sent with the version just read, which must go
+  through and read back. A calendar that passed all of it with strong versions opens: its held
+  changes come back on fresh cards, and nothing is said. A check that couldn't finish (any other
+  refusal, no answer, an error) is tried again up to 3 more times about 20 minutes apart before he
+  hears of it. A clear failure is told at once. Either way one plain message says which calendar,
+  what failed and that nothing of his was written, with the one tap that opens it anyway, kept in the
+  log: *Open without protection* where the calendar took a stale write or removal, gave weak versions
+  or turned down a fresh one, with a line saying changes there would then go without the safety
+  check (every receipt there then says Unprotected); *Open cards without the check* otherwise. The
+  result is kept with the build and version that ran it: only a result of this very build and version
+  counts, and an older copy still running after a newer install checks and opens nothing. A restart
+  partway through runs it again, and its message is never said twice. Every run's test events are
+  kept by id before they're made and swept on both calendars at every start and around each try, so
+  a restart mid-check leaves nothing behind. Every write still carries the version just read, and at
+  the moment of each write Harness compares the build installed now with its own and with the build
+  that planned the change: nothing from an old plan is ever written. Requests held before an install
+  come back like any held request, re-planned by this build from the event as it is now; a change he
+  approved before the install that wasn't written comes back on one card saying it was approved
+  before the update. The smoke run and Cain's `gate-open` below still work as before.
 - **After every install, cards are held per calendar until the smoke test has passed there.** Until
   the smoke run has read back, on that calendar, a move or removal sent with If-Match on an event that
   was there and an edit of one day of a repeating event, and the calendar has passed the conformance
