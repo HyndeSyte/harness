@@ -895,30 +895,52 @@ back anything, it has no Supervisor access, and no switch.
   more than 8 in 24 hours; late error exits, more than 4 in 60 minutes; counted container starts, more
   than 3 in 30 minutes; asked restarts, more than 6 in 60 minutes, or more than 12 in 24 hours; every
   start together, more than 8 in 60 minutes, or more than 12 in 24 hours.
-- **Installs aren't restarts, and one burst is one message** (0.20.6): the stops and starts an install
-  of Cain makes (Home Assistant's cold backup of the App, a stop and a start, then the update's stop
+- **Installs aren't restarts, and one burst is at most two messages** (0.20.6): the stops and starts an
+  install of Cain makes (Home Assistant's cold backup of the App, a stop and a start, then the update's stop
   and the new version's start) don't count toward the asked-restart or the every-start window. They are
   found by role: the update's start is the first container start at or after the install record (the
   probe keeps each install's time in `/data/probe/installs`), within 2 minutes, when it is asked or an
-  update start; the backup's start is the start just before it, when it is asked and no earlier than the
-  link's Ship pass for the run (root's record of each Ship run it let through,
-  `/data/trust/ship-passes.json`, at most 2 hours before the install) or, with no pass (an install from
-  Home Assistant's own page), 30 minutes before. An asked restart after the new version is running is
-  counted, a plain start after a crash always is, and no start is excused twice. At most 3 installs in
-  any 24 hours are excused (6 starts); past that their starts count, and the message names the installs.
-  A Ship pass with no install yet excuses one start (the first asked start after it) for 45 minutes, then
-  nothing. When either window is over its limit, that burst is one message, kept in
-  `/data/probe/alarmed-burst` (its id, trip time and kinds) before anything is sent. It starts "Nothing
-  for you to do:" only once the counts are back under every limit, the App has stayed up 15 minutes and
-  no start in it was unclean (a plain boot, an end with no clean stop, an early or an error exit). It
-  starts "This needs you:" at once when one was, or when 4 or more counted starts came within 10 minutes
-  of the trip, and otherwise an hour after the trip if it hasn't settled. It is judged at every start of
-  the App, early, and at each probe pass, so a message cut off by a crash goes at the next start; it is
-  told with the burst's id, so notice.sh never sends it twice. It carries the counts, the App's own
-  restarts among them, and, within a day of an install, the update. A burst ends once it is told and back
-  under every limit (it comes down; after a "Nothing for you to do" message that says nothing more to his
-  bot); a later one is a new burst, and at most one burst message goes every 3 hours. The Supervisor's own
-  log isn't read: the App has no Supervisor API access, by design.
+  update start; the backup's start is the requested start just before the update's stop, and only when it
+  is within 10 minutes before that stop (the stop the probe kept in `/data/probe/stop-times`). A requested
+  restart earlier than that counts, whatever Ship pass came before it. An asked restart after the new
+  version is running is counted, a plain start after a crash always is, and no start is excused twice. A
+  Ship pass (root's record of each Ship run the link let through, `/data/trust/ship-passes.json`) with no
+  install yet excuses one start (the first asked start after it) for 45 minutes, then nothing, and only a
+  pass whose accepted installs name Cain: one for the other App alone, or naming none, excuses nothing. At
+  most 3 installs in any 24 hours are excused, each pass-only excuse taking one of those places; past
+  that their starts count, and the message names the installs.
+
+  When either window goes over its limit, that burst is kept in `/data/probe/alarmed-burst` (its id, trip
+  time, kinds, the messages sent and the one owed) and one message goes at once:
+  - "This needs you:" when a start in it was unclean (a plain boot, an end with no clean stop, an early or
+    an error exit), or 4 or more counted starts came within 10 minutes of the trip;
+  - otherwise a short one that starts "Nothing for you to do unless they continue:", with the counts, all
+    requested, and the time since the last restart, saying a follow-up comes within the hour only if they
+    continue.
+  After that clean message, "This needs you:" goes as the second and last message at once when an unclean
+  start comes or it turns fast, or an hour after the trip when a counted start came after the trip within
+  that hour; with none, it has settled and nothing more goes. So a burst gets one or two messages, never
+  none, and its end sends his bot nothing. Every message gives the restart count, their kinds and the
+  minutes since the last restart; the App's own restarts among them, the installs past the bound, and
+  within a day of an install, the update. The 3-hour gap between burst messages holds back only a clean
+  first message, never "This needs you"; a held message keeps its due time in the burst record and goes at
+  the first probe pass or App start after it, so a restart doesn't lose it. A burst ends once its messages
+  are done and its counts are back under every limit (not within the hour after "This needs you"). While its
+  counts are still over, a new unclean start (with none in the hour before it) or a new crossing of an
+  hourly limit opens a new burst with its own id at once (after "This needs you", only for a start more
+  than an hour after it).
+
+  Delivery: the burst is judged at every start of the App, early, and at each probe pass. Each message is
+  written as owed, with its own id, before notice.sh is called, and kept as sent only once notice.sh says
+  his bot or Home Assistant took it (exit 0). Otherwise it stays owed and is tried again at the next pass
+  after 5, 10, 20 and 40 minutes, then every hour; from the fifth failed try each one is logged as
+  ATTENTION. The guarantee: each message reaches notice.sh at least once, and his phone gets one message
+  per id, unless a crash falls between the moment his bot or Home Assistant took it and the moment that is
+  kept, which can send it twice. The Supervisor's own log isn't read: the App has no Supervisor API
+  access, by design.
+- **Restart records it can't read**: when more than a tenth of the lines in `/data/probe/boots` aren't
+  times in seconds, "Cain's restart records can't be read" tells him (those starts can't be counted), and
+  comes down once it is back to a tenth or less.
 - **The line that names the update**: when a loop (early exits, unseen ends or container starts) begins
   within a day of a version change, a second alarm goes with it, for example: "Cain's session has
   exited early several times since the update to Cain 0.14.0, installed 3 hours ago. Nothing rolls

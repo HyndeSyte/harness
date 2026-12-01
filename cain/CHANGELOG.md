@@ -2,12 +2,13 @@
 
 ## 0.20.6
 
-- Installing Cain no longer sets off "Cain's App keeps being restarted" or "keeps starting". The stop and start of the backup taken before each install, and the install's own restart, are no longer counted, up to 3 installs a day. More installs than that count again, and the message says how many there were.
-- A restart right after an install, or a crash during one, still counts.
-- Real restart loops still raise an alarm with the same limits, but now as one message per burst instead of up to four, and at most one such message every 3 hours.
-- That message starts by saying whether you need to do anything. It says nothing is needed only when the restarts have stopped, the App has stayed up 15 minutes, and none of them was a crash.
-- Crashes, or restarts coming fast, get "This needs you" at once. A loop that keeps going, even a slow one, gets it an hour after it began.
-- The message no longer depends on the App staying up: if the App is cut off before it goes, it goes at the App's next start, and never twice.
+- Installing Cain no longer sets off "Cain's App keeps being restarted" or "keeps starting". The stop and start of the backup taken just before each install, and the install's own restart, are no longer counted, up to 3 installs a day. More installs than that count again, and the message says how many there were.
+- A restart right after an install, one more than 10 minutes before it, or a crash during one, still counts. A Ship run for the calendar App never excuses a restart of Cain.
+- Real restart loops still raise an alarm with the same limits, now as one or two messages per burst instead of up to four, and the first goes the moment the loop crosses its limit.
+- Crashes, or restarts coming fast, get "This needs you" at once. Otherwise the first message gives the count and says nothing is needed unless they continue; "This needs you" follows within the hour only if they do.
+- Each message gives how many restarts, what kind, and how long ago the last one was.
+- A message that can't get through is tried again until it does, and never sent twice. A new crash after a loop you were already told about is told at once.
+- If the App's own record of its restarts becomes unreadable, you are told.
 
 ## 0.20.5
 

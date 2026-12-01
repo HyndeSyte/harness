@@ -286,13 +286,14 @@ describe("the App restarts itself as a last resort (B)", () => {
     const lines = Array.from({ length: 7 }, (_, i) => `${T + i * 300} asked${i < 2 ? " self:channel-down" : ""}`).join("\n") + "\n";
     mkdirSync(p.dir, { recursive: true, mode: 0o700 });
     writeFileSync(p.boots, lines);
+    // (0.20.6 round 2) told the moment the pass sees it trip: clean (all requested, not fast), the counts as they stand.
     checkBoots(p, T + 2100, n);
-    expect(notices.find((x) => x[1] === "burst-settled")).toBeUndefined();   // up 5 minutes: not yet settled
-    checkBoots(p, T + 2700, n);                                            // up 15 minutes, but the hour still holds 7
-    expect(notices.find((x) => x[1] === "burst-settled")).toBeUndefined();
-    checkBoots(p, T + 3600, n);                                            // back under: settled, with the counts at the trip
-    const told = notices.find((x) => x[1] === "burst-settled");
-    expect(told?.[2]).toBe("asked to restart 7 in 60 minutes, 2 of them the App's own restarts (for his Discord channel down 10 minutes)");
+    expect(notices.filter((x) => x[0] === "tell").map((x) => x.slice(1, 3))).toEqual([["burst-clean", "7 restarts in an hour: 7 requested, 2 of them the App's own (for his Discord channel down 10 minutes); the last 5 minutes ago"]]);
+    checkBoots(p, T + 2700, n);
+    checkBoots(p, T + 3600, n);                                            // no start after the trip: settled, nothing more
+    expect(notices.filter((x) => x[0] === "tell").length).toBe(1);
+    const told = notices.find((x) => x[1] === "burst-clean");
+    expect(told?.[2]).toContain("2 of them the App's own (for his Discord channel down 10 minutes)");
   });
 });
 
