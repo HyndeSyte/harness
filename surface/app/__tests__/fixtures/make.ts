@@ -44,6 +44,7 @@ const vector = signSnapshot(
         outcome: text("é vs é"),
         last_moved: gateTime(Date.parse("2026-11-18T09:00:00.000Z")),
         state: gateFixed("moving"),
+        phase: gateFixed("next"),
       },
     ],
     excluded_rows: 1,

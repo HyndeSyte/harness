@@ -87,6 +87,8 @@ Open items, one row each. Who has it, the next step, what it waits for, when it 
 | P119 | Fetch the ladder on 12 May. | Cain | Sort it. | | Done. | 2026-11-03 |
 | P120 | Return the drill to 李. | Cain | Sort it. | | Done. | 2026-11-03 |
 | P121 | Leave the ladder for the ROBINSONS. | Cain | Sort it. | | DONE. | 2026-11-03 |
+| P122 | Sort the garage bins for projects/garden. | Cain | Sort them. | | Done. | 2026-11-16 |
+| P123 | Fix the shed latch. | Cain | Ask for the latch. | the spare drive | Gate shut. | 2026-11-15 |
 
 ## Done
 
