@@ -254,6 +254,13 @@ class Outbox:
             if self._send(row):
                 sent += 1
         self.tell_unshown()
+        # Round 2 of #117's review: a plain line still owed, or refused for good, goes now, oldest first, once a send
+        # to his chat has worked again or he has written since (owed_lines).
+        for row in self.owed_lines():
+            if sent:
+                self.sleep(SPACING_S)
+            if self._send(row):
+                sent += 1
         return sent
 
     # 0.24.7 (#115 follow-up): the one plain line he gets when a card posted under his words can never go.
@@ -334,20 +341,29 @@ class Outbox:
         if not isinstance(mark, dict):
             mark = {}
         mark["notice"] = state
+        # Round 2 of #117's review: when a line still owed (a retry waiting) or refused for good last failed, so a
+        # send to his chat that works after it, or a message from him after it, brings it back (owed_lines).
+        if state in ("owed", "failed"):
+            mark["since"] = iso(self.ledger.now())
+        else:
+            mark.pop("since", None)
         self.ledger.set_meta(f"calendar_change_unshown:{pid}", json.dumps(mark), db)
         self.ledger.event("unshown_notice", {"proposal": pid, "outbox": row["id"], "notice": state}, db=db)
         if state == "failed":
             log.error("the line telling him his request couldn't be shown didn't reach him either (proposal kept)")
 
-    def _still_current(self, pid: str) -> bool:
+    def _still_current(self, pid: str, db=None) -> bool:
         """Round 1 of #117's review: whether the proposal a plain line is about is still waiting on him: not
-        replaced, declined or run out (its approval past its time)."""
-        p = self.ledger.db.execute("SELECT state FROM proposals WHERE id=?", (pid,)).fetchone()
+        replaced, declined or run out (its approval past its time). Round 2: and still marked unshown, read inside
+        the caller's transaction when one is given (_claim_line)."""
+        db = db or self.ledger.db
+        if db.execute("SELECT 1 FROM meta WHERE key=?", (f"calendar_change_unshown:{pid}",)).fetchone() is None:
+            return False
+        p = db.execute("SELECT state FROM proposals WHERE id=?", (pid,)).fetchone()
         if p is None or p["state"] != "proposed":
             return False
         now = self.ledger.now()
-        for a in self.ledger.db.execute("SELECT expires_at FROM approvals WHERE proposal_id=? AND consumed_at IS NULL",
-                                        (pid,)):
+        for a in db.execute("SELECT expires_at FROM approvals WHERE proposal_id=? AND consumed_at IS NULL", (pid,)):
             try:
                 if datetime.fromisoformat(a["expires_at"]) > now:
                     return True
@@ -374,20 +390,143 @@ class Outbox:
         """Round 1 of #117's review: a part of his words the link can't confirm (409: it lost its record of the
         send, or stopped part way), or one it answered with no message id, is never taken as sent: it may never have
         gone, and a card with Approve under words that are missing a part would have him approve against less than
-        he said. It is queued again at once under a fresh operation key (_op), its first line marked "(sent again)"
-        (a part seen twice is harmless). If that send is refused for good, the part is dead and the card with it
-        (_lead), and he is told in one plain line (tell_unshown)."""
-        n = self._resends(row) + 1
-        with self.ledger.outbox_tx() as db:
-            db.execute("UPDATE outbox SET state='queued', message_id=NULL, attempts=attempts+1, last_error=?,"
-                       " not_before=? WHERE id=?",
-                       (("not confirmed sent, so it is sent again under a fresh key: " + why)[:200],
-                        iso(self.ledger.now()), row["id"]))
-            self.ledger.set_meta(f"outbox_again:{row['id']}", str(n), db)
-            self.ledger.event("quote_outcome_unknown", {"outbox": row["id"], "again": n}, db=db)
-        log.warning("part %s of his words isn't confirmed sent; it is sent again", row["id"])
+        he said. It is queued again under a fresh operation key (_op), marked "(sent again)" after its position
+        label (a part seen twice is harmless). If that send is refused for good, the part is dead and the card with
+        it (_lead), and he is told in one plain line (tell_unshown).
 
-    RESENT = " (sent again)"
+        Round 2 of #117's review: it and every part after it that already went are sent again, in order (a later part
+        waits for every part before it to be confirmed, _ahead), so his words read top to bottom and the card replies
+        to the true last part. A part is sent again at most RESEND_MAX times, after a backoff; past that it is
+        refused for good: dead, so the card is too and he gets the plain line (tell_unshown)."""
+        ids = self._group(row["id"])
+        later = ids[ids.index(row["id"]) + 1:] if row["id"] in ids else []
+        now = self.ledger.now()
+        with self.ledger.outbox_tx() as db:
+            for rid in [row["id"]] + later:
+                r = db.execute("SELECT * FROM outbox WHERE id=?", (rid,)).fetchone()
+                if r is None or (rid != row["id"] and r["state"] != "sent"):
+                    continue                 # a later part not out yet just waits its turn
+                n = self._resends(r) + 1
+                if n > self.RESEND_MAX:
+                    db.execute("UPDATE outbox SET state='dead', message_id=NULL, last_error=? WHERE id=?",
+                               (f"not confirmed sent after {self.RESEND_MAX} sends again: refused for good",
+                                rid))
+                    self.ledger.event("delivery_failed", {"outbox": rid, "kind": r["kind"],
+                                                          "error": "not_confirmed_after_3_sends_again"}, db=db)
+                    log.warning("part %s of his words still isn't confirmed after %d sends again: it is given up",
+                                rid, self.RESEND_MAX)
+                    continue
+                db.execute("UPDATE outbox SET state='queued', message_id=NULL, attempts=attempts+1, last_error=?,"
+                           " not_before=? WHERE id=?",
+                           (("not confirmed sent, so it is sent again under a fresh key: " + why)[:200]
+                            if rid == row["id"] else "sent again after an earlier part of his words",
+                            iso(now + timedelta(seconds=_backoff(n))), rid))
+                self.ledger.set_meta(f"outbox_again:{rid}", str(n), db)
+                self.ledger.event("quote_outcome_unknown", {"outbox": rid, "again": n}, db=db)
+        log.warning("part %s of his words isn't confirmed sent; it and the parts after it are sent again", row["id"])
+
+    RESEND_MAX = 3      # round 2 of #117's review: a part is sent again at most this many times
+
+    def _group(self, part_id: int) -> list[int]:
+        """The parts of his words a part belongs to, in order (the card's `outbox_after` list), or [] for a row that
+        isn't one."""
+        for r in self.ledger.db.execute("SELECT value FROM meta WHERE key >= 'outbox_after:' AND key < 'outbox_after;'"):
+            try:
+                ids = [int(x) for x in json.loads(r["value"])]
+            except (TypeError, ValueError):
+                continue
+            if part_id in ids:
+                return ids
+        return []
+
+    def _ahead(self, row):
+        """Round 2 of #117's review: whether a part of his words may go now: True once every part before it is
+        confirmed sent (with a message id), None while one isn't yet (it waits), and False when one never can go
+        (it is dead then too: no stray tail of his words under nothing)."""
+        ids = self._group(row["id"])
+        before = ids[:ids.index(row["id"])] if row["id"] in ids else []
+        if not before:
+            return True
+        marks = ",".join("?" * len(before))
+        got = self.ledger.db.execute(f"SELECT state, message_id FROM outbox WHERE id IN ({marks})", before).fetchall()
+        if len(got) != len(before) or any(r["state"] == "dead" for r in got):
+            with self.ledger.outbox_tx() as db:
+                db.execute("UPDATE outbox SET state='dead', last_error=? WHERE id=?",
+                           ("an earlier part of his words couldn't be posted, so this one isn't either", row["id"]))
+            return False
+        if any(r["state"] != "sent" or not r["message_id"] for r in got):
+            return None
+        return True
+
+    def _claim_line(self, row, pid: str) -> bool:
+        """Round 2 of #117's review: just before the plain line goes, in one transaction, its proposal is checked to
+        be still unshown (not approved, replaced, declined or run out) and the line is marked as being sent
+        ("sending"), so a replace or decline committing at the same moment sees it in flight. A proposal that moved
+        on drops the line. Whether it goes."""
+        with self.ledger.outbox_tx() as db:
+            if self._still_current(pid, db):
+                self._notice(row, "sending", db)
+                return True
+            db.execute("UPDATE outbox SET state='dead', last_error=? WHERE id=?",
+                       ("dropped: what it was about is no longer waiting on him", row["id"]))
+            self._notice(row, "dropped", db)
+        return False
+
+    def owed_lines(self) -> list:
+        """Round 2 of #117's review: plain lines (tell_unshown) are never lost. One still owed (a retry waiting) or
+        refused for good is brought back once a send to his chat has worked since it last failed, or he has written
+        since: an owed one is due at once, a failed one is queued again as a new message under a fresh key
+        (`unshown-<proposal>-again<n>`), and its mark goes back to owed, so it no longer counts as owner_unreachable.
+        Oldest first; a line delivered is never brought back, so each arrives once. The rows now due, in order."""
+        if self.ledger.fenced:
+            return []
+        marks = []
+        for r in self.ledger.db.execute(
+                "SELECT m.key, m.value FROM meta m JOIN proposals p ON m.key = 'calendar_change_unshown:' || p.id"
+                " WHERE p.state='proposed'"):
+            try:
+                mark = json.loads(r["value"])
+            except (TypeError, ValueError):
+                continue
+            if isinstance(mark, dict) and mark.get("notice") in ("owed", "failed") and mark.get("since") \
+                    and mark.get("notice_row"):
+                marks.append((int(mark["notice_row"]), r["key"].split(":", 1)[1], mark))
+        due = []
+        for nid, pid, mark in sorted(marks):
+            row = self.ledger.outbox_row(nid)
+            if row is None or not self._reached_since(row["chat_id"], mark["since"]):
+                continue
+            try:
+                with self.ledger.tx() as db:
+                    if row["state"] == "queued":
+                        db.execute("UPDATE outbox SET not_before=? WHERE id=?", (iso(self.ledger.now()), nid))
+                        mark.pop("since", None)
+                        self.ledger.set_meta(f"calendar_change_unshown:{pid}", json.dumps(mark), db)
+                        due.append(nid)
+                    elif row["state"] == "dead":
+                        k = int(mark.get("again") or 0) + 1
+                        new = self.ledger.enqueue(chat_id=row["chat_id"], kind=row["kind"], text=row["text"],
+                                                  job_id=row["job_id"], db=db, once=f"unshown:{pid}:again{k}")
+                        self.ledger.set_meta(f"outbox_op:{new}", f"unshown-{pid}-again{k}", db)
+                        self.ledger.set_meta(f"outbox_notice:{new}", pid, db)
+                        mark.update(notice="owed", notice_row=new, again=k)
+                        mark.pop("since", None)
+                        self.ledger.set_meta(f"calendar_change_unshown:{pid}", json.dumps(mark), db)
+                        self.ledger.event("unshown_notice", {"proposal": pid, "outbox": new, "notice": "owed",
+                                                             "again": k}, db=db)
+                        due.append(new)
+            except Exception as e:           # noqa: BLE001: tried again at the next flush
+                log.warning("couldn't bring back an owed line: %s", type(e).__name__)
+        return [r for r in (self.ledger.outbox_row(i) for i in due) if r is not None and r["state"] == "queued"]
+
+    def _reached_since(self, chat_id: int, since: str) -> bool:
+        """Whether, after `since`, a message to his chat went through or he wrote (a request of his own words: a
+        job from a real message, id above zero)."""
+        if self.ledger.db.execute("SELECT 1 FROM outbox WHERE chat_id=? AND state='sent' AND message_id IS NOT NULL"
+                                  " AND sent_at > ? LIMIT 1", (chat_id, since)).fetchone():
+            return True
+        return self.ledger.db.execute("SELECT 1 FROM jobs WHERE chat_id=? AND message_id > 0 AND created_at > ?"
+                                      " LIMIT 1", (chat_id, since)).fetchone() is not None
 
     def _send(self, row) -> bool:
         if row["kind"] in ("unbutton", "rebutton"):
@@ -396,18 +535,20 @@ class Outbox:
         if buttons:
             buttons = [[tuple(b) for b in r] for r in buttons]
         text = row["text"]
-        if row["kind"] == "quote" and self._resends(row):
-            first, nl, rest = text.partition("\n")
-            text = first + self.RESENT + nl + rest
+        if row["kind"] == "quote":
+            # Round 2 of #117's review: a part goes only after every part before it is confirmed, so his words read
+            # in order; one sent again says so right after its position label.
+            ahead = self._ahead(row)
+            if not ahead:
+                return False
+            if self._resends(row):
+                text = render.resent(text)
         written = datetime.fromisoformat(row["created_at"])
         notice = self.ledger.get_meta(f"outbox_notice:{row['id']}")
-        if notice and not self._still_current(notice):
+        if notice and not self._claim_line(row, notice):
             # Round 1 of #117's review: the line about a card that couldn't be shown goes only while its proposal
-            # still waits on him; replaced, declined or run out meanwhile, it is dropped with no line.
-            with self.ledger.outbox_tx() as db:
-                db.execute("UPDATE outbox SET state='dead', last_error=? WHERE id=?",
-                           ("dropped: what it was about is no longer waiting on him", row["id"]))
-                self._notice(row, "dropped", db)
+            # still waits on him; replaced, declined or run out meanwhile, it is dropped with no line. Round 2: the
+            # check and the in-flight mark in one transaction (_claim_line).
             return False
         if (self.ledger.now() - written).total_seconds() > MAX_AGE_S:
             with self.ledger.tx() as db:
@@ -612,6 +753,7 @@ class Outbox:
                 db.execute("UPDATE outbox SET attempts=?, last_error=?, not_before=?"
                            " WHERE id=?", (attempts, str(e)[:200],
                                            iso(now + timedelta(seconds=wait)), row["id"]))
+                self._notice(row, "owed", db)    # round 2 of #117's review: a line out of flight, owed again
             return
         with self.ledger.outbox_tx() as db:
             db.execute("UPDATE outbox SET state='dead', attempts=?, last_error=? WHERE id=?",

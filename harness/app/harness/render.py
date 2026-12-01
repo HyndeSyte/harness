@@ -436,6 +436,24 @@ DISCORD_LIMIT = 2000       # a Discord message's content (cards go as content, n
 # limit, never cut), and the card, a reply to the last of them, says so in this line.
 QUOTE_ABOVE = "Your message is just above, whole. Every date and change it asks for is on this card."
 QUOTE_PART_LIMIT = DISCORD_LIMIT - 100     # room for the outbox's "Delayed: written ..." line
+# Round 2 of #117's review: a part of his words sent again (Outbox._resend) carries this mark right after its position
+# label ("You said, part 2 of 4 (sent again): ..."), and quote_messages keeps room for it, and for the longest
+# position label, in every part, so a part split right at the limit still fits when it goes again.
+RESENT_MARK = " (sent again)"
+QUOTE_PARTS_MAX = 999                      # the longest position label kept room for ("part 999 of 999")
+
+
+def resent(text: str) -> str:
+    """A part of his words marked as sent again, right after its position label (or after "You said" for a quote
+    in one message); any other text gets the mark at the end of its first line."""
+    t = str(text)
+    for head in ("You said, part ", "You said"):
+        if t.startswith(head):
+            at = t.find(":")
+            if at > 0:
+                return t[:at] + RESENT_MARK + t[at:]
+    first, nl, rest = t.partition("\n")
+    return first + RESENT_MARK + nl + rest
 
 
 def whole_quote(text: str, most: int | None = QUOTE_MAX) -> str:
@@ -485,9 +503,9 @@ def quote_messages(quote: str, limit: int | None = None) -> list[str]:
     limit = QUOTE_PART_LIMIT if limit is None else limit
     words = " ".join(str(quote or "").split())
     one = f"You said: \u201c{escape(inert(words))}\u201d"
-    if _discord_units(one) <= limit:
+    if _discord_units(resent(one)) <= limit:                       # room for "(sent again)" too
         return [one]
-    room = limit - _discord_units("You said, part 999 of 999: \u201c\u201d")
+    room = limit - _discord_units(resent(f"You said, part {QUOTE_PARTS_MAX} of {QUOTE_PARTS_MAX}: \u201c\u201d"))
     pieces: list[str] = []          # plain text, each within `room` once escaped
     cur, used = "", 0
     for word in words.split(" "):
@@ -508,6 +526,8 @@ def quote_messages(quote: str, limit: int | None = None) -> list[str]:
     if cur:
         pieces.append(cur)
     n = len(pieces)
+    if n > QUOTE_PARTS_MAX:                  # never with a message Discord takes (4000 characters at most)
+        raise ValueError("his words need more parts than a position label has room for")
     return [f"You said, part {i} of {n}: \u201c{escape(inert(p))}\u201d" for i, p in enumerate(pieces, 1)]
 
 

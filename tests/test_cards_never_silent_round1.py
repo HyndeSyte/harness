@@ -171,6 +171,7 @@ def test_a_part_marked_sent_with_no_message_id_is_never_taken_as_confirmed(m):
         db.execute("UPDATE outbox SET state='sent', message_id=NULL WHERE id=?", (part,))
     m.c.outbox.flush()
     assert m.ledger.outbox_row(card)["state"] == "queued" and not m.link.cards
+    m.clock.t += timedelta(minutes=1)                              # round 2: a resend waits its backoff
     m.c.outbox.flush()
     m.c.outbox.flush()
     mid = m.ledger.outbox_row(part)["message_id"]
