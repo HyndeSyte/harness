@@ -4,13 +4,14 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { KEYS_FILE, keysLine, keysOfFile, keyWiringProblems } from "../check-keys";
+import { KEYS_FILE, keysLine, keysOfFile, keyWiringProblems, workflowsText } from "../check-keys";
 import { makeKeyPair } from "../export/lib";
 import { main as exporter } from "../export/index";
 import { keyList } from "../shared/snapshot";
 
 const WRANGLER = readFileSync(join(import.meta.dir, "wrangler.toml"), "utf8");
-const WORKFLOW = readFileSync(join(import.meta.dir, "..", "..", ".github", "workflows", "surface.yml"), "utf8");
+// Both surface workflows as one text (the app build's key line and the secrets workflow's Worker setting).
+const WORKFLOW = workflowsText();
 const a = makeKeyPair();
 const b = makeKeyPair();
 const file = (...lines: string[]) => ["# a note", "", ...lines, "# another note"].join("\n") + "\n";

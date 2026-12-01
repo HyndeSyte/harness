@@ -29,7 +29,7 @@ const code = await main([
 if (code) process.exit(code);
 // The key-list entry (key id and raw key), the form the app reads.
 const pub = readFileSync(join(dev, "surface.pub.entry"), "utf8").trim();
-// The deployed app reads the Worker's /snapshot; dev reads the file in public/.
+// The deployed app reads the Worker's /latest; dev reads the file in public/.
 writeFileSync(
   join(here, "app/.env.local"),
   `EXPO_PUBLIC_SURFACE_PUBLIC_KEY=${pub}\nEXPO_PUBLIC_SURFACE_SNAPSHOT_URL=/snapshot.json\n`,

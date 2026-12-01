@@ -1,10 +1,10 @@
-# The surface's Worker (surface/README.md, Deploy). The surface workflow's deploy job deploys it from main
-# with Cloudflare's own tool (pinned): `wrangler versions upload --secrets-file`, one version with the code
-# and every setting, then `wrangler versions deploy` of that version (the first deploy is `wrangler deploy`
-# with the route, <hostname>/snapshot*, from the environment's SURFACE_HOSTNAME, and the migration). Every
-# binding below comes from this file. The version's secret names are compared with the expected list and
-# extras deleted before it is deployed (surface/release.ts; none is written here). It runs as a route on the app's own Pages
-# hostname, behind Cloudflare Access; the policy is in the README.
+# The surface's Worker (surface/README.md, Deploy). The surface workflow's deploy job deploys its code from
+# main with Cloudflare's own tool (pinned): `wrangler deploy` with the two routes and no secrets file, so the
+# live secrets carry over unchanged. The secrets are set only by the surface-secrets workflow, run by hand
+# (`wrangler versions upload --secrets-file`, extras removed with `wrangler versions secret delete`, that
+# exact version deployed with `wrangler versions deploy`; the very first time, `wrangler deploy
+# --secrets-file`). Every binding below comes from this file; no secret is written here. It runs as two
+# routes on the app's own Pages hostname, behind Cloudflare Access; the policies are in the README.
 name = "surface-snapshot"
 main = "src/index.ts"
 compatibility_date = "2026-11-01"
@@ -13,11 +13,15 @@ compatibility_date = "2026-11-01"
 workers_dev = false
 preview_urls = false
 
-# The route sits on the app's own Pages hostname, so the app reads /snapshot from its own origin
-# (connect-src 'self', no CORS). /snapshot/digest is the exporter's digest-only read-back. One pattern,
-# <hostname>/snapshot*, so a request with a query string still reaches the Worker (a pattern without
-# the * wouldn't match it). The Worker enforces the exact paths itself: anything but /snapshot,
-# /snapshot/digest and /snapshot/attach (POST only) is 404.
+# The routes sit on the app's own Pages hostname (given on the command line from SURFACE_HOSTNAME, so none is
+# written here), so the app reads its snapshot from its own origin (connect-src 'self', no CORS). Two
+# patterns (round 2 of pull request 106, item 5): <hostname>/latest*, the owner's place (GET reads, DELETE
+# resets), under the owner-only surface Access application; and <hostname>/snapshot*, the exporter's
+# (PUT, and the digest-only read-back /snapshot/digest), under the surface snapshot application, which
+# lets the exporter's service token in on every method there, so nothing of the owner's is served under
+# it. Each pattern ends in * so a request with a query string still reaches the Worker. The Worker
+# enforces the exact paths itself: anything but /latest, /snapshot, /snapshot/digest and /snapshot/attach
+# (POST only) is 404.
 
 # The store: one Durable Object (SQLite-backed, as the free plan needs), which compares and writes
 # atomically. CI (check-wrangler.ts) fails if the binding or its migration is missing, or if a KV
@@ -36,14 +40,14 @@ STORE_NAME = "latest"
 # SNAPSHOT_PUBLIC_KEYS is not set here: it comes only from surface/public-keys.txt, the one key list the
 # app's build reads too (surface/check-keys.ts fails CI if this file sets it).
 
-# The Worker's settings, uploaded by the deploy job with each version (never written here):
-#   OWNER_EMAIL           the one identity allowed to read (SURFACE_OWNER_EMAIL)
+# The Worker's settings, set only by the surface-secrets workflow (never written here):
+#   OWNER_EMAIL           the one identity allowed to read /latest (SURFACE_OWNER_EMAIL)
 #   PUBLISHER_CLIENT_ID   the exporter's service token Client ID (SURFACE_PUBLISHER_CLIENT_ID)
 #   PUBLISHER_TOKEN       the value the exporter sends in X-Surface-Publisher (SURFACE_PUBLISHER_TOKEN)
 #   PUBLISHER_TOKEN_PREVIOUS  only during a rotation: the previous publisher value (SURFACE_PUBLISHER_TOKEN_PREVIOUS)
 #   EXPORTER_ROTATION     the exporter's rotation record, "idle" or a time (SURFACE_EXPORTER_ROTATION)
 #   ACCESS_TEAM_DOMAIN    https://<team>.cloudflareaccess.com (SURFACE_ACCESS_TEAM_DOMAIN)
-#   ACCESS_AUD            the surface snapshot Access application's audience tag (SURFACE_ACCESS_AUD)
+#   ACCESS_AUD            the surface and surface snapshot Access applications' audience tags (SURFACE_ACCESS_AUD)
 #   APP_ORIGIN            https://<hostname> (from SURFACE_HOSTNAME)
 #   SNAPSHOT_PUBLIC_KEYS  surface/public-keys.txt's list (surface/check-keys.ts --line --require-active)
 # ATTACH_AUD is not set: the attach's consume side answers 404 (no attach application).

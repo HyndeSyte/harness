@@ -1,11 +1,15 @@
 // The surface's Worker, everything but its entry (src/index.ts, which workerd loads and which may
-// export only the handler and the Durable Object class). PUT /snapshot stores a signed snapshot, GET /snapshot returns the latest,
-// GET /snapshot/digest returns only the latest's digest, revision and key id, and DELETE /snapshot (the
-// owner only, tenth round) empties the store.
-// It sits on the app's own Pages hostname as a route, behind Cloudflare Access (surface/README.md,
-// Deploy), and checks Access's own assertion itself: GET only for the owner's identity, PUT only
-// for the exporter's service token carrying the publisher header, and a valid signature, and the
-// digest for either. It holds
+// export only the handler and the Durable Object class). Two places (round 2 of pull request 106, item 5):
+// - the exporter's, /snapshot and below: PUT /snapshot stores a signed snapshot, and GET /snapshot/digest
+//   returns only the latest's digest, revision and key id, for the exporter's read-back. Nothing of the
+//   owner's is served here: the surface snapshot Access application covers every method on /snapshot and
+//   below and lets the exporter's service token in, so no owner read may sit under it;
+// - the owner's, /latest (OWNER_PATH), under the surface application (the owner only): GET returns the
+//   latest, DELETE (tenth round) empties the store.
+// It sits on the app's own Pages hostname as two routes, behind Cloudflare Access (surface/README.md,
+// Deploy), and checks Access's own assertion itself: /latest only for the owner's identity, /snapshot
+// only for the exporter's service token carrying the publisher header (a wrong one is the Worker's own
+// 401), and a valid signature. It holds
 // no GitHub token and no record access, and has no way into the home network: it only checks a
 // signature and keeps one JSON document in a Durable Object, which compares and writes atomically.
 
@@ -283,6 +287,7 @@ export const UNKNOWN_KID_TTL_MS = 60_000;
 const UNKNOWN_KIDS_MAX = 256;
 const SKEW_S = 60;
 export const PUBLISHER_HEADER = "x-surface-publisher";
+export const PUBLISHER_REFUSED = "the publisher header is missing or wrong";
 export const SIGNATURE_REFUSED =
   "signature does not verify under an active key (or an unknown version, app, purpose or key id, or a field outside the signed ones)";
 
@@ -493,7 +498,9 @@ async function put(request: Request, env: Env, deps: Deps): Promise<Response> {
   const client = publisherClient(who);
   if (client === null || !sameSecret(client, env.PUBLISHER_CLIENT_ID.trim()))
     return json(403, { error: "only the exporter's service token may upload" });
-  if (!routeAllows("PUT /snapshot", request, who, env, deps.now())) return json(403, { error: "the publisher header is missing or wrong" });
+  // The exporter's own token with a wrong publisher value: the Worker's own 401 (the smoke test's positive
+  // check of the exporter's path sends exactly this, round 2 of pull request 106, item 4).
+  if (!routeAllows("PUT /snapshot", request, who, env, deps.now())) return json(401, { error: PUBLISHER_REFUSED });
 
   const length = Number(request.headers.get("content-length") || "0");
   if (length > MAX_BYTES) return json(413, { error: "too large" });
@@ -544,11 +551,12 @@ async function put(request: Request, env: Env, deps: Deps): Promise<Response> {
 // The identity rules (round 2 of the surface deploy, fix 7; review round 1 of pull request 101, item 2),
 // every one from the verified assertion (accessClaims: the team's signature, aud equal to this
 // application's, iss, exp), never from a request header such as Cf-Access-Authenticated-User-Email:
-// - a data route takes only the owner: the assertion's email equals the owner's address, and an
-//   assertion with no email (a service token's, whatever its common_name) is refused;
-// - except the exporter's publish route, PUT /snapshot, which takes only the exporter's service token by
-//   its common_name (no email), with the publisher header; its read-back, GET /snapshot/digest, takes
-//   the owner or the exporter the same way;
+// - the owner's routes, GET and DELETE /latest, take only the owner: the assertion's email equals the
+//   owner's address, and an assertion with no email (a service token's, whatever its common_name) is
+//   refused;
+// - the exporter's routes, PUT /snapshot and its read-back GET /snapshot/digest, take only the exporter's
+//   service token by its common_name (no email), with the publisher header; never the owner (round 2 of
+//   pull request 106, item 5: nothing of the owner's sits under /snapshot);
 // - the reset also needs the exact Origin and its own header, and no Access-Control-Allow-* header is
 //   ever sent (OPTIONS answers 405), so no other site's page can make or read one.
 // The attach's consume side (/snapshot/attach) holds no records and has its own rule
@@ -570,17 +578,16 @@ const isPublisher = (request: Request, who: Identity, env: Env, nowMs: number) =
 };
 
 // Who each data route takes, in one table.
-export type DataRoute = "GET /snapshot" | "DELETE /snapshot" | "PUT /snapshot" | "GET /snapshot/digest";
+export type DataRoute = "GET /latest" | "DELETE /latest" | "PUT /snapshot" | "GET /snapshot/digest";
 export function routeAllows(route: DataRoute, request: Request, who: Identity, env: Env, nowMs: number): boolean {
-  if (route === "PUT /snapshot") return isPublisher(request, who, env, nowMs);
-  if (route === "GET /snapshot/digest") return isOwner(who, env) || isPublisher(request, who, env, nowMs);
+  if (route === "PUT /snapshot" || route === "GET /snapshot/digest") return isPublisher(request, who, env, nowMs);
   return isOwner(who, env);
 }
 
 async function get(request: Request, env: Env, deps: Deps): Promise<Response> {
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
-  if (!routeAllows("GET /snapshot", request, who, env, deps.now())) return json(403, { error: "not the owner" });
+  if (!routeAllows("GET /latest", request, who, env, deps.now())) return json(403, { error: "not the owner" });
   const current = await readStored(env);
   if (!current) return json(404, { error: "no snapshot yet" });
   return json(200, current.snapshot);
@@ -591,11 +598,15 @@ async function get(request: Request, env: Env, deps: Deps): Promise<Response> {
 export const DIGEST_FIELDS = ["digest", "seq", "commit", "key_id"] as const;
 
 // GET /snapshot/digest: the stored snapshot's SHA-256 (its identity), its revision's seq and commit
-// (null without one) and its key id. For the exporter (the PUT's two checks) and the owner.
+// (null without one) and its key id. For the exporter only (the PUT's two checks).
 async function getDigest(request: Request, env: Env, deps: Deps): Promise<Response> {
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
-  if (!routeAllows("GET /snapshot/digest", request, who, env, deps.now())) return json(403, { error: "not the owner or the exporter" });
+  if (!routeAllows("GET /snapshot/digest", request, who, env, deps.now())) {
+    const client = publisherClient(who);
+    if (client !== null && sameSecret(client, env.PUBLISHER_CLIENT_ID.trim())) return json(401, { error: PUBLISHER_REFUSED });
+    return json(403, { error: "not the exporter" });
+  }
   const current = await readStored(env);
   if (!current) return json(404, { error: "no snapshot yet" });
   return json(200, {
@@ -607,17 +618,22 @@ async function getDigest(request: Request, env: Env, deps: Deps): Promise<Respon
 }
 
 export const DIGEST_PATH = "/snapshot/digest";
-// The owner's reset: DELETE /snapshot with this header naming the held snapshot's identity, and an
+// The exporter's publish route.
+export const SNAPSHOT_PATH = "/snapshot";
+// The owner's place: GET reads the latest, DELETE resets. Never under /snapshot (round 2 of pull request
+// 106, item 5): the surface snapshot Access application covers /snapshot and everything below it.
+export const OWNER_PATH = "/latest";
+// The owner's reset: DELETE /latest with this header naming the held snapshot's identity, and an
 // Origin header that is exactly the app's own origin, APP_ORIGIN (a write route: a custom header plus an exact
 // Origin check, beside Access; surface/README.md, Piece two's writes).
 export const RESET_HEADER = "x-surface-reset";
 
-// DELETE /snapshot: the owner only (Access's assertion naming the owner's email; the exporter's
+// DELETE /latest: the owner only (Access's assertion naming the owner's email; the exporter's
 // credentials are refused), the custom header naming the identity to clear, and an exact Origin.
 async function reset(request: Request, env: Env, deps: Deps): Promise<Response> {
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
-  if (!routeAllows("DELETE /snapshot", request, who, env, deps.now())) return json(403, { error: "not the owner" });
+  if (!routeAllows("DELETE /latest", request, who, env, deps.now())) return json(403, { error: "not the owner" });
   const appOrigin = (env.APP_ORIGIN ?? "").trim();
   if (!/^https:\/\/[a-z0-9.-]+$/.test(appOrigin)) return json(503, { error: "the Worker's APP_ORIGIN is not set, so the reset is off" });
   if (request.headers.get("origin") !== appOrigin) return json(403, { error: "the Origin header is missing or not this host" });
@@ -840,14 +856,17 @@ function innerWorker(deps: Deps) {
   return {
     async fetch(request: Request, env: Env): Promise<Response> {
       const url = new URL(request.url);
-      // Exactly /snapshot, /snapshot/digest and the attach's consume side /snapshot/attach (fix 8;
-      // review round 2 of pull request 97, item 3): every other path, an encoded one, one with a suffix
-      // or a trailing slash included, is this Worker's own 404, with nothing fetched from the origin (the
-      // Worker never forwards a request).
+      // Exactly the owner's /latest, the exporter's /snapshot and /snapshot/digest, and the attach's
+      // consume side /snapshot/attach (fix 8; review round 2 of pull request 97, item 3; round 2 of pull
+      // request 106, item 5): every other path, an encoded one, one with a suffix or a trailing slash
+      // included, is this Worker's own 404, with nothing fetched from the origin (the Worker never
+      // forwards a request). /snapshot takes PUT only: the owner's read is on /latest.
       const digest = url.pathname === DIGEST_PATH;
       const attach = url.pathname === ATTACH_PATH;
-      if (url.pathname !== "/snapshot" && !digest && !attach) return json(404, { error: "not found" });
-      const methods = digest ? ["GET"] : attach ? ["POST"] : ["GET", "PUT", "DELETE"];
+      const snapshot = url.pathname === SNAPSHOT_PATH;
+      const owner = url.pathname === OWNER_PATH;
+      if (!snapshot && !owner && !digest && !attach) return json(404, { error: "not found" });
+      const methods = digest ? ["GET"] : attach ? ["POST"] : snapshot ? ["PUT"] : ["GET", "DELETE"];
       if (!methods.includes(request.method))
         return new Response(null, { status: 405, headers: { allow: methods.join(", ") } });
       // The attach comes before the settings check: on a first attach the publisher secrets are still
@@ -866,8 +885,8 @@ function innerWorker(deps: Deps) {
       if (unhealthy) return json(503, { error: unhealthy });
       try {
         if (digest) return await getDigest(request, env, deps);
-        if (request.method === "DELETE") return await reset(request, env, deps);
-        return request.method === "PUT" ? await put(request, env, deps) : await get(request, env, deps);
+        if (snapshot) return await put(request, env, deps);
+        return request.method === "DELETE" ? await reset(request, env, deps) : await get(request, env, deps);
       } catch (e) {
         if (e instanceof Unavailable) return json(503, { error: e.message });
         return json(503, { error: "unavailable" });

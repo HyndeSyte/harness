@@ -121,24 +121,23 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The deploy (surface/README.md, Deploy; round 1 of pull request 106): only on a push to main, after
-  # every check above passed on that commit, in the GitHub environment surface-production (limited to
-  # main), which holds the two scoped Cloudflare tokens and the Worker's settings. Cloudflare's own tool,
-  # wrangler, does every upload and deploy (the official action, pinned, for the two uploads; the same
-  # pinned wrangler from surface/worker/workerd's lockfile for the reads, the version deploy and the
-  # rollback, driven by surface/release.ts). The order:
+  # The deploy (surface/README.md, Deploy; round 2 of pull request 106): only on a push to main, after every
+  # check above passed on that commit, in the GitHub environment surface-production (limited to main).
+  # main is locked so only the owner's Ship tap lands a change in it: a push to main is already his
+  # approval, and no reviewer rule is added. Cloudflare's own tool, wrangler (pinned in
+  # surface/worker/workerd's lockfile), does every deploy, ordered and read back by surface/release.ts:
   #   gate: SURFACE_DEPLOY exactly "true", and the environment read back with its branch rule;
-  #   record: the live Worker version and the live Pages deployment, before anything changes;
-  #   upload: one Worker version with the code and every secret (not deployed); its secret names compared
-  #     with the expected list and any extra deleted (a new version, still not deployed);
-  #   go live: that version deployed once, then the app's checked build to Pages production;
-  #   smoke test; on any failure after the record, both rolled back to the recorded ids.
-  # A step that fails before go-live changes nothing live.
+  #   record: the live Worker version (and its secret names) and the live Pages deployment, before
+  #     anything changes;
+  #   the Worker's code only: wrangler deploy with the two routes and no secrets file, so every secret stays
+  #     as it is (secrets are set only by surface-secrets.yml) and a hand rollback stays allowed;
+  #   the app's checked build to Pages production; the smoke test.
+  # No recovery machinery: on any failure the job stops and prints one line with why, both recorded ids
+  # and the dashboard steps to roll back by hand.
   surface-deploy:
     needs: [surface-bun, surface-workerd, surface-app]
     # Off until the one-time setup is done: its last step sets the repository variable SURFACE_DEPLOY to
-    # "true" (so no run creates the environment before it is limited to main). The gate step checks the
-    # exact text again: this comparison ignores case.
+    # "true". The gate step checks the exact text again: this comparison ignores case.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.SURFACE_DEPLOY == 'true'
     runs-on: ubuntu-latest
     environment: surface-production
@@ -146,6 +145,7 @@ jobs:
       contents: read
       # The gate's read of the environment and its branch rule.
       actions: read
+    # One run at a time with the secrets workflow too.
     concurrency:
       group: surface-deploy
       cancel-in-progress: false
@@ -153,7 +153,8 @@ jobs:
       WRANGLER_SEND_METRICS: "false"
       SURFACE_BUILD_ID: ${{ needs.surface-app.outputs.build_id }}
       SURFACE_HOSTNAME: ${{ vars.SURFACE_HOSTNAME }}
-      SURFACE_PAGES_PROJECT: surface
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -162,13 +163,12 @@ jobs:
         with:
           bun-version: "1.4.4"
       # The job's working files, in the runner's temporary folder (the runner context isn't available in
-      # the job's env).
+      # the job's env): what was live, and the reason for the failure line.
       - name: Working files
         run: |
           {
             echo "SURFACE_STATE=$RUNNER_TEMP/surface-live.json"
-            echo "SURFACE_SECRETS_FILE=$RUNNER_TEMP/surface-secrets.json"
-            echo "SURFACE_SMOKE_RESULT=$RUNNER_TEMP/surface-smoke.txt"
+            echo "SURFACE_RESULT=$RUNNER_TEMP/surface-result.txt"
           } >> "$GITHUB_ENV"
       - name: The gate
         env:
@@ -179,20 +179,18 @@ jobs:
         with:
           name: surface-web-dist
           path: surface/app/dist
-      # The pinned wrangler (the version the checks bundled with), from its lockfile.
+      # The pinned wrangler (the version the checks bundled with), from its lockfile: every deploy below.
       - name: Wrangler, from the lockfile
         working-directory: surface/worker/workerd
         run: bun install --frozen-lockfile --ignore-scripts
-      # The downloaded bytes are this run's checked build, and every setting is there (none printed).
+      # The downloaded bytes are this run's checked build, and every setting the job uses is there (none
+      # printed). The Worker's own secrets are not here: only surface-secrets.yml sets them.
       - name: The build and the settings
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCESS_READ_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_READ_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           SURFACE_OWNER_EMAIL: ${{ secrets.SURFACE_OWNER_EMAIL }}
           SURFACE_PUBLISHER_CLIENT_ID: ${{ secrets.SURFACE_PUBLISHER_CLIENT_ID }}
-          SURFACE_PUBLISHER_TOKEN: ${{ secrets.SURFACE_PUBLISHER_TOKEN }}
-          SURFACE_EXPORTER_ROTATION: ${{ secrets.SURFACE_EXPORTER_ROTATION }}
+          SURFACE_PUBLISHER_CLIENT_SECRET: ${{ secrets.SURFACE_PUBLISHER_CLIENT_SECRET }}
           SURFACE_CHECK_CLIENT_ID: ${{ secrets.SURFACE_CHECK_CLIENT_ID }}
           SURFACE_CHECK_CLIENT_SECRET: ${{ secrets.SURFACE_CHECK_CLIENT_SECRET }}
           SURFACE_ACCESS_TEAM_DOMAIN: ${{ vars.SURFACE_ACCESS_TEAM_DOMAIN }}
@@ -201,90 +199,31 @@ jobs:
           SURFACE_CHECK_TOKEN_ID: ${{ vars.SURFACE_CHECK_TOKEN_ID }}
           SURFACE_WORKERS_SUBDOMAIN: ${{ vars.SURFACE_WORKERS_SUBDOMAIN }}
         run: |
-          test "$(cat surface/app/dist/build-id.txt)" = "$SURFACE_BUILD_ID" || { echo "::error::the downloaded app build is not this run's"; exit 1; }
-          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCESS_READ_TOKEN CLOUDFLARE_ACCOUNT_ID SURFACE_OWNER_EMAIL SURFACE_PUBLISHER_CLIENT_ID SURFACE_PUBLISHER_TOKEN SURFACE_EXPORTER_ROTATION SURFACE_CHECK_CLIENT_ID SURFACE_CHECK_CLIENT_SECRET SURFACE_HOSTNAME SURFACE_ACCESS_TEAM_DOMAIN SURFACE_ACCESS_AUD SURFACE_EXPORTER_TOKEN_ID SURFACE_CHECK_TOKEN_ID SURFACE_WORKERS_SUBDOMAIN; do
-            test -n "${!name// /}" || { echo "::error::$name is not set in the surface-production environment (surface/README.md, One-time setup)"; exit 1; }
+          stop() { echo "$1" > "$SURFACE_RESULT"; echo "::error::$1"; exit 1; }
+          test "$(cat surface/app/dist/build-id.txt)" = "$SURFACE_BUILD_ID" || stop "the downloaded app build is not this run's"
+          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCESS_READ_TOKEN CLOUDFLARE_ACCOUNT_ID SURFACE_OWNER_EMAIL SURFACE_PUBLISHER_CLIENT_ID SURFACE_PUBLISHER_CLIENT_SECRET SURFACE_CHECK_CLIENT_ID SURFACE_CHECK_CLIENT_SECRET SURFACE_HOSTNAME SURFACE_ACCESS_TEAM_DOMAIN SURFACE_ACCESS_AUD SURFACE_EXPORTER_TOKEN_ID SURFACE_CHECK_TOKEN_ID SURFACE_WORKERS_SUBDOMAIN; do
+            test -n "${!name// /}" || stop "$name is not set in the surface-production environment (surface/README.md, One-time setup)"
           done
-          echo "$SURFACE_HOSTNAME" | grep -Eqx '([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}' || { echo "::error::SURFACE_HOSTNAME is not a plain lower-case hostname"; exit 1; }
-          bun surface/check-keys.ts --line --require-active > /dev/null
-      # Before anything changes: what is live now, kept for the rollback.
+          echo "$SURFACE_HOSTNAME" | grep -Eqx '([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}' || stop "SURFACE_HOSTNAME is not a plain lower-case hostname"
+          bun surface/check-keys.ts --line --require-active > /dev/null || stop "surface/public-keys.txt holds no active key"
+      # Before anything changes: what is live now, for the failure line. Stops if no Worker exists yet (the
+      # secrets workflow creates it, with its secrets).
       - name: Record what is live
-        id: record
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: bun surface/release.ts record
-      # The Worker's settings, in one file for the upload (mode 600, removed at the end; never printed).
-      - name: The Worker's settings
-        id: secrets
-        env:
-          OWNER_EMAIL: ${{ secrets.SURFACE_OWNER_EMAIL }}
-          PUBLISHER_CLIENT_ID: ${{ secrets.SURFACE_PUBLISHER_CLIENT_ID }}
-          PUBLISHER_TOKEN: ${{ secrets.SURFACE_PUBLISHER_TOKEN }}
-          PUBLISHER_TOKEN_PREVIOUS: ${{ secrets.SURFACE_PUBLISHER_TOKEN_PREVIOUS }}
-          EXPORTER_ROTATION: ${{ secrets.SURFACE_EXPORTER_ROTATION }}
-          ACCESS_TEAM_DOMAIN: ${{ vars.SURFACE_ACCESS_TEAM_DOMAIN }}
-          ACCESS_AUD: ${{ vars.SURFACE_ACCESS_AUD }}
-        run: |
-          export APP_ORIGIN="https://$SURFACE_HOSTNAME"
-          SNAPSHOT_PUBLIC_KEYS="$(bun surface/check-keys.ts --line --require-active)"
-          export SNAPSHOT_PUBLIC_KEYS
-          bun surface/release.ts secrets
-      # A Worker that exists: one new version with the code and every secret, not deployed.
-      - name: Upload the Worker version
-        if: steps.record.outputs.first_deploy == 'false'
-        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          wranglerVersion: "4.156.2"
-          workingDirectory: surface/worker
-          command: versions upload --secrets-file ${{ runner.temp }}/surface-secrets.json --tag ${{ needs.surface-app.outputs.build_id }} --message surface
-      # The first deploy only (no Worker yet, nothing live to protect or roll back to): wrangler deploy
-      # applies the Durable Object migration, which a version upload can't, with the code, every secret
-      # and the route in one version.
-      - name: First deploy of the Worker
-        if: steps.record.outputs.first_deploy == 'true'
-        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          wranglerVersion: "4.156.2"
-          workingDirectory: surface/worker
-          command: deploy --route ${{ vars.SURFACE_HOSTNAME }}/snapshot* --secrets-file ${{ runner.temp }}/surface-secrets.json --tag ${{ needs.surface-app.outputs.build_id }} --message surface
-      # The version's secret names against the expected list; extras deleted explicitly (a new version,
-      # still not deployed), then compared again.
-      - name: Check the version's secrets
-        id: prepare
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          SURFACE_SECRET_NAMES: ${{ steps.secrets.outputs.names }}
-        run: bun surface/release.ts prepare
-      - name: Remove the settings file
-        if: always()
-        run: rm -f "$SURFACE_SECRETS_FILE" "$RUNNER_TEMP/surface-delete-secrets.json"
-      # Live from here: the one version, deployed once.
-      - name: Deploy the Worker version
-        if: steps.record.outputs.first_deploy == 'false'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          SURFACE_VERSION: ${{ steps.prepare.outputs.version }}
-        run: bun surface/release.ts go-live
+        run: bun surface/release.ts record --need-worker
+      # Live from here. The Worker's code only: no secrets file, so the live secrets carry over unchanged
+      # (read back: a new version, this build's tag, the same secret names).
+      - name: Deploy the Worker's code
+        run: bun surface/release.ts code
       - name: Deploy the app to Pages
-        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          wranglerVersion: "4.156.2"
-          command: pages deploy surface/app/dist --project-name=surface --branch=main --commit-hash=${{ github.sha }}
+        run: |
+          surface/worker/workerd/node_modules/.bin/wrangler pages deploy surface/app/dist --project-name=surface --branch=main --commit-hash="$GITHUB_SHA" \
+            || { echo "wrangler pages deploy failed" > "$SURFACE_RESULT"; exit 1; }
       - name: Smoke test
         env:
           CLOUDFLARE_ACCESS_READ_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_READ_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           SURFACE_OWNER_EMAIL: ${{ secrets.SURFACE_OWNER_EMAIL }}
           SURFACE_PUBLISHER_CLIENT_ID: ${{ secrets.SURFACE_PUBLISHER_CLIENT_ID }}
+          SURFACE_PUBLISHER_CLIENT_SECRET: ${{ secrets.SURFACE_PUBLISHER_CLIENT_SECRET }}
           SURFACE_CHECK_CLIENT_ID: ${{ secrets.SURFACE_CHECK_CLIENT_ID }}
           SURFACE_CHECK_CLIENT_SECRET: ${{ secrets.SURFACE_CHECK_CLIENT_SECRET }}
           SURFACE_ACCESS_TEAM_DOMAIN: ${{ vars.SURFACE_ACCESS_TEAM_DOMAIN }}
@@ -292,12 +231,10 @@ jobs:
           SURFACE_EXPORTER_TOKEN_ID: ${{ vars.SURFACE_EXPORTER_TOKEN_ID }}
           SURFACE_CHECK_TOKEN_ID: ${{ vars.SURFACE_CHECK_TOKEN_ID }}
           SURFACE_WORKERS_SUBDOMAIN: ${{ vars.SURFACE_WORKERS_SUBDOMAIN }}
+          SURFACE_PAGES_PROJECT: surface
         run: bun surface/smoke.ts
-      # Any failure after the record: the Worker and Pages back to the recorded ids (each only if it
-      # changed), and one line naming why and both ids.
-      - name: Roll back
-        if: failure() && steps.record.outcome == 'success'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: bun surface/release.ts rollback
+      # Any failure: stop, and one line with why, both recorded ids and how to roll back by hand. Nothing
+      # is rolled back automatically.
+      - name: If it failed
+        if: failure()
+        run: bun surface/release.ts failed

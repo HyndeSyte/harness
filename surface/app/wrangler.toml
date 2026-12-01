@@ -2,7 +2,8 @@
 # A Direct Upload project: Cloudflare never builds it. CI builds and checks dist once (the surface
 # workflow's surface-app job), keeps it as an artifact, and its surface-deploy job deploys exactly that
 # artifact with `wrangler pages deploy` (pinned) to the project's production branch, main.
-# The whole hostname sits behind Cloudflare Access; /snapshot on it is the Worker's route.
+# The whole hostname sits behind Cloudflare Access; /latest (the owner's) and /snapshot (the exporter's)
+# on it are the Worker's routes.
 name = "surface"
 pages_build_output_dir = "dist"
 compatibility_date = "2026-11-01"
