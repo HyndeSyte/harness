@@ -580,7 +580,7 @@ class FamilyCopy:
         def go():
             try:
                 box["res"] = engine.complete(system=SYSTEM, user=user, schema=SCHEMA)
-            except BaseException as e:     # noqa: BLE001 - reported, never raised in the worker
+            except Exception as e:     # noqa: BLE001 - reported, never raised in the worker
                 box["err"] = e
 
         t = threading.Thread(target=go, name="family_copy_call", daemon=True)
