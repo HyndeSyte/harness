@@ -121,3 +121,50 @@ describe("In motion", () => {
     expect(line).not.toMatch(/-\d/);
   });
 });
+
+describe("never stale without saying so (pull request 109's follow-up, item 2)", () => {
+  const at = (ms: number) => new Date(now.getTime() - ms).toISOString();
+  const M = 60_000;
+  const madeAgo = (ms: number): Loaded => ({ ok: true, snapshot: { made_at: at(ms), threads, hidden: 0 } });
+
+  test("the snapshot's age is always shown", () => {
+    render(<Surface loaded={madeAgo(5 * M)} now={now} talkUrl="x" />);
+    expect(screen.getByTestId("snapshot-age").textContent).toBe("Snapshot made 5 minutes ago");
+  });
+
+  test("no banner up to the threshold", () => {
+    for (const ms of [0, 5 * M, 29 * M, 30 * M]) {
+      const { unmount } = render(<Surface loaded={madeAgo(ms)} now={now} talkUrl="x" />);
+      expect([ms, screen.queryByTestId("stale-banner")]).toEqual([ms, null]);
+      unmount();
+    }
+  });
+
+  test("the banner once the newest snapshot is older than the threshold, above the list, with Check again", () => {
+    const refresh = jest.fn();
+    render(<Surface loaded={madeAgo(2 * 60 * M)} now={now} talkUrl="x" onRefresh={refresh} />);
+    const banner = screen.getByTestId("stale-banner");
+    expect(banner.textContent).toContain("Stale: the newest snapshot was made 2 hours ago. Updates may have stopped.");
+    expect(banner.getAttribute("role")).toBe("alert");
+    expect(screen.getByTestId("in-motion")).toBeTruthy();
+    fireEvent.click(screen.getByText("Check again"));
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  test("the banner appears as time passes on an open page, without a new fetch", () => {
+    const loaded = madeAgo(0);
+    const { rerender } = render(<Surface loaded={loaded} now={now} talkUrl="x" />);
+    expect(screen.queryByTestId("stale-banner")).toBeNull();
+    rerender(<Surface loaded={loaded} now={new Date(now.getTime() + 31 * M)} talkUrl="x" />);
+    expect(screen.getByTestId("stale-banner")).toBeTruthy();
+  });
+
+  test("a snapshot that can't be shown still says it is stale, from the Worker's own time", () => {
+    const { unmount } = render(<Surface loaded={{ ok: false, reason: "unverified", snapshotAt: at(3 * 60 * M) }} now={now} talkUrl="x" />);
+    expect(screen.getByTestId("stale-banner").textContent).toContain("made 3 hours ago");
+    expect(screen.getByTestId("notice").textContent).toBe("This snapshot could not be verified, so nothing is shown.");
+    unmount();
+    render(<Surface loaded={{ ok: false, reason: "unverified", snapshotAt: at(10 * M) }} now={now} talkUrl="x" />);
+    expect(screen.queryByTestId("stale-banner")).toBeNull();
+  });
+});

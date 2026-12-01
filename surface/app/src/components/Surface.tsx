@@ -1,7 +1,7 @@
 import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { Loaded, Thread } from "../snapshot";
 import { useTheme } from "../theme";
-import { stateLine } from "../time";
+import { isStale, snapshotAge, staleBanner, stateLine } from "../time";
 import { Row } from "./Row";
 
 // The skeleton every screen shares: the state line, Needs you, Next, the screen's own list,
@@ -20,6 +20,7 @@ export function Surface({
   next = [],
   onReload = reloadPage,
   onRetry,
+  onRefresh,
 }: {
   loaded: Loaded | null;
   now: Date;
@@ -29,6 +30,8 @@ export function Surface({
   onReload?: () => void;
   // Fetches the snapshot again, for the offline line's Retry.
   onRetry?: () => void;
+  // Fetches the snapshot again without clearing the screen, for the stale banner's Check again.
+  onRefresh?: () => void;
 }) {
   const theme = useTheme();
   if (!loaded) return <View style={[styles.fill, { backgroundColor: theme.bg }]} />;
@@ -58,6 +61,9 @@ export function Surface({
   if (!loaded.ok) {
     return (
       <View style={[styles.fill, styles.center, { backgroundColor: theme.bg }]}>
+        {loaded.snapshotAt && isStale(loaded.snapshotAt, now) ? (
+          <StaleBanner madeAt={loaded.snapshotAt} now={now} onRefresh={onRefresh} />
+        ) : null}
         <Text style={[styles.notice, { color: theme.muted }]} testID="notice">
           {loaded.reason === "unverified"
             ? "This snapshot could not be verified, so nothing is shown."
@@ -75,8 +81,12 @@ export function Surface({
     <View style={[styles.fill, { backgroundColor: theme.bg }]}>
       <ScrollView contentContainerStyle={styles.scroll}>
         <View style={styles.column}>
+          {isStale(snapshot.made_at, now) ? <StaleBanner madeAt={snapshot.made_at} now={now} onRefresh={onRefresh} /> : null}
           <Text style={[styles.stateLine, { color: theme.muted }]} testID="state-line">
             {stateLine(snapshot.made_at, now)}
+          </Text>
+          <Text style={[styles.age, { color: theme.muted }]} testID="snapshot-age">
+            {snapshotAge(snapshot.made_at, now)}
           </Text>
           {needsYou.length ? (
             <Section title="Needs you" color={theme.accent} testID="needs-you">
@@ -122,6 +132,22 @@ export function Surface({
   );
 }
 
+// Never stale without saying so (pull request 109's follow-up, item 2): one banner, above everything,
+// once the newest snapshot is older than STALE_BANNER_AFTER, with a way to fetch again.
+function StaleBanner({ madeAt, now, onRefresh }: { madeAt: string; now: Date; onRefresh?: () => void }) {
+  const theme = useTheme();
+  return (
+    <View accessibilityRole="alert" testID="stale-banner" style={[styles.banner, { borderColor: theme.warn }]}>
+      <Text style={[styles.bannerText, { color: theme.text }]}>{staleBanner(madeAt, now)}</Text>
+      {onRefresh ? (
+        <Pressable accessibilityRole="button" onPress={onRefresh} testID="check-again" style={[styles.retry, { borderColor: theme.rule }]}>
+          <Text style={[styles.notice, { color: theme.text }]}>Check again</Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
 function Section({ title, color, testID, children }: { title: string; color: string; testID: string; children: React.ReactNode }) {
   return (
     <View style={styles.section} testID={testID}>
@@ -143,7 +169,10 @@ const styles = StyleSheet.create({
   scroll: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 24 },
   // Phone first; on a wide screen the same list sits in a readable column.
   column: { width: "100%", maxWidth: 640, alignSelf: "center" },
-  stateLine: { fontSize: 13, marginBottom: 8 },
+  stateLine: { fontSize: 13 },
+  age: { fontSize: 13, marginBottom: 8 },
+  banner: { borderWidth: 1, borderRadius: 10, padding: 12, marginBottom: 12, gap: 8, alignSelf: "stretch", maxWidth: 640 },
+  bannerText: { fontSize: 15, fontWeight: "500" },
   section: { marginTop: 16 },
   heading: { fontSize: 13, fontWeight: "600", letterSpacing: 0.4, textTransform: "uppercase", marginBottom: 2 },
   quiet: { fontSize: 14, paddingVertical: 12 },
