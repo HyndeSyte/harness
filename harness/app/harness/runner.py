@@ -68,6 +68,10 @@ def _change_key(c: dict) -> tuple:
 
 log = logging.getLogger("harness.runner")
 
+
+class _CardTooLong(Exception):
+    """Round 3: a change card's final text is over Discord's limit (Runner._offer)."""
+
 # The lines about the rest of his message a card can carry (0.24.7: shown after its own warnings).
 _HEAD_KINDS = ("Already done: ", "In progress: ", "Still on its own card: ")
 
@@ -603,15 +607,39 @@ class Runner:
             # a list of dates) stays together on one card with one Approve; only different changes split.
             from .calendar_change import ask_groups
             groups = ask_groups(params["changes"], self.config.timezone)
+            if self._his_quote(job)[1]:
+                # Round 3: his words are too long to quote whole on a card, so nothing is grouped under them:
+                # each change on its own card, as before 0.24.7.
+                groups = [[i] for i in range(len(params["changes"]))]
             if len(groups) > 1:
                 self._split(job, d, params, receipt, head, replaced=replaced_keys, groups=groups)
                 return
         self._offer(job, d, params, receipt, warnings, lines, seen=seen, head=head,
-                    replaced=bool(replaced_keys) or None if change else None)
+                    replaced=bool(replaced_keys) or None if change else None,
+                    may_split=replaced_keys if change else None)
 
-    def _offer(self, job, d, params, receipt, warnings, lines, *, seen=None, head=(),
-               replaced: bool | None = None, keep_versions: bool = True, new_family: bool = False,
-               keys: list[str] | None = None) -> None:
+    def _offer(self, job, d, params, receipt, warnings, lines, *, may_split: set | None = None, **kw) -> None:
+        """_offer_card, and (round 3) when a change card's final text is over Discord's limit for a message:
+        nothing of it is kept or posted (no cut text above an Approve). A message's several changes come each
+        on its own card instead (`may_split`: the main path, with the keys of the cards it replaces); anything
+        else is refused with one plain line."""
+        try:
+            self._offer_card(job, d, params, receipt, warnings, lines, **kw)
+            return
+        except _CardTooLong:
+            pass
+        if may_split is not None and len(params["changes"]) > 1:
+            log.info("job %s: its card is over Discord's limit, so each change comes on its own card", job["id"])
+            self._split(job, d, params, receipt, kw.get("head", ()), replaced=may_split)
+            return
+        log.info("job %s: its card is over Discord's limit, so it's refused", job["id"])
+        self.calendar_change.refuse_in_words(
+            job, receipt, "the card for this is longer than Discord shows in one message, and I never post a cut "
+                          "card with an Approve. Fewer dates or changes in a message will do it")
+
+    def _offer_card(self, job, d, params, receipt, warnings, lines, *, seen=None, head=(),
+                    replaced: bool | None = None, keep_versions: bool = True, new_family: bool = False,
+                    keys: list[str] | None = None) -> None:
         """The proposal, and the card that tells him about it, or its run with no tap. Only his
         own newest message, under 2 minutes old, with nothing of Cain's and not split, runs with
         no tap: anything else carries a flag (_provenance) and comes on a card."""
@@ -711,8 +739,16 @@ class Runner:
                 # Round 1: a warning the set's lines already name by date isn't said again undated.
                 dated = set(seen.dated) if seen is not None else set()
                 notes = lead + ([note] if note else []) + [render.escape(w) for w in warnings if w not in dated] + rest
+                quote, too_long = self._his_quote(job)
+                # Round 3: words too long to quote whole never sit above sets: each change on a line of its own.
+                from .calendar_change import ask_groups
+                grouped = any(len(g) > 1 for g in ask_groups(params["changes"], self.config.timezone))
+                each = (lines or [render.change_line(c, self.config.timezone, self.ledger.now())
+                                  for c in params["changes"]]) if grouped else None
                 card = render.change_card(summary, notes, also=["replaces the earlier card"] if replaced else [],
-                                          quote=self._his_quote(job))
+                                          quote=quote, too_long=too_long, each=each)
+                if not render.fits_discord(card):
+                    raise _CardTooLong()             # rolls this back: _offer splits it or refuses it
             else:
                 card = render.proposal_card(d, params, tz=self.config.timezone,
                                             expires=datetime.fromisoformat(row["expires_at"]),
@@ -900,19 +936,18 @@ class Runner:
             cains = cains or theirs
         return out, cains
 
-    def _his_quote(self, job) -> str:
-        """The message of his a handed-over request acts on, as a card quotes it (0.24.7; round 1: its scope
-        clauses kept, filler dropped, render.scope_quote), or ""."""
+    def _his_quote(self, job) -> tuple[str, bool]:
+        """The message of his a handed-over request acts on, as a card quotes it (0.24.7), or "", and (round 3)
+        whether it's too long to quote whole (render.whole_quote): it's never shortened."""
         root = self.ledger.get_meta(f"job_parent:{job['id']}") or job["id"]
         raw = self.ledger.get_meta(f"job_origin:{job['id']}") or self.ledger.get_meta(f"job_origin:{root}")
         try:
             origin = json.loads(raw) if raw else {}
         except ValueError:
             origin = {}
-        # Round 1: his scope clauses (dates, ranges, "except the 14th") kept whole, filler dropped, never a fixed
-        # count of words.
-        quote = " ".join(str(origin.get("quote", "") if isinstance(origin, dict) else "").split())
-        return render.scope_quote(quote) if quote else ""
+        said = " ".join(str(origin.get("quote", "") if isinstance(origin, dict) else "").split())
+        quote = render.whole_quote(said)
+        return quote, bool(said) and not quote
 
     def _family_of(self, job) -> list[str]:
         root = self.ledger.get_meta(f"job_parent:{job['id']}") or job["id"]
@@ -1202,7 +1237,7 @@ class Runner:
         text = self.ledger.job_text(job["id"])
         seg = text.rsplit(NOTE_HEAD, 1)[1] if NOTE_HEAD in text else ""   # the newest note, as fenced
         note = (seg.split(": ", 1)[1] if ": " in seg else "").rstrip().removesuffix("]")
-        quote = render.escape(render.scope_quote(" ".join(note.split()))) if note.strip() else ""
+        quote = render.escape(render.whole_quote(note))          # round 3: whole, or not quoted at all
         with self.ledger.tx() as db:
             for pid in pids:
                 self.ledger.set_meta(f"calendar_change_note_check:{pid}", "pending", db)
@@ -1216,7 +1251,7 @@ class Runner:
                         db.execute("UPDATE outbox SET buttons_json=? WHERE state IN ('queued','held') AND binds_json LIKE ?",
                                    (json.dumps(buttons), f'%{a["nonce"]}%'))
         log.info("job %s: a note that speaks to none of its %d open card(s): each asks once more", job["id"], len(pids))
-        # 0.24.7: short, quoting the note's scope clauses (round 1); the earlier cards are on screen already.
+        # 0.24.7: short, quoting the note whole when it fits (round 3); the earlier cards are on screen already.
         return ("A newer note" + (f", \u201c{render.plain(quote)}\u201d," if quote else "") + " doesn't speak to "
                 + ("the earlier card" if len(pids) == 1 else "the earlier cards")
                 + ", so " + ("it stays" if len(pids) == 1 else "they stay") + " and Approve there asks once more.")

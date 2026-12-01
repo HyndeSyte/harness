@@ -11,7 +11,9 @@
 - **Every change is on the card:** the new time, the new dates when it moves to another day, the length when it changes, and an added event's title and place.
 - **A time the clocks skip or repeat is never guessed.** 2:30 AM the night the clocks go forward, or 1:30 AM the night they go back, is refused for that date, on a line naming it.
 - **At most 12 dates in one message.** Each date counts toward the limit, so 13 dates are refused with a note to send them in two messages.
-- **Short cards.** Each change card is the change in one line and at most one warning line, the most important; any other warnings are only counted. The card quotes the parts of your message that say which dates (ranges, "except the 14th"), leaving out filler, and a receipt is one line.
+- **Short cards.** Each change card is the change in one line and at most one warning line, the most important; any other warnings are only counted. A receipt is one line.
+- **The card quotes your whole message, never a shortened one,** so nothing you said, like "only the ones with Bob", can drop out above an Approve. A message too long to quote whole isn't quoted: the card says so, and its dates come each on their own card, not grouped.
+- **No card is ever cut by Discord.** Each card is measured before it goes out; one over Discord's 2000 characters comes as one card for each change instead, or, if even that is too long, is refused in one plain line.
 - Different changes in one message still come on their own cards, and which requests need a card is unchanged.
 
 ## 0.24.6

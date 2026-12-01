@@ -207,27 +207,23 @@ def test_every_card_is_one_line_and_at_most_one_warning_line_and_never_drops_a_d
     assert calendar_change.dates_list(days) in line and "…" in line and len(line) <= calendar_change.SET_LINE_MAX
 
 
-def test_a_card_quotes_his_scope_clauses_and_drops_filler(m):
+def test_a_card_quotes_his_words_whole(m):
+    # Round 3: never shortened, filler included, so no limit of his can drop out of the quote.
     _lab(m, FRIDAYS[:2])
     words = ("hey could you please move the computer lab elective to one fifteen on the next two fridays "
              "but not the 27th thanks so much")
     _handed_over_late(m, words, _moves(FRIDAYS[:2]))
     card = m.seen()[-1]
     quoted = card.split("You said: “", 1)[1].split("”", 1)[0]
-    assert "on the next two fridays" in quoted and "but not the 27th" in quoted
-    assert not any(w in quoted.lower().split() for w in ("hey", "please", "thanks"))
+    assert quoted == words
 
 
-def test_a_long_message_keeps_every_scope_clause_and_leaves_out_the_rest():
-    text = ("so basically what I was thinking is that the computer lab elective has been running long and "
-            "the kids keep missing the bus home, which has been a real problem for everyone involved this "
-            "term, and the teacher agreed it could start later, so move it to 1:15 every Friday from Dec 4 "
-            "through Jan 29, except the 14th, and keep the room the same as it is now if that works for them")
-    quote = render.scope_quote(text)
-    for clause in ("every Friday from Dec 4 through Jan 29", "except the 14th"):
-        assert clause in quote
-    assert "teacher agreed" not in quote and "…" in quote
-    assert render.scope_quote("please move PT to 11:30 today thanks") == "move PT to 11:30 today"
+def test_a_quote_is_whole_or_not_at_all():
+    text = "  please move PT\n to 11:30 today,  only the one with Bob  thanks "
+    assert render.whole_quote(text) == "please move PT to 11:30 today, only the one with Bob thanks"
+    assert render.whole_quote("x" * render.QUOTE_MAX) == "x" * render.QUOTE_MAX
+    assert render.whole_quote("x" * (render.QUOTE_MAX + 1)) == ""
+    assert not hasattr(render, "scope_quote")
 
 
 # -- round 1: exceptions, warnings by date, and the 12-date limit ---------------------------------------

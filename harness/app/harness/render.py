@@ -399,7 +399,7 @@ def proposal_card(effect: EffectDef, params: dict, *, tz: str, expires: datetime
 # dates is a line of its own, and his words are quoted on a line of their own.
 CARD_LINE_MAX = 360
 CARD_WARN_MAX = 200
-QUOTE_MAX = 240
+QUOTE_MAX = 600
 CARD_MAX = CARD_LINE_MAX + 1 + CARD_WARN_MAX
 
 
@@ -426,61 +426,55 @@ def clip(text: str, limit: int) -> str:
     return _close_tags("".join(out).rstrip(" ,;:") + "\u2026")
 
 
-# Round 1: what a quote of his drops, politeness and empty fillers only, never a word that could change which days
-# ("just", "maybe" and "actually" stay).
-_FILLER = re.compile(
-    r"\b(?:hey|hi|hello|please|pls|plz|kindly|thanks(?: so much| a lot)?|thank you(?: so much)?|thx|ty|cheers|"
-    r"um+|uh+|ok(?:ay)?|so|basically|lol|"
-    r"(?:can|could|would|will) you(?: please)?|i(?:'d| would) like (?:you )?to|i want (?:you )?to|i need (?:you )?to|"
-    r"if (?:possible|you can)|for me)\b[,!.]*", re.IGNORECASE)
-_MONTHS = "jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec"
-_SCOPE = re.compile(
-    r"\d|\b(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)(?:day)?s?\b|\b(?:" + _MONTHS + r")[a-z]*\b|"
-    r"\b(?:today|tonight|tomorrow|next|this|last|every|each|weekly|daily|weekdays?|weekends?|weeks?|months?|"
-    r"from|through|thru|until|till|between|starting|after|before|except|excluding|skip|skipping|not|but|only|"
-    r"first|second|third|fourth|fifth|rest)\b", re.IGNORECASE)
-_CLAUSE = re.compile(r"[,;.!?]+\s*|\s+(?=(?:and|but|except|excluding|not|apart from|other than|skip|skipping)\b)",
-                     re.IGNORECASE)
+# Round 3: his words are quoted whole or not at all, never shortened (a cut quote could leave out a limit such as
+# "only the ones with Bob"). Longer than this, they aren't quoted: the card says so and nothing is grouped.
+DISCORD_LIMIT = 2000       # a Discord message's content (cards go as content, never embeds: Cain's link cuts at 2000)
 
 
-def scope_quote(text: str, most: int = QUOTE_MAX) -> str:
-    """His words for a card (round 1, plain text in and out): filler dropped (please, could you, thanks...),
-    and every clause that says which days kept whole (dates, ranges, weekdays, "every", exclusions like
-    "except the 14th"). Only when that is still longer than `most` characters are the other clauses after the
-    first left out, marked with an ellipsis; a scope clause is never cut."""
-    cleaned = " ".join(_FILLER.sub(" ", text).split()).strip(" ,;")
-    if len(cleaned) <= most:
-        return cleaned
-    clauses = [c.strip() for c in _CLAUSE.split(cleaned) if c and c.strip()]
-    kept, gap = [], False
-    for index, clause in enumerate(clauses):
-        if index == 0 or _SCOPE.search(clause):
-            kept.append(("\u2026 " if gap else "") + clause)
-            gap = False
-        else:
-            gap = True
-    out = ", ".join(kept) + (" \u2026" if gap else "")
-    return out if len(out) <= most * 2 else out[:most * 2 - 1].rstrip() + "\u2026"
+def whole_quote(text: str, most: int = QUOTE_MAX) -> str:
+    """His words for a card, whole (round 3, plain text in and out): spaces run together, nothing dropped or
+    reworded. "" when they're longer than `most` characters: then they aren't quoted at all."""
+    words = " ".join(str(text or "").split())
+    return words if len(words) <= most else ""
 
 
-def change_card(lines: list[str], notes: list[str] = (), *, also: list[str] = (), quote: str = "") -> str:
+def fits_discord(card: str) -> bool:
+    """Round 3: whether a card's final text, as Discord gets it (discord_chat.to_markdown), is within Discord's
+    limit for a message, so the link never cuts text that sits above an Approve."""
+    from .discord_chat import to_markdown
+    return units(to_markdown(card)) <= DISCORD_LIMIT
+
+
+def change_card(lines: list[str], notes: list[str] = (), *, also: list[str] = (), quote: str = "",
+                too_long: bool = False, each: list[str] | None = None) -> str:
     """A calendar change card (0.24.7): what it does, one line for each set of changes (HTML-safe, a set's
     line and a line naming dates never cut), the most important of `notes` (HTML-safe) on one warning line
     with one short "also" phrase naming `also` (plain) and counting the other notes, and his words (`quote`,
-    plain, already shaped by scope_quote) on a line of their own."""
+    plain, whole: whole_quote) on a line of their own. Round 3: `too_long`, his words are too long to quote
+    whole: the card says so plainly in place of the quote, and when `each` (one line for each change, HTML-safe)
+    is given, those lines go on the card instead of the sets, so nothing is grouped under words it can't show.
+    A note that quotes words (a newer note's line) is never cut."""
+    notes = [x for x in notes if x]
+    quoted = bool(notes) and "\u201c" in notes[0]         # a newer note's line quotes the note already
+    unquoted = too_long and bool(notes) and not quoted
+    if unquoted and each:
+        lines = each
     lines = [x for x in lines if x] or ["a calendar change"]
     out = ["<b>Change your calendar?</b> " + lines[0]] + list(lines[1:])
-    notes = [x for x in notes if x]
     more = len(notes) - 1
     extra = list(also) + ([f"{more} other note{'s' if more != 1 else ''}"] if more > 0 else [])
-    quoted = bool(notes) and "\u201c" in notes[0]         # a newer note's line quotes the note already
     tail = f" (Also: {'; '.join(escape(x) for x in extra)}.)" if extra else ""
-    if notes:
+    if notes and quoted:
+        out.append("\u26a0 <b>Check:</b> " + notes[0] + tail)
+    elif notes:
         out.append(clip(clip("\u26a0 <b>Check:</b> " + notes[0], max(CARD_WARN_MAX - len(plain(tail)), 60)) + tail,
                         CARD_WARN_MAX))
     elif extra:
         out.append(clip(f"Also: {'; '.join(escape(x) for x in extra)}.", CARD_WARN_MAX))
-    if quote and notes and not quoted:
+    if unquoted:
+        out.append("Your message is too long to quote whole here, so it isn't quoted"
+                   + (", and each change is on a line of its own." if each else "."))
+    elif quote and notes and not quoted:
         out.append(f"You said: \u201c{escape(quote)}\u201d")
     return fit("\n".join(out))
 
