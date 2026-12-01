@@ -5,7 +5,7 @@
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, join, resolve as resolvePath } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath } from "node:path";
 import {
   APP_ID,
   cutCodePoints,
@@ -214,6 +214,10 @@ export const COMMON_WORDS_FILE: readonly string[] = parseWordList(readFileSync(j
 export const COMMON_WORDS: readonly string[] = COMMON_WORDS_FILE.filter(
   (w) => !NAME_WORDS.has(w.toLowerCase()) && !CALENDAR_WORDS.includes(w.toLowerCase()),
 );
+// The denylist (tenth round, follow-up 3): words that are names only ([names]), and the months and
+// weekdays. None is ever an allow word; the signer refuses a capitalised one but a month or weekday
+// beside a parsed date.
+export const DENIED_WORDS: ReadonlySet<string> = new Set([...[...NAME_WORDS].filter((w) => !NAME_WORDS_COMMON.has(w)), ...CALENDAR_WORDS]);
 // Abbreviations with full stops the gate reads as one word: times of day.
 const DOTTED_WORDS = ["a.m.", "p.m."];
 
@@ -341,7 +345,12 @@ export function makePolicy(termsText: string, config: ExporterConfig = {}, env: 
   );
   const names = [...list(config.names, "names"), ...envList(env.SURFACE_NAMES)];
   const areas = list(config.areas, "areas").map(fold);
-  const allow = [...COMMON_WORDS, ...DEFAULT_ALLOW_WORDS, ...DOTTED_WORDS, ...list(config.allow_words, "allow_words")].map(fold);
+  // Tenth round (follow-up 3): the denylist. A word that is only a name (name-words.txt's [names]) or a
+  // month or weekday is never on the allow list, whatever the config's allow_words says: a capitalised
+  // one is always gated (a month or weekday stays only beside a parsed date).
+  const allow = [...COMMON_WORDS, ...DEFAULT_ALLOW_WORDS, ...DOTTED_WORDS, ...list(config.allow_words, "allow_words")]
+    .map(fold)
+    .filter((w) => !DENIED_WORDS.has(w));
   const { terms } = parseTermList(termsText);
   return {
     terms,
@@ -563,12 +572,30 @@ export function properNounGate(text: string, allow: Set<string>): { text: string
   return { text: out + text.slice(last), words };
 }
 
-// A number or a date right before ("3 May", "the 3rd of May", "2026-11-20, Friday") or right after
-// ("May 5", "June 2026", "Friday, the 20th") a word at text[at, at + len).
+// A date right before ("3 May", "the 3rd of May", "2026-11-20, Friday") or right after ("May 5",
+// "June 2026", "Friday, the 20th", "Friday 2026-11-20") a word at text[at, at + len). Tenth round
+// (follow-up 3): only a parsed date counts: a day of the month, 1 to 31 (with its ordinal or not), a
+// year from 1900 to 2099, or a whole ISO date that is a real day; "May 45" or "May 5000" is no date.
+const DAY = String.raw`(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?`;
+const YEAR = String.raw`(?:19|20)\d\d`;
+const ISO_DAY = String.raw`(\d{4})-(\d{2})-(\d{2})`;
+const realIsoDay = (y: string, m: string, d: string) => {
+  const t = Date.parse(`${y}-${m}-${d}T00:00:00Z`);
+  return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === `${y}-${m}-${d}`;
+};
+const BEFORE_DAY = new RegExp(String.raw`(?<![\p{N}\p{L}.\/-])${DAY}(?:\s+of)?[\s,]*$`, "iu");
+const BEFORE_ISO = new RegExp(String.raw`(?<![\p{N}])${ISO_DAY}[\s,]*$`, "u");
+const AFTER_DAY = new RegExp(String.raw`^[\s,]*(?:the\s+)?${DAY}(?![\p{N}\p{L}]|[.:\/-]\p{N})`, "iu");
+const AFTER_YEAR = new RegExp(String.raw`^[\s,]*${YEAR}(?![\p{N}\p{L}]|[.:\/-]\p{N})`, "u");
+const AFTER_ISO = new RegExp(String.raw`^[\s,]*${ISO_DAY}(?![\p{N}])`, "u");
 export function nextToNumber(text: string, at: number, len: number): boolean {
   const before = text.slice(Math.max(0, at - 40), at);
   const after = text.slice(at + len, at + len + 40);
-  return /\p{Nd}(?:st|nd|rd|th)?(?:\s+of)?[\s,]*$/iu.test(before) || /^[\s,]*(?:the\s+)?\p{Nd}/iu.test(after);
+  if (BEFORE_DAY.test(before) || AFTER_DAY.test(after) || AFTER_YEAR.test(after)) return true;
+  const b = BEFORE_ISO.exec(before);
+  if (b && realIsoDay(b[1], b[2], b[3])) return true;
+  const a = AFTER_ISO.exec(after);
+  return !!a && realIsoDay(a[1], a[2], a[3]);
 }
 
 // The plain forms a lower-case word may be an inflection of, for the unknown-word check only (never
@@ -824,16 +851,20 @@ export function diskSource(record: string): RecordSource {
 // kept in memory: a later change to the checkout, its index or its branch changes nothing read.
 export function treeSource(record: string, commit: string): RecordSource {
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) throw new Error("treeSource: not a commit hash");
-  const opts = { stdio: ["pipe", "pipe", "ignore"] as ("pipe" | "ignore")[], timeout: 30_000, maxBuffer: 256 * 1024 * 1024 };
-  const listing = execFileSync("git", ["-C", record, "ls-tree", "-r", "-z", "--full-tree", commit, "--", "state"], { ...opts, encoding: "utf8" });
+  const opts = { stdio: ["pipe", "pipe", "ignore"] as ("pipe" | "ignore")[], timeout: 30_000, maxBuffer: 256 * 1024 * 1024, env: gitEnv() };
+  const listing = execFileSync("git", gitArgs(record, ["ls-tree", "-r", "-z", "--full-tree", commit, "--", "state"]), { ...opts, encoding: "utf8" });
   const blobs: { path: string; hash: string }[] = [];
   for (const entry of listing.split("\0")) {
-    const m = /^\d+ blob ([0-9a-f]+)\t(.+)$/s.exec(entry);
-    if (m) blobs.push({ hash: m[1], path: m[2] });
+    if (!entry) continue;
+    // Follow-up 2: only regular files (100644, 100755); a link (120000) or a submodule (160000) under
+    // state/ refuses the whole read.
+    const m = /^(100644|100755) blob ([0-9a-f]+)\t(.+)$/s.exec(entry);
+    if (!m) throw new Error("treeSource: state/ holds something other than regular files (a link or a submodule)");
+    blobs.push({ hash: m[2], path: m[3] });
   }
   const files = new Map<string, string>();
   if (blobs.length) {
-    const out = execFileSync("git", ["-C", record, "cat-file", "--batch"], { ...opts, input: blobs.map((b) => b.hash).join("\n") + "\n" });
+    const out = execFileSync("git", gitArgs(record, ["cat-file", "--batch"]), { ...opts, input: blobs.map((b) => b.hash).join("\n") + "\n" });
     let at = 0;
     for (const b of blobs) {
       const nl = out.indexOf(10, at);
@@ -945,11 +976,11 @@ export function gateArea(area: string, policy?: Pick<Policy, "areas">): GatedTex
   if (area !== "other" && !policy?.areas.includes(area)) throw new Error("gateArea: not on the areas list");
   return mark(area);
 }
-// The record's revision: a commit hash, checked against its shape.
-export function gateRevision(seq: number, commit: string): { seq: number; commit: GatedText } {
-  const r = { seq, commit };
+// The record's revision: a commit hash and the policy digest, checked against their shapes.
+export function gateRevision(seq: number, commit: string, policy: string): { seq: number; commit: GatedText; policy: GatedText } {
+  const r = { seq, commit, policy };
   if (!isRevision(r)) throw new Error("gateRevision: not a revision");
-  return { seq, commit: mark(commit) };
+  return { seq, commit: mark(commit), policy: mark(policy) };
 }
 
 export type TextField = "title" | "step" | "waits_for" | "outcome";
@@ -1005,6 +1036,8 @@ export function capitalProblem(text: string, policy: Pick<Policy, "allowWords">)
   const gatedWords = new Set(properNounGate(text, policy.allowWords).words);
   for (const t of gateTokens(text)) {
     if (!t.capital) continue;
+    const denied = t.forms.some((f) => DENIED_WORDS.has(f)) && !CALENDAR_WORDS.includes(t.forms[t.forms.length - 1]);
+    if (denied) return "a capitalised word on the denylist (a name only)";
     if (knownIn(t, policy.allowWords)) continue;
     if (t.forms.some((f) => REPLACEMENT_WORDS.has(f))) continue;
     const base = t.forms[t.forms.length - 1];
@@ -1110,9 +1143,10 @@ export function plainSignedCopy(s: unknown, keyIdHex: string): Signed {
     const r = closed(rawRevision, REVISION_FIELDS, "snapshot.revision");
     const seq = primitive(dataValue(r, "seq", "snapshot.revision.seq"), "snapshot.revision.seq");
     const commit = primitive(dataValue(r, "commit", "snapshot.revision.commit"), "snapshot.revision.commit");
-    const rev = { seq, commit };
+    const policy = primitive(dataValue(r, "policy", "snapshot.revision.policy"), "snapshot.revision.policy");
+    const rev = { seq, commit, policy };
     if (!isRevision(rev)) throw new Error("snapshot.revision: not a revision");
-    revision = Object.freeze({ seq: rev.seq, commit: rev.commit });
+    revision = Object.freeze({ seq: rev.seq, commit: rev.commit, policy: rev.policy });
   }
   Object.freeze(threads);
   return Object.freeze({
@@ -1130,6 +1164,17 @@ export function plainSignedCopy(s: unknown, keyIdHex: string): Signed {
 // The pipeline's fields: every signed field but the key id, which signing adds.
 const PIPELINE_FIELDS: readonly string[] = SIGNED_FIELDS.filter((k) => k !== "key_id");
 
+// Every string in a plain value (objects and arrays walked, own enumerable data fields only) is its own
+// normal form (normalise). Throws, naming the path only.
+function everyStringNormal(v: unknown, path: string): void {
+  if (typeof v === "string") {
+    if (normalise(v) !== v) throw new Error(`${path}: a string not in the normal form (NFKC, no invisible characters)`);
+    return;
+  }
+  if (Array.isArray(v)) return v.forEach((x, i) => everyStringNormal(x, `${path}[${i}]`));
+  if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) everyStringNormal(x, `${path}.${k}`);
+}
+
 // The run-time gate, on every signing: the whole signed object against the closed schema (exactly
 // the signed fields, exactly the thread fields, exactly {seq, commit}), every string checked by its
 // kind: each free text by sanitise run again with its own field's cap, which must return it unchanged,
@@ -1138,6 +1183,10 @@ const PIPELINE_FIELDS: readonly string[] = SIGNED_FIELDS.filter((k) => k !== "ke
 // Throws, naming the path only, never the value.
 export function checkSigned(value: unknown, policy: Policy): void {
   const s = closed(value, SIGNED_FIELDS, "snapshot");
+  // Tenth round (follow-up 3): every string anywhere in the signed object, whatever its field, is in the
+  // one normal form (NFKC, the cut's ellipsis aside, no invisible formatting character), before any
+  // field's own check.
+  everyStringNormal(s, "snapshot");
   if (s.version !== SNAPSHOT_VERSION) throw new Error("snapshot.version: not the version this exporter signs");
   if (s.app !== APP_ID) throw new Error("snapshot.app: not the app");
   if (s.purpose !== PURPOSE_SNAPSHOT) throw new Error("snapshot.purpose: not the purpose");
@@ -1186,7 +1235,7 @@ export interface ExportSigned extends Omit<Signed, "key_id"> {
   app: typeof APP_ID & GatedText;
   purpose: typeof PURPOSE_SNAPSHOT & GatedText;
   made_at: GatedText;
-  revision: { seq: number; commit: GatedText } | null;
+  revision: { seq: number; commit: GatedText; policy: GatedText } | null;
   threads: ExportThread[];
 }
 
@@ -1286,7 +1335,7 @@ export function buildSnapshot(
   record: string,
   policy: Policy,
   now = new Date(),
-  revision: { seq: number; commit: string } | null = null,
+  revision: Revision | null = null,
   // Ninth round: a signed revision's files come from that commit's tree (main passes treeSource).
   source: RecordSource = diskSource(record),
 ): Built {
@@ -1327,7 +1376,7 @@ export function buildSnapshot(
       app: gateFixed(APP_ID),
       purpose: gateFixed(PURPOSE_SNAPSHOT),
       made_at: gateTime(now.getTime()),
-      revision: revision ? gateRevision(revision.seq, revision.commit) : null,
+      revision: revision ? gateRevision(revision.seq, revision.commit, revision.policy) : null,
       threads,
       excluded_rows: excluded,
       skipped_rows: skipped,
@@ -1449,18 +1498,28 @@ export const READ_PATHS: readonly (readonly [string, string])[] = [
 // of the branch's configured upstream (no upstream: no revision; a local commit or a checkout behind
 // the upstream could be rewritten or counted again), and no path the exporter reads differs from that
 // commit (READ_PATHS). Then {seq: the commit's count of ancestors, itself included, which only grows
-// along a branch; commit: its hash}. Else null, with the reason (--put then refuses).
+// along a branch; commit: its hash; policy: the policy digest}. Else null, with the reason (--put then
+// refuses).
 // Ninth round: the commit is resolved once (rev-parse HEAD), and everything else is derived from that
 // hash: its sequence (rev-list --count <commit>) and, in main, the files read (treeSource). Every input
 // that shapes the signed output must be committed too, not state/ alone: the exporter's own code and
 // word lists (surface/export and surface/shared, in the exporter's git work tree), and the config and
 // private terms files given (each in a git work tree, with no change there not committed); a policy
 // given in the environment (SURFACE_OWNER_NAMES, SURFACE_NAMES, SURFACE_EXCLUDE_STEMS) is committed
-// nowhere, so it means no revision. Then the same revision always comes with the same policy, and an
-// upload at a revision the store holds with other bytes is a change of policy (the store refuses it).
+// nowhere, so it means no revision.
+// Tenth round (follow-up 6): the revision carries the policy digest, the SHA-256 of the exporter's code
+// trees (each folder's tree id at its HEAD), the config file's bytes and the terms file's bytes, the
+// same bytes the policy was made from (configText and termsText: the file on disk and its committed
+// blob must both equal them). Follow-up 2: every git call runs with replace objects off, fsmonitor and
+// the untracked cache off and no GIT_ variable from the caller; a graft file or a replace ref, a
+// skip-worktree or assume-unchanged flag, a filter or ident attribute, or a pathspec that matches
+// nothing refuses; every path is resolved with realpath first.
 export interface ExportInputs {
   config?: string;
   terms?: string;
+  // The exact text the policy was made from (main reads each file once and passes it here).
+  configText?: string;
+  termsText?: string;
   env?: Record<string, string | undefined>;
 }
 export const POLICY_ENV = ["SURFACE_OWNER_NAMES", "SURFACE_NAMES", "SURFACE_EXCLUDE_STEMS"] as const;
@@ -1470,31 +1529,149 @@ export const EXPORTER_DIRS: readonly string[] = [import.meta.dir, join(import.me
 // What in them never shapes the output: the tests and their fixtures.
 export const EXPORTER_SKIP: readonly string[] = ["**/*.test.ts", "fixtures/**"];
 
+// The caller's git variables that could point a check at another repository, index or history.
+export const GIT_REDIRECTS: readonly string[] = [
+  "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_REPLACE_REF_BASE", "GIT_GRAFT_FILE", "GIT_CEILING_DIRECTORIES",
+  "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_SHALLOW_FILE", "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS",
+  "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
+];
+// git's environment for every call here: those variables dropped, replace objects off, no prompt.
+export function gitEnv(): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !GIT_REDIRECTS.includes(k.toUpperCase())) env[k] = v;
+  env.GIT_NO_REPLACE_OBJECTS = "1";
+  env.GIT_TERMINAL_PROMPT = "0";
+  env.GIT_OPTIONAL_LOCKS = "0";
+  return env;
+}
+// Config pinned on every call: no fsmonitor hook (it could answer "nothing changed"), no untracked cache.
+export const GIT_PINNED: readonly string[] = ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"];
+export const gitArgs = (cwd: string, args: string[]) => [...GIT_PINNED, "-C", cwd, ...args];
+
 const gitOut = (cwd: string, args: string[], timeout = 10_000) =>
-  execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout }).trim();
+  execFileSync("git", gitArgs(cwd, args), { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout, env: gitEnv() }).trim();
+const gitRaw = (cwd: string, args: string[], timeout = 10_000) =>
+  execFileSync("git", gitArgs(cwd, args), { stdio: ["ignore", "pipe", "ignore"], timeout, env: gitEnv(), maxBuffer: 64 * 1024 * 1024 });
+// A path as a pathspec that git takes literally (no glob, no magic), relative to the work tree's top.
+const literal = (p: string) => `:(literal)${p}`;
+
+// Follow-up 2: what in a repository could make git's view of a path differ from its committed bytes:
+// a graft file or a replace ref (a different history), a skip-worktree or assume-unchanged flag on a
+// tracked path (status would skip it), or a filter or ident attribute (status compares filtered bytes).
+// `paths` are paths relative to `top`, the work tree's top. Returns the problem, or null.
+export function gitTrustProblem(top: string, paths: string[], name: string): string | null {
+  try {
+    const grafts = gitOut(top, ["rev-parse", "--git-path", "info/grafts"]);
+    if (existsSync(resolvePath(top, grafts))) return `${name}'s repository has a graft file, so its history can't be trusted`;
+    if (gitOut(top, ["replace", "-l"]) !== "") return `${name}'s repository has replace refs, so its history can't be trusted`;
+    const listed = gitOut(top, ["ls-files", "-v", "-z", "--", ...paths.map(literal)]);
+    for (const entry of listed.split("\0").filter(Boolean))
+      if (entry[0] !== "H")
+        return `${name} has a tracked file marked skip-worktree or assume-unchanged (or unmerged), so git's status can't be trusted`;
+    const files = gitOut(top, ["ls-files", "-z", "--", ...paths.map(literal)]).split("\0").filter(Boolean);
+    if (files.length) {
+      const attrs = execFileSync("git", gitArgs(top, ["check-attr", "-z", "--stdin", "filter", "ident"]), {
+        encoding: "utf8",
+        input: files.join("\0") + "\0",
+        stdio: ["pipe", "pipe", "ignore"],
+        timeout: 10_000,
+        env: gitEnv(),
+        maxBuffer: 64 * 1024 * 1024,
+      }).split("\0");
+      for (let i = 0; i + 2 < attrs.length; i += 3)
+        if (attrs[i + 2] !== "unspecified")
+          return `${name} has a file with a ${attrs[i + 1]} attribute, so its committed bytes and the bytes read may differ`;
+    }
+  } catch {
+    return `git could not read the state of ${name}`;
+  }
+  return null;
+}
+
+// The path as it really is (links resolved), or null when it can't be resolved.
+function real(path: string): string | null {
+  try {
+    return realpathSync(resolvePath(path));
+  } catch {
+    return null;
+  }
+}
+// `at` relative to `top`, with forward slashes ("." for the top itself), or null when it isn't inside.
+function relativeTo(top: string, at: string): string | null {
+  if (at === top) return ".";
+  const r = relative(top, at);
+  if (!r || r.startsWith("..") || isAbsolute(r)) return null;
+  return r.split("\\").join("/");
+}
 
 // Whether a file or folder has changes not committed in its git work tree (untracked and ignored files
 // included). A path in no work tree, or git failing, is a problem too: its state can't be tied to a commit.
+// Follow-up 2: the path is resolved with realpath, must be tracked (its pathspec matches), and passes
+// gitTrustProblem.
 export function uncommitted(path: string, name: string, exclude: readonly string[] = []): string | null {
+  const at = real(path);
+  if (!at) return `${name} can't be read`;
   let dir: string;
   try {
-    dir = statSync(path).isDirectory() ? path : dirname(path);
+    dir = statSync(at).isDirectory() ? at : dirname(at);
   } catch {
     return `${name} can't be read`;
   }
+  let top: string;
   try {
     if (gitOut(dir, ["rev-parse", "--is-inside-work-tree"]) !== "true") return `${name} is not in a git work tree, so its state can't be tied to a commit`;
+    top = realpathSync(gitOut(dir, ["rev-parse", "--show-toplevel"]));
   } catch {
     return `${name} is not in a git work tree, so its state can't be tied to a commit`;
   }
+  const rel = relativeTo(top, at);
+  if (rel === null) return `${name} is not inside its git work tree`;
   try {
-    const at = resolvePath(path);
-    const skip = exclude.map((g) => `:(exclude,glob)${at}/${g}`);
-    if (gitOut(dir, ["status", "--porcelain", "--untracked-files=all", "--ignored", "--", at, ...skip]) !== "")
+    gitOut(top, ["ls-files", "--error-unmatch", "--", literal(rel)]);
+  } catch {
+    return `${name} is not tracked by git, so its state can't be tied to a commit`;
+  }
+  const trust = gitTrustProblem(top, [rel], name);
+  if (trust) return trust;
+  try {
+    const skip = exclude.map((g) => `:(exclude,glob)${rel === "." ? "" : rel + "/"}${g}`);
+    if (gitOut(top, ["status", "--porcelain", "--untracked-files=all", "--ignored", "--", literal(rel), ...skip]) !== "")
       return `${name} has changes not committed`;
   } catch {
     return `git could not read the state of ${name}`;
   }
+  return null;
+}
+
+// A file's committed blob at its repository's HEAD, or null.
+function committedBytes(path: string): Buffer | null {
+  try {
+    const at = realpathSync(path);
+    const top = realpathSync(gitOut(dirname(at), ["rev-parse", "--show-toplevel"]));
+    const rel = relativeTo(top, at);
+    if (!rel || rel === ".") return null;
+    return gitRaw(top, ["cat-file", "blob", `HEAD:${rel}`]);
+  } catch {
+    return null;
+  }
+}
+
+// A file given as an input (the config, the terms): committed and clean (uncommitted), and its bytes on
+// disk, its committed blob and the text the policy was made from all the same. Returns the problem, or
+// null.
+function inputFileProblem(path: string, name: string, text: string | undefined): string | null {
+  const p = uncommitted(path, name);
+  if (p) return p;
+  let disk: Buffer;
+  try {
+    disk = readFileSync(realpathSync(path));
+  } catch {
+    return `${name} can't be read`;
+  }
+  const blob = committedBytes(path);
+  if (!blob || !blob.equals(disk)) return `${name}'s bytes on disk are not its committed bytes`;
+  if (text !== undefined && !Buffer.from(text, "utf8").equals(disk)) return `${name} changed after it was read`;
   return null;
 }
 
@@ -1507,32 +1684,60 @@ export function inputsProblem(inputs: ExportInputs, dirs: readonly string[] = EX
   for (const k of POLICY_ENV)
     if ((inputs.env?.[k] ?? "").trim()) return `${k} in the environment shapes the snapshot and is committed nowhere`;
   if (inputs.config) {
-    const p = uncommitted(inputs.config, "the config file");
+    const p = inputFileProblem(inputs.config, "the config file", inputs.configText);
     if (p) return p;
   }
   if (inputs.terms) {
-    const p = uncommitted(inputs.terms, "the private terms file");
+    const p = inputFileProblem(inputs.terms, "the private terms file", inputs.termsText);
     if (p) return p;
   }
   return null;
+}
+
+const sha256hex = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
+
+// The policy digest (follow-up 6): the SHA-256 of the JSON of the exporter's code trees (each folder's
+// tree id at its repository's HEAD), the config's bytes (null without one) and the terms file's bytes,
+// each as its own SHA-256. inputsProblem runs first, so each is committed and clean. Null when one can't
+// be read.
+export function policyDigest(inputs: ExportInputs, dirs: readonly string[] = EXPORTER_DIRS): string | null {
+  const code: string[] = [];
+  for (const d of dirs) {
+    try {
+      code.push(gitOut(realpathSync(d), ["rev-parse", "HEAD:./"]));
+    } catch {
+      return null;
+    }
+  }
+  const bytes = (path: string | undefined, text: string | undefined): string | null | undefined => {
+    if (text !== undefined) return sha256hex(Buffer.from(text, "utf8"));
+    if (!path) return null;
+    try {
+      return sha256hex(readFileSync(path));
+    } catch {
+      return undefined;
+    }
+  };
+  const config = bytes(inputs.config, inputs.configText);
+  const terms = bytes(inputs.terms, inputs.termsText);
+  if (config === undefined || terms === undefined) return null;
+  return sha256hex(JSON.stringify({ v: 1, code, config, terms }));
 }
 
 // Ninth round: the record's upstream is fetched before the revision is read, so a checkout behind its
 // upstream (another machine pushed since) is seen as not at the tip. Returns null when fetched (or when
 // the record has no upstream to fetch: then there is no revision anyway), else the reason.
 export function fetchUpstream(record: string): string | null {
+  const at = real(record);
+  if (!at) return null;
   try {
-    if (realpathSync(gitOut(record, ["rev-parse", "--show-toplevel"])) !== realpathSync(record)) return null;
-    gitOut(record, ["rev-parse", "--verify", "--quiet", "@{upstream}"]);
+    if (realpathSync(gitOut(at, ["rev-parse", "--show-toplevel"])) !== at) return null;
+    gitOut(at, ["rev-parse", "--verify", "--quiet", "@{upstream}"]);
   } catch {
     return null;
   }
   try {
-    execFileSync("git", ["-C", record, "fetch", "--quiet", "--no-tags"], {
-      stdio: ["ignore", "ignore", "ignore"],
-      timeout: 60_000,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-    });
+    execFileSync("git", gitArgs(at, ["fetch", "--quiet", "--no-tags"]), { stdio: ["ignore", "ignore", "ignore"], timeout: 60_000, env: gitEnv() });
   } catch {
     return "the record's upstream could not be fetched, so whether this checkout is at its tip is unknown";
   }
@@ -1542,15 +1747,17 @@ export function fetchUpstream(record: string): string | null {
 // Whether `older` is an ancestor of (or the same as) `newer` in the record's history.
 export function isAncestor(record: string, older: string, newer: string): boolean {
   try {
-    execFileSync("git", ["-C", record, "merge-base", "--is-ancestor", older, newer], { stdio: "ignore", timeout: 10_000 });
+    execFileSync("git", gitArgs(record, ["merge-base", "--is-ancestor", older, newer]), { stdio: "ignore", timeout: 10_000, env: gitEnv() });
     return true;
   } catch {
     return false;
   }
 }
 
-export function recordRevision(record: string, inputs?: ExportInputs): { revision: { seq: number; commit: string } | null; why?: string } {
-  const git = (...args: string[]) => gitOut(record, args);
+export function recordRevision(record: string, inputs?: ExportInputs): { revision: Revision | null; why?: string } {
+  const at = real(record);
+  if (!at) return { revision: null, why: "the record is not a git checkout (or git is missing)" };
+  const git = (...args: string[]) => gitOut(at, args);
   let top: string;
   try {
     top = git("rev-parse", "--show-toplevel");
@@ -1558,7 +1765,7 @@ export function recordRevision(record: string, inputs?: ExportInputs): { revisio
     return { revision: null, why: "the record is not a git checkout (or git is missing)" };
   }
   try {
-    if (realpathSync(top) !== realpathSync(record)) return { revision: null, why: "the record is not the top of its own git work tree" };
+    if (realpathSync(top) !== at) return { revision: null, why: "the record is not the top of its own git work tree" };
     if (git("rev-parse", "--is-shallow-repository") !== "false") return { revision: null, why: "the record is a shallow clone" };
     const commit = git("rev-parse", "HEAD");
     let upstream: string;
@@ -1568,16 +1775,38 @@ export function recordRevision(record: string, inputs?: ExportInputs): { revisio
       return { revision: null, why: "the record's branch has no upstream branch configured" };
     }
     if (upstream !== commit) return { revision: null, why: "the record is not at its upstream branch's tip" };
+    // The open list must be tracked: its pathspec has to match (an empty status for a path git doesn't
+    // know would pass for clean).
+    try {
+      git("ls-files", "--error-unmatch", "--", literal("state/PENDING.md"));
+    } catch {
+      return { revision: null, why: "state/PENDING.md is not tracked by git" };
+    }
+    const trust = gitTrustProblem(at, ["state"], "the record");
+    if (trust) return { revision: null, why: trust };
     for (const [path, name] of READ_PATHS)
-      if (git("status", "--porcelain", "--untracked-files=all", "--ignored", "--", path) !== "")
+      if (git("status", "--porcelain", "--untracked-files=all", "--ignored", "--", literal(path)) !== "")
         return { revision: null, why: `${name} has changes not committed` };
     const other = inputsProblem(inputs ?? {});
     if (other) return { revision: null, why: other };
+    const policy = policyDigest(inputs ?? {});
+    if (!policy) return { revision: null, why: "the policy digest could not be made (an input could not be read)" };
     // Derived from the one resolved hash, never from HEAD again.
     const seq = Number(git("rev-list", "--count", commit));
-    const r = { seq, commit };
+    const r = { seq, commit, policy };
     return isRevision(r) ? { revision: r } : { revision: null, why: "git gave no usable revision" };
   } catch {
     return { revision: null, why: "git could not read the record's revision" };
   }
+}
+
+// Follow-up 6: the revision checked again after the export read everything: the same commit, the same
+// sequence and the same policy digest, so an input that changed while it was read is caught. Returns
+// the problem, or null.
+export function revisionStill(record: string, revision: Revision, inputs?: ExportInputs): string | null {
+  const again = recordRevision(record, inputs);
+  if (!again.revision) return `after reading, ${again.why}`;
+  if (again.revision.commit !== revision.commit || again.revision.seq !== revision.seq) return "the record moved while it was read";
+  if (again.revision.policy !== revision.policy) return "an input (the exporter's code, the config or the terms) changed while it was read";
+  return null;
 }
