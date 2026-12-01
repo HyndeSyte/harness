@@ -40,7 +40,7 @@ describe("requests", () => {
     expect(appended.state === "ok" && appended.writes.get("areas/farm/decisions.md")).toBe("a\nb\n");
     expect(r([{ op: "put", path: "areas/farm/notes/soil.md", content: "no front matter", base: "new" }])).toMatchObject({ state: "rejected" });
     expect(r([{ op: "put", path: "areas/farm/notes/soil.md", content: note("farm-soil"), base: "new" }]).state).toBe("ok");
-    expect(r([{ op: "put", path: "areas/farm/open.md", content: "x".repeat(70_000), base: "new" }])).toMatchObject({ state: "rejected" });
+    expect(r([{ op: "put", path: "areas/farm/open.md", content: "x".repeat(210_000), base: "new" }])).toMatchObject({ state: "rejected" });
   });
 
   test("a removal is only allowed as the losing side of a recorded merge", () => {
