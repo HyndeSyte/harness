@@ -258,10 +258,10 @@ def test_this_morning_replayed_does_it_with_one_receipt_and_undo_puts_it_all_bac
     assert m.block_state("drop") == "cancelled" and m.block_state("pick") == "confirmed"
     assert "SUMMARY:School Day" in m.icloud.events[FAMILY_PATH + "school-1111.ics"][1]
     receipt = m.seen()[-1]
-    assert receipt.splitlines() == ["Done.", "Moved PT to 11:30 to 12:30 today (Gmail and Family)",
+    assert receipt.splitlines() == ["Done. Moved PT to 11:30 to 12:30 today (Gmail and Family); "
                                     "Took off today's 8:00 drop-off"]
     assert "Approve" not in m.labels() and m.labels().count("Undo") == 1
-    assert out["said"] == "Done.\nMoved PT to 11:30 to 12:30 today (Gmail and Family)\nTook off today's 8:00 drop-off"
+    assert out["said"] == "Done. Moved PT to 11:30 to 12:30 today (Gmail and Family); Took off today's 8:00 drop-off"
     nothing_he_shouldnt_see(m, first, out)
     # Harness's own records follow: the copy at its new time, the drop-off as his answer.
     assert m.row("family_copies", m.copy_key)["start"] == at(11, 30).isoformat()
@@ -398,7 +398,7 @@ def test_a_pasted_email_still_gets_its_tap_and_the_card_reads_plainly(m):
     nothing_he_shouldnt_see(m, out)
     m.tap("Approve")
     said_on_tap = [t for t in m.seen() if t.startswith("Approved")]
-    assert said_on_tap == ["Approved. Doing it now:\nMove PT to 11:30 to 12:30 today (Gmail and Family)"]
+    assert said_on_tap == ["Approved. Doing it now: Move PT to 11:30 to 12:30 today (Gmail and Family)"]
     assert m.gmail_times(PT_ID) == ("11:30", "12:30") and m.seen()[-1].startswith("Done.")
 
 
@@ -548,8 +548,7 @@ def test_a_card_from_his_words_alone_has_no_stamp_no_expiry_and_no_job():
     from harness import effects
     card = render.proposal_card(effects.REGISTRY["calendar_change"], {"changes": [MOVE_PT, DROP_OFF]}, tz=TZ,
                                 expires=NOW + timedelta(hours=12), job_id="83e22204-aaaa", now=NOW)
-    assert card.splitlines() == ["<b>Change your calendar?</b>",
-                                 "Move PT to 11:30 to 12:30 today (Gmail)",
+    assert card.splitlines() == ["<b>Change your calendar?</b> Move PT to 11:30 to 12:30 today (Gmail)",
                                  "Take off today's school drop-off (Family)"]
     assert render.answer("83e22204-aaaa", "Which one?") == "Which one?"
 
