@@ -84,8 +84,8 @@ describe("the liveness check of his session (every 15 minutes since 0.21.0)", ()
     expect(askDue({}, T, false)).toBe(false);
     expect(askDue({}, T, true)).toBe(true);
     expect(askDue({ asked: T - 60 }, T, true)).toBe(false);
-    expect(askDue({ asked: T - 899, answered: T - 800 }, T, true)).toBe(false);
-    expect(askDue({ asked: T - 900, answered: T - 800 }, T, true)).toBe(true);
+    expect(askDue({ asked: T - 749, answered: T - 700 }, T, true)).toBe(false);   // half a pass of slack
+    expect(askDue({ asked: T - 750, answered: T - 700 }, T, true)).toBe(true);
     expect(ASK_EVERY_S).toBe(900);
   });
   test("no answer within 10 minutes fails the pass, with no probe alarm: the stop signal tells it", () => {
@@ -146,7 +146,7 @@ describe("the probe's alarms and its outside heartbeat", () => {
   });
   test("the hourly ask goes to the broker, and no answer alarms without a ping", async () => {
     const dir = tmp(); world(dir);
-    const { d, p, pings, notices } = passDeps(dir, { screen: () => "ready" });
+    const { d, p, pings, notices } = passDeps(dir, { screen: () => "ready", view: () => ({ capture: "", prompt: "ready" }) });
     await runPass(d);
     expect(readFileSync(p.ask, "utf8").startsWith(`${T} `)).toBe(true);
     world(dir, T + 600, false);
@@ -206,23 +206,26 @@ describe("the probe's alarms and its outside heartbeat", () => {
   });
 });
 
-describe("the liveness line waits for a turn, not for the owner (0.21.0)", () => {
-  test("not while he is excused; a message of the owner's no longer holds it back", () => {
-    expect(askDue({}, T, false)).toBe(false);                          // excused: a turn making progress, say
-    expect(askDue({}, T, true)).toBe(true);
-    expect(askDue.length).toBe(3);                                      // no owner argument any more
-    expect(src("rootfs/opt/cain/probe/main.ts")).not.toContain("num(p.heard)");
+describe("the liveness line waits for a turn and for the owner", () => {
+  test("not while a turn is at work, nor within 5 minutes of a message of the owner's; asked at the next pass", () => {
+    expect(askDue({}, T, false)).toBe(false);                          // a turn at work: his screen isn't free
+    expect(askDue({}, T, true, T - 299)).toBe(false);                  // the owner wrote 4:59 ago
+    expect(askDue({}, T, true, T - 300)).toBe(true);
+    expect(askDue({}, T, true, null)).toBe(true);
   });
-  test("a pass holds the ask while a turn is at work, and the next pass asks", async () => {
+  test("a pass skips the ask while the owner's note is fresh, and the next pass asks", async () => {
     const dir = tmp(); world(dir);
-    const { d, p } = passDeps(dir, { screen: () => "working" });
+    const { d, p } = passDeps(dir, { screen: () => "ready", transcript: () => ({ sig: "a", tail: "" }) });
     mkdirSync(p.run, { recursive: true, mode: 0o700 });
     writeFileSync(p.heard, `${T - 60}\n`);
     await runPass(d);
     expect(existsSync(p.ask)).toBe(false);
     world(dir, T + 300);
-    await runPass({ ...d, screen: () => "ready", now: T + 300 });
-    expect(readFileSync(p.ask, "utf8").startsWith(`${T + 300} `)).toBe(true);
+    await runPass({ ...d, screen: () => "working", transcript: () => ({ sig: "b", tail: "" }), now: T + 300 });   // a turn at work, moving
+    expect(existsSync(p.ask)).toBe(false);
+    world(dir, T + 600);
+    await runPass({ ...d, now: T + 600 });
+    expect(readFileSync(p.ask, "utf8").startsWith(`${T + 600} `)).toBe(true);
   });
   test("the broker notes when a message of the owner's reaches his session, and nothing of it", () => {
     const notes: string[] = [];
@@ -271,9 +274,11 @@ describe("the hourly line's wait is capped, and a long turn alarms once a stretc
     const dir = tmp(); world(dir);
     const { d, p, notices } = passDeps(dir, { screen: () => "working" });
     let t = T;
-    for (; t < T + 7200; t += 300) { world(dir, t); await runPass({ ...d, now: t }); expect(existsSync(p.ask)).toBe(false); }
+    // His transcript grows, a tool call at a time: a turn making progress.
+    const moving = (at: number) => () => ({ sig: `s${at}`, tail: JSON.stringify({ type: "assistant", timestamp: new Date((at - 60) * 1000).toISOString(), message: { content: [{ type: "tool_use", id: `t${at}` }] } }) });
+    for (; t < T + 7200; t += 300) { world(dir, t); await runPass({ ...d, now: t, transcript: moving(t) }); expect(existsSync(p.ask)).toBe(false); }
     world(dir, t);
-    await runPass({ ...d, now: t });
+    await runPass({ ...d, now: t, transcript: moving(t) });
     expect(readFileSync(p.ask, "utf8").startsWith(`${t} `)).toBe(true);
     expect(notices.filter((x) => x[0] === "tell")).toEqual([["tell", "turn-long", "120"]]);
     for (const k of [1, 2]) { world(dir, t + k * 300); await runPass({ ...d, now: t + k * 300 }); }

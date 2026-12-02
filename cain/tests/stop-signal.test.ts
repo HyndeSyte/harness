@@ -7,9 +7,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  ANSWER_S, ASK_EVERY_S, LIMIT_PATTERNS, limitInTranscript, limitOnScreen, localTime, PASS_EVERY_S, stopExcused, stopJudge, STOP_BOUND_S,
+  ANSWER_S, ASK_EVERY_S, HOLD_MAX_S, LIMIT_PATTERNS, limitInTranscript, limitOnScreen, localTime, PASS_EVERY_S, stopExcused, stopJudge, STOP_BOUND_S, toolLive,
 } from "../rootfs/opt/cain/probe/core";
-import { paths, runPass, transcriptTail, type PassDeps } from "../rootfs/opt/cain/probe/main";
+import { paths, runPass, transcriptTail, TX_ENTRIES, TX_MS, type PassDeps } from "../rootfs/opt/cain/probe/main";
 
 const TZ = "America/New_York";
 const T = localTime(2026, 11, 20, 10, 0, TZ);
@@ -24,14 +24,14 @@ const LIMIT_ENTRY = JSON.stringify({ type: "assistant", uuid: "u-limit-1", isApi
   message: { model: "<synthetic>", role: "assistant", content: [{ type: "text", text: "Claude AI usage limit reached|1795700000" }] } });
 const REAL_ENTRY = (n: number) => JSON.stringify({ type: "assistant", uuid: `u-${n}`, message: { model: "claude", role: "assistant", content: [{ type: "text", text: "probe answered" }] } });
 
-type View = { capture: string; prompt: string; screen: "ready" | "working" | "other" };
+type View = { capture: string; prompt: string; screen: "ready" | "working" | "other" | "signin" };
 // A world: the probe's folders, a session that answers or not, a screen and a transcript, all set by the test.
 function world() {
   const dir = mkdtempSync(join(tmpdir(), "stop-"));
   const p = paths({ PROBE_DIR: join(dir, "probe"), PROBE_RUN: join(dir, "run"), CHECKIN_DELIVERED: join(dir, "delivered"), PROBE_GATEWAY: join(dir, "gw") });
   const notices: string[][] = [];
   const w = {
-    dir, p, notices, now: T, mode: "own", answers: true, transcript: "" as string,
+    dir, p, notices, now: T, mode: "own", answers: true, transcript: "" as string, tmux: true, capture: true, code: 0,
     view: { capture: READY, prompt: "ready", screen: "ready" } as View,
     // One 5 minute pass at w.now: a live session answers an ask left for it (the broker's mark).
     async pass(at = w.now) {
@@ -39,9 +39,10 @@ function world() {
       writeFileSync(join(dir, "delivered"), `${at - 60}\n`);
       writeFileSync(join(dir, "gw"), `connected ${at - 20}\n`);
       const d: PassDeps = {
-        p, now: at, tz: TZ, mode: w.mode, plugin: () => true, tmux: () => true, screen: () => w.view.screen,
-        view: () => ({ capture: w.view.capture, prompt: w.view.prompt }), transcript: () => w.transcript,
-        ping: async () => true, notice: (...a) => { notices.push(a); return 0; },
+        p, now: at, tz: TZ, mode: w.mode, plugin: () => true, tmux: () => w.tmux, screen: () => w.capture ? w.view.screen as any : "other",
+        view: () => w.capture ? { capture: w.view.capture, prompt: w.view.prompt } : null,
+        transcript: () => w.transcript ? { sig: w.transcript, tail: w.transcript } : null,
+        ping: async () => true, notice: (...a) => { notices.push(a); return a[0] === "tell" || (a[0] === "clear" && a[1] === "stuck") ? w.code : 0; },
       };
       const r = await runPass(d);
       if (w.answers && existsSync(p.ask)) { writeFileSync(p.answered, `${at + 30}\n`); rmSync(p.ask); }
@@ -57,35 +58,50 @@ function world() {
 async function run(w: ReturnType<typeof world>, from: number, until: number, each?: (t: number) => void) {
   for (let t = from; t <= until; t += PASS_EVERY_S) { each?.(t); await w.pass(t); }
 }
+// The first pass at which a stop was told, from `from` on, or null.
+async function toldAt(w: ReturnType<typeof world>, from: number, until: number, each?: (t: number) => void): Promise<number | null> {
+  for (let t = from; t <= until; t += PASS_EVERY_S) { each?.(t); await w.pass(t); if (w.tells().length) return t; }
+  return null;
+}
+// A transcript entry: a tool call (no result yet) started at `at`.
+const toolCall = (at: number, id = "toolu_1") => JSON.stringify({ type: "assistant", timestamp: new Date(at * 1000).toISOString(),
+  message: { model: "claude", role: "assistant", content: [{ type: "tool_use", id, name: "Bash", input: {} }] } });
 
 describe("the bound: ask, deadline and one pass add up to at most 30 minutes", () => {
-  test("the two constants, in one place, and their sum", () => {
+  test("the constants, in one place, and their sum", () => {
     expect(ASK_EVERY_S).toBe(15 * 60);
     expect(ANSWER_S).toBe(10 * 60);
     expect(PASS_EVERY_S).toBe(5 * 60);
     expect(STOP_BOUND_S).toBe(ASK_EVERY_S + ANSWER_S + PASS_EVERY_S);
     expect(STOP_BOUND_S).toBeLessThanOrEqual(30 * 60);
-    const docs = readFileSync(join(ROOT, "DOCS.md"), "utf8");
-    expect(docs).toContain("15 + 10 + 5 =\n  30 minutes at most");
+    expect(HOLD_MAX_S - PASS_EVERY_S / 2 + PASS_EVERY_S + 1).toBeLessThanOrEqual(STOP_BOUND_S);   // the cap's worst pass, with jitter
     const core = readFileSync(join(ROOT, "rootfs/opt/cain/probe/core.ts"), "utf8");
     expect(core).toContain("15 + 10 + 5 = 30 minutes");
   });
   test("frozen at any moment between two passes is told within 30 minutes of the freeze", async () => {
-    // He answers every ask until the freeze, then never again; the freeze lands at each minute of a 15 minute cycle.
     for (let off = 0; off < ASK_EVERY_S; off += 60) {
       const w = world();
       await w.pass(T);                                         // the first ask, answered
       const freeze = T + PASS_EVERY_S + off;
-      let told: number | null = null;
-      for (let t = T + PASS_EVERY_S; t <= T + 4 * 3600 && told === null; t += PASS_EVERY_S) {
-        w.answers = t < freeze;
-        w.view = { capture: READY, prompt: "ready", screen: "ready" };
-        await w.pass(t);
-        if (w.tells().length) told = t;
+      const told = await toldAt(w, T + PASS_EVERY_S, T + 4 * 3600, (t) => { w.answers = t < freeze; });
+      expect([off, told !== null && told - freeze <= 30 * 60]).toEqual([off, true]);
+      expect(w.tells().map((n) => n[1])).toEqual(["frozen"]);
+    }
+  });
+  test("with 1 second of jitter on every pass, early or late, the bound still holds", async () => {
+    for (const jit of [(k: number) => (k % 3) - 1, (k: number) => (k % 2 ? 1 : -1), () => 1, () => -1]) {
+      for (let off = 0; off < ASK_EVERY_S; off += 60) {
+        const w = world();
+        const freeze = T + PASS_EVERY_S + off;
+        let told: number | null = null;
+        for (let k = 0; k < 60 && told === null; k++) {
+          const t = T + k * PASS_EVERY_S + jit(k);
+          w.answers = t < freeze;
+          await w.pass(t);
+          if (w.tells().length) told = t;
+        }
+        expect([off, told !== null && told - freeze <= 30 * 60]).toEqual([off, true]);
       }
-      expect(told).not.toBeNull();
-      expect([off, told! - freeze <= 30 * 60]).toEqual([off, true]);
-      expect(w.tells()).toEqual([["tell", "frozen", "asked 10 minutes ago"]]);
     }
   });
   test("a limit is told on the pass that first sees it: at most one pass after it shows", async () => {
@@ -95,11 +111,48 @@ describe("the bound: ask, deadline and one pass add up to at most 30 minutes", (
     w.view = { capture: LIMIT_SCREEN, prompt: "ready", screen: "ready" };
     await w.pass(T + 900);
     expect(w.tells()).toEqual([["tell", "usage-limit", "seen on his screen"]]);
-    expect(PASS_EVERY_S).toBeLessThanOrEqual(30 * 60);
   });
 });
 
-describe("a usage limit", () => {
+describe("every excuse is capped, and his screen moving is never progress (round 1, point 1)", () => {
+  test("a working screen whose only change is Claude Code's timer is frozen in time", async () => {
+    const w = world();
+    w.transcript = REAL_ENTRY(1) + "\n";
+    await w.pass(T);                                                    // asked and answered at T
+    w.answers = false;                                                  // frozen mid-turn: the timer still ticks
+    const told = await toldAt(w, T + 300, T + 4 * 3600, (t) => { w.view = { capture: working(t - T), prompt: "other", screen: "working" }; });
+    expect(told).not.toBeNull();
+    expect(told! - T).toBeLessThanOrEqual(STOP_BOUND_S);
+    expect(w.tells().map((n) => n[1])).toEqual(["frozen"]);
+  });
+  test("a dialog and a draft that never clear both raise by a fixed time", async () => {
+    for (const prompt of ["dialog", "draft\nhalf a sentence"]) {
+      const w = world();
+      await w.pass(T);                                                  // asked and answered at T
+      w.answers = false;
+      w.view = { capture: `Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel\n`, prompt, screen: "other" };
+      const told = await toldAt(w, T + 300, T + 4 * 3600);
+      expect([prompt, told !== null && told - T <= STOP_BOUND_S]).toEqual([prompt, true]);
+      expect(w.tells()[0][2]).toMatch(/^no answer and no change in his session for \d+ minutes$/);
+    }
+  });
+  test("excused: a draft or a dialog, or a turn whose transcript moves or whose tool runs; never the screen alone", () => {
+    expect(stopExcused("other", "draft\nx", false)).toBe(true);
+    expect(stopExcused("other", "dialog", false)).toBe(true);
+    expect(stopExcused("working", "other", true)).toBe(true);
+    expect(stopExcused("working", "other", false)).toBe(false);
+    expect(stopExcused("ready", "ready", true)).toBe(false);
+  });
+  test("a long working turn whose transcript keeps growing: no alarm for hours", async () => {
+    const w = world();
+    w.answers = false;
+    await w.pass(T);
+    await run(w, T + 300, T + 3 * 3600, (t) => { w.view = { capture: working(t - T), prompt: "other", screen: "working" }; w.transcript = `${REAL_ENTRY(t)}\n`; });
+    expect(w.tells()).toEqual([]);
+  });
+});
+
+describe("a usage limit (point 2: only Claude Code's own line, or corroborated)", () => {
   test("on his screen: raised at once, once, and held while it stays", async () => {
     const w = world();
     w.view = { capture: LIMIT_SCREEN, prompt: "ready", screen: "ready" };
@@ -109,18 +162,33 @@ describe("a usage limit", () => {
     expect(w.stuck().raised).toBe("usage-limit");
     expect(w.clears()).toEqual([]);
   });
-  test("in his transcript: Claude Code's own error entry as the last assistant entry raises it", async () => {
+  test("the limit's words in a code block, a diff or a chat message raise nothing", async () => {
+    const quoted = [
+      `● Here is the log:\n  \`\`\`\n  5-hour limit reached ∙ resets 3pm\n  Claude AI usage limit reached|1795700000\n  \`\`\`\n${box}\n> \n${box}\n`,
+      `● Update(notice.sh)\n  ⎿  Updated notice.sh with 1 addition\n     12 +  You've hit your limit · resets 3pm\n     13    done\n${box}\n> \n${box}\n`,
+      `> Did you hit the weekly limit reached ∙ resets Mon 9am thing again?\n● No, all good.\n${box}\n> \n${box}\n`,
+    ];
+    for (const capture of quoted) {
+      expect(limitOnScreen(capture)).toBeNull();
+      const w = world();
+      w.view = { capture, prompt: "ready", screen: "ready" };
+      await run(w, T, T + 2 * 3600);
+      expect([capture.slice(0, 20), w.tells()]).toEqual([capture.slice(0, 20), []]);
+    }
+  });
+  test("the words elsewhere on his screen and the next ask unanswered: told as the limit", async () => {
+    const w = world();
+    await w.pass(T);
+    w.answers = false;
+    w.view = { capture: `> are we near the 5-hour limit reached ∙ resets thing\n${box}\n> \n${box}\n`, prompt: "ready", screen: "ready" };
+    await run(w, T + 300, T + 1800);
+    expect(w.tells().map((n) => n[1])).toEqual(["usage-limit"]);
+  });
+  test("in the active session's transcript: Claude Code's own error entry as the last assistant entry raises it", async () => {
     const w = world();
     w.transcript = [REAL_ENTRY(1), LIMIT_ENTRY].join("\n") + "\n";
     await w.pass(T);
     expect(w.tells()).toEqual([["tell", "usage-limit", "seen in his session's transcript"]]);
-  });
-  test("a dismissed limit prompt is still seen in the transcript", async () => {
-    const w = world();
-    w.view = { capture: READY, prompt: "ready", screen: "ready" };       // Esc closed it: nothing on screen
-    w.transcript = LIMIT_ENTRY + "\n";
-    await w.pass(T);
-    expect(w.tells().map((n) => n[1])).toEqual(["usage-limit"]);
   });
   test("raised during a planned restart too: the App's own stopped mode and the old way don't hold it", async () => {
     for (const mode of ["none", "old"]) {
@@ -131,108 +199,76 @@ describe("a usage limit", () => {
       expect([mode, w.tells().map((n) => n[1])]).toEqual([mode, ["usage-limit"]]);
     }
   });
-  test("the patterns: Claude Code's known wordings, and nothing of his own prose", () => {
+  test("the patterns: Claude Code's known wordings on its own line, and nothing of his own prose", () => {
     expect(LIMIT_PATTERNS.length).toBeGreaterThan(0);
-    for (const s of ["Claude AI usage limit reached|1795700000", "Claude usage limit reached. Your limit will reset at 3pm (America/New_York).",
-      "5-hour limit reached ∙ resets 3pm", "Weekly limit reached ∙ resets Mon 9am", "You've hit your limit · resets 3pm",
+    for (const s of ["  ⎿  Claude AI usage limit reached|1795700000", "  ⎿  Claude usage limit reached. Your limit will reset at 3pm (America/New_York).",
+      "  ⎿  5-hour limit reached ∙ resets 3pm", "  ⎿  Weekly limit reached ∙ resets Mon 9am", "  ⎿  You've hit your limit · resets 3pm",
       "  1. Stop and wait for limit to reset"]) expect([s, limitOnScreen(`x\n${s}\n`) !== null]).toEqual([s, true]);
-    for (const s of ["The usage guard holds other work below its floor.", "I'll check the weekly limit later.", "rate limit on the store's catalog"])
+    for (const s of ["The usage guard holds other work below its floor.", "I'll check the weekly limit later.", "rate limit on the store's catalog",
+      "5-hour limit reached ∙ resets 3pm", "  ⎿  grep found: 5-hour limit reached in notes.md"])
       expect([s, limitOnScreen(`${s}\n`)]).toEqual([s, null]);
-    // His own words in the transcript don't count: only Claude Code's own error entry.
     expect(limitInTranscript(JSON.stringify({ type: "assistant", message: { model: "claude", content: [{ type: "text", text: "Claude AI usage limit reached" }] } }))).toBeNull();
-    // An answer after the limit entry: it's over.
     expect(limitInTranscript([LIMIT_ENTRY, REAL_ENTRY(2)].join("\n"))).toBeNull();
   });
-  test("his newest transcript's tail is read without following a link", () => {
-    const dir = mkdtempSync(join(tmpdir(), "tx-"));
-    mkdirSync(join(dir, "proj"));
-    writeFileSync(join(dir, "proj", "old.jsonl"), REAL_ENTRY(1) + "\n");
-    const later = new Date(Date.now() + 5000);
-    writeFileSync(join(dir, "proj", "new.jsonl"), LIMIT_ENTRY + "\n");
-    require("node:fs").utimesSync(join(dir, "proj", "new.jsonl"), later, later);
-    expect(limitInTranscript(transcriptTail(dir) ?? "")).not.toBeNull();
-    require("node:fs").symlinkSync(join(dir, "proj", "new.jsonl"), join(dir, "proj", "link.jsonl"));
-    const t2 = new Date(Date.now() + 10000);
-    require("node:fs").lutimesSync?.(join(dir, "proj", "link.jsonl"), t2, t2);
-    expect(limitInTranscript(transcriptTail(dir) ?? "")).not.toBeNull();   // the link is passed over, the file read
-    expect(transcriptTail(join(dir, "none"))).toBeNull();
+});
+
+describe("a long tool run (point 3)", () => {
+  test("a 20 minute static working screen with a live tool raises nothing", async () => {
+    const w = world();
+    w.transcript = REAL_ENTRY(1) + "\n";
+    await w.pass(T);                                                    // asked and answered at T
+    const still = { capture: working(42), prompt: "other", screen: "working" as const };
+    w.transcript = `${REAL_ENTRY(1)}\n${toolCall(T + 60)}\n`;             // the tool starts at T + 60 and runs 20 minutes
+    await run(w, T + 300, T + 3 * 3600, (t) => {
+      const busy = t < T + 60 + 20 * 60;
+      w.answers = !busy;
+      w.view = busy ? still : { capture: READY, prompt: "ready", screen: "ready" };
+      if (!busy) w.transcript = `${REAL_ENTRY(1)}\n${toolCall(T + 60)}\n${REAL_ENTRY(2)}\n`;
+    });
+    expect(w.tells()).toEqual([]);
+  });
+  test("a hung turn with the same static screen still raises in time", async () => {
+    const w = world();
+    w.transcript = REAL_ENTRY(1) + "\n";
+    await w.pass(T);
+    w.answers = false;
+    w.view = { capture: working(42), prompt: "other", screen: "working" };
+    w.transcript = `${REAL_ENTRY(1)}\n${toolCall(T + 60)}\n`;
+    const told = await toldAt(w, T + 300, T + 4 * 3600);
+    expect(told).not.toBeNull();
+    expect(told! - (T + 60)).toBeLessThanOrEqual(STOP_BOUND_S);
+  });
+  test("a tool runs while its call has no result, inside its own bound", () => {
+    expect(toolLive(toolCall(T), T + 60)).toBe(true);
+    expect(toolLive(toolCall(T), T + HOLD_MAX_S)).toBe(false);
+    const result = JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "toolu_1" }] } });
+    expect(toolLive(`${toolCall(T)}\n${result}\n`, T + 60)).toBe(false);
+    expect(toolLive("", T)).toBe(false);
   });
 });
 
-describe("frozen", () => {
-  test("ready screen, no answer: told when the ask is 10 minutes old, once", async () => {
+describe("restarts (point 5)", () => {
+  test("no frozen judgement during a planned restart; an ask made before it is dropped", async () => {
     const w = world();
+    writeFileSync(join(w.dir, "x"), "");
+    await w.pass(T);                                                    // asked and answered
     w.answers = false;
-    await run(w, T, T + 3 * 3600);
-    expect(w.tells()).toEqual([["tell", "frozen", "asked 10 minutes ago"]]);
-    expect(w.stuck().raised).toBe("frozen");
-    expect(w.stuck().at).toBe(T + ANSWER_S);
-  });
-  test("a turn at work whose screen doesn't move is frozen too", async () => {
-    const w = world();
-    w.answers = false;
-    w.view = { capture: working(12), prompt: "other", screen: "working" };
-    await run(w, T, T + 3600);
-    expect(w.tells().map((n) => n[1])).toEqual(["frozen"]);
-  });
-  test("one signal per stop: a limit seen after frozen was told tells nothing more", async () => {
-    const w = world();
-    w.answers = false;
-    await run(w, T, T + 900);
-    w.view = { capture: LIMIT_SCREEN, prompt: "ready", screen: "ready" };
-    await run(w, T + 1200, T + 3600);
-    expect(w.tells().map((n) => n[1])).toEqual(["frozen"]);
-  });
-  test("a sign-in or API error screen is the probe group's to tell, not this one's", async () => {
-    const w = world();
-    w.answers = false;
-    w.view = { capture: "Invalid API key · Please run /login\n", prompt: "other", screen: "signin" as any };
-    const d = { ...w.view };
-    await run(w, T, T + 3600, () => { w.view = d; });
+    await w.pass(T + 900);                                              // asked, never answered by this run
+    writeFileSync(w.p.session, JSON.stringify({ id: "c".repeat(16), at: T - 100 }));
+    writeFileSync(w.p.asked, `${"c".repeat(16)}\n`);                     // the run script asked his session to stop
+    await run(w, T + 1200, T + 3000);                                   // a slow restart
     expect(w.tells()).toEqual([]);
-    expect(stopExcused("signin", "other", "a", "a")).toBe(true);
-    expect(stopExcused("api", "other", "a", "a")).toBe(true);
-  });
-});
-
-describe("no alarm while he waits on the owner, or while a long turn moves", () => {
-  test("a draft of the owner's own in his box, or a permission prompt: no ask, no alarm", async () => {
-    for (const prompt of ["draft\nhalf a sentence", "dialog"]) {
-      const w = world();
-      w.answers = false;
-      w.view = { capture: `Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel\n`, prompt, screen: "other" };
-      await run(w, T, T + 2 * 3600 - 300);
-      expect([prompt, w.tells()]).toEqual([prompt, []]);
-      expect(existsSync(w.p.ask)).toBe(false);
-    }
-  });
-  test("an ask already out isn't counted unanswered while he waits on a permission prompt", async () => {
-    const w = world();
-    w.answers = false;
-    await w.pass(T);                                                    // asked at T, ready
-    w.view = { capture: "Allow this?\nEsc to cancel\n", prompt: "dialog", screen: "other" };
-    await run(w, T + 300, T + 1800);
-    expect(w.tells()).toEqual([]);
-    w.view = { capture: READY, prompt: "ready", screen: "ready" };       // back, and still no answer
-    await w.pass(T + 2100);
-    expect(w.tells().map((n) => n[1])).toEqual(["frozen"]);
-  });
-  test("a long working turn whose screen keeps moving: no alarm for hours", async () => {
-    const w = world();
-    w.answers = false;
-    await w.pass(T);                                                    // asked at T, then a long turn starts
-    await run(w, T + 300, T + 3 * 3600, (t) => { w.view = { capture: working(t - T), prompt: "other", screen: "working" }; });
+    rmSync(w.p.asked);
+    writeFileSync(w.p.session, JSON.stringify({ id: "d".repeat(16), at: T + 3100 }));   // the new run
+    w.answers = true;
+    await run(w, T + 3300, T + 6000);
     expect(w.tells()).toEqual([]);
   });
-});
-
-describe("restarts and the clear", () => {
   test("a restart during a stop neither raises again nor clears: state is root's, in the probe's folder", async () => {
     const w = world();
     w.answers = false;
     await run(w, T, T + 600);
     expect(w.tells().length).toBe(1);
-    // The App restarts: /run is new (no ask, no answer marks), a new session run starts; /data/probe stays.
     rmSync(w.p.run, { recursive: true, force: true });
     mkdirSync(w.p.run, { recursive: true, mode: 0o700 });
     writeFileSync(w.p.session, JSON.stringify({ id: "a".repeat(16), at: T + 1000 }));
@@ -244,25 +280,131 @@ describe("restarts and the clear", () => {
   test("a session restart with an ask still open asks again instead of raising", async () => {
     const w = world();
     w.answers = false;
-    await w.pass(T);                                                    // asked at T
-    writeFileSync(w.p.session, JSON.stringify({ id: "b".repeat(16), at: T + 200 }));   // his session restarted
+    await w.pass(T);
+    writeFileSync(w.p.session, JSON.stringify({ id: "b".repeat(16), at: T + 200 }));
     w.answers = true;
     await run(w, T + 300, T + 3600);
     expect(w.tells()).toEqual([]);
   });
+});
+
+describe("while raised (point 6)", () => {
+  test("frozen is upgraded once to usage-limit when the limit shows, and only once", async () => {
+    const w = world();
+    w.answers = false;
+    await run(w, T, T + 900);
+    w.view = { capture: LIMIT_SCREEN, prompt: "ready", screen: "ready" };
+    await run(w, T + 1200, T + 3600);
+    expect(w.tells().map((n) => n[1])).toEqual(["frozen", "usage-limit"]);
+    expect(w.stuck()).toMatchObject({ raised: "usage-limit", up: true });
+  });
+  test("a raised stop is asked every 15 minutes whatever excuses him, and clears when he answers", async () => {
+    const w = world();
+    w.answers = false;
+    await run(w, T, T + 600);                                           // frozen at T + 600
+    w.view = { capture: "Allow this?\nEsc to cancel\n", prompt: "dialog", screen: "other" };
+    const asks: number[] = [];
+    for (let t = T + 900; t <= T + 3600; t += PASS_EVERY_S) { await w.pass(t); if (existsSync(w.p.ask)) { asks.push(t); rmSync(w.p.ask); } }
+    expect(asks).toEqual([T + 900, T + 1800, T + 2700, T + 3600]);
+    w.answers = true;
+    await run(w, T + 3900, T + 4800);
+    expect(w.clears()).toEqual([["clear", "stuck"]]);
+  });
+  test("frozen and usage-limit have the same rank in notice.sh", () => {
+    const n = readFileSync(NOTICE, "utf8");
+    const line = n.split("\n").find((l) => l.includes("held|switch-restart|session|"))!;
+    expect(line).toMatch(/\|usage-limit\|frozen\) echo 1|\|frozen\|usage-limit\) echo 1/);
+  });
+});
+
+describe("the stop state is kept only on notice.sh's exit 0 (point 7)", () => {
+  test("exit 1 keeps nothing, and the next pass tells it again", async () => {
+    const w = world();
+    w.answers = false;
+    w.code = 1;
+    await run(w, T, T + 600);
+    expect(w.tells().length).toBe(1);
+    expect(existsSync(w.p.stuck) ? w.stuck().raised : undefined).toBeUndefined();
+    w.code = 0;
+    await w.pass(T + 900);
+    expect(w.tells().length).toBe(2);
+    expect(w.stuck().raised).toBe("frozen");
+    await run(w, T + 1200, T + 2400);
+    expect(w.tells().length).toBe(2);
+  });
+});
+
+describe("the transcript walk (point 8)", () => {
+  test("only the active session's project folder, bounded, without following a link", () => {
+    const dir = mkdtempSync(join(tmpdir(), "tx-"));
+    expect(TX_ENTRIES).toBeLessThanOrEqual(2000);
+    expect(TX_MS).toBeLessThanOrEqual(1000);
+    expect(paths({}).transcripts.endsWith("/.claude/projects/-data-work")).toBe(true);
+    writeFileSync(join(dir, "old.jsonl"), REAL_ENTRY(1) + "\n");
+    const later = new Date(Date.now() + 5000);
+    writeFileSync(join(dir, "new.jsonl"), LIMIT_ENTRY + "\n");
+    require("node:fs").utimesSync(join(dir, "new.jsonl"), later, later);
+    expect(limitInTranscript(transcriptTail(dir)?.tail ?? "")).not.toBeNull();
+    // A newer file below it (another session's subagents, or another project) isn't read.
+    mkdirSync(join(dir, "sub"));
+    writeFileSync(join(dir, "sub", "x.jsonl"), REAL_ENTRY(9) + "\n");
+    const t2 = new Date(Date.now() + 9000);
+    require("node:fs").utimesSync(join(dir, "sub", "x.jsonl"), t2, t2);
+    expect(transcriptTail(dir)?.sig.startsWith("new.jsonl ")).toBe(true);
+    require("node:fs").symlinkSync(join(dir, "old.jsonl"), join(dir, "link.jsonl"));
+    expect(transcriptTail(dir)?.sig.startsWith("new.jsonl ")).toBe(true);
+    expect(transcriptTail(join(dir, "none"))).toBeNull();
+  });
+});
+
+describe("a failed layer or no capture is the probe group's (point 9)", () => {
+  for (const [what, set] of [["tmux", (w: any) => { w.tmux = false; }], ["no capture", (w: any) => { w.capture = false; }],
+    ["a sign-in screen", (w: any) => { w.view = { capture: "Invalid API key · Please run /login\n", prompt: "other", screen: "signin" }; }]] as const) {
+    test(`${what}: no frozen for hours, and a fresh judgement once it is back`, async () => {
+      const w = world();
+      await w.pass(T);
+      w.answers = false;
+      set(w);
+      await run(w, T + 300, T + 3 * 3600);
+      expect(w.tells()).toEqual([]);
+      w.tmux = true; w.capture = true; w.view = { capture: READY, prompt: "ready", screen: "ready" };
+      const back = T + 3 * 3600 + 300;
+      await w.pass(back);
+      expect(w.tells()).toEqual([]);                                    // not raised on the first pass back
+      const told = await toldAt(w, back + 300, back + 3 * 3600);
+      expect(told! - back).toBeLessThanOrEqual(STOP_BOUND_S);
+    });
+  }
+});
+
+describe("the owner's quiet hold is inside the bound (point 11)", () => {
+  test("messages of the owner's every 4 minutes to a frozen session don't hold the signal past 30 minutes", async () => {
+    const w = world();
+    await w.pass(T);
+    w.answers = false;
+    const told = await toldAt(w, T + 300, T + 4 * 3600, (t) => writeFileSync(w.p.heard, `${t - 60}\n`));
+    expect(told).not.toBeNull();
+    expect(told! - T).toBeLessThanOrEqual(STOP_BOUND_S);
+  });
+  test("the broker's note is read, and its comment names the hold", () => {
+    expect(readFileSync(join(ROOT, "rootfs/opt/cain/probe/main.ts"), "utf8")).toContain("num(p.heard)");
+    const broker = readFileSync(join(ROOT, "rootfs/opt/cain/discord/broker.ts"), "utf8");
+    expect(broker).toMatch(/keeps 5 minutes clear\s+\/\/ of it \(probe\/core\.ts askDue\)/);
+  });
+});
+
+describe("the clear", () => {
   test("cleared only by an answer to an ask made after the raise", async () => {
     const w = world();
     w.answers = false;
     w.view = { capture: LIMIT_SCREEN, prompt: "ready", screen: "ready" };
-    await w.pass(T);                                                    // asked at T, and the limit told at T
+    await w.pass(T);
     expect(w.stuck()).toMatchObject({ raised: "usage-limit", at: T });
-    // An answer to the ask made at T, the raise's own pass: not after the raise, so no clear.
     writeFileSync(w.p.answered, `${T + 60}\n`);
-    w.view = { capture: READY, prompt: "ready", screen: "ready" };       // the screen moved on: his to write, no clear
+    w.view = { capture: READY, prompt: "ready", screen: "ready" };
     w.transcript = REAL_ENTRY(3) + "\n";
     await w.pass(T + 300);
     expect(w.clears()).toEqual([]);
-    // The next ask (at T + 900) answered: cleared, once.
     w.answers = true;
     await run(w, T + 600, T + 2400);
     expect(w.clears()).toEqual([["clear", "stuck"]]);
@@ -272,15 +414,15 @@ describe("restarts and the clear", () => {
   test("a limit line left in sight after the clear isn't told again; a new one is", async () => {
     const w = world();
     w.view = { capture: LIMIT_SCREEN, prompt: "ready", screen: "ready" };
-    await run(w, T, T + 1800);                                          // told at T, cleared by the answer to T + 900
+    await run(w, T, T + 1800);
     expect(w.tells().length).toBe(1);
     expect(w.clears().length).toBe(1);
-    await run(w, T + 2100, T + 2700);                                   // same line still in scrollback
+    await run(w, T + 2100, T + 2700);
     expect(w.tells().length).toBe(1);
     w.view = { capture: READY, prompt: "ready", screen: "ready" };
-    await w.pass(T + 3000);                                             // gone
+    await w.pass(T + 3000);
     w.view = { capture: LIMIT_SCREEN, prompt: "ready", screen: "ready" };
-    await w.pass(T + 3300);                                             // back: a new stop
+    await w.pass(T + 3300);
     expect(w.tells().length).toBe(2);
   });
   test("the judge: what the session writes raises, never clears", () => {
@@ -292,8 +434,8 @@ describe("restarts and the clear", () => {
   });
 });
 
-describe("delivery: his bot and the phone, both at the raise, once", () => {
-  test("notice.sh tell usage-limit posts to Home Assistant and his bot at once, never daily again, and clear stuck brings both down", async () => {
+describe("delivery: his bot and the phone, both at the raise, once a stop", () => {
+  function rig() {
     const dir = mkdtempSync(join(tmpdir(), "stuck-notice-"));
     mkdirSync(join(dir, "opt"));
     writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\nprintf '%s\\n' "$1" >> "${dir}/bot"\n`, { mode: 0o755 });
@@ -304,22 +446,41 @@ describe("delivery: his bot and the phone, both at the raise, once", () => {
     const env = { ...process.env, NOTICE_OPT: join(dir, "opt"), NOTICE_DATA: dir, NOTICE_OPTIONS: join(dir, "options.json"),
       NOTICE_URL: `http://127.0.0.1:${server.port}`, NOTICE_PROBED: join(dir, "probed"), NOTICE_DAY_S: "1" };
     const call = async (...a: string[]) => { const pr = Bun.spawn(["bash", NOTICE, ...a], { env, stdout: "pipe", stderr: "pipe" }); return await pr.exited; };
+    const bot = () => readFileSync(join(dir, "bot"), "utf8").trim().split("\n");
+    return { hook, posts, server, call, bot, on: () => posts.filter((x) => x.body.state === "on") };
+  }
+  test("notice.sh tell usage-limit posts to Home Assistant and his bot at once, never daily again, and clear stuck brings both down", async () => {
+    const { hook, posts, server, call, bot, on } = rig();
     try {
       expect(await call("tell", "usage-limit", "seen on his screen")).toBe(0);
       expect(posts.map((x) => [x.path, x.body.state, x.body.group, x.body.alarm])).toEqual([[`/api/webhook/${hook}`, "on", "stuck", "usage-limit"]]);
       expect(posts[0].body.title).toBe("Cain hit his Claude usage limit");
-      const bot = () => readFileSync(join(dir, "bot"), "utf8").trim().split("\n");
       expect(bot()).toEqual([posts[0].body.message]);
       await Bun.sleep(1100);                                            // past the (shortened) day
       expect(await call("tell", "usage-limit", "seen on his screen")).toBe(0);
       expect(await call("tick")).toBeLessThanOrEqual(1);
-      expect(posts.filter((x) => x.body.state === "on").length).toBe(1);   // not repeated
+      expect(on().length).toBe(1);                                      // not repeated
       expect(bot().length).toBe(1);
-      expect(await call("tell", "frozen", "asked 10 minutes ago")).toBe(0);
-      expect(posts.filter((x) => x.body.state === "on").length).toBe(1);   // a lesser kind doesn't replace it
       expect(await call("clear", "stuck")).toBe(0);
       expect(posts.at(-1).body).toMatchObject({ state: "clear", group: "stuck", title: "Cain is answering again" });
       expect(bot().at(-1)).toContain("Cain answered the App's liveness check again");
+    } finally { server.stop(true); }
+  });
+  test("tell frozen, clear, tell frozen: two sends to Home Assistant (point 10)", async () => {
+    const { server, call, on } = rig();
+    try {
+      expect(await call("tell", "frozen", "asked 10 minutes ago")).toBe(0);
+      expect(await call("clear", "stuck")).toBe(0);
+      expect(await call("tell", "frozen", "asked 10 minutes ago")).toBe(0);
+      expect(on().map((x) => x.body.alarm)).toEqual(["frozen", "frozen"]);
+    } finally { server.stop(true); }
+  });
+  test("frozen upgraded to usage-limit reaches the phone too", async () => {
+    const { server, call, on } = rig();
+    try {
+      expect(await call("tell", "frozen", "asked 10 minutes ago")).toBe(0);
+      expect(await call("tell", "usage-limit", "seen after he stopped answering")).toBe(0);
+      expect(on().map((x) => x.body.alarm)).toEqual(["frozen", "usage-limit"]);
     } finally { server.stop(true); }
   });
   test("the texts name the cause and ask nothing of him", () => {
