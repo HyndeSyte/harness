@@ -1,7 +1,7 @@
 // The Worker's suite under workerd, the runtime Cloudflare runs it on (surface/README.md, Tests):
-// the Worker bundled as it deploys, run by Miniflare with a real SQLite-backed Durable Object bound as
-// STORE, Access's certs served by an outbound stub. CI runs it before any deploy job, and the Pages
-// and Worker deploy jobs need it.
+// the Worker bundled as it deploys (wrangler deploy --dry-run, the pinned wrangler from this folder's
+// lockfile, the same version the deploy job runs), run by Miniflare with a real SQLite-backed Durable
+// Object bound as STORE, Access's certs served by an outbound stub.
 // Run: cd surface/worker/workerd && bun install --frozen-lockfile && bun test ./suite.workerd.ts
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -12,18 +12,22 @@ import { Miniflare } from "miniflare";
 import { buildSnapshot, makeKeyPair, makePolicy, privateKey, signSnapshot } from "../../export/lib";
 import { canonical, toBase64 } from "../../shared/canonical";
 import { snapshotId } from "../../shared/snapshot";
-import { REVISION_REQUIRED, SAME_REVISION, SIGNATURE_REFUSED } from "../src/worker";
+import { REVISION_REQUIRED, SAME_REVISION, SAME_REVISION_TIME, SIGNATURE_REFUSED } from "../src/worker";
 import { keysLine, keysOfFile } from "../../check-keys";
 import { verifyVerdict } from "../../shared/snapshot";
 
 // Made-up values only.
 const TEAM = "https://example-team.cloudflareaccess.com";
 const AUD = "aud-tag-example-0001";
+const INGEST_AUD = "aud-tag-example-ingest-0002";
 const OWNER = "owner@example.com";
 const CLIENT_ID = "client-id-example.access";
 const PUBLISHER = "publisher-value-example";
 const HOST = "https://surface.example.com/snapshot";
 const DIGEST = "https://surface.example.com/snapshot/digest";
+// The exporter's hostname (INGEST_HOSTNAME): PUT and its digest read-back only.
+const INGEST = "https://ingest.example.com/snapshot";
+const INGEST_DIGEST = "https://ingest.example.com/snapshot/digest";
 
 const FIX = join(import.meta.dir, "..", "..", "export", "fixtures");
 const policy = makePolicy(readFileSync(join(FIX, "private-terms.txt"), "utf8"), JSON.parse(readFileSync(join(FIX, "exporter.json"), "utf8")));
@@ -32,15 +36,32 @@ const thief = makeKeyPair();
 type Pair = ReturnType<typeof makeKeyPair>;
 // A snapshot of the synthetic record (it passes --strict, so the signer takes it) signed by a key,
 // made `ms` from now (workerd reads the real clock).
-const snap = (ms: number, k: Pair = keys, revision: { seq: number; commit: string } | null = null) =>
-  signSnapshot(buildSnapshot(join(FIX, "synthetic"), policy, new Date(Date.now() + ms), revision).snapshot, privateKey(k.privatePem), policy);
+// A revision's policy digest (made up; tenth round: every revision carries one).
+const POLICY = "7".repeat(64);
+const snap = (ms: number, k: Pair = keys, revision: { seq: number; commit: string; policy?: string } | null = null) =>
+  signSnapshot(buildSnapshot(join(FIX, "synthetic"), policy, new Date(Date.now() + ms), revision ? { policy: POLICY, ...revision } : null).snapshot, privateKey(k.privatePem), policy);
+
+// wrangler deploy --dry-run writes the bundle it would upload, and nothing else: no account, no token.
+function bundleWithWrangler(): string {
+  const out = mkdtempSync(join(tmpdir(), "surface-worker-bundle-"));
+  try {
+    const r = Bun.spawnSync(
+      [join(import.meta.dir, "node_modules", ".bin", "wrangler"), "deploy", "--dry-run", "--outdir", out, "--config", join(import.meta.dir, "..", "wrangler.toml")],
+      { cwd: import.meta.dir, env: { ...process.env, WRANGLER_SEND_METRICS: "false", CLOUDFLARE_API_TOKEN: "", CLOUDFLARE_ACCOUNT_ID: "" }, stdout: "pipe", stderr: "pipe" },
+    );
+    if (r.exitCode !== 0) throw new Error(`wrangler could not bundle the Worker: ${r.stderr.toString().slice(-2000)}`);
+    return readFileSync(join(out, "index.js"), "utf8");
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+}
 
 let rsa: CryptoKeyPair;
 let jwk: JsonWebKey & { kid: string };
 const b64u = (b: Uint8Array | string) => Buffer.from(typeof b === "string" ? new TextEncoder().encode(b) : b).toString("base64url");
 async function jwt(claims: Record<string, unknown>, kid = "kid-1") {
   const head = b64u(JSON.stringify({ alg: "RS256", kid, typ: "JWT" }));
-  const body = b64u(JSON.stringify({ aud: [AUD], iss: TEAM, exp: Date.now() / 1000 + 3600, iat: Date.now() / 1000, ...claims }));
+  const body = b64u(JSON.stringify({ aud: ["common_name" in claims ? INGEST_AUD : AUD], iss: TEAM, exp: Date.now() / 1000 + 3600, iat: Date.now() / 1000, ...claims }));
   const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", rsa.privateKey, new TextEncoder().encode(head + "." + body));
   return `${head}.${body}.${b64u(new Uint8Array(sig))}`;
 }
@@ -53,10 +74,14 @@ const bindings = (publicKeys: string) => ({
   SNAPSHOT_PUBLIC_KEYS: publicKeys,
   STORE_NAME: "latest",
   ACCESS_TEAM_DOMAIN: TEAM,
-  ACCESS_AUD: AUD,
+  APP_ACCESS_AUD: AUD,
+  INGEST_ACCESS_AUD: INGEST_AUD,
   OWNER_EMAIL: OWNER,
   PUBLISHER_CLIENT_ID: CLIENT_ID,
   PUBLISHER_TOKEN: PUBLISHER,
+  APP_ORIGIN: "https://surface.example.com",
+  INGEST_HOSTNAME: "ingest.example.com",
+  EXPORTER_ROTATION: "none",
 });
 const options = (publicKeys: string) => ({
   modules: [{ type: "ESModule" as const, path: "index.js", contents: script }],
@@ -79,13 +104,17 @@ beforeAll(async () => {
     ["sign", "verify"],
   )) as CryptoKeyPair;
   jwk = { ...((await crypto.subtle.exportKey("jwk", rsa.publicKey)) as JsonWebKey), kid: "kid-1" };
-  // The Worker bundled as one ES module, as wrangler deploys it.
-  const built = await Bun.build({ entrypoints: [join(import.meta.dir, "..", "src", "index.ts")], target: "browser", format: "esm" });
-  if (!built.success) throw new Error("the Worker did not bundle");
-  script = await built.outputs[0].text();
+  // The Worker bundled as one ES module by wrangler itself, as `wrangler deploy` bundles it.
+  script = bundleWithWrangler();
   mf = new Miniflare(options(`${thief.publicEntry},${keys.publicEntry}`));
   await mf.ready;
 }, 60_000);
+
+// Under Bun, Miniflare's dispatchFetch reaches the Worker at its loopback address unless the request
+// names its original URL itself; the Worker tells its two hostnames apart by that URL's host, as
+// Cloudflare gives it, so each request here carries it.
+type Init = { method?: string; body?: string | ArrayBuffer; headers?: Record<string, string> };
+const dispatch = (url: string, init: Init = {}) => mf.dispatchFetch(url, { ...init, headers: { ...(init.headers ?? {}), "MF-Original-URL": url } });
 
 afterAll(async () => {
   await mf?.dispose();
@@ -93,12 +122,12 @@ afterAll(async () => {
 });
 
 const put = async (body: unknown) =>
-  mf.dispatchFetch(HOST, {
+  dispatch(INGEST, {
     method: "PUT",
     body: typeof body === "string" ? body : JSON.stringify(body),
     headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER },
   });
-const get = async () => mf.dispatchFetch(HOST, { headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER }) } });
+const get = async () => dispatch(HOST, { headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER }) } });
 const bodyOf = async (res: { json(): Promise<unknown> }) => (await res.json()) as Record<string, unknown>;
 // A new runtime with these keys over the same persisted storage (STORE_NAME picks the object).
 const fresh = async (storeName: string, publicKeys: string) => {
@@ -116,7 +145,10 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     expect(res.status).toBe(200);
     expect((await bodyOf(res)).id).toBe(await snapshotId(s));
     const g = await get();
-    expect(g.headers.get("cache-control")).toBe("no-store");
+    expect(g.headers.get("cache-control")).toBe("private, no-store");
+    // The Worker's status for the app (pull request 109's follow-up, item 2): the snapshot's time.
+    expect(g.headers.get("x-surface-snapshot-at")).toBe(s.made_at);
+    expect(Number.isNaN(Date.parse(g.headers.get("x-surface-received-at") ?? ""))).toBe(false);
     expect(await g.json()).toEqual(s);
   });
 
@@ -188,17 +220,32 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     expect((await get()).status).toBe(404);
   });
 
+  test("the Roadmap: version 3 with its phases is stored and served; an older version 2 is still taken", async () => {
+    await fresh("v3", keys.publicEntry);
+    const v3 = snap(-120_000);
+    expect(v3.version).toBe(3);
+    expect((await put(v3)).status).toBe(200);
+    const served = (await bodyOf(await get())) as { threads: { phase: string }[] };
+    expect(served.threads.map((t) => t.phase)).toEqual(v3.threads.map((t) => t.phase));
+    await fresh("v2", keys.publicEntry);
+    const { sig: _s, ...unsigned } = { ...v3, version: 2, threads: v3.threads.map(({ phase: _p, ...t }) => t) };
+    const sig = toBase64(new Uint8Array(sign(null, new TextEncoder().encode(canonical(unsigned)), privateKey(keys.privatePem))));
+    expect((await put({ ...unsigned, sig })).status).toBe(200);
+    expect(((await bodyOf(await get())) as { version: number }).version).toBe(2);
+    expect((await put({ ...v3, version: 2 })).status).toBe(403);
+  });
+
   test("Access is checked in the Worker: the owner's assertion can't upload, the publisher's can't read", async () => {
     await fresh("access", keys.publicEntry);
-    const asOwner = await mf.dispatchFetch(HOST, {
+    const asOwner = await dispatch(INGEST, {
       method: "PUT",
       body: JSON.stringify(snap(-60_000)),
       headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER }), "x-surface-publisher": PUBLISHER },
     });
     expect(asOwner.status).toBe(403);
-    const asPublisher = await mf.dispatchFetch(HOST, { headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }) } });
+    const asPublisher = await dispatch(HOST, { headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }) } });
     expect(asPublisher.status).toBe(403);
-    expect((await mf.dispatchFetch(HOST)).status).toBe(403);
+    expect((await dispatch(HOST)).status).toBe(403);
   });
 
   // Eighth round: races with revisions, each pair sent in both arrival orders, one after the other
@@ -312,15 +359,15 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     await fresh("replay-new", keys.publicEntry);
     expect((await get()).status).toBe(404);
     // Without both upload credentials: refused before the store sees it.
-    const noCreds = await mf.dispatchFetch(HOST, { method: "PUT", body: JSON.stringify(copy) });
+    const noCreds = await dispatch(INGEST, { method: "PUT", body: JSON.stringify(copy) });
     expect(noCreds.status).toBe(403);
-    const ownerOnly = await mf.dispatchFetch(HOST, {
+    const ownerOnly = await dispatch(INGEST, {
       method: "PUT",
       body: JSON.stringify(copy),
       headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER }), "x-surface-publisher": PUBLISHER },
     });
     expect(ownerOnly.status).toBe(403);
-    const noHeader = await mf.dispatchFetch(HOST, { method: "PUT", body: JSON.stringify(copy), headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }) } });
+    const noHeader = await dispatch(INGEST, { method: "PUT", body: JSON.stringify(copy), headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }) } });
     expect(noHeader.status).toBe(403);
     expect((await get()).status).toBe(404);
     // With the credentials, a capture more than a day old: 400.
@@ -346,9 +393,9 @@ describe("the Worker under workerd, with a real Durable Object", () => {
       [{}, "kid-nobody-has"],
     ];
     for (const [over, kid] of cases) {
-      const g = await mf.dispatchFetch(HOST, { headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER, ...over }, kid) } });
+      const g = await dispatch(HOST, { headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER, ...over }, kid) } });
       expect([over, kid, g.status]).toEqual([over, kid, 403]);
-      const p = await mf.dispatchFetch(HOST, {
+      const p = await dispatch(INGEST, {
         method: "PUT",
         body: JSON.stringify(snap(-30_000)),
         headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID, ...over }, kid), "x-surface-publisher": PUBLISHER },
@@ -365,16 +412,18 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     expect((await put(first)).status).toBe(200);
     const other = await put(snap(-60_000, keys, rev));
     expect(other.status).toBe(409);
-    expect((await bodyOf(other)).error).toBe(SAME_REVISION);
+    // Tenth round: the same policy digest at the same revision, other bytes: the message names the time.
+    expect((await bodyOf(other)).error).toBe(SAME_REVISION_TIME);
     // Review round 1: the publisher's credentials can't read the full body; the read-back is the
     // digest route, which returns the four fields and nothing else.
     const asPublisher = { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER };
-    const full = await mf.dispatchFetch(HOST, { headers: asPublisher });
+    // With the app hostname's audience, so the identity rule is what refuses it there.
+    const full = await dispatch(HOST, { headers: { ...asPublisher, "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID, aud: [AUD] }) } });
     expect(full.status).toBe(403);
     expect(await full.json()).toEqual({ error: "not the owner" });
     const want = { digest: await snapshotId(first), seq: 30, commit: rev.commit, key_id: first.key_id };
     for (const headers of [asPublisher, { "cf-access-jwt-assertion": await jwt({ email: OWNER }) }]) {
-      const back = await mf.dispatchFetch(DIGEST, { headers });
+      const back = await dispatch(headers === asPublisher ? INGEST_DIGEST : DIGEST, { headers });
       expect(back.status).toBe(200);
       const text = await back.text();
       expect(JSON.parse(text)).toEqual(want);
@@ -384,14 +433,168 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     expect(await (await get()).json()).toEqual(first);
     // A forged CF-Access-Client-Id with no valid assertion: refused on both routes.
     for (const url of [HOST, DIGEST]) {
-      const forged = await mf.dispatchFetch(url, { headers: { "cf-access-client-id": CLIENT_ID, "x-surface-publisher": PUBLISHER } });
+      const forged = await dispatch(url, { headers: { "cf-access-client-id": CLIENT_ID, "x-surface-publisher": PUBLISHER } });
       expect([url, forged.status]).toEqual([url, 403]);
     }
   });
 
   test("review round 1: the digest route is 404 on an empty store", async () => {
     await fresh("digest-empty", keys.publicEntry);
-    const none = await mf.dispatchFetch(DIGEST, { headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER } });
+    const none = await dispatch(INGEST_DIGEST, { headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER } });
     expect(none.status).toBe(404);
+  });
+
+  test("tenth round, follow-up 1: the runbook for a forged high sequence from a key still active: the owner's reset, then a real upload", async () => {
+    await fresh("reset", keys.publicEntry);
+    const forged = snap(-120_000, keys, { seq: 999_999_999, commit: "f".repeat(40) });
+    expect((await put(forged)).status).toBe(200);
+    const real = snap(-60_000, keys, { seq: 40, commit: "4".repeat(40) });
+    expect((await put(real)).status).toBe(409);
+    const id = await snapshotId(forged);
+    const reset = async (headers: Record<string, string>) => dispatch(HOST, { method: "DELETE", headers });
+    const origin = new URL(HOST).origin;
+    // The publisher can't, nor the owner without the exact Origin, nor naming another snapshot.
+    expect((await reset({ "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER, origin, "x-surface-reset": id })).status).toBe(403);
+    expect((await reset({ "cf-access-jwt-assertion": await jwt({ email: OWNER }), origin: "https://evil.example.com", "x-surface-reset": id })).status).toBe(403);
+    expect((await reset({ "cf-access-jwt-assertion": await jwt({ email: OWNER }), origin, "x-surface-reset": "a".repeat(64) })).status).toBe(409);
+    expect(await (await get()).json()).toEqual(forged);
+    const ok = await reset({ "cf-access-jwt-assertion": await jwt({ email: OWNER }), origin, "x-surface-reset": id });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ reset: true, id });
+    expect((await get()).status).toBe(404);
+    expect((await put(real)).status).toBe(200);
+    expect(await (await get()).json()).toEqual(real);
+  });
+
+  test("tenth round, follow-up 1: the same seq and commit replaces the held snapshot only once its key is retired, from an active key", async () => {
+    await fresh("same-rev-retired", `${thief.publicEntry},${keys.publicEntry}`);
+    const rev = { seq: 50, commit: "5".repeat(40) };
+    expect((await put(snap(-120_000, thief, rev))).status).toBe(200);
+    const mine = snap(-60_000, keys, rev);
+    expect((await put(mine)).status).toBe(409);
+    await fresh("same-rev-retired", `${thief.publicEntry}:retired,${keys.publicEntry}`);
+    const res = await put(mine);
+    expect(res.status).toBe(200);
+    expect((await bodyOf(res)).replaced_retired).toBe(true);
+  });
+
+  test("tenth round, follow-up 9: the digest route's keys are exactly digest, seq, commit and key_id, in a bounded body", async () => {
+    await fresh("digest-keys", keys.publicEntry);
+    const s = snap(-60_000, keys, { seq: 60, commit: "6".repeat(40) });
+    expect((await put(s)).status).toBe(200);
+    const back = await dispatch(INGEST_DIGEST, { headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER } });
+    const text = await back.text();
+    expect(Object.keys(JSON.parse(text)).sort()).toEqual(["commit", "digest", "key_id", "seq"]);
+    expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(512);
+  });
+
+  test("tenth round, follow-up 5: a Worker with no active key is unhealthy on every route", async () => {
+    await fresh("unhealthy", `${keys.publicEntry}:retired`);
+    for (const res of [await get(), await put(snap(-60_000)), await dispatch(DIGEST, { headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER }) } })]) {
+      expect(res.status).toBe(503);
+      expect(String((await bodyOf(res)).error)).toMatch(/^unhealthy: /);
+    }
+  });
+
+  test("review round 1 of pull request 101, items 2 and 7: a service token on a data route is refused, the exporter only by common_name, and every answer is private, no-store", async () => {
+    await fresh("round1", keys.publicEntry);
+    expect((await put(snap(-60_000))).status).toBe(200);
+    const ok = await get();
+    const service = await dispatch(HOST, { headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER } });
+    const bySub = await dispatch(INGEST, { method: "PUT", body: JSON.stringify(snap(-30_000)), headers: { "cf-access-jwt-assertion": await jwt({ sub: CLIENT_ID }), "x-surface-publisher": PUBLISHER } });
+    const head = await dispatch(HOST, { method: "HEAD", headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER }) } });
+    expect([ok.status, service.status, bySub.status, head.status]).toEqual([200, 403, 403, 405]);
+    for (const r of [ok, service, bySub, head]) {
+      expect(r.headers.get("cache-control")).toBe("private, no-store");
+      await r.arrayBuffer();
+    }
+  });
+  test("round 1 of pull request 109, item 4: the current exporter secret always publishes; the previous one only until its recorded end", async () => {
+    const OLD = "publisher-value-previous-example";
+    const withRecord = async (name: string, record: string | null) => {
+      await mf.dispose();
+      const b: Record<string, string> = { ...bindings(keys.publicEntry), STORE_NAME: name, PUBLISHER_TOKEN_PREVIOUS: OLD };
+      if (record === null) delete b.EXPORTER_ROTATION;
+      else b.EXPORTER_ROTATION = record;
+      mf = new Miniflare({ ...options(keys.publicEntry), bindings: b });
+      await mf.ready;
+    };
+    const putAs = async (sent: string, ms: number) =>
+      dispatch(INGEST, { method: "PUT", body: JSON.stringify(snap(ms)), headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": sent } });
+    // [record, the previous secret accepted?]: idle, overlap, after the window, missing, unreadable.
+    // A record is "<written at>/<end>" (rotation.ts; pull request 109's follow-up, item 1).
+    const t = (ms: number) => new Date(Date.now() + ms).toISOString();
+    const DAY = 24 * 3_600_000;
+    for (const [record, previous] of [
+      ["none", false],
+      [`${t(-60_000)}/${t(3_600_000)}`, true],
+      [`${t(-3_600_000)}/${t(-1_000)}`, false],
+      [null, false],
+      ["soon", false],
+      // A bare end time (the earlier form) is unreadable.
+      [t(3_600_000), false],
+      // The end set once: more than 31 days after its own write time is refused, even once it is near
+      // (written 20 days ago, ending in 20 days: 40 days after the write).
+      [`${t(-20 * DAY)}/${t(20 * DAY)}`, false],
+      [`${t(0)}/${t(40 * DAY)}`, false],
+      // An in-range record written 20 days ago, ending in 10: still accepted.
+      [`${t(-20 * DAY)}/${t(10 * DAY)}`, true],
+      // Written ahead of the Worker's clock: unreadable.
+      [`${t(DAY)}/${t(2 * DAY)}`, false],
+    ] as const) {
+      await withRecord(`rotation-${String(record)}`, record);
+      const current = await putAs(PUBLISHER, -60_000);
+      expect([record, current.status]).toEqual([record, 200]);
+      await current.arrayBuffer();
+      const old = await putAs(OLD, -30_000);
+      expect([record, old.status]).toEqual([record, previous ? 200 : 403]);
+      await old.arrayBuffer();
+    }
+  }, 60_000);
+  test("two hostnames: a write on the app hostname and a read on the ingest hostname are refused, and any other hostname is 404", async () => {
+    await fresh("hosts", keys.publicEntry);
+    const s = snap(-60_000);
+    const publisher = { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER };
+    const owner = { "cf-access-jwt-assertion": await jwt({ email: OWNER }) };
+    const appPut = await dispatch(HOST, { method: "PUT", body: JSON.stringify(s), headers: publisher });
+    // Round 2 of pull request 109, item 2: outside the app hostname's table.
+    expect(appPut.status).toBe(405);
+    expect(appPut.headers.get("allow")).toBe("GET, DELETE");
+    expect((await get()).status).toBe(404);
+    expect((await put(s)).status).toBe(200);
+    const ingestGet = await dispatch(INGEST, { headers: owner });
+    expect(ingestGet.status).toBe(405);
+    expect(ingestGet.headers.get("cache-control")).toBe("private, no-store");
+    expect(ingestGet.headers.get("allow")).toBe("PUT");
+    expect((await dispatch(INGEST_DIGEST, { headers: owner })).status).toBe(403);
+    expect((await dispatch(INGEST_DIGEST, { headers: publisher })).status).toBe(200);
+    // Round 1 of pull request 109, item 1: any other host is a plain 404, every method.
+    for (const host of ["https://surface-snapshot.example.workers.dev", "https://unknown.example.com", "https://abc123.surface.pages.dev"])
+      for (const method of ["GET", "PUT", "DELETE", "POST"]) {
+        const dev = await dispatch(`${host}/snapshot`, { method, headers: owner, ...(method === "PUT" || method === "POST" ? { body: "{}" } : {}) });
+        expect([host, method, dev.status]).toEqual([host, method, 404]);
+        expect(await dev.text()).toBe("not found\n");
+      }
+    expect((await get()).status).toBe(200);
+  });
+  test("round 1 of pull request 109, item 2: each hostname takes only its own Access application's audience", async () => {
+    await fresh("audiences", keys.publicEntry);
+    const s = snap(-60_000);
+    const send = async (url: string, method: string, token: string | null, extra: Record<string, string> = {}) => {
+      const headers: Record<string, string> = { ...extra };
+      if (token !== null) headers["cf-access-jwt-assertion"] = token;
+      const r = await dispatch(url, { method, headers, ...(method === "PUT" ? { body: JSON.stringify(s) } : {}) });
+      return { status: r.status, error: (await bodyOf(r)).error };
+    };
+    const pub = { "x-surface-publisher": PUBLISHER };
+    // Ingest: missing, wrong audience (the app's), valid.
+    expect(await send(INGEST, "PUT", null, pub)).toEqual({ status: 403, error: "no Access assertion" });
+    expect(await send(INGEST, "PUT", await jwt({ common_name: CLIENT_ID, aud: [AUD] }), pub)).toEqual({ status: 403, error: "an Access assertion for another application" });
+    expect((await get()).status).toBe(404);
+    expect((await send(INGEST, "PUT", await jwt({ common_name: CLIENT_ID }), pub)).status).toBe(200);
+    // App: missing, wrong audience (the ingest one's), valid.
+    expect(await send(HOST, "GET", null)).toEqual({ status: 403, error: "no Access assertion" });
+    expect(await send(HOST, "GET", await jwt({ email: OWNER, aud: [INGEST_AUD] }))).toEqual({ status: 403, error: "an Access assertion for another application" });
+    expect((await send(HOST, "GET", await jwt({ email: OWNER }))).status).toBe(200);
   });
 });

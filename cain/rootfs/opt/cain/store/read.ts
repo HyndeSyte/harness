@@ -20,7 +20,7 @@ import {
   type Endpoint, type Expected, type Facts, type PageOffers, type Robots, type Shown,
 } from "./core.ts";
 
-export const VERSION = "0.20.3";
+export const VERSION = "0.20.6";
 
 // What every request sends (Cain 0.20.3). The first version's "accept: application/json" with a user agent of its
 // own invented form was turned away (HTTP 429) by Shopify's edge at the first request. This is still honest:

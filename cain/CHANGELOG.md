@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.20.3
+## 0.20.6
 
 - Store prices on Shopify stores: the first version was turned away by most stores at its very first request, because of how it introduced itself. It now asks the way Shopify's own pages do, still naming itself honestly and never pretending to be a browser. Whether stores accept it is still open: nothing has been tried against a real store yet.
 - Prices from a product's quick catalog show with a currency only when the store confirms it. The reader reads the product's own page at the same store address once per lookup, and takes the currency only when that page states the same price for the same item. If the page's price differs, or it states none, the row shows no price and says the store's currency could not be confirmed. It never guesses one, and never reuses an earlier page's currency for a later price.
@@ -10,6 +10,20 @@
 - A store asking to be left alone for longer than the reader's own pause is now left alone that long, including when it turns away the product page read.
 - Trousers listed by waist and inseam as two separate choices match a size like 32x32 (or 32/32, W32L32) only when the store names one choice as the waist and the other as the inseam or length. A plain "Size" choice never counts as the waist, and when the store doesn't name them, the row says so instead of just finding nothing. When several colours share that size, each is listed with its colour.
 - When a store turns a read away, the row says the store refused it, and while the store is being left alone for a while it says that is because the store refused an earlier read.
+
+## 0.20.5
+
+- A calendar card too long to quote your whole message now comes as a reply to your message, which the calendar specialist posts just above it. The card never goes out before your message is out.
+
+## 0.20.4
+
+- Record files can grow to 200 KB before the keeper refuses a write (was 60 KB, which forced daily trims by hand).
+
+## 0.20.3
+
+- Ordinary builds and reviews are no longer limited to 4 a day. A fifth, tenth or fiftieth one in a day now starts whenever the usage guard allows it.
+- What still holds ordinary work is unchanged: nothing ordinary starts when less than the reserve share of the week's plan is left, or when a review seat is near its monthly cap. Urgent work, fixes and work for you are never held.
+- Cain's daily usage line still shows how many ordinary and urgent builds and reviews started in the last day, now without the "of 4".
 
 ## 0.20.2
 

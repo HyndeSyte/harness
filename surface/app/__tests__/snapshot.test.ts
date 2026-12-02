@@ -28,7 +28,8 @@ describe("the loader", () => {
     const loaded = await loadSnapshot("/snapshot", pub, fetchOf(raw));
     expect(loaded.ok).toBe(true);
     if (loaded.ok) {
-      expect(loaded.snapshot.threads.length).toBe(raw.threads.length);
+      const s = loaded.snapshot;
+      expect(s.threads.length + s.next.length + s.later.length).toBe(raw.threads.length);
       expect(loaded.snapshot.hidden).toBe(raw.excluded_rows + raw.skipped_rows);
     }
   });
@@ -112,7 +113,7 @@ describe("the loader", () => {
 
 describe("sixth round: versions and keys", () => {
   test("an unknown version, app or purpose is refused as unsupported, before its signature is read", () => {
-    for (const over of [{ version: 1 }, { version: 3 }, { app: "other" }, { purpose: "command" }]) {
+    for (const over of [{ version: 1 }, { version: 4 }, { app: "other" }, { purpose: "command" }]) {
       expect(check({ ...clone(), ...over }, pub)).toEqual({ ok: false, reason: "unsupported" });
       expect(verify({ ...clone(), ...over }, pub)).toBe(false);
     }
@@ -148,15 +149,59 @@ describe("sixth round: versions and keys", () => {
     expect(check(v1, other)).toEqual({ ok: false, reason: "unsupported" });
     expect(verify(v1, other)).toBe(false);
   });
-  test("seventh round: a version 2 snapshot with any field outside the signed ones is refused", () => {
+  test("seventh round: a snapshot with any field outside the signed ones is refused", () => {
     expect(verify({ ...clone(), note: "x" }, pub)).toBe(false);
     const s = clone();
     delete s.revision;
     expect(verify(s, pub)).toBe(false);
-    // A snapshot this app signs here itself, in the version 2 form, verifies: the two agree.
+    // A snapshot this app signs here itself, in the version 3 form, verifies: the two agree.
     const mine = { ...clone(), key_id: other.split(":")[0] };
     mine.sig = toBase64(ed.sign(signedBytesOf(mine), otherKey));
     expect(verify(mine, other)).toBe(true);
+  });
+});
+
+describe("the Roadmap: version 3 and the older version 2", () => {
+  test("the fixture is version 3 and splits into in motion, next and later, next and later in the record's order", () => {
+    expect(raw.version).toBe(3);
+    const loaded = check(raw, pub);
+    if (!loaded.ok) throw new Error("fixture did not verify");
+    const s = loaded.snapshot;
+    expect(s.threads.every((t) => t.phase === "in motion")).toBe(true);
+    expect(s.next.map((t) => t.id)).toEqual(raw.threads.filter((t: { phase: string }) => t.phase === "next").map((t: { id: string }) => t.id));
+    expect(s.later.map((t) => t.id)).toEqual(raw.threads.filter((t: { phase: string }) => t.phase === "later").map((t: { id: string }) => t.id));
+    expect(s.next.length).toBeGreaterThan(0);
+    expect(s.later.length).toBeGreaterThan(0);
+  });
+  test("an older version 2 snapshot, signed in its own form, still loads: every thread in motion", () => {
+    const otherKey = ed.utils.randomSecretKey();
+    const otherPub = ed.getPublicKey(otherKey);
+    const other = `${hex(sha256(otherPub)).slice(0, 16)}:${toBase64(otherPub)}`;
+    const v2 = {
+      ...clone(),
+      version: 2,
+      key_id: other.split(":")[0],
+      threads: raw.threads.map(({ phase: _p, ...t }: { phase: string }) => t),
+    };
+    v2.sig = toBase64(ed.sign(signedBytesOf(v2), otherKey));
+    const loaded = check(v2, other);
+    if (!loaded.ok) throw new Error("version 2 did not load");
+    expect(loaded.snapshot.threads.length).toBe(raw.threads.length);
+    expect(loaded.snapshot.next).toEqual([]);
+    expect(loaded.snapshot.later).toEqual([]);
+    // Version 2 with a phase on its threads is not version 2's shape.
+    const mixed = { ...clone(), version: 2, key_id: other.split(":")[0] };
+    mixed.sig = toBase64(ed.sign(signedBytesOf(mixed), otherKey));
+    expect(verify(mixed, other)).toBe(false);
+  });
+  test("an unknown phase is in motion, never dropped", () => {
+    const base = {
+      id: "P1", title: "t", area: "other", who: "the assistant", step: "s", waits_for: null,
+      outcome: "o", last_moved: "2026-11-18T09:00:00Z", state: "moving",
+    };
+    const s = sanitize({ made_at: "x", threads: [{ ...base, phase: "someday" }, { ...base, id: "P2", phase: "next" }] });
+    expect(s.threads.map((t) => t.id)).toEqual(["P1"]);
+    expect(s.next.map((t) => t.id)).toEqual(["P2"]);
   });
 });
 
@@ -167,8 +212,8 @@ describe("unknown fields", () => {
   };
   test("are dropped from each thread and from the snapshot", () => {
     const s = sanitize({ made_at: "2026-11-18T10:00:00Z", threads: [{ ...base, note: "drop me", nested: { a: 1 } }] });
-    expect(Object.keys(s.threads[0]).sort()).toEqual(Object.keys(base).sort());
-    expect(Object.keys(s).sort()).toEqual(["hidden", "made_at", "threads"]);
+    expect(Object.keys(s.threads[0]).sort()).toEqual([...Object.keys(base), "phase"].sort());
+    expect(Object.keys(s).sort()).toEqual(["hidden", "later", "made_at", "next", "threads"]);
     expect(s.hidden).toBe(0);
   });
   test("an unknown who or state shows as other, never dropped", () => {
@@ -187,7 +232,7 @@ describe("unknown fields", () => {
 
 describe("the sort", () => {
   const t = (id: string, last_moved: string): Thread => ({
-    id, title: id, area: "other", who: "the assistant", step: "", waits_for: null, outcome: "", last_moved, state: "moving",
+    id, title: id, area: "other", who: "the assistant", step: "", waits_for: null, outcome: "", last_moved, state: "moving", phase: "in motion",
   });
   test("newest move first, ties keep their order", () => {
     const sorted = sortThreads([
@@ -224,5 +269,29 @@ describe("one canonical form", () => {
     const v = JSON.parse(JSON.stringify(vector));
     v.threads[0].step = v.threads[0].step.replace("𝄞", "𝄢");
     expect(verify(v, pub)).toBe(false);
+  });
+});
+
+describe("the Worker's status header (pull request 109's follow-up, item 2)", () => {
+  const withHeader = (body: unknown, value: string | null) =>
+    fetchOf(body, true, { headers: { get: (n: string) => (n.toLowerCase() === "x-surface-snapshot-at" ? value : null) } });
+
+  test("the snapshot's time from the Worker is kept beside the verified snapshot", async () => {
+    const loaded = await loadSnapshot("/s", pub, withHeader(raw, raw.made_at));
+    expect(loaded.ok && loaded.snapshotAt).toBe(raw.made_at);
+  });
+
+  test("kept when the snapshot can't be shown, so the app can still say it is stale", async () => {
+    const s = clone();
+    s.threads[0].title += "!";
+    expect(await loadSnapshot("/s", pub, withHeader(s, "2026-11-18T09:00:00Z"))).toEqual({ ok: false, reason: "unverified", snapshotAt: "2026-11-18T09:00:00Z" });
+  });
+
+  test("an absent or unreadable header is left out", async () => {
+    for (const v of [null, "", "soon"]) {
+      const loaded = await loadSnapshot("/s", pub, withHeader(raw, v));
+      expect([v, "snapshotAt" in loaded]).toEqual([v, false]);
+    }
+    expect("snapshotAt" in (await loadSnapshot("/s", pub, fetchOf(raw)))).toBe(false);
   });
 });

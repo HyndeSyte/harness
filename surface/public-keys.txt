@@ -1,6 +1,8 @@
 # The exporter's public keys: the one key list both the Worker and the app use (surface/README.md,
 # Key lists). One entry a line, `<key id>:<raw public key, base64>` (bun run surface/export --keygen
 # writes it as surface.pub.entry), with `:retired` after a key that may no longer sign. Lines starting
-# with # are notes. The Worker's deploy passes this list as SNAPSHOT_PUBLIC_KEYS and the app's build as
-# EXPO_PUBLIC_SURFACE_PUBLIC_KEY, so the two can't differ; surface/check-keys.ts checks it in CI, and
-# both deploy jobs refuse to run while it holds no active key. Empty until the deploy (Deploy, step 3).
+# with # are notes. The Worker's setting SNAPSHOT_PUBLIC_KEYS and the app's build
+# (EXPO_PUBLIC_SURFACE_PUBLIC_KEY) both take this list, so the two can't differ; surface/check-keys.ts
+# checks it in CI, and its --line --require-active (the deploy's key step) refuses while it holds no
+# active key. Empty until the first deploy (surface/README.md, One-time setup).
+6cb795b5feece885:SuGlz2ihTPn66uNvRwl/qE3RmxcXM/bobjFJmnOAkFo=

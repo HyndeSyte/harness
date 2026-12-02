@@ -6,7 +6,7 @@ import type { Loaded, Thread } from "../src/snapshot";
 const now = new Date("2026-11-18T12:00:00Z");
 const thread = (id: string, over: Partial<Thread>): Thread => ({
   id, title: `Title ${id}`, area: "other", who: "the assistant", step: `Step ${id}.`, waits_for: null,
-  outcome: "Done.", last_moved: "2026-11-18T09:00:00Z", state: "moving", ...over,
+  outcome: "Done.", last_moved: "2026-11-18T09:00:00Z", state: "moving", phase: "in motion", ...over,
 });
 
 // One row per state, already in the order the loader gives (newest first).
@@ -16,7 +16,7 @@ const threads = [
   thread("P3", { state: "at his PC", who: "at his PC", last_moved: "2026-11-15T12:00:00Z" }),
   thread("P4", { state: "moving", who: "a laptop session", last_moved: "2026-10-20T12:00:00Z" }),
 ];
-const loaded: Loaded = { ok: true, snapshot: { made_at: "2026-11-18T10:00:00Z", threads, hidden: 0 } };
+const loaded: Loaded = { ok: true, snapshot: { made_at: "2026-11-18T10:00:00Z", threads, next: [], later: [], hidden: 0 } };
 
 describe("In motion", () => {
   test("one row per state, in order, with its lines", () => {
@@ -92,20 +92,20 @@ describe("In motion", () => {
 
   test("the assistant and someone are labelled; the snapshot names no one", () => {
     const rows = [thread("P7", { who: "the assistant" }), thread("P8", { who: "someone" })];
-    render(<Surface loaded={{ ok: true, snapshot: { made_at: "2026-11-18T10:00:00Z", threads: rows, hidden: 0 } }} now={now} talkUrl="x" />);
+    render(<Surface loaded={{ ok: true, snapshot: { made_at: "2026-11-18T10:00:00Z", threads: rows, next: [], later: [], hidden: 0 } }} now={now} talkUrl="x" />);
     expect(screen.getByTestId("row-P7").textContent).toContain("Cain · Step P7.");
     expect(screen.getByTestId("row-P8").textContent).toContain("Someone · Step P8.");
   });
 
   test("an unknown who or state is a plain other label", () => {
     const odd = thread("P9", { who: "other", state: "other" });
-    render(<Surface loaded={{ ok: true, snapshot: { made_at: "2026-11-18T10:00:00Z", threads: [odd], hidden: 0 } }} now={now} talkUrl="x" />);
+    render(<Surface loaded={{ ok: true, snapshot: { made_at: "2026-11-18T10:00:00Z", threads: [odd], next: [], later: [], hidden: 0 } }} now={now} talkUrl="x" />);
     expect(within(screen.getByTestId("row-P9")).getByTestId("state").textContent).toBe("other");
     expect(screen.getByTestId("row-P9").textContent).toContain("Other · Step P9.");
   });
 
   test("items not shown are one line, only when there are some", () => {
-    render(<Surface loaded={{ ok: true, snapshot: { made_at: "2026-11-18T10:00:00Z", threads, hidden: 3 } }} now={now} talkUrl="x" />);
+    render(<Surface loaded={{ ok: true, snapshot: { made_at: "2026-11-18T10:00:00Z", threads, next: [], later: [], hidden: 3 } }} now={now} talkUrl="x" />);
     expect(screen.getByTestId("not-shown").textContent).toBe("3 items not shown");
   });
 
@@ -115,9 +115,56 @@ describe("In motion", () => {
   });
 
   test("a snapshot dated in the future is labelled, never a negative age", () => {
-    render(<Surface loaded={{ ok: true, snapshot: { made_at: "2026-11-18T13:00:00Z", threads, hidden: 0 } }} now={now} talkUrl="x" />);
+    render(<Surface loaded={{ ok: true, snapshot: { made_at: "2026-11-18T13:00:00Z", threads, next: [], later: [], hidden: 0 } }} now={now} talkUrl="x" />);
     const line = screen.getByTestId("state-line").textContent!;
     expect(line).toBe("As of 1:00 PM, dated ahead of this device's clock");
     expect(line).not.toMatch(/-\d/);
+  });
+});
+
+describe("never stale without saying so (pull request 109's follow-up, item 2)", () => {
+  const at = (ms: number) => new Date(now.getTime() - ms).toISOString();
+  const M = 60_000;
+  const madeAgo = (ms: number): Loaded => ({ ok: true, snapshot: { made_at: at(ms), threads, next: [], later: [], hidden: 0 } });
+
+  test("the snapshot's age is always shown", () => {
+    render(<Surface loaded={madeAgo(5 * M)} now={now} talkUrl="x" />);
+    expect(screen.getByTestId("snapshot-age").textContent).toBe("Snapshot made 5 minutes ago");
+  });
+
+  test("no banner up to the threshold", () => {
+    for (const ms of [0, 5 * M, 29 * M, 30 * M]) {
+      const { unmount } = render(<Surface loaded={madeAgo(ms)} now={now} talkUrl="x" />);
+      expect([ms, screen.queryByTestId("stale-banner")]).toEqual([ms, null]);
+      unmount();
+    }
+  });
+
+  test("the banner once the newest snapshot is older than the threshold, above the list, with Check again", () => {
+    const refresh = jest.fn();
+    render(<Surface loaded={madeAgo(2 * 60 * M)} now={now} talkUrl="x" onRefresh={refresh} />);
+    const banner = screen.getByTestId("stale-banner");
+    expect(banner.textContent).toContain("Stale: the newest snapshot was made 2 hours ago. Updates may have stopped.");
+    expect(banner.getAttribute("role")).toBe("alert");
+    expect(screen.getByTestId("in-motion")).toBeTruthy();
+    fireEvent.click(screen.getByText("Check again"));
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  test("the banner appears as time passes on an open page, without a new fetch", () => {
+    const loaded = madeAgo(0);
+    const { rerender } = render(<Surface loaded={loaded} now={now} talkUrl="x" />);
+    expect(screen.queryByTestId("stale-banner")).toBeNull();
+    rerender(<Surface loaded={loaded} now={new Date(now.getTime() + 31 * M)} talkUrl="x" />);
+    expect(screen.getByTestId("stale-banner")).toBeTruthy();
+  });
+
+  test("a snapshot that can't be shown still says it is stale, from the Worker's own time", () => {
+    const { unmount } = render(<Surface loaded={{ ok: false, reason: "unverified", snapshotAt: at(3 * 60 * M) }} now={now} talkUrl="x" />);
+    expect(screen.getByTestId("stale-banner").textContent).toContain("made 3 hours ago");
+    expect(screen.getByTestId("notice").textContent).toBe("This snapshot could not be verified, so nothing is shown.");
+    unmount();
+    render(<Surface loaded={{ ok: false, reason: "unverified", snapshotAt: at(10 * M) }} now={now} talkUrl="x" />);
+    expect(screen.queryByTestId("stale-banner")).toBeNull();
   });
 });

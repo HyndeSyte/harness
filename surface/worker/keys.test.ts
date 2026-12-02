@@ -1,7 +1,7 @@
 // Ninth round, item 7: one key list for the Worker and the app (surface/public-keys.txt), checked by
-// surface/check-keys.ts in CI and read by both deploys.
+// surface/check-keys.ts in CI and read by the manual deploy (surface/README.md, Deploy).
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { KEYS_FILE, keysLine, keysOfFile, keyWiringProblems } from "../check-keys";
@@ -39,21 +39,35 @@ describe("ninth round, item 7: one key list", () => {
     expect(await keyWiringProblems(file(), own, WORKFLOW)).toEqual([expect.stringMatching(/wrangler\.toml sets SNAPSHOT_PUBLIC_KEYS/)]);
     const envOwn = WRANGLER + `\n[env.staging.vars]\nSNAPSHOT_PUBLIC_KEYS = "${a.publicEntry}"\n`;
     expect((await keyWiringProblems(file(), envOwn, WORKFLOW)).join(" ")).toMatch(/env\.staging sets SNAPSHOT_PUBLIC_KEYS/);
-    const viaVar = WORKFLOW.replace('echo "EXPO_PUBLIC_SURFACE_PUBLIC_KEY=$(bun ../check-keys.ts --line)" >> "$GITHUB_ENV"', "true") +
+    const viaVar = WORKFLOW.replaceAll('echo "EXPO_PUBLIC_SURFACE_PUBLIC_KEY=$(bun ../check-keys.ts --line)" >> "$GITHUB_ENV"', "true") +
       "\n# EXPO_PUBLIC_SURFACE_PUBLIC_KEY: ${{ vars.SURFACE_PUBLIC_KEYS }}\n";
     const p = await keyWiringProblems(file(), WRANGLER, viaVar);
     expect(p.join(" ")).toMatch(/repository variable SURFACE_PUBLIC_KEYS/);
     expect(p.join(" ")).toMatch(/app build doesn't take EXPO_PUBLIC_SURFACE_PUBLIC_KEY/);
-    const noVar = WORKFLOW.replace('--var "SNAPSHOT_PUBLIC_KEYS:$keys"', "");
-    expect((await keyWiringProblems(file(), WRANGLER, noVar)).join(" ")).toMatch(/Worker deploy doesn't pass SNAPSHOT_PUBLIC_KEYS/);
   });
   test("--line --require-active refuses a list with no active key; --key-match reads the file, notes and all", async () => {
-    const run = (args: string[]) =>
-      Bun.spawnSync(["bun", join(import.meta.dir, "..", "check-keys.ts"), ...args], { stdout: "pipe", stderr: "pipe" });
-    const r = run(["--line", "--require-active"]);
-    // The repository's file is empty until the deploy: the deploy jobs stop here.
-    expect(r.exitCode).toBe(1);
-    expect(r.stderr.toString()).toMatch(/no active key/);
+    const run = (args: string[], script = join(import.meta.dir, "..", "check-keys.ts")) =>
+      Bun.spawnSync(["bun", script, ...args], { stdout: "pipe", stderr: "pipe" });
+    // A list with no active key, whatever the repository's own file holds: check-keys.ts reads the
+    // public-keys.txt beside it, so a copy of it (and the shared code it imports) runs in a temp
+    // folder against its own list. The deploy's key step stops here.
+    const noActive = mkdtempSync(join(tmpdir(), "surface-no-active-"));
+    try {
+      const surface = join(import.meta.dir, "..");
+      mkdirSync(join(noActive, "shared"));
+      copyFileSync(join(surface, "check-keys.ts"), join(noActive, "check-keys.ts"));
+      for (const f of readdirSync(join(surface, "shared")).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts")))
+        copyFileSync(join(surface, "shared", f), join(noActive, "shared", f));
+      for (const list of [file(), file(`${b.publicEntry}:retired`)]) {
+        writeFileSync(join(noActive, "public-keys.txt"), list);
+        const r = run(["--line", "--require-active"], join(noActive, "check-keys.ts"));
+        expect(r.exitCode).toBe(1);
+        expect(r.stderr.toString()).toMatch(/no active key/);
+        expect(run(["--line"], join(noActive, "check-keys.ts")).exitCode).toBe(0);
+      }
+    } finally {
+      rmSync(noActive, { recursive: true, force: true });
+    }
     expect(run(["--line"]).exitCode).toBe(0);
     const dir = mkdtempSync(join(tmpdir(), "surface-keys-"));
     const quiet = async (f: () => Promise<number>) => {

@@ -1,31 +1,26 @@
-import { useCallback, useEffect, useState } from "react";
+import { useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Surface } from "../components/Surface";
 import { config } from "../config";
-import { loadSnapshot, type Loaded } from "../snapshot";
 import { useTheme } from "../theme";
+import { useSnapshot } from "../useSnapshot";
 
-// In motion: every open thread, drawn from the signed snapshot.
-export default function InMotion() {
+// Home: Needs you, Next and In motion, drawn from the signed snapshot, one tap from the Roadmap.
+export default function Home() {
   const theme = useTheme();
-  const [loaded, setLoaded] = useState<Loaded | null>(null);
-  const [now, setNow] = useState(() => new Date());
-  const load = useCallback(() => {
-    loadSnapshot(config.snapshotUrl, config.publicKey).then(setLoaded);
-  }, []);
-  // Retry, from the offline line: fetch again, showing nothing meanwhile.
-  const retry = useCallback(() => {
-    setLoaded(null);
-    load();
-  }, [load]);
-  useEffect(() => {
-    load();
-    const tick = setInterval(() => setNow(new Date()), 60_000);
-    return () => clearInterval(tick);
-  }, [load]);
+  const router = useRouter();
+  const { loaded, now, retry, refresh } = useSnapshot();
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: theme.bg }}>
-      <Surface loaded={loaded} now={now} talkUrl={config.talkUrl} onRetry={retry} />
+      <Surface
+        loaded={loaded}
+        now={now}
+        talkUrl={config.talkUrl}
+        onRetry={retry}
+        onRefresh={refresh}
+        view="home"
+        onNavigate={() => router.push("/roadmap")}
+      />
     </SafeAreaView>
   );
 }

@@ -52,11 +52,13 @@ class FakeLink:
         self.up = True
         self._next = 100
 
-    def card(self, text, rows, kind, expires=None, op=None):
+    def card(self, text, rows, kind, expires=None, op=None, after=None):
         if not self.up:
             raise LinkError(0, "ConnectionRefusedError")
         self._next += 1
         self.cards[self._next] = {"text": text, "rows": rows, "kind": kind, "expires": expires}
+        if after is not None:
+            self.cards[self._next]["after"] = after
         return self._next
 
     def buttons(self, card, rows):
