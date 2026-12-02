@@ -54,7 +54,8 @@
 # "surfacestale" ("surface-stale", cleared once its copy of the record is GitHub's), "surfacesetup"
 # ("surface-setup", a prerequisite blocked past its grace; cleared once it isn't), "surfaceready"
 # ("surface-ready", for information) and "surfacedry" ("surface-dryrun": the dry run, counts only, a newer one
-# replacing the last).
+# replacing the last). Round 2: "surfacewd" ("surface-stopped"), this script's own watch of the feed's status,
+# apart from the feed's failures so it never replaces one; cleared here once the status is written again.
 # Within a group a newer
 # alarm replaces the last.
 # Each says what happened and the way back, in plain words: it reaches him as it is. When one
@@ -84,6 +85,7 @@
 #   notice.sh clear surface          the site feed uploaded again: its failure groups (off, drop, empty, rot)
 #   notice.sh clear surfacestale     the feed's copy of the record is GitHub's again
 #   notice.sh clear surfacesetup     the feed's blocked prerequisite is met
+#   notice.sh clear surfacewatch     the feed writes its status again (tick does this itself)
 #   notice.sh tick                   the repeats, retries, the probe and its readback (every 10 minutes)
 #   notice.sh probe                  the probe, now
 #   notice.sh proven                 0 when a probe was read back moved within two days (no lock)
@@ -105,7 +107,7 @@ OPTIONS="${NOTICE_OPTIONS:-$D/options.json}"
 URL="${NOTICE_URL:-http://homeassistant:8123}"
 DAY="${NOTICE_DAY_S:-86400}"
 FEED_STALE_S=900   # feed/core.ts FEED_STALE_S: above its longest step (6 minutes) and the minute between ticks
-GROUPS_ALL="stop session switch screen deliver phone probe restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surfaceoff surfacedrop surfaceempty surfacerot surfacestale surfacesetup surfaceready surfacedry"
+GROUPS_ALL="stop session switch screen deliver phone probe restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surfaceoff surfacedrop surfaceempty surfacerot surfacestale surfacesetup surfaceready surfacedry surfacewd"
 export TZ="${CHECKIN_TZ:-America/New_York}"
 
 # What every alarm says (Cain 0.15.0): the real cause and the step the App takes itself, never a step
@@ -146,6 +148,7 @@ group_of() {
     surface-setup) echo surfacesetup ;;
     surface-ready) echo surfaceready ;;
     surface-dryrun) echo surfacedry ;;
+    surface-stopped) echo surfacewd ;;
     self-off) echo watchdog ;;
     self-refused|self-loops) echo selfrestart ;;
     nginx) echo panel ;;
@@ -252,11 +255,13 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
       M="The site feed's keys aren't right${c}. Nothing is uploaded until they are. The App's documentation, under The surface feed, has the setup steps. $DETAILS" ;;
     surface-setup) T="Your site's feed is waiting on its setup"
       M="Cain's App can't start uploading to your site yet${c}. Nothing is uploaded until that is in place; the App checks every minute and this clears by itself once it is. The App's documentation, under The surface feed, has the setup steps. $DETAILS" ;;
+    surface-stopped) T="Your site's feed stopped running"
+      M="Cain's App's site feed stopped running${c}. Your site keeps its last snapshot with its time showing. The App starts the feed again by itself, and this clears once it is running again. $DETAILS" ;;
     surface-ready) T="Your site's old key is checked"
       M="Cain's App checked the site's old signing key live with the new tokens${c}. Rotate now: Cain lands the key list change, then you deploy it from your laptop (the App's documentation, The surface feed)." ;;
     surface-dryrun) T="Your site's dry run"
-      if [[ "${2:-}" =~ ^([0-9a-f]{16})\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)$ ]]; then local r=("${BASH_REMATCH[@]}")
-        M="Site dry run ${r[1]}: ${r[2]} rows in, ${r[3]} left out for a private term, ${r[4]} for a word off the lists or a name-like word, ${r[5]} rows up, ${r[6]} of them only because of the large word list. To turn uploads on: echo ${r[1]} | sudo docker exec -i \$(sudo docker ps --format '{{.Names}}' | grep 0fcc2575_cain) sh -c 'cat > /data/surface-feed/enabled'"
+      if [[ "${2:-}" =~ ^([0-9a-f]{16})\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)$ ]]; then local r=("${BASH_REMATCH[@]}")
+        M="Site dry run ${r[1]}: ${r[2]} rows in, ${r[3]} left out for a private term, ${r[4]} for a word off the lists or a name-like word, ${r[5]} rows up, ${r[6]} of them only because of the large word list and ${r[7]} only because the name-like word in them is on your allow list (words on your allow list skip the name-like drop). To turn uploads on: echo ${r[1]} | sudo docker exec -i \$(sudo docker ps --format '{{.Names}}' | grep 0fcc2575_cain) sh -c 'cat > /data/surface-feed/enabled'"
       else M="Site dry run ${2:-failed}. Nothing is uploaded; the App runs it again when its filter changes."; fi ;;
     *) return 1 ;;
   esac
@@ -284,6 +289,7 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     holds) CT="Cain's usage-guard holds are back under their limit"; CM="Cain's usage guard hold route stayed under its limit for an hour." ;;
     surfaceoff|surfacedrop|surfaceempty|surfacerot) CT="Your site is updating again"; CM="Cain's App uploaded a fresh snapshot to your site." ;;
     surfacestale) CT="Your site's record is fresh again"; CM="Cain's App read your record from GitHub again." ;;
+    surfacewd) CT="Your site's feed is running again"; CM="Cain's App's site feed is running again." ;;
     surfacesetup) CT="Your site's feed setup is in place"; CM="What Cain's App was waiting on for your site is in place now." ;;
     *) CT="Cain is back"; CM="Cain is running again." ;; esac
 }
@@ -406,8 +412,8 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
     self) groups="self" ;; boots) groups="boots" ;; asked) groups="asked" ;; all) groups="all" ;; update) groups="update" ;; unseen) groups="unseen" ;;
     turn) groups="turn" ;; tampered) groups="tamper" ;; watchdog) groups="watchdog" ;; selfrestart) groups="selfrestart" ;; panel) groups="panel" ;;
     review) groups="review" ;; decisions) groups="decisions" ;; holds) groups="holds" ;;
-    surface) groups="surfaceoff surfacedrop surfaceempty surfacerot" ;; surfacestale) groups="surfacestale" ;; surfacesetup) groups="surfacesetup" ;;
-    *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions, holds, surface, surfacestale or surfacesetup" >&2; return 2 ;; esac
+    surface) groups="surfaceoff surfacedrop surfaceempty surfacerot" ;; surfacestale) groups="surfacestale" ;; surfacesetup) groups="surfacesetup" ;; surfacewatch) groups="surfacewd" ;;
+    *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions, holds, surface, surfacestale, surfacesetup or surfacewatch" >&2; return 2 ;; esac
   for g in $groups; do
     load "$g" || continue
     if [ "$clear" != 1 ]; then
@@ -486,11 +492,13 @@ tick() {
   check_readback || rc=1
   # The site feed's catch-all (0.21.0): its status, written every minute and touched before each long step
   # (at most 6 minutes each), over FEED_STALE_S old; or none at all once the App has run that long (round 1).
+  # Its own kind and group (round 2), cleared here once the status is fresh again.
   local fs="${NOTICE_FEED_STATUS:-$D/surface-feed/status.txt}" boot
   boot="${NOTICE_BOOT:-$(stat -c %Y /proc/1 2>/dev/null || echo 0)}"
   if [ -f "$fs" ]; then
-    if [ $(( $(date +%s) - $(stat -c %Y "$fs") )) -gt "$FEED_STALE_S" ]; then tell surface-off "the feed stopped writing its status" || rc=1; fi
-  elif [ $(( $(date +%s) - boot )) -gt "$FEED_STALE_S" ]; then tell surface-off "the feed has written no status since the App started" || rc=1; fi
+    if [ $(( $(date +%s) - $(stat -c %Y "$fs") )) -gt "$FEED_STALE_S" ]; then tell surface-stopped "the feed stopped writing its status" || rc=1
+    else clear_groups surfacewatch || rc=1; fi
+  elif [ $(( $(date +%s) - boot )) -gt "$FEED_STALE_S" ]; then tell surface-stopped "the feed has written no status since the App started" || rc=1; fi
   for g in $GROUPS_ALL; do
     load "$g" || continue
     if [ "$clear" = 1 ]; then finish_clear || rc=1; else deliver || rc=1; fi
@@ -510,7 +518,7 @@ case "${1:-}" in tell|clear|tick|probe) ;; text) alarm "${2:-}" "$(plain "${3:-}
     [ -n "$l" ] || exit 2
     if discord_send "$l"; then echo "[cain] the keeper's line went to his bot"; exit 0; fi
     echo "[cain] the keeper's line didn't reach his bot: tried again at the next start" >&2; exit 1 ;;
-  *) echo "usage: notice.sh tell <alarm> [cause] | clear running|switched|screen|delivered|phone|probe|restarts|self|boots|asked|all|update|unseen|turn|tampered|watchdog|selfrestart|review|decisions|holds|surface|surfacestale|surfacesetup | tick | probe | proven | hooked | say <line> | text <alarm> [cause]" >&2; exit 2 ;; esac
+  *) echo "usage: notice.sh tell <alarm> [cause] | clear running|switched|screen|delivered|phone|probe|restarts|self|boots|asked|all|update|unseen|turn|tampered|watchdog|selfrestart|review|decisions|holds|surface|surfacestale|surfacesetup|surfacewatch | tick | probe | proven | hooked | say <line> | text <alarm> [cause]" >&2; exit 2 ;; esac
 # One writer at a time: the start, the check and the ticks may all call it, and none goes on
 # without the lock.
 mkdir -p "$DIR" 2>/dev/null && exec 9>"$DIR/.lock" \

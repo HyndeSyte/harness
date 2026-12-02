@@ -73,18 +73,29 @@ export function takeLock(path: string, names = LIBCS): number | null {
 }
 export const resetLockLib = () => { lib = null; };
 
-// Every child root starts as another user, or notice.sh (round 1, point 2): a fixed minimal environment,
-// never root's (in an App that holds the Supervisor's token), and a hard timeout.
+// Every child root starts as another user (round 1, point 2): a fixed minimal environment, never root's (in
+// an App that holds the Supervisor's token), and a hard timeout.
 export const childEnv = (more: Record<string, string> = {}) => ({ PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8", ...more });
 export function spawnAs(cmd: string[], o: { stdin?: Buffer; env?: Record<string, string>; timeout?: number } = {}) {
-  return Bun.spawnSync(cmd, { stdin: o.stdin, stdout: "pipe", stderr: "ignore", env: childEnv(o.env), timeout: o.timeout ?? C.CHILD_MS });
+  return Bun.spawnSync(cmd, { stdin: o.stdin, stdout: "pipe", stderr: "ignore", env: o.env ?? childEnv(), timeout: o.timeout ?? C.CHILD_MS });
+}
+// notice.sh is root's own script (round 2, point 1): it gets exactly the variables it and what it calls read
+// (its own NOTICE_* and the App's RELAY_QUEUE and CHECKIN_TZ; alert.sh's TOKEN_FILE and ACCESS_FILE it sets
+// itself; curl's proxy and CA settings, HOME and TMPDIR for curl, jq and mktemp), and nothing else of root's.
+// It reads no Supervisor token: its Home Assistant route is the local webhook.
+export const NOTICE_VARS = ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ", "CHECKIN_TZ", "RELAY_QUEUE", "HTTPS_PROXY", "https_proxy",
+  "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE"];
+export function noticeEnv(from: Record<string, string | undefined> = process.env): Record<string, string> {
+  const env: Record<string, string> = childEnv();
+  for (const [k, v] of Object.entries(from)) if (v !== undefined && (NOTICE_VARS.includes(k) || k.startsWith("NOTICE_"))) env[k] = v;
+  return env;
 }
 
 // Runs side.ts as another user with JSON on stdin (the tokens never in an argument or environment of root's
 // children but the uploader's own exporter). Returns its last stdout line, parsed.
 function side<T>(who: string[], cmd: string, input: unknown, e: Env): T | null {
   const p = spawnAs([...who, process.execPath, e.side, cmd], { stdin: Buffer.from(JSON.stringify(input ?? {})), timeout: C.STEP_MS,
-    env: { SURFACE_KEY_DIR: join(e.feed, "key"), SURFACE_EXPORTER: e.exporter } });
+    env: childEnv({ SURFACE_KEY_DIR: join(e.feed, "key"), SURFACE_HOME: join(e.feed, "uploader"), SURFACE_EXPORTER: e.exporter }) });
   try { return JSON.parse(p.stdout.toString().trim().split("\n").pop() ?? "") as T; } catch { return null; }
 }
 
@@ -133,7 +144,7 @@ export interface State {
   firstStart: number; keyMade?: boolean; addedMade?: boolean; oldTried?: number; nextLook?: number; fetchedAt?: number; force?: string;
   dryFail?: { key: string; at: number; n: number }; setup?: { why: string; since: number };
   last?: { commit: string; owner: string; added: string; left: number; at: number; up: number };
-  wait?: { key: string; at: number }; dry: Record<string, { owner: string; pass: boolean; left: number; at: number }>;
+  wait?: { key: string; at: number }; dry: Record<string, { owner: string; pass: boolean; left: number; vocab?: number; at: number }>;
   raised: Record<string, string>; started?: boolean; ready?: boolean;
 }
 
@@ -152,7 +163,9 @@ export function makeFeed(e: Env) {
   const save = () => { writeAtomic(p("state.json"), JSON.stringify(st)); writeAtomic(p("rotation.json"), JSON.stringify(rot)); };
   // The watchdog's heartbeat (round 1, point 9): the status file's time, moved before each long step.
   const beat = () => { try { const t = new Date(); utimesSync(p("status.txt"), t, t); } catch { /* none yet */ } };
-  const notice = (...a: string[]) => spawnAs([...e.notice, ...a]).exitCode;
+  // Each git call in look and pin may take its 2 minutes: the heartbeat moves before each (round 2, point 7).
+  const g = (cwd: string, args: string[], token = "", extra: string[] = []) => (beat(), git(e, cwd, args, token, extra));
+  const notice = (...a: string[]) => spawnAs([...e.notice, ...a], { env: noticeEnv() }).exitCode;
 
   // Alarms through root's notice.sh (design section 4): once per episode. Each kind has its own group
   // there (round 1, point 3), so dedup per kind never hides one another replaced.
@@ -166,12 +179,17 @@ export function makeFeed(e: Env) {
     const ks = kinds.filter((k) => k in st.raised);
     if (ks.length && notice("clear", name) === 0) for (const k of ks) delete st.raised[k];
   };
-  // A good upload clears the failure alarms; surface-stale and surface-setup clear on their own evidence.
-  const clearAll = () => clear("surface", ["surface-off", "surface-dropped", "surface-empty", "surface-rotation"]);
+  // A good upload clears the failure groups, always (round 2, point 8: one raised outside st.raised too, the
+  // lock failure's); surface-stale and surface-setup clear on their own evidence.
+  const clearAll = () => {
+    if (notice("clear", "surface") !== 0) return;
+    for (const k of ["surface-off", "surface-dropped", "surface-empty", "surface-rotation"]) delete st.raised[k];
+    rmSync(p("lock-told"), { force: true });
+  };
 
   function layout() {
     dir(F, 0o711); dir(p("home"), 0o700); dir(p("old"), 0o700); dir(p("dry-run"), 0o700);
-    dir(p("key"), 0o700, SU, SG); dir(run, 0o750, 0, SG); dir(e.policy, 0o750, 0, SG);
+    dir(p("key"), 0o700, SU, SG); dir(p("uploader"), 0o700, SU, SG); dir(run, 0o750, 0, SG); dir(e.policy, 0o750, 0, SG);
     for (const f of ["private-terms.txt", "exporter.json", "added-terms.txt"]) {
       const q = join(e.policy, f);
       // Made once: an added terms file gone later is a failure to read, never an empty list (point 1).
@@ -210,21 +228,20 @@ export function makeFeed(e: Env) {
   // Root's clone (section 3, point 15): ls-remote each minute, a fetch only when main moved, 5 minutes after errors.
   function look(o: Options, now: number) {
     if ((st.nextLook ?? 0) > now) return;
-    beat();
     if (!existsSync(join(mirror, "HEAD"))) {
       dir(mirror, 0o700);
-      git(e, mirror, ["init", "-q", "--bare"]);
-      git(e, mirror, ["config", "remote.origin.url", e.remote]);
-      git(e, mirror, ["config", "remote.origin.pushurl", "invalid:no-push"]);
+      g(mirror, ["init", "-q", "--bare"]);
+      g(mirror, ["config", "remote.origin.url", e.remote]);
+      g(mirror, ["config", "remote.origin.pushurl", "invalid:no-push"]);
     }
-    const remote = git(e, mirror, ["ls-remote", "origin", "refs/heads/main"], o.github)?.split(/\s/)[0];
+    const remote = g(mirror, ["ls-remote", "origin", "refs/heads/main"], o.github)?.split(/\s/)[0];
     let ok = !!remote && /^[0-9a-f]{40}$/.test(remote);
-    if (ok && remote !== git(e, mirror, ["rev-parse", "--verify", "-q", "refs/heads/main"]))
-      ok = git(e, mirror, ["fetch", "-q", "--no-tags", "origin", "+refs/heads/main:refs/heads/main"], o.github) !== null;
+    if (ok && remote !== g(mirror, ["rev-parse", "--verify", "-q", "refs/heads/main"]))
+      ok = g(mirror, ["fetch", "-q", "--no-tags", "origin", "+refs/heads/main:refs/heads/main"], o.github) !== null;
     if (ok) st.fetchedAt = now;
     st.nextLook = C.nextLook(now, ok);
     // Point 8: surface-stale clears only once the local tip is GitHub's, as ls-remote just said.
-    if (ok && "surface-stale" in st.raised && git(e, mirror, ["rev-parse", "--verify", "-q", "refs/heads/main"]) === remote)
+    if (ok && "surface-stale" in st.raised && g(mirror, ["rev-parse", "--verify", "-q", "refs/heads/main"]) === remote)
       clear("surfacestale", ["surface-stale"]);
   }
 
@@ -298,20 +315,20 @@ export function makeFeed(e: Env) {
   function pin(commit: string, d: Digests) {
     const rec = join(run, "record"), pol = join(run, "policy");
     for (const x of [rec, pol]) rmSync(x, { recursive: true, force: true });
-    if (git(e, run, ["clone", "-q", "--no-local", "--no-checkout", "--no-tags", "--template=", "--", mirror, rec], "", ["-c", "protocol.file.allow=always"]) === null)
+    if (g(run, ["clone", "-q", "--no-local", "--no-checkout", "--no-tags", "--template=", "--", mirror, rec], "", ["-c", "protocol.file.allow=always"]) === null)
       throw new Error("the run copy couldn't be made");
-    const g = (a: string[]) => { if (git(e, rec, a) === null) throw new Error(`git ${a[0]} failed in the run copy`); };
-    for (const ref of ["refs/heads/pinned", "refs/heads/main", "refs/remotes/pin/pinned"]) g(["update-ref", ref, commit]);
-    g(["remote", "remove", "origin"]);
+    const gr = (a: string[]) => { if (g(rec, a) === null) throw new Error(`git ${a[0]} failed in the run copy`); };
+    for (const ref of ["refs/heads/pinned", "refs/heads/main", "refs/remotes/pin/pinned"]) gr(["update-ref", ref, commit]);
+    gr(["remote", "remove", "origin"]);
     for (const [k, v] of [["remote.pin.url", rec], ["remote.pin.fetch", "+refs/heads/pinned:refs/remotes/pin/pinned"], ["branch.main.remote", "pin"],
-      ["branch.main.merge", "refs/heads/pinned"], ["gc.auto", "0"], ["maintenance.auto", "false"], ["fetch.writeCommitGraph", "false"], ["core.hooksPath", "/dev/null"]]) g(["config", k, v]);
-    g(["symbolic-ref", "HEAD", "refs/heads/main"]);
-    g(["reset", "-q", "--hard", commit]);
+      ["branch.main.merge", "refs/heads/pinned"], ["gc.auto", "0"], ["maintenance.auto", "false"], ["fetch.writeCommitGraph", "false"], ["core.hooksPath", "/dev/null"]]) gr(["config", k, v]);
+    gr(["symbolic-ref", "HEAD", "refs/heads/main"]);
+    gr(["reset", "-q", "--hard", commit]);
     mkdirSync(pol);
     writeFileSync(join(pol, "private-terms.txt"), d.terms);
     writeFileSync(join(pol, "added-terms.txt"), d.added);
     writeFileSync(join(pol, "exporter.json"), d.config);
-    const pg = (a: string[]) => { if (git(e, pol, a) === null) throw new Error("the policy copy couldn't be committed"); };
+    const pg = (a: string[]) => { if (g(pol, a) === null) throw new Error("the policy copy couldn't be committed"); };
     pg(["init", "-q"]); pg(["add", "-A"]); pg(["-c", "user.name=feed", "-c", "user.email=feed@localhost", "commit", "-qm", "policy"]);
     treeMode(rec, SG, 0o750, 0o640); treeMode(pol, SG, 0o750, 0o640);
     writeFileSync(join(rec, ".git", "FETCH_HEAD"), "");
@@ -330,20 +347,24 @@ export function makeFeed(e: Env) {
     const counts = r ? C.countsOf(r.err) : null, approval = r ? C.approvalOf(r.err) : null;
     const text = existsSync(report) ? readFileSync(report) : Buffer.from("");
     rmSync(report, { force: true });
-    return { code: r?.code ?? 99, counts, approval, id: sha(text).slice(0, 16), text, err: r?.err ?? "" };
+    // The id names the counts too (round 2, point 4): the same report with more rows up only through the
+    // vocabulary is another dry run, for the owner to turn on again.
+    return { code: r?.code ?? 99, counts, approval, id: sha(Buffer.concat([Buffer.from(`${JSON.stringify(counts)}\0`), text])).slice(0, 16), text, err: r?.err ?? "" };
   }
   function dryLine(c: ReturnType<typeof check>, owner: string, now: number) {
     const pass = c.code === 0 && !!c.counts && !!c.approval && c.counts.rowsIn > 0 && c.counts.up > 0;
-    st.dry[c.id] = { owner, pass, left: c.counts ? C.leftOf(c.counts) : 0, at: now };
+    st.dry[c.id] = { owner, pass, left: c.counts ? C.leftOf(c.counts) : 0, vocab: c.counts?.vocab ?? 0, at: now };
     writeAtomic(p("dry-run", `${c.id}.txt`), c.text.toString("utf8"));
     const n = c.counts;
-    raise("surface-dryrun", pass && n ? `${c.id} ${n.rowsIn} ${n.term} ${n.word + n.other} ${n.up} ${n.vocab}` : `failed ${c.code !== 0 ? `exit ${c.code}` : n ? "nothing to upload" : "no counts"}`);
+    raise("surface-dryrun", pass && n ? `${c.id} ${n.rowsIn} ${n.term} ${n.word + n.other} ${n.up} ${n.vocab} ${n.allow}` : `failed ${c.code !== 0 ? `exit ${c.code}` : n ? "nothing to upload" : "no counts"}`);
     return pass;
   }
-  // Point 4: a blocked prerequisite alarms once it has stood its grace, and clears once it is gone.
+  // Point 4: a blocked prerequisite alarms once it has stood its grace, and clears once it is gone. Round 2,
+  // point 3: `since` stands from the first blocked tick until a tick passes every prerequisite; only `why`
+  // changes, and the alarm goes once for the episode.
   const blocked = (why: string, now: number) => {
-    if (st.setup?.why !== why) st.setup = { why, since: now };
-    if (now - st.setup.since >= C.SETUP_GRACE) raise("surface-setup", why);
+    st.setup = { why, since: st.setup?.since ?? now };
+    if (now - st.setup.since >= C.SETUP_GRACE && !("surface-setup" in st.raised)) raise("surface-setup", why);
     return why;
   };
   const unblock = () => { if (st.setup) { st.setup = undefined; clear("surfacesetup", ["surface-setup"]); } };
@@ -359,7 +380,7 @@ export function makeFeed(e: Env) {
     if (alarm) raise("surface-rotation", alarm);
     if (now - (st.fetchedAt ?? st.firstStart) >= C.DAY) raise("surface-stale", "no fetch of the record for a day");
     if (stop === "the key list doesn't list the feed's key alone") return blocked(stop, now);
-    if (stop) return (unblock(), stop);
+    if (stop) return stop;
     const tip = git(e, mirror, ["rev-parse", "--verify", "-q", "refs/heads/main"]);
     if (!tip) return blocked("no record yet", now);
     const d = digests();
@@ -404,12 +425,13 @@ export function makeFeed(e: Env) {
       return "the check failed";
     }
     const B = flag.at > (last?.at ?? 0) ? flag.left : last!.left;
-    const g = C.gate(c.counts, B);
-    if (g !== "ok") {
-      raise(g === "jump" ? "surface-dropped" : "surface-empty", `${C.leftOf(c.counts)} rows left out, ${c.counts.up} up`);
-      if (g === "jump") dryLine(c, d2.owner, now);
+    const gt = C.gate(c.counts, B, flag.vocab ?? 0);
+    if (gt !== "ok") {
+      raise(gt === "empty" ? "surface-empty" : "surface-dropped", gt === "vocab" ? `${c.counts.vocab} rows up only through the large word list, ${flag.vocab ?? 0} in the approved dry run`
+        : `${C.leftOf(c.counts)} rows left out, ${c.counts.up} up`);
+      if (gt !== "empty") dryLine(c, d2.owner, now);
       st.wait = { key: [tip, ...k].join(), at: now };
-      return g === "jump" ? "held: rows left out jumped" : "held: the list is empty";
+      return gt === "jump" ? "held: rows left out jumped" : gt === "vocab" ? "held: more rows up only through the large word list" : "held: the list is empty";
     }
     // Point 10 and 1: one active key, the feed's own; the policy unchanged since it was pinned.
     const again = digests();
@@ -441,11 +463,16 @@ export function makeFeed(e: Env) {
       catch (x) {
         const why = `stopped: ${(x as Error).message}`;
         try { writeAtomic(p("status.txt"), `surface feed: ${why}\n`, 0o644); } catch { /* the alarm still goes */ }
-        notice("tell", "surface-off", why);
+        // Round 2, point 8: told once per cause, through a small root file; a good upload removes it.
+        let told = "";
+        try { told = readFileSync(p("lock-told"), "utf8"); } catch { /* none yet */ }
+        if (told !== why) { const r = notice("tell", "surface-off", why); if (r === 0 || r === 1) try { writeAtomic(p("lock-told"), why); } catch { /* told again next tick */ } }
         log(why);
         return why;
       }
       if (fd === null) return "another run holds the lock";
+      // Round 2, point 7: a first status write as soon as the lock is held, so the watchdog's clock starts here.
+      try { if (existsSync(p("status.txt"))) beat(); else writeAtomic(p("status.txt"), "surface feed: starting\n", 0o644); } catch { /* the tick's own write follows */ }
       let why = "";
       try {
         load();

@@ -221,7 +221,8 @@ never as Cain; Cain can't read the signing key, the tokens, the filter or the ro
 key-list line, the rotation, the last upload), `state.json`, `rotation.json` (each probe's real answer and
 time), `dry-run/`, `left-out.txt` (the words of rows left out: root's alone), `enabled`, `old/` (the old key,
 read once as Cain), `mirror` (root's own clone of the record from GitHub, read with `github_token`, never
-pushed) and `key/` (the fresh key, the uploader's alone). `/data/surface-policy` holds your
+pushed), `key/` (the fresh key, the uploader's alone) and `uploader/` (the uploader's own HOME and TMPDIR,
+0700). `/data/surface-policy` holds your
 `private-terms.txt` and `exporter.json` and the terms Cain proposed (`added-terms.txt`: plain words only,
 only ever added, the whole file replaced at once and at most 64 KB; the exporter reads it apart from your file,
 as plain private terms only, so it can only add to your filter). An added terms file that can't be read holds
@@ -230,13 +231,17 @@ uploads and says so at once.
 **How it decides.** Every minute it asks GitHub whether main moved and fetches only then (every 5 minutes
 after an error). Before each upload it pins the commit and the filter, runs the exporter's check on them
 (rows in, left out and up), holds the upload when the list is empty or far more rows than before would be
-left out (at least 5 more and at least twice as many), and only then sends the very bytes it checked. A
+left out (at least 5 more and at least twice as many) or more rows pass only through the large word list than
+in the dry run you turned on (a new dry run line follows, for you to turn on), and only then sends the very
+bytes it checked. A
 filter changed meanwhile sends nothing. Any failed check or upload stops uploads until the filter changes
 or a day passes; a failed dry run runs again on the next change, or after 1, 2, 4 hours and on (at most a
 day). A rewritten record history means one full upload, logged, checked and sent alike. Unattended, a row
-with a word off the lists or a name-like word ("will") is left out, and the dry run line says how many of the
-rows up pass only because of the large word list. Every helper it starts as Cain or as the uploader gets a
-fixed minimal environment and a time limit.
+with a word off the lists or a name-like word ("will") is left out, unless that word is on your allow list
+(`allow_words`: words on it skip the name-like drop), and the dry run line says how many of the rows up pass
+only because of the large word list and how many only because of your allow list. Every helper it starts as
+Cain or as the uploader gets a fixed minimal environment and a time limit; its alarm script gets only the
+variables that script reads.
 
 **Setup, once (yours).**
 1. Cloudflare, Zero Trust, Access, Service credentials: create the service token `surface feed` with a set
@@ -258,13 +263,15 @@ fixed minimal environment and a time limit.
 
 **Alarms** come through the App's own channel (Discord and your phone), once each, each kind on its own so
 none replaces another: "Your site stopped updating" (a failed check or upload, a broken run copy, an added
-terms file it can't read, its lock failing, or the feed's status over 15 minutes old, or missing 15 minutes
-after the App started), "Your site's record isn't fresh" (no fetch for a day; it clears once the App's copy
+terms file it can't read, or its lock failing, told once per cause), "Your site's feed stopped running" (its
+status over 15 minutes old, or missing 15 minutes after the App started; it clears once the status is written
+again), "Your site's record isn't fresh" (no fetch for a day; it clears once the App's copy
 matches GitHub), "Your site held an upload" or "...an empty list", "Your site's keys need you" (options
 unset or the old key unchecked a day after the first start, the rotation unproven a day, failing after
 uploads began, any probe answered 200, or the token 30 days from expiring), "Your site's feed is waiting on
 its setup" (the key list, the record or your filter files still missing a day on; it clears by itself) and
-"Your site's dry run". A good upload clears the first and the two held ones and the keys one.
+"Your site's dry run". Setup's day of grace runs from the first blocked minute until every prerequisite is met,
+whatever stood in the way meanwhile. A good upload always clears the first and the two held ones and the keys one.
 
 ## If the calendar specialist stops
 

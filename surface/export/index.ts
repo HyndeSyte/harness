@@ -688,8 +688,9 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     if (unattended) {
       const { term, word } = built.leftOut;
       const left = s.excluded_rows + s.skipped_rows;
-      // The last count: of the rows up, those that pass only because of vocabulary.txt.
-      console.error(`unattended: ${s.threads.length + left} in, ${term} term, ${word} word, ${left - term - word} other, ${s.threads.length} up, ${built.vocabOnly} by the vocabulary.`);
+      // The last counts: of the rows up, those that pass only because of vocabulary.txt, and those a
+      // name-like word would have left out but for the allow list.
+      console.error(`unattended: ${s.threads.length + left} in, ${term} term, ${word} word, ${left - term - word} other, ${s.threads.length} up, ${built.vocabOnly} by the vocabulary, ${built.allowSaved} by the allow list.`);
       return approval ? 0 : 1;
     }
     return 0;

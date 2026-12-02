@@ -59,22 +59,25 @@ export function proposedTerms(text: string, have: Set<string>): { add: string[];
 }
 
 // The exporter's counts line (surface/export --unattended --dry-run).
-// vocab: of the rows up, those that pass only because of the exporter's large word list.
-export interface Counts { rowsIn: number; term: number; word: number; other: number; up: number; vocab: number }
+// vocab: of the rows up, those that pass only because of the exporter's large word list; allow: those a
+// name-like word would have left out but for the owner's allow list (round 2, point 5).
+export interface Counts { rowsIn: number; term: number; word: number; other: number; up: number; vocab: number; allow: number }
 export function countsOf(stderr: string): Counts | null {
-  const m = /^unattended: (\d+) in, (\d+) term, (\d+) word, (\d+) other, (\d+) up, (\d+) by the vocabulary\.$/m.exec(stderr);
+  const m = /^unattended: (\d+) in, (\d+) term, (\d+) word, (\d+) other, (\d+) up, (\d+) by the vocabulary, (\d+) by the allow list\.$/m.exec(stderr);
   if (!m) return null;
-  const [rowsIn, term, word, other, up, vocab] = m.slice(1).map(Number);
-  return rowsIn === term + word + other + up && vocab <= up ? { rowsIn, term, word, other, up, vocab } : null;
+  const [rowsIn, term, word, other, up, vocab, allow] = m.slice(1).map(Number);
+  return rowsIn === term + word + other + up && vocab <= up && allow <= up ? { rowsIn, term, word, other, up, vocab, allow } : null;
 }
 export const leftOf = (c: Counts) => c.term + c.word + c.other;
 export const approvalOf = (stderr: string) => /--approved (\S+) --approve ([0-9a-f]{64})/.exec(stderr)?.slice(1) ?? null;
 
-// The gate between check and put (design section 6): a jump in rows left out, or an empty list.
+// The gate between check and put (design section 6): a jump in rows left out, more rows up only through the
+// vocabulary than the approved dry run had (round 2, point 4), or an empty list.
 export const isJump = (left: number, base: number) => left >= base + 5 && left >= 2 * base;
-export function gate(c: Counts, base: number): "ok" | "jump" | "empty" {
+export function gate(c: Counts, base: number, vocabBase: number): "ok" | "jump" | "vocab" | "empty" {
   if (c.rowsIn === 0 || c.up === 0) return "empty";
-  return isJump(leftOf(c), base) ? "jump" : "ok";
+  if (isJump(leftOf(c), base)) return "jump";
+  return c.vocab > vocabBase ? "vocab" : "ok";
 }
 
 // Whether a diff between the last uploaded commit and the tip touches what the exporter reads.

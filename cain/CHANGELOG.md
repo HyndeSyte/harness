@@ -9,7 +9,9 @@
 - New options for the feed's Access service token, its expiry day and the publisher token. Alarms come through the App's own channel when setup stalls, the keys need you, the record can't be read for a day, an upload fails, or the token is 30 days from expiring.
 - Terms Cain adds to your filter are kept in a file of their own that can only add to it, never change how your own file is read; a file of them that can't be read stops uploads and tells you.
 - Each site alarm stands on its own, so a newer one never hides another, and you also hear when the feed stops without a word: no status at all, its lock failing, or setup still waiting a day on.
-- A dry run that failed runs again by itself. Rows with a name-like word are left off too, and the dry run line says how many rows pass only because of the large word list.
+- A dry run that failed runs again by itself. Rows with a name-like word are left off too, unless the word is on your allow list, and the dry run line says how many rows pass only because of the large word list and how many only because of your allow list.
+- More rows passing only because of the large word list than in the dry run you turned on holds uploads until you turn on the new one.
+- A feed that stops running has an alarm of its own, which clears once it runs again and never hides a failed upload. Setup's day of grace no longer restarts when the reason changes, and the site alarms always clear after a good upload.
 
 ## 0.20.5
 

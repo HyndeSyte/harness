@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { snapshotId } from "../shared/snapshot";
 import { lastUploadFile, main, type IO } from "./index";
+import { policyDigest } from "./lib";
 import { gitIn, gitRecordFrom } from "./fixtures/temp-record";
 
 const FIX = join(import.meta.dir, "fixtures");
@@ -57,7 +58,7 @@ test("the check counts the rows, leaves out a row with an unknown word, and the 
   const t = await setup("| S3 | A zorblat row. | Cain | Fix the zorblat. | | Done. | 2026-11-18 |");
   const c = await t.check();
   expect(c.code).toBe(0);
-  expect(c.err).toContain("unattended: 3 in, 0 term, 1 word, 0 other, 2 up, 0 by the vocabulary.");
+  expect(c.err).toContain("unattended: 3 in, 0 term, 1 word, 0 other, 2 up, 0 by the vocabulary, 2 by the allow list.");
   expect(c.err).not.toContain("zorblat");
   expect(readFileSync(t.report, "utf8")).toContain("zorblat");
   const w = worker();
@@ -99,7 +100,7 @@ test("added terms are their own file: they leave a row out whatever the owner's 
   const added = ["--added-terms", join(t.policy, "added-terms.txt")];
   const c = await t.check(added);
   expect(c.code).toBe(0);
-  expect(c.err).toContain("unattended: 3 in, 1 term, 0 word, 0 other, 2 up, 0 by the vocabulary.");
+  expect(c.err).toContain("unattended: 3 in, 1 term, 0 word, 0 other, 2 up, 0 by the vocabulary, 2 by the allow list.");
   for (const bad of ["re:wal.*\n", "# a note\n", "[names]\n", "a".repeat(70) + "\n", "x\n".repeat(40_000)]) {
     writeFileSync(join(t.policy, "added-terms.txt"), bad);
     gitIn(t.policy, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qam", "b");
@@ -114,7 +115,29 @@ test("unattended: a row with a name-like word is left out, and the rows up only 
   const t = await setup("| S3 | A walrus row. | Cain | Read the turnip notes. | | Done. | 2026-11-18 |\n| S4 | The build will run. | Cain | Fix it. | | Done. | 2026-11-18 |");
   const c = await t.check();
   expect(c.code).toBe(0);
-  expect(c.err).toContain("unattended: 4 in, 0 term, 1 word, 0 other, 3 up, 1 by the vocabulary.");
+  expect(c.err).toContain("unattended: 4 in, 0 term, 1 word, 0 other, 3 up, 1 by the vocabulary, 3 by the allow list.");
   expect(c.err).not.toContain("walrus");
   expect(readFileSync(t.report, "utf8")).toContain("will");
+});
+
+// Cain 0.21.0, round 2 (points 5 and 6): a row a name-like word would leave out but for the owner's allow
+// list is counted (the synthetic rows hold two such already); an empty added terms file is a policy digest like any other.
+test("unattended: a row kept only because its name-like word is on the allow list is counted", async () => {
+  const t = await setup("| S4 | The build will run. | Cain | Fix it. | | Done. | 2026-11-18 |");
+  const cfg = JSON.parse(readFileSync(join(t.policy, "exporter.json"), "utf8"));
+  cfg.allow_words.push("will");
+  writeFileSync(join(t.policy, "exporter.json"), JSON.stringify(cfg));
+  gitIn(t.policy, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qam", "w");
+  const c = await t.check();
+  expect(c.code).toBe(0);
+  expect(c.err).toMatch(/unattended: 3 in, 0 term, 0 word, 0 other, 3 up, \d+ by the vocabulary, 3 by the allow list\./);
+});
+
+test("policyDigest: an empty added terms file is a digest, apart from none and from one with a term", () => {
+  const base = { termsText: "Juniper\n", configText: "{}" };
+  const none = policyDigest(base, []), empty = policyDigest({ ...base, added: "added-terms.txt", addedText: "" }, []);
+  const one = policyDigest({ ...base, added: "added-terms.txt", addedText: "Oak\n" }, []);
+  expect(empty).toMatch(/^[0-9a-f]{64}$/);
+  expect(new Set([none, empty, one]).size).toBe(3);
+  expect(policyDigest({ ...base, added: join(tmpdir(), "no-such-added-terms.txt") }, [])).toBeNull();
 });

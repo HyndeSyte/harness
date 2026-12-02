@@ -1417,6 +1417,9 @@ export interface Built {
   dropped: { leftovers: LeftoverAt[]; unknowns: LeftoverAt[]; nameLike: LeftoverAt[] };
   // The exported rows that hold a word known only through vocabulary.txt (Cain 0.21.0): counts only.
   vocabOnly: number;
+  // Unattended: the exported rows that a name-like word would have left out but for the allow list
+  // (round 2, point 5): counts only.
+  allowSaved: number;
 }
 
 export const leftoverPlace = (l: LeftoverAt) => `${l.where}: ${l.field}`;
@@ -1459,6 +1462,7 @@ export function buildSnapshot(
   const leftOut = { term: 0, word: 0 };
   const dropped: Built["dropped"] = { leftovers: [], unknowns: [], nameLike: [] };
   let vocabOnly = 0;
+  let allowSaved = 0;
   const table = openTable(pending);
   // Every well-formed code in the open table, for the roadmap's "queued behind another open row".
   const openIds = new Set(table.rows.map((r) => r.cells["id"].trim()).filter((id) => ID_RE.test(id)).map((id) => id.toUpperCase()));
@@ -1470,7 +1474,8 @@ export function buildSnapshot(
     const where = `${path}:${row.line}`;
     // Unattended, a row with a name-like word ("will", "rose") is left out too: no one reads it first. The
     // words the exporter writes itself ("you") and the allow list's (the owner's config) don't count.
-    const named = out.kind === "thread" ? out.nameLike.filter((n) => !OUTPUT_WORDS.includes(fold(n.word)) && !policy.allowWords.has(fold(n.word))) : [];
+    const nameLike = out.kind === "thread" ? out.nameLike.filter((n) => !OUTPUT_WORDS.includes(fold(n.word))) : [];
+    const named = nameLike.filter((n) => !policy.allowWords.has(fold(n.word)));
     if (out.kind === "thread" && opts.dropWords && (out.unknowns.length || out.leftovers.length || named.length)) {
       excluded++;
       leftOut.word++;
@@ -1480,6 +1485,7 @@ export function buildSnapshot(
     } else if (out.kind === "thread") {
       threads.push(out.thread);
       if (out.vocabOnly) vocabOnly++;
+      if (opts.dropWords && nameLike.length) allowSaved++;
       areas[out.thread.area] = (areas[out.thread.area] ?? 0) + 1;
       for (const l of out.leftovers) leftovers.push({ ...l, where });
       for (const u of out.unknowns) unknowns.push({ ...u, where });
@@ -1512,6 +1518,7 @@ export function buildSnapshot(
     leftOut,
     dropped,
     vocabOnly,
+    allowSaved,
   };
 }
 
@@ -1856,7 +1863,8 @@ export function policyDigest(inputs: ExportInputs, dirs: readonly string[] = EXP
   if (config === undefined || terms === undefined) return null;
   if (!inputs.added) return sha256hex(JSON.stringify({ v: 1, code, config, terms }));
   const added = bytes(inputs.added, inputs.addedText);
-  if (!added) return null;
+  // Round 2, point 6: only a file that can't be read fails; an empty one is a digest like any other.
+  if (added === undefined) return null;
   return sha256hex(JSON.stringify({ v: 1, code, config, terms, added }));
 }
 

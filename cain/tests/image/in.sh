@@ -671,6 +671,7 @@ surface-feed)
   [ ! -e $D/surface-feed/old/surface.key ] || fail "the link was captured as the old key"
   want() { [ "$(modes "$1")" = "$2" ] || fail "$1 is $(modes "$1"), not $2"; }
   want $D/surface-feed "root:root 711"; want $D/surface-feed/key "surface:surface 700"; want $D/surface-feed/key/surface.key "surface:surface 600"
+  want $D/surface-feed/uploader "surface:surface 700"
   want $D/surface-feed/status.txt "root:root 644"; want $D/surface-feed/state.json "root:root 600"; want $D/surface-policy "root:surface 750"
   grep -q "key-list line [0-9a-f]\{16\}:" $D/surface-feed/status.txt || fail "the status has no key-list line"
   ! grep -rqa 'img-secret-not-real\|img-token-not-real' $D/surface-feed || fail "a token reached the feed's files"
@@ -690,7 +691,7 @@ surface-feed)
     && git -C /tmp/rec add -A && git -C /tmp/rec -c user.name=t -c user.email=t@example.invalid commit -qm one && git -C /tmp/rec push -q origin HEAD:main \
     && git clone -q --bare /tmp/rec.git $D/surface-feed/mirror; } || fail "couldn't make the scratch record"
   r="$(cd "$OPT/feed" && bun -e 'import { makeFeed, defaults } from "./main.ts"; const f = makeFeed(defaults()); const tip = Bun.spawnSync(["git", "-C", "/data/surface-feed/mirror", "rev-parse", "main"]).stdout.toString().trim(); f.pin(tip, f.digests()!); const c = f.check(); console.error(c.err); console.log(JSON.stringify({ code: c.code, counts: c.counts }))' 2>/fp/check.err | tail -n 1)"
-  [ "$r" = '{"code":0,"counts":{"rowsIn":2,"term":0,"word":0,"other":0,"up":2,"vocab":0}}' ] || fail "the exporter's check as the uploader said: $r; $(grep -v '^unattended:' /fp/check.err | tail -n 6 | tr '\n' ' ')"
+  [ "$r" = '{"code":0,"counts":{"rowsIn":2,"term":0,"word":0,"other":0,"up":2,"vocab":0,"allow":2}}' ] || fail "the exporter's check as the uploader said: $r; $(grep -v '^unattended:' /fp/check.err | tail -n 6 | tr '\n' ' ')"
   ! as_cain ls $D/surface-feed/run/record >/dev/null 2>&1 || fail "cain listed the run copy"
   note "the feed's files, users and options are as the design says; the uploader's check passed on root's pinned copy"
   ;;

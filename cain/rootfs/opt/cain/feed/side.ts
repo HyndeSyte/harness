@@ -14,6 +14,8 @@ import { answerOf, PROBE_AGE, PUT_HOST, type Answer } from "./core.ts";
 
 export const EXPORTER = process.env.SURFACE_EXPORTER ?? "/opt/cain/surface/export/index.ts";
 export const KEY_DIR = process.env.SURFACE_KEY_DIR ?? "/data/surface-feed/key";
+// The uploader's own HOME and TMPDIR (round 2, point 9): a folder root makes and the uploader owns, 0700.
+export const UP_HOME = process.env.SURFACE_HOME ?? "/data/surface-feed/uploader";
 export interface Tokens { id: string; secret: string; token: string }
 
 // One descriptor, no link followed, its type and size checked on that descriptor (and its owner and
@@ -64,7 +66,7 @@ if (import.meta.main) {
     if (cmd === "probe") {
       console.log(JSON.stringify(await probe(readFileSync(join(KEY_DIR, "surface.key"), "utf8"), i.tokens!)));
     } else {
-      const env: Record<string, string> = { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: KEY_DIR, LANG: "C.UTF-8" };
+      const env: Record<string, string> = { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: UP_HOME, TMPDIR: UP_HOME, LANG: "C.UTF-8" };
       if (i.tokens) Object.assign(env, { SURFACE_PUT_HOST: PUT_HOST, SURFACE_ACCESS_CLIENT_ID: i.tokens.id, SURFACE_ACCESS_CLIENT_SECRET: i.tokens.secret, SURFACE_PUBLISHER_TOKEN: i.tokens.token });
       const p = Bun.spawnSync([process.execPath, EXPORTER, ...(i.args ?? [])], { env, stdout: "ignore", stderr: "pipe", timeout: 5 * 60_000 });
       let err = p.stderr.toString();
