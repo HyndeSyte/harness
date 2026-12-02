@@ -697,8 +697,16 @@ surface-feed)
   ! as_surface sh -c "echo x > /opt/cain/surface/export/lib.ts" 2>/dev/null || fail "surface wrote the exporter"
   # The uploader's environment: a process of surface's holding a made-up token; cain can't read it.
   /opt/cain/as-surface env SURFACE_PUBLISHER_TOKEN=img-token-not-real sleep 30 &
-  waitfor 10 "the uploader's stand-in process didn't start" pgrep -u surface -x sleep
-  pid="$(pgrep -u surface -x sleep | head -n 1)"
+  surface_sleep() {   # the pid of surface's sleep, from /proc (the image has no pgrep)
+    local p
+    for p in /proc/[0-9]*; do
+      [ "$(awk '/^Uid:/{print $2; exit}' "$p/status" 2>/dev/null)" = 1002 ] || continue
+      [ "$(cat "$p/comm" 2>/dev/null)" = sleep ] && { echo "${p#/proc/}"; return 0; }
+    done
+    return 1
+  }
+  waitfor 10 "the uploader's stand-in process didn't start" surface_sleep
+  pid="$(surface_sleep)"
   grep -qa img-token-not-real /proc/$pid/environ || fail "the stand-in didn't hold the token"
   ! as_cain cat /proc/$pid/environ >/dev/null 2>&1 || fail "cain read the uploader's environment"
   ! as_cain grep -qa img-token-not-real /proc/$pid/cmdline 2>/dev/null || fail "the token was in the uploader's arguments"
