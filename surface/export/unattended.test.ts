@@ -142,7 +142,7 @@ test("policyDigest: an empty added terms file is a digest, apart from none and f
   expect(policyDigest({ ...base, added: join(tmpdir(), "no-such-added-terms.txt") }, [])).toBeNull();
 });
 
-// Cain 0.22.0 (points 1 and 3): the private report carries a digest of each row up only through the large word
+// Cain 0.23.0 (points 1 and 3): the private report carries a digest of each row up only through the large word
 // list or the allow list, never its text; a row seen before keeps its digest, and a new one adds one.
 test("unattended: the report names rows up through a word list or the allow list by digest only", async () => {
   const prints = (t: string) => readFileSync(t, "utf8").split("\n").find((l) => l.startsWith(ROW_PRINTS))!.slice(ROW_PRINTS.length).split(" ").filter(Boolean);

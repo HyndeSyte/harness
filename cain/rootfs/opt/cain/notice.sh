@@ -56,7 +56,7 @@
 # ("surface-ready", for information) and "surfacedry" ("surface-dryrun": the dry run, counts only, a newer one
 # replacing the last). Round 2: "surfacewd" ("surface-stopped"), this script's own watch of the feed's status,
 # apart from the feed's failures so it never replaces one; cleared here once the status is written again.
-# Cain 0.22.0: "surfacelock" ("surface-lock", the feed's lock can't be taken; cleared with the failures at the
+# Cain 0.23.0: "surfacelock" ("surface-lock", the feed's lock can't be taken; cleared with the failures at the
 # next good upload). Each clear name is its group's name (feed/core.ts GROUPS), "clear surface" the failures'.
 # Within a group a newer
 # alarm replaces the last.

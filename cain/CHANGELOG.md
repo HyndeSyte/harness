@@ -1,12 +1,20 @@
 # Changelog
 
-## 0.22.0
+## 0.23.0
 
 - Far fewer taps for your site: a new task or two in plain English now uploads by itself. Only many new rows at once that pass only through the large word list or your allow list hold an upload, and then you get at most one new dry run line a day.
 - The App now tells those rows apart, not just counts them, so one row can no longer quietly take another's place. It keeps a short digest of each, never the text, and never sends one anywhere.
-- If the dry run you turned on came from 0.21.0, the App runs it once again and its line says so: turn that one on to keep uploading.
+- If the dry run you turned on came from an earlier version, the App runs it once again and its line says so: turn that one on to keep uploading.
 - The feed's lock failing has an alarm of its own, told once even when the App can't write down that it told you.
 - The setup alarm comes again when what it waits on changes.
+
+## 0.22.0
+
+- Outside reviewers now judge by your review rule word for word: a finding holds a change only if the change itself causes it. A risk that was already there becomes its own Build item.
+- Reviews of a pull request can now carry the real code changes, not only Cain's summary. Vendored and generated files, and tests and docs when it's long, are left out and named, never swapped for a summary.
+- The privacy check is unchanged: dates, email addresses and git's file ids in the code are replaced by a plain placeholder, and a line it still blocks is left out and counted.
+- A design document gets one outside review, for advice, and is never held by it.
+- Gemini's reviews of fixes no longer stop with "the answer ran out of room before it finished".
 
 ## 0.21.0
 
