@@ -1489,7 +1489,7 @@ def local(rig):
 def test_a_school_day_gets_a_drop_off_and_a_pickup(school):
     school_day(school)
     go(school)
-    assert local(school) == [("Busy (school drop-off)", "08:00", "08:45"), ("Busy (school pickup)", "15:00", "15:45")]
+    assert local(school) == [("School drop-off", "08:00", "08:45"), ("School pickup", "15:00", "15:45")]
 
 
 def test_a_closed_day_has_no_blocks(school):
@@ -1505,7 +1505,7 @@ def test_blocks_follow_a_school_day_that_moves(school):
     seed(school, "School Day", when(school, days=3, hour=9, minute=30), hours=6.75)
     go(school)
     go(school)
-    assert ("Busy (school drop-off)", "09:00", "09:45") in local(school)
+    assert ("School drop-off", "09:00", "09:45") in local(school)
     assert len(local(school)) == 2
 
 
@@ -1524,14 +1524,14 @@ def test_an_event_of_his_over_drop_off_leaves_pickup(school):
     school_day(school)
     mine(school, "PT at the clinic", hour=8)
     go(school)
-    assert [r[0] for r in local(school)] == ["Busy (school pickup)"]
+    assert [r[0] for r in local(school)] == ["School pickup"]
 
 
 def test_an_event_of_his_over_pickup_leaves_drop_off(school):
     school_day(school)
     mine(school, "Eye doctor", hour=15, hours=2)
     go(school)
-    assert [r[0] for r in local(school)] == ["Busy (school drop-off)"]
+    assert [r[0] for r in local(school)] == ["School drop-off"]
 
 
 def test_an_event_ending_as_the_run_starts_is_no_conflict(school):
@@ -1593,7 +1593,7 @@ def test_a_block_comes_off_for_a_new_conflict_and_returns_when_it_goes(school):
     event = mine(school, "PT at the clinic", hour=8)
     go(school)
     go(school)
-    assert [r[0] for r in local(school)] == ["Busy (school pickup)"]
+    assert [r[0] for r in local(school)] == ["School pickup"]
     school.feeds.window.occurrences.remove(event)
     go(school)
     assert len(local(school)) == 2
@@ -1611,7 +1611,7 @@ def test_one_unreadable_event_keeps_what_is_there_and_still_adds(school):
     school.feeds.window.unreadable = 0
     go(school)
     go(school)
-    assert [r[0] for r in local(school)] == ["Busy (school pickup)"]
+    assert [r[0] for r in local(school)] == ["School pickup"]
 
 
 def test_with_no_read_of_gmail_it_adds_nothing_and_says_so(school):
@@ -1626,7 +1626,7 @@ def test_a_real_event_whose_id_starts_like_a_block_still_counts(school):
     school_day(school)
     school.feeds.window.occurrences.append(occ("PT at the clinic", start=when(school, hour=8), uid="hbreal123@google.com"))
     go(school)
-    assert [r[0] for r in local(school)] == ["Busy (school pickup)"]
+    assert [r[0] for r in local(school)] == ["School pickup"]
 
 
 def test_two_school_events_on_one_day_are_one_pair_of_blocks(school):
@@ -1726,7 +1726,7 @@ def test_an_appointment_too_far_to_reach_after_drop_off_takes_the_run(school):
     school_day(school)
     at_place(school, "Specialist", "Far", 8, 30)
     go(school)
-    assert runs(school) == ["Busy (school pickup)"]
+    assert runs(school) == ["School pickup"]
 
 
 def test_an_appointment_too_far_to_get_back_from_takes_the_pickup(school):
@@ -1734,7 +1734,7 @@ def test_an_appointment_too_far_to_get_back_from_takes_the_pickup(school):
     school_day(school)
     at_place(school, "Specialist", "Far", 13, 30)      # over at 2:30, school by 3:15 needs 45 minutes
     go(school)
-    assert runs(school) == ["Busy (school drop-off)"]
+    assert runs(school) == ["School drop-off"]
 
 
 def test_an_appointment_ending_at_three_nearby_keeps_the_pickup(school):
@@ -1758,7 +1758,7 @@ def test_during_the_trip_to_school_takes_the_run_whatever_the_address(school):
     school_day(school)
     at_place(school, "Quick one", "Near", 8, 10)
     go(school)
-    assert runs(school) == ["Busy (school pickup)"]
+    assert runs(school) == ["School pickup"]
 
 
 def test_with_no_address_the_run_stays_and_the_digest_gives_only_the_time(school):
@@ -1854,7 +1854,7 @@ def test_real_lookups_reach_the_decision(school, tmp_path):
     school_day(school)
     at_place(school, "Specialist", "The Clinic, 2 Clinic Rd, Town, VA 12345", 8, 30)
     go(school)
-    assert runs(school) == ["Busy (school pickup)"]
+    assert runs(school) == ["School pickup"]
 
 
 # -- 0.10.1: no hour's wait -------------------------------------------------------------------

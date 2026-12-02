@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.24.8
+
+- **Blocks on your Gmail from Family say what they are.** A Family event's block on Gmail now carries that event's own title and its place, so you don't have to open Family to know what it is. Watching the kids reads like "Watching kids (Swim lesson)", and the school runs read "School drop-off" and "School pickup".
+- **Drives are named for their event,** like "Drive to Swim lesson" and "Drive back from Swim lesson".
+- **A maybe still looks like one.** A provisional block starts with "Maybe busy:" and stays shown as free.
+- **A private or confidential Family event still just says "Busy"**, and so do its drives.
+- **Blocks already on Gmail are renamed where they are,** never removed and added again. One you changed yourself stays yours, as before.
+- Drives around your own Gmail appointments, the farm's travel block and titles you set in the add-on's family_to_gmail option keep their words. Nothing changes on Family.
+
 ## 0.24.7
 
 - **One card per ask.** When one message asks for the same change on several dates (a whole repeating series, "every Friday", a list of dates), you get one card that lists every date compactly, like "Fri Dec 4, 11, 18; Jan 8, 15". Approve applies to each date, and any that fail are listed; Decline does none.

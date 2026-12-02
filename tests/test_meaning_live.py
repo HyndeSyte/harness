@@ -36,6 +36,9 @@ from test_family_gmail import KEY, RULES, FakeGoogle, count, g, make_g  # noqa: 
 from test_mail_dates import Box
 from harness import family_gmail, google_cal
 
+# Written for the block words before 0.24.8 (conftest.old_block_words).
+pytestmark = pytest.mark.usefixtures("old_block_words")
+
 ROOT = Path(__file__).resolve().parents[1]
 OWNER_ID = 7
 

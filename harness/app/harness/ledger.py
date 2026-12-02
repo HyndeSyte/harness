@@ -535,8 +535,10 @@ class Ledger:
             # once more, and whether a read ever found it there, so a later "never had" is his
             # removal, not a write to make again (family_gmail.py). Each block kept from before
             # counts as found there (below); each new one is written unseen.
+            # 0.24.8: the title a block was written under on Gmail ("" for one written before: its
+            # title, the old wording), so a block under the old words is renamed in place.
             "family_gmail": (("place", "TEXT NOT NULL DEFAULT ''"), ("rewritten", "INTEGER NOT NULL DEFAULT 0"),
-                             ("seen", "INTEGER NOT NULL DEFAULT 0")),
+                             ("seen", "INTEGER NOT NULL DEFAULT 0"), ("shown", "TEXT NOT NULL DEFAULT ''")),
             # 0.21.0: a timed appointment from his mail is busy, at the address an email gave:
             # who sent it, the address found, the one written, and whether it was written busy.
             # 0.22.0: what a read must still find before it's told ("added" or "moved", then

@@ -55,7 +55,7 @@ from typing import Callable
 from zoneinfo import ZoneInfo
 
 from . import choices, drive_cards, family_rules, ical, meaning, places, render
-from .family_gmail import DROP_TITLE, PICK_TITLE, Want, _is_real, _key
+from .family_gmail import DROP_TITLE, PICK_TITLE, Want, _is_real, _key, copy_name
 from .ledger import Ledger, iso
 
 log = logging.getLogger("harness.meaning_live")
@@ -503,7 +503,8 @@ class MeaningLive:
                                 self.unplaced[key] = (b.start, meaning.shown(occ.summary),
                                                       drive_cards.NO_ADDRESS)
                     out[key] = Want(key, b.title, b.start, b.end,
-                                    "me" if b.type == "presence" else "", b.state, where, legs)
+                                    "me" if b.type == "presence" else "", b.state, where, legs,
+                                    name=copy_name(occ))
                     why[key] = {"kind": kind_key(ev), "said": meaning.shown(occ.summary),
                                 "words": sorted(family_rules.words(occ.summary)),
                                 "who": meaning.who_for(occ.summary),

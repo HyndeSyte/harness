@@ -19,6 +19,9 @@ from test_family_copy import GMAIL, occ, when
 from test_family_gmail import Feeds, g  # noqa: F401
 from test_meaning_live import CLINIC, NY, PARK, POINTS, blocks, drives, goes, live, M  # noqa: F401
 
+# Written for the block words before 0.24.8 (conftest.old_block_words).
+pytestmark = pytest.mark.usefixtures("old_block_words")
+
 MEET = "https://meet.google.com/abc-defg-hij"
 
 

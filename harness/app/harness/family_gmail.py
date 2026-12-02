@@ -7,9 +7,10 @@ Gmail, which moves when it moves and goes when it goes, with no tap and no model
 
 The mirror image of family_copy.py, and it keeps the same safety:
 
-  * Gmail gets the fixed title he set and the times, never text from Family but an
-    event's recognized street address (live mode, below), and no guest or update
-    (google_cal.py). His own default reminders apply: they're
+  * Gmail gets the times and a title from fixed words: since 0.24.8 a Family event's block carries that
+    event's own title, cleaned and cut short (copy_name, shown_title), unless the event is marked private
+    or confidential; nothing else from Family but an event's recognized street address (live mode,
+    below), and no guest or update (google_cal.py). His own default reminders apply: they're
     his, and a service account can't turn them off.
   * It changes only blocks it wrote. A block someone has since edited is left alone for
     good, and one someone removed, with its Family event still there, stays removed.
@@ -28,8 +29,11 @@ trip to school, or, with the school's address entered, one he can't drive to or 
 (drive.py). If the event goes, the block comes back. Only this week's and next week's school days get
 runs (SCHOOL_WEEKS, Dane's rule); blocks already written further out are left as they are.
 
-The two can't chase each other: a title here must carry a word family_copy.py skips, so
-a block never copies to Family, and a copy on Family (hx- uid) never gets a block.
+The two can't chase each other: a block is known by its id (google_cal.made_here), whatever its title
+says, so family_copy.py never copies one to Family, and a copy on Family (hx- uid) never gets a block.
+Every rule and record here keeps a block's title as it always was ("Busy (drive there)"); only what
+Gmail shows is the new words (display), recorded as written (the shown column), so a block written
+under the old words is renamed in place.
 
 Before its first block, one test event goes on Gmail and comes off again, so a key or
 share that doesn't work costs nothing and says so.
@@ -358,6 +362,63 @@ class Want:
     state: str = ""                # live meaning (meaning_live.py): "confirmed" | "provisional"
     place: str = ""                # an event he goes to: its street address (drive.street_address)
     legs: bool = True              # False: the judgment already has him driving to it
+    name: str = ""                 # its Family event's own title (copy_name), or "": the old wording
+    shown: str = ""                # the exact title to keep on Gmail, when it's kept as written
+
+
+MAX_NAME = 60                      # a Family title on a Gmail block, at most (0.24.8)
+_PLAIN = {"Busy (family)": "{}", "Busy (watching kids)": "Watching kids ({})",
+          DRIVE_THERE: "Drive to {}", DRIVE_BACK: "Drive back from {}"}
+_RUN_WORDS = {DROP_TITLE: "School drop-off", PICK_TITLE: "School pickup"}
+MAYBE_MARK = google_cal.FREE_PREFIX + ": "     # "Maybe busy: ", still shown free (google_cal.shown_free)
+
+
+def copy_name(occ: ical.Occurrence) -> str:
+    """A Family event's own title as its Gmail blocks carry it (Dane, Dec 2: "dont make me go to family
+    calendar to understand"): printable, one line, single spaces, at most MAX_NAME. "" when the event is
+    marked private or confidential, or has no title: its blocks keep the old "Busy" words. Never one that
+    would read as something else of Harness's: an appointment from his mail ("Appt: ", which counts as
+    his own), or a free maybe ("Maybe busy", or the farm's travel block)."""
+    if getattr(occ, "private", False):
+        return ""
+    text = "".join(ch for ch in " ".join((occ.summary or "").split())
+                   if ch.isprintable() and unicodedata.category(ch) != "Cf")
+    text = " ".join(text.split())
+    if not text or text == "(no title)":
+        return ""
+    if len(text) > MAX_NAME:
+        text = text[:MAX_NAME - 1].rstrip() + "\u2026"
+    if text.startswith(google_cal.APPT.strip()) or text.startswith(google_cal.FREE_PREFIX) \
+            or text in google_cal.FREE_TITLES:
+        text = "Family: " + text
+    return text
+
+
+def shown_title(title: str, name: str) -> str:
+    """What a block reads on Gmail, from what it is (its title here, which every rule and record keeps)
+    and its event's name: the event's own title, "Watching kids (<title>)", "Drive to <title>",
+    "Drive back from <title>", the school runs by their name; a maybe keeps "Maybe busy: " in front. With
+    no name (a private event, his own appointment), and for any other block, the old words."""
+    maybe = title.startswith(google_cal.FREE_PREFIX + " (")
+    base = "Busy" + title[len(google_cal.FREE_PREFIX):] if maybe else title
+    if base in _RUN_WORDS:
+        new = _RUN_WORDS[base]
+    elif base in _PLAIN and name:
+        new = _PLAIN[base].format(name)
+    else:
+        return title
+    return MAYBE_MARK + new if maybe else new
+
+
+def display(want: Want) -> str:
+    """The title a want is written under on Gmail."""
+    return want.shown or shown_title(want.title, want.name)
+
+
+def _written(row) -> str:
+    """The title a recorded block was written under on Gmail: one from before 0.24.8 has none recorded,
+    and was written under its title, the old words."""
+    return (row["shown"] if "shown" in row.keys() else "") or row["title"]
 
 
 def _short(title: str) -> str:
@@ -504,7 +565,7 @@ def plan(items: list[caldav.Item], rules: tuple[Rule, ...], said: tuple = ()) ->
             continue
         # A moved day keeps its series and its place in it, so it keeps its block.
         key = _key(occ)
-        out[key] = Want(key, title, occ.start, occ.end, kind or "")
+        out[key] = Want(key, title, occ.start, occ.end, kind or "", name=copy_name(occ) if kind else "")
     return out
 
 
@@ -754,7 +815,7 @@ class FamilyGmail:
                 continue                   # a Family event's block or drive: never
             row = self.ledger.db.execute("SELECT * FROM family_gmail WHERE event_id=?", (block.id,)).fetchone()
             if not block.plain or (row is not None and not (
-                    block.title == row["title"] and _same(block.start, self._when(row["start"]))
+                    block.title == _written(row) and _same(block.start, self._when(row["start"]))
                     and _same(block.end, self._when(row["end"])))):
                 spared.append(block.start)     # he edited it: his
                 continue
@@ -1167,7 +1228,7 @@ class FamilyGmail:
                     found, generation = b, g
                     break
             if found is None:
-                fits = [b for b in sorted(orphans.values(), key=lambda b: b.id) if b.title == want.title
+                fits = [b for b in sorted(orphans.values(), key=lambda b: b.id) if b.title in (display(want), want.title)
                         and b.kind == kind and (
                             want.title in legs and want.title.endswith("there)") and _same(b.end, want.end)
                             or want.title in legs and want.title.endswith("back)") and _same(b.start, want.start)
@@ -1182,14 +1243,16 @@ class FamilyGmail:
             del orphans[found.id]
             now = iso(self.ledger.now())
             with self.ledger.tx() as db:
+                # What it is (want.title, for every rule and record), and the words it's under now: the old
+                # ones are renamed at the next pass, in place.
                 db.execute("INSERT INTO family_gmail(key, event_id, generation, intent, title, start, end, state,"
-                           " missing, created_at, updated_at, place, rewritten, seen)"
-                           " VALUES(?,?,?,'',?,?,?,'live',0,?,?,?,0,1)",
-                           (key, found.id, generation, found.title, found.start.isoformat(), found.end.isoformat(),
-                            now, now, found.location))
+                           " missing, created_at, updated_at, place, rewritten, seen, shown)"
+                           " VALUES(?,?,?,'',?,?,?,'live',0,?,?,?,0,1,?)",
+                           (key, found.id, generation, want.title, found.start.isoformat(), found.end.isoformat(),
+                            now, now, found.location, found.title))
                 self.ledger.event("family_gmail_adopted", {"key": key}, db=db)
             adopted += 1
-        kept = {(r["title"], self._when(r["start"]).astimezone(timezone.utc), self._when(r["end"]).astimezone(timezone.utc),
+        kept = {(_written(r), self._when(r["start"]).astimezone(timezone.utc), self._when(r["end"]).astimezone(timezone.utc),
                  r["place"]) for r in self._live()}
         partial = getattr(self, "_own_partial", False)
         for i, b in sorted(orphans.items()):
@@ -1225,7 +1288,7 @@ class FamilyGmail:
         horizon = school_horizon(self.ledger.now(), self.tz)
         runs = {k: w for k, w in runs.items() if w.start < horizon}
         held = {r["key"]: Want(r["key"], r["title"], self._when(r["start"]), self._when(r["end"]),
-                               place=r["place"] or "")
+                               place=r["place"] or "", shown=_written(r))
                 for r in self._live() if r["key"] not in runs and r["title"] in _RUN_TITLES
                 and self._when(r["start"]) >= horizon}
         if not runs:
@@ -1855,9 +1918,9 @@ class FamilyGmail:
 
     def _legs_sig(self, key: str) -> str:
         """An appointment's drives on Gmail as they are now (id, title, start, end), to tie his go to them."""
-        rows = [self.ledger.db.execute("SELECT event_id, title, start, end FROM family_gmail WHERE key=? AND "
+        rows = [self.ledger.db.execute("SELECT event_id, title, shown, start, end FROM family_gmail WHERE key=? AND "
                                        "state='live'", (leg_key(key, which),)).fetchone() for which in ("there", "back")]
-        return json.dumps([[r["event_id"], r["title"], self._when(r["start"]).astimezone(timezone.utc).isoformat(),
+        return json.dumps([[r["event_id"], _written(r), self._when(r["start"]).astimezone(timezone.utc).isoformat(),
                             self._when(r["end"]).astimezone(timezone.utc).isoformat()] for r in rows if r is not None])
 
     def _as_listed(self, key: str, block: google_cal.Block) -> bool:
@@ -2033,8 +2096,8 @@ class FamilyGmail:
         block's kind, as the feed spells it; or a title that is exactly one of the add-on's block
         titles), and not a "Busy" hold. A timed entry the add-on made from his mail is his appointment."""
         uid = o.uid.removesuffix("@google.com")
-        if uid in getattr(self, "_ours", ()):
-            return False
+        if uid in getattr(self, "_ours", ()) or google_cal.made_here(uid, o.summary, o.transparent):
+            return False                   # a block is known by its id, whatever its words (0.24.8)
         title = o.summary.strip().casefold()
         if title in self._block_titles():
             return False
@@ -2060,7 +2123,8 @@ class FamilyGmail:
             if row is not None:
                 state = "provisional" if row["title"] in MAYBE_DRIVE.values() else "confirmed"
                 self._kept_own[row["key"]] = Want(row["key"], row["title"], self._when(row["start"]),
-                                                  self._when(row["end"]), "", state, row["place"])
+                                                  self._when(row["end"]), "", state, row["place"],
+                                                  shown=_written(row))
                 kept = True
         return kept
 
@@ -2306,7 +2370,7 @@ class FamilyGmail:
             outcome[oc(event, which)] = COMPUTED         # even a zero-minute one
             if end > start:
                 key = leg_key(event.key, which)
-                out[key] = Want(key, _leg_title(which, event.state), start, end, "", event.state)
+                out[key] = Want(key, _leg_title(which, event.state), start, end, "", event.state, name=event.name)
                 self._leg_parent[key] = event.key
 
         def unresolved(event: Want) -> None:
@@ -2578,7 +2642,7 @@ class FamilyGmail:
                 continue
             if any(self._when(row["start"]) >= until for row in rows):
                 continue                   # not read this time
-            if all((b := blocks.get(row["event_id"])) is not None and b.plain and b.title == row["title"]
+            if all((b := blocks.get(row["event_id"])) is not None and b.plain and b.title == _written(row)
                    and _same(b.start, self._when(row["start"])) and _same(b.end, self._when(row["end"]))
                    for row in rows):
                 self.live.drive_cards.read_back(r["key"], True)
@@ -2790,13 +2854,13 @@ class FamilyGmail:
             if want is not None and self._landed(block, want):
                 # Already as it should be: a write whose answer was lost.
                 if not (_same(want.start, start) and _same(want.end, end) and want.title == title
-                        and want.place == row["place"]):
+                        and display(want) == _written(row) and want.place == row["place"]):
                     self._moved(row, want)
                 elif row["missing"]:
                     self._update(row, missing=0)
                 continue
             # A move whose answer was lost, with the event moved again since: still ours.
-            if not _was_sent(row["intent"], block) and not (block.title == title and _same(block.start, start)
+            if not _was_sent(row["intent"], block) and not (block.title == _written(row) and _same(block.start, start)
                                  and _same(block.end, end) and block.location == row["place"]):
                 self._set(row, "hands_off")    # someone edited it: theirs now
                 continue
@@ -2812,8 +2876,8 @@ class FamilyGmail:
             if not self._room():
                 waiting.append((want.title, want.start))
                 continue
-            self._update(row, intent=_intent(want.title, want.start, want.end, want.place))
-            out = self.google.move(address, block, want.title, want.start, want.end, want.place)
+            self._update(row, intent=_intent(display(want), want.start, want.end, want.place))
+            out = self.google.move(address, block, display(want), want.start, want.end, want.place)
             if out.kind == "ok":
                 self._moved(row, want)
             elif out.kind == "changed":
@@ -2853,7 +2917,7 @@ class FamilyGmail:
 
     @staticmethod
     def _landed(block: google_cal.Block, want: Want) -> bool:
-        return block.title == want.title and _same(block.start, want.start) \
+        return block.title == display(want) and _same(block.start, want.start) \
             and _same(block.end, want.end) and block.location == want.place
 
     def _absent(self, address: str, absent: list, family_clean: bool) -> str:
@@ -2919,11 +2983,11 @@ class FamilyGmail:
             return ""
         if not self._room():
             return ""                          # past today's limit: the next read tries
-        out = self.google.add(address, row["event_id"], want.title, want.start, want.end, want.place,
+        out = self.google.add(address, row["event_id"], display(want), want.start, want.end, want.place,
                               self._kind(row["key"]))
         if out.kind in ("ok", "unknown"):      # landed, or a read finds out: either way, read again
             self._update(row, missing=0, rewritten=1, title=want.title, start=want.start.isoformat(),
-                         end=want.end.isoformat(), place=want.place)
+                         end=want.end.isoformat(), place=want.place, shown=display(want))
             self._log("family_gmail_rewritten", row["key"])
             self.writes += 1
             return ""
@@ -2969,7 +3033,7 @@ class FamilyGmail:
 
     def _moved(self, row, want: Want) -> None:
         self._update(row, title=want.title, start=want.start.isoformat(), end=want.end.isoformat(),
-                     place=want.place, missing=0, intent="")
+                     place=want.place, missing=0, intent="", shown=display(want))
         self._log("family_gmail_moved", row["key"])
         self.writes += 1
         if self.live is not None:
@@ -2998,7 +3062,7 @@ class FamilyGmail:
             if not self._room():
                 return self._capped([(w.title, w.start) for w, _ in new[n:]])
             uid = google_cal.event_id(f"{want.key}:{generation}")
-            out = self.google.add(address, uid, want.title, want.start, want.end, want.place, self._kind(want.key))
+            out = self.google.add(address, uid, display(want), want.start, want.end, want.place, self._kind(want.key))
             if out.kind == "exists":
                 self._insert(want, uid, generation, "lost")    # that id's used up: the next one
             elif out.kind == "changed":
@@ -3048,7 +3112,7 @@ class FamilyGmail:
                     return
                 self.live.removed(rid)
                 continue
-            if not block.plain or not (block.title == row["title"] and _same(block.start, start)
+            if not block.plain or not (block.title == _written(row) and _same(block.start, start)
                                        and _same(block.end, end) and block.location == row["place"]):
                 self._set(row, "hands_off")    # someone changed it: theirs now
                 self.live.removed(rid)
@@ -3084,7 +3148,7 @@ class FamilyGmail:
             if block is None:
                 self._set(row, "cancelled")
                 continue
-            if not block.plain or not (block.title == row["title"] and _same(block.start, start)
+            if not block.plain or not (block.title == _written(row) and _same(block.start, start)
                                        and _same(block.end, end)):
                 self._set(row, "hands_off")
                 continue
@@ -3123,14 +3187,14 @@ class FamilyGmail:
         with self.ledger.tx() as db:
             db.execute(
                 "INSERT INTO family_gmail(key, event_id, generation, intent, title, start, end,"
-                " state, missing, created_at, updated_at, place, rewritten, seen)"
-                " VALUES(?,?,?,'',?,?,?,?,0,?,?,?,0,0)"
+                " state, missing, created_at, updated_at, place, rewritten, seen, shown)"
+                " VALUES(?,?,?,'',?,?,?,?,0,?,?,?,0,0,?)"
                 " ON CONFLICT(key) DO UPDATE SET event_id=excluded.event_id,"
                 " generation=excluded.generation, intent='', title=excluded.title,"
                 " start=excluded.start, end=excluded.end, state=excluded.state, missing=0,"
-                " updated_at=excluded.updated_at, place=excluded.place, rewritten=0, seen=0",
+                " updated_at=excluded.updated_at, place=excluded.place, rewritten=0, seen=0, shown=excluded.shown",
                 (want.key, uid, generation, want.title, want.start.isoformat(),
-                 want.end.isoformat(), state, now, now, want.place))
+                 want.end.isoformat(), state, now, now, want.place, display(want)))
 
     def _set(self, row, state: str) -> None:
         self._update(row, state=state)
