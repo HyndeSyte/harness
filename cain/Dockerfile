@@ -53,13 +53,24 @@ ENV S6_SERVICES_GRACETIME=8000 S6_KILL_FINISH_MAXTIME=5000 S6_KILL_GRACETIME=300
 # C1: Cain's session runs as its own user, and the Discord plugin's server as another, so
 # neither reaches a key root keeps. Fixed ids: /data keeps numeric owners across versions.
 RUN groupadd -g 1000 cain && useradd -u 1000 -g cain -d /data/cain -M -s /bin/bash cain \
-    && groupadd -g 1001 discord && useradd -u 1001 -g discord -d /data/discord -M -s /usr/sbin/nologin discord
+    && groupadd -g 1001 discord && useradd -u 1001 -g discord -d /data/discord -M -s /usr/sbin/nologin discord \
+    && groupadd -g 1002 surface && useradd -u 1002 -g surface -d /data/surface-feed/key -M -s /usr/sbin/nologin surface
 
 COPY rootfs /
 RUN chmod a+x /etc/services.d/*/run /etc/services.d/*/finish /opt/cain/*.sh /opt/cain/c1/*.sh /opt/cain/as-cain
 # The record keeper's copy (/data/record) is root's; record.sh reads it as cain, and git refuses
 # a repository another user owns (Nov 19, Cain 0.13.5).
 RUN git config --system --add safe.directory /data/record
+# The surface feed (0.21.0): the uploader (`surface`) is started only by root (as-surface, 0700). Its
+# exporter is the copy cain/tools/vendor-surface.sh makes, committed here in a work tree of its own (the
+# exporter signs only with its code committed), root's and read only. The uploader reads the run copies
+# root pins (feed/main.ts), so git must accept those repositories root owns.
+RUN chmod 0700 /opt/cain/as-surface && chmod 0755 /opt/cain/feed/askpass \
+    && git -C /opt/cain/surface init -q -b main && git -C /opt/cain/surface add -A \
+    && git -C /opt/cain/surface -c user.name=image -c user.email=image@localhost -c commit.gpgsign=false commit -q -m "The surface exporter" \
+    && test -z "$(git --no-optional-locks -C /opt/cain/surface status --porcelain --untracked-files=all --ignored)" \
+    && chown -R root:root /opt/cain/surface && chmod -R a+rX,a-w /opt/cain/surface \
+    && for d in /opt/cain/surface /data/surface-feed/run/record /data/surface-feed/run/record/.git /data/surface-feed/run/policy; do git config --system --add safe.directory "$d"; done
 
 # The Discord plugin, pinned in the image (/opt/cain/discord/pin.json), fetched only here:
 #   - the seed Claude Code loads it from (CLAUDE_CODE_PLUGIN_SEED_DIR, read only, never
@@ -101,6 +112,6 @@ RUN find / -xdev -type f -perm /6000 -exec chmod ug-s {} + \
 
 LABEL \
     io.hass.type="addon" \
-    io.hass.version="0.20.5" \
+    io.hass.version="0.21.0" \
     org.opencontainers.image.title="Cain" \
     org.opencontainers.image.description="Claude Code answering a private Discord bot"
