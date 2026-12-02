@@ -246,6 +246,10 @@ SELF_CHECK_RUNS = "calendar_self_check_runs"
 # 0.25.0 round 4: the cleanup of the check's test events, retried on ticks with backoff until every one reads gone.
 SELF_CHECK_SWEEP = "calendar_self_check_sweep"     # {"tries", "next"}
 SELF_CHECK_SWEEP_S = 60                            # first wait; doubled each time, up to SELF_CHECK_RETRY_S
+# Round 5: a run whose cleanup failed this many sweeps in a row gets one plain message (calendars still closed, and
+# why), once per stuck run, never repeated. {run id: {"fails", "told"}}; a run that sweeps clean is dropped.
+SELF_CHECK_STUCK_AFTER = 3
+SELF_CHECK_STUCK = "calendar_self_check_stuck"
 # 0.25.0 round 4: the check's own secondary calendar under Harness's Google account, made once, hidden and unselected
 # in that account's calendar list, never shared. Every probe write goes there; none goes to his calendar.
 CHECK_CALENDAR = "calendar_self_check_calendar"    # {"account", "id" | "pending"}
@@ -3364,12 +3368,13 @@ class CalendarChange:
             self._sweep_pending = False
             return 0
         self._sweep_pending = True
+        check_address = self._check_address()       # round 5: its own calendar, where cleanup needs no version
         left_runs, left = [], 0
         for run_id in runs:
             n = 0
             for x in self._self_check_events(run_id):
                 try:
-                    gone = self._sweep_one(run_id, x)
+                    gone = self._sweep_one(run_id, x, check_address)
                 except Exception as e:          # noqa: BLE001: kept, and swept again next time
                     log.warning("a test event of the check after installing couldn't be swept: %s",
                                 type(e).__name__)
@@ -3392,10 +3397,42 @@ class CalendarChange:
                     {"tries": tries, "next": iso(self.ledger.now() + timedelta(seconds=wait))}), db)
             else:
                 db.execute("DELETE FROM meta WHERE key=?", (SELF_CHECK_SWEEP,))
+            self._note_stuck(db, left_runs)
         self._sweep_pending = bool(left_runs)
         if left:
             log.warning("%d test event(s) of the check after installing still on a calendar: swept again later", left)
         return left
+
+    def _note_stuck(self, db, left_runs: list[str]) -> None:
+        """Round 5: each run still left after this sweep counts one more failed sweep in a row (a run that swept clean
+        is forgotten). The first time any run reaches SELF_CHECK_STUCK_AFTER, it is marked told, and while Gmail is
+        closed (and he hasn't already had the check's own message about Gmail) he gets one plain message, said in the
+        same transaction that marks it, so never twice for that run. No tap: it keeps sweeping by itself."""
+        stuck = _meta_json(self.ledger, SELF_CHECK_STUCK)
+        stuck = {r: v for r, v in stuck.items() if r in left_runs and isinstance(v, dict)}
+        now, newly = iso(self.ledger.now()), []
+        for run_id in left_runs:
+            mine = stuck.setdefault(run_id, {})
+            mine["fails"] = int(mine.get("fails") or 0) + 1
+            if mine["fails"] >= SELF_CHECK_STUCK_AFTER and not mine.get("told"):
+                mine["told"] = now
+                newly.append(run_id)
+        if stuck:
+            self.ledger.set_meta(SELF_CHECK_STUCK, json.dumps(stuck, sort_keys=True), db)
+        else:
+            db.execute("DELETE FROM meta WHERE key=?", (SELF_CHECK_STUCK,))
+        if not newly:
+            return
+        self.ledger.event("calendar_self_check_stuck", {"runs": newly}, db=db)
+        gate = card_gate(self.ledger)
+        if "gmail" not in _closed_of(gate) or ((gate.get("self_check") or {}).get("gmail") or {}).get("told"):
+            return
+        name = provider_name("gmail")
+        self._say(db, self.chat_id, None,
+                  f"<b>{name} is still closed after the update.</b> Harness couldn't take its own test events off its "
+                  f"hidden check calendar {SELF_CHECK_STUCK_AFTER} times in a row, so its check after installing "
+                  f"can't finish, and {name} cards stay held until it does. Nothing of yours was written or changed. "
+                  "It keeps trying by itself.")
 
     def _self_check_events(self, run_id: str) -> list[dict]:
         """Round 3: every test event a run of the check after installing may have made: those kept by id before
@@ -3414,8 +3451,13 @@ class CalendarChange:
                     got.append({"cal": "gmail", "id": ident, **({"address": at} if at else {})})
         return got
 
-    def _sweep_one(self, run_id: str, x: dict) -> bool:
-        """One test event of a check run, taken off if it's still there and its own. Whether it reads gone."""
+    def _sweep_one(self, run_id: str, x: dict, check_address: str = "") -> bool:
+        """One test event of a check run, taken off if it's still there and its own. Whether it reads gone.
+
+        Round 5: on the check's own calendar (owned by Harness's service account, never shared, so nobody else can
+        change an event there) its test event is deleted with no version precondition: a weak or missing version
+        there must not leave the run pending for good. Anywhere else (his calendar) the removal still goes through
+        the one writer, which never sends without a strong version. A 404, a 410 or a cancelled event is gone."""
         if x.get("cal") == "gmail":
             if self.google is None:
                 return False
@@ -3427,7 +3469,12 @@ class CalendarChange:
                 return False
             if ((ev.get("extendedProperties") or {}).get("private") or {}).get(SMOKE_PROP) != run_id:
                 return True                     # not its own: never touched, and not counted as left
-            self._gmail_write("drop", address, x["id"], None, ev.get("etag"))     # round 3: the one writer
+            if check_address and address == check_address:
+                out = self._bounded("gmail", self.google.drop, address, x["id"], None)
+                if getattr(out, "kind", "") == "gone" or getattr(out, "status", None) in (404, 410):
+                    return True
+            else:
+                self._gmail_write("drop", address, x["id"], None, ev.get("etag"))     # round 3: the one writer
             kind, ev = self.google.look(address, x["id"])
             return kind == "gone" or (kind == "ok" and (ev or {}).get("status") == "cancelled")
         if self.client is None:

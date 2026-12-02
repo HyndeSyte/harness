@@ -575,8 +575,17 @@ Cain doesn't pass your words on: Harness reads your DM itself.
   Its cleanup is durable: a run stays pending in the ledger until every one of its test events reads
   gone, a delete that failed is tried again on every tick (a minute on, doubling, up to 20 minutes apart)
   and at every start, and a check whose cleanup isn't done hasn't passed, so Gmail stays closed until it
-  is. While Gmail is open on its check, the one Gmail writer never sends an edit or removal without
-  If-Match: a read that gives a weak version or none sends nothing, a request comes back on one card,
+  is. Round 5: that cleanup, on the check's own calendar only, deletes its test events with no version
+  condition at all: that calendar belongs to Harness's own Google account and is shared with no one, so
+  nobody else can change an event on it, and a loose version or none there must not leave a run pending
+  for good. A test event Google answers 404 (not there) or 410 (gone) for, or one that reads back
+  cancelled, counts as gone. If a run's cleanup still fails 3 sweeps in a row, he gets one plain message
+  saying Gmail is still closed after the update because Harness couldn't take its own test events off its
+  hidden check calendar, that nothing of his was written, and that it keeps trying by itself; once per
+  stuck run, never repeated, and not at all if Gmail is already open or he already had the check's own
+  message about Gmail. The sign-in that makes and cleans that calendar acts as Harness's own account
+  only: it names no person to act for. While Gmail is open on its check, the one Gmail writer never sends
+  an edit or removal without If-Match: a read that gives a weak version or none sends nothing, a request comes back on one card,
   and a change he approved before the update comes back on one card rather than replaying. Each write
   on his calendar is checked that way at the moment it goes. Only his *Open without protection* still
   sends without If-Match, as before, every receipt saying Unprotected.

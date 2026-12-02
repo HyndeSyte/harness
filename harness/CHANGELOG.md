@@ -14,6 +14,8 @@
 - **The check never touches your calendar.** Its test events go on a hidden calendar of its own, "Harness check", made once under Harness's Google account and shared with no one. If that calendar can't be made, Gmail stays closed and you get one message.
 - **No change goes to Gmail without its safety check.** While Gmail is open on its check, a change whose event gives only a loose version, or none, isn't sent: it comes back on one card. Open without protection works as before.
 - **The check always tidies up.** A test event it couldn't take off is tried again by itself, minutes apart, until it's gone, and Gmail stays closed until then.
+- **Tidying up can't get stuck.** On its own hidden calendar, which only Harness's account can touch, the check removes its test events without needing a version first, and one Google says is already gone counts as gone. Your own calendar keeps its safety check exactly as before.
+- **If tidying up still fails 3 times in a row, you get one message** saying Gmail is still closed after the update and why. Just once; it keeps trying by itself.
 
 ## 0.24.7
 
