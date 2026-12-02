@@ -9,6 +9,7 @@
 #   - then started again in new containers (a new PID namespace, as after the Supervisor's
 #     restart) until it settles, and checked: cut over, the secrets quarantined, his folders
 #     his, the start's own checks passing and catching a planted root file (in.sh final);
+#   - the three paths every day's work goes through (record-write, build-hook, ship-card, below);
 #   - and the named cases: kills inside an undo, a detached process of his, a failed smoke
 #     test, a failed Discord login, a connector that wouldn't load, his connectors not listed
 #     yet, no room for the copies, three failures in a row, and the old session's container.
@@ -34,6 +35,33 @@ settle() {   # new containers until the switch is done
   die "the switch didn't settle (last rc=$rc); its log: $(tail -n 5 "$fp/switch.log" 2>/dev/null | tr '\n' ' ')"
 }
 finish() { step -- final; sudo rm -rf "$d" "$fp"; ran=$((ran + 1)); }
+
+# The three paths every day's work goes through, each in a new container on an empty /data, as the App
+# runs them on the device: its users and file modes, its real processes, nothing called inline (a crash
+# once passed thousands of unit tests that ran the worker inline). First, so a break fails fast.
+#   record-write  the record keeper takes a laptop's take, note and pass from a scratch record's inbox,
+#                 refuses a malformed request with its reason, and answers Cain's record.sh as his user
+#   build-hook    the RemoteTrigger hook, run as Claude Code runs it as his user, lets a well-formed Build
+#                 run through and refuses malformed ones and a Ship run without his tap
+#   ship-card     the link builds a Ship card from a stand-in GitHub served inside the container (no
+#                 network, no token), and refuses one for a pull request with a failing check
+tls() {   # tls <dir>: a throwaway CA, and a certificate from it for the stand-ins' names (ship-card)
+  mkdir -p "$1"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$1/ca.key" -out "$1/ca.pem" -days 1 \
+    -subj "/CN=cain-image-test-ca" -addext "basicConstraints=critical,CA:TRUE" 2>/dev/null
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$1/srv.key" -out "$1/srv.csr" -subj "/CN=stand-ins" 2>/dev/null
+  printf 'subjectAltName=DNS:discord.com,DNS:gateway.discord.gg,DNS:api.github.com\nbasicConstraints=CA:FALSE\n' > "$1/ext"
+  openssl x509 -req -in "$1/srv.csr" -CA "$1/ca.pem" -CAkey "$1/ca.key" -CAcreateserial -out "$1/srv.pem" -days 1 -extfile "$1/ext" 2>/dev/null
+  rm -f "$1/ca.key"
+  [ -s "$1/srv.pem" ] || die "couldn't make the stand-ins' certificate"
+}
+for S in record-write build-hook ship-card; do
+  d="$(mktemp -d)"; fp="$(mktemp -d)"; chmod 0755 "$d" "$fp"
+  [ "$S" != ship-card ] || tls "$fp/tls"
+  step -- "$S" || die "the $S scenario failed (above)"
+  sudo rm -rf "$d" "$fp"; ran=$((ran + 1))
+  echo "$S: passed in the image"
+done
 
 # Every kill point of a switch that would succeed (the undo's own points come below).
 for P in $(docker run --rm --entrypoint /bin/bash "$IMG" /opt/cain/c1/cutover.sh points); do
