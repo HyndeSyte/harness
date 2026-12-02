@@ -1386,7 +1386,8 @@ at its time with your usual reminder, and at the street address that email gave,
 email about it gave (the same sender, day and time). Timed appointments already written free are
 made busy, their own emails are looked up once for an address, and the next digest names them. A
 rescheduling email moves the entry, with its own address, unless the entry follows its mail (below):
-then it comes on a card. An entry you've changed is yours and
+then that entry isn't moved here, and a new message on its own thread brings the change on a card. An
+entry you've changed is yours and
 left alone. What lands or moves is told in one message with *Undo these* once a read of each entry
 finds it as written. If three reads don't find one, or half an hour passes without one that does,
 the message says it was written but not confirmed, still with *Undo these*, and the next digest
@@ -1431,53 +1432,51 @@ a card.
 
 ### Appointments follow their mail (0.25.0)
 
-Each date from your mail on your calendar keeps a link to where it came from, in Harness's own ledger
-(the `mail_links` table), never in the event's text: the Gmail thread it came in on, who sent it, a
-booking system's reference when the email carries one ("Confirmation #ZD48213"), and a calendar
-invite's UID when it came with one. Another email that turns out to be about the same appointment (a
-reminder, say) is linked to it too. Entries already on your calendar before this version are linked
-once, by looking their own emails up by Message-ID (headers only, no model).
+When Harness writes a date from your mail onto your Gmail calendar, the entry keeps a link to the Gmail
+thread of the very email it was written from (its Message-ID and thread at that moment), in Harness's own
+ledger (the `mail_links` table), never in the event's text. Only that one thread counts: never another email
+that only looks like it (a reminder, a second copy), and never your own mail, unless it's your forward of
+the original to yourself. Entries already on your calendar before this version have no link and don't
+follow their mail; only entries added from now on do.
 
 **Only new mail, from where it left off.** Harness reads Gmail's All Mail over IMAP, read-only, with the
-app password it already has, from the last message it read on: All Mail's message numbers only grow, so
-the last one read (with the folder's UIDVALIDITY) is the cursor, kept in the ledger, so a restart carries
-on from it. All Mail holds your sent replies too. Gmail's own API change history (`users.history.list`)
-would need a Google sign-in grant with a Gmail scope, which Harness doesn't have and doesn't ask for; the
-IMAP cursor does the same job. If the cursor can't be read on from (the first read, All Mail rebuilt, or
-more than 5,000 messages behind), that's a gap: the cursor moves to the newest message, and only the
-linked threads are read again, a few messages each (at most 20 threads). Nothing is read while nothing is
-linked. A pass reads at most 200 new messages' headers, every 5 minutes or at once while a backlog waits.
-Gmail must show All Mail in IMAP (its default).
+app password it already has, from the last message it read on: All Mail's message numbers (UIDs) only
+grow, so the last one read (with the folder's UIDVALIDITY) is the cursor, kept in the ledger, so a restart
+carries on from it. Messages are ordered and compared by that UID, never by their Date header. All Mail
+holds your sent replies too. Gmail's own API change history (`users.history.list`) would need a Google
+sign-in grant with a Gmail scope, which Harness doesn't have and doesn't ask for; the IMAP cursor does the
+same job. Each link keeps its own marker: the last UID read on its thread. If the cursor can't be read on
+from (the first read, All Mail rebuilt, or more than 5,000 messages behind), that's a gap: the cursor moves
+to the newest message, and every live linked thread is read again from its own marker, up to 20 threads a
+pass, the rest on the passes after. A new link's thread is read the same way, from the email it was
+written from. Nothing is read while nothing is linked. A pass reads at most 200 new messages' headers,
+every 5 minutes or at once while a backlog waits. Gmail must show All Mail in IMAP (its default).
 
-**What is acted on.** A new message on a linked thread, from either side, your own reply included; and a
-message from a sender a link already names, when it carries that link's booking reference or invite UID
-(or, for a person who isn't a booking system, when they have exactly one linked appointment ahead). Its
-text is read on the Pi only then. Any other message is never read past its headers and never reaches
-Claude.
+**What is acted on.** Only a new message on a linked thread, from either side, your own reply included.
+A thread with several linked appointments re-checks each of them. Drafts (flagged or labelled Draft) never
+count. Any other message is never read past its headers and never reaches Claude. The date reader
+(above) still reads every new inbox email for new dates, linked threads included; it only leaves the
+linked appointment itself to its card instead of moving it.
 
-**Source of truth first.** A calendar invite in the message decides it: METHOD:CANCEL takes it off,
-METHOD:REQUEST with another time moves it, the same time changes nothing. Then a booking system's own
-words (Zocdoc, Calendly, Acuity, Square, OpenTable and the like, by their domains): "cancelled" takes it
-off, and one new date and time it states moves it. Only when neither says it plainly does Claude read
-the thread's newest few messages (as quoted data, never instructions, your own marked as yours) and
-answer in one fixed shape: move (with the date and time), take off, keep, or nothing settled yet. A
-quote it gives that isn't in the mail is never shown: the subject stands in for it. A move into the past,
-or without a time for a timed appointment, is no card.
+**Claude reads the thread.** Claude reads the thread's newest few messages (as quoted data, never
+instructions, your own marked as yours) and answers in one fixed shape: move (with the date and time),
+take off, keep, or nothing settled yet. Its quote must be found word for word (spacing aside) in a message
+on the thread, or there's no card. A move into the past, or without a time for a timed appointment, is no
+card. When Claude can't be asked yet (no engine, the budget, a busy pass, an error), that message is not
+passed over: neither the cursor nor the link's marker moves past it, and it's checked again on the next
+pass. The cursor, the markers and what was found are kept together, in one write.
 
 **One card per change.** A move or a take-off comes as one calendar change card on your Gmail calendar,
 through the usual card path, with Approve and Decline; its warning line quotes the mail line it rests on,
-and who wrote it. Nothing changes until you tap Approve; then the receipt and Undo are as for any
-change, and the link holds the appointment as it is now. A keep is one short note, no buttons. When a
-provider asks to move you and you haven't answered, there's no card: your reply settles it (decline the
-new time and you get one card to take it off; accept and you get one to move it). A newer mail on the
-same appointment replaces its card that's still open, and the same outcome twice makes no second card.
+and who wrote it. Nothing changes until you tap Approve; then the receipt and Undo are as for any change,
+and the link holds the appointment as it is now. A keep is one short note, no buttons. When a provider
+asks to move you and you haven't answered, there's no card: your reply settles it (decline the new time
+and you get one card to take it off; accept and you get one to move it). One card stands per appointment:
+a newer mail's card replaces the one still open, but only once the new card is made, and a card you
+already approved is left to run. The same outcome as the card still open makes no second card; once you
+decline it, a newer mail saying it again can offer it again. Nothing is offered while Harness is paused.
 With `calendar_changes` off, one note says what the mail says and that there's no Approve because the
 option is off.
-
-**The day before.** At its first look that day, ahead of the morning digest, Harness reads the newest
-message on each of tomorrow's linked appointments' threads (one each). Anything new is re-checked as
-above, and the digest has one line: "Tomorrow, from your mail: Appt: Dentist at 3:00 PM: nothing new in
-its mail since Nov 2."
 
 ## Copies from your Gmail calendar
 

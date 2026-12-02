@@ -192,6 +192,7 @@ _GENERIC = frozenset({"pay", "bill", "due", "payment", "renews", "renewal", "ren
                       "date", "service", "plan", "policy", "account", "online", "form", "session",
                       "before", "with", "drop", "off", "at", "in", "is", "be", "auto"})
 MOVED = "moved"                       # a found row's batch while it waits: the email reschedules it
+LINKED = "linked"                     # 0.25.0: _move left it to its own mail's card
 BUSY, HIS = 1, 2                      # mail_dates.busy: written busy; changed by him, so left alone
 RULES = "4"                           # what's found under older rules is found again under these
 AGAIN_EVERY = timedelta(hours=1)      # the look-up of emails behind appointments already written
@@ -287,8 +288,7 @@ class Message:
     sent: datetime
     text: str = ""
     thread: str = ""                      # 0.25.0: its Gmail thread id, hex as Gmail's API gives it
-    to: str = ""                          # 0.25.0: who it was sent to (his own reply is from him)
-    invite: object = None                 # 0.25.0: a calendar invite in it (mail_links.Invite), once its text is read
+    draft: bool = False                   # 0.25.0: flagged or labelled Draft: never counts as mail sent
 
 
 @dataclass(frozen=True)
@@ -524,14 +524,16 @@ def text_of(raw: bytes) -> str:
 class Mailbox:
     """One read-only look at the inbox. Built per read and closed after."""
 
-    def __init__(self, address: str, password: str, connect: Callable | None = None, tz: str = "UTC"):
+    def __init__(self, address: str, password: str, connect: Callable | None = None):
         self.address = address
         self.password = password
         self.connect = connect or (lambda: imaplib.IMAP4_SSL(HOST, PORT, timeout=30))
-        self.tz = tz                       # for an invite's times that name no zone
         self.folder = "INBOX"
+        self.imap = None
 
     def _open(self, folder: str = "INBOX") -> None:
+        if self.imap is not None:          # 0.25.0: the session before is logged out first, never left open
+            self.close()
         self.imap = self.connect()
         self.imap.login(self.address, self.password)
         if folder != "INBOX":
@@ -577,7 +579,7 @@ class Mailbox:
         for chunk in range(0, len(uids), 50):
             part = uids[chunk:chunk + 50]
             typ, data = self.imap.uid("FETCH", ",".join(map(str, part)),
-                                      "(UID X-GM-THRID BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID)])")
+                                      "(UID FLAGS X-GM-THRID X-GM-LABELS BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)])")
             if typ != "OK":
                 raise OSError("fetch")
             for item in data:
@@ -592,20 +594,19 @@ class Mailbox:
                 except (TypeError, ValueError):
                     sent = None
                 thread = re.search(rb"X-GM-THRID (\d+)", item[0])
+                draft = bool(re.search(rb"(?i)\\Draft\b", item[0]))   # the \Draft flag, or Gmail's \Draft label
                 out.append(Message(int(m.group(1)), str(h.get("Message-ID", "")).strip(),
                                    str(h.get("From", "")), str(h.get("Subject", "")),
                                    sent if sent and sent.tzinfo else datetime.now().astimezone(),
                                    thread=mail_links.thread_hex(thread.group(1).decode()) if thread else "",
-                                   to=str(h.get("To", ""))))
+                                   draft=draft))
         return sorted(out, key=lambda m: m.uid)
 
     def text_for(self, m: Message) -> str:
-        """Its text, and (0.25.0) a calendar invite in it, kept on the message."""
         typ, data = self.imap.uid("FETCH", str(m.uid), f"(BODY.PEEK[]<0.{MAX_BYTES}>)")
         if typ != "OK":
             raise OSError("fetch")
         raw = next((x[1] for x in data if isinstance(x, tuple)), b"")
-        m.invite = mail_links.invite_of(raw, self.tz)
         return text_of(raw)
 
     # -- 0.25.0: all his mail, his own sent replies included, read only from where it left off ----------
@@ -645,8 +646,8 @@ class Mailbox:
         return now_validity, (uids[-1] if uids else last_uid), self._headers(uids), more, False
 
     def thread(self, thread_hex: str, most: int = 5) -> list[Message]:
-        """The newest `most` messages of one Gmail thread in All Mail, oldest first, with headers."""
-        if self.folder == "INBOX":
+        """The newest `most` messages of one Gmail thread in All Mail, by UID, oldest first, with headers."""
+        if self.imap is None or self.folder == "INBOX":
             self._open("all")
         dec = mail_links.thread_dec(thread_hex)
         if not dec:
@@ -657,20 +658,6 @@ class Mailbox:
         uids = sorted(int(x) for x in (data[0] or b"").split())[-most:]
         return self._headers(uids)
 
-    def find_all(self, message_ids: list[str], since: date) -> list[Message]:
-        """find(), in All Mail: the emails behind events already on his calendar, for their threads."""
-        self._open("all")
-        uids: set[int] = set()
-        for mid in message_ids:
-            if not _MSGID.fullmatch(mid):
-                continue
-            typ, data = self.imap.uid("SEARCH", None, f'SINCE {since:%d-%b-%Y} HEADER Message-ID "{mid}"')
-            if typ != "OK":
-                raise OSError("search")
-            uids |= {int(x) for x in (data[0] or b"").split()}
-        wanted = set(message_ids)
-        return [m for m in self._headers(sorted(uids)) if m.message_id in wanted]
-
     def _status(self) -> tuple[str, int]:
         typ, data = self.imap.status(_quote(self.folder), "(UIDVALIDITY UIDNEXT)")
         said = data[0] if data else b""
@@ -679,8 +666,11 @@ class Mailbox:
         return (v.group(1).decode() if v else ""), (int(n.group(1)) - 1 if n else 0)
 
     def close(self) -> None:
+        imap, self.imap = self.imap, None
+        if imap is None:
+            return
         try:
-            self.imap.logout()
+            imap.logout()
         except Exception:
             pass
 
@@ -886,8 +876,7 @@ class MailDates:
             self._read, self.address(), self.password(), engine,
             int(self.ledger.get_meta("mail_last_uid") or 0), self.ledger.get_meta("mail_validity"),
             self.ledger.now().astimezone(ZoneInfo(self.tz)).date(), self._seen(),
-            int(self.ledger.get_meta("mail_stuck_uid") or 0), int(self.ledger.get_meta("mail_stuck_tries") or 0),
-            linked=mail_links.linked_threads(self.ledger.db, self.ledger.now().astimezone(ZoneInfo(self.tz)).date()))
+            int(self.ledger.get_meta("mail_stuck_uid") or 0), int(self.ledger.get_meta("mail_stuck_tries") or 0))
 
     def _seen(self) -> frozenset[str]:
         return frozenset(r["message_id"] for r in self.ledger.db.execute(
@@ -943,10 +932,9 @@ class MailDates:
             box.close()
 
     def _read(self, address, password, engine, last_uid, validity, today, seen,
-              stuck_uid=0, stuck_tries=0, linked: frozenset = frozenset()) -> Read:
+              stuck_uid=0, stuck_tries=0) -> Read:
         """In a worker: mail and the engine both take time. It touches no ledger: what it did comes
-        back, spend included, whatever went wrong. A message on a thread an event on his calendar is
-        linked to (`linked`, 0.25.0) is mail_sources.py's: it re-checks that event, on a card."""
+        back, spend included, whatever went wrong."""
         box = self.mailbox(address, password)
         r = Read(validity or "", last_uid, [], [], [], 0, passed=[])
         kinds, r.skip_problem = skip_file_check(self.data_dir)
@@ -967,8 +955,6 @@ class MailDates:
             for m in messages:
                 if _SCRIPT_FAILED.search(m.subject) and SCRIPT_SENDER in m.sender.casefold():
                     r.script_failed.append(m.sent)
-                elif getattr(m, "thread", "") and m.thread in linked:
-                    pass                               # its event's source: re-checked by mail_sources.py
                 elif (rule := skipped_kind(m.sender, m.subject, kinds, body=lambda m=m: text_of(m))):
                     r.skipped += 1                     # he said no to this kind: never sent, never said
                     r.skipped_list.append({"sender": m.sender[:80], "subject": m.subject[:100], "rule": rule})
@@ -1040,8 +1026,6 @@ class MailDates:
                 key = _key(key_src or f"uid:{m.uid}", f)
                 mid = m.message_id or f"uid:{m.uid}"
                 if mid in live:
-                    for k in db.execute("SELECT key FROM mail_dates WHERE message_id=? AND state='live'", (mid,)):
-                        self._link(db, k["key"], m)
                     db.execute("UPDATE mail_dates SET sender=? WHERE message_id=? AND sender=''",
                                (sender_of(m.sender), mid))
                     if f.place:
@@ -1055,7 +1039,7 @@ class MailDates:
                             whose(m.sender, m.subject, f.what)))
                 if f.at:
                     db.execute("UPDATE mail_dates SET at=? WHERE key=? AND at IS NULL", (f.at, key))
-                self._link(db, key, m)             # 0.25.0: where it came from, kept with it
+                self._link(db, key, m)             # 0.25.0: where it came from, live once it's written
                 # Read again (a new rule), what's already here learns who sent it and where.
                 db.execute("UPDATE mail_dates SET sender=? WHERE message_id=? AND sender=''",
                            (sender_of(m.sender), m.message_id or f"uid:{m.uid}"))
@@ -1092,11 +1076,6 @@ class MailDates:
             key = _key(key_src or f"uid:{m.uid}", f)
             row = self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=?", (key,)).fetchone()
             if row is not None and row["state"] == "found" and self._already(row):
-                same = self._already_key(row)
-                with self.ledger.tx() as db:       # 0.25.0: this mail is about one already there: linked too
-                    if same:
-                        self._link(db, same, m)
-                    db.execute("DELETE FROM mail_links WHERE event_key=?", (key,))
                 self._set(key, "skipped")
                 log.info("mail date: %s %s (from %s), already found", f.day.isoformat(), title(f),
                          clean(m.subject))
@@ -1147,6 +1126,8 @@ class MailDates:
             return
         with self.ledger.tx() as db:
             db.execute("DELETE FROM mail_dates WHERE state IN ('found','skipped')")
+            db.execute("DELETE FROM mail_links WHERE state='found'"
+                       " AND event_key NOT IN (SELECT key FROM mail_dates)")   # 0.25.0: links never written
             for k in ("mail_last_uid", "mail_more", "mail_stuck_uid", "mail_stuck_tries", "mail_read_at"):
                 self.ledger.set_meta(k, "", db)
             self.ledger.set_meta("mail_rules", RULES, db)
@@ -1192,13 +1173,12 @@ class MailDates:
                 continue
             if room <= 0:
                 break
-            if row["batch"] == MOVED and self._linked_old(row):
-                self._set(row["key"], "skipped")   # 0.25.0: its source re-checks it, on a card
-                continue
             if row["batch"] == MOVED:
                 done = self._move(address, row, day)
                 if done is None:
                     break                          # Google is having trouble: next tick
+                if done == LINKED:
+                    continue                       # 0.25.0: its own mail re-checks it, on a card
                 if done:
                     moved.append(Found(row["what"], day, row["kind"]))
                     room -= 1
@@ -1220,6 +1200,7 @@ class MailDates:
                     db.execute("UPDATE mail_dates SET state='live', batch=?, busy=?, shown=?, told='added',"
                                " reads=0, wrote_at=? WHERE key=?",
                                (batch, BUSY if busy else 0, place, iso(self.ledger.now()), row["key"]))
+                    mail_links.written(db, row["key"], row["message_id"])   # 0.25.0: its own mail, linked
                     self.ledger.event("mail_date_added", {"day": row["day"]}, db=db)
                 landed.append(f)
                 room -= 1
@@ -1262,10 +1243,11 @@ class MailDates:
                 return True
         return False
 
-    def _move(self, address: str, row, day: date) -> bool | None:
+    def _move(self, address: str, row, day: date) -> bool | str | None:
         """A rescheduled email moves the note from the date it replaces, so the old day doesn't
         keep a stale one. True: moved; False: nothing of ours to move (or he changed it, which
-        makes it his); None: Google can't say."""
+        makes it his); None: Google can't say. LINKED (0.25.0): the entry it would move follows its
+        own mail (mail_sources.py), which re-checks it on a card, so this one is let go."""
         today = self.ledger.now().astimezone(ZoneInfo(self.tz)).date()
         mine = _names(row["what"])
         for old in self.ledger.db.execute(
@@ -1280,6 +1262,10 @@ class MailDates:
             if state != "ok" or e.get("status") == "cancelled" or e.get("summary") != title(was) \
                     or not google_cal.note_placed(e, was.day, self._start_at(old, was.day)):
                 continue                           # gone, or his now: leave it be
+            if mail_links.is_live(self.ledger.db, old["key"]):
+                self._set(row["key"], "skipped")
+                log.info("mail date: %s follows its own mail, so it isn't moved here", title(was))
+                return LINKED
             start = self._start_at(row, day)
             busy = self._real(row) and start is not None
             place = (self._place_for(row) or old["shown"]) if busy else ""
@@ -1306,43 +1292,28 @@ class MailDates:
         """The same thing from two emails (an order and its shipping notice, two insurers' notes
         on one renewal): once. Same day and kind, and a name in common: "Pay water bill" and
         "Pay electric bill" are two. Compared with what's live or found before it."""
-        return bool(self._already_key(row, any_state=True))
-
-    def _already_key(self, row, *, any_state: bool = False) -> str:
-        """The key of the entry `row` is the same thing as (_already): a live one first, or with
-        `any_state` one found before it too; "" when there's none."""
         mine = _names(row["what"])
         for other in self.ledger.db.execute(
-                "SELECT key, what, state FROM mail_dates WHERE day=? AND kind=? AND key<>? AND (state='live'"
-                " OR (state='found' AND rowid<(SELECT rowid FROM mail_dates WHERE key=?)))"
-                " ORDER BY state='live' DESC, rowid",
+                "SELECT what FROM mail_dates WHERE day=? AND kind=? AND key<>? AND (state='live'"
+                " OR (state='found' AND rowid<(SELECT rowid FROM mail_dates WHERE key=?)))",
                 (row["day"], row["kind"], row["key"], row["key"])):
-            if mine & _names(other["what"]) and (any_state or other["state"] == "live"):
-                return other["key"]
-        return ""
-
-    def _link(self, db, key: str, m: Message) -> None:
-        """0.25.0: the event `key` came from, or is about, this mail's thread (mail_links.py)."""
-        thread = getattr(m, "thread", "")
-        if not thread:
-            return
-        invite = getattr(m, "invite", None)
-        mail_links.link(db, self.ledger.now(), key=key, thread=thread,
-                        sender=mail_links.sender_address(m.sender),
-                        booking=mail_links.booking_ref(f"{m.subject}\n{m.text}"),
-                        ics_uid=getattr(invite, "uid", "") or "", sent=m.sent, message_id=m.message_id)
-
-    def _linked_old(self, row) -> bool:
-        """0.25.0: a rescheduled email about an entry that's linked to its source: mail_sources.py
-        re-checks that one on a card, so nothing moves here without his tap."""
-        mine = _names(row["what"])
-        for old in self.ledger.db.execute(
-                "SELECT d.what FROM mail_dates d WHERE d.state='live' AND d.kind=? AND d.day<>?"
-                " AND EXISTS (SELECT 1 FROM mail_links l WHERE l.event_key=d.key AND l.state='live')",
-                (row["kind"], row["day"])).fetchall():
-            if mine & _names(old["what"]):
+            if mine & _names(other["what"]):
                 return True
         return False
+
+    def _link(self, db, key: str, m: Message) -> None:
+        """0.25.0: the thread of the very mail this entry was found in, kept as a candidate link
+        (mail_links.py); it goes live only when this entry itself is written (_write_found). Never
+        for his own mail, unless it's a forward of the source to himself."""
+        thread = getattr(m, "thread", "")
+        if not thread or getattr(m, "draft", False):
+            return
+        sender = mail_links.sender_address(m.sender)
+        own = (self.address() or "").strip().casefold()
+        if own and sender == own and not mail_links.forwarded(m.subject):
+            return
+        mail_links.found(db, self.ledger.now(), key=key, thread=thread, sender=sender,
+                         message_id=m.message_id or f"uid:{m.uid}")
 
     # -- a timed appointment is a real one (Nov 11) ------------------------------------------
     @staticmethod

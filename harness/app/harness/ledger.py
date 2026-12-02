@@ -218,22 +218,30 @@ CREATE TABLE IF NOT EXISTS mail_dates(
   created_at TEXT NOT NULL,
   at TEXT
 );
--- 0.25.0: where an event from his mail came from (mail_links.py): its Gmail thread, who sent it,
--- a booking system's reference and a calendar invite's UID, so a new message there re-checks it.
+-- 0.25.0: where an event from his mail came from (mail_links.py): the Gmail thread of the very mail it
+-- was written from, so a new message there re-checks it. 'found' until that event is written, then
+-- 'live'; 'off' once it's taken off. last_uid is All Mail's UID (within validity) read up to on it.
 CREATE TABLE IF NOT EXISTS mail_links(
-  event_key TEXT NOT NULL,
+  event_key TEXT PRIMARY KEY,
   thread TEXT NOT NULL,
   sender TEXT NOT NULL DEFAULT '',
-  booking TEXT NOT NULL DEFAULT '',
-  ics_uid TEXT NOT NULL DEFAULT '',
-  last_at TEXT NOT NULL DEFAULT '',
+  source_msgid TEXT NOT NULL DEFAULT '',
+  validity TEXT NOT NULL DEFAULT '',
+  last_uid INTEGER NOT NULL DEFAULT 0,
   last_msgid TEXT NOT NULL DEFAULT '',
   last_outcome TEXT NOT NULL DEFAULT '',
   pending TEXT NOT NULL DEFAULT '',
-  job_id TEXT NOT NULL DEFAULT '',
-  state TEXT NOT NULL DEFAULT 'live',
-  created_at TEXT NOT NULL,
-  PRIMARY KEY(event_key, thread)
+  state TEXT NOT NULL DEFAULT 'found',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mail_links_thread ON mail_links(thread);
+-- 0.25.0: each card made from a linked event's mail, settled by its own id and its own outcome.
+CREATE TABLE IF NOT EXISTS mail_link_jobs(
+  job_id TEXT PRIMARY KEY,
+  event_key TEXT NOT NULL,
+  op TEXT NOT NULL,
+  start TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS family_rules(
   said TEXT PRIMARY KEY,

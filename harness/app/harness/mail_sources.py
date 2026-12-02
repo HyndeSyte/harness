@@ -1,31 +1,30 @@
-"""An event from his mail is re-checked when its source changes, and only then (0.25.0).
+"""An event from his mail is re-checked when its own mail thread gets a new message (0.25.0).
 
-A date from his mail that is on his calendar keeps a link to where it came from (mail_links.py).
-This reads only what is new in his mailbox, from where it left off, and acts only on new messages on
-a linked thread (from either side: his own sent reply counts) and on mail from the scheduling senders
-a link already names (a booking system's reference, a calendar invite's UID). Any other mail is never
-fetched past its headers and never reaches the model.
+A date from his mail that Harness wrote onto his calendar keeps a link to the thread of the very mail
+it was written from (mail_links.py). This reads only what is new in his mailbox, from where it left
+off, and acts only on new messages on a linked thread (from either side: his own sent reply counts).
+Drafts never count. Any other mail is never fetched past its headers and never reaches the model.
 
-Gmail's change history is read over IMAP, the reader Harness already has (mail_dates.Mailbox), with
-the app password it already holds: All Mail's UIDs only grow, so the last UID read (with the folder's
-UIDVALIDITY) is the cursor, kept in the ledger, so it survives a restart. Gmail's own API history
-(users.history.list) would need an OAuth grant with a Gmail scope, which Harness doesn't have; nothing
-here asks for one. A cursor that can't be read on from (none yet, a rebuilt folder, or too far behind)
-is a gap: the cursor moves to the newest message, and only the linked threads are read again, a few
-messages each.
+Gmail's changes are read over IMAP, the reader Harness already has (mail_dates.Mailbox), with the app
+password it already holds: All Mail's UIDs only grow, so the last UID read (with the folder's
+UIDVALIDITY) is the cursor, kept in the ledger, so it survives a restart. Messages are ordered and
+compared by that UID, never by their Date header. Each link keeps its own marker: the last UID read on
+its thread (within its UIDVALIDITY) and that message's Message-ID. A cursor that can't be read on from
+(none yet, a rebuilt folder, or too far behind) is a gap: the cursor moves to the newest message, and
+every live linked thread is read again, a page of threads a pass, from where its marker left off. A
+new link's thread is read the same way, from the mail it was written from.
 
-What a new message means for its event comes from the most solid source first: a calendar invite in
-it (METHOD:REQUEST with a new time, or CANCEL), then a booking system's own words (cancelled, or a new
-date and time it states), and only for people who just write, the model, which reads that thread's
-newest few messages as data and answers in one fixed shape. The outcome is one card through the
-existing card path (runner._offer): move it, with the new time, or take it off, each with Approve; or
-keep it, a short note. The card quotes the mail line it rests on. Nothing changes the calendar
-without his Approve. A thread still waiting on his reply (a provider asks to move and he hasn't
-answered) makes no card: his reply settles it, and that makes the one card. A new outcome for an event
-whose card is still open replaces that card.
+The model reads that thread's newest few messages as data and answers in one fixed shape: move (with
+the new time), remove, keep, or none (nothing settled yet). Its quote must be found word for word
+(spacing aside) in a message on the thread, else the answer is none. An evaluation that can't be made
+now (no engine, the budget, the per-pass cap, an error) is not none: neither the link's marker nor the
+cursor moves past that message, and it is tried again next pass. The cursor, the markers and the
+outcome are written in one transaction.
 
-The day before a linked appointment (its first tick that day, ahead of the morning digest), one look
-at its thread's newest message: anything new is re-checked as above, and the digest says it in one line.
+A move or a take-off is one card through the existing card path (controller._mail_source_card,
+runner._offer), with Approve; a keep is one short note. Nothing changes the calendar without his
+Approve. One card stands per event: a newer message's card replaces the open one, once the new card is
+made. Nothing is offered while Harness is paused.
 """
 from __future__ import annotations
 
@@ -42,31 +41,24 @@ from zoneinfo import ZoneInfo
 from . import mail_links, policy, render
 from .engines import call_with_retries
 from .ledger import Ledger, iso
-from .mail_dates import (AHEAD, Found, MAX_TEXT, Mailbox, Message, _clock, _quoted, failure,
-                         title as note_title)
+from .mail_dates import AHEAD, Found, Mailbox, Message, _clock, _quoted, failure, title as note_title
 
 log = logging.getLogger(__name__)
 
 READ_EVERY = timedelta(minutes=5)     # a look at the cursor: headers of what's new, nothing more
 MAX_NEW = 200                         # new messages' headers read in one pass; the rest the next
 GAP_AFTER = 5000                      # a cursor further behind than this is a gap
-MAX_REREAD = 20                       # linked threads read again after a gap
-THREAD_MSGS = 4                       # a thread's newest messages read again after a gap, or for the model
+MAX_REREAD = 20                       # linked threads read again in one pass (after a gap, or a new link)
+LOCATE = 20                           # a thread's newest headers looked through for where its link left off
+THREAD_MSGS = 4                       # a thread's newest messages the model reads
 THREAD_TEXT = 1500                    # of each message's text, sent
 MAX_TO_ENGINE = 5                     # threads sent to the model in one pass
-MAX_BACKFILL = 20                     # entries from before links were kept, linked once
 QUOTE_MAX = 160
 OPS = ("move", "remove", "keep", "none")
+OPEN = ("received", "running", "proposed", "approved")
+NOTED = "-"                           # propose(): a note was shown instead of a card (calendar changes off)
 WARN_EVERY = timedelta(hours=1)
-
-_CANCEL_SUBJECT = re.compile(r"(?i)\b(cancel+ed|cancel+ation)\b")
-_CANCEL_TEXT = re.compile(r"(?i)\b(has|have|was|were|is|been)\s+(been\s+)?cancel+ed\b|\bcancel+ation (confirmed|notice)\b")
-_MOVED = re.compile(r"(?i)\b(re-?scheduled|rebooked|moved|changed|new (date|time)|updated)\b")
-_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
-_WHEN = re.compile(
-    r"(?i)\b(?P<mon>jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?"
-    r"(?:,?\s+(?P<year>20\d\d))?(?:,?\s+(?:at|@|from)?\s*(?P<h>\d{1,2})(?::(?P<mi>\d{2}))?\s*(?P<ap>[ap])\.?\s?m\b\.?)?")
-_SENTENCE = re.compile(r"[^.!?\n]+[.!?]?")
+_HHMM = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 
 SYSTEM = """\
 You read the newest emails on one email thread about one appointment of one person, and say what \
@@ -101,10 +93,8 @@ class Held:
     """A linked event as the ledger holds it, for a worker: nothing here reads the ledger."""
     key: str
     thread: str
-    sender: str
-    booking: str
-    ics_uid: str
-    last_at: str
+    validity: str
+    last_uid: int
     last_msgid: str
     what: str
     day: date
@@ -121,121 +111,47 @@ class Held:
         h, m = (int(x) for x in self.at.split(":"))
         return datetime.combine(self.day, time(h, m), ZoneInfo(tz))
 
-    def named(self) -> str:
-        return f"{self.title}, {self.day:%a %b} {self.day.day}{_clock(self.at)}"
-
 
 @dataclass
 class Decision:
     key: str
-    thread: str
     op: str                                # move, remove, keep or none
     start: datetime | date | None = None   # the new time, for a move
     end: datetime | date | None = None
     quote: str = ""                        # the mail line it rests on
     who: str = ""                          # who wrote that line: "you" or their address
-    source: str = ""                       # invite, booking or mail (the model)
+
+
+@dataclass
+class Result:
+    """One link in one pass: what it read up to, and what it means. decision None: deferred, so its
+    marker stays where it was and it's read again next pass."""
+    key: str
+    uid: int                               # the newest UID read on its thread
+    msgid: str
+    decision: Decision | None
+    first: int = 0                         # the first new UID it had after the cursor (0: read from its thread)
 
 
 @dataclass
 class Pass:
     """What one worker pass did. It touches no ledger; the main thread applies it."""
-    kind: str                              # read, backfill or tomorrow
     validity: str = ""
     cursor: int = 0
     more: bool = False
     gap: bool = False
-    seen: list = field(default_factory=list)        # (key, thread, sent, message id): newest read on each link
-    decisions: list = field(default_factory=list)
-    links: list = field(default_factory=list)       # backfill: (key, Message)
-    tomorrow: list = field(default_factory=list)    # (key, the newest message's sent time or None)
+    results: list = field(default_factory=list)
     spend: list = field(default_factory=list)
     to_engine: int = 0
-    dropped: int = 0                                # new messages that weren't about any linked event
+    deferred: int = 0
+    dropped: int = 0                       # new messages that weren't on any linked thread
     error: str = ""
     why: str = ""
 
 
-def _norm(text: str) -> str:
-    return " ".join((text or "").split()).casefold()
-
-
-def _line_with(text: str, pattern: re.Pattern) -> str:
-    """The sentence of `text` that `pattern` matches in, whole when short, else cut."""
-    for s in _SENTENCE.findall(text or ""):
-        if pattern.search(s):
-            return render.clip(" ".join(s.split()), QUOTE_MAX)
-    return ""
-
-
-def times_in(text: str, tz: str, today: date) -> list[datetime]:
-    """Each date with a time of day the text states ("Thursday, Dec 10 at 3:30 PM"), in his zone. A date
-    with no year is its next one from today."""
-    out = []
-    zone = ZoneInfo(tz)
-    for m in _WHEN.finditer(text or ""):
-        if not m.group("h"):
-            continue
-        mon = _MONTHS.index(m.group("mon")[:3].casefold()) + 1
-        day, hour = int(m.group("day")), int(m.group("h"))
-        if not 1 <= hour <= 12:
-            continue
-        hour = hour % 12 + (12 if m.group("ap").casefold() == "p" else 0)
-        year = int(m.group("year")) if m.group("year") else today.year
-        try:
-            when = datetime(year, mon, day, hour, int(m.group("mi") or 0), tzinfo=zone)
-            if not m.group("year") and when.date() < today:
-                when = when.replace(year=year + 1)
-        except ValueError:
-            continue
-        out.append(when)
-    return out
-
-
-def from_booking(held: Held, m: Message, text: str, tz: str, today: date) -> Decision | None:
-    """A booking system's own words: cancelled, or one new date and time it states. None when they
-    don't say either plainly; the model reads it then."""
-    subject = m.subject or ""
-    if _CANCEL_SUBJECT.search(subject) or _CANCEL_TEXT.search(text):
-        quote = _line_with(text, _CANCEL_TEXT) or _line_with(text, _CANCEL_SUBJECT) or render.clip(subject, QUOTE_MAX)
-        return Decision(held.key, held.thread, "remove", quote=quote, who=mail_links.sender_address(m.sender),
-                        source="booking")
-    if _MOVED.search(subject) or _MOVED.search(text):
-        was = held.start(tz)
-        new = sorted({t for t in times_in(f"{subject}\n{text}", tz, today) if t != was and t.date() >= today})
-        if len(new) == 1:
-            quote = next((render.clip(" ".join(s.split()), QUOTE_MAX) for s in _SENTENCE.findall(text or "")
-                          if new[0] in times_in(s, tz, today)), "") \
-                or _line_with(text, _MOVED) or render.clip(subject, QUOTE_MAX)
-            return Decision(held.key, held.thread, "move", new[0], new[0] + timedelta(hours=1), quote=quote,
-                            who=mail_links.sender_address(m.sender), source="booking")
-    return None
-
-
-def from_invite(held: Held, m: Message, tz: str) -> Decision | None:
-    """A calendar invite for this event (its UID, or any on its own thread): the source of truth."""
-    inv = getattr(m, "invite", None)
-    if inv is None or (held.ics_uid and inv.uid != held.ics_uid) or (not held.ics_uid and m.thread != held.thread):
-        return None
-    who = mail_links.sender_address(m.sender)
-    if inv.method == "CANCEL":
-        return Decision(held.key, held.thread, "remove", quote=render.clip(m.subject or "Calendar invite cancelled",
-                                                                          QUOTE_MAX), who=who, source="invite")
-    start, end = inv.start, inv.end
-    if start is None:
-        return None
-    zone = ZoneInfo(tz)
-    if isinstance(start, datetime):
-        start = start.astimezone(zone)
-        end = end.astimezone(zone) if isinstance(end, datetime) else start + timedelta(hours=1)
-        same = held.start(tz) is not None and start == held.start(tz)
-    else:
-        end = start
-        same = not held.at and start == held.day
-    if same:
-        return Decision(held.key, held.thread, "none", source="invite")
-    return Decision(held.key, held.thread, "move", start, end, quote=render.clip(m.subject or "Updated invitation",
-                                                                                QUOTE_MAX), who=who, source="invite")
+def _flat(text: str) -> str:
+    """Whitespace made single spaces: the only difference a quote may have from the mail."""
+    return " ".join((text or "").split())
 
 
 def thread_content(held: Held, msgs: list[Message], owner: str, today: date) -> str:
@@ -252,21 +168,21 @@ def thread_content(held: Held, msgs: list[Message], owner: str, today: date) -> 
 
 def parse_decision(held: Held, output: dict | None, msgs: list[Message], owner: str, tz: str,
                    today: date) -> Decision:
-    """The model's answer, checked: a move needs a real date and time ahead; the quote must be words from
-    the thread, else the newest subject stands in for it. Anything off is none."""
-    none = Decision(held.key, held.thread, "none", source="mail")
+    """The model's answer, checked: a move needs a real date and time ahead; the quote must be found word
+    for word (spacing aside) in a message on the thread. Anything off is none."""
+    none = Decision(held.key, "none")
     if not isinstance(output, dict) or output.get("outcome") not in OPS:
         return none
     op = output["outcome"]
     if op == "none":
         return none
-    quote = " ".join(str(output.get("quote") or "").split())
-    where = next((m for m in reversed(msgs) if quote and _norm(quote) in _norm(f"{m.subject}\n{m.text}")), None)
+    quote = _flat(str(output.get("quote") or ""))
+    where = next((m for m in reversed(msgs) if quote and (quote in _flat(m.text) or quote in _flat(m.subject))),
+                 None)
     if where is None:
-        where = msgs[-1]
-        quote = where.subject or ""
+        return none                        # a quote that isn't in the mail is never shown, and nothing rests on it
     who = "you" if mail_links.sender_address(where.sender) == owner else mail_links.sender_address(where.sender)
-    d = Decision(held.key, held.thread, op, quote=render.clip(quote, QUOTE_MAX), who=who, source="mail")
+    d = Decision(held.key, op, quote=render.clip(quote, QUOTE_MAX), who=who)
     if op == "move":
         try:
             day = date.fromisoformat(str(output.get("date") or ""))
@@ -275,7 +191,7 @@ def parse_decision(held: Held, output: dict | None, msgs: list[Message], owner: 
         at = str(output.get("time") or "")
         if day < today or day > today + AHEAD:
             return none
-        if re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", at):
+        if _HHMM.fullmatch(at):
             h, mi = (int(x) for x in at.split(":"))
             d.start = datetime.combine(day, time(h, mi), ZoneInfo(tz))
             d.end = d.start + timedelta(hours=1)
@@ -288,6 +204,10 @@ def parse_decision(held: Held, output: dict | None, msgs: list[Message], owner: 
         else:
             return none
     return d
+
+
+def signature(op: str, start: str) -> str:
+    return f"{op}|{start}"
 
 
 class MailSources:
@@ -310,7 +230,8 @@ class MailSources:
         self._future: Future | None = None
         self._warned: tuple[str, datetime] | None = None
         # One outcome as a card through the existing card path (controller._mail_source_card): the
-        # request's id once it's offered, "" when it never can be, None to try again next tick.
+        # request's id once its card is shown, NOTED for a note instead, "" when it never can be offered,
+        # None to try again next tick.
         self.propose: Callable[[dict], str | None] | None = None
 
     def bind(self, owner: int) -> None:
@@ -327,28 +248,23 @@ class MailSources:
         try:
             self._collect()
             self._settle()
+            if paused:
+                return                             # nothing is offered, and nothing new read, while paused
             self._offer_pending()
-            if paused or not self.configured() or self._future is not None:
+            if not self.configured() or self._future is not None:
                 return
-            if self._tomorrow_due():
-                self._start("tomorrow")
-            elif self._backfill_due():
-                self._start("backfill")
-            elif self._read_due():
-                self._start("read")
+            if self._read_due():
+                self._start()
         except Exception as e:                     # a bug here is a record, never a stopped loop
             log.warning("mail sources failed: %s", type(e).__name__)
             self.ledger.event("mail_sources_failed", {"error": type(e).__name__})
 
-    def _held(self, *, day: date | None = None) -> list[Held]:
-        rows = mail_links.live(self.ledger.db, self._today())
+    def _held(self) -> list[Held]:
         out = []
-        for r in rows:
-            if day is not None and r["day"] != day.isoformat():
-                continue
-            at = r["at"] if r["at"] and re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", r["at"]) else ""
-            out.append(Held(r["event_key"], r["thread"], r["sender"], r["booking"], r["ics_uid"], r["last_at"],
-                            r["last_msgid"], r["what"], date.fromisoformat(r["day"]), r["kind"], at))
+        for r in mail_links.live(self.ledger.db, self._today()):
+            at = r["at"] if r["at"] and _HHMM.fullmatch(r["at"]) else ""
+            out.append(Held(r["event_key"], r["thread"], r["validity"], int(r["last_uid"] or 0), r["last_msgid"],
+                            r["what"], date.fromisoformat(r["day"]), r["kind"], at))
         return out
 
     def _read_due(self) -> bool:
@@ -359,71 +275,54 @@ class MailSources:
         last = self.ledger.meta_time("mail_src_read_at")
         return last is None or self.ledger.now() - last >= READ_EVERY
 
-    def _backfill_due(self) -> bool:
-        return self.ledger.get_meta("mail_src_backfilled") != "1"
-
-    def _tomorrow_due(self) -> bool:
-        return self.ledger.get_meta("mail_src_tomorrow_on") != self._today().isoformat()
-
-    def _start(self, kind: str) -> None:
-        today = self._today()
+    def _start(self) -> None:
         with self.ledger.tx() as db:
-            if kind == "read":
-                self.ledger.set_meta("mail_src_read_at", iso(self.ledger.now()), db)
-            elif kind == "tomorrow":
-                self.ledger.set_meta("mail_src_tomorrow_on", today.isoformat(), db)
-        if kind == "tomorrow":
-            held = self._held(day=today + timedelta(days=1))
-            if not held:
-                with self.ledger.tx() as db:
-                    self.ledger.set_meta("mail_src_tomorrow", json.dumps({"day": "", "lines": []}), db)
-                return
-            self._future = self.executor.submit(self._tomorrow, self.address(), self.password(), held, today)
-        elif kind == "backfill":
-            wanted = [(r["key"], r["message_id"]) for r in self.ledger.db.execute(
-                "SELECT key, message_id FROM mail_dates d WHERE state='live' AND day>=? AND NOT EXISTS"
-                " (SELECT 1 FROM mail_links l WHERE l.event_key=d.key) ORDER BY day LIMIT ?",
-                (today.isoformat(), MAX_BACKFILL))]
-            if not wanted:
-                with self.ledger.tx() as db:
-                    self.ledger.set_meta("mail_src_backfilled", "1", db)
-                return
-            self._future = self.executor.submit(self._backfill, self.address(), self.password(), wanted, today)
-        else:
-            self._future = self.executor.submit(
-                self._read, self.address(), self.password(), self._held(),
-                int(self.ledger.get_meta("mail_src_uid") or 0), self.ledger.get_meta("mail_src_validity"), today)
+            self.ledger.set_meta("mail_src_read_at", iso(self.ledger.now()), db)
+        self._future = self.executor.submit(
+            self._read, self.address(), self.password(), self._held(),
+            int(self.ledger.get_meta("mail_src_uid") or 0), self.ledger.get_meta("mail_src_validity"), self._today())
 
     # -- in a worker: mail and the model both take time; nothing here touches the ledger ----------
-    def _box(self, address, password) -> Mailbox:
-        try:
-            return self.mailbox(address, password, tz=self.tz)
-        except TypeError:
-            return self.mailbox(address, password)
-
     def _read(self, address, password, held: list[Held], cursor: int, validity: str | None, today: date) -> Pass:
-        p = Pass("read", validity=validity or "", cursor=cursor)
-        box = self._box(address, password)
+        p = Pass(validity=validity or "", cursor=cursor)
+        owner = (address or "").strip().casefold()
+        box = self.mailbox(address, password)
         try:
-            p.validity, p.cursor, new, p.more, p.gap = box.changes(cursor, validity, MAX_NEW, GAP_AFTER)
+            p.validity, newest, new, p.more, p.gap = box.changes(cursor, validity, MAX_NEW, GAP_AFTER)
+            # A link not yet read in this UIDVALIDITY (a new link, or every link after a gap) reads its own
+            # thread again, from where its marker left off: a page of them a pass, the rest the next.
+            stale = list(held) if p.gap else [h for h in held if h.validity != p.validity]
+            page = stale[:MAX_REREAD]
+            if len(stale) > len(page):
+                p.more = True
+            waiting = {h.key for h in stale}
+            # A thread maps to every linked event on it.
+            by_thread: dict[str, list[Held]] = {}
+            for h in held:
+                by_thread.setdefault(h.thread, []).append(h)
             found: dict[str, list[Message]] = {}
-            by_thread = {h.thread: h for h in held}
-            if p.gap:
-                # Read again only the linked threads, a few messages each, from where each link left off.
-                for h in held[:MAX_REREAD]:
-                    for m in box.thread(h.thread, THREAD_MSGS):
-                        if mail_links.newer(m.sent, h.last_at) and m.message_id != h.last_msgid:
-                            found.setdefault(h.key + "\0" + h.thread, []).append(m)
-            else:
-                for m in new:
-                    h = by_thread.get(m.thread)
-                    if h is None:
-                        h = self._by_sender(held, m, box)
-                    if h is None:
-                        p.dropped += 1             # not about anything linked: headers only, never sent
-                        continue
-                    found.setdefault(h.key + "\0" + h.thread, []).append(m)
-            self._decide_all(p, box, held, found, address, today)
+            tops: dict[str, Message] = {}          # a re-read thread's newest message: its marker if nothing's new
+            for m in new:
+                if m.draft:
+                    continue                       # a draft is never mail sent
+                on = by_thread.get(m.thread) or []
+                if not on:
+                    p.dropped += 1                 # not about anything linked: headers only, never sent
+                for h in on:
+                    if h.key not in waiting and m.uid > h.last_uid:
+                        found.setdefault(h.key, []).append(m)
+            for h in page:
+                found[h.key], top = self._since_marker(box, h, p.validity)
+                if top is not None:
+                    tops[h.key] = top
+            reread = {h.key for h in page}
+            for h in held:
+                if h.key in found:
+                    p.results.append(self._decide(p, box, h, found[h.key], owner, today,
+                                                  reread=h.key in reread, top=tops.get(h.key)))
+            held_back = [r.first for r in p.results if r.decision is None and r.first]
+            p.cursor = min(held_back) - 1 if held_back else newest
+            p.deferred = sum(1 for r in p.results if r.decision is None)
             return p
         except (OSError, imaplib.IMAP4.error, EOFError) as e:
             p.error = failure(e)
@@ -434,116 +333,54 @@ class MailSources:
         finally:
             box.close()
 
-    def _by_sender(self, held: list[Held], m: Message, box: Mailbox) -> Held | None:
-        """A new message on another thread from a scheduling sender a link names. Only then is its text
-        read (on the Pi): it's this event's when it carries the link's booking reference or invite UID,
-        or when its sender has exactly one linked appointment ahead and isn't a booking system."""
-        sender = mail_links.sender_address(m.sender)
-        mine = [h for h in held if h.sender and h.sender == sender]
-        if not mine:
-            return None
-        text = box.text_for(m)
-        m.text = text
-        inv = getattr(m, "invite", None)
-        for h in mine:
-            if inv is not None and h.ics_uid and inv.uid == h.ics_uid:
-                return h
-            if h.booking and h.booking.casefold() in f"{m.subject}\n{text}".casefold():
-                return h
-        if len({h.key for h in mine}) == 1 and not mail_links.booking_sender(sender) and not mine[0].booking:
-            return mine[0]
-        return None
+    def _since_marker(self, box: Mailbox, h: Held, validity: str) -> tuple[list[Message], Message | None]:
+        """What's new on a link's thread since its marker, and the thread's newest message: by UID when the
+        marker is in this UIDVALIDITY, else after the message its marker names (for a new link, the mail it
+        was written from)."""
+        msgs = [m for m in box.thread(h.thread, LOCATE) if not m.draft]
+        top = msgs[-1] if msgs else None
+        if h.validity and h.validity == validity:
+            return [m for m in msgs if m.uid > h.last_uid], top
+        ids = [m.message_id for m in msgs]
+        if h.last_msgid and h.last_msgid in ids:
+            return msgs[len(ids) - ids[::-1].index(h.last_msgid):], top
+        return msgs[-THREAD_MSGS:], top           # where it left off isn't there: its newest few, once
 
-    def _decide_all(self, p: Pass, box: Mailbox, held: list[Held], found: dict, owner: str, today: date) -> None:
-        owner = (owner or "").casefold()
-        index = {h.key + "\0" + h.thread: h for h in held}
-        for k, msgs in found.items():
-            h = index[k]
-            msgs = sorted(msgs, key=lambda m: (m.sent, m.uid))
-            newest = msgs[-1]
-            p.seen.append((h.key, h.thread, newest.sent, newest.message_id))
-            p.decisions.append(self._decide(p, box, h, msgs, owner, today))
-
-    def _decide(self, p: Pass, box: Mailbox, h: Held, msgs: list[Message], owner: str, today: date) -> Decision:
-        for m in msgs:
-            if not m.text and getattr(m, "invite", None) is None:
-                m.text = box.text_for(m)
-        # 1. A calendar invite: the newest one in what's new.
-        for m in reversed(msgs):
-            d = from_invite(h, m, self.tz)
-            if d is not None:
-                return d
-        newest = msgs[-1]
-        sender = mail_links.sender_address(newest.sender)
-        # 2. A booking system's own words.
-        if sender != owner and (mail_links.booking_sender(sender)
-                                or (h.booking and h.booking.casefold() in f"{newest.subject}\n{newest.text}".casefold())):
-            d = from_booking(h, newest, newest.text, self.tz, today)
-            if d is not None:
-                return d
-        # 3. People who just write: the model reads the thread's newest few messages.
+    def _decide(self, p: Pass, box: Mailbox, h: Held, msgs: list[Message], owner: str, today: date, *,
+                reread: bool, top: Message | None = None) -> Result:
+        msgs = sorted(msgs, key=lambda m: m.uid)
+        first = 0 if reread or not msgs else msgs[0].uid
+        if not msgs:                               # read again, nothing new on it: its marker is set here
+            return Result(h.key, top.uid if top is not None else h.last_uid,
+                          top.message_id if top is not None else h.last_msgid, Decision(h.key, "none"))
         engine = self.engine_fn()
         spec = policy.MODELS[policy.engine_for("message")]
-        if engine is None or not self.budget_ok(spec.provider) or p.to_engine >= MAX_TO_ENGINE:
-            log.info("mail source: %s has new mail the model can't read now", h.title)
-            return Decision(h.key, h.thread, "none", source="mail")
-        context = msgs
-        if newest.thread == h.thread:
-            context = box.thread(h.thread, THREAD_MSGS) or msgs
-            for m in context:
-                if not m.text:
-                    m.text = next((x.text for x in msgs if x.uid == m.uid and x.text), "") or box.text_for(m)
-        out = call_with_retries(engine, system=SYSTEM, user=thread_content(h, context, owner, today),
-                                schema=output_schema(), budget_s=60, sleep=self.sleep, monotonic=self.monotonic)
+        if p.to_engine >= MAX_TO_ENGINE:
+            p.more = True
+            return Result(h.key, h.last_uid, h.last_msgid, None, first)
+        if engine is None or not self.budget_ok(spec.provider):
+            log.info("mail source: %s has new mail the model can't read now: next pass", h.title)
+            return Result(h.key, h.last_uid, h.last_msgid, None, first)
+        context = [m for m in box.thread(h.thread, THREAD_MSGS + 2) if not m.draft][-THREAD_MSGS:] or msgs
+        newest = max(context + msgs, key=lambda m: m.uid)
+        for m in context:
+            if not m.text:
+                m.text = box.text_for(m)
         p.to_engine += 1
+        try:
+            out = call_with_retries(engine, system=SYSTEM, user=thread_content(h, context, owner, today),
+                                    schema=output_schema(), budget_s=60, sleep=self.sleep, monotonic=self.monotonic)
+        except (OSError, imaplib.IMAP4.error, EOFError):
+            raise
+        except Exception as e:                     # the model's trouble, not the mailbox's: next pass
+            log.info("mail source: %s couldn't be read now (%s): next pass", h.title, type(e).__name__)
+            return Result(h.key, h.last_uid, h.last_msgid, None, first)
         if out.result is not None:
             p.spend.append(out.result)
         if out.result is None or out.result.status != "ok":
-            return Decision(h.key, h.thread, "none", source="mail")
-        return parse_decision(h, out.result.output, context, owner, self.tz, today)
-
-    def _backfill(self, address, password, wanted: list[tuple[str, str]], today: date) -> Pass:
-        """Entries on his calendar from before links were kept: their emails by Message-ID, headers only."""
-        p = Pass("backfill")
-        box = self._box(address, password)
-        try:
-            ids = {mid: key for key, mid in wanted}
-            for m in box.find_all(list(ids), today - timedelta(days=120)):
-                if m.message_id in ids and m.thread:
-                    p.links.append((ids[m.message_id], m))
-            return p
-        except (OSError, imaplib.IMAP4.error, EOFError) as e:
-            p.error = failure(e)
-            return p
-        except Exception as e:
-            p.error, p.why = "unexpected", type(e).__name__
-            return p
-        finally:
-            box.close()
-
-    def _tomorrow(self, address, password, held: list[Held], today: date) -> Pass:
-        """Tomorrow's linked appointments: one look at each thread's newest message. Anything new is
-        re-checked like any new message."""
-        p = Pass("tomorrow")
-        box = self._box(address, password)
-        try:
-            found: dict[str, list[Message]] = {}
-            for h in held:
-                newest = (box.thread(h.thread, 1) or [None])[-1]
-                p.tomorrow.append((h.key, newest.sent if newest is not None else None))
-                if newest is not None and mail_links.newer(newest.sent, h.last_at) \
-                        and newest.message_id != h.last_msgid:
-                    found.setdefault(h.key + "\0" + h.thread, []).append(newest)
-            self._decide_all(p, box, held, found, address, today)
-            return p
-        except (OSError, imaplib.IMAP4.error, EOFError) as e:
-            p.error = failure(e)
-            return p
-        except Exception as e:
-            p.error, p.why = "unexpected", type(e).__name__
-            return p
-        finally:
-            box.close()
+            return Result(h.key, h.last_uid, h.last_msgid, None, first)
+        return Result(h.key, newest.uid, newest.message_id,
+                      parse_decision(h, out.result.output, context, owner, self.tz, today), first)
 
     # -- back on the main thread ---------------------------------------------------------------
     def _collect(self) -> None:
@@ -563,28 +400,22 @@ class MailSources:
             self._failed(p.error, p.why)
             return
         self._warned = None
-        now = self.ledger.now()
+        # One transaction: the cursor, each link's marker, and what its mail means.
         with self.ledger.tx() as db:
-            if p.kind == "read":
-                self.ledger.set_meta("mail_src_uid", str(p.cursor), db)
-                self.ledger.set_meta("mail_src_validity", p.validity, db)
-                self.ledger.set_meta("mail_src_more", "1" if p.more else "", db)
-                if p.gap:
-                    self.ledger.event("mail_sources_gap", {"threads": len({k for k, *_ in p.seen})}, db=db)
-            if p.kind == "backfill":
-                for key, m in p.links:
-                    mail_links.link(db, now, key=key, thread=m.thread, sender=mail_links.sender_address(m.sender),
-                                    sent=m.sent, message_id=m.message_id)
-                self.ledger.set_meta("mail_src_backfilled", "1", db)
-            for key, thread, sent, mid in p.seen:
-                db.execute("UPDATE mail_links SET last_at=?, last_msgid=? WHERE event_key=? AND thread=?",
-                           (iso(sent) if sent else "", mid, key, thread))
-            self.ledger.event("mail_sources_read", {"kind": p.kind, "rechecked": len(p.decisions),
-                                                    "sent": p.to_engine, "passed": p.dropped}, db=db)
-        if p.kind == "tomorrow":
-            self._note_tomorrow(p)
-        for d in p.decisions:
-            self._apply(d)
+            self.ledger.set_meta("mail_src_uid", str(p.cursor), db)
+            self.ledger.set_meta("mail_src_validity", p.validity, db)
+            self.ledger.set_meta("mail_src_more", "1" if p.more else "", db)
+            if p.gap:                              # every live link reads its own thread again, page by page
+                db.execute("UPDATE mail_links SET validity='' WHERE state='live'")
+                self.ledger.event("mail_sources_gap", {"links": len(p.results)}, db=db)
+            for r in p.results:
+                if r.decision is None:
+                    continue                       # deferred: its marker stays, and it's read again
+                db.execute("UPDATE mail_links SET validity=?, last_uid=?, last_msgid=? WHERE event_key=?",
+                           (p.validity, r.uid, r.msgid, r.key))
+                self._hold(db, r.decision)
+            self.ledger.event("mail_sources_read", {"rechecked": len(p.results), "sent": p.to_engine,
+                                                    "deferred": p.deferred, "passed": p.dropped}, db=db)
 
     def _failed(self, failed: str, why: str = "") -> None:
         now = self.ledger.now()
@@ -593,136 +424,130 @@ class MailSources:
             self.ledger.event("mail_sources_failed", {"error": failed})
             self._warned = (failed, now)
 
-    def _row(self, key: str):
-        return self.ledger.db.execute(
+    def _row(self, key: str, db=None):
+        return (db or self.ledger.db).execute(
             "SELECT l.*, d.what, d.day, d.kind, d.at FROM mail_links l JOIN mail_dates d ON d.key=l.event_key"
-            " WHERE l.event_key=? AND l.state='live' AND d.state='live' ORDER BY l.created_at LIMIT 1",
-            (key,)).fetchone()
+            " WHERE l.event_key=? AND l.state='live' AND d.state='live'", (key,)).fetchone()
 
-    def _apply(self, d: Decision) -> None:
-        """One outcome: nothing for none; one note for keep; for a move or a take-off, one card, which
-        replaces this event's card still open. The same outcome twice makes one card."""
-        row = self._row(d.key)
-        if row is None:
+    def _hold(self, db, d: Decision) -> None:
+        """What a new message means, kept with its link to be offered (_offer_pending): nothing for none.
+        A newer outcome takes the place of one not yet offered."""
+        row = self._row(d.key, db)
+        if row is None or d.op == "none":
+            if row is not None:
+                log.info("mail source: new mail on %s, nothing settled", note_title(self._found(row)))
             return
-        held = Found(row["what"], date.fromisoformat(row["day"]), row["kind"], at=row["at"] or "")
+        held = self._found(row)
         named = f"{note_title(held)}, {held.day:%a %b} {held.day.day}{_clock(held.at)}"
-        if d.op == "none":
-            log.info("mail source: new mail on %s, nothing settled", named)
-            return
-        sig = f"{d.op}|{d.start.isoformat() if d.start is not None else ''}"
-        if sig == row["last_outcome"]:
-            log.info("mail source: %s, %s again: already said", named, d.op)
-            return
         who = "you" if d.who == "you" else (d.who or "the sender")
-        said = f"\u201c{render.inert(d.quote)}\u201d ({who})" if d.quote else f"(from {who})"
-        if d.op == "keep":
-            if self.chat_id is None:
-                return
-            text = (f"<b>From your mail, no change:</b> {render.escape(named)} stays as it is.\n"
-                    f"The mail: {render.escape(said)}")
-            with self.ledger.tx() as db:
-                db.execute("UPDATE mail_links SET last_outcome=? WHERE event_key=?", (sig, d.key))
-                self.ledger.enqueue(chat_id=self.chat_id, kind="reply", text=render.fit(text), db=db)
-                self.ledger.event("mail_source_kept", {"day": row["day"]}, db=db)
-            return
+        said = f"“{render.inert(d.quote)}” ({who})"
+        start = d.start.isoformat() if d.start is not None else ""
         outcome = {"key": d.key, "op": d.op, "title": note_title(held), "day": row["day"], "at": held.at,
-                   "start": d.start.isoformat() if d.start is not None else "",
-                   "end": d.end.isoformat() if d.end is not None else "",
-                   "quote": d.quote, "who": who, "source": d.source, "named": named, "sig": sig,
+                   "start": start, "end": d.end.isoformat() if d.end is not None else "",
+                   "quote": d.quote, "who": who, "source": "mail", "named": named, "sig": signature(d.op, start),
                    "note": f"it comes from your mail, {said}, and mail never changes a calendar without your tap."}
-        with self.ledger.tx() as db:
-            db.execute("UPDATE mail_links SET pending=? WHERE event_key=?", (json.dumps(outcome), d.key))
-        log.info("mail source: %s, %s (from %s), for a card", named, d.op, d.source)
-        self._offer_pending()
+        db.execute("UPDATE mail_links SET pending=? WHERE event_key=?", (json.dumps(outcome), d.key))
+        log.info("mail source: %s, %s, for a card", named, d.op)
+
+    @staticmethod
+    def _found(row) -> Found:
+        return Found(row["what"], date.fromisoformat(row["day"]), row["kind"], at=row["at"] or "")
+
+    def _open_jobs(self, key: str, db=None) -> list:
+        """This event's cards still open: (job id, op, start)."""
+        out = []
+        for r in (db or self.ledger.db).execute("SELECT job_id, op, start FROM mail_link_jobs WHERE event_key=?"
+                                                " ORDER BY created_at", (key,)).fetchall():
+            job = self.ledger.job(r["job_id"])
+            if job is not None and job["state"] in OPEN:
+                out.append(r)
+        return out
 
     def _offer_pending(self) -> None:
-        if self.propose is None:
+        """Each outcome waiting: a keep as one note; a move or a take-off as one card. The same outcome as
+        the card still open (or the note already shown) is not offered again."""
+        if self.propose is None or self.chat_id is None:
             return
-        for r in self.ledger.db.execute("SELECT DISTINCT event_key, pending, job_id FROM mail_links"
+        for r in self.ledger.db.execute("SELECT event_key, pending, last_outcome FROM mail_links"
                                         " WHERE pending<>'' AND state='live'").fetchall():
+            key = r["event_key"]
             try:
                 outcome = json.loads(r["pending"])
             except ValueError:
                 outcome = None
-            if not isinstance(outcome, dict) or self._row(r["event_key"]) is None:
+            row = self._row(key)
+            if not isinstance(outcome, dict) or row is None:
                 with self.ledger.tx() as db:
-                    db.execute("UPDATE mail_links SET pending='' WHERE event_key=?", (r["event_key"],))
+                    db.execute("UPDATE mail_links SET pending='' WHERE event_key=?", (key,))
                 continue
-            old = r["job_id"]
-            if old:
-                self._replace(old)
+            sig = outcome["sig"]
+            standing = self._open_jobs(key)
+            if sig == r["last_outcome"] and (outcome["op"] == "keep"
+                                             or any(signature(j["op"], j["start"]) == sig for j in standing)):
+                log.info("mail source: %s, %s again: already said", outcome["named"], outcome["op"])
+                with self.ledger.tx() as db:
+                    db.execute("UPDATE mail_links SET pending='' WHERE event_key=?", (key,))
+                continue
+            if outcome["op"] == "keep":
+                text = (f"<b>From your mail, no change:</b> {render.escape(outcome['named'])} stays as it is.\n"
+                        f"The mail: “{render.escape(render.inert(outcome['quote']))}” "
+                        f"({render.escape(outcome['who'])})")
+                with self.ledger.tx() as db:
+                    self.ledger.enqueue(chat_id=self.chat_id, kind="reply", text=render.fit(text), db=db)
+                    db.execute("UPDATE mail_links SET pending='', last_outcome=? WHERE event_key=?", (sig, key))
+                    self.ledger.event("mail_source_kept", {"day": outcome["day"]}, db=db)
+                continue
             job = self.propose(outcome)
             if job is None:
-                continue                           # next tick
+                continue                           # next tick; the card still open stays
             with self.ledger.tx() as db:
-                db.execute("UPDATE mail_links SET pending='', job_id=?, last_outcome=? WHERE event_key=?",
-                           (job, outcome["sig"], r["event_key"]))
+                db.execute("UPDATE mail_links SET pending='' WHERE event_key=?", (key,))
+                if not job:
+                    continue                       # it can never be offered: nothing was shown
+                db.execute("UPDATE mail_links SET last_outcome=? WHERE event_key=?", (sig, key))
+                if job != NOTED:
+                    db.execute("INSERT OR IGNORE INTO mail_link_jobs(job_id, event_key, op, start, created_at)"
+                               " VALUES(?,?,?,?,?)", (job, key, outcome["op"], outcome["start"],
+                                                      iso(self.ledger.now())))
+                    # Only now, with the new card made, does the older one still open come off.
+                    self._replace(db, [j["job_id"] for j in standing if j["job_id"] != job])
                 self.ledger.event("mail_source_card", {"op": outcome["op"], "day": outcome["day"],
-                                                       "from": outcome["source"]}, db=db)
+                                                       "card": job != NOTED}, db=db)
 
-    def _replace(self, job_id: str) -> None:
-        """This event's earlier card, still open, comes off: the newer mail's card replaces it."""
+    def _replace(self, db, job_ids: list[str]) -> None:
+        """This event's earlier cards, still open, come off: the newer mail's card replaces them. One already
+        approved runs as he approved it."""
         from . import approvals
-        with self.ledger.tx() as db:
-            approvals.supersede_open(self.ledger, [job_id], db=db)
+        approvals.supersede_open(self.ledger, job_ids, db=db)
+        for job_id in job_ids:
             job = db.execute("SELECT state FROM jobs WHERE id=?", (job_id,)).fetchone()
             if job is not None and job["state"] == "proposed":
                 self.ledger.transition(job_id, "cancelled", receipt=json.dumps({"reason": "replaced_by_newer_mail"}),
                                        db=db)
 
     def _settle(self) -> None:
-        """A card he approved and that was done: the link holds the event as it is now. One he declined,
-        or that ran out, just lets go of its card (its outcome isn't offered again)."""
-        for r in self.ledger.db.execute("SELECT DISTINCT event_key, job_id, last_outcome FROM mail_links"
-                                        " WHERE job_id<>'' AND state='live'").fetchall():
+        """Each card once it's done, by its own id and its own outcome: one he approved and that was done
+        leaves the link holding the event as it is now; any other just lets go. Either way a newer
+        message can offer that outcome again."""
+        for r in self.ledger.db.execute("SELECT * FROM mail_link_jobs ORDER BY created_at").fetchall():
             job = self.ledger.job(r["job_id"])
             state = job["state"] if job is not None else "gone"
-            if state in ("proposed", "approved", "running", "received"):
+            if state in OPEN:
                 continue
-            op, _, new = r["last_outcome"].partition("|")
+            key, op, new = r["event_key"], r["op"], r["start"]
             with self.ledger.tx() as db:
                 if state == "executed" and op == "remove":
-                    db.execute("UPDATE mail_dates SET state='undone' WHERE key=? AND state='live'", (r["event_key"],))
-                    db.execute("UPDATE mail_links SET state='off' WHERE event_key=?", (r["event_key"],))
+                    db.execute("UPDATE mail_dates SET state='undone' WHERE key=? AND state='live'", (key,))
+                    db.execute("UPDATE mail_links SET state='off', pending='' WHERE event_key=?", (key,))
                 elif state == "executed" and op == "move" and new:
                     when = datetime.fromisoformat(new)
                     if "T" in new:
                         local = when.astimezone(ZoneInfo(self.tz))
                         db.execute("UPDATE mail_dates SET day=?, at=?, wrote_at=? WHERE key=?",
-                                   (local.date().isoformat(), f"{local:%H:%M}", iso(self.ledger.now()), r["event_key"]))
+                                   (local.date().isoformat(), f"{local:%H:%M}", iso(self.ledger.now()), key))
                     else:
-                        db.execute("UPDATE mail_dates SET day=? WHERE key=?", (new[:10], r["event_key"]))
-                db.execute("UPDATE mail_links SET job_id='' WHERE event_key=?", (r["event_key"],))
-
-    # -- the day before ---------------------------------------------------------------------------
-    def _note_tomorrow(self, p: Pass) -> None:
-        tomorrow = self._today() + timedelta(days=1)
-        acted = {d.key for d in p.decisions if d.op != "none"}
-        lines = []
-        for key, sent in p.tomorrow:
-            row = self._row(key)
-            if row is None:
-                continue
-            held = Found(row["what"], date.fromisoformat(row["day"]), row["kind"], at=row["at"] or "")
-            name = f"{note_title(held)}{_clock(held.at)}"
-            if key in acted:
-                lines.append(f"{name}: new mail on it, on its own card")
-            elif sent is not None:
-                local = sent.astimezone(ZoneInfo(self.tz))
-                lines.append(f"{name}: nothing new in its mail since {local:%b} {local.day}")
-            else:
-                lines.append(f"{name}: its mail thread couldn't be found")
-        with self.ledger.tx() as db:
-            self.ledger.set_meta("mail_src_tomorrow", json.dumps({"day": tomorrow.isoformat(), "lines": lines}), db)
-
-    def digest_line(self) -> str:
-        """Tomorrow's linked appointments, as the evening's look at their mail found them: one line."""
-        try:
-            got = json.loads(self.ledger.get_meta("mail_src_tomorrow") or "{}")
-        except ValueError:
-            return ""
-        if not isinstance(got, dict) or got.get("day") != (self._today() + timedelta(days=1)).isoformat():
-            return ""
-        lines = [str(x) for x in got.get("lines") or [] if x]
-        return ("Tomorrow, from your mail: " + "; ".join(lines) + ".") if lines else ""
+                        db.execute("UPDATE mail_dates SET day=? WHERE key=?", (new[:10], key))
+                db.execute("DELETE FROM mail_link_jobs WHERE job_id=?", (r["job_id"],))
+                if not self._open_jobs(key, db):
+                    db.execute("UPDATE mail_links SET last_outcome='' WHERE event_key=? AND last_outcome=?",
+                               (key, signature(op, new)))

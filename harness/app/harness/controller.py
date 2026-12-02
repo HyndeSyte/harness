@@ -312,8 +312,9 @@ class Controller:
         """What a new message on an event's source means (mail_sources.py), as one card through the
         usual card path: a move or a take-off on his Gmail calendar, with Approve, and the mail line it
         rests on in its warning. Never applied without his tap. With calendar changes off, one note says
-        what the mail says and why there's no Approve. The request's id; "" when it can't ever be
-        offered; None to try again next tick."""
+        what the mail says and why there's no Approve (mail_sources.NOTED). The request's id once its card
+        is shown; "" when it can't ever be offered; None to try again next tick."""
+        from .mail_sources import NOTED
         if self.config is None or self.runner is None:
             return None
         cc = self.calendar_change
@@ -325,7 +326,7 @@ class Controller:
                     "Changing it needs the calendar_changes option, which is off, so there's no Approve.")
             with self.ledger.tx() as db:
                 self.ledger.enqueue(chat_id=owner, kind="reply", text=render.fit(text), db=db)
-            return ""
+            return NOTED
         day = o["day"]
         if o["op"] == "move":
             first, last = o["start"], o["end"]
@@ -345,9 +346,10 @@ class Controller:
         job = self.ledger.job(job_id)
         seen = cc.preview_quiet(job, params)
         warnings = [o["note"]] + (seen.checks if seen is not None else [])
-        self.runner._offer(job, d, params, {"source": "mail", "from": o.get("source", "")}, warnings,
+        self.runner._offer(job, d, params, {"source": "mail", "from": "mail_source"}, warnings,
                            seen.lines if seen is not None else None, seen=seen)
-        return job_id
+        shown = self.ledger.job(job_id)
+        return job_id if shown is not None and shown["state"] == "proposed" else ""
 
     def _check_adds(self) -> str:
         words = self.family_add.check_adds()
@@ -3821,8 +3823,7 @@ class Controller:
                                 self.family_copy.digest_line() if self.family_copy else "",
                                 self.family_gmail.digest_line() if self.family_gmail else "",
                                 self.calendar_change.digest_line() if self.calendar_change else "",
-                                self.mail_dates.digest_line() if self.mail_dates else "",
-                                self.mail_sources.digest_line() if self.mail_sources else "")
+                                self.mail_dates.digest_line() if self.mail_dates else "")
                                 if x), watch=self.inputs)
 
     # -- status ------------------------------------------------------------------------------
