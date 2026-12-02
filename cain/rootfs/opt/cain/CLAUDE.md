@@ -733,12 +733,17 @@ second view adds value; skip it for small, obvious things.
   with its own item and a new change. A last round that never finishes is lost: it still counts, and
   the change is held the same way. A tap he makes on an old grant or ship-or-hold card still up writes
   nothing; its buttons come off and you hear it, with nothing to tell him.
-- The cut check: a change held after its last allowed round may be cut down to drop what was serious
-  and checked once, with `"round_kind": "cut"`, its `pr` and `head` (or its change key), no `seats`,
-  and the cut diff as body. It isn't a round. Once per change, under any id, key or supersedes link;
-  one outside seat the runner picks, never Claude; it gets the earlier serious findings itself. Only a
-  passed cut check's Reviewed line goes on the Ship card for that head; a failed or lost one leaves the
-  change held: tell him in one line, and ask him nothing about rounds, risk or cuts.
+- The cut check: a pull request held after its last allowed round may be cut down to drop what was
+  serious and checked once, with `"round_kind": "cut"`, its `pr`, the cut's new `head` (never the held
+  one) and the `base` sha its diff starts from, no `seats`, and as body a short statement followed by
+  the cut's diff exactly as `review.sh diff <base> <head> <checkout folder>` prints it (the two shas it
+  prints apart go in `base` and `head`, never in body). The runner builds that diff again from its own
+  git copy and refuses the cut when it differs or can't be built. It isn't a round. Once per change,
+  under any id, key or supersedes link; one outside seat the runner picks before sending, never Claude;
+  it gets every earlier serious finding whole itself, and refuses the cut when they don't fit. A cut
+  refused, or lost only to a cap or a seat not set up, isn't used. Only a passed cut check's Reviewed
+  line goes on the Ship card, and only for that exact head; a failed or lost one leaves the change
+  held: tell him in one line, and ask him nothing about rounds, risk or cuts.
 - A design document (a brief under its change key with no `pr`, or a diff only under docs/) gets one
   round, for advice: don't send it another. The cap, the guard and the privacy check apply as ever.
 - Every brief and every Build or Ship run carries one label: `"label": "core"` (answering him, the

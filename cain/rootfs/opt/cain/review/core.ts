@@ -26,6 +26,7 @@ export type Brief = {
   id: string; topic: string; question: string; body: string;
   needs_facts: boolean; consequential: boolean; seats?: SeatName[];
   pr?: string; head?: string;        // a pull request's review: its address and full head sha (Cain 0.11.0)
+  base?: string;                     // a cut check's base sha (0.21.0, round 1): its diff is built again from base...head
   // Cain 0.16.0, all kept on the Pi: the change a plan or document review is of (a pull request's is its
   // pr), an earlier change key or pull request this one replaces (its rounds carry over), the round's kind,
   // the PENDING item the cap's decision card is filed under, and the work's label for the usage guard.
@@ -43,11 +44,11 @@ export type Label = typeof LABELS[number];
 // reaches them only as true or false; "local" never leaves the Pi (the id names
 // the queue file and the record folder; seats picks who is asked; pr and head say
 // which pull request head a review is of, so its Reviewed line goes only on that
-// head's Ship card). A field not listed is refused, so nothing new leaks by being
+// head's Ship card; base, a cut check's, is where its diff starts). A field not listed is refused, so nothing new leaks by being
 // added to a brief.
 export const BRIEF_FIELDS = {
   id: "local", topic: "text", question: "text", body: "text",
-  needs_facts: "flag", consequential: "flag", seats: "local", pr: "local", head: "local",
+  needs_facts: "flag", consequential: "flag", seats: "local", pr: "local", head: "local", base: "local",
   change: "local", supersedes: "local", round_kind: "local", item: "local", label: "local",
 } as const;
 export const CHANGE_KEY = /^[a-z0-9][a-z0-9-]{2,63}$/;
@@ -91,6 +92,8 @@ export function checkBrief(j: any): { brief?: Brief; error?: string } {
     return { error: "pr must be the pull request's address: https://github.com/HyndeSyte/harness/pull/<number>" };
   if (j.head !== undefined && (typeof j.head !== "string" || !REVIEW_HEAD.test(j.head)))
     return { error: "head must be the pull request's full 40-character head sha" };
+  if (j.base !== undefined && (typeof j.base !== "string" || !REVIEW_HEAD.test(j.base)))
+    return { error: "base must be the full 40-character sha the pull request's diff starts from" };
   if (j.change !== undefined && (typeof j.change !== "string" || !CHANGE_KEY.test(j.change)))
     return { error: "change must be a stable key for the change: 3 to 64 of a-z, 0-9 and -" };
   if (j.supersedes !== undefined && (typeof j.supersedes !== "string" || !(CHANGE_KEY.test(j.supersedes) || REVIEW_PR.test(j.supersedes))))
@@ -106,6 +109,7 @@ export function checkBrief(j: any): { brief?: Brief; error?: string } {
   if (seats) brief.seats = seats;
   if (j.pr !== undefined) brief.pr = j.pr;
   if (j.head !== undefined) brief.head = j.head.toLowerCase();
+  if (j.base !== undefined) brief.base = j.base.toLowerCase();
   if (j.change !== undefined) brief.change = j.change;
   if (j.supersedes !== undefined) brief.supersedes = j.supersedes;
   if (j.round_kind !== undefined) brief.round_kind = j.round_kind;
@@ -397,11 +401,11 @@ export const FIX_RULE = [
 // The cut check (0.21.0): one outside seat checks a held change cut down to remove its serious findings.
 export const CUT_RULE = [
   "This is a cut check. The change was held because its last review round left the serious findings listed inside <earlier>. The brief's body is the cut: the change cut down to remove them.",
-  "Answer three questions. 1. Does the cut remove each serious finding listed inside <earlier>? 2. Does the cut add a serious problem? 3. Does what is left pass its tests, as the body shows?",
-  "Report as a finding each serious finding the cut does not remove, each serious problem it adds, and each test the body shows failing or missing for what is left. Do not review anything else.",
+  "Answer three questions. 1. Does the cut remove each serious finding listed inside <earlier>? 2. Does the cut add a serious problem? 3. Does the body show tests covering what is left?",
+  "Report as a finding each serious finding the cut does not remove and each serious problem it adds. Tests the body does not show, or that are missing for what is left, are a FOLLOW-UP finding, never a reason to reject. Do not review anything else.",
   MARK_EVERY,
   SEVERITY_TEST,
-  "Verdict: approve or approve_with_changes only when the cut removes every serious finding, adds no serious problem, and what is left passes its tests; otherwise reject.",
+  "Verdict: approve or approve_with_changes only when the cut removes every serious finding and adds no serious problem; otherwise reject.",
   EARLIER_NOTE,
 ];
 
@@ -427,7 +431,8 @@ export function prompt(b: Outbound, role: Role): { system: string; user: string 
     const earlier = (b.earlier ?? []).map((e, i) => `${i + 1}. ${e}`).join("\n") || "(none kept)";
     return { system: sys.join("\n"), user: `Topic: ${b.topic}\nQuestion: ${b.question}\n\n<earlier>\n${earlier}\n</earlier>\n\n<brief>\n${b.body}\n</brief>` };
   }
-  sys.push(...FULL_RULE);
+  // Only a reviewer and its stand-in mark findings by his test (round 1 of 0.21.0): a facts check's findings are facts.
+  if (role === "reviewer" || role === "stand-in") sys.push(...FULL_RULE);
   return { system: sys.join("\n"), user: `Topic: ${b.topic}\nQuestion: ${b.question}\n\n<brief>\n${b.body}\n</brief>` };
 }
 
@@ -570,14 +575,19 @@ export type CutOutcome = "passed" | "failed" | "lost" | "blocked";
 export function cutSeat(r: Pick<Review, "seats">): SeatRun | null {
   return r.seats.find((s) => s.state === "done" && s.counts && s.seat !== "claude" && !s.stands_in_for) ?? null;
 }
+// Round 1: every outside seat that answered is counted, so a reject or a SERIOUS mark from any of them fails it.
 export function cutOutcome(r: Pick<Review, "seats" | "round_kind" | "status">): CutOutcome | null {
   if (r.round_kind !== "cut" || !FINAL.includes(r.status)) return null;
   if (r.status === "blocked: privacy") return "blocked";
-  const s = cutSeat(r);
-  if (!s) return "lost";
-  const marked = (s.findings ?? []).every((f) => f.severity === "serious" || f.severity === "follow-up");
-  const ok = (s.verdict === "approve" || s.verdict === "approve_with_changes") && marked && !(s.findings ?? []).some((f) => f.severity === "serious");
-  return ok ? "passed" : "failed";
+  const done = r.seats.filter((s) => s.state === "done" && s.seat !== "claude" && !s.stands_in_for);
+  if (!cutSeat(r)) return "lost";
+  const ok = (s: SeatRun) => s.counts && (s.verdict === "approve" || s.verdict === "approve_with_changes")
+    && (s.findings ?? []).every((f) => f.severity === "follow-up");
+  return done.every(ok) ? "passed" : "failed";
+}
+// A lost cut check that no reviewer was ever sent, lost only to a cap or a seat not set up (round 1): it doesn't count.
+export function cutUnused(r: Pick<Review, "seats" | "round_kind" | "status">): boolean {
+  return cutOutcome(r) === "lost" && r.seats.every((s) => s.attempts === 0 && (s.error?.kind === "cap" || s.error?.kind === "unconfigured"));
 }
 
 export function seatRun(seat: SeatName, role: Role, standsInFor?: SeatName): SeatRun {
@@ -776,6 +786,7 @@ export function cutLine(r: Review): string | null {
   const o = cutOutcome(r);
   if (!r.change || !o || o === "blocked") return null;
   const head = `Cut check for ${r.change} (not a round)`;
+  if (o === "lost" && cutUnused(r)) return `${head} was lost before any reviewer was sent it, only to a cap or a seat not set up. It doesn't count, so the change may still have its one cut check; it stays held until then.`;
   if (o === "lost") return `${head} was lost: no outside seat answered. It counts as the change's one cut check, and the change stays held.`;
   const s = cutSeat(r)!;
   if (o === "passed") return `${head} passed, by ${LABEL[s.seat]}: its Reviewed line may go on the Ship card for this head.`;
@@ -789,27 +800,38 @@ export function cutLine(r: Review): string | null {
 // (the shipped code, then everything else, then docs, then tests) and what was left out is named. The privacy
 // check over the body is unchanged: this only builds text.
 export const DIFF_ROOM = 50_000;                 // of the body's 60,000, leaving room for the scope statement
+// build/ and dist/ only at the repository's root (round 1): a folder of that name deeper in is source.
 const SKIPPED = [/(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|poetry\.lock|Cargo\.lock|uv\.lock|[^/]*\.lock)$/i,
-  /(^|\/)(vendor|vendored|node_modules|dist|build|generated)\//i, /\.min\.(js|css)$/i, /(^|\/)public_suffix_list[^/]*$/i, /\.snap$/i];
+  /(^|\/)(vendor|vendored|node_modules|generated)\//i, /^(dist|build)\//i, /\.min\.(js|css)$/i, /(^|\/)public_suffix_list[^/]*$/i, /\.snap$/i];
+// git's index line (two blob hashes, then a file mode when it didn't change): stripped (round 1), since the privacy
+// check reads the hashes as an account number, and they say nothing a reviewer needs.
+const INDEX_LINE = /^index [0-9a-f]+\.\.[0-9a-f]+(?: [0-7]{6})?\n/gm;
 export function diffFiles(diff: string): { path: string; text: string }[] {
   const parts = diff.split(/^(?=diff --git )/m).filter((p) => p.startsWith("diff --git "));
   return parts.map((text) => {
     const m = /^diff --git a\/(.*?) b\/(.*)$/m.exec(text);
-    return { path: m ? m[2] : "(unnamed)", text };
+    return { path: m ? m[2] : "(unnamed)", text: text.replace(INDEX_LINE, "") };
   });
 }
 function weight(path: string): number {
   if (/(^|\/)(tests?|__tests__)\//.test(path) || /\.test\.[a-z]+$/.test(path) || /(^|\/)test_[^/]*\.py$/.test(path)) return 3;
-  if (/\.md$/i.test(path)) return 2;
+  // The shipped files first (round 1): a rootfs file is behaviour even when it's .md (Cain's own CLAUDE.md).
   if (/(^|\/)rootfs\//.test(path) || /\.(ts|py|sh|js)$/.test(path)) return 0;
+  if (/\.md$/i.test(path)) return 2;
   return 1;
 }
-export function diffBody(diff: string, room = DIFF_ROOM, what = "git diff"): string {
+// The room a body part was fitted to, in its first line (round 1), so the review runner can build it again from a cut
+// check's base and head (local fields of its brief) and refuse one whose diff isn't the real one. No sha goes in the
+// body: the privacy check reads a run of eight digits in one as an account number.
+export const DIFF_LINE = /^The diff \(git diff base\.\.\.head, room ([1-9][0-9]{0,6})\): /m;
+export function diffBody(diff: string, room = DIFF_ROOM, tied = false): string {
   const files = diffFiles(diff);
   const skipped = files.filter((f) => SKIPPED.some((re) => re.test(f.path)));
   const rest = files.filter((f) => !skipped.includes(f)).map((f, i) => ({ ...f, i, w: weight(f.path) }));
+  if (!rest.length) throw new Error("the diff has no file to review: only lock, vendored or generated files, or none");
   const order = [...rest].sort((a, b) => a.w - b.w || a.i - b.i);
   const named = (l: { path: string }[]) => l.map((f) => f.path).join(", ");
+  const what = tied ? `git diff base...head, room ${room}` : "git diff";
   const head = (cut: { path: string }[]) => [
     `The diff (${what}): ${files.length} file${files.length === 1 ? "" : "s"}.`,
     ...(skipped.length ? [`Left out as lock, vendored or generated files: ${named(skipped)}.`] : []),
@@ -817,12 +839,14 @@ export function diffBody(diff: string, room = DIFF_ROOM, what = "git diff"): str
   ].join("\n");
   const cut: typeof order = [];
   let shown = order;
-  for (;;) {
-    const text = [head(cut), ...shown.sort((a, b) => a.i - b.i).map((f) => f.text.replace(/\s*$/, ""))].join("\n");
-    if (text.length <= room || !shown.length) return text + "\n";
+  while (shown.length) {
+    // Counted as it is printed, with its final newline (round 1).
+    const text = [head(cut), ...shown.sort((a, b) => a.i - b.i).map((f) => f.text.replace(/\s*$/, ""))].join("\n") + "\n";
+    if (text.length <= room) return text;
     // Drop the least important file that's left (tests before docs before the rest; the biggest of those first).
     const worst = [...shown].sort((a, b) => b.w - a.w || b.text.length - a.text.length)[0];
     cut.push(worst);
     shown = shown.filter((f) => f !== worst);
   }
+  throw new Error(`no file of the diff fits in ${room} characters with the notice of what was left out: split the change, or give more room`);
 }

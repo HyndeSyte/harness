@@ -48,7 +48,9 @@ export type DecisionRec = {
   lost?: boolean;                    // the cap's last round never produced a result (round 2)
 };
 export type CutState = "started" | "passed" | "failed" | "lost";
-export type CutRec = { id: string; at: string; of: string; state: CutState; seat?: string; blocked?: boolean };
+// head (round 1): the cut's own head sha, the only head its line may go on a Ship card for. unused: lost before any
+// reviewer was sent it, only to a cap or a seat not set up, so it doesn't count (nor does one blocked for privacy).
+export type CutRec = { id: string; at: string; of: string; state: CutState; seat?: string; blocked?: boolean; head?: string; unused?: boolean };
 export type ChangeRec = { rounds: RoundRec[]; links?: string[]; pr?: string; topic?: string; decision?: DecisionRec; past?: DecisionRec[]; cuts?: CutRec[] };
 export type Rounds = { format: number; changes: Record<string, ChangeRec> };
 
@@ -105,7 +107,7 @@ export type Admit = { ok: true; key: string; round: number; kind: RoundKind; lin
 
 // The cut checks a key's group has had that count: every one kept but those blocked for privacy.
 export function usedCuts(r: Rounds, key: string): (CutRec & { key: string })[] {
-  return groupOf(r, key).flatMap((k) => (r.changes[k]?.cuts ?? []).map((x) => ({ ...x, key: k }))).filter((x) => !x.blocked);
+  return groupOf(r, key).flatMap((k) => (r.changes[k]?.cuts ?? []).map((x) => ({ ...x, key: k }))).filter((x) => !x.blocked && !x.unused);
 }
 // Every id kept as a round or a cut check, under any key.
 export function idKept(r: Rounds, id: string): string | null {
@@ -116,8 +118,9 @@ export function idKept(r: Rounds, id: string): string | null {
 // Whether a brief may be a new round, and which: the rules A and C of the cap, before anything is
 // queued. The reason is plain, names the count and the rule, and is what review.sh prints.
 // grants (0.18.0): the owner's grants, read by the caller (null when they can't be read: none count).
-export function admit(r: Rounds, b: Brief, base: number, grants: Grants | null = null, tz?: string): Admit {
-  if (b.round_kind === "cut") return admitCut(r, b, base, grants);
+// headOf (a cut check only): the head a kept round was of, read from its own record (null: unknown).
+export function admit(r: Rounds, b: Brief, base: number, grants: Grants | null = null, tz?: string, headOf?: (id: string) => string | null): Admit {
+  if (b.round_kind === "cut") return admitCut(r, b, base, grants, headOf);
   const key = changeKeyOf(b);
   if (!key) return { ok: false, why: "a brief names the change it reviews: pr for a pull request, or change (a stable key) for a plan or document. Nothing was queued." };
   const links: string[] = [];
@@ -162,10 +165,13 @@ export function roundById(r: Rounds, key: string, id: string): RoundRec | null {
 // Whether a brief may be the change group's one cut check (Cain 0.21.0): only after the last allowed round
 // (the base cap plus his grants) finished with at least one serious finding left, once per group, and with
 // no seat named (the runner picks one outside seat, never Claude). Nothing here changes the round count.
-export function admitCut(r: Rounds, b: Brief, base: number, grants: Grants | null = null): Admit {
+// Round 1: a cut check is of a pull request's own new head, the cut code: it names pr and head, and a head the held
+// last round was of is refused (headOf, the runner's reading of that round's record; review.sh's early look has none).
+export function admitCut(r: Rounds, b: Brief, base: number, grants: Grants | null = null, headOf?: (id: string) => string | null): Admit {
   const no = (why: string): Admit => ({ ok: false, why: `refused: ${why} Nothing was queued.` });
   const key = changeKeyOf(b);
   if (!key) return { ok: false, why: "a brief names the change it reviews: pr for a pull request, or change (a stable key) for a plan or document. Nothing was queued." };
+  if (!b.pr || !b.head || !b.base) return no("a cut check is of a pull request's cut code: name its pr, the full head sha of the cut and the base sha its diff starts from.");
   if (b.seats !== undefined) return no("a cut check's seat is the runner's to pick (OpenAI, or Gemini when OpenAI's seat is down), never Claude: leave seats out.");
   const links: string[] = [];
   if (b.supersedes !== undefined) {
@@ -184,6 +190,11 @@ export function admitCut(r: Rounds, b: Brief, base: number, grants: Grants | nul
   const last = done[n - 1];
   if (!last.done || (last.state !== "answered" && last.state !== "lost")) return no(`${key}'s last round hasn't finished yet.`);
   if (last.state !== "answered" || !(last.serious && last.serious > 0)) return no(`${key}'s last round left no serious finding to cut.`);
+  if (headOf) {
+    const held = headOf(last.id);
+    if (!held) return no(`the head ${key}'s last round was of can't be read, so the cut can't be told apart from the held code.`);
+    if (held.toLowerCase() === b.head.toLowerCase()) return no(`that head is the one ${key}'s last round held: a cut check is of the cut code, a new head.`);
+  }
   return { ok: true, key, round: n, kind: "cut", links, cap, granted, cutOf: { id: last.id, key: last.key } };
 }
 
@@ -193,5 +204,5 @@ export function addCut(r: Rounds, b: Brief, a: Extract<Admit, { ok: true }>, at:
   if (a.links.length) c.links = [...new Set([...(c.links ?? []), ...a.links])];
   if (b.pr) c.pr = b.pr;
   c.topic = b.topic;
-  (c.cuts ??= []).push({ id: b.id, at, of: a.cutOf!.id, state: "started" });
+  (c.cuts ??= []).push({ id: b.id, at, of: a.cutOf!.id, state: "started", ...(b.head ? { head: b.head } : {}) });
 }

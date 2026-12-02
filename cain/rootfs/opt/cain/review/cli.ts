@@ -12,13 +12,12 @@
 //   health                 the last nightly seat check
 //   diff <base> <head> [checkout] [room]   (0.21.0) a pull request's diff from a local checkout with git, as a
 //                          ready part of a brief's body: lock, vendored and generated files named, not shown
-import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readStop, stoppedWhy } from "../stop.ts";
-import { FINAL, LABEL, SEATS, cutLine, diffBody, newReview, parseBrief, privacyCheck, resultJson, safeId, shownId, type Brief, type SeatName } from "./core.ts";
+import { FINAL, LABEL, SEATS, DIFF_ROOM, cutLine, diffBody, newReview, parseBrief, privacyCheck, resultJson, safeId, shownId, type Brief, type SeatName } from "./core.ts";
 import { configFromEnv } from "./config.ts";
-import { atCap, existsReview, loadReview, type Ledger, type Health } from "./runner.ts";
+import { atCap, existsReview, loadReview, readDiff, type Ledger, type Health } from "./runner.ts";
 import { DEFAULT_ROUND_CAP, admit, countedRounds, decisionOf, groupOf, readRounds } from "./rounds.ts";
 import { capWords, grantsFor, grantWords, readGrants } from "./grants.ts";
 import { fetchCounts, guard, guardLines, labelOf, postHold, readSettings, readings } from "../guard.ts";
@@ -70,10 +69,10 @@ switch (cmd) {
     let ledger: Ledger = {};
     try { ledger = JSON.parse(readFileSync(cfg.spendFile, "utf8")); } catch { /* none yet */ }
     const month = new Date().toLocaleDateString("en-CA", { timeZone: cfg.tz }).slice(0, 7);
-    const seats = new Set(newReview(b, new Date()).seats.map((s) => s.seat));
+    // A cut check's seat is the runner's to pick, OpenAI or Gemini: refused here only when both are capped (round 1).
+    const seats = new Set<SeatName>(b.round_kind === "cut" ? ["openai", "gemini"] : newReview(b, new Date()).seats.map((s) => s.seat));
     const capped = [...seats].filter((s) => atCap(ledger, month, settings()?.caps ?? cfg.caps, s));
-    // A cut check's seat is the runner's to pick (Gemini when OpenAI's is down), so it isn't refused here.
-    if (capped.length && capped.length === seats.size && b.round_kind !== "cut")
+    if (capped.length && capped.length === seats.size)
       fail(`blocked: the monthly cap is reached for ${capped.map((s) => LABEL[s]).join(", ")}. Nothing was queued; raise the cap in the App's options if wanted, or wait for the month to turn.`, 3);
     // The round cap and the usage guard, here first so he hears at once (the runner decides again when
     // it takes the brief, and its answer is the one that counts).
@@ -106,10 +105,16 @@ switch (cmd) {
     const ref = /^(?!-)[A-Za-z0-9._\/~^-]{1,200}$/;
     if (!a1 || !a2 || !ref.test(a1) || !ref.test(a2)) fail("usage: review.sh diff <base> <head> [checkout folder] [room]");
     const dir = a3 ?? ".";
-    const room = process.argv[6] ? Number(process.argv[6]) : undefined;
-    const g = spawnSync("git", ["-C", dir, "diff", "--no-color", "--no-ext-diff", `${a1}...${a2}`, "--"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-    if (g.status !== 0) fail(`git couldn't diff ${a1}...${a2} in ${dir}: ${String(g.stderr).trim().slice(0, 200)}`);
-    process.stdout.write(diffBody(g.stdout, room && Number.isFinite(room) && room > 0 ? room : undefined, `git diff ${a1}...${a2}`));
+    const given = process.argv[6] ? Number(process.argv[6]) : undefined;
+    const room = given && Number.isInteger(given) && given > 0 && given <= 9_999_999 ? given : DIFF_ROOM;
+    // Round 1: the same reading the runner does for a cut check (runner.ts readDiff), with full shas and the room in
+    // its first line, so the runner can build it again and tie a cut check to its code.
+    const g = readDiff(dir, a1, a2);
+    if (!g.ok) fail(g.why);
+    try { process.stdout.write(diffBody((g as any).diff, room, true)); }
+    catch (e) { fail(`no diff part: ${String((e as Error)?.message ?? e)}`); }
+    // The shas, for a cut check's brief (base and head), on stderr: never in the body (the privacy check).
+    console.error(`base ${(g as any).base}\nhead ${(g as any).head}`);
     break;
   }
   case "status": {

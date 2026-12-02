@@ -285,28 +285,34 @@ round is refused, with the count and the rule.
 
 ### What the reviewers read, and the cut check (since 0.21.0)
 
-Your review rule as you set it on Nov 28, 2026 is now in the seats' prompt, word for word, for every
-round: a finding is serious only when this change itself causes it and, in ordinary use, it could lose
+Your review rule as you set it on Nov 28, 2026 is now in the reviewers' prompt, word for word, in every
+round (a facts check isn't asked to sort): a finding is serious only when this change itself causes it and, in ordinary use, it could lose
 or corrupt something of yours, act wrongly or without your go, expose a secret or widen what anyone can
 reach, or let something fail without anyone hearing of it. A risk that was there before the change is a
 follow-up, however bad, and the seats say it is pre-existing. Full rounds now mark every finding too;
 in a fix-only round an unmarked finding still counts as serious.
 
 A review of a pull request now carries the real diff in its brief, after a short statement of what is
-and isn't in scope. Lock, vendored and generated files are left out and named; a diff too long for the
+and isn't in scope. Lock, vendored and generated files are left out and named, and so are git's
+index lines (blob hashes the privacy check would read as an account number); a diff too long for the
 brief's 60,000 characters keeps the parts that matter most and names what was left out. Cain can build
 that part with `review.sh diff <base> <head>` from a checkout on the Pi: it only runs git there and
 reaches nothing else. The privacy check over the brief is unchanged.
 
-When a change is held after its last allowed round, it can have one cut check: the change cut down to
-drop what was serious, checked once by one outside reviewer (OpenAI, or Gemini when OpenAI's seat is
-down; never Claude). It isn't a round, so the cap is unchanged, and it comes only once per change, under
-any new id, key or replacement pull request. The reviewer gets the last round's serious findings and the
-cut diff, and answers three questions: does the cut remove each one, does it add anything serious, and
-does what is left pass its tests. It passes only on an approving verdict with nothing marked serious;
-anything else, an unmarked finding included, fails it. One that gets no answer counts as used. Its
-outcome and reviewer are kept with the review's verdicts, and a passed cut check can go on the Ship card
-for that exact head, where it says it was a cut check. A failed or lost one leaves the change held.
+When a pull request is held after its last allowed round, it can have one cut check: the change cut
+down to drop what was serious, at a new head, checked once by one outside reviewer (OpenAI, or Gemini
+when OpenAI's seat is down or capped before anything is sent; never Claude, and never two). It isn't a
+round, so the cap is unchanged, and it comes only once per change, under any new id, key or
+replacement pull request. The review runner builds the cut's diff again from its own local git copy and
+refuses the cut when the diff in the brief isn't the real one for its base and head, or when it can't
+build it. The reviewer gets every one of the last round's serious findings, whole (when they don't fit,
+the cut is refused), and the cut diff, and answers three questions: does the cut remove each one, does
+it add anything serious, and does the brief show tests covering what is left (missing tests are a
+follow-up, never a reject). It passes only on an approving verdict with nothing marked serious;
+anything else, an unmarked finding included, fails it. A cut refused, or lost only to a cap or a seat
+not set up, isn't used; one lost any other way counts. Its outcome and reviewer are kept with the
+review's verdicts, and a passed cut check goes on the Ship card only for that exact head, where it says
+it was a cut check. A failed or lost one leaves the change held.
 
 A design document (a plan reviewed under its change key with no pull request, or a diff only under
 docs/) gets one round, for advice. That is Cain's practice, not code: the cap, the usage guard and the

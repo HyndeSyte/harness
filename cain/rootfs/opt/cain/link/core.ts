@@ -2640,7 +2640,9 @@ export class Link {
       const said = merged ? (inMain ? IN_MAIN : MERGED_UNREAD)
         : !checks ? CHECKS_UNREAD : checks.some((c) => c.state === "running") ? CHECKS_RUNNING : CHECKS_PASSED;
       const github = this.ownWords("ship facts", "link", f ? githubLine(f, said) : factsLine(null));
-      return { text: shipCard(shipQuestion(f), own, [github, rev ? `${rev.line} ${/ \(cut check\)\.$/.test(rev.line) ? REVIEW_CUT : REVIEW_READ}` : NO_REVIEW, ...(earlier ? [REVIEW_EARLIER] : [])]), own, ...(earlier ? { reviewed: earlier } : {}) };
+      // A cut check's line only for the exact head it checked (0.21.0, round 1): never carried to a later head.
+      const cut = !!rev && / \(cut check\)\.$/.test(rev.line), took = rev && !(cut && earlier) ? rev : null, was = took ? earlier : undefined;
+      return { text: shipCard(shipQuestion(f), own, [github, took ? `${took.line} ${cut ? REVIEW_CUT : REVIEW_READ}` : NO_REVIEW, ...(was ? [REVIEW_EARLIER] : [])]), own, ...(was ? { reviewed: was } : {}) };
     } catch (e) {
       if (e instanceof Refusal) throw e;
       this.log(`couldn't build a Ship card's new lines, so it goes as it was: ${reason(e)}`);

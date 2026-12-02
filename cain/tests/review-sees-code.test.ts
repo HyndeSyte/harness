@@ -2,14 +2,16 @@
 // set it on Nov 28; a held change may have one cut check (rounds.ts admitCut, runner.ts), on one outside seat that
 // isn't Claude, never counted as a round; and the Gemini seat has room to finish a fix-only round or a cut check.
 import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  CUT_RULE, FIX_RULE, SEVERITY_TEST, SeatError, cutLine, diffBody, cutOutcome, outbound, parseBrief, prompt, relayLine, resultJson, sayLine, validateAnswer, verdictsMd, type Brief, type SeatName,
+  CUT_RULE, DIFF_ROOM, FIX_RULE, SEVERITY_TEST, SeatError, cutLine, cutUnused, diffBody, cutOutcome, outbound, parseBrief, privacyCheck, prompt, relayLine, resultJson, sayLine, seatRun,
+  validateAnswer, verdictsMd, type Brief, type Review, type SeatName,
 } from "../rootfs/opt/cain/review/core.ts";
-import { DEFAULTS, GEMINI_CHECK_OUT, Runner, loadReview, maxOutFor, type RunnerConfig } from "../rootfs/opt/cain/review/runner.ts";
-import { admit, countedRounds, readRounds, usedCuts } from "../rootfs/opt/cain/review/rounds.ts";
+import { CUT_EARLIER_ROOM, DEFAULTS, GEMINI_CHECK_OUT, Runner, cutDiffCheck, loadReview, maxOutFor, readDiff, type RunnerConfig } from "../rootfs/opt/cain/review/runner.ts";
+import { admit, admitCut, countedRounds, readRounds, usedCuts } from "../rootfs/opt/cain/review/rounds.ts";
 import type { SeatAnswer, SeatFn, SeatInput } from "../rootfs/opt/cain/review/seats/common.ts";
 import { geminiSeat } from "../rootfs/opt/cain/review/seats/gemini.ts";
 import { readReviewed } from "../rootfs/opt/cain/reviewed.ts";
@@ -24,12 +26,32 @@ const NOW = new Date("2026-12-02T15:00:00Z");
 const TERMS = "# terms\nAcme Corp\n";
 const PRN = (n: number) => `https://github.com/HyndeSyte/harness/pull/${n}`;
 const HEAD = "a".repeat(40);
+// A git copy with the held code and its cut (round 1): a cut check's body carries the real diff of its own head.
+function gitRepo() {
+  const dir = mkdtempSync(join(tmpdir(), "cut-git-"));
+  const git = (...a: string[]) => {
+    const g = spawnSync("git", ["-C", dir, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8" });
+    if (g.status !== 0) throw new Error(g.stderr);
+    return g.stdout.trim();
+  };
+  git("init", "-q");
+  writeFileSync(join(dir, "x.ts"), "sort widgets\nthe risky part\n");
+  git("add", "."); git("commit", "-q", "-m", "held");
+  const base = git("rev-parse", "HEAD");
+  writeFileSync(join(dir, "x.ts"), "sort widgets\n");
+  git("commit", "-q", "-am", "cut");
+  return { dir, base, head: git("rev-parse", "HEAD"), git };
+}
+const REPO = gitRepo();
+const CUT_HEAD = REPO.head;
+const CUT_DIFF = (() => { const d = readDiff(REPO.dir, REPO.base, REPO.head); if (!d.ok) throw new Error(d.why); return diffBody(d.diff, DIFF_ROOM, true); })();
+const CUT_BODY = `Scope: the sorter, cut down. Not in scope: its UI.\n\n${CUT_DIFF}`;
 const brief = (over: Partial<Brief> = {}): Brief => ({
   id: "cut-r1", topic: "Widget sorter", question: "Is this change sound?", body: "diff --git a/x.ts b/x.ts\n+sort widgets",
   needs_facts: false, consequential: false, seats: ["gemini"], pr: PRN(70), head: HEAD, label: "core", ...over,
 });
 const cutBrief = (over: Partial<Brief> = {}): Brief => {
-  const b = brief({ id: "cut-c1", round_kind: "cut", body: "diff --git a/x.ts b/x.ts\n-the risky part", ...over });
+  const b = brief({ id: "cut-c1", round_kind: "cut", body: CUT_BODY, head: CUT_HEAD, base: REPO.base, ...over });
   if (!("seats" in over)) delete b.seats;
   return b;
 };
@@ -41,7 +63,8 @@ function cutRig(o: { cap?: number; terms?: string } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "cut-"));
   const cfg: RunnerConfig = { ...DEFAULTS, queueDir: join(dir, "q"), spendFile: join(dir, "spend.json"), healthFile: join(dir, "health.json"),
     termsFile: join(dir, "terms.txt"), recordQueue: join(dir, "record-queue"), relayFile: join(dir, "relay.queue"),
-    reviewedFile: join(dir, "reviewed.json"), roundsFile: join(dir, "rounds.json"), roundCap: o.cap ?? 3, settingsFile: join(dir, "settings.json") };
+    reviewedFile: join(dir, "reviewed.json"), roundsFile: join(dir, "rounds.json"), roundCap: o.cap ?? 3, settingsFile: join(dir, "settings.json"),
+    caps: { ...DEFAULTS.caps }, checkout: REPO.dir };
   writeFileSync(cfg.termsFile, o.terms ?? TERMS);
   const answers: Partial<Record<SeatName, () => Promise<SeatAnswer>>> = {};
   const calls: { seat: SeatName; input: SeatInput }[] = [];
@@ -69,13 +92,33 @@ describe("1: the owner's severity test in every round's prompt", () => {
   test("the constant is his words exactly", () => {
     expect(SEVERITY_TEST).toBe(OWNER_TEST);
   });
-  test("a full round tells every seat to mark every finding by it", () => {
-    for (const role of ["reviewer", "stand-in", "facts", "facts-stand-in"] as const) {
+  test("a full round tells a reviewer and its stand-in to mark every finding by it; a facts check isn't told (round 1, 8)", () => {
+    for (const role of ["reviewer", "stand-in"] as const) {
       const p = prompt(out(), role);
       expect(p.system).toContain(MARK);
       expect(p.system).toContain(OWNER_TEST);
       expect(p.system).not.toContain("fix-only");
     }
+    for (const role of ["facts", "facts-stand-in"] as const) {
+      const p = prompt(out({ needs_facts: true }), role);
+      expect(p.system).not.toContain(MARK);
+      expect(p.system).not.toContain("SERIOUS:");
+    }
+  });
+  test("his Nov 28 test word for word, whole and on a line of its own, in full, fix-only and cut prompts (round 1, 4)", () => {
+    const kinds = [outbound(brief()), outbound(brief(), { earlier: ["Gemini [serious]: x"] }), outbound(brief(), { earlier: ["Gemini [serious]: x"], kind: "cut" })];
+    for (const o of kinds) for (const role of ["reviewer", "stand-in"] as const) {
+      const lines = prompt(o, role).system.split("\n");
+      expect(lines.filter((l) => l === OWNER_TEST).length).toBe(1);
+      expect(lines.filter((l) => l.includes("SERIOUS: this change itself causes it")).length).toBe(1);
+    }
+    expect(SEVERITY_TEST.length).toBe(OWNER_TEST.length);
+  });
+  test("a full round's marked finding is read off its problem, and an unmarked one stays unmarked (round 1, 8)", async () => {
+    const t = cutRig();
+    t.answers.gemini = async () => ({ verdict: "approve_with_changes", findings: [{ rank: 1, problem: "SERIOUS: it drops a widget", fix: "f" }, finding("no mark")], model: "m", cost_usd: 0.01 });
+    t.runner.admitAndQueue(brief()); await t.runner.tick();
+    expect(t.get("cut-r1").seats[0].findings!.map((f) => [f.severity, f.problem])).toEqual([["serious", "it drops a widget"], [undefined, "no mark"]]);
   });
   test("a fix-only round carries it too, and the older test is gone", () => {
     const p = prompt(outbound(brief(), { earlier: ["Gemini [serious]: x"] }), "reviewer");
@@ -134,10 +177,11 @@ describe("3: the cut check is admitted only once, after the last allowed round, 
     await t.runner.tick();
     const call = t.calls.at(-1)!;
     expect(call.seat).toBe("openai");
-    expect(call.input.brief).toMatchObject({ round_kind: "cut", body: "diff --git a/x.ts b/x.ts\n-the risky part", earlier: ["Gemini [serious]: the sorter drops a widget"] });
+    expect(call.input.brief).toMatchObject({ round_kind: "cut", body: CUT_BODY, earlier: ["Gemini [serious]: the sorter drops a widget"] });
+    expect(t.rounds().changes["pr-70"].cuts![0].head).toBe(CUT_HEAD);
     const p = prompt(call.input.brief, "reviewer");
     expect(p.system).toContain("This is a cut check.");
-    expect(p.system).toContain("1. Does the cut remove each serious finding listed inside <earlier>? 2. Does the cut add a serious problem? 3. Does what is left pass its tests, as the body shows?");
+    expect(p.system).toContain("1. Does the cut remove each serious finding listed inside <earlier>? 2. Does the cut add a serious problem? 3. Does the body show tests covering what is left?");
     expect(p.system).toContain(OWNER_TEST);
     expect(p.user).toContain("<earlier>\n1. Gemini [serious]: the sorter drops a widget\n</earlier>");
     expect(CUT_RULE).toContain(MARK);
@@ -148,7 +192,7 @@ describe("3: the cut check is admitted only once, after the last allowed round, 
     t.runner.admitAndQueue(cutBrief()); await t.runner.tick();
     expect(t.runner.admitAndQueue(cutBrief({ id: "cut-c2" }))).toContain("has had its one cut check already");
     expect(t.runner.admitAndQueue(cutBrief({ id: "cut-c3", pr: PRN(71), supersedes: PRN(70) }))).toContain("has had its one cut check already");
-    expect(t.runner.admitAndQueue(cutBrief({ id: "cut-c4", pr: undefined, change: "widget-cut", supersedes: PRN(70) }))).toContain("has had its one cut check already");
+    expect(t.runner.admitAndQueue(cutBrief({ id: "cut-c4", pr: undefined, change: "widget-cut", supersedes: PRN(70) }))).toContain("refused");
     // The same id again, or a cut check's id as an ordinary round, is refused too.
     expect(t.runner.admitAndQueue(cutBrief({ id: "cut-r3" }))).toContain("refused");
     expect(usedCuts(t.rounds(), "pr-70").length).toBe(1);
@@ -178,15 +222,40 @@ describe("3: the cut check is admitted only once, after the last allowed round, 
     expect(t.calls.at(-1)!.seat).toBe("gemini");
     expect(t.calls.filter((c) => c.seat === "claude").length).toBe(0);
   });
-  test("OpenAI failing during the check moves it to Gemini, once", async () => {
+  test("OpenAI failing after it was sent the prompt: no second seat, the cut is lost and used (round 1, 2)", async () => {
     const t = cutRig();
     await t.held();
     t.answers.openai = async () => { throw new SeatError("auth", "refused"); };
     t.runner.admitAndQueue(cutBrief()); await t.runner.tick();
     const r = t.get("cut-c1");
-    expect(r.seats.map((s) => [s.seat, s.state])).toEqual([["openai", "failed"], ["gemini", "done"]]);
-    expect(r.seats.some((s) => s.seat === "claude")).toBe(false);
+    expect(r.seats.map((s) => [s.seat, s.state])).toEqual([["openai", "failed"]]);
+    expect(t.calls.filter((c) => c.input.brief.round_kind === "cut").map((c) => c.seat)).toEqual(["openai"]);
+    expect(cutOutcome(r)).toBe("lost");
+    expect(usedCuts(t.rounds(), "pr-70").length).toBe(1);
+  });
+  test("OpenAI fails before it was sent anything, Gemini is added, OpenAI later answers: it is never sent, one seat decides (round 1, 2)", async () => {
+    const t = cutRig();
+    await t.held();
+    expect(t.runner.admitAndQueue(cutBrief())).toBeNull();
+    expect(t.get("cut-c1").seats.map((s) => s.seat)).toEqual(["openai"]);
+    t.unavailable.openai = { kind: "transient", detail: "down for a moment" };
+    t.answers.gemini = says("approve", "FOLLOW-UP: a comment is stale");
+    await t.runner.tick();
+    delete t.unavailable.openai;
+    t.answers.openai = says("reject", "SERIOUS: it would say otherwise");
+    await t.runner.tick(); await t.runner.tick();
+    const r = t.get("cut-c1");
+    expect(r.seats.map((s) => [s.seat, s.state])).toEqual([["openai", "substituted"], ["gemini", "done"]]);
+    expect(t.calls.filter((c) => c.input.brief.round_kind === "cut").map((c) => c.seat)).toEqual(["gemini"]);
     expect(cutOutcome(r)).toBe("passed");
+  });
+  test("any outside seat that answered with a reject or a SERIOUS mark fails it, whichever answered first (round 1, 2)", () => {
+    const done = (seat: SeatName, verdict: any, ...sev: ("serious" | "follow-up")[]) =>
+      ({ ...seatRun(seat, "reviewer"), state: "done" as const, verdict, findings: sev.map((severity, i) => ({ rank: i + 1, problem: "p", fix: "f", severity })) });
+    const of = (...seats: any[]) => ({ round_kind: "cut", status: "done", seats } as Pick<Review, "seats" | "round_kind" | "status">);
+    expect(cutOutcome(of(done("gemini", "approve", "follow-up")))).toBe("passed");
+    expect(cutOutcome(of(done("openai", "reject"), done("gemini", "approve")))).toBe("failed");
+    expect(cutOutcome(of(done("openai", "approve"), done("gemini", "approve_with_changes", "serious")))).toBe("failed");
   });
 });
 
@@ -207,7 +276,7 @@ describe("3: the cut check's outcomes, recorded and usable on a Ship card", () =
     expect(JSON.parse(resultJson(r))).toMatchObject({ change: "pr-70", round_kind: "cut", cut_of: "cut-r3", cut: { outcome: "passed", seat: "openai" }, serious_left: 0 });
     expect(t.rounds().changes["pr-70"].cuts).toMatchObject([{ id: "cut-c1", state: "passed", seat: "openai" }]);
     expect(readReviewed(t.cfg.reviewedFile!, NOW.getTime())!.filter((x) => x.id === "cut-c1")).toEqual([{ id: "cut-c1", line: "Reviewed: OpenAI, approve with changes (cut check).",
-      finished_at: r.finished_at!, pr: PRN(70), head: HEAD }]);
+      finished_at: r.finished_at!, pr: PRN(70), head: CUT_HEAD }]);
     expect(t.relays().at(-1)).toContain("Say it as: Reviewed: OpenAI, approve with changes (cut check).");
   });
   test("fail: a SERIOUS finding, or a reject", async () => {
@@ -257,6 +326,111 @@ describe("3: the cut check's outcomes, recorded and usable on a Ship card", () =
     expect(String(r.msg(id).content)).toContain(CHECKS_PASSED);
     expect(last).not.toContain(REVIEW_READ);
   });
+  test("a cut check's line goes on the card only for the exact head it checked, never a later one (round 1, 1)", async () => {
+    const line = "Reviewed: OpenAI, approve (cut check).";
+    const SHA2 = "2".repeat(40);
+    const r = linkRig({ facts: true, onlyMain: true });
+    r.github.facts = { head: SHA1, commits: 1, files: 2, areas: ["Cain's link"], title: "t", bumps: [{ app: "Cain", version: "0.21.0" }], merged: false };
+    r.reviews.list = [{ id: "cut-c1", line, finished_at: new Date(NOV11_8AM - 10 * MIN).toISOString(), pr: RIG_PR, head: SHA2 }];
+    const id = ((await r.link.ship({ text: "Widgets sort again.", item: "P64", pr: RIG_PR, head: SHA1, review: "cut-c1" })) as any).message as string;
+    const text = String(r.msg(id).content);
+    expect(text).not.toContain(line);
+    expect(text).not.toContain(REVIEW_CUT);
+  });
+});
+
+describe("round 1, 1: a cut check is tied to the cut code", () => {
+  test("it names a head, and the held last round's head is refused", async () => {
+    const t = cutRig();
+    await t.held();
+    expect(t.runner.admitAndQueue(cutBrief({ head: undefined }))).toContain("name its pr, the full head sha of the cut and the base sha");
+    expect(t.runner.admitAndQueue(cutBrief({ base: undefined }))).toContain("name its pr, the full head sha of the cut and the base sha");
+    expect(t.runner.admitAndQueue(cutBrief({ head: HEAD }))).toContain("the one pr-70's last round held");
+    expect(usedCuts(t.rounds(), "pr-70")).toEqual([]);
+    expect(admitCut(t.rounds(), cutBrief({ head: HEAD }), 3, null, () => null)).toMatchObject({ ok: false });
+  });
+  test("a body whose diff isn't the one git gives for its base and head is refused, unrecorded", async () => {
+    const t = cutRig();
+    await t.held();
+    const forged = CUT_BODY.replace("-the risky part", "-the safe part");
+    expect(t.runner.admitAndQueue(cutBrief({ body: forged }))).toContain("isn't the one git gives for its base and head");
+    expect(t.runner.admitAndQueue(cutBrief({ body: "Scope: x.\n\ndiff --git a/x.ts b/x.ts\n-the risky part" }))).toContain("doesn't carry the diff as review.sh diff prints it");
+    // The held code's diff named as the cut's: another base or head gives another diff.
+    expect(t.runner.admitAndQueue(cutBrief({ base: CUT_HEAD, head: REPO.base }))).toContain("refused");
+    expect(t.runner.admitAndQueue(cutBrief({ head: "e".repeat(40) }))).toContain("doesn't have");
+    expect(t.rounds().changes["pr-70"].cuts ?? []).toEqual([]);
+    expect(cutDiffCheck(CUT_BODY, REPO.base, CUT_HEAD, REPO.dir)).toBeNull();
+  });
+  test("no git copy with both commits: refused with a plain reason, and the cut stays unused", async () => {
+    const t = cutRig();
+    await t.held();
+    t.cfg.checkout = mkdtempSync(join(tmpdir(), "empty-"));
+    expect(t.runner.admitAndQueue(cutBrief())).toContain("the review runner can't build its diff again");
+    t.cfg.checkout = undefined;
+    expect(t.runner.admitAndQueue(cutBrief())).toContain("has no git copy");
+    expect(usedCuts(t.rounds(), "pr-70")).toEqual([]);
+    t.cfg.checkout = REPO.dir;
+    expect(t.runner.admitAndQueue(cutBrief())).toBeNull();
+  });
+});
+
+describe("round 1, 3: every serious finding goes whole, or the cut can't pass", () => {
+  test("a long serious finding is sent whole, not cut short", async () => {
+    const t = cutRig();
+    const long = `SERIOUS: the sorter drops a widget ${"w".repeat(1_500)} end`;
+    for (const id of ["cut-r1", "cut-r2", "cut-r3"]) { t.answers.gemini = says("reject", long); t.runner.admitAndQueue(brief({ id })); await t.runner.tick(); }
+    expect(t.runner.admitAndQueue(cutBrief())).toBeNull();
+    expect(t.get("cut-c1").earlier).toEqual([`Gemini [serious]: ${long.slice("SERIOUS: ".length)}`]);
+  });
+  test("more than fits: refused, nothing kept, the cut unused", async () => {
+    const t = cutRig();
+    const many = Array.from({ length: 40 }, (_, i) => `SERIOUS: finding ${i} ${"v".repeat(1_000)}`);
+    for (const id of ["cut-r1", "cut-r2", "cut-r3"]) { t.answers.gemini = says("reject", ...many); t.runner.admitAndQueue(brief({ id })); await t.runner.tick(); }
+    expect(t.runner.admitAndQueue(cutBrief())).toContain(`of ${CUT_EARLIER_ROOM} characters), so a cut check can't pass`);
+    expect(usedCuts(t.rounds(), "pr-70")).toEqual([]);
+    expect(loadReview(t.cfg.queueDir, "cut-c1")).toBeNull();
+  });
+});
+
+describe("round 1, 5: a cut check no outside seat can take", () => {
+  test("both down or capped at intake: refused and not recorded", async () => {
+    const t = cutRig();
+    await t.held();
+    t.unavailable.openai = { kind: "auth", detail: "signed out" };
+    t.cfg.caps.gemini = 0;
+    expect(t.runner.admitAndQueue(cutBrief())).toContain("neither OpenAI's nor Gemini's seat can take a cut check now");
+    expect(t.rounds().changes["pr-70"].cuts ?? []).toEqual([]);
+    expect(loadReview(t.cfg.queueDir, "cut-c1")).toBeNull();
+    t.cfg.caps.gemini = DEFAULTS.caps.gemini;
+    expect(t.runner.admitAndQueue(cutBrief())).toBeNull();
+    expect(t.get("cut-c1").seats.map((s) => s.seat)).toEqual(["gemini"]);
+  });
+  test("lost only to caps before any seat was sent it: unused, so the change may still have its cut check", async () => {
+    const t = cutRig();
+    await t.held();
+    expect(t.runner.admitAndQueue(cutBrief())).toBeNull();
+    t.cfg.caps.openaiRuns = 0; t.cfg.caps.gemini = 0;
+    await t.runner.tick();
+    const r = t.get("cut-c1");
+    expect(cutOutcome(r)).toBe("lost");
+    expect(cutUnused(r)).toBe(true);
+    expect(cutLine(r)).toContain("It doesn't count");
+    expect(t.rounds().changes["pr-70"].cuts![0]).toMatchObject({ state: "lost", unused: true });
+    expect(usedCuts(t.rounds(), "pr-70")).toEqual([]);
+    t.cfg.caps.openaiRuns = DEFAULTS.caps.openaiRuns; t.cfg.caps.gemini = DEFAULTS.caps.gemini;
+    expect(t.runner.admitAndQueue(cutBrief({ id: "cut-c2" }))).toBeNull();
+  });
+});
+
+describe("round 1, 6: missing tests are a follow-up in a cut check, never a reject", () => {
+  test("question 3 judges only whether the body shows tests covering what is left", () => {
+    const sys = CUT_RULE.join("\n");
+    expect(sys).toContain("3. Does the body show tests covering what is left?");
+    expect(sys).toContain("Tests the body does not show, or that are missing for what is left, are a FOLLOW-UP finding, never a reason to reject.");
+    expect(sys).toContain("Verdict: approve or approve_with_changes only when the cut removes every serious finding and adds no serious problem; otherwise reject.");
+    expect(sys).not.toContain("passes its tests");
+    expect(sys).not.toContain("failing or missing");
+  });
 });
 
 describe("the privacy check still blocks a cut check's body or earlier finding that matches a term", () => {
@@ -264,7 +438,7 @@ describe("the privacy check still blocks a cut check's body or earlier finding t
     const t = cutRig();
     await t.held();
     const before = t.calls.length;
-    t.runner.admitAndQueue(cutBrief({ body: "diff for Acme Corp" })); await t.runner.tick();
+    expect(t.runner.admitAndQueue(cutBrief({ body: `Scope: the Acme Corp sorter.\n\n${CUT_DIFF}` }))).toBeNull(); await t.runner.tick();
     expect(t.get("cut-c1").status).toBe("blocked: privacy");
     expect(t.calls.length).toBe(before);
     expect(t.rounds().changes["pr-70"].cuts![0].blocked).toBe(true);
@@ -334,8 +508,9 @@ describe("2: a pull request's diff as a ready body part (review.sh diff)", () =>
   const file = (path: string, n: number) => `diff --git a/${path} b/${path}\nindex 1..2 100644\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n${"+line\n".repeat(n)}`;
   test("lock, vendored and generated files are left out and named; the rest is shown whole", () => {
     const d = [file("cain/rootfs/opt/cain/a.ts", 3), file("bun.lock", 50), file("x/vendor/lib.js", 5), file("cain/tests/a.test.ts", 2)].join("");
-    const body = diffBody(d, 50_000, "git diff b...h");
-    expect(body.split("\n")[0]).toBe("The diff (git diff b...h): 4 files.");
+    const body = diffBody(d, 50_000, true);
+    expect(body.split("\n")[0]).toBe("The diff (git diff base...head, room 50000): 4 files.");
+    expect(diffBody(d).split("\n")[0]).toBe("The diff (git diff): 4 files.");
     expect(body).toContain("Left out as lock, vendored or generated files: bun.lock, x/vendor/lib.js.");
     expect(body).toContain("diff --git a/cain/rootfs/opt/cain/a.ts");
     expect(body).toContain("diff --git a/cain/tests/a.test.ts");
@@ -348,6 +523,32 @@ describe("2: a pull request's diff as a ready body part (review.sh diff)", () =>
     expect(body.length).toBeLessThanOrEqual(12_000);
     expect(body).toContain("diff --git a/cain/rootfs/opt/cain/review/core.ts");
     expect(body).toContain("Left out for room, not shown here: cain/tests/big.test.ts, cain/DOCS.md.");
+  });
+  test("the shipped CLAUDE.md is kept before docs; build/ and dist/ are left out only at the root (round 1, 7)", () => {
+    const d = [file("cain/DOCS.md", 300), file("cain/rootfs/opt/cain/CLAUDE.md", 300), file("build/out.js", 5), file("cain/src/build/step.ts", 5), file("dist/a.js", 5)].join("");
+    const body = diffBody(d, 4_000);
+    expect(body).toContain("Left out as lock, vendored or generated files: build/out.js, dist/a.js.");
+    expect(body).toContain("diff --git a/cain/rootfs/opt/cain/CLAUDE.md");
+    expect(body).toContain("diff --git a/cain/src/build/step.ts");
+    expect(body).toContain("Left out for room, not shown here: cain/DOCS.md.");
+  });
+  test("its length counts the final newline, and an explicit error when no file fits with the notice (round 1, 7)", () => {
+    const d = file("cain/rootfs/opt/cain/a.ts", 3);
+    const exact = diffBody(d, 100_000);
+    expect(exact.endsWith("\n")).toBe(true);
+    expect(diffBody(d, exact.length)).toBe(exact);
+    expect(() => diffBody(d, exact.length - 1)).toThrow("no file of the diff fits in");
+    expect(() => diffBody(file("bun.lock", 3))).toThrow("no file to review");
+  });
+  test("git's index lines are stripped, so the privacy check passes the brief (round 1, 9)", () => {
+    const d = "diff --git a/cain/a.ts b/cain/a.ts\nindex 3f1c2d9a7e..8b0e4f2c61 100644\n--- a/cain/a.ts\n+++ b/cain/a.ts\n@@ -1 +1 @@\n-old\n+new\n"
+      + "diff --git a/cain/b.sh b/cain/b.sh\nold mode 100644\nnew mode 100755\nindex 1234567..7654321\n";
+    const body = diffBody(d);
+    expect(body).not.toMatch(/^index /m);
+    expect(body).toContain("+new");
+    expect(body).toContain("new mode 100755");
+    expect(privacyCheck(brief({ body }), TERMS)).toEqual({ ok: true });
+    expect(privacyCheck(brief({ body: d }), TERMS).ok).toBe(false);
   });
   test("an ordinary change's diff fits the body limit with room for its scope statement", () => {
     const d = Array.from({ length: 8 }, (_, i) => file(`cain/rootfs/opt/cain/f${i}.ts`, 80)).join("");
@@ -363,7 +564,7 @@ describe("3: a cut check fails closed without the last round's serious findings"
     await t.held();
     const { rmSync } = await import("node:fs");
     rmSync(join(t.cfg.queueDir, "cut-r3.json"));
-    expect(t.runner.admitAndQueue(cutBrief())).toContain("nothing to check a cut against");
+    expect(t.runner.admitAndQueue(cutBrief())).toMatch(/can't be read/);
     expect(usedCuts(t.rounds(), "pr-70")).toEqual([]);
   });
 });

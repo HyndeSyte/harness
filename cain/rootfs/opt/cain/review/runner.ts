@@ -6,12 +6,13 @@
 // Each finished review's Reviewed line is published to /data/trust/reviewed.json
 // (../reviewed.ts) before Cain hears it's done, and the file is rebuilt from the queue
 // at start, so it survives a restart.
+import { spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, chownSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { CAIN_UID, readOwned } from "../owned.ts";
 import { keptReviewed, type Reviewed, writeReviewed } from "../reviewed.ts";
 import {
-  FINAL, JUDGES, LABEL, SEATS, SeatError, backoffMs, checkBrief, cutOutcome, cutSeat, earlierCheck, readMark, estimate, fixFor, independent, markBlocked, oneLine, outbound, recordRequest,
+  DIFF_LINE, FINAL, JUDGES, LABEL, SEATS, SeatError, backoffMs, checkBrief, cutOutcome, cutSeat, cutUnused, diffBody, earlierCheck, readMark, estimate, fixFor, independent, markBlocked, oneLine, outbound, recordRequest,
   newReview, parseBrief, relayLine, reviewCheck, safeId, sayLine, seatName, seriousLeft, shownId, retryLimit, seatRun, type Brief, type ErrorKind, type Outbound, type Review, type SeatName, type SeatRun,
 } from "./core.ts";
 import type { SeatFn } from "./seats/common.ts";
@@ -45,6 +46,9 @@ export type RunnerConfig = {
   // Cain 0.18.0: the owner's grants of extra rounds (grants.ts), written by the link on his tap only.
   // Absent: no grants count.
   grantsFile?: string;
+  // Cain 0.21.0, round 1: a local git copy holding the pull requests' commits (the link's own, by default), where a
+  // cut check's diff is built again from its base and head. Read with git only: no network, no token.
+  checkout?: string;
 };
 
 export const DEFAULTS: Omit<RunnerConfig, "queueDir" | "spendFile" | "healthFile" | "termsFile" | "recordQueue" | "relayFile"> = {
@@ -63,6 +67,35 @@ export const GEMINI_CHECK_OUT = 32_768;
 export function maxOutFor(cfg: Pick<RunnerConfig, "maxOut">, seat: SeatName, kind?: string): number {
   return seat === "gemini" && (kind === "fixes" || kind === "cut") ? Math.max(cfg.maxOut.gemini, GEMINI_CHECK_OUT) : cfg.maxOut[seat];
 }
+
+// A pull request's diff from a local git copy (round 1 of 0.21.0), for review.sh diff and the runner's cut check
+// alike: both commits must be there; git only, never the network. Refs resolve to full shas.
+export function readDiff(dir: string, base: string, head: string): { ok: true; base: string; head: string; diff: string } | { ok: false; why: string } {
+  const git = (args: string[]) => spawnSync("git", ["-C", dir, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 60_000 });
+  const sha = (ref: string) => { const g = git(["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`]); return g.status === 0 ? String(g.stdout).trim() : null; };
+  const b = sha(base), h = sha(head);
+  if (!b || !h) return { ok: false, why: `the git copy at ${dir} doesn't have ${!b ? base : head}` };
+  const g = git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", `${b}...${h}`, "--"]);
+  if (g.status !== 0) return { ok: false, why: `git couldn't diff ${b}...${h} in ${dir}: ${String(g.stderr ?? g.error ?? "").trim().slice(0, 200)}` };
+  return { ok: true, base: b, head: h, diff: String(g.stdout) };
+}
+// Whether a cut check's body carries its pull request's real diff (round 1): the part from the line review.sh diff
+// starts it with to the end, built again here from the brief's own base and head with the same code. Null: it does.
+export function cutDiffCheck(body: string, base: string, head: string, checkout: string | undefined): string | null {
+  const m = DIFF_LINE.exec(body);
+  if (!m) return "its body doesn't carry the diff as review.sh diff prints it (its room in the first line)";
+  if (!checkout) return "the review runner has no git copy to build its diff again from";
+  const d = readDiff(checkout, base, head);
+  if (!d.ok) return `the review runner can't build its diff again: ${d.why}`;
+  if (d.base !== base || d.head !== head) return "its base and head aren't full shas the git copy has";
+  let again: string;
+  try { again = diffBody(d.diff, Number(m[1]), true); }
+  catch (e) { return `the review runner can't build its diff again: ${String((e as Error)?.message ?? e).slice(0, 200)}`; }
+  const part = body.slice(m.index);
+  return part.replace(/\n$/, "") === again.replace(/\n$/, "") ? null : "the diff in its body isn't the one git gives for its base and head";
+}
+// How much room a cut check's earlier serious findings may take, whole (round 1): past it, the cut can't pass.
+export const CUT_EARLIER_ROOM = 30_000;
 
 export type Unavailable = { kind: ErrorKind; detail: string } | null;
 export type RunnerDeps = {
@@ -282,7 +315,8 @@ export class Runner {
     if (this.capOff) return `the review cap's files aren't right (${this.capOff}), so no round can be counted: the App's alarm says so, and it's logged for a Build item. Nothing was queued.`;
     const rounds = readRounds(file);
     if (!rounds) return "the review rounds file (/data/review-rounds.json) can't be read, so no round can be counted: it's logged for a Build item. Nothing was queued.";
-    const a = admit(rounds, b, this.roundCap, this.grants(), this.cfg.tz);
+    const headOf = (id: string) => { const x = loadReview(this.cfg.queueDir, id); return x?.id === id ? x.brief?.head ?? null : null; };
+    const a = admit(rounds, b, this.roundCap, this.grants(), this.cfg.tz, headOf);
     if (!a.ok) return a.why;
     // A round id is one change's (Cain 0.18.1): an id already kept as a round of another change is refused,
     // so no round's record can stand for two changes and a fix-only round never reads another's findings.
@@ -295,6 +329,21 @@ export class Runner {
     const earlierSerious = a.kind === "cut" ? this.seriousFindings(rounds, a.cutOf!) : [];
     if (a.kind === "cut" && !earlierSerious.length)
       return `refused: the serious findings of ${a.key}'s last round can't be read from the runner's record, so there is nothing to check a cut against. Nothing was queued.`;
+    // Round 1: every serious finding goes whole; when they don't fit, the cut can't pass, so it isn't queued.
+    const room = earlierSerious.join("\n").length;
+    if (a.kind === "cut" && room > CUT_EARLIER_ROOM)
+      return `refused: ${a.key}'s last round left serious findings too long to send whole (${room} of ${CUT_EARLIER_ROOM} characters), so a cut check can't pass. It isn't used, and the change stays held. Nothing was queued.`;
+    // Round 1: the cut is tied to its code: the body's diff is built again here from its base and head.
+    const diffWhy = a.kind === "cut" ? cutDiffCheck(b.body, b.base!, b.head!, this.cfg.checkout) : null;
+    if (diffWhy) return `refused: ${diffWhy}, so the cut check can't be tied to the cut code. It isn't used. Nothing was queued.`;
+    // Round 1: the seat is chosen here, before anything is sent: OpenAI, or Gemini when OpenAI's seat is down or capped.
+    // Neither: refused, and nothing is kept, so the change's one cut check isn't used.
+    let pick: SeatName | null = null;
+    if (a.kind === "cut") {
+      const out = outbound(b, { earlier: earlierSerious, kind: "cut" });
+      pick = (["openai", "gemini"] as SeatName[]).find((s) => this.fnFor(s) && !this.unavailable(s) && !this.capCheck(s, out, 0, false, maxOutFor(this.cfg, s, "cut"))) ?? null;
+      if (!pick) return `refused: neither OpenAI's nor Gemini's seat can take a cut check now (down, capped or not set up). It isn't used, and the change stays held. Nothing was queued.`;
+    }
     const label = labelOf(b.label)!;
     const what = `review ${b.id} (${a.key}, ${a.kind === "cut" ? "cut check" : `round ${a.round}`})`;
     if (this.cfg.settingsFile && this.cfg.guardLog && this.cfg.spendFile) {
@@ -311,11 +360,10 @@ export class Runner {
     }
     const r = newReview(b, this.now());
     if (a.kind === "cut") {
-      // One outside seat, never Claude: OpenAI, or Gemini when OpenAI's seat is down now (substitute() moves to
-      // Gemini if OpenAI fails later). The earlier findings are the last round's serious ones, from the runner's
+      // One outside seat, never Claude, chosen above (substitute() moves to Gemini only if OpenAI's was never sent
+      // it). The earlier findings are the last round's serious ones, from the runner's
       // own record of that round, checked by the same earlier-findings privacy check before anything is sent.
-      const pick: SeatName = !this.unavailable("openai") || this.unavailable("gemini") ? "openai" : "gemini";
-      r.seats = [seatRun(pick, "reviewer")];
+      r.seats = [seatRun(pick!, "reviewer")];
       Object.assign(r, { change: a.key, round_kind: "cut", cut_of: a.cutOf!.id, earlier: earlierSerious });
       addCut(rounds, b, a, this.now().toISOString());
       writeRounds(file, rounds);
@@ -353,8 +401,9 @@ export class Runner {
     const prev = loadReview(this.cfg.queueDir, of.id);
     if (!prev || prev.id !== of.id || prev.change !== of.key || prev.status === "blocked: privacy") return [];
     if (prev.round_kind !== "fixes") return [];
+    // Round 1: each one whole, and every one of them (CUT_EARLIER_ROOM bounds them all).
     return prev.seats.filter((s) => s.state === "done").flatMap((s) => (s.findings ?? []).filter((f) => f.severity === "serious")
-      .map((f) => `${seatName(s)} [serious]: ${oneLine(f.problem, 400)}`)).slice(0, 30);
+      .map((f) => `${seatName(s)} [serious]: ${oneLine(f.problem, Infinity)}`));
   }
   // A finished round, kept in the rounds file once: answered, or lost (no seat answered: it still counts);
   // a round blocked for privacy sent nothing and doesn't count. The cap's last round owes the owner one
@@ -371,6 +420,7 @@ export class Runner {
       if (cut) {
         const o = cutOutcome(r);
         if (o === "blocked") cut.blocked = true;
+        else if (o === "lost" && cutUnused(r)) { cut.state = "lost"; cut.unused = true; }
         else if (o) { cut.state = o; const s = cutSeat(r); if (s) cut.seat = s.seat; }
       }
       writeRounds(file, rounds);
@@ -538,8 +588,10 @@ export class Runner {
     try {
       const a = await Promise.race([fn({ brief: out, role: s.role, signal: ctl.signal, maxOutputTokens: maxOut, day: this.day() }), deadline]);
       const cost = this.addSpend(s.seat, a.cost_usd, a.findings.length, a.searches ?? 0);
-      // A fix-only round's finding a seat didn't mark counts as serious: it fails safe.
+      // A fix-only round's finding a seat didn't mark counts as serious: it fails safe. A full round's marks are read
+      // too (round 1 of 0.21.0), and an unmarked one there stays unmarked.
       if (r.round_kind === "fixes" || r.round_kind === "cut") a.findings = a.findings.map((f) => { const m = readMark(f); return m.severity ? m : { ...m, severity: "serious" as const }; });
+      else a.findings = a.findings.map(readMark);
       Object.assign(s, { state: "done", verdict: a.verdict, findings: a.findings, model: a.model, tokens: a.tokens,
         cost_usd: s.cost_usd + cost, finished_at: this.now().toISOString() });
       delete s.error; delete s.next_at;
@@ -572,12 +624,15 @@ export class Runner {
 
   // A stand-in only when a seat is down, once per seat, and only from Claude.
   substitute(r: Review) {
-    // A cut check never gets a Claude stand-in (0.21.0): when OpenAI's seat is down, Gemini takes it, once.
+    // A cut check never gets a Claude stand-in (0.21.0). Round 1: Gemini takes OpenAI's seat only when OpenAI was
+    // never sent the prompt, and OpenAI's seat then ends for good (no retry), so the cut never runs on two seats.
     if (r.round_kind === "cut") {
       const s = r.seats[0];
-      if (r.seats.length === 1 && s?.seat === "openai" && (s.state === "failed" || s.state === "blocked") && !this.unavailable("gemini")) {
+      if (r.seats.length === 1 && s?.seat === "openai" && s.attempts === 0 && (s.state === "failed" || s.state === "blocked") && !this.unavailable("gemini")) {
+        s.state = "substituted";
+        delete s.next_at;
         r.seats.push(seatRun("gemini", "reviewer"));
-        this.log(`cut check ${shownId(r)}: OpenAI is down (${s.error?.kind}); Gemini takes the seat`);
+        this.log(`cut check ${shownId(r)}: OpenAI's seat was down before it was sent anything (${s.error?.kind}); Gemini takes the seat`);
       }
       return;
     }

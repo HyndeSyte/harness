@@ -10,5 +10,6 @@
 #   review.sh diff <base> <head> [checkout] [room]
 #                                     a pull request's diff from a local checkout, as a ready part of a
 #                                     brief's body: lock, vendored and generated files named, not shown
+#                                     (git's index lines left out); the full base and head shas on stderr
 # No keys here: they live only in the review runner's environment.
 exec bun /opt/cain/review/cli.ts "$@"
