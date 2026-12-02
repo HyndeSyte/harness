@@ -536,120 +536,47 @@ Cain doesn't pass your words on: Harness reads your DM itself.
   within that lag is looked for by its own id first.
 - **After every install, Harness checks your Gmail calendar by itself and opens it when the check passes**
   (0.25.0). Right after an install, in the background and with no tap or command, it runs the
-  conformance item (below) on Gmail while its cards are held, on test events of its own that are
-  private, free (they don't block time), with no alerts, no attendees and no updates sent, at 3 AM on a
-  day far in the past (January 2001), and that it takes off after: an edit, a removal
-  and an edit of one day of a series, each sent with a version it made out of date itself. A stale
-  write counts as refused only on Google's own version answer (412); each of the three also has its
-  fresh control, sent with the version just read, which must go through and read back. When Gmail
-  passed all of it with strong versions it opens: its held changes come back on fresh cards, and
-  nothing is said. A check that couldn't finish (any other refusal, no answer, an error) is tried
-  again up to 3 more times about 20 minutes apart before he hears of it. A clear failure is told at
-  once. Either way one plain message says what failed and that nothing of his was written, with the
-  one tap that opens it anyway, kept in the log: *Open without protection* where Gmail took a stale
-  write or removal, gave weak versions or turned down a fresh one, with a line saying changes there
-  would then go without the safety check (every receipt there then says Unprotected); *Open cards
-  without the check* otherwise. The result is kept with the build and version that ran it: only a
-  result of this very build and version counts, and an older copy still running after a newer install
-  checks and opens nothing. A restart partway through runs it again, and its message is never said
-  twice. Every run's test events are kept by id before they're made and swept at every start and
-  around each try, so a restart mid-check leaves nothing behind.
-  Round 3: every test write goes through the very writer his own Gmail changes use (the same If-Match
-  decision from the same version field of the read just before, and one day of a series by that
-  day's own instance id), so the check proves this build's writer: a writer that dropped If-Match
-  would have its out of date test writes taken, and Gmail would stay closed. The test events' ids are
-  derived from the check's run id, which is saved before anything is made, and each carries the run's
-  private tag: the sweep finds and removes them by that id and tag alone, never by title or time, so an
-  event of his with the same title is never touched, and one made just before a crash is still found.
-  Teardown runs whether the check passed, failed or stopped with an error. A pass counts only for this
-  build and version, the Google Calendar API it spoke to, the Google account Harness writes as and his
-  calendar's id: when the account or calendar changes, Gmail closes again until the check has run for
-  the new one.
-  Round 4: the check writes nothing on his calendar. Its test events go on a secondary calendar of its own,
-  "Harness check", made once under the Google account Harness writes as, owned by it, never shared with
-  anyone, and set hidden and unselected in that account's calendar list; the same writer and the same
-  If-Match decision are exercised there. Making it and setting it hidden asks Google for that account's
-  calendar list and its own calendars, on a sign-in of its own; every other call keeps the events-only
-  access. If it can't be made or read, the check fails closed: Gmail stays closed and he gets the one
-  message saying so. Its test series repeats daily with COUNT=3, so all of it falls inside January 2001.
-  Its cleanup is durable: a run stays pending in the ledger until every one of its test events reads
-  gone, a delete that failed is tried again on every tick (a minute on, doubling, up to 20 minutes apart)
-  and at every start, and a check whose cleanup isn't done hasn't passed, so Gmail stays closed until it
-  is. Round 5: that cleanup, on the check's own calendar only, deletes its test events with no version
-  condition at all: that calendar belongs to Harness's own Google account and is shared with no one, so
-  nobody else can change an event on it, and a loose version or none there must not leave a run pending
-  for good. A test event Google answers 404 (not there) or 410 (gone) for, or one that reads back
-  cancelled, counts as gone. (Its message after 3 failed sweeps is replaced by the one message for any
-  stuck hold, below.) The sign-in that makes and cleans that calendar acts as Harness's own account
-  only: it names no person to act for. While Gmail is open on its check, the one Gmail writer never sends
-  an edit or removal without If-Match: a read that gives a weak version or none sends nothing, a request comes back on one card,
-  and a change he approved before the update comes back on one card rather than replaying. Each write
-  on his calendar is checked that way at the moment it goes. Only his *Open without protection* still
-  sends without If-Match, as before, every receipt saying Unprotected.
-  Pull request 135 round 1:
-  1. What a pass covers. Harness's Google service account writes to his calendar through his share, as
-     the same identity the check uses, with the same events-only sign-in, through the same one writer:
-     the check's edits and removals and his own changes go the same way. A pass is bound to this build,
-     version, the Google Calendar API base, that service account, the check calendar it ran on and his
-     calendar's id. While it holds, Gmail is open and a move or removal he approved before the update
-     replays there with no card (as above). A change to his calendar's id, the account or the check
-     calendar closes Gmail until the check passes again.
-  2. Only the check calendar can be touched without a version. A delete with no version, and the
-     calendar's own delete or remake, happen only when the calendar is the check calendar id kept for
-     that account, that account's calendar list shows it as owner, Google answers for it on a sign-in
-     with only `calendar.app.created` (which reaches only calendars this app made) with that account as
-     its owner, and it is neither his calendar nor one shared to the account. Making and deleting a
-     calendar use that `calendar.app.created` sign-in alone; the calendar list uses one with only
-     `calendar.calendarlist` (read only since round 2). A forged mark on a shared calendar, a corrupted kept id or his own
-     calendar's id is refused: nothing there is deleted, the check doesn't run on it, and Gmail stays
-     closed.
-  3. Cleanup by listing. The sweep lists every event on the check calendar (each day of a series on its
-     own, removed ones too) and deletes every live one, a series before its days, so a recurring
-     exception or a test event whose insert landed after its answer timed out is removed too. It is
-     done only when a list shows no live event (404, 410 and cancelled count as gone). Test event ids
-     are still saved before each insert.
-  4. Remake without leaks. (Its deleting of other marked calendars is dropped in round 2, below.)
-     At most 2 remakes per build; past that the check fails closed with the message below.
-  5. One message for any stuck hold. If Gmail is still closed 6 hours after an install, for any reason
-     (a check assertion failed, loose versions, cleanup stuck, its calendar refused or remade too
-     often), he gets one plain message naming the reason, that nothing of his was written, and that he
-     won't hear of it again. Kept in the ledger so a restart never says it twice (once per hold episode
-     since round 2, below). No tap. The check's own failure message, with its one tap, is unchanged.
-  Pull request 135 round 2:
-  1. Deletes with no version ride the fenced sign-in. Every delete sent with no If-Match (a test event
-     on the check calendar, or that calendar itself) goes on the `calendar.app.created` sign-in, which
-     Google lets touch only calendars this app made, never his. One function sends them, and it refuses
-     any calendar id but the fenced check calendar id (never his calendar or the account's primary)
-     before any request. The events-only sign-in never sends a delete without If-Match.
-  2. One fence, no orphan sweep. Only the stored check calendar id is ever deleted. A calendar a lost
-     create left, found by its mark, is adopted only if it passes the fence (listed as owner, made by
-     this app under that account) and becomes the stored id; any other marked calendar is left alone
-     and logged, never deleted. The check calendar is remade only after the stored one reads gone on
-     the `calendar.app.created` sign-in, still at most 2 remakes per build.
-  3. Probes with their own ids. Each test event's id is made by Harness and saved before its insert. An
-     insert whose answer timed out is sent again, the same insert: a 409 says it exists and a success
-     that it does now, and either way it is deleted by that id. A run stays pending until a read of
-     every saved id answers 404 or 410 (or the cancelled event Google's read gives for one deleted) and
-     the listing check is clean.
-  4. Listing done right. The sweep lists the check calendar unexpanded (each series once, as its
-     master, removed ones too, every page) and deletes every live event there, series masters first;
-     then it lists again both unexpanded and expanded (each day of a series on its own, every page). It
-     is clean only when both show no live event.
-  5. Replay is pinned. A move or removal he approved before the update that replays with no card sends
-     the version stored at his approval as If-Match, never a fresh read's: where a read just before the
-     write shows another version, nothing is sent and it comes back on one card. A 412 is never retried:
-     it comes back on one card, unwritten.
-  6. Read-only list. The calendar list is read on a sign-in with only `calendar.calendarlist.readonly`;
-     the check calendar's entry is set hidden on the `calendar.app.created` sign-in. No sign-in holds a
-     writable calendar list scope.
-  7. One stuck message per hold. The 6-hour clock starts when Gmail enters closed-awaiting-pass for any
-     reason (an install, a changed calendar id, account or check calendar, a failed re-check), kept in
-     the ledger across restarts and installs, and ends when Gmail opens. One message per hold episode,
-     naming what closed it and why it stays closed, and the calendar, title and time of any test event
-     noted on a calendar other than the check calendar. It goes through the outbox: the row is
-     committed with the episode marked told, under that episode's key, sent after, marked sent only
-     when the send is confirmed and retried as the same row, so a crash between the commit and the send
-     sends it exactly once.
+  conformance item (below) on Gmail while its cards are held: an edit, a removal and an edit of one day
+  of a series, each sent with a version it made out of date itself. A stale write counts as refused only
+  on Google's own version answer (412); each of the three also has its fresh control, sent with the
+  version just read, which must go through and read back. Every test write goes through the very writer
+  his own Gmail changes use (the same If-Match decision from the same version field of the read just
+  before, one day of a series by that day's own instance id, on the same events-only sign-in), so the
+  check proves this build's writer: one that dropped If-Match would have its out of date test writes
+  taken, and Gmail would stay closed. Its test events are private, free, with no alerts, no attendees and
+  no updates sent, at 3 AM in January 2001 (the series repeats daily with COUNT=3).
+  Each try is disposable. It makes a brand new calendar, "Harness check", under the Google account
+  Harness writes as, on a sign-in with only `calendar.app.created` (which reaches only calendars this app
+  made, and names no person to act for), shared with no one. It holds that calendar's id, from Google's
+  answer to that create, only while the try runs and never stores it; every test event goes there, and
+  nothing goes to his calendar, not even a read. At the end the whole calendar is deleted, by that same
+  id, on that same sign-in: the one request Harness ever sends without If-Match, refused before any
+  request for any id that client's own create didn't answer with (his calendar and the account's primary
+  always), and sent once. Nothing ever lists, adopts, sweeps, remakes or deletes a calendar the try
+  didn't make.
+  Gmail opens only when every step of the try had a definite answer: the calendar made, every test write
+  answered, every out of date write refused with 412, strong versions, and the calendar's delete
+  confirmed. Then its held changes come back on fresh cards, and nothing is said. Anything else (a
+  timeout, an unclear answer, a refused create, a delete that isn't confirmed) fails the try: Gmail
+  stays closed as before, and the try's calendar is abandoned, logged by its id, and never used again,
+  so a write that lands late can only land in that abandoned calendar.
+  Each try runs on a worker thread of its own and has one hard deadline, 15 minutes from its start, which
+  is kept in the ledger before anything is sent. Harness's own tick loop judges it, not the worker: a try
+  still running at its deadline is failed, whatever its worker does later, and a try this process didn't
+  start (a restart partway through) is failed at once. At most three tries per installed build, about 20
+  minutes apart. After the third failed one he gets one plain message through the outbox, once per
+  build (a restart never sends it again): Gmail stays closed, what the last try found, that nothing of
+  his was written, and that Gmail changes keep coming on cards. No tap.
+  The result is kept with the build and version that ran it: only a result of this very build and
+  version counts, and an older copy still running after a newer install checks and opens nothing. A
+  pass also counts only for the Google Calendar API it spoke to, the Google account Harness writes as and
+  his calendar's id: when the account or calendar changes, Gmail closes again until the check has passed
+  for the new one, with fresh tries. While Gmail is open on its check, the one Gmail writer never sends an
+  edit or removal without If-Match: a read that gives a weak version or none sends nothing and the
+  request comes back on one card. Only his *Open without protection* still sends without If-Match, as
+  before, every receipt saying Unprotected; where the check found Gmail takes a stale write or gives weak
+  versions, Cain's `gate-open` sends him the message with that tap instead of opening it. No sign-in
+  Harness holds has any calendar list scope.
 - **Family is not checked by Harness itself** (0.25.0). Family is a shared calendar, and the check
   writes test events that anyone in the family could see, and an answer that is lost can leave one
   behind. No write that leaves nothing behind proves a CalDAV calendar refuses an out of date edit,
@@ -665,7 +592,10 @@ Cain doesn't pass your words on: Harness reads your DM itself.
   every step of it edits or removes an event named by its id and version, the events are at the same
   versions his card was bound to, and the new plan sends exactly the fields and values his card's did
   (a digest of its writes is kept with every card), it is written with no new card, once its
-  calendars are open, and its receipt says it was approved before the update. Round 3: that is the same
+  calendars are open, and its receipt says it was approved before the update. Such a replay sends the
+  version stored at his approval as If-Match, never a fresh read's: where a read just before the write
+  shows another version, nothing is sent and it comes back on one card, and a 412 is never retried: it
+  comes back on one card, unwritten. Round 3: that is the same
   open or closed gate a fresh write goes through, and on Gmail stricter: a Gmail part replays with no
   card only after this build's own Gmail check has passed, never before it and never after it failed
   (even once Gmail was opened another way, it comes back on a card); a Family part stays held until
@@ -684,20 +614,15 @@ Cain doesn't pass your words on: Harness reads your DM itself.
   as refused only on status 412 (Precondition Failed); a 409 or any other refusal is a check that
   couldn't finish, never a pass. Versions count only in their strong form (`"..."`): a weak one
   (`W/"..."`) or none is a failure, since If-Match compares strongly and the writer then sends no
-  If-Match at all. If live Google answers otherwise (another status for a stale write, weak versions,
-  or a fresh write turned down), Gmail fails closed: it stays closed, and he gets the one message
-  saying what failed and that nothing of his was written. Nor has the "Harness check" calendar been
-  made on live Google: that the account may make it and set it hidden is fixed in code, and if Google
-  refuses either, the check fails closed the same way. Nor have Google's answers on the
-  `calendar.app.created` sign-in (a calendar's owner, `dataOwner`, and a refusal for a calendar this
-  app didn't make) or its list of every event with removed ones been seen live; if they differ, the
-  check calendar is refused and Gmail fails closed. Nor has Google been seen to let that sign-in set
-  the check calendar's list entry hidden, or to answer a read of a deleted test event with 404, 410 or
-  a cancelled event; if it doesn't, Gmail stays closed and the stuck message says why. What's left by design: the check proves the
-  writer and Google's version answers on its own hidden calendar, not on his. Anyone his calendar is
-  shared with at full detail can't see the check's test events, since they live on that hidden calendar
-  and are never on his; his own calendar is protected instead at each write, by the strong version
-  rule above.
+  If-Match at all. Not seen live: that the `calendar.app.created` sign-in may make a calendar and
+  delete it (answering 200 or 204), that Google answers that create with the new calendar's id, and
+  how long a brand new calendar takes before its events can be written and read back. If live Google
+  answers otherwise, each try fails, Gmail stays closed, and after three he gets the one message. A
+  calendar left by a try whose delete wasn't confirmed stays under Harness's own Google account (never
+  shared, never on his calendar) until someone removes it by hand; only its id in the log names it.
+  What's left by design: the check proves the writer and Google's version answers on a calendar of its
+  own, not on his; his own calendar is protected instead at each write, by the strong version rule
+  above.
 - **After every install, cards are held per calendar until the smoke test has passed there.** Until
   the smoke run has read back, on that calendar, a move or removal sent with If-Match on an event that
   was there and an edit of one day of a repeating event, and the calendar has passed the conformance

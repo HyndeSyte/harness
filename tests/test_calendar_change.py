@@ -77,10 +77,9 @@ class FakeGmail:
         self.log = []
         self.answer = "ok"
         self.down = False
-        self.calendars = {}               # 0.25.0 round 4: this account's own calendars, by id: its list entry
-        # PR 135 round 1: the calendars this app made (Google answers for them on the calendar.app.created token),
-        # each with the account that owns it, and the calendar each event inserted is on (one seeded straight into
-        # `events` is on his own calendar).
+        self.calendars = {}               # 0.25.0: the check's own calendars that stand now, by id
+        # The calendars this app made, each with the account that owns it, and the calendar each event inserted is on
+        # (one seeded straight into `events` is on his own calendar).
         self.made = {}
         self.where = {}
 
@@ -90,74 +89,26 @@ class FakeGmail:
     def account(self):
         return WRITER
 
-    # -- the account's own calendars (the check after installing's "Harness check") -------------
+    # -- the check after installing's own brand new calendar, one per try (0.25.0) ---------------------
     def make_calendar(self, summary, description):
         self.log.append(("make_calendar", summary))
         self.made_n = getattr(self, "made_n", 0) + 1
         ident = f"c{self.made_n:04d}harnesscheck@group.calendar.google.com"
-        # As Google lists a calendar an account just made: its owner, shown and selected.
-        self.calendars[ident] = {"id": ident, "summary": summary, "description": description,
-                                 "accessRole": "owner", "selected": True}
+        self.calendars[ident] = {"id": ident, "summary": summary}
         self.made[ident] = self.account()
         return "ok", ident
 
-    def calendar_info(self, ident):
-        """As Google answers on the calendar.app.created token: only a calendar this app made."""
-        if ident not in self.made:
-            return ("gone", None) if ident not in self.calendars else ("unknown", None)
-        if ident not in self.calendars:
-            return "gone", None
-        return "ok", {"id": ident, "summary": self.calendars[ident].get("summary"), "dataOwner": self.made[ident]}
-
     def delete_calendar(self, ident):
+        """As the client: only a calendar its own create made and not yet deleted, once; anything else refused before
+        any request (google_cal._unversioned_delete)."""
+        if ident not in self.calendars or ident not in self.made or ident == OWNER_CAL:
+            self.log.append(("delete_calendar_refused", ident))
+            return "refused"
         self.log.append(("delete_calendar", ident))
-        if ident not in self.made:
-            return "unknown"                  # the calendar.app.created token can't touch it
-        if ident not in self.calendars:
-            return "gone"
         del self.calendars[ident]
         for uid in [u for u, a in self.where.items() if a == ident]:
             self.events.pop(uid, None)
         return "ok"
-
-    def all_events(self, address, expand=True):
-        """Every event on one calendar, removed ones too (showDeleted): each day of a series on its own (singleEvents)
-        when `expand`; else each series once, with only the days changed on their own (PR 135 round 2)."""
-        if self.down:
-            return None
-        return [copy.deepcopy(e) for uid, e in self.events.items() if self.where.get(uid, OWNER_CAL) == address
-                and (expand or uid not in getattr(self, "plain_days", ()))]
-
-    def drop_check(self, address, uid):
-        """PR 135 round 2: a delete with no If-Match, on the calendar.app.created token, fenced to the check calendar:
-        refused before any request anywhere else (google_cal._unversioned_delete)."""
-        if not address or address != self.fence() or address == OWNER_CAL:
-            self.log.append(("drop_check_refused", uid, address))
-            return caldav.Outcome("failed")
-        self.log.append(("drop_check", uid))
-        e = self.events.get(uid)
-        if e is None or e.get("status") == "cancelled":
-            return caldav.Outcome("gone", 410)
-        e["status"] = "cancelled"
-        self._bump(uid)
-        return caldav.Outcome("ok", 204)
-
-    fence = staticmethod(lambda: "")
-
-    def calendar_entries(self):
-        return "ok", [dict(x) for x in self.calendars.values()]
-
-    def calendar_entry(self, ident):
-        e = self.calendars.get(ident)
-        return ("ok", dict(e)) if e else ("gone", None)
-
-    def hide_calendar(self, ident):
-        self.log.append(("hide_calendar", ident))
-        e = self.calendars.get(ident)
-        if e is None:
-            return "unknown", None
-        e.update(hidden=True, selected=False)
-        return "ok", dict(e)
 
     def events_between(self, address, start, end, fresh=False):
         out = []
@@ -196,7 +147,6 @@ class FakeGmail:
         inst.update(id=uid, recurringEventId=base, originalStartTime={"dateTime": when.isoformat()},
                     start={"dateTime": when.isoformat()}, end={"dateTime": (when + span).isoformat()})
         self.events[uid] = inst
-        self.plain_days = getattr(self, "plain_days", set()) | {uid}   # a day not changed on its own: not listed unexpanded
         if base in self.where:
             self.where[uid] = self.where[base]
         self._bump(uid)
@@ -218,7 +168,6 @@ class FakeGmail:
 
     def change(self, address, uid, fields, etag):
         self.log.append(("change", uid, fields))
-        getattr(self, "plain_days", set()).discard(uid)
         if self._stale(uid, etag):
             return caldav.Outcome("changed", 412)
         if self.answer == "ok":

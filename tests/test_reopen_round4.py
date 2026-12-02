@@ -3,12 +3,9 @@
 1. While Gmail is open on its check, the one Gmail writer never sends an edit or removal without If-Match: a read that
    gives a weak version or none sends nothing, and the change comes back on one card. His Open without protection is
    the one path that still sends without it.
-2. The check writes only on its own secondary calendar ("Harness check"), made once under Harness's Google account,
-   hidden and unselected in that account's calendar list, never shared. One it can't make or read fails closed.
+2. The check writes only on the brand new calendar its try made ("Harness check"), never shared, deleted whole after.
 3. Its test series is bounded: COUNT=3, every day inside January 2001.
-4. Its cleanup is durable: a run stays pending until every test event reads gone, a failed delete is retried every
-   tick with backoff and at every start, and a cleanup that isn't done keeps Gmail closed.
-5. The docs say what's left: probe events live on the hidden check calendar, and live Google is unverified.
+(Since the disposable design, its once-made hidden calendar and its durable cleanup are gone, with their tests.)
 All names and ids invented.
 """
 import json
@@ -18,13 +15,12 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from harness import calendar_change, google_cal
-from harness.net import HttpResponse
 from test_discord_keeper import OWNER  # noqa: F401
 from test_plain_commands import (GMAIL, TZ, Morning, ask,  # noqa: F401
                                  nothing_he_shouldnt_see, plain_prompt)  # noqa: F401  (autouse)
 from test_handover_round5 import HAIRCUT, MOVE_HAIRCUT, haircut_at, seed_haircut
 from test_handover_round9 import labels_of
-from test_reopen_after_update import SELF_CHECK, _approved_before, _kept_receipts, _writes, closed_told, run_check
+from test_reopen_after_update import SELF_CHECK, _approved_before, _kept_receipts, _writes, run_check
 from fake_caldav import no_network  # noqa: F401  (autouse)
 
 CC = calendar_change.CalendarChange
@@ -33,10 +29,6 @@ CC = calendar_change.CalendarChange
 @pytest.fixture
 def m(ledger, tmp_path, clock):
     return Morning(ledger, tmp_path, clock)
-
-
-def _check_cal(m):
-    return json.loads(m.ledger.get_meta(calendar_change.CHECK_CALENDAR) or "{}").get("id", "")
 
 
 def _test_events(m):
@@ -160,70 +152,30 @@ def _spy_addresses(m, monkeypatch):
 
 @pytest.mark.card_only
 @pytest.mark.install_gate
-def test_the_probe_writes_only_on_its_own_hidden_unselected_unshared_calendar_made_once(m, monkeypatch):
+def test_the_probe_writes_only_on_the_brand_new_calendar_its_try_made_and_deletes_it_whole(m, monkeypatch):
     seed_haircut(m)
     calls = _spy_addresses(m, monkeypatch)
     assert run_check(m, monkeypatch) == ["gmail"]
-    ident = _check_cal(m)
-    assert ident and ident != GMAIL
-    entry = m.gmail.calendars[ident]
-    assert entry["summary"] == "Harness check" and entry["accessRole"] == "owner"
-    assert entry["hidden"] is True and entry["selected"] is False
+    made = [x[1] for x in m.gmail.log if x[0] == "make_calendar"]
+    assert made == ["Harness check"]
+    ident = next(iter(m.gmail.made))
+    assert ident != GMAIL and ("delete_calendar", ident) in m.gmail.log and m.gmail.calendars == {}
     writes = [c for c in calls if c[0] != "look"]
     assert writes and {a for _, a in writes} == {ident}                    # nothing on his calendar
     assert [c for c in calls if c[1] != ident] == []                        # not even a read of his
     assert calendar_change.card_gate(m.ledger)["self_check"]["gmail"]["where"]["calendar"] == GMAIL
-    assert calendar_change.card_gate(m.ledger)["conformance"]["gmail"]["calendar"] == ident
-    # A second check (a newer install, say) reuses it: made once, never shared (no sharing call exists at all).
+    assert ident not in json.dumps(calendar_change.card_gate(m.ledger))     # its id is never kept
+    # A second check (a newer install, say) makes a brand new one: never one from before, never shared.
     gate = calendar_change.card_gate(m.ledger)
-    gate["self_check"]["gmail"].update(result="", retry_at="2000-01-01T00:00:00+00:00")
+    gate["self_check"]["gmail"] = {**gate["self_check"]["gmail"], "tries": 1, "kind": "unfinished",
+                                   "retry_at": "2000-01-01T00:00:00+00:00"}
     gate["verified"].pop("gmail")
     with m.ledger.tx() as db:
         m.ledger.set_meta(calendar_change.CARD_GATE, json.dumps(gate), db)
     assert m.cc.self_check() == ["gmail"]
-    assert [x for x in m.gmail.log if x[0] == "make_calendar"] == [("make_calendar", "Harness check")]
-    assert len(m.gmail.calendars) == 1
+    assert len(m.gmail.made) == 2 and m.gmail.calendars == {}
     assert not hasattr(google_cal.GoogleCalendar, "share_calendar") and not any(
         "acl" in name.lower() for name in dir(google_cal.GoogleCalendar))
-
-
-@pytest.mark.card_only
-@pytest.mark.install_gate
-@pytest.mark.parametrize("how", ["unmade", "unreadable", "not_hidden"])
-def test_a_check_calendar_that_cant_be_made_or_read_fails_closed_with_one_message(m, monkeypatch, how):
-    seed_haircut(m)
-    if how == "unmade":
-        monkeypatch.setattr(m.gmail, "make_calendar", lambda s, d: ("unknown", ""))
-    elif how == "unreadable":
-        monkeypatch.setattr(m.gmail, "calendar_entry", lambda ident: ("unknown", None))
-    else:
-        monkeypatch.setattr(m.gmail, "hide_calendar", lambda ident: ("ok", {"id": ident, "accessRole": "owner",
-                                                                            "hidden": False, "selected": True}))
-    sent = _writes(m, monkeypatch)
-    monkeypatch.setattr(CC, "self_check", SELF_CHECK)
-    for _ in range(calendar_change.SELF_CHECK_RETRIES + 2):               # every try, about 20 minutes apart
-        m.c.tick()
-        m.clock.t += timedelta(minutes=21)
-    assert "gmail" in calendar_change.closed_providers(m.ledger) and not m.cc.gmail_check_passed()
-    assert sent == []                                                      # nothing written anywhere
-    told = closed_told(m, "Gmail")
-    assert len(told) == 1 and "its own hidden check calendar" in told[0]
-    assert "Nothing of yours was written or changed." in told[0] and "Open cards without the check" in m.labels()
-
-
-@pytest.mark.card_only
-@pytest.mark.install_gate
-def test_a_create_whose_answer_was_lost_is_found_again_by_its_mark_never_made_twice(m, monkeypatch):
-    real = m.gmail.make_calendar
-
-    def lost(summary, description):
-        real(summary, description)
-        return "unknown", ""                                               # made, but the answer never came
-    monkeypatch.setattr(m.gmail, "make_calendar", lost)
-    assert m.cc.check_calendar() == ""
-    monkeypatch.setattr(m.gmail, "make_calendar", real)
-    ident = m.cc.check_calendar()
-    assert ident and list(m.gmail.calendars) == [ident] and m.gmail.calendars[ident]["hidden"] is True
 
 
 # -- 3. its test series is bounded ---------------------------------------------------------------------------------
@@ -243,93 +195,9 @@ def test_the_probe_series_is_count_3_inside_january_2001(m, monkeypatch):
     assert all(d.astimezone(timezone.utc).year == 2001 and d.astimezone(timezone.utc).month == 1 for d in days)
 
 
-# -- 4. durable cleanup --------------------------------------------------------------------------------------------
-
-def _drop_fails(m, monkeypatch, ident, times):
-    """Deletes of the test events picked by `ident` fail, `times` in all: the one writer's (with If-Match) and, since
-    PR 135 round 2, the fenced delete with none on the check calendar alike."""
-    real, real_check = m.gmail.drop, m.gmail.drop_check
-    failed = []
-
-    def drop(address, uid, etag):
-        if ident(uid) and len(failed) < times:
-            failed.append(uid)
-            return calendar_change.caldav.Outcome("unknown")
-        return real(address, uid, etag)
-
-    def drop_check(address, uid):
-        if ident(uid) and len(failed) < times:
-            failed.append(uid)
-            return calendar_change.caldav.Outcome("unknown")
-        return real_check(address, uid)
-    monkeypatch.setattr(m.gmail, "drop", drop)
-    monkeypatch.setattr(m.gmail, "drop_check", drop_check)
-    return failed
-
-
-@pytest.mark.card_only
-@pytest.mark.install_gate
-def test_a_delete_that_fails_twice_then_works_is_retried_on_a_tick_and_gmail_stays_closed_until_it_is_done(
-        m, monkeypatch):
-    seed_haircut(m)
-    series = lambda: calendar_change.self_check_ids(  # noqa: E731
-        calendar_change.card_gate(m.ledger)["self_check"]["gmail"]["run"])[1]
-    # Its writes run on a worker thread: the series is told by its own fields, not from the ledger.
-    failed = _drop_fails(m, monkeypatch, lambda uid: bool(m.gmail.events.get(uid, {}).get("recurrence")), 2)
-    assert run_check(m, monkeypatch) == []                                 # teardown and its sweep both failed
-    assert len(failed) == 2
-    mine = calendar_change.card_gate(m.ledger)["self_check"]["gmail"]
-    assert mine["kind"] == "unfinished" and calendar_change.card_gate(m.ledger)["conformance"]["gmail"]["cleanup_left"]
-    assert "gmail" in calendar_change.closed_providers(m.ledger) and not m.cc.gmail_check_passed()
-    runs = m.cc._self_check_runs()
-    assert len(runs) == 1 and [e["id"] for e in _test_events(m)] == [series()]
-    # Before its backoff is up, a tick doesn't try again.
-    m.c.tick()
-    assert len(failed) == 2 and m.cc._self_check_runs() == runs
-    # Once it is (no restart in between), a tick tries again, and the delete works.
-    m.clock.t += timedelta(seconds=calendar_change.SELF_CHECK_SWEEP_S * 2 + 1)
-    m.c.tick()
-    assert _test_events(m) == [] and m.cc._self_check_runs() == []
-    assert m.ledger.get_meta(calendar_change.SELF_CHECK_SWEEP) is None
-    assert "gmail" in calendar_change.closed_providers(m.ledger)          # still closed: no check has passed yet
-    # The check's own retry then passes, with nothing left, and only then does Gmail open. Nothing was said.
-    m.clock.t += timedelta(seconds=calendar_change.SELF_CHECK_RETRY_S)
-    m.c.tick()
-    assert m.cc.gmail_check_passed() and _test_events(m) == [] and m.cc._self_check_runs() == []
-    assert not closed_told(m, "Gmail")
-
-
-@pytest.mark.card_only
-@pytest.mark.install_gate
-def test_a_cleanup_left_pending_survives_a_restart_with_its_backoff_and_is_swept_at_the_next_start(m, monkeypatch):
-    real = m.gmail.drop
-    # Every test series's delete fails until the restart.
-    _drop_fails(m, monkeypatch, lambda uid: bool(m.gmail.events.get(uid, {}).get("recurrence")), 10 ** 6)
-    assert run_check(m, monkeypatch) == []
-    first = json.loads(m.ledger.get_meta(calendar_change.SELF_CHECK_SWEEP))
-    assert first["tries"] >= 1 and first["next"] > calendar_change.iso(m.ledger.now())
-    for _ in range(2):                                                     # each failed sweep waits longer
-        m.clock.t += timedelta(minutes=30)
-        m.c.tick()
-    later = json.loads(m.ledger.get_meta(calendar_change.SELF_CHECK_SWEEP))
-    assert later["tries"] > first["tries"]
-    assert m.cc._self_check_runs() and _test_events(m)                    # still pending, kept in the ledger
-    assert "gmail" in calendar_change.closed_providers(m.ledger) and not m.cc.gmail_check_passed()
-    # A restart: the pending runs are read from the ledger and swept at the start.
-    monkeypatch.setattr(m.gmail, "drop", real)
-    monkeypatch.setattr(m.gmail, "drop_check", type(m.gmail).drop_check.__get__(m.gmail))
-    m.cc._where_seen = None
-    m.cc.sweep_test_events()
-    assert _test_events(m) == [] and m.cc._self_check_runs() == []
-
-
 # -- 5. the docs --------------------------------------------------------------------------------------------------
 
-def test_the_docs_say_probe_events_live_on_the_hidden_check_calendar_and_live_google_is_unverified():
+def test_the_docs_say_the_probe_series_is_bounded():
     import pathlib
     docs = (pathlib.Path(__file__).resolve().parents[1] / "harness" / "DOCS.md").read_text()
-    part = docs.split("**Not verified about the check after installing**", 1)[1].split("\n- **", 1)[0]
-    assert "not yet run against live" in part and "Google" in part
-    assert "Harness check" in part and "hidden" in part
-    assert "shared with at full detail" in part and "can't see the check's test events" in part
     assert "COUNT=3" in docs and "January 2001" in docs

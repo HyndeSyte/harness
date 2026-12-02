@@ -2,28 +2,20 @@
 
 ## 0.25.0
 
-- **After an update, your Gmail calendar opens again by itself.** Harness checks Gmail by itself right after installing, on quiet test events of its own (private, free, no alerts, no guests, dated far in the past) that it takes off after, found again only by their own ids, never by title. No Open, no tap, nothing for Cain to start.
-- **Gmail opens only when it proves it's safe:** an edit, a removal and one day of a series, each sent with an out of date version, must be turned down with Google's own version answer, and each sent with the version just read must go through. The test goes through the very same code that writes your own changes. Each change still carries the version just read.
+- **After an update, your Gmail calendar opens again by itself.** Harness checks Gmail by itself right after installing, with no Open, no tap and nothing for Cain to start. Until the check passes, your Gmail changes keep coming on cards as now.
+- **Gmail opens only when it proves it's safe:** an edit, a removal and one day of a series, each sent with an out of date version, must be turned down with Google's own version answer, and each sent with the version just read must go through. The test goes through the very same code that writes your own changes.
+- **The check never touches your calendar.** Each try makes a brand new calendar of its own, "Harness check", shared with no one, does its test there, and deletes that whole calendar after. Nothing of it is kept, and no other calendar is ever deleted.
+- **Only a clean answer opens Gmail.** If anything in a try is unclear (no answer in time, a refusal, a delete Google doesn't confirm), Gmail stays closed and that try's calendar is never used again.
+- **A stuck check can't hang.** Each try has a hard limit of 15 minutes, counted from its start even across a restart.
+- **At most three tries per update, about 20 minutes apart.** If all three fail, you get one plain message saying Gmail stays closed and your changes keep coming on cards. Just once per update.
 - **A new Gmail account or calendar is checked again.** If Harness's Google account or your calendar changes, Gmail closes until the check passes for the new one.
 - **Family is never written to for this check.** Your Family calendar is shared, so Harness makes no test events there. Family stays closed after an update until Cain's check after installing or your tap opens it, as before.
-- **No tap for a blip.** A check that couldn't finish is tried again up to 3 more times over about an hour before you hear about it.
-- **If Gmail doesn't pass, you get one message** saying what failed and that nothing of yours was written. Where it took an out of date change or gives loose versions, its button is Open without protection, and the message says changes there would then go without the safety check.
 - **Nothing from before an update is written after it.** Requests that were waiting come back on fresh cards, read again.
 - **No second tap for a move or removal you already approved.** One you approved just before an update is read again after it; if the event hasn't changed and it would write exactly what you approved, it's written with no new card, but only once Harness's own Gmail check has passed (and Family is open, for a Family change), and its receipt says you approved it before the update. An add you approved before an update always comes back on one card, so it can never be added twice.
-- **A change on both Gmail and Family waits for both.** It's never done on one calendar alone because one opened first.
-- **The check never touches your calendar.** Its test events go on a hidden calendar of its own, "Harness check", made once under Harness's Google account and shared with no one. If that calendar can't be made, Gmail stays closed and you get one message.
-- **No change goes to Gmail without its safety check.** While Gmail is open on its check, a change whose event gives only a loose version, or none, isn't sent: it comes back on one card. Open without protection works as before.
-- **The check always tidies up.** A test event it couldn't take off is tried again by itself, minutes apart, until it's gone, and Gmail stays closed until then.
-- **Tidying up can't get stuck.** On its own hidden calendar, which only Harness's account can touch, the check removes its test events without needing a version first, and one Google says is already gone counts as gone. Your own calendar keeps its safety check exactly as before.
-- **A pass covers exactly what it checked.** It holds only for this build, Harness's Google account, its hidden check calendar and your calendar. Change any of them and Gmail closes until the check passes again.
-- **Only the hidden check calendar can be cleared without a safety check.** Harness deletes there only after Google confirms it's a calendar Harness itself made and owns. A look-alike shared calendar, a damaged record or your own calendar is refused, with nothing deleted.
-- **Tidying up empties the whole hidden calendar.** Harness lists every event there and removes all of them, late arrivals and single days of a series included, and only counts it done when the list comes back empty.
-- **Only the hidden check calendar is ever deleted.** Any other calendar that looks like it is left alone. Harness remakes its hidden calendar only once Google says it's gone, at most twice per update, then stays closed and tells you.
-- **Deletes without a safety check can only reach the hidden calendar.** They go on a Google sign-in that can't touch your calendar, and Harness refuses any other calendar before asking Google. Every other delete carries the version just read.
-- **Every test event is accounted for.** Each has an id Harness saves first; one whose answer was lost is sent again and then removed. Tidying up is done only when every one reads gone and both of Google's lists come back empty.
 - **A change you approved before an update is written only as you approved it.** If the event changed since, nothing is written and it comes back on one card.
-- **Harness only reads your calendar list.** It never holds a sign-in that can change it.
-- **One message if Gmail is still closed 6 hours after it closed,** whatever closed it (an update, a changed account or calendar), naming why. Once each time Gmail closes, even across restarts and updates, and sent exactly once.
+- **A change on both Gmail and Family waits for both.** It's never done on one calendar alone because one opened first.
+- **No change goes to Gmail without its safety check.** While Gmail is open on its check, a change whose event gives only a loose version, or none, isn't sent: it comes back on one card. Open without protection works as before.
+- **Harness never holds a sign-in that can change your calendar list.**
 
 ## 0.24.7
 

@@ -241,6 +241,9 @@ def card_path_verified(request, monkeypatch):
         # Tests of the held path, written before that, see the check not yet done unless marked self_check.
         if not request.node.get_closest_marker("self_check"):
             monkeypatch.setattr(calendar_change.CalendarChange, "self_check", lambda self: [])
+        # Its try runs on a worker thread of its own; here it runs inline, so a tick ends it (a test of a stalled
+        # worker hands it a thread of its own).
+        monkeypatch.setattr(calendar_change.CalendarChange, "_spawn", staticmethod(lambda work: work()))
         return
     monkeypatch.setattr(calendar_change, "closed_providers", lambda ledger: [])
 

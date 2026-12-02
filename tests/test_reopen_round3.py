@@ -22,8 +22,8 @@ from test_plain_commands import (GMAIL, TZ, Morning, ask,  # noqa: F401
 from test_handover_round5 import (HAIRCUT, MOVE_HAIRCUT, MOVE_SWIM, SWIM_PATH, haircut_at, seed_haircut, swim_at,
                                   swim_ics)
 from test_handover_round9 import _gmail_takes_any_if_match, labels_of, last_card
-from test_reopen_after_update import (MOVE_HAIRCUT_AND_SWIM, SELF_CHECK, _approved_before, _kept_receipts, _open,
-                                      _writes, closed_told, run_check)
+from test_reopen_after_update import (MOVE_HAIRCUT_AND_SWIM, _approved_before, _kept_receipts, _open, _writes,
+                                      run_check)
 from fake_caldav import no_network  # noqa: F401  (autouse)
 
 CC = calendar_change.CalendarChange
@@ -117,7 +117,10 @@ def test_a_pre_update_approval_never_replays_after_this_builds_gmail_check_faile
     m.c.tick()
     m.cc.join_abandoned()
     assert _haircut_writes(sent) == [] and haircut_at(m) == "10:00"
-    # His Open without protection opens Gmail, but a failed check never lets the old approval through: one card.
+    # His Open without protection (on the message Cain's gate-open sends him) opens Gmail, but a failed check never
+    # lets the old approval through: one card.
+    m.cc.open_gate("gmail", by="cain")
+    m.c.outbox.flush()
     cards = set(m.link.cards)
     m.tap("Open without protection")
     assert "gmail" not in calendar_change.closed_providers(m.ledger)
@@ -218,10 +221,10 @@ def test_the_check_and_real_changes_share_one_gmail_writer(m, monkeypatch):
     # Edits, removals and one day of a series, each by the version its read gave (strong: sent as If-Match).
     assert {"change", "drop"} <= {h for h, _, _ in probe}
     assert all(v and not v.startswith("W/") for _, _, v in probe)
-    run = calendar_change.card_gate(m.ledger)["self_check"]["gmail"]["run"]
-    uid, sid = calendar_change.self_check_ids(run)
-    days = [i for _, i, _ in probe if i.startswith(sid + "_")]
-    assert days and all(m.gmail.events[i]["recurringEventId"] == sid for i in days)   # that day's own instance id
+    uid = calendar_change.card_gate(m.ledger)["conformance"]["gmail"]["id"]
+    days = [i for _, i, _ in probe if "_" in i]
+    sid = days[0].rsplit("_", 1)[0]
+    assert sid != uid and all(i == days[0] for i in days)              # that day's own instance id, each time
     assert any(i == uid for _, i, _ in probe)
     # His own change goes through the very same writer.
     calls.clear()
@@ -241,36 +244,10 @@ def test_a_writer_that_drops_if_match_fails_the_check_and_gmail_stays_closed(m, 
     assert "gmail" in calendar_change.closed_providers(m.ledger)
     mine = calendar_change.card_gate(m.ledger)["self_check"]["gmail"]
     assert mine["kind"] == "dangerous" and mine["result"] == "ignored"
-    assert len(closed_told(m, "Gmail")) == 1
     assert m.cc.gmail_check_passed() is False
 
 
-# -- 4. leftovers: ids from the saved run id, swept by id and tag alone --------------------------------------------
-
-@pytest.mark.card_only
-@pytest.mark.install_gate
-def test_a_crash_between_an_insert_and_recording_its_id_is_cleaned_up_at_the_next_start(m, monkeypatch):
-    m.cc._note_created = lambda *a, **k: None                      # no id is ever recorded
-
-    def dead(*a, **k):
-        raise KeyboardInterrupt
-    real_insert = m.gmail.insert
-
-    def insert_then_crash(address, event):
-        real_insert(address, event)
-        raise KeyboardInterrupt                                    # the process dies right after the insert
-    m.gmail.insert = insert_then_crash
-    m.gmail.drop = m.gmail.drop_check = dead                       # and nothing of its teardown or sweep runs
-    with pytest.raises(KeyboardInterrupt):
-        run_check(m, monkeypatch)
-    del m.gmail.insert, m.gmail.drop, m.gmail.drop_check, m.cc._note_created   # the restart
-    run = m.cc._self_check_runs()
-    assert len(run) == 1 and m.cc.created_by(run[0]) == []
-    left = _test_events(m)
-    assert [e["id"] for e in left] == [calendar_change.self_check_ids(run[0])[0]]
-    m.cc.sweep_test_events()                                       # the next start
-    assert _test_events(m) == [] and m.cc._self_check_runs() == []
-
+# -- 4. teardown --------------------------------------------
 
 @pytest.mark.card_only
 @pytest.mark.install_gate
@@ -368,8 +345,7 @@ def test_a_changed_calendar_or_account_after_a_pass_keeps_gmail_closed_until_the
     seed_haircut(m)
     assert run_check(m, monkeypatch) == ["gmail"]
     mine = calendar_change.card_gate(m.ledger)["self_check"]["gmail"]
-    assert mine["where"] == {"api": google_cal.API, "account": m.gmail.account(), "calendar": GMAIL,
-                             "check": json.loads(m.ledger.get_meta(calendar_change.CHECK_CALENDAR))["id"]}
+    assert mine["where"] == {"api": google_cal.API, "account": m.gmail.account(), "calendar": GMAIL}
     assert m.cc.gmail_check_passed()
     if what == "calendar":
         monkeypatch.setattr(m.cc, "address", lambda: "someone.else.entirely@gmail.com")
@@ -419,7 +395,7 @@ def test_the_docs_say_what_the_check_accepts_and_that_it_has_not_run_against_liv
     part = docs.split("**Not verified about the check after installing**", 1)[1].split("\n- **", 1)[0]
     assert "not yet run against live" in part and "Google" in part
     assert "412" in part and "409" in part and 'W/"..."' in part and "strong form" in part
-    assert "fails closed" in part and "the one message" in part
+    assert "Gmail stays closed" in part and "the one message" in part
     assert calendar_change.STALE_CODES["gmail"] == (412,)                # what the docs say is what the code does
     for text in (docs, (pathlib.Path(__file__).resolve().parents[1] / "harness" / "CHANGELOG.md").read_text()):
         assert "—" not in text.split("\n## 0.24.7", 1)[0]
