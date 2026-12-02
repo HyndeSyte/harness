@@ -29,10 +29,15 @@ export function termEntries(text: string): string[] {
   return text.replace(/\r\n/g, "\n").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
 }
 
-// Whether a terms text is the image's starter: its marker line, or its exact bytes.
+// Whether a terms text still holds the image's starter (round 2 of pull request 130, item 2): its marker
+// line, or any one of its entries, anywhere in the file and whatever the count; or its exact bytes.
 export function isStarter(text: string, starterText: string | null): boolean {
-  if (text.split(/\r?\n/).some((l) => l.trim().startsWith(STARTER_MARKER))) return true;
-  return starterText !== null && sha(text) === sha(starterText);
+  const lines = text.split(/\r?\n/).map((l) => l.trim());
+  if (lines.some((l) => l.startsWith(STARTER_MARKER))) return true;
+  if (starterText === null) return false;
+  if (sha(text) === sha(starterText)) return true;
+  const starter = new Set(termEntries(starterText));
+  return lines.some((l) => starter.has(l));
 }
 
 // The owner's enable flag: a plain file root owns. Anything else (missing, a link, another owner) is off.
@@ -76,7 +81,7 @@ export function offReason(l: Layout, ownerUid = 0): string | null {
   try {
     starter = readFileSync(join(l.starter, TERMS), "utf8");
   } catch { /* the marker still says */ }
-  if (isStarter(text, starter)) return "the private terms file is still the image's made-up starter";
+  if (isStarter(text, starter)) return "the private terms file still holds the image's made-up starter (its marker or one of its lines)";
   const n = termEntries(text).length;
   if (n < MIN_TERMS) return `the private terms file has ${n} entr${n === 1 ? "y" : "ies"}, fewer than ${MIN_TERMS}`;
   const off = selfOff(l);
@@ -104,10 +109,18 @@ export function writeAtomic(path: string, text: string, mode: number) {
   renameSync(tmp, path);
 }
 
+// Round 2 of pull request 130, item 6: every git root runs here reads no system or global config, runs no
+// hook and no fsmonitor, and speaks no transport (the one clone that needs the file transport allows it
+// for itself alone: main.ts, pinRecord).
+export const ROOT_GIT = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never"] as const;
+export function rootGitEnv(): Record<string, string> {
+  return { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: "/", GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+}
+
 function git(cwd: string, args: string[]): { ok: boolean; out: string } {
-  const p = Bun.spawnSync(["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=Cain's surface feed",
+  const p = Bun.spawnSync(["git", ...ROOT_GIT, "-c", "commit.gpgsign=false", "-c", "user.name=Cain's surface feed",
     "-c", "user.email=surface-feed@localhost", "-C", cwd, ...args],
-    { stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: "/", GIT_TERMINAL_PROMPT: "0" } });
+    { stdout: "pipe", stderr: "pipe", env: rootGitEnv() });
   return { ok: p.exitCode === 0, out: p.stdout.toString().trim() };
 }
 

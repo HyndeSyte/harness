@@ -1376,7 +1376,7 @@ export interface Leftover {
 
 export type Outcome =
   | { kind: "thread"; thread: ExportThread; leftovers: Leftover[]; unknowns: Leftover[]; nameLike: Leftover[] }
-  | { kind: "excluded"; warning?: string }
+  | { kind: "excluded"; warning?: string; term?: boolean }
   | { kind: "skipped"; reason: string };
 
 // The roadmap's context for a row: the open table's record codes and the snapshot's time.
@@ -1395,7 +1395,7 @@ export function threadOf(
   if (markedPrivate(row.cells, row.raw)) return { kind: "excluded" };
   // A cell too long to match whole is left out, and named as a warning (so --strict fails on it).
   if (allCells(row).some(oversize)) return { kind: "excluded", warning: `a cell longer than ${MATCH_SPAN} characters` };
-  if (isExcluded(policy, ...allCells(row))) return { kind: "excluded" };
+  if (isExcluded(policy, ...allCells(row))) return { kind: "excluded", term: true };
   if (!ID_RE.test(row.id)) return { kind: "skipped", reason: "no valid id" };
   const since = toTime(row.since, ctx.madeAt);
   if (since === null) return { kind: "skipped", reason: "no valid Since time" };
@@ -1454,6 +1454,13 @@ export interface Built {
   nameLike: LeftoverAt[];
   // How many exported threads each area has ("other" included). Area names are on the config's list.
   areas: Record<string, number>;
+  // Round 2 of pull request 130, item 1: the rows left out, by reason: a private term (or money, an
+  // account shape, a long number, a stem), and, only when buildSnapshot is asked to drop them (the
+  // unattended feed), an unknown or capitalised word. Counts only.
+  leftOut: { term: number; unknown: number };
+  // The words of the rows dropped for an unknown or capitalised word (never in the snapshot, never
+  // failing --strict): the feed's root-only refused-words file only.
+  dropped: { leftovers: LeftoverAt[]; unknowns: LeftoverAt[] };
 }
 
 export const leftoverPlace = (l: LeftoverAt) => `${l.where}: ${l.field}`;
@@ -1477,6 +1484,9 @@ export function buildSnapshot(
   revision: Revision | null = null,
   // Ninth round: a signed revision's files come from that commit's tree (main passes treeSource).
   source: RecordSource = diskSource(record),
+  // Round 2 of pull request 130, item 1 (the unattended feed only): a row holding a word outside the
+  // vocabulary, or a capitalised word off the allow list, is left out of the snapshot instead of failing it.
+  opts: { dropWords?: boolean } = {},
 ): Built {
   const path = join(record, "state", "PENDING.md");
   const pending = source.read("state/PENDING.md");
@@ -1490,6 +1500,8 @@ export function buildSnapshot(
   const areas: Record<string, number> = {};
   let excluded = 0;
   let skipped = 0;
+  const leftOut = { term: 0, unknown: 0 };
+  const dropped: Built["dropped"] = { leftovers: [], unknowns: [] };
   const table = openTable(pending);
   // Every well-formed code in the open table, for the roadmap's "queued behind another open row".
   const openIds = new Set(table.rows.map((r) => r.cells["id"].trim()).filter((id) => ID_RE.test(id)).map((id) => id.toUpperCase()));
@@ -1499,7 +1511,12 @@ export function buildSnapshot(
     const okId = ID_RE.test(row.id);
     const out = threadOf(row, okId ? holds[row.id] : undefined, okId ? noteTimes(source, row.id) : [], policy, ctx);
     const where = `${path}:${row.line}`;
-    if (out.kind === "thread") {
+    if (out.kind === "thread" && opts.dropWords && (out.unknowns.length || out.leftovers.length)) {
+      excluded++;
+      leftOut.unknown++;
+      for (const l of out.leftovers) dropped.leftovers.push({ ...l, where });
+      for (const u of out.unknowns) dropped.unknowns.push({ ...u, where });
+    } else if (out.kind === "thread") {
       threads.push(out.thread);
       areas[out.thread.area] = (areas[out.thread.area] ?? 0) + 1;
       for (const l of out.leftovers) leftovers.push({ ...l, where });
@@ -1507,6 +1524,7 @@ export function buildSnapshot(
       for (const u of out.nameLike) nameLike.push({ ...u, where });
     } else if (out.kind === "excluded") {
       excluded++;
+      if (out.term) leftOut.term++;
       if (out.warning) warnings.push(`${where}: row left out, ${out.warning}`);
     } else {
       skipped++;
@@ -1529,6 +1547,8 @@ export function buildSnapshot(
     unknowns,
     nameLike,
     areas,
+    leftOut,
+    dropped,
   };
 }
 

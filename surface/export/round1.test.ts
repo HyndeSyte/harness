@@ -104,16 +104,15 @@ describe("item 4: after an unknown outcome, the store is read back first", () =>
   });
 });
 
-describe("item 6: a word refusal's words, alone, for Cain to propose additions", () => {
-  test("the refused words in the file (mode 0600), sorted and once each; no row text, place or snapshot", async () => {
+describe("item 6 (round 2: rows left out): the dropped rows' words, alone, in the file", () => {
+  test("the words of the rows left out in the file (mode 0600), sorted and once each; no row text, place or snapshot", async () => {
     const t = await setup(recordWith("| S3 | Ask Kestrelvane to zorblatquix the shed, then zorblatquix again. | Cain | Read it. | | Done. | 2026-11-18 |"));
     const file = join(t.keyDir, "rejected-tokens.txt");
-    let calls = 0;
-    const r = await t.put(["--rejected-tokens", file], async () => (calls++, new Response("{}", { status: 404 })));
-    expect(r.code).toBe(1);
-    expect(r.err).toContain(refusalLine("unknown-word"));
+    const r = await t.put(["--rejected-tokens", file], async (_u, init) =>
+      init.method === "GET" ? new Response("{}", { status: 404 }) : new Response(JSON.stringify({ stored: "t", id: await snapshotId(JSON.parse(String(init.body))) }), { status: 200 }),
+    );
+    expect(r.code).toBe(0);
     expect(r.err).not.toContain("zorblatquix");
-    expect(calls).toBe(0);
     const text = readFileSync(file, "utf8");
     expect(text).toBe("# unknown words\nzorblatquix\n# capitalised words\nKestrelvane\n");
     expect(text).not.toContain("shed");
@@ -121,7 +120,7 @@ describe("item 6: a word refusal's words, alone, for Cain to propose additions",
     expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 
-  test("no file on a refusal that isn't about words, nor on a stored upload", async () => {
+  test("no file when no row was left out for a word", async () => {
     const t = await setup(recordWith());
     const file = join(t.keyDir, "rejected-tokens.txt");
     const r = await t.put(["--rejected-tokens", file], async (_u, init) =>

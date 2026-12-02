@@ -91,10 +91,12 @@ file's, byte for byte; another changes the record between the two and checks not
 **Unattended uploads (Cain 0.21.0; the owner's decision of Dec 1: no per-upload approval).** `--put
 --unattended` takes no `--approved`, `--approve`, `--made-at`, `--first-upload` or `--replaces` (each
 is exit 2), and needs `--private-terms` and `--config`. Its `made_at` is the clock's. It always runs
-`--strict`: any row warning, capitalised word off the allow list or unknown lower-case or uncased word
-refuses the upload (exit 1), and the signer's own checks (a private term, a stem, an amount or a number
-in a signed text, among the rest) refuse it too. A row holding a private term is left out whole, as in
-every run. With no `surface.last-upload.json` beside the key it goes only into an empty store, read first
+`--strict`: any row warning refuses the upload (exit 1), and the signer's own checks (a private term, a
+stem, an amount or a number in a signed text, among the rest) refuse it too. A row holding a private term
+is left out whole, as in every run; since round 2 of pull request 130, unattended only, so is a row holding
+a capitalised word off the allow list or an unknown lower-case or uncased word, instead of the whole upload
+refused. One stderr line gives the counts by reason, `unattended: left out <n> row(s) for a term, <m> for
+an unknown word.`, never a word or a row. With no `surface.last-upload.json` beside the key it goes only into an empty store, read first
 through the digest route (no `--first-upload` needed); with one, the ancestry rule holds as above.
 Signing, the key check, the revision rules and the Worker are unchanged. Every refusal ends with one
 stderr line, `unattended: refused (<class>); nothing sent.`, the class one of `usage`, `config`, `key`,
@@ -103,9 +105,14 @@ stderr line, `unattended: refused (<class>); nothing sent.`, the class one of `u
 `unattended: stored.`. No line names a word. Cain's App runs it after each change to the open list
 (cain/DOCS.md, The surface feed), as a user of its own, on a copy of the record pinned at the commit it
 chose. Round 1 of pull request 130 added two unattended-only flags: `--rejected-tokens <file>` writes a
-word refusal's words alone (sorted, once each, no row, place or snapshot; mode 0600), and
+word refusal's words alone (sorted, once each, no row, place or snapshot; mode 0600; since round 2, the
+words of the rows left out for a word), and
 `--after-unknown` reads the store's digest back first and, when it already holds this record commit under
 this key, records it as the last upload and sends nothing again (a failed read is `unknown-outcome`).
+Round 2 added `--check`: the whole unattended run (the strict checks, the rows left out, the gate,
+signing and the upload's local checks) on the real record, stopping before the network (no read of the
+store, no upload, no marker), ending `unattended: checked.`; Cain's App runs it as its dry run before the
+first upload and after each change to the filter config.
 
 **An upload needs a revision (eighth round; ninth round: every input committed, the upstream fetched,
 the last upload's ancestry).** `--put` refuses with exit 2, nothing sent, when the record's revision

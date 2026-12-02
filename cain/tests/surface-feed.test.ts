@@ -8,13 +8,13 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  afterRun, cainTask, CLASSES, daneLine, dueAt, emptyOptions, fresh, gaveUpLine, MAX_TRIES, MIN_GAP_MS, noteChange, parseOutcome,
-  RETRY_MS, selfOffLine, SETTLE_MS, statusLine, TELL_DANE_AFTER, WATCHED, type FeedState, type RunResult,
+  afterRun, ALARMS, CLASSES, DAY_MS, dueAt, emptyOptions, fresh, MAX_TRIES, MIN_GAP_MS, noteChange, parseOutcome,
+  RETRY_MS, SETTLE_MS, statusLine, WATCHED, type FeedState, type RunResult,
 } from "../rootfs/opt/cain/feed/core.ts";
-import { copyDiagnostics, makeFeed, pinRecord, readOwn, releaseLock, takeLock, takeRerun, type Deps } from "../rootfs/opt/cain/feed/main.ts";
+import { gitOut, keepReports, makeFeed, pinRecord, readOwn, releaseLock, removeOldKeys, sourceProblem, takeLock, takeRerun, type Deps } from "../rootfs/opt/cain/feed/main.ts";
 import { exportArgs, readKeys, runExport } from "../rootfs/opt/cain/feed/side.ts";
 import {
-  canRead, canWrite, ensureCainDir, ensureLayout, keyFile, layout, markerFile, onDisk, outDir, runRecord, spec, CONFIG, TERMS, type Ids, type Layout,
+  canRead, canWrite, ensureCainDir, ensureLayout, keyFile, layout, markerFile, may, onDisk, outDir, runRecord, spec, CONFIG, TERMS, type Ids, type Layout,
 } from "../rootfs/opt/cain/feed/layout.ts";
 import { enabled, isStarter, markSelfOff, mergeLine, mergePending, mergeText, MIN_TERMS, offReason, policyHash, preparePolicy, termEntries } from "../rootfs/opt/cain/feed/policy.ts";
 
@@ -31,7 +31,7 @@ const CAIN = { uid: 1000, gids: [1000] }, SURFACE = { uid: 1002, gids: [1002] };
 const SELF: Ids = { rootUid: ME, rootGid: MYG, surfaceUid: ME, surfaceGid: MYG, cainUid: ME, cainGid: MYG };
 const SEA = "a1b2c3d4e5f6a7b8c9d0".repeat(2);
 
-const REAL_TERMS = ["Juniper", "Oakhollow", "Kestrelvane", "Brambleton", "Quillfeather", "Marrowby", "Tansyford", "Wrenhollow", "Ashgrove", "Fernwick", "re:surprise\\w*"].join("\n") + "\n";
+const REAL_TERMS = ["Hollinsby", "Oakhollow", "Kestrelvane", "Brambleton", "Quillfeather", "Marrowby", "Tansyford", "Wrenhollow", "Ashgrove", "Fernwick", "re:pellwick\\w*"].join("\n") + "\n";
 
 function tmpLayout(): Layout {
   const d = mkdtempSync(join(tmpdir(), "feed-layout-"));
@@ -51,8 +51,8 @@ function ready(l: Layout, terms = REAL_TERMS): Layout {
   return l;
 }
 
-// A fake world for makeFeed(): a clock, the keeper's tip, the filter digest, every upload and relay recorded.
-function world(results: (RunResult | null)[] = []) {
+// A fake world for makeFeed(): a clock, the keeper's tip, the filter digest, every upload, dry run and alarm recorded.
+function world(results: (RunResult | null)[] = [], dryResults: (RunResult | null)[] = []) {
   let now = 1_000_000;
   let tip: string | null = "c0";
   let touched = true;
@@ -60,7 +60,8 @@ function world(results: (RunResult | null)[] = []) {
   let off: string | null = null;
   let rerunAsked = false;
   let gate: Promise<void> | null = null;
-  const uploads: { at: number; commit: string; afterUnknown: boolean }[] = [], relays: string[] = [], statuses: string[] = [], logs: string[] = [], selfOffs: string[] = [];
+  const uploads: { at: number; commit: string; afterUnknown: boolean }[] = [], dryRuns: { at: number; commit: string }[] = [];
+  const alarms: string[] = [], clears: number[] = [], statuses: string[] = [], logs: string[] = [], selfOffs: string[] = [];
   const d: Deps = {
     now: () => now,
     tip: () => tip,
@@ -73,14 +74,19 @@ function world(results: (RunResult | null)[] = []) {
       if (gate) await gate;
       return results.length ? results.shift()! : { stored: true };
     },
+    dryRun: async (commit) => {
+      dryRuns.push({ at: now, commit });
+      return dryResults.length ? dryResults.shift()! : { stored: true };
+    },
     selfOff: (cls) => void selfOffs.push(cls),
-    relay: (t) => void relays.push(t),
+    alarm: (kind) => void alarms.push(kind),
+    clearAlarms: () => void clears.push(now),
     save: () => {},
     status: (l) => void statuses.push(l),
     log: (m) => void logs.push(m),
   };
   return {
-    d, uploads, relays, statuses, logs, selfOffs,
+    d, uploads, dryRuns, alarms, clears, statuses, logs, selfOffs,
     advance: (ms: number) => void (now += ms),
     commit: (c: string, t = true) => { tip = c; touched = t; },
     setPolicy: (p: string) => void (policy = p),
@@ -90,13 +96,15 @@ function world(results: (RunResult | null)[] = []) {
     get now() { return now; },
   };
 }
-const start = (): FeedState => ({ ...fresh(), seen: "c0", policySeen: "p0" });
+// A feed whose dry run passed for the filter config p0.
+const start = (): FeedState => ({ ...fresh(), seen: "c0", policySeen: "p0", dry: { policy: "p0", passed: true, at: 0, cls: null } });
 
 describe("debounce: at most once a minute, the last change in a burst wins", () => {
-  test("the first look uploads (the store holds nothing yet), after the settle time", async () => {
+  test("the first look uploads (the store holds nothing yet), after the dry run and the settle time", async () => {
     const w = world();
     const f = makeFeed(w.d);
     await f.tick();
+    expect(w.dryRuns.length).toBe(1);
     expect(w.uploads.length).toBe(0);
     w.advance(SETTLE_MS);
     await f.tick();
@@ -178,14 +186,26 @@ describe("item 4: pinned, serialized runs", () => {
     expect(f.state().lastGood).not.toBeNull();
   });
 
-  test("the run lock: exclusive while its holder lives, taken over once it is gone", () => {
+  test("the run lock (round 2, item 7): a kernel lock, exclusive while its holder lives, let go when it crashes", async () => {
     const d = mkdtempSync(join(tmpdir(), "feed-lock-"));
     const lock = join(d, "run.lock");
-    expect(takeLock(lock)).toBe(true);
-    expect(takeLock(lock)).toBe(false);
-    releaseLock(lock);
-    writeFileSync(lock, "999999999");               // a holder that no longer runs
-    expect(takeLock(lock)).toBe(true);
+    const fd = takeLock(lock);
+    expect(fd).not.toBeNull();
+    expect(takeLock(lock)).toBeNull();
+    releaseLock(fd!);
+    // Another process takes it, says so, and is killed outright (no cleanup of any kind runs).
+    const holder = Bun.spawn(["bun", "-e", `import { takeLock } from ${JSON.stringify(join(OPT, "feed", "main.ts"))}; if (takeLock(${JSON.stringify(lock)}) === null) process.exit(3); console.log("held"); await Bun.sleep(60000);`], { stdout: "pipe", stderr: "inherit" });
+    const reader = holder.stdout.getReader();
+    const first = new TextDecoder().decode((await reader.read()).value);
+    expect(first.trim()).toBe("held");
+    expect(takeLock(lock)).toBeNull();               // held while it lives, whatever its age
+    holder.kill("SIGKILL");
+    await holder.exited;
+    const again = takeLock(lock);                    // the kernel let go when it died; no liveness check
+    expect(again).not.toBeNull();
+    releaseLock(again!);
+    const main = readFileSync(join(OPT, "feed", "main.ts"), "utf8");
+    expect(main).not.toMatch(/process\.kill\(pid, 0\)/);
   });
 
   test("after an unknown outcome the next run reads the store back first; retries stop at 3 for one commit", async () => {
@@ -196,7 +216,7 @@ describe("item 4: pinned, serialized runs", () => {
     expect(w.uploads.map((u) => u.afterUnknown)).toEqual([false, true, true]);
     expect(MAX_TRIES).toBe(3);
     expect(f.state().blocked?.cls).toBe("unknown-outcome");
-    expect(w.relays.filter((r) => r.startsWith("The surface feed tried 3 times"))).toEqual([gaveUpLine("unknown-outcome")]);
+    expect(w.alarms).toEqual([ALARMS.retries]);
     // A new commit runs again, still reading back first.
     w.commit("b".repeat(40)); w.advance(SETTLE_MS); await f.tick(); w.advance(SETTLE_MS); await f.tick();
     expect(w.uploads.length).toBe(4);
@@ -230,55 +250,43 @@ describe("item 4: pinned, serialized runs", () => {
   });
 });
 
-describe("item 5: refusals never feed the watcher", () => {
-  test("strict refusals: one task for Cain per streak, Dane's line once at the third, cleared by a good upload", async () => {
-    const results: RunResult[] = [
-      { stored: false, cls: "unknown-word" }, { stored: false, cls: "unknown-word" }, { stored: false, cls: "unknown-word" },
-      { stored: false, cls: "unknown-word" }, { stored: true }, { stored: false, cls: "unknown-word" },
-    ];
-    const w = world(results);
-    const f = makeFeed(w.d, start());
-    for (let i = 1; i <= 6; i++) { w.commit(`c${i}`); await f.tick(); w.advance(MIN_GAP_MS); await f.tick(); }
-    expect(w.uploads.length).toBe(6);
-    const tasks = w.relays.filter((r) => r.startsWith("The surface feed didn't upload"));
-    const dane = w.relays.filter((r) => r.includes("Tell Dane"));
-    expect(tasks.length).toBe(2);
-    expect(dane.length).toBe(1);
-    expect(w.relays.indexOf(dane[0])).toBe(1);
-    expect(f.state().streak?.n).toBe(1);
-  });
-
-  test("a deterministic refusal isn't tried again until the record commit or the filter config changes; a rerun alone doesn't", async () => {
-    const w = world([{ stored: false, cls: "unknown-word" }]);
+describe("item 5, and round 2 item 3: refusals never feed the watcher, and never loop", () => {
+  test("round 2, item 3: a deterministic refusal isn't tried again for a new record commit or a rerun; once a day, or on a new filter config", async () => {
+    const w = world([{ stored: false, cls: "rejected" }, { stored: false, cls: "rejected" }, { stored: false, cls: "rejected" }]);
     const f = makeFeed(w.d, start());
     w.commit("c1"); await f.tick(); w.advance(SETTLE_MS); await f.tick();
     expect(w.uploads.length).toBe(1);
-    for (let i = 0; i < 3; i++) { w.ask(); w.advance(MIN_GAP_MS); await f.tick(); }
-    for (let i = 0; i < 60; i++) { w.advance(RETRY_MS / 10); await f.tick(); }
+    // New commits, every ten minutes for hours, and Cain's reruns: nothing runs.
+    for (let i = 2; i < 60; i++) { w.commit(`c${i}`); w.ask(); w.advance(10 * 60_000); await f.tick(); }
     expect(w.uploads.length).toBe(1);
-    expect(w.statuses.at(-1)).toContain("waiting for a change to the record or the filter config");
-    w.setPolicy("p1"); w.advance(SETTLE_MS); await f.tick(); w.advance(SETTLE_MS); await f.tick();
+    expect(w.statuses.at(-1)).toContain("or when the filter config changes");
+    // A new filter config runs it again at once (after its dry run).
+    w.setPolicy("p1"); await f.tick();
+    w.advance(SETTLE_MS); await f.tick();
     expect(w.uploads.length).toBe(2);
-    w.commit("c2"); w.advance(MIN_GAP_MS); await f.tick(); w.advance(SETTLE_MS); await f.tick();
-    expect(w.uploads.map((u) => u.commit)).toEqual(["c1", "c1", "c2"]);
+    // And a day after the last refusal, once, though nothing changed.
+    const at = w.now;
+    for (let i = 0; i < 25; i++) { w.advance(60 * 60_000); await f.tick(); }
+    expect(w.uploads.length).toBe(3);
+    expect(w.uploads[2].at - at).toBeGreaterThanOrEqual(DAY_MS);
   });
 
-  test("only transient classes retry on a timer", () => {
+  test("only transient classes retry on a timer; a deterministic one waits a day", () => {
     for (const cls of ["revision", "unknown-outcome", "unresolved"] as const)
       expect([cls, afterRun(fresh(), 0, 0, { stored: false, cls }, "c", "p").state.retryAt]).toEqual([cls, RETRY_MS]);
     for (const cls of ["unknown-word", "rejected", "config", "key", "gate", "unknown", "record"] as const) {
       const s = afterRun(fresh(), 0, 0, { stored: false, cls }, "c", "p").state;
-      expect([cls, s.retryAt, s.blocked]).toEqual([cls, null, { commit: "c", policy: "p", cls }]);
+      expect([cls, s.retryAt, s.blocked]).toEqual([cls, DAY_MS, { commit: "c", policy: "p", cls, until: DAY_MS }]);
     }
   });
 
-  test("history and preflight refusals turn the feed off: the mark, the status, one line to Cain", async () => {
+  test("history and preflight refusals turn the feed off: the mark, the status, the owner's alarm once", async () => {
     for (const cls of ["history", "preflight"] as const) {
       const w = world([{ stored: false, cls }]);
       const f = makeFeed(w.d, start());
       w.commit("c1"); await f.tick(); w.advance(SETTLE_MS); await f.tick();
       expect(w.selfOffs).toEqual([cls]);
-      expect(w.relays).toEqual([selfOffLine(cls)]);
+      expect(w.alarms).toEqual([ALARMS.off]);
       expect(f.state().retryAt).toBeNull();
     }
     const l = ready(tmpLayout());
@@ -290,15 +298,14 @@ describe("item 5: refusals never feed the watcher", () => {
     expect(offReason(l, ME)).toBeNull();
   });
 
-  test("no task, line or status names a word or the report, and each keeps the refusal out of the watched paths", () => {
-    for (const cls of CLASSES) {
-      for (const m of [cainTask(cls), daneLine(cls), gaveUpLine(cls), selfOffLine(cls)]) {
-        expect(m).not.toMatch(/dry-run|--report|private\.txt|Build item/);
-        expect(m).not.toContain("—");
-      }
-      for (const m of [cainTask(cls), gaveUpLine(cls), selfOffLine(cls)]) expect(m).toContain("Keep this out of the open list, holds and notes");
+  test("round 2, item 3: feedback for Cain is the feed's status files alone: nothing typed to his session, nothing in the record", () => {
+    const main = readFileSync(join(OPT, "feed", "main.ts"), "utf8");
+    const core = readFileSync(join(OPT, "feed", "core.ts"), "utf8");
+    for (const src of [main, core]) {
+      expect(src).not.toMatch(/relay\.queue|RELAY_QUEUE|appendFileSync|relay:/);
+      expect(src).not.toMatch(/record-queue|RECORD_QUEUE/);
     }
-    expect(TELL_DANE_AFTER).toBe(3);
+    for (const w of ["cainTask", "daneLine", "gaveUpLine", "selfOffLine"]) expect(core).not.toContain(`function ${w}`);
   });
 
   test("the feed's state and Cain's diagnostics live outside the record, and outside every watched path", () => {
@@ -309,23 +316,191 @@ describe("item 5: refusals never feed the watcher", () => {
     }
   });
 
-  test("only the exporter's class line is read; any other text is an unknown refusal", () => {
+  test("only the exporter's class and counts lines are read; any other text is an unknown refusal", () => {
     const leak = "unknown word: state/PENDING.md:9: title\nzorblat Kestrel\nunattended: refused (unknown-word); nothing sent.";
     expect(parseOutcome(leak, 1)).toEqual({ stored: false, cls: "unknown-word" });
     expect(parseOutcome("unattended: stored.", 0)).toEqual({ stored: true });
     expect(parseOutcome("unattended: stored.", 1)).toEqual({ stored: false, cls: "unknown" });
     expect(parseOutcome("unattended: refused (zorblat); nothing sent.", 1)).toEqual({ stored: false, cls: "unknown" });
     expect(parseOutcome("", null)).toEqual({ stored: false, cls: "unknown" });
+    const counted = "unattended: left out 2 row(s) for a term, 1 for an unknown word.\nunattended: stored.";
+    expect(parseOutcome(counted, 0)).toEqual({ stored: true, leftOut: { term: 2, unknown: 1 } });
+    expect(parseOutcome("unattended: checked.", 0)).toEqual({ stored: false, cls: "unknown" });
+    expect(parseOutcome("unattended: checked.", 0, true)).toEqual({ stored: true });
   });
 
-  test("the status line: the last good upload, the last refusal's class, the next due", () => {
-    const st = afterRun(noteChange(fresh(), 0), 0, Date.parse("2026-12-01T15:00:00Z"), { stored: false, cls: "rejected" }, "c", "p").state;
-    expect(statusLine({ ...st, seen: "c", policySeen: "p" }, null, Date.parse("2026-12-01T15:00:00Z"))).toBe(
-      "surface feed: last good upload never; last refusal rejected at 2026-12-01T15:00:00.000Z, 1 in a row; next due waiting for a change to the record or the filter config",
+  test("the status line: the last good upload, the last refusal's class, the rows left out by reason, the next due", () => {
+    const at = Date.parse("2026-12-01T15:00:00Z");
+    const st = afterRun(noteChange(start(), 0), 0, at, { stored: false, cls: "rejected", leftOut: { term: 1, unknown: 2 } }, "c", "p0").state;
+    expect(statusLine({ ...st, seen: "c" }, null, at)).toBe(
+      "surface feed: last good upload never; last refusal rejected at 2026-12-01T15:00:00.000Z, 1 in a row; last run left out 3 row(s) (1 for a term, 2 for an unknown word); next due 2026-12-02T15:00:00.000Z, or when the filter config changes",
     );
-    const good = afterRun(st, 0, Date.parse("2026-12-01T15:02:00Z"), { stored: true }, "c", "p").state;
-    expect(statusLine(good, null, 0)).toMatch(/last good upload 2026-12-01T15:02:00.000Z; last refusal rejected at .*, since cleared; next due nothing due/);
+    const good = afterRun(st, 0, Date.parse("2026-12-01T15:02:00Z"), { stored: true, leftOut: { term: 0, unknown: 0 } }, "c", "p0").state;
+    expect(statusLine(good, null, 0)).toMatch(/last good upload 2026-12-01T15:02:00.000Z; last refusal rejected at .*, since cleared; last run left out 0 row\(s\).*; next due nothing due/);
     expect(statusLine(fresh(), "surface_publisher_token empty in the App's options", 0)).toBe("surface feed: off (surface_publisher_token empty in the App's options)");
+  });
+});
+
+describe("round 2, item 1: unknown words drop rows, and never reach the assistant", () => {
+  test("the refused words, the places and the dry run's report are root's alone (0600, root's folder); Cain and surface read none", () => {
+    const l = layout({});
+    for (const n of ["refused-words.txt", "last-run.txt", "dry-run.txt"]) {
+      const p = join(l.feed, n);
+      expect(spec(l, IMAGE).find((e) => e.path === p)).toMatchObject({ uid: 0, gid: 0, mode: 0o600 });
+      expect([p, canRead(l, IMAGE, p, CAIN), canRead(l, IMAGE, p, SURFACE)]).toEqual([p, false, false]);
+    }
+    // Nothing of a word or a place where Cain can read.
+    for (const e of spec(l, IMAGE).filter((x) => x.path.startsWith(l.diag + "/"))) expect(e.path).toBe(join(l.diag, "pending-result.txt"));
+  });
+
+  test("keepReports copies the uploader's words and places into root's folder at 0600, never the diagnostics folder", () => {
+    const l = ready(tmpLayout());
+    mkdirSync(outDir(l), { recursive: true });
+    writeFileSync(join(outDir(l), "rejected-tokens.txt"), "# unknown words\nzorblatquix\n");
+    writeFileSync(join(outDir(l), "last-run.txt"), "unattended: stored.\n");
+    keepReports(l, SELF);
+    expect(readFileSync(join(l.feed, "refused-words.txt"), "utf8")).toContain("zorblatquix");
+    expect(statSync(join(l.feed, "refused-words.txt")).mode & 0o777).toBe(0o600);
+    expect(statSync(join(l.feed, "last-run.txt")).mode & 0o777).toBe(0o600);
+    expect(readdirSync(l.diag).filter((n) => n !== "pending-result.txt")).toEqual([]);
+    keepReports(l, SELF, true);
+    expect(readFileSync(join(l.feed, "dry-run.txt"), "utf8")).toContain("zorblatquix");
+    expect(statSync(join(l.feed, "dry-run.txt")).mode & 0o777).toBe(0o600);
+  });
+
+  test("the status gives only counts by reason; Cain's commands, CLAUDE.md and DOCS carry no refused-words path for him", () => {
+    const line = statusLine({ ...start(), leftOut: { term: 4, unknown: 5 } }, null, 0);
+    expect(line).toContain("last run left out 9 row(s) (4 for a term, 5 for an unknown word)");
+    const sh = readFileSync(join(OPT, "surface-feed.sh"), "utf8");
+    expect(sh).not.toMatch(/rejected-tokens|refused-words|last-run|\bwords\)|\bplaces\)/);
+    const claude = readFileSync(join(OPT, "CLAUDE.md"), "utf8");
+    const at = claude.indexOf("## The surface feed");
+    const section = claude.slice(at, claude.indexOf("\n## ", at + 5));
+    expect(section).not.toMatch(/refused words|rejected-tokens|surface-feed\.sh words|places/);
+    const docs = readFileSync(join(ROOT, "cain", "DOCS.md"), "utf8");
+    const d0 = docs.indexOf("## The surface feed");
+    const feed = docs.slice(d0, docs.indexOf("\n## ", d0 + 5));
+    expect(feed).not.toMatch(/rejected-tokens|diag\/last-run|propose/i);
+    expect(feed).toContain("refused-words.txt");
+  });
+});
+
+describe("round 2, item 2: the first upload only after a dry run on the real record", () => {
+  test("no upload until a dry run passes for the current filter config; a failed one waits a day or a new config", async () => {
+    const w = world([], [{ stored: false, cls: "row-warning" }, { stored: false, cls: "row-warning" }]);
+    const f = makeFeed(w.d, { ...fresh(), seen: "c0", policySeen: "p0" });
+    w.commit("c1");
+    for (let i = 0; i < 120; i++) { w.advance(60_000); await f.tick(); }
+    expect(w.dryRuns.length).toBe(1);
+    expect(w.uploads.length).toBe(0);
+    expect(w.statuses.at(-1)).toMatch(/^surface feed: no upload until a dry run on the current record and filter config passes; the last one was refused \(row-warning\)/);
+    // New commits don't run it again.
+    for (let i = 2; i < 10; i++) { w.commit(`c${i}`); w.advance(60_000); await f.tick(); }
+    expect(w.dryRuns.length).toBe(1);
+    // A new filter config does (and it fails again); then a day later once more, which passes.
+    w.setPolicy("p1"); await f.tick();
+    expect(w.dryRuns.length).toBe(2);
+    for (let i = 0; i < 25; i++) { w.advance(60 * 60_000); await f.tick(); }
+    expect(w.dryRuns.length).toBe(3);
+    expect(f.state().dry).toMatchObject({ policy: "p1", passed: true });
+    w.advance(SETTLE_MS); await f.tick();
+    expect(w.uploads.length).toBe(1);
+  });
+
+  test("a policy change needs a new dry run before the next upload", async () => {
+    const w = world();
+    const f = makeFeed(w.d, start());
+    w.commit("c1"); await f.tick(); w.advance(SETTLE_MS); await f.tick();
+    expect([w.dryRuns.length, w.uploads.length]).toEqual([0, 1]);
+    w.setPolicy("p1"); w.advance(MIN_GAP_MS); await f.tick();
+    expect([w.dryRuns.length, w.uploads.length]).toEqual([1, 1]);
+    w.advance(SETTLE_MS); await f.tick();
+    expect(w.uploads.length).toBe(2);
+    expect(f.state().dry?.policy).toBe("p1");
+  });
+
+  test("off while a starter marker or a starter line remains anywhere in the terms file, whatever the count", () => {
+    const starter = readFileSync(join(OPT, "surface", "starter", TERMS), "utf8");
+    const own = REAL_TERMS + "Lindenholt\n";
+    const l = ready(tmpLayout(), own);
+    expect(offReason(l, ME)).toBeNull();
+    // One starter line among the owner's.
+    writeFileSync(join(l.policy, TERMS), own + "re:surprise\\w*\n");
+    expect(offReason(l, ME)).toContain("still holds the image's made-up starter");
+    // The marker at the end of a long file.
+    writeFileSync(join(l.policy, TERMS), own + starter.split("\n")[0] + "\n");
+    expect(offReason(l, ME)).toContain("still holds the image's made-up starter");
+    expect(isStarter("Lindenholt\n  Juniper  \n", starter)).toBe(true);
+  });
+
+  test("the uploader's dry run passes --check (nothing sent), and the feed keeps its report root's", () => {
+    const l = layout({});
+    expect(exportArgs(l, false, true).at(-1)).toBe("--check");
+    expect(exportArgs(l, true, true)).not.toContain("--after-unknown");
+    const main = readFileSync(join(OPT, "feed", "main.ts"), "utf8");
+    expect(main).toContain("dryRun: (commit) => run(commit, false, true)");
+    expect(main).toContain("keepReports(l, ids, check)");
+  });
+});
+
+describe("round 2, item 4: the owner hears directly, once an episode", () => {
+  test("transient retries running out raise one alarm; the next good upload clears it", async () => {
+    const t = { stored: false, cls: "unresolved" } as const;
+    const w = world([t, t, t, t, t, t, { stored: true }]);
+    const f = makeFeed(w.d, start());
+    w.commit("c1"); await f.tick(); w.advance(SETTLE_MS); await f.tick();
+    for (let i = 0; i < 20; i++) { w.advance(RETRY_MS); await f.tick(); }
+    expect(w.alarms).toEqual([ALARMS.retries]);
+    w.commit("c2"); w.advance(SETTLE_MS); await f.tick();
+    for (let i = 0; i < 20; i++) { w.advance(RETRY_MS); await f.tick(); }
+    expect(w.alarms).toEqual([ALARMS.retries]);   // the same episode: once
+    w.commit("c3"); await f.tick(); w.advance(SETTLE_MS); await f.tick();
+    expect(f.state().lastGood).not.toBeNull();
+    expect(w.clears.length).toBe(1);
+    expect(f.state().alarms).toEqual({ off: false, retries: false, stale: false });
+  });
+
+  test("no good upload within 24 hours of a pending change: one alarm; cleared by the next good upload", async () => {
+    const r = { stored: false, cls: "rejected" } as const;
+    const w = world([r, r, { stored: true }]);
+    const f = makeFeed(w.d, start());
+    w.commit("c1"); await f.tick(); w.advance(SETTLE_MS); await f.tick();
+    for (let i = 0; i < 23; i++) { w.advance(60 * 60_000); await f.tick(); }
+    expect(w.alarms).toEqual([]);
+    for (let i = 0; i < 30; i++) { w.advance(60 * 60_000); await f.tick(); }
+    expect(w.alarms).toEqual([ALARMS.stale]);
+    expect(f.state().lastGood).not.toBeNull();
+    expect(w.clears.length).toBe(1);
+  });
+
+  test("while the feed is off no day's alarm counts; once on, the day starts", async () => {
+    const w = world();
+    const f = makeFeed(w.d, start());
+    w.setOff("the owner's enable flag isn't set");
+    w.commit("c1");
+    for (let i = 0; i < 50; i++) { w.advance(60 * 60_000); await f.tick(); }
+    expect(w.alarms).toEqual([]);
+    w.setOff(null);
+    await f.tick();
+    expect(w.alarms).toEqual([]);
+  });
+
+  test("notice.sh has the surface group: three alarms, each raised and cleared, each naming its cause", () => {
+    const NOTICE = join(OPT, "notice.sh");
+    const src = readFileSync(NOTICE, "utf8");
+    expect(src).toMatch(/GROUPS_ALL="[^"]* surface"/);
+    expect(src).toContain("surface-off|surface-retries|surface-stale) echo surface ;;");
+    expect(src).toContain('surface) groups="surface" ;;');
+    for (const k of Object.values(ALARMS)) {
+      const r = Bun.spawnSync(["bash", NOTICE, "text", k, "a cause"], { stdout: "pipe", stderr: "pipe" });
+      expect([k, r.exitCode]).toEqual([k, 0]);
+      const t = r.stdout.toString();
+      expect(t).toContain("(a cause)");
+      expect(t).not.toContain("—");
+    }
+    const main = readFileSync(join(OPT, "feed", "main.ts"), "utf8");
+    expect(main).toContain('noticeCall(notice, ["tell", kind, cause], log)');
+    expect(main).toContain('noticeCall(notice, ["clear", "surface"], log)');
   });
 });
 
@@ -340,7 +515,7 @@ describe("item 1: the uploader's own identity", () => {
       expect([p, canWrite(l, IMAGE, p, CAIN), canRead(l, IMAGE, p, CAIN)]).toEqual([p, false, false]);
       expect([p, canWrite(l, IMAGE, p, SURFACE), canRead(l, IMAGE, p, SURFACE)]).toEqual([p, false, true]);
     }
-    for (const p of [join(l.diag, "rejected-tokens.txt"), join(l.diag, "last-run.txt"), join(l.feed, "status.txt")]) {
+    for (const p of [join(l.diag, "pending-result.txt"), join(l.feed, "status.txt")]) {
       expect([p, canRead(l, IMAGE, p, CAIN), canWrite(l, IMAGE, p, CAIN)]).toEqual([p, true, false]);
       expect([p, canRead(l, IMAGE, p, SURFACE)]).toEqual([p, p.endsWith("status.txt")]);
     }
@@ -380,7 +555,7 @@ describe("item 1: the uploader's own identity", () => {
   test("the keys reach the uploader on stdin only; as-surface runs as surface with nothing of root's environment", () => {
     const main = readFileSync(join(OPT, "feed", "main.ts"), "utf8");
     expect(main).toContain('Bun.spawn([...asSurface, "bun", side, "export"], { stdin: "pipe"');
-    expect(main).toContain("child.stdin.write(JSON.stringify({ ...keys, afterUnknown }))");
+    expect(main).toContain("child.stdin.write(JSON.stringify({ ...keys, afterUnknown, check }))");
     expect(main).not.toMatch(/as-cain|asCain/);
     const as = readFileSync(join(OPT, "as-surface"), "utf8");
     expect(as).toContain("setpriv --reuid=surface --regid=surface --init-groups --no-new-privs --inh-caps=-all --bounding-set=-all");
@@ -388,7 +563,7 @@ describe("item 1: the uploader's own identity", () => {
     const run = readFileSync(join(ROOT, "cain", "rootfs", "etc", "services.d", "cain", "run"), "utf8");
     expect(run).toContain('bun "$OPT/feed/main.ts"');
     expect(run.split("\n").filter((l) => /SURFACE_(ACCESS|PUBLISHER)/.test(l) && /echo|printf|log/.test(l))).toEqual([]);
-    expect(readKeys('{"id":"a","secret":"b","token":"c","afterUnknown":true}')).toEqual({ id: "a", secret: "b", token: "c", afterUnknown: true });
+    expect(readKeys('{"id":"a","secret":"b","token":"c","afterUnknown":true}')).toEqual({ id: "a", secret: "b", token: "c", afterUnknown: true, check: false });
     expect(readKeys('{"id":"a","secret":"","token":"c"}')).toBeNull();
   });
 
@@ -420,13 +595,13 @@ describe("item 2: a filter config Cain can't loosen", () => {
   test("the pending file in Cain's folder: an addition is merged and committed; a removal is ignored and logged; the file is taken", () => {
     const l = ready(tmpLayout());
     const before = git(l.policy, "rev-parse", "HEAD");
-    writeFileSync(join(l.cainDir, "pending-terms.txt"), "Pinecrest\n-Juniper\n");
+    writeFileSync(join(l.cainDir, "pending-terms.txt"), "Pinecrest\n-Hollinsby\n");
     const r = mergePending(l)!;
     expect(r.added).toBe(1);
     expect(r.ignoredRemovals).toEqual([2]);
     const terms = readFileSync(join(l.policy, TERMS), "utf8");
     expect(terms).toContain("Pinecrest");
-    expect(terms).toContain("Juniper");
+    expect(terms).toContain("Hollinsby");
     expect(git(l.policy, "rev-parse", "HEAD")).not.toBe(before);
     expect(git(l.policy, "status", "--porcelain")).toBe("");
     expect(existsSync(join(l.cainDir, "pending-terms.txt"))).toBe(false);
@@ -470,17 +645,17 @@ describe("item 3: default off until real", () => {
 
   test("off while the terms file is the starter, by its marker or its bytes", () => {
     const l = ready(tmpLayout(), readFileSync(join(OPT, "surface", "starter", TERMS), "utf8"));
-    expect(offReason(l, ME)).toBe("the private terms file is still the image's made-up starter");
+    expect(offReason(l, ME)).toBe("the private terms file still holds the image's made-up starter (its marker or one of its lines)");
     // The marker, even with ten more entries added after it.
     writeFileSync(join(l.policy, TERMS), readFileSync(join(OPT, "surface", "starter", TERMS), "utf8") + REAL_TERMS);
-    expect(offReason(l, ME)).toBe("the private terms file is still the image's made-up starter");
+    expect(offReason(l, ME)).toBe("the private terms file still holds the image's made-up starter (its marker or one of its lines)");
     // Its bytes, with no marker (a starter without one).
     const s = mkdtempSync(join(tmpdir(), "feed-starter-"));
     writeFileSync(join(s, TERMS), REAL_TERMS);
     expect(isStarter(REAL_TERMS, REAL_TERMS)).toBe(true);
     const l2 = ready({ ...tmpLayout(), starter: join(OPT, "surface", "starter") });
     writeFileSync(join(l2.policy, TERMS), REAL_TERMS);
-    expect(offReason({ ...l2, starter: s }, ME)).toBe("the private terms file is still the image's made-up starter");
+    expect(offReason({ ...l2, starter: s }, ME)).toBe("the private terms file still holds the image's made-up starter (its marker or one of its lines)");
   });
 
   test("off with fewer than 10 entries", () => {
@@ -509,11 +684,17 @@ describe("item 3: default off until real", () => {
   test("the feed process started with an option empty: says off once, writes the status, uploads nothing", async () => {
     const l = tmpLayout();
     const relay = join(l.feed + "-relay.queue");
+    // Round 2, item 5: an old signing key left in Cain's folder is deleted at start, and logged.
+    const old = join(l.feed, "..", "cain", "surface", "key");
+    mkdirSync(old, { recursive: true });
+    writeFileSync(join(old, "surface.key"), "-----BEGIN PRIVATE KEY-----\nnot a real key\n-----END PRIVATE KEY-----\n");
+    writeFileSync(join(old, "surface.pub.entry"), "public\n");
     const child = Bun.spawn(["bun", join(OPT, "feed", "main.ts")], {
       env: {
         PATH: process.env.PATH!, SURFACE_FEED_DIR: l.feed, SURFACE_POLICY_DIR: l.policy, SURFACE_UPLOADER_HOME: l.uploader,
         SURFACE_RUN_DIR: l.run, SURFACE_DIR: l.cainDir, RELAY_QUEUE: relay, SURFACE_AS_CMD: "", SURFACE_STARTER: l.starter,
-        SURFACE_EXPORTER: EXPORTER, RECORD_DIR: join(l.feed, "..", "record"),
+        SURFACE_EXPORTER: EXPORTER, RECORD_DIR: join(l.feed, "..", "record"), SURFACE_CAIN_DIRS: join(l.feed, "..", "cain"),
+        SURFACE_NOTICE: "/bin/false",
         ROOT_UID: String(ME), ROOT_GID: String(MYG), SURFACE_UID: String(ME), SURFACE_GID: String(MYG), CAIN_UID: String(ME), CAIN_GID: String(MYG),
         SURFACE_ACCESS_CLIENT_ID: "id", SURFACE_ACCESS_CLIENT_SECRET: "secret-value", SURFACE_PUBLISHER_TOKEN: "",
       },
@@ -529,12 +710,15 @@ describe("item 3: default off until real", () => {
     expect(out).not.toContain("secret-value");
     expect(existsSync(relay)).toBe(false);
     expect(out.split("\n").filter((x) => x.includes("made one from the image's made-up starter")).length).toBe(2);
+    expect(existsSync(join(old, "surface.key"))).toBe(false);
+    expect(existsSync(join(old, "surface.pub.entry"))).toBe(true);
+    expect(out).toContain(`deleted an old surface signing key in Cain's folders: ${join(old, "surface.key")}`);
     expect(existsSync(keyFile(l))).toBe(true);     // the key made once, in the uploader's home
     expect(statSync(keyFile(l)).mode & 0o777).toBe(0o600);
   });
 });
 
-describe("items 6 and 8: diagnostics Cain can act on; the marker on the data volume", () => {
+describe("items 6 and 8: the run's reports; the marker on the data volume", () => {
   function recordFor(l: Layout, row: string) {
     const d = join(l.feed, "..");
     const bare = join(d, "github.git"), keeper = join(d, "keeper");
@@ -547,7 +731,7 @@ describe("items 6 and 8: diagnostics Cain can act on; the marker on the data vol
     return { keeper, commit: git(keeper, "rev-parse", "HEAD") };
   }
 
-  test("the real exporter on the pinned copy: a word refusal before any request; the words alone for Cain, never in the places", async () => {
+  test("the real exporter on the pinned copy, as the dry run runs it: the word's row left out and counted, nothing sent, the words root's alone", async () => {
     const l = ready(tmpLayout());
     // The exporter config of the image's starter, with the record's fixture names.
     const { keeper, commit } = recordFor(l, "| S3 | Ask Kestrelvanez to zorblatquix the shed. | Cain | Read it. | | Done. | 2026-11-18 |");
@@ -556,21 +740,17 @@ describe("items 6 and 8: diagnostics Cain can act on; the marker on the data vol
     ensureLayout(l, SELF);
     pinRecord(l, keeper, commit, SELF);
     execFileSync("bun", [EXPORTER, "--keygen", join(l.uploader, "key")], { stdio: "ignore" });
-    const r = await runExport(l, { id: "the-id-value", secret: "the-secret-value", token: "the-token-value" });
-    expect(r).toEqual({ stored: false, cls: "unknown-word" });
-    copyDiagnostics(l, SELF, r);
-    const words = readFileSync(join(l.diag, "rejected-tokens.txt"), "utf8");
-    expect(words).toBe("# unknown words\nzorblatquix\n# capitalised words\nKestrelvanez\n");
-    expect(words).not.toContain("shed");
-    const places = readFileSync(join(l.diag, "last-run.txt"), "utf8");
-    expect(places).toContain("unattended: refused (unknown-word); nothing sent.");
-    expect(places).not.toContain("zorblatquix");
-    expect(places).not.toContain("the-id-value");
-    expect(statSync(join(l.diag, "rejected-tokens.txt")).mode & 0o777).toBe(0o640);
-    expect(existsSync(markerFile(l))).toBe(false);
-    // A refusal that isn't about words leaves no words file.
-    copyDiagnostics(l, SELF, { stored: false, cls: "rejected" });
-    expect(existsSync(join(l.diag, "rejected-tokens.txt"))).toBe(false);
+    const r = await runExport(l, { id: "the-id-value", secret: "the-secret-value", token: "the-token-value", check: true });
+    expect(r).toEqual({ stored: true, leftOut: { term: 0, unknown: 1 } });
+    keepReports(l, SELF, true);
+    const report = readFileSync(join(l.feed, "dry-run.txt"), "utf8");
+    expect(report).toContain("unattended: checked.");
+    expect(report).toContain("# unknown words\nzorblatquix\n# capitalised words\nKestrelvanez\n");
+    expect(report).not.toContain("the-id-value");
+    expect(statSync(join(l.feed, "dry-run.txt")).mode & 0o777).toBe(0o600);
+    expect(existsSync(markerFile(l))).toBe(false);   // nothing went anywhere
+    // The words never reach the diagnostics Cain reads.
+    expect(readdirSync(l.diag).filter((n) => n !== "pending-result.txt")).toEqual([]);
   });
 
   test("the exporter's arguments: the pinned copy, root's terms and config, the uploader's key, the words to its own folder", () => {
@@ -659,5 +839,110 @@ describe("the image's copy of the exporter", () => {
       expect([dst, readFileSync(join(OPT, "surface", dst), "utf8") === readFileSync(join(ROOT, src), "utf8")]).toEqual([dst, true]);
     const all = (d: string): string[] => readdirSync(d).flatMap((n) => (statSync(join(d, n)).isDirectory() ? all(join(d, n)).map((x) => `${n}/${x}`) : [n]));
     expect(all(join(OPT, "surface")).sort()).toEqual(pairs.map(([, d]) => d).sort());
+  });
+});
+
+describe("round 2, item 5: old credentials retired; the tokens' source is root's alone", () => {
+  test("removeOldKeys deletes surface.key files in Cain's folders, logs each, follows no link, leaves the rest", () => {
+    const d = mkdtempSync(join(tmpdir(), "feed-oldkey-"));
+    const cain = join(d, "cain"), work = join(d, "work"), elsewhere = join(d, "elsewhere");
+    for (const p of [join(cain, "surface", "key"), join(work, "a", "b"), elsewhere]) mkdirSync(p, { recursive: true });
+    writeFileSync(join(cain, "surface", "key", "surface.key"), "k");
+    writeFileSync(join(work, "a", "b", "surface.key"), "k");
+    writeFileSync(join(cain, "surface", "key", "surface.pub"), "p");
+    writeFileSync(join(elsewhere, "surface.key"), "the uploader's own, outside Cain's folders");
+    symlinkSync(elsewhere, join(cain, "link"));
+    const said: string[] = [];
+    const gone = removeOldKeys([cain, work, join(d, "missing")], (m) => void said.push(m));
+    expect(gone.sort()).toEqual([join(cain, "surface", "key", "surface.key"), join(work, "a", "b", "surface.key")].sort());
+    expect(said.length).toBe(2);
+    expect(said[0]).toContain("remove its public entry from the Worker's and the app's key lists");
+    expect(existsSync(join(elsewhere, "surface.key"))).toBe(true);
+    expect(existsSync(join(cain, "surface", "key", "surface.pub"))).toBe(true);
+    // The App's run of it covers the old key's folder.
+    expect(readFileSync(join(OPT, "feed", "main.ts"), "utf8")).toContain('SURFACE_CAIN_DIRS ?? "/data/cain:/data/work"');
+  });
+
+  test("the three tokens come from the App's options, which only root reads; DOCS says so and has the key-list step", () => {
+    const run = readFileSync(join(ROOT, "cain", "rootfs", "etc", "services.d", "cain", "run"), "utf8");
+    for (const o of ["surface_access_client_id", "surface_access_client_secret", "surface_publisher_token"]) expect(run).toContain(`opt ${o})`);
+    // The options file is root's alone (lock.sh at every start), so the assistant user can't read it.
+    const lock = readFileSync(join(OPT, "c1", "lock.sh"), "utf8");
+    expect(lock).toContain('own "$D/options.json" root:root 0600');
+    expect(may({ uid: 0, gid: 0, mode: 0o600 }, CAIN, "r")).toBe(false);
+    // The in-image scenario checks it as the real cain user.
+    expect(readFileSync(join(ROOT, "cain", "tests", "image", "in.sh"), "utf8")).toContain('! as_cain cat $D/options.json');
+    const docs = readFileSync(join(ROOT, "cain", "DOCS.md"), "utf8").replace(/\s+/g, " ");
+    expect(docs).toContain("read from the App's options (`/data/options.json`, root's alone, mode 0600");
+    expect(docs).toContain("remove the old key's public entry from the Worker's and the app's key lists");
+  });
+});
+
+describe("round 2, item 6: root never runs git on a repository another user can write", () => {
+  function keeperRepo(d: string) {
+    const bare = join(d, "github.git"), keeper = join(d, "keeper");
+    git(d, "init", "-q", "--bare", "-b", "main", bare);
+    git(d, "clone", "-q", bare, keeper);
+    mkdirSync(join(keeper, "state"));
+    writeFileSync(join(keeper, "state", "PENDING.md"), "one\n");
+    git(keeper, "add", "-A"); git(keeper, "commit", "-qm", "one"); git(keeper, "push", "-q", "origin", "HEAD:main"); git(keeper, "fetch", "-q");
+    return { keeper, commit: git(keeper, "rev-parse", "HEAD") };
+  }
+
+  test("a hook or an fsmonitor setting planted in the source never runs, and nothing of its config or alternates reaches the copy", () => {
+    const d = mkdtempSync(join(tmpdir(), "feed-planted-"));
+    const { keeper, commit } = keeperRepo(d);
+    const ran = join(d, "ran");
+    const hook = `#!/bin/sh\necho "$0" >> ${ran}\n`;
+    for (const h of ["post-checkout", "post-merge", "reference-transaction", "pre-auto-gc", "post-index-change", "fsmonitor-watchman", "push-to-checkout"])
+      writeFileSync(join(keeper, ".git", "hooks", h), hook, { mode: 0o755 });
+    const fsm = join(d, "fsmonitor.sh");
+    writeFileSync(fsm, hook, { mode: 0o755 });
+    git(keeper, "config", "core.fsmonitor", fsm);
+    git(keeper, "config", "core.hooksPath", join(keeper, ".git", "hooks"));
+    git(keeper, "config", "uploadpack.packObjectsHook", fsm);
+    git(keeper, "config", "planted.marker", "yes");
+    // The source's own git, run by its owner, does run them (the plant is live)...
+    execFileSync("git", ["-C", keeper, "status"], { stdio: "ignore" });
+    expect(existsSync(ran)).toBe(true);
+    rmSync(ran);
+    // ...the feed's pin, its look at the tip and the diff never do.
+    const l = tmpLayout();
+    ensureLayout(l, SELF);
+    pinRecord(l, keeper, commit, SELF);
+    expect(gitOut(keeper, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"])).toBe(commit);
+    expect(gitOut(keeper, ["diff", "--name-only", commit, commit, "--", "state"])).toBe("");
+    expect(existsSync(ran)).toBe(false);
+    const r = runRecord(l);
+    const cfg = readFileSync(join(r, ".git", "config"), "utf8");
+    expect(cfg).not.toContain("planted");
+    expect(cfg).not.toContain(fsm);
+    expect(cfg).not.toMatch(/\[remote "origin"\]/);
+    expect(existsSync(join(r, ".git", "objects", "info", "alternates"))).toBe(false);
+    expect(existsSync(join(r, ".git", "hooks")) ? readdirSync(join(r, ".git", "hooks")).length : 0).toBe(0);
+    expect(git(r, "for-each-ref", "--format=%(refname)").split("\n").sort()).toEqual(["refs/heads/main", "refs/heads/pinned", "refs/remotes/pin/pinned"]);
+    expect(git(r, "rev-parse", "HEAD")).toBe(commit);
+    const main = readFileSync(join(OPT, "feed", "main.ts"), "utf8");
+    expect(main).toContain('"clone", "-q", "--no-local"');
+    expect(main).toContain('"-c", "protocol.file.allow=always", "clone"');
+    expect(readFileSync(join(OPT, "feed", "policy.ts"), "utf8")).toContain('"-c", "protocol.allow=never"');
+  });
+
+  test("a source another user could write is refused before any git runs on it, and the feed says so in its status", () => {
+    const d = mkdtempSync(join(tmpdir(), "feed-unsafe-"));
+    const { keeper, commit } = keeperRepo(d);
+    expect(sourceProblem(keeper, ME)).toBeNull();
+    expect(sourceProblem(keeper, ME + 1)).toContain("isn't root's");
+    execFileSync("chmod", ["g+w", join(keeper, ".git", "config")]);
+    expect(sourceProblem(keeper, ME)).toContain("writable by another user");
+    const l = tmpLayout();
+    ensureLayout(l, SELF);
+    expect(() => pinRecord(l, keeper, commit, SELF)).toThrow(/isn't root's alone/);
+    execFileSync("chmod", ["g-w", join(keeper, ".git", "config")]);
+    rmSync(join(keeper, ".git", "hooks"), { recursive: true, force: true });
+    symlinkSync(d, join(keeper, ".git", "hooks"));
+    expect(sourceProblem(keeper, ME)).toContain("is a link");
+    const main = readFileSync(join(OPT, "feed", "main.ts"), "utf8");
+    expect(main).toContain("the record keeper's copy isn't root's alone");
   });
 });

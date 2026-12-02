@@ -98,11 +98,13 @@ const USAGE = `usage:
       SURFACE_PUBLISHER_TOKEN set; --put implies --strict; the file and digest are the dry run's,
       the time is the file's own made_at, and an approval is good for 24 hours)
   bun run surface/export --record <record checkout> --private-terms <file> --config <file> --key <private key PEM>
-      --put <url> --unattended [--rejected-tokens <file>] [--after-unknown]
+      --put <url> --unattended [--rejected-tokens <file>] [--after-unknown | --check]
       (no approval: made_at is the clock's, always --strict; with no surface.last-upload.json beside the key,
       only into an empty store; every refusal ends with one line naming its class, never a word;
-      --rejected-tokens writes a word refusal's words alone to that file, mode 0600; --after-unknown reads
-      the store back first and records this commit, sending nothing, when the store already holds it)
+      a row holding an unknown or capitalised word off the lists is left out, counted on one line, and its
+      words go to the --rejected-tokens file alone, mode 0600; --after-unknown reads the store back first
+      and records this commit, sending nothing, when the store already holds it; --check runs it all on the
+      real record and stops before the network, ending "unattended: checked.")
   bun run surface/export --record <record checkout> --private-terms <file> --dry-run [--config <file>] [--strict]
       [--key <private key PEM> --report [<file>]]   (prints the approval --put needs)
       [--report [<file>]]   (the private word list, mode 0600, outside any git work tree; without a
@@ -488,8 +490,14 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   // under this key, that is recorded as the last upload and nothing is sent again.
   const tokensFile = flagValue(args, "--rejected-tokens");
   const afterUnknown = args.includes("--after-unknown");
-  if ((tokensFile !== undefined || afterUnknown) && !unattended)
-    return (console.error("--rejected-tokens and --after-unknown go only with --unattended; nothing sent.\n" + USAGE), 2);
+  // Round 2 of pull request 130, item 2: --check runs the whole unattended run on the real record and
+  // policy (the strict checks, the rows left out, the gate, signing and the upload's own local checks) and
+  // stops before anything goes to the network: no read of the store, no upload. It ends "unattended:
+  // checked." when the upload would go.
+  const checkOnly = args.includes("--check");
+  if ((tokensFile !== undefined || afterUnknown || checkOnly) && !unattended)
+    return (console.error("--rejected-tokens, --after-unknown and --check go only with --unattended; nothing sent.\n" + USAGE), 2);
+  if (checkOnly && afterUnknown) return (console.error("--check takes no --after-unknown; nothing sent.\n" + USAGE), refusal("usage", 2));
   if (tokensFile === "") return (console.error("--rejected-tokens needs a file; nothing sent.\n" + USAGE), refusal("usage", 2));
   if (unattended) {
     if (!args.includes("--put")) return (console.error("--unattended goes only with --put; nothing sent.\n" + USAGE), refusal("usage", 2));
@@ -624,7 +632,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   }
   // Round 1 of pull request 130, item 4: after an unknown outcome, the store is read back before anything
   // is sent again or recorded. This record commit already held under this key is the last upload.
-  if (putUrl && rev.revision && afterUnknown) {
+  if (putUrl && rev.revision && afterUnknown && !checkOnly) {
     const h = await readHeld(putUrl, io);
     if (h.kind === "failed") {
       console.error(`--put --after-unknown: the store's digest could not be read back (${h.why}); nothing sent.`);
@@ -648,7 +656,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   let built;
   try {
     const source = rev.revision ? treeSource(record, rev.revision.commit) : diskSource(record);
-    built = buildSnapshot(record, policy, madeAt ? new Date(madeAt) : new Date(), rev.revision, source);
+    built = buildSnapshot(record, policy, madeAt ? new Date(madeAt) : new Date(), rev.revision, source, { dropWords: unattended });
   } catch (e) {
     // Never the record's text: only our own message about its shape, or that it couldn't be read.
     const msg = e instanceof Error ? e.message : String(e);
@@ -662,6 +670,19 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   if (still && putUrl) return (console.error(`--put: ${still}; upload: preflight rejection, nothing sent.`), refusal("revision", EXIT_PREFLIGHT));
   if (still) console.error(`note: ${still}; there is no approval for these bytes.`);
   const s = built.snapshot;
+  // Round 2 of pull request 130, item 1: unattended, a row holding an unknown word (or a capitalised word
+  // off the allow list) is left out, not the whole upload refused. The counts by reason, never a word or
+  // a row; the dropped rows' words go to the --rejected-tokens file alone (the feed keeps it root's).
+  if (unattended) {
+    console.error(leftOutLine(built.leftOut));
+    if (tokensFile && (built.dropped.leftovers.length || built.dropped.unknowns.length)) {
+      try {
+        writePrivate(tokensFile, rejectedTokensText({ leftovers: built.dropped.leftovers, unknown: built.dropped.unknowns }));
+      } catch {
+        console.error(`${tokensFile}: the refused words could not be written.`);
+      }
+    }
+  }
   const problems = strictProblems(built);
   if (strict && (problems.warnings.length || problems.leftovers.length || problems.unknown.length)) {
     for (const w of problems.warnings) console.error("warning: " + w);
@@ -770,6 +791,10 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
       console.error(`--put: ${pre}; upload: preflight rejection, nothing sent.`);
       return refusal("preflight", EXIT_PREFLIGHT);
     }
+    if (checkOnly) {
+      console.error(UNATTENDED_CHECKED);
+      return 0;
+    }
     // Follow-up 4: a first upload from this machine goes only into an empty store, read first through
     // the digest route; anything held, or a read that fails, stops it with nothing sent.
     if (emptyStoreOnly) {
@@ -814,6 +839,10 @@ export const REFUSAL_CLASSES = [
 export type RefusalClass = (typeof REFUSAL_CLASSES)[number];
 export const refusalLine = (cls: RefusalClass) => `unattended: refused (${cls}); nothing sent.`;
 export const UNATTENDED_STORED = "unattended: stored.";
+export const UNATTENDED_CHECKED = "unattended: checked.";
+// Round 2 of pull request 130, item 1: the rows an unattended run left out, by reason. Counts only.
+export const leftOutLine = (n: { term: number; unknown: number }) =>
+  `unattended: left out ${n.term} row(s) for a term, ${n.unknown} for an unknown word.`;
 // Round 1 of pull request 130, item 6: the refused words alone, deduplicated and sorted, one a line, under
 // a heading per kind; never a row, a place or anything of the snapshot.
 export function rejectedTokensText(p: { leftovers: { word: string }[]; unknown: { word: string }[] }): string {

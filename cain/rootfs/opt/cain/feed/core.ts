@@ -1,5 +1,5 @@
 // The surface feed's decisions (Cain 0.21.0; round 1 of pull request 130): when an upload is due, which
-// record commit it exports, and what a run's outcome means for the status line, Cain and Dane. No I/O
+// record commit it exports, and what a run's outcome means for the status line and the owner's alarms (round 2: never a line typed to Cain). No I/O
 // here; main.ts does that.
 //
 // Debounce: a change to the open list (state/PENDING.md, state/holds.json or state/notes/) or to the
@@ -7,19 +7,30 @@
 // after the last run, so a burst of changes is one upload. Each run exports exactly the record commit
 // the watcher last confirmed (item 4); a change that comes during a run stays pending for the next.
 //
-// Refusals (item 5): a transient one (the record moving, an unknown outcome, the store holding another
-// snapshot) is tried again RETRY_MS later, at most MAX_TRIES times for one commit; after an unknown
-// outcome the next run reads the store back first. A deterministic one is not tried again until the
-// record commit or the filter config changes. A history or preflight refusal turns the feed off, which
-// the status says, with one line to Cain. Every task and streak lives in the feed's own state, never in
-// the open list, holds or notes, so a refusal never makes another upload due.
+// Refusals: a transient one (the record moving, an unknown outcome, the store holding another snapshot)
+// is tried again RETRY_MS later, at most MAX_TRIES times for one commit; after an unknown outcome the next
+// run reads the store back first. A deterministic one (round 2 of pull request 130, item 3) is tried again
+// only when the filter config's digest changes or once every DAY_MS, never because the record got a new
+// commit. A history or preflight refusal turns the feed off. Feedback for Cain lives only in the feed's own
+// status files: nothing is typed into his session, and nothing goes in the record.
+//
+// Round 2, item 1: a row holding an unknown word or matching a term is left out of the upload by the
+// exporter; the status gives only the counts by reason. Item 2: no upload before a dry run (the whole gate
+// on the current record and policy, nothing sent) passed for the current policy digest. Item 4: the owner
+// hears directly, through the App's notice script (group "surface"), once per episode: the feed turning
+// itself off, the transient retries running out, or no good upload within DAY_MS of a pending change;
+// the next good upload clears it.
 
 export const SETTLE_MS = 10_000;
 export const MIN_GAP_MS = 60_000;
 export const RETRY_MS = 5 * 60_000;
 export const MAX_TRIES = 3;
-// Dane hears one line when the same refusal class comes this many uploads in a row.
-export const TELL_DANE_AFTER = 3;
+// A deterministic refusal, or a failed dry run, is tried again at most this often unless the filter
+// config changes; and the owner hears when a pending change hasn't been uploaded within it.
+export const DAY_MS = 24 * 60 * 60_000;
+// The owner's alarms (notice.sh, group "surface").
+export const ALARMS = { off: "surface-off", retries: "surface-retries", stale: "surface-stale" } as const;
+export type AlarmName = keyof typeof ALARMS;
 // The App options the feed needs; with any empty, the feed is off.
 export const OPTION_NAMES = ["surface_access_client_id", "surface_access_client_secret", "surface_publisher_token"] as const;
 // The paths in the record whose change makes an upload due.
@@ -33,8 +44,6 @@ export const CLASSES = [
   "rejected", "unknown-outcome", "unresolved", "unknown",
 ] as const;
 export type FeedClass = (typeof CLASSES)[number];
-// Refusals about the words in the record: Cain proposes a term or fixes the row.
-export const WORD_CLASSES: readonly FeedClass[] = ["unknown-word", "capitalised-word", "row-warning", "private-term", "gate"];
 // Refusals that may clear by themselves: tried again on a timer, at most MAX_TRIES times for one commit.
 export const TRANSIENT: readonly FeedClass[] = ["revision", "unknown-outcome", "unresolved"];
 // Refusals that turn the feed off until the owner clears it.
@@ -60,10 +69,14 @@ export const PLAIN: Record<FeedClass, string> = {
   "unknown": "the exporter stopped for a reason the feed doesn't know",
 };
 
-export interface Streak { cls: FeedClass; n: number; tasked: boolean; told: boolean }
-// A deterministic refusal (or a transient one past MAX_TRIES): no run again until the record commit or
-// the filter config differs from these.
-export interface Blocked { commit: string; policy: string; cls: FeedClass }
+export interface Streak { cls: FeedClass; n: number }
+// A deterministic refusal (until: when it may be tried again, unless the filter config changes first), or a
+// transient one past MAX_TRIES (until null: held for this commit and config).
+export interface Blocked { commit: string; policy: string; cls: FeedClass; until: number | null }
+// The rows the exporter left out of the last run, by reason. Counts only.
+export interface LeftOut { term: number; unknown: number }
+// The last dry run (item 2): for which filter config digest, and whether it passed.
+export interface DryRun { policy: string; passed: boolean; at: number; cls: FeedClass | null }
 export interface FeedState {
   seen: string | null;          // the record commit the watcher last confirmed (the keeper's origin/main)
   policySeen: string | null;    // the filter config's digest last looked at
@@ -78,15 +91,20 @@ export interface FeedState {
   lastGood: string | null;      // ISO time of the last stored upload
   lastRefusal: { cls: FeedClass; at: string } | null;
   streak: Streak | null;
+  leftOut: LeftOut | null;      // the last run's rows left out, by reason
+  dry: DryRun | null;
+  pendingSince: number | null;  // the oldest change not yet uploaded (while on), ms
+  alarms: Record<AlarmName, boolean>;  // raised this episode
 }
 export const fresh = (): FeedState => ({
   seen: null, policySeen: null, lastChange: null, lastRun: null, retryAt: null, tries: 0, triedCommit: null, afterUnknown: false,
-  blocked: null, exported: null, lastGood: null, lastRefusal: null, streak: null,
+  blocked: null, exported: null, lastGood: null, lastRefusal: null, streak: null, leftOut: null, dry: null, pendingSince: null,
+  alarms: { off: false, retries: false, stale: false },
 });
 
 // A change seen at `now`: the last change in a burst wins (the due time moves with it).
 export function noteChange(st: FeedState, now: number): FeedState {
-  return { ...st, lastChange: now };
+  return { ...st, lastChange: now, pendingSince: st.pendingSince ?? now };
 }
 
 // When the next upload is due, or null when nothing is.
@@ -99,37 +117,61 @@ export function dueAt(st: FeedState): number | null {
   return Math.min(fromChange, fromRetry);
 }
 
-// Whether a refusal holds this commit and config back (item 5).
-export function heldBack(st: FeedState, commit: string, policy: string): boolean {
-  return !!st.blocked && st.blocked.commit === commit && st.blocked.policy === policy;
+// Whether a refusal holds this commit and config back (item 3): a deterministic one until its time or a
+// new filter config, whatever the record does; one past its transient tries for this commit and config.
+export function heldBack(st: FeedState, commit: string, policy: string, now: number): boolean {
+  const b = st.blocked;
+  if (!b || b.policy !== policy) return false;
+  return b.until !== null ? now < b.until : b.commit === commit;
 }
 
-export type RunResult = { stored: true } | { stored: false; cls: FeedClass };
+// Whether a dry run passed for this filter config (item 2), and whether one is due now.
+export const dryOk = (st: FeedState, policy: string) => !!st.dry && st.dry.passed && st.dry.policy === policy;
+export function dryDue(st: FeedState, policy: string, now: number): boolean {
+  if (!st.dry || st.dry.policy !== policy) return true;
+  return !st.dry.passed && now >= st.dry.at + DAY_MS;
+}
+export function afterDry(st: FeedState, now: number, r: RunResult, policy: string): { state: FeedState; log: string } {
+  const passed = r.stored;
+  return {
+    state: { ...st, dry: { policy, passed, at: now, cls: r.stored ? null : r.cls }, leftOut: r.leftOut ?? st.leftOut },
+    log: passed ? "a dry run on the current record and filter config passed; uploads may start" : `a dry run on the current record and filter config was refused (${r.stored ? "" : r.cls}); nothing uploads until one passes`,
+  };
+}
 
-export interface AfterRun { state: FeedState; cain?: string; dane?: string; selfOff?: FeedClass; log: string }
+export type RunResult = ({ stored: true } | { stored: false; cls: FeedClass }) & { leftOut?: LeftOut };
 
-// What a run at `now` of `commit` under config `policy` changes, and who hears. The run took the record
-// as it stood when it started, so a change that came during the run (lastChange after `startedAt`)
-// stays due.
+export interface AfterRun { state: FeedState; selfOff?: FeedClass; alarm?: { name: AlarmName; cause: string }; clear?: boolean; log: string }
+
+// What a run at `now` of `commit` under config `policy` changes, and whether the owner hears. The run took
+// the record as it stood when it started, so a change that came during the run (lastChange after
+// `startedAt`) stays due.
 export function afterRun(st: FeedState, startedAt: number, now: number, r: RunResult, commit = "", policy = ""): AfterRun {
   const changeLeft = st.lastChange !== null && st.lastChange > startedAt ? st.lastChange : null;
-  const base: FeedState = { ...st, lastRun: now, lastChange: changeLeft, retryAt: null };
+  const base: FeedState = { ...st, lastRun: now, lastChange: changeLeft, retryAt: null, leftOut: r.leftOut ?? st.leftOut };
   if (r.stored) {
+    const raised = Object.values(st.alarms).some(Boolean);
     return {
-      state: { ...base, lastGood: new Date(now).toISOString(), streak: null, blocked: null, tries: 0, triedCommit: null, afterUnknown: false, exported: commit || st.exported },
+      state: {
+        ...base, lastGood: new Date(now).toISOString(), streak: null, blocked: null, tries: 0, triedCommit: null, afterUnknown: false,
+        exported: commit || st.exported, pendingSince: changeLeft, alarms: { off: false, retries: false, stale: false },
+      },
+      clear: raised,
       log: "uploaded a fresh snapshot",
     };
   }
   const cls = r.cls;
   const prev = st.streak && st.streak.cls === cls ? st.streak : null;
-  const streak: Streak = { cls, n: (prev?.n ?? 0) + 1, tasked: prev?.tasked ?? false, told: prev?.told ?? false };
+  const streak: Streak = { cls, n: (prev?.n ?? 0) + 1 };
   const state: FeedState = { ...base, lastRefusal: { cls, at: new Date(now).toISOString() }, streak };
   const out: AfterRun = { state, log: `nothing uploaded: refused (${cls})` };
   if (SELF_OFF_CLASSES.includes(cls)) {
     out.selfOff = cls;
-    out.cain = selfOffLine(cls);
-    streak.tasked = true;
     out.log += "; the feed turned itself off";
+    if (!st.alarms.off) {
+      out.alarm = { name: "off", cause: PLAIN[cls] };
+      state.alarms = { ...st.alarms, off: true };
+    }
     return out;
   }
   if (TRANSIENT.includes(cls)) {
@@ -139,76 +181,68 @@ export function afterRun(st: FeedState, startedAt: number, now: number, r: RunRe
     state.afterUnknown = cls === "unknown-outcome" || st.afterUnknown;
     if (tries < MAX_TRIES) state.retryAt = now + RETRY_MS;
     else {
-      state.blocked = { commit, policy, cls };
-      out.log += `; tried ${tries} times, waiting for a change to the record or the filter config`;
+      state.blocked = { commit, policy, cls, until: null };
+      out.log += `; tried ${tries} times, waiting for the next change`;
+      if (!st.alarms.retries) {
+        out.alarm = { name: "retries", cause: PLAIN[cls] };
+        state.alarms = { ...st.alarms, retries: true };
+      }
     }
   } else {
-    state.blocked = { commit, policy, cls };
+    // Deterministic: the same record and config would only be refused again. Tried again once a day,
+    // or when the filter config changes; never because the record moved.
+    state.blocked = { commit, policy, cls, until: now + DAY_MS };
+    state.retryAt = now + DAY_MS;
     state.tries = 0;
     state.triedCommit = null;
-  }
-  if (!streak.tasked) {
-    out.cain = cainTask(cls);
-    streak.tasked = true;
-  } else if (state.blocked && TRANSIENT.includes(cls)) {
-    out.cain = gaveUpLine(cls);
-  }
-  if (streak.n >= TELL_DANE_AFTER && !streak.told) {
-    out.dane = daneLine(cls);
-    streak.told = true;
   }
   return out;
 }
 
-const KEEP_OUT = "Keep this out of the open list, holds and notes: a change there starts another upload.";
-
-// Cain's task, once a streak of one class. It names the class only: never a word, a row or the report.
-export function cainTask(cls: FeedClass): string {
-  const head = `The surface feed didn't upload: ${PLAIN[cls]} (${cls}). Nothing was sent; his site keeps its last snapshot and shows its age.`;
-  if (WORD_CLASSES.includes(cls))
-    return `${head} /data/surface-feed/diag/rejected-tokens.txt lists the refused words alone, and /data/surface-feed/diag/last-run.txt the places (file, line, field). A word of his that must stay home goes in /data/cain/surface/pending-terms.txt, one a line: the feed adds it to the private terms by itself and the row is then left out. Or fix the row in the record. A word that should show as it is needs the allow list, which is the owner's to change, not yours. The feed tries again once the record or the terms change. Never put a word, a row or the snapshot in a message, the record, a review or a job. ${KEEP_OUT} Nothing to tell him.`;
-  if (TRANSIENT.includes(cls))
-    return `${head} The feed tries again by itself in 5 minutes, at most ${MAX_TRIES} times for this record. /opt/cain/surface-feed.sh status says how it stands. ${KEEP_OUT} Nothing to tell him.`;
-  return `${head} It won't be tried again until the record or the filter config changes. /opt/cain/surface-feed.sh status and /data/surface-feed/diag/last-run.txt say more. ${KEEP_OUT} Nothing to tell him.`;
+// The owner's alarm for a pending change that hasn't reached the site within DAY_MS (once an episode).
+export function staleDue(st: FeedState, now: number): boolean {
+  return st.pendingSince !== null && now - st.pendingSince >= DAY_MS && !st.alarms.stale;
 }
 
-// After MAX_TRIES transient refusals for one commit.
-export function gaveUpLine(cls: FeedClass): string {
-  return `The surface feed tried ${MAX_TRIES} times and still couldn't upload: ${PLAIN[cls]} (${cls}). It waits now for the next change to the record or the filter config. ${KEEP_OUT} Nothing to tell him.`;
-}
+const counts = (n: LeftOut | null) => (n ? `; last run left out ${n.term + n.unknown} row(s) (${n.term} for a term, ${n.unknown} for an unknown word)` : "");
 
-// A history or preflight refusal: the feed is off until the owner clears it.
-export function selfOffLine(cls: FeedClass): string {
-  return `The surface feed turned itself off: ${PLAIN[cls]} (${cls}). It stays off until the owner clears it at the Pi; /opt/cain/surface-feed.sh status says so. ${KEEP_OUT} Mention it to him once, in one plain line, in your next summary.`;
-}
-
-// The one line for Dane, through Cain (he decides what Dane sees). The class in plain words only.
-export function daneLine(cls: FeedClass): string {
-  return `The surface feed has been refused the same way ${TELL_DANE_AFTER} uploads in a row: ${PLAIN[cls]}. Tell Dane in one line, in your own plain words, that his site isn't updating and why; no words from the record or the report. Keep working the fix.`;
-}
-
-// The status line Cain reads: the last good upload, the last refusal's class, and when the next is due.
+// The status line Cain and the owner read: the last good upload, the last refusal's class, the rows the
+// last run left out by reason (counts only, never a word or a row), and when the next is due.
 export function statusLine(st: FeedState, off: string | null, now: number): string {
   if (off) return `surface feed: off (${off})`;
+  const policy = st.policySeen ?? "";
+  if (!dryOk(st, policy)) {
+    const last = st.dry && st.dry.policy === policy ? `the last one was refused (${st.dry.cls}) at ${new Date(st.dry.at).toISOString()}, next at ${new Date(st.dry.at + DAY_MS).toISOString()} or when the filter config changes` : "one runs now";
+    return `surface feed: no upload until a dry run on the current record and filter config passes; ${last}${counts(st.leftOut)}`;
+  }
   const due = dueAt(st);
-  const next = st.blocked && (st.seen === null || heldBack(st, st.seen, st.policySeen ?? ""))
-    ? "waiting for a change to the record or the filter config"
+  const b = st.blocked;
+  const held = b && b.policy === policy && (b.until !== null ? now < b.until : st.seen === null || b.commit === st.seen);
+  const next = held
+    ? b!.until !== null ? `${new Date(b!.until).toISOString()}, or when the filter config changes` : "waiting for the next change"
     : due === null ? "nothing due" : due <= now ? "now" : new Date(due).toISOString();
   const refusal = st.lastRefusal ? `${st.lastRefusal.cls} at ${st.lastRefusal.at}${st.streak ? `, ${st.streak.n} in a row` : ", since cleared"}` : "none";
-  return `surface feed: last good upload ${st.lastGood ?? "never"}; last refusal ${refusal}; next due ${next}`;
+  return `surface feed: last good upload ${st.lastGood ?? "never"}; last refusal ${refusal}${counts(st.leftOut)}; next due ${next}`;
 }
 
-// The exporter's last stderr line naming its outcome: "unattended: stored." or "unattended: refused
-// (<class>); nothing sent.". Only that line is read; nothing else of its output is kept here.
-export function parseOutcome(stderr: string, code: number | null): RunResult {
-  const lines = stderr.split("\n");
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const l = lines[i].trim();
-    if (l === "unattended: stored." && code === 0) return { stored: true };
-    const m = /^unattended: refused \(([a-z-]+)\); nothing sent\.$/.exec(l);
-    if (m) return { stored: false, cls: (CLASSES as readonly string[]).includes(m[1]) ? (m[1] as FeedClass) : "unknown" };
+// The exporter's last stderr line naming its outcome: "unattended: stored." (or, for a dry run, "unattended:
+// checked.") or "unattended: refused (<class>); nothing sent.", and its counts line "unattended: left out
+// <n> row(s) for a term, <m> for an unknown word.". Only those lines are read; nothing else is kept here.
+export function parseOutcome(stderr: string, code: number | null, check = false): RunResult {
+  const lines = stderr.split("\n").map((l) => l.trim());
+  let leftOut: LeftOut | undefined;
+  for (const l of lines) {
+    const m = /^unattended: left out (\d+) row\(s\) for a term, (\d+) for an unknown word\.$/.exec(l);
+    if (m) leftOut = { term: Number(m[1]), unknown: Number(m[2]) };
   }
-  return { stored: false, cls: "unknown" };
+  const withCounts = (r: RunResult): RunResult => (leftOut ? { ...r, leftOut } : r);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i];
+    if (l === (check ? "unattended: checked." : "unattended: stored.") && code === 0) return withCounts({ stored: true });
+    const m = /^unattended: refused \(([a-z-]+)\); nothing sent\.$/.exec(l);
+    if (m) return withCounts({ stored: false, cls: (CLASSES as readonly string[]).includes(m[1]) ? (m[1] as FeedClass) : "unknown" });
+  }
+  return withCounts({ stored: false, cls: "unknown" });
 }
 
 // Which of the App options are empty (the feed is off while any is).

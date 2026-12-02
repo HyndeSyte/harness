@@ -7,7 +7,8 @@
 //            one besides root that can read the signing key and the uploader's environment (the three keys
 //            reach it on stdin, never Cain's environment); it reads the filter config and the pinned record
 //            copy and can write neither
-//   cain     the assistant: reads the status and the diagnostics, proposes terms through his pending file,
+//   cain     the assistant: reads the status (counts only) and what the last merge of his terms did, proposes
+//            terms through his pending file,
 //            and can read or write nothing else here
 //
 // Every path the feed keeps, with the owner, group and mode root sets at each start and before each run
@@ -18,7 +19,7 @@ import { join } from "node:path";
 
 export interface Layout {
   feed: string;       // root's: state.json, status.txt, the enable flag, the self-off mark, the run lock
-  diag: string;       // what Cain may read: last-run.txt (places only), rejected-tokens.txt, pending-result.txt
+  diag: string;       // what Cain may read: pending-result.txt (round 2: never a word, a row or a place)
   policy: string;     // the filter config: private-terms.txt and exporter.json, committed in its own repository
   uploader: string;   // the uploader's home: key/ (the signing key, the last-upload marker), out/
   run: string;        // the pinned copy of the record, remade for each run
@@ -46,6 +47,10 @@ export const RERUN = ".rerun";
 export const LAST_RUN = "last-run.txt";
 export const TOKENS = "rejected-tokens.txt";
 export const PENDING_RESULT = "pending-result.txt";
+// Round 2 of pull request 130, items 1 and 2: root's alone (0600), never where Cain can read: the refused
+// words of the rows the last run left out, the last run's places, and the last dry run's report.
+export const REFUSED_WORDS = "refused-words.txt";
+export const DRY_REPORT = "dry-run.txt";
 export const keyDir = (l: Layout) => join(l.uploader, "key");
 export const keyFile = (l: Layout) => join(keyDir(l), "surface.key");
 // The last stored upload's marker, beside the key (the exporter's surface.last-upload.json): on the
@@ -87,8 +92,9 @@ export function spec(l: Layout, ids: Ids): Entry[] {
     { path: join(l.feed, ENABLED), kind: "file", uid: R, gid: RG, mode: 0o644, what: "the owner's enable flag" },
     { path: join(l.feed, SELF_OFF), kind: "file", uid: R, gid: RG, mode: 0o644, what: "the feed turned itself off (history or preflight)" },
     { path: l.diag, kind: "dir", uid: R, gid: CG, mode: 0o750, make: true, what: "what Cain may read" },
-    { path: join(l.diag, LAST_RUN), kind: "file", uid: R, gid: CG, mode: 0o640, what: "the last run's places and reasons, never a word" },
-    { path: join(l.diag, TOKENS), kind: "file", uid: R, gid: CG, mode: 0o640, what: "a word refusal's words alone" },
+    { path: join(l.feed, LAST_RUN), kind: "file", uid: R, gid: RG, mode: 0o600, what: "the last run's places and reasons, root's alone" },
+    { path: join(l.feed, REFUSED_WORDS), kind: "file", uid: R, gid: RG, mode: 0o600, what: "the refused words of the rows left out, root's alone" },
+    { path: join(l.feed, DRY_REPORT), kind: "file", uid: R, gid: RG, mode: 0o600, what: "the last dry run's report, root's alone" },
     { path: join(l.diag, PENDING_RESULT), kind: "file", uid: R, gid: CG, mode: 0o640, what: "what the last merge of his pending terms did" },
     { path: l.policy, kind: "dir", uid: R, gid: SG, mode: 0o750, make: true, what: "the filter config's repository" },
     { path: join(l.policy, TERMS), kind: "file", uid: R, gid: SG, mode: 0o640, what: "the private terms" },

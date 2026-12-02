@@ -2,12 +2,14 @@
 
 ## 0.21.0
 
-- Your site at heycain.com can now fill itself. After each change to your open list, Cain's App uploads a fresh signed snapshot of it, at most once a minute, with no approval asked of you for each one.
-- It stays off until you turn it on: the three new keys in the App's options (surface_access_client_id, surface_access_client_secret, surface_publisher_token), your own private terms file with at least 10 entries in place of the made-up starter, and your enable flag. DOCS has the steps.
-- The uploads run as a user of their own, never as Cain: only it can read the signing key and the keys, and the privacy filter (your private terms and the exporter config) is the App's, not Cain's. Cain can only add terms; removing one or allowing a word stays yours.
-- Nothing leaves that the strict checks don't pass: an unknown word, an unlisted capitalised word or a private term stops the upload, nothing is sent, and the site keeps its last snapshot with its age showing. Cain gets the refused words alone to fix, and you hear one line only if the same kind of refusal comes three uploads in a row.
+- Your site at heycain.com can now fill itself. After each change to your open list, Cain's App uploads a fresh signed snapshot of it, at most once a minute, with no approval asked of you for each one. Your site shows the time of the last good upload.
+- It stays off until you turn it on: the three new keys in the App's options (surface_access_client_id, surface_access_client_secret, surface_publisher_token), your own private terms file with at least 10 entries and nothing left of the made-up starter, and your enable flag. Before the first upload it runs a dry run on your real record, sending nothing, and writes you a report; it uploads only once that passed, and runs a new one after any change to your terms or exporter config. DOCS has the steps.
+- The uploads run as a user of their own, never as Cain: only it can read the signing key, and the keys come from the App's options, which only root reads. The privacy filter (your private terms and the exporter config) is the App's, not Cain's. Cain can only add terms; removing one or allowing a word stays yours.
+- A row with a word that isn't on the word lists, or with one of your private terms, is left out of the upload and the rest goes. Cain and the status see only how many rows were left out and why, never the words; the words are in a file only root can read, for you to decide.
 - Private terms now also catch other forms of a word: any case, an ending like "s" or "ed", punctuation inside it, lookalike letters, and a term split across two parts of a row.
-- A refusal that would only come again waits for the record or the terms to change; a lost answer is checked against the site before it is tried again, at most three times; and a problem with the upload history turns the feed off and says so.
+- A refusal is tried again only after a day or a change to your filter config, never just because the record moved; a lost answer is checked against the site before it is tried again, at most three times.
+- You hear directly, once each time: if the feed turns itself off, if its tries run out, or if a change hasn't reached your site within a day. The next good upload clears it.
+- At each start the App deletes any old signing key left in Cain's folders and says so in its log; DOCS says how to take its entry out of the key lists.
 - The strict checks know ordinary English: a pinned list of about 38,600 common lower-case words (the SCOWL word lists, freely licensed), so everyday task lines pass without you listing their words. Words that are also people's names stay out of it.
 - A date in your record written without a year (like "Dec 1") now counts as this year, or last year when this year's would be in the future.
 

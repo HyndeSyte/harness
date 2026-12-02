@@ -1,15 +1,16 @@
 // The surface feed's uploader (Cain 0.21.0; round 1 of pull request 130, item 1). It runs as the
 // dedicated system user `surface` (through /opt/cain/as-surface), never as Cain:
-//   side.ts export   one upload of the pinned record copy root made for this run. The three keys come on
-//                    stdin as JSON ({id, secret, token, afterUnknown}), go only into the exporter's
+//   side.ts export   one upload of the pinned record copy root made for this run, or with check set (round 2
+//                    of pull request 130, item 2) the dry run: the whole gate, nothing sent. The three keys come
+//                    on stdin as JSON ({id, secret, token, afterUnknown, check}), go only into the exporter's
 //                    environment (this user's, which Cain can't read), and are never printed. Prints one
 //                    JSON line: {"stored": true} or {"stored": false, "cls": "<class>"}.
 //   side.ts keygen   the signing key, made once in the uploader's own key folder (mode 0600); prints its
 //                    public key-list entry, which is public.
 // It reads the filter config (root's, read only to it) and the record copy (root's, read only to it), and
 // writes only in its own home: the key folder (the key, the last-upload marker, the push count) and out/
-// (the last run's places and a word refusal's words, which root copies for Cain). Never a word of the
-// record on stdout.
+// (the last run's places and the left-out rows' words, which root keeps for itself alone; round 2: never
+// copied where Cain can read). Never a word of the record on stdout.
 import { mkdirSync, rmSync, writeFileSync, chmodSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { parseOutcome, type RunResult } from "./core.ts";
@@ -19,22 +20,22 @@ export const PUT_HOST = "ingest.heycain.com";
 export const PUT_URL = `https://${PUT_HOST}/snapshot`;
 const EXPORT_TIMEOUT_MS = 5 * 60_000;
 
-export interface Keys { id: string; secret: string; token: string; afterUnknown?: boolean }
+export interface Keys { id: string; secret: string; token: string; afterUnknown?: boolean; check?: boolean }
 export function readKeys(text: string): Keys | null {
   try {
     const k = JSON.parse(text);
     if (typeof k?.id === "string" && typeof k?.secret === "string" && typeof k?.token === "string" && k.id && k.secret && k.token)
-      return { id: k.id, secret: k.secret, token: k.token, afterUnknown: k.afterUnknown === true };
+      return { id: k.id, secret: k.secret, token: k.token, afterUnknown: k.afterUnknown === true, check: k.check === true };
   } catch { /* not keys */ }
   return null;
 }
 
 // The exporter's arguments: always --put --unattended (and so --strict) with the root-owned terms and
 // config, the pinned record copy, the uploader's key, and the refused words to its own out/ folder.
-export function exportArgs(l: Layout, afterUnknown = false): string[] {
+export function exportArgs(l: Layout, afterUnknown = false, check = false): string[] {
   return ["--record", runRecord(l), "--private-terms", join(l.policy, TERMS), "--config", join(l.policy, CONFIG),
     "--key", keyFile(l), "--put", PUT_URL, "--unattended", "--rejected-tokens", join(outDir(l), TOKENS),
-    ...(afterUnknown ? ["--after-unknown"] : [])];
+    ...(check ? ["--check"] : afterUnknown ? ["--after-unknown"] : [])];
 }
 
 function writeFresh(path: string, text: string, mode: number) {
@@ -57,7 +58,7 @@ export async function runExport(l: Layout, keys: Keys, bun = process.execPath): 
     SURFACE_ACCESS_CLIENT_SECRET: keys.secret,
     SURFACE_PUBLISHER_TOKEN: keys.token,
   };
-  const child = Bun.spawn([bun, l.exporter, ...exportArgs(l, keys.afterUnknown)], { env, stdin: "ignore", stdout: "ignore", stderr: "pipe" });
+  const child = Bun.spawn([bun, l.exporter, ...exportArgs(l, keys.afterUnknown, keys.check)], { env, stdin: "ignore", stdout: "ignore", stderr: "pipe" });
   const timer = setTimeout(() => child.kill(), EXPORT_TIMEOUT_MS);
   const stderr = await new Response(child.stderr).text();
   const code = await child.exited;
@@ -66,7 +67,7 @@ export async function runExport(l: Layout, keys: Keys, bun = process.execPath): 
   let kept = stderr;
   for (const v of [keys.id, keys.secret, keys.token]) if (v.length >= 8) kept = kept.split(v).join("<key>");
   try { writeFresh(join(outDir(l), LAST_RUN), kept, 0o600); } catch { /* the outcome stands without it */ }
-  return parseOutcome(stderr, code);
+  return parseOutcome(stderr, code, keys.check === true);
 }
 
 // The key, once: made only when there is none.

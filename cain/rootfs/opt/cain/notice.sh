@@ -48,6 +48,9 @@
 # Since its third round, "decisions" (kind "review-decisions": the link's file of his answers at the review cap
 # didn't parse and was moved aside; cleared once the copy is gone) and "holds" (kind "review-holds": the usage
 # guard's hold route hit its cap; cleared after an hour without another).
+# Since 0.21.0's second round, "surface" (kinds "surface-off", "surface-retries" and "surface-stale": the
+# site feed turned itself off, ran out of retries, or left a change unuploaded for 24 hours, feed/main.ts;
+# cleared at its next good upload).
 # Within a group a newer
 # alarm replaces the last.
 # Each says what happened and the way back, in plain words: it reaches him as it is. When one
@@ -74,6 +77,7 @@
 #   notice.sh clear review           the review cap's and guard's files are right again: the review group
 #   notice.sh clear decisions        his decisions file's moved-aside copy is gone: the decisions group
 #   notice.sh clear holds            the guard's hold route stayed under its caps an hour: the holds group
+#   notice.sh clear surface          the surface feed uploaded again: the surface group
 #   notice.sh tick                   the repeats, retries, the probe and its readback (every 10 minutes)
 #   notice.sh probe                  the probe, now
 #   notice.sh proven                 0 when a probe was read back moved within two days (no lock)
@@ -94,7 +98,7 @@ QUEUE="${RELAY_QUEUE:-$D/relay.queue}"
 OPTIONS="${NOTICE_OPTIONS:-$D/options.json}"
 URL="${NOTICE_URL:-http://homeassistant:8123}"
 DAY="${NOTICE_DAY_S:-86400}"
-GROUPS_ALL="stop session switch screen deliver phone probe restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds"
+GROUPS_ALL="stop session switch screen deliver phone probe restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surface"
 export TZ="${CHECKIN_TZ:-America/New_York}"
 
 # What every alarm says (Cain 0.15.0): the real cause and the step the App takes itself, never a step
@@ -127,6 +131,7 @@ group_of() {
     review-files) echo review ;;
     review-decisions) echo decisions ;;
     review-holds) echo holds ;;
+    surface-off|surface-retries|surface-stale) echo surface ;;
     self-off) echo watchdog ;;
     self-refused|self-loops) echo selfrestart ;;
     nginx) echo panel ;;
@@ -221,6 +226,12 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
       M="Cain's file of your answers on review-cap decision cards didn't parse, so the App moved it aside, never deleting it${c}. While that moved-aside copy stands, no new answer on such a card is kept and Ship cards for changes at the cap stay refused; the App doesn't set this file up again by itself. The step that turns answers back on: as root on the Pi, remove the moved-aside copy named above, or rename it so its name no longer starts with review-decisions.json.corrupt-. Answers are kept again as soon as it is gone, and the link's next sweep clears this. Cain files it for a fix. $DETAILS" ;;
     review-holds) T="Cain's usage-guard holds hit their limit"
       M="Cain's usage guard hold route hit its limit${c}. Every held build is still refused; past the limit a hold isn't logged until the next minute, and a full log is rotated keeping one previous file. The App clears this after an hour without another. Cain files it for a fix. $DETAILS" ;;
+    surface-off) T="Your site stopped updating"
+      M="Cain's App turned its feed to your site off${c}: a check of the upload history or of the upload itself stopped it, which the App can't settle by itself. Nothing is uploaded, and your site keeps its last snapshot with its time showing. The App's documentation, under The surface feed, has the one step that turns it back on once the cause is fixed. $DETAILS" ;;
+    surface-retries) T="Your site isn't updating"
+      M="Cain's App tried 3 times to upload a fresh snapshot to your site and couldn't${c}. Your site keeps its last snapshot with its time showing. The App tries again at the next change to your open list, and this clears at the next good upload. $DETAILS" ;;
+    surface-stale) T="Your site hasn't updated in a day"
+      M="A change to your open list hasn't reached your site in 24 hours${c}. Your site keeps its last snapshot with its time showing. The App keeps trying, and this clears at the next good upload; its status line says why it waits. $DETAILS" ;;
     *) return 1 ;;
   esac
 }
@@ -245,6 +256,7 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     review) CT="Cain's review safeguards are back on"; CM="Cain's review-round cap and usage guard are on again, and Ship decisions resume: their files are the App's alone." ;;
     decisions) CT="Cain's review-cap answers are kept again"; CM="The moved-aside copy of Cain's file of your review-cap answers is gone, so new answers are kept again." ;;
     holds) CT="Cain's usage-guard holds are back under their limit"; CM="Cain's usage guard hold route stayed under its limit for an hour." ;;
+    surface) CT="Your site is updating again"; CM="Cain's App uploaded a fresh snapshot to your site." ;;
     *) CT="Cain is back"; CM="Cain is running again." ;; esac
 }
 # A cause, as it may go to him: one line, plain, short.
@@ -364,8 +376,8 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
     delivered) groups="deliver" ;; phone) groups="phone" ;; probe) groups="probe" ;; restarts) groups="restarts" ;;
     self) groups="self" ;; boots) groups="boots" ;; asked) groups="asked" ;; all) groups="all" ;; update) groups="update" ;; unseen) groups="unseen" ;;
     turn) groups="turn" ;; tampered) groups="tamper" ;; watchdog) groups="watchdog" ;; selfrestart) groups="selfrestart" ;; panel) groups="panel" ;;
-    review) groups="review" ;; decisions) groups="decisions" ;; holds) groups="holds" ;;
-    *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions or holds" >&2; return 2 ;; esac
+    review) groups="review" ;; decisions) groups="decisions" ;; holds) groups="holds" ;; surface) groups="surface" ;;
+    *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions, holds or surface" >&2; return 2 ;; esac
   for g in $groups; do
     load "$g" || continue
     if [ "$clear" != 1 ]; then

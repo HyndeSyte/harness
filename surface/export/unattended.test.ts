@@ -7,7 +7,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { snapshotId, verifyVerdict, keyList } from "../shared/snapshot";
-import { EXIT_PREFLIGHT, gateClass, lastUploadFile, main, refusalLine, strictClass, UNATTENDED_STORED, type IO } from "./index";
+import { EXIT_PREFLIGHT, gateClass, lastUploadFile, leftOutLine, main, refusalLine, strictClass, UNATTENDED_STORED, type IO } from "./index";
 import { gitIn, gitRecordFrom, primeLastUpload } from "./fixtures/temp-record";
 
 const FIX = join(import.meta.dir, "fixtures");
@@ -133,27 +133,28 @@ describe("--put --unattended", () => {
     expect(w.puts.length + w.gets()).toBe(0);
   });
 
-  test("an unknown lower-case word refuses the upload, names its class, never the word", async () => {
+  test("an unknown lower-case word leaves its row out (round 2 of pull request 130); the rest goes, never the word", async () => {
     const word = "zorblatquix";
     const t = await setup(recordWith(`| S3 | A row to ${word} soon. | Cain | Read it. | | Done. | 2026-11-18 |`));
     const w = stand(empty);
     const r = await t.put([], { fetch: w.fetch });
-    expect(r.code).toBe(1);
-    expect(r.err).toContain(refusalLine("unknown-word"));
+    expect(r.code).toBe(0);
+    expect(r.err).toContain(leftOutLine({ term: 0, unknown: 1 }));
     expect(r.err + r.out).not.toContain(word);
-    expect(w.puts.length).toBe(0);
-    expect(existsSync(lastUploadFile(t.key))).toBe(false);
+    expect(w.puts.length).toBe(1);
+    expect(w.puts[0]).not.toContain(word);
+    expect(JSON.parse(w.puts[0]).excluded_rows).toBe(1);
   });
 
-  test("a capitalised word off the allow list refuses the upload, names its class, never the word", async () => {
+  test("a capitalised word off the allow list leaves its row out the same way, never the word", async () => {
     const word = "Kestrelvane";
     const t = await setup(recordWith(`| S3 | Ask ${word} about the shed. | Cain | Read it. | | Done. | 2026-11-18 |`));
     const w = stand(empty);
     const r = await t.put([], { fetch: w.fetch });
-    expect(r.code).toBe(1);
-    expect(r.err).toContain(refusalLine("capitalised-word"));
-    expect((r.err + r.out).toLowerCase()).not.toContain(word.toLowerCase());
-    expect(w.puts.length).toBe(0);
+    expect(r.code).toBe(0);
+    expect(r.err).toContain(leftOutLine({ term: 0, unknown: 1 }));
+    expect((r.err + r.out + w.puts.join("")).toLowerCase()).not.toContain(word.toLowerCase());
+    expect(w.puts.length).toBe(1);
   });
 
   test("a row holding a private term never leaves: it is left out whole and counted, the term in no byte sent", async () => {

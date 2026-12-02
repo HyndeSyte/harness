@@ -658,7 +658,11 @@ surface-feed)
   # write what, the uploader's environment, Cain's pending terms merged by root (additions only), and a
   # pinned record copy surface can read, fetch and not write.
   umask 027
+  # Round 2 of pull request 130, item 5: the three keys' source, the App's options, is root's alone.
+  printf '{"surface_access_client_id": "img-id", "surface_access_client_secret": "img-secret-not-real", "surface_publisher_token": "img-token-not-real"}\n' > $D/options.json
   app_start
+  # An old signing key left in Cain's folder by an earlier build: the feed deletes it at start and logs it.
+  as_cain sh -c "mkdir -p $D/cain/surface/key && echo old-key > $D/cain/surface/key/surface.key" || fail "couldn't plant the old key"
   as_surface() { setpriv --reuid=surface --regid=surface --init-groups env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/data/surface-uploader "$@"; }
   ( export SURFACE_ACCESS_CLIENT_ID=img-id SURFACE_ACCESS_CLIENT_SECRET=img-secret-not-real SURFACE_PUBLISHER_TOKEN=img-token-not-real RECORD_DIR=/tmp/no-record
     exec bun "$OPT/feed/main.ts" ) > /fp/feed.log 2>&1 &
@@ -667,6 +671,11 @@ surface-feed)
   kill "$feed" 2>/dev/null; wait "$feed" 2>/dev/null
   grep -q "made the surface signing key" /fp/feed.log || fail "the feed didn't make the key as surface: $(tail -n 5 /fp/feed.log | tr '\n' ' ')"
   ! grep -q "img-secret-not-real\|img-token-not-real" /fp/feed.log || fail "a key reached the feed's log"
+  [ ! -e $D/cain/surface/key/surface.key ] || fail "the old signing key in Cain's folder is still there"
+  grep -q "deleted an old surface signing key in Cain's folders: $D/cain/surface/key/surface.key" /fp/feed.log || fail "the old key's deletion wasn't logged"
+  want0() { [ "$(modes "$1")" = "$2" ] || fail "$1 is $(modes "$1"), not $2"; }
+  want0 $D/options.json "root:root 600"
+  ! as_cain cat $D/options.json >/dev/null 2>&1 || fail "cain read the App's options, where the feed's keys are"
   want() { [ "$(modes "$1")" = "$2" ] || fail "$1 is $(modes "$1"), not $2"; }
   want $D/surface-uploader "surface:surface 700"
   want $D/surface-uploader/key "surface:surface 700"

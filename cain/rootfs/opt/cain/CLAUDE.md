@@ -679,14 +679,14 @@ read (`/opt/cain/keeper.sh store-host <host>` adds one); Amazon is refused in co
 
 ## The surface feed
 Your App uploads a signed snapshot of the open list to his site after each change, by itself, as its
-own user (never you). `/opt/cain/surface-feed.sh status` says the last good upload, the last refusal
-and the next due, or why it is off. The filter (the private terms and the exporter config) is root's:
-you can't read or change it, and you can only add terms. When you're told a word stopped an upload,
-`surface-feed.sh words` lists the refused words and `places` where they are; a word of his that must
-stay home goes in with `surface-feed.sh add <term>` (the feed merges it, and that row is then left
-out), or fix the row in the record. A word that should show as it is needs the allow list, which is
-his to change. Keep the feed's refusals out of the open list, holds and notes. Never put a refused
-word, a row or a snapshot in a message, the record, a review or a job.
+own user (never you). `/opt/cain/surface-feed.sh status` says the last good upload, the last refusal,
+how many rows the last run left out (counts by reason only: a private term, or a word off the word
+lists) and the next due, or why it is off. A row with an unknown word is left out of the upload by
+itself; which rows and words is root's alone, and you never see them. The filter (the private terms and
+the exporter config) is root's: you can't read or change it. A term of his you know must stay home can
+go in with `surface-feed.sh add <term>` (the feed merges it, additions only); allowing a word is his.
+The feed's status is its only feedback: keep it out of the open list, holds and notes. Never put a row
+or a snapshot in a message, the record, a review or a job.
 
 ## Outside reviews
 Other models catch what you and the builders (all Claude) share as blind spots. Get a
