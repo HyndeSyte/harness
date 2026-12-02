@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.20.6
+## 0.21.1
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,19 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.21.0
+
+- Your site fills itself: after each change to your open list, Cain's App uploads a fresh snapshot to your site, with no approval per upload. It runs as root and as an uploader user of its own, never as Cain.
+- A fresh signing key, made inside the App where Cain can't read it. Before the first upload the App checks the old key live, then proves the rotation against your site: the new key works and the old one is refused.
+- Uploads start only once you turn on a dry run: one line with its counts (rows in, left out, up) and the command that turns it on reaches your phone. A change to your filter stops uploads until you turn on its new dry run.
+- Nothing is uploaded when far more rows than before would be left out, or when the list would be empty: your site keeps its last snapshot with its time, and you hear why.
+- New options for the feed's Access service token, its expiry day and the publisher token. Alarms come through the App's own channel when setup stalls, the keys need you, the record can't be read for a day, an upload fails, or the token is 30 days from expiring.
+- Terms Cain adds to your filter are kept in a file of their own that can only add to it, never change how your own file is read; a file of them that can't be read stops uploads and tells you.
+- Each site alarm stands on its own, so a newer one never hides another, and you also hear when the feed stops without a word: no status at all, its lock failing, or setup still waiting a day on.
+- A dry run that failed runs again by itself. Rows with a name-like word are left off too, unless the word is on your allow list, and the dry run line says how many rows pass only because of the large word list and how many only because of your allow list.
+- More rows passing only because of the large word list than in the dry run you turned on holds uploads until you turn on the new one.
+- A feed that stops running has an alarm of its own, which clears once it runs again and never hides a failed upload. Setup's day of grace no longer restarts when the reason changes, and the site alarms always clear after a good upload.
 
 ## 0.20.5
 
