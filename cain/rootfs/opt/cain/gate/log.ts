@@ -33,7 +33,7 @@ async function write(entry: object, path: string, max: number, log: (line: strin
   }
 }
 
-// How long the gate's report keeps a hit (Cain 0.20.6): its excerpts are pieces of messages, so
+// How long the gate's report keeps a hit (Cain 0.21.1): its excerpts are pieces of messages, so
 // none stays past GATE_KEEP_DAYS. The link sweeps it hourly (pruneGate): the current log moves aside
 // to .1 once its first entry is older than half that, and .1 is deleted once its last write is older
 // than half that. So with an hourly sweep no hit is kept more than GATE_KEEP_DAYS. Only renames and a

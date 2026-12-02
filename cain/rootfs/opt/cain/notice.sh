@@ -48,6 +48,14 @@
 # Since its third round, "decisions" (kind "review-decisions": the link's file of his answers at the review cap
 # didn't parse and was moved aside; cleared once the copy is gone) and "holds" (kind "review-holds": the usage
 # guard's hold route hit its cap; cleared after an hour without another).
+# Since 0.21.0, the site feed (feed/main.ts), one group per kind so no feed alarm replaces another (round 1):
+# "surfaceoff", "surfacedrop", "surfaceempty" and "surfacerot" (kinds "surface-off", "surface-dropped",
+# "surface-empty", "surface-rotation"; cleared together at its next good upload, "clear surface"),
+# "surfacestale" ("surface-stale", cleared once its copy of the record is GitHub's), "surfacesetup"
+# ("surface-setup", a prerequisite blocked past its grace; cleared once it isn't), "surfaceready"
+# ("surface-ready", for information) and "surfacedry" ("surface-dryrun": the dry run, counts only, a newer one
+# replacing the last). Round 2: "surfacewd" ("surface-stopped"), this script's own watch of the feed's status,
+# apart from the feed's failures so it never replaces one; cleared here once the status is written again.
 # Within a group a newer
 # alarm replaces the last.
 # Each says what happened and the way back, in plain words: it reaches him as it is. When one
@@ -74,6 +82,10 @@
 #   notice.sh clear review           the review cap's and guard's files are right again: the review group
 #   notice.sh clear decisions        his decisions file's moved-aside copy is gone: the decisions group
 #   notice.sh clear holds            the guard's hold route stayed under its caps an hour: the holds group
+#   notice.sh clear surface          the site feed uploaded again: its failure groups (off, drop, empty, rot)
+#   notice.sh clear surfacestale     the feed's copy of the record is GitHub's again
+#   notice.sh clear surfacesetup     the feed's blocked prerequisite is met
+#   notice.sh clear surfacewatch     the feed writes its status again (tick does this itself)
 #   notice.sh tick                   the repeats, retries, the probe and its readback (every 10 minutes)
 #   notice.sh probe                  the probe, now
 #   notice.sh proven                 0 when a probe was read back moved within two days (no lock)
@@ -94,7 +106,8 @@ QUEUE="${RELAY_QUEUE:-$D/relay.queue}"
 OPTIONS="${NOTICE_OPTIONS:-$D/options.json}"
 URL="${NOTICE_URL:-http://homeassistant:8123}"
 DAY="${NOTICE_DAY_S:-86400}"
-GROUPS_ALL="stop session switch screen deliver phone probe restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds"
+FEED_STALE_S=900   # feed/core.ts FEED_STALE_S: above its longest step (6 minutes) and the minute between ticks
+GROUPS_ALL="stop session switch screen deliver phone probe restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surfaceoff surfacedrop surfaceempty surfacerot surfacestale surfacesetup surfaceready surfacedry surfacewd"
 export TZ="${CHECKIN_TZ:-America/New_York}"
 
 # What every alarm says (Cain 0.15.0): the real cause and the step the App takes itself, never a step
@@ -127,6 +140,15 @@ group_of() {
     review-files) echo review ;;
     review-decisions) echo decisions ;;
     review-holds) echo holds ;;
+    surface-off) echo surfaceoff ;;
+    surface-dropped) echo surfacedrop ;;
+    surface-empty) echo surfaceempty ;;
+    surface-rotation) echo surfacerot ;;
+    surface-stale) echo surfacestale ;;
+    surface-setup) echo surfacesetup ;;
+    surface-ready) echo surfaceready ;;
+    surface-dryrun) echo surfacedry ;;
+    surface-stopped) echo surfacewd ;;
     self-off) echo watchdog ;;
     self-refused|self-loops) echo selfrestart ;;
     nginx) echo panel ;;
@@ -221,6 +243,26 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
       M="Cain's file of your answers on review-cap decision cards didn't parse, so the App moved it aside, never deleting it${c}. While that moved-aside copy stands, no new answer on such a card is kept and Ship cards for changes at the cap stay refused; the App doesn't set this file up again by itself. The step that turns answers back on: as root on the Pi, remove the moved-aside copy named above, or rename it so its name no longer starts with review-decisions.json.corrupt-. Answers are kept again as soon as it is gone, and the link's next sweep clears this. Cain files it for a fix. $DETAILS" ;;
     review-holds) T="Cain's usage-guard holds hit their limit"
       M="Cain's usage guard hold route hit its limit${c}. Every held build is still refused; past the limit a hold isn't logged until the next minute, and a full log is rotated keeping one previous file. The App clears this after an hour without another. Cain files it for a fix. $DETAILS" ;;
+    surface-off) T="Your site stopped updating"
+      M="Cain's App stopped uploading to your site${c}. Your site keeps its last snapshot with its time showing. The App tries again when its filter changes or after a day, and this clears at the next good upload. $DETAILS" ;;
+    surface-stale) T="Your site's record isn't fresh"
+      M="Cain's App couldn't read your record from GitHub for a day${c}. Your site keeps its last snapshot with its time showing. The App keeps trying every few minutes, and this clears at the next good upload. $DETAILS" ;;
+    surface-dropped) T="Your site held an upload"
+      M="Many more rows than before would be left off your site${c}, so the App held the upload. Your site keeps its last snapshot. A new dry run line follows; the hold ends when the count is back down, or when you turn on that dry run. $DETAILS" ;;
+    surface-empty) T="Your site held an empty list"
+      M="Your open list would reach your site with nothing on it${c}, so the App held the upload. Your site keeps its last snapshot with its time showing, and this clears at the next good upload. $DETAILS" ;;
+    surface-rotation) T="Your site's keys need you"
+      M="The site feed's keys aren't right${c}. Nothing is uploaded until they are. The App's documentation, under The surface feed, has the setup steps. $DETAILS" ;;
+    surface-setup) T="Your site's feed is waiting on its setup"
+      M="Cain's App can't start uploading to your site yet${c}. Nothing is uploaded until that is in place; the App checks every minute and this clears by itself once it is. The App's documentation, under The surface feed, has the setup steps. $DETAILS" ;;
+    surface-stopped) T="Your site's feed stopped running"
+      M="Cain's App's site feed stopped running${c}. Your site keeps its last snapshot with its time showing. The App starts the feed again by itself, and this clears once it is running again. $DETAILS" ;;
+    surface-ready) T="Your site's old key is checked"
+      M="Cain's App checked the site's old signing key live with the new tokens${c}. Rotate now: Cain lands the key list change, then you deploy it from your laptop (the App's documentation, The surface feed)." ;;
+    surface-dryrun) T="Your site's dry run"
+      if [[ "${2:-}" =~ ^([0-9a-f]{16})\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)$ ]]; then local r=("${BASH_REMATCH[@]}")
+        M="Site dry run ${r[1]}: ${r[2]} rows in, ${r[3]} left out for a private term, ${r[4]} for a word off the lists or a name-like word, ${r[5]} rows up, ${r[6]} of them only because of the large word list and ${r[7]} only because the name-like word in them is on your allow list (words on your allow list skip the name-like drop). To turn uploads on: echo ${r[1]} | sudo docker exec -i \$(sudo docker ps --format '{{.Names}}' | grep 0fcc2575_cain) sh -c 'cat > /data/surface-feed/enabled'"
+      else M="Site dry run ${2:-failed}. Nothing is uploaded; the App runs it again when its filter changes."; fi ;;
     *) return 1 ;;
   esac
 }
@@ -245,6 +287,10 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     review) CT="Cain's review safeguards are back on"; CM="Cain's review-round cap and usage guard are on again, and Ship decisions resume: their files are the App's alone." ;;
     decisions) CT="Cain's review-cap answers are kept again"; CM="The moved-aside copy of Cain's file of your review-cap answers is gone, so new answers are kept again." ;;
     holds) CT="Cain's usage-guard holds are back under their limit"; CM="Cain's usage guard hold route stayed under its limit for an hour." ;;
+    surfaceoff|surfacedrop|surfaceempty|surfacerot) CT="Your site is updating again"; CM="Cain's App uploaded a fresh snapshot to your site." ;;
+    surfacestale) CT="Your site's record is fresh again"; CM="Cain's App read your record from GitHub again." ;;
+    surfacewd) CT="Your site's feed is running again"; CM="Cain's App's site feed is running again." ;;
+    surfacesetup) CT="Your site's feed setup is in place"; CM="What Cain's App was waiting on for your site is in place now." ;;
     *) CT="Cain is back"; CM="Cain is running again." ;; esac
 }
 # A cause, as it may go to him: one line, plain, short.
@@ -311,8 +357,9 @@ deliver() {   # a group's raised alarm: Discord once, Home Assistant daily or wh
   fi
   now="$(date +%s)"
   if h="$(hook)"; then
-    # The switch-off alarm goes once (Cain 0.15.0), again only when the hook changes.
-    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { [ "$kind" != self-off ] || [ "$sent" = 0 ]; }; }; then
+    # The switch-off alarm goes once (Cain 0.15.0), and so does each site feed alarm (0.21.0): again only
+    # when the hook changes.
+    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { [[ "$kind" != self-off && "$kind" != surface-* ]] || [ "$sent" = 0 ]; }; }; then
       if ha_send on "$T" "$M"; then sent="$now"; fp="$(hash16 "$h")"; shown=1; said="${said:+$said and }Home Assistant"
       else missed="${missed:+$missed and }Home Assistant"; fi
     fi
@@ -365,7 +412,8 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
     self) groups="self" ;; boots) groups="boots" ;; asked) groups="asked" ;; all) groups="all" ;; update) groups="update" ;; unseen) groups="unseen" ;;
     turn) groups="turn" ;; tampered) groups="tamper" ;; watchdog) groups="watchdog" ;; selfrestart) groups="selfrestart" ;; panel) groups="panel" ;;
     review) groups="review" ;; decisions) groups="decisions" ;; holds) groups="holds" ;;
-    *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions or holds" >&2; return 2 ;; esac
+    surface) groups="surfaceoff surfacedrop surfaceempty surfacerot" ;; surfacestale) groups="surfacestale" ;; surfacesetup) groups="surfacesetup" ;; surfacewatch) groups="surfacewd" ;;
+    *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions, holds, surface, surfacestale, surfacesetup or surfacewatch" >&2; return 2 ;; esac
   for g in $groups; do
     load "$g" || continue
     if [ "$clear" != 1 ]; then
@@ -442,6 +490,15 @@ tick() {
   # Daily, and at once when the hook is set or changed (the move to his own user waits for it).
   if [ $(( $(date +%s) - ${last:-0} )) -ge "$DAY" ] || { [ -n "$fp" ] && [ "$fp" != "$fp_last" ]; }; then probe || true; fi
   check_readback || rc=1
+  # The site feed's catch-all (0.21.0): its status, written every minute and touched before each long step
+  # (at most 6 minutes each), over FEED_STALE_S old; or none at all once the App has run that long (round 1).
+  # Its own kind and group (round 2), cleared here once the status is fresh again.
+  local fs="${NOTICE_FEED_STATUS:-$D/surface-feed/status.txt}" boot
+  boot="${NOTICE_BOOT:-$(stat -c %Y /proc/1 2>/dev/null || echo 0)}"
+  if [ -f "$fs" ]; then
+    if [ $(( $(date +%s) - $(stat -c %Y "$fs") )) -gt "$FEED_STALE_S" ]; then tell surface-stopped "the feed stopped writing its status" || rc=1
+    else clear_groups surfacewatch || rc=1; fi
+  elif [ $(( $(date +%s) - boot )) -gt "$FEED_STALE_S" ]; then tell surface-stopped "the feed has written no status since the App started" || rc=1; fi
   for g in $GROUPS_ALL; do
     load "$g" || continue
     if [ "$clear" = 1 ]; then finish_clear || rc=1; else deliver || rc=1; fi
@@ -461,7 +518,7 @@ case "${1:-}" in tell|clear|tick|probe) ;; text) alarm "${2:-}" "$(plain "${3:-}
     [ -n "$l" ] || exit 2
     if discord_send "$l"; then echo "[cain] the keeper's line went to his bot"; exit 0; fi
     echo "[cain] the keeper's line didn't reach his bot: tried again at the next start" >&2; exit 1 ;;
-  *) echo "usage: notice.sh tell <alarm> [cause] | clear running|switched|screen|delivered|phone|probe|restarts|self|boots|asked|all|update|unseen|turn|tampered|watchdog|selfrestart|review|decisions|holds | tick | probe | proven | hooked | say <line> | text <alarm> [cause]" >&2; exit 2 ;; esac
+  *) echo "usage: notice.sh tell <alarm> [cause] | clear running|switched|screen|delivered|phone|probe|restarts|self|boots|asked|all|update|unseen|turn|tampered|watchdog|selfrestart|review|decisions|holds|surface|surfacestale|surfacesetup|surfacewatch | tick | probe | proven | hooked | say <line> | text <alarm> [cause]" >&2; exit 2 ;; esac
 # One writer at a time: the start, the check and the ticks may all call it, and none goes on
 # without the lock.
 mkdir -p "$DIR" 2>/dev/null && exec 9>"$DIR/.lock" \

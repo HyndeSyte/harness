@@ -15,6 +15,8 @@ import { snapshotId } from "../../shared/snapshot";
 import { REVISION_REQUIRED, SAME_REVISION, SAME_REVISION_TIME, SIGNATURE_REFUSED } from "../src/worker";
 import { keysLine, keysOfFile } from "../../check-keys";
 import { verifyVerdict } from "../../shared/snapshot";
+import { probeBody } from "../../../cain/rootfs/opt/cain/feed/side";
+import { answerOf, verdict } from "../../../cain/rootfs/opt/cain/feed/core";
 
 // Made-up values only.
 const TEAM = "https://example-team.cloudflareaccess.com";
@@ -596,5 +598,30 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     expect(await send(HOST, "GET", null)).toEqual({ status: 403, error: "no Access assertion" });
     expect(await send(HOST, "GET", await jwt({ email: OWNER, aud: [INGEST_AUD] }))).toEqual({ status: 403, error: "an Access assertion for another application" });
     expect((await send(HOST, "GET", await jwt({ email: OWNER }))).status).toBe(200);
+  });
+});
+
+// The site feed's probes (Cain 0.21.0, cain feed/side.ts): the real Worker answers each as the feed expects,
+// before and after the rotation, and the store is untouched by every answer.
+describe("the feed's rotation probes", () => {
+  test("Phase A and B against the real Worker: the expected answers, and the store unchanged", async () => {
+    const oldK = makeKeyPair(), newK = makeKeyPair();
+    const digest = async () => (await dispatch(INGEST_DIGEST, { headers: { "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER } })).text();
+    const cases = [
+      { list: oldK.publicEntry, signer: oldK, fresh: oldK, refused: newK },
+      { list: `${newK.publicEntry},${oldK.publicEntry}:retired`, signer: newK, fresh: newK, refused: oldK },
+    ];
+    for (const [i, c] of cases.entries()) {
+      await fresh(`probes-${i}`, c.list);
+      for (const held of [false, true]) {
+        if (held) expect((await put(snap(-60_000, c.signer))).status).toBe(200);
+        const before = await digest();
+        for (const [k, want] of [[c.fresh, "fresh"], [c.refused, "refused"]] as const) {
+          const res = await put(probeBody(k.privatePem));
+          expect(verdict(want, answerOf(res.status, await res.text()))).toBe("pass");
+          expect(await digest()).toBe(before);
+        }
+      }
+    }
   });
 });

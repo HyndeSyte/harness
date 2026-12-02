@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { KEYS_FILE, keysLine, keysOfFile, keyWiringProblems } from "../check-keys";
+import { KEYS_FILE, keysLine, keysOfFile, keyWiringProblems, rotationProblem } from "../check-keys";
 import { makeKeyPair } from "../export/lib";
 import { main as exporter } from "../export/index";
 import { keyList } from "../shared/snapshot";
@@ -88,4 +88,15 @@ describe("ninth round, item 7: one key list", () => {
     writeFileSync(f, file(b.publicEntry, `${entry}:retired`));
     expect(await quiet(() => exporter(["--key-match", "--key", join(dir, "surface.key"), "--pub", f]))).toBe(1);
   });
+});
+
+test("the key rotation (Cain 0.21.0): exactly the feed's line added and the old key retired, nothing else", () => {
+  const old = "6cb795b5feece885:SuGlz2ihTPn66uNvRwl/qE3RmxcXM/bobjFJmnOAkFo=";
+  const line = "0123456789abcdef:" + "A".repeat(43) + "=";
+  const base = `# notes\n${old}\n`;
+  expect(rotationProblem(base, `# notes\n${old}:retired\n${line}\n`, line)).toBeNull();
+  expect(rotationProblem(base, `${old}\n${line}\n`, line)).toMatch(/retire/);
+  expect(rotationProblem(base, `${old}:retired\n${line}\n${line.replace("A=", "B=")}\n`, line)).toMatch(/exactly/);
+  expect(rotationProblem(base, `${old}:retired\n`, line)).toMatch(/exactly/);
+  expect(rotationProblem(base, `${old}:retired\nbad\n`, "bad")).toMatch(/one key-list entry/);
 });
