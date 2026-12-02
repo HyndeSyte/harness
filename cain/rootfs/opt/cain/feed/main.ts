@@ -417,7 +417,9 @@ export function makeFeed(e: Env) {
     const enabledOk = !!flag && flag.pass && flag.owner === d2.owner && !!flag.prints;
     const k = [d2.owner, d2.addedHash, enabled];
     if (st.wait && now - st.wait.at < C.DAY && (st.wait.key === k.join() || st.wait.key === [tip, ...k].join())) return "waiting after a refusal";
-    if (!enabledOk && Object.values(st.dry).some((x) => x.pass && x.owner === d2.owner && x.at > (st.last?.at ?? 0))) return "uploads are off until the owner enables the dry run";
+    // Only a dry run with row digests holds here: one from before them (0.23.0 and earlier) is run again below,
+    // and counting it would block that rerun for good.
+    if (!enabledOk && Object.values(st.dry).some((x) => x.pass && !!x.prints && x.owner === d2.owner && x.at > (st.last?.at ?? 0))) return "uploads are off until the owner enables the dry run";
     // Point 4: a failed dry run runs again on the next relevant change, or after its backoff.
     const dk = [tip, d2.owner, d2.addedHash].join();
     if (!enabledOk && st.dryFail?.key === dk && now - st.dryFail.at < C.dryBackoff(st.dryFail.n)) return "the dry run failed; it runs again later";
@@ -443,10 +445,11 @@ export function makeFeed(e: Env) {
     const gt = C.gate(c.counts, B, c.prints, known, ref);
     if (gt !== "ok") {
       st.wait = { key: [tip, ...k].join(), at: now };
-      // At most one dry run ask a day because of the word-list gate.
-      if (gt === "vocab" && now - (st.asked ?? 0) < C.ASK_GAP) return "held: many new rows up only through a word list; asked already today";
+      // The hold is always raised with its cause (raise sends nothing for the same cause), so a hold after a good
+      // upload cleared the alarm is never silent; at most one dry run ask a day because of the word-list gate.
       raise(gt === "empty" ? "surface-empty" : "surface-dropped", gt === "vocab" ? `${C.newRows(c.prints, known)} new rows up only through a word list, ${ref} before`
         : `${C.leftOf(c.counts)} rows left out, ${c.counts.up} up`);
+      if (gt === "vocab" && now - (st.asked ?? 0) < C.ASK_GAP) return "held: many new rows up only through a word list; asked already today";
       if (gt !== "empty") dryLine(c, d2.owner, now);
       if (gt === "vocab") st.asked = now;
       return gt === "jump" ? "held: rows left out jumped" : gt === "vocab" ? "held: many new rows up only through a word list" : "held: the list is empty";

@@ -715,7 +715,8 @@ describe("0.24.0 follow-ups", () => {
     r.ctl({ counts: [17, 1, 1, 0, 15, 9, 0], prints: [...P(2), ...P(7, 100)] });
     r.commit("state/PENDING.md", rows(9));
     expect(await r.tick()).toBe("held: many new rows up only through a word list; asked already today");
-    expect(r.notices().length).toBe(asks);
+    // The new cause is raised; no second dry run line.
+    expect(r.notices().slice(asks)).toEqual(["tell surface-dropped 7 new rows up only through a word list, 2 before"]);
     expect(r.puts().length).toBe(puts);
     r.advance(C.DAY);
     r.commit("state/PENDING.md", rows(10));
@@ -750,6 +751,46 @@ describe("0.24.0 follow-ups", () => {
     expect(r.notices().length).toBe(n);
     writeFileSync(join(r.e.feed, "enabled"), r.notices().at(-1)!.split(" ")[2] + "\n");
     expect(await r.tick()).toBe("uploaded");
+  });
+
+  // Review fix 1: 0.23.0-shaped state, an approval and a held passing dry run, neither with row digests.
+  for (const pick of ["approved", "held"] as const) for (const uploaded of [true, false]) {
+    test(`review fix 1: enabling the ${pick} dry run from before row digests${uploaded ? "" : ", with nothing uploaded,"} runs it again`, async () => {
+      const r = await enabled();
+      const st = JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8"));
+      const d = Object.values(st.dry)[0] as Record<string, unknown>;
+      delete d.prints; delete d.vocab; delete st.last.prints;
+      const old = "0".repeat(16), held = "1".repeat(16);
+      st.dry = { [old]: { ...d, at: st.last.at - 1 }, [held]: { ...d, at: st.last.at + 1 } };
+      if (!uploaded) delete st.last;
+      writeFileSync(join(r.e.feed, "state.json"), JSON.stringify(st));
+      writeFileSync(join(r.e.feed, "enabled"), (pick === "approved" ? old : held) + "\n");
+      const puts = r.puts().length;
+      r.commit("state/PENDING.md", rows(2));
+      expect(await r.tick()).toBe("dry run sent");
+      expect(r.notices().at(-1)).toMatch(/^tell surface-dryrun [0-9a-f]{16} 10 1 1 8 0 0 again$/);
+      r.commit("state/PENDING.md", rows(3));
+      expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
+      expect(r.puts().length).toBe(puts);
+      writeFileSync(join(r.e.feed, "enabled"), r.notices().at(-1)!.split(" ")[2] + "\n");
+      expect(await r.tick()).toBe("uploaded");
+    });
+  }
+
+  test("review fix 2: a word-list hold after a good upload cleared the alarm raises it again, with no second ask that day", async () => {
+    const r = await enabledWith(P(2));
+    r.ctl({ counts: [16, 1, 1, 0, 14, 8, 0], prints: [...P(2), ...P(6, 100)] });
+    r.commit("state/PENDING.md", rows(8));
+    expect(await r.tick()).toBe("held: many new rows up only through a word list");
+    writeFileSync(join(r.e.feed, "enabled"), r.notices().at(-1)!.split(" ")[2] + "\n");
+    expect(await r.tick()).toBe("uploaded");
+    expect(r.notices().at(-1)).toBe("clear surface");
+    const n = r.notices().length, puts = r.puts().length;
+    r.ctl({ counts: [32, 1, 1, 0, 30, 24, 0], prints: [...P(2), ...P(6, 100), ...P(16, 300)] });
+    r.commit("state/PENDING.md", rows(24));
+    expect(await r.tick()).toBe("held: many new rows up only through a word list; asked already today");
+    expect(r.notices().slice(n)).toEqual(["tell surface-dropped 16 new rows up only through a word list, 8 before"]);
+    expect(r.puts().length).toBe(puts);
   });
 
   test("2: the lock failure has its own group, and is told once even when its file can't be written", async () => {
