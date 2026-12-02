@@ -62,16 +62,22 @@ class Occurrence:
     # His own answer to it, upper-cased (ACCEPTED, TENTATIVE, ...), when the calendar names him
     # and he's on its guest list; "" otherwise. A declined one never gets this far.
     partstat: str = ""
-    # Its CLASS, upper-cased (PUBLIC, PRIVATE, CONFIDENTIAL), or "" when it has none. Private,
-    # confidential or any other value: only "busy" goes anywhere from it. None or PUBLIC: a short
-    # label may; a real title needs PUBLIC (family_copy.py). A changed date of a series with no CLASS
-    # of its own takes a private master's.
+    # Its feed CLASS, upper-cased (PUBLIC, PRIVATE, CONFIDENTIAL, or any other value), or "" when
+    # it has none. A changed date of a series with no CLASS of its own takes a private master's.
+    # family_copy.py uses it only to be stricter than Google's API.
     klass: str = ""
+    # Google's API visibility for this very instance, lower-cased ("default", "public", "private",
+    # "confidential", or whatever else Google sent; "" when the value can't be read), or None when
+    # this occurrence didn't come from the API (the feed). The API gives it for every instance of a
+    # series. family_copy.py decides from it what may be sent or shown.
+    visibility: str | None = None
 
     @property
     def private(self) -> bool:
-        """Marked anything but public (an unknown CLASS reads as private, RFC 5545 3.8.1.3)."""
-        return self.klass not in ("", "PUBLIC")
+        """Marked anything but public in the feed or by the API (an unknown CLASS or visibility
+        reads as private, RFC 5545 3.8.1.3)."""
+        return self.klass not in ("", "PUBLIC") or (
+            self.visibility is not None and self.visibility not in ("default", "public"))
 
 
 @dataclass
@@ -87,9 +93,6 @@ class Window:
     # Of those, the ones whose repeat rule ends (UNTIL or COUNT): a series that can stop, so the
     # old half of a "this and following" split (family_gmail.py).
     bounded: set = field(default_factory=set)
-    # Whether any event in the feed has a CLASS line at all: without one, a private event can't be
-    # told from any other (family_copy.py).
-    classes: bool = False
 
 
 # -- lines and properties -------------------------------------------------------
@@ -541,7 +544,6 @@ def window(text: str, *, start: datetime, end: datetime, tz: str,
     name = unescape(cal.get("X-WR-CALNAME", "")).strip() or fallback_name
     me = name.lower() if "@" in name else None       # Google names a primary calendar by address
     out = Window(calendar=name)
-    out.classes = any(ev.first("CLASS") is not None for ev in events)
     window_end_date = end.astimezone(local).date() + timedelta(days=1)
 
     masters: dict[str, Event] = {}

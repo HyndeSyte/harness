@@ -296,30 +296,16 @@ def _when(part: dict) -> datetime | date:
     return date.fromisoformat(part["date"])
 
 
-_VISIBILITY = {"public": "PUBLIC", "private": "PRIVATE", "confidential": "CONFIDENTIAL"}
+def _visibility(e: dict) -> str:
+    """This instance's visibility as the API gives it, lower-cased. The API leaves the field out when
+    it is "default"; a value that isn't text is "", which family_copy.py reads as not known."""
+    v = e.get("visibility", "default")
+    return v.strip().lower() if isinstance(v, str) else ""
 
 
-def _klass(e: dict) -> str:
-    """The feed's CLASS, as Google's API names it; "default" names none, as a feed with no CLASS."""
-    return _VISIBILITY.get(str(e.get("visibility") or "").lower(), "")
-
-
-def _series_private(events: list[dict]) -> dict[str, str]:
-    """Each repeating series with a date marked private or confidential in this read, and that mark.
-    The API gives each date on its own, never the series, so a date with no mark of its own whose
-    series shows a private one is taken as private: a changed date of a private series stays busy,
-    as in the feed (ical.py). A date marked public keeps its own mark."""
-    out: dict[str, str] = {}
-    for e in events:
-        k, series = _klass(e), e.get("recurringEventId")
-        if series and k not in ("", "PUBLIC"):
-            out[str(series)] = "CONFIDENTIAL" if "CONFIDENTIAL" in (k, out.get(str(series))) else k
-    return out
-
-
-def _occurrence(e: dict, address: str, me: str, private: dict | None = None) -> "ical.Occurrence | None":
+def _occurrence(e: dict, address: str, me: str) -> "ical.Occurrence | None":
     """One event as ical.py makes it from the feed: the UID and the instance's original start
-    are what copies are keyed on. `private`: _series_private of the read it came in."""
+    are what copies are keyed on. Its own visibility rides along, never a sibling's."""
     people = [a for a in e.get("attendees") or [] if isinstance(a, dict)]
     if any(a.get("self") and a.get("responseStatus") == "declined" for a in people):
         return None
@@ -334,7 +320,7 @@ def _occurrence(e: dict, address: str, me: str, private: dict | None = None) -> 
         e.get("transparency") == "transparent", str(e["iCalUID"]), instance,
         tuple(str(a.get("email", "")).lower() for a in people),
         str(e.get("location") or "").strip(), str((e.get("organizer") or {}).get("email", "")).lower(),
-        klass=_klass(e) or (private or {}).get(str(e.get("recurringEventId") or ""), ""))
+        visibility=_visibility(e))
 
 
 def _ours(event: dict) -> bool:
@@ -625,12 +611,11 @@ class GoogleCalendar:
         me = address.casefold()
         if any(not e.get("iCalUID") for e in events if e.get("status") != "cancelled"):
             return None                    # can't name it as the feed does: the feed's copy stands
-        private = _series_private(events)
         for e in events:
             if e.get("status") == "cancelled" or e.get("eventType", "default") not in KEPT_TYPES:
                 continue
             try:
-                occ = _occurrence(e, address, me, private)
+                occ = _occurrence(e, address, me)
             except (KeyError, ValueError, TypeError, AttributeError):
                 out.unreadable += 1
                 continue

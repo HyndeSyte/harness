@@ -14,30 +14,28 @@ What keeps that safe without a tap:
     "Name - travel", "Name - errand", "Name - social", "Name - family" or "Name busy". The
     engine only picks the kind; the words are written here, so no answer can carry a detail.
     It is sent the title and place only, fenced as data that is never an instruction.
-    Health, legal, money, interviews and anything unsure are "Name busy". An event not marked
-    private in this read is sent: no CLASS line or CLASS:PUBLIC (Google's API: "default" or
-    "public" visibility). One marked private or confidential (or any other CLASS) is "Name busy"
-    and never sent, and a label it had is dropped. Each occurrence is gated on its own: an
-    override brings its own CLASS, title, place and people, and one with no CLASS under a private
-    series is private (ical.py, google_cal.py). The real title goes on only when the event is
-    explicitly PUBLIC, someone besides him is on it (his own addresses aside), and every such
+    Health, legal, money, interviews and anything unsure are "Name busy". Whether an event may be
+    sent is decided from Google's API visibility for that very instance (privacy): "default" or
+    "public" is sent; "private", "confidential", anything else, or none read this pass (the feed
+    alone) is "Name busy", never sent, and a label it had is dropped. The feed's CLASS only makes
+    it stricter. Nothing is taken from other dates of a series. The real title goes on only when
+    the event is public, someone besides him is on it (his own addresses aside), and every such
     person is in the family_household option; nothing is inferred from Family's history, and
     such an event is never sent.
-  * A label never holds a block back: a new event goes on at once as "Name busy" and is
-    retitled when its label comes. A failure never churns: with no label, or no whole answer of
-    the kinds, a copy there keeps its title; only a privacy change takes a label off. Each call
-    has 10 seconds in all, enforced from outside the HTTP client: a call still going then is no
-    answer and is abandoned, and anything it brings back later is thrown away. With two abandoned
-    calls still running, nothing is asked that pass. Three tries per label key, backed off, then
-    no more.
+  * A label rarely holds a block back: a new event within 48 hours goes on at once as "Name busy"
+    and is retitled when its label comes; one further off waits one read for it. A failure never
+    churns: with no label, or no whole answer of the kinds, a copy there keeps its title while it
+    is still tried; after three failed tries for its title and place it is "Name busy". Each call
+    runs in a child process with 10 seconds in all, name resolution included, and is killed then:
+    no answer, and nothing can come back from it later.
   * Labels are kept in meta per series, title and place (what is sent), so a restart or a
     moved occurrence asks nothing again.
-  * Under the 12 a day: first copies showing more than their event now allows (a real title or
-    label on one now private, a real title on one no longer PUBLIC or with someone outside the
-    household), soonest
-    first and one on now included, then moves and missing
-    copies within 48 hours, then the other moves and missing copies, soonest first, and last
-    labels that only read better (copies from before 0.25.0 included).
+  * Copies showing more than their event now allows (a real title or label once only busy may
+    show, a real title on one no longer public or with someone outside the household) are fixed
+    first, soonest first and one on now included, whatever the 12 a day and any hold. Under the 12
+    a day: moves and missing copies within 48 hours, then the other moves and missing copies,
+    soonest first, and last labels that only read better (copies from before 0.25.0 and a new
+    first name included).
   * It changes only its own copies, and copies he made by hand that it took over. Those
     must carry his name, since Family holds everyone's events. A copy someone has since
     edited is left alone for good.
@@ -58,15 +56,19 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import multiprocessing
 import os
+import pickle
 import re
-import threading
+import time
+import warnings
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from . import caldav, calendar_feed, google_cal, ical, net
 from .engines import EngineError
+from .scrub import scrub as scrubbed
 from .ledger import Ledger, iso
 
 log = logging.getLogger("harness.family_copy")
@@ -130,12 +132,16 @@ PURPOSE = "family_copy"        # its own line in the spend table
 # written, so no answer can carry a name, place or detail onto Family. "busy" is "<Name> busy".
 CATEGORIES = ("work", "appointment", "travel", "errand", "social", "family")
 BUSY = "busy"
-CALL_TIMEOUT_S = 10            # one label call in all, waited on from outside (_call)
+CALL_TIMEOUT_S = 10            # one label call in all, in a child process killed at it (_call)
 # The HTTP client's own total deadline, inside it, so it closes its socket first (net.deadline). The
 # client's socket timeout is what is left of it, so the connect and TLS are bounded by it too, as is
 # each read, and its watchdog ends the whole answer at it.
 CLIENT_SHARE = 0.9
-MAX_STUCK = 2                  # calls abandoned and still running: at this, no label is asked this pass
+MAX_STUCK = 2                  # call processes killed but not yet gone: at this, no label is asked this pass
+MAX_ANSWER = 4096              # bytes: an answer from the child fits one pipe write (PIPE_BUF), so it is whole
+# A call forks from a process with other threads. A lock some other thread held is held for ever in the
+# child, but the child is killed at the call's deadline, so that costs one call, never a hang.
+warnings.filterwarnings("ignore", message=r".*use of fork\(\) may lead to deadlocks", category=DeprecationWarning)
 MAX_TRIES = 3                  # a label key judged nothing after this many stays as it is
 TRY_AGAIN = (timedelta(minutes=10), timedelta(hours=1))   # back-off between tries
 MAX_ASK = 25                   # labels asked in one batch, soonest first; the rest on the next read
@@ -161,9 +167,10 @@ SCHEMA = {"type": "object", "additionalProperties": False, "required": ["categor
           "properties": {"category": {"type": "string", "enum": [*CATEGORIES, BUSY]}}}
 # The fixed words copies had before 0.25.0 ("Sam - PT"): only cosmetic to retitle, never busy first.
 LEGACY = ("PT", "Dentist", "Doctor", "Vet", "Haircut", "Coffee", "Computer Lab", "Appointment")
-DEFERRED = "family_copy_deferred"       # meta: privacy fixes and near blocks the day's limit holds
+DEFERRED = "family_copy_deferred"       # meta: near blocks the day's limit holds
 SOON = timedelta(hours=48)              # a move or missing copy starting this soon goes first
-EXPOSED, NEAR, LATER, COSMETIC = range(4)   # the write order under the day's limit
+EXPOSED, NEAR, LATER, COSMETIC = range(4)   # the write order; EXPOSED goes regardless of the limit
+SHOWN_BUSY, SHOWN_LABEL, SHOWN_TITLE = range(3)  # how much a copy's title says (shows)
 _STAY = re.compile(r"stay at\b(?! home\b)", re.I)
 # A city of up to three words of letters: no dot or colon, so it can't look like an address.
 _FLIGHT = re.compile(r"flight to ((?:[A-Za-z'-]+ ){0,2}[A-Za-z'-]+) \(([A-Z0-9]{2} ?[0-9]{1,4})\)",
@@ -223,19 +230,31 @@ def render(category: str, name: str) -> str:
     return f"{name} - {category}" if category in CATEGORIES else f"{name} busy"
 
 
-def safe(title: str, name: str) -> bool:
-    """A label that says nothing about the event: "Name busy" or one of the fixed kinds."""
-    return title == f"{name} busy" or any(title == f"{name} - {c}" for c in CATEGORIES)
+_SHAPE = re.compile(rf"(?:{_NAME.pattern}) busy|(?:{_NAME.pattern}) - (?:{'|'.join(map(re.escape, CATEGORIES + LEGACY))})")
 
 
-def legacy(title: str, name: str) -> bool:
-    """A copy from before 0.25.0, with its fixed word."""
-    return any(title == f"{name} - {w}" for w in LEGACY)
+def shows(title: str) -> int:
+    """How much a copy's title says, under any first name (an old one too): SHOWN_BUSY for
+    "<Name> busy", SHOWN_LABEL for a fixed kind or an older fixed word, SHOWN_TITLE for anything
+    else (a real title). A write to a lower one is a privacy downgrade (_follow)."""
+    m = _SHAPE.fullmatch(title)
+    if m is None:
+        return SHOWN_TITLE
+    return SHOWN_BUSY if title.endswith(" busy") and " - " not in title else SHOWN_LABEL
 
 
-def exposing(title: str, name: str) -> bool:
-    """A title that says more than a label may: not a fixed label, and not an older fixed word."""
-    return not safe(title, name) and not legacy(title, name)
+def privacy(occ: ical.Occurrence, feed_class: str = "") -> str:
+    """What may come of an event: "public" (a label, or its real title with only household on it),
+    "default" (a label) or "busy" (only "<Name> busy", and nothing sent). Decided from Google's API
+    visibility for this very instance; an occurrence that didn't come from the API this pass, or
+    whose visibility isn't default or public, is busy. The feed's CLASS, its own or `feed_class`
+    (the feed's copy of the same instance), only ever makes it stricter: any CLASS but PUBLIC is
+    busy."""
+    if occ.visibility not in ("default", "public"):
+        return BUSY
+    if occ.klass not in ("", "PUBLIC") or feed_class not in ("", "PUBLIC"):
+        return BUSY
+    return occ.visibility
 
 
 def real_title(occ: ical.Occurrence, name: str) -> str:
@@ -272,7 +291,8 @@ class Want:
     start: datetime | date
     end: datetime | date
     quiet: bool = False        # during a trip: followed if already there, never added
-    gated: bool = False        # marked private in this read: only "Name busy" may show
+    gated: bool = False        # busy by privacy in this read: only "Name busy" may show
+    wait: bool = False         # new, its label pending and more than 48 hours off: not added this read
 
 
 @dataclass
@@ -325,9 +345,10 @@ def _his(occ: ical.Occurrence) -> bool:
 
 
 def plan(occurrences: list[ical.Occurrence], name: str, tz: str,
-         label=lambda occ: None) -> dict[str, Want]:
+         label=lambda occ: None, gated=lambda occ: privacy(occ) == BUSY) -> dict[str, Want]:
     """What Family should hold, from Gmail alone. A trip's title is built here; an event's is
-    `label(occ)`, or None while it waits to be judged (a Want with no title)."""
+    `label(occ)`, or None while it waits to be judged (a Want with no title). `gated(occ)`: only
+    "Name busy" may show of it."""
     local = ZoneInfo(tz)
     gmail = [o for o in occurrences if is_gmail(o) and _his(o)]
     flights = sorted((o for o in gmail if _is_flight(o)), key=lambda f: f.start)
@@ -357,7 +378,7 @@ def plan(occurrences: list[ical.Occurrence], name: str, tz: str,
         quiet = any(first <= day <= last for first, last in away)
         title = label(o) or ""
         out[_key(o)] = Want(_key(o), word_of(title, name) if title else "", title, o.start, o.end, quiet,
-                            o.private)
+                            gated(o))
     return out
 
 
@@ -395,7 +416,7 @@ class FamilyCopy:
     def __init__(self, ledger: Ledger, family_add, calendar, *, name_fn=lambda: "", tz: str,
                  engine_fn=lambda: None, executor=None, budget_ok=lambda provider: True,
                  household_fn=lambda: frozenset(), accounts_fn=lambda: (),
-                 call_timeout_s: float = CALL_TIMEOUT_S):
+                 call_timeout_s: float = CALL_TIMEOUT_S, isolate: bool = True):
         self.ledger = ledger
         self.fa = family_add
         self.client = family_add.client
@@ -408,16 +429,22 @@ class FamilyCopy:
         self.household_fn = household_fn   # the family_household option: his household's addresses
         self.accounts_fn = accounts_fn     # Harness's own accounts' addresses: never household
         self.call_timeout_s = call_timeout_s
+        # Each call in a child process, killed at its deadline (_call). Off only in tests whose fake
+        # engines count their calls in this process.
+        self.isolate = isolate
         self._seen: int | None = None      # the calendar read last looked at
         self._future = None                # labels being judged
         self._asking: set[str] = set()
         self._busy: set[str] = set()       # the last batch: no answer, so as it is for now
         self._used: set[str] = set()       # labels this read looked at
-        self._unmarked: set[str] = set()   # this read's events with no CLASS: a label, never the real title
+        self._unmarked: set[str] = set()   # this read's events of default visibility: a label, never the real title
         self._private: set[str] = set()    # this read's events marked private or confidential: busy, never sent
+        self._unknown: set[str] = set()    # this read's events whose visibility couldn't be read: busy, never sent
         self._public: set[str] = set()     # this read's events marked public
         self._dropped: set[str] = set()    # labels of events now private, to forget
-        self._stuck: list = []             # call threads abandoned at the deadline, maybe still running
+        self._classes: dict = {}           # the feed's CLASS per (uid, instance), this read: only ever stricter
+        self._waited: dict[str, int] = {}  # new events far off, their label pending: the read first seen
+        self._stuck: list = []             # call processes killed at the deadline but not yet gone
 
     def name(self) -> str:
         return (self.name_fn() or "").strip()
@@ -443,14 +470,19 @@ class FamilyCopy:
         return line + (". " + deferred if deferred else "")
 
     def _gate_words(self) -> str:
-        """What the privacy gate did this read, with counts: events marked private show busy and are
-        never sent; events with no mark get a label but never the real title."""
-        p, u = len(self._private), len(self._unmarked)
+        """What the privacy gate did this read, with counts: events marked private, or whose privacy
+        Google's API didn't give this read, show busy and are never sent; events of default
+        visibility get a label but never the real title."""
+        p, k, u = len(self._private), len(self._unknown), len(self._unmarked)
         out = ""
         if p:
             out += (f". {p} {'event is' if p == 1 else 'events are'} marked private, so "
                     f"{'its copy shows' if p == 1 else 'their copies show'} busy and nothing about "
                     f"{'it' if p == 1 else 'them'} is sent to Claude")
+        if k:
+            out += (f". For {k} {'event' if k == 1 else 'events'} Google didn't say this time whether "
+                    f"{'it is' if k == 1 else 'they are'} private, so {'its copy shows' if k == 1 else 'their copies show'} "
+                    f"busy and nothing about {'it' if k == 1 else 'them'} is sent to Claude")
         if u:
             out += (f". {u} {'event has' if u == 1 else 'events have'} no private or public mark, so "
                     f"{'it gets' if u == 1 else 'they get'} a short label, never the real title")
@@ -528,20 +560,23 @@ class FamilyCopy:
         self._revive(family, now, until)
         self._tell_once(family)
         occ = feed.ahead.occurrences
-        self._unmarked, self._private, self._public = set(), set(), set()
+        self._unmarked, self._private, self._unknown, self._public = set(), set(), set(), set()
+        self._classes = _classes(getattr(feed, "feed_ahead", None))
         mine = self._own(feed.window.calendar)
         home = self._household(feed.window.calendar)
         labels = self._labels()
         todo: list = []
-        planned = plan(occ, name, self.tz, lambda o: self._label(o, name, home, mine, labels, now, todo))
+        planned = plan(occ, name, self.tz, lambda o: self._label(o, name, home, mine, labels, now, todo),
+                       self._gated)
         # Never waits on stuck calls: with the cap full, nothing is asked this pass. Those events keep
         # the copy they have, or go on as busy if new, and are asked on a later read. The stuck list
         # is looked at here only when no batch is out, so the worker is never adding to it meanwhile.
         if todo and self._future is None and not self._stuck_full() and self._ask(todo) and self._collect():
             labels = self._labels()
-            planned = plan(occ, name, self.tz, lambda o: self._label(o, name, home, mine, labels, now, []))
+            planned = plan(occ, name, self.tz, lambda o: self._label(o, name, home, mine, labels, now, []),
+                           self._gated)
         self._keep_labels(labels, now)
-        planned = self._waiting(planned, name)
+        planned = self._waiting(planned, name, now)
         wants = {k: w for k, w in planned.items() if self._ends(w) > now}
         sources = {_key(o): o.summary for o in occ}
         self.writes = self._writes_today()
@@ -619,21 +654,21 @@ class FamilyCopy:
                now: datetime, todo: list) -> str | None:
         """The title for Family, or None when there's no label for it now: then a copy there keeps
         its title and a new one goes on as "Name busy" (_waiting). Asking is added to `todo`.
-        Everything here is this occurrence's own: a repeating event's override brings its own CLASS,
-        title, place and people (ical.py), and a missing CLASS on it under a private series is
-        private."""
+        Everything here is this occurrence's own: its privacy is Google's API visibility for this
+        very instance, made stricter by the feed's CLASS (privacy), never a sibling's."""
         busy = f"{name} busy"
         lk = _label_key(occ)
-        if occ.private:
-            # Only this event's own mark, in this read, counts: private, confidential, or Google's
-            # private or confidential visibility is never sent, and a label it had is forgotten.
-            self._private.add(_key(occ))
+        gate = self._privacy(occ)
+        if gate == BUSY:
+            # Private, confidential, any other mark, or not read from the API this pass: never sent,
+            # and a label it had is forgotten.
+            (self._unknown if occ.visibility in (None, "") else self._private).add(_key(occ))
             self._dropped.add(lk)
             return busy
-        # No CLASS (Google's default visibility) or PUBLIC: a label may go on. The real title needs
-        # PUBLIC itself as well as the household test.
-        (self._public if occ.klass == "PUBLIC" else self._unmarked).add(_key(occ))
-        if occ.klass == "PUBLIC" and self._household_only(occ, home, mine):
+        # Default or public visibility: a label may go on. The real title needs public as well as
+        # the household test.
+        (self._public if gate == "public" else self._unmarked).add(_key(occ))
+        if gate == "public" and self._household_only(occ, home, mine):
             return real_title(occ, name)   # only people he lives with are on it: no call, no label
         had = labels.get(lk)
         if had is not None:
@@ -642,7 +677,8 @@ class FamilyCopy:
                 return render(had["cat"], name)
             tries = int(had.get("tries") or 0)
             if tries >= MAX_TRIES:
-                return None                # judged nothing three times: left as it is
+                # Judged nothing three times: busy, never an older label kept for a changed title.
+                return busy
             try:
                 if datetime.fromisoformat(str(had.get("next"))) > now:
                     return None            # backing off
@@ -654,6 +690,12 @@ class FamilyCopy:
         if lk not in self._asking and all(lk != t[0] for t in todo):
             todo.append((lk, occ.start, facts(occ)))
         return None
+
+    def _privacy(self, occ: ical.Occurrence) -> str:
+        return privacy(occ, self._classes.get((occ.uid, occ.instance), ""))
+
+    def _gated(self, occ: ical.Occurrence) -> bool:
+        return self._privacy(occ) == BUSY
 
     def _ask(self, todo: list) -> bool:
         """Off the main loop, unless there's no worker. False when a batch is still out."""
@@ -672,43 +714,58 @@ class FamilyCopy:
         return True
 
     def _call(self, engine, user: str):
-        """One engine call with a whole-call deadline of call_timeout_s, enforced from outside the
-        HTTP read: the call runs in its own thread, which is waited on that long and no longer. One
-        still going then is no answer (TimeoutError) and is abandoned, so a slow-dripping answer
-        can't hold the worker. Inside, the HTTP client has its own deadline a little sooner, and its
-        watchdog shuts the socket (net.deadline), so an abandoned call normally ends with it. An
-        answer that comes after it was abandoned is thrown away: never cached, never written."""
-        box: dict = {}
-        lock, abandoned = threading.Lock(), threading.Event()
-
-        def run():
-            try:
-                with net.deadline(self.call_timeout_s * CLIENT_SHARE):
-                    res = engine.complete(system=SYSTEM, user=user, schema=SCHEMA)
-                with lock:
-                    if not abandoned.is_set():
-                        box["res"] = res
-            except Exception as e:         # noqa: BLE001 - handed back to the waiting thread
-                with lock:
-                    if not abandoned.is_set():
-                        box["err"] = e
-
-        t = threading.Thread(target=run, name="family_copy_call", daemon=True)
-        t.start()
-        t.join(self.call_timeout_s)
-        with lock:
-            late = t.is_alive() and not box
-            if late:
-                abandoned.set()            # whatever it brings back from now on goes nowhere
-        if late:
-            self._stuck.append(t)
+        """One engine call with a whole-call deadline of call_timeout_s. It runs in a child process
+        of its own: name resolution, connect, TLS and the answer all happen there, and at the
+        deadline the child is killed (SIGKILL, so no handler it inherited can keep it) and reaped,
+        which frees its slot. A call still going then is no answer (TimeoutError): nothing can come
+        back from it later. Inside, the HTTP client keeps its own deadline a little sooner
+        (net.deadline), so a call normally ends by itself and says why."""
+        if not self.isolate:
+            with net.deadline(self.call_timeout_s * CLIENT_SHARE):
+                return engine.complete(system=SYSTEM, user=user, schema=SCHEMA)
+        ctx = multiprocessing.get_context("fork")
+        recv, send = ctx.Pipe(duplex=False)
+        began = time.monotonic()
+        p = ctx.Process(target=_child, args=(engine, user, self.call_timeout_s * CLIENT_SHARE, send),
+                        name="family_copy_call", daemon=True)
+        data = None
+        try:
+            p.start()
+            send.close()
+            # An answer is one write of at most MAX_ANSWER bytes, so once there it is all there.
+            if recv.poll(max(0.0, self.call_timeout_s - (time.monotonic() - began))):
+                try:
+                    data = recv.recv_bytes(MAX_ANSWER)
+                except (EOFError, OSError):
+                    data = b""             # ended without an answer
+        finally:
+            send.close()
+            recv.close()
+            self._reap(p)
+        if data is None:
             raise TimeoutError("label call deadline")
-        if "err" in box:
-            raise box["err"]
-        return box.get("res")
+        msg = pickle.loads(data) if data else ("err", "NoAnswer")
+        if msg[0] == "ok":
+            return msg[1]
+        if msg[0] == "engine":
+            raise EngineError(msg[1], msg[2])
+        raise CallFailed(msg[1])
+
+    def _reap(self, p) -> None:
+        """The child ended, or killed now, and waited for. One that somehow outlives that keeps its
+        slot (_stuck_full) until it is gone."""
+        if p.pid is None:
+            return                         # never started
+        if p.is_alive():
+            p.kill()
+        p.join(2)
+        if p.is_alive():
+            self._stuck.append(p)
+        else:
+            p.close()
 
     def _stuck_full(self) -> bool:
-        """The cap on abandoned calls still running is reached: no call is made until one ends."""
+        """The cap on killed calls not yet gone is reached: no call is made until one ends."""
         self._stuck = [t for t in self._stuck if t.is_alive()]
         return len(self._stuck) >= MAX_STUCK
 
@@ -719,7 +776,7 @@ class FamilyCopy:
         for lk, sent in batch:
             res = None
             if self._stuck_full():
-                stop = True                # calls still stuck past their deadline: the rest wait
+                stop = True                # killed calls not yet gone: the rest wait
             if not stop:
                 try:
                     res = self._call(engine, message(sent))
@@ -769,20 +826,28 @@ class FamilyCopy:
             self.ledger.set_meta(LABELS, json.dumps(labels, sort_keys=True), db)
         return True
 
-    def _waiting(self, planned: dict, name: str) -> dict:
+    def _waiting(self, planned: dict, name: str, now: datetime) -> dict:
         """No label for it now: a copy there keeps its title, so a failure never churns, unless
         that title says more than a label may (a real title no longer allowed), which becomes
-        "Name busy". An older version's fixed word stays until its label comes, then goes straight
-        to it. A new one goes on at once as "Name busy", retitled when its label comes."""
-        out = {}
+        "Name busy". A label under an older first name, or an older version's fixed word, stays
+        until its label comes, then goes straight to it. A new one starting within 48 hours goes on
+        at once as "Name busy", retitled when its label comes; one further off waits one read, so
+        it normally goes on once, with its label, and as "Name busy" only if that read has none."""
+        out, waited = {}, {}
         for key, want in planned.items():
             if not want.title:
                 row = self.ledger.db.execute("SELECT word, title, state FROM family_copies WHERE key=?",
                                              (key,)).fetchone()
-                keep = row is not None and row["state"] == "live" and not exposing(row["title"], name)
+                live = row is not None and row["state"] == "live"
+                keep = live and shows(row["title"]) != SHOWN_TITLE
                 title = row["title"] if keep else f"{name} busy"
-                want = replace(want, title=title, word=word_of(title, name))
+                wait = False
+                if not live and self._moment(want.start) - now > SOON:
+                    waited[key] = self._waited.get(key, self._seen)
+                    wait = waited[key] == self._seen
+                want = replace(want, title=title, word=word_of(title, name), wait=wait)
             out[key] = want
+        self._waited = waited
         return out
 
     def _thin(self, total: int, rest: int) -> bool:
@@ -833,7 +898,6 @@ class FamilyCopy:
         by_uid = {i.occ.uid: i for i in family.items}
         held = self._holds(now)
         gone, absent = [], []
-        name = self.name()
         for row in sorted(self._live(), key=lambda r: self._moment(self._when(r["start"]))):
             start, end = self._when(row["start"]), self._when(row["end"])
             if self._moment(end) <= now:
@@ -872,17 +936,23 @@ class FamilyCopy:
                 continue
             if row["missing"]:
                 self._update(row, missing=0)
-            if any(_same(want.start, a) and _same(want.end, b) for a, b in stale_times):
-                continue                       # a read from before the change he asked for: the next shows it
             differs = not row["hand"] and want.title != row["title"]
+            # A copy showing more than its event now allows: a real title or a label once only busy
+            # may show (private, or its privacy not read), a real title once it isn't public or
+            # someone outside the household is on it, a label whose relabel failed. Under any first
+            # name, so renaming him is never one. Written even while it's on, ahead of every other
+            # write, whatever the day's limit.
+            downgrade = differs and want.word != TRIP and row["word"] != TRIP \
+                and shows(want.title) < shows(row["title"])
+            if any(_same(want.start, a) and _same(want.end, b) for a, b in stale_times):
+                # A read from before the change he asked for: the next shows its times. A downgrade
+                # still goes now, on the times the copy has.
+                if downgrade:
+                    self._queue.append(_Write(EXPOSED, begins, row["key"],
+                                              replace(want, start=start, end=end), row, item))
+                continue
             # Once begun, a trip's flights have left the read: that's not a change.
             retitled = differs and begins > now
-            # A copy showing more than its event now allows: a real title or a label on one now
-            # private (an override too), or a real title once it isn't PUBLIC or someone outside the
-            # household is on it. Taken down even while it's on, ahead of every other write.
-            downgrade = differs and want.word != TRIP and row["word"] != TRIP and (
-                (want.gated and want.title == f"{name} busy" and row["title"] != want.title)
-                or (exposing(row["title"], name) and not exposing(want.title, name)))
             # Taken over when Gmail had already moved on: the row can't show that, the event can.
             behind = row["hand"] and _off_time(item, want) and _clearly_same(item, want)
             moved = behind or not (_same(want.start, start) and _same(want.end, end))
@@ -898,17 +968,19 @@ class FamilyCopy:
         return gone, absent
 
     def _write(self, queue: list) -> str:
-        """The queued writes in order, under the day's limit. One copy's trouble doesn't hold up
-        the rest, but three in a read and it stops, so iCloud isn't hammered."""
+        """The queued writes in order. Downgrades first, every one, whatever the day's limit or
+        failures; the rest under the day's limit. One copy's trouble doesn't hold up the rest, but
+        three in a read and the rest stop, so iCloud isn't hammered."""
         problem = ""
         pending = sorted(queue, key=lambda w: (w.tier, w.when))
         while pending:
             w = pending.pop(0)
-            if self._failed >= MAX_FAILED_WRITES:
-                break
-            if not self._room():
-                self._held.append(w)
-                continue
+            if w.tier != EXPOSED:
+                if self._failed >= MAX_FAILED_WRITES:
+                    break
+                if not self._room():
+                    self._held.append(w)
+                    continue
             failed = self._move(w.row, w.item, w.want) if w.row is not None else self._add(w)
             if failed:
                 problem = problem or failed
@@ -923,14 +995,11 @@ class FamilyCopy:
         return row["state"] if row else ""
 
     def _tell_held(self) -> None:
-        """A privacy fix or a block within 48 hours that the day's limit holds back is said in the
-        status line, until a read writes it."""
-        exposed = sum(w.tier == EXPOSED for w in self._held)
+        """A block within 48 hours that the day's limit holds back is said in the status line, until
+        a read writes it. A privacy fix is never held."""
         near = sum(w.tier == NEAR for w in self._held)
-        parts = [f"{exposed} {'title' if exposed == 1 else 'titles'} to take off Family" if exposed else "",
-                 f"{near} {'block' if near == 1 else 'blocks'} in the next 48 hours" if near else ""]
-        text = " and ".join(p for p in parts if p)
-        text = f"Today's limit of changes holds back {text} until tomorrow" if text else ""
+        text = (f"Today's limit of changes holds back {near} {'block' if near == 1 else 'blocks'} in the "
+                "next 48 hours until tomorrow") if near else ""
         if text != (self.ledger.get_meta(DEFERRED) or ""):
             with self.ledger.tx() as db:
                 self.ledger.set_meta(DEFERRED, text, db)
@@ -1107,7 +1176,7 @@ class FamilyCopy:
             row = self.ledger.db.execute("SELECT state, start FROM family_copies WHERE key=?",
                                          (key,)).fetchone()
             again = row is not None and row["state"] == "done" and row["start"] != _text(want.start)
-            if want.word in stopped or want.quiet or (
+            if want.word in stopped or want.quiet or want.wait or (
                     row is not None and not again and row["state"] not in ("cancelled", "lost")):
                 continue
             match = match_on_family(want, sources.get(key, ""), free, name)
@@ -1260,6 +1329,36 @@ class FamilyCopy:
     def _log(self, kind: str, key: str) -> None:
         with self.ledger.tx() as db:
             self.ledger.event(kind, {"key": key}, db=db)
+
+
+class CallFailed(Exception):
+    """A call that ended in the child with something other than an answer or an EngineError."""
+
+
+def _child(engine, user: str, client_s: float, conn) -> None:
+    """In the call's child process: one call, its answer sent back as one small write."""
+    try:
+        with net.deadline(client_s):
+            msg = ("ok", engine.complete(system=SYSTEM, user=user, schema=SCHEMA))
+    except EngineError as e:
+        msg = ("engine", scrubbed(e.kind), scrubbed(e.reason))   # machine words, scrubbed all the same
+    except Exception as e:                 # noqa: BLE001 - only its name goes back; anything else ends the child, no answer
+        msg = ("err", type(e).__name__)
+    data = pickle.dumps(msg)
+    if len(data) > MAX_ANSWER:
+        data = pickle.dumps(("err", "AnswerTooLong"))
+    conn.send_bytes(data)
+    conn.close()
+
+
+def _classes(window) -> dict:
+    """The feed's CLASS for each (uid, instance) it holds; the stricter where it holds one twice."""
+    out: dict = {}
+    for o in (window.occurrences if window is not None else ()):
+        k = (o.uid, o.instance)
+        if out.get(k, "") in ("", "PUBLIC"):
+            out[k] = o.klass
+    return out
 
 
 def _provider(engine) -> str:

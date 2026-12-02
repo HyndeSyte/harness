@@ -1,9 +1,9 @@
 """0.25.0, round 2 item 5: the label worker over a real socket, on the loopback only.
 
 A server that takes the connection and never answers stands in for an engine that hangs. Each call
-is ended by the HTTP client itself (connect and read, inside net.deadline), in the worker's own
-thread: one connection open at a time, every one closed when its call ends, and no thread left
-behind. No outside host is ever reached.
+runs in a child process (round 2 item 3) and is ended by the HTTP client itself (connect and read,
+inside net.deadline), or killed at the whole-call deadline: one connection open at a time, every one
+closed when its call ends, and no process left behind. No outside host is ever reached.
 """
 import socket
 import threading
@@ -15,7 +15,7 @@ from harness.engines import AnthropicEngine, EngineResult
 from harness.family_copy import CALL_TIMEOUT_S, FamilyCopy, facts
 from harness.net import UrllibTransport
 
-from test_family_copy import occ
+from test_family_copy import _calls_running, occ
 
 
 class Silent:
@@ -77,7 +77,7 @@ def test_repeated_timeouts_leave_no_calls_in_flight(tmp_path, ledger):
                 break
             time.sleep(0.02)
         assert srv.open == 0
-        assert not [t for t in threading.enumerate() if t.name == "family_copy_call"]
+        assert not _calls_running()
     finally:
         srv.close()
 
@@ -154,24 +154,20 @@ def test_a_dripping_answer_over_a_real_socket_ends_at_the_deadline(ledger):
 
 
 class Stuck:
-    """An engine whose first call drips on and ignores every deadline the HTTP client keeps (as a
-    blocked read or a bug in the client would): only the wait from outside can end it."""
+    """An engine whose call for "slow" never ends and ignores every deadline the HTTP client keeps
+    (as a blocked read or a bug in the client would): only the kill from outside can end it."""
     spec = SimpleNamespace(provider="anthropic")
 
-    def __init__(self, hold=3.0):
-        self.hold, self.calls, self.release = hold, 0, threading.Event()
-
     def complete(self, *, system, user, schema):
-        self.calls += 1
-        if self.calls == 1:
-            self.release.wait(self.hold)           # a drip that outlasts the deadline
-            return EngineResult("ok", {"category": "work"}, "claude", "fake-model", 1, 1, 0.0)
+        if '"slow"' in user:
+            while True:
+                time.sleep(60)
         return EngineResult("ok", {"category": "social"}, "claude", "fake-model", 1, 1, 0.0)
 
 
-def test_a_call_past_the_deadline_is_no_answer_and_the_next_call_completes(ledger):
-    """Gated round, item 2: the deadline is kept from outside the call. The stuck call is abandoned
-    as no answer within the deadline plus a small margin, and the worker goes straight on: the
+def test_a_call_past_the_deadline_is_killed_and_the_next_call_completes(ledger):
+    """The deadline is kept from outside the call: the stuck call's process is killed within the
+    deadline plus a small margin, as no answer, its slot freed, and the worker goes straight on: the
     following call answers, in the same batch and in a later one on a one-worker pool."""
     from concurrent.futures import ThreadPoolExecutor
     engine = Stuck()
@@ -180,47 +176,61 @@ def test_a_call_past_the_deadline_is_no_answer_and_the_next_call_completes(ledge
                       engine_fn=lambda: engine, executor=pool, call_timeout_s=0.3)
     try:
         began = time.monotonic()
-        out = pool.submit(copy._judge, engine, [("slow", {"title": "a"}), ("next", {"title": "b"})]).result(timeout=5)
+        out = pool.submit(copy._judge, engine, [("slow", {"title": "slow"}), ("next", {"title": "b"})]).result(timeout=5)
         took = time.monotonic() - began
         assert took < 0.3 + 0.5
         assert [(lk, res is None, tried) for lk, res, _, tried in out] == [("slow", True, True), ("next", False, True)]
         assert out[1][1].output == {"category": "social"}
-        later = pool.submit(copy._judge, engine, [("later", {"title": "c"})]).result(timeout=1)
-        assert later[0][1].output == {"category": "social"}
+        assert not _calls_running() and copy._stuck == []
+        later = pool.submit(copy._judge, engine, [("later", {"title": "slow"}), ("after", {"title": "c"})]).result(timeout=5)
+        assert later[0][1] is None and later[1][1].output == {"category": "social"}
+        assert not _calls_running() and copy._stuck == []
     finally:
-        engine.release.set()
         pool.shutdown(wait=True)
 
 
-def test_calls_stuck_past_their_deadline_are_bounded(ledger):
-    """At most MAX_STUCK abandoned calls run at once; past that the rest of the batch waits, with
-    no try counted, and goes on the next read."""
+def test_calls_that_outlive_their_kill_are_bounded(ledger):
+    """At most MAX_STUCK call processes still alive after their kill; with that many, the rest of the
+    batch waits, with no try counted, and goes on the next read."""
     from harness.family_copy import MAX_STUCK
-    release = threading.Event()
 
-    class AllStuck(Stuck):
-        def complete(self, *, system, user, schema):
-            self.calls += 1
-            release.wait(5)
+    class Alive:
+        def is_alive(self):
+            return True
 
-    engine = AllStuck()
+    engine = Stuck()
     copy = FamilyCopy(ledger, SimpleNamespace(client=None), None, tz="America/New_York",
                       engine_fn=lambda: engine, call_timeout_s=0.1)
+    copy._stuck = [Alive() for _ in range(MAX_STUCK)]
+    out = copy._judge(engine, [(f"k{i}", {"title": str(i)}) for i in range(3)])
+    assert [tried for *_, tried in out] == [False] * 3
+
+
+def test_an_answer_too_long_for_one_write_is_a_failure_not_a_hang(ledger):
+    """The child's answer is one write of at most MAX_ANSWER bytes, so it arrives whole; a longer
+    one comes back as a failure."""
+    from harness.family_copy import CallFailed
+
+    class Long:
+        spec = SimpleNamespace(provider="anthropic")
+
+        def complete(self, *, system, user, schema):
+            return EngineResult("ok", {"category": "x" * 10000}, "claude", "fake-model", 1, 1, 0.0)
+
+    copy = FamilyCopy(ledger, SimpleNamespace(client=None), None, tz="America/New_York", call_timeout_s=2)
     try:
-        out = copy._judge(engine, [(f"k{i}", {"title": str(i)}) for i in range(5)])
-        assert [tried for *_, tried in out] == [True] * MAX_STUCK + [False] * (5 - MAX_STUCK)
-        assert engine.calls == MAX_STUCK
-    finally:
-        release.set()
-        for t in [t for t in threading.enumerate() if t.name == "family_copy_call"]:
-            t.join(2)
+        copy._call(Long(), "<event>\n{}\n</event>")
+        raise AssertionError("no failure")
+    except CallFailed as e:
+        assert str(e) == "AnswerTooLong"
+    assert not _calls_running()
 
 
 def test_a_connect_that_never_completes_is_ended_by_the_client_itself(ledger):
     """Pull request 133, round 1 item 3: the client's own deadline bounds the connect too, not only
     each read. A listener whose backlog is full never completes the handshake; the call ends inside
-    the client's total deadline (before the wait from outside gives up on it), as no answer, and no
-    call thread is left behind or counted as stuck."""
+    the client's total deadline (before the kill from outside), as no answer, and no call process is
+    left behind or counted as stuck."""
     srv = socket.socket()
     srv.bind(("127.0.0.1", 0))
     srv.listen(0)
@@ -236,11 +246,7 @@ def test_a_connect_that_never_completes_is_ended_by_the_client_itself(ledger):
         took = time.monotonic() - began
         assert [(lk, res, tried) for lk, res, _, tried in out] == [("k0", None, True)]
         assert 0.5 < took < 1.0 + 0.5                 # it did hang, and not for the client's usual 120 s
-        for _ in range(50):
-            if not [t for t in threading.enumerate() if t.name == "family_copy_call"]:
-                break
-            time.sleep(0.02)
-        assert not [t for t in threading.enumerate() if t.name == "family_copy_call"]
+        assert not _calls_running()
         assert not copy._stuck_full()
     finally:
         filler.close()

@@ -36,13 +36,21 @@ def when(rig, days=3, hour=9, minute=0):
 
 def occ(summary="PT at the clinic", start=None, hours=1, calendar=GMAIL, uid=None, organizer=GMAIL,
         transparent=False, location="", instance="", attendees=(), partstat="", private=False,
-        klass="PUBLIC"):
-    """An event as his feed gives it; the feed marks each one's CLASS, PUBLIC unless `klass` or
-    `private` says otherwise ("" for none)."""
+        klass="PUBLIC", visibility=None):
+    """An event as his calendar gives it, read through Google's API with the feed's CLASS beside it:
+    PUBLIC unless `klass` or `private` says otherwise ("" for none). Its API visibility matches the
+    CLASS unless `visibility` says otherwise (FEED for an occurrence read from the feed alone)."""
     start = start or datetime(2026, 11, 10, 9, tzinfo=NY)
+    klass = "PRIVATE" if private else klass
+    if visibility is None:
+        visibility = {"PUBLIC": "public", "": "default", "PRIVATE": "private",
+                      "CONFIDENTIAL": "confidential"}.get(klass, "default")
     return ical.Occurrence(start, start + timedelta(hours=hours), False, summary, calendar,
                            transparent, uid or summary, instance, attendees, location, organizer,
-                           partstat, "PRIVATE" if private else klass)
+                           partstat, klass, None if visibility is FEED else visibility)
+
+
+FEED = object()      # occ(visibility=FEED): no API visibility, as when only the feed was read
 
 
 class Labels:
@@ -105,7 +113,7 @@ class Feeds:
 
     def __init__(self):
         self.generation = 0
-        self.window = ical.Window(GMAIL, classes=True)    # his feed carries CLASS lines
+        self.window = ical.Window(GMAIL)
         res = Read(self, self.window)
         self.snapshot = SimpleNamespace(feeds={"a": res})
         self.soon: list[timedelta] = []    # early reads asked for
@@ -119,8 +127,9 @@ def copy(on):
     on.feeds = Feeds()
     on.name = "Sam"
     on.labels = Labels()
+    # In this process, so the fake engine's calls can be counted; the child process is tested apart.
     on.copy = FamilyCopy(on.ledger, on.fa, on.feeds, name_fn=lambda: on.name, tz=TZ,
-                         engine_fn=lambda: on.labels)
+                         engine_fn=lambda: on.labels, isolate=False)
     on.c.family_copy = on.copy
     on.bot.sent.clear()
     return on
@@ -250,7 +259,7 @@ def test_a_moved_occurrence_reuses_its_label_with_no_call(copy):
 def test_sensitive_or_injected_titles_come_out_as_a_kind_or_busy(copy, title, answer):
     """B: whatever comes back, only a fixed kind or busy is written, never the title."""
     copy.labels.answer = answer
-    read(copy, occ(title, start=when(copy)))
+    read(copy, occ(title, start=when(copy, 1)))
     [got] = titles(copy)
     assert got in {"Sam busy", *(f"Sam - {c}" for c in ("work", "appointment", "travel", "errand",
                                                          "social", "family"))}
@@ -288,7 +297,7 @@ def test_confidential_through_the_real_parser_is_busy_with_no_call(copy):
     {"category": 7}, {"category": None}, {"label": "Sam - work", "sure": True}, {"nope": 1}])
 def test_anything_but_a_fixed_kind_is_busy(copy, answer):
     copy.labels.answer = answer
-    read(copy, occ("Lunch", start=when(copy)))
+    read(copy, occ("Lunch", start=when(copy, 1)))
     assert titles(copy) == ["Sam busy"]
 
 
@@ -297,14 +306,14 @@ def test_a_new_event_goes_on_at_once_as_busy_and_is_retitled_when_its_label_come
     after three tries it stays busy with no more calls."""
     from harness.engines import EngineError
     copy.labels.answer = EngineError("retryable", "overloaded")
-    read(copy, occ("Coffee", start=when(copy)))
+    read(copy, occ("Coffee", start=when(copy, 1)))
     assert titles(copy) == ["Sam busy"] and len(copy.labels.calls) == 1
-    read(copy, occ("Coffee", start=when(copy)))
+    read(copy, occ("Coffee", start=when(copy, 1)))
     assert len(copy.labels.calls) == 1                 # backing off: not asked again yet
     assert "couldn't be judged yet" in copy.copy.status_line()
     copy.advance(minutes=11)
     copy.labels.answer = None
-    read(copy, occ("Coffee", start=when(copy)))
+    read(copy, occ("Coffee", start=when(copy, 1)))
     assert titles(copy) == ["Sam - social"] and len(copy.labels.calls) == 2
     assert len(copy.icloud.family()) == 1
 
@@ -317,25 +326,37 @@ def test_three_failed_tries_stay_busy_and_ask_no_more(copy):
     assert len(copy.labels.calls) == 3 and titles(copy) == ["Sam busy"]
 
 
-def test_the_call_runs_in_its_own_thread_under_the_http_clients_deadline(copy):
-    """Gated round, item 2: each call runs in a thread of its own, waited on for 10 seconds in all
-    from outside; inside, the HTTP client's own deadline is a little sooner (net.deadline), so its
-    socket is shut first. Nothing is left running after an answer."""
-    import threading
-    from harness import net
-    seen = []
-    real = copy.labels.complete
+class Noting(Labels):
+    """The fake engine, noting where each call ran and its client deadline in a file, since each
+    call is made in a child process."""
 
-    def look(**kw):
-        seen.append((net.remaining(), threading.current_thread().name))
-        return real(**kw)
+    def __init__(self, path):
+        super().__init__()
+        self.path = path
 
-    copy.labels.complete = look
+    def complete(self, *, system, user, schema):
+        import os
+        from harness import net
+        with open(self.path, "a") as f:
+            f.write(json.dumps([os.getpid(), net.remaining()]) + "\n")
+        return super().complete(system=system, user=user, schema=schema)
+
+
+def _calls_running():
+    import multiprocessing
+    return [p for p in multiprocessing.active_children() if p.name == "family_copy_call"]
+
+
+def test_each_call_runs_in_a_child_process_under_the_http_clients_deadline(copy, tmp_path):
+    """Round 2 item 3: each call runs in a child process of its own, under the HTTP client's own
+    deadline a little inside the 10 seconds; the answer comes back and nothing is left running."""
+    import os
+    engine = Noting(tmp_path / "calls")
+    copy.copy.isolate, copy.copy.engine_fn = True, lambda: engine
     read(copy, occ("Coffee", start=when(copy)))
-    [(left, thread)] = seen
-    assert left is not None and 8 < left <= 9
-    assert thread == "family_copy_call"
-    assert not [t for t in threading.enumerate() if t.name == "family_copy_call"]
+    [(pid, left)] = [json.loads(x) for x in (tmp_path / "calls").read_text().splitlines()]
+    assert pid != os.getpid() and left is not None and 8 < left <= 9
+    assert not _calls_running() and copy.copy._stuck == []
     assert titles(copy) == ["Sam - social"]
 
 
@@ -398,7 +419,7 @@ def test_no_engine_or_no_budget_or_an_error_never_retitles_a_copy_already_there(
         read(copy, occ(title, uid="Coffee", start=when(copy)))
         assert titles(copy) == ["Sam - social"] and writes(copy) == before, setup
     read(copy, occ("Coffee with Kim", uid="Coffee", start=when(copy)),
-         occ("Gym", uid="gym", start=when(copy, hour=15)))
+         occ("Gym", uid="gym", start=when(copy, 1, hour=15)))   # within 48 hours: on at once
     assert titles(copy) == ["Sam - social", "Sam busy"]
 
 
@@ -538,7 +559,6 @@ def test_an_event_with_no_class_is_judged_and_labelled_never_its_real_title(copy
 def test_a_feed_with_no_class_lines_gets_labels_and_the_status_line_says_so(copy):
     """A feed that marks nothing (Google's secret address may carry no CLASS lines): every event is
     judged and labelled, none gets its real title, and the status line counts them."""
-    copy.feeds.window.classes = False
     copy.copy.household_fn = lambda: frozenset({"kid@home.example"})
     read(copy, occ("Lunch", uid="l", start=when(copy), klass=""),
          occ("Pick up Kai", uid="k", start=when(copy, hour=15), attendees=("kid@home.example",), klass=""),
@@ -608,23 +628,23 @@ def test_googles_api_default_or_public_visibility_is_judged_private_or_confident
     assert "Sam - Pick up Kai" not in titles(copy)
 
 
-def test_googles_api_series_dates_take_a_private_mark_from_their_series():
-    """The API gives each date of a series on its own. A date with no visibility of its own, in a
-    series showing a private or confidential date, is taken as private; a date marked public keeps
-    its own mark. A series with no private date is left as it is."""
+def test_googles_api_gives_each_series_date_its_own_visibility_never_a_siblings():
+    """Round 2 item 1: each instance carries the visibility the API gives it, and nothing is taken
+    from other dates in the same read. The API leaves the field out for "default"; anything that
+    isn't text can't be read."""
     from harness import google_cal
     def inst(i, series, vis=None):
         e = {"iCalUID": f"{series}@google.com", "summary": "Standup", "recurringEventId": series,
              "originalStartTime": {"dateTime": f"2026-11-1{i}T09:00:00-05:00"},
              "start": {"dateTime": f"2026-11-1{i}T09:00:00-05:00"},
              "end": {"dateTime": f"2026-11-1{i}T10:00:00-05:00"}}
-        return {**e, "visibility": vis} if vis else e
-    events = [inst(0, "p", "private"), inst(1, "p"), inst(2, "p", "public"), inst(3, "p", "default"),
-              inst(0, "c", "confidential"), inst(1, "c"),
-              inst(0, "q"), inst(1, "q", "default"), inst(2, "q", "public")]
-    private = google_cal._series_private(events)
-    got = [google_cal._occurrence(e, GMAIL, GMAIL, private).klass for e in events]
-    assert got == ["PRIVATE", "PRIVATE", "PUBLIC", "PRIVATE", "CONFIDENTIAL", "CONFIDENTIAL", "", "", "PUBLIC"]
+        return {**e, "visibility": vis} if vis is not None else e
+    events = [inst(0, "p", "private"), inst(1, "p"), inst(2, "p", "public"), inst(3, "p", "Confidential"),
+              inst(0, "q", 7), inst(1, "q", "secret")]
+    got = [(o.klass, o.visibility) for o in (google_cal._occurrence(e, GMAIL, GMAIL) for e in events)]
+    assert got == [("", "private"), ("", "default"), ("", "public"), ("", "confidential"),
+                   ("", ""), ("", "secret")]
+    assert not hasattr(google_cal, "_series_private")
 
 
 def test_a_mixed_attendee_list_gets_a_label_not_the_real_title(copy):
@@ -639,26 +659,16 @@ def test_a_mixed_attendee_list_gets_a_label_not_the_real_title(copy):
     assert sorted(c["title"] for c in copy.labels.calls) == ["Kai and Robin playdate", "Kai's checkup"]
 
 
-def test_the_real_parser_says_whether_the_feed_carries_class():
+def test_the_real_parser_reads_class_and_never_an_api_visibility():
     head = ["BEGIN:VCALENDAR", f"X-WR-CALNAME:{GMAIL}", "BEGIN:VEVENT", "UID:a1",
             "DTSTART:20261110T140000Z", "DTEND:20261110T150000Z", "SUMMARY:Lunch"]
     span = dict(start=datetime(2026, 11, 9, tzinfo=NY), end=datetime(2026, 11, 12, tzinfo=NY), tz=TZ)
     w = ical.window("\r\n".join([*head, "END:VEVENT", "END:VCALENDAR"]), **span)
-    assert not w.classes and [o.klass for o in w.occurrences] == [""]
+    assert [(o.klass, o.visibility) for o in w.occurrences] == [("", None)]
     w = ical.window("\r\n".join([*head, "CLASS:public", "END:VEVENT", "END:VCALENDAR"]), **span)
-    assert w.classes and [(o.klass, o.private) for o in w.occurrences] == [("PUBLIC", False)]
+    assert [(o.klass, o.private) for o in w.occurrences] == [("PUBLIC", False)]
     w = ical.window("\r\n".join([*head, "CLASS:X-SECRET", "END:VEVENT", "END:VCALENDAR"]), **span)
     assert [(o.klass, o.private) for o in w.occurrences] == [("X-SECRET", True)]
-
-
-def test_googles_api_read_names_the_class_as_the_feed_does():
-    from harness import google_cal
-    base = {"iCalUID": "x1", "summary": "Lunch", "start": {"dateTime": "2026-11-10T09:00:00-05:00"},
-            "end": {"dateTime": "2026-11-10T10:00:00-05:00"}}
-    got = [google_cal._occurrence({**base, **extra}, GMAIL, GMAIL).klass
-           for extra in ({}, {"visibility": "default"}, {"visibility": "public"},
-                         {"visibility": "private"}, {"visibility": "confidential"})]
-    assert got == ["", "", "PUBLIC", "PRIVATE", "CONFIDENTIAL"]
 
 
 def test_owner_only_or_a_one_off_outside_attendee_gets_the_judged_label(copy):
@@ -746,76 +756,96 @@ def test_a_household_event_makes_no_model_call(copy):
     assert copy.ledger.db.execute("SELECT COUNT(*) FROM spend WHERE purpose='family_copy'").fetchone()[0] == 0
 
 
-class Never:
-    """An engine whose calls never come back on their own, past every deadline (a blocked read or
-    a bug in the client); `release` lets them answer late."""
-    spec = SimpleNamespace(provider="anthropic")
-
-    def __init__(self):
-        import threading
-        self.calls, self.release = 0, threading.Event()
-
-    def complete(self, *, system, user, schema):
-        self.calls += 1
-        self.release.wait(30)
-        return EngineResult("ok", {"category": "social"}, "claude", "fake-model", 1, 1, 0.0)
-
-
-def _end_stuck(engine):
-    import threading
-    engine.release.set()
-    for t in [t for t in threading.enumerate() if t.name == "family_copy_call"]:
-        t.join(5)
-
-
-def test_stuck_calls_never_hold_the_writes(copy):
-    """Item 3: two calls that never return fill the cap. The pass ends within a fixed bound, every
-    new event goes on as busy, and the next read asks nothing while they are still stuck; once they
-    end, the next read asks again."""
+def _hang_in_name_resolution(monkeypatch):
+    """Name resolution that never ends and ignores every deadline (no socket for a watchdog to shut).
+    The child process inherits it. Connecting starts by resolving the name, as the standard library's
+    does; the network stays refused for anything else (no_network)."""
+    import socket
     import time
-    from harness.family_copy import MAX_STUCK
-    assert MAX_STUCK == 2
-    engine = Never()
-    copy.copy.engine_fn = lambda: engine
-    copy.copy.call_timeout_s = 0.2
-    evs = [occ(f"Coffee {i}", uid=f"c{i}", start=when(copy, 2 + i)) for i in range(5)]
-    try:
-        began = time.monotonic()
-        read(copy, *evs)
-        assert time.monotonic() - began < MAX_STUCK * 0.2 + 1.5
-        assert engine.calls == MAX_STUCK and titles(copy) == ["Sam busy"] * 5
-        copy.advance(hours=2)                       # past every back-off
-        began = time.monotonic()
-        read(copy, *evs, occ("Lunch", uid="l", start=when(copy, 1)))
-        assert time.monotonic() - began < 1.0       # nothing waited on: no call made at all
-        assert engine.calls == MAX_STUCK and titles(copy) == ["Sam busy"] * 6
-    finally:
-        _end_stuck(engine)
-    copy.advance(hours=2)
-    read(copy, *evs, occ("Lunch", uid="l", start=when(copy, 1)))
-    assert engine.calls == MAX_STUCK + 6 and titles(copy) == ["Sam - social"] * 6
+
+    def never(*a, **kw):
+        while True:
+            time.sleep(60)
+
+    def connect(address, *a, **kw):
+        socket.getaddrinfo(address[0], address[1])
+        raise AssertionError("resolved")
+
+    monkeypatch.setattr(socket, "getaddrinfo", never)
+    monkeypatch.setattr(socket, "create_connection", connect)
 
 
-def test_a_late_answer_from_an_abandoned_call_is_never_kept_or_written(copy):
-    """Item 4: a call abandoned at its deadline, the event then marked private, and the stub answers
-    after all: nothing is cached, spent or written from it."""
+def _real_engine():
+    from harness import policy
+    from harness.engines import AnthropicEngine
+    from harness.net import UrllibTransport
+    return AnthropicEngine(policy.MODELS["claude"], lambda: "test-key", UrllibTransport(use_env_proxy=False),
+                           base="https://labels.example.invalid")
+
+
+def test_calls_hung_in_name_resolution_are_killed_their_slots_freed_and_asked_again(copy, monkeypatch):
+    """Round 2 item 3: two calls that block in name resolution, past every deadline the HTTP client
+    keeps, are killed at the whole-call deadline and their slots freed. The blocks go on as busy
+    meanwhile (within 48 hours), and the next read judges them again."""
+    import time
     from harness.family_copy import LABELS
-    engine = Never()
+    _hang_in_name_resolution(monkeypatch)
+    copy.copy.isolate, copy.copy.call_timeout_s = True, 0.3
+    engine = _real_engine()
     copy.copy.engine_fn = lambda: engine
-    copy.copy.call_timeout_s = 0.2
-    try:
-        read(copy, occ("Coffee", start=when(copy)))
-        assert engine.calls == 1 and titles(copy) == ["Sam busy"]
-        read(copy, occ("Coffee", start=when(copy), private=True))
-    finally:
-        _end_stuck(engine)                          # the abandoned call answers "social" now
+    evs = [occ("Coffee", uid="c0", start=when(copy, 1)), occ("Coffee break", uid="c1", start=when(copy, 1, hour=15))]
+    began = time.monotonic()
+    read(copy, *evs)
+    took = time.monotonic() - began
+    assert 2 * 0.3 <= took < 2 * 0.3 + 1.5                 # each hung to its deadline, and no longer
+    assert titles(copy) == ["Sam busy"] * 2
+    assert not _calls_running() and copy.copy._stuck == [] and not copy.copy._stuck_full()
+    labels = json.loads(copy.ledger.get_meta(LABELS))
+    assert sorted(v.get("tries") for v in labels.values()) == [1, 1]
+    copy.copy.engine_fn = lambda: copy.labels             # answers now, from its own child process
+    copy.advance(minutes=11)
+    read(copy, *evs)
+    assert titles(copy) == ["Sam - social"] * 2 and not _calls_running()
+
+
+def test_a_killed_call_brings_nothing_back_later(copy, monkeypatch):
+    """A call killed at its deadline, then the event marked private: nothing is cached, spent or
+    written from it, ever."""
+    from harness.family_copy import LABELS
+    _hang_in_name_resolution(monkeypatch)
+    copy.copy.isolate, copy.copy.call_timeout_s = True, 0.2
+    engine = _real_engine()
+    copy.copy.engine_fn = lambda: engine
+    read(copy, occ("Coffee", start=when(copy, 1)))
+    assert titles(copy) == ["Sam busy"] and not _calls_running()
+    read(copy, occ("Coffee", start=when(copy, 1), private=True))
     for _ in range(3):
         copy.advance(hours=1)
-        read(copy, occ("Coffee", start=when(copy), private=True))
-    assert engine.calls == 1 and titles(copy) == ["Sam busy"]
+        read(copy, occ("Coffee", start=when(copy, 1), private=True))
+    assert titles(copy) == ["Sam busy"]
     assert not any("cat" in v for v in json.loads(copy.ledger.get_meta(LABELS) or "{}").values())
     assert copy.ledger.db.execute("SELECT COUNT(*) FROM spend WHERE purpose='family_copy'").fetchone()[0] == 0
-    assert "Sam - social" not in json.dumps(copy.icloud.family())
+
+
+def test_a_call_that_outlives_its_kill_holds_its_slot_and_nothing_is_asked(copy):
+    """Only a call process still alive after being killed holds a slot. With two, nothing is asked
+    that pass, blocks still go on as busy, and the next read asks once they are gone."""
+    from harness.family_copy import MAX_STUCK
+
+    class Alive:
+        alive = True
+
+        def is_alive(self):
+            return self.alive
+
+    copy.copy._stuck = [Alive() for _ in range(MAX_STUCK)]
+    read(copy, occ("Coffee", start=when(copy, 1)))
+    assert titles(copy) == ["Sam busy"] and copy.labels.calls == []
+    for p in copy.copy._stuck:
+        p.alive = False
+    copy.advance(minutes=11)
+    read(copy, occ("Coffee", start=when(copy, 1)))
+    assert titles(copy) == ["Sam - social"] and len(copy.labels.calls) == 1
 
 
 def _series(rig, master=(), override=(), moved_title="Standup moved"):
@@ -833,7 +863,15 @@ def _series(rig, master=(), override=(), moved_title="Standup moved"):
         f"SUMMARY:{moved_title}", *override, "END:VEVENT", "END:VCALENDAR"]) + "\r\n"
     w = ical.window(ics, start=when(rig, days=0, hour=0), end=when(rig, days=10), tz=TZ)
     assert len(w.occurrences) == 3
-    return w.occurrences
+    return [api(o) for o in w.occurrences]
+
+
+def api(o):
+    """The feed's occurrence as Google's API gives the same instance: its visibility, per instance,
+    matches the feed's CLASS (as each date of a private series reads private on the API)."""
+    from dataclasses import replace
+    return replace(o, visibility={"PUBLIC": "public", "": "default", "PRIVATE": "private",
+                                  "CONFIDENTIAL": "confidential"}.get(o.klass, "default"))
 
 
 def _by_start(rig):
@@ -900,7 +938,7 @@ def test_an_override_brings_its_own_people_both_ways(copy):
 def test_privacy_downgrades_go_ahead_of_every_other_write_soonest_visible_first(copy):
     """Item 6: a label on an event now marked private (one on now included), a real title once
     someone outside the household is added, and a label on an override turned private all go in the
-    first tier, before a near new block and a move, the one already on first."""
+    first tier, before a near new block and a move, and (round 2 item 2) past the day's limit."""
     copy.copy.household_fn = lambda: frozenset({"kid@home.example"})
     on_now = occ("Coffee", uid="a", start=copy.clock() - timedelta(minutes=30), hours=2)
     kai = occ("Pick up Kai", uid="b", start=when(copy, 5), attendees=("kid@home.example",))
@@ -920,29 +958,28 @@ def test_privacy_downgrades_go_ahead_of_every_other_write_soonest_visible_first(
     got = dict(copy.ledger.db.execute("SELECT key, title FROM family_copies"))
     assert got[_key(on_now)] == "Sam busy"                 # on now: first
     assert [got[_key(o)] for o in later[-3:]] == ["Sam - work", "Sam busy", "Sam - work"]   # the override, day 3
-    assert got[_key(kai)] == "Sam - Pick up Kai"           # day 5: held by the limit
-    assert _key(occ("Dentist", uid="e", start=when(copy, 1))) not in got
-    assert "1 title to take off Family and 1 block in the next 48 hours" in copy.copy.status_line()
-    copy.copy._writes_today = lambda: MAX_WRITES_PER_DAY - 1
-    read(copy, *later)
-    got = dict(copy.ledger.db.execute("SELECT key, title FROM family_copies"))
-    assert got[_key(kai)] == "Sam - work"                  # still ahead of the near new block
-    assert "Sam - errand" not in titles(copy) and got[_key(standup)] == "Sam - work"
+    assert got[_key(kai)] == "Sam - work"                  # day 5: past the limit too (round 2 item 2)
+    assert _key(occ("Dentist", uid="e", start=when(copy, 1))) not in got     # the limit holds the rest
+    assert moments(copy).count(standup.start) == 1
     assert "1 block in the next 48 hours" in copy.copy.status_line()
     assert "take off Family" not in copy.copy.status_line()
 
 
 def replace_(o, **kw):
     from dataclasses import replace
+    if "klass" in kw and "visibility" not in kw:           # the API's visibility follows, as in occ()
+        kw["visibility"] = {"PUBLIC": "public", "": "default", "PRIVATE": "private",
+                            "CONFIDENTIAL": "confidential"}.get(kw["klass"], "default")
     if "start" in kw and "end" not in kw:
         kw["end"] = kw["start"] + (o.end - o.start)
     return replace(o, **kw)
 
 
 @pytest.mark.parametrize("failure", ["refused", "incomplete", "bad_output", "off_schema", "raise"])
-def test_a_model_failure_never_downgrades_a_label(copy, failure):
-    """Item 6: a label comes off only for a privacy change. A changed title whose judging fails
-    (refused, cut off, off the schema, an error) keeps the label it has, with no write."""
+def test_a_changed_title_keeps_its_label_while_tried_and_goes_busy_after_three_failures(copy, failure):
+    """Round 2 item 4: a changed title or place whose relabel fails (refused, cut off, off the schema,
+    an error) keeps the label it has, with no write, while it is still being tried. After the third
+    failure it falls back to "Sam busy" in one write, never keeping the old kind."""
     from harness.engines import EngineError
     read(copy, occ("Coffee", start=when(copy)))
     assert titles(copy) == ["Sam - social"]
@@ -958,11 +995,19 @@ def test_a_model_failure_never_downgrades_a_label(copy, failure):
         return EngineResult(failure, None, "claude", "fake-model", 1, 1, 0.0)
 
     copy.labels.complete = fail
-    for minutes in (0, 11, 61, 120):
+    for minutes in (0, 11):
         copy.advance(minutes=minutes)
         read(copy, occ("Coffee", start=when(copy), location="Oncology unit"))
-    assert titles(copy) == ["Sam - social"] and writes(copy) == before
-    assert copy.labels.calls.count("x") == 3                # three tries, then left as it is
+        assert titles(copy) == ["Sam - social"] and writes(copy) == before
+    copy.advance(minutes=61)
+    copy.copy._writes_today = lambda: MAX_WRITES_PER_DAY      # the fallback isn't held by the limit
+    read(copy, occ("Coffee", start=when(copy), location="Oncology unit"))
+    assert titles(copy) == ["Sam busy"] and writes(copy) == before + 1
+    for minutes in (120, 600):
+        copy.advance(minutes=minutes)
+        read(copy, occ("Coffee", start=when(copy), location="Oncology unit"))
+    assert titles(copy) == ["Sam busy"] and writes(copy) == before + 1
+    assert copy.labels.calls.count("x") == 3                # three tries, then no more
     copy.labels.complete = real
 
 
@@ -1022,6 +1067,8 @@ def test_moves_and_new_copies_go_soonest_first_and_cosmetic_retitles_last(copy):
     from harness.engines import EngineError
     a, b = occ("Coffee", uid="a", start=when(copy, 5)), occ("Standup", uid="b", start=when(copy, 7))
     copy.labels.answer = EngineError("retryable", "overloaded")
+    read(copy, a, b)
+    assert titles(copy) == []                       # far off, label pending: they wait one read
     read(copy, a, b)
     assert titles(copy) == ["Sam busy", "Sam busy"]
     copy.advance(days=1)
@@ -1084,8 +1131,9 @@ def test_a_legacy_copy_with_no_label_yet_keeps_its_word_not_busy(copy):
 
 
 def test_a_mixed_backlog_over_the_limit_puts_exposed_titles_first(copy):
-    """Round 2 item 4: real titles no longer allowed and newly private events go before moves,
-    new copies and cosmetic retitles; any the limit holds back are in the status line."""
+    """Real titles no longer allowed and newly private events go before moves, new copies and
+    cosmetic retitles, and (pull request 133 round 2 item 2) all of them go whatever the day's limit;
+    the rest wait for room."""
     copy.copy.household_fn = lambda: frozenset({"kid@home.example"})
     real = [occ(f"Pick up Kai {i}", uid=f"k{i}", start=when(copy, 20 + i), attendees=("kid@home.example",))
             for i in range(5)]
@@ -1103,19 +1151,15 @@ def test_a_mixed_backlog_over_the_limit_puts_exposed_titles_first(copy):
     copy.copy._writes_today = lambda: MAX_WRITES_PER_DAY - 4
     read(copy, *real, *turned_private, *moved, *new, *old)
     got = titles(copy)
-    # Room for 4: four of the seven exposed went, soonest first; nothing else did.
-    assert sum(t.startswith("Sam - Pick up") for t in got) == 1
-    assert got.count("Sam - work") == 4 and got.count("Sam busy") == 0
-    assert got.count("Sam - social") == 4 and got.count("Sam - Doctor") == 3 and len(got) == 12
-    rows = dict(copy.ledger.db.execute("SELECT key, title FROM family_copies"))
-    assert [rows[_key(o)] for o in real] == ["Sam - work"] * 4 + ["Sam - Pick up Kai 4"]
-    assert "3 titles to take off Family" in copy.copy.status_line()
-    assert "blocks in the next 48 hours" not in copy.copy.status_line()
+    # Room for 4: all seven exposed went, past the limit; nothing else did.
+    assert not any(t.startswith("Sam - Pick up") for t in got)
+    assert got.count("Sam - work") == 5 and got.count("Sam busy") == 2
+    assert got.count("Sam - social") == 2 and got.count("Sam - Doctor") == 3 and len(got) == 12
+    assert "take off Family" not in copy.copy.status_line()
     copy.copy._writes_today = lambda: 0
     read(copy, *real, *turned_private, *moved, *new, *old)
     got = titles(copy)
     assert not any(t.startswith("Sam - Pick up") for t in got) and got.count("Sam busy") == 2
-    assert "take off Family" not in copy.copy.status_line()
 
 
 def test_an_imminent_block_held_by_the_limit_is_in_the_status_line(copy):
@@ -1138,7 +1182,7 @@ def test_no_card_is_ever_made(copy):
                      for t in ("approvals", "choices", "proposals", "outbox")]
     before = count()
     copy.labels.answer = {"category": "nonsense"}
-    read(copy, occ("Lunch", start=when(copy)), occ("Private", uid="p", private=True, start=when(copy, hour=14)))
+    read(copy, occ("Lunch", start=when(copy, 1)), occ("Private", uid="p", private=True, start=when(copy, hour=14)))
     assert len(copy.bot.sent) == sent
     assert count() == before and len(copy.icloud.family()) == 2
 
@@ -2786,13 +2830,13 @@ def test_labels_are_judged_off_the_main_loop_and_land_when_they_come_back(copy):
             self.jobs.clear()
 
     copy.copy.executor = later = Later()
-    read(copy, occ("Lunch", start=when(copy)))
+    read(copy, occ("Lunch", start=when(copy, 1)))         # within 48 hours: on at once as busy
     assert titles(copy) == ["Sam busy"] and len(later.jobs) == 1
     later.finish()
     copy.tick()
     assert titles(copy) == ["Sam - work"] and len(copy.icloud.family()) == 1
     copy.labels.answer = {"category": "social"}
-    read(copy, occ("Lunch with Pat", uid="Lunch", start=when(copy)))
+    read(copy, occ("Lunch with Pat", uid="Lunch", start=when(copy, 1)))
     assert titles(copy) == ["Sam - work"]             # still out: the copy stays as it is
     later.finish()
     copy.tick()
@@ -2821,7 +2865,7 @@ def test_a_removal_racing_a_pending_label_does_not_recreate_the_copy(copy):
 
     copy.copy.executor = later = Later()
     seed(copy, "Mom - Dentist", when(copy, 6))          # someone else's: Family isn't empty
-    lunch = occ("Lunch", start=when(copy))
+    lunch = occ("Lunch", start=when(copy, 1))
     read(copy, lunch)
     assert titles(copy) == ["Mom - Dentist", "Sam busy"] and len(later.jobs) == 1
     later.finish()
@@ -2844,3 +2888,194 @@ def test_a_removal_racing_a_pending_label_does_not_recreate_the_copy(copy):
         read(copy, lunch)
     assert titles(copy) == ["Mom - Dentist"] and "PUT" not in copy.icloud.methods()
     assert copy.ledger.db.execute("SELECT state FROM family_copies").fetchone()[0] == "removed"
+
+
+# -- pull request 133, round 2 review ---------------------------------------------------------
+
+def _api(rig, uid, summary, start, *, visibility=None, series=None, hours=1, **extra):
+    """One instance as Google's API gives it, through the real conversion."""
+    from harness import google_cal
+    e = {"iCalUID": uid, "summary": summary, "start": {"dateTime": start.isoformat()},
+         "end": {"dateTime": (start + timedelta(hours=hours)).isoformat()}, **extra}
+    if visibility is not None:
+        e["visibility"] = visibility
+    if series:
+        e |= {"recurringEventId": series, "originalStartTime": {"dateTime": start.isoformat()}}
+    return google_cal._occurrence(e, GMAIL, GMAIL)
+
+
+def _feed(rig, *lines_per_event):
+    """The feed's own read of the same events, through the real parser, set beside the API's."""
+    utc, fmt = ZoneInfo("UTC"), "%Y%m%dT%H%M%SZ"
+    body = []
+    for uid, start, extra in lines_per_event:
+        s = start.astimezone(utc)
+        body += ["BEGIN:VEVENT", f"UID:{uid}", "DTSTAMP:20261101T000000Z", f"DTSTART:{s:{fmt}}",
+                 f"DTEND:{s + timedelta(hours=1):{fmt}}", "SUMMARY:Feed copy", *extra, "END:VEVENT"]
+    ics = "\r\n".join(["BEGIN:VCALENDAR", "VERSION:2.0", f"X-WR-CALNAME:{GMAIL}", *body, "END:VCALENDAR"]) + "\r\n"
+    w = ical.window(ics, start=when(rig, days=0, hour=0), end=when(rig, days=10), tz=TZ)
+    rig.feeds.snapshot.feeds["a"].feed_ahead = w
+    return w
+
+
+def _title_of(rig, o):
+    row = rig.ledger.db.execute("SELECT title FROM family_copies WHERE key=?", (_key(o),)).fetchone()
+    return row["title"] if row else None
+
+
+def test_no_class_in_the_feed_but_private_on_the_api_is_busy_with_no_call(copy):
+    """Item 1: Google's API is the authority. The feed's copy has no CLASS; the API says private: busy,
+    never sent."""
+    start = when(copy)
+    _feed(copy, ("u1@google.com", start, ()))
+    therapy = _api(copy, "u1@google.com", "Therapy", start, visibility="private")
+    read(copy, therapy)
+    assert titles(copy) == ["Sam busy"] and copy.labels.calls == []
+    assert "marked private" in copy.copy.status_line()
+
+
+def test_a_series_date_private_on_the_api_is_busy_with_no_other_private_date_in_the_read(copy):
+    """Item 1: each instance by its own API visibility. The one private date is busy; the others,
+    default, are labelled; nothing is inferred either way from the other dates."""
+    days = [when(copy, d) for d in (2, 3, 4)]
+    occs = [_api(copy, "s1@google.com", "Coffee", d, series="s1", visibility="private" if i == 1 else None)
+            for i, d in enumerate(days)]
+    _feed(copy)
+    read(copy, *occs)
+    assert [_title_of(copy, o) for o in occs] == ["Sam - social", "Sam busy", "Sam - social"]
+    assert copy.labels.calls == [{"title": "Coffee", "place": ""}]
+
+
+def test_an_unreadable_api_visibility_is_busy_with_no_call(copy):
+    """Item 1: a visibility that isn't text, and an event read from the feed alone (Google's API not
+    read this pass), are busy and never sent, and the status line says why. Once the API gives it,
+    the event is judged."""
+    start = when(copy)
+    odd = _api(copy, "u2@google.com", "Lunch", start, visibility=7)
+    feed = _feed(copy, ("u3@google.com", when(copy, hour=15), ("CLASS:PUBLIC",)))
+    feed_only = feed.occurrences[0]
+    assert feed_only.visibility is None
+    read(copy, odd, feed_only)
+    assert titles(copy) == ["Sam busy", "Sam busy"] and copy.labels.calls == []
+    assert "For 2 events Google didn't say this time whether they are private" in copy.copy.status_line()
+    read(copy, _api(copy, "u2@google.com", "Lunch", start), feed_only)
+    assert sorted(titles(copy)) == ["Sam - work", "Sam busy"] and len(copy.labels.calls) == 1
+
+
+def test_a_feed_class_only_makes_it_stricter(copy):
+    """Item 1: default on the API but CLASS:PRIVATE (or CONFIDENTIAL, or one unknown) in the feed is
+    busy; CLASS:PUBLIC in the feed never makes a default event public."""
+    copy.copy.household_fn = lambda: frozenset({"kid@home.example"})
+    a, b, c, d = (when(copy, hour=h) for h in (9, 11, 13, 15))
+    _feed(copy, ("a@google.com", a, ("CLASS:PRIVATE",)), ("b@google.com", b, ("CLASS:CONFIDENTIAL",)),
+          ("c@google.com", c, ("CLASS:X-ODD",)), ("d@google.com", d, ("CLASS:PUBLIC",)))
+    kid = {"attendees": [{"email": "kid@home.example"}]}
+    occs = [_api(copy, f"{u}@google.com", "Pick up Kai", t, **kid) for u, t in zip("abcd", (a, b, c, d))]
+    read(copy, *occs)
+    assert [_title_of(copy, o) for o in occs] == ["Sam busy"] * 3 + ["Sam - work"]
+    assert copy.labels.calls == [{"title": "Pick up Kai", "place": ""}]
+
+
+def test_a_downgrade_goes_out_with_the_days_budget_spent(copy):
+    """Item 2: with the day's limit reached, a label on an event now private (one under way too) still
+    comes off at once; a near new block waits for room."""
+    on_now = occ("Coffee", uid="a", start=copy.clock() - timedelta(minutes=30), hours=2)
+    later = occ("Lunch", uid="b", start=when(copy, 4))
+    read(copy, on_now, later)
+    assert titles(copy) == ["Sam - social", "Sam - work"]
+    copy.copy._writes_today = lambda: MAX_WRITES_PER_DAY
+    read(copy, replace_(on_now, klass="PRIVATE"), replace_(later, klass="CONFIDENTIAL"),
+         occ("Standup", uid="c", start=when(copy, 1)))
+    assert titles(copy) == ["Sam busy", "Sam busy"]
+    assert "1 block in the next 48 hours" in copy.copy.status_line()
+
+
+def test_a_downgrade_goes_out_under_a_hold_without_touching_the_held_times(copy):
+    """Item 2: he moved the copy (a change he asked for, so a hold on its old times). A read from
+    before that change shows the old times, now private: the title comes off at once, and the copy
+    keeps the times he asked for."""
+    from harness.family_copy import hold
+    old, new = when(copy, 3), when(copy, 3, hour=14)
+    read(copy, occ("Coffee", start=new))
+    assert titles(copy) == ["Sam - social"] and moments(copy) == [new]
+    key = _key(occ("Coffee", start=new))
+    hold(copy.ledger, key, old.isoformat(), (old + timedelta(hours=1)).isoformat())
+    copy.copy._writes_today = lambda: MAX_WRITES_PER_DAY
+    read(copy, occ("Coffee", start=old, private=True))
+    assert titles(copy) == ["Sam busy"] and moments(copy) == [new]
+    row = copy.ledger.db.execute("SELECT start, title FROM family_copies WHERE key=?", (key,)).fetchone()
+    assert tuple(row) == (new.isoformat(), "Sam busy")
+    read(copy, occ("Coffee", start=old, private=True))      # still from before: nothing more
+    assert moments(copy) == [new]
+
+
+def test_a_first_name_change_never_delays_a_downgrade(copy):
+    """Item 2: renaming him is a cosmetic retitle under the day's limit; a downgrade goes first, and
+    goes even when the renames have no room."""
+    evs = [occ(f"Lunch {i}", uid=f"l{i}", start=when(copy, 1 + i)) for i in range(3)]
+    late = occ("Coffee", uid="c", start=when(copy, 9))
+    read(copy, *evs, late)
+    assert titles(copy) == ["Sam - social"] + ["Sam - work"] * 3
+    copy.name = "Samuel"
+    moves = lambda: [json.loads(r[0])["key"] for r in copy.ledger.db.execute(  # noqa: E731
+        "SELECT detail FROM events WHERE kind='family_copy_moved' ORDER BY id")]
+    before = len(moves())
+    copy.copy._writes_today = lambda: MAX_WRITES_PER_DAY
+    read(copy, *evs, replace_(late, klass="PRIVATE"))
+    assert sorted(titles(copy)) == ["Sam - work"] * 3 + ["Samuel busy"]   # no room for renames
+    assert moves()[before:] == [_key(late)]
+    copy.copy._writes_today = lambda: MAX_WRITES_PER_DAY - 2   # the downgrade counts: room for one more
+    read(copy, *evs[1:], replace_(late, klass="CONFIDENTIAL"), replace_(evs[0], klass="PRIVATE"))
+    # The downgrade first, though the renames start sooner; then one rename in the room left.
+    got = moves()[before + 1:]
+    assert got == [_key(evs[0]), _key(evs[1])], [{_key(o): o.summary for o in (*evs, late)}.get(k) for k in got]
+    assert sorted(titles(copy)) == ["Sam - work", "Samuel - work", "Samuel busy", "Samuel busy"]
+    copy.copy._writes_today = lambda: 0
+    read(copy, *evs, replace_(late, klass="PRIVATE"))
+    assert sorted(titles(copy)) == ["Samuel - work"] * 3 + ["Samuel busy"]
+
+
+def test_a_far_new_event_with_its_call_skipped_goes_on_once_with_its_label(copy):
+    """Item 5: more than 48 hours off, its label pending (the call skipped this pass), it waits one
+    read; the next read judges it, and it goes on once, with its label."""
+    from harness.family_copy import MAX_STUCK
+
+    class Alive:
+        alive = True
+
+        def is_alive(self):
+            return self.alive
+
+    copy.copy._stuck = [Alive() for _ in range(MAX_STUCK)]
+    coffee = occ("Coffee", start=when(copy, 3))
+    read(copy, coffee)
+    assert titles(copy) == [] and writes(copy) == 0 and copy.labels.calls == []
+    for p in copy.copy._stuck:
+        p.alive = False
+    read(copy, coffee)
+    assert titles(copy) == ["Sam - social"] and writes(copy) == 1
+    read(copy, coffee)
+    assert writes(copy) == 1
+
+
+def test_a_near_new_event_with_its_call_skipped_goes_on_as_busy_at_once(copy):
+    from harness.family_copy import MAX_STUCK
+
+    class Alive:
+        def is_alive(self):
+            return True
+
+    copy.copy._stuck = [Alive() for _ in range(MAX_STUCK)]
+    read(copy, occ("Coffee", start=when(copy, 1, hour=20)))
+    assert titles(copy) == ["Sam busy"] and copy.labels.calls == []
+
+
+def test_a_far_new_event_waits_only_one_read(copy):
+    """Item 5: with still no label on the next read, it goes on as busy then."""
+    from harness.engines import EngineError
+    copy.labels.answer = EngineError("retryable", "overloaded")
+    coffee = occ("Coffee", start=when(copy, 5))
+    read(copy, coffee)
+    assert titles(copy) == []
+    read(copy, coffee)
+    assert titles(copy) == ["Sam busy"] and writes(copy) == 1
