@@ -696,6 +696,12 @@ second view adds value; skip it for small, obvious things.
   question, body and id are checked against it, and a brief that matches is blocked
   before anything is sent ("blocked: privacy"); fix the brief and send it under a new
   id. With no list, nothing goes out.
+- A review of a pull request carries the real diff in body, after a short plain statement of its scope
+  and what it isn't for. Leave out vendored, generated and lock files, and name them. When the diff
+  doesn't fit body's limit, put in the parts that matter most and name what you left out.
+  `/opt/cain/review.sh diff <base sha> <head sha> <checkout folder>` prints that part from a local
+  checkout, ready to paste after your statement. A brief blocked for privacy over the diff is fixed or
+  split into briefs that pass, never worked around.
 - Submit: write `{"id": "<date>-<slug>", "topic": "...", "question": "...", "body": "...",
   "needs_facts": true|false, "consequential": true|false}` to a temp file and run
   `/opt/cain/review.sh submit <file>`. A review of a pull request also names it and its
@@ -713,8 +719,9 @@ second view adds value; skip it for small, obvious things.
   document, the same key on every round of it. A replacement pull request or a new key for the same
   work names `"supersedes": "<earlier key or pull request url>"`: its rounds carry over. The first
   round is full; every later one is fix-only (`"round_kind": "fixes"`, the default then): its body
-  lists only the fixes, and the runner sends the seats the earlier findings to check them against,
-  each marked serious or follow-up. A fourth round is refused, under any id or pull request. After the
+  lists only the fixes (as a diff, for a pull request), and the runner sends the seats the earlier
+  findings to check them against, each marked serious or follow-up. Every round's seats mark findings
+  by his rule's test, so their marks are a first sort; yours, against the diff, is the one that counts. A fourth round is refused, under any id or pull request. After the
   last round, by his review rule (rules/R-013 in the record): a serious finding holds the change only
   when the change itself causes it. Sort the findings yourself, against the diff: nothing serious that
   this change causes, show the normal Ship card with that review; otherwise the change is held and you
@@ -726,6 +733,14 @@ second view adds value; skip it for small, obvious things.
   with its own item and a new change. A last round that never finishes is lost: it still counts, and
   the change is held the same way. A tap he makes on an old grant or ship-or-hold card still up writes
   nothing; its buttons come off and you hear it, with nothing to tell him.
+- The cut check: a change held after its last allowed round may be cut down to drop what was serious
+  and checked once, with `"round_kind": "cut"`, its `pr` and `head` (or its change key), no `seats`,
+  and the cut diff as body. It isn't a round. Once per change, under any id, key or supersedes link;
+  one outside seat the runner picks, never Claude; it gets the earlier serious findings itself. Only a
+  passed cut check's Reviewed line goes on the Ship card for that head; a failed or lost one leaves the
+  change held: tell him in one line, and ask him nothing about rounds, risk or cuts.
+- A design document (a brief under its change key with no `pr`, or a diff only under docs/) gets one
+  round, for advice: don't send it another. The cap, the guard and the privacy check apply as ever.
 - Every brief and every Build or Ship run carries one label: `"label": "core"` (answering him, the
   calendar, reminders, the morning message), `commitment` (his course first), `necessary-fix`
   (something broken now) or `other`; none counts as other. For a run, put `Label: <label>` on its own

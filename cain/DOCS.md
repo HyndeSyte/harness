@@ -279,10 +279,38 @@ itself, where Cain can't change it. Each brief names its change (a pull request'
 stable `change` key for a plan or document); a replacement pull request or a new key names the one
 it `supersedes`, and the count carries over, so a new id or a new pull request doesn't start it
 again. The first round reads the whole change; every later round is fix-only: the seats get only the
-fixes and the earlier findings, and mark each finding serious (could lose or corrupt something of
-yours, act without your go, expose a secret, widen reach, or fail silently) or follow-up (a window
-that needs a crash or rare timing and fails safe, hardening, edge cases, wording, polish). A fourth
+fixes and the earlier findings, and mark each finding serious or follow-up by your rule (its test
+since 0.21.0 is below). A fourth
 round is refused, with the count and the rule.
+
+### What the reviewers read, and the cut check (since 0.21.0)
+
+Your review rule as you set it on Nov 28, 2026 is now in the seats' prompt, word for word, for every
+round: a finding is serious only when this change itself causes it and, in ordinary use, it could lose
+or corrupt something of yours, act wrongly or without your go, expose a secret or widen what anyone can
+reach, or let something fail without anyone hearing of it. A risk that was there before the change is a
+follow-up, however bad, and the seats say it is pre-existing. Full rounds now mark every finding too;
+in a fix-only round an unmarked finding still counts as serious.
+
+A review of a pull request now carries the real diff in its brief, after a short statement of what is
+and isn't in scope. Lock, vendored and generated files are left out and named; a diff too long for the
+brief's 60,000 characters keeps the parts that matter most and names what was left out. Cain can build
+that part with `review.sh diff <base> <head>` from a checkout on the Pi: it only runs git there and
+reaches nothing else. The privacy check over the brief is unchanged.
+
+When a change is held after its last allowed round, it can have one cut check: the change cut down to
+drop what was serious, checked once by one outside reviewer (OpenAI, or Gemini when OpenAI's seat is
+down; never Claude). It isn't a round, so the cap is unchanged, and it comes only once per change, under
+any new id, key or replacement pull request. The reviewer gets the last round's serious findings and the
+cut diff, and answers three questions: does the cut remove each one, does it add anything serious, and
+does what is left pass its tests. It passes only on an approving verdict with nothing marked serious;
+anything else, an unmarked finding included, fails it. One that gets no answer counts as used. Its
+outcome and reviewer are kept with the review's verdicts, and a passed cut check can go on the Ship card
+for that exact head, where it says it was a cut check. A failed or lost one leaves the change held.
+
+A design document (a plan reviewed under its change key with no pull request, or a diff only under
+docs/) gets one round, for advice. That is Cain's practice, not code: the cap, the usage guard and the
+privacy check apply to it as to anything else.
 
 **Since 0.19.1** (your review rule as you changed it on Nov 26, 2026): if the third round still leaves
 something serious, the change is held and Cain tells you in one line, with no card. The review runner

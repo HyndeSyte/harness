@@ -10,10 +10,13 @@
 //                          $ per useful; then the round count per open change against the round cap
 //   guard                  the usage guard's reading now, in two lines (the plan, the seats and the floor)
 //   health                 the last nightly seat check
+//   diff <base> <head> [checkout] [room]   (0.21.0) a pull request's diff from a local checkout with git, as a
+//                          ready part of a brief's body: lock, vendored and generated files named, not shown
+import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readStop, stoppedWhy } from "../stop.ts";
-import { FINAL, LABEL, SEATS, newReview, parseBrief, privacyCheck, resultJson, safeId, shownId, type Brief, type SeatName } from "./core.ts";
+import { FINAL, LABEL, SEATS, cutLine, diffBody, newReview, parseBrief, privacyCheck, resultJson, safeId, shownId, type Brief, type SeatName } from "./core.ts";
 import { configFromEnv } from "./config.ts";
 import { atCap, existsReview, loadReview, type Ledger, type Health } from "./runner.ts";
 import { DEFAULT_ROUND_CAP, admit, countedRounds, decisionOf, groupOf, readRounds } from "./rounds.ts";
@@ -69,7 +72,8 @@ switch (cmd) {
     const month = new Date().toLocaleDateString("en-CA", { timeZone: cfg.tz }).slice(0, 7);
     const seats = new Set(newReview(b, new Date()).seats.map((s) => s.seat));
     const capped = [...seats].filter((s) => atCap(ledger, month, settings()?.caps ?? cfg.caps, s));
-    if (capped.length && capped.length === seats.size)
+    // A cut check's seat is the runner's to pick (Gemini when OpenAI's is down), so it isn't refused here.
+    if (capped.length && capped.length === seats.size && b.round_kind !== "cut")
       fail(`blocked: the monthly cap is reached for ${capped.map((s) => LABEL[s]).join(", ")}. Nothing was queued; raise the cap in the App's options if wanted, or wait for the month to turn.`, 3);
     // The round cap and the usage guard, here first so he hears at once (the runner decides again when
     // it takes the brief, and its answer is the one that counts).
@@ -80,7 +84,7 @@ switch (cmd) {
     const label = labelOf(b.label)!;
     // Round 2: the guard's log is root's (0640); a refusal here goes to the link, which decides again and
     // logs it. Not reached: still refused, and said so.
-    const what = `review ${b.id} (${(a as any).key}, round ${(a as any).round})`;
+    const what = `review ${b.id} (${(a as any).key}, ${(a as any).kind === "cut" ? "cut check" : `round ${(a as any).round}`})`;
     const gv = guard(label, what, { settingsFile: cfg.settingsFile!, spendFile: cfg.spendFile, tz: cfg.tz, now: new Date() });
     if (!gv.ok) {
       const h = await postHold(label, what);
@@ -95,6 +99,19 @@ switch (cmd) {
     if (st.stopped) console.error(`Queued, not sent: ${stoppedWhy(st, "no review is sent")} It goes out by itself once he does.`);
     break;
   }
+  // Cain 0.21.0: a pull request's diff as a ready part of a brief's body, read from a local checkout with git
+  // (no network, no token): review.sh diff <base> <head> [checkout folder] [room]. Lock, vendored and generated
+  // files are named, not shown; past the room the parts that matter most go in and the rest are named.
+  case "diff": {
+    const ref = /^(?!-)[A-Za-z0-9._\/~^-]{1,200}$/;
+    if (!a1 || !a2 || !ref.test(a1) || !ref.test(a2)) fail("usage: review.sh diff <base> <head> [checkout folder] [room]");
+    const dir = a3 ?? ".";
+    const room = process.argv[6] ? Number(process.argv[6]) : undefined;
+    const g = spawnSync("git", ["-C", dir, "diff", "--no-color", "--no-ext-diff", `${a1}...${a2}`, "--"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+    if (g.status !== 0) fail(`git couldn't diff ${a1}...${a2} in ${dir}: ${String(g.stderr).trim().slice(0, 200)}`);
+    process.stdout.write(diffBody(g.stdout, room && Number.isFinite(room) && room > 0 ? room : undefined, `git diff ${a1}...${a2}`));
+    break;
+  }
   case "status": {
     const r = a1 ? loadReview(cfg.queueDir, a1) : null;
     if (!r && a1 && waiting(a1)) { out(`${a1}: waiting for the runner to take it (within a minute)`); break; }
@@ -105,8 +122,11 @@ switch (cmd) {
       const what = s.state === "done" ? `${s.verdict}, ${s.findings?.length ?? 0} finding(s), ${s.model}` : s.error ? `${s.error.kind}: ${s.error.detail}. Fix: ${s.error.fix}` : "";
       out(`  ${who}: ${s.state}${what ? `, ${what}` : ""}${s.next_at ? `, next try ${s.next_at}` : ""}`);
     }
+    // Cain 0.21.0: a cut check says so, with its outcome once it has one.
+    const cut = r!.round_kind === "cut" ? cutLine(r!) : null;
+    if (r!.round_kind === "cut") out(`  ${r!.change}: ${cut ?? "cut check (not a round), not finished yet"}`);
     // Cain 0.18.0: which round of the change's cap it is, with the grants that raised the cap now.
-    if (r!.change && r!.round) {
+    else if (r!.change && r!.round) {
       const rounds = readRounds(cfg.roundsFile!);
       const g = rounds ? grantsFor(rounds, grants(), r!.change) : [];
       const base = r!.base_cap ?? (r!.granted?.length ? roundCap() : (r!.cap ?? roundCap()));
@@ -195,5 +215,5 @@ switch (cmd) {
     break;
   }
   default:
-    fail("usage: review.sh submit <brief.json> | status <id> | result <id> | useful <id> <seat> <n> | spend | guard | health");
+    fail("usage: review.sh submit <brief.json> | status <id> | result <id> | useful <id> <seat> <n> | spend | guard | health | diff <base> <head> [checkout] [room]");
 }

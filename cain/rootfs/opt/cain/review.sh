@@ -7,5 +7,8 @@
 #   review.sh spend | health          this month's spend per seat against the runner's caps, and the
 #                                     round count per open change; the nightly seat check
 #   review.sh guard                   the usage guard's reading, in two lines
+#   review.sh diff <base> <head> [checkout] [room]
+#                                     a pull request's diff from a local checkout, as a ready part of a
+#                                     brief's body: lock, vendored and generated files named, not shown
 # No keys here: they live only in the review runner's environment.
 exec bun /opt/cain/review/cli.ts "$@"

@@ -24,6 +24,12 @@
 // his tap only. A round under the raised cap is fix-only like any later round. A granted round that again
 // leaves something serious at the raised cap owes a new decision card (one per round number): the newest
 // decision is the one that counts, and the earlier ones are kept under `past`.
+//
+// Cain 0.21.0: the cut check. A change held after its last allowed round (finished, at least one serious
+// finding left) may have one check of the change cut down: once per change group, kept under `cuts`, never
+// among `rounds`, so it never counts toward the cap and the cap code above is unchanged. Exactly one outside
+// seat that isn't Claude (the runner picks it). A lost one counts as used; one blocked for privacy sent
+// nothing and doesn't.
 import { chmodSync, chownSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { changeKeyOf, keyOfRef, type Brief, type RoundKind } from "./core.ts";
@@ -41,7 +47,9 @@ export type DecisionRec = {
   state: "owed" | "posted"; at: string; message?: string; tries?: number;
   lost?: boolean;                    // the cap's last round never produced a result (round 2)
 };
-export type ChangeRec = { rounds: RoundRec[]; links?: string[]; pr?: string; topic?: string; decision?: DecisionRec; past?: DecisionRec[] };
+export type CutState = "started" | "passed" | "failed" | "lost";
+export type CutRec = { id: string; at: string; of: string; state: CutState; seat?: string; blocked?: boolean };
+export type ChangeRec = { rounds: RoundRec[]; links?: string[]; pr?: string; topic?: string; decision?: DecisionRec; past?: DecisionRec[]; cuts?: CutRec[] };
 export type Rounds = { format: number; changes: Record<string, ChangeRec> };
 
 export const emptyRounds = (): Rounds => ({ format: ROUNDS_FORMAT, changes: {} });
@@ -92,12 +100,24 @@ export function decisionOf(r: Rounds, key: string): DecisionRec | null {
   return best;
 }
 
-export type Admit = { ok: true; key: string; round: number; kind: RoundKind; links: string[]; cap: number; granted: GrantRec[] } | { ok: false; why: string };
+// cutOf (0.21.0, a cut check only): the last round's id and key, whose serious findings it checks.
+export type Admit = { ok: true; key: string; round: number; kind: RoundKind; links: string[]; cap: number; granted: GrantRec[]; cutOf?: { id: string; key: string } } | { ok: false; why: string };
+
+// The cut checks a key's group has had that count: every one kept but those blocked for privacy.
+export function usedCuts(r: Rounds, key: string): (CutRec & { key: string })[] {
+  return groupOf(r, key).flatMap((k) => (r.changes[k]?.cuts ?? []).map((x) => ({ ...x, key: k }))).filter((x) => !x.blocked);
+}
+// Every id kept as a round or a cut check, under any key.
+export function idKept(r: Rounds, id: string): string | null {
+  for (const [k, c] of Object.entries(r.changes)) if (c.rounds.some((x) => x.id === id) || (c.cuts ?? []).some((x) => x.id === id)) return k;
+  return null;
+}
 
 // Whether a brief may be a new round, and which: the rules A and C of the cap, before anything is
 // queued. The reason is plain, names the count and the rule, and is what review.sh prints.
 // grants (0.18.0): the owner's grants, read by the caller (null when they can't be read: none count).
 export function admit(r: Rounds, b: Brief, base: number, grants: Grants | null = null, tz?: string): Admit {
+  if (b.round_kind === "cut") return admitCut(r, b, base, grants);
   const key = changeKeyOf(b);
   if (!key) return { ok: false, why: "a brief names the change it reviews: pr for a pull request, or change (a stable key) for a plan or document. Nothing was queued." };
   const links: string[] = [];
@@ -137,4 +157,41 @@ export function addRound(r: Rounds, b: Brief, a: Extract<Admit, { ok: true }>, a
 
 export function roundById(r: Rounds, key: string, id: string): RoundRec | null {
   return r.changes[key]?.rounds.find((x) => x.id === id) ?? null;
+}
+
+// Whether a brief may be the change group's one cut check (Cain 0.21.0): only after the last allowed round
+// (the base cap plus his grants) finished with at least one serious finding left, once per group, and with
+// no seat named (the runner picks one outside seat, never Claude). Nothing here changes the round count.
+export function admitCut(r: Rounds, b: Brief, base: number, grants: Grants | null = null): Admit {
+  const no = (why: string): Admit => ({ ok: false, why: `refused: ${why} Nothing was queued.` });
+  const key = changeKeyOf(b);
+  if (!key) return { ok: false, why: "a brief names the change it reviews: pr for a pull request, or change (a stable key) for a plan or document. Nothing was queued." };
+  if (b.seats !== undefined) return no("a cut check's seat is the runner's to pick (OpenAI, or Gemini when OpenAI's seat is down), never Claude: leave seats out.");
+  const links: string[] = [];
+  if (b.supersedes !== undefined) {
+    const old = keyOfRef(b.supersedes);
+    if (!old) return { ok: false, why: "supersedes must be the earlier change key or pull request address. Nothing was queued." };
+    if (old !== key) links.push(old);
+  }
+  const view: Rounds = { format: r.format, changes: { ...r.changes } };
+  if (links.length) view.changes[key] = { ...(view.changes[key] ?? { rounds: [] }), links: [...new Set([...(view.changes[key]?.links ?? []), ...links])] };
+  if (usedCuts(view, key).length) return no(`${key} has had its one cut check already, under this or a linked key. Its change stays held; tell him in one line, and ask him nothing about rounds, risk or cuts.`);
+  const done = countedRounds(view, key);
+  const n = done.length;
+  const granted = grantsFor(view, grants, key);
+  const cap = base + grantedRounds(granted);
+  if (n < cap) return no(`a cut check comes only after a change's last allowed round, and ${key} has had ${n} of ${cap}.`);
+  const last = done[n - 1];
+  if (!last.done || (last.state !== "answered" && last.state !== "lost")) return no(`${key}'s last round hasn't finished yet.`);
+  if (last.state !== "answered" || !(last.serious && last.serious > 0)) return no(`${key}'s last round left no serious finding to cut.`);
+  return { ok: true, key, round: n, kind: "cut", links, cap, granted, cutOf: { id: last.id, key: last.key } };
+}
+
+// Kept once the cut check is queued.
+export function addCut(r: Rounds, b: Brief, a: Extract<Admit, { ok: true }>, at: string): void {
+  const c = r.changes[a.key] ??= { rounds: [] };
+  if (a.links.length) c.links = [...new Set([...(c.links ?? []), ...a.links])];
+  if (b.pr) c.pr = b.pr;
+  c.topic = b.topic;
+  (c.cuts ??= []).push({ id: b.id, at, of: a.cutOf!.id, state: "started" });
 }
