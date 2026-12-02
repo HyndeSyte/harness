@@ -92,6 +92,18 @@ file's, byte for byte; another changes the record between the two and checks not
 `--put` needs an approval, so wiring the record keeper to upload by itself after each change (Deploy,
 step 7) needs the owner's decision on how that approval is given.
 
+**Unattended uploads (Cain 0.22.0; the owner's decision of Dec 1: no approval per upload).** `--unattended`
+goes with `--dry-run` (the check: with `--key`, `--report`, `--config` and `--private-terms`) or `--put`, and
+takes no `--first-upload` or `--made-at`. A row holding an unknown word, or a capitalised word off the allow
+list, is left out instead of the snapshot refused; the report holds only those rows' words; one stderr line
+gives the counts, `unattended: <n> in, <t> term, <w> word, <o> other, <u> up.` (in = the rest summed); and the
+check fails unless the bytes can be uploaded. The put then takes the check's `--approved` and `--approve`, as
+attended, so it sends exactly the bytes checked or nothing. With no `surface.last-upload.json` beside the key
+it goes only into an empty store; `--history-reset` (the feed saw the last uploaded commit rewritten away)
+skips the ancestry check once. `export/vocabulary.txt` is the lower-case word list (SCOWL sizes 10 to 35,
+built by `export/tools/build-vocabulary.ts`, its header naming the source and licence). Cain's App runs this
+after each change to the open list (cain/DOCS.md, The surface feed).
+
 **An upload needs a revision (eighth round; ninth round: every input committed, the upstream fetched,
 the last upload's ancestry).** `--put` refuses with exit 2, nothing sent, when the record's revision
 can't be signed (The signature, below), naming why: not a git checkout, not the top of its own work
@@ -1079,9 +1091,8 @@ the app loads. Then the first upload (below).
    with the flags the dry run he read printed, within 24 hours of its `made_at` (after that the approval
    has expired: dry run again). The store holds only the synthetic snapshot, which a first upload may
    replace only when named. It prints `200 stored <time> (snapshot <id>)`; then the owner opens the app.
-4. Wiring the record keeper to run the exporter with `--put` after each change to the open list is a
-   later change to Cain's App; every `--put` needs an approval digest, so it needs the owner's decision
-   first on how later uploads are approved.
+4. Cain's App (0.22.0) runs the exporter unattended after each change to the open list, by the owner's
+   decision of Dec 1 (cain/DOCS.md, The surface feed): a check, then a put of exactly the bytes checked.
 
 **What protects what.** GET `/snapshot` is only on the app hostname, protected by its Access application
 (only the owner's identity gets through) and by the Worker's own check of Access's assertion (the owner's

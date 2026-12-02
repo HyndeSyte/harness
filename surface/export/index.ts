@@ -101,6 +101,8 @@ const USAGE = `usage:
       [--key <private key PEM> --report [<file>]]   (prints the approval --put needs)
       [--report [<file>]]   (the private word list, mode 0600, outside any git work tree; without a
       file, ~/${DEFAULT_REPORT}; without --report, counts only)
+  bun run surface/export ... --unattended (with --dry-run --key --report, or --put --approved --approve)
+      [--history-reset]   (Cain's App's feed: rows with a word off the lists left out; README, Unattended)
   bun run surface/export --verify <file> --pub <public key: PEM, raw base64 or a key list>
   bun run surface/export --key-match --key <private key PEM> --pub <file or key list>
   bun run surface/export --keygen <dir>`;
@@ -470,6 +472,16 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   const approve = flagValue(args, "--approve");
   const approvedFile = flagValue(args, "--approved");
   const firstUpload = args.includes("--first-upload");
+  // Unattended (Cain 0.22.0, the owner's decision of Dec 1: no approval per upload): his App's feed. With
+  // --dry-run it is the check: a row holding a word off the lists is left out instead of the snapshot
+  // refused, one counts line goes to stderr, the report holds only the left-out rows' words, and it fails
+  // unless the bytes can be uploaded. With --put it signs and sends exactly the bytes a check approved
+  // (--approved and --approve, as attended); with no last upload recorded here only into an empty store,
+  // and --history-reset (the feed saw the last uploaded commit gone) skips the ancestry check once.
+  const unattended = args.includes("--unattended");
+  if (unattended && (!configFile || !termsFile || firstUpload || args.includes("--made-at") || (!dryRun && !args.includes("--put"))))
+    return (console.error("--unattended goes with --dry-run or --put, needs --config and --private-terms, and takes no --first-upload or --made-at; nothing sent."), 2);
+  const fresh = firstUpload || (unattended && !!key && !existsSync(lastUploadFile(key)));
   if (firstUpload && !args.includes("--put")) return (console.error("--first-upload goes only with --put; nothing written.\n" + USAGE), 2);
   // With --first-upload, the one snapshot the store may hold instead of nothing, named by its identity
   // (the synthetic snapshot the setup uploaded; surface/README.md, Deploy).
@@ -581,7 +593,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   // Ninth round: the trusted machine keeps the last stored upload's commit; this one must descend
   // from it (a rewritten history, or a checkout on another line, is refused before anything is sent).
   if (putUrl && rev.revision) {
-    const last = lastUploadProblem(lastUploadFile(key!), record, rev.revision.commit, firstUpload);
+    const last = unattended && args.includes("--history-reset") ? null : lastUploadProblem(lastUploadFile(key!), record, rev.revision.commit, fresh);
     if (last) return (console.error(`--put: ${last}; upload: preflight rejection, nothing sent.`), EXIT_PREFLIGHT);
   }
   // The whole pipeline runs before anything is printed, written or sent. A signed revision's files
@@ -589,7 +601,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   let built;
   try {
     const source = rev.revision ? treeSource(record, rev.revision.commit) : diskSource(record);
-    built = buildSnapshot(record, policy, madeAt ? new Date(madeAt) : new Date(), rev.revision, source);
+    built = buildSnapshot(record, policy, madeAt ? new Date(madeAt) : new Date(), rev.revision, source, { dropWords: unattended });
   } catch (e) {
     // Never the record's text: only our own message about its shape, or that it couldn't be read.
     const msg = e instanceof Error ? e.message : String(e);
@@ -649,7 +661,8 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     if (report) {
       const bytesFile = signedBytesFile(report);
       try {
-        writePrivate(report, reportText(built, approval, signedText ? bytesFile : null));
+        const words = unattended ? { ...built, leftovers: built.dropped.leftovers, unknowns: built.dropped.unknowns } : built;
+        writePrivate(report, reportText(words, approval, signedText ? bytesFile : null));
         if (signedText) writePrivate(bytesFile, signedText);
       } catch {
         console.error(`${report}: the private report could not be written; nothing written.`);
@@ -666,6 +679,12 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     else if (!rev.revision || still) console.error("Dry run: no approval digest: there is no record revision, so --put would refuse these bytes.");
     else if (!uploadable) console.error("Dry run: no approval digest: these bytes can't be uploaded (the gate or --strict refuses them).");
     else console.error("Dry run: no approval digest without --report: the approval is of the signed-bytes file written beside the report.");
+    if (unattended) {
+      const { term, word } = built.leftOut;
+      const left = s.excluded_rows + s.skipped_rows;
+      console.error(`unattended: ${s.threads.length + left} in, ${term} term, ${word} word, ${left - term - word} other, ${s.threads.length} up.`);
+      return approval ? 0 : 1;
+    }
     return 0;
   }
   if (built.leftovers.length)
@@ -705,7 +724,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     }
     // Follow-up 4: a first upload from this machine goes only into an empty store, read first through
     // the digest route; anything held, or a read that fails, stops it with nothing sent.
-    if (firstUpload) {
+    if (fresh) {
       const h = await readHeld(putUrl, io);
       if (h.kind !== "empty" && !(h.kind === "held" && replaces && h.held.digest === replaces)) {
         console.error(
