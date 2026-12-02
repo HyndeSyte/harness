@@ -2,15 +2,18 @@
 
 ## 0.25.0
 
-- **After an update, your Gmail calendar opens again by itself.** Harness checks Gmail by itself right after installing, with no Open, no tap and nothing for Cain to start. Until the check passes, your Gmail changes keep coming on cards as now.
+- **After an update, your Gmail calendar opens again by itself.** Harness checks Gmail by itself right after installing, with no Open, no tap and nothing for Cain to start. Until the check passes, your Gmail changes stay held, as now.
 - **Gmail opens only when it proves it's safe:** an edit, a removal and one day of a series, each sent with an out of date version, must be turned down with Google's own version answer, and each sent with the version just read must go through. The test goes through the very same code that writes your own changes.
 - **The check never touches your calendar.** Each try makes a brand new calendar of its own, "Harness check", shared with no one, does its test there, and deletes that whole calendar after. Nothing of it is kept, and no other calendar is ever deleted.
 - **Only a clean answer opens Gmail.** If anything in a try is unclear (no answer in time, a refusal, a delete Google doesn't confirm), Gmail stays closed and that try's calendar is never used again.
-- **A stuck check can't hang.** Each try has a hard limit of 15 minutes, counted from its start even across a restart.
-- **At most three tries per update, about 20 minutes apart.** If all three fail, you get one plain message saying Gmail stays closed and your changes keep coming on cards. Just once per update.
-- **A new Gmail account or calendar is checked again.** If Harness's Google account or your calendar changes, Gmail closes until the check passes for the new one.
+- **A stuck check can't hang.** Each try has a hard limit of 15 minutes, counted from its start even across a restart, and nothing of it is sent once that has passed; each call to Google is cut off after 20 seconds.
+- **At most three tries per update, about 20 minutes apart.** If all three fail, you get one plain message saying Gmail stays closed and your Gmail changes stay held, and that you can ask Cain to open Gmail cards without the check. Just once per update. A try stuck for good still counts, so that message always comes.
+- **A new Gmail account or calendar is checked again.** If Harness's Google account or your calendar changes, Gmail closes until the check passes for the new one. If no tries are left, you get one plain message saying so.
+- **The check can only touch its own calendar.** Its test changes go on a sign-in Google lets reach only calendars Harness made.
+- **A missing Google key or calendar is named.** If Harness can't read either, the check waits, the log says so, and the held message says what to set right.
 - **Family is never written to for this check.** Your Family calendar is shared, so Harness makes no test events there. Family stays closed after an update until Cain's check after installing or your tap opens it, as before.
 - **Nothing from before an update is written after it.** Requests that were waiting come back on fresh cards, read again.
+- **A change you approved before an update that comes back on several cards comes back whole.** Every card comes, or none and it's tried again; one too long to show is refused once, plainly, and not offered again.
 - **No second tap for a move or removal you already approved.** One you approved just before an update is read again after it; if the event hasn't changed and it would write exactly what you approved, it's written with no new card, but only once Harness's own Gmail check has passed (and Family is open, for a Family change), and its receipt says you approved it before the update. An add you approved before an update always comes back on one card, so it can never be added twice.
 - **A change you approved before an update is written only as you approved it.** If the event changed since, nothing is written and it comes back on one card.
 - **A change on both Gmail and Family waits for both.** It's never done on one calendar alone because one opened first.

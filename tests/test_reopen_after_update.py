@@ -118,7 +118,7 @@ def test_weak_versions_keep_that_calendar_closed_with_one_plain_message(m, monke
     told = closed_told(m, "Gmail")
     assert len(told) == 1
     assert "Harness checked Gmail by itself 3 times" in told[0] and "loose versions" in told[0]
-    assert "Nothing of yours was written or changed." in told[0] and "Gmail changes keep coming on cards" in told[0]
+    assert "Nothing of yours was written or changed." in told[0] and "Your Gmail changes stay held" in told[0]
     assert "Open without protection" not in m.labels()    # a plain message: no tap
     assert not closed_told(m, "Family")
     # Every later tick, and a restart, says nothing more.

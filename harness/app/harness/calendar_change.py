@@ -55,6 +55,7 @@ import queue
 import re
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
@@ -219,6 +220,7 @@ INSTALLED = "calendar_installed"       # {"version", "build", "schema", "at"}: t
 CARD_GATE = "calendar_card_gate"       # {"version", "build", "at", "verified", "seen", "blocked", "override"}
 HELD = "calendar_change_held:"          # + proposal: a card held for the check after installing (eighth round)
 PASSED_BACK = "calendar_change_passed_back:"   # + proposal: its ready-to-copy summary went to him (eleventh round)
+REOFFERED = "calendar_change_reoffered:"   # + proposal approved before the update: offered again (PR 143 round 2)
 APPROVED_BEFORE = "calendar_change_approved_before:"   # + job: its card is a change approved before the update
 # 0.25.0 round 2: + proposal: a change he approved before the update, read again by this build, unchanged and
 # writing exactly what he approved: written with no new card, and its receipt says so.
@@ -245,6 +247,11 @@ SELF_CHECK_RETRY_S = 20 * 60
 SELF_CHECK_DEADLINE_S = 15 * 60
 # + build: the one message after the last failed try was queued for this build (its outbox once-key too).
 SELF_CHECK_TOLD = "calendar_self_check_told:"
+# PR 143 round 2, + build: the one message when Gmail closed again after a pass (its account or calendar moved) with
+# no tries left for this build (its outbox once-key too).
+SELF_CHECK_MOVED_TOLD = "calendar_self_check_moved_told:"
+# PR 143 round 2: how often the log says the check waits on an account or calendar it can't read.
+SELF_CHECK_MISSING_LOG_S = 60 * 60
 # The name of the brand new calendar each try makes, uses and deletes whole.
 CHECK_CALENDAR_NAME = "Harness check"
 _STEP_FN = {"gmail_add": ("gmail", "add"), "family_add": ("family", "add"), "gmail_move": ("gmail", "move"),
@@ -1482,8 +1489,9 @@ class CalendarChange:
             self._say(db, job["chat_id"], job["id"], words)
         return True
 
-    def refuse_in_words(self, job, receipt: dict, why: str) -> None:
-        with self.ledger.tx() as db:
+    def refuse_in_words(self, job, receipt: dict, why: str, db=None) -> None:
+        """PR 143 round 2: `db`, a transaction it joins (recard's refusal, with its `then`)."""
+        with (nullcontext(db) if db is not None else self.ledger.tx()) as db:
             self.ledger.transition(job["id"], "no_action", db=db, receipt=json.dumps(
                 {**receipt, "reason": "calendar_change_impossible"}))
             self._say(db, job["chat_id"], job["id"], f"Nothing changed: {render.escape(why)}.")
@@ -3097,14 +3105,16 @@ class CalendarChange:
         mine = self._this_check()
         if mine.get("run") and not mine.get("ended"):
             return self._watch_run(mine, where)
-        held = getattr(self, "_check_box", None)
-        if held is not None and not held[1].get("done"):
-            return []                       # round 1: no new try while an earlier one's worker hasn't finished
         tries = int(mine.get("tries") or 0)
         if tries >= SELF_CHECK_TRIES:
             return []
         if mine.get("retry_at") and iso(self.ledger.now()) < str(mine["retry_at"]):
             return []
+        held = getattr(self, "_check_box", None)
+        if held is not None and not held[1].get("done"):
+            # Round 1: no new try while an earlier one's worker hasn't finished. Round 2: never a silent stall: each
+            # try that falls due meanwhile is spent as failed, so the last one still brings the one message.
+            return self._spend_stuck(tries + 1, where)
         return self._start_run(tries + 1, where)
 
     def _this_check(self) -> dict:
@@ -3126,16 +3136,12 @@ class CalendarChange:
         build = app_build()
         run_id = f"install-{build[:16]}-gmail-{attempt}-{secrets.token_hex(4)}"
         started = self.ledger.now()
-        client = self.google.for_one_try()
-        stamp = client.stamp()
-        with self.ledger.tx() as db:
-            gate = card_gate(self.ledger)
-            gate.setdefault("self_check", {})["gmail"] = {
-                "build": build, "version": app_version(), "where": where, "tries": attempt,
-                "run": run_id, "started": iso(started), "stamp": stamp}
-            self.ledger.set_meta(CARD_GATE, json.dumps(gate), db)
-            self.ledger.event("calendar_self_check_started", {"calendar": "gmail", "try": attempt}, db=db)
         clock, deadline = self.ledger.clock, started + timedelta(seconds=SELF_CHECK_DEADLINE_S)
+        # Round 2: the try's one binding (key, account, his calendar, endpoint), captured once here; every probe URL
+        # is built from it, its stamp is read from it, and every send rechecks the deadline right before it goes.
+        client = self.google.for_one_try(until=deadline)
+        stamp = client.stamp()
+        self._note_start(attempt, run_id, started, where, stamp)
         probe = self._probe_for(_TryClient(client, lambda: clock() >= deadline), self._unprotected("gmail"))
         box: dict = {}
         self._check_box = (run_id, box)
@@ -3153,6 +3159,27 @@ class CalendarChange:
                 box["done"] = True
         self._spawn(work)
         return self._watch_run(self._this_check(), where)
+
+    def _note_start(self, attempt: int, run_id: str, started: datetime, where: dict, stamp: dict) -> None:
+        """A try's run id and start kept in the ledger before anything is sent (the try counted then)."""
+        with self.ledger.tx() as db:
+            gate = card_gate(self.ledger)
+            gate.setdefault("self_check", {})["gmail"] = {
+                "build": app_build(), "version": app_version(), "where": where, "tries": attempt,
+                "run": run_id, "started": iso(started), "stamp": stamp}
+            self.ledger.set_meta(CARD_GATE, json.dumps(gate), db)
+            self.ledger.event("calendar_self_check_started", {"calendar": "gmail", "try": attempt}, db=db)
+
+    def _spend_stuck(self, attempt: int, where: dict) -> list[str]:
+        """PR 143 round 2: a try fell due while an earlier try's worker is still unfinished past its deadline. Nothing
+        is sent: this try is counted and failed at once, so a worker stuck for good still ends in the one message
+        after the last try, never a silent stall."""
+        run_id = f"install-{app_build()[:16]}-gmail-{attempt}-stuck"
+        log.warning("the check after installing's earlier try is still stuck past its time limit: try %d counted as "
+                    "failed", attempt)
+        self._note_start(attempt, run_id, self.ledger.now(), where, {})
+        return self._end_run(run_id, {"result": "unknown", "kinds": {},
+                                      "why": "an earlier try was still stuck past its time limit"}, where)
 
     def _probe_for(self, client, unprotected: bool) -> "CalendarChange":
         """PR 143 round 1: the object a try's probes run on, on its worker: a CalendarChange of its own (no step being
@@ -3270,9 +3297,31 @@ class CalendarChange:
         why = self._failed_words(record)
         text = (f"<b>{name} stays closed after the update.</b> Harness checked {name} by itself "
                 f"{SELF_CHECK_TRIES} times, and {render.escape(why)}. Nothing of yours was written or changed. "
-                f"{name} changes keep coming on cards, as now.")
+                f"{self._still_held_words(name)}")
         self.ledger.enqueue(chat_id=self.chat_id, kind="reply", job_id=None, text=render.fit(text), db=db, once=key)
         self.ledger.event("calendar_self_check_told", {"calendar": "gmail"}, db=db)
+        return True
+
+    @staticmethod
+    def _still_held_words(name: str) -> str:
+        """PR 143 round 2: what every message about Harness's own check leaving a calendar closed ends with: its
+        changes stay held, and the one thing he can do, said to him; these messages have no button."""
+        return (f"Your {name} changes stay held, with no Approve. To let them through, ask Cain to open {name} "
+                "cards without the check; that's kept in the log.")
+
+    def _tell_moved_closed(self, db) -> bool:
+        """PR 143 round 2: Gmail closed again after a pass because its account or calendar moved, and this build has
+        no tries left: one plain message, once per build (once-key and ledger mark in this transaction)."""
+        key = SELF_CHECK_MOVED_TOLD + app_build()
+        if self.ledger.get_meta(key) is not None:
+            return False
+        self.ledger.set_meta(key, iso(self.ledger.now()), db)
+        name = provider_name("gmail")
+        text = (f"<b>{name} is closed again.</b> Harness's Google account or your {name} calendar changed since its "
+                f"own check passed, and that check has no tries left for this update. Nothing of yours was written "
+                f"or changed. {self._still_held_words(name)}")
+        self.ledger.enqueue(chat_id=self.chat_id, kind="reply", job_id=None, text=render.fit(text), db=db, once=key)
+        self.ledger.event("calendar_self_check_moved_told", {"calendar": "gmail"}, db=db)
         return True
 
     @staticmethod
@@ -3294,14 +3343,35 @@ class CalendarChange:
         to any of these closes Gmail again until the check passes for the new one (_gmail_moved).
         PR 143 round 1: None when the account or calendar can't be read now: that tick judges nothing, and it is
         never taken for a new place."""
+        missing = ""
         try:
             account = str(getattr(self.google, "account", lambda: "")() or "")
-            calendar = str(self.address() or "")
         except Exception:                      # noqa: BLE001: unreadable now: no judgment
-            return None
-        if not account or not calendar:
+            account = ""
+        try:
+            calendar = str(self.address() or "")
+        except Exception:                      # noqa: BLE001
+            calendar = ""
+        if not account:
+            missing = "account"
+        elif not calendar:
+            missing = "calendar"
+        self._where_missing = missing
+        if missing:
+            # Round 2: never silent: logged, at most once an hour, and named in the held reason (_held_why).
+            now, last = self.ledger.now(), getattr(self, "_missing_logged", None)
+            if last is None or (now - last).total_seconds() >= SELF_CHECK_MISSING_LOG_S:
+                self._missing_logged = now
+                log.warning("Gmail's check after installing waits: %s", self._missing_words(missing))
             return None
         return {"api": google_cal.API, "account": account, "calendar": calendar}
+
+    @staticmethod
+    def _missing_words(missing: str) -> str:
+        """PR 143 round 2: what the check after installing can't read, in his words."""
+        if missing == "account":
+            return "Harness can't read its Google account (the Google key in its options)"
+        return "Harness can't read your Gmail calendar's address (in its options)"
 
     def gmail_check_passed(self, gate: dict | None = None) -> bool:
         """Round 3: whether this build's own check after installing passed on Gmail, for this build, version,
@@ -3333,6 +3403,10 @@ class CalendarChange:
             (gate.get("verified") or {}).pop("gmail", None)
             mine = (gate.get("self_check") or {}).get("gmail") or {}
             mine.update(kind="moved", result="", moved=iso(self.ledger.now()))
+            # Round 2: with no tries left for this build nothing reopens it by itself: he is told once.
+            if int(mine.get("tries") or 0) >= SELF_CHECK_TRIES and mine.get("build") == app_build() \
+                    and self._tell_moved_closed(db):
+                mine["moved_told"] = iso(self.ledger.now())
             self.ledger.set_meta(CARD_GATE, json.dumps(gate), db)
             self.ledger.event("calendar_self_check_moved", {"calendar": "gmail"}, db=db)
         log.warning("Gmail's account or calendar changed since its check after installing passed: Gmail is closed "
@@ -3820,7 +3894,10 @@ class CalendarChange:
         PR 143 round 1: the approved proposal is superseded, its request closed and the link to it (APPROVED_BEFORE)
         kept in the very transaction that makes its replacement card (runner.recard's `then`): both or neither. A
         crash before that commit leaves it approved, so the next tick does it again; one that can't be offered is
-        left approved for the caller (never written: _execute refuses it)."""
+        left approved for the caller (never written: _execute refuses it). Round 2: one that splits makes every
+        part's card and link in that one transaction; one that can't be shown at all is refused in words in the
+        transaction that supersedes it and records it offered again (REOFFERED), so it is never retried. Taken only
+        when that transaction committed."""
         try:
             changes = json.loads(p["params_json"])["changes"]
         except (ValueError, KeyError, TypeError):
@@ -3828,19 +3905,21 @@ class CalendarChange:
         if self.recard is None or not changes:
             return False
 
+        import uuid
+        mark = f"{REOFFERED}{p['id']}"
+        token = str(uuid.uuid4())
+
         def supersede(new: str, db) -> None:
-            took = db.execute("UPDATE proposals SET state='superseded' WHERE id=? AND state IN"
-                              " ('approved','auto_approved','executing')", (p["id"],)).rowcount == 1
-            if not took:
-                raise _Taken()                       # undoes the new card too
-            db.execute("UPDATE calendar_changes SET state='installed', updated_at=? WHERE proposal_id=?",
-                       (iso(self.ledger.now()), p["id"]))
-            job = db.execute("SELECT state FROM jobs WHERE id=?", (p["job_id"],)).fetchone()
-            if job is not None and job["state"] not in ("failed", "executed", "expired", "cancelled"):
-                self.ledger.transition(p["job_id"], "failed", db=db, receipt=json.dumps(
-                    {"effect": effects.CALENDAR_CHANGE, "outcome": "approved_before_update"}))
-            self.ledger.event("calendar_change_approved_before_update", {"proposal": p["id"]}, db=db)
-            # Round 2: with the proposal he approved, so a held card can still be judged against it (release_held).
+            # Round 2: run once for each card a split makes (and once with the refusal of one that can't be shown),
+            # all in one transaction: the first supersedes the proposal and records it offered again (`mark`, this
+            # call's token, read inside that transaction), every one links its own card to the approval.
+            if self.ledger.get_meta(mark) != token:
+                took = db.execute("UPDATE proposals SET state='superseded' WHERE id=? AND state IN"
+                                  " ('approved','auto_approved','executing')", (p["id"],)).rowcount == 1
+                if not took:
+                    raise _Taken()                   # undoes the new cards too
+                self.ledger.set_meta(mark, token, db)
+                self._supersede_rest(p, db)
             self.ledger.set_meta(f"{APPROVED_BEFORE}{new}", json.dumps({"at": iso(self.ledger.now()),
                                                                         "pid": p["id"]}), db)
         try:
@@ -3852,10 +3931,22 @@ class CalendarChange:
         except (Refuse, ValueError, KeyError, TypeError) as e:
             log.warning("offering a change approved before the update again failed: %s", type(e).__name__)
             return False
-        if new:
+        if new and self.ledger.get_meta(mark) == token:
             log.info("calendar change job %s: approved before the update and not written: back on a card",
                      render.short(p["job_id"]))
-        return bool(new)
+            return True
+        return False
+
+    def _supersede_rest(self, p, db) -> None:
+        """A proposal approved before the update, superseded by its replacement (back_on_card_approved_before): its
+        change closed and its request failed quietly, in that same transaction."""
+        db.execute("UPDATE calendar_changes SET state='installed', updated_at=? WHERE proposal_id=?",
+                   (iso(self.ledger.now()), p["id"]))
+        job = db.execute("SELECT state FROM jobs WHERE id=?", (p["job_id"],)).fetchone()
+        if job is not None and job["state"] not in ("failed", "executed", "expired", "cancelled"):
+            self.ledger.transition(p["job_id"], "failed", db=db, receipt=json.dumps(
+                {"effect": effects.CALENDAR_CHANGE, "outcome": "approved_before_update"}))
+        self.ledger.event("calendar_change_approved_before_update", {"proposal": p["id"]}, db=db)
 
     # -- held requests are told at hold time (tenth round) ---------------------------------------
     def _held_why(self, provider: str) -> tuple[str, str]:
@@ -3863,6 +3954,29 @@ class CalendarChange:
         gate = card_gate(self.ledger)
         name = provider_name(provider)
         rec = (gate.get("conformance") or {}).get(provider) or {}
+        mine = (gate.get("self_check") or {}).get(provider) or {}
+        own = provider in SELF_CHECK_PROVIDERS and provider in closed_providers(self.ledger) \
+            and bool(mine.get("run")) and (not rec or str(rec.get("run") or "").startswith("install-"))
+        if own and (mine.get("told") or mine.get("moved_told")):
+            # PR 143 round 2: Harness's own check left it closed for good on this build; that message has no button,
+            # so only what he can do is named, to him.
+            what = (f"{name}'s account or calendar changed after Harness's own check passed, with no tries left"
+                    if mine.get("kind") == "moved" else f"Harness's own check of {name} after installing didn't pass")
+            return (f"{what}, so your {name} changes stay held",
+                    f"you asking Cain to open {name} cards without the check, which is kept in the log")
+        if own or (provider in SELF_CHECK_PROVIDERS and provider in closed_providers(self.ledger)
+                   and getattr(self, "_where_missing", "")):
+            # Round 2: a try of its own that failed with tries left, or one that can't start: never a button that
+            # isn't there.
+            missing = getattr(self, "_where_missing", "")
+            if missing:
+                return (f"Harness's own check of {name} can't start: {self._missing_words(missing)}, so your {name} "
+                        "changes stay held",
+                        f"that set right in Harness's options; the check then runs by itself")
+            return (f"Harness's own check of {name} after installing hasn't passed yet, so your {name} changes stay "
+                    "held",
+                    f"nothing from you: Harness checks again by itself, up to {SELF_CHECK_TRIES} times; each held "
+                    "request then comes back on a fresh card for your tap")
         if provider not in closed_providers(self.ledger) and removals_unprotected(self.ledger, provider):
             return (f"during the check after installing, {name} took a removal sent with an out of date version",
                     f"nothing on the specialist's side for removals: they need making in the calendar app, or a "
@@ -3879,12 +3993,6 @@ class CalendarChange:
         if (gate.get("blocked") or {}).get(provider):
             return (f"{name} turned down the safety check during the check after installing, on an unchanged event",
                     "your Open cards without the check, from the message about it, or a later check passing")
-        if (gate.get("self_check") or {}).get(provider, {}).get("told"):
-            # PR 143 round 1: that message has no button, so there's no tap to point to.
-            return (f"Harness's own check of {name} after installing didn't pass; {name} stays closed and its "
-                    "changes stay held",
-                    f"Harness's own check, which runs by itself again after the next update, or Cain opening "
-                    f"{name} through his gate-open, as before")
         if provider not in SELF_CHECK_PROVIDERS:
             # Cut 2: Harness's own check doesn't run on Family (its shared calendar is never written to test it),
             # so what lets Family's changes through is what it was before 0.25.0.

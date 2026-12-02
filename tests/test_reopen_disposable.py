@@ -254,32 +254,31 @@ def test_a_stalled_check_is_failed_by_the_loop_and_the_message_goes_once(m, monk
     stall = _Stall(m, monkeypatch, where="make_calendar")
     try:
         monkeypatch.setattr(CC, "self_check", SELF_CHECK)
-        for attempt in range(1, calendar_change.SELF_CHECK_TRIES + 1):
-            if attempt > 1:
-                m.clock.t += timedelta(seconds=calendar_change.SELF_CHECK_RETRY_S)
-            m.c.tick()                                             # the try starts and its worker hangs
-            assert _mine(m)["tries"] == attempt and not _mine(m).get("ended")
-            m.clock.t += timedelta(seconds=calendar_change.SELF_CHECK_DEADLINE_S - 60)
+        m.c.tick()                                                 # the try starts and its worker hangs
+        assert _mine(m)["tries"] == 1 and not _mine(m).get("ended")
+        m.clock.t += timedelta(seconds=calendar_change.SELF_CHECK_DEADLINE_S - 60)
+        m.c.tick()
+        assert not _mine(m).get("ended")                           # still inside its deadline
+        m.clock.t += timedelta(seconds=60)
+        m.c.tick()                                                 # the loop fails it; the worker is still stuck
+        assert _mine(m)["ended"] and _mine(m)["kind"] == "unfinished"
+        assert calendar_change.card_gate(m.ledger)["conformance"]["gmail"]["why"] == "the check ran past its time limit"
+        assert not closed_told(m, "Gmail")
+        # PR 143 round 2: that worker never finishes. No new try starts beside it, and each try that falls due
+        # meanwhile is spent as failed with nothing sent, so the last one still brings the one message.
+        for attempt in range(2, calendar_change.SELF_CHECK_TRIES + 1):
+            m.clock.t += timedelta(seconds=calendar_change.SELF_CHECK_RETRY_S)
             m.c.tick()
-            assert not _mine(m).get("ended")                       # still inside its deadline
-            m.clock.t += timedelta(seconds=60)
-            m.c.tick()                                             # the loop fails it; the worker is still stuck
-            assert _mine(m)["ended"] and _mine(m)["kind"] == "unfinished"
+            assert _mine(m)["tries"] == attempt and _mine(m)["ended"] and len(stall.threads) == 1
             assert calendar_change.card_gate(m.ledger)["conformance"]["gmail"]["why"] == \
-                "the check ran past its time limit"
-            if attempt < calendar_change.SELF_CHECK_TRIES:
-                # PR 143 round 1: no new try while that worker hasn't finished, even once its retry is due.
-                m.clock.t += timedelta(seconds=calendar_change.SELF_CHECK_RETRY_S)
-                m.c.tick()
-                assert _mine(m)["tries"] == attempt and len(stall.threads) == attempt
-            stall.release()
-            stall.go = threading.Event()                           # the next try's worker hangs the same way
+                "an earlier try was still stuck past its time limit"
         told = closed_told(m, "Gmail")
         assert len(told) == 1 and "the check couldn't finish" in told[0]
         for _ in range(3):
             m.clock.t += timedelta(seconds=calendar_change.SELF_CHECK_RETRY_S)
             m.c.tick()
         assert len(closed_told(m, "Gmail")) == 1 and _mine(m)["tries"] == calendar_change.SELF_CHECK_TRIES
+        assert len(stall.threads) == 1
     finally:
         stall.release()
     # A stalled worker finishing late keeps nothing: its try is already over.
@@ -302,8 +301,9 @@ def test_a_third_failure_sends_one_message_and_a_restart_does_not_send_it_again(
     told = closed_told(m, "Gmail")
     assert len(told) == 1
     assert told[0] == ("Gmail stays closed after the update. Harness checked Gmail by itself 3 times, and the check "
-                       "couldn't finish. Nothing of yours was written or changed. Gmail changes keep coming on cards, "
-                       "as now.")
+                       "couldn't finish. Nothing of yours was written or changed. Your Gmail changes stay held, with "
+                       "no Approve. To let them through, ask Cain to open Gmail cards without the check; that's kept "
+                       "in the log.")
     assert not [lab for lab in m.labels() if lab.startswith("Open")]          # plain: no tap
     key = calendar_change.SELF_CHECK_TOLD + calendar_change.app_build()
     assert m.ledger.get_meta(key)
@@ -889,8 +889,8 @@ def test_after_the_last_failed_try_the_held_message_points_to_no_tap(m, monkeypa
     _next_try(m)
     assert _mine(m).get("told")
     why, unblock = m.cc._held_why("gmail")
-    assert "Gmail stays closed and its changes stay held" in why
-    assert "tap" not in why + unblock and "after the next update" in unblock and "gate-open" in unblock
+    assert "your Gmail changes stay held" in why
+    assert "tap" not in why + unblock and unblock.startswith("you asking Cain to open Gmail cards without the check")
 
 
 # -- 6. the docs ----------------------------------------------------------------------------------------------------------

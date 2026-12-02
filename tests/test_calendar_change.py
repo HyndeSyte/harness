@@ -95,7 +95,8 @@ class FakeGmail:
     def stamp(self):
         return {"api": "fake", "key": self.key_name}
 
-    def for_one_try(self):
+    def for_one_try(self, until=None):
+        self.until = until                 # PR 143 round 2: the try's deadline, as the real client gets it
         return self
 
     # -- the check after installing's own brand new calendar, one per try (0.25.0) ---------------------

@@ -32,6 +32,7 @@ from typing import Callable
 from urllib.parse import quote, urlencode
 
 from . import drive, ical
+from . import net
 from .net import REDACT, TransportError
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -39,8 +40,9 @@ API = "https://www.googleapis.com/calendar/v3/calendars"
 HOSTS = frozenset({"oauth2.googleapis.com", "www.googleapis.com"})
 SCOPE = "https://www.googleapis.com/auth/calendar.events"    # events only, no calendar settings
 # 0.25.0: the check after installing's own brand new calendar, one per try, is made and deleted whole on a token with
-# calendar.app.created alone, which Google lets touch only calendars this app made. Every other call, the check's own
-# test events included, keeps the events-only scope above (one writer, one credential). That calendar's delete is the one
+# calendar.app.created alone, which Google lets touch only calendars this app made. PR 143 round 2: the check's own
+# test events go on that token too (its one-try client, for_one_try), so Google itself refuses a probe write to any
+# calendar the app didn't make. Every other call keeps the events-only scope above. That calendar's delete is the one
 # calendar delete sent without If-Match (_unversioned_delete), and only for an id this client's own create answered
 # with; the events token sends a delete without If-Match only for a removal on a calendar he opened without
 # protection (drop's unversioned flag), never otherwise (_call). No token holds any calendar list scope.
@@ -381,6 +383,9 @@ class GoogleCalendar:
         # His calendar's address (family_gmail._address), set by __main__: only what Google says
         # about his calendar counts for it, not about another one read through the same key.
         self.mine: Callable[[], str | None] = lambda: None
+        # PR 143 round 2: what a one-try client (for_one_try) is bound to: the endpoint its every URL is built from,
+        # the scope its every token is for, and the try's deadline on `clock`, checked right before each send.
+        self.api, self.scope, self.until = API, SCOPE, None
 
     def configured(self) -> bool:
         return bool(self.key())
@@ -392,7 +397,8 @@ class GoogleCalendar:
         except ValueError:
             return ""
 
-    def _access(self, scope: str = SCOPE) -> tuple[str | None, Outcome | None]:
+    def _access(self, scope: str | None = None) -> tuple[str | None, Outcome | None]:
+        scope = scope or self.scope
         stored = self.key()
         if not stored:
             return None, Outcome("no_key")
@@ -409,7 +415,7 @@ class GoogleCalendar:
         body = urlencode({"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
                           "assertion": jwt}).encode("ascii")
         try:
-            r = self.transport.request("POST", TOKEN_URL, body=body, timeout=TIMEOUT_S, headers={
+            r = self._send("POST", TOKEN_URL, body=body, headers={
                 "Content-Type": "application/x-www-form-urlencoded"})
         except TransportError:
             self.seen(INPUT, "unreachable", "couldn't reach Google")
@@ -452,8 +458,7 @@ class GoogleCalendar:
             headers["Content-Type"] = "application/json"
         his = self._his(url)
         try:
-            r = self.transport.request(method, url, headers=headers, timeout=TIMEOUT_S,
-                                       body=json.dumps(body).encode("utf-8") if body else None)
+            r = self._send(method, url, headers=headers, body=json.dumps(body).encode("utf-8") if body else None)
         except TransportError:
             if his:
                 self.seen(INPUT, "unreachable", "couldn't reach Google")
@@ -465,6 +470,18 @@ class GoogleCalendar:
         elif his and (r.status >= 500 or r.status in (408, 429) or (r.status == 403 and _too_many(r))):
             self.seen(INPUT, "unreachable", "Google isn't answering right now")
         return r
+
+    def _send(self, method: str, url: str, **kw):
+        """Every request this client sends. PR 143 round 2: a one-try client (`until` set) checks the try's deadline
+        right before it sends, nothing going once it has passed, and each send ends by TIMEOUT_S or that deadline,
+        whichever comes first, answered or not (net.deadline: a hard limit, not one per socket read)."""
+        if self.until is None:
+            return self.transport.request(method, url, timeout=TIMEOUT_S, **kw)
+        left = (self.until - self.clock()).total_seconds()
+        if left <= 0:
+            raise TransportError("timeout", "the check's deadline passed")     # nothing was sent
+        with net.deadline(min(TIMEOUT_S, left)):
+            return self.transport.request(method, url, timeout=TIMEOUT_S, **kw)
 
     def _his(self, url: str) -> bool:
         """A request about his calendar. Asked from worker threads too: never a stop."""
@@ -481,17 +498,17 @@ class GoogleCalendar:
         if self._his(url) and r.status in (403, 404) and not _too_many(r):
             self.seen(INPUT, "denied", DENIED)
 
-    @staticmethod
-    def _events(address: str) -> str | None:
-        """Never "primary": for a service account that is its own empty calendar."""
+    def _events(self, address: str) -> str | None:
+        """Never "primary": for a service account that is its own empty calendar. On this client's endpoint."""
         if not _ADDRESS_RE.fullmatch(address or ""):
             return None
-        return f"{API}/{quote(address, safe='')}/events"
+        return f"{self.api}/{quote(address, safe='')}/events"
 
     def _answer(self, r) -> Outcome:
         status = r.status
         if status == 401:
             self._token = None
+            self._scoped.pop(self.scope, None)
             return Outcome("auth", status)
         if status == 429 or (status == 403 and _too_many(r)):
             return Outcome("unknown", status)  # the next read tries again
@@ -746,7 +763,7 @@ class GoogleCalendar:
         doesn't give one (a lost answer included: nothing then ever deletes it). PR 143 round 1: the answer is taken
         strictly: its id exactly as returned, a string, and its summary exactly the one sent (the check's carries its
         try's run id), or it is no answer."""
-        kind, got = self._check_call("POST", API, {"summary": summary, "description": description})
+        kind, got = self._check_call("POST", self.api, {"summary": summary, "description": description})
         ident = (got or {}).get("id")
         if kind != "ok" or not isinstance(ident, str) or not _ADDRESS_RE.fullmatch(ident) \
                 or (got or {}).get("summary") != summary or ident.casefold() in self._never():
@@ -755,19 +772,31 @@ class GoogleCalendar:
             self._made.add(ident)
         return "ok", ident
 
-    def for_one_try(self) -> "GoogleCalendar":
+    def for_one_try(self, until: datetime | None = None) -> "GoogleCalendar":
         """PR 143 round 1: a client for one try of the check after installing: the stored key and his calendar read
-        once, now, and kept for the whole try, with tokens and made calendars of its own. Same transport and API."""
+        once, now, and kept for the whole try, with tokens and made calendars of its own. Same transport.
+        Round 2: its one binding, captured here once: that key (and so the account it signs in as), his calendar and
+        this endpoint, every URL it sends to built from it and its stamp read from it; every token it gets is for
+        calendar.app.created (APP_SCOPE), so Google itself refuses it any calendar the app didn't make; and `until`,
+        the try's deadline, is checked right before each send (_send)."""
         stored, mine = self.key(), self.mine()
         client = GoogleCalendar(self.transport, lambda: stored, self.clock, self.seen)
         client.mine = lambda: mine
+        client.api, client.scope, client.until = self.api, APP_SCOPE, until
         return client
 
     def stamp(self) -> dict:
         """PR 143 round 1: which credential and endpoint this client speaks with, as a fingerprint (no secret): the
-        API and the first 16 hex digits of the stored key's SHA-256. A try's pass counts only under the same stamp."""
+        API and the first 16 hex digits of the stored key's SHA-256. A try's pass counts only under the same stamp.
+        Round 2: and the account that key signs in as and his calendar, so a one-try client's stamp is its whole
+        binding, compared with a fresh one before Gmail reopens."""
         stored = self.key() or ""
-        return {"api": API, "key": hashlib.sha256(stored.encode()).hexdigest()[:16] if stored else ""}
+        try:
+            mine = str(self.mine() or "")
+        except Exception:                      # noqa: BLE001: unreadable now: no calendar, so no match
+            mine = ""
+        return {"api": self.api, "key": hashlib.sha256(stored.encode()).hexdigest()[:16] if stored else "",
+                "account": self.account(), "calendar": mine}
 
     def _never(self) -> set[str]:
         """His calendar and this account's primary: never a calendar this client deletes."""
@@ -788,7 +817,7 @@ class GoogleCalendar:
             self._made.discard(ident)          # one delete per calendar made: an unclear one is abandoned
         if not mine or not _ADDRESS_RE.fullmatch(ident or ""):
             return "refused"
-        return self._check_call("DELETE", f"{API}/{quote(ident, safe='')}", unversioned=True)[0]
+        return self._check_call("DELETE", f"{self.api}/{quote(ident, safe='')}", unversioned=True)[0]
 
     def delete_calendar(self, ident: str) -> str:
         """A calendar made by this client's own create, deleted whole (_unversioned_delete): "ok" only when Google

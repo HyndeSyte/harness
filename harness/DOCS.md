@@ -541,7 +541,7 @@ Cain doesn't pass your words on: Harness reads your DM itself.
   on Google's own version answer (412); each of the three also has its fresh control, sent with the
   version just read, which must go through and read back. Every test write goes through the very writer
   his own Gmail changes use (the same If-Match decision from the same version field of the read just
-  before, one day of a series by that day's own instance id, on the same events-only sign-in), so the
+  before, one day of a series by that day's own instance id), so the
   check proves this build's writer: one that dropped If-Match would have its out of date test writes
   taken, and Gmail would stay closed. Its test events are private, free, with no alerts, no attendees and
   no updates sent, at 3 AM in January 2001 (the series repeats daily with COUNT=3).
@@ -551,6 +551,8 @@ Cain doesn't pass your words on: Harness reads your DM itself.
   to that create only when it gives the id as a string and the very name sent, and holds that id only
   while the try runs, never storing it. The try's Google client sends every test call there and refuses,
   before sending, any call that names another calendar, so nothing goes to his calendar, not even a read.
+  Its test events go on that same `calendar.app.created` sign-in too, so Google itself would refuse a test
+  write to any calendar this app didn't make.
   At the end the whole calendar is deleted, by that same id, on that same sign-in: the one calendar delete
   Harness ever sends without If-Match, refused before any request for any id that client's own create
   didn't answer with (his calendar and the account's primary always), and sent once. Nothing ever lists,
@@ -564,22 +566,32 @@ Cain doesn't pass your words on: Harness reads your DM itself.
   abandoned calendar.
   Each try runs on a worker thread of its own, on a check object of its own with no ledger, so his own
   changes and Undo running meanwhile share nothing with it. It is given at its start all it needs: one
-  Google client with the key and his calendar read then, used for the whole try, and whether he opened
-  Gmail without protection. It has one hard deadline, 15 minutes from its start, which is kept in the
+  Google client bound once, then, to the key (and the account it signs in as), his calendar and the
+  endpoint, every test call's address built from that binding and the try's stamp read from it, and
+  whether he opened Gmail without protection. It has one hard deadline, 15 minutes from its start, which is kept in the
   ledger before anything is sent. Harness's own tick loop judges it, not the worker: a try still running
   at its deadline, or finished at or after it, is failed, whatever its worker does later, and the worker
-  sends nothing more once it is past it, not even the delete. A try this process didn't start (a restart
+  sends nothing more once it is past it, not even the delete: every send, the delete and the sign-in
+  included, checks the deadline right before it goes, and each is cut off after 20 seconds or at the
+  deadline, whichever comes first, answered or not. A try this process didn't start (a restart
   partway through) is failed at once. At most three tries per installed build and version, about 20
-  minutes apart, and none while an earlier try's worker hasn't finished. After the third failed one he
-  gets one plain message through the outbox, once per build (a restart never sends it again): Gmail stays
-  closed, what the last try found, that nothing of his was written, and that Gmail changes keep coming on
-  cards. No tap.
+  minutes apart, and none while an earlier try's worker hasn't finished: a try that falls due while that
+  worker is still stuck past its deadline is counted as failed at once, with nothing sent, so a stuck
+  worker still ends in the message below. After the third failed one he gets one plain message through
+  the outbox, once per build (a restart never sends it again): Gmail stays closed, what the last try
+  found, that nothing of his was written, that his Gmail changes stay held, and that to let them through
+  he can ask Cain to open Gmail cards without the check (kept in the log). It names no button, since it
+  has none.
   The result is kept with the build and version that ran it: only a result of this very build and version
   counts, and an older copy still running after a newer install checks and opens nothing. A pass also
   counts only for the Google Calendar API it spoke to, the Google account Harness writes as and his
   calendar's id, and for the key it signed in with: when the account or calendar changes, Gmail closes
-  again until the check has passed for the new one, within the same three tries; a key that changed during
-  a try fails it. A tick where the account or calendar can't be read judges nothing. While Gmail is open
+  again until the check has passed for the new one, within the same three tries; when none are left, he
+  gets one plain message saying Gmail is closed again, that his Gmail changes stay held and the same
+  thing he can do, once per build. A try's binding is compared with a fresh one before Gmail opens: a key,
+  account or calendar that changed during a try fails it. A tick where the account or calendar can't be
+  read judges nothing; the log says so at most once an hour, and the held message names what can't be
+  read. While Gmail is open
   on its check, the one Gmail writer never sends an edit or removal without If-Match: a read that gives a
   weak version or none sends nothing and the request comes back on one card. Only his *Open without
   protection* still sends without If-Match, as before (a removal there by the client's own named flag),
@@ -613,7 +625,10 @@ Cain doesn't pass your words on: Harness reads your DM itself.
   comes back on one card, or stays held whole. An add has no version
   to bind to, so one whose first try went unheard can't be told from one that never went: a request
   with an add always comes back on one card, never written without his tap. Anything else comes back
-  on one card saying so too. A request that changes both Gmail and Family is held until both are open,
+  on one card saying so too. Where that card would be over Discord's limit and it holds different
+  changes, it comes back as one card per change: every card, each with its link to his approval, is made
+  in one step with closing that approval, or none is and it is tried again whole. One that can't be shown
+  at all is refused in one plain line in that same step, and never offered again. A request that changes both Gmail and Family is held until both are open,
   never written on one alone. An older copy still running after a newer install is refused at the
   write itself, before anything is sent (when its attempt is recorded and again just before it goes),
   for an add, a move, a removal and one day of a series alike, whichever build made the plan. The

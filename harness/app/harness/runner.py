@@ -21,6 +21,7 @@ import json
 import logging
 import re
 import time
+from contextlib import nullcontext
 from concurrent.futures import Executor, Future
 from datetime import datetime, timedelta
 from typing import Any, Callable
@@ -627,23 +628,39 @@ class Runner:
         except _CardTooLong:
             pass
         from .calendar_change import ask_groups
-        groups = ask_groups(params["changes"], self.config.timezone) if may_split is not None else []
+        then = kw.get("then")
+        groups = ask_groups(params["changes"], self.config.timezone) \
+            if may_split is not None or then is not None else []
         if len(groups) > 1:
             log.info("job %s: its card is over Discord's limit, so each change comes on its own card", job["id"])
-            self._split(job, d, params, receipt, kw.get("head", ()), replaced=may_split, groups=groups,
-                        then=kw.get("then"))
-            return
+            try:
+                self._split(job, d, params, receipt, kw.get("head", ()), replaced=may_split or frozenset(),
+                            groups=groups, then=then)
+                return
+            except _CardTooLong:
+                if then is None:
+                    raise
+                # PR 143 round 2: one part still too long undid every part with its `then`: refused whole below.
         log.info("job %s: its card is over Discord's limit, so it's refused", job["id"])
-        self.calendar_change.refuse_in_words(
-            job, receipt, "the card for this is longer than Discord shows in one message, and I never post a cut "
-                          "card with an Approve. Fewer dates or changes in a message will do it")
+        why = ("the card for this is longer than Discord shows in one message, and I never post a cut card with an "
+               "Approve. Fewer dates or changes in a message will do it")
+        if then is None:
+            self.calendar_change.refuse_in_words(job, receipt, why)
+            return
+        with self.ledger.tx() as db:
+            # PR 143 round 2: the refusal and `then` (recard: the proposal it replaces recorded as offered again,
+            # so it is never retried) commit together.
+            self.calendar_change.refuse_in_words(job, receipt, why, db=db)
+            then(job["id"], db)
 
     def _offer_card(self, job, d, params, receipt, warnings, lines, *, seen=None, head=(),
                     replaced: bool | None = None, keep_versions: bool = True, new_family: bool = False,
-                    keys: list[str] | None = None, then: Callable[[str, Any], None] | None = None) -> None:
+                    keys: list[str] | None = None, then: Callable[[str, Any], None] | None = None,
+                    db=None) -> None:
         """The proposal, and the card that tells him about it, or its run with no tap. Only his
         own newest message, under 2 minutes old, with nothing of Cain's and not split, runs with
-        no tap: anything else carries a flag (_provenance) and comes on a card."""
+        no tap: anything else carries a flag (_provenance) and comes on a card. PR 143 round 2: `db`, a
+        transaction it joins (a split's parts for recard, all in one), instead of one of its own."""
         family = d.name == effects.FAMILY_ADD
         change = d.name == effects.CALENDAR_CHANGE
         if receipt.get("source") == "mail" and not receipt.get("tapped") and not warnings:
@@ -656,7 +673,7 @@ class Runner:
                 warnings = ["a detail on this card is from Cain or isn't in your own words."]
         # One transaction: the proposal and the card that tells him about it
         # are written together, so a crash can't leave a job with no words.
-        with self.ledger.tx() as db:
+        with (nullcontext(db) if db is not None else self.ledger.tx()) as db:
             # A rerun's card replaces any card still open for this request: its buttons come off,
             # so a tap binds only to the proposal it shows.
             gone = approvals.supersede_open(self.ledger, [job["id"]], db=db)
@@ -806,8 +823,11 @@ class Runner:
         (calendar_change._resume_paused), keeping the version its card was bound to. Its request's id,
         or "" when there's none to offer. Twentieth round: `keys`, the keys of the fixed ids it must
         write to (a retry's, from its first offer): set with its proposal, and its preview read at them.
-        PR 143 round 1: `then(new request's id, db)` runs in the very transaction that makes the new card (its first,
-        when it splits), so what it writes and the card commit together or not at all; it may raise to undo both."""
+        PR 143 round 1: `then(new request's id, db)` runs in the very transaction that makes the new card, so what it
+        writes and the card commit together or not at all; it may raise to undo both. Round 2: when it splits, every
+        part's card is made in that one transaction, `then` run for each; when it can't be shown at all, its refusal
+        and `then` commit together. Its id only when that transaction committed: else nothing of it is kept and the
+        error goes on (_offer_new undoes the request it made)."""
         old = self.ledger.job(p["job_id"])
         if old is None or not changes:
             return ""
@@ -897,6 +917,19 @@ class Runner:
                 flags.append(PROVENANCE["split"])
             parts.append((sub, warnings + flags, seen.lines if seen else None, seen))
         log.info("job %s: %d changes, each on its own card", job["id"], len(parts))
+        if then is not None:
+            # PR 143 round 2 (recard): every part, its card and `then` in one transaction, so a part that fails
+            # undoes them all (its error goes on); new part requests only, none reused.
+            with self.ledger.tx() as db:
+                jids = [job["id"]] + [self.ledger.part_job(job["id"], db=db) for _ in parts[1:]]
+                for (sub, warnings, lines, seen), jid in zip(parts, jids):
+                    self._offer_card(self.ledger.job(jid), d, sub, dict(receipt, part=True), warnings, lines,
+                                     seen=seen, head=head if jid == job["id"] else (), replaced=None, then=then,
+                                     db=db)
+                root = self.ledger.get_meta(f"job_parent:{job['id']}") or job["id"]
+                known = json.loads(self.ledger.get_meta(f"job_parts:{root}") or "[]")
+                self.ledger.set_meta(f"job_parts:{root}", json.dumps(list(dict.fromkeys(known + jids[1:]))), db)
+            return
         root = self.ledger.get_meta(f"job_parent:{job['id']}") or job["id"]
         known = json.loads(self.ledger.get_meta(f"job_parts:{root}") or "[]")
         # Parts it already has and that are open again (a rerun) are used before new ones.
@@ -1241,9 +1274,25 @@ class Runner:
         job = self.ledger.job(new)
         seen = self.calendar_change.preview_quiet(job, params, keys=keys)
         warnings = [why] + (seen.checks if seen else [])
-        self._offer(job, effects.REGISTRY[effects.CALENDAR_CHANGE], params, {"reason": "offered_again"}, warnings,
-                    seen.lines if seen else None, seen=seen, replaced=replaced, keep_versions=keep_versions,
-                    new_family=new_family, keys=keys, **({"then": then} if then is not None else {}))
+        if then is None:
+            self._offer(job, effects.REGISTRY[effects.CALENDAR_CHANGE], params, {"reason": "offered_again"},
+                        warnings, seen.lines if seen else None, seen=seen, replaced=replaced,
+                        keep_versions=keep_versions, new_family=new_family, keys=keys)
+            return new
+        try:
+            self._offer(job, effects.REGISTRY[effects.CALENDAR_CHANGE], params, {"reason": "offered_again"},
+                        warnings, seen.lines if seen else None, seen=seen, replaced=replaced,
+                        keep_versions=keep_versions, new_family=new_family, keys=keys, then=then)
+        except BaseException:
+            # PR 143 round 2: `then`'s transaction didn't commit: the request made above is taken back, so nothing
+            # of this offer is kept (and never reused as a part).
+            with self.ledger.tx() as db:
+                if (self.ledger.job(new) or {"state": ""})["state"] == "running":
+                    self.ledger.transition(new, "cancelled", db=db, receipt=json.dumps(
+                        {"effect": effects.CALENDAR_CHANGE, "outcome": "offer_undone"}))
+                kept = json.loads(self.ledger.get_meta(f"job_parts:{root}") or "[]")
+                self.ledger.set_meta(f"job_parts:{root}", json.dumps([j for j in kept if j != new]), db)
+            raise
         return new
 
     def _newer_note(self, job, pids: list[str]) -> str:
