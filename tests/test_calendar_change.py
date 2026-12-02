@@ -64,6 +64,10 @@ def days_of(ics, **kw):
             for o in occs(ics, **kw)}
 
 
+WRITER = "harness-writer@example-project.iam.gserviceaccount.com"   # the service account Harness writes as
+OWNER_CAL = "owner@gmail.com"                                          # his calendar, shared to it
+
+
 class FakeGmail:
     """What the planner and the undo ask of google_cal, over a dict. Each read hands out its own
     copy, as a real client does: nothing the harness keeps can change under it, or change the
@@ -74,18 +78,53 @@ class FakeGmail:
         self.answer = "ok"
         self.down = False
         self.calendars = {}               # 0.25.0 round 4: this account's own calendars, by id: its list entry
+        # PR 135 round 1: the calendars this app made (Google answers for them on the calendar.app.created token),
+        # each with the account that owns it, and the calendar each event inserted is on (one seeded straight into
+        # `events` is on his own calendar).
+        self.made = {}
+        self.where = {}
 
     def configured(self):
         return True
 
+    def account(self):
+        return WRITER
+
     # -- the account's own calendars (the check after installing's "Harness check") -------------
     def make_calendar(self, summary, description):
         self.log.append(("make_calendar", summary))
-        ident = f"c{len(self.calendars) + 1:04d}harnesscheck@group.calendar.google.com"
+        self.made_n = getattr(self, "made_n", 0) + 1
+        ident = f"c{self.made_n:04d}harnesscheck@group.calendar.google.com"
         # As Google lists a calendar an account just made: its owner, shown and selected.
         self.calendars[ident] = {"id": ident, "summary": summary, "description": description,
                                  "accessRole": "owner", "selected": True}
+        self.made[ident] = self.account()
         return "ok", ident
+
+    def calendar_info(self, ident):
+        """As Google answers on the calendar.app.created token: only a calendar this app made."""
+        if ident not in self.made:
+            return ("gone", None) if ident not in self.calendars else ("unknown", None)
+        if ident not in self.calendars:
+            return "gone", None
+        return "ok", {"id": ident, "summary": self.calendars[ident].get("summary"), "dataOwner": self.made[ident]}
+
+    def delete_calendar(self, ident):
+        self.log.append(("delete_calendar", ident))
+        if ident not in self.made:
+            return "unknown"                  # the calendar.app.created token can't touch it
+        if ident not in self.calendars:
+            return "gone"
+        del self.calendars[ident]
+        for uid in [u for u, a in self.where.items() if a == ident]:
+            self.events.pop(uid, None)
+        return "ok"
+
+    def all_events(self, address):
+        """Every event on one calendar, removed ones too (singleEvents, showDeleted)."""
+        if self.down:
+            return None
+        return [copy.deepcopy(e) for uid, e in self.events.items() if self.where.get(uid, OWNER_CAL) == address]
 
     def calendar_entries(self):
         return "ok", [dict(x) for x in self.calendars.values()]
@@ -139,6 +178,8 @@ class FakeGmail:
         inst.update(id=uid, recurringEventId=base, originalStartTime={"dateTime": when.isoformat()},
                     start={"dateTime": when.isoformat()}, end={"dateTime": (when + span).isoformat()})
         self.events[uid] = inst
+        if base in self.where:
+            self.where[uid] = self.where[base]
         self._bump(uid)
         return inst
 
@@ -180,6 +221,7 @@ class FakeGmail:
             return caldav.Outcome("exists")
         if self.answer == "ok":
             self.events[event["id"]] = copy.deepcopy(event)
+            self.where[event["id"]] = address
             self._bump(event["id"])
         return self._out()
 

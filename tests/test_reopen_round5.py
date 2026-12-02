@@ -4,7 +4,7 @@
    no version precondition, so a weak or missing version there can't leave a run pending for good. His calendar keeps
    the strong-version rule exactly as before.
 2. A 404, a 410 or a cancelled event counts as already gone, so the run completes.
-3. A run whose cleanup fails SELF_CHECK_STUCK_AFTER sweeps in a row gets one plain message, once per stuck run.
+3. (Superseded by pull request 135 round 1: one message for any stuck hold, six hours after the install.)
 4. The token that makes and cleans the check calendar carries no subject (no domain-wide delegation).
 All names and ids invented.
 """
@@ -124,6 +124,7 @@ def test_a_delete_answered_404_or_410_on_the_check_calendar_counts_as_gone(m, st
     kind = "gone" if status == 410 else "denied"                            # as GoogleCalendar._ask gives them
     g = _Google(("ok", _tagged()), google_cal.Outcome(kind, status), after=("unknown", None))
     m.cc.google = g
+    m.cc._check_refused = lambda ident: ""                                   # the check calendar, passed (item 2)
     assert m.cc._sweep_one(RUN, {"cal": "gmail", "id": "x1", "address": CHECK}, CHECK) is True
     assert g.drops == [None]
 
@@ -132,6 +133,7 @@ def test_a_delete_answered_404_or_410_on_the_check_calendar_counts_as_gone(m, st
 def test_a_read_that_says_404_410_or_cancelled_counts_as_gone_with_nothing_sent(m, first):
     g = _Google(first)
     m.cc.google = g
+    m.cc._check_refused = lambda ident: ""                                   # the check calendar, passed (item 2)
     assert m.cc._sweep_one(RUN, {"cal": "gmail", "id": "x1", "address": CHECK}, CHECK) is True
     assert g.drops == []
 
@@ -139,12 +141,14 @@ def test_a_read_that_says_404_410_or_cancelled_counts_as_gone_with_nothing_sent(
 def test_a_delete_that_lands_and_reads_back_cancelled_counts_as_gone(m):
     g = _Google(("ok", _tagged()), google_cal.Outcome("ok", 204), after=("ok", _tagged(status="cancelled")))
     m.cc.google = g
+    m.cc._check_refused = lambda ident: ""                                   # the check calendar, passed (item 2)
     assert m.cc._sweep_one(RUN, {"cal": "gmail", "id": "x1", "address": CHECK}, CHECK) is True
 
 
 def test_a_delete_with_no_answer_that_still_reads_there_is_left_for_the_next_sweep(m):
     g = _Google(("ok", _tagged()), google_cal.Outcome("unknown"), after=("ok", _tagged()))
     m.cc.google = g
+    m.cc._check_refused = lambda ident: ""                                   # the check calendar, passed (item 2)
     assert m.cc._sweep_one(RUN, {"cal": "gmail", "id": "x1", "address": CHECK}, CHECK) is False
 
 
@@ -162,45 +166,8 @@ def test_googles_read_maps_404_and_410_to_gone(status):
     assert client.look(CHECK, "x1") == ("gone", None)
 
 
-# -- 3. one message for a stuck cleanup ----------------------------------------------------------------------------
-
-@pytest.mark.card_only
-@pytest.mark.install_gate
-def test_a_cleanup_that_keeps_failing_gives_exactly_one_message_once_per_stuck_run(m, monkeypatch):
-    seed_haircut(m)
-    _series_fails(m, monkeypatch, 10 ** 6)
-    assert run_check(m, monkeypatch) == []                                 # one failed sweep after the check
-    runs = m.cc._self_check_runs()
-    assert len(runs) == 1 and not _stuck_told(m)
-    for _ in range(calendar_change.SELF_CHECK_STUCK_AFTER - 2):
-        m.cc.sweep_self_check()
-    assert not _stuck_told(m)                                              # not yet: one short of the count
-    m.cc.sweep_self_check()
-    told = _stuck_told(m)
-    assert len(told) == 1
-    assert "hidden check calendar" in told[0] and "Nothing of yours was written or changed." in told[0]
-    assert f"{calendar_change.SELF_CHECK_STUCK_AFTER} times in a row" in told[0]
-    assert "gmail" in calendar_change.closed_providers(m.ledger)
-    for _ in range(5):                                                     # never repeated for that run
-        m.cc.sweep_self_check()
-    assert len(_stuck_told(m)) == 1
-    stuck = json.loads(m.ledger.get_meta(calendar_change.SELF_CHECK_STUCK))
-    assert stuck[runs[0]]["told"] and stuck[runs[0]]["fails"] >= calendar_change.SELF_CHECK_STUCK_AFTER
-
-
-@pytest.mark.card_only
-@pytest.mark.install_gate
-def test_a_failed_sweep_that_then_works_resets_the_count_and_says_nothing(m, monkeypatch):
-    seed_haircut(m)
-    real = m.gmail.drop
-    _series_fails(m, monkeypatch, 10 ** 6)
-    assert run_check(m, monkeypatch) == []
-    for _ in range(calendar_change.SELF_CHECK_STUCK_AFTER - 2):
-        m.cc.sweep_self_check()
-    monkeypatch.setattr(m.gmail, "drop", real)
-    assert m.cc.sweep_self_check() == 0
-    assert m.ledger.get_meta(calendar_change.SELF_CHECK_STUCK) is None and not _stuck_told(m)
-
+# -- 3. one message for a stuck cleanup: superseded by pull request 135 round 1's one message for any stuck hold, six
+# hours after the install (test_reopen_pr135.py).
 
 # -- 4. no subject on the check calendar's token ---------------------------------------------------------------------
 
@@ -233,7 +200,7 @@ def test_the_token_that_makes_and_cleans_the_check_calendar_carries_no_subject()
     assert client.hide_calendar(CHECK)[0] == "ok"
     assert client.drop(CHECK, "x1", None).kind == "ok"                     # the cleanup's own delete
     assert client.look(CHECK, "x1") == ("gone", None)
-    assert {g["scope"] for g in grants} == {google_cal.CHECK_SCOPE, google_cal.SCOPE}
+    assert {g["scope"] for g in grants} == {google_cal.APP_SCOPE, google_cal.LIST_SCOPE, google_cal.SCOPE}
     for g in grants:
         assert "sub" not in g and "subject" not in g                       # no impersonation of any user
         assert g["iss"] == json.loads(KEY)["client_email"]

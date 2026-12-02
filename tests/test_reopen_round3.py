@@ -368,7 +368,8 @@ def test_a_changed_calendar_or_account_after_a_pass_keeps_gmail_closed_until_the
     seed_haircut(m)
     assert run_check(m, monkeypatch) == ["gmail"]
     mine = calendar_change.card_gate(m.ledger)["self_check"]["gmail"]
-    assert mine["where"] == {"api": google_cal.API, "account": "", "calendar": GMAIL}
+    assert mine["where"] == {"api": google_cal.API, "account": m.gmail.account(), "calendar": GMAIL,
+                             "check": json.loads(m.ledger.get_meta(calendar_change.CHECK_CALENDAR))["id"]}
     assert m.cc.gmail_check_passed()
     if what == "calendar":
         monkeypatch.setattr(m.cc, "address", lambda: "someone.else.entirely@gmail.com")

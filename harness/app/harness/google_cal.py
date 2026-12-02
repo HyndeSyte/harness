@@ -38,10 +38,12 @@ API = "https://www.googleapis.com/calendar/v3/calendars"
 HOSTS = frozenset({"oauth2.googleapis.com", "www.googleapis.com"})
 SCOPE = "https://www.googleapis.com/auth/calendar.events"    # events only, no calendar settings
 # 0.25.0 round 4: the check after installing's own calendar ("Harness check"), made once under this account and
-# set hidden and unselected in its calendar list. Asked for only by those calls, on a token of its own: every
-# other call keeps the events-only scope above.
-CHECK_SCOPE = ("https://www.googleapis.com/auth/calendar.app.created "
-               "https://www.googleapis.com/auth/calendar.calendarlist")
+# set hidden and unselected in its calendar list. Asked for only by those calls, on tokens of their own: every
+# other call, the check's own test events included, keeps the events-only scope above (one writer, one credential).
+# PR 135 round 1: making, reading and deleting a calendar goes on a token with calendar.app.created alone, which
+# Google lets touch only calendars this app made; the calendar list (read, hide) on one with calendarlist alone.
+APP_SCOPE = "https://www.googleapis.com/auth/calendar.app.created"
+LIST_SCOPE = "https://www.googleapis.com/auth/calendar.calendarlist"
 CALENDAR_LIST = "https://www.googleapis.com/calendar/v3/users/me/calendarList"
 MARK = {"harness": "family_gmail"}
 # Beside the mark, on the drive blocks around his own appointments only (family_gmail.py): what tells
@@ -368,7 +370,7 @@ class GoogleCalendar:
         self.key = key                     # the stored service account key
         self.clock = clock
         self._token: tuple[str, str, datetime] | None = None   # (key it came from, token, until)
-        self._check_token: tuple[str, str, datetime] | None = None   # the same, for CHECK_SCOPE (round 4)
+        self._scoped: dict[str, tuple[str, str, datetime]] = {}   # the same, per other scope (APP_SCOPE, LIST_SCOPE)
         # inputs.Seen: what Google answered, so a turned-down key is told at once. Called from
         # worker threads too (calendar_feed's fresh reads, a job's context), so it only notes.
         self.seen = seen or (lambda *a: None)
@@ -391,7 +393,7 @@ class GoogleCalendar:
         if not stored:
             return None, Outcome("no_key")
         now = self.clock()
-        held = self._token if scope == SCOPE else self._check_token
+        held = self._token if scope == SCOPE else self._scoped.get(scope)
         if held and held[0] == stored and held[2] > now:
             return held[1], None
         try:
@@ -428,7 +430,7 @@ class GoogleCalendar:
         if scope == SCOPE:
             self._token = got
         else:
-            self._check_token = got
+            self._scoped[scope] = got
         return token, None
 
     def _call(self, token: str, method: str, url: str, *, body: dict | None = None,
@@ -703,10 +705,12 @@ class GoogleCalendar:
         return self._ask(address, "POST", "", event, None)
 
     # -- the check after installing's own calendar (0.25.0 round 4) -------------------------------
-    def _check_call(self, method: str, url: str, body: dict | None = None) -> tuple[str, dict | None]:
-        """One call about the check's own calendar, on its own token (CHECK_SCOPE): "ok" and what Google
-        answered, "gone" (404 or 410), or "unknown" (no token, no answer, or any other answer)."""
-        token, _ = self._access(CHECK_SCOPE)
+    def _check_call(self, method: str, url: str, body: dict | None = None,
+                    scope: str = LIST_SCOPE) -> tuple[str, dict | None]:
+        """One call about the check's own calendar, on a token of its own (APP_SCOPE or LIST_SCOPE): "ok" and what
+        Google answered ({} for a delete's empty answer), "gone" (404 or 410), or "unknown" (no token, no answer,
+        or any other answer, a 403 included)."""
+        token, _ = self._access(scope)
         if token is None:
             return "unknown", None
         try:
@@ -714,9 +718,11 @@ class GoogleCalendar:
         except TransportError:
             return "unknown", None
         if r.status == 401:
-            self._check_token = None
+            self._scoped.pop(scope, None)
         if r.status in (404, 410):
             return "gone", None
+        if method == "DELETE" and r.status in (200, 204):
+            return "ok", {}
         if r.status != 200:
             return "unknown", None
         try:
@@ -726,11 +732,53 @@ class GoogleCalendar:
         return ("ok", found) if isinstance(found, dict) else ("unknown", None)
 
     def make_calendar(self, summary: str, description: str) -> tuple[str, str]:
-        """A secondary calendar of this account's own, never shared with anyone. ("ok", its id) or
-        ("unknown", "") when Google's answer doesn't give one (a lost answer included)."""
-        kind, got = self._check_call("POST", API, {"summary": summary, "description": description})
+        """A secondary calendar of this account's own, never shared with anyone, made on the calendar.app.created
+        token. ("ok", its id) or ("unknown", "") when Google's answer doesn't give one (a lost answer included)."""
+        kind, got = self._check_call("POST", API, {"summary": summary, "description": description}, APP_SCOPE)
         ident = str((got or {}).get("id") or "")
         return ("ok", ident) if kind == "ok" and _ADDRESS_RE.fullmatch(ident) else ("unknown", "")
+
+    def calendar_info(self, ident: str) -> tuple[str, dict | None]:
+        """PR 135 round 1: one calendar read on the calendar.app.created token, which Google answers only for a
+        calendar this app made: "ok" and it (its dataOwner is the account that owns it), "gone", or "unknown" (a
+        calendar this app didn't make, shared to it or not, included)."""
+        if not _ADDRESS_RE.fullmatch(ident or ""):
+            return "unknown", None
+        return self._check_call("GET", f"{API}/{quote(ident, safe='')}", None, APP_SCOPE)
+
+    def delete_calendar(self, ident: str) -> str:
+        """PR 135 round 1: a calendar deleted on the calendar.app.created token, so only one this app made can go:
+        "ok", "gone" (already), or "unknown"."""
+        if not _ADDRESS_RE.fullmatch(ident or ""):
+            return "unknown"
+        return self._check_call("DELETE", f"{API}/{quote(ident, safe='')}", None, APP_SCOPE)[0]
+
+    def all_events(self, address: str) -> list[dict] | None:
+        """PR 135 round 1: every event on a calendar, each day of a series on its own and the removed ones too
+        (singleEvents, showDeleted), on the events token. None when that can't be said."""
+        url = self._events(address)
+        token, _ = self._access()
+        if url is None or token is None:
+            return None
+        out: list[dict] = []
+        query = {"singleEvents": "true", "showDeleted": "true", "maxResults": "250"}
+        for _ in range(MAX_PAGES):
+            try:
+                r = self._call(token, "GET", f"{url}?{urlencode(query)}", fresh=True)
+                if r.status != 200:
+                    return None
+                page = r.json()
+                items = page.get("items", [])
+                if not isinstance(items, list):
+                    return None
+                out += [e for e in items if isinstance(e, dict)]
+                following = page.get("nextPageToken")
+            except (TransportError, ValueError, TypeError, AttributeError):
+                return None
+            if not following:
+                return out
+            query["pageToken"] = following
+        return None
 
     def calendar_entries(self) -> tuple[str, list[dict]]:
         """This account's own calendar list: ("ok", its entries) or ("unknown", [])."""
