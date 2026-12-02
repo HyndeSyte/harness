@@ -11,7 +11,10 @@ The mirror image of family_copy.py, and it keeps the same safety:
     event's own title, cleaned and cut short (copy_name, shown_title), unless the event is marked private
     or confidential; nothing else from Family but an event's recognized street address (live mode,
     below), and no guest or update (google_cal.py). His own default reminders apply: they're
-    his, and a service account can't turn them off.
+    his, and a service account can't turn them off. Since 0.24.8 a block is at the calendar's default
+    visibility, so his work login, which sees his Gmail's event details, reads it by name; a block from
+    a Family event marked private or confidential stays private (Want.private), and one written private
+    before is patched in place once (_hid).
   * It changes only blocks it wrote. A block someone has since edited is left alone for
     good, and one someone removed, with its Family event still there, stays removed.
   * Nothing is removed, or taken as removed, on one read. It takes two good reads in a
@@ -364,6 +367,7 @@ class Want:
     legs: bool = True              # False: the judgment already has him driving to it
     name: str = ""                 # its Family event's own title (copy_name), or "": the old wording
     shown: str = ""                # the exact title to keep on Gmail, when it's kept as written
+    private: bool = False          # its Family event is marked private or confidential: written private
 
 
 MAX_NAME = 60                      # a Family title on a Gmail block, at most (0.24.8)
@@ -415,6 +419,12 @@ def display(want: Want) -> str:
     return want.shown or shown_title(want.title, want.name)
 
 
+def _hid(row) -> bool:
+    """Whether a recorded block was written private: every one from before 0.24.8 was (the column's
+    default), so each is patched in place to default once, and one he changed himself stays his."""
+    return bool(row["private"]) if "private" in row.keys() else True
+
+
 def _written(row) -> str:
     """The title a recorded block was written under on Gmail: one from before 0.24.8 has none recorded,
     and was written under its title, the old words."""
@@ -449,7 +459,7 @@ def school_plan(items: list[caldav.Item], titles: tuple[str, ...], said: tuple =
             continue
         for run, title, start, end in (("drop", DROP_TITLE, occ.start - DROP_BEFORE, occ.start + DROP_AFTER),
                                        ("pick", PICK_TITLE, occ.end - PICK_BEFORE, occ.end + PICK_AFTER)):
-            wants.append(Want(_key(occ, run), title, start, end))
+            wants.append(Want(_key(occ, run), title, start, end, private=occ.private))
     out: dict[str, Want] = {}
     seen = set()
     for want in sorted(wants, key=lambda w: w.key):    # two events for one day are one run
@@ -565,7 +575,8 @@ def plan(items: list[caldav.Item], rules: tuple[Rule, ...], said: tuple = ()) ->
             continue
         # A moved day keeps its series and its place in it, so it keeps its block.
         key = _key(occ)
-        out[key] = Want(key, title, occ.start, occ.end, kind or "", name=copy_name(occ) if kind else "")
+        out[key] = Want(key, title, occ.start, occ.end, kind or "", name=copy_name(occ) if kind else "",
+                        private=occ.private)
     return out
 
 
@@ -815,7 +826,8 @@ class FamilyGmail:
                 continue                   # a Family event's block or drive: never
             row = self.ledger.db.execute("SELECT * FROM family_gmail WHERE event_id=?", (block.id,)).fetchone()
             if not block.plain or (row is not None and not (
-                    block.title == _written(row) and _same(block.start, self._when(row["start"]))
+                    block.title == _written(row) and block.private == _hid(row)
+                    and _same(block.start, self._when(row["start"]))
                     and _same(block.end, self._when(row["end"])))):
                 spared.append(block.start)     # he edited it: his
                 continue
@@ -1246,10 +1258,10 @@ class FamilyGmail:
                 # What it is (want.title, for every rule and record), and the words it's under now: the old
                 # ones are renamed at the next pass, in place.
                 db.execute("INSERT INTO family_gmail(key, event_id, generation, intent, title, start, end, state,"
-                           " missing, created_at, updated_at, place, rewritten, seen, shown)"
-                           " VALUES(?,?,?,'',?,?,?,'live',0,?,?,?,0,1,?)",
+                           " missing, created_at, updated_at, place, rewritten, seen, shown, private)"
+                           " VALUES(?,?,?,'',?,?,?,'live',0,?,?,?,0,1,?,?)",
                            (key, found.id, generation, want.title, found.start.isoformat(), found.end.isoformat(),
-                            now, now, found.location, found.title))
+                            now, now, found.location, found.title, int(found.private)))
                 self.ledger.event("family_gmail_adopted", {"key": key}, db=db)
             adopted += 1
         kept = {(_written(r), self._when(r["start"]).astimezone(timezone.utc), self._when(r["end"]).astimezone(timezone.utc),
@@ -2370,7 +2382,8 @@ class FamilyGmail:
             outcome[oc(event, which)] = COMPUTED         # even a zero-minute one
             if end > start:
                 key = leg_key(event.key, which)
-                out[key] = Want(key, _leg_title(which, event.state), start, end, "", event.state, name=event.name)
+                out[key] = Want(key, _leg_title(which, event.state), start, end, "", event.state, name=event.name,
+                                private=event.private)
                 self._leg_parent[key] = event.key
 
         def unresolved(event: Want) -> None:
@@ -2854,14 +2867,16 @@ class FamilyGmail:
             if want is not None and self._landed(block, want):
                 # Already as it should be: a write whose answer was lost.
                 if not (_same(want.start, start) and _same(want.end, end) and want.title == title
-                        and display(want) == _written(row) and want.place == row["place"]):
+                        and display(want) == _written(row) and want.place == row["place"]
+                        and want.private == _hid(row)):
                     self._moved(row, want)
                 elif row["missing"]:
                     self._update(row, missing=0)
                 continue
             # A move whose answer was lost, with the event moved again since: still ours.
             if not _was_sent(row["intent"], block) and not (block.title == _written(row) and _same(block.start, start)
-                                 and _same(block.end, end) and block.location == row["place"]):
+                                 and _same(block.end, end) and block.location == row["place"]
+                                 and block.private == _hid(row)):
                 self._set(row, "hands_off")    # someone edited it: theirs now
                 continue
             if want is None:
@@ -2877,7 +2892,7 @@ class FamilyGmail:
                 waiting.append((want.title, want.start))
                 continue
             self._update(row, intent=_intent(display(want), want.start, want.end, want.place))
-            out = self.google.move(address, block, display(want), want.start, want.end, want.place)
+            out = self.google.move(address, block, display(want), want.start, want.end, want.place, want.private)
             if out.kind == "ok":
                 self._moved(row, want)
             elif out.kind == "changed":
@@ -2918,7 +2933,7 @@ class FamilyGmail:
     @staticmethod
     def _landed(block: google_cal.Block, want: Want) -> bool:
         return block.title == display(want) and _same(block.start, want.start) \
-            and _same(block.end, want.end) and block.location == want.place
+            and _same(block.end, want.end) and block.location == want.place and block.private == want.private
 
     def _absent(self, address: str, absent: list, family_clean: bool) -> str:
         """Gone from Gmail. One read can be wrong, and so can many gone at once for a while."""
@@ -2984,10 +2999,10 @@ class FamilyGmail:
         if not self._room():
             return ""                          # past today's limit: the next read tries
         out = self.google.add(address, row["event_id"], display(want), want.start, want.end, want.place,
-                              self._kind(row["key"]))
+                              self._kind(row["key"]), want.private)
         if out.kind in ("ok", "unknown"):      # landed, or a read finds out: either way, read again
             self._update(row, missing=0, rewritten=1, title=want.title, start=want.start.isoformat(),
-                         end=want.end.isoformat(), place=want.place, shown=display(want))
+                         end=want.end.isoformat(), place=want.place, shown=display(want), private=int(want.private))
             self._log("family_gmail_rewritten", row["key"])
             self.writes += 1
             return ""
@@ -3033,7 +3048,7 @@ class FamilyGmail:
 
     def _moved(self, row, want: Want) -> None:
         self._update(row, title=want.title, start=want.start.isoformat(), end=want.end.isoformat(),
-                     place=want.place, missing=0, intent="", shown=display(want))
+                     place=want.place, missing=0, intent="", shown=display(want), private=int(want.private))
         self._log("family_gmail_moved", row["key"])
         self.writes += 1
         if self.live is not None:
@@ -3062,7 +3077,8 @@ class FamilyGmail:
             if not self._room():
                 return self._capped([(w.title, w.start) for w, _ in new[n:]])
             uid = google_cal.event_id(f"{want.key}:{generation}")
-            out = self.google.add(address, uid, display(want), want.start, want.end, want.place, self._kind(want.key))
+            out = self.google.add(address, uid, display(want), want.start, want.end, want.place, self._kind(want.key),
+                                  want.private)
             if out.kind == "exists":
                 self._insert(want, uid, generation, "lost")    # that id's used up: the next one
             elif out.kind == "changed":
@@ -3113,7 +3129,8 @@ class FamilyGmail:
                 self.live.removed(rid)
                 continue
             if not block.plain or not (block.title == _written(row) and _same(block.start, start)
-                                       and _same(block.end, end) and block.location == row["place"]):
+                                       and _same(block.end, end) and block.location == row["place"]
+                                       and block.private == _hid(row)):
                 self._set(row, "hands_off")    # someone changed it: theirs now
                 self.live.removed(rid)
                 continue
@@ -3149,7 +3166,7 @@ class FamilyGmail:
                 self._set(row, "cancelled")
                 continue
             if not block.plain or not (block.title == _written(row) and _same(block.start, start)
-                                       and _same(block.end, end)):
+                                       and _same(block.end, end) and block.private == _hid(row)):
                 self._set(row, "hands_off")
                 continue
             out = self.google.remove(address, block)
@@ -3187,14 +3204,15 @@ class FamilyGmail:
         with self.ledger.tx() as db:
             db.execute(
                 "INSERT INTO family_gmail(key, event_id, generation, intent, title, start, end,"
-                " state, missing, created_at, updated_at, place, rewritten, seen, shown)"
-                " VALUES(?,?,?,'',?,?,?,?,0,?,?,?,0,0,?)"
+                " state, missing, created_at, updated_at, place, rewritten, seen, shown, private)"
+                " VALUES(?,?,?,'',?,?,?,?,0,?,?,?,0,0,?,?)"
                 " ON CONFLICT(key) DO UPDATE SET event_id=excluded.event_id,"
                 " generation=excluded.generation, intent='', title=excluded.title,"
                 " start=excluded.start, end=excluded.end, state=excluded.state, missing=0,"
-                " updated_at=excluded.updated_at, place=excluded.place, rewritten=0, seen=0, shown=excluded.shown",
+                " updated_at=excluded.updated_at, place=excluded.place, rewritten=0, seen=0, shown=excluded.shown,"
+                " private=excluded.private",
                 (want.key, uid, generation, want.title, want.start.isoformat(),
-                 want.end.isoformat(), state, now, now, want.place, display(want)))
+                 want.end.isoformat(), state, now, now, want.place, display(want), int(want.private)))
 
     def _set(self, row, state: str) -> None:
         self._update(row, state=state)

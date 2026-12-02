@@ -8,6 +8,9 @@
 - **A private or confidential Family event still just says "Busy"**, and so do its drives.
 - **Blocks already on Gmail are renamed where they are,** never removed and added again. One you changed yourself stays yours, as before.
 - Drives around your own Gmail appointments, the farm's travel block and titles you set in the add-on's family_to_gmail option keep their words. Nothing changes on Family.
+- **Your work login sees your blocks by name.** Every block Harness puts on your Gmail (Family copies, watching the kids, school runs, drives, maybes, and timed appointments from your mail) is now written at your calendar's default visibility instead of private, so a calendar shared to see event details shows what it is, not just "Busy".
+- **A private or confidential Family event's blocks stay private** on Gmail. Free all-day dates from your mail stay private too.
+- **Blocks already there are switched where they are,** once each, never removed and added again. One you made private or public yourself stays as you set it.
 
 ## 0.24.7
 

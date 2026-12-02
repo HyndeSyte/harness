@@ -771,6 +771,7 @@ class MailDates:
                 self._send_to_family()
                 self._write_found()
                 self._real_appointments()
+                self._shown_by_name()
             self._read_back()
         except Exception as e:                     # a bug here is a record, never a stopped loop
             log.warning("mail dates failed: %s", type(e).__name__)
@@ -1181,7 +1182,7 @@ class MailDates:
             fields = {"summary": title(Found(row["what"], day, row["kind"])),
                       **google_cal.note_span(day, start), "reminders": {"useDefault": start is not None}}
             if busy:                               # the new email's time, and its place when it has one
-                fields.update(transparency="opaque", **({"location": place} if place else {}))
+                fields.update(transparency="opaque", visibility="default", **({"location": place} if place else {}))
             out = self.google.change(address, old["event_id"], fields, e.get("etag"))
             if out.kind != "ok":
                 return None if out.kind == "unknown" else False
@@ -1253,7 +1254,8 @@ class MailDates:
                 self._mark(row["key"], HIS, row["shown"])      # gone, or his now
                 continue
             out = self.google.change(address, row["event_id"],
-                                     {"transparency": "opaque", **({"location": place} if place else {})},
+                                     {"transparency": "opaque", "visibility": "default",
+                                      **({"location": place} if place else {})},
                                      e.get("etag"))
             if out.kind == "unknown":
                 return
@@ -1266,6 +1268,42 @@ class MailDates:
                 self._mark(row["key"], HIS, row["shown"])
             else:
                 return                             # Google is having trouble: next tick
+
+    def _shown_by_name(self) -> None:
+        """Once (0.24.8): each timed appointment already on his calendar, written private before, is put
+        at the calendar's default visibility, so his work login reads it by name (Dane, Dec 2). In place,
+        never removed and added again, and only while it's still exactly as written: one he changed is
+        his. Each is read back; until every one reads back as default, the next tick goes on."""
+        if self.ledger.get_meta("mail_visible") == "1":
+            return
+        address = self.address()
+        if not address or not self.google.configured():
+            return
+        today = self.ledger.now().astimezone(ZoneInfo(self.tz)).date()
+        for row in self.ledger.db.execute(
+                "SELECT * FROM mail_dates WHERE state='live' AND kind='appointment' AND busy=? AND day>=?"
+                " ORDER BY day", (BUSY, today.isoformat())).fetchall():
+            day = date.fromisoformat(row["day"])
+            start = self._start_at(row, day)
+            if start is None:
+                continue
+            state, e = self.google.look(address, row["event_id"])
+            if state == "unknown":
+                return                             # next tick
+            f = Found(row["what"], day, row["kind"])
+            if state != "ok" or e.get("status") == "cancelled" or e.get("visibility") != "private" \
+                    or not google_cal.note_as_written(e, title(f), day, start, place=row["shown"], busy=True):
+                continue                           # gone, his now, or already by name
+            out = self.google.change(address, row["event_id"], {"visibility": "default"}, e.get("etag"))
+            if out.kind == "changed":
+                continue                           # he got to it first: his
+            if out.kind != "ok":
+                return                             # Google is having trouble: next tick
+            state, e = self.google.look(address, row["event_id"])
+            if state != "ok" or e.get("visibility") not in (None, "default"):
+                return                             # not read back as written: next tick
+        with self.ledger.tx() as db:
+            self.ledger.set_meta("mail_visible", "1", db)
 
     def _mark(self, key: str, busy: int, shown: str) -> None:
         with self.ledger.tx() as db:

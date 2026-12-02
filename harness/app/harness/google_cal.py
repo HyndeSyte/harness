@@ -185,6 +185,7 @@ class Block:
     plain: bool = True     # still only what this code wrote, but for its place
     location: str = ""     # its place as Google has it: the caller knows what it wrote there
     kind: str = ""         # OWN_DRIVE: a drive block around his own appointment; "" any other
+    private: bool = False  # shown as private ("private" visibility); False: the calendar's default
 
 
 FREE_PREFIX = "Maybe busy"                  # a provisional block (meaning.py): shown free
@@ -208,7 +209,9 @@ def _plain(event: dict, location: str | None = None) -> bool:
     if (event.get("reminders") or {}).get("overrides"):
         return False
     shown_as = ("transparent",) if shown_free(str(event.get("summary") or "")) else (None, "opaque")
-    return event.get("visibility") in (None, "private") and event.get("transparency") in shown_as
+    # Either visibility this code writes (_body): "default" since 0.24.8, "private" for a private
+    # Family event's block and every block from before. Public or confidential is his.
+    return event.get("visibility") in (None, "default", "private") and event.get("transparency") in shown_as
 
 
 def _sound_place(location: str) -> bool:
@@ -217,12 +220,16 @@ def _sound_place(location: str) -> bool:
     return drive.sound_place(location)
 
 
-def _body(uid: str, title: str, start: datetime, end: datetime, location: str = "", kind: str = "") -> dict:
+def _body(uid: str, title: str, start: datetime, end: datetime, location: str = "", kind: str = "",
+          private: bool = False) -> dict:
+    """Default visibility since 0.24.8 (Dane, Dec 2: his work login sees his Gmail's event details, so a
+    block reads there by name); "private" only for a block from a Family event marked private or
+    confidential, which keeps its "Busy" words too (family_gmail.copy_name)."""
     place = {"location": location} if location else {}
     mark = {**MARK, KIND: kind} if kind else dict(MARK)
     return {"id": uid, "summary": title, "status": "confirmed", **place,
             "start": {"dateTime": start.isoformat()}, "end": {"dateTime": end.isoformat()},
-            "visibility": "private", "transparency": "transparent" if shown_free(title) else "opaque",
+            "visibility": "private" if private else "default", "transparency": "transparent" if shown_free(title) else "opaque",
             "reminders": {"useDefault": False},
             "guestsCanInviteOthers": False, "guestsCanSeeOtherGuests": False,
             "extendedProperties": {"private": mark}}
@@ -260,10 +267,11 @@ def _note_body(uid: str, title: str, day: date, start: datetime | None = None, *
                place: str = "", busy: bool = False) -> dict:
     """Free, so nothing reaches work: all day with no reminder, or, when the email gives the time
     he has to be there, at that time with his usual reminder. A timed appointment is busy, since
-    he really is (Nov 11), with the street address the email gave, so it opens in Maps."""
+    he really is (Nov 11), with the street address the email gave, so it opens in Maps, and since 0.24.8
+    at the calendar's default visibility, so his work login reads it by name; a free date stays private."""
     return {"id": uid, "summary": title, "status": "confirmed", **note_span(day, start),
             **({"location": place} if place else {}),
-            "visibility": "private", "transparency": "opaque" if busy else "transparent",
+            "visibility": "default" if busy else "private", "transparency": "opaque" if busy else "transparent",
             "reminders": {"useDefault": start is not None},
             "guestsCanInviteOthers": False, "guestsCanSeeOtherGuests": False,
             "extendedProperties": {"private": dict(NOTE_MARK)}}
@@ -512,7 +520,8 @@ class GoogleCalendar:
                                          datetime.fromisoformat(event["start"][side]),
                                          datetime.fromisoformat(event["end"][side]),
                                          timed and _plain(event),
-                                         str(event.get("location") or "").strip(), _kind(event)))
+                                         str(event.get("location") or "").strip(), _kind(event),
+                                         event.get("visibility") == "private"))
                 following = page.get("nextPageToken")
             except (ValueError, KeyError, TypeError, AttributeError):
                 return None, Outcome("failed", r.status)   # not read is not empty
@@ -522,7 +531,7 @@ class GoogleCalendar:
         return None, Outcome("failed")         # more than it should ever be: don't guess
 
     def add(self, address: str, uid: str, title: str, start: datetime, end: datetime,
-            location: str = "", kind: str = "") -> Outcome:
+            location: str = "", kind: str = "", private: bool = False) -> Outcome:
         """A new block. Its id is fixed, so a write whose answer was lost finds itself rather
         than doubling, and is put right if the block has moved on since. "exists" is an id
         that can't be used: Google keeps a deleted one, and keeps next to nothing about it,
@@ -533,7 +542,7 @@ class GoogleCalendar:
         token, problem = self._access()
         if token is None:
             return problem
-        body = _body(uid, title, start, end, location, kind)
+        body = _body(uid, title, start, end, location, kind, private)
         try:
             r = self._call(token, "POST", f"{url}?sendUpdates=none", body=body)
         except TransportError as e:
@@ -717,7 +726,7 @@ class GoogleCalendar:
             return "unknown"
 
     def move(self, address: str, block: Block, title: str, start: datetime, end: datetime,
-             location: str = "") -> Outcome:
+             location: str = "", private: bool = False) -> Outcome:
         """Only as it was just read."""
         url = self._events(address)
         if url is None or not _ID_RE.fullmatch(block.id) or not block.etag or not _sound_place(location):
@@ -727,7 +736,8 @@ class GoogleCalendar:
             return problem
         try:
             r = self._call(token, "PUT", f"{url}/{block.id}?sendUpdates=none",
-                           body=_body(block.id, title, start, end, location, block.kind), etag=block.etag)
+                           body=_body(block.id, title, start, end, location, block.kind, private),
+                           etag=block.etag)
         except TransportError as e:
             return Outcome("failed" if e.kind == "blocked" else "unknown")
         if r.status == 200:

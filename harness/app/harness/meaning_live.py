@@ -504,7 +504,7 @@ class MeaningLive:
                                                       drive_cards.NO_ADDRESS)
                     out[key] = Want(key, b.title, b.start, b.end,
                                     "me" if b.type == "presence" else "", b.state, where, legs,
-                                    name=copy_name(occ))
+                                    name=copy_name(occ), private=occ.private)
                     why[key] = {"kind": kind_key(ev), "said": meaning.shown(occ.summary),
                                 "words": sorted(family_rules.words(occ.summary)),
                                 "who": meaning.who_for(occ.summary),

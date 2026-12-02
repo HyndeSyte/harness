@@ -204,14 +204,22 @@ class FakeGoogle:
         assert "location" not in event or event["location"] != "" and drive.sound_place(event["location"])
         timed_note = "dateTime" in event["start"] and (event.get("extendedProperties") or {}).get(
             "private") == google_cal.NOTE_MARK                  # a mail date he has to be at, at its time
-        assert event["reminders"] == {"useDefault": timed_note} and event["visibility"] == "private"
+        assert event["reminders"] == {"useDefault": timed_note}
+        # 0.24.8: the calendar's default, or private for a private Family event's block; a mail date is
+        # by name only when busy, a free one stays private.
+        assert event["visibility"] in ("default", "private")
+        if (event.get("extendedProperties") or {}).get("private") == google_cal.NOTE_MARK:
+            assert (event["visibility"] == "default") == (event["transparency"] == "opaque")
         self.events[uid] = {**self._local(event), "etag": self._etag()}
         return self._maybe_lost(HttpResponse(200, {}, json.dumps(self.events[uid]).encode()))
 
     @staticmethod
     def _local(event):
-        """Times come back in the calendar's own offset, not as they were sent."""
+        """Times come back in the calendar's own offset, not as they were sent, and the default
+        visibility not at all, as Google answers it."""
         out = dict(event)
+        if out.get("visibility") == "default":
+            del out["visibility"]
         for side in ("start", "end"):
             if side not in event or "date" in event[side]:
                 continue                       # a change that leaves it, or an all-day date, as it was
@@ -243,7 +251,7 @@ class FakeGoogle:
             e["etag"] = self._etag()
             return HttpResponse(204, {}, b"")
         base = e if method == "PATCH" else {}          # PATCH keeps what it doesn't name, as Google does
-        self.events[uid] = {**base, **self._local(json.loads(body)), "etag": self._etag()}
+        self.events[uid] = {**self._local({**base, **json.loads(body)}), "etag": self._etag()}
         return self._maybe_lost(HttpResponse(200, {}, json.dumps(self.events[uid]).encode()))
 
 
@@ -520,7 +528,7 @@ def test_no_guest_reminder_or_repeat(g):
     e = only(g)
     assert not {"attendees", "recurrence", "location", "description"} & set(e)
     assert e["reminders"] == {"useDefault": False} and e["transparency"] == "opaque"
-    assert e["visibility"] == "private"
+    assert "visibility" not in e                   # 0.24.8: the calendar's default, so his work login reads it
 
 
 @pytest.mark.parametrize("title", ["Kid sitting!", "Kid sitting at noon", "Sitting", "Kid"])
@@ -915,7 +923,7 @@ def test_a_block_he_edited_is_left_alone(g):
 
 @pytest.mark.parametrize("edit", [
     {"description": "bring snacks"}, {"location": "the park"}, {"colorId": "5"},
-    {"attendees": [{"email": "friend@example.com"}]}, {"visibility": "default"},
+    {"attendees": [{"email": "friend@example.com"}]}, {"visibility": "public"}, {"visibility": "private"},
     {"transparency": "transparent"}, {"reminders": {"useDefault": False, "overrides": [{"minutes": 5}]}}])
 def test_anything_he_added_keeps_the_block_his(g, edit):
     seed(g, "Mom at work", when(g, days=7))
