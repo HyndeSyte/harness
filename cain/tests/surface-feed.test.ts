@@ -328,7 +328,7 @@ describe("his side: the folder, his copy of the record, the upload", () => {
 describe("the image's copy of the exporter", () => {
   test("is surface/export and surface/shared byte for byte (cain/tools/vendor-surface.sh), with the fixtures' starters", () => {
     const pairs: [string, string][] = [];
-    for (const f of ["index.ts", "lib.ts", "common-words.txt", "name-words.txt"]) pairs.push([`surface/export/${f}`, `export/${f}`]);
+    for (const f of ["index.ts", "lib.ts", "common-words.txt", "name-words.txt", "vocabulary.txt"]) pairs.push([`surface/export/${f}`, `export/${f}`]);
     for (const f of readdirSync(join(ROOT, "surface", "export", "names"))) pairs.push([`surface/export/names/${f}`, `export/names/${f}`]);
     for (const f of ["canonical.ts", "snapshot.ts"]) pairs.push([`surface/shared/${f}`, `shared/${f}`]);
     pairs.push(["surface/export/fixtures/exporter.json", "starter/exporter.json"], ["surface/export/fixtures/private-terms.txt", "starter/private-terms.txt"]);

@@ -8,7 +8,7 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 src="$root/surface"; dst="$root/cain/rootfs/opt/cain/surface"
 rm -rf "$dst/export" "$dst/shared" "$dst/starter"
 mkdir -p "$dst/export/names" "$dst/shared" "$dst/starter"
-for f in index.ts lib.ts common-words.txt name-words.txt; do cp "$src/export/$f" "$dst/export/$f"; done
+for f in index.ts lib.ts common-words.txt name-words.txt vocabulary.txt; do cp "$src/export/$f" "$dst/export/$f"; done
 cp "$src/export/names/"*.txt "$dst/export/names/"
 cp "$src/shared/canonical.ts" "$src/shared/snapshot.ts" "$dst/shared/"
 cp "$src/export/fixtures/exporter.json" "$src/export/fixtures/private-terms.txt" "$dst/starter/"

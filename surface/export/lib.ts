@@ -214,6 +214,14 @@ export const COMMON_WORDS_FILE: readonly string[] = parseWordList(readFileSync(j
 export const COMMON_WORDS: readonly string[] = COMMON_WORDS_FILE.filter(
   (w) => !NAME_WORDS.has(w.toLowerCase()) && !CALENDAR_WORDS.includes(w.toLowerCase()),
 );
+// The lower-case allow list (Cain 0.21.0, fixes): SCOWL's common English words, pinned and vendored as
+// vocabulary.txt (its header names the source, version and licence; tools/build-vocabulary.ts builds
+// it). Known only in lower case or uncased: it never joins the capitalised allow list, so a capitalised
+// word is still judged by common-words.txt and allow_words. Any name word or month or weekday that
+// slips in is dropped here, as for COMMON_WORDS.
+export const VOCABULARY_WORDS: readonly string[] = parseWordList(readFileSync(join(import.meta.dir, "vocabulary.txt"), "utf8")).filter(
+  (w) => /^[a-z]+$/.test(w) && !NAME_WORDS.has(w) && !CALENDAR_WORDS.includes(w),
+);
 // The denylist (tenth round, follow-up 3): words that are names only ([names]), and the months and
 // weekdays. None is ever an allow word; the signer refuses a capitalised one but a month or weekday
 // beside a parsed date.
@@ -235,8 +243,8 @@ export interface Policy {
   // Capitalised words that may stay (COMMON_WORDS, DEFAULT_ALLOW_WORDS and config `allow_words`), folded.
   allowWords: Set<string>;
   // Every word a lower-case or uncased token may be without being listed as unknown: the allow
-  // words, the months and weekdays, name-words.txt's [common] section, and the words the exporter
-  // itself puts in. Folded.
+  // words, the months and weekdays, name-words.txt's [common] section, vocabulary.txt, and the words
+  // the exporter itself puts in. Folded.
   vocabulary: Set<string>;
 }
 
@@ -360,7 +368,7 @@ export function makePolicy(termsText: string, config: ExporterConfig = {}, env: 
     names,
     areas,
     allowWords: new Set(allow),
-    vocabulary: new Set([...allow, ...CALENDAR_WORDS, ...OUTPUT_WORDS, ...NAME_WORDS_COMMON]),
+    vocabulary: new Set([...allow, ...CALENDAR_WORDS, ...OUTPUT_WORDS, ...NAME_WORDS_COMMON, ...VOCABULARY_WORDS]),
   };
 }
 
@@ -894,9 +902,24 @@ function noteTimes(source: RecordSource, id: string): string[] {
   return times;
 }
 
-function toTime(s: string | undefined): number | null {
+// A time from the record. One written without a year ("Dec 1", "1 Dec 10:30", "12/01") takes the year
+// of `now` (the snapshot's made_at), or the year before when that would put it more than a day after
+// `now` (Cain 0.21.0, fixes: the date parser alone gave such a time the year 2001). A two-digit year
+// ("12/01/26") is a year. One that doesn't parse alone, or with the year added, is no time.
+const YEAR_WRITTEN = /\d{4}|\d{1,2}[/.-]\d{1,2}[/.-]\d{2}(?!\d)/;
+const DAY_MS = 24 * 60 * 60 * 1000;
+export function toTime(s: string | undefined, now: number = Date.now()): number | null {
   if (!s) return null;
-  const t = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(s.trim()) ? s.trim() + "T00:00:00Z" : s.trim());
+  const v = s.trim();
+  if (!YEAR_WRITTEN.test(v)) {
+    // It must parse on its own first: the date parser takes almost anything with a year after it.
+    if (Number.isNaN(Date.parse(v))) return null;
+    const year = new Date(now).getUTCFullYear();
+    const t = Date.parse(`${v} ${year}`);
+    if (Number.isNaN(t)) return null;
+    return t > now + DAY_MS ? Date.parse(`${v} ${year - 1}`) : t;
+  }
+  const t = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(v) ? v + "T00:00:00Z" : v);
   return Number.isNaN(t) ? null : t;
 }
 
@@ -961,7 +984,7 @@ export function phaseOf(
   if (whoOf(row, hold, owners) !== "the assistant") return "in motion";
   if (stateOf(row, hold, owners) === "waiting on you") return "in motion";
   if (codesNamed(row).some((c) => openIds.has(c))) return "later";
-  const since = toTime(row.since);
+  const since = toTime(row.since, madeAt);
   if (since !== null && madeAt - since > LATER_AFTER_MS) return "later";
   return "next";
 }
@@ -1315,9 +1338,10 @@ export function threadOf(
   if (allCells(row).some(oversize)) return { kind: "excluded", warning: `a cell longer than ${MATCH_SPAN} characters` };
   if (isExcluded(policy, ...allCells(row))) return { kind: "excluded" };
   if (!ID_RE.test(row.id)) return { kind: "skipped", reason: "no valid id" };
-  const since = toTime(row.since);
+  const since = toTime(row.since, ctx.madeAt);
   if (since === null) return { kind: "skipped", reason: "no valid Since time" };
-  const times = [since, ...notes.map(toTime), toTime(hold?.taken), toTime(hold?.renewed)].filter(
+  const at = (t: string | undefined) => toTime(t, ctx.madeAt);
+  const times = [since, ...notes.map((n) => at(n)), at(hold?.taken), at(hold?.renewed)].filter(
     (t): t is number => t !== null,
   );
   // Classified first (who and state read the names), then every text through the one pipeline.
