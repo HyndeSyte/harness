@@ -11,6 +11,9 @@ stands is never a question. Home keeps its skeleton (the state line, Needs you, 
 talk bar), and its Next is the Roadmap's first few. Which row goes where is decided by the exporter's
 code (The roadmap, below).
 
+Stage 3 adds **areas**: a tile per area of the owner's life on Home, each one tap from that area's own
+page (Areas, below).
+
 Three parts, none of them a Home Assistant App:
 
 - `export/`: reads a checkout of the record and writes a surface-safe, signed snapshot.
@@ -550,6 +553,33 @@ is "No snapshot could be read". A snapshot dated ahead of the device's
 clock says so, never a negative age. A who or state the app doesn't know is a plain "other"
 label, never dropped.
 
+### Areas
+
+Home ends with **Your life**, after Needs you, Next and In motion, so their places don't move: one
+tile per area named in the snapshot, sorted by name, then **Everything else** last, for the area
+`other`. At most nine area tiles: with more, the nine with the most threads (ties by name) keep theirs
+and the rest are in Everything else, each list there grouped by its own area name. A tile shows the
+area's name and one line, the first in-motion title, else the first next, else the first later; with
+nothing in motion and nothing next it is drawn in the muted grey. No counts, no red, no second accent.
+On a phone a tile fills the width (so large text wraps inside it); on a wide screen as many fit as the
+column allows. Each tile is a link at least 44 points tall, named for a screen reader with its line
+(and "Quiet" when dimmed).
+
+A tile opens `/area/<name>` (`app/src/app/area/[name].tsx`; Everything else is `/area/other`). The page
+keeps the shared skeleton: the state line and its control, Needs you (that area's), then the area's In
+motion (newest move first), Next and Later (the record's order; Later folded, each line with its age),
+and the talk bar. The control is Back, to Home or the Roadmap, wherever the owner came from; opened
+directly (a reload or a link) it is Home. The name in the address is only matched against the
+snapshot's own areas and never drawn: an unknown or empty one is the line "There is no area by that
+name." and the way Home. The stale banner, offline and sign-in states are the same as on Home, and a
+version 2 snapshot (no phase) has every thread in motion, as before. All of it is worked out in
+`app/src/areas.ts` from fields the snapshot already carries: no exporter, Worker or snapshot change.
+
+The web build is one page (`web.output` `single`), so `/area/<name>` has no file of its own: Pages
+serves `index.html` there because `dist` has no top-level `404.html` (Pages' single-page fallback), and
+the page loads there because its scripts are named from the root. The dist check fails if either
+stops holding.
+
 ## Tests
 
 ```sh
@@ -580,6 +610,12 @@ signatures, the Worker storing and serving both (in Bun and under workerd), and 
 Next and the Roadmap (In motion, Next, Later folded by area) from the signed fixture snapshot
 (`app/__tests__/fixtures/snapshot.json`, made by `fixtures/make.ts`), and an older snapshot as In
 motion only.
+
+**Areas** (`app/__tests__/areas.test.tsx`, `app/__tests__/screens.test.tsx`, and the dist check's
+tests): the tiles' order, the nine limit and its ties, each tile's line, dimming, Everything else and
+its groups, an area page's lists and their order, an unknown, empty or unlisted name never drawn, a
+version 2 snapshot, the sign-in, offline and stale states on an area page, a tile opening its address,
+Back from Home and Home when opened directly, and the dist's single-page fallback.
 
 **The Worker under workerd** (`worker/workerd/suite.workerd.ts`): the Worker bundled as one module
 by wrangler itself (`wrangler deploy --dry-run`, the version the manual deploy runs, pinned in the suite's

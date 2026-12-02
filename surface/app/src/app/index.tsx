@@ -5,7 +5,8 @@ import { config } from "../config";
 import { useTheme } from "../theme";
 import { useSnapshot } from "../useSnapshot";
 
-// Home: Needs you, Next and In motion, drawn from the signed snapshot, one tap from the Roadmap.
+// Home: Needs you, Next and In motion, drawn from the signed snapshot, one tap from the Roadmap,
+// and a tile per area, each one tap from its own page.
 export default function Home() {
   const theme = useTheme();
   const router = useRouter();
@@ -20,6 +21,7 @@ export default function Home() {
         onRefresh={refresh}
         view="home"
         onNavigate={() => router.push("/roadmap")}
+        onOpenArea={(name) => router.push({ pathname: "/area/[name]", params: { name } })}
       />
     </SafeAreaView>
   );

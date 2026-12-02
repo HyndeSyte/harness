@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 // @ts-ignore: a plain .mjs script, checked here by its behaviour.
-import { cspProblems, inlineScripts, snapshotFiles } from "./check-dist.mjs";
+import { cspProblems, deepLinkProblems, inlineScripts, snapshotFiles } from "./check-dist.mjs";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
@@ -49,5 +49,22 @@ describe("seventh round: the artifact holds no snapshot", () => {
     writeFileSync(join(dir, "snapshot.json"), "{}");
     writeFileSync(join(dir, "_expo", "static", "data.js"), 'x={"app":"harness-surface","purpose":"in-motion-snapshot","sig":"abc"}');
     expect(snapshotFiles(dir).map((f: string) => f.slice(dir.length + 1)).sort()).toEqual(["_expo/static/data.js", "snapshot.json"]);
+  });
+});
+
+describe("areas: a reload or a direct link to /area/<name> gets the app", () => {
+  const page = '<script src="/_expo/static/js/web/entry-1.js" defer></script>';
+  test("one page, no 404.html, scripts from the root: passes", () => {
+    expect(deepLinkProblems(["index.html", "_headers", "_expo"], page)).toEqual([]);
+  });
+  test("a top-level 404.html would turn off Pages' single-page fallback", () => {
+    expect(deepLinkProblems(["index.html", "404.html"], page)).toEqual(["dist/404.html exists, so Pages would not serve the app at /area/<name>"]);
+  });
+  test("a script by a relative path would not load at /area/<name>", () => {
+    expect(deepLinkProblems(["index.html"], '<script src="_expo/entry.js"></script>').length).toBe(1);
+    expect(deepLinkProblems(["index.html"], "<script defer src='./entry.js'></script>").length).toBe(1);
+  });
+  test("no index.html fails", () => {
+    expect(deepLinkProblems([], null)).toEqual(["dist/index.html is missing"]);
   });
 });
