@@ -304,8 +304,11 @@ describe("C: fix-only re-reviews, and the serious or follow-up sort", () => {
     expect(second.brief.body).not.toContain("whole design");
     const p = prompt(second.brief, "reviewer");
     expect(p.system).toContain("Check only the listed fixes against the earlier findings");
-    expect(p.system).toContain("SERIOUS: it could lose or corrupt something of the owner's, act without his go, expose a secret, widen reach, or fail silently.");
-    expect(p.system).toContain("FOLLOW-UP: a window that needs a crash or rare timing and fails safe, hardening, edge cases, wording, polish, and tests for those.");
+    // Cain 0.21.0: the owner's test word for word (review-diff.test.ts holds it), and Gemini's room for a fix-only round.
+    expect(p.system).toContain("A finding holds a piece only if this change itself causes it");
+    expect(p.system).not.toContain("widen reach, or fail silently");
+    expect(first.maxOutputTokens).toBe(8_192);
+    expect(second.maxOutputTokens).toBe(32_768);
     expect(p.user).toContain("<earlier>\n1. Gemini: The cap is kept in a file Cain can write.\n</earlier>");
     expect(prompt(first.brief, "reviewer").system).not.toContain("fix-only");
   });
