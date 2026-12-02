@@ -705,9 +705,10 @@ surface-feed)
     done
     return 1
   }
-  waitfor 10 "the uploader's stand-in process didn't start" surface_sleep
+  waitfor 10 "the uploader's stand-in process didn't start" eval 'surface_sleep >/dev/null'
   pid="$(surface_sleep)"
-  grep -qa img-token-not-real /proc/$pid/environ || fail "the stand-in didn't hold the token"
+  # Its own user reads it (root here has no CAP_SYS_PTRACE, as Docker runs it); cain must not.
+  as_surface grep -qa img-token-not-real /proc/$pid/environ || fail "the stand-in didn't hold the token"
   ! as_cain cat /proc/$pid/environ >/dev/null 2>&1 || fail "cain read the uploader's environment"
   ! as_cain grep -qa img-token-not-real /proc/$pid/cmdline 2>/dev/null || fail "the token was in the uploader's arguments"
   kill "$pid" 2>/dev/null
