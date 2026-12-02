@@ -27,6 +27,27 @@ const S1 = "1111111111111111", S2 = "2222222222222222", S3 = "3333333333333333";
 const ROOT = join(import.meta.dir, "..");
 const MAIN = join(ROOT, "rootfs/opt/cain/probe/main.ts");
 const src = (p: string) => readFileSync(join(ROOT, p), "utf8");
+// The lines of a file that could read or keep the owner's messages: the removed round trip's names
+// (probe/seen, lostMessages, parseIds, and "reached", its mark that a message reached his session).
+// The one place "reached" may stand is a regex literal inside LIMIT_PATTERNS or LIMIT_UI, Claude Code's
+// own limit screen; every line in those lists must be a lone regex literal, and its comment is checked.
+const READ_GUARD = /reached|probe\/seen|lostMessages|parseIds/;
+function noReadCode(text: string): string[] {
+  const bad: string[] = [];
+  let inList = false;
+  for (const line of text.split("\n")) {
+    if (inList) {
+      if (/^\];\s*$/.test(line)) { inList = false; continue; }
+      const m = line.match(/^\s*(\/.+?\/[dgimsuy]*),\s*(\/\/.*)?$/);
+      if (!m) { bad.push(line); continue; }
+      if (/probe\/seen|lostMessages|parseIds/.test(m[1]) || READ_GUARD.test(m[2] ?? "")) bad.push(line);
+      continue;
+    }
+    if (/^(export )?const (LIMIT_PATTERNS|LIMIT_UI)\b[^=]*= \[\s*$/.test(line)) { inList = true; continue; }
+    if (READ_GUARD.test(line)) bad.push(line);
+  }
+  return bad;
+}
 
 function good(now = T): Facts {
   return { now, plugin: true, tmux: true, gateway: { state: "connected", ack: now - 30 }, delivered: now - 600, slot: lastSlot(now, TZ) };
@@ -62,8 +83,22 @@ describe("no second Discord connection, no message text", () => {
     expect(main).not.toContain("MESSAGE_CREATE");
     expect(src("rootfs/opt/cain/link/core.ts")).not.toContain("MESSAGE_CREATE");
     for (const f of ["rootfs/opt/cain/discord/broker.ts", "rootfs/opt/cain/discord/broker-main.ts", "rootfs/opt/cain/probe/main.ts", "rootfs/opt/cain/probe/core.ts"]) {
-      expect(src(f)).not.toMatch(/reached|probe\/seen|lostMessages|parseIds/);
+      expect(noReadCode(src(f))).toEqual([]);
     }
+  });
+  // Changed in 0.21.0, openly: this line refused the word "reached" anywhere in these four files. The
+  // word stood for the removed round trip (a mark that a message of the owner's had reached his session,
+  // DOCS.md "a message of yours seen reaching his session"), with probe/seen, lostMessages and parseIds.
+  // It still refuses all of those, "reached" anywhere, except inside the two lists of Claude Code's own
+  // limit screen in probe/core.ts (LIMIT_PATTERNS and LIMIT_UI), which may hold nothing but regex lines.
+  test("the read guard still refuses a message-read mark, and allows only the limit lists", () => {
+    const core = src("rootfs/opt/cain/probe/core.ts");
+    expect(noReadCode(core)).toEqual([]);
+    expect(noReadCode(core + "\nconst reached = existsSync(\"/data/probe/reached\");\n")).not.toEqual([]);
+    expect(noReadCode("// his message reached him\n")).not.toEqual([]);
+    expect(noReadCode("const LIMIT_UI = [\n  /limit reached/i,\n];\nlet lostMessages = 0;\n")).not.toEqual([]);
+    expect(noReadCode("export const LIMIT_PATTERNS: RegExp[] = [\n  /limit reached/i,\n  reached,\n];\n")).not.toEqual([]);
+    expect(noReadCode("export const LIMIT_PATTERNS: RegExp[] = [\n  /limit reached/i, // the window's line\n];\n")).toEqual([]);
   });
   test("the broker notes nothing of his messages", () => {
     const notes: string[] = [];

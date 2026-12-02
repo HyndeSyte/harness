@@ -262,16 +262,16 @@ export const HOLD_MAX_S = STOP_BOUND_S - PASS_EVERY_S;
 // repository (the only one kept is Codex's, review/seats/openai.ts): these are its known wordings, kept
 // narrow. Replace them from a real capture once one is kept (tests/stop-signal.test.ts names them).
 export const LIMIT_PATTERNS: RegExp[] = [
-  /\bclaude (ai )?usage limit reach(?:ed)\b/i,                                // Claude Code's own usage limit line, with or without "AI"
-  /\b(5-hour|five-hour|session|weekly|opus weekly|sonnet weekly) limit reach(?:ed)\b.*\bresets?\b/i,   // the 5-hour or weekly window's line, with its reset time
-  /\byou['’]ve (hit|reach(?:ed)) your (usage |session |weekly )?limit\b/i,  // "You've hit your limit · resets 3pm"
+  /\bclaude (ai )?usage limit reached\b/i,                                // Claude Code's own usage limit line, with or without "AI"
+  /\b(5-hour|five-hour|session|weekly|opus weekly|sonnet weekly) limit reached\b.*\bresets?\b/i,   // the 5-hour or weekly window's line, with its reset time
+  /\byou['’]ve (hit|reached) your (usage |session |weekly )?limit\b/i,  // "You've hit your limit · resets 3pm"
   /\bstop and wait for (the )?limit to reset\b/i,                         // the limit's own menu (/rate-limit-options)
 ];
 // Claude Code's own limit UI: the line it shows under the turn (its "⎿" mark, then the words, alone on
 // the line), or the limit menu's option. Nothing that quotes the words (a code block, a diff, a chat
 // message) has that shape.
 const LIMIT_UI = [
-  /^\s*⎿\s+(claude (ai )?usage limit reach(?:ed)\b.*|(5-hour|five-hour|session|weekly|opus weekly|sonnet weekly) limit reach(?:ed)\s*[∙·•|-]\s*resets\b.*|you['’]ve (hit|reach(?:ed)) your (usage |session |weekly )?limit\s*[∙·•|-]\s*resets\b.*)$/i,
+  /^\s*⎿\s+(claude (ai )?usage limit reached\b.*|(5-hour|five-hour|session|weekly|opus weekly|sonnet weekly) limit reached\s*[∙·•|-]\s*resets\b.*|you['’]ve (hit|reached) your (usage |session |weekly )?limit\s*[∙·•|-]\s*resets\b.*)$/i,
   /^\s*([❯>]\s*)?\d\.\s+stop and wait for (the )?limit to reset\s*$/i,
 ];
 export const LIMIT_LINES = 12;                    // the bottom non-blank lines of his screen it's looked for in
