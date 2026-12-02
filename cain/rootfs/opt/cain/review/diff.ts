@@ -6,9 +6,13 @@
 // index lines, a hash then a file mode, a dashed date, an email address) are taken out and a plain placeholder put
 // in their place; a line it still blocks is left out, with its file and line count named; and the whole part must
 // pass it before it is printed. The brief is checked again as always when it is submitted.
+// Round 1 fixes: the owner's terms run on each line as git wrote it, before any placeholder, so a placeholder can
+// never hide one; a file is left out unnamed when any of its names (old or new, from every header) is blocked, and a
+// name that can't be read refuses the whole part; and a term that runs across two source lines, once git's markers
+// are off, leaves out the hunks it touches, counted and named by file.
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
-import { LIMITS, loadTerms, privacyCheck } from "./core.ts";
+import { LIMITS, loadTerms, normalizeText, privacyCheck } from "./core.ts";
 
 // Of the body's 60,000 characters, leaving room for Cain's short statement of scope above the diff.
 export const DIFF_ROOM = 50_000;
@@ -20,10 +24,77 @@ const HASH_MODE = /(?<![0-9a-z])[0-9a-f]{7,64} [0-7]{6}(?![0-9])/gi;
 const EMAIL = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
 const ISO_DATE = /(?<![0-9])\d{4}-\d{2}-\d{2}(?![0-9])/g;
 
-export function diffFiles(diff: string): { path: string; text: string }[] {
+// A path as git wrote it: plain, or C-quoted ("...", with \\, \", \t-style and octal escapes) when it holds a
+// character git always quotes. null when it can't be read: an open quote, an unknown escape, or bytes that aren't UTF-8.
+export function unquotePath(s: string): string | null {
+  if (!s.startsWith('"')) return s;
+  if (s.length < 2 || !s.endsWith('"')) return null;
+  const bytes: number[] = [];
+  const ESC: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, "\\": 92 };
+  const body = s.slice(1, -1);
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (c === '"') return null;
+    if (c !== "\\") { bytes.push(...Buffer.from(c, "utf8")); continue; }
+    const n = body[i + 1];
+    if (n === undefined) return null;
+    if (/[0-3]/.test(n) && /^[0-7]{3}$/.test(body.slice(i + 1, i + 4))) { bytes.push(parseInt(body.slice(i + 1, i + 4), 8)); i += 3; continue; }
+    if (!(n in ESC)) return null;
+    bytes.push(ESC[n]); i += 1;
+  }
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(bytes)); } catch { return null; }
+}
+
+// The two names on a "diff --git" line: both quoted, one quoted, or both plain and the same (a/P b/P). A plain pair
+// that differs can't be split safely (a name may hold " b/"), so it is null and the other headers must name the file.
+function gitLinePaths(rest: string): [string, string] | null {
+  const tok = (t: string, pre: string) => { const u = unquotePath(t); return u !== null && u.startsWith(pre) ? u.slice(pre.length) : null; };
+  for (let i = 1; i < rest.length - 1; i++) {
+    if (rest[i] !== " ") continue;
+    const l = rest.slice(0, i), r = rest.slice(i + 1);
+    if (!l.startsWith('"') && !r.startsWith('"')) continue;
+    const a = tok(l, "a/"), b = tok(r, "b/");
+    if (a !== null && b !== null) return [a, b];
+  }
+  if (rest.length % 2 === 1) {
+    const h = (rest.length - 1) / 2;
+    if (rest[h] === " " && rest.startsWith("a/") && rest.slice(h + 1).startsWith("b/") && rest.slice(2, h) === rest.slice(h + 3)) return [rest.slice(2, h), rest.slice(h + 3)];
+  }
+  return null;
+}
+
+export type DiffFile = { path: string; old: string; new: string; names: string[]; text: string };
+const UNREADABLE = "the diff has a file whose name can't be read, so none of it is shown";
+
+// Each file of a diff made with a/ and b/ prefixes, with its old and new paths from every header that names one
+// (diff --git, ---, +++, rename and copy from and to). Every name it finds must agree; a file whose paths can't be read,
+// decoded or agreed on refuses the whole diff, so no file is ever shown under a name it might not have.
+export function diffFiles(diff: string): DiffFile[] {
   return diff.split(/^(?=diff --git )/m).filter((p) => p.startsWith("diff --git ")).map((text) => {
-    const m = /^diff --git a\/(.*?) b\/(.*)$/m.exec(text);
-    return { path: m ? m[2] : "(unnamed)", text };
+    const lines = text.split("\n");
+    const olds: string[] = [], news: string[] = [], names: string[] = [lines[0].slice(11)];
+    const git = gitLinePaths(lines[0].slice(11));
+    if (git) { olds.push(git[0]); news.push(git[1]); }
+    for (const l of lines.slice(1)) {
+      if (l.startsWith("@@")) break;
+      let m: RegExpExecArray | null;
+      if ((m = /^(rename|copy) (from|to) (.*)$/.exec(l))) {
+        const u = unquotePath(m[3]);
+        if (u === null) throw new Error(UNREADABLE);
+        (m[2] === "from" ? olds : news).push(u); names.push(m[3]);
+      } else if ((m = /^(---|\+\+\+) (.*?)\t?$/.exec(l))) {
+        names.push(m[2]);
+        if (m[2] === "/dev/null") continue;
+        const u = unquotePath(m[2]), pre = m[1] === "---" ? "a/" : "b/";
+        if (u === null || !u.startsWith(pre)) throw new Error(UNREADABLE);
+        (m[1] === "---" ? olds : news).push(u.slice(pre.length));
+      } else if (/^Binary files /.test(l)) names.push(l);
+    }
+    const one = (l: string[]) => (l.every((x) => x === l[0]) ? l[0] : null);
+    const o = olds.length ? one(olds) : undefined, n = news.length ? one(news) : undefined;
+    if (o === null || n === null || (o === undefined && n === undefined) || o === "" || n === "") throw new Error(UNREADABLE);
+    const old = o ?? n!, nu = n ?? o!;
+    return { path: nu, old, new: nu, names: [old, nu, ...names], text };
   });
 }
 
@@ -42,21 +113,73 @@ function kindOf(path: string): Kind {
 // A kept hunk: a hunk header with at least one added or removed line after it.
 const HUNK = /^@@ [^\n]*\n(?:[ \\][^\n]*\n)*[+-]/m;
 
+// Each private term (the owner's list) as a global pattern, for finding every match in a file's rebuilt text; a term
+// anchored with ^ or $ is matched at each source line's start and end too, as it would be in the file itself.
+const globalOf = (re: RegExp) => new RegExp(re.source, [...new Set(re.flags + "gm")].join(""));
+
+// The lines of a file's hunks a term reaches once git's markers are taken off. Its old text (context and removed
+// lines) and its new text (context and added lines) are rebuilt as they read in the source, and every match of a term
+// there is placed: one on a single line leaves out that line; one across lines can't be pinned on any single line,
+// so it leaves out every hunk it touches.
+function termReach(lines: string[], terms: RegExp[]): { lines: Set<number>; hunks: Set<number> } {
+  const out = { lines: new Set<number>(), hunks: new Set<number>() };
+  const sides: { at: number; hunk: number; text: string }[][] = [[], []];
+  let hunk = -1;
+  lines.forEach((l, at) => {
+    if (l.startsWith("@@")) { hunk++; return; }
+    if (hunk < 0) return;
+    const m = l[0] ?? " ", text = l.slice(1);
+    if (m === " " || m === "-") sides[0].push({ at, hunk, text });
+    if (m === " " || m === "+") sides[1].push({ at, hunk, text });
+  });
+  for (const side of sides) {
+    const norm = side.map((e) => normalizeText(e.text));
+    const starts: number[] = [];
+    let pos = 0;
+    for (const t of norm) { starts.push(pos); pos += t.length + 1; }
+    const lineAt = (off: number) => { let lo = 0, hi = starts.length - 1; while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (starts[mid] <= off) lo = mid; else hi = mid - 1; } return lo; };
+    const joined = norm.join("\n");
+    for (const re of terms) {
+      for (const m of joined.matchAll(globalOf(re))) {
+        const a = lineAt(m.index!), b = lineAt(m.index! + Math.max(m[0].length - 1, 0));
+        if (a === b) { out.lines.add(side[a].at); continue; }
+        for (let k = a; k <= b; k++) out.hunks.add(side[k].hunk);
+      }
+    }
+  }
+  return out;
+}
+
 export function diffBody(diff: string, termsText: string | null, room = DIFF_ROOM): string {
-  if (!loadTerms(termsText).terms) throw new Error("no usable private-terms list, so the diff can't be checked");
+  const loaded = loadTerms(termsText).terms;
+  if (!loaded) throw new Error("no usable private-terms list, so the diff can't be checked");
+  const terms = loaded.entries.map((e) => e.re);
   const clean = (body: string) => privacyCheck({ id: "diff-part", topic: "diff", question: "diff", body, needs_facts: false, consequential: false }, termsText);
+  // The owner's terms run on the text as git wrote it, before any placeholder: a line a term matches is left out
+  // whatever its rewritten form looks like. Placeholders only rescue a line whose only failures are the built-in rules.
+  const termHit = (raw: string) => { const t = normalizeText(raw); return terms.some((re) => re.test(t)); };
+  const keep = (raw: string): string | null => { if (termHit(raw)) return null; const t = placeholders(raw); return clean(t).ok ? t : null; };
   const files = diffFiles(diff);
   const named = (l: { path: string }[]) => l.map((f) => f.path).join(", ");
   const skipped: { path: string }[] = [], hidden: string[] = [], dropped: string[] = [];
   const kept: { path: string; text: string; kind: Kind; i: number }[] = [];
   files.forEach((f, i) => {
+    // Every name the file has (old and new, and each header that spells one) must pass, or it is never named.
+    if (f.names.some((n) => { const u = unquotePath(n); return termHit(n) || (u !== null && termHit(u)) || keep(u ?? n) === null; })) { hidden.push(f.path); return; }
     const path = placeholders(f.path);
-    if (!clean(path).ok) { hidden.push(f.path); return; }       // never named: its name is what's private
-    if (SKIPPED.some((re) => re.test(f.path))) { skipped.push({ path }); return; }
-    let n = 0;
-    const lines = f.text.replace(/\s*$/, "").split("\n").filter((l) => !INDEX_LINE.test(l)).map(placeholders)
-      .filter((l) => (clean(l).ok ? true : (n++, false)));
-    if (n) dropped.push(`${n} line${n === 1 ? "" : "s"} of ${path}`);
+    if (SKIPPED.some((re) => re.test(f.path) || re.test(f.old))) { skipped.push({ path }); return; }
+    const all = f.text.replace(/\s*$/, "").split("\n").filter((l) => !INDEX_LINE.test(l));
+    const reach = termReach(all, terms);
+    let n = 0, hunk = -1;
+    const hunks = new Set<number>(), lines: string[] = [];
+    all.forEach((l, at) => {
+      if (l.startsWith("@@")) hunk++;
+      if (hunk >= 0 && reach.hunks.has(hunk)) { hunks.add(hunk); return; }
+      const k = reach.lines.has(at) ? null : keep(l);
+      if (k === null) n++; else lines.push(k);
+    });
+    const parts = [...(n ? [`${n} line${n === 1 ? "" : "s"}`] : []), ...(hunks.size ? [`${hunks.size} hunk${hunks.size === 1 ? "" : "s"}`] : [])];
+    if (parts.length) dropped.push(`${parts.join(" and ")} of ${path}`);
     kept.push({ path, text: lines.join("\n"), kind: kindOf(f.path), i });
   });
   if (!kept.length) throw new Error("the diff has no file to review: only vendored or generated files, or none");
@@ -88,16 +211,36 @@ export function diffBody(diff: string, termsText: string | null, room = DIFF_ROO
 }
 
 // A pull request's diff from a local git copy, for review.sh diff: both commits must be there; git only, never the
-// network, and never a credential helper or the system's git config. Only PATH and HOME go in: never a key.
+// network and never a credential helper. Neither the system's git config nor the user's global one is read
+// (GIT_CONFIG_NOSYSTEM, GIT_CONFIG_GLOBAL=/dev/null); the checkout's own config is, so every setting that shapes the
+// output is given here: names unquoted as UTF-8 (core.quotePath=false), the a/ and b/ prefixes, rename detection
+// and blank context lines. Each file's old and new paths are also read from git's NUL-delimited list for the same
+// range, and must be the ones its headers give, or nothing is shown. Only PATH and HOME go in: never a key.
 export function readDiff(dir: string, base: string, head: string): { ok: true; diff: string } | { ok: false; why: string } {
-  const git = (args: string[]) => spawnSync("git", ["-c", `safe.directory=${resolve(dir)}`, "-c", "credential.helper=", "-C", dir, ...args],
-    { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 60_000, env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? "/tmp", GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1" } });
+  const git = (args: string[]) => spawnSync("git", ["-c", `safe.directory=${resolve(dir)}`, "-c", "credential.helper=", "-c", "core.quotePath=false",
+    "-c", "diff.suppressBlankEmpty=false", "-C", dir, ...args],
+    { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 60_000,
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? "/tmp", GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
   const sha = (ref: string) => { const g = git(["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`]); return g.status === 0 ? String(g.stdout).trim() : null; };
   const b = sha(base), h = sha(head);
   if (!b || !h) return { ok: false, why: `the git copy at ${dir} doesn't have ${!b ? base : head}` };
-  const g = git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", `${b}...${h}`, "--"]);
-  if (g.status !== 0) return { ok: false, why: `git couldn't diff ${base}...${head} in ${dir}` };
-  return { ok: true, diff: String(g.stdout) };
+  const opts = ["--no-color", "--no-ext-diff", "--no-textconv", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/", `${b}...${h}`, "--"];
+  const g = git(["diff", ...opts]), meta = git(["diff", "--name-status", "-z", ...opts]);
+  if (g.status !== 0 || meta.status !== 0) return { ok: false, why: `git couldn't diff ${base}...${head} in ${dir}` };
+  const diff = String(g.stdout);
+  // The NUL-delimited list: a status, then one path, or two for a rename or a copy.
+  const listed: [string, string][] = [];
+  const tok = String(meta.stdout).split("\0");
+  if (tok[tok.length - 1] === "") tok.pop();
+  for (let i = 0; i < tok.length;) {
+    const st = tok[i++];
+    if (/^[RC]/.test(st)) { listed.push([tok[i], tok[i + 1]]); i += 2; } else { listed.push([tok[i], tok[i]]); i += 1; }
+    if (listed[listed.length - 1].some((p) => p === undefined || p === "")) return { ok: false, why: UNREADABLE };
+  }
+  let files: DiffFile[];
+  try { files = diffFiles(diff); } catch { return { ok: false, why: UNREADABLE }; }
+  if (files.length !== listed.length || files.some((f, i) => f.old !== listed[i][0] || f.new !== listed[i][1])) return { ok: false, why: UNREADABLE };
+  return { ok: true, diff };
 }
 
 export const MAX_ROOM = LIMITS.body;

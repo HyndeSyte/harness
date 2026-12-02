@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { outbound, privacyCheck, prompt, type Brief, type Role } from "../rootfs/opt/cain/review/core.ts";
-import { DIFF_ROOM, diffBody, placeholders } from "../rootfs/opt/cain/review/diff.ts";
+import { DIFF_ROOM, diffBody, diffFiles, placeholders, readDiff, unquotePath } from "../rootfs/opt/cain/review/diff.ts";
 
 // The owner's text, as the job gave it, held here as its own literal.
 const OWNER_TEST = `A finding holds a piece only if this change itself causes it: the harm comes from what the diff adds or changes. A risk that already exists without the change (older code, live behaviour, another job, a runbook, a step outside the repo) never holds the piece, however serious: it is filed the same turn as its own Build item, named in one line, and that item is reviewed like any other. A change that removes or simplifies something is judged on what it leaves, not on what the whole system still lacks.
@@ -83,8 +83,13 @@ describe("a pull request's diff as a brief's body part", () => {
     expect(t.toLowerCase()).not.toContain("acme");
   });
 
-  test("a term split over two lines fails the whole part rather than going out", () => {
-    expect(() => diffBody(file("cain/x.ts", ["// Acme", "// Corp", "const a = 1;"]).replace("+// Corp", " Corp"), TERMS)).toThrow(/privacy check/);
+  test("a term split over two lines, once the markers are off, leaves out its hunk, counted and named by file", () => {
+    const d = file("cain/x.ts", ["// Acme", "// Corp", "const a = 1;"]).replace("+// Corp", " Corp") + file("cain/y.ts", ["const b = 2;"]);
+    const t = diffBody(d, TERMS);
+    expect(t).toContain("Left out by the privacy check: 1 hunk of cain/x.ts.");
+    expect(t).toContain("+const b = 2;");
+    expect(t.toLowerCase()).not.toContain("acme");
+    expect(passes(t)).toBe(true);
   });
 
   test("past the room tests and docs go first, named; a code file that still doesn't fit is named plainly", () => {
@@ -134,5 +139,129 @@ describe("a pull request's diff as a brief's body part", () => {
     expect(r.stdout.toLowerCase()).not.toContain("acme");
     expect(run("--upload-pack=x", "HEAD", dir).status).not.toBe(0);
     expect(run(base, "nope", dir).status).not.toBe(0);
+  });
+});
+
+// Round 1 fixes (Cain 0.21.0): file names, placeholders that could hide a term, and terms split by git's markers.
+// A temporary git checkout, its own config set the way that would most mislead the reader.
+function repo() {
+  const dir = mkdtempSync(join(tmpdir(), "rd-r1-"));
+  const git = (...a: string[]) => {
+    const g = spawnSync("git", ["-C", dir, "-c", "user.name=Test", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8" });
+    expect(g.status).toBe(0);
+    return g.stdout.trim();
+  };
+  git("init", "-q", "-b", "main");
+  for (const [k, v] of [["core.quotePath", "true"], ["diff.noprefix", "true"], ["diff.mnemonicPrefix", "true"], ["diff.renames", "false"], ["diff.suppressBlankEmpty", "true"]]) git("config", k, v);
+  const put = (path: string, text: string) => { mkdirSync(dirname(join(dir, path)), { recursive: true }); writeFileSync(join(dir, path), text); };
+  const commit = () => { git("add", "-A"); git("commit", "-q", "-m", "c"); return git("rev-parse", "HEAD"); };
+  return { dir, git, put, commit };
+}
+const TERMS_R1 = "Acme Corp\nZoë\nre:zorblax\\d+\nre:quux\\d{4}-\\d{2}-\\d{2}\nre:mail to frobnitz@\nre:blorp deadbeef1\n";
+const body = (n: number, tag: string) => Array.from({ length: n }, (_, i) => `const ${tag}${i} = ${i}; // filler for ${tag}`).join("\n") + "\n";
+
+describe("round 1: file names", () => {
+  test("a non-ASCII private term in a file name never reaches stdout, literal or escaped, whatever the checkout's config", () => {
+    const r = repo();
+    r.put("a.ts", "const a = 1;\n"); r.put("Zoë-old.ts", body(12, "old")); r.put("keep.ts", body(12, "keep"));
+    const base = r.commit();
+    r.put("a.ts", "const a = 2;\n"); r.put("notes/Zoë plan.ts", "const z = 1;\n");
+    r.git("mv", "Zoë-old.ts", "moved.ts");            // a rename out of a blocked name
+    r.git("mv", "keep.ts", "Zoë.ts");                  // and one into it
+    const head = r.commit();
+    const home = mkdtempSync(join(tmpdir(), "rd-home-"));
+    writeFileSync(join(home, ".gitconfig"), "[core]\n\tquotePath = true\n[diff]\n\tnoprefix = true\n\trenames = false\n");
+    const prev = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      const g = readDiff(r.dir, base, head);
+      expect(g.ok).toBe(true);
+      expect((g as { diff: string }).diff).toContain("rename to moved.ts");
+      const t = diffBody((g as { diff: string }).diff, TERMS_R1);
+      expect(t).toContain("+const a = 2;");
+      expect(t).toContain("Left out by the privacy check: 3 files whose name it blocks.");
+      for (const s of ["Zoë", "zoë", "Zo\\303\\253", "\\303", "\\253", "moved.ts", "(unnamed)", "const z"]) expect(t).not.toContain(s);
+      expect(t.normalize("NFD").toLowerCase()).not.toContain("zoe");
+    } finally { process.env.HOME = prev; }
+  });
+
+  test("a name git quoted with octal escapes is decoded and checked; every header's name counts", () => {
+    expect(unquotePath('"a/Zo\\303\\253 x.ts"')).toBe("a/Zoë x.ts");
+    expect(unquotePath('"a/\\377.ts"')).toBeNull();
+    expect(unquotePath('"a/x')).toBeNull();
+    const q = `diff --git "a/Zo\\303\\253.ts" "b/Zo\\303\\253.ts"\nnew file mode 100644\n--- /dev/null\n+++ "b/Zo\\303\\253.ts"\n@@ -0,0 +1 @@\n+const q = 1;\n`;
+    expect(diffFiles(q)[0].new).toBe("Zoë.ts");
+    const t = diffBody(q + file("cain/x.ts", ["const a = 1;"]), TERMS_R1);
+    expect(t).toContain("1 file whose name it blocks");
+    expect(t).not.toContain("303");
+    expect(t).not.toContain("const q");
+    // A rename whose only blocked name is the old one, given only by its rename header.
+    const ren = "diff --git a/one.ts b/two.ts\nsimilarity index 90%\nrename from Acme Corp.ts\nrename to two.ts\n";
+    const v = diffBody(ren + file("cain/x.ts", ["const a = 1;"]), TERMS_R1);
+    expect(v).toContain("1 file whose name it blocks");
+    expect(v).not.toContain("two.ts");
+    const ren2 = "diff --git a/Acme Corp.ts b/two.ts\nsimilarity index 90%\nrename from Acme Corp.ts\nrename to two.ts\n";
+    const u = diffBody(ren2 + file("cain/x.ts", ["const a = 1;"]), TERMS_R1);
+    expect(u).toContain("1 file whose name it blocks");
+    expect(u).not.toContain("two.ts");
+  });
+
+  test("a header whose names can't be read or don't agree refuses the whole part, never \"(unnamed)\"", () => {
+    const ok = file("cain/x.ts", ["const a = 1;"]);
+    for (const bad of [
+      "diff --git garbage\n@@ -1 +1 @@\n+const b = 1;\n",
+      "diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/y.ts\n@@ -1 +1 @@\n+const b = 1;\n",
+      'diff --git "a/\\377.ts" "b/\\377.ts"\n@@ -1 +1 @@\n+const b = 1;\n',
+      "diff --git a/x.ts b/x.ts\n--- x.ts\n+++ b/x.ts\n@@ -1 +1 @@\n+const b = 1;\n",
+    ]) expect(() => diffBody(ok + bad, TERMS_R1)).toThrow(/can't be read/);
+  });
+});
+
+describe("round 1: a placeholder never hides a private term", () => {
+  test("a term that ends in or holds a date, an email or a hash and mode drops the line, counted", () => {
+    const d = file("cain/x.ts", ["const ok = 1;", "// zorblax2026-01-15", "// quux2026-01-15 tag", "// mail to frobnitz@example.com", "// blorp deadbeef1 100644 tree", "// due 2026-12-02 only"]);
+    const t = diffBody(d, TERMS_R1);
+    expect(t).toContain("Left out by the privacy check: 4 lines of cain/x.ts.");
+    expect(t).toContain("+// due [date] only");          // a built-in failure alone is still rescued
+    const flat = t.toLowerCase().replace(/[^a-z0-9]/g, "");
+    for (const s of ["zorblax", "quux", "frobnitz", "blorp"]) expect(flat).not.toContain(s);
+    expect(passes(t)).toBe(true);
+  });
+});
+
+describe("round 1: a term split by git's line markers", () => {
+  test("real git output: added, removed and context lines that read as the term without markers leave out their hunk", () => {
+    const r = repo();
+    const far = body(20, "pad");
+    r.put("add.ts", "const top = 1;\n" + far + "const end = 1;\n");
+    r.put("rem.ts", "// Acme\nCorp\n" + far);
+    r.put("ctx.ts", "// Acme\n" + far);
+    r.put("code.ts", "const c = 1;\n");
+    const base = r.commit();
+    r.put("add.ts", "const top = 2;\n" + far + "// Acme\nCorp\nconst end = 1;\n");   // two hunks: the first stays
+    r.put("rem.ts", far);
+    r.put("ctx.ts", "// Acme\nCorp all\n" + far);
+    r.put("code.ts", "const c = 2;\n");
+    const head = r.commit();
+    const g = readDiff(r.dir, base, head);
+    expect(g.ok).toBe(true);
+    const raw = (g as { diff: string }).diff;
+    expect(raw).toContain("+// Acme\n+Corp");
+    expect(raw).toContain("-// Acme\n-Corp");
+    expect(raw).toContain(" // Acme\n+Corp all");
+    const t = diffBody(raw, TERMS_R1);
+    expect(t).toContain("1 hunk of add.ts");
+    expect(t).toContain("1 hunk of rem.ts");
+    expect(t).toContain("1 hunk of ctx.ts");
+    expect(t).toContain("+const top = 2;");
+    expect(t).toContain("+const c = 2;");
+    expect(t.toLowerCase()).not.toContain("acme");
+    expect(passes(t)).toBe(true);
+  });
+
+  test("a term on one line that a marker would hide from an anchored pattern still drops that line", () => {
+    const t = diffBody(file("cain/x.ts", ["const ok = 1;", "secretword here"]), "re:^secretword\n");
+    expect(t).toContain("Left out by the privacy check: 1 line of cain/x.ts.");
+    expect(t).not.toContain("secretword");
   });
 });
