@@ -608,8 +608,8 @@ Cain doesn't pass your words on: Harness reads your DM itself.
      exception or a test event whose insert landed after its answer timed out is removed too. It is
      done only when a list shows no live event (404, 410 and cancelled count as gone). Test event ids
      are still saved before each insert.
-  4. Remake without leaks. (Its deleting of other marked calendars is dropped in round 2, below.) At
-     most 2 remakes per build; past that the check fails closed with the message below.
+  4. Remake without leaks. (Its deleting of other marked calendars is dropped in round 2, below.)
+     At most 2 remakes per build; past that the check fails closed with the message below.
   5. One message for any stuck hold. If Gmail is still closed 6 hours after an install, for any reason
      (a check assertion failed, loose versions, cleanup stuck, its calendar refused or remade too
      often), he gets one plain message naming the reason, that nothing of his was written, and that he
