@@ -1,0 +1,4 @@
+#!/bin/sh
+# The feed's git credential helper (feed/main.ts): the token from its own environment, set only on
+# root's git calls to GitHub; never in a file, a URL or an argument.
+case "$1" in Username*) echo x-access-token ;; *) printf "%s\n" "$FEED_GIT_TOKEN" ;; esac
