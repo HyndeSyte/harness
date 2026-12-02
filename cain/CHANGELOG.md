@@ -1,12 +1,20 @@
 # Changelog
 
-## 0.21.1
+## 0.22.1
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.22.0
+
+- Outside reviewers now judge by your review rule word for word: a finding holds a change only if the change itself causes it. A risk that was already there becomes its own Build item.
+- Reviews of a pull request can now carry the real code changes, not only Cain's summary. Vendored and generated files, and tests and docs when it's long, are left out and named, never swapped for a summary.
+- The privacy check is unchanged: dates, email addresses and git's file ids in the code are replaced by a plain placeholder, and a line it still blocks is left out and counted.
+- A design document gets one outside review, for advice, and is never held by it.
+- Gemini's reviews of fixes no longer stop with "the answer ran out of room before it finished".
 
 ## 0.21.0
 

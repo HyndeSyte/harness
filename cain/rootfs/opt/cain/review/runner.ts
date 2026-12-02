@@ -47,6 +47,13 @@ export type RunnerConfig = {
   grantsFile?: string;
 };
 
+// Cain 0.21.0: the Gemini seat's output budget for a fix-only round, which carries every earlier finding and ran
+// out of room at 8,192. Its estimate is checked against the same per-review limit before the call.
+export const GEMINI_FIXES_OUT = 32_768;
+export function maxOutFor(cfg: Pick<RunnerConfig, "maxOut">, seat: SeatName, kind?: string): number {
+  return seat === "gemini" && kind === "fixes" ? Math.max(cfg.maxOut.gemini ?? 0, GEMINI_FIXES_OUT) : cfg.maxOut[seat];
+}
+
 export const DEFAULTS: Omit<RunnerConfig, "queueDir" | "spendFile" | "healthFile" | "termsFile" | "recordQueue" | "relayFile"> = {
   caps: { gemini: 8, perplexity: 4, claude: 30, openaiRuns: 200 },
   reviewLimit: 1.5,
@@ -171,12 +178,12 @@ export class Runner {
     return seat === "gemini" ? (b.consequential ? m.geminiBig : m.gemini) : seat === "perplexity" ? m.perplexity : m.claude;
   }
   // Monthly caps per seat, and the per-review limit, checked before every call.
-  capCheck(seat: SeatName, b: Outbound, spentThisReview: number, selftest = false): Unavailable {
+  capCheck(seat: SeatName, b: Outbound, spentThisReview: number, selftest = false, maxOut = this.cfg.maxOut[seat]): Unavailable {
     const row = this.ledger()[this.month()]?.[seat];
     if (seat === "openai") {
       return (row?.runs ?? 0) >= this.cfg.caps.openaiRuns ? { kind: "cap", detail: `the monthly cap of ${this.cfg.caps.openaiRuns} Codex runs is reached` } : null;
     }
-    const est = estimate(seat, this.estModel(seat, b), b, selftest ? 2_048 : this.cfg.maxOut[seat], this.day());
+    const est = estimate(seat, this.estModel(seat, b), b, selftest ? 2_048 : maxOut, this.day());
     const cap = this.cfg.caps[seat];
     if ((row?.usd ?? 0) + est > cap) return { kind: "cap", detail: `the monthly cap of $${cap} for ${LABEL[seat]} is reached` };
     if (!selftest && spentThisReview + est > this.cfg.reviewLimit) return { kind: "cap", detail: `over the per-review limit of $${this.cfg.reviewLimit}` };
@@ -469,7 +476,8 @@ export class Runner {
     const fn = this.fnFor(s.seat);
     const b = r.brief!;
     const out = outbound(b, r.round_kind === "fixes" ? { earlier: r.earlier ?? [] } : undefined);   // throws on a wrong kind: nothing is sent
-    const down = this.unavailable(s.seat) ?? this.capCheck(s.seat, out, r.cost_usd);
+    const maxOut = maxOutFor(this.cfg, s.seat, r.round_kind);
+    const down = this.unavailable(s.seat) ?? this.capCheck(s.seat, out, r.cost_usd, false, maxOut);
     if (down || !fn) return this.fail(r, s, down?.kind ?? "unconfigured", down?.detail ?? "not set up", hourly, 0);
     s.started_at = this.now().toISOString();
     s.attempts++;
@@ -481,7 +489,7 @@ export class Runner {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_, rej) => { timer = setTimeout(() => { ctl.abort(); rej(new SeatError("timeout", `no answer within ${ms / 1000} s`)); }, ms); });
     try {
-      const a = await Promise.race([fn({ brief: out, role: s.role, signal: ctl.signal, maxOutputTokens: this.cfg.maxOut[s.seat], day: this.day() }), deadline]);
+      const a = await Promise.race([fn({ brief: out, role: s.role, signal: ctl.signal, maxOutputTokens: maxOut, day: this.day() }), deadline]);
       const cost = this.addSpend(s.seat, a.cost_usd, a.findings.length, a.searches ?? 0);
       // A fix-only round's finding a seat didn't mark counts as serious: it fails safe.
       if (r.round_kind === "fixes") a.findings = a.findings.map((f) => { const m = readMark(f); return m.severity ? m : { ...m, severity: "serious" as const }; });
