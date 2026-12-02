@@ -127,7 +127,7 @@ def test_cain_config_denies_every_api_and_mapping():
     # second review: the App's alarms reach Home Assistant without its API), the PC
     # job keeper's token and repo name, the security watch's and the probe's heartbeat URLs
     # (secrets like keys: password fields), and (0.17.0) the keeper App's address and Cain's token
-    # there (a password field), and (Keeper 0.1.15) the link's wait for Keeper's acceptance in minutes, and (0.22.0)
+    # there (a password field), and (Keeper 0.1.15) the link's wait for Keeper's acceptance in minutes, and (0.21.0)
     # the site feed's three tokens (password fields) and its Access token's expiry day. Nothing else.
     text = (CAIN / "config.yaml").read_text()
     assert text.split("options:\n")[1] == (

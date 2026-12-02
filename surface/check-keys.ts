@@ -7,7 +7,7 @@
 // Run: bun surface/check-keys.ts                 the checks
 //      bun surface/check-keys.ts --line          the list as one comma-separated line (for the builds)
 //      bun surface/check-keys.ts --line --require-active   ... and fail while no key is active (the deploy)
-//      bun surface/check-keys.ts --rotation <base file> <line>   the key rotation (Cain 0.22.0): this file is
+//      bun surface/check-keys.ts --rotation <base file> <line>   the key rotation (Cain 0.21.0): this file is
 //          the base's with exactly that line added, active, and every key active there retired; nothing else
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -53,7 +53,7 @@ export async function keyWiringProblems(keysText: string, wranglerText: string, 
   return problems;
 }
 
-// The rotation's shape (Cain 0.22.0): the one line the feed's status gives, added; the old keys retired.
+// The rotation's shape (Cain 0.21.0): the one line the feed's status gives, added; the old keys retired.
 export function rotationProblem(baseText: string, text: string, line: string): string | null {
   const entries = (t: string) => t.replace(/\r\n/g, "\n").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
   const want = [...entries(baseText).map((l) => (l.endsWith(":retired") ? l : `${l}:retired`)), line.trim()];

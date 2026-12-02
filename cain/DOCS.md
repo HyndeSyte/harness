@@ -210,7 +210,7 @@ code gave his drill check the wrong kind of store, so every install of Cain was 
 drill flags' high-water time can't be kept". 0.19.2 fixes it, and his tests now fail on that kind of
 mix-up before a change can reach a Ship card.
 
-## The surface feed (since 0.22.0)
+## The surface feed (since 0.21.0)
 
 Your site fills itself: after each change to your open list (`state/PENDING.md`, `state/holds.json`,
 `state/notes/`), and after each change to the filter, the App uploads a fresh signed snapshot, with no

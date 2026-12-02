@@ -1,5 +1,5 @@
 #!/bin/bash
-# Cain's view of the site feed (feed/main.ts, root's; 0.22.0), which uploads his open list to Dane's site
+# Cain's view of the site feed (feed/main.ts, root's; 0.21.0), which uploads his open list to Dane's site
 # after each change, as its own user, never as cain.
 #   surface-feed.sh status       its one status line: counts, the key-list line, the rotation, the last upload
 #   surface-feed.sh add <term>   proposes a private term: appended to /data/cain/surface/pending-terms.txt;

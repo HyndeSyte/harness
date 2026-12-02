@@ -48,7 +48,7 @@
 # Since its third round, "decisions" (kind "review-decisions": the link's file of his answers at the review cap
 # didn't parse and was moved aside; cleared once the copy is gone) and "holds" (kind "review-holds": the usage
 # guard's hold route hit its cap; cleared after an hour without another).
-# Since 0.22.0, "surface" (the site feed, feed/main.ts: "surface-off", "surface-stale", "surface-dropped",
+# Since 0.21.0, "surface" (the site feed, feed/main.ts: "surface-off", "surface-stale", "surface-dropped",
 # "surface-empty", "surface-rotation" and "surface-ready"; cleared at its next good upload) and "surfacedry"
 # (kind "surface-dryrun": the feed's dry run, counts only, a newer one replacing the last).
 # Within a group a newer
@@ -334,7 +334,7 @@ deliver() {   # a group's raised alarm: Discord once, Home Assistant daily or wh
   fi
   now="$(date +%s)"
   if h="$(hook)"; then
-    # The switch-off alarm goes once (Cain 0.15.0), and so does each site feed alarm (0.22.0): again only
+    # The switch-off alarm goes once (Cain 0.15.0), and so does each site feed alarm (0.21.0): again only
     # when the hook changes.
     if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { [[ "$kind" != self-off && "$kind" != surface-* ]] || [ "$sent" = 0 ]; }; }; then
       if ha_send on "$T" "$M"; then sent="$now"; fp="$(hash16 "$h")"; shown=1; said="${said:+$said and }Home Assistant"
@@ -466,7 +466,7 @@ tick() {
   # Daily, and at once when the hook is set or changed (the move to his own user waits for it).
   if [ $(( $(date +%s) - ${last:-0} )) -ge "$DAY" ] || { [ -n "$fp" ] && [ "$fp" != "$fp_last" ]; }; then probe || true; fi
   check_readback || rc=1
-  # The site feed's catch-all (0.22.0): its status line, written every minute, over 15 minutes old.
+  # The site feed's catch-all (0.21.0): its status line, written every minute, over 15 minutes old.
   local fs="${NOTICE_FEED_STATUS:-$D/surface-feed/status.txt}"
   if [ -f "$fs" ] && [ $(( $(date +%s) - $(stat -c %Y "$fs") )) -gt 900 ]; then tell surface-off "the feed stopped writing its status" || rc=1; fi
   for g in $GROUPS_ALL; do

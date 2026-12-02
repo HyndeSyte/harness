@@ -1,4 +1,4 @@
-// The surface feed (Cain 0.22.0; feed/core.ts, feed/side.ts, feed/main.ts): its rules, and the whole loop
+// The surface feed (Cain 0.21.0; feed/core.ts, feed/side.ts, feed/main.ts): its rules, and the whole loop
 // on a local stand-in record, a stand-in exporter that logs each call (a put is the only network) and a
 // stand-in Worker. The real exporter's unattended mode is tested in surface/export/unattended.test.ts, and
 // the probes against the real Worker in surface/worker/workerd/suite.workerd.ts. Invented values only.

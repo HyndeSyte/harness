@@ -651,7 +651,7 @@ ship-card)
   note "the link built the Ship card from the stand-in GitHub, posted it with Ship and Not now, and refused one for a failing check"
   ;;
 surface-feed)
-  # 4. The site feed (Cain 0.22.0) with the image's real users, as root starts it. Made-up values only.
+  # 4. The site feed (Cain 0.21.0) with the image's real users, as root starts it. Made-up values only.
   # Point 11: the tokens stay App options, root's 0600 after a save and a restart, and nothing of the
   # Supervisor's reaches cain.
   mkdir -p /run/s6/container_environment && echo img-sup-not-real > /run/s6/container_environment/SUPERVISOR_TOKEN

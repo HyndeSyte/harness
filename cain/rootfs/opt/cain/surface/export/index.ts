@@ -472,7 +472,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   const approve = flagValue(args, "--approve");
   const approvedFile = flagValue(args, "--approved");
   const firstUpload = args.includes("--first-upload");
-  // Unattended (Cain 0.22.0, the owner's decision of Dec 1: no approval per upload): his App's feed. With
+  // Unattended (Cain 0.21.0, the owner's decision of Dec 1: no approval per upload): his App's feed. With
   // --dry-run it is the check: a row holding a word off the lists is left out instead of the snapshot
   // refused, one counts line goes to stderr, the report holds only the left-out rows' words, and it fails
   // unless the bytes can be uploaded. With --put it signs and sends exactly the bytes a check approved

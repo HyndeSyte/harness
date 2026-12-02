@@ -90,7 +90,7 @@ describe("ninth round, item 7: one key list", () => {
   });
 });
 
-test("the key rotation (Cain 0.22.0): exactly the feed's line added and the old key retired, nothing else", () => {
+test("the key rotation (Cain 0.21.0): exactly the feed's line added and the old key retired, nothing else", () => {
   const old = "6cb795b5feece885:SuGlz2ihTPn66uNvRwl/qE3RmxcXM/bobjFJmnOAkFo=";
   const line = "0123456789abcdef:" + "A".repeat(43) + "=";
   const base = `# notes\n${old}\n`;

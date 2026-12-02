@@ -214,7 +214,7 @@ export const COMMON_WORDS_FILE: readonly string[] = parseWordList(readFileSync(j
 export const COMMON_WORDS: readonly string[] = COMMON_WORDS_FILE.filter(
   (w) => !NAME_WORDS.has(w.toLowerCase()) && !CALENDAR_WORDS.includes(w.toLowerCase()),
 );
-// The lower-case allow list (Cain 0.22.0): SCOWL's common English words, vendored as vocabulary.txt (its
+// The lower-case allow list (Cain 0.21.0): SCOWL's common English words, vendored as vocabulary.txt (its
 // header names the source and licence; tools/build-vocabulary.ts builds it). Lower case only: a
 // capitalised word is still judged by common-words.txt and allow_words alone.
 export const VOCABULARY_WORDS: readonly string[] = parseWordList(readFileSync(join(import.meta.dir, "vocabulary.txt"), "utf8")).filter(
@@ -1377,7 +1377,7 @@ export interface Built {
   nameLike: LeftoverAt[];
   // How many exported threads each area has ("other" included). Area names are on the config's list.
   areas: Record<string, number>;
-  // The rows left out by reason (Cain 0.22.0): a private term (money, an account shape and the rest
+  // The rows left out by reason (Cain 0.21.0): a private term (money, an account shape and the rest
   // included), and, only when buildSnapshot drops them (unattended), a word off the lists. Counts only.
   leftOut: { term: number; word: number };
   // The words of the rows dropped for a word: never in the snapshot, only the private report.
@@ -1405,7 +1405,7 @@ export function buildSnapshot(
   revision: Revision | null = null,
   // Ninth round: a signed revision's files come from that commit's tree (main passes treeSource).
   source: RecordSource = diskSource(record),
-  // Unattended (Cain 0.22.0): a row holding an unknown word, or a capitalised word off the allow list, is
+  // Unattended (Cain 0.21.0): a row holding an unknown word, or a capitalised word off the allow list, is
   // left out instead of failing the whole snapshot.
   opts: { dropWords?: boolean } = {},
 ): Built {

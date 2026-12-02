@@ -1,4 +1,4 @@
-// The surface feed's rules (Cain 0.22.0, DOCS.md "The surface feed"): pure functions, no files, no
+// The surface feed's rules (Cain 0.21.0, DOCS.md "The surface feed"): pure functions, no files, no
 // network. feed/main.ts (root) runs them; cain/tests/surface-feed.test.ts tests them.
 
 export const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;

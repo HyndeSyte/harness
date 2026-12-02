@@ -92,7 +92,7 @@ file's, byte for byte; another changes the record between the two and checks not
 `--put` needs an approval, so wiring the record keeper to upload by itself after each change (Deploy,
 step 7) needs the owner's decision on how that approval is given.
 
-**Unattended uploads (Cain 0.22.0; the owner's decision of Dec 1: no approval per upload).** `--unattended`
+**Unattended uploads (Cain 0.21.0; the owner's decision of Dec 1: no approval per upload).** `--unattended`
 goes with `--dry-run` (the check: with `--key`, `--report`, `--config` and `--private-terms`) or `--put`, and
 takes no `--first-upload` or `--made-at`. A row holding an unknown word, or a capitalised word off the allow
 list, is left out instead of the snapshot refused; the report holds only those rows' words; one stderr line
@@ -1091,7 +1091,7 @@ the app loads. Then the first upload (below).
    with the flags the dry run he read printed, within 24 hours of its `made_at` (after that the approval
    has expired: dry run again). The store holds only the synthetic snapshot, which a first upload may
    replace only when named. It prints `200 stored <time> (snapshot <id>)`; then the owner opens the app.
-4. Cain's App (0.22.0) runs the exporter unattended after each change to the open list, by the owner's
+4. Cain's App (0.21.0) runs the exporter unattended after each change to the open list, by the owner's
    decision of Dec 1 (cain/DOCS.md, The surface feed): a check, then a put of exactly the bytes checked.
 
 **What protects what.** GET `/snapshot` is only on the app hostname, protected by its Access application

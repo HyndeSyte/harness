@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs a command as the surface uploader (Cain 0.22.0): the system user `surface`, the only one besides
+# Runs a command as the surface uploader (Cain 0.21.0): the system user `surface`, the only one besides
 # root that can read the fresh signing key (/data/surface-feed/key). Nothing of root's: no capabilities,
 # no way to gain any, none of root's environment. Root's alone (0700, and setpriv needs root anyway): only
 # the surface feed (feed/main.ts) starts the uploader; cain is in no group of surface's, and the image has

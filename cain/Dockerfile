@@ -61,7 +61,7 @@ RUN chmod a+x /etc/services.d/*/run /etc/services.d/*/finish /opt/cain/*.sh /opt
 # The record keeper's copy (/data/record) is root's; record.sh reads it as cain, and git refuses
 # a repository another user owns (Nov 19, Cain 0.13.5).
 RUN git config --system --add safe.directory /data/record
-# The surface feed (0.22.0): the uploader (`surface`) is started only by root (as-surface, 0700). Its
+# The surface feed (0.21.0): the uploader (`surface`) is started only by root (as-surface, 0700). Its
 # exporter is the copy cain/tools/vendor-surface.sh makes, committed here in a work tree of its own (the
 # exporter signs only with its code committed), root's and read only. The uploader reads the run copies
 # root pins (feed/main.ts), so git must accept those repositories root owns.
@@ -112,6 +112,6 @@ RUN find / -xdev -type f -perm /6000 -exec chmod ug-s {} + \
 
 LABEL \
     io.hass.type="addon" \
-    io.hass.version="0.22.0" \
+    io.hass.version="0.21.0" \
     org.opencontainers.image.title="Cain" \
     org.opencontainers.image.description="Claude Code answering a private Discord bot"

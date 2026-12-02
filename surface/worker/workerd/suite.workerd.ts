@@ -601,7 +601,7 @@ describe("the Worker under workerd, with a real Durable Object", () => {
   });
 });
 
-// The site feed's probes (Cain 0.22.0, cain feed/side.ts): the real Worker answers each as the feed expects,
+// The site feed's probes (Cain 0.21.0, cain feed/side.ts): the real Worker answers each as the feed expects,
 // before and after the rotation, and the store is untouched by every answer.
 describe("the feed's rotation probes", () => {
   test("Phase A and B against the real Worker: the expected answers, and the store unchanged", async () => {

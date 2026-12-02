@@ -1,4 +1,4 @@
-// The surface feed (Cain 0.22.0; DOCS.md "The surface feed"): root's loop that fills the owner's site
+// The surface feed (Cain 0.21.0; DOCS.md "The surface feed"): root's loop that fills the owner's site
 // after each change to his open list, with no approval per upload. Started by the run script; a tick a
 // minute. Root keeps its own clone of the record, proves the key rotation against the live Worker before
 // the first upload, checks, gates, and only then puts the very bytes it checked, as the uploader. It

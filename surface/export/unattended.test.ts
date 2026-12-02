@@ -1,4 +1,4 @@
-// The unattended mode (Cain 0.22.0; surface/README.md, Unattended uploads): the check leaves a row with a
+// The unattended mode (Cain 0.21.0; surface/README.md, Unattended uploads): the check leaves a row with a
 // word off the lists out and counts it, and the put sends only the bytes the check approved.
 import { expect, test } from "bun:test";
 import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";

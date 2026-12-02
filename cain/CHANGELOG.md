@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.22.0
+## 0.21.0
 
 - Your site fills itself: after each change to your open list, Cain's App uploads a fresh snapshot to your site, with no approval per upload. It runs as root and as an uploader user of its own, never as Cain.
 - A fresh signing key, made inside the App where Cain can't read it. Before the first upload the App checks the old key live, then proves the rotation against your site: the new key works and the old one is refused.

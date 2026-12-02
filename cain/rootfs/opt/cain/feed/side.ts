@@ -1,4 +1,4 @@
-// The surface feed's other side (Cain 0.22.0). Root starts it, never anyone else:
+// The surface feed's other side (Cain 0.21.0). Root starts it, never anyone else:
 //   as the uploader (/opt/cain/as-surface, the user `surface`):
 //     side.ts export   runs the image's exporter with the arguments on stdin; the three tokens come on
 //                      stdin too and go only into the exporter's environment. Prints the exporter's exit

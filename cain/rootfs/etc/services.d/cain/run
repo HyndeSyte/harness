@@ -539,7 +539,7 @@ if [ "$mode" != none ] && [ -z "$held" ] && session_up; then with_session; fi
   export RECORD_TOKEN
   while true; do bun "$OPT/record/main.ts" 2>&1; sleep 10; done
 ) &
-# The surface feed (feed/main.ts, 0.22.0): fills Dane's site after each change to his open list, as root,
+# The surface feed (feed/main.ts, 0.21.0): fills Dane's site after each change to his open list, as root,
 # uploading as its own user (surface), never as cain. It reads its tokens itself from /data/options.json,
 # through one descriptor, root's 0600 only; nothing of them goes into this environment.
 (
