@@ -52,6 +52,7 @@ class Callbacks:
         self.family_add = family_add       # family_add.FamilyAdd, or None
         self.migration_fn: Callable[[str, str], str] | None = None   # (kind, target) -> message (eleventh round)
         self.reconfirm_fn: Callable[[str], str] | None = None   # a tap relisted after a restore (fifteenth round)
+        self.mail_heads = None                   # mail_heads.MailHeads, or None (0.25.0)
 
     def handle(self, inc) -> str:
         """Returns what happened, for tests and the event log."""
@@ -125,6 +126,8 @@ class Callbacks:
             return self.calendar_change.on_choice(kind, target)
         if kind.startswith("mail_dates_") and self.mail_dates is not None:
             return self.mail_dates.on_choice(kind, target)
+        if kind.startswith("mail_heads_") and self.mail_heads is not None:
+            return self.mail_heads.on_choice(kind, target)     # 0.25.0: a heads-up card's two buttons
         if kind in ("stopped_redo", "stopped_drop"):   # what he asked while stopped
             return commands.on_stopped_choice(self.ledger, kind, target, undo=self._undo_kept)
         if kind in ("meaning_answer", "meaning_undo", "place_skip", "drive_undo", "drive_skip",

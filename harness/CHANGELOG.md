@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.25.0
+
+- **A heads-up when new mail lands about an appointment from your mail.** When a date from a mail goes on your Gmail calendar, Harness keeps which mail it came from. Each new message on that same mail thread, while the appointment is still ahead, gets one card: the appointment, its date and time, who wrote ("you" when it's your sent reply), and the message's own first lines without the quoted history under them.
+- **You decide, nothing guesses.** No model reads these messages and nothing is changed for you. The card has *Take it off*, which brings the usual card with *Approve* to take off exactly that event, and *Leave it*. To move it, ask in words as before.
+- **Only that thread, only new messages.** Other mail isn't touched, and drafts never count.
+- **Nothing slips by.** A message counts as seen only once its card is posted: a card that can't be posted comes again on the next read, and a restart repeats nothing. If the thread can't be read for a day, one plain message says so, naming the appointment.
+- **Dates from your mail work as before.** Reading, writing, moving and Undo are unchanged.
+
 ## 0.24.7
 
 - **One card per ask.** When one message asks for the same change on several dates (a whole repeating series, "every Friday", a list of dates), you get one card that lists every date compactly, like "Fri Dec 4, 11, 18; Jan 8, 15". Approve applies to each date, and any that fail are listed; Decline does none.

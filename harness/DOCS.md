@@ -1428,6 +1428,24 @@ email can't tell Harness to do anything. Mail never makes a calendar change on i
 Family goes on only at your tap, and anything else from mail that would change a calendar comes on
 a card.
 
+**New mail about an appointment from your mail gets a heads-up (0.25.0).** When Harness writes a date
+from a mail onto your Gmail calendar, it keeps which mail that was: its Message-ID, its Gmail thread, its
+place in All Mail and the calendar event's id. Only that exact mail makes the link, never one that only
+looks like it, and never your own mail unless it's your forward of it. From then on, while the
+appointment is still ahead, each new message on that thread, from them or from you, gets one card: the
+appointment's name, date and time; who wrote ("you" only when Gmail labels it Sent, else the sender's
+address); and the message's own first lines, with the quoted history under it left out. Drafts never
+count. Nothing reads what the message means, and no model sees it: you read it and decide.
+
+The card has two buttons. *Take it off* brings the usual card to take off exactly that event, by its id,
+with *Approve*: nothing comes off until you approve it (the `calendar_changes` option has to be on; if it
+isn't, or the event can't be found as written, one line says so). *Leave it* changes nothing. A move is
+still something you ask for in words. Only that thread is read, past the last message already shown,
+at the usual mail interval; other mail isn't touched. A message counts as seen only once its card is
+posted, so a card that can't be posted is made again on the next read, and a restart repeats nothing and
+loses nothing. If that thread can't be read for a day, one plain message says so, naming the appointment.
+Gmail's "Show in IMAP" for All Mail must stay on (Gmail's default).
+
 ## Copies from your Gmail calendar
 
 To turn this on, enter your Gmail calendar's secret iCal address with the other calendar

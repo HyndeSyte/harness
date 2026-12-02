@@ -129,12 +129,13 @@ class Controller:
                  status_box: dict | None = None, requests: "queue.Queue | None" = None,
                  poll_timeout: int = 25, calendar=None, family=None, mirror=None,
                  family_add=None, family_copy=None, family_gmail=None, calendar_change=None,
-                 mail_dates=None, meaning=None, meaning_live=None):
+                 mail_dates=None, meaning=None, meaning_live=None, mail_heads=None):
         self.calendar_change = calendar_change   # changes he asks for (calendar_change.py), or None
         self.family_add = family_add       # the one calendar write (family_add.py), or None
         self.family_copy = family_copy     # Family kept true to Gmail (family_copy.py), or None
         self.family_gmail = family_gmail   # Gmail kept true to Family (family_gmail.py), or None
         self.mail_dates = mail_dates       # dates from his mail onto Gmail (mail_dates.py), or None
+        self.mail_heads = mail_heads       # new mail on those dates' threads, shown (mail_heads.py), or None
         self.meaning = meaning             # the shadow judging of Family events (meaning.py), or None
         self.meaning_live = meaning_live   # his answers (meaning_live.py), or None
         self.ledger = ledger
@@ -185,6 +186,9 @@ class Controller:
             self.calendar_change.bind(owner)
         if self.mail_dates is not None:
             self.mail_dates.bind(owner)
+        if self.mail_heads is not None:
+            self.mail_heads.bind(owner)
+            self.mail_heads.remove = self._mail_head_remove
         if self.meaning_live is not None:
             self.meaning_live.bind(owner)
         self.runner = Runner(self.ledger, self.config, self.engines, self.executor,
@@ -215,6 +219,7 @@ class Controller:
                                              meaning_live=self.meaning_live)
         self.callbacks.migration_fn = self._migration_choice
         self.callbacks.reconfirm_fn = self._reconfirm_tap      # fifteenth round
+        self.callbacks.mail_heads = self.mail_heads            # 0.25.0
 
     def _still_his(self, p) -> tuple[str, str]:
         """At the moment a change goes through with no tap (calendar_change._execute): ("", the
@@ -303,6 +308,66 @@ class Controller:
         # reaches a calendar any other way (runner._offer puts anything else from mail on a card).
         self.runner._offer(self.ledger.job(job_id), d, params, {"source": "mail", "tapped": True}, [], None)
         return True
+
+    def _mail_head_remove(self, o: dict) -> tuple:
+        """Take it off, tapped on a heads-up card (mail_heads.py): a removal of exactly the event written
+        from that mail, by its id, offered on the normal Approve card and never done without his Approve.
+        (the request's id, "") once its card is shown; (None, "") to try again next pass, its request
+        cancelled; ("", why) when it can't be offered."""
+        if self.config is None or self.runner is None:
+            return None, ""
+        cc = self.calendar_change
+        if cc is None or not cc.on():
+            return "", "taking it off needs the calendar_changes option, which is off"
+        change = {"calendar": "gmail", "op": "remove", "title": o["title"], "dates": o["day"], "start": "",
+                  "end": "", "days": "", "until": "", "location": ""}
+        d = effects.REGISTRY[effects.CALENDAR_CHANGE]
+        try:
+            params = d.validate({"changes": [change]})
+        except Exception as e:
+            log.warning("a take-off from a mail heads-up couldn't be offered: %s", str(e)[:80])
+            return "", f"I couldn't make the card to take off {o['named']}"
+        with self.ledger.tx() as db:
+            job_id = self.ledger.made_job(self.config.owner_user_id,
+                                          f"From his tap on a mail heads-up: take off {o['named']}",
+                                          kind="mail_head", db=db)
+        job = self.ledger.job(job_id)
+        seen = cc.preview_quiet(job, params)
+        missing = f"I couldn't find exactly that event ({o['named']}) on your Gmail calendar, so there's no card"
+        if seen is None:
+            self._drop_mail_head_job(job_id)
+            from .calendar_change import Refuse
+            try:                           # none of that name that day, or more than one: said, never retried
+                cc._plan_all(params, "preview")
+            except Refuse:
+                return "", missing
+            except Exception:
+                pass
+            return None, ""                # the calendar couldn't be read now: no card, and again next pass
+        # Exactly the event written from that mail, by its id, from this preview to the Approve (the card
+        # binds what it shows, calendar_change._drifted): never another one like it.
+        event_id = o.get("event_id") or ""
+        gmail = [b for b in seen.bound if b.get("calendar") == "gmail"]
+        if not event_id or len(gmail) != 1 or event_id not in (gmail[0].get("id"), gmail[0].get("instance")):
+            log.info("a take-off from a mail heads-up found another event than the one written, so no card")
+            self._drop_mail_head_job(job_id)
+            return "", missing
+        self.runner._offer(job, d, params, {"source": "mail", "from": "mail_heads", "event_id": event_id},
+                           ["you tapped Take it off on new mail about it; nothing comes off without your Approve."]
+                           + seen.checks, seen.lines, seen=seen)
+        shown = self.ledger.job(job_id)
+        if shown is not None and shown["state"] == "proposed":
+            return job_id, ""
+        if shown is not None and shown["state"] == "running":    # nothing came of it: again next pass
+            self._drop_mail_head_job(job_id)
+            return None, ""
+        return "", f"I couldn't make the card to take off {o['named']}"
+
+    def _drop_mail_head_job(self, job_id: str) -> None:
+        """A request made for a card that wasn't shown is cancelled, never left open."""
+        job = self.ledger.job(job_id)
+        if job is not None and job["state"] == "running":
+            self.ledger.transition(job_id, "cancelled", receipt=json.dumps({"reason": "no_card"}))
 
     def _check_adds(self) -> str:
         words = self.family_add.check_adds()
@@ -482,6 +547,9 @@ class Controller:
             self._beat()
         if self.mail_dates is not None:
             self.mail_dates.run(paused=commands.is_paused(self.ledger))
+            self._beat()
+        if self.mail_heads is not None:
+            self.mail_heads.run(paused=commands.is_paused(self.ledger))   # no model, no write: cards only
             self._beat()
         if self.meaning is not None:
             self.meaning.run(paused=commands.is_paused(self.ledger))   # judges; writes no calendar

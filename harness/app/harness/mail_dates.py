@@ -56,7 +56,7 @@ from email.utils import parseaddr, parsedate_to_datetime
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import choices, drive, google_cal, policy, render
+from . import choices, drive, google_cal, mail_links, policy, render
 from .engines import CallOutcome, call_with_retries
 from .ledger import Ledger, iso
 
@@ -1115,6 +1115,9 @@ class MailDates:
                     db.execute("UPDATE mail_dates SET state='live', batch=?, busy=?, shown=?, told='added',"
                                " reads=0, wrote_at=? WHERE key=?",
                                (batch, BUSY if busy else 0, place, iso(self.ledger.now()), row["key"]))
+                    # 0.25.0: the exact mail it was written from, so a new message there is shown (mail_heads.py)
+                    mail_links.written(db, self.ledger.now(), key=row["key"], message_id=row["message_id"],
+                                       event_id=row["event_id"])
                     self.ledger.event("mail_date_added", {"day": row["day"]}, db=db)
                 landed.append(f)
                 room -= 1

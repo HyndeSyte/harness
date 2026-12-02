@@ -35,7 +35,8 @@ KINDS = frozenset({"rule_undo", "rule_keep_new", "rule_keep_old",
                    "calendar_change_smoke_clear", "calendar_change_try_again", "calendar_change_restart",
                    "calendar_change_gate_open", "calendar_change_conform_again",
                    "calendar_change_step_start", "migration_check", "migration_override",
-                   "migration_restore", "migration_clock", "tap_reconfirm"})
+                   "migration_restore", "migration_clock", "tap_reconfirm",
+                   "mail_heads_take_off", "mail_heads_leave"})
 PREFIX = "c"
 
 

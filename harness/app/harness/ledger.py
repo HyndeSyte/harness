@@ -218,6 +218,38 @@ CREATE TABLE IF NOT EXISTS mail_dates(
   created_at TEXT NOT NULL,
   at TEXT
 );
+-- 0.25.0: where an event from his mail came from (mail_heads.py): the very mail it was written from
+-- (its Message-ID), and once found in All Mail its Gmail thread, its All Mail UID within UIDVALIDITY,
+-- and the calendar event's id. 'new' until found there, then 'live'; 'none' when it can never be one.
+-- last_uid: the marker, never past a message whose card isn't posted; read_uid: read up to.
+CREATE TABLE IF NOT EXISTS mail_links(
+  event_key TEXT PRIMARY KEY,
+  event_id TEXT NOT NULL,
+  source_msgid TEXT NOT NULL,
+  thread TEXT NOT NULL DEFAULT '',
+  validity TEXT NOT NULL DEFAULT '',
+  source_uid INTEGER NOT NULL DEFAULT 0,
+  last_uid INTEGER NOT NULL DEFAULT 0,
+  read_uid INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL DEFAULT 'new',
+  failing_since TEXT NOT NULL DEFAULT '',
+  noted INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+-- 0.25.0: one heads-up card per new message on a linked thread: queued until its card is posted.
+-- answer: '' until he taps; 'take_off' waits for its Approve card, then 'asked'; 'left'.
+CREATE TABLE IF NOT EXISTS mail_heads(
+  event_key TEXT NOT NULL,
+  validity TEXT NOT NULL,
+  uid INTEGER NOT NULL,
+  msgid TEXT NOT NULL DEFAULT '',
+  outbox_id INTEGER,
+  state TEXT NOT NULL DEFAULT 'queued',
+  answer TEXT NOT NULL DEFAULT '',
+  job_id TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY(event_key, validity, uid)
+);
 CREATE TABLE IF NOT EXISTS family_rules(
   said TEXT PRIMARY KEY,
   kind TEXT NOT NULL,

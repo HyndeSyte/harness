@@ -65,6 +65,7 @@ ALLOWED = [
      "the fix for a wrong clock, sent only when only he can fix it, with the exact path"),
     ("meaning.py", " more)", "the shadow score's log lines, which stay on the Pi"),
     ("mail_dates.py", "UID ", "an IMAP command to the mail server, never a message"),
+    ("mail_heads.py", "UID ", "an IMAP command to the mail server, never a message (0.25.0)"),
 ]
 
 
@@ -201,7 +202,7 @@ def test_the_scan_leaves_logs_patterns_docstrings_and_prompts_alone():
 # What every choice tap can get back, by module and function (callbacks.py routes them). None may
 # say a calendar is already so: that's for the receipt, once a read finds it.
 TAP_REPLIES = {"callbacks.py": ("handle", "_apply_choice"), "meaning_live.py": ("on_choice", "_answer", "_undo"),
-               "family_add.py": ("on_choice",), "mail_dates.py": ("on_choice",),
+               "family_add.py": ("on_choice",), "mail_dates.py": ("on_choice",), "mail_heads.py": ("on_choice",),
                "calendar_change.py": ("on_choice",), "places.py": ("on_choice",)}
 DONE_CLAIM = re.compile(r"(?i)\b(?:is|are|stays?)\s+(?:now\s+)?(?:on|off)\s+(?:your|the)\b"
                         r"|\b(?:added|moved|removed|undone|taken off)\s+(?:it\s+)?(?:to|from|on|off)\s+your\b")
