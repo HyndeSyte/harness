@@ -1,18 +1,23 @@
 import { useState } from "react";
 import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { areaHref, areaName, areaOf, areaTiles, areaView, everythingElse, groupKey, UNASSIGNED, type AreaView, type Group } from "../areas";
 import { laterByArea, NEXT_ON_HOME, type Loaded, type Thread } from "../snapshot";
 import { useTheme } from "../theme";
 import { isStale, snapshotAge, staleBanner, stateLine } from "../time";
+import { AreaTiles } from "./Areas";
 import { Row } from "./Row";
 
 // The skeleton every screen shares: the state line with the one control that moves between Home and
 // the Roadmap (top right, the same place on every screen size), Needs you, the screen's own lists,
 // and the talk bar. Needs you is empty for now and draws nothing.
 //
-// Home: Needs you, Next (the first few of the Roadmap's Next), In motion.
+// Home: Needs you, Next (the first few of the Roadmap's Next), In motion, then Your life (a tile per
+// area, Everything else last).
 // Roadmap: In motion, Next (all of it, the record's order), Later (grouped by area, each area folded
 // until tapped).
-export type Screen = "home" | "roadmap";
+// An area: Needs you, then that area's In motion, Next (the record's order) and Later (folded). Its
+// control goes back to wherever the owner came from. Everything else: the same, grouped by area.
+export type Screen = "home" | "roadmap" | "area" | "everything-else";
 // Reloads the whole page, so Cloudflare Access can sign the owner in again.
 function reloadPage() {
   const loc = (globalThis as { location?: { reload(): void } }).location;
@@ -29,6 +34,10 @@ export function Surface({
   onReload = reloadPage,
   onRetry,
   onRefresh,
+  area,
+  navLabel,
+  onOpenArea,
+  onHome,
 }: {
   loaded: Loaded | null;
   now: Date;
@@ -36,8 +45,17 @@ export function Surface({
   needsYou?: Thread[];
   // Which screen this is.
   view?: Screen;
-  // The control's tap: to the Roadmap from Home, back to Home from the Roadmap.
+  // The control's tap: to the Roadmap from Home, back to Home from the Roadmap, back from an area.
   onNavigate?: () => void;
+  // An area screen: the name decoded from the address (null when it was no name), matched exactly
+  // against the snapshot's areas, never drawn as given.
+  area?: unknown;
+  // An area screen's control: "Back" when there is somewhere to go back to, else "Home".
+  navLabel?: string;
+  // Home's tiles and Everything else's group names: open that address (an area's page or Everything else).
+  onOpenArea?: (href: string) => void;
+  // An unknown area's way Home.
+  onHome?: () => void;
   onReload?: () => void;
   // Fetches the snapshot again, for the offline line's Retry.
   onRetry?: () => void;
@@ -88,23 +106,87 @@ export function Surface({
     );
   }
   const { snapshot } = loaded;
+  const place = view === "area" ? areaView(snapshot, area, needsYou) : view === "everything-else" ? everythingElse(snapshot, needsYou) : null;
+  if (view === "area" && !place) {
+    // An unknown or empty area: one plain line and the way Home, never a blank screen.
+    return (
+      <View style={[styles.fill, styles.center, { backgroundColor: theme.bg }]}>
+        {isStale(snapshot.made_at, now) ? <StaleBanner madeAt={snapshot.made_at} now={now} onRefresh={onRefresh} /> : null}
+        <View style={styles.line}>
+          <Text style={[styles.notice, { color: theme.muted }]} testID="notice">
+            There is no area by that name.
+          </Text>
+          <Pressable accessibilityRole="link" onPress={onHome} testID="go-home" style={[styles.nav, { borderColor: theme.rule }]}>
+            <Text style={[styles.notice, { color: theme.text }]}>Home</Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
   const rows = (list: Thread[]) => list.map((t, i) => <Row key={`${t.id}-${i}`} thread={t} now={now} theme={theme} />);
+  // On Everything else, each list is grouped by its own area, each named area's heading a link to its
+  // own page; No area has no page, so its name is plain text.
+  const grouped = (list: Thread[], p: AreaView) =>
+    p.groups.length < 2
+      ? rows(list)
+      : p.groups.map((g) => {
+          const mine = list.filter((t) => areaOf(t) === g);
+          if (!mine.length) return null;
+          return (
+            <View key={groupKey(g)} testID={`group-${testSuffix(g)}`}>
+              {g === UNASSIGNED ? (
+                <Text style={[styles.group, { color: theme.muted }]}>{areaName(g)}</Text>
+              ) : (
+                <Pressable accessibilityRole="link" onPress={() => onOpenArea?.(areaHref(g))} testID="group-link" style={styles.groupLink}>
+                  <Text style={[styles.group, { color: theme.muted }]}>{areaName(g)}</Text>
+                </Pressable>
+              )}
+              {rows(mine)}
+            </View>
+          );
+        });
+  const motion = place ? place.inMotion : snapshot.threads;
   const inMotion = (
     <Section title="In motion" color={theme.text} testID="in-motion">
-      {snapshot.threads.length ? rows(snapshot.threads) : <Text style={[styles.quiet, { color: theme.muted }]}>Nothing open.</Text>}
-      {snapshot.hidden > 0 ? (
+      {motion.length ? (place ? grouped(motion, place) : rows(motion)) : <Text style={[styles.quiet, { color: theme.muted }]}>Nothing open.</Text>}
+      {!place && snapshot.hidden > 0 ? (
         <Text style={[styles.quiet, { color: theme.muted }]} testID="not-shown">
           {snapshot.hidden === 1 ? "1 item not shown" : `${snapshot.hidden} items not shown`}
         </Text>
       ) : null}
     </Section>
   );
-  const next = view === "home" ? snapshot.next.slice(0, NEXT_ON_HOME) : snapshot.next;
+  const next = place ? place.next : view === "home" ? snapshot.next.slice(0, NEXT_ON_HOME) : snapshot.next;
   const nextSection = next.length ? (
     <Section title="Next" color={theme.text} testID="next">
-      {rows(next)}
+      {place ? grouped(next, place) : rows(next)}
     </Section>
   ) : null;
+  const later = place ? place.later : snapshot.later;
+  // On an area's page and Everything else, Later is folded by the view's own groups (No area by its
+  // own identity); the Roadmap folds by the record's area strings.
+  const laterGroups = place
+    ? place.groups
+        .map((g) => ({ key: groupKey(g), id: testSuffix(g), name: areaName(g), threads: later.filter((t) => areaOf(t) === g) }))
+        .filter((g) => g.threads.length)
+    : laterByArea(later).map((g) => ({ key: g.area, id: g.area, name: areaName(areaOf({ area: g.area })), threads: g.threads }));
+  const laterSection = later.length ? (
+    <Section title="Later" color={theme.text} testID="later">
+      {laterGroups.map((g) => (
+        <AreaGroup key={g.key} id={g.id} name={g.name} count={g.threads.length}>
+          {rows(g.threads)}
+        </AreaGroup>
+      ))}
+    </Section>
+  ) : null;
+  const shownNeeds = place ? needsYou.filter((t) => place.groups.includes(areaOf(t))) : needsYou;
+  const control =
+    view === "home"
+      ? { testID: "to-roadmap", label: "Roadmap" }
+      : view === "roadmap"
+        ? { testID: "to-home", label: "Home" }
+        : { testID: "to-back", label: navLabel ?? "Back" };
+  const title = view === "roadmap" ? "Roadmap" : place ? place.name : null;
   return (
     <View style={[styles.fill, { backgroundColor: theme.bg }]}>
       <ScrollView contentContainerStyle={styles.scroll}>
@@ -119,23 +201,18 @@ export function Surface({
                 {snapshotAge(snapshot.made_at, now)}
               </Text>
             </View>
-            <Pressable
-              accessibilityRole="link"
-              onPress={onNavigate}
-              testID={view === "home" ? "to-roadmap" : "to-home"}
-              style={[styles.nav, { borderColor: theme.rule }]}
-            >
-              <Text style={[styles.notice, { color: theme.text }]}>{view === "home" ? "Roadmap" : "Home"}</Text>
+            <Pressable accessibilityRole="link" onPress={onNavigate} testID={control.testID} style={[styles.nav, { borderColor: theme.rule }]}>
+              <Text style={[styles.notice, { color: theme.text }]}>{control.label}</Text>
             </Pressable>
           </View>
-          {view === "roadmap" ? (
-            <Text style={[styles.heading, styles.title, { color: theme.text }]} accessibilityRole="header" testID="roadmap">
-              Roadmap
+          {title ? (
+            <Text style={[styles.heading, styles.title, { color: theme.text }]} accessibilityRole="header" testID={view === "roadmap" ? "roadmap" : "area-title"}>
+              {title}
             </Text>
           ) : null}
-          {needsYou.length ? (
+          {shownNeeds.length ? (
             <Section title="Needs you" color={theme.accent} testID="needs-you">
-              {needsYou.map((t) => (
+              {shownNeeds.map((t) => (
                 <Row key={t.id} thread={t} now={now} theme={theme} />
               ))}
             </Section>
@@ -144,20 +221,15 @@ export function Surface({
             <>
               {nextSection}
               {inMotion}
+              <Section title="Your life" color={theme.text} testID="your-life">
+                <AreaTiles tiles={areaTiles(snapshot, needsYou)} onOpen={onOpenArea} />
+              </Section>
             </>
           ) : (
             <>
               {inMotion}
               {nextSection}
-              {snapshot.later.length ? (
-                <Section title="Later" color={theme.text} testID="later">
-                  {laterByArea(snapshot.later).map((g) => (
-                    <AreaGroup key={g.area} area={g.area} count={g.threads.length}>
-                      {rows(g.threads)}
-                    </AreaGroup>
-                  ))}
-                </Section>
-              ) : null}
+              {laterSection}
             </>
           )}
         </View>
@@ -194,18 +266,23 @@ function StaleBanner({ madeAt, now, onRefresh }: { madeAt: string; now: Date; on
   );
 }
 
+// A group's test id suffix: an area's exact name, or the empty string for No area (no real area is
+// blank, so none can share it).
+function testSuffix(g: Group): string {
+  return g === UNASSIGNED ? "" : g;
+}
+
 // One area of Later, folded until tapped: its name and how many items, then the items.
-function AreaGroup({ area, count, children }: { area: string; count: number; children: React.ReactNode }) {
+function AreaGroup({ id, name, count, children }: { id: string; name: string; count: number; children: React.ReactNode }) {
   const theme = useTheme();
   const [open, setOpen] = useState(false);
-  const name = area.charAt(0).toUpperCase() + area.slice(1);
   return (
-    <View testID={`area-${area}`}>
+    <View testID={`area-${id}`}>
       <Pressable
         accessibilityRole="button"
         aria-expanded={open}
         onPress={() => setOpen(!open)}
-        testID={`fold-${area}`}
+        testID={`fold-${id}`}
         style={[styles.fold, { borderBottomColor: theme.rule }]}
       >
         <Text style={[styles.foldText, { color: theme.text }]}>{name}</Text>
@@ -244,6 +321,9 @@ const styles = StyleSheet.create({
   title: { marginTop: 8 },
   fold: { flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
   foldText: { fontSize: 16, fontWeight: "500" },
+  group: { fontSize: 13, fontWeight: "500", paddingTop: 10 },
+  // A group's name on Everything else is a link: at least 44 points tall.
+  groupLink: { minHeight: 44, justifyContent: "flex-end" },
   stateLine: { fontSize: 13 },
   age: { fontSize: 13, marginBottom: 8 },
   banner: { borderWidth: 1, borderRadius: 10, padding: 12, marginBottom: 12, gap: 8, alignSelf: "stretch", maxWidth: 640 },
