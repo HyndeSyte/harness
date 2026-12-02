@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.21.0
+
+- When Cain's session stops on a Claude usage limit, your phone and your chat hear it within 30 minutes, with nothing needed from Cain: "Cain hit his Claude usage limit". The App reads the limit from his screen and his session's history every 5 minutes, also during a planned restart.
+- When his session is frozen, you hear "Cain is frozen" within 30 minutes too. The App's liveness check of his session now runs every 15 minutes instead of hourly, and he has 10 minutes to answer it: 15, 10 and one 5 minute pass make the 30. That costs about 72 more short turns of your Claude usage a day.
+- No alarm while he waits on you (a draft in his box, a permission prompt or another question on his screen), or while a long turn is visibly moving.
+- Each stop is told once, in your chat and as a push to your phone, and comes down ("Cain is answering again") only when he answers a liveness check asked after it. A restart neither raises it nor takes it down.
+
 ## 0.20.5
 
 - A calendar card too long to quote your whole message now comes as a reply to your message, which the calendar specialist posts just above it. The card never goes out before your message is out.

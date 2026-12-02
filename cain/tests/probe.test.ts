@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  afterStart, ago, allCount, allStarts, alarmFor, askDue, askedCount, bootKind, tooManyAll, endKind, exitCause, type Facts, hourlyState, inWindow, type Install,
+  afterStart, ago, ASK_EVERY_S, allCount, allStarts, alarmFor, askDue, askedCount, bootKind, tooManyAll, endKind, exitCause, type Facts, hourlyState, inWindow, type Install,
   lastCode, lastSlot, layers, localTime, logLine, parseAsked, parseBoots, parseSelf, parseStarts, parseUnseen, pass, PROBE_CHAT, PROBE_LINE,
   PROBE_REPLY, screenOf, shouldPing, startsIn, tooManyAsked, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen, unseenCount,
 } from "../rootfs/opt/cain/probe/core";
@@ -79,27 +79,30 @@ describe("no second Discord connection, no message text", () => {
   });
 });
 
-describe("the hourly liveness check of his session", () => {
-  test("asked only when his screen is free, hourly, never while one waits", () => {
+describe("the liveness check of his session (every 15 minutes since 0.21.0)", () => {
+  test("asked only when he isn't excused, every 15 minutes, never while one waits", () => {
     expect(askDue({}, T, false)).toBe(false);
     expect(askDue({}, T, true)).toBe(true);
     expect(askDue({ asked: T - 60 }, T, true)).toBe(false);
-    expect(askDue({ asked: T - 3599, answered: T - 3500 }, T, true)).toBe(false);
-    expect(askDue({ asked: T - 3600, answered: T - 3500 }, T, true)).toBe(true);
+    expect(askDue({ asked: T - 899, answered: T - 800 }, T, true)).toBe(false);
+    expect(askDue({ asked: T - 900, answered: T - 800 }, T, true)).toBe(true);
+    expect(ASK_EVERY_S).toBe(900);
   });
-  test("no answer within 20 minutes fails the pass", () => {
-    expect(hourlyState({ asked: T - 1199 }, T)).toBe("waiting");
-    expect(hourlyState({ asked: T - 1200 }, T)).toBe("timeout");
+  test("no answer within 10 minutes fails the pass, with no probe alarm: the stop signal tells it", () => {
+    expect(hourlyState({ asked: T - 599 }, T)).toBe("waiting");
+    expect(hourlyState({ asked: T - 600 }, T)).toBe("timeout");
     expect(hourlyState({ asked: T - 5000, answered: T - 4900 }, T)).toBe("answered");
-    const p = pass(good(), { asked: T - 1200 });
+    const p = pass(good(), { asked: T - 600 });
     expect(p.failed).toEqual(["answer"]);
-    expect(alarmFor([p])).toBe("probe");
+    expect(alarmFor([p])).toBeNull();
+    expect(alarmFor([p, p])).toBeNull();
+    expect(alarmFor([pass({ ...good(), tmux: false }, { asked: T - 600 }), pass({ ...good(), tmux: false }, { asked: T - 600 })])).toBe("probe");
     expect(shouldPing(p)).toBe(false);
   });
-  test("a long turn with his screen at work is not a missed answer, up to a bound", () => {
-    expect(hourlyState({ asked: T - 1200 }, T, true)).toBe("waiting");
-    expect(hourlyState({ asked: T - 4799 }, T, true)).toBe("waiting");
-    expect(hourlyState({ asked: T - 4800 }, T, true)).toBe("timeout");     // 20 minutes and the hour's bound
+  test("a long turn with his screen at work doesn't fail the pass, up to a bound", () => {
+    expect(hourlyState({ asked: T - 600 }, T, true)).toBe("waiting");
+    expect(hourlyState({ asked: T - 4199 }, T, true)).toBe("waiting");
+    expect(hourlyState({ asked: T - 4200 }, T, true)).toBe("timeout");     // 10 minutes and the hour's bound
     expect(pass(good(), { asked: T - 1500 }, { screen: "working" }).ok).toBe(true);
   });
   test("named as what it is", () => {
@@ -117,9 +120,11 @@ function passDeps(dir: string, over: Partial<PassDeps> = {}) {
   };
   return { d, p, pings, notices };
 }
-function world(dir: string, now = T) {
+// answer: his session answers an ask the probe left (the broker's answered mark), as a live session does.
+function world(dir: string, now = T, answer = true) {
   writeFileSync(join(dir, "delivered"), `${now - 600}\n`);
   writeFileSync(join(dir, "gw"), `connected ${now - 20}\n`);
+  if (answer && existsSync(join(dir, "run", "ask"))) writeFileSync(join(dir, "run", "answered"), `${now}\n`);
 }
 
 describe("the probe's alarms and its outside heartbeat", () => {
@@ -144,10 +149,10 @@ describe("the probe's alarms and its outside heartbeat", () => {
     const { d, p, pings, notices } = passDeps(dir, { screen: () => "ready" });
     await runPass(d);
     expect(readFileSync(p.ask, "utf8").startsWith(`${T} `)).toBe(true);
-    world(dir, T + 1200);
-    expect((await runPass({ ...d, now: T + 1200 })).failed).toEqual(["answer"]);
+    world(dir, T + 600, false);
+    expect((await runPass({ ...d, now: T + 600 })).failed).toEqual(["answer"]);
     expect(pings.length).toBe(1);
-    expect(notices[0][1]).toBe("probe");
+    expect(notices).toEqual([["tell", "frozen", "asked 10 minutes ago"]]);
   });
   test("only the App's own stopped mode (mode none) silences the alarm and the ask", async () => {
     const dir = tmp(); world(dir);
@@ -201,26 +206,23 @@ describe("the probe's alarms and its outside heartbeat", () => {
   });
 });
 
-describe("the hourly liveness line waits for a turn and for the owner", () => {
-  test("not while a turn is at work, nor within 5 minutes of a message of the owner's; asked at the next pass", () => {
-    expect(askDue({}, T, false)).toBe(false);                          // a turn at work: his screen isn't free
-    expect(askDue({}, T, true, T - 299)).toBe(false);                  // the owner wrote 4:59 ago
-    expect(askDue({}, T, true, T - 300)).toBe(true);
-    expect(askDue({}, T, true, null)).toBe(true);
+describe("the liveness line waits for a turn, not for the owner (0.21.0)", () => {
+  test("not while he is excused; a message of the owner's no longer holds it back", () => {
+    expect(askDue({}, T, false)).toBe(false);                          // excused: a turn making progress, say
+    expect(askDue({}, T, true)).toBe(true);
+    expect(askDue.length).toBe(3);                                      // no owner argument any more
+    expect(src("rootfs/opt/cain/probe/main.ts")).not.toContain("num(p.heard)");
   });
-  test("a pass skips the ask while the owner's note is fresh, and the next pass asks", async () => {
+  test("a pass holds the ask while a turn is at work, and the next pass asks", async () => {
     const dir = tmp(); world(dir);
-    const { d, p } = passDeps(dir, { screen: () => "ready" });
+    const { d, p } = passDeps(dir, { screen: () => "working" });
     mkdirSync(p.run, { recursive: true, mode: 0o700 });
     writeFileSync(p.heard, `${T - 60}\n`);
     await runPass(d);
     expect(existsSync(p.ask)).toBe(false);
     world(dir, T + 300);
-    await runPass({ ...d, screen: () => "working", now: T + 300 });     // a turn at work now
-    expect(existsSync(p.ask)).toBe(false);
-    world(dir, T + 600);
-    await runPass({ ...d, now: T + 600 });
-    expect(readFileSync(p.ask, "utf8").startsWith(`${T + 600} `)).toBe(true);
+    await runPass({ ...d, screen: () => "ready", now: T + 300 });
+    expect(readFileSync(p.ask, "utf8").startsWith(`${T + 300} `)).toBe(true);
   });
   test("the broker notes when a message of the owner's reaches his session, and nothing of it", () => {
     const notes: string[] = [];

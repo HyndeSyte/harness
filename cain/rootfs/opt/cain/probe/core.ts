@@ -37,8 +37,12 @@
 // Only the App's own stopped mode (the mode file says none) silences the liveness alarms and pings.
 
 export const PASS_EVERY_S = 300;
-export const ASK_EVERY_S = 3600;
-export const ANSWER_S = 20 * 60;
+// The liveness ask's two constants (Cain 0.21.0, the session stop signal), in this one place: an ask
+// every 15 minutes, answered within 10. A frozen session is told within ASK_EVERY_S + ANSWER_S +
+// PASS_EVERY_S = 15 + 10 + 5 = 30 minutes (STOP_BOUND_S; DOCS.md, "If his session stops"). It costs 96
+// asks a day where the hourly check made 24: 72 more short turns a day.
+export const ASK_EVERY_S = 15 * 60;
+export const ANSWER_S = 10 * 60;
 export const WORK_MAX_S = 60 * 60;               // a turn at work extends the hourly window this much at most
 export const STARTS_WINDOW_S = 30 * 60;
 export const STARTS_MAX = 3;                     // more than this many early exits in the window
@@ -65,7 +69,6 @@ export const UPDATE_BOOT_S = 10 * 60;            // starts this soon after a ver
 export const UPDATE_BOOTS = 2;                   // and the first this many of them aren't counted
 export const STOP_MARK_S = 5 * 60;               // a stop mark older than this, at the next container start, doesn't count
 export const START_ID = /^[0-9a-f]{16}$/;        // the run script's own id for one start of it (the asked mark is bound to it)
-export const OWNER_QUIET_S = 5 * 60;             // no hourly ask within this of a message of the owner's
 export const INSTALL_WINDOW_S = 24 * 3600;
 export const GATEWAY_ACK_S = 180;                // Discord acknowledges the link's heartbeat every ~41 s
 export const INPUT_GRACE_S = 3600;               // a check-in has its hour to go in (watch.sh)
@@ -75,7 +78,7 @@ export const CHECKIN_SLOTS = ["0710", "1230", "1730"];
 // broker answers a reply to it itself and never sends it on, to Discord or to the gate.
 export const PROBE_CHAT = "000000000000000000";
 export const PROBE_REPLY = "probe answered";
-export const PROBE_LINE = `Hourly liveness check from your App, not from Dane: answer at once with the reply tool, chat_id ${PROBE_CHAT}, text exactly "${PROBE_REPLY}", and nothing else. Nothing to tell him.`;
+export const PROBE_LINE = `The liveness check from your App, not from Dane: answer at once with the reply tool, chat_id ${PROBE_CHAT}, text exactly "${PROBE_REPLY}", and nothing else. Nothing to tell him.`;
 
 export type Layer = "plugin" | "tmux" | "gateway" | "input";
 export const LAYER_WORDS: Record<Layer, string> = {
@@ -152,7 +155,7 @@ export function lastSlot(now: number, tz: string, grace = INPUT_GRACE_S): number
 // deferred: when the hourly line first came due and was held back (a turn at work, or the owner's
 // 5 minutes), cleared once it is asked. busy: when his screen was first seen at work in the current
 // stretch, cleared when it isn't. turnTold: the stretch (its busy) whose long turn was alarmed.
-export interface Hourly { asked?: number; answered?: number; timedOut?: number; deferred?: number; busy?: number; turnTold?: number }
+export interface Hourly { asked?: number; answered?: number; timedOut?: number; deferred?: number; busy?: number; turnTold?: number; look?: string }
 export type HourlyState = "none" | "waiting" | "answered" | "timeout";
 // working: his screen is at work on a turn now. A long turn isn't a missed answer: the window
 // stretches while the screen is at work, up to WORK_MAX_S more.
@@ -164,22 +167,20 @@ export function hourlyState(h: Hourly, now: number, working = false): HourlyStat
   if (working && age < ANSWER_S + WORK_MAX_S) return "waiting";
   return "timeout";
 }
-// Ask now? Only when his screen is free (no turn at work), never within OWNER_QUIET_S of a message
-// of the owner's reaching his session (ownerAt, the broker's note of when), never while the last ask
-// waits for its answer, and at most hourly (a failed ask too: it's asked again an hour after the
-// last). An ask skipped for a turn or the owner is simply asked at the next pass that may, but the
-// wait is capped: once it came due DEFER_MAX_S ago (h.deferred) it goes in anyway, so a turn that
-// never ends can't keep the check out for good.
+// Ask now? Only while his session isn't excused (excused: waiting on the owner's own input or on a
+// permission prompt, or a turn at work making visible progress: stopExcused), never while the last ask
+// waits for its answer, and once every ASK_EVERY_S (a failed ask too). Since 0.21.0 a message of the
+// owner's no longer holds it back: the ask is a chat of its own that never reaches him, and a hold
+// there would stretch the 30 minute bound. An ask held back by an excused screen goes in at the next
+// pass that isn't, and once it came due DEFER_MAX_S ago (h.deferred) it goes in anyway.
 export function clockDue(h: Hourly, now: number): boolean {
   if (hourlyState(h, now) === "waiting") return false;
   return !h.asked || now - h.asked >= ASK_EVERY_S;
 }
-export function askDue(h: Hourly, now: number, screenFree: boolean, ownerAt: number | null = null): boolean {
+export function askDue(h: Hourly, now: number, screenFree: boolean): boolean {
   if (!clockDue(h, now)) return false;
   if (h.deferred !== undefined && now - h.deferred >= DEFER_MAX_S) return true;
-  if (!screenFree) return false;
-  if (ownerAt !== null && now - ownerAt < OWNER_QUIET_S) return false;
-  return true;
+  return screenFree;
 }
 // How long his screen has been at work without a break, in minutes, once it is TURN_LONG_S or more
 // and that stretch wasn't alarmed yet; else null. The liveness layers never wait on this.
@@ -220,14 +221,114 @@ export function alarmFor(recent: Pass[]): AlarmKind | null {
   if (st === "stopped" || st === "ok") return null;
   if (st === "signin") return "needs-signin";
   if (st === "api") return "api-down";
-  if (last.failed.includes("answer")) return "probe";
+  // An unanswered ask is the stop signal's (stopJudge, group stuck) since 0.21.0: one signal per stop,
+  // so it fails the pass (no ping) but raises no probe alarm of its own.
+  const layered = (p: Pass) => p.failed.some((l) => l !== "answer");
+  if (!layered(last)) return null;
   const before = recent.at(-2);
   const bst = before ? before.status ?? (before.ok ? "ok" : "failed") : "ok";
-  return bst === "failed" ? "probe" : null;
+  return bst === "failed" && layered(before!) ? "probe" : null;
 }
 export function failedWords(p: Pass): string {
-  const w = p.failed.map((l) => l === "answer" ? "he didn't answer the hourly liveness check of his session" : LAYER_WORDS[l as Layer] ?? l);
+  const w = p.failed.map((l) => l === "answer" ? "he didn't answer the liveness check of his session" : LAYER_WORDS[l as Layer] ?? l);
   return w.join("; ");
+}
+
+// -- the session stop signal (Cain 0.21.0) ---------------------------------------------------------
+// When his session stops on a Claude usage limit, or is frozen, the owner's phone and his chat hear it
+// within STOP_BOUND_S, with nothing needed from the session (notice.sh, group "stuck": his bot and the
+// Cain App alarms automation, both at the raise). Two raises, one signal per stop, one clear:
+//   - usage-limit: the limit's words on his screen (the bottom lines of a capture) or as the last
+//     assistant entry of his newest transcript, an error entry Claude Code writes itself. Raised at
+//     once, on the pass that sees it, whatever else holds (a planned restart, the App's stopped mode).
+//   - frozen: the liveness ask not answered within ANSWER_S, on a pass where he isn't excused.
+// It clears only when he answers a new ask made after the raise: the broker's answered mark, root's
+// own fact. His screen and transcripts are his user's to write: they may raise, never clear. The state
+// is root's, in the probe's folder in /data (stuck.json), so a restart neither raises nor clears.
+export const STOP_BOUND_S = ASK_EVERY_S + ANSWER_S + PASS_EVERY_S;    // 30 minutes, at most
+// The limit's words, in this one place. No real capture of Claude Code's own limit text is in this
+// repository (the only one kept is Codex's, review/seats/openai.ts): these are its known wordings, kept
+// narrow, each with the words Claude Code puts around them. Replace them from a real capture once one
+// is kept (tests/probe.test.ts names them).
+export const LIMIT_PATTERNS: RegExp[] = [
+  /\bclaude (ai )?usage limit reach(?:ed)\b/i,                              // Claude Code's own usage limit line, with or without "AI", and its reset after it
+  /\b(5-hour|five-hour|session|weekly|opus weekly|sonnet weekly) limit reach(?:ed)\b.*\bresets?\b/i,   // the 5-hour or weekly window's line, with its reset time
+  /\byou['’]ve (hit|reach(?:ed)) your (usage |session |weekly )?limit\b/i,  // "You've hit your limit · resets 3pm"
+  /\bstop and wait for (the )?limit to reset\b/i,                         // the limit's own menu (/rate-limit-options)
+];
+export const LIMIT_LINES = 12;                    // the bottom non-blank lines of his screen it's looked for in
+export function limitText(s: string): boolean { return LIMIT_PATTERNS.some((r) => r.test(s)); }
+// The limit's line on his screen, as a short signature (so the same line left in scrollback after a
+// clear doesn't raise again), or null.
+export function limitOnScreen(capture: string): string | null {
+  const hit = capture.split("\n").filter((l) => l.trim()).slice(-LIMIT_LINES).find(limitText);
+  return hit ? `screen ${hit.replace(/\s+/g, " ").trim().slice(0, 120)}` : null;
+}
+// The limit in a transcript's tail: its last assistant entry is one of Claude Code's own error entries
+// (isApiErrorMessage, or the "<synthetic>" model) holding the limit's words. Its signature, or null.
+export function limitInTranscript(tail: string): string | null {
+  let last: any = null;
+  for (const l of tail.split("\n")) {
+    if (!l.trim()) continue;
+    let e: any;
+    try { e = JSON.parse(l); } catch { continue; }
+    if (e?.type === "assistant") last = e;
+  }
+  if (!last || !(last.isApiErrorMessage === true || last.message?.model === "<synthetic>")) return null;
+  const c = last.message?.content;
+  const words = typeof c === "string" ? c : Array.isArray(c) ? c.map((x: any) => typeof x?.text === "string" ? x.text : "").join(" ") : "";
+  if (!limitText(words)) return null;
+  return `transcript ${String(last.uuid ?? last.timestamp ?? words).slice(0, 120)}`;
+}
+// A capture's bottom lines, as a short hash: the same at two passes in a row means no visible progress.
+export function lookOf(capture: string): string {
+  let h = 0;
+  for (const ch of capture.split("\n").filter((l) => l.trim()).slice(-LIMIT_LINES).join("\n")) h = (Math.imul(h, 31) + ch.charCodeAt(0)) | 0;
+  return (h >>> 0).toString(16);
+}
+// Excused: an ask isn't counted unanswered, nor asked, while his session waits on the owner's own input
+// (a draft in his box) or on a permission prompt or other question (a dialog), or while a turn at work
+// makes visible progress (his screen's bottom lines changed since the last pass). Without a capture to
+// compare (prev undefined), a turn at work counts as progress. A sign-in or API error screen is excused
+// too: the probe group already tells that stop (needs-signin, api-down), and one signal is enough.
+export function stopExcused(screen: Screen, prompt: string, look: string | undefined, prev: string | undefined): boolean {
+  const ps = prompt.trim().split("\n")[0];
+  if (ps === "draft" || ps === "dialog" || screen === "signin" || screen === "api") return true;
+  return screen === "working" && (look === undefined || prev === undefined || look !== prev);
+}
+export type StopKind = "usage-limit" | "frozen";
+// raised: the signal told and its time; sig: a limit line already told (or seen at the clear), not told
+// again while it stays in sight.
+export interface Stuck { raised?: StopKind; at?: number; sig?: string }
+export interface StopFacts {
+  now: number; h: Hourly;
+  limit: string | null;                          // limitOnScreen or limitInTranscript, this pass
+  excused: boolean;
+  judge: boolean;                                // asks run (the new way, not the App's own stopped mode)
+}
+export function stopJudge(st: Stuck, f: StopFacts): { st: Stuck; tell?: { kind: StopKind; cause: string }; clear?: true } {
+  const sig = f.limit ?? undefined;
+  if (st.raised) {
+    // Only an answer to an ask made after the raise: root's own fact.
+    const h = f.h;
+    if (h.asked !== undefined && st.at !== undefined && h.asked > st.at && h.answered !== undefined && h.answered >= h.asked)
+      return { st: sig ? { sig } : {}, clear: true };
+    return { st };
+  }
+  if (sig && sig !== st.sig) {
+    return { st: { raised: "usage-limit", at: f.now, sig }, tell: { kind: "usage-limit", cause: sig.startsWith("screen") ? "seen on his screen" : "seen in his session's transcript" } };
+  }
+  const keep: Stuck = sig ? { sig } : {};
+  const h = f.h;
+  if (f.judge && !f.excused && h.asked !== undefined && !(h.answered !== undefined && h.answered >= h.asked) && f.now - h.asked >= ANSWER_S) {
+    return { st: { ...keep, raised: "frozen", at: f.now }, tell: { kind: "frozen", cause: `asked ${Math.floor((f.now - h.asked) / 60)} minutes ago` } };
+  }
+  return { st: keep };
+}
+// An ask still open from before his session's current run started went to a session that is gone:
+// asked again, not judged, so a restart neither raises nor clears.
+export function askStale(h: Hourly, runAt: number | null): boolean {
+  return h.asked !== undefined && runAt !== null && runAt > h.asked && !(h.answered !== undefined && h.answered >= h.asked);
 }
 
 // -- starts of his session, and of the App's container -----------------------------------------------
