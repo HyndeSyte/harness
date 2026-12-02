@@ -71,14 +71,41 @@ export function countsOf(stderr: string): Counts | null {
 export const leftOf = (c: Counts) => c.term + c.word + c.other;
 export const approvalOf = (stderr: string) => /--approved (\S+) --approve ([0-9a-f]{64})/.exec(stderr)?.slice(1) ?? null;
 
-// The gate between check and put (design section 6): a jump in rows left out, more rows up only through the
-// vocabulary than the approved dry run had (round 2, point 4), or an empty list.
+// The gate between check and put (design section 6): a jump in rows left out, a jump in new rows up only
+// through the vocabulary or the allow list (Cain 0.22.0), or an empty list.
 export const isJump = (left: number, base: number) => left >= base + 5 && left >= 2 * base;
-export function gate(c: Counts, base: number, vocabBase: number): "ok" | "jump" | "vocab" | "empty" {
+// The row digests from the exporter's private report (Cain 0.22.0): digests only, never row text. Null when the
+// report has no such line (an exporter from before 0.22.0).
+export const ROW_PRINTS = "row digests (rows up only through the large word list or the allow list): ";
+export function printsOf(report: string): string[] | null {
+  const line = report.split("\n").find((l) => l.startsWith(ROW_PRINTS));
+  if (line === undefined) return null;
+  const ps = line.slice(ROW_PRINTS.length).split(" ").filter(Boolean);
+  return ps.every((x) => /^[0-9a-f]{16}$/.test(x)) ? ps : null;
+}
+// The rows up only through a word list that are new: not among the known digests (the approved dry run's and
+// the last upload's). They hold the upload only when they jump against the reference (the newer of the two),
+// in isJump's shape: at least 5 new, and at least as many as the reference had.
+export function newRows(prints: string[], known: string[]): number {
+  const k = new Set(known);
+  return new Set(prints.filter((x) => !k.has(x))).size;
+}
+export function gate(c: Counts, base: number, prints: string[], known: string[], ref: number): "ok" | "jump" | "vocab" | "empty" {
   if (c.rowsIn === 0 || c.up === 0) return "empty";
   if (isJump(leftOf(c), base)) return "jump";
-  return c.vocab > vocabBase ? "vocab" : "ok";
+  return isJump(ref + newRows(prints, known), ref) ? "vocab" : "ok";
 }
+
+// The notice groups of the feed's alarms (notice.sh's group_of), and the ones a good upload clears together
+// ("notice.sh clear surface"). The lock failure has its own group (Cain 0.22.0).
+export const GROUPS: Record<string, string> = {
+  "surface-off": "surfaceoff", "surface-dropped": "surfacedrop", "surface-empty": "surfaceempty", "surface-rotation": "surfacerot",
+  "surface-lock": "surfacelock", "surface-stale": "surfacestale", "surface-setup": "surfacesetup", "surface-ready": "surfaceready",
+  "surface-dryrun": "surfacedry", "surface-stopped": "surfacewd",
+};
+export const FAILURES = ["surface-off", "surface-dropped", "surface-empty", "surface-rotation", "surface-lock"];
+// At most one dry run ask a day because of the word-list gate.
+export const ASK_GAP = DAY;
 
 // Whether a diff between the last uploaded commit and the tip touches what the exporter reads.
 export const touches = (names: string[]) => names.some((n) => WATCHED.some((r) => r.test(n)));

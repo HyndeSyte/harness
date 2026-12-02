@@ -143,10 +143,14 @@ export function readOptions(e: Env): Options {
 export interface State {
   firstStart: number; keyMade?: boolean; addedMade?: boolean; oldTried?: number; nextLook?: number; fetchedAt?: number; force?: string;
   dryFail?: { key: string; at: number; n: number }; setup?: { why: string; since: number };
-  last?: { commit: string; owner: string; added: string; left: number; at: number; up: number };
-  wait?: { key: string; at: number }; dry: Record<string, { owner: string; pass: boolean; left: number; vocab?: number; at: number }>;
-  raised: Record<string, string>; started?: boolean; ready?: boolean;
+  last?: { commit: string; owner: string; added: string; left: number; at: number; up: number; prints?: string[] };
+  wait?: { key: string; at: number }; dry: Record<string, { owner: string; pass: boolean; left: number; vocab?: number; prints?: string[]; at: number }>;
+  raised: Record<string, string>; started?: boolean; ready?: boolean; asked?: number;
 }
+
+// The lock failure told, per feed folder, kept in memory too (Cain 0.22.0): a lock-told file that can't be
+// written doesn't repeat the alarm every tick.
+const lockTold = new Map<string, string>();
 
 export function makeFeed(e: Env) {
   const F = e.feed, [SU, SG] = e.surfaceIds;
@@ -165,7 +169,8 @@ export function makeFeed(e: Env) {
   const beat = () => { try { const t = new Date(); utimesSync(p("status.txt"), t, t); } catch { /* none yet */ } };
   // Each git call in look and pin may take its 2 minutes: the heartbeat moves before each (round 2, point 7).
   const g = (cwd: string, args: string[], token = "", extra: string[] = []) => (beat(), git(e, cwd, args, token, extra));
-  const notice = (...a: string[]) => spawnAs([...e.notice, ...a], { env: noticeEnv() }).exitCode;
+  // Cain 0.22.0: a heartbeat before every spawn of a tick.
+  const notice = (...a: string[]) => (beat(), spawnAs([...e.notice, ...a], { env: noticeEnv() }).exitCode);
 
   // Alarms through root's notice.sh (design section 4): once per episode. Each kind has its own group
   // there (round 1, point 3), so dedup per kind never hides one another replaced.
@@ -175,15 +180,15 @@ export function makeFeed(e: Env) {
     if (r === 0 || r === 1) st.raised[kind] = cause;
     log(`raised ${kind}: ${cause}`);
   };
-  const clear = (name: string, kinds: string[]) => {
-    const ks = kinds.filter((k) => k in st.raised);
-    if (ks.length && notice("clear", name) === 0) for (const k of ks) delete st.raised[k];
+  const clear = (kind: string) => {
+    if (kind in st.raised && notice("clear", C.GROUPS[kind]) === 0) delete st.raised[kind];
   };
   // A good upload clears the failure groups, always (round 2, point 8: one raised outside st.raised too, the
   // lock failure's); surface-stale and surface-setup clear on their own evidence.
   const clearAll = () => {
     if (notice("clear", "surface") !== 0) return;
-    for (const k of ["surface-off", "surface-dropped", "surface-empty", "surface-rotation"]) delete st.raised[k];
+    for (const k of C.FAILURES) delete st.raised[k];
+    lockTold.delete(F);
     rmSync(p("lock-told"), { force: true });
   };
 
@@ -202,7 +207,7 @@ export function makeFeed(e: Env) {
   function key(): string | null {
     if (!existsSync(keyFile)) {
       if (st.keyMade) return (raise("surface-off", "the signing key is missing"), null);
-      const r = side<{ code: number }>(e.asSurface, "export", { args: ["--keygen", p("key")] }, e);
+      const r = (beat(), side<{ code: number }>(e.asSurface, "export", { args: ["--keygen", p("key")] }, e));
       if (r?.code !== 0) return (said.push("couldn't make the signing key"), null);
       st.keyMade = true;
       log(`made the fresh signing key; its key-list line: ${readFileSync(p("key", "surface.pub.entry"), "utf8").trim()}`);
@@ -215,7 +220,7 @@ export function makeFeed(e: Env) {
     if (existsSync(p("old", "surface.key"))) return readFileSync(p("old", "surface.key"), "utf8");
     if (st.oldTried && now - st.oldTried < C.HOUR) return null;
     st.oldTried = now;
-    const r = spawnAs([...e.asCain, process.execPath, e.side, "read", e.oldKey.path]);
+    const r = (beat(), spawnAs([...e.asCain, process.execPath, e.side, "read", e.oldKey.path]));
     const pem = r.exitCode === 0 ? Buffer.from(r.stdout.toString(), "base64").toString("utf8") : "";
     try {
       if (keyIdOf(pem) !== e.oldKey.id) throw new Error();
@@ -242,14 +247,14 @@ export function makeFeed(e: Env) {
     st.nextLook = C.nextLook(now, ok);
     // Point 8: surface-stale clears only once the local tip is GitHub's, as ls-remote just said.
     if (ok && "surface-stale" in st.raised && g(mirror, ["rev-parse", "--verify", "-q", "refs/heads/main"]) === remote)
-      clear("surfacestale", ["surface-stale"]);
+      clear("surface-stale");
   }
 
   // One probe: "new" as the uploader with its own key, "old" here with the captured key.
   const probeWith = async (which: "new" | "old", want: C.Want, t: Tokens, old: string, now: number): Promise<C.Probe> => {
     beat();
     const answer = which === "old" ? await probe(old, t, e.fetch)
-      : e.probeNew ? await e.probeNew(t) : side<C.Answer>(e.asSurface, "probe", { tokens: t }, e) ?? { from: "unknown" as const, status: 0 };
+      : e.probeNew ? await e.probeNew(t) : (beat(), side<C.Answer>(e.asSurface, "probe", { tokens: t }, e)) ?? { from: "unknown" as const, status: 0 };
     if (answer.status === 200) raise("surface-rotation", "a probe was answered 200");
     return { at: now, answer, verdict: C.verdict(want, answer) };
   };
@@ -299,7 +304,7 @@ export function makeFeed(e: Env) {
   // The assistant's proposals (section 7, point 14): read as him, validated, only ever added. Point 1: the
   // whole file replaced at once, and a merge that would pass the cap refused.
   function mergeTerms(d: Digests) {
-    const r = spawnAs([...e.asCain, process.execPath, e.side, "read", e.pending]);
+    const r = (beat(), spawnAs([...e.asCain, process.execPath, e.side, "read", e.pending]));
     if (r.exitCode !== 0) return;
     const have = new Set(`${d.terms}\n${d.added}`.split("\n").map((t) => t.trim().toLowerCase()));
     const { add, bad } = C.proposedTerms(Buffer.from(r.stdout.toString(), "base64").toString("utf8"), have);
@@ -342,21 +347,22 @@ export function makeFeed(e: Env) {
   // the same reset flag as the put that follows, so the bytes approved are the bytes put.
   function check(reset = false) {
     const report = p("key", "report.txt");
-    beat();
-    const r = side<{ code: number; err: string }>(e.asSurface, "export", { args: [...base(reset), "--dry-run", "--report", report] }, e);
+    const r = (beat(), side<{ code: number; err: string }>(e.asSurface, "export", { args: [...base(reset), "--dry-run", "--report", report] }, e));
     const counts = r ? C.countsOf(r.err) : null, approval = r ? C.approvalOf(r.err) : null;
     const text = existsSync(report) ? readFileSync(report) : Buffer.from("");
     rmSync(report, { force: true });
     // The id names the counts too (round 2, point 4): the same report with more rows up only through the
     // vocabulary is another dry run, for the owner to turn on again.
-    return { code: r?.code ?? 99, counts, approval, id: sha(Buffer.concat([Buffer.from(`${JSON.stringify(counts)}\0`), text])).slice(0, 16), text, err: r?.err ?? "" };
+    return { code: r?.code ?? 99, counts, approval, prints: C.printsOf(text.toString("utf8")), id: sha(Buffer.concat([Buffer.from(`${JSON.stringify(counts)}\0`), text])).slice(0, 16), text, err: r?.err ?? "" };
   }
-  function dryLine(c: ReturnType<typeof check>, owner: string, now: number) {
-    const pass = c.code === 0 && !!c.counts && !!c.approval && c.counts.rowsIn > 0 && c.counts.up > 0;
-    st.dry[c.id] = { owner, pass, left: c.counts ? C.leftOf(c.counts) : 0, vocab: c.counts?.vocab ?? 0, at: now };
+  // `again`: the same filter run again because the approved dry run predates row digests (Cain 0.22.0).
+  function dryLine(c: ReturnType<typeof check>, owner: string, now: number, again = false) {
+    const pass = c.code === 0 && !!c.counts && !!c.approval && !!c.prints && c.counts.rowsIn > 0 && c.counts.up > 0;
+    st.dry[c.id] = { owner, pass, left: c.counts ? C.leftOf(c.counts) : 0, vocab: c.counts?.vocab ?? 0, prints: c.prints ?? undefined, at: now };
     writeAtomic(p("dry-run", `${c.id}.txt`), c.text.toString("utf8"));
     const n = c.counts;
-    raise("surface-dryrun", pass && n ? `${c.id} ${n.rowsIn} ${n.term} ${n.word + n.other} ${n.up} ${n.vocab} ${n.allow}` : `failed ${c.code !== 0 ? `exit ${c.code}` : n ? "nothing to upload" : "no counts"}`);
+    raise("surface-dryrun", pass && n ? `${c.id} ${n.rowsIn} ${n.term} ${n.word + n.other} ${n.up} ${n.vocab} ${n.allow}${again ? " again" : ""}`
+      : `failed ${c.code !== 0 ? `exit ${c.code}` : !n ? "no counts" : !c.prints && c.approval ? "no row digests" : "nothing to upload"}`);
     return pass;
   }
   // Point 4: a blocked prerequisite alarms once it has stood its grace, and clears once it is gone. Round 2,
@@ -364,10 +370,11 @@ export function makeFeed(e: Env) {
   // changes, and the alarm goes once for the episode.
   const blocked = (why: string, now: number) => {
     st.setup = { why, since: st.setup?.since ?? now };
-    if (now - st.setup.since >= C.SETUP_GRACE && !("surface-setup" in st.raised)) raise("surface-setup", why);
+    // Cain 0.22.0: raised again when its cause changes (raise sends nothing for the same cause).
+    if (now - st.setup.since >= C.SETUP_GRACE) raise("surface-setup", why);
     return why;
   };
-  const unblock = () => { if (st.setup) { st.setup = undefined; clear("surfacesetup", ["surface-setup"]); } };
+  const unblock = () => { if (st.setup) { st.setup = undefined; clear("surface-setup"); } };
 
   async function tick(): Promise<string> {
     const now = e.now();
@@ -381,7 +388,7 @@ export function makeFeed(e: Env) {
     if (now - (st.fetchedAt ?? st.firstStart) >= C.DAY) raise("surface-stale", "no fetch of the record for a day");
     if (stop === "the key list doesn't list the feed's key alone") return blocked(stop, now);
     if (stop) return stop;
-    const tip = git(e, mirror, ["rev-parse", "--verify", "-q", "refs/heads/main"]);
+    const tip = g(mirror, ["rev-parse", "--verify", "-q", "refs/heads/main"]);
     if (!tip) return blocked("no record yet", now);
     const d = digests();
     if ("why" in d) {
@@ -394,17 +401,20 @@ export function makeFeed(e: Env) {
     const d2 = digests();
     if ("why" in d2) return (raise("surface-off", d2.why), `held: ${d2.why}`);
     const en = readNoFollow(p("enabled"), 64), last = st.last, enabled = typeof en === "string" ? "" : en.toString().trim();
-    const gone = !!last && git(e, mirror, ["merge-base", "--is-ancestor", last.commit, tip]) === null;
+    const gone = !!last && g(mirror, ["merge-base", "--is-ancestor", last.commit, tip]) === null;
     // Point 6: no rename detection, paths NUL-delimited, and a diff that fails counts as a change.
     const diff = () => {
-      const out = git(e, mirror, ["diff", "--no-renames", "-z", "--name-only", last!.commit, tip]);
+      const out = g(mirror, ["diff", "--no-renames", "-z", "--name-only", last!.commit, tip]);
       if (out === null) return (log("the diff since the last upload failed: counted as a change"), true);
       return C.touches(out.split("\0"));
     };
     const due = !last || gone || last.owner !== d2.owner || last.added !== d2.addedHash || (last.commit !== tip && diff());
     if (!due) return "up to date";
     const flag = st.dry[enabled];
-    const enabledOk = !!flag && flag.pass && flag.owner === d2.owner;
+    // Cain 0.22.0: an approval from before row digests (0.21.0: none, or no vocabulary count either) runs the
+    // dry run once again, for the owner to turn on.
+    const stale = !!flag && flag.pass && flag.owner === d2.owner && !flag.prints;
+    const enabledOk = !!flag && flag.pass && flag.owner === d2.owner && !!flag.prints;
     const k = [d2.owner, d2.addedHash, enabled];
     if (st.wait && now - st.wait.at < C.DAY && (st.wait.key === k.join() || st.wait.key === [tip, ...k].join())) return "waiting after a refusal";
     if (!enabledOk && Object.values(st.dry).some((x) => x.pass && x.owner === d2.owner && x.at > (st.last?.at ?? 0))) return "uploads are off until the owner enables the dry run";
@@ -415,23 +425,31 @@ export function makeFeed(e: Env) {
     try { pin(tip, d2); } catch (x) { raise("surface-off", (x as Error).message); st.wait = { key: k.join(), at: now }; return "the run copy failed"; }
     const c = check(gone);
     if (!enabledOk) {
-      if (dryLine(c, d2.owner, now)) st.dryFail = undefined;
+      if (dryLine(c, d2.owner, now, stale)) st.dryFail = undefined;
       else st.dryFail = { key: dk, at: now, n: st.dryFail?.key === dk ? st.dryFail.n + 1 : 1 };
+      if (stale) said.push("the approved dry run predates row digests: it ran again");
       return "dry run sent";
     }
-    if (c.code !== 0 || !c.counts || !c.approval) {
+    if (c.code !== 0 || !c.counts || !c.approval || !c.prints) {
       raise("surface-off", `the check failed (exit ${c.code})${c.counts ? `, ${c.counts.rowsIn} rows in, ${c.counts.up} up` : ""}`);
       st.wait = { key: k.join(), at: now };
       return "the check failed";
     }
     const B = flag.at > (last?.at ?? 0) ? flag.left : last!.left;
-    const gt = C.gate(c.counts, B, flag.vocab ?? 0);
+    // Cain 0.22.0: rows already seen (the approved dry run's, the last upload's) never count; the reference is
+    // the newer of the two, as B is.
+    const known = [...flag.prints!, ...(last?.prints ?? [])];
+    const ref = (flag.at > (last?.at ?? 0) ? flag.prints! : last?.prints ?? flag.prints!).length;
+    const gt = C.gate(c.counts, B, c.prints, known, ref);
     if (gt !== "ok") {
-      raise(gt === "empty" ? "surface-empty" : "surface-dropped", gt === "vocab" ? `${c.counts.vocab} rows up only through the large word list, ${flag.vocab ?? 0} in the approved dry run`
+      st.wait = { key: [tip, ...k].join(), at: now };
+      // At most one dry run ask a day because of the word-list gate.
+      if (gt === "vocab" && now - (st.asked ?? 0) < C.ASK_GAP) return "held: many new rows up only through a word list; asked already today";
+      raise(gt === "empty" ? "surface-empty" : "surface-dropped", gt === "vocab" ? `${C.newRows(c.prints, known)} new rows up only through a word list, ${ref} before`
         : `${C.leftOf(c.counts)} rows left out, ${c.counts.up} up`);
       if (gt !== "empty") dryLine(c, d2.owner, now);
-      st.wait = { key: [tip, ...k].join(), at: now };
-      return gt === "jump" ? "held: rows left out jumped" : gt === "vocab" ? "held: more rows up only through the large word list" : "held: the list is empty";
+      if (gt === "vocab") st.asked = now;
+      return gt === "jump" ? "held: rows left out jumped" : gt === "vocab" ? "held: many new rows up only through a word list" : "held: the list is empty";
     }
     // Point 10 and 1: one active key, the feed's own; the policy unchanged since it was pinned.
     const again = digests();
@@ -439,14 +457,13 @@ export function makeFeed(e: Env) {
     if ((await rotation(o, entry, old, e.now())) !== null) return "the rotation isn't proven";
     if (gone) log(`the last uploaded commit ${last!.commit.slice(0, 12)} is gone (a force push): one full upload`);
     writeAtomic(p("left-out.txt"), c.text.toString("utf8"));
-    beat();
-    const r = side<{ code: number }>(e.asSurface, "export", { args: [...base(gone), "--put", `https://${C.PUT_HOST}/snapshot`, "--approved", c.approval[0], "--approve", c.approval[1]], tokens: o.tokens }, e);
+    const r = (beat(), side<{ code: number }>(e.asSurface, "export", { args: [...base(gone), "--put", `https://${C.PUT_HOST}/snapshot`, "--approved", c.approval[0], "--approve", c.approval[1]], tokens: o.tokens }, e));
     if (r?.code !== 0) {
       raise("surface-off", `the upload failed (exit ${r?.code ?? "none"}), ${c.counts.rowsIn} rows in, ${c.counts.up} up`);
       st.wait = { key: k.join(), at: now };
       return "the upload failed";
     }
-    st.last = { commit: tip, owner: d2.owner, added: d2.addedHash, left: C.leftOf(c.counts), up: c.counts.up, at: now };
+    st.last = { commit: tip, owner: d2.owner, added: d2.addedHash, left: C.leftOf(c.counts), up: c.counts.up, prints: c.prints, at: now };
     st.started = true;
     st.wait = undefined;
     clearAll();
@@ -456,17 +473,22 @@ export function makeFeed(e: Env) {
 
   return {
     // Point 7: the lock first, then the state loaded afresh, and the lock let go in the outer finally.
-    // Point 4: a lock that can't be taken (no flock, an error) is a hard stop: its status and surface-off.
+    // Point 4: a lock that can't be taken (no flock, an error) is a hard stop: its status and surface-lock, its
+    // own group (Cain 0.22.0), so its cause never goes stale behind another alarm.
     tick: async () => {
       let fd: number | null;
       try { dir(F, 0o711); fd = takeLock(join(F, ".lock")); }
       catch (x) {
         const why = `stopped: ${(x as Error).message}`;
         try { writeAtomic(p("status.txt"), `surface feed: ${why}\n`, 0o644); } catch { /* the alarm still goes */ }
-        // Round 2, point 8: told once per cause, through a small root file; a good upload removes it.
-        let told = "";
-        try { told = readFileSync(p("lock-told"), "utf8"); } catch { /* none yet */ }
-        if (told !== why) { const r = notice("tell", "surface-off", why); if (r === 0 || r === 1) try { writeAtomic(p("lock-told"), why); } catch { /* told again next tick */ } }
+        // Round 2, point 8: told once per cause, through a small root file and in memory (Cain 0.22.0); a good
+        // upload removes both.
+        let told = lockTold.get(F) ?? "";
+        if (!told) try { told = readFileSync(p("lock-told"), "utf8"); } catch { /* none yet */ }
+        if (told !== why) {
+          const r = notice("tell", "surface-lock", why);
+          if (r === 0 || r === 1) { lockTold.set(F, why); try { writeAtomic(p("lock-told"), why); } catch { /* kept in memory */ } }
+        }
         log(why);
         return why;
       }

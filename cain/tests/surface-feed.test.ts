@@ -37,9 +37,9 @@ describe("the rules", () => {
   });
   test("the jump rule at its edges, and an empty list", () => {
     const c = (left: number, up = 10) => ({ rowsIn: left + up, term: left, word: 0, other: 0, up, vocab: 0, allow: 0 });
-    expect([C.gate(c(4), 0, 0), C.gate(c(5), 0, 0), C.gate(c(11), 6, 0), C.gate(c(12), 6, 0)]).toEqual(["ok", "jump", "ok", "jump"]);
-    expect(C.gate(c(0, 0), 0, 0)).toBe("empty");
-    expect(C.gate({ rowsIn: 0, term: 0, word: 0, other: 0, up: 0, vocab: 0, allow: 0 }, 0, 0)).toBe("empty");
+    expect([C.gate(c(4), 0, [], [], 0), C.gate(c(5), 0, [], [], 0), C.gate(c(11), 6, [], [], 0), C.gate(c(12), 6, [], [], 0)]).toEqual(["ok", "jump", "ok", "jump"]);
+    expect(C.gate(c(0, 0), 0, [], [], 0)).toBe("empty");
+    expect(C.gate({ rowsIn: 0, term: 0, word: 0, other: 0, up: 0, vocab: 0, allow: 0 }, 0, [], [], 0)).toBe("empty");
     expect(C.countsOf("unattended: 9 in, 1 term, 2 word, 0 other, 5 up, 0 by the vocabulary, 0 by the allow list.")).toBeNull();
     expect(C.countsOf("unattended: 8 in, 1 term, 2 word, 0 other, 5 up, 6 by the vocabulary, 0 by the allow list.")).toBeNull();
     expect(C.countsOf("unattended: 8 in, 1 term, 2 word, 0 other, 5 up, 2 by the vocabulary.")).toBeNull();
@@ -148,7 +148,7 @@ if (a.includes("--keygen")) {
   writeFileSync(at("--keygen") + "/surface.key", k.privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
   writeFileSync(at("--keygen") + "/surface.pub.entry", createHash("sha256").update(raw).digest("hex").slice(0, 16) + ":" + raw.toString("base64") + "\\n");
 } else if (a.includes("--dry-run")) {
-  writeFileSync(at("--report"), "PRIVATE words: " + (c.words ?? "none") + "\\n");
+  writeFileSync(at("--report"), "PRIVATE words: " + (c.words ?? "none") + "\\n" + (c.prints === null ? "" : ${JSON.stringify(C.ROW_PRINTS)} + (c.prints ?? []).join(" ") + "\\n"));
   if (c.touch) writeFileSync(c.touch, "Juniper\\nChanged\\n");
   const n = c.counts ?? [10, 1, 1, 0, 8];
   console.error("unattended: " + n[0] + " in, " + n[1] + " term, " + n[2] + " word, " + n[3] + " other, " + n[4] + " up, " + (n[5] ?? 0) + " by the vocabulary, " + (n[6] ?? 0) + " by the allow list.");
@@ -329,6 +329,9 @@ test("the real exporter accepts the run copy and the policy the feed pins (a che
   const c = feed.check();
   expect(c.code).toBe(0);
   expect(c.counts).toEqual({ rowsIn: 2, term: 0, word: 0, other: 0, up: 2, vocab: 0, allow: 2 });
+  // Cain 0.22.0: the two allow-listed rows' digests, from the private report; no row text in them.
+  expect(c.prints).toHaveLength(2);
+  expect(c.prints!.every((x) => /^[0-9a-f]{16}$/.test(x))).toBe(true);
   expect(c.approval![1]).toMatch(/^[0-9a-f]{64}$/);
 }, 30_000);
 
@@ -448,7 +451,7 @@ describe("round 1", () => {
     expect(treeHash(join(d, "none"))).toBeNull();
   });
 
-  test("4: no flock, or a lock that can't be taken, is a hard stop: its status and surface-off", async () => {
+  test("4: no flock, or a lock that can't be taken, is a hard stop: its status and surface-lock", async () => {
     resetLockLib();
     expect(() => takeLock(join(mkdtempSync(join(tmpdir(), "feed-l-")), "l"), ["libc.none.so"])).toThrow(/no flock/);
     resetLockLib();
@@ -457,7 +460,7 @@ describe("round 1", () => {
     symlinkSync(join(r.R, "elsewhere"), join(r.e.feed, ".lock"));
     const why = await r.tick();
     expect(why).toMatch(/^stopped: /);
-    expect(r.notices()).toContain(`tell surface-off ${why}`);
+    expect(r.notices()).toContain(`tell surface-lock ${why}`);
     expect(readFileSync(join(r.e.feed, "status.txt"), "utf8")).toContain(why);
   });
 
@@ -614,20 +617,6 @@ describe("round 2", () => {
     expect(r.notices().filter((x) => x.startsWith("tell surface-setup")).length).toBe(1);
   });
 
-  test("4: more rows up only through the vocabulary than the approved dry run holds the upload and raises surface-dropped", async () => {
-    const r = await enabled();
-    const puts = r.puts().length;
-    r.ctl({ counts: [10, 1, 1, 0, 8, 1] });
-    r.commit("state/PENDING.md", "| ID |\n|--|\n| P2 |\n");
-    expect(await r.tick()).toBe("held: more rows up only through the large word list");
-    expect(r.notices()).toContain("tell surface-dropped 1 rows up only through the large word list, 0 in the approved dry run");
-    expect(r.puts().length).toBe(puts);
-    const line = r.notices().at(-1)!;
-    expect(line).toMatch(/^tell surface-dryrun [0-9a-f]{16} 10 1 1 8 1 0$/);
-    writeFileSync(join(r.e.feed, "enabled"), line.split(" ")[2] + "\n");
-    expect(await r.tick()).toBe("uploaded");
-  });
-
   test("5: the dry run notice says allow-listed words skip the name-like drop, and what each exemption saved", async () => {
     const r = await rotated();
     r.ctl({ counts: [10, 1, 1, 0, 8, 2, 3] });
@@ -662,7 +651,7 @@ describe("round 2", () => {
     symlinkSync(join(r.R, "elsewhere"), join(r.e.feed, ".lock"));
     const why = await r.tick();
     await r.tick();
-    expect(r.notices().filter((x) => x === `tell surface-off ${why}`).length).toBe(1);
+    expect(r.notices().filter((x) => x === `tell surface-lock ${why}`).length).toBe(1);
     expect(existsSync(join(r.e.feed, "lock-told"))).toBe(true);
     rmSync(join(r.e.feed, ".lock"));
     r.commit("state/PENDING.md", "| ID |\n|--|\n| P3 |\n");
@@ -681,5 +670,140 @@ describe("round 2", () => {
     expect([keygen.home, keygen.tmp]).toEqual([up, up]);
     expect(UP_HOME).toBe("/data/surface-feed/uploader");
     expect(readFileSync(join(OPT, "as-surface"), "utf8")).toContain(`HOME=${UP_HOME} TMPDIR=${UP_HOME} `);
+  });
+});
+
+// Cain 0.22.0, the follow-ups to the feed: each point's test.
+describe("0.22.0 follow-ups", () => {
+  const P = (n: number, from = 0) => Array.from({ length: n }, (_, i) => (from + i).toString(16).padStart(16, "0"));
+  // Enabled with an approved dry run whose rows up only through a word list are `prints`.
+  async function enabledWith(prints: string[]) {
+    const r = await rotated();
+    r.ctl({ counts: [10, 1, 1, 0, 8, prints.length, 0], prints });
+    expect(await r.tick()).toBe("dry run sent");
+    writeFileSync(join(r.e.feed, "enabled"), r.notices().at(-1)!.split(" ")[2] + "\n");
+    expect(await r.tick()).toBe("uploaded");
+    return r;
+  }
+  const rows = (n: number) => "| ID |\n|--|\n" + Array.from({ length: n }, (_, i) => `| P${i + 1} |\n`).join("");
+
+  test("1: a few ordinary new tasks through the word list upload with no tap", async () => {
+    const r = await enabledWith(P(2));
+    const asks = r.notices().filter((n) => n.startsWith("tell surface-dryrun")).length;
+    r.ctl({ counts: [12, 1, 1, 0, 10, 4, 0], prints: P(4) });
+    r.commit("state/PENDING.md", rows(4));
+    expect(await r.tick()).toBe("uploaded");
+    r.ctl({ counts: [13, 1, 1, 0, 11, 5, 0], prints: P(5) });
+    r.commit("state/PENDING.md", rows(5));
+    expect(await r.tick()).toBe("uploaded");
+    expect(r.notices().filter((n) => n.startsWith("tell surface-dryrun")).length).toBe(asks);
+    expect(r.notices().some((n) => n.startsWith("tell surface-dropped"))).toBe(false);
+    // Digests only: kept in the feed's state, never in its status or a notice.
+    expect(JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8")).last.prints).toEqual(P(5));
+    expect(readFileSync(join(r.e.feed, "status.txt"), "utf8")).not.toContain(P(1)[0]);
+  });
+
+  test("1: many new rows at once hold and ask, at most one ask a day; rows swapped one for one count as new", async () => {
+    const r = await enabledWith(P(2));
+    const puts = r.puts().length;
+    r.ctl({ counts: [16, 1, 1, 0, 14, 8, 0], prints: [...P(2), ...P(6, 100)] });
+    r.commit("state/PENDING.md", rows(8));
+    expect(await r.tick()).toBe("held: many new rows up only through a word list");
+    expect(r.notices()).toContain("tell surface-dropped 6 new rows up only through a word list, 2 before");
+    expect(r.notices().at(-1)).toMatch(/^tell surface-dryrun [0-9a-f]{16} 16 1 1 14 8 0$/);
+    const asks = r.notices().length;
+    r.ctl({ counts: [17, 1, 1, 0, 15, 9, 0], prints: [...P(2), ...P(7, 100)] });
+    r.commit("state/PENDING.md", rows(9));
+    expect(await r.tick()).toBe("held: many new rows up only through a word list; asked already today");
+    expect(r.notices().length).toBe(asks);
+    expect(r.puts().length).toBe(puts);
+    r.advance(C.DAY);
+    r.commit("state/PENDING.md", rows(10));
+    expect(await r.tick()).toBe("held: many new rows up only through a word list");
+    writeFileSync(join(r.e.feed, "enabled"), r.notices().at(-1)!.split(" ")[2] + "\n");
+    expect(await r.tick()).toBe("uploaded");
+    // The same count with every row replaced is not the same rows.
+    const s = await enabledWith(P(5));
+    s.ctl({ counts: [10, 1, 1, 0, 8, 5, 0], prints: P(5, 200) });
+    s.commit("state/PENDING.md", rows(5));
+    expect(await s.tick()).toBe("held: many new rows up only through a word list");
+  });
+
+  test("1 and 4: an approval from 0.21.0 (no digests, no vocabulary count) runs the dry run once again and says so", async () => {
+    const r = await enabled();
+    const st = JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8"));
+    // As 0.21.0 kept it: its report had no digests line, so its id was another.
+    const [id, d] = Object.entries(st.dry)[0] as [string, Record<string, unknown>];
+    delete d.prints; delete d.vocab; delete st.dry[id]; st.dry["0".repeat(16)] = d;
+    delete st.last.prints;
+    writeFileSync(join(r.e.feed, "state.json"), JSON.stringify(st));
+    writeFileSync(join(r.e.feed, "enabled"), "0".repeat(16) + "\n");
+    r.commit("state/PENDING.md", rows(2));
+    expect(await r.tick()).toBe("dry run sent");
+    expect(r.notices().at(-1)).toMatch(/^tell surface-dryrun [0-9a-f]{16} 10 1 1 8 0 0 again$/);
+    expect(readFileSync(join(r.e.feed, "status.txt"), "utf8")).toContain("the approved dry run predates row digests: it ran again");
+    const text = Bun.spawnSync(["bash", join(OPT, "notice.sh"), "text", "surface-dryrun", r.notices().at(-1)!.split(" ").slice(2).join(" ")]).stdout.toString();
+    expect(text).toContain("made before the App kept row digests");
+    const n = r.notices().length;
+    r.commit("state/PENDING.md", rows(3));
+    expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
+    expect(r.notices().length).toBe(n);
+    writeFileSync(join(r.e.feed, "enabled"), r.notices().at(-1)!.split(" ")[2] + "\n");
+    expect(await r.tick()).toBe("uploaded");
+  });
+
+  test("2: the lock failure has its own group, and is told once even when its file can't be written", async () => {
+    const r = await enabled();
+    rmSync(join(r.e.feed, ".lock"));
+    symlinkSync(join(r.R, "elsewhere"), join(r.e.feed, ".lock"));
+    mkdirSync(join(r.e.feed, "lock-told"));
+    const why = await r.tick();
+    await r.tick();
+    await r.tick();
+    expect(r.notices().filter((x) => x === `tell surface-lock ${why}`).length).toBe(1);
+    const dir = mkdtempSync(join(tmpdir(), "feed-lockgroup-"));
+    mkdirSync(join(dir, "opt"));
+    writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\nprintf '%s\\n' "$1" >> "${dir}/sent"\n`, { mode: 0o755 });
+    const env = { ...process.env, NOTICE_OPT: join(dir, "opt"), NOTICE_DATA: dir, NOTICE_OPTIONS: join(dir, "none.json"), NOTICE_PROBED: join(dir, "probed") };
+    const n = (...a: string[]) => Bun.spawnSync(["bash", join(OPT, "notice.sh"), ...a], { env }).exitCode;
+    const state = (g: string) => (existsSync(join(dir, "c1", "notice.d", g)) ? readFileSync(join(dir, "c1", "notice.d", g), "utf8") : "");
+    expect(n("tell", "surface-off", "the upload failed (exit 1)")).toBe(0);
+    expect(n("tell", "surface-lock", "stopped: the lock failed (errno 5)")).toBe(0);
+    expect(state("surfaceoff")).toContain("the upload failed");
+    expect(state("surfacelock")).toContain("the lock failed");
+    expect(n("clear", "surface")).toBe(0);
+    expect([state("surfaceoff"), state("surfacelock")]).toEqual(["", ""]);
+  });
+
+  test("4: a heartbeat before every spawn of a tick", () => {
+    const src = readFileSync(join(OPT, "feed", "main.ts"), "utf8");
+    const body = src.slice(src.indexOf("export function makeFeed("), src.indexOf("if (import.meta.main)"));
+    const spawns = body.split("\n").filter((l) => /\b(spawnAs|side(<[^>]*>)?|git)\(/.test(l) && !/^\s*\/\//.test(l));
+    expect(spawns.length).toBeGreaterThan(5);
+    for (const l of spawns) expect(l).toContain("beat()");
+  });
+
+  test("4: surface-setup is raised again when its cause changes", async () => {
+    const r = rig();
+    expect(await r.tick()).toBe("the key list doesn't list the feed's key alone");
+    r.advance(C.SETUP_GRACE);
+    await r.tick();
+    expect(r.notices()).toContain("tell surface-setup the key list doesn't list the feed's key alone");
+    r.keys(`${r.entry()}\n${r.oldId}:b2xk:retired\n`);
+    r.worker.active = new Set([r.entry().split(":")[0]]);
+    rmSync(join(r.e.policy, "exporter.json"));
+    expect(await r.tick()).toBe("the owner's filter files aren't there");
+    expect(r.notices().at(-1)).toBe("tell surface-setup the owner's filter files aren't there");
+    await r.tick();
+    expect(r.notices().filter((x) => x.startsWith("tell surface-setup")).length).toBe(2);
+  });
+
+  test("4: the notice groups are the same in core, main and notice.sh", () => {
+    const sh = readFileSync(join(OPT, "notice.sh"), "utf8"), main = readFileSync(join(OPT, "feed", "main.ts"), "utf8");
+    for (const [kind, group] of Object.entries(C.GROUPS)) expect(sh).toContain(`    ${kind}) echo ${group} ;;`);
+    expect(sh).toContain(`surface) groups="${C.FAILURES.map((k) => C.GROUPS[k]).join(" ")}" ;;`);
+    expect(sh).toMatch(new RegExp(`GROUPS_ALL="[^"]*\\b${Object.values(C.GROUPS).join("\\b[^\"]*\\b")}\\b`));
+    expect(main).not.toMatch(/notice\("clear", "surface[a-z]+"/);
+    expect(main).not.toMatch(/\bclear\("surface[a-z]+"/);
   });
 });

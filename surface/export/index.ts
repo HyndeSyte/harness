@@ -668,7 +668,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
       const bytesFile = signedBytesFile(report);
       try {
         const words = unattended ? { ...built, leftovers: built.dropped.leftovers, unknowns: built.dropped.unknowns, nameLike: built.dropped.nameLike } : built;
-        writePrivate(report, reportText(words, approval, signedText ? bytesFile : null));
+        writePrivate(report, reportText(words, approval, signedText ? bytesFile : null, unattended ? built.prints : null));
         if (signedText) writePrivate(bytesFile, signedText);
       } catch {
         console.error(`${report}: the private report could not be written; nothing written.`);
@@ -901,7 +901,8 @@ export function suggestion(l: LeftoverAt, capitalised: boolean): string {
 
 // The dry run's private report: the warning line, the approval flags, then every strict failure with
 // its place, field and word and a suggested line, then the name-like words.
-export function reportText(b: Built, approval: string | null = null, bytesFile: string | null = null): string {
+export const ROW_PRINTS = "row digests (rows up only through the large word list or the allow list): ";
+export function reportText(b: Built, approval: string | null = null, bytesFile: string | null = null, prints: string[] | null = null): string {
   const lines = [PRIVATE_REPORT, ""];
   lines.push(
     approval
@@ -920,6 +921,8 @@ export function reportText(b: Built, approval: string | null = null, bytesFile: 
   for (const l of b.unknowns) lines.push(`${l.where}: ${l.field}: ${l.word}`, `  suggest: ${suggestion(l, false)}`);
   lines.push("", "lower-case words that are also names (name-words.txt [common]; not a failure):");
   for (const l of b.nameLike) lines.push(`${l.where}: ${l.field}: ${l.word}`);
+  // Unattended (Cain 0.22.0): the digests of the rows up only through the large word list or the allow list.
+  if (prints) lines.push("", `${ROW_PRINTS}${prints.join(" ")}`);
   return lines.join("\n") + "\n";
 }
 
