@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.21.0
+
+- Outside reviewers now judge by your review rule word for word: a finding holds a change only if the change itself causes it. A risk that was already there becomes its own Build item.
+- Reviews of a pull request can now carry the real code changes, not only Cain's summary. Vendored and generated files, and tests and docs when it's long, are left out and named, never swapped for a summary.
+- The privacy check is unchanged: dates, email addresses and git's file ids in the code are replaced by a plain placeholder, and a line it still blocks is left out and counted.
+- A design document gets one outside review, for advice, and is never held by it.
+- Gemini's reviews of fixes no longer stop with "the answer ran out of room before it finished".
+
 ## 0.20.5
 
 - A calendar card too long to quote your whole message now comes as a reply to your message, which the calendar specialist posts just above it. The card never goes out before your message is out.
