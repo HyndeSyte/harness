@@ -10,6 +10,9 @@
 // never hide one; a file is left out unnamed when any of its names (old or new, from every header) is blocked, and a
 // name that can't be read refuses the whole part; and a term that runs across two source lines, once git's markers
 // are off, leaves out the hunks it touches, counted and named by file.
+// Round 2 fixes: what is shown is checked, not only each side: a file's kept hunk lines in display order, markers off,
+// headers in, until nothing more is left out; each side is rebuilt per hunk; and the whole part passes with its markers
+// off as well as on.
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { LIMITS, loadTerms, normalizeText, privacyCheck } from "./core.ts";
@@ -113,41 +116,81 @@ function kindOf(path: string): Kind {
 // A kept hunk: a hunk header with at least one added or removed line after it.
 const HUNK = /^@@ [^\n]*\n(?:[ \\][^\n]*\n)*[+-]/m;
 
-// Each private term (the owner's list) as a global pattern, for finding every match in a file's rebuilt text; a term
+// Each private term (the owner's list) as a global pattern, for finding every match in a run of rebuilt text; a term
 // anchored with ^ or $ is matched at each source line's start and end too, as it would be in the file itself.
 const globalOf = (re: RegExp) => new RegExp(re.source, [...new Set(re.flags + "gm")].join(""));
 
-// The lines of a file's hunks a term reaches once git's markers are taken off. Its old text (context and removed
-// lines) and its new text (context and added lines) are rebuilt as they read in the source, and every match of a term
-// there is placed: one on a single line leaves out that line; one across lines can't be pinned on any single line,
-// so it leaves out every hunk it touches.
+// Every match of every term in a run of lines joined with newlines (each line in the canonical form), as the first and
+// last line it covers.
+function spans(texts: string[], terms: RegExp[]): [number, number][] {
+  const norm = texts.map((t) => normalizeText(t));
+  const starts: number[] = [];
+  let pos = 0;
+  for (const t of norm) { starts.push(pos); pos += t.length + 1; }
+  const lineAt = (off: number) => { let lo = 0, hi = starts.length - 1; while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (starts[mid] <= off) lo = mid; else hi = mid - 1; } return lo; };
+  const joined = norm.join("\n"), out: [number, number][] = [];
+  if (!norm.length) return out;
+  for (const re of terms) {
+    for (const m of joined.matchAll(globalOf(re))) out.push([lineAt(m.index!), lineAt(m.index! + Math.max(m[0].length - 1, 0))]);
+  }
+  return out;
+}
+
+// Each hunk line's hunk (-1 before the first @@ header).
+function hunksOf(lines: string[]): number[] {
+  let hunk = -1;
+  return lines.map((l) => (l.startsWith("@@") ? ++hunk : hunk));
+}
+
+// The lines of a file's hunks a term reaches once git's markers are taken off. Each hunk's old text (context and
+// removed lines) and new text (context and added lines) are rebuilt on their own, as one contiguous run of the source
+// each (round 2: never joined across hunks, so two far-apart hunks never spell a term between them), and every match
+// of a term there is placed: one on a single line leaves out that line; one across lines can't be pinned on any single
+// line, so it leaves out its hunk.
 function termReach(lines: string[], terms: RegExp[]): { lines: Set<number>; hunks: Set<number> } {
   const out = { lines: new Set<number>(), hunks: new Set<number>() };
-  const sides: { at: number; hunk: number; text: string }[][] = [[], []];
-  let hunk = -1;
+  const hunkOf = hunksOf(lines);
+  const runs = new Map<number, { at: number; text: string }[][]>();
   lines.forEach((l, at) => {
-    if (l.startsWith("@@")) { hunk++; return; }
-    if (hunk < 0) return;
-    const m = l[0] ?? " ", text = l.slice(1);
-    if (m === " " || m === "-") sides[0].push({ at, hunk, text });
-    if (m === " " || m === "+") sides[1].push({ at, hunk, text });
+    const hunk = hunkOf[at];
+    if (hunk < 0 || l.startsWith("@@")) return;
+    if (!runs.has(hunk)) runs.set(hunk, [[], []]);
+    const sides = runs.get(hunk)!, m = l[0] ?? " ", text = l.slice(1);
+    if (m === " " || m === "-") sides[0].push({ at, text });
+    if (m === " " || m === "+") sides[1].push({ at, text });
   });
-  for (const side of sides) {
-    const norm = side.map((e) => normalizeText(e.text));
-    const starts: number[] = [];
-    let pos = 0;
-    for (const t of norm) { starts.push(pos); pos += t.length + 1; }
-    const lineAt = (off: number) => { let lo = 0, hi = starts.length - 1; while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (starts[mid] <= off) lo = mid; else hi = mid - 1; } return lo; };
-    const joined = norm.join("\n");
-    for (const re of terms) {
-      for (const m of joined.matchAll(globalOf(re))) {
-        const a = lineAt(m.index!), b = lineAt(m.index! + Math.max(m[0].length - 1, 0));
-        if (a === b) { out.lines.add(side[a].at); continue; }
-        for (let k = a; k <= b; k++) out.hunks.add(side[k].hunk);
+  for (const [hunk, sides] of runs) {
+    for (const side of sides) {
+      for (const [a, b] of spans(side.map((e) => e.text), terms)) {
+        if (a === b) out.lines.add(side[a].at); else out.hunks.add(hunk);
       }
     }
   }
   return out;
+}
+
+// Round 2: the hunks a term reaches in what is actually shown. A file's kept hunk lines are read in display order with
+// their one-character marker off, each @@ header as shown (its trailing function text sits right above the hunk's first
+// line), joined with newlines: a removed line beside an added one, two lines made adjacent by a line left out between
+// them, and a header's text above the first line all read as one text there. Any match leaves out every hunk it
+// touches. Run on the lines as git wrote them and on their shown forms (placeholders in), until nothing changes.
+function shownReach(lines: string[], shown: (string | null)[], terms: RegExp[], gone: Set<number>): Set<number> {
+  const hunkOf = hunksOf(lines);
+  for (let more = true; more;) {
+    more = false;
+    for (const form of [(at: number) => lines[at], (at: number) => shown[at]!]) {
+      const run: { hunk: number; text: string }[] = [];
+      lines.forEach((l, at) => {
+        if (hunkOf[at] < 0 || gone.has(hunkOf[at]) || shown[at] === null) return;
+        const t = form(at);
+        run.push({ hunk: hunkOf[at], text: l.startsWith("@@") ? t : t.slice(1) });
+      });
+      for (const [a, b] of spans(run.map((e) => e.text), terms)) {
+        for (let k = a; k <= b; k++) if (!gone.has(run[k].hunk)) { gone.add(run[k].hunk); more = true; }
+      }
+    }
+  }
+  return gone;
 }
 
 export function diffBody(diff: string, termsText: string | null, room = DIFF_ROOM): string {
@@ -157,7 +200,9 @@ export function diffBody(diff: string, termsText: string | null, room = DIFF_ROO
   const clean = (body: string) => privacyCheck({ id: "diff-part", topic: "diff", question: "diff", body, needs_facts: false, consequential: false }, termsText);
   // The owner's terms run on the text as git wrote it, before any placeholder: a line a term matches is left out
   // whatever its rewritten form looks like. Placeholders only rescue a line whose only failures are the built-in rules.
-  const termHit = (raw: string) => { const t = normalizeText(raw); return terms.some((re) => re.test(t)); };
+  // Round 2: a fresh copy of each pattern without g or y, so no match ever depends on an earlier one's lastIndex.
+  const plain = terms.map((re) => new RegExp(re.source, re.flags.replace(/[gy]/g, "")));
+  const termHit = (raw: string) => { const t = normalizeText(raw); return plain.some((re) => re.test(t)); };
   const keep = (raw: string): string | null => { if (termHit(raw)) return null; const t = placeholders(raw); return clean(t).ok ? t : null; };
   const files = diffFiles(diff);
   const named = (l: { path: string }[]) => l.map((f) => f.path).join(", ");
@@ -170,12 +215,13 @@ export function diffBody(diff: string, termsText: string | null, room = DIFF_ROO
     if (SKIPPED.some((re) => re.test(f.path) || re.test(f.old))) { skipped.push({ path }); return; }
     const all = f.text.replace(/\s*$/, "").split("\n").filter((l) => !INDEX_LINE.test(l));
     const reach = termReach(all, terms);
-    let n = 0, hunk = -1;
-    const hunks = new Set<number>(), lines: string[] = [];
-    all.forEach((l, at) => {
-      if (l.startsWith("@@")) hunk++;
-      if (hunk >= 0 && reach.hunks.has(hunk)) { hunks.add(hunk); return; }
-      const k = reach.lines.has(at) ? null : keep(l);
+    const shown = all.map((l, at) => (reach.lines.has(at) ? null : keep(l)));
+    const hunks = shownReach(all, shown, terms, new Set(reach.hunks)), hunkOf = hunksOf(all);
+    let n = 0;
+    const lines: string[] = [];
+    all.forEach((_, at) => {
+      if (hunkOf[at] >= 0 && hunks.has(hunkOf[at])) return;
+      const k = shown[at];
       if (k === null) n++; else lines.push(k);
     });
     const parts = [...(n ? [`${n} line${n === 1 ? "" : "s"}`] : []), ...(hunks.size ? [`${hunks.size} hunk${hunks.size === 1 ? "" : "s"}`] : [])];
@@ -200,7 +246,8 @@ export function diffBody(diff: string, termsText: string | null, room = DIFF_ROO
     const text = [head(out), ...shown.map((f) => f.text)].join("\n") + "\n";
     if (text.length <= room) {
       if (!shown.some((f) => f.kind === "code" && HUNK.test(f.text + "\n"))) throw new Error("the diff part keeps no code hunk, so it shows no code to review");
-      const c = clean(text);
+      // Round 2: the part as it reads with git's markers off is checked too.
+      const c = [clean(text), clean(text.replace(/^[+\- \\]/gm, ""))].find((r) => !r.ok) ?? { ok: true as const };
       if (!c.ok) throw new Error(`the diff part still fails the privacy check (${c.why.join("; ")}): write the brief by hand or split the change`);
       return text;
     }

@@ -265,3 +265,94 @@ describe("round 1: a term split by git's line markers", () => {
     expect(t).not.toContain("secretword");
   });
 });
+
+// Round 2 fixes (Cain 0.22.0): what is shown is checked, each side is rebuilt per hunk, and terms test without g or y.
+const diffOf = (r: ReturnType<typeof repo>, base: string, head: string) => {
+  const g = readDiff(r.dir, base, head);
+  expect(g.ok).toBe(true);
+  return (g as { diff: string }).diff;
+};
+const lines = (n: number, tag: string) => Array.from({ length: n }, (_, i) => `  ${tag}${i}();`).join("\n") + "\n";
+
+describe("round 2: what is shown, markers off", () => {
+  test("real git output: a removed line beside an added one that reads as the term leaves out its hunk", () => {
+    const r = repo();
+    r.put("pair.ts", "const x = 1;\n// Acme\nconst y = 1;\n"); r.put("code.ts", "const c = 1;\n");
+    const base = r.commit();
+    r.put("pair.ts", "const x = 1;\nCorp\nconst y = 1;\n"); r.put("code.ts", "const c = 2;\n");
+    const raw = diffOf(r, base, r.commit());
+    expect(raw).toContain("-// Acme\n+Corp\n");
+    const t = diffBody(raw, TERMS_R1);
+    expect(t).toContain("Left out by the privacy check: 1 hunk of pair.ts.");
+    expect(t).toContain("+const c = 2;");
+    expect(t.toLowerCase()).not.toContain("acme");
+    expect(passes(t)).toBe(true);
+    expect(passes(t.replace(/^[+\- \\]/gm, ""))).toBe(true);
+  });
+
+  test("real git output: an added term half, a line left out for an email, then the other half leaves out its hunk", () => {
+    const r = repo();
+    r.put("mail.ts", "const x = 1;\nconst y = 1;\n"); r.put("code.ts", "const c = 1;\n");
+    const base = r.commit();
+    r.put("mail.ts", "const x = 1;\n// Acme\n// mail to frobnitz@example.com\nCorp\nconst y = 1;\n"); r.put("code.ts", "const c = 2;\n");
+    const raw = diffOf(r, base, r.commit());
+    expect(raw).toContain("+// Acme\n+// mail to frobnitz@example.com\n+Corp\n");
+    const t = diffBody(raw, TERMS_R1);
+    expect(t).toContain("Left out by the privacy check: 1 hunk of mail.ts.");
+    expect(t.toLowerCase()).not.toContain("acme");
+    expect(t).not.toContain("frobnitz");
+    expect(passes(t.replace(/^[+\- \\]/gm, ""))).toBe(true);
+  });
+
+  test("real git output: an @@ header's function text ending in a term half above a line with the other half leaves out the hunk", () => {
+    const r = repo();
+    const before = "function go() { // Acme\n" + lines(6, "pad") + "Corp();\n" + lines(2, "mid") + "  old();\n" + lines(6, "tail") + "}\n";
+    r.put("fn.ts", before); r.put("code.ts", "const c = 1;\n");
+    const base = r.commit();
+    r.put("fn.ts", before.replace("  old();", "  changed();")); r.put("code.ts", "const c = 2;\n");
+    const raw = diffOf(r, base, r.commit());
+    expect(raw).toMatch(/^@@ [^\n]*@@ function go\(\) \{ \/\/ Acme\n Corp\(\);$/m);
+    const t = diffBody(raw, TERMS_R1);
+    expect(t).toContain("Left out by the privacy check: 1 hunk of fn.ts.");
+    expect(t.toLowerCase()).not.toContain("acme");
+    expect(t).toContain("+const c = 2;");
+  });
+
+  test("the whole part is checked with its markers off as well", () => {
+    // A term only the marker-stripped header line spells: no single line, hunk or name holds it.
+    expect(() => diffBody(file("cain/x.ts", ["const a = 1;"]), "re:\\s\\+\\+ b/cain\n")).toThrow(/still fails the privacy check/);
+  });
+});
+
+describe("round 2: each side rebuilt per hunk", () => {
+  test("real git output: two far-apart hunks whose edges would spell the term are both kept", () => {
+    const r = repo();
+    const src = (a: string, b: string) => lines(6, "a") + `  ${a}();\n` + lines(2, "b") + "// Acme\n" + lines(12, "gap") + "Corp\n" + lines(2, "c") + `  ${b}();\n` + lines(6, "d");
+    r.put("far.ts", src("one", "two"));
+    const base = r.commit();
+    r.put("far.ts", src("ONE", "TWO"));
+    const raw = diffOf(r, base, r.commit());
+    expect(raw.match(/^@@/gm)?.length).toBe(2);
+    expect(raw).toMatch(/ \/\/ Acme\n@@ /);
+    expect(raw).toMatch(/@@[^\n]*\n Corp\n/);
+    const t = diffBody(raw, TERMS_R1);
+    expect(t).not.toContain("Left out by the privacy check");
+    expect(t).toContain("+  ONE();");
+    expect(t).toContain("+  TWO();");
+    expect(passes(t)).toBe(true);
+    expect(passes(t.replace(/^[+\- \\]/gm, ""))).toBe(true);
+  });
+});
+
+describe("round 2: the raw line before any placeholder, every time", () => {
+  test("date, email and hash lines built at runtime: a term on the raw text drops each, in a row; a built-in one alone is rescued", () => {
+    const date = ["2026", "11", "30"].join("-"), mail = ["ops", "example.org"].join("@"), hash = ["cafe", "f00d"].join("") + " " + ["100", "644"].join("");
+    const terms = `re:${date}\nre:${mail.replace(".", "\\.")}\nre:cafef00d\n`;
+    const hit = [`// due ${date}`, `// due ${date} again`, `// to ${mail}`, `// to ${mail} again`, `// tree ${hash}`, `// tree ${hash} again`];
+    const t = diffBody(file("cain/x.ts", ["const ok = 1;", ...hit, `// other ${["2027", "01", "02"].join("-")}`]), terms);
+    expect(t).toContain("Left out by the privacy check: 6 lines of cain/x.ts.");
+    expect(t).toContain("+// other [date]");
+    for (const s of [date, mail, "cafef00d", "again"]) expect(t).not.toContain(s);
+    expect(t).not.toMatch(/\/\/ (due|to|tree) \[/);
+  });
+});
