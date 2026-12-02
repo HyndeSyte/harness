@@ -172,7 +172,8 @@ describe("item 7: private terms matched normalised", () => {
       }),
     );
     expect(r.code).toBe(0);
-    expect(puts[0].toLowerCase()).not.toContain("oak");
+    // The threads' text only: the signature's base64 can hold any three letters.
+    expect(JSON.stringify(JSON.parse(puts[0]).threads).toLowerCase()).not.toMatch(/\boak\b/);
     expect(JSON.parse(puts[0]).excluded_rows).toBe(1);
   });
 });
