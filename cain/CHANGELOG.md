@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.23.0
+
+- When Cain's session stops on a Claude usage limit, your phone and your chat hear it within 30 minutes, with nothing needed from Cain: "Cain hit his Claude usage limit". The App reads Claude Code's own limit line on his screen and his session's own history every 5 minutes. The limit's words in his own output, a diff or your messages don't raise it.
+- When his session is frozen, you hear "Cain is frozen" within 30 minutes too. The App's liveness check of his session now runs every 15 minutes instead of hourly, and he has 10 minutes to answer it. That costs about 72 more short turns of your Claude usage a day.
+- No alarm while he works on a long job whose history keeps growing or whose tool is still running, waits on you (a draft in his box, a question on his screen), restarts on purpose, or while one of his parts is down (that has its own alarm). None of these can hold the alarm past the 30 minutes.
+- Each stop is told once, in your chat and as a push to your phone, and comes down ("Cain is answering again") only when he answers a liveness check asked after it. A frozen stop later seen to be the usage limit is told once more, as the limit.
+
+## 0.22.0
+
+- Outside reviewers now judge by your review rule word for word: a finding holds a change only if the change itself causes it. A risk that was already there becomes its own Build item.
+- Reviews of a pull request can now carry the real code changes, not only Cain's summary. Vendored and generated files, and tests and docs when it's long, are left out and named, never swapped for a summary.
+- The privacy check is unchanged: dates, email addresses and git's file ids in the code are replaced by a plain placeholder, and a line it still blocks is left out and counted.
+- A design document gets one outside review, for advice, and is never held by it.
+- Gemini's reviews of fixes no longer stop with "the answer ran out of room before it finished".
+
 ## 0.21.0
 
 - Your site fills itself: after each change to your open list, Cain's App uploads a fresh snapshot to your site, with no approval per upload. It runs as root and as an uploader user of its own, never as Cain.
