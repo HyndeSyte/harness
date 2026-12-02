@@ -126,9 +126,12 @@ jobs:
   # required check (RELEASING.md); pytest and bun above stay the gate.
   # Dane approved on Dec 2, 2026: the worker is parked, so its tests (about 31 minutes) run only
   # when a pull request changes what they cover (.github/ci/pcjobs-paths.txt), decided inside the
-  # step by .github/scripts/pcjobs_changed.py. The job still runs and reports on every pull request,
-  # with no `if` (check_pr.py): otherwise it prints why it ran nothing and passes. The weekly run, a
-  # manual run and anything uncertain (no base or head, a git error, an unreadable list) run them.
+  # step by .github/scripts/pcjobs_changed.py. The step takes the script and its list from the base
+  # commit, never from the pull request's checkout, so a pull request can't edit how it is judged;
+  # the script compares the merge base of base and head against head. The job still runs and reports
+  # on every pull request, with no `if` (check_pr.py): otherwise it prints why it ran nothing and
+  # passes. The weekly run, a manual run and anything uncertain (no base or head, a base commit
+  # without the script or its list, a git error, no merge base, an unreadable list) run them.
   pcjobs-windows:
     runs-on: windows-latest
     steps:
@@ -146,7 +149,12 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           status=0
-          python -I .github/scripts/pcjobs_changed.py --event "$EVENT" --base "$BASE" --head "$HEAD" --list .github/ci/pcjobs-paths.txt || status=$?
+          if [ -n "$BASE" ] && git show "$BASE:.github/scripts/pcjobs_changed.py" > "$RUNNER_TEMP/pcjobs_changed.py" \
+             && git show "$BASE:.github/ci/pcjobs-paths.txt" > "$RUNNER_TEMP/pcjobs-paths.txt"; then
+            python -I "$RUNNER_TEMP/pcjobs_changed.py" --event "$EVENT" --base "$BASE" --head "$HEAD" --list "$RUNNER_TEMP/pcjobs-paths.txt" || status=$?
+          else
+            echo "running the tests: no selector and list to read at the base commit (not a pull request, or its base has none)"
+          fi
           if [ "$status" = 10 ]; then exit 0; fi
           bun test cain/tests/pcjobs.test.ts
 

@@ -1,9 +1,13 @@
 # What the PC worker's Windows tests (cain/tests/pcjobs.test.ts, job pcjobs-windows in
-# .github/workflows/tests.yml) cover: everything the test file imports, reads or starts, and
-# what those import or read in turn. .github/scripts/pcjobs_changed.py runs the tests only when a
-# pull request changes a path here. One path a line, from the repository's root; a line ending
-# in "/" covers everything under that folder. tests/test_check_pr.py fails when the test file, or
-# a file it imports, reads or starts, isn't covered, so add a path here with any new one.
+# .github/workflows/tests.yml) cover: everything the test file imports, reads or starts, what
+# those import, read or start in turn, and the toolchain files bun resolves for them.
+# .github/scripts/pcjobs_changed.py runs the tests only when a pull request changes a path here.
+# The job reads this list, and the script, from the pull request's base commit, so an edit to
+# either takes effect only once it is on main (and, being listed, runs the tests on its own pull
+# request). One path a line, from the repository's root; a line ending in "/" covers everything
+# under that folder. tests/test_security_ci.py
+# (test_everything_the_windows_tests_reach_is_on_the_list) fails when anything the scan in
+# tests/pcjobs_reach.py finds isn't covered, so add a path here with any new one.
 
 # The test, its helpers and the fake CLI it starts.
 cain/tests/pcjobs.test.ts
@@ -31,8 +35,20 @@ cain/config.yaml
 CLAUDE.md
 .claude/settings.json
 
-# The guard surface's hash lines (RELEASING.md), the job itself and this selection.
-cain/tools/guard-surface.sh
+# The toolchain bun resolves for these files: the nearest bunfig.toml, package.json, bun.lock or
+# bun.lockb and tsconfig*.json, at the repository's root or in cain/, where they exist (today
+# only this one).
+cain/tsconfig.check.json
+
+# The job itself, this selection and the tests that check it.
 .github/workflows/tests.yml
 .github/scripts/pcjobs_changed.py
 .github/ci/pcjobs-paths.txt
+tests/test_security_ci.py
+tests/test_check_pr.py
+tests/pcjobs_reach.py
+
+# Not started by these tests (nothing they start reads RELEASING.md either): the guard surface's
+# tool, listed because it prints the hash lines of guard files the tests cover. Its own tests,
+# cain/tests/guard-surface.test.ts, run in the bun job.
+cain/tools/guard-surface.sh

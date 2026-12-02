@@ -354,6 +354,38 @@ def test_the_windows_job_keeps_running_its_tests():
     assert check_pr.check_workflows(w) == []          # the job's own rules still hold; this is the new check
 
 
+def test_the_windows_job_takes_its_selector_and_list_from_the_base_commit():
+    """A pull request could edit the selector or its list (or the coverage test) to skip the tests while
+    changing what they cover: the step must read both from the base commit, every mention of either."""
+    tests = ".github/workflows/tests.yml"
+    sel, lst = check_pr.PCJOBS_SELECTOR
+    msg = lambda f: (f"{tests}: job pcjobs-windows must take {f} from the base commit "
+                     f'(git show "$BASE:{f}"), never from the pull request\'s checkout.')
+    cases = {
+        # the checkout's own selector run instead of the base's copy
+        ('python -I "$RUNNER_TEMP/pcjobs_changed.py"', f"python -I {sel}"): [msg(sel)],
+        # the checkout's own list
+        ('--list "$RUNNER_TEMP/pcjobs-paths.txt"', f"--list {lst}"): [msg(lst)],
+        # from the head instead of the base
+        (f'git show "$BASE:{sel}"', f'git show "$HEAD:{sel}"'): [msg(sel)],
+        (f'git show "$BASE:{lst}"', f'git show "$HEAD:{lst}"'): [msg(lst)],
+        # copied from the working tree
+        (f'git show "$BASE:{lst}" >', f"cp {lst}"): [msg(lst)],
+    }
+    for (old, new), want in cases.items():
+        w = _workflows()
+        assert old in w[tests], old
+        w[tests] = w[tests].replace(old, new)
+        assert check_pr.check_pcjobs(w, _tree()) == want, (old, new)
+    # A step that runs the tests plainly, naming neither, needs nothing from the base.
+    plain = ("on: pull_request\njobs:\n  pcjobs-windows:\n    runs-on: windows-latest\n    steps:\n"
+             "      - run: bun test cain/tests/pcjobs.test.ts\n")
+    assert check_pr.check_pcjobs({tests: plain}, _tree()) == []
+    # A step naming only the list, from the checkout, must take both from the base.
+    only_list = plain.replace("      - run: bun", f"      - run: cat {lst}\n      - run: bun")
+    assert check_pr.check_pcjobs({tests: only_list}, _tree()) == [msg(sel), msg(lst)]
+
+
 def test_the_selector_and_its_list_stay_in_place():
     tests = ".github/workflows/tests.yml"
     for gone in check_pr.PCJOBS_SELECTOR:

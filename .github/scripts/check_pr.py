@@ -37,9 +37,11 @@
    workflow reports under its name). It may be removed. Dane approved on Dec 2, 2026 that its
    tests run only when a pull request changes what they cover: the job still runs and reports
    on every pull request, and its step asks .github/scripts/pcjobs_changed.py, which reads
-   .github/ci/pcjobs-paths.txt. While the job is there, one of its steps runs
-   `bun test cain/tests/pcjobs.test.ts`, and when it names the script, the script and its
-   list are in the tree (a missing one would only run the tests every time, but say so).
+   .github/ci/pcjobs-paths.txt. While the job is there, check_pcjobs checks that one of its
+   steps names `bun test cain/tests/pcjobs.test.ts` (it doesn't check what the rest of the step
+   does around it), and, when a step names the script: that the step takes the script and the
+   list from the base commit (`git show "$BASE:<path>"`) and names neither any other way, and
+   that both are in the tree.
 
 It reads the pull request only through git (diff, show, ls-tree) and never runs
 or imports its files. In CI, pr.yml runs main's copy of this script:
@@ -84,8 +86,9 @@ REQUIRED_JOBS = {".github/workflows/tests.yml": ("pytest", "bun", "secrets"),
 # head's workflow names them (RELEASING.md): while one is there, the rules above hold for it.
 GATED_JOBS = {".github/workflows/tests.yml": ("pcjobs-windows",)}
 # pcjobs-windows runs its tests only when a pull request changes what they cover (Dane, Dec 2,
-# 2026); the job still always runs and reports. While it is there it keeps running the tests, and
-# the script that decides and its list stay in place.
+# 2026); the job still always runs and reports. While it is there, a step names the tests' command,
+# and a step that names the script that decides takes it and its list from the base commit, and
+# both stay in the tree.
 PCJOBS_TESTS = "bun test cain/tests/pcjobs.test.ts"
 PCJOBS_SELECTOR = (".github/scripts/pcjobs_changed.py", ".github/ci/pcjobs-paths.txt")
 FILTER_KEYS = ("branches", "branches-ignore", "paths", "paths-ignore", "tags", "tags-ignore")
@@ -420,8 +423,10 @@ def check_workflows(workflows: dict[str, str | None]) -> list[str]:
 
 
 def check_pcjobs(workflows: dict[str, str | None], paths: set[str]) -> list[str]:
-    """While tests.yml has the pcjobs-windows job: a step of it runs the PC worker's tests, and
-    the script that decides when, if a step names it, is in the tree with its list."""
+    """While tests.yml has the pcjobs-windows job: a step of it names the PC worker's tests'
+    command, and a step that names the script deciding when takes the script and its list from the
+    base commit (`git show "$BASE:<path>"`, every mention of either in that form), with both in the
+    tree. It reads the step's text; it doesn't run it or check the rest of what it does."""
     path = ".github/workflows/tests.yml"
     try:
         doc = load_yaml(workflows.get(path) or "")
@@ -437,6 +442,14 @@ def check_pcjobs(workflows: dict[str, str | None], paths: set[str]) -> list[str]
     if not any(PCJOBS_TESTS in r for r in runs):
         problems.append(f"{path}: job pcjobs-windows no longer runs `{PCJOBS_TESTS}`; while the job is "
                         "there it runs the PC worker's tests (only when they're needed, but it runs them).")
+    for r in runs:
+        if not any(f in r for f in PCJOBS_SELECTOR):
+            continue
+        for f in PCJOBS_SELECTOR:
+            from_base = f'git show "$BASE:{f}"'
+            if from_base not in r or r.count(f) != r.count(f'"$BASE:{f}"'):
+                problems.append(f"{path}: job pcjobs-windows must take {f} from the base commit "
+                                f"({from_base}), never from the pull request's checkout.")
     if any(PCJOBS_SELECTOR[0] in r for r in runs):
         for f in PCJOBS_SELECTOR:
             if f not in paths:

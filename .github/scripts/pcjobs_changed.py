@@ -5,14 +5,18 @@ minutes a run) run only when a pull request changes what they cover, the paths l
 .github/ci/pcjobs-paths.txt. The job itself still runs and reports on every pull request
 (RELEASING.md, check_pr.py); only its test step is decided here.
 
-It compares the pull request's base and head with git (whole history fetched, rename
-detection off, so a move or a deletion counts at its old path too). It prints one line
-saying what it decided and why, and exits:
+It compares what the pull request changed since it forked from its base: the merge base of
+base and head against head, with git (whole history fetched, rename detection off, so a move
+or a deletion counts at its old path too). Comparing base's tip against head instead would
+miss a covered file changed on both sides to the same text. The job takes this script and its
+list from the base commit (git show "$BASE:..."), never from the pull request's own files, so
+a pull request can't change how it is judged. It prints one line saying what it decided and
+why, and exits:
   10  nothing listed changed: the job runs no tests and passes;
   0   run the tests.
 Anything uncertain runs them: not a pull request (the weekly or a manual run), no base or
-head, a git command that fails, no change at all, or a list that is missing, unreadable or
-empty. The job's step runs the tests on every exit but 10, so a crash here runs them too.
+head, a git command that fails, no merge base, no change at all, or a list that is missing,
+unreadable or empty. The job's step runs the tests on every exit but 10, so a crash here runs them too.
 """
 from __future__ import annotations
 
@@ -35,13 +39,21 @@ def covered(path: str, listed: list[str]) -> bool:
     return any(path.startswith(entry) if entry.endswith("/") else path == entry for entry in listed)
 
 
+class NoForkPoint(Exception):
+    """git found no merge base of base and head."""
+
+
 def changed(base: str, head: str, git=subprocess.run) -> list[str]:
-    """Every path that differs between base and head, a move counting at both ends.
-    Raises when git fails."""
+    """Every path the pull request changed since it forked (the merge base of base and head
+    against head), a move counting at both ends. Raises when git fails or finds no merge base."""
     for ref in (base, head):
         git(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
             capture_output=True, text=True, check=True)
-    out = git(["git", "diff", "--no-renames", "--name-only", "-z", base, head],
+    r = git(["git", "merge-base", base, head], capture_output=True, text=True, check=False)
+    fork = (r.stdout or "").strip()
+    if r.returncode != 0 or not fork:
+        raise NoForkPoint(base, head)
+    out = git(["git", "diff", "--no-renames", "--name-only", "-z", fork, head],
               capture_output=True, text=True, check=True).stdout
     return [p for p in out.split("\0") if p]
 
@@ -60,10 +72,12 @@ def decide(event: str, base: str, head: str, list_path: str, git=subprocess.run)
         return RUN, f"running the tests: {list_path} lists nothing"
     try:
         paths = changed(base, head, git)
+    except NoForkPoint:
+        return RUN, "running the tests: git found no merge base of base and head"
     except (OSError, subprocess.CalledProcessError) as e:
         return RUN, f"running the tests: git couldn't compare base and head ({type(e).__name__})"
     if not paths:
-        return RUN, "running the tests: git shows no change between base and head"
+        return RUN, "running the tests: git shows no change since the pull request forked from its base"
     hits = [p for p in paths if covered(p, listed)]
     if hits:
         more = f" and {len(hits) - 1} more" if len(hits) > 1 else ""
