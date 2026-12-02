@@ -4,7 +4,7 @@
 # page is Ingress: a terminal for the one-time sign-in, reachable only through
 # Home Assistant (nginx admits the Ingress proxy and nothing else).
 name: Cain
-version: "0.20.5"
+version: "0.22.0"
 slug: cain
 description: >-
   A Claude Code session that stays running on this box and answers your private
@@ -77,6 +77,11 @@ timeout: 30
 # probe subshells, never by Cain's session, never logged. Empty: no verdicts, and never armed.
 # keeper_accept_min (0.19.0, Keeper 0.1.15): how long the link waits, outside the hook's 10 seconds, for Keeper's
 # "accepted" (its backup made and checked) before it gives up on a Ship run: 1 to 15 minutes, default 5.
+# surface_access_client_id, surface_access_client_secret, surface_publisher_token (0.22.0): the site feed's
+# new Cloudflare Access service token and the Worker's publisher token (DOCS.md, "The surface feed"), and
+# surface_access_expires the day that service token expires (YYYY-MM-DD; the feed alarms 30 days before).
+# Read only by the feed (root), through one descriptor, from this file root's 0600; handed to each upload on
+# its standard input, never logged. Any empty: the feed proves nothing and uploads nothing.
 # notice_hook: the id of the Home Assistant webhook the App's alarms go to (DOCS.md,
 # "If Cain stops"), a random id hidden like a key. Empty: the alarms go to Discord only.
 options:
@@ -100,6 +105,10 @@ options:
   keeper_url: "http://0fcc2575-keeper:8097"
   keeper_token: ""
   keeper_accept_min: 5
+  surface_access_client_id: ""
+  surface_access_client_secret: ""
+  surface_publisher_token: ""
+  surface_access_expires: ""
 schema:
   github_token: password?
   gemini_api_key: password?
@@ -121,3 +130,7 @@ schema:
   keeper_url: match(^http://[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$)?
   keeper_token: password?
   keeper_accept_min: int(1,15)?
+  surface_access_client_id: password?
+  surface_access_client_secret: password?
+  surface_publisher_token: password?
+  surface_access_expires: match(^([0-9]{4}-[0-9]{2}-[0-9]{2})?$)?

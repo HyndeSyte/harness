@@ -210,6 +210,53 @@ code gave his drill check the wrong kind of store, so every install of Cain was 
 drill flags' high-water time can't be kept". 0.19.2 fixes it, and his tests now fail on that kind of
 mix-up before a change can reach a Ship card.
 
+## The surface feed (since 0.22.0)
+
+Your site fills itself: after each change to your open list (`state/PENDING.md`, `state/holds.json`,
+`state/notes/`), and after each change to the filter, the App uploads a fresh signed snapshot, with no
+approval per upload. Root does it (`/opt/cain/feed/main.ts`), uploading as a user of its own (`surface`),
+never as Cain; Cain can't read the signing key, the tokens, the filter or the rows left out.
+
+**What it keeps.** `/data/surface-feed` is root's (0711): `status.txt` (one line Cain may read: counts, the
+key-list line, the rotation, the last upload), `state.json`, `rotation.json` (each probe's real answer and
+time), `dry-run/`, `left-out.txt` (the words of rows left out: root's alone), `enabled`, `old/` (the old key,
+read once as Cain), `mirror` (root's own clone of the record from GitHub, read with `github_token`, never
+pushed) and `key/` (the fresh key, the uploader's alone). `/data/surface-policy` holds your
+`private-terms.txt` and `exporter.json` and the terms Cain proposed (`added-terms.txt`: plain words only,
+only ever added).
+
+**How it decides.** Every minute it asks GitHub whether main moved and fetches only then (every 5 minutes
+after an error). Before each upload it pins the commit and the filter, runs the exporter's check on them
+(rows in, left out and up), holds the upload when the list is empty or far more rows than before would be
+left out (at least 5 more and at least twice as many), and only then sends the very bytes it checked. A
+filter changed meanwhile sends nothing. Any failed check or upload stops uploads until the filter changes
+or a day passes. A rewritten record history means one full upload, logged.
+
+**Setup, once (yours).**
+1. Cloudflare, Zero Trust, Access, Service credentials: create the service token `surface feed` with a set
+   duration; in Applications, `surface ingest`, policy `exporter`, include only `surface feed`; delete the
+   old service token outright.
+2. At your laptop: a new publisher token, `openssl rand -base64 48`; `wrangler secret put PUBLISHER_CLIENT_ID`
+   (the new Client ID), `wrangler secret put PUBLISHER_TOKEN`, `wrangler secret delete PUBLISHER_TOKEN_PREVIOUS`,
+   `echo none | wrangler secret put EXPORTER_ROTATION`.
+3. Settings, Apps, Cain, Configuration: `surface_access_client_id`, `surface_access_client_secret`,
+   `surface_publisher_token` and `surface_access_expires` (the token's expiry day), then Save.
+4. At the Pi, as root: your terms and config
+   (`sudo docker exec -i <container> sh -c 'cat > /data/surface-policy/private-terms.txt' < private-terms.txt`,
+   the same for `exporter.json`).
+5. "Your site's old key is checked" reaches your phone: Cain starts the Build that adds the status's key-list
+   line and retires the old key. After its Ship, from that main: the key list pipe and `wrangler pages deploy`
+   (surface/README.md, Deploy by hand), then the live check.
+6. The App then proves the rotation (the new key works, the old one is refused) and sends the dry run line;
+   run the command it carries.
+
+**Alarms** come through the App's own channel (Discord and your phone), once each: "Your site stopped
+updating" (a failed check or upload, a broken run copy, or the feed's status over 15 minutes old), "Your
+site's record isn't fresh" (no fetch for a day), "Your site held an upload" or "...an empty list", "Your
+site's keys need you" (options unset or the old key unchecked a day after the first start, the rotation
+unproven a day, failing after uploads began, any probe answered 200, or the token 30 days from expiring) and
+"Your site's dry run". A good upload clears them.
+
 ## If the calendar specialist stops
 
 Cain's App and the Harness App check each other every minute. If Harness hasn't

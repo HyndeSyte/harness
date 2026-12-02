@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.22.0
+
+- Your site fills itself: after each change to your open list, Cain's App uploads a fresh snapshot to your site, with no approval per upload. It runs as root and as an uploader user of its own, never as Cain.
+- A fresh signing key, made inside the App where Cain can't read it. Before the first upload the App checks the old key live, then proves the rotation against your site: the new key works and the old one is refused.
+- Uploads start only once you turn on a dry run: one line with its counts (rows in, left out, up) and the command that turns it on reaches your phone. A change to your filter stops uploads until you turn on its new dry run.
+- Nothing is uploaded when far more rows than before would be left out, or when the list would be empty: your site keeps its last snapshot with its time, and you hear why.
+- New options for the feed's Access service token, its expiry day and the publisher token. Alarms come through the App's own channel when setup stalls, the keys need you, the record can't be read for a day, an upload fails, or the token is 30 days from expiring.
+
 ## 0.20.5
 
 - A calendar card too long to quote your whole message now comes as a reply to your message, which the calendar specialist posts just above it. The card never goes out before your message is out.
