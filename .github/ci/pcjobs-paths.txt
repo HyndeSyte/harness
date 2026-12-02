@@ -37,8 +37,27 @@ CLAUDE.md
 
 # The toolchain bun resolves for these files: the nearest bunfig.toml, package.json, bun.lock or
 # bun.lockb and tsconfig*.json, at the repository's root or in cain/, where they exist (today
-# only this one).
+# only this one), and what a tsconfig extends.
 cain/tsconfig.check.json
+
+# What bun loads without any code naming it, listed whether it exists or not, so a pull request
+# that creates one runs the tests (pcjobs_reach.ALWAYS; tests/test_security_ci.py checks each is
+# here): the root's toolchain, even where a nearer copy exists, since bun test runs at the root;
+# the root's and cain/'s tsconfig.json; and the .env files bun reads, at the root and in cain/.
+bunfig.toml
+package.json
+bun.lock
+bun.lockb
+tsconfig.json
+cain/tsconfig.json
+.env
+.env.test
+.env.local
+.env.test.local
+cain/.env
+cain/.env.test
+cain/.env.local
+cain/.env.test.local
 
 # The job itself, this selection and the tests that check it.
 .github/workflows/tests.yml

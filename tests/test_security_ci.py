@@ -237,7 +237,23 @@ def _change(repo, write=None, delete=(), moves=()):
     return _git(repo, "rev-parse", "HEAD")
 
 
+def _merge(repo, base, head):
+    """The merge commit a pull_request run checks out (parents base, then head), left checked out; the
+    checkout as it was when git can't make one (unrelated histories, a commit it doesn't have)."""
+    was = _git(repo, "rev-parse", "HEAD")
+    try:
+        _git(repo, "checkout", "-q", "--detach", base)
+        _git(repo, "merge", "-q", "--no-ff", "--no-edit", head)
+    except subprocess.CalledProcessError:
+        subprocess.run(["git", "-C", str(repo), "merge", "--abort"], capture_output=True)
+        _git(repo, "checkout", "-q", "--detach", was)
+    return _git(repo, "rev-parse", "HEAD")
+
+
 def _decide(repo, base, head, event="pull_request", lst="lists/paths.txt", **kw):
+    """As the job decides: on the merge commit of base and head, unless a test names its own checkout."""
+    if "checkout" not in kw and "git" not in kw and base and head:
+        _merge(repo, base, head)
     return pcjobs_changed.decide(event, base, head, lst, **kw)
 
 
@@ -363,6 +379,45 @@ def test_no_merge_base_runs_the_tests(sel_repo):
     assert code == RUN and "git couldn't compare" in line
 
 
+def test_a_file_main_renamed_into_a_listed_folder_counts_where_the_pull_request_edits_it(sel_repo):
+    """Main renames an unlisted file into a listed folder; the pull request edits it at its old path.
+    What the pull request changed since it forked names only the old path; the merge the job checks
+    out puts the edit in the listed folder, so comparing base with it runs the tests."""
+    body = "".join(f"line {n}\n" for n in range(40))
+    fork = _change(sel_repo, {"other/x.ts": body})
+    _git(sel_repo, "checkout", "-q", "-b", "pr")
+    head = _change(sel_repo, {"other/x.ts": body + "the pull request's edit\n"})
+    _git(sel_repo, "checkout", "-q", "main")
+    base = _change(sel_repo, moves=[("other/x.ts", "pc/x.ts")])
+    assert _git(sel_repo, "merge-base", base, head) == fork
+    assert pcjobs_changed.changed(base, head) == ["other/x.ts"]                    # unlisted on its own
+    merge = _merge(sel_repo, base, head)
+    assert "the pull request's edit" in (sel_repo / "pc/x.ts").read_text()          # git followed main's rename
+    assert pcjobs_changed.merged(base, head, merge) == ["pc/x.ts"]
+    code, line = pcjobs_changed.decide("pull_request", base, head, "lists/paths.txt", checkout=merge)
+    assert code == RUN and "pc/x.ts" in line
+    assert pcjobs_changed.main(["--event", "pull_request", "--base", base, "--head", head,
+                                "--list", "lists/paths.txt"]) == RUN                 # HEAD is the merge
+
+
+def test_a_checkout_that_isnt_the_merge_of_base_and_head_runs_the_tests(sel_repo):
+    base = _git(sel_repo, "rev-parse", "HEAD")
+    _git(sel_repo, "checkout", "-q", "-b", "pr")
+    head = _change(sel_repo, {"other/thing.py": "y\n"})
+    _git(sel_repo, "checkout", "-q", "main")
+    base2 = _change(sel_repo, {"other/new.md": "n\n"})
+    merge = _merge(sel_repo, base2, head)
+    assert _decide(sel_repo, base2, head, checkout=merge)[0] == SKIP                 # the certain case
+    other = _merge(sel_repo, base, head)                                              # a merge on another base
+    _git(sel_repo, "checkout", "-q", "--detach", head)
+    _git(sel_repo, "merge", "-q", "--no-ff", "--no-edit", base2)
+    swapped = _git(sel_repo, "rev-parse", "HEAD")                                     # parents head, then base
+    for checkout in (head, base2, other, swapped, "no-such-ref"):
+        code, line = _decide(sel_repo, base2, head, checkout=checkout)
+        assert code == RUN, checkout
+        assert "isn't a merge commit" in line or "git couldn't compare" in line, line
+
+
 def test_a_crlf_list_reads_the_same(sel_repo):
     base = _git(sel_repo, "rev-parse", "HEAD")
     head = _change(sel_repo, {"pc/worker.ts": "w3\n"})
@@ -396,9 +451,11 @@ def test_the_windows_job_always_runs_and_reports_and_decides_inside_its_step():
     assert "${{" not in run                                                  # values come in through env only
 
 
-def _run_step(tmp_path, exit_code=0, base="a", show_fails=(), event="pull_request"):
-    """The step's own shell, with git, python and bun stubbed. git show writes what it was asked for
-    (or fails for the paths in show_fails); python records its arguments and exits with exit_code."""
+def _run_step(tmp_path, exit_code=0, base="a", show_fails=(), event="pull_request", bun_exit=0, rc=0):
+    """The step's own shell as GitHub runs `shell: bash` (bash --noprofile --norc -eo pipefail), with git,
+    python and bun stubbed. git show writes what it was asked for (or fails for the paths in show_fails);
+    python records its arguments and exits with exit_code; bun records its own and exits with bun_exit.
+    The step must exit with rc."""
     run = next(s for s in _pcjobs_job()["steps"] if "pcjobs_changed.py" in str(s.get("run", "")))["run"]
     bin_dir, temp = tmp_path / "bin", tmp_path / "temp"
     bin_dir.mkdir()
@@ -408,15 +465,16 @@ def _run_step(tmp_path, exit_code=0, base="a", show_fails=(), event="pull_reques
     stubs = {
         "git": f'[ "$1" = show ] || exit 9\nfor bad in {fails}; do [ "$2" = "$bad" ] && exit 128; done\necho "from $2"',
         "python": f'echo "$@" > "{py_args}"\nexit {exit_code}',
-        "bun": f'echo "$@" > "{marker}"',
+        "bun": f'echo "$@" > "{marker}"\nexit {bun_exit}',
     }
     for name, body in stubs.items():
         f = bin_dir / name
         f.write_text(f"#!/bin/sh\n{body}\n")
         f.chmod(f.stat().st_mode | stat.S_IEXEC)
     env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "EVENT": event, "BASE": base, "HEAD": "b", "RUNNER_TEMP": str(temp)}
-    r = subprocess.run(["bash", "-e", "-c", run], env=env, cwd=tmp_path, capture_output=True, text=True)
-    assert r.returncode == 0, r.stderr
+    r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run], env=env, cwd=tmp_path,
+                       capture_output=True, text=True)
+    assert r.returncode == rc, (r.returncode, r.stdout, r.stderr)
     return marker.exists(), (py_args.read_text().split() if py_args.exists() else None), temp, r.stdout
 
 
@@ -450,6 +508,17 @@ def test_no_selector_or_list_at_the_base_commit_runs_the_tests(tmp_path, show_fa
     assert "running the tests: no selector and list to read at the base commit" in out
 
 
+@pytest.mark.parametrize("missing", [".github/scripts/pcjobs_changed.py", ".github/ci/pcjobs-paths.txt"])
+@pytest.mark.parametrize("bun_exit", [0, 1])
+def test_git_show_failing_at_the_base_runs_bun_and_bun_decides_the_step(tmp_path, missing, bun_exit):
+    """git show "$BASE:..." failing for the selector, or separately for the list: bun runs, the selector
+    doesn't, and the step's result is bun's, so a failing test fails the step."""
+    ran, args, _, out = _run_step(tmp_path, 10, show_fails=(missing,), bun_exit=bun_exit, rc=bun_exit)
+    assert ran and args is None
+    assert (tmp_path / "bun-ran").read_text().strip() == "test cain/tests/pcjobs.test.ts"
+    assert "running the tests: no selector and list to read at the base commit" in out
+
+
 # What cain/tests/pcjobs.test.ts reaches, read from the code by tests/pcjobs_reach.py, failing closed:
 # every path it builds must resolve to a path on the list, or be allowed here, each with a reason.
 
@@ -463,6 +532,10 @@ def _each(reason: str, *keys) -> dict:
     return {k: reason for k in keys}
 
 
+def _in(file: str, reason: str, *sources) -> dict:
+    return {(file, src): reason for src in sources}
+
+
 # Bases of a join or resolve that are folders made or found at run time, never files in this
 # repository. A new base the scan meets fails the test until it is added here with its reason.
 PCJOBS_RUNTIME_BASES = {
@@ -473,20 +546,20 @@ PCJOBS_RUNTIME_BASES = {
             "two.q.home", "three.q.home", "off.q.home", "drift.q.home", "fact.q.home", "p.home", "p.udd"),
     **_each("a folder a test made under tmpdir() or a rig's folder and named locally (in the worker or the keeper, "
             "a folder it was handed at run time)",
-            "root", "dir", "d", "seed", "home", "udd", "out", "pf", "claudeHome", "daily", "extra", "other",
-            "chromeDefault", "edgeDefault", "own", "keyDir", "pfA", "pfB", "prof", "ver", "res", "app", "base", "cfg",
-            "bad", "marks", "cap", "holdFile", "home2", "xdg", "user", "cwd"),
+            "root", "dir", "d", "home", "udd", "out", "pf", "pfA", "pfB", "base", "bad", "marks", "home2", "xdg", "user"),
     **_each("a folder a test hands the worker in its environment, made under tmpdir()",
             "env.CLAUDE_CONFIG_DIR", "env.PCW_INVENTORY_DIR"),
     **_each("the hold-cleared file of a test rig's PC home (under tmpdir())", "holdClearedFile(q.opts())"),
+    **_each("the folder a test rig's queue clone sits in, made under tmpdir()", "q.cfg.dir"),
+    **_each("the worker's Program Files and LocalAppData folders, as the environment names them at run time", "r"),
     **_each("the keeper's and the record's folders on the Pi, from their config or what they list at run time",
-            "cfg.queue", "cfg.outcomes", "cfg.dir", "cfg.used ?? USED_REUSE", "inbox", "abs", "at", "p"),
+            "cfg.queue", "cfg.outcomes", "cfg.dir", "cfg.used ?? USED_REUSE", "abs", "at"),
     **_each("the worker's folders on the PC: its home, its own paths there (P), and what install.json, the "
             "environment or Windows name at run time",
             "o.home", "P.cliConfig(o)", "P.cwd(o)", "P.lock(o)", "P.probeMarks(o)", "P.queue(o)",
             "inst.profile.user_data_dir", "p.user_data_dir", "inst.native_host_manifest", "userDataDir", "profileDir",
             "pf86", "h", "l", "process.env.LOCALAPPDATA ?? join(h, \"AppData\", \"Local\")", "x",
-            "p.trim().replace(/^\"+|\"+$/g, \"\").trim()", "marker", "file", "f",
+            "p.trim().replace(/^\"+|\"+$/g, \"\").trim()", "file", "f",
             "flag(args, \"--home\", process.env.PC_WORKER_HOME ?? process.cwd())"),
 }
 # Paths the scan can't resolve that are known not to be files in this repository: (file, source).
@@ -498,13 +571,95 @@ PCJOBS_UNRESOLVED = {
         "cain/tests/pcworker-testbuild.ts (reached where TESTBUILD is defined, a literal join beside the test) "
         "written with forward slashes for NODE_OPTIONS",
 }
+# Arguments of a read or a spawn, and paths in a shell script, that the scan can't resolve to a literal or a
+# path here: (file, source). Each is a problem until it is listed with its reason.
+PCJOBS_UNRESOLVED_ARGS = {
+    **_in('cain/rootfs/opt/cain/link/shipkey.ts', "the Ship key pair's files, handed in at run time on the Pi",
+          'keyPath', 'pubPath'),
+    **_in('cain/rootfs/opt/cain/pcjobs.sh', "the keeper's queue and outcome folders on the Pi (PC_JOBS_QUEUE and PC_JOBS_OUTCOMES, under /data), and request ids made at run time",
+          '$outcomes/$rid.json', '$queue/$rid.json', '$queue/.$rid.json'),
+    **_in('cain/rootfs/opt/cain/pcjobs/core.ts', 'the Public Suffix List file pslText is handed; its default, PSL_FILE, is a join beside core.ts and reached there',
+          'file'),
+    **_in('cain/rootfs/opt/cain/pcjobs/main.ts', "the keeper's folders and files on the Pi (its queue clone, its outcomes, the Discord env file, its tap records), from its config at run time",
+          'cfg.discordEnv ?? DISCORD_ENV', 'cfg.queue', 'cfg.used ?? USED_REUSE', 'd', 'dir', 'f', 'file',
+          'toldFile(cfg)'),
+    **_in('cain/rootfs/opt/cain/pcjobs/main.ts', 'git, run by the keeper on its queue clone on the Pi, with arguments, options and environment made at run time',
+          'Buffer.from(conf)', '`${a.commit}^{commit}`', 'a.commit', 'args', 'cfg.dir', 'cwd', 'env', 'fetched',
+          'process.env.PATH ?? "/usr/bin:/bin"', 'timeoutMs'),
+    **_in('cain/rootfs/opt/cain/pcjobs/worker.ts', "the worker's own files on the PC: paths in its home (P), its install file's folders, its marks and the Chrome profile, handed in or made at run time, and Linux's /proc process table; none is a file here",
+          'P.allow(o)', 'P.cliConfig(o)', 'P.confirmed(o)', 'P.evidence(o)', 'P.hookCapture(o)', 'P.hookTiming(o)',
+          'P.owner(o)', 'P.probeMarks(o)', 'P.stop(o)', '`/proc/${d}/stat`', '`/proc/${pid}/stat`', 'd', 'dir',
+          'entriesFile', 'f', 'f.prompt', 'f.settings', 'file', 'keyFile', 'markerPath(dir, token)', 'p', 'stopFile',
+          'tmp', 'udd'),
+    **_in('cain/rootfs/opt/cain/pcjobs/worker.ts', 'a program the worker starts and its arguments, options and environment, made at run time on the PC (bun, git, PowerShell, icacls, the C# compiler and its helper, the Claude CLI, a script handed to it); none is a file here',
+          'ACL_SCRIPT',
+          'JSON.stringify([])', 'JSON.stringify(["selftest.invalid"])',
+          'JSON.stringify({ hook_event_name: "PreToolUse", session_id: SELFTEST_SESSION, tool_use_id: id, tool_name: name, tool_input: { url: SELFTEST_URL } })',
+          'P.queue(o)', 'String(pid)', '`"for %I in ("${p}") do @echo %~sI"`', '`${v.key}\\\\${name}`',
+          '`/out:${exe}`', '`core.hooksPath=${join(P.queue(o), ".git", "no-hooks")}`',
+          '`require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(grand)}], { stdio: "ignore" }); setInterval(() => {}, 1000)`',
+          'a', 'args', 'argv.slice(1)', 'argv[0]', 'csc', 'cwd', 'dir', 'e', 'env', 'exe', 'file',
+          'files.slice(0, 20)', 'full.slice(1)', 'full[0]', 'helper', 'input', 'inst.claude', 'k', 'more',
+          'navCall(id, c.url)', 'path', 'plat !== "win32"', 'process.env', 'process.execPath',
+          'process.platform !== "win32"', 'script', 'v.flag'),
+    **_in('cain/rootfs/opt/cain/pcjobs/worker.ts', 'handed on as the default file check of chromeExe, cscPath and envProblem, which check paths the environment names at run time',
+          'existsSync'),
+    **_in('cain/rootfs/opt/cain/record/main.ts', "the record keeper's folders and files on the Pi (its inbox, queue and outcomes), from its config at run time",
+          'abs', 'at', 'cfg.queue', 'd', 'file', 'next', 'outcomeFile(cfg, before.id)'),
+    **_in('cain/rootfs/opt/cain/record/main.ts', 'git, run by the record keeper on its clone on the Pi, with arguments, options and environment made at run time',
+          'args', 'cfg.dir', 'cwd', 'env', 'sha'),
+    **_in('cain/tests/fake-cli-timing.ts', "the fake CLI starts bun (process.execPath) on the worker its environment names; that worker is reached through the test's imports",
+          'env', 'env.FAKE_WORKER!', 'process.execPath'),
+    **_in('cain/tests/pcjobs.test.ts', "defined in worker.ts from where it sits and reached there (worker.ts itself, the docs' session settings and prompt, jobrun.cs), imported here by name",
+          'JOB_HELPER_SOURCE', 'SESSION_FILES.prompt', 'SESSION_FILES.settings', 'WORKER_FILE'),
+    **_in('cain/tests/pcjobs.test.ts', "a test rig's copies of the session files, written under its temp folder",
+          'q.files.prompt', 'q.files.settings'),
+    **_in('cain/tests/pcjobs.test.ts', "the bun binary running the tests, read to copy it into a test's temp folder",
+          'process.execPath'),
+    **_in('cain/tests/pcjobs.test.ts', "the tests' own temp files and folders under tmpdir() or a rig's folders, named locally or by the rig's helpers, made at run time",
+          '`${holdFile}.pending`', '`${holdFile}.tmp`', 'c', 'cap', 'cred(q)', 'd', 'dir', 'env.PCW_ABORT_FILE ?? ""',
+          'f', 'helper!', 'holdClearedFile(q.opts())', 'invalidatedFile(q1.opts())', 'markerPath(dir, TNONCE)',
+          'marks', 'mkdtempSync(join(tmpdir(), "pcw-pf-"))', 'pre(q)', 'q.cfg.queue', 'q.home', 'sec(q)', 'w.capture'),
+    **_in('cain/tests/pcjobs.test.ts', 'worker.ts, defined there from where it sits and reached there, imported here by name',
+          'WORKER_FILE'),
+    **_in('cain/tests/pcjobs.test.ts', 'the hook\'s command line, "$PCW_RUNTIME" "$PCW_WORKER" nav-guard, defined in worker.ts; the worker it names is the one the test hands it in its environment',
+          'HOOK_COMMAND'),
+    **_in('cain/tests/pcjobs.test.ts', 'NODE_OPTIONS loading cain/tests/pcworker-testbuild.ts, reached where TESTBUILD is defined (a literal join beside the test)',
+          '`--require ${TESTBUILD.replace(/\\\\/g, "/")}`'),
+    **_in('cain/tests/pcjobs.test.ts', 'the job helper the worker compiles into its home (under tmpdir()) at run time',
+          'helper!'),
+    **_in('cain/tests/pcjobs.test.ts', "the commands, arguments, inputs, options and environments the tests start programs with (bun as process.execPath, git, bash, the rig's temp folders, job and request ids, inline scripts), made at run time; none names a file here",
+          '(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {})',
+          '(process.env.TEMP ? { TEMP: process.env.TEMP } : {})',
+          'Buffer.from(call("https://example.com/account/settings"))', 'Buffer.from(input)', 'String(BUDGET)',
+          '[TEST_BUILD_FLAG]: "1"', '`--user-data-dir=${udd}`', '`main:${path}`',
+          '`require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(writer)}], { detached: true, stdio: "ignore" }); setInterval(() => {}, 1000)`',
+          '`setTimeout(() => require("fs").rmSync(${JSON.stringify(lockFile)}), 300)`',
+          '`while :; do echo page >> "${late}"; sleep 0.02; done`', 'a', 'base', 'bash!', 'c', 'call', 'cleanEnv()',
+          'cleanEnv(env)', 'cleanEnv({ PC_JOBS_DIR: q.cfg.dir, PC_JOBS_REMOTE: q.cfg.remote })',
+          'cleanEnv({ PC_OWNER_PASSPHRASE: "not the passphrase" })', 'cmd', 'dir', 'env', 'home', 'home2',
+          'hookEnv(more)', 'hookEnv({ ...bound.env, PCW_NAV_LOG: join(q.root, "stall.jsonl") })',
+          'hookEnv({ PCW_HOOK_MS: "300" })', 'input', 'jid', 'mode', 'more', 'node', 'process.env',
+          'process.env.PATH ?? ""', 'process.execPath', 'q.home', 'q.pc', 'q.remote', 'q.root',
+          'queued.split(" ")[1]', 'r', 'read', 'readCall("https://evil.example/y", "r9")', 'rid', 'root'),
+    **_in('cain/tests/pcjobs.test.ts', 'picks which Git for Windows bash exists, from two absolute Windows paths; nothing in this repository',
+          'existsSync'),
+    **_in('cain/tests/rig.ts', "a test rig's own files under its temp folder, from its config at run time",
+          'cfg.holds!', 'cfg.relay'),
+    **_in('cain/tests/rig.ts', "the command, folder, input and environment a test hands the rig's sh, at run time",
+          'cmd', 'cwd', 'o.env ?? cleanEnv()', 'o.input === undefined ? "ignore" : Buffer.from(o.input)'),
+}
 # Strings that look like paths and aren't files here.
 PCJOBS_LITERALS = {
     "../x": "a job id pcjobs.sh must refuse (the test checks it does), not a path",
+    "cain": "Cain's name as a sender, a user or a git author (pcjobs.sh's requests, the keeper, the record), not the folder",
+    ".claude": "the Claude config folder's name under the PC's home or a temp folder, joined at run time; this "
+               "repository's .claude/settings.json is listed by its own path",
 }
 # Packages imported by name (anything but a bun: or node: builtin). None today.
 PCJOBS_BARE_IMPORTS: dict[str, str] = {}
-PCJOBS_ALLOW = {"bases": PCJOBS_RUNTIME_BASES, "unresolved": PCJOBS_UNRESOLVED, "literals": PCJOBS_LITERALS,
+PCJOBS_ALLOW = {"bases": PCJOBS_RUNTIME_BASES, "unresolved": {**PCJOBS_UNRESOLVED, **PCJOBS_UNRESOLVED_ARGS},
+                "literals": PCJOBS_LITERALS,
                 "bare": PCJOBS_BARE_IMPORTS}
 
 
@@ -558,6 +713,8 @@ def test_everything_the_windows_tests_reach_is_on_the_list():
 
 def test_every_listed_path_is_there():
     for entry in pcjobs_changed.read_list(PCJOBS_LIST):
+        if entry in pcjobs_reach.ALWAYS:
+            continue                                     # listed whether it exists or not
         p = ROOT / entry
         assert (p.is_dir() if entry.endswith("/") else p.is_file()), entry
 
@@ -595,9 +752,30 @@ def _last_line():
     "readFileSync(fileURLToPath(new URL('../DOCS.md', import.meta.url)));",
     "readFileSync('cain/DOCS.md');",                                          # relative to the repo, where bun test runs
     "Bun.file('cain/DOCS.md');",
-    "sh(['bash', 'cain/DOCS.md'], q.root);",                                  # a spawn argument
-    "spawnSync(process.execPath, [join(OPT, '..', '..', '..', 'DOCS.md')]);",
+    "sh(['bash', 'cain/DOCS.md']);",                                          # a spawn argument
+    "spawnSync('bun', [join(OPT, '..', '..', '..', 'DOCS.md')]);",
     "const note = 'cain/DOCS.md';",                                           # any literal naming a repo path
+    # A literal held in a name, then read or started: followed to where it's used.
+    "const f = '../DOCS.md'; readFileSync(f);",
+    "const f = '../DOCS.md'; const g = f; test('x', () => readFileSync(g));",
+    "const d = '../'; readFileSync(`${d}DOCS.md`);",
+    "const b = '../DOCS.md'; Bun.file(b);",
+    "const s = '../DOCS.md'; spawnSync('bash', [s]);",
+    "const argv = ['bash', '../DOCS.md']; Bun.spawn(argv);",
+    "const opts = { cwd: '../DOCS.md' }; spawnSync('ls', [], opts);",
+    # fs.promises, CommonJS require of fs and child_process, TypeScript's import = require.
+    "import * as fsx from 'node:fs'; const g = '../DOCS.md'; await fsx.promises.readFile(g);",
+    "import { promises as fsp } from 'node:fs'; await fsp.readFile('../DOCS.md');",
+    "import { readFile } from 'node:fs/promises'; await readFile('../DOCS.md');",
+    "const fsx = require('node:fs'); fsx.readFileSync('../DOCS.md');",
+    "const { readFileSync: rf } = require('node:fs'); rf('../DOCS.md');",
+    "const rf = require('node:fs').readFileSync; rf('../DOCS.md');",
+    "import fsx = require('node:fs'); fsx.readFileSync('../DOCS.md');",
+    "require('node:fs').readFileSync('../DOCS.md');",
+    "const fsx = await import('node:fs'); fsx.readFileSync('../DOCS.md');",
+    "const cp = require('node:child_process'); cp.execFileSync('bash', ['../DOCS.md']);",
+    "const { spawn: go } = require('node:child_process'); go('bash', ['../DOCS.md']);",
+    "const p = require('node:path'); readFileSync(p.join('cain', 'DOCS.md'));",
 ])
 def test_a_new_read_that_is_not_on_the_list_fails_the_scan(code):
     reach = _with(code)
@@ -609,7 +787,7 @@ def test_a_new_read_that_is_not_on_the_list_fails_the_scan(code):
     ("readFileSync(join(REPO, 'cain/no-such-file.md'));", "doesn't exist"),          # computed, not there: fails, not dropped
     ("readFileSync(join(OPT, name));", "isn't a literal"),                            # a part the scan can't resolve
     ("readFileSync(join(REPO, `cain/${x}.md`));", "isn't a literal"),
-    ("readFileSync(REPO + '/cain/DOCS.md');", "doesn't follow"),
+    ("helper(REPO + '/cain/DOCS.md');", "doesn't follow"),
     ("readFileSync(`${REPO}/cain/${x}`);", "isn't literal"),
     ("helper(OPT.replace('x', 'y'));", "doesn't follow"),
     ("readFileSync(join(somewhere, 'DOCS.md'));", "can't follow"),                    # a base nobody allowed
@@ -618,10 +796,38 @@ def test_a_new_read_that_is_not_on_the_list_fails_the_scan(code):
     ("const m = await import(name);", "isn't a literal"),
     ("import x from './no-such-helper.ts';", "doesn't resolve"),
     ("readFileSync(join(REPO, '..', 'elsewhere'));", "leaves the repository"),
+    # Any argument of a read or a spawn that resolves to neither a literal nor a path here.
+    ("readFileSync(name);", "isn't a literal or a path the scan resolves"),
+    ("Bun.file(name);", "isn't a literal or a path the scan resolves"),
+    ("spawnSync('bash', [script]);", "isn't a literal or a path the scan resolves"),
+    ("const args = ['bash', script]; spawnSync('bash', args);", "isn't a literal or a path the scan resolves"),
+    ("spawnSync('bash', ['-c', 'x'], { cwd: somewhere });", "isn't a literal or a path the scan resolves"),
+    ("let f = '../DOCS.md'; f = other; readFileSync(f);", "isn't a literal or a path the scan resolves"),
+    ("import * as fsx from 'node:fs'; await fsx.promises.readFile(name);", "isn't a literal or a path the scan resolves"),
+    ("const fsx = require('node:fs'); fsx.statSync(name);", "isn't a literal or a path the scan resolves"),
+    ("import fsx = require('node:fs'); fsx.readFileSync(name);", "isn't a literal or a path the scan resolves"),
+    ("require('node:fs').readFileSync(name);", "isn't a literal or a path the scan resolves"),
+    ("const cp = require('node:child_process'); cp.spawn(cmd);", "isn't a literal or a path the scan resolves"),
+    ("const p = require('node:path'); readFileSync(p.join(somewhere, 'x'));", "can't follow"),
+    # A read handed on as a value, or a require of fs the scan can't bind.
+    ("[a, b].map(readFileSync);", "passed as a value"),
+    ("import * as fsx from 'node:fs'; const { readFileSync: r2 } = fsx;", "passed as a value"),
+    ("require('node:fs').promises.readFile(name);", "doesn't follow"),
+    ("(await import('node:fs')).readFileSync(name);", "doesn't follow"),
 ])
 def test_what_the_scan_cant_resolve_fails_it(code, why):
     problems = _with(code).problems
     assert problems and all(why in p for p in problems), problems
+
+
+@pytest.mark.parametrize("code", [
+    "const note = 'RELEASING.md';",                     # a file at the root, named by a literal alone
+    "const f = 'RELEASING.md'; readFileSync(f);",
+    "spawnSync('cat', ['RELEASING.md']);",
+])
+def test_a_literal_naming_a_file_at_the_root_is_found(code):
+    reach = _with(code)
+    assert reach.problems == [] and _uncovered(reach) == ["RELEASING.md"], code
 
 
 def test_a_folder_that_is_read_needs_a_folder_entry():
@@ -656,21 +862,33 @@ def test_the_shell_scripts_it_starts_are_followed():
                         ("bun /opt/cain/stop.ts", "cain/rootfs/opt/cain/stop.ts"),           # Cain's image path
                         ("cat cain/DOCS.md", "cain/DOCS.md"),                                # relative to the repository
                         ("x=\"${X:-/opt/cain/pinned.ts}\"", "cain/rootfs/opt/cain/pinned.ts")):
-        reach = _reach({sh_file: text + line + "\n"})
+        reach = _reach({sh_file: text + line + "\n", found: ""})                 # what it reaches, left empty
         assert reach.problems == [] and found in reach.files and _uncovered(reach) == [found], line
     assert _reach({sh_file: text + "# cat cain/DOCS.md\n"}).problems == []                    # a comment reads nothing
     assert "doesn't exist" in _reach({sh_file: text + "bash ./no-such.sh\n"}).problems[0]
+    reach = _reach({sh_file: text + "cat RELEASING.md\n"})                                    # a file at the root
+    assert reach.problems == [] and _uncovered(reach) == ["RELEASING.md"]
+    # A path built on a variable or a command's output is a problem unless allowed, never dropped.
+    for line in ('cat "$DIR/DOCS.md"', "cat ${HERE}/x.ts", '. "$(dirname "$0")/lib.sh"', "bun $(pwd)/stop.ts"):
+        problems = _reach({sh_file: text + line + "\n"}).problems
+        assert len(problems) == 1 and "built on a variable or a command's output" in problems[0], line
 
 
 def test_the_toolchain_bun_resolves_is_found(tmp_path):
-    """In a small tree: the nearest bunfig.toml, package.json, bun.lock(b) and tsconfig*.json of each file reached."""
+    """In a small tree: the nearest bunfig.toml, package.json, bun.lock(b) and tsconfig*.json of each file
+    reached; the root's toolchain and the .env files bun loads, always; what a tsconfig extends, in turn."""
     files = {
         "cain/tests/pcjobs.test.ts": 'import { a } from "../lib/a.ts";\nimport { b } from "../../tools/b.ts";\n',
         "cain/lib/a.ts": "export const a = 1;\n",
         "tools/b.ts": "export const b = 1;\n",
-        "bunfig.toml": "", "package.json": "{}", "bun.lockb": "", "tsconfig.json": "{}",
-        "cain/package.json": "{}", "cain/bun.lock": "", "cain/tsconfig.check.json": "{}", "cain/tsconfig.json": "{}",
+        "bunfig.toml": "", "package.json": "{}", "bun.lockb": "", "bun.lock": "", "tsconfig.json": "{}",
+        "tsconfig.base.json": '{ "extends": "./configs/core", "compilerOptions": {} }',
+        "configs/core.json": '{ // a comment\n "extends": ["./strict.json"], }',
+        "configs/strict.json": "{}",
+        "cain/package.json": "{}", "cain/bun.lock": "", "cain/tsconfig.check.json": "{}",
+        "cain/tsconfig.json": '{ "extends": "../tsconfig.base.json" }',
         "cain/tests/bunfig.toml": "", "keeper/package.json": "{}",
+        ".env": "", ".env.test.local": "", "cain/.env.test": "", "keeper/.env": "",
     }
     for p, t in files.items():
         (tmp_path / p).parent.mkdir(parents=True, exist_ok=True)
@@ -680,9 +898,33 @@ def test_the_toolchain_bun_resolves_is_found(tmp_path):
     assert sorted(reach.files) == sorted([
         "cain/tests/pcjobs.test.ts", "cain/lib/a.ts", "tools/b.ts",
         "cain/tests/bunfig.toml", "cain/package.json", "cain/bun.lock", "cain/tsconfig.check.json", "cain/tsconfig.json",
-        "bunfig.toml", "package.json", "bun.lockb", "tsconfig.json"])                  # tools/b.ts reaches the root's
+        "tsconfig.base.json", "configs/core.json", "configs/strict.json",     # what the nested tsconfig extends, in turn
+        "bunfig.toml", "package.json", "bun.lockb", "bun.lock", "tsconfig.json",   # the root's, nearer copies or not
+        ".env", ".env.test.local", "cain/.env.test"])                         # keeper/.env isn't bun's here
+    # The list covers a nested tsconfig's root parent only by naming it: a list without it misses it.
+    assert "tsconfig.base.json" in _uncovered(reach, ["cain/", "tools/", "configs/"] + list(pcjobs_reach.ALWAYS))
+    (tmp_path / "configs/strict.json").write_text('{ "extends": "@tsconfig/strictest" }')
+    assert "its extends '@tsconfig/strictest' is a package" in _reach(root=tmp_path, allow={}).problems[0]
+    (tmp_path / "configs/strict.json").write_text("{}")
     (tmp_path / "cain/lib/a.ts").write_text('import pad from "left-pad";\n')
     assert "is a package" in _reach(root=tmp_path, allow={}).problems[0]
+
+
+def test_what_bun_loads_unnamed_is_listed_whether_it_exists_or_not():
+    """The root's toolchain, the root's and cain/'s tsconfig.json and the .env files are fixed entries, so a
+    pull request that creates one runs the tests; any of them that exists today is covered too."""
+    listed = pcjobs_changed.read_list(PCJOBS_LIST)
+    for name in pcjobs_reach.ALWAYS:
+        assert pcjobs_changed.covered(name, listed), name
+    for name in ("bunfig.toml", "package.json", "bun.lock", "bun.lockb", ".env", ".env.test", ".env.local",
+                 ".env.test.local", "cain/.env", "cain/.env.test", "cain/.env.local", "cain/.env.test.local"):
+        assert name in pcjobs_reach.ALWAYS, name
+    for p in ROOT.glob("*"):
+        if p.is_file() and (p.name in pcjobs_reach.TOOLCHAIN or p.name.startswith((".env", "tsconfig"))):
+            assert pcjobs_changed.covered(p.name, listed), p.name
+    for p in (ROOT / "cain").glob("*"):
+        if p.is_file() and p.name.startswith((".env", "tsconfig")):
+            assert pcjobs_changed.covered(f"cain/{p.name}", listed), p.name
 
 
 def test_an_allowance_the_code_no_longer_needs_shows_as_unused():

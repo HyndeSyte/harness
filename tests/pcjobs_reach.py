@@ -8,19 +8,33 @@ It reads TypeScript with a small tokenizer (strings in any quotes, templates, co
 regular expressions told apart) and follows:
 - imports (static, dynamic and require): a relative one is followed, a bun: or node: builtin is
   fine, anything else (a package) is a problem unless the caller allows it by name;
+- node:fs (its sync, callback and promise reads, fs.promises included), node:path, node:url and
+  node:child_process, however they are bound: import, import * as, a default import, CommonJS
+  require (x = require("m"), { a, b: c } = require("m"), x = require("m").f, require("m").f(...)),
+  TypeScript's import x = require("m") and await import("m"). Any other require or import of them,
+  or one of their functions handed on as a value, is a problem;
 - every path built from where a file sits (import.meta.dir, import.meta.url, __dirname, and
   names defined from them, in their scope): join, resolve and dirname on it, new URL relative
   to import.meta.url, a template starting with it. Each must resolve, with literal parts only,
   to a path that exists; a file it reaches is followed, a folder must be covered as a folder;
 - every join or resolve on any other base: the base must be one the caller allows, with a
-  reason (a temp folder, a path the worker gets at run time);
-- the literal paths given to readFileSync and the other fs reads, to spawn, exec and the test
-  rig's sh, and every literal in any quotes that names a folder of this repository or
-  /opt/cain/: each must exist, or the caller allows it with a reason;
-- in a shell script, /opt/cain/ paths (Cain's image, cain/rootfs/opt/cain here) and relative
-  paths (from the script's folder or the repository's root), comments left out;
+  reason (a temp folder, a path the worker gets at run time), and a name defined from such a join
+  carries its base;
+- every argument of a read (readFileSync and the other fs reads, Bun.file: the first, a copy's
+  first two) and of a spawn (spawn, exec, Bun.spawn, the test rig's sh: all of them, arrays and
+  objects opened, the ones held in names too): a literal or a path here is followed, anything else
+  is a problem unless the caller allows that argument ("unresolved", with a reason). Names
+  defined from literals are followed to where they are read or started, unless assigned again;
+- every literal in any quotes that names a folder of this repository or /opt/cain/, or equals a
+  path that exists here (a file at the root included): each must exist, or the caller allows it;
+- in a shell script, /opt/cain/ paths (Cain's image, cain/rootfs/opt/cain here), relative paths
+  (from the script's folder or the repository's root) and words naming a file or folder at the
+  root, comments left out; a path built on a variable or a command's output ($DIR/x, ${DIR}/x,
+  $(dirname "$0")/x) is a problem unless allowed;
 - for each TypeScript file reached, the nearest bunfig.toml, package.json, bun.lock, bun.lockb
-  and tsconfig*.json bun would resolve, where they exist.
+  and tsconfig*.json bun would resolve, where they exist, and what each tsconfig extends, in turn;
+- always, where they exist: the root's bunfig.toml, package.json, bun.lock and bun.lockb, the root's
+  and cain/'s tsconfig.json and .env files (ALWAYS; the list names each whether it exists or not).
 Anything it can't resolve is a problem, never dropped.
 """
 from __future__ import annotations
@@ -36,6 +50,19 @@ START = "cain/tests/pcjobs.test.ts"
 OPT_IN_REPO = "cain/rootfs/opt/cain"
 TOOLCHAIN = ("bunfig.toml", "package.json", "bun.lock", "bun.lockb")
 BUILTIN = ("node:", "bun:")
+# Files bun loads without any code naming them, listed whether they exist or not, so a pull request
+# that creates one runs the tests: the root's toolchain (bun test runs at the root, so these hold even
+# where a nearer copy exists), the root's and cain/'s tsconfig.json, and the .env files bun reads.
+ENV_FILES = (".env", ".env.test", ".env.local", ".env.test.local")
+ALWAYS = (*TOOLCHAIN, "tsconfig.json", "cain/tsconfig.json", *ENV_FILES, *(f"cain/{e}" for e in ENV_FILES))
+# node:fs's reads: the sync ones, and the callback and promise ones (the same names in both).
+SYNC_READS = {"readFileSync", "readdirSync", "existsSync", "statSync", "lstatSync", "openSync", "realpathSync",
+              "opendirSync", "createReadStream", "copyFileSync", "cpSync", "accessSync", "readlinkSync", "watch",
+              "watchFile"}
+ASYNC_READS = {"readFile", "readdir", "stat", "lstat", "open", "opendir", "access", "copyFile", "cp", "realpath",
+               "readlink", "exists"}
+SPAWNS = {"spawn", "spawnSync", "execFile", "execFileSync", "exec", "execSync", "fork"}
+TRACKED = ("fs", "fs/promises", "path", "path/posix", "path/win32", "url", "child_process")
 
 
 class ScanError(Exception):
@@ -264,6 +291,8 @@ class R:
     kind: str                         # anch (a path in the repo), url (a file URL), lit, rt (run time), unres
     path: pathlib.Path | None = None
     text: str = ""                    # lit: the value; rt: the base; unres: why
+    via: str = ""                     # rt: "join" when it is the base of a join or resolve (checked as one)
+    src: tuple | None = None          # rt: an array or object literal it was defined as (tokens, start, end)
 
 
 @dataclass
@@ -300,16 +329,130 @@ class TsFile:
         self._lines = [m.start() for m in re.finditer("\n", text)]
         self.path_f, self.dir_f, self.url_f, self.read_f, self.spawn_f = set(), set(), set(), {"Bun.file"}, \
             {"Bun.spawn", "Bun.spawnSync"}
+        self.spaces: set[str] = set()                   # names of a whole tracked module (fs, fs.promises, ...)
+        self.inline: dict[int, tuple[str, str, int]] = {}   # require("m").f(: (m, f, index of its "(")
+        self.bound: set[int] = set()                    # requires of a tracked module bound to names
+        self.required: set[str] = set()                 # the names they're bound to
+        self.import_spans: list[tuple[int, int]] = []   # import statements, from "import" to the module's name
         self._imports()
+        self._requires()
+        # Names assigned again after their declaration (x = ..., x += ...): a literal they were
+        # declared with isn't what they hold everywhere, so they don't resolve to it.
+        self.assigned: dict[str, list[int]] = {}
+        for k, tok in enumerate(self.top):
+            if tok.kind == "id" and k + 1 < len(self.top) and _is(self.top[k + 1], "=", "+=", "??=", "||=", "&&=") \
+                    and not (k and (_is(self.top[k - 1], ".", "?.") or self.top[k - 1].text in ("const", "let", "var"))):
+                self.assigned.setdefault(tok.text, []).append(tok.pos)
 
     # -- what each name means here
+    def _bind(self, mod: str, imported: str, local: str):
+        """local names this module's export imported ("*" for the whole module)."""
+        mod = mod.removeprefix("node:")
+        if mod in ("path", "path/posix", "path/win32"):
+            if imported in ("*", "win32", "posix"):
+                self.path_f |= {f"{local}.join", f"{local}.resolve"}
+                self.dir_f.add(f"{local}.dirname")
+                self.spaces.add(local)
+            elif imported in ("join", "resolve"):
+                self.path_f.add(local)
+            elif imported == "dirname":
+                self.dir_f.add(local)
+        elif mod == "url":
+            if imported == "*":
+                self.url_f.add(f"{local}.fileURLToPath")
+                self.spaces.add(local)
+            elif imported == "fileURLToPath":
+                self.url_f.add(local)
+        elif mod == "fs":
+            if imported == "*":
+                self.read_f |= {f"{local}.{r}" for r in SYNC_READS | ASYNC_READS}
+                self.read_f |= {f"{local}.promises.{r}" for r in ASYNC_READS}
+                self.spaces |= {local, f"{local}.promises"}
+            elif imported == "promises":
+                self.read_f |= {f"{local}.{r}" for r in ASYNC_READS}
+                self.spaces.add(local)
+            elif imported in SYNC_READS | ASYNC_READS:
+                self.read_f.add(local)
+        elif mod == "fs/promises":
+            if imported == "*":
+                self.read_f |= {f"{local}.{r}" for r in ASYNC_READS}
+                self.spaces.add(local)
+            elif imported in ASYNC_READS:
+                self.read_f.add(local)
+        elif mod == "child_process":
+            if imported == "*":
+                self.spawn_f |= {f"{local}.{s}" for s in SPAWNS}
+                self.spaces.add(local)
+            elif imported in SPAWNS:
+                self.spawn_f.add(local)
+
+    def _module_call(self, mod: str, fn: str) -> str | None:
+        """What calling export fn of mod is: read, spawn, path, or None."""
+        mod = mod.removeprefix("node:")
+        if mod in ("fs", "fs/promises") and fn in SYNC_READS | ASYNC_READS:
+            return "read"
+        if mod == "child_process" and fn in SPAWNS:
+            return "spawn"
+        if mod.startswith("path") and fn in ("join", "resolve", "dirname") or mod == "url" and fn == "fileURLToPath":
+            return "path"
+        return None
+
+    def _requires(self):
+        """CommonJS and TypeScript's require of the tracked modules, and await import() of them, bound to
+        names: x = require("m"), { a, b: c } = require("m"), x = require("m").f, import x = require("m").
+        The positions of the require or import it follows; any other of a tracked module is a problem."""
+        t = self.top
+        for i, tok in enumerate(t):
+            if tok.kind != "id" or tok.text not in ("require", "import") or (i and _is(t[i - 1], ".", "?.")):
+                continue
+            if not (i + 3 < len(t) and _is(t[i + 1], "(") and t[i + 2].kind == "str" and _is(t[i + 3], ")")):
+                continue
+            mod = t[i + 2].value
+            if mod.removeprefix("node:") not in TRACKED:
+                continue
+            k = i - 1
+            if k >= 0 and t[k].kind == "id" and t[k].text == "await" and tok.text == "import":
+                k -= 1
+            elif tok.text != "require":
+                continue
+            after = i + 4
+            if after < len(t) and _is(t[after], ".") and after + 1 < len(t) and t[after + 1].kind == "id":
+                fn = t[after + 1].text
+                if after + 2 < len(t) and _is(t[after + 2], "("):
+                    self.inline[tok.pos] = (mod, fn, after + 2)       # require("m").f(...), checked where called
+                    continue
+                if k >= 1 and _is(t[k], "=") and t[k - 1].kind == "id":
+                    self._bind(mod, fn, t[k - 1].text)              # x = require("m").f
+                    self.required.add(t[k - 1].text)
+                    self.import_spans.append((t[k - 1].pos, t[k - 1].pos))
+                    self.bound.add(tok.pos)
+                continue
+            if after < len(t) and not _is(t[after], ";", ",", ")") and t[after].kind != "id":
+                continue
+            if k >= 1 and _is(t[k], "=") and t[k - 1].kind == "id":
+                self._bind(mod, "*", t[k - 1].text)                   # x = require("m"), import x = require("m")
+                self.required.add(t[k - 1].text)
+                self.import_spans.append((t[k - 1].pos, t[k - 1].pos))
+                self.bound.add(tok.pos)
+            elif k >= 1 and _is(t[k], "=") and _is(t[k - 1], "}"):
+                o = _open(t, k - 1)
+                for a, b in _args(t, o + 1, k - 1):
+                    ids = [x for x in t[a:b] if x.kind == "id"]
+                    if len(ids) == 1 and b - a == 1:
+                        self._bind(mod, ids[0].text, ids[0].text)
+                        self.required.add(ids[0].text)
+                    elif len(ids) == 2 and b - a == 3 and _is(t[a + 1], ":"):
+                        self._bind(mod, ids[0].text, ids[1].text)
+                        self.required.add(ids[1].text)
+                    else:
+                        break
+                else:
+                    self.bound.add(tok.pos)
+                    self.import_spans.append((t[o].pos, t[k - 1].pos))
+
     def _imports(self):
         """The node:path, node:url, node:fs and node:child_process functions this file imports, by
         their local names; the test rig's sh counts as a spawn."""
-        reads = {"readFileSync", "readdirSync", "existsSync", "statSync", "lstatSync", "openSync", "realpathSync",
-                 "opendirSync", "createReadStream", "copyFileSync", "cpSync", "accessSync", "readFile", "readdir",
-                 "watch"}
-        spawns = {"spawn", "spawnSync", "execFile", "execFileSync", "exec", "execSync"}
         t = self.top
         for i, tok in enumerate(t):
             if tok.kind != "id" or tok.text != "import" or (i and _is(t[i - 1], ".")):
@@ -317,6 +460,8 @@ class TsFile:
             j = i + 1
             if j < len(t) and t[j].kind == "id" and t[j].text == "type":
                 continue
+            if j + 1 < len(t) and t[j].kind == "id" and _is(t[j + 1], "="):
+                continue                                             # import x = require("m"): _requires
             names: list[tuple[str, str]] = []           # (imported, local); "*" for a namespace or default
             while j < len(t) and not (t[j].kind == "id" and t[j].text == "from") and t[j].kind != "str":
                 if t[j].kind == "id" and t[j].text == "type":
@@ -343,30 +488,12 @@ class TsFile:
                 j += 1
             if j >= len(t) or t[j].kind != "str":
                 continue
-            mod = t[j].value.removeprefix("node:")
+            self.import_spans.append((tok.pos, t[j].pos))
             for imported, local in names:
-                if mod in ("path", "path/posix", "path/win32"):
-                    if imported == "*" or imported in ("win32", "posix"):
-                        self.path_f |= {f"{local}.join", f"{local}.resolve"}
-                        self.dir_f.add(f"{local}.dirname")
-                    elif imported in ("join", "resolve"):
-                        self.path_f.add(local)
-                    elif imported == "dirname":
-                        self.dir_f.add(local)
-                elif mod == "url" and imported in ("fileURLToPath", "*"):
-                    self.url_f.add(local if imported != "*" else f"{local}.fileURLToPath")
-                elif mod in ("fs", "fs/promises"):
-                    if imported == "*":
-                        self.read_f |= {f"{local}.{r}" for r in reads}
-                    elif imported in reads:
-                        self.read_f.add(local)
-                elif mod == "child_process":
-                    if imported == "*":
-                        self.spawn_f |= {f"{local}.{s}" for s in spawns}
-                    elif imported in spawns:
-                        self.spawn_f.add(local)
-                elif t[j].value.startswith(".") and imported == "sh":
+                if t[j].value.startswith(".") and imported == "sh":
                     self.spawn_f.add(local)
+                else:
+                    self._bind(t[j].value, imported, local)
 
     def line(self, pos: int) -> int:
         return bisect.bisect_left(self._lines, pos) + 1
@@ -390,7 +517,8 @@ class TsFile:
 
     def _fn(self, name: str, pos: int, kinds: set[str]) -> bool:
         """name is one of these imported functions here, not a local name over it."""
-        return name in kinds and self.lookup(name.split(".")[0], pos) is None
+        head = name.split(".")[0]
+        return name in kinds and (head in self.required or self.lookup(head, pos) is None)
 
     def anchored(self, name: str, pos: int) -> bool:
         if name in self.ANCHOR_DIR or name in self.ANCHOR_FILE or name == "import.meta.url":
@@ -483,6 +611,8 @@ class TsFile:
         if a >= b:
             return R("rt")
         t = toks[a]
+        if b - a == 1 and (t.kind == "num" or t.kind == "id" and t.text in ("true", "false", "null", "undefined")):
+            return R("lit", text=t.text)
         if b - a == 1 and t.kind == "str":
             self._consume(toks, a, b)
             return R("lit", text=t.value)
@@ -516,9 +646,24 @@ class TsFile:
         if r is not None and r.kind in ("anch", "url"):
             self._consume(toks, a, b)
             return r if name == head else R("unres", text=f"{name}, a property of a path")
+        if r is not None and name == head and (r.kind == "lit" or r.via == "join") \
+                and not self._reassigned(head, toks[a].pos):
+            return r              # a name defined from a literal, or from a join on a base checked as one: that
         return R("rt", text=name)
 
+    def _reassigned(self, name: str, pos: int) -> bool:
+        """name, defined where pos sees it, is assigned again in that scope."""
+        best = None
+        for s, e, _ in self.defs.get(name, ()):
+            if s <= pos <= e and (best is None or s >= best[0]):
+                best = (s, e)
+        return best is not None and any(best[0] < p <= best[1] and p not in self.consumed
+                                        for p in self.assigned.get(name, ()))
+
     def _tmpl(self, t: Tok) -> R:
+        vals = [p if isinstance(p, str) else self.eval(p, 0, len(p)) for p in t.parts]
+        if all(isinstance(v, str) or v.kind == "lit" for v in vals):
+            return R("lit", text="".join(v if isinstance(v, str) else v.text for v in vals))
         if len(t.parts) > 1 and t.parts[0] == "":
             first = t.parts[1]
             r = self.eval(first, 0, len(first))
@@ -556,7 +701,7 @@ class TsFile:
                 return R("lit", text="/".join([first.text] + [r.text for r in rest]))
             if any(r.kind in ("anch", "url", "unres") for r in rest):
                 return R("unres", text=f"{name} with a path in a later part")
-            return first
+            return R("rt", text=first.text, via="join") if first.kind == "rt" else first
         if self._fn(name, pos, self.dir_f) or self._fn(name, pos, self.url_f):
             if len(args) != 1:
                 return R("rt", text=self._text(toks, a, b))
@@ -600,7 +745,7 @@ class TsFile:
         collect(self.top)
         tops = tuple(f"{p.name}/" for p in self.root.iterdir() if p.is_dir() and p.name != ".git")
         for t, v in lits:
-            if v.startswith(tops) or v.startswith("/opt/cain/"):
+            if v.startswith(tops) or v.startswith("/opt/cain/") or _in_repo(self.root, v):
                 self.events.append(Event("literal", R("lit", text=v), t.text[:160], self.line(t.pos)))
         return self
 
@@ -626,6 +771,29 @@ class TsFile:
                 continue
             if t.kind != "id" or _is(prev, ".", "?."):
                 i += 1
+                continue
+            if toks is self.top and t.text not in ("import", "from") and any(s <= t.pos <= e for s, e in self.import_spans):
+                i += 1
+                continue
+            if t.pos in self.inline:
+                mod, fn, lp = self.inline[t.pos]
+                kind = self._module_call(mod, fn)
+                close = _close(toks, lp)
+                if kind in ("read", "spawn"):
+                    self._call_args(kind, toks, lp, close)
+                elif kind == "path":
+                    self.events.append(Event("use", R("unres", text="a path function called on require() itself"),
+                                             self._text(toks, i, close + 1), self.line(t.pos)))
+                i = lp
+                continue
+            if t.text in ("import", "require") and i + 3 < len(toks) and _is(toks[i + 1], "(") \
+                    and toks[i + 2].kind == "str" and toks[i + 2].value.removeprefix("node:") in TRACKED \
+                    and t.pos not in self.bound:
+                close = _close(toks, i + 1)
+                self.events.append(Event("import", R("unres", text=f"a {t.text} of {toks[i + 2].value} the scan doesn't "
+                                                                   "follow to what it reads, starts or joins"),
+                                         self._text(toks, i, close + 1), self.line(t.pos)))
+                i = close + 1
                 continue
             if t.text in ("import", "require") and i + 1 < len(toks) and _is(toks[i + 1], "("):
                 close = _close(toks, i + 1)
@@ -662,9 +830,17 @@ class TsFile:
                     kind = "join" if name in self.path_f else "use"
                     self.events.append(Event(kind, self.eval(toks, i, close + 1), self._text(toks, i, close + 1),
                                              self.line(t.pos)))
-                elif self._fn(name, t.pos, self.read_f) or self._fn(name, t.pos, self.spawn_f):
-                    self._call_args(name, toks, j, close)
+                elif self._fn(name, t.pos, self.read_f):
+                    self._call_args("read", toks, j, close, name)
+                elif self._fn(name, t.pos, self.spawn_f):
+                    self._call_args("spawn", toks, j, close, name)
                 i += 1
+                continue
+            if self._fn(name, t.pos, self.read_f | self.spawn_f | self.path_f | self.dir_f | self.url_f | self.spaces):
+                self.events.append(Event("use", R("unres", text=f"{name} passed as a value, where the scan can't see "
+                                                                "what it reads, starts or joins"),
+                                         name, self.line(t.pos)))
+                i = j
                 continue
             i += 1
 
@@ -694,6 +870,8 @@ class TsFile:
                 e += 1
             self.consumed.add(name_tok.pos)
             r = self.eval(toks, k + 1, e)
+            if k + 1 < e and _is(toks[k + 1], "[", "{") and _close(toks, k + 1) == e - 1:
+                r = R("rt", text=r.text, src=(toks, k + 1, e))
             self._define(name_tok.text, name_tok.pos, self._block_end(name_tok.pos), r)
             self.events.append(Event("def", r, self._text(toks, k + 1, e)[:160], self.line(name_tok.pos)))
             if e < len(toks) and _is(toks[e], ",") and e + 1 < len(toks) and toks[e + 1].kind == "id":
@@ -701,19 +879,67 @@ class TsFile:
             else:
                 return
 
-    def _call_args(self, name: str, toks: list[Tok], lp: int, close: int):
-        """The literal and path arguments of an fs read (its first) or a spawn (all, arrays opened)."""
-        kind = "read" if name in self.read_f else "spawn"
-        for n, (a, b) in enumerate(_args(toks, lp + 1, close)):
-            if kind == "read" and n > (1 if name.endswith(("copyFileSync", "cpSync")) else 0):
-                break
-            elems = _args(toks, a + 1, b - 1) if _is(toks[a], "[") and _close(toks, a) == b - 1 else [(a, b)]
-            for ea, eb in elems:
-                if _is(toks[ea], "..."):
-                    ea += 1
-                if toks[ea].kind in ("str", "tmpl") or self._has_anchor(toks, ea, eb):
-                    r = self.eval(toks, ea, eb)
-                    self.events.append(Event(kind, r, self._text(toks, ea, eb)[:160], self.line(toks[ea].pos)))
+    def _call_args(self, kind: str, toks: list[Tok], lp: int, close: int, name: str = ""):
+        """Every argument of an fs read (its first, a copy's first two) or a spawn (all of them), arrays
+        and objects opened: each is an event, whatever it resolves to, so one the scan can't resolve is a
+        problem unless allowed, never dropped."""
+        args = _args(toks, lp + 1, close)
+        if kind == "read":
+            args = args[:2 if name.split(".")[-1] in ("copyFileSync", "cpSync", "copyFile", "cp") else 1]
+        for ea, eb in (leaf for a, b in args for leaf in self._leaves(toks, a, b)):
+            r = self.eval(toks, ea, eb)
+            self.events.append(Event(kind, r, self._text(toks, ea, eb)[:160], self.line(toks[ea].pos)))
+
+    def _leaves(self, toks: list[Tok], a: int, b: int):
+        """The values in toks[a:b]: an array's elements and an object's property values, opened in
+        turn; a spread's operand; anything else as it is."""
+        if a >= b:
+            return
+        if _is(toks[a], "...") and a + 1 < b:
+            yield from self._leaves(toks, a + 1, b)
+        elif _is(toks[a], "[") and _close(toks, a) == b - 1:
+            for x in _args(toks, a + 1, b - 1):
+                yield from self._leaves(toks, *x)
+        elif _is(toks[a], "{") and _close(toks, a) == b - 1:
+            for pa, pb in _args(toks, a + 1, b - 1):
+                if _is(toks[pa], "..."):
+                    yield from self._leaves(toks, pa, pb)
+                elif pb - pa == 1 and toks[pa].kind == "id":
+                    yield (pa, pb)                                  # { cwd }: the name's value
+                elif pb - pa >= 3 and _is(toks[pa + 1], ":"):
+                    yield from self._leaves(toks, pa + 2, pb)
+                else:
+                    yield (pa, pb)                                  # a computed key or a method: as it is
+        elif b - a == 1 and toks[a].kind == "id" and self._held(toks[a]) is not None:
+            yield from self._leaves(*self._held(toks[a]))     # an array or object held in a name: opened
+        else:
+            yield (a, b)
+
+    def _held(self, t: Tok):
+        """The array or object literal the name t was defined as, where it isn't assigned again."""
+        r = self.lookup(t.text, t.pos)
+        if r is None or r.src is None or self._reassigned(t.text, t.pos):
+            return None
+        return r.src
+
+
+def _in_repo(root: pathlib.Path, v: str) -> bool:
+    """v names a file or folder of the repository from its root (a file at the root included)."""
+    v = v.strip()
+    if not v or len(v) > 200 or "\0" in v or v.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", v):
+        return False
+    n = os.path.normpath(v.replace("\\", "/"))
+    if n in (".", "..") or n.startswith("../") or n == ".git" or n.startswith(".git/"):
+        return False
+    return _exists(root, n)
+
+
+@functools.lru_cache(maxsize=4096)
+def _exists(root: pathlib.Path, n: str) -> bool:
+    try:
+        return (root / n).exists()
+    except (OSError, ValueError):
+        return False
 
 
 @functools.lru_cache(maxsize=64)
@@ -725,6 +951,9 @@ def _scanned(root: pathlib.Path, rel: str, text: str) -> TsFile:
 
 _SH_PATH = re.compile(r"(?<![\w.])(/opt/cain/[\w./-]+)|(?<![\w$./-])((?:\.\.?/)?(?:[\w.][\w.-]*/)+[\w.-]+)")
 _RELATIVE_ARG = re.compile(r"^(?:\.\.?/|[\w.-]+/)[\w./-]*$")
+# A path built on a variable or a command's output: $DIR/x, ${DIR}/x, $(dirname "$0")/x.
+_SH_VAR_PATH = re.compile(r"\$(?:\{[^}]*\}|\w+|\((?:[^()]|\([^()]*\))*\))/[^\s\"';|&<>()]*")
+_SH_WORD = re.compile(r"(?<![\w$./{-])[\w.][\w.-]*(?![\w./-])")
 
 
 @dataclass
@@ -787,6 +1016,43 @@ def scan(root: pathlib.Path, allow: dict, texts: dict[str, str] | None = None, s
         else:
             reach_path(_norm(root, v), where, how, "use")
 
+    tsconfigs: set[str] = set()             # files reached as what a tsconfig extends
+
+    def tsconfig_extends(rel: str):
+        """What a tsconfig extends, followed in turn (each reached file is queued like any other)."""
+        try:
+            toks, _ = tokenize(read(rel))
+        except (ScanError, OSError, UnicodeDecodeError) as e:
+            problem(rel, f"can't read the tsconfig ({type(e).__name__})")
+            return
+        d = 0
+        for k, t in enumerate(toks):
+            if _is(t, "{", "["):
+                d += 1
+            elif _is(t, "}", "]"):
+                d -= 1
+            elif d == 1 and t.kind == "str" and t.value == "extends" and k + 2 < len(toks) and _is(toks[k + 1], ":"):
+                v = toks[k + 2]
+                vals = [v] if v.kind == "str" else [x for x in toks[k + 3:_close(toks, k + 2)] if x.kind == "str"] \
+                    if _is(v, "[") else []
+                if not vals:
+                    problem(rel, "its extends isn't a string or a list of them")
+                for x in vals:
+                    e = x.value
+                    if e.startswith(("./", "../", "/")):
+                        p = _norm((root / rel).parent, e)
+                        if not p.exists() and rel_of(p) not in texts and not e.endswith(".json"):
+                            p = pathlib.Path(f"{p}.json")
+                        if rel_of(p) is not None:
+                            tsconfigs.add(rel_of(p))
+                        reach_path(p, rel, f"its extends {e!r}", "use")
+                    elif not allowed("bare", e):
+                        problem(rel, f"its extends {e!r} is a package")
+
+    for name in ALWAYS:                    # what bun loads without being named, where it exists now
+        if (root / name).is_file() or name in texts:
+            reach_path(root / name, name, f"{name}, which bun loads by itself", "use")
+
     while queue:
         rel = queue.pop()
         if rel in seen:
@@ -804,6 +1070,19 @@ def scan(root: pathlib.Path, allow: dict, texts: dict[str, str] | None = None, s
                     reach_path(_norm(path.parent, v), where, f"the path {v}", "use")
                 else:
                     reach_path(_norm(root, v), where, f"the path {v}", "use")
+            for m in _SH_VAR_PATH.finditer(text):
+                where = f"{rel}:{text.count(chr(10), 0, m.start()) + 1}"
+                if not allowed("unresolved", (rel, m.group(0))):
+                    problem(where, f"the path {m.group(0)} is built on a variable or a command's output, "
+                                   "which the scan can't follow")
+            for m in _SH_WORD.finditer(text):          # a word naming a file or folder at the root
+                v = m.group(0)
+                if "/" not in v and _in_repo(root, v) and not allowed("literals", v):
+                    where = f"{rel}:{text.count(chr(10), 0, m.start()) + 1}"
+                    reach_path(root / v, where, f"the name {v}", "use")
+            continue
+        if rel in tsconfigs or pathlib.PurePosixPath(rel).name.startswith("tsconfig") and rel.endswith(".json"):
+            tsconfig_extends(rel)
             continue
         if not rel.endswith((".ts", ".js", ".mjs", ".cjs", ".tsx")):
             continue
@@ -854,9 +1133,13 @@ def scan(root: pathlib.Path, allow: dict, texts: dict[str, str] | None = None, s
             elif r.kind == "unres":
                 if not allowed("unresolved", (rel, e.text)):
                     problem(where, f"{e.text}: {r.text}")
-            elif e.kind == "join" and r.kind == "rt":
+            elif r.kind == "rt" and (e.kind == "join" or r.via == "join"):
                 if not allowed("bases", r.text):
                     problem(where, f"{e.text}: a join or resolve on {r.text!r}, which the scan can't follow")
+            elif r.kind == "rt" and e.kind in ("read", "spawn"):
+                if not allowed("unresolved", (rel, e.text)):
+                    problem(where, f"{e.text}: an argument of a {'read' if e.kind == 'read' else 'spawn'} that "
+                                   "isn't a literal or a path the scan resolves")
             elif e.kind == "literal":
                 literal(r.text, where, f"the literal {r.text!r}")
             elif e.kind == "read" and r.kind == "lit":

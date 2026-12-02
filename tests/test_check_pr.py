@@ -383,7 +383,37 @@ def test_the_windows_job_takes_its_selector_and_list_from_the_base_commit():
     assert check_pr.check_pcjobs({tests: plain}, _tree()) == []
     # A step naming only the list, from the checkout, must take both from the base.
     only_list = plain.replace("      - run: bun", f"      - run: cat {lst}\n      - run: bun")
-    assert check_pr.check_pcjobs({tests: only_list}, _tree()) == [msg(sel), msg(lst)]
+    assert check_pr.check_pcjobs({tests: only_list}, _tree()) == [
+        f"{tests}: job pcjobs-windows's step must set BASE in its env to exactly "
+        "${{ github.event.pull_request.base.sha }}, the pull request's base commit.", msg(sel), msg(lst)]
+
+
+def test_the_windows_job_takes_its_base_only_from_the_event():
+    """BASE names the commit the selector and its list come from: the step's env maps it to the event's
+    base exactly, and the run never sets it, or a pull request could read both from its own head."""
+    tests = ".github/workflows/tests.yml"
+    env_line = "          BASE: ${{ github.event.pull_request.base.sha }}\n"
+    env_msg = (f"{tests}: job pcjobs-windows's step must set BASE in its env to exactly "
+               "${{ github.event.pull_request.base.sha }}, the pull request's base commit.")
+    run_msg = f"{tests}: job pcjobs-windows's step must not set BASE in its run; it comes from the event only."
+    assert env_line in _workflows()[tests]
+    for new in ("          BASE: ${{ github.event.pull_request.head.sha }}\n",
+                "          BASE: ${{ github.sha }}\n",
+                "          BASE: ${{ github.event.pull_request.base.sha }}x\n",
+                "          BASE: main\n",
+                ""):                                                         # gone from the env
+        w = _workflows()
+        w[tests] = w[tests].replace(env_line, new)
+        assert check_pr.check_pcjobs(w, _tree()) == [env_msg], new
+    run_start = "          status=0\n"
+    assert run_start in _workflows()[tests]
+    for assign in ('BASE="$HEAD"', "export BASE=$HEAD", "BASE+=x", ': "${BASE:=$HEAD}"', "read -r BASE < f",
+                   "declare BASE", "unset BASE"):
+        w = _workflows()
+        w[tests] = w[tests].replace(run_start, f"          {assign}\n" + run_start)
+        assert check_pr.check_pcjobs(w, _tree()) == [run_msg], assign
+    # Reading it is fine, as the step does.
+    assert check_pr.check_pcjobs(_workflows(), _tree()) == []
 
 
 def test_the_selector_and_its_list_stay_in_place():

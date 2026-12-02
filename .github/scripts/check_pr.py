@@ -41,7 +41,8 @@
    steps names `bun test cain/tests/pcjobs.test.ts` (it doesn't check what the rest of the step
    does around it), and, when a step names the script: that the step takes the script and the
    list from the base commit (`git show "$BASE:<path>"`) and names neither any other way, and
-   that both are in the tree.
+   that both are in the tree, that the step's env maps BASE to exactly
+   `${{ github.event.pull_request.base.sha }}` and that its run never sets BASE itself.
 
 It reads the pull request only through git (diff, show, ls-tree) and never runs
 or imports its files. In CI, pr.yml runs main's copy of this script:
@@ -91,6 +92,9 @@ GATED_JOBS = {".github/workflows/tests.yml": ("pcjobs-windows",)}
 # both stay in the tree.
 PCJOBS_TESTS = "bun test cain/tests/pcjobs.test.ts"
 PCJOBS_SELECTOR = (".github/scripts/pcjobs_changed.py", ".github/ci/pcjobs-paths.txt")
+# The base commit the step reads them from comes only from the event, through the step's env.
+PCJOBS_BASE = "${{ github.event.pull_request.base.sha }}"
+_BASE_SET = re.compile(r"(?<![\w$])BASE\+?=|\$\{BASE:?[=?+-]|\b(?:export|declare|typeset|local|readonly|read|unset|for)\b[^\n;]*\bBASE\b")
 FILTER_KEYS = ("branches", "branches-ignore", "paths", "paths-ignore", "tags", "tags-ignore")
 STALE = "The branch is not up to date with main, update it."
 
@@ -436,15 +440,22 @@ def check_pcjobs(workflows: dict[str, str | None], paths: set[str]) -> list[str]
     job = jobs.get("pcjobs-windows")
     if job is None:
         return []
-    runs = [str(st.get("run", "")) for st in (job.get("steps") or []) if isinstance(st, dict)] \
-        if isinstance(job, dict) else []
+    steps = [st for st in (job.get("steps") or []) if isinstance(st, dict)] if isinstance(job, dict) else []
+    runs = [str(st.get("run", "")) for st in steps]
     problems = []
     if not any(PCJOBS_TESTS in r for r in runs):
         problems.append(f"{path}: job pcjobs-windows no longer runs `{PCJOBS_TESTS}`; while the job is "
                         "there it runs the PC worker's tests (only when they're needed, but it runs them).")
-    for r in runs:
+    for st, r in zip(steps, runs):
         if not any(f in r for f in PCJOBS_SELECTOR):
             continue
+        env = st.get("env")
+        if not isinstance(env, dict) or env.get("BASE") != PCJOBS_BASE:
+            problems.append(f"{path}: job pcjobs-windows's step must set BASE in its env to exactly {PCJOBS_BASE}, "
+                            "the pull request's base commit.")
+        if _BASE_SET.search(r):
+            problems.append(f"{path}: job pcjobs-windows's step must not set BASE in its run; it comes from the "
+                            "event only.")
         for f in PCJOBS_SELECTOR:
             from_base = f'git show "$BASE:{f}"'
             if from_base not in r or r.count(f) != r.count(f'"$BASE:{f}"'):

@@ -128,10 +128,12 @@ jobs:
   # when a pull request changes what they cover (.github/ci/pcjobs-paths.txt), decided inside the
   # step by .github/scripts/pcjobs_changed.py. The step takes the script and its list from the base
   # commit, never from the pull request's checkout, so a pull request can't edit how it is judged;
-  # the script compares the merge base of base and head against head. The job still runs and reports
+  # the script compares the merge base of base and head against head, and base against the merge
+  # commit checked out here (HEAD, whose parents must be base and head). The job still runs and reports
   # on every pull request, with no `if` (check_pr.py): otherwise it prints why it ran nothing and
   # passes. The weekly run, a manual run and anything uncertain (no base or head, a base commit
-  # without the script or its list, a git error, no merge base, an unreadable list) run them.
+  # without the script or its list, a git error, no merge base, a checkout that isn't the merge of base
+  # and head, an unreadable list) run them. BASE comes only from the event (check_pr.py checks it).
   pcjobs-windows:
     runs-on: windows-latest
     steps:
