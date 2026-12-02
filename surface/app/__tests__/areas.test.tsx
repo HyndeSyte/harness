@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { readFileSync } from "fs";
 import { join } from "path";
-import { areaTiles, areaView, MAX_TILES } from "../src/areas";
+import { areaFromSegment, areaHref, areaTiles, areaView, everythingElse, MAX_TILES } from "../src/areas";
 import { Surface } from "../src/components/Surface";
 import { check, sanitize, type Loaded, type Snapshot, type Thread } from "../src/snapshot";
 
@@ -35,18 +35,18 @@ describe("Your life on Home", () => {
   test("after Needs you, Next and In motion: a tile per area by name, Everything else last", () => {
     const open = jest.fn();
     render(<Surface loaded={signed} now={now} talkUrl="x" onOpenArea={open} />);
-    expect(tileIds()).toEqual(["garden", "harness", "surface", "other"]);
+    expect(tileIds()).toEqual(["garden", "harness", "surface", "everything-else"]);
     const text = document.body.textContent!;
     expect(text.indexOf("Next")).toBeLessThan(text.indexOf("In motion"));
     expect(text.indexOf("In motion")).toBeLessThan(text.indexOf("Your life"));
     expect(text.indexOf("Your life")).toBeLessThan(text.indexOf("Talk to Cain"));
     // The existing lists are where they were.
     expect(ids(screen.getByTestId("in-motion"))).toEqual(s.threads.map((t) => t.id));
-    expect(screen.getByTestId("tile-other").textContent).toContain("Everything else");
+    expect(screen.getByTestId("tile-everything-else").textContent).toContain("Everything else");
     fireEvent.click(screen.getByTestId("tile-garden"));
-    expect(open).toHaveBeenCalledWith("garden");
-    fireEvent.click(screen.getByTestId("tile-other"));
-    expect(open).toHaveBeenLastCalledWith("other");
+    expect(open).toHaveBeenCalledWith("/area/garden");
+    fireEvent.click(screen.getByTestId("tile-everything-else"));
+    expect(open).toHaveBeenLastCalledWith("/everything-else");
   });
 
   test("each tile's line: the first in-motion title, else the first next, else the first later", () => {
@@ -63,7 +63,6 @@ describe("Your life on Home", () => {
       ["books", "Books", "Shelve the poems", false],
       ["cycling", "Cycling", "Fit new tyres", true],
       ["garden", "Garden", "Order seeds", false],
-      ["other", "Everything else", "Nothing open.", true],
     ]);
   });
 
@@ -88,22 +87,22 @@ describe("Your life on Home", () => {
     const tiles = areaTiles(snap(list));
     expect(tiles.length).toBe(MAX_TILES + 1);
     // kiwi (1) and lime (2) are out; date and fig tie at 3, both kept.
-    expect(tiles.map((t) => t.area)).toEqual(["apple", "banana", "cherry", "date", "elder", "fig", "grape", "honey", "iris", "other"]);
+    expect(tiles.map((t) => t.area)).toEqual(["apple", "banana", "cherry", "date", "elder", "fig", "grape", "honey", "iris", null]);
     // A tie at the ninth place: the earlier name keeps the tile.
     const tie = areaTiles(snap([...list, thread("lime9", { area: "lime", phase: "next" })]));
-    expect(tie.map((t) => t.area)).toEqual(["apple", "banana", "cherry", "date", "elder", "fig", "grape", "honey", "iris", "other"]);
+    expect(tie.map((t) => t.area)).toEqual(["apple", "banana", "cherry", "date", "elder", "fig", "grape", "honey", "iris", null]);
     const more = areaTiles(snap([...list, ...["x1", "x2"].map((id) => thread(id, { area: "lime", phase: "next" }))]));
     // lime (4) takes a tile; of date and fig (3 each), date keeps the last one by name.
-    expect(more.map((t) => t.area)).toEqual(["apple", "banana", "cherry", "date", "elder", "grape", "honey", "iris", "lime", "other"]);
+    expect(more.map((t) => t.area)).toEqual(["apple", "banana", "cherry", "date", "elder", "grape", "honey", "iris", "lime", null]);
     // The areas past the nine are in Everything else's line.
     expect(tiles[MAX_TILES].line).toBe("Title kiwi0");
     expect(tiles[MAX_TILES].quiet).toBe(false);
     // The place of a tile does not move when another area gains threads: still by name.
     render(<Surface loaded={ok(snap(list))} now={now} talkUrl="x" />);
-    expect(tileIds()).toEqual(tiles.map((t) => t.area));
+    expect(tileIds()).toEqual(tiles.map((t) => t.area ?? "everything-else"));
   });
 
-  test("an older snapshot (version 2, no phase) draws its tiles from In motion", () => {
+  test("an older snapshot (version 2, no phase): each item counts as In motion on the tile line", () => {
     const v2 = sanitize({
       made_at: "2026-11-18T10:00:00Z",
       threads: [
@@ -112,9 +111,12 @@ describe("Your life on Home", () => {
       ],
     });
     render(<Surface loaded={ok(v2)} now={now} talkUrl="x" />);
-    expect(tileIds()).toEqual(["garden", "other"]);
+    expect(tileIds()).toEqual(["garden", "everything-else"]);
     expect(screen.getByTestId("tile-garden").textContent).toContain("Mend the fence");
-    expect(screen.getByTestId("tile-other").textContent).toContain("Ask about the loan");
+    expect(screen.getByTestId("tile-everything-else").textContent).toContain("Ask about the loan");
+    // In motion, so awake: not dimmed.
+    expect(areaTiles(v2).map((t) => t.quiet)).toEqual([false, false]);
+    expect(screen.getByTestId("tile-garden").getAttribute("aria-label")).toBe("Garden. Mend the fence");
   });
 });
 
@@ -183,10 +185,10 @@ describe("an area's page", () => {
     ];
     // apple and kiwi have two threads, the rest one each: of those, iris is last by name and has no tile.
     const tiles = areaTiles(snap(list)).map((t) => t.area);
-    expect(tiles).toEqual(["apple", "banana", "cherry", "date", "elder", "fig", "grape", "honey", "kiwi", "other"]);
-    const view = areaView(snap(list), "other")!;
-    expect(view.groups).toEqual(["iris", "other"]);
-    render(<Surface loaded={ok(snap(list))} now={now} talkUrl="x" view="area" area="other" />);
+    expect(tiles).toEqual(["apple", "banana", "cherry", "date", "elder", "fig", "grape", "honey", "kiwi", null]);
+    const view = everythingElse(snap(list));
+    expect(view.groups).toEqual(["iris", "other", null]);
+    render(<Surface loaded={ok(snap(list))} now={now} talkUrl="x" view="everything-else" />);
     expect(screen.getByTestId("area-title").textContent).toBe("Everything else");
     expect(ids(screen.getByTestId("in-motion"))).toEqual(["O1"]);
     expect(ids(screen.getByTestId("next"))).toEqual(["T8"]);
@@ -210,7 +212,7 @@ describe("an area's page", () => {
     }
   });
 
-  test("an older snapshot (version 2, no phase): the area's threads are all in motion", () => {
+  test("an older snapshot (version 2, no phase): on the area page each item counts as In motion", () => {
     const v2 = sanitize({
       made_at: "2026-11-18T10:00:00Z",
       threads: [{ id: "P1", title: "Mend the fence", area: "garden", who: "you", step: "Buy posts.", waits_for: null, outcome: "Done.", last_moved: "2026-11-18T09:00:00Z", state: "moving" }],
@@ -252,5 +254,142 @@ describe("an area's page", () => {
     render(<Surface loaded={old} now={now} talkUrl="x" view="area" area="lawn" />);
     expect(screen.getByTestId("stale-banner")).toBeTruthy();
     expect(screen.getByTestId("notice").textContent).toBe("There is no area by that name.");
+  });
+});
+
+describe("point 1: an exact, safe lookup", () => {
+  const list = [thread("G1", { area: "garden" }), thread("G2", { area: "Garden ", phase: "next" })];
+
+  test("an address matches only exactly: no case folding, no trimming", () => {
+    expect(areaView(snap(list), "garden")!.inMotion.map((t) => t.id)).toEqual(["G1"]);
+    expect(areaView(snap(list), "Garden ")!.next.map((t) => t.id)).toEqual(["G2"]);
+    for (const name of ["Garden", "GARDEN", "garden ", " garden", "Garden"]) expect(areaView(snap(list), name)).toBeNull();
+  });
+
+  test("__proto__, constructor and the like are the no-area line", () => {
+    for (const name of ["__proto__", "constructor", "toString", "hasOwnProperty", "valueOf", "prototype", "__defineGetter__"]) {
+      expect(areaView(snap(list), name)).toBeNull();
+      const { container, unmount } = render(<Surface loaded={ok(snap(list))} now={now} talkUrl="x" view="area" area={name} />);
+      expect(container.textContent).toContain("There is no area by that name.Home");
+      expect(screen.queryByTestId("area-title")).toBeNull();
+      unmount();
+    }
+  });
+
+  test("an area really named __proto__ or constructor is found by its exact name only", () => {
+    const odd = [thread("P1", { area: "__proto__" }), thread("C1", { area: "constructor" })];
+    expect(areaView(snap(odd), "__proto__")!.inMotion.map((t) => t.id)).toEqual(["P1"]);
+    expect(areaView(snap(odd), "constructor")!.inMotion.map((t) => t.id)).toEqual(["C1"]);
+    expect(areaView(snap(odd), "toString")).toBeNull();
+    expect(areaTiles(snap(odd)).map((t) => t.area)).toEqual(["__proto__", "constructor"]);
+  });
+});
+
+describe("point 2: addresses", () => {
+  test("each name is one path segment and decodes back exactly", () => {
+    for (const name of ["a/b", "100%", "%41", "what?", "c#d", "a.b", ".", "..", "end ", "index", "a~b", "café", "😀", "\ud800"]) {
+      const href = areaHref(name);
+      expect(href).toMatch(/^\/area\/[A-Za-z0-9_~-]+$/);
+      expect(areaFromSegment(href.slice("/area/".length))).toBe(name);
+    }
+    expect(areaHref("garden")).toBe("/area/garden");
+  });
+
+  test("anything else in the address is no name, never a throw", () => {
+    for (const seg of ["", "~", "~1", "~00g1", "%E0%A4%A", "a%2Fb", "a/b", "a.b", "a b", undefined, null, 5, ["garden"]])
+      expect(areaFromSegment(seg)).toBeNull();
+  });
+});
+
+describe("point 3: the Everything else tile", () => {
+  test("shows only when there are leftover areas or unassigned items", () => {
+    const named = [thread("A1", { area: "apple" }), thread("B1", { area: "banana", phase: "next" })];
+    expect(areaTiles(snap(named)).map((t) => t.area)).toEqual(["apple", "banana"]);
+    for (const extra of [{ area: "other" }, { area: "" }, { area: "  " }]) {
+      const tiles = areaTiles(snap([...named, thread("X1", { ...extra, phase: "later", title: "Loose end" })]));
+      expect(tiles.map((t) => [t.area, t.href, t.line])).toEqual([
+        ["apple", "/area/apple", "Title A1"],
+        ["banana", "/area/banana", "Title B1"],
+        [null, "/everything-else", "Loose end"],
+      ]);
+    }
+    render(<Surface loaded={ok(snap(named))} now={now} talkUrl="x" />);
+    expect(screen.queryByTestId("tile-everything-else")).toBeNull();
+  });
+});
+
+describe("point 4: no item goes missing", () => {
+  test("an item whose area is missing, blank or not a string is in Everything else's No area group", () => {
+    const base = { title: "T", who: "you", step: "S.", waits_for: null, outcome: "Done.", last_moved: "2026-11-18T09:00:00Z", state: "moving", phase: "next" };
+    const loaded = sanitize({
+      made_at: "2026-11-18T10:00:00Z",
+      threads: [
+        { ...base, id: "G1", area: "garden" },
+        { ...base, id: "N1", area: null },
+        { ...base, id: "N2", area: 5 },
+        { ...base, id: "N3" },
+        { ...base, id: "N4", area: "" },
+        { ...base, id: "N5", area: "   " },
+        { ...base, id: "O1", area: "other" },
+      ],
+    });
+    expect(loaded.hidden).toBe(0);
+    expect(areaTiles(loaded).map((t) => t.area)).toEqual(["garden", null]);
+    const view = everythingElse(loaded);
+    expect(view.next.map((t) => t.id)).toEqual(["O1", "N1", "N2", "N3", "N4", "N5"]);
+    render(<Surface loaded={ok(loaded)} now={now} talkUrl="x" view="everything-else" />);
+    const none = screen.getByTestId("group-no-area");
+    expect(none.textContent).toContain("No area");
+    expect(ids(none)).toEqual(["N1", "N2", "N3", "N4", "N5"]);
+    expect(ids(screen.getByTestId("group-other"))).toEqual(["O1"]);
+    // No area has no page of its own, so its name is not a link.
+    expect(within(none).queryByTestId("group-link")).toBeNull();
+    expect(within(screen.getByTestId("group-other")).getByTestId("group-link")).toBeTruthy();
+    // Areas made of nothing are no area: no page for them.
+    for (const name of ["", "   "]) expect(areaView(loaded, name)).toBeNull();
+  });
+});
+
+describe("point 6: Needs you keeps a tile awake", () => {
+  test("an area whose only open items need the owner is not dimmed and its line names the first", () => {
+    const list = [thread("L1", { area: "garden", phase: "later", title: "Prune" }), thread("B1", { area: "books", phase: "later", title: "Shelve" })];
+    const needsYou = [
+      thread("N1", { area: "garden", state: "waiting on you", title: "Choose a fence" }),
+      thread("N2", { area: "garden", state: "waiting on you", title: "Sign the order" }),
+      thread("N3", { area: "cycling", state: "waiting on you", title: "Pick a saddle" }),
+    ];
+    expect(areaTiles(snap(list), needsYou).map((t) => [t.area, t.line, t.quiet])).toEqual([
+      ["books", "Shelve", true],
+      ["cycling", "Pick a saddle", false],
+      ["garden", "Choose a fence", false],
+    ]);
+    render(<Surface loaded={ok(snap(list))} now={now} talkUrl="x" needsYou={needsYou} />);
+    const garden = screen.getByTestId("tile-garden");
+    expect(garden.getAttribute("aria-label")).toBe("Garden. Choose a fence");
+    expect(garden.textContent).not.toMatch(/\d/);
+    expect(screen.getByTestId("tile-books").getAttribute("aria-label")).toBe("Books. Shelve. Quiet");
+  });
+});
+
+describe("point 8: rendering stays text", () => {
+  test("names and titles that look like markup are drawn as text, in text nodes and labels only", () => {
+    const area = '<img src=x onerror="globalThis.hit=1">';
+    const title = "<script>globalThis.hit=1</script><b>bold</b>";
+    const list = [thread("M1", { area, title }), thread("M2", { area: "other", title })];
+    const home = render(<Surface loaded={ok(snap(list))} now={now} talkUrl="x" />);
+    const tile = screen.getByTestId(`tile-${area}`);
+    expect(tile.getAttribute("aria-label")).toBe(`${area}. ${title}`);
+    expect(tile.textContent).toBe(area + title);
+    home.unmount();
+    for (const page of [{ view: "area" as const, area }, { view: "everything-else" as const }]) {
+      const { container, unmount } = render(<Surface loaded={ok(snap(list))} now={now} talkUrl="x" {...page} />);
+      expect(container.querySelector("img, script, b")).toBeNull();
+      expect(container.textContent).toContain(title);
+      unmount();
+    }
+    const { container } = render(<Surface loaded={ok(snap(list))} now={now} talkUrl="x" view="area" area={area} />);
+    expect(screen.getByTestId("area-title").textContent).toBe(area);
+    expect(container.querySelector("img, script, b")).toBeNull();
+    expect((globalThis as { hit?: number }).hit).toBeUndefined();
   });
 });

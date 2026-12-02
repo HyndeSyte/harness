@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { areaName, areaTiles, areaView, type AreaView } from "../areas";
+import { areaHref, areaName, areaOf, areaTiles, areaView, everythingElse, type AreaView } from "../areas";
 import { laterByArea, NEXT_ON_HOME, type Loaded, type Thread } from "../snapshot";
 import { useTheme } from "../theme";
 import { isStale, snapshotAge, staleBanner, stateLine } from "../time";
@@ -16,8 +16,8 @@ import { Row } from "./Row";
 // Roadmap: In motion, Next (all of it, the record's order), Later (grouped by area, each area folded
 // until tapped).
 // An area: Needs you, then that area's In motion, Next (the record's order) and Later (folded). Its
-// control goes back to wherever the owner came from.
-export type Screen = "home" | "roadmap" | "area";
+// control goes back to wherever the owner came from. Everything else: the same, grouped by area.
+export type Screen = "home" | "roadmap" | "area" | "everything-else";
 // Reloads the whole page, so Cloudflare Access can sign the owner in again.
 function reloadPage() {
   const loc = (globalThis as { location?: { reload(): void } }).location;
@@ -47,12 +47,13 @@ export function Surface({
   view?: Screen;
   // The control's tap: to the Roadmap from Home, back to Home from the Roadmap, back from an area.
   onNavigate?: () => void;
-  // An area screen: the name from the address, matched against the snapshot's areas, never drawn as given.
+  // An area screen: the name decoded from the address (null when it was no name), matched exactly
+  // against the snapshot's areas, never drawn as given.
   area?: unknown;
   // An area screen's control: "Back" when there is somewhere to go back to, else "Home".
   navLabel?: string;
-  // Home's tiles: open that area's page.
-  onOpenArea?: (area: string) => void;
+  // Home's tiles and Everything else's group names: open that address (an area's page or Everything else).
+  onOpenArea?: (href: string) => void;
   // An unknown area's way Home.
   onHome?: () => void;
   onReload?: () => void;
@@ -105,7 +106,7 @@ export function Surface({
     );
   }
   const { snapshot } = loaded;
-  const place = view === "area" ? areaView(snapshot, area) : null;
+  const place = view === "area" ? areaView(snapshot, area, needsYou) : view === "everything-else" ? everythingElse(snapshot, needsYou) : null;
   if (view === "area" && !place) {
     // An unknown or empty area: one plain line and the way Home, never a blank screen.
     return (
@@ -123,18 +124,26 @@ export function Surface({
     );
   }
   const rows = (list: Thread[]) => list.map((t, i) => <Row key={`${t.id}-${i}`} thread={t} now={now} theme={theme} />);
-  // On Everything else, each list is grouped by its own area name when it holds more than one.
+  // On Everything else, each list is grouped by its own area, each named area's heading a link to its
+  // own page; No area has no page.
   const grouped = (list: Thread[], p: AreaView) =>
     p.groups.length < 2
       ? rows(list)
       : p.groups.map((g) => {
-          const mine = list.filter((t) => t.area === g);
-          return mine.length ? (
-            <View key={g} testID={`group-${g}`}>
-              <Text style={[styles.group, { color: theme.muted }]}>{areaName(g)}</Text>
+          const mine = list.filter((t) => areaOf(t) === g);
+          if (!mine.length) return null;
+          return (
+            <View key={g ?? ""} testID={g === null ? "group-no-area" : `group-${g}`}>
+              {g === null ? (
+                <Text style={[styles.group, { color: theme.muted }]}>{areaName(g)}</Text>
+              ) : (
+                <Pressable accessibilityRole="link" onPress={() => onOpenArea?.(areaHref(g))} testID="group-link" style={styles.groupLink}>
+                  <Text style={[styles.group, { color: theme.muted }]}>{areaName(g)}</Text>
+                </Pressable>
+              )}
               {rows(mine)}
             </View>
-          ) : null;
+          );
         });
   const motion = place ? place.inMotion : snapshot.threads;
   const inMotion = (
@@ -163,7 +172,7 @@ export function Surface({
       ))}
     </Section>
   ) : null;
-  const shownNeeds = place ? needsYou.filter((t) => place.groups.includes(t.area)) : needsYou;
+  const shownNeeds = place ? needsYou.filter((t) => place.groups.includes(areaOf(t))) : needsYou;
   const control =
     view === "home"
       ? { testID: "to-roadmap", label: "Roadmap" }
@@ -206,7 +215,7 @@ export function Surface({
               {nextSection}
               {inMotion}
               <Section title="Your life" color={theme.text} testID="your-life">
-                <AreaTiles tiles={areaTiles(snapshot)} onOpen={onOpenArea} />
+                <AreaTiles tiles={areaTiles(snapshot, needsYou)} onOpen={onOpenArea} />
               </Section>
             </>
           ) : (
@@ -254,7 +263,7 @@ function StaleBanner({ madeAt, now, onRefresh }: { madeAt: string; now: Date; on
 function AreaGroup({ area, count, children }: { area: string; count: number; children: React.ReactNode }) {
   const theme = useTheme();
   const [open, setOpen] = useState(false);
-  const name = area.charAt(0).toUpperCase() + area.slice(1);
+  const name = areaName(areaOf({ area }));
   return (
     <View testID={`area-${area}`}>
       <Pressable
@@ -301,6 +310,8 @@ const styles = StyleSheet.create({
   fold: { flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
   foldText: { fontSize: 16, fontWeight: "500" },
   group: { fontSize: 13, fontWeight: "500", paddingTop: 10 },
+  // A group's name on Everything else is a link: at least 44 points tall.
+  groupLink: { minHeight: 44, justifyContent: "flex-end" },
   stateLine: { fontSize: 13 },
   age: { fontSize: 13, marginBottom: 8 },
   banner: { borderWidth: 1, borderRadius: 10, padding: 12, marginBottom: 12, gap: 8, alignSelf: "stretch", maxWidth: 640 },

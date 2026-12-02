@@ -6,9 +6,11 @@
 // so it fails too if any file under dist holds a snapshot (a snapshot.json, or a file carrying the
 // signed snapshot's purpose): the build ships code and public settings, never record data. Areas
 // (surface/README.md, Areas): an address like /area/garden has no file of its own, since the build is
-// one page (web.output "single"); Pages serves dist/index.html for it only while dist has no top-level
-// 404.html, and the page loads there only if every script it names is from the root. So it fails too
-// if dist/404.html exists or index.html names a script by a relative path.
+// one page (web.output "single", pinned in app.json); Pages serves dist/index.html for it only while
+// no file in dist answers that path and dist has no 404.html, and the page loads there only if every
+// script it names is from the root. So it fails too if app.json's web.output is not "single", if any
+// of the sample addresses below (dotted ones included) would be served anything but index.html, or if
+// index.html names a script by a relative path.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 
@@ -63,10 +65,45 @@ export function snapshotFiles(dir) {
   });
 }
 
+// Addresses a reload or a direct link must get the app at: the app's own, as src/areas.ts writes them
+// (garden, "a.b", "index" and "." as areaHref escapes them), Everything else, and dotted ones typed by
+// hand, which the app shows as no area.
+export const SAMPLE_PATHS = [
+  "/roadmap",
+  "/everything-else",
+  "/area/garden",
+  "/area/a~002Eb",
+  "/area/index",
+  "/area/~002E",
+  "/area/a.b",
+  "/area/v1.2.json",
+  "/area/index.html",
+];
+
+// What Cloudflare Pages serves at a path, from dist's file list (paths relative to dist, "/"
+// separated): the file itself, else <path>.html, else <path>/index.html; else the nearest 404.html up
+// the tree, as a 404; else, with no 404.html anywhere, index.html (its single-page fallback).
+export function servedAt(files, path) {
+  const p = path.replace(/^\/+/, "").replace(/\/+$/, "");
+  for (const f of [p, `${p}.html`, p ? `${p}/index.html` : "index.html"]) if (f && files.includes(f)) return f;
+  const parts = p.split("/").slice(0, -1);
+  for (let i = parts.length; i >= 0; i--) {
+    const nf = [...parts.slice(0, i), "404.html"].join("/");
+    if (files.includes(nf)) return nf;
+  }
+  return files.includes("index.html") ? "index.html" : null;
+}
+
 // Whether a reload or a direct link to a nested address (/roadmap, /area/<name>) still gets the app.
-export function deepLinkProblems(names, indexHtml) {
+// files: every file under dist, relative; webOutput: app.json's expo.web.output (null when unset).
+export function deepLinkProblems(files, indexHtml, webOutput = "single") {
   const problems = [];
-  if (names.includes("404.html")) problems.push("dist/404.html exists, so Pages would not serve the app at /area/<name>");
+  if (webOutput !== "single") problems.push(`app.json's web.output is ${JSON.stringify(webOutput)}, not "single"`);
+  if (files.includes("404.html")) problems.push("dist/404.html exists, so Pages would not serve the app at /area/<name>");
+  for (const path of SAMPLE_PATHS) {
+    const served = servedAt(files, path);
+    if (served !== "index.html") problems.push(`Pages would serve ${served === null ? "nothing" : `dist/${served}`} at ${path}, not the app`);
+  }
   if (indexHtml === null) problems.push("dist/index.html is missing");
   else
     for (const tag of indexHtml.match(/<script\b[^>]*\ssrc\s*=\s*["']?([^"'\s>]+)/gi) ?? []) {
@@ -74,6 +111,12 @@ export function deepLinkProblems(names, indexHtml) {
       if (!src.startsWith("/")) problems.push(`dist/index.html names a script by a relative path (${src}), which fails at /area/<name>`);
     }
   return problems;
+}
+
+function allFiles(dir, root = dir) {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? allFiles(join(dir, e.name), root) : [relative(root, join(dir, e.name)).split("\\").join("/")],
+  );
 }
 
 function htmlFiles(dir) {
@@ -95,7 +138,8 @@ if (import.meta.main) {
       problems.push(`dist/${relative(dist, file)} has an inline script: ${tag}`);
   if (existsSync(dist)) {
     const index = join(dist, "index.html");
-    problems.push(...deepLinkProblems(readdirSync(dist), existsSync(index) ? readFileSync(index, "utf8") : null));
+    const app = JSON.parse(readFileSync(join(import.meta.dirname, "..", "app.json"), "utf8"));
+    problems.push(...deepLinkProblems(allFiles(dist), existsSync(index) ? readFileSync(index, "utf8") : null, app.expo?.web?.output ?? null));
   }
   if (existsSync(dist))
     for (const file of snapshotFiles(dist)) problems.push(`dist/${relative(dist, file)} holds a snapshot; the build artifact is synthetic only`);

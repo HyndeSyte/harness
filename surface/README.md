@@ -11,8 +11,8 @@ stands is never a question. Home keeps its skeleton (the state line, Needs you, 
 talk bar), and its Next is the Roadmap's first few. Which row goes where is decided by the exporter's
 code (The roadmap, below).
 
-Stage 3 adds **areas**: a tile per area of the owner's life on Home, each one tap from that area's own
-page (Areas, below).
+Areas are a stage 2 view too: a tile per area of the owner's life on Home, each one tap from that
+area's own page (Areas, below).
 
 Three parts, none of them a Home Assistant App:
 
@@ -556,29 +556,43 @@ label, never dropped.
 ### Areas
 
 Home ends with **Your life**, after Needs you, Next and In motion, so their places don't move: one
-tile per area named in the snapshot, sorted by name, then **Everything else** last, for the area
-`other`. At most nine area tiles: with more, the nine with the most threads (ties by name) keep theirs
-and the rest are in Everything else, each list there grouped by its own area name. A tile shows the
-area's name and one line, the first in-motion title, else the first next, else the first later; with
-nothing in motion and nothing next it is drawn in the muted grey. No counts, no red, no second accent.
-On a phone a tile fills the width (so large text wraps inside it); on a wide screen as many fit as the
-column allows. Each tile is a link at least 44 points tall, named for a screen reader with its line
-(and "Quiet" when dimmed).
+tile per area named in the snapshot, sorted by name, then **Everything else** last. At most nine area
+tiles: with more, the nine with the most items (ties by name) keep theirs and the rest are in
+Everything else. Everything else also holds the area `other` and a **No area** group for any item
+whose area is missing, blank or not a string (the loader keeps such an item with a blank area instead
+of dropping it), and its tile shows only when there is something of that kind. A tile shows the
+area's name and one line: the first item that needs the owner, else the first in-motion title, else
+the first next, else the first later. With nothing that needs the owner, nothing in motion and
+nothing next it is drawn in the muted grey. A version 2 item (no phase) is in motion, as on Home. No
+counts, no red, no second accent. On a phone a tile fills the width (so large text wraps inside it);
+on a wide screen as many fit as the column allows. Each tile is a link at least 44 points tall, named
+for a screen reader with its line (and "Quiet" when dimmed).
 
-A tile opens `/area/<name>` (`app/src/app/area/[name].tsx`; Everything else is `/area/other`). The page
-keeps the shared skeleton: the state line and its control, Needs you (that area's), then the area's In
-motion (newest move first), Next and Later (the record's order; Later folded, each line with its age),
-and the talk bar. The control is Back, to Home or the Roadmap, wherever the owner came from; opened
-directly (a reload or a link) it is Home. The name in the address is only matched against the
-snapshot's own areas and never drawn: an unknown or empty one is the line "There is no area by that
-name." and the way Home. The stale banner, offline and sign-in states are the same as on Home, and a
-version 2 snapshot (no phase) has every thread in motion, as before. All of it is worked out in
-`app/src/areas.ts` from fields the snapshot already carries: no exporter, Worker or snapshot change.
+A tile opens `/area/<name>` (`app/src/app/area/[name].tsx`). The name is one path segment
+(`areaHref` in `app/src/areas.ts`): letters, digits, `-` and `_` stand as they are, and every other
+character is `~` and its four hex digits, so `/`, `%`, `?`, `#`, `.` and spaces never reach the URL,
+no name makes a dot segment, and expo-router's own decoding (which runs twice on web, so a
+percent-encoded `%` would not come back) leaves it as it is. Anything else in that segment, malformed
+or percent-encoded, is no name. Everything else has its own fixed address, `/everything-else`
+(`app/src/app/everything-else.tsx`), outside `/area/`, so a real area named "Everything else" keeps
+its own page; there each list is grouped by area, and each named group's heading links to that area's
+page. The page keeps the shared skeleton: the state line and its control, Needs you (that area's),
+then the area's In motion (newest move first), Next and Later (the record's order; Later folded, each
+line with its age), and the talk bar. The control is Back, to Home or the Roadmap, wherever the owner
+came from; opened directly (a reload or a link) it is Home, and the tap asks the router again: back
+if it can go back, else Home by replace. The name is looked up exactly (no case folding) in a `Map`
+keyed by the snapshot's own strings, so `__proto__` or `constructor` is no area unless the snapshot
+names one so, and it is never drawn from the address: an unknown or empty one is the line "There is
+no area by that name." and the way Home. Every snapshot field reaches the screen only as a text node
+or a text accessibility label. The stale banner, offline and sign-in states are the same as on Home.
+All of it is worked out in `app/src/areas.ts` from fields the snapshot already carries: no exporter,
+Worker or snapshot change.
 
-The web build is one page (`web.output` `single`), so `/area/<name>` has no file of its own: Pages
-serves `index.html` there because `dist` has no top-level `404.html` (Pages' single-page fallback), and
-the page loads there because its scripts are named from the root. The dist check fails if either
-stops holding.
+The web build is one page (`web.output` `single`, pinned in `app.json` and by the dist check), so
+`/area/<name>` has no file of its own: Pages serves `index.html` there because no file in `dist`
+answers that path and `dist` has no `404.html` (Pages' single-page fallback), and the page loads there
+because its scripts are named from the root. The dist check fails if any of that stops holding, for a
+list of sample addresses that includes dotted ones (`/area/a.b`, `/area/index.html`) and escaped ones.
 
 ## Tests
 
@@ -612,10 +626,13 @@ Next and the Roadmap (In motion, Next, Later folded by area) from the signed fix
 motion only.
 
 **Areas** (`app/__tests__/areas.test.tsx`, `app/__tests__/screens.test.tsx`, and the dist check's
-tests): the tiles' order, the nine limit and its ties, each tile's line, dimming, Everything else and
-its groups, an area page's lists and their order, an unknown, empty or unlisted name never drawn, a
-version 2 snapshot, the sign-in, offline and stale states on an area page, a tile opening its address,
-Back from Home and Home when opened directly, and the dist's single-page fallback.
+tests): the tiles' order, the nine limit and its ties, each tile's line, dimming and Needs you keeping
+a tile awake, Everything else (its own address, its groups and their links, No area, and when its tile
+shows), an area page's lists and their order, exact lookup (case, `__proto__`, `constructor`), names
+with `/`, `%`, `?`, `#`, `.`, a trailing space or `index` opening their own page on a direct load and a
+refresh, malformed addresses, a version 2 snapshot on the tile and the page, markup-looking names drawn
+as text, the sign-in, offline and stale states on an area page, Back after a deep load, and the dist's
+single-page fallback, dotted paths and the pinned output.
 
 **The Worker under workerd** (`worker/workerd/suite.workerd.ts`): the Worker bundled as one module
 by wrangler itself (`wrangler deploy --dry-run`, the version the manual deploy runs, pinned in the suite's

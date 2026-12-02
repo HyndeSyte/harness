@@ -21,7 +21,7 @@ export default function Home() {
         onRefresh={refresh}
         view="home"
         onNavigate={() => router.push("/roadmap")}
-        onOpenArea={(name) => router.push({ pathname: "/area/[name]", params: { name } })}
+        onOpenArea={(href) => router.push(href)}
       />
     </SafeAreaView>
   );
