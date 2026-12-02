@@ -895,35 +895,50 @@ back anything, it has no Supervisor access, and no switch.
   more than 8 in 24 hours; late error exits, more than 4 in 60 minutes; counted container starts, more
   than 3 in 30 minutes; asked restarts, more than 6 in 60 minutes, or more than 12 in 24 hours; every
   start together, more than 8 in 60 minutes, or more than 12 in 24 hours.
-- **Installs aren't restarts (0.20.6)**: a container start is left out of the restart counts only when its
-  version appears on no start line kept in the 48 hours before it, the lines of starts left out included. So
-  each version is left out at most once in 48 hours. At most 1 start is left out in any hour and 4 in any 24
-  hours, the start itself included; beyond that, starts count. It is decided at that start, with no 10 minute
-  wait. The version is the App's version the run script reads from bashio's addon.version, normalised: trimmed,
-  a leading "v" dropped and only the released X.Y.Z compared ("v0.20.6-dev" is 0.20.6). It is kept on each
-  container start's line in `/data/probe/boots`, which keeps 48 hours, so it is known across a restart.
+- **Installs aren't restarts (0.20.6)**: a container start is left out of the restart counts only when it is
+  a real install's first start: the install step, run just before boot in the same container, found a new
+  version and left its mark naming it, and boot takes that mark, once. A version change with no such mark
+  counts. Its version must also appear on no start line kept in the 48 hours before it, the lines of starts
+  left out included, so each version is left out at most once in 48 hours. At most 1 start is left out in any
+  hour and 4 in any 24 hours, the start itself included; beyond that, starts count. It is decided at that
+  start, with no wait. The version is the App's version the run script reads from bashio's addon.version:
+  trimmed, one leading "v" dropped, and then exactly digits.digits.digits, or it can't be read and the start
+  counts ("v1.2", "1.2.3-rc1", "1.2.3+abc" or a hash all count). It is kept on each container start's line in
+  `/data/probe/boots`, which keeps 48 hours, so it is known across a restart.
 - **Which counts leave it out**: a left-out start is left out of all four of these counts: requested restarts
   in an hour, requested restarts in 24 hours, every start in an hour and every start in 24 hours. The
   container-start count (more than 3 in 30 minutes) still counts it, and so do the counts of his session's
-  restarts.
+  restarts. Whether each line is left out is worked out again from the whole history at every check (its
+  stored decision and any later start that counts it again), never taken from the stored mark alone; the
+  message's "not counted" figure uses the same.
 - **When the history is unknown, the start counts**: if the version, or the version of the start before it,
   can't be established from an intact history, the start counts. That covers a version that can't be read, a
   boots file that is missing, empty, damaged or ends in a cut-off line, lines from before 0.20.6 with no
   version (so the first start of 0.20.6 itself counts), no start kept in the 48 hours before (after a long
   power-off), a history at its 500-line cap, and a clock that went back (a line later than now, or out of
-  order).
-- **A left-out start can count again**: if counting a left-out start would have crossed any of the four limits
-  at that moment, its line says so ("excused breach"). If any further start of any kind (a container start or
-  a restart of his session) follows within 24 hours, the left-out start counts again from then on, and the
-  alarm is decided at once with it included. So an install that is the start that would cross a limit raises
-  no alarm unless another start follows within 24 hours; then the alarm comes at that next start. Any
-  left-out start also counts again once a later start runs a version, other than its own, that a start before
-  it ran (a flip back, as in A, B, A): versions going back and forth are not installs, so they alarm at the
-  same start as if every start counted.
+  order). If the start's own line can't be written, the start counts for that start's checks, which still
+  run, and the log says in one line that the start history can't be written.
+- **A saved breach is told at the next start**: if counting a left-out start would have crossed any of the
+  four limits at that moment, its line keeps that breach: which count, which window (an hour or a day) and the
+  count then. If any further start of any kind (a container start or a restart of his session) follows within
+  24 hours, the left-out start counts again from then on, and that start tells the breach, even if the windows
+  no longer show it, worded as an earlier breach with its own time ("earlier, at 3:12 PM, 9 starts in an hour,
+  including an install that wasn't counted"). Each saved breach is told once. So an install that is the start
+  that would cross a limit raises no alarm unless another start follows within 24 hours; then the alarm comes
+  at that next start. A message sent for a saved breach alone comes down at a later check, once neither count
+  stands.
+- **How much later an alarm can come**: each start left out can put an alarm off by one start while the
+  starts keep coming. An alternating loop (A, B, A, B) leaves out one start, its first B, so it alarms at most
+  one start later than with no versions kept. A, B, C, A, B, C leaves out its first B, and its first C too
+  when that comes more than an hour after B: then up to two starts later. A loop that runs at exactly a
+  limit's rate (9 starts in every hour, say) keeps the alarm off until the start left out leaves that window,
+  at the first start after it: for a crash every 400 seconds, two starts later, about 7 minutes. A crash loop of
+  the new version after an install alarms one start later on the requested and every-start counts; the
+  container-start count is unchanged, and it alarms at the same start.
 - **The decision is on disk first**: the start's line, with its version and whether it is left out, is written
   and synced (the file and its folder) before any other work of that start in the probe: before the stop
-  marks are taken and before any count is checked. "The start before" is the last start whose line exists, so
-  a start killed before its line is written leaves no line, and at most one start of its version is left out.
+  marks are taken and before any count is checked. The install's mark lives in the container's own run folder,
+  so a start killed before its line is written leaves no line and no excuse for a later start.
 - **The backup's start still counts**: Home Assistant's backup before an update stops and starts the old
   version, and that start is an ordinary requested restart. So a day of planned work with more than 12
   counted starts in 24 hours raises one message. The real Dec 1 day had 13 requested starts, 10 of them

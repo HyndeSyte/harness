@@ -2,9 +2,10 @@
 
 ## 0.20.6
 
-- Installing a new version of Cain no longer counts as a restart. A start is left out of the restart count only if its version hasn't started in the last 48 hours, so each version is left out at most once. At most 1 start is left out in an hour and 4 in a day.
-- If the history of starts can't be read whole (missing, damaged, from before this version, or the clock went back), the start counts.
-- If the start left out is the one that would have crossed a limit, it counts again as soon as any other start follows within a day, and the alarm comes then. Versions that go back and forth count every start.
+- Installing a new version of Cain no longer counts as a restart. Only the first start of a version the install just put in is left out, and only if that version hasn't started in the last 48 hours. At most 1 start is left out in an hour and 4 in a day. A version that reads as anything but plain numbers (like 1.2.3-rc1) counts.
+- If the history of starts can't be read whole (missing, damaged, from before this version, or the clock went back), the start counts. If it can't be written, the start still counts and the log says so.
+- If the start left out is the one that would have crossed a limit, the next start within a day tells you about it, with its time ("earlier, at 3:12 PM, 9 starts in an hour, including an install that wasn't counted"), even if things have calmed since.
+- A loop of restarts right after an install can alarm one start later than before, or a little more when it runs at exactly a limit's rate. The container-start alarm is unchanged.
 - The backup's start before each update still counts, so a busy install day can still raise one message.
 - When restarts pass the limits, you get one message instead of up to four, always headed "This needs you: Cain's App keeps restarting." It gives the counts by kind (crashes first), how long since the last restart, the limits crossed, the update when there was one, and, for each limit's window, which installs weren't counted ("in an hour, 1 not counted: install of 0.20.6").
 - It is sent again only when another limit is crossed or a crash joins it, with all the counts, and says which earlier message it replaces. It comes down once neither count is over.

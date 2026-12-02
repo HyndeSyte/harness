@@ -7,7 +7,8 @@
 //   bun main.ts boot <start id> [<version>]
 //                                    the run script started (its own id for this start): the first in a
 //                                    container is kept in /data (boot, asked or update, with the version it
-//                                    runs, and "excused" when excuseFor leaves it out) and the
+//                                    runs, and "excused" when the install step's mark and excuseFor leave
+//                                    it out, with the breach it would have made) and the
 //                                    container-start alarm raised or down; every start clears any stop
 //                                    mark and keeps its id as the last start record
 //   bun main.ts stop-finish <code> <signal> [<t0>]
@@ -54,7 +55,7 @@ import {
   inWindow, lastCode, lastSlot, logLine, longTurn, parseBoots, pass, type Pass, PASS_EVERY_S, PROBE_LINE, pruneStarts, parseSelf, parseStarts,
   parseAsked, parseUnseen, type Screen, allStarts, screenOf, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
   unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
-  askedTrip, everyTrip, BOOTS_KEEP_S, excuseFor, leftOut, readVersion, restartMessage,
+  askedTrip, everyTrip, BOOTS_KEEP_S, breachOf, breachTag, excuseFor, leftOut, readVersion, restartMessage, savedBreaches, savedWords,
 } from "./core";
 
 const env = process.env;
@@ -85,6 +86,9 @@ export const paths = (e: Record<string, string | undefined> = env) => {
     session: join(R, "session.json"), asked: join(R, "asked"), booted: join(R, "booted"),
     // The run script's TERM trap ran for this start (its start id): only then is a stop "real".
     term: join(R, "term"),
+    // Cain 0.20.6: the install step's mark that this container's start is the first of a freshly installed
+    // version (its version), left just before boot and taken by it, once.
+    installStart: join(R, "install-start"),
     delivered: e.CHECKIN_DELIVERED ?? "/data/checkin.delivered",
     gateway: e.PROBE_GATEWAY ?? "/run/cain/link-gateway.state",
     mode: e.PROBE_MODE_FILE ?? "/run/cain/mode",
@@ -462,33 +466,46 @@ export function checkStarts(p: Paths, now: number, notice: PassDeps["notice"]): 
 // one per such event, never one per start. notice.sh says in it which restart message it replaces. Each count
 // keeps its own flag, raised at its trip and cleared (with its own clear) once back under; the message comes
 // down only once neither count stands. A start left out (kept "excused" at its start, and not re-armed) is in neither.
-export function checkAll(p: Paths, now: number, notice: PassDeps["notice"]): void {
-  const bootsText = text(p.boots) ?? "", startsText = text(p.starts) ?? "";
+// A saved breach (a left-out start that, counted, would have crossed a limit) is told once, at the first start
+// of any kind that follows it within 24 hours, as an earlier breach with its own time, even when the windows
+// no longer show it; the last one told is kept (alarmed-saved). A message sent for it alone comes down at a
+// later check, once neither count stands. unwritten: a start's line the history couldn't keep (it counts).
+export function checkAll(p: Paths, now: number, notice: PassDeps["notice"], unwritten = ""): void {
+  const bootsText = bootsWith(p, unwritten), startsText = text(p.starts) ?? "";
   const all = allStarts(bootsText, startsText);
-  const flag = flagOf(p, "all"), aflag = flagOf(p, "asked"), lflag = flagOf(p, "loop");
+  const flag = flagOf(p, "all"), aflag = flagOf(p, "asked"), lflag = flagOf(p, "loop"), sflag = flagOf(p, "saved");
   const every = everyTrip(all, now);
   const asked = askedTrip(parseAsked(bootsText, startsText), now);
   if (!asked && exists(aflag) && notice("clear", "asked") <= 1) rm(aflag);
   if (!every && exists(flag) && notice("clear", "all") <= 1) rm(flag);
   const newAsked = !!asked && !exists(aflag), newEvery = !!every && !exists(flag);
+  const saved = savedBreaches(bootsText, startsText, now).filter((b) => b.at > (num(sflag) ?? 0)).at(-1) ?? null;
   const up = exists(lflag) ? (text(lflag) ?? "").trim() : null;
-  if (asked || every) {
+  let toldSaved = false;
+  if (asked || every || saved) {
     // The App's own restarts among the asked ones are named with their cause (Cain 0.15.0).
     const fresh = leftOut(bootsText, startsText);
     const own = bootsText.split("\n").map((l) => l.trim().split(/\s+/))
       .filter((f) => f[1] === "asked" && (f[2] ?? "").startsWith("self:") && !fresh.some((x) => x.at === Number(f[0])) && now - Number(f[0]) < 24 * 3600)
       .map((f) => selfWords(f[2].slice(5)));
-    const m = restartMessage({ all, fresh, now, asked, every, install: json<Install>(p.install), own: asked ? own : [] });
+    const m = restartMessage({ all, fresh, now, asked, every, install: json<Install>(p.install), own: asked ? own : [],
+      saved: saved ? savedWords(saved, env.CHECKIN_TZ ?? "America/New_York") : undefined });
     const escalate = up !== null && up !== "unrequested" && m.unrequested;
-    if (newAsked || newEvery || escalate) {
+    if (newAsked || newEvery || escalate || saved) {
       if (notice("tell", m.kind, m.cause) <= 1) {
         if (asked) writeWhole(aflag, `${now}\n`);
         if (every) writeWhole(flag, `${now}\n`);
+        if (saved) { writeWhole(sflag, `${saved.at}\n`); toldSaved = true; }
         writeWhole(lflag, `${m.unrequested || up === "unrequested" ? "unrequested" : "requested"}\n`);
       }
     }
   }
-  if (exists(lflag) && !exists(flag) && !exists(aflag) && notice("clear", "restartloop") <= 1) rm(lflag);
+  if (!toldSaved && exists(lflag) && !exists(flag) && !exists(aflag) && notice("clear", "restartloop") <= 1) rm(lflag);
+}
+// The boots file as the checks read it: with a start's line the history couldn't keep, when there is one.
+function bootsWith(p: Paths, unwritten: string): string {
+  const t = text(p.boots) ?? "";
+  return unwritten ? `${t}${t && !t.endsWith("\n") ? "\n" : ""}${unwritten}` : t;
 }
 // The run script started (start: its own id for this start). The first start in a container (a mark in
 // /run, which a new container starts without) is kept as "boot", "asked" (the Supervisor asked the App
@@ -509,32 +526,39 @@ export function recordBoot(p: Paths, now: number, notice: PassDeps["notice"], st
     const self = takeSelfMark(p, now, last, false);
     const bootsBefore = text(p.boots);
     kind = self ? "asked" : bootKind({ now, stopAsked: takeStopMark(p, now, last, false), install: json<Install>(p.install), bootsText: bootsBefore ?? "" });
-    // The version this start runs (bashio's addon.version), normalised to its released X.Y.Z; left out only
-    // when excuseFor says so (its version on no start of the 48 hours before, the history intact, the caps).
+    // The version this start runs (bashio's addon.version), exactly X.Y.Z after one leading "v"; left out only
+    // when the install step's mark in this container names that version (a fresh install, just before boot)
+    // and excuseFor agrees (its version on no start of the 48 hours before, the history intact, the caps).
     const v = readVersion(version);
-    const ex = excuseFor(bootsBefore, v, now);
+    const mark = (text(p.installStart) ?? "").trim();
+    const ex = excuseFor(bootsBefore, v, now, !!v && mark === v);
     const head = `${now} ${self ? `asked self:${self}` : kind}${v ? ` v=${v}` : ""}`;
-    // An excused start that, counted, would cross a limit at this moment is kept "excused breach": any start
-    // after it within 24 hours makes it count again (leftOut), and the alarm is decided then with it in.
-    let breach = false;
-    if (ex.excused) {
-      const withIt = `${bootsBefore ?? ""}${head}\n`, startsText = text(p.starts) ?? "";
-      breach = !!askedTrip(parseAsked(withIt, startsText), now) || !!everyTrip(allStarts(withIt, startsText), now);
+    // A left-out start that, counted, would cross a limit at this moment keeps that breach on its line (which
+    // count, which window, the count): any start after it within 24 hours counts it again and tells the breach.
+    const breach = ex.excused ? breachOf(`${bootsBefore ?? ""}${head}\n`, text(p.starts) ?? "", now) : null;
+    const line = `${head}${ex.excused ? ` excused${breach ? ` ${breachTag(breach)}` : ""}` : ""}`;
+    // A history that can't be written still counts this start: the checks run with its line, counted, in memory.
+    let unwritten = "";
+    try { addLine(p.boots, line, now, BOOTS_KEEP_S, true); } catch (e) {
+      if (e instanceof FolderTampered) throw e;
+      unwritten = `${head}\n`;
+      log(`the start history can't be written (${(e as Error).name}): this start is counted, and the restart checks run with it`);
     }
-    addLine(p.boots, `${head}${ex.excused ? (breach ? " excused breach" : " excused") : ""}`, now, BOOTS_KEEP_S, true);
+    rm(p.installStart);
     if (self) rm(p.selfAsked);
     rm(p.stopAsked);
-    log(`this container start runs ${v ? `Cain ${v}` : "a version that couldn't be read"}, kept as ${self ? "asked (the App's own restart)" : kind}`
-      + (ex.excused ? `: left out of the restart counts (${ex.why})${breach ? "; counted it would cross a limit, so any start within 24 hours counts it again" : ""}` : `, counted (${ex.why})`));
-    checkBoots(p, now, notice);
+    if (!unwritten) log(`this container start runs ${v ? `Cain ${v}` : "a version that couldn't be read"}, kept as ${self ? "asked (the App's own restart)" : kind}`
+      + (ex.excused ? `: left out of the restart counts (${ex.why})${breach ? "; counted it would cross a limit, so any start within 24 hours counts it again and tells it" : ""}` : `, counted (${ex.why})`));
+    checkBoots(p, now, notice, unwritten);
   } else if (exists(p.stopAsked)) log("a stop mark left by a restart of the run script alone: cleared");
-  rm(p.stopAsked); rm(p.term);
+  rm(p.stopAsked); rm(p.term); rm(p.installStart);
   if (START_ID.test(start)) writeWhole(p.start, JSON.stringify({ id: start, at: now }));
   else rm(p.start);
   return kind;
 }
-export function checkBoots(p: Paths, now: number, notice: PassDeps["notice"]): number {
-  const boots = parseBoots(text(p.boots) ?? "");
+// unwritten: this start's line when the history couldn't be written (it counts, in memory, for these checks).
+export function checkBoots(p: Paths, now: number, notice: PassDeps["notice"], unwritten = ""): number {
+  const boots = parseBoots(bootsWith(p, unwritten));
   const n = startsIn(boots, now);
   const flag = flagOf(p, "boots");
   if (tooManyBoots(boots, now)) {
@@ -547,7 +571,7 @@ export function checkBoots(p: Paths, now: number, notice: PassDeps["notice"]): n
   }
   // Asked starts in their own windows (seventh round; the day window eighth): more than 6 in 60 minutes or
   // more than 12 in 24 hours, each stop requested. Checked with every start together, in one message.
-  checkAll(p, now, notice);
+  checkAll(p, now, notice, unwritten);
   updateDown(p, notice);
   return n;
 }
@@ -591,6 +615,8 @@ export function recordInstall(p: Paths, version: string, now: number): Install |
   const prev = json<Install>(p.install);
   const { install, fresh } = afterStart(prev, version, now);
   if (install && install !== prev) writeWhole(p.install, JSON.stringify(install));
+  // Cain 0.20.6: a fresh install marks this container's start as its version's first (boot takes it, once).
+  if (fresh && install) writeWhole(p.installStart, `${install.version}\n`);
   if (fresh && install) log(`installed: Cain ${install.version} (${install.previous ? `was ${install.previous}` : "no install on record before"}); the next 24 hours are watched`);
   return install;
 }

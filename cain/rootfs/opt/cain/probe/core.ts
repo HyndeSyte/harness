@@ -31,11 +31,12 @@
 //     one combined window: more than 8 in 60 minutes, or more than 12 in 24 hours, alarm that the App keeps
 //     starting, with the counts by kind. A loop that mixes kinds (5 asked and 3 unseen in an hour) or
 //     paces one kind under its own limits can't stay under this one. The per-kind windows stay as they are.
-//   Cain 0.20.6: a container start whose version appears on no start kept in the 48 hours before it is left
-//   out of the asked and every-start counts (all four windows), decided at that start (excuseFor), at most 1 an
-//   hour and 4 a day; a start that would have crossed a limit counts again once any start follows it within 24
-//   hours (leftOut). Every other start counts, and so does any start whose history can't be read whole. The
-//   two counts and their update lines are one standing message (restartMessage), headed "This needs you:".
+//   Cain 0.20.6: a real install's first start (the install step's mark in its container, taken once), whose
+//   version appears on no start kept in the 48 hours before it, is left out of the asked and every-start counts
+//   (all four windows), decided at that start (excuseFor), at most 1 an hour and 4 a day; one that would have
+//   crossed a limit keeps that breach, counts again once any start follows it within 24 hours, and that start
+//   tells it (savedBreaches). Every other start counts, and so does any start whose history can't be read
+//   whole. The two counts and their update lines are one standing message (restartMessage), "This needs you:".
 // Within a day of a version change, the early-exit, unseen, container, asked-restart or combined-start loop also says so (a first record
 // counts as an install, Cain 0.15.0); outside that day an alarm gives the count, the window and what root saw only.
 // The owner's Stop (stop.json) stops jobs, cards and merges, not his session, so none of this reads it.
@@ -339,72 +340,98 @@ export function parseBoots(text: string): number[] { return startLines(text, /^b
 export function tooManyBoots(boots: number[], now: number): boolean { return startsIn(boots, now) > BOOTS_MAX; }
 // The asked starts (seventh round): a stop asked of the Supervisor is the same SIGTERM whoever asked, so a
 // loop of them (an automation, repeated restarts from the App's page, a watchdog) counts in its own window.
-// Cain 0.20.6 (round 3): a container start is left out of the asked and every-start counts (the four windows:
-// requested restarts in an hour and in 24 hours, every start in an hour and in 24 hours) only when its version
-// appears on no start line kept in the 48 hours before it, left-out lines included, so each version is left out
-// at most once in 48 hours; at most 1 is left out in any hour and 4 in any 24 hours, the start itself included.
-// The container-start count (more than 3 in 30 minutes) counts every container start, a left-out one included.
-// A left-out start that would have crossed a limit if counted is kept "excused breach": once any further start
-// of any kind follows it within 24 hours, it counts again from then on (leftOut). So does any left-out start
-// once a later start flips back to a version run before it (A, B, A).
+// Cain 0.20.6: a container start is left out of the asked and every-start counts (the four windows: requested
+// restarts in an hour and in 24 hours, every start in an hour and in 24 hours) only when the probe's own install
+// record marks it as the first start of a freshly installed version (the mark the install step leaves in this
+// container just before boot, consumed once), its version appears on no start line kept in the 48 hours before
+// it, left-out lines included, and the caps allow it (at most 1 in any hour and 4 in any 24 hours, the start
+// itself included). The container-start count (more than 3 in 30 minutes) counts every container start.
+// A left-out start that would have crossed a limit if counted keeps that breach on its line (window, limit,
+// count): once any further start of any kind follows it within 24 hours, it counts again from then on, and the
+// breach is told at that start as an earlier one (savedBreach), even if the windows no longer show it.
 export function parseAsked(text: string, startsText = ""): number[] { return startLines(counted(text, startsText), /^asked$/); }
-// A boots line: "<at> <kind> [self:<kind>] [v=<X.Y.Z>] [excused [breach]]". The grammar a whole history is
-// read against: a line that doesn't match it makes the history unknown.
-const BOOT_LINE = /^(\d{1,12}) (?:boot|asked|update)(?: self:[a-z-]{1,40})?(?: v=(\d{1,6}\.\d{1,6}\.\d{1,6}))?( excused(?: breach)?)?$/;
+// A boots line: "<at> <kind> [self:<kind>] [v=<X.Y.Z>] [excused [breach:<asked|every>-<hour|day>-<n>]]". The
+// grammar a whole history is read against: a line that doesn't match it makes the history unknown.
+const BOOT_LINE = /^(\d{1,12}) (?:boot|asked|update)(?: self:[a-z-]{1,40})?(?: v=(\d{1,6}\.\d{1,6}\.\d{1,6}))?( excused(?: breach:(?:asked|every)-(?:hour|day)-\d{1,4})?)?$/;
 const words = (line: string) => line.trim().split(/\s+/);
 export const LEFT_OUT_HOUR_MAX = 1;   // at most this many starts left out in any hour, the one deciding included
 export const LEFT_OUT_DAY_MAX = 4;    // and in any 24 hours
-const REARM_S = 24 * 3600;            // an excused breach counts again once any start follows it within this
+const REARM_S = 24 * 3600;            // a saved breach counts again, and is told, once any start follows it within this
 // The times of the restarts of his session in the starts file that count as starts (as allStarts reads them).
 const sessionRestarts = (startsText: string) => startsText.split("\n").map(words)
   .filter((p) => /^(unseen|early-(clean|unknown|\d{1,3})|self-\d{1,3})$/.test(p[1] ?? "")).map((p) => Number(p[0]))
   .filter((n) => Number.isSafeInteger(n) && n > 0);
+// The breach a left-out start would have made, counted: which count, which window, and the count then.
+export interface Breach { count: "asked" | "every"; win: "hour" | "day"; n: number }
 // A boots line as the counts read it (leniently: a damaged line simply counts as whatever it says).
-interface Kept { at: number; v: string | null; excused: boolean; breach: boolean }
+interface Kept { at: number; v: string | null; excused: boolean; breach: Breach | null }
 const keptOf = (line: string): Kept => {
   const f = words(line), rest = f.slice(2);
-  return { at: Number(f[0]), v: rest.find((w) => w.startsWith("v="))?.slice(2) || null, excused: rest.includes("excused"), breach: rest.includes("breach") };
+  const b = /^breach:(asked|every)-(hour|day)-(\d{1,4})$/.exec(rest.find((w) => w.startsWith("breach:")) ?? "");
+  return { at: Number(f[0]), v: rest.find((w) => w.startsWith("v="))?.slice(2) || null, excused: rest.includes("excused"),
+    breach: b ? { count: b[1] as Breach["count"], win: b[2] as Breach["win"], n: Number(b[3]) } : null };
 };
-// Whether the i-th boots line is left out now. Only a line kept "excused" is, and it counts again from the
-// first of these on: it was kept "excused breach" and any start (of any kind) followed it within 24 hours;
-// or a later start runs a version, not its own, that a start before it ran (a flip back, as in A, B, A: the
-// versions are going back and forth, so none of them is an install's one start).
-function leftOutNow(rows: Kept[], i: number, later: number[]): boolean {
-  const r = rows[i];
-  if (!r.excused || !Number.isSafeInteger(r.at) || r.at <= 0) return false;
-  if (r.breach && later.some((t) => t > r.at && t - r.at <= REARM_S)) return false;
-  const before = new Set(rows.slice(0, i).map((x) => x.v).filter((v) => v !== null));
-  return !rows.slice(i + 1).some((x) => x.v !== null && x.v !== r.v && before.has(x.v));
-}
-function laterStarts(rows: Kept[], startsText: string): number[] {
+// Every start's time, container and session alike: what re-arms a saved breach.
+function startTimes(rows: Kept[], startsText: string): number[] {
   return [...rows.map((r) => r.at).filter((n) => Number.isSafeInteger(n) && n > 0), ...sessionRestarts(startsText)];
 }
+// Whether a line is left out now, recomputed from the whole history at every check (never the stored flag
+// alone): only a line kept "excused" is, and only until a start of any kind follows a saved breach on it
+// within 24 hours.
+const rearmed = (r: Kept, times: number[]) => !!r.breach && times.some((t) => t > r.at && t - r.at <= REARM_S);
+const leftOutNow = (r: Kept, times: number[]) => r.excused && Number.isSafeInteger(r.at) && r.at > 0 && !rearmed(r, times);
 // The boots lines that count now: every line but those left out now.
 function counted(bootsText: string, startsText: string): string {
-  const lines = bootsText.split("\n"), rows = lines.map(keptOf), later = laterStarts(rows, startsText);
-  return lines.filter((_, i) => !leftOutNow(rows, i, later)).join("\n");
+  const lines = bootsText.split("\n"), rows = lines.map(keptOf), times = startTimes(rows, startsText);
+  return lines.filter((_, i) => !leftOutNow(rows[i], times)).join("\n");
 }
 // The starts left out now, with the version each ran.
 export function leftOut(bootsText: string, startsText = ""): { at: number; v: string }[] {
-  const rows = bootsText.split("\n").map(keptOf), later = laterStarts(rows, startsText);
-  return rows.filter((_, i) => leftOutNow(rows, i, later)).map((r) => ({ at: r.at, v: r.v ?? "" }));
+  const rows = bootsText.split("\n").map(keptOf), times = startTimes(rows, startsText);
+  return rows.filter((r) => leftOutNow(r, times)).map((r) => ({ at: r.at, v: r.v ?? "" }));
+}
+// The saved breaches a start has followed within 24 hours, up to now, newest last: each is told once.
+export function savedBreaches(bootsText: string, startsText: string, now: number): ({ at: number } & Breach)[] {
+  const rows = bootsText.split("\n").map(keptOf), times = startTimes(rows, startsText).filter((t) => t <= now);
+  return rows.filter((r) => r.excused && r.breach && r.at > 0 && rearmed(r, times)).map((r) => ({ at: r.at, ...r.breach! }));
+}
+// The breach a start would make counted, from the boots lines with its own line in: the hour first, then the day;
+// in each, every start before requested restarts. null when no limit is crossed.
+export function breachOf(bootsWithIt: string, startsText: string, now: number): Breach | null {
+  const all = allStarts(bootsWithIt, startsText).map((s) => s.at), asked = parseAsked(bootsWithIt, startsText);
+  const n = (xs: number[], w: number) => startsIn(xs, now, 0, w);
+  if (n(all, ALL_WINDOW_S) > ALL_MAX) return { count: "every", win: "hour", n: n(all, ALL_WINDOW_S) };
+  if (n(asked, ASKED_WINDOW_S) > ASKED_MAX) return { count: "asked", win: "hour", n: n(asked, ASKED_WINDOW_S) };
+  if (n(all, ALL_DAY_S) > ALL_DAY_MAX) return { count: "every", win: "day", n: n(all, ALL_DAY_S) };
+  if (n(asked, ASKED_DAY_S) > ASKED_DAY_MAX) return { count: "asked", win: "day", n: n(asked, ASKED_DAY_S) };
+  return null;
+}
+export const breachTag = (b: Breach) => `breach:${b.count}-${b.win}-${b.n}`;
+// A saved breach, as the restart message tells it: "earlier, at 3:12 PM, 9 starts in an hour, including an
+// install that wasn't counted".
+export function savedWords(b: { at: number } & Breach, tz: string): string {
+  const clock = new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit", hour12: true }).format(new Date(b.at * 1000)).replace(/ /g, " ");
+  return `earlier, at ${clock}, ${b.n} ${b.count === "every" ? "starts" : "requested restarts"} in ${b.win === "hour" ? "an hour" : "24 hours"}, including an install that wasn't counted`;
 }
 // The version a boots line was kept with, or null (none read, or a line from before Cain 0.20.6).
 export function bootVersion(line: string): string | null { return BOOT_LINE.exec(line.trim())?.[2] ?? null; }
-// The version a start runs, normalised: trimmed, a leading "v" dropped, and only the released X.Y.Z kept (a
-// suffix such as "-dev" or "+build.3" dropped), or "" when it can't be read (empty, "unknown", anything else).
+// The version a start runs: trimmed, one leading "v" dropped, and then exactly digits.digits.digits, or ""
+// (unreadable, so the start counts): "v1.2", "1.2.3-rc1", "1.2.3+abc" or a hash are all unreadable.
 export function readVersion(raw: string): string {
-  return /^v?(\d{1,6}\.\d{1,6}\.\d{1,6})(?:[-+][0-9A-Za-z.+-]{0,64})?$/.exec((raw ?? "").trim())?.[1] ?? "";
+  return /^v?(\d{1,6}\.\d{1,6}\.\d{1,6})$/.exec((raw ?? "").trim())?.[1] ?? "";
 }
 // Whether a container start now running `version` (as readVersion gives it) is left out, and why, from the
-// boots file as it stood before this start. It counts unless every one of these holds: its version is read;
-// the history is intact (the file is there, not empty, ends in a whole line, every line in the boots grammar,
-// in time order, none later than now, short of the 500-line cap); a start is kept in the 48 hours before it,
-// and every start kept there has a version (so the last start before it does); its version is on none of
-// them; and fewer than 1 start was left out in the hour and 4 in the 24 hours before it.
-export function excuseFor(bootsBefore: string | null, version: string, now: number): { excused: boolean; why: string } {
+// boots file as it stood before this start and whether the install record marks this start as its version's
+// first (installed). It counts unless every one of these holds: its version is read; the install record marks
+// it; the history is intact (the file is there, not empty, ends in a whole line, every line in the boots
+// grammar, in time order, none later than now, short of the 500-line cap); a start is kept in the 48 hours
+// before it, and every start kept there has a version; its version is on none of them; and fewer than 1 start
+// was left out in the hour and 4 in the 24 hours before it (every line kept "excused", re-armed or not: the
+// caps count what was left out at its start, which is the stricter reading).
+export function excuseFor(bootsBefore: string | null, version: string, now: number, installed: boolean): { excused: boolean; why: string } {
   const no = (why: string) => ({ excused: false, why });
   if (!version) return no("its version couldn't be read");
+  if (!installed) return no("no fresh install record marks it as its version's first start");
   if (!bootsBefore) return no("no start is kept before it");
   if (!bootsBefore.endsWith("\n")) return no("the start history ends in a cut-off line");
   const lines = bootsBefore.slice(0, -1).split("\n");
@@ -425,7 +452,7 @@ export function excuseFor(bootsBefore: string | null, version: string, now: numb
   const ex = win.filter((r) => r.excused);
   if (ex.filter((r) => r.at > now - 3600).length + 1 > LEFT_OUT_HOUR_MAX) return no("a start was already left out in the hour before it");
   if (ex.filter((r) => r.at > now - 86400).length + 1 > LEFT_OUT_DAY_MAX) return no(`${LEFT_OUT_DAY_MAX} starts were already left out in the 24 hours before it`);
-  return { excused: true, why: `Cain ${version} started in none of the 48 hours before it` };
+  return { excused: true, why: `the first start of Cain ${version}, freshly installed, which started in none of the 48 hours before it` };
 }
 // The starts kept "excused" (left out at their start, re-armed or not): their times.
 export function freshStarts(bootsText: string): number[] {
@@ -499,7 +526,7 @@ const SHORT_WORDS: [StartClass, string][] = [
   ["plain", "crash or plain start"], ["unseen", "with no clean stop recorded"], ["early", "after an early exit"],
   ["self", "after an error exit"], ["update", "at the update with no requested stop"], ["asked", "requested"],
 ];
-export function restartMessage(o: { all: AnyStart[]; fresh: { at: number; v: string }[]; now: number; asked: Trip; every: Trip; install: Install | null; own?: string[] }):
+export function restartMessage(o: { all: AnyStart[]; fresh: { at: number; v: string }[]; now: number; asked: Trip; every: Trip; install: Install | null; own?: string[]; saved?: string }):
   { kind: "restart-needs"; cause: string; unrequested: boolean } {
   const words = (day: boolean) => (day ? "24 hours" : "an hour");
   const day = o.asked === "day" || o.every === "day";
@@ -522,6 +549,8 @@ export function restartMessage(o: { all: AnyStart[]; fresh: { at: number; v: str
   if (o.every === "hour") limits.push(`more than ${ALL_MAX} starts of every kind in an hour`);
   if (o.every === "day") limits.push(`more than ${ALL_DAY_MAX} starts of every kind in 24 hours`);
   if (limits.length) facts.push(`over the limit of ${limits.join(" and ")}`);
+  // A saved breach, told at the start that followed it (savedWords), whether or not the windows still show it.
+  if (o.saved) facts.push(o.saved);
   if (o.asked && o.own && o.own.length) facts.push(`${o.own.length} of the requested ones the App's own restarts (for ${[...new Set(o.own)].join(", ")})`);
   if (o.install && inWindow(o.install, o.now)) facts.push(`since the update to ${updateCause(o.install, o.now)}`);
   // Round 3: the starts left out, in the same window as each tripped alarm (an hour, 24 hours, or both), each
