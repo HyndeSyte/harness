@@ -240,7 +240,7 @@ export function makeFeed(e: Env) {
     for (const ref of ["refs/heads/pinned", "refs/heads/main", "refs/remotes/pin/pinned"]) g(["update-ref", ref, commit]);
     g(["remote", "remove", "origin"]);
     for (const [k, v] of [["remote.pin.url", rec], ["remote.pin.fetch", "+refs/heads/pinned:refs/remotes/pin/pinned"], ["branch.main.remote", "pin"],
-      ["branch.main.merge", "refs/heads/pinned"], ["gc.auto", "0"], ["core.hooksPath", "/dev/null"]]) g(["config", k, v]);
+      ["branch.main.merge", "refs/heads/pinned"], ["gc.auto", "0"], ["maintenance.auto", "false"], ["fetch.writeCommitGraph", "false"], ["core.hooksPath", "/dev/null"]]) g(["config", k, v]);
     g(["symbolic-ref", "HEAD", "refs/heads/main"]);
     g(["reset", "-q", "--hard", commit]);
     mkdirSync(pol);
@@ -262,7 +262,7 @@ export function makeFeed(e: Env) {
     const counts = r ? C.countsOf(r.err) : null, approval = r ? C.approvalOf(r.err) : null;
     const text = existsSync(report) ? readFileSync(report) : Buffer.from("");
     rmSync(report, { force: true });
-    return { code: r?.code ?? 99, counts, approval, id: sha(text).slice(0, 16), text };
+    return { code: r?.code ?? 99, counts, approval, id: sha(text).slice(0, 16), text, err: r?.err ?? "" };
   }
   function dryLine(c: ReturnType<typeof check>, owner: string, now: number) {
     const pass = c.code === 0 && !!c.counts && !!c.approval && c.counts.rowsIn > 0 && c.counts.up > 0;

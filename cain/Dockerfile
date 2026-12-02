@@ -70,7 +70,7 @@ RUN chmod 0700 /opt/cain/as-surface && chmod 0755 /opt/cain/feed/askpass \
     && git -C /opt/cain/surface -c user.name=image -c user.email=image@localhost -c commit.gpgsign=false commit -q -m "The surface exporter" \
     && test -z "$(git --no-optional-locks -C /opt/cain/surface status --porcelain --untracked-files=all --ignored)" \
     && chown -R root:root /opt/cain/surface && chmod -R a+rX,a-w /opt/cain/surface \
-    && for d in /opt/cain/surface /data/surface-feed/run/record /data/surface-feed/run/policy; do git config --system --add safe.directory "$d"; done
+    && for d in /opt/cain/surface /data/surface-feed/run/record /data/surface-feed/run/record/.git /data/surface-feed/run/policy; do git config --system --add safe.directory "$d"; done
 
 # The Discord plugin, pinned in the image (/opt/cain/discord/pin.json), fetched only here:
 #   - the seed Claude Code loads it from (CLAUDE_CODE_PLUGIN_SEED_DIR, read only, never
