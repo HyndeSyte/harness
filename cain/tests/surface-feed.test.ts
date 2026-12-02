@@ -28,7 +28,7 @@ const ME = process.getuid!(), MYG = process.getgid!();
 const IMAGE: Ids = { surfaceUid: 1002, surfaceGid: 1002, cainUid: 1000, cainGid: 1000 };
 const CAIN = { uid: 1000, gids: [1000] }, SURFACE = { uid: 1002, gids: [1002] };
 // ...and this test's own, for laying it out on disk (a test can't chown to another user).
-const SELF: Ids = { surfaceUid: ME, surfaceGid: MYG, cainUid: ME, cainGid: MYG };
+const SELF: Ids = { rootUid: ME, rootGid: MYG, surfaceUid: ME, surfaceGid: MYG, cainUid: ME, cainGid: MYG };
 const SEA = "a1b2c3d4e5f6a7b8c9d0".repeat(2);
 
 const REAL_TERMS = ["Juniper", "Oakhollow", "Kestrelvane", "Brambleton", "Quillfeather", "Marrowby", "Tansyford", "Wrenhollow", "Ashgrove", "Fernwick", "re:surprise\\w*"].join("\n") + "\n";
@@ -511,7 +511,7 @@ describe("item 3: default off until real", () => {
         PATH: process.env.PATH!, SURFACE_FEED_DIR: l.feed, SURFACE_POLICY_DIR: l.policy, SURFACE_UPLOADER_HOME: l.uploader,
         SURFACE_RUN_DIR: l.run, SURFACE_DIR: l.cainDir, RELAY_QUEUE: relay, SURFACE_AS_CMD: "", SURFACE_STARTER: l.starter,
         SURFACE_EXPORTER: EXPORTER, RECORD_DIR: join(l.feed, "..", "record"),
-        SURFACE_UID: String(ME), SURFACE_GID: String(MYG), CAIN_UID: String(ME), CAIN_GID: String(MYG),
+        ROOT_UID: String(ME), ROOT_GID: String(MYG), SURFACE_UID: String(ME), SURFACE_GID: String(MYG), CAIN_UID: String(ME), CAIN_GID: String(MYG),
         SURFACE_ACCESS_CLIENT_ID: "id", SURFACE_ACCESS_CLIENT_SECRET: "secret-value", SURFACE_PUBLISHER_TOKEN: "",
       },
       stdout: "pipe", stderr: "pipe",

@@ -115,6 +115,7 @@ function gitOk(cwd: string, args: string[]) {
 export function pinRecord(l: Layout, source: string, commit: string, ids: Ids) {
   if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(commit)) throw new Error("not a commit");
   const r = runRecord(l);
+  if (existsSync(r)) treeMode(r, ids.rootUid ?? 0, ids.surfaceGid, 0o750, 0o640);  // writable again, to remove
   rmSync(r, { recursive: true, force: true });
   gitOk(l.run, ["init", "-q", "-b", "main", r]);
   for (const [k, v] of [["gc.auto", "0"], ["maintenance.auto", "false"], ["core.hooksPath", "/dev/null"], ["fetch.writeCommitGraph", "false"]])
@@ -133,9 +134,9 @@ export function pinRecord(l: Layout, source: string, commit: string, ids: Ids) {
   gitOk(r, ["config", "branch.main.merge", "refs/heads/pinned"]);
   gitOk(r, ["reset", "-q", "--hard", "refs/heads/main"]);
   if (gitOut(r, ["rev-parse", "HEAD"]) !== commit) throw new Error("the copy isn't at the commit");
-  treeMode(r, 0, ids.surfaceGid, 0o550, 0o440);
   const fh = join(r, ".git", "FETCH_HEAD");
   writeFileSync(fh, "");
+  treeMode(r, ids.rootUid ?? 0, ids.surfaceGid, 0o550, 0o440);
   lchownSync(fh, ids.surfaceUid, ids.surfaceGid);
   chmodSync(fh, 0o600);
 }
@@ -189,7 +190,7 @@ export function copyDiagnostics(l: Layout, ids: Ids, r: RunResult) {
     const at = join(l.diag, name);
     if (text === null) return void rmSync(at, { force: true });
     writeAtomic(at, text, 0o640);
-    lchownSync(at, 0, ids.cainGid);
+    lchownSync(at, ids.rootUid ?? 0, ids.cainGid);
   };
   put(LAST_RUN, readOwn(join(outDir(l), LAST_RUN)) ?? "");
   const word = !r.stored && WORD_CLASSES.includes(r.cls);
@@ -301,7 +302,7 @@ if (import.meta.main) {
         const line = mergeLine(m);
         log(line);
         writeAtomic(join(l.diag, PENDING_RESULT), `${new Date().toISOString()} ${line}\n`, 0o640);
-        lchownSync(join(l.diag, PENDING_RESULT), 0, ids.cainGid);
+        lchownSync(join(l.diag, PENDING_RESULT), ids.rootUid ?? 0, ids.cainGid);
       }
       await feed.tick();
     } catch (e) {

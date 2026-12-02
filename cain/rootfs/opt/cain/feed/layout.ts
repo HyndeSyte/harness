@@ -55,6 +55,9 @@ export const outDir = (l: Layout) => join(l.uploader, "out");
 export const runRecord = (l: Layout) => join(l.run, "record");
 
 export interface Ids {
+  // Root's ids (0 in the App; the tests, which can't chown to root, give their own).
+  rootUid?: number;
+  rootGid?: number;
   surfaceUid: number;
   surfaceGid: number;
   cainUid: number;
@@ -76,26 +79,27 @@ export interface Entry {
 // The table. Cain (cain:cain) is in none of these groups but his diagnostics folder's.
 export function spec(l: Layout, ids: Ids): Entry[] {
   const S = ids.surfaceUid, SG = ids.surfaceGid, CG = ids.cainGid;
+  const R = ids.rootUid ?? 0, RG = ids.rootGid ?? 0;
   return [
-    { path: l.feed, kind: "dir", uid: 0, gid: 0, mode: 0o755, make: true, what: "the feed's state: status.txt readable, the rest root's" },
-    { path: join(l.feed, "state.json"), kind: "file", uid: 0, gid: 0, mode: 0o600, what: "the feed's state, streaks and refusals (outside the record)" },
-    { path: join(l.feed, "status.txt"), kind: "file", uid: 0, gid: 0, mode: 0o644, what: "the status line" },
-    { path: join(l.feed, ENABLED), kind: "file", uid: 0, gid: 0, mode: 0o644, what: "the owner's enable flag" },
-    { path: join(l.feed, SELF_OFF), kind: "file", uid: 0, gid: 0, mode: 0o644, what: "the feed turned itself off (history or preflight)" },
-    { path: l.diag, kind: "dir", uid: 0, gid: CG, mode: 0o750, make: true, what: "what Cain may read" },
-    { path: join(l.diag, LAST_RUN), kind: "file", uid: 0, gid: CG, mode: 0o640, what: "the last run's places and reasons, never a word" },
-    { path: join(l.diag, TOKENS), kind: "file", uid: 0, gid: CG, mode: 0o640, what: "a word refusal's words alone" },
-    { path: join(l.diag, PENDING_RESULT), kind: "file", uid: 0, gid: CG, mode: 0o640, what: "what the last merge of his pending terms did" },
-    { path: l.policy, kind: "dir", uid: 0, gid: SG, mode: 0o750, make: true, what: "the filter config's repository" },
-    { path: join(l.policy, TERMS), kind: "file", uid: 0, gid: SG, mode: 0o640, what: "the private terms" },
-    { path: join(l.policy, CONFIG), kind: "file", uid: 0, gid: SG, mode: 0o640, what: "the exporter config" },
-    { path: join(l.policy, ".gitignore"), kind: "file", uid: 0, gid: SG, mode: 0o640, what: "the repository tracks the two files only" },
+    { path: l.feed, kind: "dir", uid: R, gid: RG, mode: 0o755, make: true, what: "the feed's state: status.txt readable, the rest root's" },
+    { path: join(l.feed, "state.json"), kind: "file", uid: R, gid: RG, mode: 0o600, what: "the feed's state, streaks and refusals (outside the record)" },
+    { path: join(l.feed, "status.txt"), kind: "file", uid: R, gid: RG, mode: 0o644, what: "the status line" },
+    { path: join(l.feed, ENABLED), kind: "file", uid: R, gid: RG, mode: 0o644, what: "the owner's enable flag" },
+    { path: join(l.feed, SELF_OFF), kind: "file", uid: R, gid: RG, mode: 0o644, what: "the feed turned itself off (history or preflight)" },
+    { path: l.diag, kind: "dir", uid: R, gid: CG, mode: 0o750, make: true, what: "what Cain may read" },
+    { path: join(l.diag, LAST_RUN), kind: "file", uid: R, gid: CG, mode: 0o640, what: "the last run's places and reasons, never a word" },
+    { path: join(l.diag, TOKENS), kind: "file", uid: R, gid: CG, mode: 0o640, what: "a word refusal's words alone" },
+    { path: join(l.diag, PENDING_RESULT), kind: "file", uid: R, gid: CG, mode: 0o640, what: "what the last merge of his pending terms did" },
+    { path: l.policy, kind: "dir", uid: R, gid: SG, mode: 0o750, make: true, what: "the filter config's repository" },
+    { path: join(l.policy, TERMS), kind: "file", uid: R, gid: SG, mode: 0o640, what: "the private terms" },
+    { path: join(l.policy, CONFIG), kind: "file", uid: R, gid: SG, mode: 0o640, what: "the exporter config" },
+    { path: join(l.policy, ".gitignore"), kind: "file", uid: R, gid: SG, mode: 0o640, what: "the repository tracks the two files only" },
     { path: l.uploader, kind: "dir", uid: S, gid: SG, mode: 0o700, make: true, what: "the uploader's home" },
     { path: keyDir(l), kind: "dir", uid: S, gid: SG, mode: 0o700, make: true, what: "the signing key and the last-upload marker" },
     { path: keyFile(l), kind: "file", uid: S, gid: SG, mode: 0o600, what: "the signing key" },
     { path: markerFile(l), kind: "file", uid: S, gid: SG, mode: 0o600, what: "the last stored upload's marker" },
     { path: outDir(l), kind: "dir", uid: S, gid: SG, mode: 0o700, make: true, what: "the uploader's output for root" },
-    { path: l.run, kind: "dir", uid: 0, gid: SG, mode: 0o750, make: true, what: "the pinned run copy's parent" },
+    { path: l.run, kind: "dir", uid: R, gid: SG, mode: 0o750, make: true, what: "the pinned run copy's parent" },
   ];
 }
 
@@ -128,7 +132,7 @@ export function ensureLayout(l: Layout, ids: Ids): string[] {
     chmodSync(e.path, e.mode);
   }
   const git = join(l.policy, ".git");
-  if (existsSync(git) && !lstatSync(git).isSymbolicLink()) treeMode(git, 0, ids.surfaceGid, 0o750, 0o640);
+  if (existsSync(git) && !lstatSync(git).isSymbolicLink()) treeMode(git, ids.rootUid ?? 0, ids.surfaceGid, 0o750, 0o640);
   return said;
 }
 
@@ -213,6 +217,8 @@ export function systemIds(env: Record<string, string | undefined> = process.env)
   };
   const num = (v: string | undefined) => (v !== undefined && v !== "" ? Number(v) : undefined);
   return {
+    rootUid: num(env.ROOT_UID) ?? 0,
+    rootGid: num(env.ROOT_GID) ?? 0,
     surfaceUid: num(env.SURFACE_UID) ?? id("-u", "surface"),
     surfaceGid: num(env.SURFACE_GID) ?? id("-g", "surface"),
     cainUid: num(env.CAIN_UID) ?? id("-u", "cain"),
