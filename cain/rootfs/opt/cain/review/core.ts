@@ -298,7 +298,8 @@ export function markBlocked(r: Review, why: string[], at: string) {
   r.brief = null;
   r.topic = "";
   if (why.includes(ID_PRIVATE) || !safeId(r.id)) r.id_private = true;
-  for (const s of r.seats) if (s.state !== "done") { s.state = "blocked"; delete s.next_at; }
+  for (const s of r.seats) if (s.state !== "done" && s.state !== "substituted") { s.state = "blocked"; delete s.next_at; }
+  for (const s of r.seats) if (s.state === "substituted") delete s.next_at;   // round 2: substituted is terminal
   r.finished_at = at;
 }
 
@@ -590,6 +591,25 @@ export function cutUnused(r: Pick<Review, "seats" | "round_kind" | "status">): b
   return cutOutcome(r) === "lost" && r.seats.every((s) => s.attempts === 0 && (s.error?.kind === "cap" || s.error?.kind === "unconfigured"));
 }
 
+// A cut check's body (round 2): a short plain statement of the cut, with no diff lines in it. The runner ignores the
+// brief's base and builds the cut's diff itself (runner.ts cutRebuild), so only its own diff reaches the seat.
+export const CUT_STATEMENT_ROOM = 2_000;
+const DIFF_LIKE = /^(?:diff --git |@@ |\+\+\+ |--- (?:a\/|\/dev\/null)|index [0-9a-f]+\.\.[0-9a-f]+|The diff \(git diff)/m;
+export function cutStatementWhy(body: string): string | null {
+  if (DIFF_LIKE.test(body)) return "a cut check's body is only a short statement of the cut, with no diff lines in it: the review runner builds the cut's diff itself from its own copy and sends that.";
+  if (body.length > CUT_STATEMENT_ROOM) return `a cut check's body is only a short statement of the cut, at most ${CUT_STATEMENT_ROOM} characters: the review runner adds the diff itself.`;
+  return null;
+}
+
+// One seat's line in review.sh status. A cut check's substituted seat (round 2) is terminal: it says so, never a next try.
+export function seatStatusLine(r: Pick<Review, "round_kind">, s: SeatRun): string {
+  const who = s.stands_in_for ? `claude for ${s.stands_in_for} (substituted)` : s.seat;
+  if (r.round_kind === "cut" && s.state === "substituted")
+    return `  ${who}: substituted, down${s.error ? ` (${s.error.kind})` : ""} before it was sent anything; Gemini took the seat, and this one is never sent`;
+  const what = s.state === "done" ? `${s.verdict}, ${s.findings?.length ?? 0} finding(s), ${s.model}` : s.error ? `${s.error.kind}: ${s.error.detail}. Fix: ${s.error.fix}` : "";
+  return `  ${who}: ${s.state}${what ? `, ${what}` : ""}${s.next_at ? `, next try ${s.next_at}` : ""}`;
+}
+
 export function seatRun(seat: SeatName, role: Role, standsInFor?: SeatName): SeatRun {
   const r: SeatRun = { key: standsInFor ? `claude-for-${standsInFor}` : seat, seat, role, state: "queued",
     provider: PROVIDER[seat], family: FAMILY[seat],
@@ -677,7 +697,7 @@ export function recordDir(r: Review): string {
 
 export function verdictsMd(r: Review): string {
   const rows = r.seats.map((s) => {
-    const what = s.state === "done" ? human(s.verdict) : s.state === "substituted" ? `Down (${s.error?.kind ?? "failed"}), stand-in ran` : human(s.state);
+    const what = s.state === "done" ? human(s.verdict) : s.state === "substituted" ? (r.round_kind === "cut" ? `Down (${s.error?.kind ?? "failed"}) before it was sent anything, Gemini took the seat` : `Down (${s.error?.kind ?? "failed"}), stand-in ran`) : human(s.state);
     const note = s.counts ? "" : s.seat === "claude" && !s.stands_in_for ? " (Claude: not independent)" : s.stands_in_for ? " (substituted: not independent)" : "";
     const detail = s.state === "done" ? String(s.findings?.length ?? 0) : cell(s.error?.detail ?? "");
     return `| ${seatName(s)}${note} | ${cell(s.model ?? "-")} | ${what} | ${detail} | $${s.cost_usd.toFixed(3)} |`;
@@ -825,6 +845,14 @@ function weight(path: string): number {
 // body: the privacy check reads a run of eight digits in one as an account number.
 export const DIFF_LINE = /^The diff \(git diff base\.\.\.head, room ([1-9][0-9]{0,6})\): /m;
 export function diffBody(diff: string, room = DIFF_ROOM, tied = false): string {
+  return diffParts(diff, room, tied).text;
+}
+// A test file by its path (round 2): every other file a cut check's rebuilt diff leaves out for room refuses the cut.
+export const isTestPath = (path: string) => weight(path) === 3;
+// A kept code hunk (round 2): a hunk header with at least one added or removed line after it. A diff part whose kept
+// files carry none (only renames, mode changes or binary files) shows no code, so it isn't a diff part.
+const HUNK = /^@@ [^\n]*\n(?:[ \\][^\n]*\n)*[+-]/m;
+export function diffParts(diff: string, room = DIFF_ROOM, tied = false): { text: string; cut: string[] } {
   const files = diffFiles(diff);
   const skipped = files.filter((f) => SKIPPED.some((re) => re.test(f.path)));
   const rest = files.filter((f) => !skipped.includes(f)).map((f, i) => ({ ...f, i, w: weight(f.path) }));
@@ -842,7 +870,10 @@ export function diffBody(diff: string, room = DIFF_ROOM, tied = false): string {
   while (shown.length) {
     // Counted as it is printed, with its final newline (round 1).
     const text = [head(cut), ...shown.sort((a, b) => a.i - b.i).map((f) => f.text.replace(/\s*$/, ""))].join("\n") + "\n";
-    if (text.length <= room) return text;
+    if (text.length <= room) {
+      if (!shown.some((f) => HUNK.test(f.text.replace(/\s*$/, "") + "\n"))) throw new Error("the diff part keeps no code hunk (only renames, mode changes or binary files), so it shows no code to review");
+      return { text, cut: cut.map((f) => f.path) };
+    }
     // Drop the least important file that's left (tests before docs before the rest; the biggest of those first).
     const worst = [...shown].sort((a, b) => b.w - a.w || b.text.length - a.text.length)[0];
     cut.push(worst);

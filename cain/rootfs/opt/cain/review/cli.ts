@@ -15,7 +15,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readStop, stoppedWhy } from "../stop.ts";
-import { FINAL, LABEL, SEATS, DIFF_ROOM, cutLine, diffBody, newReview, parseBrief, privacyCheck, resultJson, safeId, shownId, type Brief, type SeatName } from "./core.ts";
+import { FINAL, LABEL, SEATS, DIFF_ROOM, cutLine, seatStatusLine, diffBody, newReview, parseBrief, privacyCheck, resultJson, safeId, shownId, type Brief, type SeatName } from "./core.ts";
 import { configFromEnv } from "./config.ts";
 import { atCap, existsReview, loadReview, readDiff, type Ledger, type Health } from "./runner.ts";
 import { DEFAULT_ROUND_CAP, admit, countedRounds, decisionOf, groupOf, readRounds } from "./rounds.ts";
@@ -122,11 +122,7 @@ switch (cmd) {
     if (!r && a1 && waiting(a1)) { out(`${a1}: waiting for the runner to take it (within a minute)`); break; }
     if (!r) fail(`no review ${a1 ?? ""}`.trim(), 1);
     out(`${shownId(r!)}: ${r!.status}${r!.blocked_why ? ` (${r!.blocked_why.join("; ")})` : ""}${r!.record_dir ? `, record ${r!.record_dir}` : ""}, $${r!.cost_usd.toFixed(3)}`);
-    for (const s of r!.seats) {
-      const who = s.stands_in_for ? `claude for ${s.stands_in_for} (substituted)` : s.seat;
-      const what = s.state === "done" ? `${s.verdict}, ${s.findings?.length ?? 0} finding(s), ${s.model}` : s.error ? `${s.error.kind}: ${s.error.detail}. Fix: ${s.error.fix}` : "";
-      out(`  ${who}: ${s.state}${what ? `, ${what}` : ""}${s.next_at ? `, next try ${s.next_at}` : ""}`);
-    }
+    for (const s of r!.seats) out(seatStatusLine(r!, s));
     // Cain 0.21.0: a cut check says so, with its outcome once it has one.
     const cut = r!.round_kind === "cut" ? cutLine(r!) : null;
     if (r!.round_kind === "cut") out(`  ${r!.change}: ${cut ?? "cut check (not a round), not finished yet"}`);

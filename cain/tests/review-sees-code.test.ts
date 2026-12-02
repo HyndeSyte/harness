@@ -3,14 +3,14 @@
 // isn't Claude, never counted as a round; and the Gemini seat has room to finish a fix-only round or a cut check.
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
-  CUT_RULE, DIFF_ROOM, FIX_RULE, SEVERITY_TEST, SeatError, cutLine, cutUnused, diffBody, cutOutcome, outbound, parseBrief, privacyCheck, prompt, relayLine, resultJson, sayLine, seatRun,
-  validateAnswer, verdictsMd, type Brief, type Review, type SeatName,
+  CUT_RULE, CUT_STATEMENT_ROOM, DIFF_ROOM, FIX_RULE, SEVERITY_TEST, SeatError, cutLine, cutUnused, diffBody, cutOutcome, markBlocked, outbound, parseBrief, privacyCheck, prompt, relayLine, resultJson, sayLine, seatRun,
+  seatStatusLine, validateAnswer, verdictsMd, type Brief, type Review, type SeatName,
 } from "../rootfs/opt/cain/review/core.ts";
-import { CUT_EARLIER_ROOM, DEFAULTS, GEMINI_CHECK_OUT, Runner, cutDiffCheck, loadReview, maxOutFor, readDiff, type RunnerConfig } from "../rootfs/opt/cain/review/runner.ts";
+import { CUT_EARLIER_ROOM, CUT_ROOM, DEFAULTS, GEMINI_CHECK_OUT, Runner, cutRebuild, loadReview, maxOutFor, readDiff, saveReview, type RunnerConfig } from "../rootfs/opt/cain/review/runner.ts";
 import { admit, admitCut, countedRounds, readRounds, usedCuts } from "../rootfs/opt/cain/review/rounds.ts";
 import type { SeatAnswer, SeatFn, SeatInput } from "../rootfs/opt/cain/review/seats/common.ts";
 import { geminiSeat } from "../rootfs/opt/cain/review/seats/gemini.ts";
@@ -26,32 +26,38 @@ const NOW = new Date("2026-12-02T15:00:00Z");
 const TERMS = "# terms\nAcme Corp\n";
 const PRN = (n: number) => `https://github.com/HyndeSyte/harness/pull/${n}`;
 const HEAD = "a".repeat(40);
-// A git copy with the held code and its cut (round 1): a cut check's body carries the real diff of its own head.
-function gitRepo() {
+// A pull request's repository, as the runner fetches it (round 2): main at the held code's base, and the pull request's
+// head (refs/pull/<n>/head) at the cut. The runner fetches both into its own copy and builds the cut's diff itself.
+function gitRepo(cutFiles: Record<string, string> = { "x.ts": "sort widgets\n" }) {
   const dir = mkdtempSync(join(tmpdir(), "cut-git-"));
   const git = (...a: string[]) => {
     const g = spawnSync("git", ["-C", dir, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8" });
     if (g.status !== 0) throw new Error(g.stderr);
     return g.stdout.trim();
   };
-  git("init", "-q");
+  git("init", "-q", "-b", "work");
   writeFileSync(join(dir, "x.ts"), "sort widgets\nthe risky part\n");
   git("add", "."); git("commit", "-q", "-m", "held");
   const base = git("rev-parse", "HEAD");
-  writeFileSync(join(dir, "x.ts"), "sort widgets\n");
-  git("commit", "-q", "-am", "cut");
-  return { dir, base, head: git("rev-parse", "HEAD"), git };
+  for (const [f, text] of Object.entries(cutFiles)) { mkdirSync(dirname(join(dir, f)), { recursive: true }); writeFileSync(join(dir, f), text); }
+  git("add", "."); git("commit", "-q", "-m", "cut");
+  const head = git("rev-parse", "HEAD");
+  git("update-ref", "refs/heads/main", base);
+  for (const n of [70, 71]) git("update-ref", `refs/pull/${n}/head`, head);
+  return { dir, base, head, git };
 }
 const REPO = gitRepo();
 const CUT_HEAD = REPO.head;
 const CUT_DIFF = (() => { const d = readDiff(REPO.dir, REPO.base, REPO.head); if (!d.ok) throw new Error(d.why); return diffBody(d.diff, DIFF_ROOM, true); })();
-const CUT_BODY = `Scope: the sorter, cut down. Not in scope: its UI.\n\n${CUT_DIFF}`;
+const CUT_STATEMENT = "Scope: the sorter, cut down. Not in scope: its UI.";
+// What the seat gets: the brief's statement, then the runner's own diff.
+const CUT_BODY = `${CUT_STATEMENT}\n\n${CUT_DIFF}`;
 const brief = (over: Partial<Brief> = {}): Brief => ({
   id: "cut-r1", topic: "Widget sorter", question: "Is this change sound?", body: "diff --git a/x.ts b/x.ts\n+sort widgets",
   needs_facts: false, consequential: false, seats: ["gemini"], pr: PRN(70), head: HEAD, label: "core", ...over,
 });
 const cutBrief = (over: Partial<Brief> = {}): Brief => {
-  const b = brief({ id: "cut-c1", round_kind: "cut", body: CUT_BODY, head: CUT_HEAD, base: REPO.base, ...over });
+  const b = brief({ id: "cut-c1", round_kind: "cut", body: CUT_STATEMENT, head: CUT_HEAD, ...over });
   if (!("seats" in over)) delete b.seats;
   return b;
 };
@@ -64,7 +70,7 @@ function cutRig(o: { cap?: number; terms?: string } = {}) {
   const cfg: RunnerConfig = { ...DEFAULTS, queueDir: join(dir, "q"), spendFile: join(dir, "spend.json"), healthFile: join(dir, "health.json"),
     termsFile: join(dir, "terms.txt"), recordQueue: join(dir, "record-queue"), relayFile: join(dir, "relay.queue"),
     reviewedFile: join(dir, "reviewed.json"), roundsFile: join(dir, "rounds.json"), roundCap: o.cap ?? 3, settingsFile: join(dir, "settings.json"),
-    caps: { ...DEFAULTS.caps }, checkout: REPO.dir };
+    caps: { ...DEFAULTS.caps }, checkout: join(dir, "review-repo.git"), cutRemote: REPO.dir };
   writeFileSync(cfg.termsFile, o.terms ?? TERMS);
   const answers: Partial<Record<SeatName, () => Promise<SeatAnswer>>> = {};
   const calls: { seat: SeatName; input: SeatInput }[] = [];
@@ -339,42 +345,171 @@ describe("3: the cut check's outcomes, recorded and usable on a Ship card", () =
   });
 });
 
-describe("round 1, 1: a cut check is tied to the cut code", () => {
+describe("round 2, 1: the runner alone builds the cut's diff from the pull request", () => {
   test("it names a head, and the held last round's head is refused", async () => {
     const t = cutRig();
     await t.held();
-    expect(t.runner.admitAndQueue(cutBrief({ head: undefined }))).toContain("name its pr, the full head sha of the cut and the base sha");
-    expect(t.runner.admitAndQueue(cutBrief({ base: undefined }))).toContain("name its pr, the full head sha of the cut and the base sha");
+    expect(t.runner.admitAndQueue(cutBrief({ head: undefined }))).toContain("name its pr and the full head sha of the cut");
     expect(t.runner.admitAndQueue(cutBrief({ head: HEAD }))).toContain("the one pr-70's last round held");
     expect(usedCuts(t.rounds(), "pr-70")).toEqual([]);
     expect(admitCut(t.rounds(), cutBrief({ head: HEAD }), 3, null, () => null)).toMatchObject({ ok: false });
   });
-  test("a body whose diff isn't the one git gives for its base and head is refused, unrecorded", async () => {
+  test("the caller's base is ignored: a base on the held head still gets the runner's merge-base and its own diff", async () => {
     const t = cutRig();
     await t.held();
-    const forged = CUT_BODY.replace("-the risky part", "-the safe part");
-    expect(t.runner.admitAndQueue(cutBrief({ body: forged }))).toContain("isn't the one git gives for its base and head");
-    expect(t.runner.admitAndQueue(cutBrief({ body: "Scope: x.\n\ndiff --git a/x.ts b/x.ts\n-the risky part" }))).toContain("doesn't carry the diff as review.sh diff prints it");
-    // The held code's diff named as the cut's: another base or head gives another diff.
-    expect(t.runner.admitAndQueue(cutBrief({ base: CUT_HEAD, head: REPO.base }))).toContain("refused");
-    expect(t.runner.admitAndQueue(cutBrief({ head: "e".repeat(40) }))).toContain("doesn't have");
-    expect(t.rounds().changes["pr-70"].cuts ?? []).toEqual([]);
-    expect(cutDiffCheck(CUT_BODY, REPO.base, CUT_HEAD, REPO.dir)).toBeNull();
+    expect(t.runner.admitAndQueue(cutBrief({ base: CUT_HEAD }))).toBeNull();
+    const r = t.get("cut-c1");
+    expect(r.brief!.base).toBe(REPO.base);
+    expect(r.brief!.body).toBe(CUT_BODY);
+    expect(r.brief!.body).toContain(`room ${CUT_ROOM}`);
+    await t.runner.tick();
+    expect(t.calls.at(-1)!.input.brief.body).toBe(CUT_BODY);
   });
-  test("no git copy with both commits: refused with a plain reason, and the cut stays unused", async () => {
+  test("a body with diff lines in it, or longer than a short statement, is refused, unrecorded", async () => {
     const t = cutRig();
     await t.held();
-    t.cfg.checkout = mkdtempSync(join(tmpdir(), "empty-"));
-    expect(t.runner.admitAndQueue(cutBrief())).toContain("the review runner can't build its diff again");
+    expect(t.runner.admitAndQueue(cutBrief({ body: CUT_BODY }))).toContain("with no diff lines in it");
+    expect(t.runner.admitAndQueue(cutBrief({ body: "Scope: x.\n\ndiff --git a/x.ts b/x.ts\n-the risky part" }))).toContain("with no diff lines in it");
+    expect(t.runner.admitAndQueue(cutBrief({ body: "Scope: x.\n@@ -1 +1 @@\n-the risky part" }))).toContain("with no diff lines in it");
+    expect(t.runner.admitAndQueue(cutBrief({ body: "s".repeat(CUT_STATEMENT_ROOM + 1) }))).toContain(`at most ${CUT_STATEMENT_ROOM} characters`);
+    expect(t.rounds().changes["pr-70"].cuts ?? []).toEqual([]);
+  });
+  test("a head that isn't the pull request's current head is refused, unrecorded", async () => {
+    const t = cutRig();
+    await t.held();
+    expect(t.runner.admitAndQueue(cutBrief({ head: REPO.base }))).toContain("isn't the pull request's current head");
+    expect(t.runner.admitAndQueue(cutBrief({ head: "e".repeat(40) }))).toContain("isn't the pull request's current head");
+    expect(t.rounds().changes["pr-70"].cuts ?? []).toEqual([]);
+  });
+  test("a shipped file left out for room refuses the cut; a test file left out doesn't", async () => {
+    const big = Array.from({ length: 2_000 }, (_, i) => `line ${i} of the big part`).join("\n") + "\n";
+    const shipped = gitRepo({ "x.ts": "sort widgets\n", "cain/rootfs/opt/cain/big.ts": big, "cain/rootfs/opt/cain/small.ts": "small\n" });
+    const t = cutRig();
+    await t.held();
+    t.cfg.cutRemote = shipped.dir;
+    const why = t.runner.admitAndQueue(cutBrief({ head: shipped.head }))!;
+    expect(why).toContain("shipped files would be left out for room (cain/rootfs/opt/cain/big.ts)");
+    expect(t.rounds().changes["pr-70"].cuts ?? []).toEqual([]);
+    const tests = gitRepo({ "x.ts": "sort widgets\n", "cain/tests/big.test.ts": big });
+    const u = cutRig();
+    await u.held();
+    u.cfg.cutRemote = tests.dir;
+    expect(u.runner.admitAndQueue(cutBrief({ head: tests.head }))).toBeNull();
+    expect(u.get("cut-c1").brief!.body).toContain("Left out for room, not shown here: cain/tests/big.test.ts.");
+    expect(u.get("cut-c1").brief!.body).toContain("-the risky part");
+  });
+  test("no git copy, or a fetch that fails: refused with a plain reason, and the cut stays unused", async () => {
+    const t = cutRig();
+    await t.held();
+    t.cfg.cutRemote = mkdtempSync(join(tmpdir(), "empty-"));
+    expect(t.runner.admitAndQueue(cutBrief())).toContain("couldn't fetch the pull request and main");
     t.cfg.checkout = undefined;
     expect(t.runner.admitAndQueue(cutBrief())).toContain("has no git copy");
     expect(usedCuts(t.rounds(), "pr-70")).toEqual([]);
-    t.cfg.checkout = REPO.dir;
+    t.cfg.checkout = join(t.dir, "again.git"); t.cfg.cutRemote = REPO.dir;
     expect(t.runner.admitAndQueue(cutBrief())).toBeNull();
   });
 });
 
-describe("round 1, 3: every serious finding goes whole, or the cut can't pass", () => {
+// Round 2, 2: the copy may be another user's. git refuses such a copy unless safe.directory names it; the runner does.
+const asRoot = process.getuid?.() === 0;
+const sudo = !asRoot && spawnSync("sudo", ["-n", "true"]).status === 0;
+describe("round 2, 2: a copy another user owns", () => {
+  test.skipIf(!asRoot && !sudo)("is read and fetched into, with safe.directory", () => {
+    const dir = join(mkdtempSync(join(tmpdir(), "other-uid-")), "copy.git");
+    expect(spawnSync("git", ["init", "--bare", "-q", dir]).status).toBe(0);
+    const run = (...a: string[]) => { const g = asRoot ? spawnSync(a[0], a.slice(1)) : spawnSync("sudo", ["-n", ...a]); expect(g.status).toBe(0); };
+    run("chmod", "-R", "a+rwX", dir);
+    run("chown", "-R", "4242:4242", dir);
+    // Plain git refuses it.
+    const plain = spawnSync("git", ["-C", dir, "rev-parse", "--git-dir"], { encoding: "utf8" });
+    expect(plain.status).not.toBe(0);
+    expect(plain.stderr).toContain("dubious ownership");
+    const got = cutRebuild(dir, PRN(70), CUT_HEAD, REPO.dir);
+    expect(got).toMatchObject({ ok: true, base: REPO.base, head: CUT_HEAD, part: CUT_DIFF });
+    expect(readDiff(dir, REPO.base, CUT_HEAD)).toMatchObject({ ok: true });
+  });
+});
+
+describe("round 2, 4: a cut's substituted seat is terminal everywhere, and a try counts before it leaves", () => {
+  // OpenAI down before it was sent anything; Gemini takes the seat, and Gemini's first try fails, so the cut stays open.
+  const substituted = async () => {
+    const t = cutRig();
+    await t.held();
+    expect(t.runner.admitAndQueue(cutBrief())).toBeNull();
+    t.unavailable.openai = { kind: "transient", detail: "down for a moment" };
+    t.answers.gemini = async () => { throw new SeatError("transient", "busy"); };
+    await t.runner.tick();
+    delete t.unavailable.openai;
+    t.answers.openai = says("reject", "SERIOUS: should never be asked");
+    const r = t.get("cut-c1");
+    expect(r.seats.map((s) => [s.seat, s.state])).toEqual([["openai", "substituted"], ["gemini", "queued"]]);
+    return { t, r };
+  };
+  const openaiCalls = (t: ReturnType<typeof cutRig>) => t.calls.filter((c) => c.seat === "openai" && c.input.brief.round_kind === "cut").length;
+  test("dispatch: never sent, even marked due and consequential", async () => {
+    const { t, r } = await substituted();
+    Object.assign(r, { consequential: true, wait_until: "2099-01-01T00:00:00.000Z" });
+    r.seats[0].next_at = "2000-01-01T00:00:00.000Z";
+    saveReview(t.cfg.queueDir, r);
+    await t.runner.tick();
+    await t.runner.runSeat(t.get("cut-c1"), t.get("cut-c1").seats[0]);
+    expect(openaiCalls(t)).toBe(0);
+  });
+  test("retry: a failure never puts it back in line", async () => {
+    const { t, r } = await substituted();
+    (t.runner as any).fail(r, r.seats[0], "transient", "x", false, 1);
+    expect(r.seats[0].state).toBe("substituted");
+    expect(r.seats[0].next_at).toBeUndefined();
+  });
+  test("completion: the cut settles on Gemini alone, and a privacy block leaves it substituted", async () => {
+    const { t } = await substituted();
+    t.answers.gemini = says("approve", "FOLLOW-UP: a comment is stale");
+    const r0 = t.get("cut-c1"); r0.seats[1].next_at = "2000-01-01T00:00:00.000Z"; saveReview(t.cfg.queueDir, r0);
+    await t.runner.tick();
+    const r = t.get("cut-c1");
+    expect(r.status).toBe("done");
+    expect(r.seats.map((s) => [s.seat, s.state])).toEqual([["openai", "substituted"], ["gemini", "done"]]);
+    expect(cutOutcome(r)).toBe("passed");
+    expect(openaiCalls(t)).toBe(0);
+    const b = { ...r, status: "running" as const, seats: r.seats.map((s) => ({ ...s, state: s.seat === "gemini" ? "queued" as const : s.state, next_at: "2000-01-01T00:00:00.000Z" })) };
+    markBlocked(b as any, ["x"], NOW.toISOString());
+    expect(b.seats.map((s) => [s.state, s.next_at])).toEqual([["substituted", undefined], ["blocked", undefined]]);
+  });
+  test("unused cut: substituted, then lost to a cap before Gemini was sent it, doesn't count", async () => {
+    const t = cutRig();
+    await t.held();
+    expect(t.runner.admitAndQueue(cutBrief())).toBeNull();
+    t.unavailable.openai = { kind: "unconfigured", detail: "not set up" };
+    t.cfg.caps.gemini = 0;
+    await t.runner.tick();
+    const r = t.get("cut-c1");
+    expect(r.seats.map((s) => [s.seat, s.state, s.attempts])).toEqual([["openai", "substituted", 0], ["gemini", "blocked", 0]]);
+    expect(cutOutcome(r)).toBe("lost");
+    expect(cutUnused(r)).toBe(true);
+    expect(usedCuts(t.rounds(), "pr-70")).toEqual([]);
+  });
+  test("status: says it was never sent, with no next try", async () => {
+    const { r } = await substituted();
+    r.seats[0].next_at = "2000-01-01T00:00:00.000Z";
+    const line = seatStatusLine(r, r.seats[0]);
+    expect(line).toBe("  openai: substituted, down (transient) before it was sent anything; Gemini took the seat, and this one is never sent");
+    expect(line).not.toContain("next try");
+  });
+  test("a try is counted and on disk before the request leaves", async () => {
+    const t = cutRig();
+    await t.held();
+    expect(t.runner.admitAndQueue(cutBrief())).toBeNull();
+    let seen: any = null;
+    t.answers.openai = async () => { const s = t.get("cut-c1").seats[0]; seen = { state: s.state, attempts: s.attempts }; throw new SeatError("transient", "cut off"); };
+    await t.runner.tick();
+    expect(seen).toEqual({ state: "running", attempts: 1 });
+    // Sent once, so OpenAI's seat is never handed to Gemini.
+    expect(t.get("cut-c1").seats.map((s) => s.seat)).toEqual(["openai"]);
+  });
+});
+
+describe("round 1, 3 and round 2, 5: every serious finding goes whole, or this change can't have a cut check", () => {
   test("a long serious finding is sent whole, not cut short", async () => {
     const t = cutRig();
     const long = `SERIOUS: the sorter drops a widget ${"w".repeat(1_500)} end`;
@@ -386,7 +521,7 @@ describe("round 1, 3: every serious finding goes whole, or the cut can't pass", 
     const t = cutRig();
     const many = Array.from({ length: 40 }, (_, i) => `SERIOUS: finding ${i} ${"v".repeat(1_000)}`);
     for (const id of ["cut-r1", "cut-r2", "cut-r3"]) { t.answers.gemini = says("reject", ...many); t.runner.admitAndQueue(brief({ id })); await t.runner.tick(); }
-    expect(t.runner.admitAndQueue(cutBrief())).toContain(`of ${CUT_EARLIER_ROOM} characters), so a cut check can't pass`);
+    expect(t.runner.admitAndQueue(cutBrief())).toContain(`of ${CUT_EARLIER_ROOM} characters), so this change can't have a cut check: it ships only through a passing round.`);
     expect(usedCuts(t.rounds(), "pr-70")).toEqual([]);
     expect(loadReview(t.cfg.queueDir, "cut-c1")).toBeNull();
   });
@@ -438,7 +573,7 @@ describe("the privacy check still blocks a cut check's body or earlier finding t
     const t = cutRig();
     await t.held();
     const before = t.calls.length;
-    expect(t.runner.admitAndQueue(cutBrief({ body: `Scope: the Acme Corp sorter.\n\n${CUT_DIFF}` }))).toBeNull(); await t.runner.tick();
+    expect(t.runner.admitAndQueue(cutBrief({ body: "Scope: the Acme Corp sorter." }))).toBeNull(); await t.runner.tick();
     expect(t.get("cut-c1").status).toBe("blocked: privacy");
     expect(t.calls.length).toBe(before);
     expect(t.rounds().changes["pr-70"].cuts![0].blocked).toBe(true);
@@ -539,6 +674,15 @@ describe("2: a pull request's diff as a ready body part (review.sh diff)", () =>
     expect(diffBody(d, exact.length)).toBe(exact);
     expect(() => diffBody(d, exact.length - 1)).toThrow("no file of the diff fits in");
     expect(() => diffBody(file("bun.lock", 3))).toThrow("no file to review");
+  });
+  test("at least one kept code hunk: a part of only renames, mode changes or binary files is refused (round 2, 6)", () => {
+    const rename = "diff --git a/cain/a.ts b/cain/b.ts\nsimilarity index 100%\nrename from cain/a.ts\nrename to cain/b.ts\n";
+    const mode = "diff --git a/cain/c.sh b/cain/c.sh\nold mode 100644\nnew mode 100755\n";
+    const bin = "diff --git a/cain/i.png b/cain/i.png\nBinary files a/cain/i.png and b/cain/i.png differ\n";
+    expect(() => diffBody(rename + mode + bin)).toThrow("keeps no code hunk");
+    expect(diffBody(rename + file("cain/rootfs/opt/cain/a.ts", 2))).toContain("+line");
+    // The only hunk cut for room: nothing with code is left, so it's refused rather than sent as file entries.
+    expect(() => diffBody(mode + file("cain/tests/a.test.ts", 400), 400)).toThrow("keeps no code hunk");
   });
   test("git's index lines are stripped, so the privacy check passes the brief (round 1, 9)", () => {
     const d = "diff --git a/cain/a.ts b/cain/a.ts\nindex 3f1c2d9a7e..8b0e4f2c61 100644\n--- a/cain/a.ts\n+++ b/cain/a.ts\n@@ -1 +1 @@\n-old\n+new\n"

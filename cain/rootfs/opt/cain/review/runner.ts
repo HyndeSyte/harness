@@ -8,11 +8,11 @@
 // at start, so it survives a restart.
 import { spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, chownSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { CAIN_UID, readOwned } from "../owned.ts";
 import { keptReviewed, type Reviewed, writeReviewed } from "../reviewed.ts";
 import {
-  DIFF_LINE, FINAL, JUDGES, LABEL, SEATS, SeatError, backoffMs, checkBrief, cutOutcome, cutSeat, cutUnused, diffBody, earlierCheck, readMark, estimate, fixFor, independent, markBlocked, oneLine, outbound, recordRequest,
+  DIFF_ROOM, FINAL, JUDGES, LABEL, SEATS, SeatError, backoffMs, checkBrief, cutOutcome, cutSeat, cutUnused, diffParts, earlierCheck, isTestPath, REVIEW_HEAD, readMark, estimate, fixFor, independent, markBlocked, oneLine, outbound, recordRequest,
   newReview, parseBrief, relayLine, reviewCheck, safeId, sayLine, seatName, seriousLeft, shownId, retryLimit, seatRun, type Brief, type ErrorKind, type Outbound, type Review, type SeatName, type SeatRun,
 } from "./core.ts";
 import type { SeatFn } from "./seats/common.ts";
@@ -46,9 +46,12 @@ export type RunnerConfig = {
   // Cain 0.18.0: the owner's grants of extra rounds (grants.ts), written by the link on his tap only.
   // Absent: no grants count.
   grantsFile?: string;
-  // Cain 0.21.0, round 1: a local git copy holding the pull requests' commits (the link's own, by default), where a
-  // cut check's diff is built again from its base and head. Read with git only: no network, no token.
+  // Cain 0.21.0: the runner's own git copy, where a cut check's diff is built (round 2: it fetches the pull request's
+  // head and main there itself, anonymously, no token; made at first use). Read with safe.directory, so a copy
+  // another user owns works too.
   checkout?: string;
+  // Round 2, tests only: where a cut check's fetch goes instead of the pull request's GitHub repository.
+  cutRemote?: string;
 };
 
 export const DEFAULTS: Omit<RunnerConfig, "queueDir" | "spendFile" | "healthFile" | "termsFile" | "recordQueue" | "relayFile"> = {
@@ -68,10 +71,16 @@ export function maxOutFor(cfg: Pick<RunnerConfig, "maxOut">, seat: SeatName, kin
   return seat === "gemini" && (kind === "fixes" || kind === "cut") ? Math.max(cfg.maxOut.gemini, GEMINI_CHECK_OUT) : cfg.maxOut[seat];
 }
 
+// Git in a copy, as the runner (round 2): safe.directory names that copy, so a copy another user owns is still read
+// (git refuses one by default), and no prompt or credential helper ever runs. Only PATH and HOME go in: never a key.
+function gitIn(dir: string, args: string[], timeout = 60_000) {
+  return spawnSync("git", ["-c", `safe.directory=${resolve(dir)}`, "-c", "credential.helper=", "-C", dir, ...args],
+    { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout, env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? "/tmp", GIT_TERMINAL_PROMPT: "0" } });
+}
 // A pull request's diff from a local git copy (round 1 of 0.21.0), for review.sh diff and the runner's cut check
 // alike: both commits must be there; git only, never the network. Refs resolve to full shas.
 export function readDiff(dir: string, base: string, head: string): { ok: true; base: string; head: string; diff: string } | { ok: false; why: string } {
-  const git = (args: string[]) => spawnSync("git", ["-C", dir, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 60_000 });
+  const git = (args: string[]) => gitIn(dir, args);
   const sha = (ref: string) => { const g = git(["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`]); return g.status === 0 ? String(g.stdout).trim() : null; };
   const b = sha(base), h = sha(head);
   if (!b || !h) return { ok: false, why: `the git copy at ${dir} doesn't have ${!b ? base : head}` };
@@ -79,23 +88,51 @@ export function readDiff(dir: string, base: string, head: string): { ok: true; b
   if (g.status !== 0) return { ok: false, why: `git couldn't diff ${b}...${h} in ${dir}: ${String(g.stderr ?? g.error ?? "").trim().slice(0, 200)}` };
   return { ok: true, base: b, head: h, diff: String(g.stdout) };
 }
-// Whether a cut check's body carries its pull request's real diff (round 1): the part from the line review.sh diff
-// starts it with to the end, built again here from the brief's own base and head with the same code. Null: it does.
-export function cutDiffCheck(body: string, base: string, head: string, checkout: string | undefined): string | null {
-  const m = DIFF_LINE.exec(body);
-  if (!m) return "its body doesn't carry the diff as review.sh diff prints it (its room in the first line)";
-  if (!checkout) return "the review runner has no git copy to build its diff again from";
-  const d = readDiff(checkout, base, head);
-  if (!d.ok) return `the review runner can't build its diff again: ${d.why}`;
-  if (d.base !== base || d.head !== head) return "its base and head aren't full shas the git copy has";
-  let again: string;
-  try { again = diffBody(d.diff, Number(m[1]), true); }
-  catch (e) { return `the review runner can't build its diff again: ${String((e as Error)?.message ?? e).slice(0, 200)}`; }
-  const part = body.slice(m.index);
-  return part.replace(/\n$/, "") === again.replace(/\n$/, "") ? null : "the diff in its body isn't the one git gives for its base and head";
+// The room a cut check's rebuilt diff is fitted to (round 2): fixed, never the brief's. With the statement's room it
+// stays under a body's limit.
+export const CUT_ROOM = DIFF_ROOM;
+// A cut check's diff, built by the runner alone (round 2). The brief's base, room and diff text are never used: the
+// runner fetches the pull request's head and main into its own copy, checks the head named is the pull request's
+// current head, takes the base as git merge-base of main and that head, and builds the diff at CUT_ROOM. Any file
+// left out for room but a test refuses the cut, so the blocker's code can't be left unseen.
+export function cutRebuild(dir: string | undefined, pr: string, head: string, remote?: string):
+    { ok: true; base: string; head: string; part: string } | { ok: false; why: string } {
+  if (!dir) return { ok: false, why: "the review runner has no git copy to build the cut's diff in" };
+  const m = /^https:\/\/github\.com\/([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)\/pull\/([1-9][0-9]*)$/.exec(pr);
+  if (!m || !REVIEW_HEAD.test(head)) return { ok: false, why: "its pull request or head isn't one the review runner can read" };
+  const n = m[3];
+  try {
+    if (!existsSync(dir)) {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const i = gitIn(dir, ["init", "--bare", "--quiet"]);
+      if (i.status !== 0) return { ok: false, why: `the review runner couldn't make its git copy at ${dir}` };
+    }
+  } catch (e) { return { ok: false, why: `the review runner couldn't make its git copy at ${dir}: ${String((e as Error)?.message ?? e).slice(0, 200)}` }; }
+  const from = remote ?? `https://github.com/${m[1]}/${m[2]}.git`;
+  const headRef = `refs/review/pull/${n}/head`, mainRef = `refs/review/pull/${n}/main`;
+  const f = gitIn(dir, ["-c", "fetch.fsckObjects=true", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", from,
+    `+refs/pull/${n}/head:${headRef}`, `+refs/heads/main:${mainRef}`], 120_000);
+  if (f.status !== 0) return { ok: false, why: `the review runner couldn't fetch the pull request and main into its git copy (${String(f.stderr ?? f.error ?? "").trim().split("\n")[0].slice(0, 200)})` };
+  const cur = gitIn(dir, ["rev-parse", "--verify", "--quiet", `${headRef}^{commit}`]);
+  if (cur.status !== 0 || String(cur.stdout).trim() !== head.toLowerCase()) return { ok: false, why: "the head it names isn't the pull request's current head" };
+  const mb = gitIn(dir, ["merge-base", mainRef, head.toLowerCase()]);
+  const base = String(mb.stdout ?? "").trim();
+  if (mb.status !== 0 || !REVIEW_HEAD.test(base)) return { ok: false, why: "the review runner couldn't find where the pull request leaves main" };
+  const d = readDiff(dir, base, head.toLowerCase());
+  if (!d.ok) return { ok: false, why: `the review runner couldn't build its diff: ${d.why}` };
+  let got: { text: string; cut: string[] };
+  try { got = diffParts(d.diff, CUT_ROOM, true); }
+  catch (e) { return { ok: false, why: `the review runner couldn't build its diff: ${String((e as Error)?.message ?? e).slice(0, 200)}` }; }
+  const shipped = got.cut.filter((p) => !isTestPath(p));
+  if (shipped.length) return { ok: false, why: `its diff doesn't fit whole: shipped files would be left out for room (${shipped.join(", ").slice(0, 400)}), so the cut can't be checked against all of its code` };
+  return { ok: true, base: d.base, head: d.head, part: got.text };
 }
 // How much room a cut check's earlier serious findings may take, whole (round 1): past it, the cut can't pass.
 export const CUT_EARLIER_ROOM = 30_000;
+
+// A cut check's seat Gemini took over (round 2): terminal everywhere, at dispatch, retry, completion and status. It was
+// never sent the prompt, and never is.
+export const cutDone = (r: Pick<Review, "round_kind">, s: SeatRun) => r.round_kind === "cut" && s.state === "substituted";
 
 export type Unavailable = { kind: ErrorKind; detail: string } | null;
 export type RunnerDeps = {
@@ -329,13 +366,19 @@ export class Runner {
     const earlierSerious = a.kind === "cut" ? this.seriousFindings(rounds, a.cutOf!) : [];
     if (a.kind === "cut" && !earlierSerious.length)
       return `refused: the serious findings of ${a.key}'s last round can't be read from the runner's record, so there is nothing to check a cut against. Nothing was queued.`;
-    // Round 1: every serious finding goes whole; when they don't fit, the cut can't pass, so it isn't queued.
+    // Round 1: every serious finding goes whole. Round 2: when they don't fit, this change can't have a cut check at all.
     const room = earlierSerious.join("\n").length;
     if (a.kind === "cut" && room > CUT_EARLIER_ROOM)
-      return `refused: ${a.key}'s last round left serious findings too long to send whole (${room} of ${CUT_EARLIER_ROOM} characters), so a cut check can't pass. It isn't used, and the change stays held. Nothing was queued.`;
-    // Round 1: the cut is tied to its code: the body's diff is built again here from its base and head.
-    const diffWhy = a.kind === "cut" ? cutDiffCheck(b.body, b.base!, b.head!, this.cfg.checkout) : null;
-    if (diffWhy) return `refused: ${diffWhy}, so the cut check can't be tied to the cut code. It isn't used. Nothing was queued.`;
+      return `refused: ${a.key}'s last round left serious findings too long to send whole (${room} of ${CUT_EARLIER_ROOM} characters), so this change can't have a cut check: it ships only through a passing round. Nothing was queued.`;
+    // Round 2: the cut is tied to its code by the runner alone: it fetches the pull request, checks the head is its
+    // current head, takes the base itself and builds the diff at its own room. The brief's base and any diff text are
+    // never used; its body is only the statement put before the runner's diff.
+    if (a.kind === "cut") {
+      const got = cutRebuild(this.cfg.checkout, b.pr!, b.head!, this.cfg.cutRemote);
+      if (!got.ok) return `refused: ${got.why}, so the cut check can't be tied to the cut code. It isn't used. Nothing was queued.`;
+      b.base = got.base;
+      b.body = `${b.body.replace(/\s+$/, "")}\n\n${got.part}`;
+    }
     // Round 1: the seat is chosen here, before anything is sent: OpenAI, or Gemini when OpenAI's seat is down or capped.
     // Neither: refused, and nothing is kept, so the change's one cut check isn't used.
     let pick: SeatName | null = null;
@@ -526,7 +569,7 @@ export class Runner {
         }
         // A tick finishes every call it starts, so "running" here means the add-on
         // restarted mid-call: that try counts, and the seat goes back in line.
-        for (const s of r.seats) if (s.state === "running") {
+        for (const s of r.seats) if (s.state === "running" && !cutDone(r, s)) {
           s.state = "queued";
           s.error = { kind: "transient", detail: "interrupted by a restart", fix: fixFor(s.seat, "transient") };
           s.next_at = new Date(this.now().getTime() + backoffMs(Math.max(1, s.attempts), this.rand)).toISOString();
@@ -562,6 +605,7 @@ export class Runner {
   }
 
   private isDue(r: Review, s: SeatRun, now: string): boolean {
+    if (cutDone(r, s)) return false;                    // round 2: a cut's substituted seat is never sent again
     if (s.state === "queued") return !s.next_at || s.next_at <= now;
     // Hourly retries: only a consequential review's judges, while it may still wait.
     return ["failed", "substituted", "blocked"].includes(s.state) && !!s.next_at && s.next_at <= now
@@ -569,6 +613,7 @@ export class Runner {
   }
 
   async runSeat(r: Review, s: SeatRun): Promise<void> {
+    if (cutDone(r, s)) return;                          // round 2: terminal, whoever asks
     const hourly = s.state !== "queued";
     const fn = this.fnFor(s.seat);
     const b = r.brief!;
@@ -576,6 +621,7 @@ export class Runner {
     const maxOut = maxOutFor(this.cfg, s.seat, r.round_kind);
     const down = this.unavailable(s.seat) ?? this.capCheck(s.seat, out, r.cost_usd, false, maxOut);
     if (down || !fn) return this.fail(r, s, down?.kind ?? "unconfigured", down?.detail ?? "not set up", hourly, 0);
+    // The try counts, and is on disk, before the request leaves (round 2): a stop mid-call never reads as "never sent".
     s.started_at = this.now().toISOString();
     s.attempts++;
     const prev = s.state;
@@ -607,6 +653,7 @@ export class Runner {
   }
 
   private fail(r: Review, s: SeatRun, kind: ErrorKind, detail: string, hourly: boolean, attempts: number, version?: string) {
+    if (cutDone(r, s)) return;                          // round 2: never put back in line
     const now = this.now();
     s.error = { kind, detail, fix: fixFor(s.seat, kind, detail) };
     if (!hourly && attempts > 0 && attempts <= retryLimit(kind)) {
@@ -656,7 +703,7 @@ export class Runner {
       if (independent(r).length >= 2) return this.finish(r, "done");
       if (r.wait_until && now < r.wait_until) {
         r.status = "waiting for seats";
-        for (const s of r.seats) if (JUDGES.includes(s.seat) && !s.stands_in_for && s.state !== "done" && !s.next_at)
+        for (const s of r.seats) if (JUDGES.includes(s.seat) && !s.stands_in_for && s.state !== "done" && !cutDone(r, s) && !s.next_at)
           s.next_at = new Date(this.now().getTime() + this.cfg.hourlyS * 1000).toISOString();
         return;
       }

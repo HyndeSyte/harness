@@ -49,7 +49,7 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
     grantsFile: capPaths(env).grants,
     // 0.20.0: root's start counts (../other-cap.ts), shared with the link; only the runner (root) records in it.
     otherStartsFile: capPaths(env).otherStarts,
-    // 0.21.0, round 1: where a cut check's diff is built again, with git only: the link's own local copy by default.
-    checkout: env.REVIEW_CHECKOUT || "/data/link/repo.git",
+    // 0.21.0, round 2: the runner's own git copy, where it fetches a pull request and builds a cut check's diff itself.
+    checkout: env.REVIEW_CHECKOUT || "/data/review-repo.git",
   };
 }

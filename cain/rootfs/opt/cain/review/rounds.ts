@@ -32,7 +32,7 @@
 // nothing and doesn't.
 import { chmodSync, chownSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { changeKeyOf, keyOfRef, type Brief, type RoundKind } from "./core.ts";
+import { changeKeyOf, cutStatementWhy, keyOfRef, type Brief, type RoundKind } from "./core.ts";
 import { grantsFor, grantedRounds, grantWords, type GrantRec, type Grants } from "./grants.ts";
 
 export const DEFAULT_ROUND_CAP = 3;
@@ -171,8 +171,11 @@ export function admitCut(r: Rounds, b: Brief, base: number, grants: Grants | nul
   const no = (why: string): Admit => ({ ok: false, why: `refused: ${why} Nothing was queued.` });
   const key = changeKeyOf(b);
   if (!key) return { ok: false, why: "a brief names the change it reviews: pr for a pull request, or change (a stable key) for a plan or document. Nothing was queued." };
-  if (!b.pr || !b.head || !b.base) return no("a cut check is of a pull request's cut code: name its pr, the full head sha of the cut and the base sha its diff starts from.");
+  if (!b.pr || !b.head) return no("a cut check is of a pull request's cut code: name its pr and the full head sha of the cut.");
   if (b.seats !== undefined) return no("a cut check's seat is the runner's to pick (OpenAI, or Gemini when OpenAI's seat is down), never Claude: leave seats out.");
+  // Round 2: the body is only a short statement; the runner builds the diff itself from its own copy.
+  const st = cutStatementWhy(b.body);
+  if (st) return no(st);
   const links: string[] = [];
   if (b.supersedes !== undefined) {
     const old = keyOfRef(b.supersedes);

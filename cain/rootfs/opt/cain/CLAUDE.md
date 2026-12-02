@@ -735,12 +735,13 @@ second view adds value; skip it for small, obvious things.
   nothing; its buttons come off and you hear it, with nothing to tell him.
 - The cut check: a pull request held after its last allowed round may be cut down to drop what was
   serious and checked once, with `"round_kind": "cut"`, its `pr`, the cut's new `head` (never the held
-  one) and the `base` sha its diff starts from, no `seats`, and as body a short statement followed by
-  the cut's diff exactly as `review.sh diff <base> <head> <checkout folder>` prints it (the two shas it
-  prints apart go in `base` and `head`, never in body). The runner builds that diff again from its own
-  git copy and refuses the cut when it differs or can't be built. It isn't a round. Once per change,
-  under any id, key or supersedes link; one outside seat the runner picks before sending, never Claude;
-  it gets every earlier serious finding whole itself, and refuses the cut when they don't fit. A cut
+  one, and the pull request's current head), no `seats`, and as body only a short statement of the cut
+  (at most 2,000 characters, no diff lines). The runner fetches the pull request itself, takes the base
+  where it leaves main, builds the diff and sends that; any `base` you give is ignored. It refuses the cut
+  when the head isn't current, the diff can't be built, or a file other than a test won't fit. It isn't a
+  round. Once per change, under any id, key or supersedes link; one outside seat the runner picks before
+  sending, never Claude; it gets every earlier serious finding whole itself. When they don't fit, this
+  change can't have a cut check and ships only through a passing round. A cut
   refused, or lost only to a cap or a seat not set up, isn't used. Only a passed cut check's Reviewed
   line goes on the Ship card, and only for that exact head; a failed or lost one leaves the change
   held: tell him in one line, and ask him nothing about rounds, risk or cuts.

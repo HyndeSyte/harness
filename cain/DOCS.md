@@ -297,16 +297,22 @@ and isn't in scope. Lock, vendored and generated files are left out and named, a
 index lines (blob hashes the privacy check would read as an account number); a diff too long for the
 brief's 60,000 characters keeps the parts that matter most and names what was left out. Cain can build
 that part with `review.sh diff <base> <head>` from a checkout on the Pi: it only runs git there and
-reaches nothing else. The privacy check over the brief is unchanged.
+reaches nothing else. A diff part needs at least one hunk of code: one with only renames, mode changes or
+binary files is refused. The privacy check over the brief is unchanged.
 
 When a pull request is held after its last allowed round, it can have one cut check: the change cut
 down to drop what was serious, at a new head, checked once by one outside reviewer (OpenAI, or Gemini
 when OpenAI's seat is down or capped before anything is sent; never Claude, and never two). It isn't a
 round, so the cap is unchanged, and it comes only once per change, under any new id, key or
-replacement pull request. The review runner builds the cut's diff again from its own local git copy and
-refuses the cut when the diff in the brief isn't the real one for its base and head, or when it can't
-build it. The reviewer gets every one of the last round's serious findings, whole (when they don't fit,
-the cut is refused), and the cut diff, and answers three questions: does the cut remove each one, does
+replacement pull request. The cut's brief carries only a short statement of the cut and its pull request
+and head; the review runner builds the diff itself. It fetches the pull request's head and main into its
+own git copy on the Pi (`/data/review-repo.git`, made at first use, read the same way if another user
+owns it), refuses the cut unless that head is the pull request's current head, takes the base as where
+the pull request leaves main, and builds the diff at its own fixed room. If any file but a test would be
+left out for room, or it can't build it, the cut is refused; a brief with diff lines in its statement is
+refused too. The reviewer gets every one of the last round's serious findings, whole (when they don't
+fit, this change can't have a cut check and ships only through a passing round), and the runner's diff,
+and answers three questions: does the cut remove each one, does
 it add anything serious, and does the brief show tests covering what is left (missing tests are a
 follow-up, never a reject). It passes only on an approving verdict with nothing marked serious;
 anything else, an unmarked finding included, fails it. A cut refused, or lost only to a cap or a seat

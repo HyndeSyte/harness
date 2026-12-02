@@ -4,7 +4,7 @@
 
 - Outside reviewers now judge a change by your review rule as you set it on Nov 28: something is serious only when the change itself causes it. A risk that was already there before the change is a follow-up, however bad.
 - Reviews of a pull request now carry the real code changes, not only Cain's summary. Lock and generated files are left out and named.
-- A change held after its last review round can be cut down and checked once by one outside reviewer, never Claude. The check is tied to the cut code: it reads the real diff, and only a Ship card for that exact version says it passed. If it fails or gets no answer, the change stays held. The three-round limit is unchanged.
+- A change held after its last review round can be cut down and checked once by one outside reviewer, never Claude. The check is tied to the cut code: the review service fetches the pull request itself and builds the diff the reviewer reads, and only a Ship card for that exact version says it passed. A change whose serious findings are too long to send whole can't have one, and ships only through a passing round. If it fails or gets no answer, the change stays held. The three-round limit is unchanged.
 - Gemini's reviews of fixes no longer stop with "the answer ran out of room before it finished".
 
 ## 0.20.5
