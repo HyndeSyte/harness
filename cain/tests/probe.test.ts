@@ -2123,7 +2123,7 @@ describe("an install's start isn't counted, and the restart alarms come as one m
       if (a !== b) { differs++; expect(b).toBeGreaterThanOrEqual(0); expect(r.slice(0, b + 1).some((x) => x.fresh)).toBe(true); }
     }
     expect(differs).toBeGreaterThan(0);                                    // the table does reach the left-out case
-  });
+  }, 60_000);                                                            // 40 sequences driven through the probe: past 5 s on CI
 
   // -- one standing message, as the probe decides it -----------------------------------------------------
   // A world whose boots and starts files are written whole, then checked as a pass would.
