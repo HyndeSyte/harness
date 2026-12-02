@@ -260,10 +260,10 @@ def test_a_crash_between_an_insert_and_recording_its_id_is_cleaned_up_at_the_nex
         real_insert(address, event)
         raise KeyboardInterrupt                                    # the process dies right after the insert
     m.gmail.insert = insert_then_crash
-    m.gmail.drop = dead                                            # and nothing of its teardown runs
+    m.gmail.drop = m.gmail.drop_check = dead                       # and nothing of its teardown or sweep runs
     with pytest.raises(KeyboardInterrupt):
         run_check(m, monkeypatch)
-    del m.gmail.insert, m.gmail.drop, m.cc._note_created          # the restart
+    del m.gmail.insert, m.gmail.drop, m.gmail.drop_check, m.cc._note_created   # the restart
     run = m.cc._self_check_runs()
     assert len(run) == 1 and m.cc.created_by(run[0]) == []
     left = _test_events(m)

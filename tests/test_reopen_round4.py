@@ -246,7 +246,9 @@ def test_the_probe_series_is_count_3_inside_january_2001(m, monkeypatch):
 # -- 4. durable cleanup --------------------------------------------------------------------------------------------
 
 def _drop_fails(m, monkeypatch, ident, times):
-    real = m.gmail.drop
+    """Deletes of the test events picked by `ident` fail, `times` in all: the one writer's (with If-Match) and, since
+    PR 135 round 2, the fenced delete with none on the check calendar alike."""
+    real, real_check = m.gmail.drop, m.gmail.drop_check
     failed = []
 
     def drop(address, uid, etag):
@@ -254,7 +256,14 @@ def _drop_fails(m, monkeypatch, ident, times):
             failed.append(uid)
             return calendar_change.caldav.Outcome("unknown")
         return real(address, uid, etag)
+
+    def drop_check(address, uid):
+        if ident(uid) and len(failed) < times:
+            failed.append(uid)
+            return calendar_change.caldav.Outcome("unknown")
+        return real_check(address, uid)
     monkeypatch.setattr(m.gmail, "drop", drop)
+    monkeypatch.setattr(m.gmail, "drop_check", drop_check)
     return failed
 
 
@@ -308,6 +317,7 @@ def test_a_cleanup_left_pending_survives_a_restart_with_its_backoff_and_is_swept
     assert "gmail" in calendar_change.closed_providers(m.ledger) and not m.cc.gmail_check_passed()
     # A restart: the pending runs are read from the ledger and swept at the start.
     monkeypatch.setattr(m.gmail, "drop", real)
+    monkeypatch.setattr(m.gmail, "drop_check", type(m.gmail).drop_check.__get__(m.gmail))
     m.cc._where_seen = None
     m.cc.sweep_test_events()
     assert _test_events(m) == [] and m.cc._self_check_runs() == []

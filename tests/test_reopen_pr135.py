@@ -210,6 +210,7 @@ def test_making_reading_and_deleting_a_calendar_go_on_the_app_created_token_alon
         return HttpResponse(200, {}, json.dumps({"id": "c1harness@group.calendar.google.com"}).encode())
     t = _Transport(answer)
     client = _client(t)
+    client.fence = lambda: "c1harness@group.calendar.google.com"          # PR 135 round 2: the fenced check calendar
     assert client.make_calendar("Harness check", calendar_change.CHECK_CALENDAR_MARK)[0] == "ok"
     assert client.calendar_info("c1harness@group.calendar.google.com")[0] == "ok"
     assert client.delete_calendar("c1harness@group.calendar.google.com") == "ok"
@@ -290,12 +291,14 @@ def test_a_probe_insert_that_lands_after_its_answer_timed_out_is_listed_and_remo
         if not late and not event.get("recurrence"):
             late.append((address, event))                 # sent, but no answer came; it commits later
             return calendar_change.caldav.Outcome("unknown")
+        while late:
+            real_insert(*late.pop())                       # the late commit lands before anything else
         return real_insert(address, event)
 
-    def all_events(address):
+    def all_events(address, expand=True):
         while late:
-            real_insert(*late.pop())                       # the late commit lands before the sweep's list
-        return real_list(address)
+            real_insert(*late.pop())
+        return real_list(address, expand)
     monkeypatch.setattr(m.gmail, "insert", insert)
     monkeypatch.setattr(m.gmail, "all_events", all_events)
     assert run_check(m, monkeypatch) == []                 # couldn't finish: tried again later
@@ -309,7 +312,7 @@ def test_a_probe_insert_that_lands_after_its_answer_timed_out_is_listed_and_remo
 def test_a_series_day_exception_left_by_teardown_is_listed_and_removed_and_the_run_passes_only_when_empty(
         m, monkeypatch):
     seed_haircut(m)
-    real = m.gmail.drop
+    real, real_check = m.gmail.drop, m.gmail.drop_check
     fails = {"n": 10 ** 6}
 
     def drop(address, uid, etag):
@@ -317,7 +320,14 @@ def test_a_series_day_exception_left_by_teardown_is_listed_and_removed_and_the_r
             fails["n"] -= 1
             return calendar_change.caldav.Outcome("unknown")
         return real(address, uid, etag)
+
+    def drop_check(address, uid):
+        if "_" in uid and fails["n"] > 0:                  # and the sweep's, with no If-Match, too
+            fails["n"] -= 1
+            return calendar_change.caldav.Outcome("unknown")
+        return real_check(address, uid)
     monkeypatch.setattr(m.gmail, "drop", drop)
+    monkeypatch.setattr(m.gmail, "drop_check", drop_check)
     assert run_check(m, monkeypatch) == []
     check = _check_cal(m)
     left = _live_on(m, check)
@@ -346,7 +356,7 @@ def test_the_sweep_deletes_every_event_on_the_check_calendar_and_reads_them_gone
         m.gmail.where[ident] = check
     seen = []
     real = m.gmail.all_events
-    monkeypatch.setattr(m.gmail, "all_events", lambda a: seen.append(a) or real(a))
+    monkeypatch.setattr(m.gmail, "all_events", lambda a, expand=True: seen.append(a) or real(a, expand))
     assert m.cc.sweep_self_check() == 0
     assert _live_on(m, check) == [] and seen and set(seen) == {check}
     assert m.cc._self_check_runs() == []
@@ -373,18 +383,21 @@ def _goes_missing(m):
 
 @pytest.mark.card_only
 @pytest.mark.install_gate
-def test_a_remake_deletes_orphans_first_and_stops_after_two_with_the_one_message(m, monkeypatch):
+def test_a_remake_leaves_other_marked_calendars_alone_and_stops_after_two_with_the_one_message(m, monkeypatch):
+    # PR 135 round 2: one fence, no orphan sweep. Only the stored check calendar id is ever deleted; any other marked
+    # calendar is left alone (and logged).
     first = m.cc.check_calendar()
     assert first
+    orphans = []
     for n in (1, 2):
         _goes_missing(m)
-        orphan = _orphan(m)                                               # left by a create whose answer was lost
+        orphans.append(_orphan(m))                                        # left by a create whose answer was lost
         ident = m.cc.check_calendar()
-        assert ident and ident not in (first, orphan)
-        assert ("delete_calendar", orphan) in m.gmail.log and orphan not in m.gmail.calendars
+        assert ident and ident not in [first] + orphans
+        assert all(o in m.gmail.calendars for o in orphans)               # left alone
+        assert not [x for x in m.gmail.log if x[0] in ("delete_calendar", "drop_check")]
+        assert json.loads(m.ledger.get_meta(calendar_change.CHECK_CALENDAR))["id"] == ident
         assert json.loads(m.ledger.get_meta(calendar_change.CHECK_CALENDAR))["remakes"]["n"] == n
-        assert [c for c in m.gmail.calendars if m.gmail.calendars[c]["description"] ==
-                calendar_change.CHECK_CALENDAR_MARK] == [ident]          # no leak
         first = ident
     _goes_missing(m)
     makes = len([x for x in m.gmail.log if x[0] == "make_calendar"])
@@ -398,13 +411,44 @@ def test_a_remake_deletes_orphans_first_and_stops_after_two_with_the_one_message
 
 @pytest.mark.card_only
 @pytest.mark.install_gate
-def test_a_lost_create_keeps_the_pending_one_and_deletes_every_other_orphan(m, monkeypatch):
+def test_a_lost_create_adopts_one_that_passes_the_fence_and_leaves_every_other_alone(m, monkeypatch):
     a, b = _orphan(m), _orphan(m)
+    _share_forged(m, with_event=False)                                    # marked, but someone else's: fails the fence
+    _keep_check(m, {"pending": "2026-11-11T12:00:00+00:00"})
+    makes = len([x for x in m.gmail.log if x[0] == "make_calendar"])
+    ident = m.cc.check_calendar()
+    assert ident == a                                                     # adopted, and now the stored id
+    assert json.loads(m.ledger.get_meta(calendar_change.CHECK_CALENDAR))["id"] == a
+    assert b in m.gmail.calendars and SHARED in m.gmail.calendars         # every other one left alone
+    assert not [x for x in m.gmail.log if x[0] in ("delete_calendar", "drop_check")]
+    assert len([x for x in m.gmail.log if x[0] == "make_calendar"]) == makes
+    assert json.loads(m.ledger.get_meta(calendar_change.CHECK_CALENDAR))["remakes"]["n"] == 0
+
+
+@pytest.mark.card_only
+@pytest.mark.install_gate
+def test_a_lost_create_whose_only_marked_calendar_fails_the_fence_is_never_adopted(m, monkeypatch):
+    _share_forged(m, with_event=False)
     _keep_check(m, {"pending": "2026-11-11T12:00:00+00:00"})
     ident = m.cc.check_calendar()
-    assert ident == a and b not in m.gmail.calendars and ("delete_calendar", b) in m.gmail.log
-    assert not [x for x in m.gmail.log if x[0] == "make_calendar" and len(m.gmail.calendars) > 2]
-    assert json.loads(m.ledger.get_meta(calendar_change.CHECK_CALENDAR))["remakes"]["n"] == 0
+    assert ident and ident != SHARED and ident in m.gmail.made            # one of its own made instead
+    assert SHARED in m.gmail.calendars and ("delete_calendar", SHARED) not in m.gmail.log
+
+
+@pytest.mark.card_only
+@pytest.mark.install_gate
+def test_a_stored_calendar_is_remade_only_once_it_reads_gone_on_the_app_token(m, monkeypatch):
+    first = m.cc.check_calendar()
+    makes = len([x for x in m.gmail.log if x[0] == "make_calendar"])
+    real = m.gmail.calendar_info
+    monkeypatch.setattr(m.gmail, "calendar_info", lambda ident: ("unknown", None) if ident == first else real(ident))
+    assert m.cc.check_calendar() == ""                                    # unknown is not gone: no remake
+    assert len([x for x in m.gmail.log if x[0] == "make_calendar"]) == makes
+    assert json.loads(m.ledger.get_meta(calendar_change.CHECK_CALENDAR))["id"] == first
+    monkeypatch.setattr(m.gmail, "calendar_info", real)
+    _goes_missing(m)                                                      # now it reads gone: remade
+    again = m.cc.check_calendar()
+    assert again and again != first and len([x for x in m.gmail.log if x[0] == "make_calendar"]) == makes + 1
 
 
 # -- 5. one message for any stuck hold ---------------------------------------------------------------------------------
@@ -426,7 +470,7 @@ def _stuck(m):
     ("cleanup", "couldn't take all of its test events off its hidden check calendar"),
     ("calendar", "couldn't make or read its own hidden check calendar"),
 ])
-def test_gmail_still_closed_six_hours_after_an_install_gets_one_message_naming_why_once_per_build(
+def test_gmail_still_closed_six_hours_after_an_install_gets_one_message_naming_why_once_per_hold(
         m, monkeypatch, why, words):
     seed_haircut(m)
     if why == "assertion":
@@ -434,9 +478,11 @@ def test_gmail_still_closed_six_hours_after_an_install_gets_one_message_naming_w
     elif why == "weak":
         _gmail_gives_weak_versions(m, monkeypatch)
     elif why == "cleanup":
-        real = m.gmail.drop
+        real, real_check = m.gmail.drop, m.gmail.drop_check
         monkeypatch.setattr(m.gmail, "drop", lambda a, uid, etag: calendar_change.caldav.Outcome("unknown")
                             if m.gmail.events.get(uid, {}).get("recurrence") else real(a, uid, etag))
+        monkeypatch.setattr(m.gmail, "drop_check", lambda a, uid: calendar_change.caldav.Outcome("unknown")
+                            if m.gmail.events.get(uid, {}).get("recurrence") else real_check(a, uid))
     else:
         monkeypatch.setattr(m.gmail, "make_calendar", lambda s, d: ("unknown", ""))
     monkeypatch.setattr(CC, "self_check", SELF_CHECK)
@@ -448,7 +494,8 @@ def test_gmail_still_closed_six_hours_after_an_install_gets_one_message_naming_w
     m.c.tick()
     told = _stuck(m)
     assert len(told) == 1 and words in told[0]
-    assert "Nothing of yours was written or changed" in told[0] and "until the next update" in told[0]
+    assert "Nothing of yours was written or changed" in told[0] and "You won't hear about this hold again" in told[0]
+    assert "closed when Harness was installed" in told[0]
     assert "gmail" in calendar_change.closed_providers(m.ledger)
     for _ in range(3):
         m.clock.t += timedelta(hours=7)
@@ -457,13 +504,13 @@ def test_gmail_still_closed_six_hours_after_an_install_gets_one_message_naming_w
     again = CC(m.ledger, m.client, m.gmail, enabled=lambda: True, address=lambda: GMAIL, tz=TZ)
     assert again._tell_stuck_hold() is False
     assert len(_stuck(m)) == 1
-    kept = json.loads(m.ledger.get_meta(calendar_change.STUCK_HOLD_TOLD))
-    assert kept["build"] == calendar_change.app_build() and kept["version"] == calendar_change.app_version()
+    kept = json.loads(m.ledger.get_meta(calendar_change.STUCK_HOLD))
+    assert kept["told"] and kept["episode"] and kept["since"] == calendar_change.iso(_installed_at(m))
 
 
 @pytest.mark.card_only
 @pytest.mark.install_gate
-def test_a_new_build_may_say_it_once_more_and_a_pass_says_nothing(m, monkeypatch):
+def test_a_new_hold_episode_may_say_it_once_more_and_a_pass_says_nothing(m, monkeypatch):
     seed_haircut(m)
     monkeypatch.setattr(m.gmail, "make_calendar", lambda s, d: ("unknown", ""))
     monkeypatch.setattr(CC, "self_check", SELF_CHECK)
@@ -478,13 +525,16 @@ def test_a_new_build_may_say_it_once_more_and_a_pass_says_nothing(m, monkeypatch
     m.clock.t += timedelta(seconds=calendar_change.STUCK_HOLD_S + 60)
     m.c.tick()
     assert len(_stuck(m)) == 1                                            # open: nothing more said
-    # Closed again under that new build, six hours on: said once more, for that build.
-    gate = calendar_change.card_gate(m.ledger)
-    gate["verified"].pop("gmail")
-    with m.ledger.tx() as db:
-        m.ledger.set_meta(calendar_change.CARD_GATE, json.dumps(gate), db)
+    assert m.ledger.get_meta(calendar_change.STUCK_HOLD) is None          # its hold episode is over
+    # Closed again (his calendar's id changed): a new hold episode, its clock from now; six hours on, said once more.
+    monkeypatch.setattr(m.cc, "address", lambda: "someone.else.entirely@gmail.com")
+    assert m.cc._reclose_moved() is True
     monkeypatch.setattr(CC, "self_check", lambda self: [])
-    assert m.cc._tell_stuck_hold() is True and len(_stuck(m)) == 2
+    assert m.cc._tell_stuck_hold() is False and len(_stuck(m)) == 1       # the clock started just now
+    m.clock.t += timedelta(seconds=calendar_change.STUCK_HOLD_S + 60)
+    assert m.cc._tell_stuck_hold() is True
+    told = _stuck(m)
+    assert len(told) == 2 and "closed when Gmail's calendar id changed since its check passed" in told[1]
     assert m.cc._tell_stuck_hold() is False and len(_stuck(m)) == 2
 
 
@@ -494,6 +544,6 @@ def test_the_docs_say_what_a_pass_covers_and_the_rules_the_code_keeps():
     part = docs.split("Pull request 135 round 1:", 1)[1].split("\n- **", 1)[0]
     assert "same identity the check uses" in part and "same one writer" in part
     assert "`calendar.app.created`" in part and "At most 2 remakes per build" in part
-    assert "6 hours after an install" in part and "Once per build and version" in part
+    assert "6 hours after an install" in part
     assert calendar_change.CHECK_CALENDAR_REMAKES == 2 and calendar_change.STUCK_HOLD_S == 6 * 3600
     assert "—" not in part

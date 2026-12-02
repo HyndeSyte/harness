@@ -120,11 +120,29 @@ class FakeGmail:
             self.events.pop(uid, None)
         return "ok"
 
-    def all_events(self, address):
-        """Every event on one calendar, removed ones too (singleEvents, showDeleted)."""
+    def all_events(self, address, expand=True):
+        """Every event on one calendar, removed ones too (showDeleted): each day of a series on its own (singleEvents)
+        when `expand`; else each series once, with only the days changed on their own (PR 135 round 2)."""
         if self.down:
             return None
-        return [copy.deepcopy(e) for uid, e in self.events.items() if self.where.get(uid, OWNER_CAL) == address]
+        return [copy.deepcopy(e) for uid, e in self.events.items() if self.where.get(uid, OWNER_CAL) == address
+                and (expand or uid not in getattr(self, "plain_days", ()))]
+
+    def drop_check(self, address, uid):
+        """PR 135 round 2: a delete with no If-Match, on the calendar.app.created token, fenced to the check calendar:
+        refused before any request anywhere else (google_cal._unversioned_delete)."""
+        if not address or address != self.fence() or address == OWNER_CAL:
+            self.log.append(("drop_check_refused", uid, address))
+            return caldav.Outcome("failed")
+        self.log.append(("drop_check", uid))
+        e = self.events.get(uid)
+        if e is None or e.get("status") == "cancelled":
+            return caldav.Outcome("gone", 410)
+        e["status"] = "cancelled"
+        self._bump(uid)
+        return caldav.Outcome("ok", 204)
+
+    fence = staticmethod(lambda: "")
 
     def calendar_entries(self):
         return "ok", [dict(x) for x in self.calendars.values()]
@@ -178,6 +196,7 @@ class FakeGmail:
         inst.update(id=uid, recurringEventId=base, originalStartTime={"dateTime": when.isoformat()},
                     start={"dateTime": when.isoformat()}, end={"dateTime": (when + span).isoformat()})
         self.events[uid] = inst
+        self.plain_days = getattr(self, "plain_days", set()) | {uid}   # a day not changed on its own: not listed unexpanded
         if base in self.where:
             self.where[uid] = self.where[base]
         self._bump(uid)
@@ -199,6 +218,7 @@ class FakeGmail:
 
     def change(self, address, uid, fields, etag):
         self.log.append(("change", uid, fields))
+        getattr(self, "plain_days", set()).discard(uid)
         if self._stale(uid, etag):
             return caldav.Outcome("changed", 412)
         if self.answer == "ok":
@@ -207,6 +227,9 @@ class FakeGmail:
         return self._out()
 
     def drop(self, address, uid, etag):
+        if not etag:                       # PR 135 round 2: the events token never sends a delete without If-Match
+            self.log.append(("drop_unversioned_refused", uid))
+            return caldav.Outcome("failed")
         self.log.append(("drop", uid))
         if self._stale(uid, etag):
             return caldav.Outcome("changed", 412)

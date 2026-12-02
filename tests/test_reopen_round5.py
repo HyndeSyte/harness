@@ -56,15 +56,17 @@ def _stuck_told(m):
 def test_a_loose_version_on_the_check_calendar_is_deleted_without_a_precondition_and_the_run_completes(
         m, monkeypatch, how):
     seed_haircut(m)
-    real = m.gmail.drop
+    real, real_check = m.gmail.drop, type(m.gmail).drop_check.__get__(m.gmail)
     _series_fails(m, monkeypatch, 10 ** 6)
     assert run_check(m, monkeypatch) == []                                 # its teardown and sweep both failed
     series = _left_series(m)
     m.gmail.events[series["id"]]["etag"] = 'W/"7"' if how == "weak" else ""
     drops = []
     monkeypatch.setattr(m.gmail, "drop", lambda a, uid, etag: drops.append((a, uid, etag)) or real(a, uid, etag))
+    monkeypatch.setattr(m.gmail, "drop_check", lambda a, uid: drops.append((a, uid, "fenced")) or real_check(a, uid))
     assert m.cc.sweep_self_check() == 0
-    assert drops == [(_check_cal(m), series["id"], None)]                   # no If-Match, on its own calendar only
+    # No If-Match, by the fenced delete on its own calendar only (PR 135 round 2: never the one writer's drop).
+    assert drops == [(_check_cal(m), series["id"], "fenced")]
     assert _test_events(m) == [] and m.cc._self_check_runs() == []
     assert m.ledger.get_meta(calendar_change.SELF_CHECK_SWEEP) is None
     # The check's own retry then passes, and Gmail opens with no tap and nothing said.
@@ -107,6 +109,10 @@ class _Google:
 
     def drop(self, address, uid, etag):
         self.drops.append(etag)
+        return self.drop_out
+
+    def drop_check(self, address, uid):            # PR 135 round 2: the fenced delete with no If-Match
+        self.drops.append(None)
         return self.drop_out
 
 
@@ -198,7 +204,8 @@ def test_the_token_that_makes_and_cleans_the_check_calendar_carries_no_subject()
     assert client.make_calendar("Harness check", calendar_change.CHECK_CALENDAR_MARK) == ("ok", CHECK)
     assert client.calendar_entries()[0] == "ok"
     assert client.hide_calendar(CHECK)[0] == "ok"
-    assert client.drop(CHECK, "x1", None).kind == "ok"                     # the cleanup's own delete
+    client.fence = lambda: CHECK
+    assert client.drop_check(CHECK, "x1").kind == "ok"                     # the cleanup's own delete
     assert client.look(CHECK, "x1") == ("gone", None)
     assert {g["scope"] for g in grants} == {google_cal.APP_SCOPE, google_cal.LIST_SCOPE, google_cal.SCOPE}
     for g in grants:

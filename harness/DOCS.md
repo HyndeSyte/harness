@@ -600,7 +600,7 @@ Cain doesn't pass your words on: Harness reads your DM itself.
      with only `calendar.app.created` (which reaches only calendars this app made) with that account as
      its owner, and it is neither his calendar nor one shared to the account. Making and deleting a
      calendar use that `calendar.app.created` sign-in alone; the calendar list uses one with only
-     `calendar.calendarlist`. A forged mark on a shared calendar, a corrupted kept id or his own
+     `calendar.calendarlist` (read only since round 2). A forged mark on a shared calendar, a corrupted kept id or his own
      calendar's id is refused: nothing there is deleted, the check doesn't run on it, and Gmail stays
      closed.
   3. Cleanup by listing. The sweep lists every event on the check calendar (each day of a series on its
@@ -608,15 +608,48 @@ Cain doesn't pass your words on: Harness reads your DM itself.
      exception or a test event whose insert landed after its answer timed out is removed too. It is
      done only when a list shows no live event (404, 410 and cancelled count as gone). Test event ids
      are still saved before each insert.
-  4. Remake without leaks. Before the check calendar is made again, every calendar this app made with
-     its mark is deleted, except the one a create whose answer was lost left pending, which is kept and
-     used. At most 2 remakes per build; past that the check fails closed with the message below.
+  4. Remake without leaks. (Its deleting of other marked calendars is dropped in round 2, below.) At
+     most 2 remakes per build; past that the check fails closed with the message below.
   5. One message for any stuck hold. If Gmail is still closed 6 hours after an install, for any reason
      (a check assertion failed, loose versions, cleanup stuck, its calendar refused or remade too
      often), he gets one plain message naming the reason, that nothing of his was written, and that he
-     won't hear of it again until the next update. Once per build and version, kept in the ledger so a
-     restart never says it twice. No tap. The check's own failure message, with its one tap, is
-     unchanged.
+     won't hear of it again. Kept in the ledger so a restart never says it twice (once per hold episode
+     since round 2, below). No tap. The check's own failure message, with its one tap, is unchanged.
+  Pull request 135 round 2:
+  1. Deletes with no version ride the fenced sign-in. Every delete sent with no If-Match (a test event
+     on the check calendar, or that calendar itself) goes on the `calendar.app.created` sign-in, which
+     Google lets touch only calendars this app made, never his. One function sends them, and it refuses
+     any calendar id but the fenced check calendar id (never his calendar or the account's primary)
+     before any request. The events-only sign-in never sends a delete without If-Match.
+  2. One fence, no orphan sweep. Only the stored check calendar id is ever deleted. A calendar a lost
+     create left, found by its mark, is adopted only if it passes the fence (listed as owner, made by
+     this app under that account) and becomes the stored id; any other marked calendar is left alone
+     and logged, never deleted. The check calendar is remade only after the stored one reads gone on
+     the `calendar.app.created` sign-in, still at most 2 remakes per build.
+  3. Probes with their own ids. Each test event's id is made by Harness and saved before its insert. An
+     insert whose answer timed out is sent again, the same insert: a 409 says it exists and a success
+     that it does now, and either way it is deleted by that id. A run stays pending until a read of
+     every saved id answers 404 or 410 (or the cancelled event Google's read gives for one deleted) and
+     the listing check is clean.
+  4. Listing done right. The sweep lists the check calendar unexpanded (each series once, as its
+     master, removed ones too, every page) and deletes every live event there, series masters first;
+     then it lists again both unexpanded and expanded (each day of a series on its own, every page). It
+     is clean only when both show no live event.
+  5. Replay is pinned. A move or removal he approved before the update that replays with no card sends
+     the version stored at his approval as If-Match, never a fresh read's: where a read just before the
+     write shows another version, nothing is sent and it comes back on one card. A 412 is never retried:
+     it comes back on one card, unwritten.
+  6. Read-only list. The calendar list is read on a sign-in with only `calendar.calendarlist.readonly`;
+     the check calendar's entry is set hidden on the `calendar.app.created` sign-in. No sign-in holds a
+     writable calendar list scope.
+  7. One stuck message per hold. The 6-hour clock starts when Gmail enters closed-awaiting-pass for any
+     reason (an install, a changed calendar id, account or check calendar, a failed re-check), kept in
+     the ledger across restarts and installs, and ends when Gmail opens. One message per hold episode,
+     naming what closed it and why it stays closed, and the calendar, title and time of any test event
+     noted on a calendar other than the check calendar. It goes through the outbox: the row is
+     committed with the episode marked told, under that episode's key, sent after, marked sent only
+     when the send is confirmed and retried as the same row, so a crash between the commit and the send
+     sends it exactly once.
 - **Family is not checked by Harness itself** (0.25.0). Family is a shared calendar, and the check
   writes test events that anyone in the family could see, and an answer that is lost can leave one
   behind. No write that leaves nothing behind proves a CalDAV calendar refuses an out of date edit,
@@ -658,7 +691,9 @@ Cain doesn't pass your words on: Harness reads your DM itself.
   refuses either, the check fails closed the same way. Nor have Google's answers on the
   `calendar.app.created` sign-in (a calendar's owner, `dataOwner`, and a refusal for a calendar this
   app didn't make) or its list of every event with removed ones been seen live; if they differ, the
-  check calendar is refused and Gmail fails closed. What's left by design: the check proves the
+  check calendar is refused and Gmail fails closed. Nor has Google been seen to let that sign-in set
+  the check calendar's list entry hidden, or to answer a read of a deleted test event with 404, 410 or
+  a cancelled event; if it doesn't, Gmail stays closed and the stuck message says why. What's left by design: the check proves the
   writer and Google's version answers on its own hidden calendar, not on his. Anyone his calendar is
   shared with at full detail can't see the check's test events, since they live on that hidden calendar
   and are never on his; his own calendar is protected instead at each write, by the strong version

@@ -512,7 +512,9 @@ def test_a_dangerous_failure_opens_only_without_protection_and_receipts_say_unpr
         _gmail_takes_any_if_match(m, monkeypatch)
     elif how == "stale_removal":
         real = m.gmail.drop
-        monkeypatch.setattr(m.gmail, "drop", lambda a, uid, etag: real(a, uid, None))
+        # A removal taken whatever its If-Match says (as if it matched the event's version now).
+        monkeypatch.setattr(m.gmail, "drop", lambda a, uid, etag: real(a, uid, (m.gmail.events.get(uid) or {})
+                                                                      .get("etag") or etag))
     else:
         _gmail_gives_weak_versions(m, monkeypatch)
     run_check(m, monkeypatch)
@@ -578,6 +580,8 @@ def test_leftovers_of_a_check_cut_short_are_swept(m, monkeypatch, calendar, afte
         raise KeyboardInterrupt
     target, name = (m.gmail, "drop") if calendar == "gmail" else (m.client, "remove_at")
     setattr(target, name, dead)
+    if calendar == "gmail":
+        m.gmail.drop_check = dead                                  # PR 135 round 2: the sweep's own delete too
     other = "client" if calendar == "gmail" else "google"
     kept = getattr(m.cc, other)
     setattr(m.cc, other, None)                                     # only this calendar is checked this time
@@ -585,6 +589,8 @@ def test_leftovers_of_a_check_cut_short_are_swept(m, monkeypatch, calendar, afte
         run_check(m, monkeypatch)
     setattr(m.cc, other, kept)
     delattr(target, name)
+    if calendar == "gmail":
+        del m.gmail.drop_check
     assert len(m.cc._self_check_runs()) == 1
 
     def left():

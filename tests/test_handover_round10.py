@@ -190,7 +190,8 @@ def _gmail_stale(m, monkeypatch, *, on, answer=None, apply=False):
         etag = rest[-1]
         if m.gmail._stale(uid, etag) and (on == "drop" or "check 2" in str(rest[0]) or "check 4" in str(rest[0])):
             if apply:
-                return real(address, uid, *rest[:-1], None)
+                # Taken as if it matched (PR 135 round 2: the fake, like the client, sends no delete without If-Match).
+                return real(address, uid, *rest[:-1], (m.gmail.events.get(uid) or {}).get("etag"))
             return answer
         return real(address, uid, *rest)
     monkeypatch.setattr(m.gmail, on, write)
