@@ -1,0 +1,14 @@
+#!/bin/bash
+# Runs a command as the surface uploader (Cain 0.21.0): the system user `surface`, the only one besides
+# root that can read the fresh signing key (/data/surface-feed/key). Nothing of root's: no capabilities,
+# no way to gain any, none of root's environment. Root's alone (0700, and setpriv needs root anyway): only
+# the surface feed (feed/main.ts) starts the uploader; cain is in no group of surface's, and the image has
+# no sudo, doas or setuid helper that could run it. Its HOME and TMPDIR are its own folder, made by root
+# and owned by surface, 0700 (feed/main.ts layout; round 2).
+#   as-surface <command> [args...]
+set -eu
+cd /data/surface-feed/key 2>/dev/null || cd /
+exec prlimit --nproc=512:512 setpriv --reuid=surface --regid=surface --clear-groups --no-new-privs --inh-caps=-all --bounding-set=-all \
+  env -i HOME=/data/surface-feed/uploader TMPDIR=/data/surface-feed/uploader USER=surface LOGNAME=surface SHELL=/usr/sbin/nologin \
+    PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ="${TZ:-America/New_York}" \
+    "$@"
