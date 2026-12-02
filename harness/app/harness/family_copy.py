@@ -14,14 +14,15 @@ What keeps that safe without a tap:
     "Name - travel", "Name - errand", "Name - social", "Name - family" or "Name busy". The
     engine only picks the kind; the words are written here, so no answer can carry a detail.
     It is sent the title and place only, fenced as data that is never an instruction.
-    Health, legal, money, interviews and anything unsure are "Name busy". Only an event that
-    itself carries CLASS:PUBLIC in this read is sent; one with no CLASS line, or marked private
-    or confidential (or default or private visibility from Google's API), is "Name busy" and
-    never sent, and a label it had is dropped. Each occurrence is gated on its own: an override
-    brings its own CLASS, title, place and people. The real title goes on only when the event is
-    PUBLIC, someone besides him is on it (his own addresses aside), and every such person is in
-    the family_household option; nothing is inferred from Family's history, and such an event is
-    never sent.
+    Health, legal, money, interviews and anything unsure are "Name busy". An event not marked
+    private in this read is sent: no CLASS line or CLASS:PUBLIC (Google's API: "default" or
+    "public" visibility). One marked private or confidential (or any other CLASS) is "Name busy"
+    and never sent, and a label it had is dropped. Each occurrence is gated on its own: an
+    override brings its own CLASS, title, place and people, and one with no CLASS under a private
+    series is private (ical.py, google_cal.py). The real title goes on only when the event is
+    explicitly PUBLIC, someone besides him is on it (his own addresses aside), and every such
+    person is in the family_household option; nothing is inferred from Family's history, and
+    such an event is never sent.
   * A label never holds a block back: a new event goes on at once as "Name busy" and is
     retitled when its label comes. A failure never churns: with no label, or no whole answer of
     the kinds, a copy there keeps its title; only a privacy change takes a label off. Each call
@@ -32,7 +33,8 @@ What keeps that safe without a tap:
   * Labels are kept in meta per series, title and place (what is sent), so a restart or a
     moved occurrence asks nothing again.
   * Under the 12 a day: first copies showing more than their event now allows (a real title or
-    label on one no longer public, a real title with someone outside the household), soonest
+    label on one now private, a real title on one no longer PUBLIC or with someone outside the
+    household), soonest
     first and one on now included, then moves and missing
     copies within 48 hours, then the other moves and missing copies, soonest first, and last
     labels that only read better (copies from before 0.25.0 included).
@@ -270,7 +272,7 @@ class Want:
     start: datetime | date
     end: datetime | date
     quiet: bool = False        # during a trip: followed if already there, never added
-    gated: bool = False        # not marked public in this read: only "Name busy" may show
+    gated: bool = False        # marked private in this read: only "Name busy" may show
 
 
 @dataclass
@@ -355,7 +357,7 @@ def plan(occurrences: list[ical.Occurrence], name: str, tz: str,
         quiet = any(first <= day <= last for first, last in away)
         title = label(o) or ""
         out[_key(o)] = Want(_key(o), word_of(title, name) if title else "", title, o.start, o.end, quiet,
-                            o.klass != "PUBLIC")
+                            o.private)
     return out
 
 
@@ -411,10 +413,10 @@ class FamilyCopy:
         self._asking: set[str] = set()
         self._busy: set[str] = set()       # the last batch: no answer, so as it is for now
         self._used: set[str] = set()       # labels this read looked at
-        self._unmarked: set[str] = set()   # this read's events with no public mark: busy, never sent
-        self._private: set[str] = set()    # this read's events marked private or confidential: the same
+        self._unmarked: set[str] = set()   # this read's events with no CLASS: a label, never the real title
+        self._private: set[str] = set()    # this read's events marked private or confidential: busy, never sent
         self._public: set[str] = set()     # this read's events marked public
-        self._dropped: set[str] = set()    # labels of events no longer public, to forget
+        self._dropped: set[str] = set()    # labels of events now private, to forget
         self._stuck: list = []             # call threads abandoned at the deadline, maybe still running
 
     def name(self) -> str:
@@ -441,21 +443,18 @@ class FamilyCopy:
         return line + (". " + deferred if deferred else "")
 
     def _gate_words(self) -> str:
-        """Why copies show busy by the privacy gate, with counts: a feed that marks nothing public (a
-        setting on his side) reads apart from events he marked private."""
+        """What the privacy gate did this read, with counts: events marked private show busy and are
+        never sent; events with no mark get a label but never the real title."""
         p, u = len(self._private), len(self._unmarked)
-        if not (p or u):
-            return ""
-        if not self._public:
-            n = p + u
-            how = ", ".join(x for x in (f"{p} private" if p else "", f"{u} with no mark" if u else "") if x)
-            return (f". Your Gmail feed marks none of its {n} {'event' if n == 1 else 'events'} public "
-                    f"({how}), so every copy shows busy and nothing about them is sent to Claude")
-        parts = [f"{p} {'event is' if p == 1 else 'events are'} private" if p else "",
-                 f"{u} {'event isn' if u == 1 else 'events aren'}'t marked public" if u else ""]
-        return (f". {' and '.join(x for x in parts if x)}, so "
-                f"{'its copy shows' if p + u == 1 else 'their copies show'} busy and nothing about "
-                f"{'it' if p + u == 1 else 'them'} is sent to Claude")
+        out = ""
+        if p:
+            out += (f". {p} {'event is' if p == 1 else 'events are'} marked private, so "
+                    f"{'its copy shows' if p == 1 else 'their copies show'} busy and nothing about "
+                    f"{'it' if p == 1 else 'them'} is sent to Claude")
+        if u:
+            out += (f". {u} {'event has' if u == 1 else 'events have'} no private or public mark, so "
+                    f"{'it gets' if u == 1 else 'they get'} a short label, never the real title")
+        return out
 
     def digest_line(self) -> str:
         """Counts, and which were left alone. Silent when nothing changed and nothing is wrong."""
@@ -621,18 +620,20 @@ class FamilyCopy:
         """The title for Family, or None when there's no label for it now: then a copy there keeps
         its title and a new one goes on as "Name busy" (_waiting). Asking is added to `todo`.
         Everything here is this occurrence's own: a repeating event's override brings its own CLASS,
-        title, place and people (ical.py), and a missing CLASS on it is not public, whatever the
-        series says."""
+        title, place and people (ical.py), and a missing CLASS on it under a private series is
+        private."""
         busy = f"{name} busy"
         lk = _label_key(occ)
-        if occ.klass != "PUBLIC":
-            # Only this event's own mark, in this read, counts: no CLASS, private, confidential, or
-            # Google's default or private visibility is never sent, and a label it had is forgotten.
-            (self._private if occ.private else self._unmarked).add(_key(occ))
+        if occ.private:
+            # Only this event's own mark, in this read, counts: private, confidential, or Google's
+            # private or confidential visibility is never sent, and a label it had is forgotten.
+            self._private.add(_key(occ))
             self._dropped.add(lk)
             return busy
-        self._public.add(_key(occ))
-        if self._household_only(occ, home, mine):
+        # No CLASS (Google's default visibility) or PUBLIC: a label may go on. The real title needs
+        # PUBLIC itself as well as the household test.
+        (self._public if occ.klass == "PUBLIC" else self._unmarked).add(_key(occ))
+        if occ.klass == "PUBLIC" and self._household_only(occ, home, mine):
             return real_title(occ, name)   # only people he lives with are on it: no call, no label
         had = labels.get(lk)
         if had is not None:
@@ -876,8 +877,8 @@ class FamilyCopy:
             differs = not row["hand"] and want.title != row["title"]
             # Once begun, a trip's flights have left the read: that's not a change.
             retitled = differs and begins > now
-            # A copy showing more than its event now allows: a real title or a label on one no
-            # longer public (an override private too), or a real title once someone outside the
+            # A copy showing more than its event now allows: a real title or a label on one now
+            # private (an override too), or a real title once it isn't PUBLIC or someone outside the
             # household is on it. Taken down even while it's on, ahead of every other write.
             downgrade = differs and want.word != TRIP and row["word"] != TRIP and (
                 (want.gated and want.title == f"{name} busy" and row["title"] != want.title)

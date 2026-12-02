@@ -1444,14 +1444,18 @@ and `/status` says if the Gmail calendar isn't being read.
   itself: "Name - work", "Name - appointment", "Name - travel", "Name - errand", "Name - social",
   "Name - family", or "Name busy". Health, legal, money, job interviews, and anything Claude isn't
   sure of are "Name busy".
-- **Only an event marked public goes to Claude.** Each event is checked on its own, on every read:
-  it is sent only when it carries CLASS:PUBLIC itself (Google's "public" visibility). No mark, private,
-  confidential, or Google's "default" visibility: "Name busy", and nothing about it is sent. A changed
-  date of a repeating event is checked by its own mark, title, place and people: with no mark it is
-  not public, even if the series is. An event that stops being marked public loses its label and goes
-  back to "Name busy". `/status` counts how many copies show busy because they're private and how many
-  have no mark, and says so plainly when your Gmail feed marks no events public at all.
-- **Your real title** goes on only when the event is marked public (CLASS:PUBLIC) and everyone else
+- **An event marked private never goes to Claude.** Each event is checked on its own, on every read.
+  One with no CLASS line or CLASS:PUBLIC (Google's "default" or "public" visibility) is sent and gets
+  a label. One marked private or confidential (CLASS:PRIVATE, CLASS:CONFIDENTIAL, any CLASS Harness
+  doesn't know, or Google's "private" or "confidential" visibility) is "Name busy", and nothing about
+  it is sent. A changed date of a repeating event is checked by its own mark, title, place and people;
+  with no mark of its own under a private series, it is private too. From Google's API, which gives
+  each date on its own, a date with no mark in a series that shows a private date is taken as
+  private. An event that becomes private loses its label and goes back to "Name busy". `/status`
+  counts how many copies show busy because they're private, and how many events have no mark (those
+  get a label, never the real title).
+- **Your real title** goes on only when the event is explicitly marked public (CLASS:PUBLIC, not
+  just unmarked) and everyone else
   on it is in `family_household`; with anyone else on it, it gets a label. Someone else must be on
   it: an event with only you, under any of your addresses, gets a label. An event that gets its real
   title is never sent to Claude. Nothing is guessed from who is on Family's events: with the
@@ -1466,8 +1470,8 @@ and `/status` says if the Gmail calendar isn't being read.
   are made until they end; copies still go on as "Name busy". Labels are remembered across restarts by series,
   title and place, so a repeating or moved event is judged once.
 - **The day's 12 changes** go first to copies that show more than their event now allows (a real
-  title or a label on an event no longer marked public, a changed date made private, a real title
-  once someone outside the household is added), soonest first, one already on included, then to moves and missing copies starting within
+  title or a label on an event now marked private, a changed date made private, a real title on an
+  event no longer marked public or once someone outside the household is added), soonest first, one already on included, then to moves and missing copies starting within
   48 hours, then the other moves and missing copies, soonest first, and last to labels that only
   read better. Copies from before 0.25.0 ("Name - Doctor") are in that last group and go straight
   to their label. `/status` says when the limit holds back a title to take off or a block in the
@@ -1476,7 +1480,7 @@ and `/status` says if the Gmail calendar isn't being read.
   Fri 1:40 PM ZZ 101)", or "Name - away".
 - **Moved or cancelled** on Gmail, the copy follows.
 - **Not verified:** whether Google's secret iCal feed marks events CLASS:PUBLIC is unconfirmed. If
-  it doesn't, every copy is "Name busy" and Claude is never asked (above).
+  it doesn't, events get labels but none gets its real title (above).
 - **Yours by hand:** a matching event with your first name in it is taken over, not doubled. It's
   replaced only when the event changes on Gmail. Events with other people, repeating ones and
   anyone else's are never touched.

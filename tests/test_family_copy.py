@@ -513,52 +513,51 @@ def test_a_real_title_with_no_label_to_hand_goes_to_busy_first(copy):
     assert titles(copy) == ["Sam busy"]
 
 
-def test_an_event_without_class_in_a_feed_that_has_them_is_never_sent(copy):
-    """Gated round, item 1: the gate is per event. Others in the feed being PUBLIC doesn't let one
-    with no CLASS line of its own through: not sent, no real title, "Name busy"."""
+def test_an_event_with_no_class_is_judged_and_labelled_never_its_real_title(copy):
+    """Owner's choice (Dec 1, "Label unmarked events"): an event with no CLASS line is not marked
+    private, so its title and place are judged and it gets a short label. Its real title never goes
+    on, even with only household on it: that still needs explicit PUBLIC."""
     copy.copy.household_fn = lambda: frozenset({"kid@home.example"})
     read(copy, occ("Pick up Kai", start=when(copy), attendees=("kid@home.example",), klass=""),
          occ("Oncology consult", uid="o", start=when(copy, hour=12), klass=""),
          occ("Kai's recital", uid="r", start=when(copy, hour=15), attendees=("kid@home.example",)),
          occ("Lunch", uid="l", start=when(copy, 2)))
-    assert sorted(titles(copy)) == ["Sam - Kai's recital", "Sam - work", "Sam busy", "Sam busy"]
-    assert [c["title"] for c in copy.labels.calls] == ["Lunch"]
-    for _ in range(3):                         # and not on any later read either
+    assert sorted(titles(copy)) == ["Sam - Kai's recital", "Sam - family", "Sam - work", "Sam - work"]
+    assert "Sam - Pick up Kai" not in titles(copy)
+    assert sorted(c["title"] for c in copy.labels.calls) == ["Lunch", "Oncology consult", "Pick up Kai"]
+    assert {"title": "Pick up Kai", "place": ""} in copy.labels.calls
+    for _ in range(3):                         # judged once, then kept
         copy.advance(minutes=30)
         read(copy, occ("Pick up Kai", start=when(copy), attendees=("kid@home.example",), klass=""),
              occ("Oncology consult", uid="o", start=when(copy, hour=12), klass=""),
+             occ("Kai's recital", uid="r", start=when(copy, hour=15), attendees=("kid@home.example",)),
              occ("Lunch", uid="l", start=when(copy, 2)))
-    assert [c["title"] for c in copy.labels.calls] == ["Lunch"]
+    assert len(copy.labels.calls) == 3 and "Sam - Pick up Kai" not in titles(copy)
 
 
-def test_a_feed_without_class_lines_makes_no_calls_and_writes_only_busy(copy):
-    """No event marked public: nothing is sent, every copy is "Name busy" (a real title too), and
-    the status line counts them. No feed-wide flag is kept: once an event is marked PUBLIC, it alone
-    is judged."""
+def test_a_feed_with_no_class_lines_gets_labels_and_the_status_line_says_so(copy):
+    """A feed that marks nothing (Google's secret address may carry no CLASS lines): every event is
+    judged and labelled, none gets its real title, and the status line counts them."""
     copy.feeds.window.classes = False
     copy.copy.household_fn = lambda: frozenset({"kid@home.example"})
     read(copy, occ("Lunch", uid="l", start=when(copy), klass=""),
          occ("Pick up Kai", uid="k", start=when(copy, hour=15), attendees=("kid@home.example",), klass=""),
-         occ("Therapy", uid="t", start=when(copy, 2), klass=""))
-    assert copy.labels.calls == [] and titles(copy) == ["Sam busy"] * 3
-    assert copy.ledger.db.execute("SELECT COUNT(*) FROM spend WHERE purpose='family_copy'").fetchone()[0] == 0
+         occ("Coffee", uid="t", start=when(copy, 2), klass=""))
+    assert sorted(titles(copy)) == ["Sam - social", "Sam - work", "Sam - work"]
+    assert sorted(c["title"] for c in copy.labels.calls) == ["Coffee", "Lunch", "Pick up Kai"]
     line = copy.copy.status_line()
-    assert ("Your Gmail feed marks none of its 3 events public (3 with no mark), so every copy shows "
-            "busy") in line
-    assert "couldn't be judged" not in line
-    assert copy.ledger.get_meta("family_copy_class_seen") is None
-    read(copy, occ("Lunch", uid="l", start=when(copy)), occ("Therapy", uid="t", start=when(copy, 2), klass=""))
-    assert [c["title"] for c in copy.labels.calls] == ["Lunch"]
-    assert sorted(titles(copy)) == ["Sam - work", "Sam busy", "Sam busy"]   # Kai's goes after two reads
-    assert "1 event isn't marked public, so its copy shows busy" in copy.copy.status_line()
+    assert "3 events have no private or public mark, so they get a short label, never the real title" in line
+    assert "couldn't be judged" not in line and "marked private" not in line
+    read(copy, occ("Lunch", uid="l", start=when(copy)), occ("Coffee", uid="t", start=when(copy, 2), klass=""))
+    assert "1 event has no private or public mark, so it gets a short label" in copy.copy.status_line()
     read(copy, occ("Lunch", uid="l", start=when(copy)))
-    assert "marked public" not in copy.copy.status_line()
+    assert "mark" not in copy.copy.status_line()
 
 
-@pytest.mark.parametrize("now", ["PRIVATE", "CONFIDENTIAL", ""])
-def test_public_to_anything_else_drops_the_label_and_goes_busy(copy, now):
+@pytest.mark.parametrize("now", ["PRIVATE", "CONFIDENTIAL", "X-SECRET"])
+def test_public_to_private_drops_the_label_and_goes_busy(copy, now):
     """Gated round, item 1: re-checked on every read. Its cached label is dropped, so if it is
-    marked public again it is judged afresh."""
+    marked public again it is judged afresh. A CLASS Harness doesn't know reads as private."""
     from harness.family_copy import LABELS
     read(copy, occ("Coffee", start=when(copy)))
     assert titles(copy) == ["Sam - social"] and len(json.loads(copy.ledger.get_meta(LABELS))) == 1
@@ -570,14 +569,62 @@ def test_public_to_anything_else_drops_the_label_and_goes_busy(copy, now):
     assert titles(copy) == ["Sam - social"] and len(copy.labels.calls) == 2
 
 
-def test_googles_api_default_or_private_visibility_is_never_sent(copy):
+def test_public_to_no_mark_keeps_its_label_but_loses_a_real_title(copy):
+    """Owner's choice: losing PUBLIC alone isn't private. A label stays, with no new call; a real
+    title comes off to its label."""
+    copy.copy.household_fn = lambda: frozenset({"kid@home.example"})
+    coffee = occ("Coffee", start=when(copy))
+    kai = occ("Pick up Kai", uid="k", start=when(copy, 2), attendees=("kid@home.example",))
+    read(copy, coffee, kai)
+    assert sorted(titles(copy)) == ["Sam - Pick up Kai", "Sam - social"] and len(copy.labels.calls) == 1
+    read(copy, replace_(coffee, klass=""), replace_(kai, klass=""))
+    assert sorted(titles(copy)) == ["Sam - social", "Sam - work"]
+    assert [c["title"] for c in copy.labels.calls] == ["Coffee", "Pick up Kai"]
+
+
+def test_googles_api_default_or_public_visibility_is_judged_private_or_confidential_never(copy):
+    """Owner's choice: Google's "default" visibility (or none given) and "public" are judged and
+    labelled; "private" and "confidential" are "Name busy" and never sent. Default visibility never
+    gets the real title, even with only household on it; public with only household does."""
     from harness import google_cal
-    base = {"summary": "Oncology consult", "location": "Clinic, 1 Main St",
-            "start": {"dateTime": when(copy).isoformat()}, "end": {"dateTime": when(copy, hour=10).isoformat()}}
-    events = [google_cal._occurrence({**base, "iCalUID": f"v{i}", **extra}, GMAIL, GMAIL)
-              for i, extra in enumerate(({}, {"visibility": "default"}, {"visibility": "private"}))]
+    copy.copy.household_fn = lambda: frozenset({"kid@home.example"})
+    base = {"location": "Rosa's", "start": {"dateTime": when(copy).isoformat()},
+            "end": {"dateTime": when(copy, hour=10).isoformat()}}
+    kid = {"attendees": [{"email": "kid@home.example"}]}
+    cases = [("Coffee none", {}), ("Coffee default", {"visibility": "default"}),
+             ("Coffee public", {"visibility": "public"}), ("Coffee private", {"visibility": "private"}),
+             ("Coffee confidential", {"visibility": "confidential"}),
+             ("Pick up Kai", {"visibility": "default", **kid}), ("Recital", {"visibility": "public", **kid})]
+    events = [google_cal._occurrence({**base, "summary": t, "iCalUID": f"v{i}", **extra}, GMAIL, GMAIL)
+              for i, (t, extra) in enumerate(cases)]
     read(copy, *events)
-    assert titles(copy) == ["Sam busy"] * 3 and copy.labels.calls == []
+    got = dict(zip((t for t, _ in cases), (dict(copy.ledger.db.execute(
+        "SELECT key, title FROM family_copies"))[_key(o)] for o in events)))
+    assert got == {"Coffee none": "Sam - social", "Coffee default": "Sam - social",
+                   "Coffee public": "Sam - social", "Coffee private": "Sam busy",
+                   "Coffee confidential": "Sam busy", "Pick up Kai": "Sam - work", "Recital": "Sam - Recital"}
+    sent = [c["title"] for c in copy.labels.calls]
+    assert sorted(sent) == ["Coffee default", "Coffee none", "Coffee public", "Pick up Kai"]
+    assert "Sam - Pick up Kai" not in titles(copy)
+
+
+def test_googles_api_series_dates_take_a_private_mark_from_their_series():
+    """The API gives each date of a series on its own. A date with no visibility of its own, in a
+    series showing a private or confidential date, is taken as private; a date marked public keeps
+    its own mark. A series with no private date is left as it is."""
+    from harness import google_cal
+    def inst(i, series, vis=None):
+        e = {"iCalUID": f"{series}@google.com", "summary": "Standup", "recurringEventId": series,
+             "originalStartTime": {"dateTime": f"2026-11-1{i}T09:00:00-05:00"},
+             "start": {"dateTime": f"2026-11-1{i}T09:00:00-05:00"},
+             "end": {"dateTime": f"2026-11-1{i}T10:00:00-05:00"}}
+        return {**e, "visibility": vis} if vis else e
+    events = [inst(0, "p", "private"), inst(1, "p"), inst(2, "p", "public"), inst(3, "p", "default"),
+              inst(0, "c", "confidential"), inst(1, "c"),
+              inst(0, "q"), inst(1, "q", "default"), inst(2, "q", "public")]
+    private = google_cal._series_private(events)
+    got = [google_cal._occurrence(e, GMAIL, GMAIL, private).klass for e in events]
+    assert got == ["PRIVATE", "PRIVATE", "PUBLIC", "PRIVATE", "CONFIDENTIAL", "CONFIDENTIAL", "", "", "PUBLIC"]
 
 
 def test_a_mixed_attendee_list_gets_a_label_not_the_real_title(copy):
@@ -600,6 +647,8 @@ def test_the_real_parser_says_whether_the_feed_carries_class():
     assert not w.classes and [o.klass for o in w.occurrences] == [""]
     w = ical.window("\r\n".join([*head, "CLASS:public", "END:VEVENT", "END:VCALENDAR"]), **span)
     assert w.classes and [(o.klass, o.private) for o in w.occurrences] == [("PUBLIC", False)]
+    w = ical.window("\r\n".join([*head, "CLASS:X-SECRET", "END:VEVENT", "END:VCALENDAR"]), **span)
+    assert [(o.klass, o.private) for o in w.occurrences] == [("X-SECRET", True)]
 
 
 def test_googles_api_read_names_the_class_as_the_feed_does():
@@ -792,20 +841,43 @@ def _by_start(rig):
     return [r["title"] for r in rows]
 
 
-def test_an_override_without_class_is_not_public_though_its_series_is(copy):
-    """Item 5: the override's own CLASS counts. None on it is not public, even under a public
-    series: busy, its title never sent; the rest of the series keeps its label."""
-    read(copy, *_series(copy, master=("CLASS:PUBLIC",)))
-    assert _by_start(copy) == ["Sam - work", "Sam busy", "Sam - work"]
-    assert copy.labels.calls == [{"title": "Standup", "place": ""}]
+def test_an_override_without_class_under_a_public_series_gets_a_label_never_its_real_title(copy):
+    """Owner's choice: the override's own CLASS counts. None on it, under a public series, is not
+    private: it is judged and labelled, by its own title. Under a household-only series it gets a
+    label, not the real title the series' own days get."""
+    copy.copy.household_fn = lambda: frozenset({"kid@home.example"})
+    read(copy, *_series(copy, master=("CLASS:PUBLIC", "ATTENDEE:mailto:kid@home.example"),
+                        override=("ATTENDEE:mailto:kid@home.example",)))
+    assert _by_start(copy) == ["Sam - Standup", "Sam - work", "Sam - Standup"]
+    assert copy.labels.calls == [{"title": "Standup moved", "place": ""}]
 
 
-def test_a_public_override_of_an_unmarked_series_is_judged_on_its_own(copy):
-    """Item 5, the other way: the override alone is public, so it alone is sent, with its own
-    title and place; the series' own days stay busy."""
-    read(copy, *_series(copy, override=("CLASS:PUBLIC", "LOCATION:Rosa's"), moved_title="Coffee with Pat"))
+@pytest.mark.parametrize("mark", ["CLASS:PRIVATE", "CLASS:CONFIDENTIAL"])
+def test_an_override_without_class_under_a_private_series_is_busy(copy, mark):
+    """Owner's choice: a missing CLASS on an override with a private master is busy, never sent."""
+    occs = _series(copy, master=(mark,), override=("LOCATION:Rosa's",), moved_title="Coffee with Pat")
+    assert [o.private for o in occs] == [True, True, True]
+    read(copy, *occs)
+    assert _by_start(copy) == ["Sam busy"] * 3 and copy.labels.calls == []
+
+
+def test_a_public_override_of_a_private_series_is_judged_on_its_own(copy):
+    """The override alone is public, so it alone is sent, with its own title and place; the
+    series' own days stay busy."""
+    read(copy, *_series(copy, master=("CLASS:PRIVATE",), override=("CLASS:PUBLIC", "LOCATION:Rosa's"),
+                        moved_title="Coffee with Pat"))
     assert _by_start(copy) == ["Sam busy", "Sam - social", "Sam busy"]
     assert copy.labels.calls == [{"title": "Coffee with Pat", "place": "Rosa's"}]
+
+
+@pytest.mark.parametrize("master", [(), ("CLASS:PUBLIC",)])
+def test_a_private_override_of_an_unmarked_or_public_series_is_busy(copy, master):
+    """The other way: the override marked private is busy and never sent; the series' own days,
+    with no mark or PUBLIC, are judged and labelled."""
+    read(copy, *_series(copy, master=master, override=("CLASS:PRIVATE", "LOCATION:Rosa's"),
+                        moved_title="Coffee with Pat"))
+    assert _by_start(copy) == ["Sam - work", "Sam busy", "Sam - work"]
+    assert copy.labels.calls == [{"title": "Standup", "place": ""}]
 
 
 def test_an_override_brings_its_own_people_both_ways(copy):
@@ -826,7 +898,7 @@ def test_an_override_brings_its_own_people_both_ways(copy):
 
 
 def test_privacy_downgrades_go_ahead_of_every_other_write_soonest_visible_first(copy):
-    """Item 6: a label on an event no longer marked public (one on now included), a real title once
+    """Item 6: a label on an event now marked private (one on now included), a real title once
     someone outside the household is added, and a label on an override turned private all go in the
     first tier, before a near new block and a move, the one already on first."""
     copy.copy.household_fn = lambda: frozenset({"kid@home.example"})
@@ -838,7 +910,7 @@ def test_privacy_downgrades_go_ahead_of_every_other_write_soonest_visible_first(
                                                     override=("CLASS:PUBLIC",)))
     assert titles(copy) == ["Sam - Pick up Kai", "Sam - social"] + ["Sam - work"] * 5
     copy.advance(minutes=5)
-    later = [replace_(on_now, klass=""),
+    later = [replace_(on_now, klass="PRIVATE"),
              replace_(kai, attendees=("kid@home.example", "robin@else.example")),
              lunch, replace_(standup, start=when(copy, 11), end=when(copy, 11, hour=10)),
              occ("Dentist", uid="e", start=when(copy, 1)),
@@ -894,26 +966,23 @@ def test_a_model_failure_never_downgrades_a_label(copy, failure):
     copy.labels.complete = real
 
 
-def test_the_status_line_tells_a_feed_with_nothing_public_from_private_events(copy):
-    """Item 7: with counts."""
+def test_the_status_line_counts_private_and_unmarked_events(copy):
+    """Item 7, with the owner's choice: private ones show busy and are never sent; ones with no mark
+    get a label, never the real title. Each counted, and silent when there are none."""
     read(copy, occ("Therapy", uid="t", start=when(copy), private=True),
          occ("Lawyer", uid="w", start=when(copy, hour=13), klass="CONFIDENTIAL"),
          occ("Gym", uid="g", start=when(copy, 2), klass=""))
     line = copy.copy.status_line()
-    assert ("Your Gmail feed marks none of its 3 events public (2 private, 1 with no mark), so every "
-            "copy shows busy") in line
-    read(copy, occ("Therapy", uid="t", start=when(copy), private=True),
-         occ("Lawyer", uid="w", start=when(copy, hour=13), klass="CONFIDENTIAL"),
-         occ("Gym", uid="g", start=when(copy, 2), klass=""), occ("Lunch", uid="l", start=when(copy, 3)))
-    line = copy.copy.status_line()
-    assert ("2 events are private and 1 event isn't marked public, so their copies show busy and "
-            "nothing about them is sent to Claude") in line
-    assert "marks none" not in line
+    assert ("2 events are marked private, so their copies show busy and nothing about them is sent to "
+            "Claude. 1 event has no private or public mark, so it gets a short label, never the real "
+            "title") in line
     read(copy, occ("Therapy", uid="t", start=when(copy), private=True), occ("Lunch", uid="l", start=when(copy, 3)))
-    assert "1 event is private, so its copy shows busy" in copy.copy.status_line()
+    line = copy.copy.status_line()
+    assert "1 event is marked private, so its copy shows busy and nothing about it is sent" in line
+    assert "no private or public mark" not in line
     read(copy, occ("Lunch", uid="l", start=when(copy, 3)))
     line = copy.copy.status_line()
-    assert "private" not in line and "marked public" not in line
+    assert "private" not in line and "mark" not in line
 
 
 def test_a_copy_main_wrote_is_followed_and_retitled_not_duplicated(copy):

@@ -62,13 +62,16 @@ class Occurrence:
     # His own answer to it, upper-cased (ACCEPTED, TENTATIVE, ...), when the calendar names him
     # and he's on its guest list; "" otherwise. A declined one never gets this far.
     partstat: str = ""
-    # Its CLASS, upper-cased (PUBLIC, PRIVATE, CONFIDENTIAL), or "" when it has none. Private or
-    # confidential: only "busy" goes anywhere from it; a real title needs PUBLIC (family_copy.py).
+    # Its CLASS, upper-cased (PUBLIC, PRIVATE, CONFIDENTIAL), or "" when it has none. Private,
+    # confidential or any other value: only "busy" goes anywhere from it. None or PUBLIC: a short
+    # label may; a real title needs PUBLIC (family_copy.py). A changed date of a series with no CLASS
+    # of its own takes a private master's.
     klass: str = ""
 
     @property
     def private(self) -> bool:
-        return self.klass in ("PRIVATE", "CONFIDENTIAL")
+        """Marked anything but public (an unknown CLASS reads as private, RFC 5545 3.8.1.3)."""
+        return self.klass not in ("", "PUBLIC")
 
 
 @dataclass
@@ -520,6 +523,11 @@ def _partstat(ev: Event, me: str | None) -> str:
     return ""
 
 
+def _klass(ev: Event) -> str:
+    c = ev.first("CLASS")
+    return c.value.strip().upper() if c else ""
+
+
 def window(text: str, *, start: datetime, end: datetime, tz: str,
            fallback_name: str = "Calendar") -> Window:
     local = ZoneInfo(tz)
@@ -574,11 +582,13 @@ def window(text: str, *, start: datetime, end: datetime, tz: str,
         where = unescape(ev.first("LOCATION").value).strip() if ev.first("LOCATION") else ""
         org = ev.first("ORGANIZER")
         organizer = org.value.strip().lower().removeprefix("mailto:") if org else ""
+        klass = _klass(ev)
+        if not klass and rid is not None and ev.uid in masters and _klass(masters[ev.uid]) not in ("", "PUBLIC"):
+            klass = _klass(masters[ev.uid])    # a changed date with no mark of its own: the series' private one
         out.occurrences.append(Occurrence(s, e, not isinstance(s, datetime), summary, name,
                                           bool(transp and transp.value.upper() == "TRANSPARENT"),
                                           ev.uid, instance, attendees, where, organizer,
-                                          _partstat(ev, me),
-                                          ev.first("CLASS").value.strip().upper() if ev.first("CLASS") else ""))
+                                          _partstat(ev, me), klass))
 
     for ev in loose:
         try:
