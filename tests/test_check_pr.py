@@ -321,9 +321,58 @@ def test_the_windows_job_the_ship_card_reads_keeps_its_name_and_always_runs():
         assert check_pr.check_workflows(w) == [
             f"{tests}: job pcjobs-windows has `{key.split(':')[0]}`; the Ship card reads it, so it must always run and report."]
     w = _workflows()
-    w[tests] = w[tests].replace("      - run: bun test cain/tests/pcjobs.test.ts",
-                                "      - run: bun test cain/tests/pcjobs.test.ts\n        continue-on-error: true")
+    step = "      - name: The PC worker's tests, when this pull request changes what they cover\n"
+    assert step in w[tests]
+    w[tests] = w[tests].replace(step, step + "        continue-on-error: true\n")
     assert check_pr.check_workflows(w) == [f"{tests}: job pcjobs-windows step 3 has `continue-on-error`."]
+    w = _workflows()
+    w[tests] = w[tests].replace(step, step + "        if: github.event_name != 'pull_request'\n")
+    assert check_pr.check_workflows(w) == [f"{tests}: job pcjobs-windows step 3 has `if`."]
+
+
+# -- the Windows tests run only when what they cover changes (Dane, Dec 2, 2026) ---------
+
+def _tree():
+    return set(subprocess.run(["git", "-C", str(ROOT), "ls-files"], capture_output=True, text=True,
+                              check=True).stdout.splitlines()) | set(check_pr.PCJOBS_SELECTOR)
+
+
+def test_this_repos_windows_job_runs_its_tests_through_the_selector():
+    w = _workflows()
+    assert check_pr.check_pcjobs(w, _tree()) == []
+    assert all(f in _tree() for f in check_pr.PCJOBS_SELECTOR)
+
+
+def test_the_windows_job_keeps_running_its_tests():
+    tests = ".github/workflows/tests.yml"
+    w = _workflows()
+    w[tests] = w[tests].replace("          bun test cain/tests/pcjobs.test.ts\n", "          echo skipped\n")
+    assert "bun test cain/tests/pcjobs.test.ts" not in w[tests]
+    assert check_pr.check_pcjobs(w, _tree()) == [
+        f"{tests}: job pcjobs-windows no longer runs `bun test cain/tests/pcjobs.test.ts`; while the job is "
+        "there it runs the PC worker's tests (only when they're needed, but it runs them)."]
+    assert check_pr.check_workflows(w) == []          # the job's own rules still hold; this is the new check
+
+
+def test_the_selector_and_its_list_stay_in_place():
+    tests = ".github/workflows/tests.yml"
+    for gone in check_pr.PCJOBS_SELECTOR:
+        assert check_pr.check_pcjobs(_workflows(), _tree() - {gone}) == [
+            f"{tests}: job pcjobs-windows uses .github/scripts/pcjobs_changed.py, but {gone} is gone; "
+            "keep the script and its list in place."]
+
+
+def test_the_windows_job_gone_or_running_its_tests_plainly_needs_nothing_more():
+    tests = ".github/workflows/tests.yml"
+    w = _workflows()
+    start = w[tests].index("  # The PC job worker runs")
+    end = w[tests].index("  # The security watch's checks")
+    w[tests] = w[tests][:start] + w[tests][end:]
+    assert check_pr.check_pcjobs(w, set()) == []
+    plain = ("on: pull_request\njobs:\n  pcjobs-windows:\n    runs-on: windows-latest\n    steps:\n"
+             "      - run: bun test cain/tests/pcjobs.test.ts\n")
+    assert check_pr.check_pcjobs({tests: plain}, set()) == []
+    assert check_pr.check_pcjobs({tests: "jobs: [unclosed"}, set()) == []     # check_workflows reports it
 
 
 def test_the_windows_job_may_go_but_nothing_else_may_report_under_its_name():
@@ -399,6 +448,7 @@ def repo(tmp_path, monkeypatch):
     _git(repo, "config", "user.email", "t@example.com")
     _git(repo, "config", "user.name", "t")
     files = dict(_workflows())
+    files.update({f: (ROOT / f).read_text(encoding="utf-8") for f in check_pr.PCJOBS_SELECTOR})
     for app, v in (("harness", "0.19.13"), ("cain", "0.4.5")):
         files[f"{app}/config.yaml"] = cfg(v)
         files[f"{app}/CHANGELOG.md"] = log(v)
@@ -626,3 +676,12 @@ def test_the_secret_scan_is_required_to_stay_and_always_report():
     w = _workflows()
     w[tests] = w[tests].replace("      - name: Scan\n", "      - name: Scan\n        if: github.event_name == 'pull_request'\n")
     assert any("job secrets step" in p and "`if`" in p for p in check_pr.check_workflows(w))
+
+
+def test_a_selector_removed_on_the_branch_fails_on_git(repo, tmp_path, capsys):
+    subprocess.run(["git", "rm", "-q", ".github/ci/pcjobs-paths.txt"], cwd=repo, check=True)
+    _commit(repo)
+    body = tmp_path / "body.md"
+    body.write_text(GOOD_BODY)
+    assert check_pr.main(["--base", "main", "--head", "pr", "--body-file", str(body)]) == 1
+    assert ".github/ci/pcjobs-paths.txt is gone" in capsys.readouterr().out

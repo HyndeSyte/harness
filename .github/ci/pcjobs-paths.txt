@@ -1,0 +1,38 @@
+# What the PC worker's Windows tests (cain/tests/pcjobs.test.ts, job pcjobs-windows in
+# .github/workflows/tests.yml) cover: everything the test file imports, reads or starts, and
+# what those import or read in turn. .github/scripts/pcjobs_changed.py runs the tests only when a
+# pull request changes a path here. One path a line, from the repository's root; a line ending
+# in "/" covers everything under that folder. tests/test_check_pr.py fails when the test file, or
+# a file it imports, reads or starts, isn't covered, so add a path here with any new one.
+
+# The test, its helpers and the fake CLI it starts.
+cain/tests/pcjobs.test.ts
+cain/tests/rig.ts
+cain/tests/pcworker-testbuild.ts
+cain/tests/fake-cli-timing.ts
+
+# The PC worker and its keeper: worker.ts, core.ts, main.ts, confirm.ts, jobrun.cs and the
+# pinned Public Suffix List; the shell script the test runs; what they import.
+cain/rootfs/opt/cain/pcjobs/
+cain/rootfs/opt/cain/pcjobs.sh
+cain/rootfs/opt/cain/ship-token.ts
+cain/rootfs/opt/cain/link/shipkey.ts
+cain/rootfs/opt/cain/record/core.ts
+cain/rootfs/opt/cain/record/main.ts
+
+# The docs and settings the test and the worker read: the pinned session settings and prompt,
+# the examples, the queue template, the setup notes, Cain's rules and settings, the Cain
+# version the worker reports (cain/config.yaml), and the repository's session rules.
+cain/docs/pc-worker/
+cain/docs/pc-jobs.md
+cain/rootfs/opt/cain/CLAUDE.md
+cain/rootfs/opt/cain/settings.json
+cain/config.yaml
+CLAUDE.md
+.claude/settings.json
+
+# The guard surface's hash lines (RELEASING.md), the job itself and this selection.
+cain/tools/guard-surface.sh
+.github/workflows/tests.yml
+.github/scripts/pcjobs_changed.py
+.github/ci/pcjobs-paths.txt

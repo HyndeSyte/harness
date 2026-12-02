@@ -72,6 +72,20 @@ branch is up to date with `main` and these checks passed on it:
     once); `.github/workflows/secrets-main.yml` (job `main-history`, not required) runs the same
     pinned, hash-checked scan over `main`'s whole history on each push to `main`, or by hand.
 
+`pcjobs-windows` runs its tests only when they're needed (Dane approved this on Dec 2, 2026:
+the PC worker is parked and its Windows tests take about 31 minutes). The job's own rule
+still holds: it keeps its name, has no `if` or `continue-on-error`, and runs and reports on
+every pull request. Inside its one test step, `.github/scripts/pcjobs_changed.py` compares the
+pull request's base and head with git (whole history fetched, rename detection off) and runs
+`bun test cain/tests/pcjobs.test.ts` only when a changed path is on
+`.github/ci/pcjobs-paths.txt`, the files that test imports, reads or starts (with
+`cain/config.yaml`, so a Cain version step runs them), the job's workflow, the script and the
+list. Otherwise it prints one line saying why it ran nothing, and passes. The weekly run, a
+manual run and anything uncertain (no base or head, a git error, a list missing, unreadable or
+empty) run them. `tests/test_security_ci.py` fails when the test file, or a file it imports,
+reads or starts, isn't covered by the list; the pr check fails a branch where the job no
+longer runs the tests, or names the script with it or its list gone.
+
 `pcjobs-windows` is not a required check in the rulesets (making it one needs the
 repository's rulesets, which take admin rights no session has). The link enforces it
 instead: when the head's `tests.yml` names it, or a run of it exists on the head, a Ship

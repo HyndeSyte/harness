@@ -34,7 +34,12 @@
    pcjobs-windows job in tests.yml isn't required by GitHub, but the link reads it
    before a Ship card whenever tests.yml names it: while it is there, the same rules
    hold for it (its name stays, no `if` or `continue-on-error`, no other job or
-   workflow reports under its name). It may be removed.
+   workflow reports under its name). It may be removed. Dane approved on Dec 2, 2026 that its
+   tests run only when a pull request changes what they cover: the job still runs and reports
+   on every pull request, and its step asks .github/scripts/pcjobs_changed.py, which reads
+   .github/ci/pcjobs-paths.txt. While the job is there, one of its steps runs
+   `bun test cain/tests/pcjobs.test.ts`, and when it names the script, the script and its
+   list are in the tree (a missing one would only run the tests every time, but say so).
 
 It reads the pull request only through git (diff, show, ls-tree) and never runs
 or imports its files. In CI, pr.yml runs main's copy of this script:
@@ -78,6 +83,11 @@ REQUIRED_JOBS = {".github/workflows/tests.yml": ("pytest", "bun", "secrets"),
 # Jobs no ruleset requires, but that the link reads before a Ship card whenever the
 # head's workflow names them (RELEASING.md): while one is there, the rules above hold for it.
 GATED_JOBS = {".github/workflows/tests.yml": ("pcjobs-windows",)}
+# pcjobs-windows runs its tests only when a pull request changes what they cover (Dane, Dec 2,
+# 2026); the job still always runs and reports. While it is there it keeps running the tests, and
+# the script that decides and its list stay in place.
+PCJOBS_TESTS = "bun test cain/tests/pcjobs.test.ts"
+PCJOBS_SELECTOR = (".github/scripts/pcjobs_changed.py", ".github/ci/pcjobs-paths.txt")
 FILTER_KEYS = ("branches", "branches-ignore", "paths", "paths-ignore", "tags", "tags-ignore")
 STALE = "The branch is not up to date with main, update it."
 
@@ -409,6 +419,32 @@ def check_workflows(workflows: dict[str, str | None]) -> list[str]:
     return problems
 
 
+def check_pcjobs(workflows: dict[str, str | None], paths: set[str]) -> list[str]:
+    """While tests.yml has the pcjobs-windows job: a step of it runs the PC worker's tests, and
+    the script that decides when, if a step names it, is in the tree with its list."""
+    path = ".github/workflows/tests.yml"
+    try:
+        doc = load_yaml(workflows.get(path) or "")
+    except yaml.YAMLError:
+        return []  # check_workflows reports it
+    jobs = doc.get("jobs") if isinstance(doc, dict) and isinstance(doc.get("jobs"), dict) else {}
+    job = jobs.get("pcjobs-windows")
+    if job is None:
+        return []
+    runs = [str(st.get("run", "")) for st in (job.get("steps") or []) if isinstance(st, dict)] \
+        if isinstance(job, dict) else []
+    problems = []
+    if not any(PCJOBS_TESTS in r for r in runs):
+        problems.append(f"{path}: job pcjobs-windows no longer runs `{PCJOBS_TESTS}`; while the job is "
+                        "there it runs the PC worker's tests (only when they're needed, but it runs them).")
+    if any(PCJOBS_SELECTOR[0] in r for r in runs):
+        for f in PCJOBS_SELECTOR:
+            if f not in paths:
+                problems.append(f"{path}: job pcjobs-windows uses {PCJOBS_SELECTOR[0]}, but {f} is gone; "
+                                "keep the script and its list in place.")
+    return problems
+
+
 def git(*args: str) -> str:
     return subprocess.run(["git", *args], capture_output=True, text=True, check=True).stdout
 
@@ -497,7 +533,9 @@ def main(argv: list[str] | None = None) -> int:
             problems += check_round(body, expected_markers(base_snap, head_snap))
         problems += check_guard(changed, {f: file_at(a.base, f) for f in GUARD_FILES},
                                 {f: file_at(head, f) for f in GUARD_FILES}, body)
-        problems += check_workflows(workflows_at(head))
+        workflows = workflows_at(head)
+        problems += check_workflows(workflows)
+        problems += check_pcjobs(workflows, set(tree(head)))
 
     for p in problems:
         print(f"::error::{p}" if os.environ.get("GITHUB_ACTIONS") else p)
