@@ -101,7 +101,11 @@ stderr line, `unattended: refused (<class>); nothing sent.`, the class one of `u
 `revision`, `history`, `record`, `preflight`, `unknown-word`, `capitalised-word`, `row-warning`,
 `private-term`, `gate`, `rejected`, `unknown-outcome` or `unresolved`; a stored upload ends with
 `unattended: stored.`. No line names a word. Cain's App runs it after each change to the open list
-(cain/DOCS.md, The surface feed).
+(cain/DOCS.md, The surface feed), as a user of its own, on a copy of the record pinned at the commit it
+chose. Round 1 of pull request 130 added two unattended-only flags: `--rejected-tokens <file>` writes a
+word refusal's words alone (sorted, once each, no row, place or snapshot; mode 0600), and
+`--after-unknown` reads the store's digest back first and, when it already holds this record commit under
+this key, records it as the last upload and sends nothing again (a failed read is `unknown-outcome`).
 
 **An upload needs a revision (eighth round; ninth round: every input committed, the upstream fetched,
 the last upload's ancestry).** `--put` refuses with exit 2, nothing sent, when the record's revision
@@ -346,6 +350,12 @@ is.
   capitalised word itself (a month or weekday only beside a parsed date). The signer also walks every
   string of the signed object, whatever its field, and refuses one not in the one normal form (NFKC,
   the cut's ellipsis aside, no invisible formatting character).
+- **Private terms, normalised (round 1 of pull request 130).** A plain term is also matched in one
+  normal form: NFKC, accents off, case-folded (ß is ss), Cyrillic and Greek lookalike letters made
+  Latin, with punctuation read both as a space and dropped, at word boundaries, with or without one of
+  the endings s, es, ed, d, ing, er, ers or ly ("Juniper" catches "junipers", "Ju-niper" and the name with a Cyrillic i,
+  not "juniperberry"). It runs over each text and over a row's fields joined, so a term split across two
+  neighbouring cells leaves the row out. It only ever leaves more out.
 - **The vocabulary (Cain 0.21.0, fixes).** `export/vocabulary.txt` is the lower-case allow list: SCOWL's
   English, American and British words of sizes 10, 20 and 35 (http://wordlist.aspell.net/, pinned as the
   npm package wordlist-english 1.2.1, its tarball's integrity in the file's header with SCOWL's

@@ -264,7 +264,9 @@ describe("exclusions", () => {
     expect(terms.length).toBe(2);
     const q = makePolicy("Juniper\nre:surprise\\w*");
     expect(isExcluded(q, "for JUNIPER")).toBe(true);
-    expect(isExcluded(q, "junipers")).toBe(false);
+    // Round 1 of pull request 130, item 7: an inflection by suffix is the term too; a longer word isn't.
+    expect(isExcluded(q, "junipers")).toBe(true);
+    expect(isExcluded(q, "juniperberry")).toBe(false);
     expect(isExcluded(q, "Surprises ahead")).toBe(true);
     expect(isExcluded(q, "unsurprised")).toBe(false);
   });

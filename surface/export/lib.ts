@@ -231,6 +231,9 @@ const DOTTED_WORDS = ["a.m.", "p.m."];
 
 export interface Policy {
   terms: RegExp[];
+  // The plain terms' keys in the one matching form (termForms), one pattern, or null (round 1 of pull
+  // request 130, item 7).
+  termKeys?: RegExp | null;
   stems: RegExp;
   // Every word that classifies a row as the owner's: the role words and the configured names.
   owners: string[];
@@ -305,8 +308,9 @@ export function parseTerms(text: string, where = "the private terms file"): RegE
 // The terms. A plain term longer than PLAIN_TERM_MAX characters is refused (no record cell is that
 // long and still exported: cells are capped at MATCH_SPAN).
 export const PLAIN_TERM_MAX = 2000;
-export function parseTermList(text: string, where = "the private terms file"): { terms: RegExp[] } {
+export function parseTermList(text: string, where = "the private terms file"): { terms: RegExp[]; keys: string[] } {
   const terms: RegExp[] = [];
+  const keys: string[] = [];
   text.replace(/\r\n/g, "\n").split("\n").forEach((line, i) => {
     const t = line.trim();
     if (!t || t.startsWith("#")) return;
@@ -330,10 +334,56 @@ export function parseTermList(text: string, where = "the private terms file"): {
       if (len > PLAIN_TERM_MAX) throw new Error(`${where}:${i + 1}: a term longer than ${PLAIN_TERM_MAX} characters`);
       terms.push(wholeWord(escapeRe(t)));
       if (fold(t) !== t.toLowerCase()) terms.push(wholeWord(escapeRe(fold(t))));
+      // Round 1 of pull request 130, item 7: the term's matching keys, in the one matching form.
+      for (const k of termForms(t)) if (k && !keys.includes(k)) keys.push(k);
     }
   });
   if (!terms.length) throw new Error(`${where} has no terms, so nothing is exported`);
-  return { terms };
+  return { terms, keys };
+}
+
+// Round 1 of pull request 130, item 7: plain terms are matched in one normalised form, so a term isn't
+// missed for its case, an inflection, its punctuation or a lookalike letter. The form: NFKC, invisible
+// characters out, accents off, case-folded (ß is ss), each Cyrillic or Greek letter that looks like a
+// Latin one made that Latin letter; then two forms of it, one with every run of punctuation and space
+// made one space ("Juni-per's" is "juni per s") and one with punctuation dropped and spaces kept
+// ("juniper s" is "junipers"). A key matches either form at word boundaries, with or without one of
+// TERM_SUFFIXES after it ("junipers", "Juniper's", "juniper-ed"). Matched over each text and over a
+// row's fields joined, so a term split across two cells is found. Only ever leaves more out.
+export const LOOKALIKES: Readonly<Record<string, string>> = {
+  // Cyrillic
+  "а": "a", "в": "b", "е": "e", "ё": "e", "к": "k", "м": "m", "н": "h", "о": "o", "р": "p", "с": "c", "т": "t",
+  "у": "y", "х": "x", "ѕ": "s", "і": "i", "ї": "i", "ј": "j", "һ": "h", "ԁ": "d", "ԛ": "q", "ԝ": "w", "ӏ": "l",
+  "ү": "y", "ɡ": "g",
+  // Greek
+  "α": "a", "β": "b", "ε": "e", "η": "n", "ι": "i", "κ": "k", "ν": "v", "ο": "o", "ρ": "p", "τ": "t", "υ": "u",
+  "χ": "x", "ω": "w", "ϲ": "c", "ϳ": "j", "ς": "s",
+  // Latin lookalikes NFKC leaves alone
+  "ı": "i", "ȷ": "j", "ł": "l", "ø": "o", "đ": "d", "ħ": "h", "ŀ": "l",
+};
+export const TERM_SUFFIXES: readonly string[] = ["s", "es", "ed", "d", "ing", "er", "ers", "ly"];
+const LOOKALIKE_RE = new RegExp(`[${Object.keys(LOOKALIKES).join("")}]`, "gu");
+export function termNormal(text: string): string {
+  return fold(text).replace(/ß/g, "ss").replace(LOOKALIKE_RE, (c) => LOOKALIKES[c] ?? c);
+}
+// The two matching forms of a text: punctuation as space, and punctuation dropped.
+export function termForms(text: string): [string, string] {
+  const n = termNormal(text);
+  const spaced = n.replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const squeezed = n.replace(/[^\p{L}\p{N}\s]+/gu, "").replace(/\s+/g, " ").trim();
+  return [spaced, squeezed];
+}
+// One pattern for every plain term's keys, longest first, or null with none.
+export function termKeyPattern(keys: readonly string[]): RegExp | null {
+  const ks = [...new Set(keys.filter(Boolean))].sort((a, b) => b.length - a.length || (a < b ? -1 : 1));
+  if (!ks.length) return null;
+  const alt = ks.map((k) => k.split(" ").map(escapeRe).join(" ")).join("|");
+  return new RegExp(`(?<![\\p{L}\\p{N}])(?:${alt})(?:${TERM_SUFFIXES.join("|")})?(?![\\p{L}\\p{N}])`, "u");
+}
+// Whether a text (or a row's texts joined) holds a private term, in the normalised form.
+export function hasTermNormalised(policy: Pick<Policy, "termKeys">, text: string): boolean {
+  if (!policy.termKeys) return false;
+  return termForms(text).some((f) => policy.termKeys!.test(f));
 }
 
 const list = (v: unknown, name: string): string[] => {
@@ -359,9 +409,10 @@ export function makePolicy(termsText: string, config: ExporterConfig = {}, env: 
   const allow = [...COMMON_WORDS, ...DEFAULT_ALLOW_WORDS, ...DOTTED_WORDS, ...list(config.allow_words, "allow_words")]
     .map(fold)
     .filter((w) => !DENIED_WORDS.has(w));
-  const { terms } = parseTermList(termsText);
+  const { terms, keys } = parseTermList(termsText);
   return {
     terms,
+    termKeys: termKeyPattern(keys),
     stems: stemPattern([...STEM_RULES, ...extra.map((stem): StemRule => ({ stem, mode: "prefix" }))]),
     owners: [...DEFAULT_OWNER_NAMES, ...ownerNames].map(fold),
     ownerNames,
@@ -655,6 +706,14 @@ export function markedPrivate(cells: Record<string, string>, raw: string): boole
 // an account shape or a long number in it. A text longer than MATCH_SPAN (in its normal form or
 // folded) fails closed: it is left out. Every check runs over the whole cell, never in chunks.
 export function isExcluded(policy: Policy, ...texts: (string | null | undefined)[]): boolean {
+  // Round 1 of pull request 130, item 7: the terms in the normalised form, over each text and over the
+  // texts joined (a term split across a row's fields). The joined text is checked only when every
+  // text is within MATCH_SPAN (an oversized one leaves the row out below anyway).
+  const present = texts.filter((t): t is string => !!t);
+  if (present.length && !present.some(oversize)) {
+    if (present.some((t) => hasTermNormalised(policy, t))) return true;
+    if (present.length > 1 && hasTermNormalised(policy, present.join(" "))) return true;
+  }
   return texts.some((t) => {
     if (!t) return false;
     if (oversize(t)) return true;

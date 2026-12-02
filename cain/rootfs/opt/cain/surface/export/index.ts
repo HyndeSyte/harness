@@ -98,9 +98,11 @@ const USAGE = `usage:
       SURFACE_PUBLISHER_TOKEN set; --put implies --strict; the file and digest are the dry run's,
       the time is the file's own made_at, and an approval is good for 24 hours)
   bun run surface/export --record <record checkout> --private-terms <file> --config <file> --key <private key PEM>
-      --put <url> --unattended
+      --put <url> --unattended [--rejected-tokens <file>] [--after-unknown]
       (no approval: made_at is the clock's, always --strict; with no surface.last-upload.json beside the key,
-      only into an empty store; every refusal ends with one line naming its class, never a word)
+      only into an empty store; every refusal ends with one line naming its class, never a word;
+      --rejected-tokens writes a word refusal's words alone to that file, mode 0600; --after-unknown reads
+      the store back first and records this commit, sending nothing, when the store already holds it)
   bun run surface/export --record <record checkout> --private-terms <file> --dry-run [--config <file>] [--strict]
       [--key <private key PEM> --report [<file>]]   (prints the approval --put needs)
       [--report [<file>]]   (the private word list, mode 0600, outside any git work tree; without a
@@ -479,6 +481,16 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   // flag, and ends every refusal with one class line (refusalLine), never a word.
   const unattended = args.includes("--unattended");
   const refusal = (cls: RefusalClass, code: number) => (unattended && console.error(refusalLine(cls)), code);
+  // Round 1 of pull request 130: unattended only. --rejected-tokens <file> (item 6): on a word refusal, the
+  // refused words alone, one a line, sorted, no row, place or snapshot, written to that file (mode 0600)
+  // for the feed to hand Cain. --after-unknown (item 4): the last run's outcome was unknown, so the
+  // store's digest (its revision and identity) is read back first; when it holds this very record commit
+  // under this key, that is recorded as the last upload and nothing is sent again.
+  const tokensFile = flagValue(args, "--rejected-tokens");
+  const afterUnknown = args.includes("--after-unknown");
+  if ((tokensFile !== undefined || afterUnknown) && !unattended)
+    return (console.error("--rejected-tokens and --after-unknown go only with --unattended; nothing sent.\n" + USAGE), 2);
+  if (tokensFile === "") return (console.error("--rejected-tokens needs a file; nothing sent.\n" + USAGE), refusal("usage", 2));
   if (unattended) {
     if (!args.includes("--put")) return (console.error("--unattended goes only with --put; nothing sent.\n" + USAGE), refusal("usage", 2));
     for (const f of ["--approve", "--approved", "--made-at", "--first-upload", "--replaces", "--dry-run", "--report"])
@@ -610,6 +622,27 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     const last = lastUploadProblem(lastUploadFile(key!), record, rev.revision.commit, firstUpload || noRecord);
     if (last) return (console.error(`--put: ${last}; upload: preflight rejection, nothing sent.`), refusal("history", EXIT_PREFLIGHT));
   }
+  // Round 1 of pull request 130, item 4: after an unknown outcome, the store is read back before anything
+  // is sent again or recorded. This record commit already held under this key is the last upload.
+  if (putUrl && rev.revision && afterUnknown) {
+    const h = await readHeld(putUrl, io);
+    if (h.kind === "failed") {
+      console.error(`--put --after-unknown: the store's digest could not be read back (${h.why}); nothing sent.`);
+      return refusal("unknown-outcome", EXIT_UNKNOWN);
+    }
+    if (h.kind === "held" && h.held.commit === rev.revision.commit && h.held.seq === rev.revision.seq && h.held.key_id === keyIdOfPrivate(signingKey!)) {
+      try {
+        writeLastUpload(lastUploadFile(key!), { commit: rev.revision.commit, seq: rev.revision.seq, id: h.held.digest });
+      } catch {
+        console.error(`note: ${lastUploadFile(key!)} could not be written; the next --put will refuse until it can be.`);
+        return refusal("unknown-outcome", EXIT_UNKNOWN);
+      }
+      console.error(`--put --after-unknown: the store already holds this record commit (snapshot ${h.held.digest}); recorded, nothing sent again.`);
+      console.error(UNATTENDED_STORED);
+      return 0;
+    }
+    console.error(`--put --after-unknown: the store ${h.kind === "empty" ? "holds nothing" : "holds another revision"}; uploading.`);
+  }
   // The whole pipeline runs before anything is printed, written or sent. A signed revision's files
   // are read from that commit's tree, never the checkout.
   let built;
@@ -640,6 +673,13 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
         `${problems.unknown.length} unknown word(s); nothing written.` +
         (problems.leftovers.length || problems.unknown.length ? " A dry run with --report lists the words privately." : ""),
     );
+    if (tokensFile && (problems.leftovers.length || problems.unknown.length)) {
+      try {
+        writePrivate(tokensFile, rejectedTokensText(problems));
+      } catch {
+        console.error(`${tokensFile}: the refused words could not be written.`);
+      }
+    }
     return refusal(strictClass(problems), 1);
   }
   for (const w of built.warnings) console.error("warning: " + w);
@@ -774,6 +814,12 @@ export const REFUSAL_CLASSES = [
 export type RefusalClass = (typeof REFUSAL_CLASSES)[number];
 export const refusalLine = (cls: RefusalClass) => `unattended: refused (${cls}); nothing sent.`;
 export const UNATTENDED_STORED = "unattended: stored.";
+// Round 1 of pull request 130, item 6: the refused words alone, deduplicated and sorted, one a line, under
+// a heading per kind; never a row, a place or anything of the snapshot.
+export function rejectedTokensText(p: { leftovers: { word: string }[]; unknown: { word: string }[] }): string {
+  const uniq = (xs: { word: string }[]) => [...new Set(xs.map((x) => x.word))].sort();
+  return ["# unknown words", ...uniq(p.unknown), "# capitalised words", ...uniq(p.leftovers)].join("\n") + "\n";
+}
 // The strict checks' class: an unknown word first, then a capitalised one, then a row warning.
 export function strictClass(p: { warnings: unknown[]; leftovers: unknown[]; unknown: unknown[] }): RefusalClass {
   return p.unknown.length ? "unknown-word" : p.leftovers.length ? "capitalised-word" : "row-warning";
