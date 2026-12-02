@@ -23,6 +23,7 @@ from zoneinfo import ZoneInfo
 from . import approvals, choices, render
 from .cain_relay import SEND_DEADLINE_S
 from .scrub import scrub as scrubbed   # twenty-sixth round: exception text, scrubbed
+from .scrub import for_log   # exception text for the log: no secrets, no quoted titles
 from .chat import ChatError
 from .ledger import Ledger, LedgerError, iso
 
@@ -1021,4 +1022,4 @@ class Outbox:
             self.ledger.event("delivery_failed", {"outbox": row["id"], "kind": row["kind"],
                                                   "error": str(e)[:200]}, db=db)
             self._notice(row, "failed", db, attempt=attempt)
-        log.warning("message %s undeliverable: %s", row["id"], e)
+        log.warning("message %s undeliverable: %s", row["id"], for_log(e))

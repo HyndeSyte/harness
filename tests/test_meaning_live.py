@@ -1245,7 +1245,8 @@ def test_an_event_with_no_block_says_why_once(live, caplog):
     assert live.google.titles() == []
     said = [r.getMessage() for r in caplog.records if r.getMessage().startswith("no block for")]
     assert len(said) == 1, said                                # once, not every read
-    assert "Turkey harvest" in said[0] and "not backed by one of his answers" in said[0]
+    assert "Turkey harvest" not in said[0] and "no block for event #" in said[0]
+    assert "not backed by one of his answers" in said[0]
     assert "presence medium" in said[0]
     go(live)
     assert sum(r.getMessage().startswith("no block for") for r in caplog.records) == 1

@@ -57,6 +57,7 @@ from zoneinfo import ZoneInfo
 from . import choices, drive_cards, family_rules, ical, meaning, places, render
 from .family_gmail import DROP_TITLE, PICK_TITLE, Want, _is_real, _key
 from .ledger import Ledger, iso
+from .scrub import tag   # an event as a short hash in the log, never its title
 
 log = logging.getLogger("harness.meaning_live")
 
@@ -542,7 +543,7 @@ class MeaningLive:
         soon = {k: v for k, v in none.items() if now <= v[0] <= now + timedelta(days=NONE_DAYS)}
         for k, (at, said, why) in sorted(soon.items(), key=lambda kv: kv[1][0]):
             if self._none_said.get(k) != why:
-                log.info("no block for %s on %s: %s", said,
+                log.info("no block for event #%s on %s: %s", tag(k),
                          at.astimezone(ZoneInfo(self.tz)).strftime("%a %b %d %I:%M %p"), why)
         self._none_said = {k: v[2] for k, v in soon.items()}
 

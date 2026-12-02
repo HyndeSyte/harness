@@ -526,7 +526,9 @@ def test_family_titles_reach_the_log_only_cleaned_and_cut(m, caplog):
     text = "\n".join(r.getMessage() for r in caplog.records)
     assert "meaning shadow diff: new Maybe busy (watching kids)" in text
     assert "x" * 20 not in text and "/cancel" not in text and "@everyone" not in text
-    assert "evil.example" not in text and "evil[.]example" not in text and "(title not shown)" in text
+    assert "evil.example" not in text and "evil[.]example" not in text and "dentist" not in text
+    assert "Pat" not in text and ", for event #" in text          # the event as a short hash, never its title
+    assert any("(title not shown)" in line for line in m.m.last["diffs"])   # the add-on page is unchanged
     for line in m.m.last["diffs"]:
         assert len(line.split(", for ", 1)[1]) <= 40
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.8
+
+- **Harness's log no longer names your events, mail or people.** Where it used to write an event's title, a mail's subject, an appointment's kind or the service account's address, it now writes a short id, the kind of thing, the day and the time, and counts.
+- **Error lines in the log keep what went wrong but leave out any quoted words**, so an error that quoted a title doesn't carry it.
+- Nothing you see changes: cards, messages, the digest and the status page read as before.
+
 ## 0.24.7
 
 - **One card per ask.** When one message asks for the same change on several dates (a whole repeating series, "every Friday", a list of dates), you get one card that lists every date compactly, like "Fri Dec 4, 11, 18; Jan 8, 15". Approve applies to each date, and any that fail are listed; Decline does none.

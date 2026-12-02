@@ -696,7 +696,7 @@ class FamilyCopy:
         self._note(row, why)
 
     def _note(self, row, why: str) -> None:
-        log.warning("family copy: %s copy of %s not followed (%s)", row["word"], row["start"][:10], why)
+        log.warning("family copy: copy %s of %s not followed (%s)", str(row["key"])[:12], row["start"][:10], why)
         with self.ledger.tx() as db:
             self.ledger.event("family_copy_left_alone", {
                 "key": row["key"], "word": row["word"], "start": row["start"], "why": why}, db=db)
@@ -754,7 +754,7 @@ class FamilyCopy:
                     self._as_written(item.occ, row, start, end) and not caldav.details(item.data)):
                 self._update(row, state="live", missing=0)
                 held.add(claim)
-                log.info("family copy: following a %s copy again", row["word"])
+                log.info("family copy: following copy %s again", str(row["key"])[:12])
         tries = int(self.ledger.get_meta(REVIVE_TRIES) or 0) + 1
         with self.ledger.tx() as db:
             self.ledger.set_meta(REVIVE_TRIES, str(tries), db)
@@ -767,13 +767,14 @@ class FamilyCopy:
             self.ledger.set_meta(REVIVED, "1", db)
 
     def _tell_once(self, family: caldav.Read) -> None:
-        """Once per start: where his own copies stand. Words and dates only."""
+        """Once per start: where his own copies stand. Ids and dates only."""
         if getattr(self, "_told", False):
             return
         self._told = True
-        for r in self.ledger.db.execute("SELECT word, state, start, missing FROM family_copies"
+        for r in self.ledger.db.execute("SELECT key, state, start, missing FROM family_copies"
                                         " WHERE hand=1 OR state='hands_off'").fetchall():
-            log.info("family copy: %s %s %s missing=%s", r["word"], r["start"][:10], r["state"], r["missing"])
+            log.info("family copy: %s %s %s missing=%s", str(r["key"])[:12], r["start"][:10], r["state"],
+                     r["missing"])
         log.info("family copy: read %d events, %d unreadable", len(family.items), family.unreadable)
 
     def _update(self, row, **fields) -> None:

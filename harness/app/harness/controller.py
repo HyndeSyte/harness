@@ -656,7 +656,7 @@ class Controller:
                 else:
                     h.finish("refused", scrub.scrub_owner(e) or self.FENCED, restore_staged=True)
             except Exception as e:             # noqa: BLE001: told, and the rest still taken
-                log.error("a %s couldn't be taken: %s: %s", h.kind, type(e).__name__, e)
+                log.error("a %s couldn't be taken: %s", h.kind, scrub.for_log(e))
                 if h.kind == "press" and h.intent:
                     self._unknown_tap(h, type(e).__name__)
                 elif h.kind == "press":
@@ -3098,7 +3098,7 @@ class Controller:
             log.info("watch: told him Cain's add-on is %s (%s, after %.0fs)", due, why, down_s)
         except Exception as e:                 # a due message stays due for the next check
             log.warning("watch: couldn't check or tell him about Cain: %s: %s", type(e).__name__,
-                        str(getattr(e, "description", "") or "")[:80])
+                        scrub.unquoted(str(getattr(e, "description", "") or ""))[:80])
 
     def _discord_ready(self) -> bool:
         """Identify the bot and its owner once per token; on a new bot, move over."""

@@ -62,6 +62,7 @@ from zoneinfo import ZoneInfo
 from . import (caldav, choices, commands, effects, family_copy, family_rules, google_cal, ical, ics_edit,
                net, provenance, render, scrub)
 from .scrub import scrub_owner as owner_scrubbed   # twenty-seventh round: his own words, known secrets only
+from .scrub import tag   # an event's title as a short hash in the log, never its words
 from .canonical import canonical_hash
 from .family_add import GAVE_UP_WORDS, _looks_pasted, gave_up, read_due
 from .ledger import Ledger, iso
@@ -5874,7 +5875,7 @@ class CalendarChange:
                     continue
                 log.info("read back of %s (%s): %s", cal, "fresh" if fresh else "first",
                          "; ".join(f"{f.instance or f.series}|{_text(f.start) if f.start is not None else ''}|"
-                                   f"{render.plain(f.title)[:40]}" for f in found)[:900] or "nothing")
+                                   f"#{tag(f.title)}" for f in found)[:900] or "nothing")
                 said = [w for e in mine for w in [self._shows(e, found, where)] if w]
                 if not said:
                     break

@@ -94,6 +94,7 @@ from .family_copy import (_SKIP, _STAY, AHEAD_DAYS, GIVE_UP_READS, HOLD_READS, M
 from .ledger import Ledger, iso
 
 log = logging.getLogger("harness.family_gmail")
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
 MAX_WRITES_PER_DAY = 100       # two runs a school day for 60 days fit, and no one's alerted
 MAX_RULES = 5
@@ -2498,19 +2499,17 @@ class FamilyGmail:
         return counts
 
     def _log_missing(self, trouble: dict, unplaced: dict, now: datetime) -> None:
-        """Each event he goes to that ends this read without its drive blocks, in the log by its title
-        (cleaned and cut short, meaning.shown) and day, once per event, day and reason while the add-on
-        runs. The digest names it by its day and time (_leg_note)."""
-        why = getattr(self.live, "_why", {})
+        """Each event he goes to that ends this read without its drive blocks, in the log by its key (a
+        short id, never its title) and day, once per event, day and reason while the add-on runs. The
+        digest names it by its day and time (_leg_note)."""
         zone = ZoneInfo(self.tz)
         logged = self.__dict__.setdefault("_logged_missing", set())
         for key, (start, reason) in sorted(trouble.items(), key=lambda kv: kv[1][0]):
             if not now < start < now + NOTE_AHEAD or (key, start, reason) in logged:
                 continue
             logged.add((key, start, reason))
-            said = self._own_said.get(key) or (unplaced.get(key) or (None, ""))[1] \
-                or why.get(key, {}).get("said", "") or "(title not shown)"
-            log.warning("family to gmail: no drive blocks for %s on %s (%s)", said, _at(start, zone), reason)
+            log.warning("family to gmail: no drive blocks for event %s on %s (%s)", str(key)[:12], _at(start, zone),
+                        reason)
 
     def _conflict_note(self, now: datetime) -> str:
         """Times only: a Family event's drive that crosses a drive kept for his own appointment."""
@@ -2705,7 +2704,7 @@ class FamilyGmail:
 
     def _problem(self, text: str) -> None:
         if text:
-            log.warning("family to gmail: %s", text)
+            log.warning("family to gmail: %s", _EMAIL.sub("[an address]", text))   # the words, without an address
         with self.ledger.tx() as db:
             self.ledger.set_meta(PROBLEM, text, db)
 

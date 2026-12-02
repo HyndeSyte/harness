@@ -22,6 +22,7 @@ never redacted by a pattern.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import threading
@@ -159,6 +160,32 @@ def scrub(text) -> str:
     for pattern, repl in PATTERNS:
         out = pattern.sub(repl, out)
     return _LONG.sub(_high_entropy, out)
+
+
+def tag(text) -> str:
+    """A short, stable stand-in for words that must not reach the log (an event's title, a mail's subject, a
+    person's name): the first 8 hex digits of their SHA-256, so two log lines about the same event can be matched
+    without saying what it is. Empty text is "-"."""
+    text = "" if text is None else str(text)
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:8] if text else "-"
+
+
+# Quoted text: a quote that doesn't sit inside a word (so "can't" or "Pat's" don't start or end one), up to the
+# first matching quote that doesn't either.
+_QUOTED = re.compile(r"""(?<!\w)'.+?'(?!\w)|(?<!\w)".+?"(?!\w)|‘.+?’|“.+?”""")
+
+
+def unquoted(text) -> str:
+    """Text for the log with its secrets scrubbed (scrub()) and any quoted text (where an exception or an answer
+    names a title, a subject or a path) replaced by its tag."""
+    return _QUOTED.sub(lambda m: "'#" + tag(m.group(0)[1:-1]) + "'", scrub(text))
+
+
+def for_log(e) -> str:
+    """An exception made safe for the log: its type, then its message through unquoted(), cut to 200 characters.
+    The log carries ids, kinds, counts, days and times, never an event's words."""
+    words = unquoted(str(e))
+    return f"{type(e).__name__}: {words[:200]}" if words else type(e).__name__
 
 
 # The fields of a record that hold exception text: scrubbed wherever a sink writes one. Twenty-seventh round:
