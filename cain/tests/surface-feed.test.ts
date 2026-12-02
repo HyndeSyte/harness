@@ -398,7 +398,10 @@ describe("item 1: the uploader's own identity", () => {
     expect(df).toContain("chown -R root:root /opt/cain/surface");
     expect(df).toContain("chmod -R a+rX,a-w /opt/cain/surface");
     for (const p of ["/opt/cain/surface", "/data/surface-policy", "/data/surface-run/record"]) expect(df).toContain(`safe.directory ${p}`);
-    expect(df).toContain('test -z "$(git -C /opt/cain/surface status --porcelain --untracked-files=all --ignored)"');
+    // The clean check takes no index lock (a root git refreshing the index would leave it writable), and
+    // the modes are set after it.
+    expect(df).toContain('test -z "$(git --no-optional-locks -C /opt/cain/surface status --porcelain --untracked-files=all --ignored)"');
+    expect(df.indexOf("--no-optional-locks -C /opt/cain/surface status")).toBeLessThan(df.indexOf("chmod -R a+rX,a-w /opt/cain/surface"));
     expect(df).toContain("/opt/cain/as-surface");
   });
 });

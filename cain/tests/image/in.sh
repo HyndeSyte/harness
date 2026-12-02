@@ -678,7 +678,8 @@ surface-feed)
   want $D/surface-feed/diag "root:cain 750"
   want $D/surface-feed/status.txt "root:root 644"
   want $D/surface-run "root:surface 750"
-  [ -z "$(find /opt/cain/surface \( -perm /222 -o ! -user root \) -print -quit)" ] || fail "the exporter tree (its .git included) isn't root's and read only"
+  bad="$(find /opt/cain/surface \( -perm /222 -o ! -user root \) -printf '%p %u %m\n' | head -n 5)"
+  [ -z "$bad" ] || fail "the exporter tree (its .git included) isn't root's and read only: $bad"
   [ -d /opt/cain/surface/.git ] || fail "the exporter tree has no .git"
   # Cain can read none of the uploader's, write none of the config, and set no flag.
   ! as_cain cat $D/surface-uploader/key/surface.key >/dev/null 2>&1 || fail "cain read the signing key"
