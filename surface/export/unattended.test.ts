@@ -45,7 +45,7 @@ async function setup(extraRow = "") {
   await run(["--keygen", keyDir]);
   const base = ["--record", record, "--private-terms", join(policy, "private-terms.txt"), "--config", join(policy, "exporter.json"), "--key", join(keyDir, "surface.key"), "--unattended"];
   const report = join(mkdtempSync(join(tmpdir(), "surface-un-rep-")), "report.txt");
-  const check = () => run([...base, "--dry-run", "--report", report]);
+  const check = (more: string[] = []) => run([...base, ...more, "--dry-run", "--report", report]);
   const put = (r: { err: string }, io: Partial<IO>, more: string[] = []) => {
     const m = /--approved (\S+) --approve ([0-9a-f]{64})/.exec(r.err)!;
     return run([...base, "--put", "https://surface.example.com/snapshot", "--approved", m[1], "--approve", m[2], ...more], io);
@@ -57,7 +57,7 @@ test("the check counts the rows, leaves out a row with an unknown word, and the 
   const t = await setup("| S3 | A zorblat row. | Cain | Fix the zorblat. | | Done. | 2026-11-18 |");
   const c = await t.check();
   expect(c.code).toBe(0);
-  expect(c.err).toContain("unattended: 3 in, 0 term, 1 word, 0 other, 2 up.");
+  expect(c.err).toContain("unattended: 3 in, 0 term, 1 word, 0 other, 2 up, 0 by the vocabulary.");
   expect(c.err).not.toContain("zorblat");
   expect(readFileSync(t.report, "utf8")).toContain("zorblat");
   const w = worker();
@@ -85,4 +85,36 @@ test("a policy change after the check sends nothing; with no last upload here a 
 test("unattended takes no --first-upload, and needs the terms and config", async () => {
   expect((await run(["--record", "x", "--unattended", "--dry-run"])).code).toBe(2);
   expect((await run(["--record", "x", "--private-terms", "a", "--config", "b", "--unattended", "--put", "https://surface.example.com/snapshot", "--first-upload"])).code).toBe(2);
+});
+
+// Cain 0.21.0, round 1 (points 1 and 10): the assistant's added terms in a file of their own, parsed only
+// as plain terms; a row with a name-like word left out; the rows up only by the vocabulary counted.
+test("added terms are their own file: they leave a row out whatever the owner's file ends with, and only plain terms parse", async () => {
+  const t = await setup("| S3 | A walrus row. | Cain | Read the turnip notes. | | Done. | 2026-11-18 |");
+  // The owner's file ends in a note line with no newline: the added terms are read apart from it.
+  writeFileSync(join(t.policy, "private-terms.txt"), readFileSync(join(t.policy, "private-terms.txt"), "utf8") + "# notes below\n# re:");
+  writeFileSync(join(t.policy, "added-terms.txt"), "walrus\n");
+  gitIn(t.policy, "add", "-A");
+  gitIn(t.policy, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "a");
+  const added = ["--added-terms", join(t.policy, "added-terms.txt")];
+  const c = await t.check(added);
+  expect(c.code).toBe(0);
+  expect(c.err).toContain("unattended: 3 in, 1 term, 0 word, 0 other, 2 up, 0 by the vocabulary.");
+  for (const bad of ["re:wal.*\n", "# a note\n", "[names]\n", "a".repeat(70) + "\n", "x\n".repeat(40_000)]) {
+    writeFileSync(join(t.policy, "added-terms.txt"), bad);
+    gitIn(t.policy, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qam", "b");
+    const r = await t.check(added);
+    expect(r.code).toBe(2);
+    expect(r.err).toMatch(/the added terms file/);
+  }
+  expect((await t.check(["--added-terms", join(t.policy, "none.txt")])).code).toBe(2);
+});
+
+test("unattended: a row with a name-like word is left out, and the rows up only by the vocabulary are counted", async () => {
+  const t = await setup("| S3 | A walrus row. | Cain | Read the turnip notes. | | Done. | 2026-11-18 |\n| S4 | The build will run. | Cain | Fix it. | | Done. | 2026-11-18 |");
+  const c = await t.check();
+  expect(c.code).toBe(0);
+  expect(c.err).toContain("unattended: 4 in, 0 term, 1 word, 0 other, 3 up, 1 by the vocabulary.");
+  expect(c.err).not.toContain("walrus");
+  expect(readFileSync(t.report, "utf8")).toContain("will");
 });

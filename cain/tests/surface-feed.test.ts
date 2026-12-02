@@ -3,13 +3,13 @@
 // stand-in Worker. The real exporter's unattended mode is tested in surface/export/unattended.test.ts, and
 // the probes against the real Worker in surface/worker/workerd/suite.workerd.ts. Invented values only.
 import { describe, expect, test } from "bun:test";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, renameSync, rmSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { generateKeyPairSync, verify } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as C from "../rootfs/opt/cain/feed/core.ts";
 import { keyIdOf, probe, probeBody, readNoFollow } from "../rootfs/opt/cain/feed/side.ts";
-import { makeFeed, readOptions, takeLock, type Env } from "../rootfs/opt/cain/feed/main.ts";
+import { makeFeed, readOptions, resetLockLib, spawnAs, takeLock, treeHash, type Env } from "../rootfs/opt/cain/feed/main.ts";
 import { signedBytes } from "../rootfs/opt/cain/surface/shared/canonical.ts";
 
 const OPT = join(import.meta.dir, "..", "rootfs", "opt", "cain");
@@ -35,12 +35,13 @@ describe("the rules", () => {
     expect(C.answerOf(200, JSON.stringify({ stored: "t", id: "x" })).stored).toBe(true);
   });
   test("the jump rule at its edges, and an empty list", () => {
-    const c = (left: number, up = 10) => ({ rowsIn: left + up, term: left, word: 0, other: 0, up });
+    const c = (left: number, up = 10) => ({ rowsIn: left + up, term: left, word: 0, other: 0, up, vocab: 0 });
     expect([C.gate(c(4), 0), C.gate(c(5), 0), C.gate(c(11), 6), C.gate(c(12), 6)]).toEqual(["ok", "jump", "ok", "jump"]);
     expect(C.gate(c(0, 0), 0)).toBe("empty");
-    expect(C.gate({ rowsIn: 0, term: 0, word: 0, other: 0, up: 0 }, 0)).toBe("empty");
-    expect(C.countsOf("unattended: 9 in, 1 term, 2 word, 0 other, 5 up.")).toBeNull();
-    expect(C.countsOf("x\nunattended: 8 in, 1 term, 2 word, 0 other, 5 up.\n")).toEqual({ rowsIn: 8, term: 1, word: 2, other: 0, up: 5 });
+    expect(C.gate({ rowsIn: 0, term: 0, word: 0, other: 0, up: 0, vocab: 0 }, 0)).toBe("empty");
+    expect(C.countsOf("unattended: 9 in, 1 term, 2 word, 0 other, 5 up, 0 by the vocabulary.")).toBeNull();
+    expect(C.countsOf("unattended: 8 in, 1 term, 2 word, 0 other, 5 up, 6 by the vocabulary.")).toBeNull();
+    expect(C.countsOf("x\nunattended: 8 in, 1 term, 2 word, 0 other, 5 up, 2 by the vocabulary.\n")).toEqual({ rowsIn: 8, term: 1, word: 2, other: 0, up: 5, vocab: 2 });
   });
   test("proposed terms: plain words added once; a pattern-like term, a huge file and a NUL byte refused", () => {
     expect(C.proposedTerms("Pinecrest\npinecrest\nre:surprise\\w*\nallow: zorblat\nOld Mill Road\n", new Set(["juniper"]))).toEqual({ add: ["Pinecrest", "Old Mill Road"], bad: [3, 4] });
@@ -147,7 +148,7 @@ if (a.includes("--keygen")) {
   writeFileSync(at("--report"), "PRIVATE words: " + (c.words ?? "none") + "\\n");
   if (c.touch) writeFileSync(c.touch, "Juniper\\nChanged\\n");
   const n = c.counts ?? [10, 1, 1, 0, 8];
-  console.error("unattended: " + n[0] + " in, " + n[1] + " term, " + n[2] + " word, " + n[3] + " other, " + n[4] + " up.");
+  console.error("unattended: " + n[0] + " in, " + n[1] + " term, " + n[2] + " word, " + n[3] + " other, " + n[4] + " up, " + (n[5] ?? 0) + " by the vocabulary.");
   console.error("--approved " + at("--report") + ".signed.json --approve " + "a".repeat(64));
   process.exit(c.check ?? 0);
 } else process.exit(c.put ?? 0);
@@ -207,7 +208,8 @@ describe("the feed's loop", () => {
     expect(put.a.slice(put.a.indexOf("--approved"))).toEqual(["--approved", join(r.e.feed, "key", "report.txt.signed.json"), "--approve", "a".repeat(64)]);
     expect(r.calls().filter((c) => !JSON.parse(c).a.includes("--keygen")).every((c) => !JSON.parse(c).tokened || JSON.parse(c).a.includes("--put"))).toBe(true);
     expect(readFileSync(join(r.e.feed, "left-out.txt"), "utf8")).toContain("PRIVATE");
-    expect(r.notices()).toContain("clear surface");
+    // Nothing of the failure groups was raised, so nothing to clear; surface-ready (information) stays.
+    expect(r.notices()).not.toContain("clear surface");
     expect(await r.tick()).toBe("up to date");
     r.commit("README.md", "not read by the exporter");
     r.advance(2 * C.MIN);
@@ -234,7 +236,10 @@ describe("the feed's loop", () => {
     writeFileSync(r.e.pending, "Pinecrest\nre:secret.*\n");
     expect(await r.tick()).toBe("uploaded");
     expect(readFileSync(join(r.e.policy, "added-terms.txt"), "utf8")).toBe("Pinecrest\n");
-    expect(readFileSync(join(r.e.feed, "run", "policy", "private-terms.txt"), "utf8")).toBe("Juniper\n\nPinecrest\n");
+    expect(readFileSync(join(r.e.feed, "run", "policy", "private-terms.txt"), "utf8")).toBe("Juniper\n");
+    expect(readFileSync(join(r.e.feed, "run", "policy", "added-terms.txt"), "utf8")).toBe("Pinecrest\n");
+    const put = r.puts().at(-1).a;
+    expect(put[put.indexOf("--added-terms") + 1]).toBe(join(r.e.feed, "run", "policy", "added-terms.txt"));
     // The owner's digest changing makes it due too, and asks for a new dry run first.
     writeFileSync(join(r.e.policy, "exporter.json"), '{"names": []}\n');
     expect(await r.tick()).toBe("dry run sent");
@@ -252,6 +257,7 @@ describe("the feed's loop", () => {
     r.ctl({});
     r.advance(C.DAY);
     expect(await r.tick()).toBe("uploaded");
+    expect(r.notices().at(-1)).toBe("clear surface");
     const w = join(r.R, "work");
     sh(w, "reset", "-q", "--hard", "HEAD~1");
     writeFileSync(join(w, "state", "PENDING.md"), "| ID |\n|--|\n| P6 |\n");
@@ -259,6 +265,10 @@ describe("the feed's loop", () => {
     sh(w, "push", "-q", "-f", "origin", "HEAD:main");
     expect(await r.tick()).toBe("uploaded");
     expect(r.puts().at(-1).a).toContain("--history-reset");
+    // Point 5: the check before that put ran with the same flag, so the approved bytes are the bytes put.
+    const checks = r.calls().map((l) => JSON.parse(l)).filter((x) => x.a.includes("--dry-run"));
+    expect(checks.at(-1).a).toContain("--history-reset");
+    expect(checks.at(-2).a).not.toContain("--history-reset");
   });
   test("Phase B again each day; a failure after uploads started stops them at once; a 200 to a probe alarms", async () => {
     const r = await enabled();
@@ -315,7 +325,7 @@ test("the real exporter accepts the run copy and the policy the feed pins (a che
   feed.pin(tip, feed.digests()!);
   const c = feed.check();
   expect(c.code).toBe(0);
-  expect(c.counts).toEqual({ rowsIn: 2, term: 0, word: 0, other: 0, up: 2 });
+  expect(c.counts).toEqual({ rowsIn: 2, term: 0, word: 0, other: 0, up: 2, vocab: 0 });
   expect(c.approval![1]).toMatch(/^[0-9a-f]{64}$/);
 }, 30_000);
 
@@ -341,4 +351,197 @@ test("notice.sh: a feed alarm is sent once, marked only when his bot took it, an
   n("tick");
   expect(sent().at(-1)).toContain("the feed stopped writing its status");
   expect(n("clear", "surface")).toBe(0);
+});
+
+// Round 1 of the feed's outside review: each point's test.
+describe("round 1", () => {
+  const n = (dir: string, extra: Record<string, string> = {}) => {
+    mkdirSync(join(dir, "opt"), { recursive: true });
+    writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\nprintf '%s\\n' "$1" >> "${dir}/sent"\n`, { mode: 0o755 });
+    writeFileSync(join(dir, "probed"), `${Math.floor(Date.now() / 1000)} x\n`);
+    const env = { ...process.env, NOTICE_OPT: join(dir, "opt"), NOTICE_DATA: dir, NOTICE_OPTIONS: join(dir, "none.json"), NOTICE_PROBED: join(dir, "probed"), ...extra };
+    return (...a: string[]) => Bun.spawnSync(["bash", join(OPT, "notice.sh"), ...a], { env }).exitCode;
+  };
+  const sent = (dir: string) => (existsSync(join(dir, "sent")) ? readFileSync(join(dir, "sent"), "utf8").trim().split("\n") : []);
+
+  test("1: the added terms stay their own file; one too large, a link or gone holds uploads and alarms; a merge past the cap is refused", async () => {
+    const r = await enabled();
+    // The owner's file ends in a note: pinned byte for byte, the added terms beside it, never appended.
+    const owner = "Juniper\n# notes, last\n# re:";
+    writeFileSync(join(r.e.policy, "private-terms.txt"), owner);
+    writeFileSync(r.e.pending, "Pinecrest\n");
+    expect(await r.tick()).toBe("dry run sent");
+    expect(readFileSync(join(r.e.feed, "run", "policy", "private-terms.txt"), "utf8")).toBe(owner);
+    expect(readFileSync(join(r.e.feed, "run", "policy", "added-terms.txt"), "utf8")).toBe("Pinecrest\n");
+    const added = join(r.e.policy, "added-terms.txt");
+    // At the cap: a proposal that would pass it is refused, the file as it was.
+    const full = "Pinecrest\n" + "Oak\n".repeat((C.ADDED_MAX - 14) / 4);
+    writeFileSync(added, full);
+    writeFileSync(r.e.pending, "Birchwood\n");
+    await r.tick();
+    expect(readFileSync(added, "utf8")).toBe(full);
+    expect(readFileSync(join(r.e.feed, "status.txt"), "utf8")).toContain("would pass its cap");
+    for (const [make, why] of [[() => writeFileSync(added, "Oak\n".repeat(C.ADDED_MAX / 4 + 1)), "too large"],
+      [() => symlinkSync(join(r.e.policy, "exporter.json"), added), "missing or a link"], [() => {}, "missing or a link"]] as const) {
+      rmSync(added, { force: true });
+      make();
+      const puts = r.puts().length;
+      expect(await r.tick()).toBe(`held: the added terms file is ${why}`);
+      expect(r.notices()).toContain(`tell surface-off the added terms file is ${why}`);
+      expect(r.puts().length).toBe(puts);
+      expect(existsSync(added) && !statSync(added).isFile()).toBe(false);
+    }
+  });
+
+  test("2: a child as the assistant, as the uploader or notice.sh gets a minimal environment, never root's", async () => {
+    const r = rig();
+    const wrap = (name: string) => { const f = join(r.R, name); writeFileSync(f, `#!/bin/sh\nenv > ${f}.env\nexec "$@"\n`, { mode: 0o755 }); return f; };
+    r.e.asCain = [wrap("as-cain")];
+    r.e.asSurface = [wrap("as-surface")];
+    const nw = wrap("notice-wrap");
+    r.e.notice = [nw, ...r.e.notice];
+    process.env.SUPERVISOR_TOKEN = "sup-x";
+    process.env.ROOT_ONLY = "root-x";
+    try { await r.tick(); } finally { delete process.env.SUPERVISOR_TOKEN; delete process.env.ROOT_ONLY; }
+    for (const f of ["as-cain", "as-surface", "notice-wrap"]) {
+      const env = readFileSync(join(r.R, `${f}.env`), "utf8");
+      expect(env).not.toContain("SUPERVISOR_TOKEN");
+      expect(env).not.toContain("root-x");
+      expect(env).toContain("PATH=/usr/local/bin:/usr/bin:/bin");
+      const keys = env.trim().split("\n").map((l) => l.split("=")[0]).filter((k) => !["PWD", "SHLVL", "_", "OLDPWD"].includes(k));
+      expect(keys.every((k) => ["PATH", "LANG", "SURFACE_KEY_DIR", "SURFACE_EXPORTER"].includes(k))).toBe(true);
+    }
+    const t0 = Date.now();
+    expect(spawnAs(["sleep", "5"], { timeout: 300 }).exitCode).not.toBe(0);
+    expect(Date.now() - t0).toBeLessThan(3000);
+  });
+
+  test("3: each feed alarm its own group: raise A, then B, then A, and both stand", () => {
+    const dir = mkdtempSync(join(tmpdir(), "feed-groups-"));
+    const tell = n(dir);
+    tell("tell", "surface-off", "a");
+    tell("tell", "surface-empty", "b");
+    tell("tell", "surface-off", "a");
+    expect(sent(dir).length).toBe(2);
+    expect(sent(dir)[0]).toContain("(a)");
+    expect(sent(dir)[1]).toContain("(b)");
+    const state = (g: string) => (existsSync(join(dir, "c1", "notice.d", g)) ? readFileSync(join(dir, "c1", "notice.d", g), "utf8") : "");
+    expect(state("surfaceoff")).toContain("kind surface-off");
+    expect(state("surfaceempty")).toContain("kind surface-empty");
+    tell("tell", "surface-ready", "old key checked live");
+    expect(tell("clear", "surface")).toBe(0);
+    expect([state("surfaceoff"), state("surfaceempty")]).toEqual(["", ""]);
+    expect(state("surfaceready")).toContain("kind surface-ready");
+  });
+
+  test("4: the code digest is the files' own bytes, no git", () => {
+    const d = mkdtempSync(join(tmpdir(), "feed-tree-"));
+    for (const x of ["export", "shared"]) { mkdirSync(join(d, x)); writeFileSync(join(d, x, "a.ts"), x); }
+    const h = treeHash(d);
+    expect(h).toMatch(/^[0-9a-f]{64}$/);
+    writeFileSync(join(d, "export", "a.ts"), "changed");
+    expect(treeHash(d)).not.toBe(h);
+    symlinkSync(join(d, "shared", "a.ts"), join(d, "export", "b.ts"));
+    expect(treeHash(d)).toBeNull();
+    expect(treeHash(join(d, "none"))).toBeNull();
+  });
+
+  test("4: no flock, or a lock that can't be taken, is a hard stop: its status and surface-off", async () => {
+    resetLockLib();
+    expect(() => takeLock(join(mkdtempSync(join(tmpdir(), "feed-l-")), "l"), ["libc.none.so"])).toThrow(/no flock/);
+    resetLockLib();
+    const r = rig();
+    mkdirSync(r.e.feed, { recursive: true });
+    symlinkSync(join(r.R, "elsewhere"), join(r.e.feed, ".lock"));
+    const why = await r.tick();
+    expect(why).toMatch(/^stopped: /);
+    expect(r.notices()).toContain(`tell surface-off ${why}`);
+    expect(readFileSync(join(r.e.feed, "status.txt"), "utf8")).toContain(why);
+  });
+
+  test("4: notice.sh alarms on a status missing past the start's grace, not before", () => {
+    const now = Math.floor(Date.now() / 1000);
+    const fresh = mkdtempSync(join(tmpdir(), "feed-nostat-"));
+    n(fresh, { NOTICE_BOOT: String(now - 60) })("tick");
+    expect(sent(fresh)).toEqual([]);
+    const old = mkdtempSync(join(tmpdir(), "feed-nostat-"));
+    n(old, { NOTICE_BOOT: String(now - C.FEED_STALE_S - 60) })("tick");
+    expect(sent(old).at(-1)).toContain("the feed has written no status since the App started");
+  });
+
+  test("4: a failed dry run runs again after its backoff, and at once on a relevant change", async () => {
+    const r = await rotated();
+    r.ctl({ check: 1 });
+    expect(await r.tick()).toBe("dry run sent");
+    expect(r.notices().at(-1)).toBe("tell surface-dryrun failed exit 1");
+    expect(await r.tick()).toBe("the dry run failed; it runs again later");
+    r.advance(C.HOUR);
+    expect(await r.tick()).toBe("dry run sent");
+    r.advance(C.HOUR);
+    expect(await r.tick()).toBe("the dry run failed; it runs again later");
+    r.ctl({});
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P9 |\n");
+    expect(await r.tick()).toBe("dry run sent");
+    expect(r.notices().at(-1)).toMatch(/^tell surface-dryrun [0-9a-f]{16} 10 1 1 8 0$/);
+    expect(C.dryBackoff(1)).toBe(C.HOUR);
+    expect(C.dryBackoff(10)).toBe(C.DAY);
+  });
+
+  test("4: a blocked prerequisite alarms after its grace and clears once it is met", async () => {
+    const r = rig();
+    expect(await r.tick()).toBe("the key list doesn't list the feed's key alone");
+    r.advance(C.SETUP_GRACE);
+    await r.tick();
+    expect(r.notices()).toContain("tell surface-setup the key list doesn't list the feed's key alone");
+    r.keys(`${r.entry()}\n${r.oldId}:b2xk:retired\n`);
+    r.worker.active = new Set([r.entry().split(":")[0]]);
+    expect(await r.tick()).toBe("dry run sent");
+    expect(r.notices()).toContain("clear surfacesetup");
+  });
+
+  test("6: a rename out of the watched paths makes an upload due", async () => {
+    const r = await enabled();
+    r.commit("state/notes/n1.md", "a note\n");
+    expect(await r.tick()).toBe("uploaded");
+    const w = join(r.R, "work");
+    mkdirSync(join(w, "archive"), { recursive: true });
+    sh(w, "mv", "state/notes/n1.md", "archive/n1.md");
+    sh(w, "commit", "-qm", "moved");
+    sh(w, "push", "-q", "origin", "HEAD:main");
+    expect(await r.tick()).toBe("uploaded");
+  });
+
+  test("7: the state is loaded afresh under the lock on each tick", async () => {
+    const r = await enabled();
+    const f = makeFeed(r.e);
+    r.advance(2 * C.MIN);
+    expect(await f.tick()).toBe("up to date");
+    const st = JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8"));
+    delete st.last;
+    writeFileSync(join(r.e.feed, "state.json"), JSON.stringify(st));
+    r.advance(2 * C.MIN);
+    expect(await f.tick()).toBe("uploaded");
+  });
+
+  test("8: surface-stale clears only once the copy's tip is GitHub's", async () => {
+    const r = rig();
+    await r.tick();
+    const mirror = join(r.e.feed, "mirror");
+    sh(mirror, "config", "remote.origin.url", join(r.R, "gone.git"));
+    r.advance(C.DAY);
+    await r.tick();
+    expect(r.notices()).toContain("tell surface-stale no fetch of the record for a day");
+    r.advance(10 * C.MIN);
+    await r.tick();
+    expect(r.notices()).not.toContain("clear surfacestale");
+    sh(mirror, "config", "remote.origin.url", r.e.remote);
+    r.advance(10 * C.MIN);
+    await r.tick();
+    expect(r.notices()).toContain("clear surfacestale");
+  });
+
+  test("9: the watchdog's threshold sits above the longest step and the minute between ticks", () => {
+    expect(C.FEED_STALE_S * 1000).toBeGreaterThan(C.STEP_MS + C.MIN + 2 * 120_000);
+    expect(readFileSync(join(OPT, "notice.sh"), "utf8")).toContain(`FEED_STALE_S=${C.FEED_STALE_S} `);
+  });
 });

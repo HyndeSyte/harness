@@ -9,6 +9,12 @@ export const PUT_HOST = "ingest.heycain.com";
 export const PROBE_AGE = 30 * DAY;
 export const TOO_OLD = "made_at is more than 24 hours old";
 export const SIGNATURE = "signature does not verify under an active key";
+// The longest single step of a tick (an exporter run as the uploader); the feed touches its status before
+// each long step, and notice.sh alarms when the status is older than FEED_STALE_S (above this plus the
+// minute's sleep). A spawn as the assistant or of notice.sh has CHILD_MS.
+export const STEP_MS = 6 * MIN, CHILD_MS = 60_000, FEED_STALE_S = 900;
+// A blocked prerequisite (the key list, the record, the owner's files) alarms after this long.
+export const SETUP_GRACE = DAY;
 export const WATCHED = [/^state\/PENDING\.md$/, /^state\/holds\.json$/, /^state\/notes\//];
 
 // The Worker's answer to a probe. "worker" only with the Worker's own JSON body; "access" only with no
@@ -38,6 +44,8 @@ export const activeKeys = (text: string) =>
 // Terms the assistant proposes (point 14): plain words only, appended to added-terms.txt by root.
 export const TERM_RE = /^[A-Za-z][A-Za-z' -]{1,47}$/;
 export const TERMS_MAX_LINES = 200, TERMS_MAX_BYTES = 16 * 1024;
+// The added terms file root keeps (the exporter's --added-terms takes up to 64 KB): a merge past it is refused.
+export const ADDED_MAX = 64 * 1024;
 export function proposedTerms(text: string, have: Set<string>): { add: string[]; bad: number[] } {
   const add: string[] = [], bad: number[] = [];
   if (Buffer.byteLength(text) > TERMS_MAX_BYTES || text.includes("\0")) return { add, bad: [0] };
@@ -51,12 +59,13 @@ export function proposedTerms(text: string, have: Set<string>): { add: string[];
 }
 
 // The exporter's counts line (surface/export --unattended --dry-run).
-export interface Counts { rowsIn: number; term: number; word: number; other: number; up: number }
+// vocab: of the rows up, those that pass only because of the exporter's large word list.
+export interface Counts { rowsIn: number; term: number; word: number; other: number; up: number; vocab: number }
 export function countsOf(stderr: string): Counts | null {
-  const m = /^unattended: (\d+) in, (\d+) term, (\d+) word, (\d+) other, (\d+) up\.$/m.exec(stderr);
+  const m = /^unattended: (\d+) in, (\d+) term, (\d+) word, (\d+) other, (\d+) up, (\d+) by the vocabulary\.$/m.exec(stderr);
   if (!m) return null;
-  const [rowsIn, term, word, other, up] = m.slice(1).map(Number);
-  return rowsIn === term + word + other + up ? { rowsIn, term, word, other, up } : null;
+  const [rowsIn, term, word, other, up, vocab] = m.slice(1).map(Number);
+  return rowsIn === term + word + other + up && vocab <= up ? { rowsIn, term, word, other, up, vocab } : null;
 }
 export const leftOf = (c: Counts) => c.term + c.word + c.other;
 export const approvalOf = (stderr: string) => /--approved (\S+) --approve ([0-9a-f]{64})/.exec(stderr)?.slice(1) ?? null;
@@ -73,6 +82,8 @@ export const touches = (names: string[]) => names.some((n) => WATCHED.some((r) =
 
 // The mirror's cadence (point 15): ls-remote every minute, 5 minutes after an error.
 export const nextLook = (now: number, ok: boolean) => now + (ok ? MIN : 5 * MIN);
+// A failed dry run is tried again on the next relevant change, or after 1, 2, 4 ... hours (at most a day).
+export const dryBackoff = (n: number) => Math.min(HOUR * 2 ** Math.max(0, n - 1), DAY);
 
 // The rotation's state, kept in rotation.json (answers, times; never a token).
 export interface Probe { at: number; answer: Answer; verdict: string }

@@ -3,10 +3,10 @@
 // minute. Root keeps its own clone of the record, proves the key rotation against the live Worker before
 // the first upload, checks, gates, and only then puts the very bytes it checked, as the uploader. It
 // writes nothing under the assistant's tree, and reads there only as the assistant (side.ts read).
-import { chmodSync, chownSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { dlopen, FFIType } from "bun:ffi";
+import { dlopen, FFIType, read } from "bun:ffi";
 import * as C from "./core.ts";
 import { keyIdOf, probe, readNoFollow, type Tokens } from "./side.ts";
 
@@ -28,12 +28,14 @@ export const defaults = (): Env => ({
 const log = (m: string) => console.log(`[surface] ${m}`);
 const sha = (b: string | Buffer) => createHash("sha256").update(b).digest("hex");
 const readJson = <T>(p: string, d: T): T => { try { return JSON.parse(readFileSync(p, "utf8")) as T; } catch { return d; } };
-function writeAtomic(p: string, text: string, mode = 0o600) {
-  writeFileSync(p + ".tmp", text, { mode });
+const own = (p: string, u: number, g: number) => { if (process.getuid?.() === 0) chownSync(p, u, g); };
+function writeAtomic(p: string, text: string, mode = 0o600, g = 0) {
+  rmSync(p + ".tmp", { force: true });
+  writeFileSync(p + ".tmp", text, { mode, flag: "wx" });
+  own(p + ".tmp", 0, g);
   chmodSync(p + ".tmp", mode);
   renameSync(p + ".tmp", p);
 }
-const own = (p: string, u: number, g: number) => { if (process.getuid?.() === 0) chownSync(p, u, g); };
 function dir(p: string, mode: number, u = 0, g = 0) {
   if (existsSync(p) && !lstatSync(p).isDirectory()) throw new Error(`${p} is not a folder`);
   mkdirSync(p, { recursive: true, mode });
@@ -48,24 +50,58 @@ function treeMode(p: string, g: number, dmode: number, fmode: number) {
   if (st.isDirectory()) for (const n of readdirSync(p)) treeMode(join(p, n), g, dmode, fmode);
 }
 
-// The kernel lock (design section 8): flock(2) through bun:ffi, let go when its holder dies.
-let flockFn: ((fd: number, op: number) => number) | null = null;
-export function takeLock(path: string): number | null {
-  if (!flockFn)
-    for (const n of ["libc.so.6", "libc.musl-x86_64.so.1", "libc.musl-aarch64.so.1"])
-      try { flockFn = dlopen(n, { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } }).symbols.flock as never; break; } catch { /* next */ }
+// The kernel lock (design section 8): flock(2) through bun:ffi, let go when its holder dies. Null only when
+// another holder has it (EWOULDBLOCK); no flock in any libc named here, or any other failure, throws, and
+// the caller stops and alarms (round 1, point 4).
+let lib: { flock: (fd: number, op: number) => number; errno: () => number } | null = null;
+export const LIBCS = ["libc.so.6", "libc.musl-x86_64.so.1", "libc.musl-aarch64.so.1", "libc.musl-armhf.so.1", "libc.musl-armv7.so.1"];
+export function takeLock(path: string, names = LIBCS): number | null {
+  if (!lib)
+    for (const n of names)
+      try {
+        const s = dlopen(n, { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 }, __errno_location: { args: [], returns: FFIType.ptr } }).symbols;
+        lib = { flock: s.flock as never, errno: () => read.i32(s.__errno_location() as never, 0) };
+        break;
+      } catch { /* next */ }
+  if (!lib) throw new Error("no flock in this image's C library");
   const fd = openSync(path, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
-  if (flockFn && flockFn(fd, 2 | 4) === 0) return fd;
+  if (lib.flock(fd, 2 | 4) === 0) return fd;
+  const err = lib.errno();
   closeSync(fd);
-  return null;
+  if (err === 11) return null;
+  throw new Error(`the lock failed (errno ${err})`);
+}
+export const resetLockLib = () => { lib = null; };
+
+// Every child root starts as another user, or notice.sh (round 1, point 2): a fixed minimal environment,
+// never root's (in an App that holds the Supervisor's token), and a hard timeout.
+export const childEnv = (more: Record<string, string> = {}) => ({ PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8", ...more });
+export function spawnAs(cmd: string[], o: { stdin?: Buffer; env?: Record<string, string>; timeout?: number } = {}) {
+  return Bun.spawnSync(cmd, { stdin: o.stdin, stdout: "pipe", stderr: "ignore", env: childEnv(o.env), timeout: o.timeout ?? C.CHILD_MS });
 }
 
 // Runs side.ts as another user with JSON on stdin (the tokens never in an argument or environment of root's
 // children but the uploader's own exporter). Returns its last stdout line, parsed.
 function side<T>(who: string[], cmd: string, input: unknown, e: Env): T | null {
-  const p = Bun.spawnSync([...who, process.execPath, e.side, cmd], { stdin: Buffer.from(JSON.stringify(input ?? {})), stdout: "pipe", stderr: "ignore",
-    env: { ...process.env, SURFACE_KEY_DIR: join(e.feed, "key"), SURFACE_EXPORTER: e.exporter }, timeout: 6 * 60_000 });
+  const p = spawnAs([...who, process.execPath, e.side, cmd], { stdin: Buffer.from(JSON.stringify(input ?? {})), timeout: C.STEP_MS,
+    env: { SURFACE_KEY_DIR: join(e.feed, "key"), SURFACE_EXPORTER: e.exporter } });
   try { return JSON.parse(p.stdout.toString().trim().split("\n").pop() ?? "") as T; } catch { return null; }
+}
+
+// The exporter's code as the image holds it (round 1, point 4): the bytes of every file under export/ and
+// shared/, hashed directly (no git: the vendored copy needn't be a repository). Null on a link or a read error.
+export function treeHash(root: string, dirs = ["export", "shared"]): string | null {
+  const h = createHash("sha256");
+  const walk = (rel: string): boolean => {
+    const st = lstatSync(join(root, rel));
+    if (st.isSymbolicLink()) return false;
+    if (st.isDirectory()) return readdirSync(join(root, rel)).sort().every((n) => walk(join(rel, n)));
+    if (!st.isFile()) return false;
+    const b = readFileSync(join(root, rel));
+    h.update(`${rel}\0${b.length}\0`).update(b);
+    return true;
+  };
+  try { return dirs.every((d) => walk(d)) ? h.digest("hex") : null; } catch { return null; }
 }
 
 // Root's git (design section 3): no system or global config, an empty home, no hooks or fsmonitor, https
@@ -94,7 +130,8 @@ export function readOptions(e: Env): Options {
 }
 
 export interface State {
-  firstStart: number; keyMade?: boolean; oldTried?: number; nextLook?: number; fetchedAt?: number; force?: string;
+  firstStart: number; keyMade?: boolean; addedMade?: boolean; oldTried?: number; nextLook?: number; fetchedAt?: number; force?: string;
+  dryFail?: { key: string; at: number; n: number }; setup?: { why: string; since: number };
   last?: { commit: string; owner: string; added: string; left: number; at: number; up: number };
   wait?: { key: string; at: number }; dry: Record<string, { owner: string; pass: boolean; left: number; at: number }>;
   raised: Record<string, string>; started?: boolean; ready?: boolean;
@@ -104,29 +141,41 @@ export function makeFeed(e: Env) {
   const F = e.feed, [SU, SG] = e.surfaceIds;
   const p = (...a: string[]) => join(F, ...a);
   const keyFile = p("key", "surface.key"), mirror = p("mirror"), run = p("run");
-  let st: State = readJson(p("state.json"), { firstStart: e.now(), dry: {}, raised: {} });
-  let rot: C.Rotation = readJson(p("rotation.json"), {});
+  // Loaded under the lock, afresh on each tick (round 1, point 7).
+  let st: State = { firstStart: e.now(), dry: {}, raised: {} };
+  let rot: C.Rotation = {};
+  const load = () => {
+    st = readJson(p("state.json"), { firstStart: e.now(), dry: {}, raised: {} });
+    rot = readJson(p("rotation.json"), {});
+  };
   const said: string[] = [];
   const save = () => { writeAtomic(p("state.json"), JSON.stringify(st)); writeAtomic(p("rotation.json"), JSON.stringify(rot)); };
+  // The watchdog's heartbeat (round 1, point 9): the status file's time, moved before each long step.
+  const beat = () => { try { const t = new Date(); utimesSync(p("status.txt"), t, t); } catch { /* none yet */ } };
+  const notice = (...a: string[]) => spawnAs([...e.notice, ...a]).exitCode;
 
-  // Alarms through root's notice.sh (design section 4): once per episode; a good upload clears the group.
+  // Alarms through root's notice.sh (design section 4): once per episode. Each kind has its own group
+  // there (round 1, point 3), so dedup per kind never hides one another replaced.
   const raise = (kind: string, cause: string) => {
     if (st.raised[kind] === cause) return;
-    const r = Bun.spawnSync([...e.notice, "tell", kind, cause], { stdout: "ignore", stderr: "ignore" });
-    if (r.exitCode === 0 || r.exitCode === 1) st.raised[kind] = cause;
+    const r = notice("tell", kind, cause);
+    if (r === 0 || r === 1) st.raised[kind] = cause;
     log(`raised ${kind}: ${cause}`);
   };
-  const clearAll = () => {
-    const ks = Object.keys(st.raised).filter((k) => k.startsWith("surface-") && k !== "surface-dryrun");
-    if (ks.length && Bun.spawnSync([...e.notice, "clear", "surface"]).exitCode === 0) for (const k of ks) delete st.raised[k];
+  const clear = (name: string, kinds: string[]) => {
+    const ks = kinds.filter((k) => k in st.raised);
+    if (ks.length && notice("clear", name) === 0) for (const k of ks) delete st.raised[k];
   };
+  // A good upload clears the failure alarms; surface-stale and surface-setup clear on their own evidence.
+  const clearAll = () => clear("surface", ["surface-off", "surface-dropped", "surface-empty", "surface-rotation"]);
 
   function layout() {
     dir(F, 0o711); dir(p("home"), 0o700); dir(p("old"), 0o700); dir(p("dry-run"), 0o700);
     dir(p("key"), 0o700, SU, SG); dir(run, 0o750, 0, SG); dir(e.policy, 0o750, 0, SG);
     for (const f of ["private-terms.txt", "exporter.json", "added-terms.txt"]) {
       const q = join(e.policy, f);
-      if (!existsSync(q) && f === "added-terms.txt") writeFileSync(q, "");
+      // Made once: an added terms file gone later is a failure to read, never an empty list (point 1).
+      if (f === "added-terms.txt" && !st.addedMade) { if (!existsSync(q)) writeFileSync(q, ""); st.addedMade = true; }
       if (existsSync(q) && lstatSync(q).isFile()) { own(q, 0, SG); chmodSync(q, 0o640); }
     }
   }
@@ -148,7 +197,7 @@ export function makeFeed(e: Env) {
     if (existsSync(p("old", "surface.key"))) return readFileSync(p("old", "surface.key"), "utf8");
     if (st.oldTried && now - st.oldTried < C.HOUR) return null;
     st.oldTried = now;
-    const r = Bun.spawnSync([...e.asCain, process.execPath, e.side, "read", e.oldKey.path], { stdout: "pipe", stderr: "ignore" });
+    const r = spawnAs([...e.asCain, process.execPath, e.side, "read", e.oldKey.path]);
     const pem = r.exitCode === 0 ? Buffer.from(r.stdout.toString(), "base64").toString("utf8") : "";
     try {
       if (keyIdOf(pem) !== e.oldKey.id) throw new Error();
@@ -161,6 +210,7 @@ export function makeFeed(e: Env) {
   // Root's clone (section 3, point 15): ls-remote each minute, a fetch only when main moved, 5 minutes after errors.
   function look(o: Options, now: number) {
     if ((st.nextLook ?? 0) > now) return;
+    beat();
     if (!existsSync(join(mirror, "HEAD"))) {
       dir(mirror, 0o700);
       git(e, mirror, ["init", "-q", "--bare"]);
@@ -173,10 +223,14 @@ export function makeFeed(e: Env) {
       ok = git(e, mirror, ["fetch", "-q", "--no-tags", "origin", "+refs/heads/main:refs/heads/main"], o.github) !== null;
     if (ok) st.fetchedAt = now;
     st.nextLook = C.nextLook(now, ok);
+    // Point 8: surface-stale clears only once the local tip is GitHub's, as ls-remote just said.
+    if (ok && "surface-stale" in st.raised && git(e, mirror, ["rev-parse", "--verify", "-q", "refs/heads/main"]) === remote)
+      clear("surfacestale", ["surface-stale"]);
   }
 
   // One probe: "new" as the uploader with its own key, "old" here with the captured key.
   const probeWith = async (which: "new" | "old", want: C.Want, t: Tokens, old: string, now: number): Promise<C.Probe> => {
+    beat();
     const answer = which === "old" ? await probe(old, t, e.fetch)
       : e.probeNew ? await e.probeNew(t) : side<C.Answer>(e.asSurface, "probe", { tokens: t }, e) ?? { from: "unknown" as const, status: 0 };
     if (answer.status === 200) raise("surface-rotation", "a probe was answered 200");
@@ -211,27 +265,37 @@ export function makeFeed(e: Env) {
     return C.bStands(rot, kid, o.hash, now) ? null : "the rotation isn't proven";
   }
 
-  // The owner digest (section 5): his two files and the exporter's code trees; the added terms apart.
-  function digests() {
-    const rd = (f: string) => { const b = readNoFollow(join(e.policy, f), 1 << 20); return typeof b === "string" ? null : b; };
-    const terms = rd("private-terms.txt"), config = rd("exporter.json"), added = rd("added-terms.txt") ?? Buffer.from("");
-    const code = Bun.spawnSync(["git", "-C", e.surface, "rev-parse", "HEAD:./export", "HEAD:./shared"]).stdout.toString().trim();
-    if (!terms || !config || !code) return null;
+  // The owner digest (section 5): his two files and the exporter's code, hashed file by file; the added
+  // terms apart (they can only add to the filter: the exporter takes them as plain terms, --added-terms).
+  // A reason instead when one can't be read; `added` marks the added terms file (it holds uploads at once).
+  type Digests = { terms: Buffer; config: Buffer; added: Buffer; owner: string; addedHash: string };
+  function digests(): Digests | { why: string; added?: boolean } {
+    const rd = (f: string, max: number) => readNoFollow(join(e.policy, f), max);
+    const terms = rd("private-terms.txt", 1 << 20), config = rd("exporter.json", 1 << 20), added = rd("added-terms.txt", C.ADDED_MAX);
+    if (typeof added === "string") return { why: `the added terms file is ${added}`, added: true };
+    if (typeof terms === "string" || typeof config === "string") return { why: "the owner's filter files aren't there" };
+    const code = treeHash(e.surface);
+    if (!code) return { why: "the exporter's code can't be read" };
     return { terms, config, added, owner: sha(`${code}\0${sha(terms)}\0${sha(config)}`).slice(0, 16), addedHash: sha(added).slice(0, 16) };
   }
 
-  // The assistant's proposals (section 7, point 14): read as him, validated, only ever appended.
-  function mergeTerms(d: { terms: Buffer; added: Buffer }) {
-    const r = Bun.spawnSync([...e.asCain, process.execPath, e.side, "read", e.pending], { stdout: "pipe", stderr: "ignore" });
+  // The assistant's proposals (section 7, point 14): read as him, validated, only ever added. Point 1: the
+  // whole file replaced at once, and a merge that would pass the cap refused.
+  function mergeTerms(d: Digests) {
+    const r = spawnAs([...e.asCain, process.execPath, e.side, "read", e.pending]);
     if (r.exitCode !== 0) return;
     const have = new Set(`${d.terms}\n${d.added}`.split("\n").map((t) => t.trim().toLowerCase()));
     const { add, bad } = C.proposedTerms(Buffer.from(r.stdout.toString(), "base64").toString("utf8"), have);
     if (bad.length && st.raised["terms-bad"] !== bad.join()) { log(`ignored proposed terms at lines ${bad.join(", ")}`); st.raised["terms-bad"] = bad.join(); }
-    if (add.length) { writeFileSync(join(e.policy, "added-terms.txt"), add.join("\n") + "\n", { flag: "a" }); log(`added ${add.length} proposed term(s)`); }
+    if (!add.length) return;
+    const text = d.added.toString("utf8").replace(/\n*$/, d.added.length ? "\n" : "") + add.join("\n") + "\n";
+    if (Buffer.byteLength(text) > C.ADDED_MAX) return void said.push("proposed terms refused: the added terms file would pass its cap");
+    writeAtomic(join(e.policy, "added-terms.txt"), text, 0o640, SG);
+    log(`added ${add.length} proposed term(s)`);
   }
 
   // Point 1 and 2: the commit and the effective policy bytes pinned in the run folder, read by the uploader.
-  function pin(commit: string, d: NonNullable<ReturnType<typeof digests>>) {
+  function pin(commit: string, d: Digests) {
     const rec = join(run, "record"), pol = join(run, "policy");
     for (const x of [rec, pol]) rmSync(x, { recursive: true, force: true });
     if (git(e, run, ["clone", "-q", "--no-local", "--no-checkout", "--no-tags", "--template=", "--", mirror, rec], "", ["-c", "protocol.file.allow=always"]) === null)
@@ -244,7 +308,8 @@ export function makeFeed(e: Env) {
     g(["symbolic-ref", "HEAD", "refs/heads/main"]);
     g(["reset", "-q", "--hard", commit]);
     mkdirSync(pol);
-    writeFileSync(join(pol, "private-terms.txt"), Buffer.concat([d.terms, Buffer.from("\n"), d.added]));
+    writeFileSync(join(pol, "private-terms.txt"), d.terms);
+    writeFileSync(join(pol, "added-terms.txt"), d.added);
     writeFileSync(join(pol, "exporter.json"), d.config);
     const pg = (a: string[]) => { if (git(e, pol, a) === null) throw new Error("the policy copy couldn't be committed"); };
     pg(["init", "-q"]); pg(["add", "-A"]); pg(["-c", "user.name=feed", "-c", "user.email=feed@localhost", "commit", "-qm", "policy"]);
@@ -254,11 +319,14 @@ export function makeFeed(e: Env) {
   }
 
   const base = (reset = false) => ["--record", join(run, "record"), "--private-terms", join(run, "policy", "private-terms.txt"),
-    "--config", join(run, "policy", "exporter.json"), "--key", keyFile, "--unattended", ...(reset ? ["--history-reset"] : [])];
-  // The check (the dry run): counts, the approval of the exact bytes, and the report root keeps.
-  function check() {
+    "--added-terms", join(run, "policy", "added-terms.txt"), "--config", join(run, "policy", "exporter.json"), "--key", keyFile, "--unattended",
+    ...(reset ? ["--history-reset"] : [])];
+  // The check (the dry run): counts, the approval of the exact bytes, and the report root keeps. Point 5:
+  // the same reset flag as the put that follows, so the bytes approved are the bytes put.
+  function check(reset = false) {
     const report = p("key", "report.txt");
-    const r = side<{ code: number; err: string }>(e.asSurface, "export", { args: [...base(), "--dry-run", "--report", report] }, e);
+    beat();
+    const r = side<{ code: number; err: string }>(e.asSurface, "export", { args: [...base(reset), "--dry-run", "--report", report] }, e);
     const counts = r ? C.countsOf(r.err) : null, approval = r ? C.approvalOf(r.err) : null;
     const text = existsSync(report) ? readFileSync(report) : Buffer.from("");
     rmSync(report, { force: true });
@@ -269,12 +337,19 @@ export function makeFeed(e: Env) {
     st.dry[c.id] = { owner, pass, left: c.counts ? C.leftOf(c.counts) : 0, at: now };
     writeAtomic(p("dry-run", `${c.id}.txt`), c.text.toString("utf8"));
     const n = c.counts;
-    raise("surface-dryrun", pass && n ? `${c.id} ${n.rowsIn} ${n.term} ${n.word + n.other} ${n.up}` : `failed ${c.code !== 0 ? `exit ${c.code}` : n ? "nothing to upload" : "no counts"}`);
+    raise("surface-dryrun", pass && n ? `${c.id} ${n.rowsIn} ${n.term} ${n.word + n.other} ${n.up} ${n.vocab}` : `failed ${c.code !== 0 ? `exit ${c.code}` : n ? "nothing to upload" : "no counts"}`);
+    return pass;
   }
+  // Point 4: a blocked prerequisite alarms once it has stood its grace, and clears once it is gone.
+  const blocked = (why: string, now: number) => {
+    if (st.setup?.why !== why) st.setup = { why, since: now };
+    if (now - st.setup.since >= C.SETUP_GRACE) raise("surface-setup", why);
+    return why;
+  };
+  const unblock = () => { if (st.setup) { st.setup = undefined; clear("surfacesetup", ["surface-setup"]); } };
 
   async function tick(): Promise<string> {
     const now = e.now();
-    said.length = 0;
     layout();
     const o = readOptions(e);
     const entry = key(), old = oldKey(now);
@@ -283,25 +358,46 @@ export function makeFeed(e: Env) {
     const alarm = C.rotationAlarm({ firstStart: st.firstStart, optsOk: o.ok, expires: o.expires, aPassed: rot.a?.verdict === "pass", bFailedSince: rot.bSince }, now);
     if (alarm) raise("surface-rotation", alarm);
     if (now - (st.fetchedAt ?? st.firstStart) >= C.DAY) raise("surface-stale", "no fetch of the record for a day");
-    if (stop) return stop;
+    if (stop === "the key list doesn't list the feed's key alone") return blocked(stop, now);
+    if (stop) return (unblock(), stop);
     const tip = git(e, mirror, ["rev-parse", "--verify", "-q", "refs/heads/main"]);
+    if (!tip) return blocked("no record yet", now);
     const d = digests();
-    if (!tip || !d) return !tip ? "no record yet" : "the owner's filter files aren't there";
+    if ("why" in d) {
+      if (!d.added) return blocked(d.why, now);
+      raise("surface-off", d.why);
+      return `held: ${d.why}`;
+    }
+    unblock();
     mergeTerms(d);
-    const d2 = digests()!;
+    const d2 = digests();
+    if ("why" in d2) return (raise("surface-off", d2.why), `held: ${d2.why}`);
     const en = readNoFollow(p("enabled"), 64), last = st.last, enabled = typeof en === "string" ? "" : en.toString().trim();
     const gone = !!last && git(e, mirror, ["merge-base", "--is-ancestor", last.commit, tip]) === null;
-    const due = !last || gone || last.owner !== d2.owner || last.added !== d2.addedHash ||
-      (last.commit !== tip && C.touches((git(e, mirror, ["diff", "--name-only", last.commit, tip]) ?? "").split("\n")));
+    // Point 6: no rename detection, paths NUL-delimited, and a diff that fails counts as a change.
+    const diff = () => {
+      const out = git(e, mirror, ["diff", "--no-renames", "-z", "--name-only", last!.commit, tip]);
+      if (out === null) return (log("the diff since the last upload failed: counted as a change"), true);
+      return C.touches(out.split("\0"));
+    };
+    const due = !last || gone || last.owner !== d2.owner || last.added !== d2.addedHash || (last.commit !== tip && diff());
     if (!due) return "up to date";
     const flag = st.dry[enabled];
     const enabledOk = !!flag && flag.pass && flag.owner === d2.owner;
     const k = [d2.owner, d2.addedHash, enabled];
     if (st.wait && now - st.wait.at < C.DAY && (st.wait.key === k.join() || st.wait.key === [tip, ...k].join())) return "waiting after a refusal";
-    if (!enabledOk && Object.values(st.dry).some((x) => x.owner === d2.owner && x.at > (st.last?.at ?? 0))) return "uploads are off until the owner enables the dry run";
+    if (!enabledOk && Object.values(st.dry).some((x) => x.pass && x.owner === d2.owner && x.at > (st.last?.at ?? 0))) return "uploads are off until the owner enables the dry run";
+    // Point 4: a failed dry run runs again on the next relevant change, or after its backoff.
+    const dk = [tip, d2.owner, d2.addedHash].join();
+    if (!enabledOk && st.dryFail?.key === dk && now - st.dryFail.at < C.dryBackoff(st.dryFail.n)) return "the dry run failed; it runs again later";
+    beat();
     try { pin(tip, d2); } catch (x) { raise("surface-off", (x as Error).message); st.wait = { key: k.join(), at: now }; return "the run copy failed"; }
-    const c = check();
-    if (!enabledOk) { dryLine(c, d2.owner, now); return "dry run sent"; }
+    const c = check(gone);
+    if (!enabledOk) {
+      if (dryLine(c, d2.owner, now)) st.dryFail = undefined;
+      else st.dryFail = { key: dk, at: now, n: st.dryFail?.key === dk ? st.dryFail.n + 1 : 1 };
+      return "dry run sent";
+    }
     if (c.code !== 0 || !c.counts || !c.approval) {
       raise("surface-off", `the check failed (exit ${c.code})${c.counts ? `, ${c.counts.rowsIn} rows in, ${c.counts.up} up` : ""}`);
       st.wait = { key: k.join(), at: now };
@@ -317,10 +413,11 @@ export function makeFeed(e: Env) {
     }
     // Point 10 and 1: one active key, the feed's own; the policy unchanged since it was pinned.
     const again = digests();
-    if (!again || again.owner !== d2.owner || again.addedHash !== d2.addedHash) return "the policy changed while it was prepared";
+    if ("why" in again || again.owner !== d2.owner || again.addedHash !== d2.addedHash) return "the policy changed while it was prepared";
     if ((await rotation(o, entry, old, e.now())) !== null) return "the rotation isn't proven";
     if (gone) log(`the last uploaded commit ${last!.commit.slice(0, 12)} is gone (a force push): one full upload`);
     writeAtomic(p("left-out.txt"), c.text.toString("utf8"));
+    beat();
     const r = side<{ code: number }>(e.asSurface, "export", { args: [...base(gone), "--put", `https://${C.PUT_HOST}/snapshot`, "--approved", c.approval[0], "--approve", c.approval[1]], tokens: o.tokens }, e);
     if (r?.code !== 0) {
       raise("surface-off", `the upload failed (exit ${r?.code ?? "none"}), ${c.counts.rowsIn} rows in, ${c.counts.up} up`);
@@ -336,20 +433,32 @@ export function makeFeed(e: Env) {
   }
 
   return {
+    // Point 7: the lock first, then the state loaded afresh, and the lock let go in the outer finally.
+    // Point 4: a lock that can't be taken (no flock, an error) is a hard stop: its status and surface-off.
     tick: async () => {
-      dir(F, 0o711);
-      const fd = takeLock(join(F, ".lock"));
+      let fd: number | null;
+      try { dir(F, 0o711); fd = takeLock(join(F, ".lock")); }
+      catch (x) {
+        const why = `stopped: ${(x as Error).message}`;
+        try { writeAtomic(p("status.txt"), `surface feed: ${why}\n`, 0o644); } catch { /* the alarm still goes */ }
+        notice("tell", "surface-off", why);
+        log(why);
+        return why;
+      }
       if (fd === null) return "another run holds the lock";
       let why = "";
-      try { why = await tick(); } catch (x) { why = `stopped: ${(x as Error).message}`; raise("surface-off", why); }
-      finally {
-        const t = (ms?: number) => (ms ? new Date(ms).toISOString().slice(0, 16).replace("T", " ") : "never");
-        const entry = existsSync(p("key", "surface.pub.entry")) ? readFileSync(p("key", "surface.pub.entry"), "utf8").trim() : "none yet";
-        writeAtomic(p("status.txt"), `surface feed: ${why}${said.length ? ` (${said.join("; ")})` : ""}; key-list line ${entry}; old material: ${rot.a?.verdict === "pass" ? "checked live" : "not checked"}; ` +
-          `rotation: ${rot.b?.pass ? "proven" : "not proven"}; last upload ${t(st.last?.at)}${st.last ? ` (${st.last.up} up, ${st.last.left} left out)` : ""}\n`, 0o644);
-        save();
-        closeSync(fd);
-      }
+      try {
+        load();
+        said.length = 0;
+        try { why = await tick(); } catch (x) { why = `stopped: ${(x as Error).message}`; raise("surface-off", why); }
+        finally {
+          const t = (ms?: number) => (ms ? new Date(ms).toISOString().slice(0, 16).replace("T", " ") : "never");
+          const entry = existsSync(p("key", "surface.pub.entry")) ? readFileSync(p("key", "surface.pub.entry"), "utf8").trim() : "none yet";
+          writeAtomic(p("status.txt"), `surface feed: ${why}${said.length ? ` (${said.join("; ")})` : ""}; key-list line ${entry}; old material: ${rot.a?.verdict === "pass" ? "checked live" : "not checked"}; ` +
+            `rotation: ${rot.b?.pass ? "proven" : "not proven"}; last upload ${t(st.last?.at)}${st.last ? ` (${st.last.up} up, ${st.last.left} left out)` : ""}\n`, 0o644);
+          save();
+        }
+      } finally { closeSync(fd); }
       return why;
     },
     state: () => st, rotation: () => rot, pin, check, digests,

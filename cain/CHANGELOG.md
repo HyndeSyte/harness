@@ -7,6 +7,9 @@
 - Uploads start only once you turn on a dry run: one line with its counts (rows in, left out, up) and the command that turns it on reaches your phone. A change to your filter stops uploads until you turn on its new dry run.
 - Nothing is uploaded when far more rows than before would be left out, or when the list would be empty: your site keeps its last snapshot with its time, and you hear why.
 - New options for the feed's Access service token, its expiry day and the publisher token. Alarms come through the App's own channel when setup stalls, the keys need you, the record can't be read for a day, an upload fails, or the token is 30 days from expiring.
+- Terms Cain adds to your filter are kept in a file of their own that can only add to it, never change how your own file is read; a file of them that can't be read stops uploads and tells you.
+- Each site alarm stands on its own, so a newer one never hides another, and you also hear when the feed stops without a word: no status at all, its lock failing, or setup still waiting a day on.
+- A dry run that failed runs again by itself. Rows with a name-like word are left off too, and the dry run line says how many rows pass only because of the large word list.
 
 ## 0.20.5
 

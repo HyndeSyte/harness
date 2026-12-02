@@ -102,7 +102,7 @@ const USAGE = `usage:
       [--report [<file>]]   (the private word list, mode 0600, outside any git work tree; without a
       file, ~/${DEFAULT_REPORT}; without --report, counts only)
   bun run surface/export ... --unattended (with --dry-run --key --report, or --put --approved --approve)
-      [--history-reset]   (Cain's App's feed: rows with a word off the lists left out; README, Unattended)
+      [--added-terms <file>] [--history-reset]   (Cain's App's feed: rows with a word off the lists left out; README, Unattended)
   bun run surface/export --verify <file> --pub <public key: PEM, raw base64 or a key list>
   bun run surface/export --key-match --key <private key PEM> --pub <file or key list>
   bun run surface/export --keygen <dir>`;
@@ -464,6 +464,8 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   const out = arg(args, "--out");
   const key = arg(args, "--key");
   const termsFile = arg(args, "--private-terms");
+  // The assistant's added terms (Cain 0.21.0): their own file, plain terms only (lib.ts parseAddedTerms).
+  const addedFile = flagValue(args, "--added-terms");
   const configFile = arg(args, "--config");
   const putUrl = arg(args, "--put");
   const dryRun = args.includes("--dry-run");
@@ -542,6 +544,8 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   // no terms, and nothing is written or printed.
   if (!termsFile) return (console.error("--private-terms <file> is required; nothing written.\n" + USAGE), 2);
   if (!existsSync(termsFile)) return (console.error(`${termsFile}: no such private terms file; nothing written.`), 2);
+  if (addedFile !== undefined && (!addedFile || !existsSync(addedFile)))
+    return (console.error(`${addedFile || "--added-terms"}: no such added terms file; nothing written.`), 2);
   // The config fails closed too: it must parse, name the owner and carry `names`.
   let config: unknown = {};
   let configText: string | undefined;
@@ -560,8 +564,10 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   // Each input is read once: the policy is made from these texts, and the revision's policy digest is
   // of these same bytes (follow-up 6).
   const termsText = readFileSync(termsFile, "utf8");
+  let addedText: string | undefined;
   try {
-    policy = makePolicy(termsText, config as ExporterConfig, io.env);
+    addedText = addedFile ? readFileSync(addedFile, "utf8") : undefined;
+    policy = makePolicy(termsText, config as ExporterConfig, io.env, addedText);
   } catch (e) {
     console.error(`${e instanceof Error ? e.message : String(e)}; nothing written.`);
     return 2;
@@ -580,7 +586,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   let fetched: string | null = null;
   if (putUrl || dryRun) fetched = fetchUpstream(record);
   if (fetched && putUrl) return (console.error(`--put: ${fetched}; upload: preflight rejection, nothing sent.`), EXIT_PREFLIGHT);
-  const inputs = { config: configFile, terms: termsFile, configText, termsText, env: io.env };
+  const inputs = { config: configFile, terms: termsFile, configText, termsText, added: addedFile, addedText, env: io.env };
   const rev = fetched ? { revision: null, why: fetched } : recordRevision(record, inputs);
   io.afterRevision?.();
   if (!rev.revision && putUrl) {
@@ -661,7 +667,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     if (report) {
       const bytesFile = signedBytesFile(report);
       try {
-        const words = unattended ? { ...built, leftovers: built.dropped.leftovers, unknowns: built.dropped.unknowns } : built;
+        const words = unattended ? { ...built, leftovers: built.dropped.leftovers, unknowns: built.dropped.unknowns, nameLike: built.dropped.nameLike } : built;
         writePrivate(report, reportText(words, approval, signedText ? bytesFile : null));
         if (signedText) writePrivate(bytesFile, signedText);
       } catch {
@@ -682,7 +688,8 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     if (unattended) {
       const { term, word } = built.leftOut;
       const left = s.excluded_rows + s.skipped_rows;
-      console.error(`unattended: ${s.threads.length + left} in, ${term} term, ${word} word, ${left - term - word} other, ${s.threads.length} up.`);
+      // The last count: of the rows up, those that pass only because of vocabulary.txt.
+      console.error(`unattended: ${s.threads.length + left} in, ${term} term, ${word} word, ${left - term - word} other, ${s.threads.length} up, ${built.vocabOnly} by the vocabulary.`);
       return approval ? 0 : 1;
     }
     return 0;
