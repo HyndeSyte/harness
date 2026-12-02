@@ -1385,9 +1385,9 @@ appointment the email gives a time for is a real appointment: it's busy, so work
 at its time with your usual reminder, and at the street address that email gave, or that another
 email about it gave (the same sender, day and time). Timed appointments already written free are
 made busy, their own emails are looked up once for an address, and the next digest names them. A
-rescheduling email moves the entry, with its own address, unless the entry follows its mail (below):
-then that entry isn't moved here, and a new message on its own thread brings the change on a card. An
-entry you've changed is yours and
+rescheduling email moves the entry, with its own address, unless that email is on the very thread the
+entry follows (below): then it isn't moved here, and that new message brings the change on a card. A
+rescheduling email from any other thread moves it here as before. An entry you've changed is yours and
 left alone. What lands or moves is told in one message with *Undo these* once a read of each entry
 finds it as written. If three reads don't find one, or half an hour passes without one that does,
 the message says it was written but not confirmed, still with *Undo these*, and the next digest
@@ -1456,15 +1456,21 @@ every 5 minutes or at once while a backlog waits. Gmail must show All Mail in IM
 A thread with several linked appointments re-checks each of them. Drafts (flagged or labelled Draft) never
 count. Any other message is never read past its headers and never reaches Claude. The date reader
 (above) still reads every new inbox email for new dates, linked threads included; it only leaves the
-linked appointment itself to its card instead of moving it.
+linked appointment itself to its card when the rescheduling email is on that appointment's own thread.
 
 **Claude reads the thread.** Claude reads the thread's newest few messages (as quoted data, never
-instructions, your own marked as yours) and answers in one fixed shape: move (with the date and time),
-take off, keep, or nothing settled yet. Its quote must be found word for word (spacing aside) in a message
-on the thread, or there's no card. A move into the past, or without a time for a timed appointment, is no
-card. When Claude can't be asked yet (no engine, the budget, a busy pass, an error), that message is not
-passed over: neither the cursor nor the link's marker moves past it, and it's checked again on the next
-pass. The cursor, the markers and what was found are kept together, in one write.
+instructions; yours are the ones Gmail labels Sent) and answers in one fixed shape: move (with the date
+and time), take off, keep, or nothing settled yet. Its quote, at least four words, must be found word for
+word (spacing aside) in one message's own text on the thread, the quoted history under it left out, or
+there's no card. The card says "you" only for a message Gmail labels Sent, else the sender's address. A
+move into the past, or without a time for a timed appointment, is no card. When Claude can't be asked yet
+(no engine, the budget, a busy pass, an error), that message is not passed over: the link's own marker
+stays before it and that link reads its own thread again on a later pass (the next 5-minute read, or at
+once after a busy pass), while the cursor moves on for every other link. After three failed reads (errors,
+not the budget or a busy pass), the link's marker moves on and that's logged. If the email a new link was
+written from isn't found on its thread, the link starts from the thread's newest message, without asking
+Claude: older mail is never replayed. The cursor, the markers and what was found are kept together, in
+one write.
 
 **One card per change.** A move or a take-off comes as one calendar change card on your Gmail calendar,
 through the usual card path, with Approve and Decline; its warning line quotes the mail line it rests on,
@@ -1473,7 +1479,10 @@ and the link holds the appointment as it is now. A keep is one short note, no bu
 asks to move you and you haven't answered, there's no card: your reply settles it (decline the new time
 and you get one card to take it off; accept and you get one to move it). One card stands per appointment:
 a newer mail's card replaces the one still open, but only once the new card is made, and a card you
-already approved is left to run. The same outcome as the card still open makes no second card; once you
+already approved is left to run. A newer mail that says it stays, or leaves it unsettled again, withdraws
+the open card at once, and a note says so. The card is bound to the very event written from that mail, by
+its id, from the preview to your Approve; if it can't be made just now, it's tried again on the next pass
+and nothing is left half made. The same outcome as the card still open makes no second card; once you
 decline it, a newer mail saying it again can offer it again. Nothing is offered while Harness is paused.
 With `calendar_changes` off, one note says what the mail says and that there's no Approve because the
 option is off.

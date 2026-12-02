@@ -289,6 +289,7 @@ class Message:
     text: str = ""
     thread: str = ""                      # 0.25.0: its Gmail thread id, hex as Gmail's API gives it
     draft: bool = False                   # 0.25.0: flagged or labelled Draft: never counts as mail sent
+    sent_label: bool = False              # 0.25.0: it carries Gmail's Sent label: his own mail, really sent
 
 
 @dataclass(frozen=True)
@@ -595,11 +596,13 @@ class Mailbox:
                     sent = None
                 thread = re.search(rb"X-GM-THRID (\d+)", item[0])
                 draft = bool(re.search(rb"(?i)\\Draft\b", item[0]))   # the \Draft flag, or Gmail's \Draft label
+                labels = re.search(rb"X-GM-LABELS \(([^)]*)\)", item[0])
+                sent_label = bool(labels and re.search(rb"(?i)\\+Sent\b", labels.group(1)))
                 out.append(Message(int(m.group(1)), str(h.get("Message-ID", "")).strip(),
                                    str(h.get("From", "")), str(h.get("Subject", "")),
                                    sent if sent and sent.tzinfo else datetime.now().astimezone(),
                                    thread=mail_links.thread_hex(thread.group(1).decode()) if thread else "",
-                                   draft=draft))
+                                   draft=draft, sent_label=sent_label))
         return sorted(out, key=lambda m: m.uid)
 
     def text_for(self, m: Message) -> str:
@@ -1246,8 +1249,9 @@ class MailDates:
     def _move(self, address: str, row, day: date) -> bool | str | None:
         """A rescheduled email moves the note from the date it replaces, so the old day doesn't
         keep a stale one. True: moved; False: nothing of ours to move (or he changed it, which
-        makes it his); None: Google can't say. LINKED (0.25.0): the entry it would move follows its
-        own mail (mail_sources.py), which re-checks it on a card, so this one is let go."""
+        makes it his); None: Google can't say. LINKED (0.25.0): the rescheduling mail is on the very
+        thread the entry it would move is linked to, so that entry's own mail re-checks it on a card
+        (mail_sources.py) and this one is let go. Any other mail moves it here as before."""
         today = self.ledger.now().astimezone(ZoneInfo(self.tz)).date()
         mine = _names(row["what"])
         for old in self.ledger.db.execute(
@@ -1262,7 +1266,8 @@ class MailDates:
             if state != "ok" or e.get("status") == "cancelled" or e.get("summary") != title(was) \
                     or not google_cal.note_placed(e, was.day, self._start_at(old, was.day)):
                 continue                           # gone, or his now: leave it be
-            if mail_links.is_live(self.ledger.db, old["key"]):
+            linked = mail_links.live_thread(self.ledger.db, old["key"])
+            if linked and linked == mail_links.thread_of(self.ledger.db, row["message_id"]):
                 self._set(row["key"], "skipped")
                 log.info("mail date: %s follows its own mail, so it isn't moved here", title(was))
                 return LINKED

@@ -62,9 +62,18 @@ def written(db, key: str, message_id: str) -> None:
                (key, message_id))
 
 
-def is_live(db, key: str) -> bool:
-    return db.execute("SELECT 1 FROM mail_links WHERE event_key=? AND state='live' LIMIT 1", (key,)).fetchone() \
-        is not None
+def live_thread(db, key: str) -> str:
+    """The thread of the entry `key`'s live link, or "" when it has none."""
+    r = db.execute("SELECT thread FROM mail_links WHERE event_key=? AND state='live' LIMIT 1", (key,)).fetchone()
+    return r["thread"] if r is not None else ""
+
+
+def thread_of(db, message_id: str) -> str:
+    """The thread of the mail `message_id`, as kept when a date was found in it, or "" when not known."""
+    if not message_id:
+        return ""
+    r = db.execute("SELECT thread FROM mail_links WHERE source_msgid=? LIMIT 1", (message_id,)).fetchone()
+    return r["thread"] if r is not None else ""
 
 
 def live(db, today: date) -> list:

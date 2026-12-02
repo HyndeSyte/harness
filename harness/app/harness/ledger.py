@@ -221,6 +221,7 @@ CREATE TABLE IF NOT EXISTS mail_dates(
 -- 0.25.0: where an event from his mail came from (mail_links.py): the Gmail thread of the very mail it
 -- was written from, so a new message there re-checks it. 'found' until that event is written, then
 -- 'live'; 'off' once it's taken off. last_uid is All Mail's UID (within validity) read up to on it.
+-- behind: a read of it was put off, so it reads its own thread again from last_uid; tries: failed reads.
 CREATE TABLE IF NOT EXISTS mail_links(
   event_key TEXT PRIMARY KEY,
   thread TEXT NOT NULL,
@@ -231,6 +232,8 @@ CREATE TABLE IF NOT EXISTS mail_links(
   last_msgid TEXT NOT NULL DEFAULT '',
   last_outcome TEXT NOT NULL DEFAULT '',
   pending TEXT NOT NULL DEFAULT '',
+  behind INTEGER NOT NULL DEFAULT 0,
+  tries INTEGER NOT NULL DEFAULT 0,
   state TEXT NOT NULL DEFAULT 'found',
   created_at TEXT NOT NULL
 );

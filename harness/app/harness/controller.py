@@ -313,7 +313,7 @@ class Controller:
         usual card path: a move or a take-off on his Gmail calendar, with Approve, and the mail line it
         rests on in its warning. Never applied without his tap. With calendar changes off, one note says
         what the mail says and why there's no Approve (mail_sources.NOTED). The request's id once its card
-        is shown; "" when it can't ever be offered; None to try again next tick."""
+        is shown; "" when it can't ever be offered; None to try again next pass (its request cancelled)."""
         from .mail_sources import NOTED
         if self.config is None or self.runner is None:
             return None
@@ -345,11 +345,33 @@ class Controller:
                                           kind="mail_source", db=db)
         job = self.ledger.job(job_id)
         seen = cc.preview_quiet(job, params)
-        warnings = [o["note"]] + (seen.checks if seen is not None else [])
-        self.runner._offer(job, d, params, {"source": "mail", "from": "mail_source"}, warnings,
-                           seen.lines if seen is not None else None, seen=seen)
+        if seen is None:                   # the calendar couldn't be read now: no card, and again next pass
+            self._drop_mail_source_job(job_id)
+            return None
+        # The very event written from that mail, by its id, from the write through this preview to the
+        # Approve (the card binds what it shows, calendar_change._drifted): never another one like it.
+        event_id = o.get("event_id") or ""
+        if not event_id or not seen.bound \
+                or any(event_id not in (b.get("id"), b.get("instance")) for b in seen.bound):
+            log.info("a change from his mail found another event than the one it wrote, so no card")
+            self._drop_mail_source_job(job_id)
+            return ""
+        warnings = [o["note"]] + seen.checks
+        self.runner._offer(job, d, params, {"source": "mail", "from": "mail_source", "event_id": event_id},
+                           warnings, seen.lines, seen=seen)
         shown = self.ledger.job(job_id)
-        return job_id if shown is not None and shown["state"] == "proposed" else ""
+        if shown is not None and shown["state"] == "proposed":
+            return job_id
+        if shown is not None and shown["state"] == "running":    # nothing came of it: again next pass
+            self._drop_mail_source_job(job_id)
+            return None
+        return ""
+
+    def _drop_mail_source_job(self, job_id: str) -> None:
+        """A request made for a card that wasn't shown is cancelled, never left open."""
+        job = self.ledger.job(job_id)
+        if job is not None and job["state"] == "running":
+            self.ledger.transition(job_id, "cancelled", receipt=json.dumps({"reason": "no_card"}))
 
     def _check_adds(self) -> str:
         words = self.family_add.check_adds()

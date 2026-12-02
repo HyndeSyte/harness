@@ -45,7 +45,8 @@ class AllMail:
         return m
 
     def _head(self, m):
-        return Message(m.uid, m.message_id, m.sender, m.subject, m.sent, "", thread=m.thread, draft=m.draft)
+        return Message(m.uid, m.message_id, m.sender, m.subject, m.sent, "", thread=m.thread, draft=m.draft,
+                       sent_label=m.sent_label)
 
     def changes(self, last_uid, validity, most, gap_after):
         newest = max((m.uid for m in self.messages), default=0)
@@ -85,9 +86,11 @@ class Model(Engine):
         return EngineResult("ok", out, "claude", "m", 100, 20, 0.01)
 
 
-def mail(uid, subject, text="", sender=OFFICE, thread="t1", sent=None, draft=False):
+def mail(uid, subject, text="", sender=OFFICE, thread="t1", sent=None, draft=False, label=None):
+    """A message in All Mail; one from him carries Gmail's Sent label unless `label` says otherwise."""
     when = sent or datetime(2026, 11, 2, 9, tzinfo=timezone.utc) + timedelta(hours=uid)
-    return Message(uid, f"<{uid}@mail.example>", sender, subject, when, text, thread=thread, draft=draft)
+    return Message(uid, f"<{uid}@mail.example>", sender, subject, when, text, thread=thread, draft=draft,
+                   sent_label=(sender == ME) if label is None else label)
 
 
 def remove(quote):
@@ -261,6 +264,37 @@ def test_an_unlinked_event_with_a_name_in_common_is_still_moved_as_before(g):
     assert [e["start"]["dateTime"][:10] for e in g.google.live().values()] == ["2026-11-20"]
 
 
+def test_a_reschedule_from_another_thread_still_moves_a_linked_event_as_before(g):
+    """Round 2, 1: only a reschedule on the linked thread itself is left to that thread's card."""
+    first = Message(1, "<1@x>", OFFICE, "Appointment booked", datetime(2026, 10, 20, 12, tzinfo=timezone.utc),
+                    "", thread="t1")
+    rig_mail(g, [first], {"Appointment booked": ITEM})
+    read(g)
+    assert [r["state"] for r in links(g.ledger)] == ["live"]
+    g.box.messages.append(Message(2, "<2@x>", OFFICE, "Appointment rescheduled",
+                                  datetime(2026, 10, 21, 12, tzinfo=timezone.utc), "", thread="t9"))
+    g.engine.answers["Appointment rescheduled"] = [{"what": "Dentist at Lee Dental", "date": "2026-11-20",
+                                                    "kind": "appointment", "time": "15:00", "rescheduled": True}]
+    read(g)
+    assert [e["start"]["dateTime"][:10] for e in g.google.live().values()] == ["2026-11-20"]
+
+
+def test_a_different_appointment_sharing_a_word_with_a_linked_one_is_still_written(g):
+    first = Message(1, "<1@x>", OFFICE, "Appointment booked", datetime(2026, 10, 20, 12, tzinfo=timezone.utc),
+                    "", thread="t1")
+    rig_mail(g, [first], {"Appointment booked": ITEM})
+    read(g)
+    g.box.messages.append(Message(2, "<2@x>", OFFICE, "Appointment rescheduled",
+                                  datetime(2026, 10, 21, 12, tzinfo=timezone.utc), "", thread="t9"))
+    g.engine.answers["Appointment rescheduled"] = [{"what": "Cleaning at Lee Dental", "date": "2026-11-20",
+                                                 "kind": "appointment", "time": "10:00", "rescheduled": True}]
+    read(g)
+    days = [e["start"]["dateTime"][:10] for e in g.google.live().values()]
+    assert "2026-11-20" in days                            # on his calendar, as on main: never dropped
+    assert g.ledger.db.execute("SELECT COUNT(*) FROM events WHERE kind='mail_date_added' OR kind='mail_date_moved'"
+                               ).fetchone()[0] == 2
+
+
 # -- the case that started this: a provider asks to move it, and he declines: one take-off card ---------
 
 def test_a_move_asked_then_declined_makes_exactly_one_take_off_card(w):
@@ -299,8 +333,10 @@ def test_budget_refused_then_restored_gives_exactly_one_card(w):
     w.budget = False
     w.tick()
     assert w.cards == [] and w.model.shown == []
-    assert w.ledger.get_meta("mail_src_uid") == "4"       # the cursor stops before the message it couldn't read
-    assert links(w.ledger)[0]["last_uid"] == 1             # and so does the link's own marker
+    assert w.ledger.get_meta("mail_src_uid") == "6"       # the cursor moves on for everything else
+    assert links(w.ledger)[0]["last_uid"] == 1             # the link's own marker stays before what it couldn't read
+    assert links(w.ledger)[0]["behind"] == 1 and links(w.ledger)[0]["tries"] == 0   # the budget isn't a failure
+    assert w.ledger.get_meta("mail_src_more") == ""       # and it waits the usual read interval
     w.tick()
     assert w.cards == []
     w.budget = True
@@ -308,6 +344,7 @@ def test_budget_refused_then_restored_gives_exactly_one_card(w):
     w.tick()
     assert [c["op"] for c in w.cards] == ["remove"]
     assert w.ledger.get_meta("mail_src_uid") == "6" and links(w.ledger)[0]["last_uid"] == 5
+    assert links(w.ledger)[0]["behind"] == 0
     w.tick()
     assert len(w.cards) == 1 and len(w.model.shown) == 1
 
@@ -326,7 +363,9 @@ def test_a_deferred_evaluation_is_read_again_next_pass(w, monkeypatch, why):
     else:
         monkeypatch.setattr(ms, "MAX_TO_ENGINE", 0)
     w.tick(2)
-    assert w.cards == [] and w.ledger.get_meta("mail_src_uid") == "4"
+    assert w.cards == [] and w.ledger.get_meta("mail_src_uid") == "5"
+    assert links(w.ledger)[0]["behind"] == 1 and links(w.ledger)[0]["last_uid"] == 0
+    assert w.ledger.get_meta("mail_src_more") == ("1" if why == "cap" else "")   # only the cap reads again at once
     w.ms.engine_fn, w.model.down = real, False
     monkeypatch.setattr(ms, "MAX_TO_ENGINE", 5)
     w.model.script = [remove("We have to cancel your visit on Nov 20, sorry.")]
@@ -348,12 +387,48 @@ def test_a_deferred_link_never_holds_back_another_links_card(w):
     try:
         w.tick(2)
         assert [c["key"] for c in w.cards] == ["k1"]
-        assert w.ledger.get_meta("mail_src_uid") == "5"   # the second waits, and nothing past it is passed
+        assert w.ledger.get_meta("mail_src_uid") == "6"   # the cursor moves on; the second keeps its own marker
+        assert [(r["event_key"], r["behind"]) for r in links(w.ledger)] == [("k1", 0), ("k2", 1)]
         assert w.ledger.get_meta("mail_src_more") == "1"  # and is read again at once
         w.tick(2)
     finally:
         ms.MAX_TO_ENGINE = old
     assert [c["key"] for c in w.cards] == ["k1", "k2"] and len(w.model.shown) == 2
+
+
+def test_one_link_failing_forever_never_stops_another_links_card(w):
+    """Round 2, 2: a link whose read keeps failing keeps its own marker; the cursor moves on, another link's
+    card is made, and after three failed reads its marker moves on, logged."""
+    hold(w.ledger)
+    hold(w.ledger, key="k2", what="Eye exam", day="2026-11-25", at="09:00", thread="t2",
+         sender="eyes@clinic.example", mid="<2@mail.example>")
+    first_read(w)
+
+    class Picky(Model):
+        def complete(self, *, system, user, schema):
+            if "Dentist" in user:
+                from harness.engines import EngineError
+                raise EngineError("fatal", "boom")
+            return super().complete(system=system, user=user, schema=schema)
+
+    w.model = Picky([remove("We must cancel your eye exam, sorry.")])
+    w.box.add(mail(5, "Re: Your appointment", "We have to cancel your visit on Nov 20, sorry."))
+    w.box.add(mail(6, "Re: Eye exam", "We must cancel your eye exam, sorry.", thread="t2"))
+    w.tick(2)
+    assert [c["key"] for c in w.cards] == ["k2"]
+    assert w.ledger.get_meta("mail_src_uid") == "6"
+    k1 = links(w.ledger)[0]
+    assert (k1["event_key"], k1["behind"], k1["tries"], k1["last_uid"]) == ("k1", 1, 1, 0)
+    assert w.ledger.get_meta("mail_src_more") == ""       # an error waits the usual read interval
+    w.tick(1)
+    assert links(w.ledger)[0]["tries"] == 2
+    w.tick(1)
+    k1 = links(w.ledger)[0]
+    assert (k1["behind"], k1["tries"], k1["last_uid"]) == (0, 0, 5)   # passed after three, logged
+    assert w.ledger.db.execute("SELECT COUNT(*) FROM events WHERE kind='mail_source_passed'").fetchone()[0] == 1
+    w.box.threads_read.clear()
+    w.tick(2)
+    assert w.box.threads_read == [] and [c["key"] for c in w.cards] == ["k2"]
 
 
 # -- 4. drafts never count -------------------------------------------------------------------------------
@@ -389,6 +464,34 @@ def test_a_quote_differing_only_in_spacing_is_found(w):
     w.tick()
     [card] = w.cards
     assert card["quote"] == "We can't see you on Friday after all."
+
+
+def test_a_quote_under_four_words_or_only_in_quoted_history_is_no_card(w):
+    """Round 2, 5: the quote is at least four words, matched against each message's own text."""
+    hold(w.ledger)
+    first_read(w)
+    w.box.add(mail(5, "Re: Friday", "Cancel it."))
+    w.model.script = [remove("Cancel it.")]
+    w.tick()
+    w.box.add(mail(6, "Re: Friday", "Thanks, noted.\n\nOn Mon, Nov 2, 2026 at 9:00 AM Lee Dental wrote:\n"
+                                    "> We have to cancel your visit on Nov 20, sorry.", sender=ME))
+    w.model.script = [remove("We have to cancel your visit on Nov 20, sorry.")]
+    w.tick()
+    w.box.add(mail(7, "Re: Friday", "Ok.\n> We have to cancel your visit on Nov 20, sorry."))
+    w.model.script = [remove("We have to cancel your visit on Nov 20, sorry.")]
+    w.tick()
+    assert w.cards == []
+
+
+def test_you_only_for_mail_gmail_labels_sent(w):
+    """Round 2, 4: his address in From alone isn't him: without Gmail's Sent label, the address is shown."""
+    hold(w.ledger)
+    first_read(w)
+    w.box.add(mail(5, "Re: Friday", "Please cancel my visit on Nov 20.", sender=ME, label=False))
+    w.model.script = [remove("Please cancel my visit on Nov 20.")]
+    w.tick()
+    [card] = w.cards
+    assert card["who"] == GMAIL and "From: him" not in w.model.shown[-1]
 
 
 # -- 6. by UID, every linked event on a thread, and a gap re-reads every live thread ---------------------
@@ -471,6 +574,33 @@ def test_a_cursor_far_behind_is_a_gap_too(w, monkeypatch):
     assert w.ledger.get_meta("mail_src_uid") == "110" and [c["op"] for c in w.cards] == ["remove"]
 
 
+def test_a_marker_not_on_its_thread_is_read_to_the_top_without_the_model(w):
+    """Round 2, 6: where its mail can't be found, nothing older is replayed: read up to the thread's top."""
+    hold(w.ledger, mid="<gone@mail.example>")
+    w.box.add(mail(1, "Your appointment Nov 20", "See you then."))
+    w.box.add(mail(2, "Re: Your appointment", "We have to cancel your visit on Nov 20, sorry."))
+    w.model.script = [remove("We have to cancel your visit on Nov 20, sorry.")]
+    first_read(w)
+    assert w.model.shown == [] and w.cards == []
+    [k1] = links(w.ledger)
+    assert (k1["validity"], k1["last_uid"], k1["last_msgid"]) == ("9", 2, "<2@mail.example>")
+
+
+def test_a_link_put_off_on_its_first_read_keeps_its_source_by_all_mail_uid(w):
+    """Round 2, 6: a new link found its mail on the thread: that mail's All Mail UID is its marker."""
+    hold(w.ledger, mid="<3@mail.example>")
+    w.box.add(mail(3, "Your appointment Nov 20", "See you then."))
+    w.box.add(mail(7, "Re: Your appointment", "We have to cancel your visit on Nov 20, sorry."))
+    w.budget = False
+    first_read(w)
+    [k1] = links(w.ledger)
+    assert (k1["validity"], k1["last_uid"], k1["last_msgid"], k1["behind"]) == ("9", 3, "<3@mail.example>", 1)
+    w.budget = True
+    w.model.script = [remove("We have to cancel your visit on Nov 20, sorry.")]
+    w.tick()
+    assert [c["op"] for c in w.cards] == ["remove"] and links(w.ledger)[0]["last_uid"] == 7
+
+
 # -- the cut: only the exact thread; other mail is never read past its headers ------------------------
 
 def test_mail_on_any_other_thread_is_never_read_even_from_the_same_sender(w):
@@ -519,7 +649,7 @@ def test_a_newer_source_message_can_offer_it_again_after_a_decline(w):
     assert [c["op"] for c in w.cards] == ["remove", "remove"]
 
 
-def test_a_newer_message_replaces_the_open_card_only_once_its_own_card_is_made(w):
+def test_a_newer_message_replaces_the_open_card_only_once_its_own_card_is_made(w, clock):
     hold(w.ledger)
     first_read(w)
     w.box.add(mail(5, "New time", "We moved you: Nov 23 at 10:00 works."))
@@ -533,8 +663,32 @@ def test_a_newer_message_replaces_the_open_card_only_once_its_own_card_is_made(w
     assert w.state(first) == "proposed" and len(w.cards) == 1
     w.refuse = False
     w.tick()
+    assert len(w.cards) == 1                               # not tried again every tick: the next pass
+    clock.t += timedelta(minutes=6)
+    w.tick()
     assert [c["op"] for c in w.cards] == ["move", "remove"]
     assert w.state(first) == "cancelled" and w.state(w.jobs[1]) == "proposed"
+
+
+@pytest.mark.parametrize("then", ["keep", "none"])
+def test_a_keep_or_none_after_an_open_card_withdraws_it(w, then):
+    """Round 2, 3: a change the mail takes back is no longer approvable, and the note says so."""
+    hold(w.ledger)
+    first_read(w)
+    w.box.add(mail(5, "New time", "We moved you: Nov 23 at 10:00 works."))
+    w.model.script = [{"outcome": "move", "date": "2026-11-23", "time": "10:00", "quote": "We moved you: Nov 23 at 10:00 works."}]
+    w.tick()
+    [first] = w.jobs
+    w.box.add(mail(6, "Re: New time", "Scratch that, Friday Nov 20 at 3pm stays as it was."))
+    w.model.script = [{"outcome": then, "date": "", "time": "",
+                       "quote": "Friday Nov 20 at 3pm stays as it was." if then == "keep" else ""}]
+    w.tick(1)                                              # read, and collected on the next
+    w.tick(1)
+    assert w.state(first) == "cancelled"
+    w.tick()
+    [note] = [r["text"] for r in w.ledger.db.execute("SELECT text FROM outbox").fetchall()]
+    assert "withdrawn" in note and len(w.cards) == 1
+    assert w.ledger.db.execute("SELECT pending FROM mail_links").fetchone()["pending"] == ""
 
 
 def test_each_card_is_settled_by_its_own_id_and_outcome(w):
@@ -679,6 +833,23 @@ def test_a_draft_flag_or_label_marks_a_draft():
     assert m.draft is True
 
 
+def test_the_reader_marks_mail_gmail_labels_sent():
+    log = []
+
+    class Sent(AllMailIMAP):
+        def uid(self, command, *args):
+            if command == "SEARCH":
+                return "OK", [b"7 8"]
+            head = "From: Owner <x@y.example>\r\nSubject: Re\r\nMessage-ID: <7@y>\r\n\r\n"
+            return "OK", [(b"7 (X-GM-THRID 5 X-GM-LABELS (\"\\\\Sent\") UID 7 FLAGS (\\Seen) "
+                           b"BODY[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)] {99}", head.encode()), b")",
+                          (b"8 (X-GM-THRID 5 X-GM-LABELS (Sent-ish) UID 8 FLAGS (\\Seen) "
+                           b"BODY[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)] {99}", head.encode()), b")"]
+
+    box = Mailbox(GMAIL, "pw", connect=lambda: Sent(log))
+    assert [m.sent_label for m in box.thread("5")] == [True, False]
+
+
 # -- 9. through the controller: a proposed request on a card, and nothing written before Approve ---------
 
 @pytest.fixture
@@ -763,6 +934,37 @@ def test_a_newer_mail_replaces_the_open_card_so_one_card_stands(cr):
     ticks(cr)
     assert cr.gmail.events[cr.uid_ev]["status"] == "cancelled"
     assert cr.ledger.db.execute("SELECT state FROM mail_links").fetchone()["state"] == "off"
+
+
+def test_a_card_for_another_event_than_the_one_written_is_never_offered(cr):
+    """Round 2, 7: the event written from the mail, by its id, is the one the card binds and Approve changes."""
+    cr.ledger.db.execute("UPDATE mail_dates SET event_id='m1someotherevent000000000' WHERE key='k1'")
+    cr.bot.sent.clear()
+    cr.box.add(mail(8, "Re: Physio", "We can see you Nov 24 at 9am instead.", sender=CLINIC, thread="tc"))
+    cr.model.script = [dict(MOVE)]
+    ticks(cr)
+    assert cards(cr) == []
+    assert [r["state"] for r in cr.ledger.db.execute("SELECT state FROM jobs WHERE kind='mail_source'")] == ["cancelled"]
+    assert cr.gmail.events[cr.uid_ev]["start"]["dateTime"] == "2026-11-20T15:00:00-05:00"
+
+
+def test_a_card_that_cant_be_made_now_is_tried_next_pass_and_leaves_no_open_request(cr, monkeypatch):
+    """Round 2, 8: a transient failure cancels the request it made, and the next pass makes the card."""
+    cc = cr.c.calendar_change
+    real = cc.preview_quiet
+    monkeypatch.setattr(cc, "preview_quiet", lambda job, params, keys=None: None)
+    cr.bot.sent.clear()
+    cr.box.add(mail(8, "Re: Physio", "We can see you Nov 24 at 9am instead.", sender=CLINIC, thread="tc"))
+    cr.model.script = [dict(MOVE)]
+    ticks(cr)
+    assert cards(cr) == []
+    assert [r["state"] for r in cr.ledger.db.execute("SELECT state FROM jobs WHERE kind='mail_source'")] == ["cancelled"]
+    monkeypatch.setattr(cc, "preview_quiet", real)
+    cr.clock.t += timedelta(minutes=6)
+    ticks(cr)
+    assert len(cards(cr)) == 1
+    states = sorted(r["state"] for r in cr.ledger.db.execute("SELECT state FROM jobs WHERE kind='mail_source'"))
+    assert states == ["cancelled", "proposed"]
 
 
 def test_with_calendar_changes_off_one_note_says_it_and_there_is_no_approve(cr):

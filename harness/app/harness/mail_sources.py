@@ -15,16 +15,18 @@ every live linked thread is read again, a page of threads a pass, from where its
 new link's thread is read the same way, from the mail it was written from.
 
 The model reads that thread's newest few messages as data and answers in one fixed shape: move (with
-the new time), remove, keep, or none (nothing settled yet). Its quote must be found word for word
-(spacing aside) in a message on the thread, else the answer is none. An evaluation that can't be made
-now (no engine, the budget, the per-pass cap, an error) is not none: neither the link's marker nor the
-cursor moves past that message, and it is tried again next pass. The cursor, the markers and the
-outcome are written in one transaction.
+the new time), remove, keep, or none (nothing settled yet). Its quote, at least four words, must be
+found word for word (spacing aside) in one message's own text on the thread, quoted history left out, else
+the answer is none. An evaluation that can't be made now (no engine, the budget, the per-pass cap, an
+error) is not none: that link's marker stays, and the link reads its own thread again from there on a
+later pass, while the cursor moves on for every other link. After three failed reads of one link its
+marker moves on, and that is logged. The cursor, the markers and the outcome are written in one
+transaction.
 
 A move or a take-off is one card through the existing card path (controller._mail_source_card,
 runner._offer), with Approve; a keep is one short note. Nothing changes the calendar without his
 Approve. One card stands per event: a newer message's card replaces the open one, once the new card is
-made. Nothing is offered while Harness is paused.
+made, and a newer keep or none withdraws it. Nothing is offered while Harness is paused.
 """
 from __future__ import annotations
 
@@ -34,7 +36,7 @@ import logging
 import re
 from concurrent.futures import Executor, Future
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Callable
 from zoneinfo import ZoneInfo
 
@@ -54,11 +56,14 @@ THREAD_MSGS = 4                       # a thread's newest messages the model rea
 THREAD_TEXT = 1500                    # of each message's text, sent
 MAX_TO_ENGINE = 5                     # threads sent to the model in one pass
 QUOTE_MAX = 160
+QUOTE_WORDS = 4                       # a quote shorter than this rests on nothing
+MAX_TRIES = 3                         # failed reads of one link before its marker moves on
 OPS = ("move", "remove", "keep", "none")
 OPEN = ("received", "running", "proposed", "approved")
 NOTED = "-"                           # propose(): a note was shown instead of a card (calendar changes off)
 WARN_EVERY = timedelta(hours=1)
 _HHMM = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
+_WROTE = re.compile(r"(?ms)^[ \t]*On\b[^\n]*(?:\n[^\n]*)?\bwrote:[ \t]*$")
 
 SYSTEM = """\
 You read the newest emails on one email thread about one appointment of one person, and say what \
@@ -100,6 +105,7 @@ class Held:
     day: date
     kind: str
     at: str
+    behind: bool = False                   # a read of it was put off: it reads its own thread again
 
     @property
     def title(self) -> str:
@@ -125,12 +131,14 @@ class Decision:
 @dataclass
 class Result:
     """One link in one pass: what it read up to, and what it means. decision None: deferred, so its
-    marker stays where it was and it's read again next pass."""
+    marker stays where it was and it reads its own thread again on a later pass; uid and msgid are then
+    where its marker moves only once it has failed MAX_TRIES times."""
     key: str
     uid: int                               # the newest UID read on its thread
     msgid: str
     decision: Decision | None
-    first: int = 0                         # the first new UID it had after the cursor (0: read from its thread)
+    failed: bool = False                   # deferred by an error reading it, not by the engine, budget or cap
+    base: tuple | None = None              # where its marker was found in this UIDVALIDITY: (uid, msgid)
 
 
 @dataclass
@@ -154,11 +162,21 @@ def _flat(text: str) -> str:
     return " ".join((text or "").split())
 
 
+def own_text(text: str) -> str:
+    """A message's own words: the quoted history under it (the "On ... wrote:" line on, and "> " lines) left
+    out, so a quote is matched only against what that message itself says."""
+    text = text or ""
+    cut = _WROTE.search(text)
+    if cut:
+        text = text[:cut.start()]
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(">"))
+
+
 def thread_content(held: Held, msgs: list[Message], owner: str, today: date) -> str:
     """The user turn for the model: the appointment as held, and the thread's newest messages, fenced."""
     parts = []
     for m in msgs:
-        who = "him" if mail_links.sender_address(m.sender) == owner else _quoted(m.sender)
+        who = "him" if m.sent_label else _quoted(m.sender)    # his only when Gmail labels it Sent
         parts.append(f"From: {who}\nSent: {m.sent:%Y-%m-%d %H:%M}\nSubject: {_quoted(m.subject)}\n\n"
                      f"{_quoted((m.text or '')[:THREAD_TEXT])}")
     return (f"Today is {today:%A, %B} {today.day}, {today.year}.\nOn his calendar: {_quoted(held.what)}, "
@@ -168,8 +186,9 @@ def thread_content(held: Held, msgs: list[Message], owner: str, today: date) -> 
 
 def parse_decision(held: Held, output: dict | None, msgs: list[Message], owner: str, tz: str,
                    today: date) -> Decision:
-    """The model's answer, checked: a move needs a real date and time ahead; the quote must be found word
-    for word (spacing aside) in a message on the thread. Anything off is none."""
+    """The model's answer, checked: a move needs a real date and time ahead; the quote, at least four words,
+    must be found word for word (spacing aside) in one message's own text on the thread, its quoted history
+    left out. "you" only for a message Gmail labels Sent, else the sender's address. Anything off is none."""
     none = Decision(held.key, "none")
     if not isinstance(output, dict) or output.get("outcome") not in OPS:
         return none
@@ -177,11 +196,12 @@ def parse_decision(held: Held, output: dict | None, msgs: list[Message], owner: 
     if op == "none":
         return none
     quote = _flat(str(output.get("quote") or ""))
-    where = next((m for m in reversed(msgs) if quote and (quote in _flat(m.text) or quote in _flat(m.subject))),
-                 None)
+    if len(quote.split()) < QUOTE_WORDS:
+        return none
+    where = next((m for m in reversed(msgs) if quote in _flat(own_text(m.text))), None)
     if where is None:
         return none                        # a quote that isn't in the mail is never shown, and nothing rests on it
-    who = "you" if mail_links.sender_address(where.sender) == owner else mail_links.sender_address(where.sender)
+    who = "you" if where.sent_label else mail_links.sender_address(where.sender)
     d = Decision(held.key, op, quote=render.clip(quote, QUOTE_MAX), who=who)
     if op == "move":
         try:
@@ -229,6 +249,7 @@ class MailSources:
         self.chat_id: int | None = None
         self._future: Future | None = None
         self._warned: tuple[str, datetime] | None = None
+        self._retry_at: dict[str, datetime] = {}  # an outcome whose card couldn't be made: not before then
         # One outcome as a card through the existing card path (controller._mail_source_card): the
         # request's id once its card is shown, NOTED for a note instead, "" when it never can be offered,
         # None to try again next tick.
@@ -264,7 +285,7 @@ class MailSources:
         for r in mail_links.live(self.ledger.db, self._today()):
             at = r["at"] if r["at"] and _HHMM.fullmatch(r["at"]) else ""
             out.append(Held(r["event_key"], r["thread"], r["validity"], int(r["last_uid"] or 0), r["last_msgid"],
-                            r["what"], date.fromisoformat(r["day"]), r["kind"], at))
+                            r["what"], date.fromisoformat(r["day"]), r["kind"], at, bool(r["behind"])))
         return out
 
     def _read_due(self) -> bool:
@@ -289,9 +310,10 @@ class MailSources:
         box = self.mailbox(address, password)
         try:
             p.validity, newest, new, p.more, p.gap = box.changes(cursor, validity, MAX_NEW, GAP_AFTER)
-            # A link not yet read in this UIDVALIDITY (a new link, or every link after a gap) reads its own
-            # thread again, from where its marker left off: a page of them a pass, the rest the next.
-            stale = list(held) if p.gap else [h for h in held if h.validity != p.validity]
+            # A link not yet read in this UIDVALIDITY (a new link, or every link after a gap), or one whose
+            # read was put off, reads its own thread again, from where its marker left off: a page of them a
+            # pass, the rest the next.
+            stale = list(held) if p.gap else [h for h in held if h.validity != p.validity or h.behind]
             page = stale[:MAX_REREAD]
             if len(stale) > len(page):
                 p.more = True
@@ -302,6 +324,7 @@ class MailSources:
                 by_thread.setdefault(h.thread, []).append(h)
             found: dict[str, list[Message]] = {}
             tops: dict[str, Message] = {}          # a re-read thread's newest message: its marker if nothing's new
+            bases: dict[str, tuple] = {}           # where a re-read link's marker was found, by UID
             for m in new:
                 if m.draft:
                     continue                       # a draft is never mail sent
@@ -312,16 +335,17 @@ class MailSources:
                     if h.key not in waiting and m.uid > h.last_uid:
                         found.setdefault(h.key, []).append(m)
             for h in page:
-                found[h.key], top = self._since_marker(box, h, p.validity)
+                found[h.key], top, base = self._since_marker(box, h, p.validity)
                 if top is not None:
                     tops[h.key] = top
-            reread = {h.key for h in page}
+                if base is not None:
+                    bases[h.key] = (base.uid, base.message_id)
             for h in held:
                 if h.key in found:
-                    p.results.append(self._decide(p, box, h, found[h.key], owner, today,
-                                                  reread=h.key in reread, top=tops.get(h.key)))
-            held_back = [r.first for r in p.results if r.decision is None and r.first]
-            p.cursor = min(held_back) - 1 if held_back else newest
+                    r = self._decide(p, box, h, found[h.key], owner, today, top=tops.get(h.key))
+                    r.base = bases.get(h.key)
+                    p.results.append(r)
+            p.cursor = newest                      # a link put off keeps its own marker; the cursor never waits
             p.deferred = sum(1 for r in p.results if r.decision is None)
             return p
         except (OSError, imaplib.IMAP4.error, EOFError) as e:
@@ -333,34 +357,38 @@ class MailSources:
         finally:
             box.close()
 
-    def _since_marker(self, box: Mailbox, h: Held, validity: str) -> tuple[list[Message], Message | None]:
-        """What's new on a link's thread since its marker, and the thread's newest message: by UID when the
-        marker is in this UIDVALIDITY, else after the message its marker names (for a new link, the mail it
-        was written from)."""
+    def _since_marker(self, box: Mailbox, h: Held, validity: str
+                      ) -> tuple[list[Message], Message | None, Message | None]:
+        """What's new on a link's thread since its marker, the thread's newest message, and the message its
+        marker names as found in All Mail (its UID there is kept): by UID when the marker is in this
+        UIDVALIDITY, else after the message its marker names (for a new link, the mail it was written from).
+        Where that message isn't found, nothing is new: the link is read up to the thread's newest message
+        without the model, and older mail is never replayed."""
         msgs = [m for m in box.thread(h.thread, LOCATE) if not m.draft]
         top = msgs[-1] if msgs else None
         if h.validity and h.validity == validity:
-            return [m for m in msgs if m.uid > h.last_uid], top
+            return [m for m in msgs if m.uid > h.last_uid], top, None
         ids = [m.message_id for m in msgs]
         if h.last_msgid and h.last_msgid in ids:
-            return msgs[len(ids) - ids[::-1].index(h.last_msgid):], top
-        return msgs[-THREAD_MSGS:], top           # where it left off isn't there: its newest few, once
+            at = len(ids) - ids[::-1].index(h.last_msgid)
+            return msgs[at:], top, msgs[at - 1]
+        return [], top, None
 
     def _decide(self, p: Pass, box: Mailbox, h: Held, msgs: list[Message], owner: str, today: date, *,
-                reread: bool, top: Message | None = None) -> Result:
+                top: Message | None = None) -> Result:
         msgs = sorted(msgs, key=lambda m: m.uid)
-        first = 0 if reread or not msgs else msgs[0].uid
         if not msgs:                               # read again, nothing new on it: its marker is set here
             return Result(h.key, top.uid if top is not None else h.last_uid,
                           top.message_id if top is not None else h.last_msgid, Decision(h.key, "none"))
+        last = msgs[-1]                            # where its marker moves if it fails MAX_TRIES times
         engine = self.engine_fn()
         spec = policy.MODELS[policy.engine_for("message")]
         if p.to_engine >= MAX_TO_ENGINE:
-            p.more = True
-            return Result(h.key, h.last_uid, h.last_msgid, None, first)
+            p.more = True                          # the cap: the rest are read again at once
+            return Result(h.key, last.uid, last.message_id, None)
         if engine is None or not self.budget_ok(spec.provider):
-            log.info("mail source: %s has new mail the model can't read now: next pass", h.title)
-            return Result(h.key, h.last_uid, h.last_msgid, None, first)
+            log.info("mail source: %s has new mail the model can't read now: next read", h.title)
+            return Result(h.key, last.uid, last.message_id, None)
         context = [m for m in box.thread(h.thread, THREAD_MSGS + 2) if not m.draft][-THREAD_MSGS:] or msgs
         newest = max(context + msgs, key=lambda m: m.uid)
         for m in context:
@@ -373,14 +401,14 @@ class MailSources:
         except (OSError, imaplib.IMAP4.error, EOFError):
             raise
         except Exception as e:                     # the model's trouble, not the mailbox's: next pass
-            log.info("mail source: %s couldn't be read now (%s): next pass", h.title, type(e).__name__)
-            return Result(h.key, h.last_uid, h.last_msgid, None, first)
+            log.info("mail source: %s couldn't be read now (%s): next read", h.title, type(e).__name__)
+            return Result(h.key, last.uid, last.message_id, None, failed=True)
         if out.result is not None:
             p.spend.append(out.result)
         if out.result is None or out.result.status != "ok":
-            return Result(h.key, h.last_uid, h.last_msgid, None, first)
+            return Result(h.key, last.uid, last.message_id, None, failed=True)
         return Result(h.key, newest.uid, newest.message_id,
-                      parse_decision(h, out.result.output, context, owner, self.tz, today), first)
+                      parse_decision(h, out.result.output, context, owner, self.tz, today))
 
     # -- back on the main thread ---------------------------------------------------------------
     def _collect(self) -> None:
@@ -410,12 +438,29 @@ class MailSources:
                 self.ledger.event("mail_sources_gap", {"links": len(p.results)}, db=db)
             for r in p.results:
                 if r.decision is None:
-                    continue                       # deferred: its marker stays, and it's read again
-                db.execute("UPDATE mail_links SET validity=?, last_uid=?, last_msgid=? WHERE event_key=?",
-                           (p.validity, r.uid, r.msgid, r.key))
+                    self._put_off(db, p.validity, r)
+                    continue
+                db.execute("UPDATE mail_links SET validity=?, last_uid=?, last_msgid=?, behind=0, tries=0"
+                           " WHERE event_key=?", (p.validity, r.uid, r.msgid, r.key))
                 self._hold(db, r.decision)
             self.ledger.event("mail_sources_read", {"rechecked": len(p.results), "sent": p.to_engine,
                                                     "deferred": p.deferred, "passed": p.dropped}, db=db)
+
+    def _put_off(self, db, validity: str, r: Result) -> None:
+        """A link whose read was put off keeps its own marker and reads its own thread again on a later pass
+        (the cursor doesn't wait for it). After MAX_TRIES failed reads its marker moves on, logged."""
+        row = db.execute("SELECT tries FROM mail_links WHERE event_key=?", (r.key,)).fetchone()
+        tries = (int(row["tries"] or 0) if row is not None else 0) + (1 if r.failed else 0)
+        if r.failed and tries >= MAX_TRIES:
+            log.warning("mail source: one linked thread failed %d reads: its mail up to here is passed", tries)
+            self.ledger.event("mail_source_passed", {"tries": tries}, db=db)
+            db.execute("UPDATE mail_links SET validity=?, last_uid=?, last_msgid=?, behind=0, tries=0"
+                       " WHERE event_key=?", (validity, r.uid, r.msgid, r.key))
+            return
+        if r.base is not None:                     # where it left off, by its All Mail UID from now on
+            db.execute("UPDATE mail_links SET validity=?, last_uid=?, last_msgid=? WHERE event_key=?",
+                       (validity, r.base[0], r.base[1], r.key))
+        db.execute("UPDATE mail_links SET behind=1, tries=? WHERE event_key=?", (tries, r.key))
 
     def _failed(self, failed: str, why: str = "") -> None:
         now = self.ledger.now()
@@ -426,25 +471,36 @@ class MailSources:
 
     def _row(self, key: str, db=None):
         return (db or self.ledger.db).execute(
-            "SELECT l.*, d.what, d.day, d.kind, d.at FROM mail_links l JOIN mail_dates d ON d.key=l.event_key"
-            " WHERE l.event_key=? AND l.state='live' AND d.state='live'", (key,)).fetchone()
+            "SELECT l.*, d.what, d.day, d.kind, d.at, d.event_id FROM mail_links l JOIN mail_dates d"
+            " ON d.key=l.event_key WHERE l.event_key=? AND l.state='live' AND d.state='live'", (key,)).fetchone()
 
     def _hold(self, db, d: Decision) -> None:
         """What a new message means, kept with its link to be offered (_offer_pending): nothing for none.
-        A newer outcome takes the place of one not yet offered."""
+        A newer outcome takes the place of one not yet offered. A keep, or a none, after a card still open
+        for this event withdraws that card here, in this transaction, and the note says so."""
         row = self._row(d.key, db)
-        if row is None or d.op == "none":
-            if row is not None:
-                log.info("mail source: new mail on %s, nothing settled", note_title(self._found(row)))
+        if row is None:
             return
         held = self._found(row)
         named = f"{note_title(held)}, {held.day:%a %b} {held.day.day}{_clock(held.at)}"
+        withdrawn = []
+        if d.op in ("keep", "none"):
+            withdrawn = [j["job_id"] for j in self._open_jobs(d.key, db) if self._state(j["job_id"], db) == "proposed"]
+            self._replace(db, withdrawn, reason="withdrawn_by_newer_mail")
+        if d.op == "none":
+            log.info("mail source: new mail on %s, nothing settled", note_title(held))
+            if withdrawn:
+                db.execute("UPDATE mail_links SET pending=? WHERE event_key=?", (json.dumps(
+                    {"key": d.key, "op": "none", "named": named, "day": row["day"], "withdrawn": True,
+                     "sig": signature("none", "")}), d.key))
+            return
         who = "you" if d.who == "you" else (d.who or "the sender")
         said = f"“{render.inert(d.quote)}” ({who})"
         start = d.start.isoformat() if d.start is not None else ""
         outcome = {"key": d.key, "op": d.op, "title": note_title(held), "day": row["day"], "at": held.at,
                    "start": start, "end": d.end.isoformat() if d.end is not None else "",
                    "quote": d.quote, "who": who, "source": "mail", "named": named, "sig": signature(d.op, start),
+                   "event_id": row["event_id"] or "", "withdrawn": bool(withdrawn),
                    "note": f"it comes from your mail, {said}, and mail never changes a calendar without your tap."}
         db.execute("UPDATE mail_links SET pending=? WHERE event_key=?", (json.dumps(outcome), d.key))
         log.info("mail source: %s, %s, for a card", named, d.op)
@@ -452,6 +508,11 @@ class MailSources:
     @staticmethod
     def _found(row) -> Found:
         return Found(row["what"], date.fromisoformat(row["day"]), row["kind"], at=row["at"] or "")
+
+    @staticmethod
+    def _state(job_id: str, db) -> str:
+        r = db.execute("SELECT state FROM jobs WHERE id=?", (job_id,)).fetchone()
+        return r["state"] if r is not None else ""
 
     def _open_jobs(self, key: str, db=None) -> list:
         """This event's cards still open: (job id, op, start)."""
@@ -481,8 +542,16 @@ class MailSources:
                     db.execute("UPDATE mail_links SET pending='' WHERE event_key=?", (key,))
                 continue
             sig = outcome["sig"]
+            if outcome["op"] == "none":            # newer mail left it unsettled: the card it withdrew, said
+                text = (f"<b>From your mail:</b> the earlier card about {render.escape(outcome['named'])} is "
+                        "withdrawn. Newer mail on its thread leaves it unsettled, so it stays as it is for now.")
+                with self.ledger.tx() as db:
+                    self.ledger.enqueue(chat_id=self.chat_id, kind="reply", text=render.fit(text), db=db)
+                    db.execute("UPDATE mail_links SET pending='' WHERE event_key=?", (key,))
+                    self.ledger.event("mail_source_withdrawn", {"day": outcome["day"]}, db=db)
+                continue
             standing = self._open_jobs(key)
-            if sig == r["last_outcome"] and (outcome["op"] == "keep"
+            if not outcome.get("withdrawn") and sig == r["last_outcome"] and (outcome["op"] == "keep"
                                              or any(signature(j["op"], j["start"]) == sig for j in standing)):
                 log.info("mail source: %s, %s again: already said", outcome["named"], outcome["op"])
                 with self.ledger.tx() as db:
@@ -491,15 +560,20 @@ class MailSources:
             if outcome["op"] == "keep":
                 text = (f"<b>From your mail, no change:</b> {render.escape(outcome['named'])} stays as it is.\n"
                         f"The mail: “{render.escape(render.inert(outcome['quote']))}” "
-                        f"({render.escape(outcome['who'])})")
+                        f"({render.escape(outcome['who'])})"
+                        + ("\nThe earlier card about it is withdrawn." if outcome.get("withdrawn") else ""))
                 with self.ledger.tx() as db:
                     self.ledger.enqueue(chat_id=self.chat_id, kind="reply", text=render.fit(text), db=db)
                     db.execute("UPDATE mail_links SET pending='', last_outcome=? WHERE event_key=?", (sig, key))
                     self.ledger.event("mail_source_kept", {"day": outcome["day"]}, db=db)
                 continue
+            if self.ledger.now() < self._retry_at.get(key, datetime.min.replace(tzinfo=timezone.utc)):
+                continue                           # it couldn't be made just now: again next pass
             job = self.propose(outcome)
-            if job is None:
-                continue                           # next tick; the card still open stays
+            if job is None:                        # couldn't be made now (its request was cancelled): next pass
+                self._retry_at[key] = self.ledger.now() + READ_EVERY
+                continue                           # the card still open stays
+            self._retry_at.pop(key, None)
             with self.ledger.tx() as db:
                 db.execute("UPDATE mail_links SET pending='' WHERE event_key=?", (key,))
                 if not job:
@@ -514,16 +588,15 @@ class MailSources:
                 self.ledger.event("mail_source_card", {"op": outcome["op"], "day": outcome["day"],
                                                        "card": job != NOTED}, db=db)
 
-    def _replace(self, db, job_ids: list[str]) -> None:
-        """This event's earlier cards, still open, come off: the newer mail's card replaces them. One already
-        approved runs as he approved it."""
+    def _replace(self, db, job_ids: list[str], reason: str = "replaced_by_newer_mail") -> None:
+        """This event's earlier cards, still open, come off: the newer mail's card replaces them, or the newer
+        mail withdraws them. One already approved runs as he approved it."""
         from . import approvals
         approvals.supersede_open(self.ledger, job_ids, db=db)
         for job_id in job_ids:
             job = db.execute("SELECT state FROM jobs WHERE id=?", (job_id,)).fetchone()
             if job is not None and job["state"] == "proposed":
-                self.ledger.transition(job_id, "cancelled", receipt=json.dumps({"reason": "replaced_by_newer_mail"}),
-                                       db=db)
+                self.ledger.transition(job_id, "cancelled", receipt=json.dumps({"reason": reason}), db=db)
 
     def _settle(self) -> None:
         """Each card once it's done, by its own id and its own outcome: one he approved and that was done
