@@ -444,7 +444,8 @@ describe("delivery: his bot and the phone, both at the raise, once a stop", () =
     const posts: any[] = [];
     const server = Bun.serve({ port: 0, async fetch(req) { posts.push({ path: new URL(req.url).pathname, body: await req.json() }); return new Response("ok"); } });
     const env = { ...process.env, NOTICE_OPT: join(dir, "opt"), NOTICE_DATA: dir, NOTICE_OPTIONS: join(dir, "options.json"),
-      NOTICE_URL: `http://127.0.0.1:${server.port}`, NOTICE_PROBED: join(dir, "probed"), NOTICE_DAY_S: "1" };
+      NOTICE_URL: `http://127.0.0.1:${server.port}`, NOTICE_PROBED: join(dir, "probed"), NOTICE_DAY_S: "1",
+      NOTICE_BOOT: String(Math.floor(Date.now() / 1000)) };   // the App just started: the site feed's watch (main's 0.21.0) stays quiet
     const call = async (...a: string[]) => { const pr = Bun.spawn(["bash", NOTICE, ...a], { env, stdout: "pipe", stderr: "pipe" }); return await pr.exited; };
     const bot = () => readFileSync(join(dir, "bot"), "utf8").trim().split("\n");
     return { hook, posts, server, call, bot, on: () => posts.filter((x) => x.body.state === "on") };
