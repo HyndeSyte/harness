@@ -1446,21 +1446,28 @@ and `/status` says if the Gmail calendar isn't being read.
   sure of are "Name busy".
 - **Only an event marked public goes to Claude.** Each event is checked on its own, on every read:
   it is sent only when it carries CLASS:PUBLIC itself (Google's "public" visibility). No mark, private,
-  confidential, or Google's "default" visibility: "Name busy", and nothing about it is sent. An
-  event that stops being marked public loses its label and goes back to "Name busy". `/status` says
-  how many copies show busy for this reason.
+  confidential, or Google's "default" visibility: "Name busy", and nothing about it is sent. A changed
+  date of a repeating event is checked by its own mark, title, place and people: with no mark it is
+  not public, even if the series is. An event that stops being marked public loses its label and goes
+  back to "Name busy". `/status` counts how many copies show busy because they're private and how many
+  have no mark, and says so plainly when your Gmail feed marks no events public at all.
 - **Your real title** goes on only when the event is marked public (CLASS:PUBLIC) and everyone else
-  on it is in `family_household`; with anyone else on it, it gets a label. Nothing is guessed from who is on Family's events: with the
+  on it is in `family_household`; with anyone else on it, it gets a label. Someone else must be on
+  it: an event with only you, under any of your addresses, gets a label. An event that gets its real
+  title is never sent to Claude. Nothing is guessed from who is on Family's events: with the
   setting empty, no copy shows a real title, and one already showing one goes back to its label.
   Your own address and Harness's accounts never count.
 - **Nothing waits for a label.** A new event goes on at once as "Name busy" and gets its label when
-  Claude answers. If Claude can't be reached, a copy already there keeps its label; a new one stays
-  "Name busy". Each label is tried at most three times, spaced out; a changed title or place starts
-  again. Each call gets 10 seconds in all; one still going then counts as no answer and is let go,
-  so it can't hold up the next. Labels are remembered across restarts by series,
+  Claude answers. If Claude can't be reached or gives no proper answer, a copy already there keeps
+  its label (a label only comes off for a privacy change); a new one stays "Name busy". Each label is
+  tried at most three times, spaced out; a changed title or place starts again. Each call gets 10
+  seconds in all, connecting included; one still going then counts as no answer and is let go, so it
+  can't hold up the next, and an answer it brings later is thrown away. With two calls stuck, no more
+  are made until they end; copies still go on as "Name busy". Labels are remembered across restarts by series,
   title and place, so a repeating or moved event is judged once.
-- **The day's 12 changes** go first to titles that say more than a label may (a real title no
-  longer allowed, an event newly marked private), then to moves and missing copies starting within
+- **The day's 12 changes** go first to copies that show more than their event now allows (a real
+  title or a label on an event no longer marked public, a changed date made private, a real title
+  once someone outside the household is added), soonest first, one already on included, then to moves and missing copies starting within
   48 hours, then the other moves and missing copies, soonest first, and last to labels that only
   read better. Copies from before 0.25.0 ("Name - Doctor") are in that last group and go straight
   to their label. `/status` says when the limit holds back a title to take off or a block in the

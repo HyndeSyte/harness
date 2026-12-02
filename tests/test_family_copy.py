@@ -543,7 +543,8 @@ def test_a_feed_without_class_lines_makes_no_calls_and_writes_only_busy(copy):
     assert copy.labels.calls == [] and titles(copy) == ["Sam busy"] * 3
     assert copy.ledger.db.execute("SELECT COUNT(*) FROM spend WHERE purpose='family_copy'").fetchone()[0] == 0
     line = copy.copy.status_line()
-    assert "3 events aren't marked public, so their copies show busy" in line
+    assert ("Your Gmail feed marks none of its 3 events public (3 with no mark), so every copy shows "
+            "busy") in line
     assert "couldn't be judged" not in line
     assert copy.ledger.get_meta("family_copy_class_seen") is None
     read(copy, occ("Lunch", uid="l", start=when(copy)), occ("Therapy", uid="t", start=when(copy, 2), klass=""))
@@ -648,6 +649,271 @@ def test_a_household_set_in_the_options_is_used_alone(copy, tmp_path):
     read(copy, occ("Recital", start=when(copy), attendees=("mom@home.example",)),
          occ("Call", uid="c", start=when(copy, hour=13), attendees=("pat@else.example",)))
     assert sorted(titles(copy)) == ["Sam - Recital", "Sam - work"]
+
+
+# -- pull request 133, round 1 review --------------------------------------------------------
+
+ALIAS = "sam.alias@icloud.example"
+
+
+@pytest.mark.parametrize("kw", [
+    dict(),                                            # public, no one on it, his own
+    dict(organizer=""),                                # no organizer line at all
+    dict(attendees=(ALIAS,)),                          # only himself, under another address
+    dict(attendees=(GMAIL, ALIAS)),
+])
+def test_alone_or_only_himself_gets_a_label_never_the_real_title(copy, kw):
+    """Item 1: the real title needs at least one other person, his own addresses aside, and all of
+    them on the household list. His alias on the list unlocks nothing: it is his, not household."""
+    copy.copy.household_fn = lambda: frozenset({"kid@home.example", ALIAS})
+    copy.copy.accounts_fn = lambda: ("Sam.Alias@icloud.example",)
+    read(copy, occ("Pick up Kai", start=when(copy), **kw))
+    assert titles(copy) == ["Sam - work"]
+    assert [c["title"] for c in copy.labels.calls] == ["Pick up Kai"]
+
+
+def test_himself_under_an_alias_beside_household_still_gets_the_real_title(copy):
+    """Item 1, the other side: his own addresses are set aside, so household plus himself is
+    household only."""
+    copy.copy.household_fn = lambda: frozenset({"kid@home.example"})
+    copy.copy.accounts_fn = lambda: (ALIAS,)
+    read(copy, occ("Pick up Kai", start=when(copy), attendees=(ALIAS, "kid@home.example", GMAIL)))
+    assert titles(copy) == ["Sam - Pick up Kai"] and copy.labels.calls == []
+
+
+def test_a_household_event_makes_no_model_call(copy):
+    """Item 2: an event that qualifies for its real title is never sent, asked or cached, on this
+    read or any later one, and costs nothing."""
+    from harness.family_copy import LABELS
+    copy.copy.household_fn = lambda: frozenset({"kid@home.example", "mom@home.example"})
+    evs = [occ("Pick up Kai", start=when(copy), attendees=("kid@home.example",)),
+           occ("Dinner at Gran's", uid="g", start=when(copy, 2, hour=18), organizer="mom@home.example",
+               attendees=(GMAIL, "kid@home.example"), partstat="ACCEPTED")]
+    for _ in range(2):
+        read(copy, *evs)
+    assert titles(copy) == ["Sam - Dinner at Gran's", "Sam - Pick up Kai"]
+    assert copy.labels.calls == [] and copy.copy._future is None
+    assert json.loads(copy.ledger.get_meta(LABELS) or "{}") == {}
+    assert copy.ledger.db.execute("SELECT COUNT(*) FROM spend WHERE purpose='family_copy'").fetchone()[0] == 0
+
+
+class Never:
+    """An engine whose calls never come back on their own, past every deadline (a blocked read or
+    a bug in the client); `release` lets them answer late."""
+    spec = SimpleNamespace(provider="anthropic")
+
+    def __init__(self):
+        import threading
+        self.calls, self.release = 0, threading.Event()
+
+    def complete(self, *, system, user, schema):
+        self.calls += 1
+        self.release.wait(30)
+        return EngineResult("ok", {"category": "social"}, "claude", "fake-model", 1, 1, 0.0)
+
+
+def _end_stuck(engine):
+    import threading
+    engine.release.set()
+    for t in [t for t in threading.enumerate() if t.name == "family_copy_call"]:
+        t.join(5)
+
+
+def test_stuck_calls_never_hold_the_writes(copy):
+    """Item 3: two calls that never return fill the cap. The pass ends within a fixed bound, every
+    new event goes on as busy, and the next read asks nothing while they are still stuck; once they
+    end, the next read asks again."""
+    import time
+    from harness.family_copy import MAX_STUCK
+    assert MAX_STUCK == 2
+    engine = Never()
+    copy.copy.engine_fn = lambda: engine
+    copy.copy.call_timeout_s = 0.2
+    evs = [occ(f"Coffee {i}", uid=f"c{i}", start=when(copy, 2 + i)) for i in range(5)]
+    try:
+        began = time.monotonic()
+        read(copy, *evs)
+        assert time.monotonic() - began < MAX_STUCK * 0.2 + 1.5
+        assert engine.calls == MAX_STUCK and titles(copy) == ["Sam busy"] * 5
+        copy.advance(hours=2)                       # past every back-off
+        began = time.monotonic()
+        read(copy, *evs, occ("Lunch", uid="l", start=when(copy, 1)))
+        assert time.monotonic() - began < 1.0       # nothing waited on: no call made at all
+        assert engine.calls == MAX_STUCK and titles(copy) == ["Sam busy"] * 6
+    finally:
+        _end_stuck(engine)
+    copy.advance(hours=2)
+    read(copy, *evs, occ("Lunch", uid="l", start=when(copy, 1)))
+    assert engine.calls == MAX_STUCK + 6 and titles(copy) == ["Sam - social"] * 6
+
+
+def test_a_late_answer_from_an_abandoned_call_is_never_kept_or_written(copy):
+    """Item 4: a call abandoned at its deadline, the event then marked private, and the stub answers
+    after all: nothing is cached, spent or written from it."""
+    from harness.family_copy import LABELS
+    engine = Never()
+    copy.copy.engine_fn = lambda: engine
+    copy.copy.call_timeout_s = 0.2
+    try:
+        read(copy, occ("Coffee", start=when(copy)))
+        assert engine.calls == 1 and titles(copy) == ["Sam busy"]
+        read(copy, occ("Coffee", start=when(copy), private=True))
+    finally:
+        _end_stuck(engine)                          # the abandoned call answers "social" now
+    for _ in range(3):
+        copy.advance(hours=1)
+        read(copy, occ("Coffee", start=when(copy), private=True))
+    assert engine.calls == 1 and titles(copy) == ["Sam busy"]
+    assert not any("cat" in v for v in json.loads(copy.ledger.get_meta(LABELS) or "{}").values())
+    assert copy.ledger.db.execute("SELECT COUNT(*) FROM spend WHERE purpose='family_copy'").fetchone()[0] == 0
+    assert "Sam - social" not in json.dumps(copy.icloud.family())
+
+
+def _series(rig, master=(), override=(), moved_title="Standup moved"):
+    """A daily series of three through the real parser, its second day overridden. `master` and
+    `override` are extra lines on each."""
+    utc, fmt = ZoneInfo("UTC"), "%Y%m%dT%H%M%SZ"
+    d1, d2 = when(rig, 2, hour=9).astimezone(utc), when(rig, 3, hour=9).astimezone(utc)
+    ics = "\r\n".join([
+        "BEGIN:VCALENDAR", "VERSION:2.0", f"X-WR-CALNAME:{GMAIL}",
+        "BEGIN:VEVENT", "UID:ser-1", "DTSTAMP:20261101T000000Z", f"DTSTART:{d1:{fmt}}",
+        f"DTEND:{d1 + timedelta(hours=1):{fmt}}", "RRULE:FREQ=DAILY;COUNT=3", "SUMMARY:Standup",
+        *master, "END:VEVENT",
+        "BEGIN:VEVENT", "UID:ser-1", "DTSTAMP:20261101T000000Z", f"RECURRENCE-ID:{d2:{fmt}}",
+        f"DTSTART:{d2 + timedelta(hours=2):{fmt}}", f"DTEND:{d2 + timedelta(hours=3):{fmt}}",
+        f"SUMMARY:{moved_title}", *override, "END:VEVENT", "END:VCALENDAR"]) + "\r\n"
+    w = ical.window(ics, start=when(rig, days=0, hour=0), end=when(rig, days=10), tz=TZ)
+    assert len(w.occurrences) == 3
+    return w.occurrences
+
+
+def _by_start(rig):
+    rows = rig.ledger.db.execute("SELECT start, title FROM family_copies WHERE state='live' ORDER BY start")
+    return [r["title"] for r in rows]
+
+
+def test_an_override_without_class_is_not_public_though_its_series_is(copy):
+    """Item 5: the override's own CLASS counts. None on it is not public, even under a public
+    series: busy, its title never sent; the rest of the series keeps its label."""
+    read(copy, *_series(copy, master=("CLASS:PUBLIC",)))
+    assert _by_start(copy) == ["Sam - work", "Sam busy", "Sam - work"]
+    assert copy.labels.calls == [{"title": "Standup", "place": ""}]
+
+
+def test_a_public_override_of_an_unmarked_series_is_judged_on_its_own(copy):
+    """Item 5, the other way: the override alone is public, so it alone is sent, with its own
+    title and place; the series' own days stay busy."""
+    read(copy, *_series(copy, override=("CLASS:PUBLIC", "LOCATION:Rosa's"), moved_title="Coffee with Pat"))
+    assert _by_start(copy) == ["Sam busy", "Sam - social", "Sam busy"]
+    assert copy.labels.calls == [{"title": "Coffee with Pat", "place": "Rosa's"}]
+
+
+def test_an_override_brings_its_own_people_both_ways(copy):
+    """Item 5: the household test is the override's own attendees. One adding someone outside gets a
+    label; one with only household, under a series with an outsider, gets its real title."""
+    copy.copy.household_fn = lambda: frozenset({"kid@home.example"})
+    read(copy, *_series(copy, master=("CLASS:PUBLIC", "ATTENDEE:mailto:kid@home.example"),
+                        override=("CLASS:PUBLIC", "ATTENDEE:mailto:kid@home.example",
+                                  "ATTENDEE:mailto:robin@else.example")))
+    assert _by_start(copy) == ["Sam - Standup", "Sam - work", "Sam - Standup"]
+    assert [c["title"] for c in copy.labels.calls] == ["Standup moved"]
+    for k in list(copy.icloud.family()):
+        copy.icloud.events.pop(k)
+    copy.ledger.db.execute("DELETE FROM family_copies")
+    read(copy, *_series(copy, master=("CLASS:PUBLIC", "ATTENDEE:mailto:robin@else.example"),
+                        override=("CLASS:PUBLIC", "ATTENDEE:mailto:kid@home.example"), moved_title="Recital"))
+    assert _by_start(copy) == ["Sam - work", "Sam - Recital", "Sam - work"]
+
+
+def test_privacy_downgrades_go_ahead_of_every_other_write_soonest_visible_first(copy):
+    """Item 6: a label on an event no longer marked public (one on now included), a real title once
+    someone outside the household is added, and a label on an override turned private all go in the
+    first tier, before a near new block and a move, the one already on first."""
+    copy.copy.household_fn = lambda: frozenset({"kid@home.example"})
+    on_now = occ("Coffee", uid="a", start=copy.clock() - timedelta(minutes=30), hours=2)
+    kai = occ("Pick up Kai", uid="b", start=when(copy, 5), attendees=("kid@home.example",))
+    lunch = occ("Lunch", uid="c", start=when(copy, 9))
+    standup = occ("Standup", uid="d", start=when(copy, 12))
+    read(copy, on_now, kai, lunch, standup, *_series(copy, master=("CLASS:PUBLIC",),
+                                                    override=("CLASS:PUBLIC",)))
+    assert titles(copy) == ["Sam - Pick up Kai", "Sam - social"] + ["Sam - work"] * 5
+    copy.advance(minutes=5)
+    later = [replace_(on_now, klass=""),
+             replace_(kai, attendees=("kid@home.example", "robin@else.example")),
+             lunch, replace_(standup, start=when(copy, 11), end=when(copy, 11, hour=10)),
+             occ("Dentist", uid="e", start=when(copy, 1)),
+             *_series(copy, master=("CLASS:PUBLIC",), override=("CLASS:PRIVATE",))]
+    copy.copy._writes_today = lambda: MAX_WRITES_PER_DAY - 2
+    read(copy, *later)
+    got = dict(copy.ledger.db.execute("SELECT key, title FROM family_copies"))
+    assert got[_key(on_now)] == "Sam busy"                 # on now: first
+    assert [got[_key(o)] for o in later[-3:]] == ["Sam - work", "Sam busy", "Sam - work"]   # the override, day 3
+    assert got[_key(kai)] == "Sam - Pick up Kai"           # day 5: held by the limit
+    assert _key(occ("Dentist", uid="e", start=when(copy, 1))) not in got
+    assert "1 title to take off Family and 1 block in the next 48 hours" in copy.copy.status_line()
+    copy.copy._writes_today = lambda: MAX_WRITES_PER_DAY - 1
+    read(copy, *later)
+    got = dict(copy.ledger.db.execute("SELECT key, title FROM family_copies"))
+    assert got[_key(kai)] == "Sam - work"                  # still ahead of the near new block
+    assert "Sam - errand" not in titles(copy) and got[_key(standup)] == "Sam - work"
+    assert "1 block in the next 48 hours" in copy.copy.status_line()
+    assert "take off Family" not in copy.copy.status_line()
+
+
+def replace_(o, **kw):
+    from dataclasses import replace
+    if "start" in kw and "end" not in kw:
+        kw["end"] = kw["start"] + (o.end - o.start)
+    return replace(o, **kw)
+
+
+@pytest.mark.parametrize("failure", ["refused", "incomplete", "bad_output", "off_schema", "raise"])
+def test_a_model_failure_never_downgrades_a_label(copy, failure):
+    """Item 6: a label comes off only for a privacy change. A changed title whose judging fails
+    (refused, cut off, off the schema, an error) keeps the label it has, with no write."""
+    from harness.engines import EngineError
+    read(copy, occ("Coffee", start=when(copy)))
+    assert titles(copy) == ["Sam - social"]
+    before = writes(copy)
+    real = copy.labels.complete
+
+    def fail(**kw):
+        copy.labels.calls.append("x")
+        if failure == "raise":
+            raise EngineError("retryable", "overloaded")
+        if failure == "off_schema":
+            return EngineResult("ok", {"category": "Sam - Oncology"}, "claude", "fake-model", 1, 1, 0.0)
+        return EngineResult(failure, None, "claude", "fake-model", 1, 1, 0.0)
+
+    copy.labels.complete = fail
+    for minutes in (0, 11, 61, 120):
+        copy.advance(minutes=minutes)
+        read(copy, occ("Coffee", start=when(copy), location="Oncology unit"))
+    assert titles(copy) == ["Sam - social"] and writes(copy) == before
+    assert copy.labels.calls.count("x") == 3                # three tries, then left as it is
+    copy.labels.complete = real
+
+
+def test_the_status_line_tells_a_feed_with_nothing_public_from_private_events(copy):
+    """Item 7: with counts."""
+    read(copy, occ("Therapy", uid="t", start=when(copy), private=True),
+         occ("Lawyer", uid="w", start=when(copy, hour=13), klass="CONFIDENTIAL"),
+         occ("Gym", uid="g", start=when(copy, 2), klass=""))
+    line = copy.copy.status_line()
+    assert ("Your Gmail feed marks none of its 3 events public (2 private, 1 with no mark), so every "
+            "copy shows busy") in line
+    read(copy, occ("Therapy", uid="t", start=when(copy), private=True),
+         occ("Lawyer", uid="w", start=when(copy, hour=13), klass="CONFIDENTIAL"),
+         occ("Gym", uid="g", start=when(copy, 2), klass=""), occ("Lunch", uid="l", start=when(copy, 3)))
+    line = copy.copy.status_line()
+    assert ("2 events are private and 1 event isn't marked public, so their copies show busy and "
+            "nothing about them is sent to Claude") in line
+    assert "marks none" not in line
+    read(copy, occ("Therapy", uid="t", start=when(copy), private=True), occ("Lunch", uid="l", start=when(copy, 3)))
+    assert "1 event is private, so its copy shows busy" in copy.copy.status_line()
+    read(copy, occ("Lunch", uid="l", start=when(copy, 3)))
+    line = copy.copy.status_line()
+    assert "private" not in line and "marked public" not in line
 
 
 def test_a_copy_main_wrote_is_followed_and_retitled_not_duplicated(copy):

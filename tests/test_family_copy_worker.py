@@ -214,3 +214,34 @@ def test_calls_stuck_past_their_deadline_are_bounded(ledger):
         release.set()
         for t in [t for t in threading.enumerate() if t.name == "family_copy_call"]:
             t.join(2)
+
+
+def test_a_connect_that_never_completes_is_ended_by_the_client_itself(ledger):
+    """Pull request 133, round 1 item 3: the client's own deadline bounds the connect too, not only
+    each read. A listener whose backlog is full never completes the handshake; the call ends inside
+    the client's total deadline (before the wait from outside gives up on it), as no answer, and no
+    call thread is left behind or counted as stuck."""
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(0)
+    port = srv.getsockname()[1]
+    filler = socket.create_connection(("127.0.0.1", port), timeout=1)   # fills the backlog
+    try:
+        engine = AnthropicEngine(policy.MODELS["claude"], lambda: "test-key",
+                                 UrllibTransport(use_env_proxy=False), base=f"http://127.0.0.1:{port}")
+        copy = FamilyCopy(ledger, SimpleNamespace(client=None), None, tz="America/New_York",
+                          engine_fn=lambda: engine, call_timeout_s=1.0)
+        began = time.monotonic()
+        out = copy._judge(engine, [("k0", facts(occ("Lunch")))])
+        took = time.monotonic() - began
+        assert [(lk, res, tried) for lk, res, _, tried in out] == [("k0", None, True)]
+        assert 0.5 < took < 1.0 + 0.5                 # it did hang, and not for the client's usual 120 s
+        for _ in range(50):
+            if not [t for t in threading.enumerate() if t.name == "family_copy_call"]:
+                break
+            time.sleep(0.02)
+        assert not [t for t in threading.enumerate() if t.name == "family_copy_call"]
+        assert not copy._stuck_full()
+    finally:
+        filler.close()
+        srv.close()
