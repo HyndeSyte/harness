@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.21.1
+## 0.22.1
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,14 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.22.0
+
+- Outside reviewers now judge by your review rule word for word: a finding holds a change only if the change itself causes it. A risk that was already there becomes its own Build item.
+- Reviews of a pull request can now carry the real code changes, not only Cain's summary. Vendored and generated files, and tests and docs when it's long, are left out and named, never swapped for a summary.
+- The privacy check is unchanged: dates, email addresses and git's file ids in the code are replaced by a plain placeholder, and a line it still blocks is left out and counted.
+- A design document gets one outside review, for advice, and is never held by it.
+- Gemini's reviews of fixes no longer stop with "the answer ran out of room before it finished".
 
 ## 0.21.0
 
