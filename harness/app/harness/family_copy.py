@@ -536,8 +536,9 @@ class FamilyCopy:
         todo: list = []
         planned = plan(occ, name, self.tz, lambda o: self._label(o, name, home, mine, labels, now, todo))
         # Never waits on stuck calls: with the cap full, nothing is asked this pass. Those events keep
-        # the copy they have, or go on as busy if new, and are asked on a later read.
-        if todo and not self._stuck_full() and self._ask(todo) and self._collect():
+        # the copy they have, or go on as busy if new, and are asked on a later read. The stuck list
+        # is looked at here only when no batch is out, so the worker is never adding to it meanwhile.
+        if todo and self._future is None and not self._stuck_full() and self._ask(todo) and self._collect():
             labels = self._labels()
             planned = plan(occ, name, self.tz, lambda o: self._label(o, name, home, mine, labels, now, []))
         self._keep_labels(labels, now)
