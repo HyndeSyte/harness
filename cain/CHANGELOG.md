@@ -2,11 +2,14 @@
 
 ## 0.21.0
 
-- Your site at heycain.com now fills itself. After each change to your open list, Cain's App uploads a fresh signed snapshot of it, at most once a minute, with no approval asked of you for each one.
-- Nothing leaves that the exporter's strict checks don't pass: an unknown word, an unlisted capitalised word or a private term stops the upload, nothing is sent, and the site keeps its last snapshot with its age showing. Cain gets the fix to do, and you hear one line only if the same kind of refusal comes three uploads in a row.
-- The strict checks now know ordinary English: a pinned list of about 38,600 common lower-case words (the SCOWL word lists, freely licensed), so everyday task lines like "renew the truck registration" or "order the long pod heater" pass without you listing their words. Words that are also people's names stay out of it, capitalised words are judged as before, and private terms, amounts and account numbers are still kept off the site.
-- A date in your record written without a year (like "Dec 1") now counts as this year, or last year when this year's would be in the future. It no longer shows as last moved in 2001.
-- Three new keys in the App's options (surface_access_client_id, surface_access_client_secret, surface_publisher_token) turn it on. With any of them empty the feed stays off and the App's log says so once.
+- Your site at heycain.com can now fill itself. After each change to your open list, Cain's App uploads a fresh signed snapshot of it, at most once a minute, with no approval asked of you for each one.
+- It stays off until you turn it on: the three new keys in the App's options (surface_access_client_id, surface_access_client_secret, surface_publisher_token), your own private terms file with at least 10 entries in place of the made-up starter, and your enable flag. DOCS has the steps.
+- The uploads run as a user of their own, never as Cain: only it can read the signing key and the keys, and the privacy filter (your private terms and the exporter config) is the App's, not Cain's. Cain can only add terms; removing one or allowing a word stays yours.
+- Nothing leaves that the strict checks don't pass: an unknown word, an unlisted capitalised word or a private term stops the upload, nothing is sent, and the site keeps its last snapshot with its age showing. Cain gets the refused words alone to fix, and you hear one line only if the same kind of refusal comes three uploads in a row.
+- Private terms now also catch other forms of a word: any case, an ending like "s" or "ed", punctuation inside it, lookalike letters, and a term split across two parts of a row.
+- A refusal that would only come again waits for the record or the terms to change; a lost answer is checked against the site before it is tried again, at most three times; and a problem with the upload history turns the feed off and says so.
+- The strict checks know ordinary English: a pinned list of about 38,600 common lower-case words (the SCOWL word lists, freely licensed), so everyday task lines pass without you listing their words. Words that are also people's names stay out of it.
+- A date in your record written without a year (like "Dec 1") now counts as this year, or last year when this year's would be in the future.
 
 ## 0.20.5
 

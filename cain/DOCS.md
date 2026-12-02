@@ -969,38 +969,70 @@ update of Cain: the Ship job takes one, and Home Assistant's **Backup before upd
 
 Your site (surface/README.md in the repository) shows your open list as a signed snapshot. The App
 uploads a fresh one by itself after each change to the open list, with no approval asked per upload
-(your decision of Dec 1).
+(your decision of Dec 1). An automatic privacy filter decides instead, and Cain can't quietly loosen it.
 
-- **When.** The feed (`/opt/cain/feed/main.ts`, root) looks at the record keeper's copy every 5
-  seconds. A commit the keeper has on GitHub that changed `state/PENDING.md`, `state/holds.json` or
-  `state/notes/` makes an upload due 10 seconds after the newest such change, and never sooner than a
-  minute after the last upload: a burst of changes is one upload of the list as the last one left it.
-  The first start uploads once (the store holds nothing yet).
-- **How.** As Cain's own user (`feed/side.ts`, through as-cain): his copy of the record
-  (`/data/cain/surface/record`) follows only what the keeper has confirmed on GitHub, the private
-  terms file and the exporter config (`/data/cain/surface/private-terms.txt` and `exporter.json`) are
-  committed in that folder's own repository (it tracks those two files and nothing else), and the
-  exporter the image carries (`/opt/cain/surface`, a copy of `surface/export`, committed at build)
-  runs `--put https://ingest.heycain.com/snapshot --unattended` with the key in
-  `/data/cain/surface/key/surface.key`. Unattended means no approval digest and always `--strict` with
-  the terms and the config; signing, the key check, the revision rules and the Worker are unchanged.
-  A missing terms file or config is made from the image's made-up starter on first start, with one
-  log line each; Cain fills them in.
-- **Keys.** `surface_access_client_id`, `surface_access_client_secret` and
-  `surface_publisher_token`, password options. The run script hands them to the feed alone, and the
-  feed to each upload on its stdin, as `SURFACE_ACCESS_CLIENT_ID`, `SURFACE_ACCESS_CLIENT_SECRET` and
-  `SURFACE_PUBLISHER_TOKEN` in the exporter's environment only. Never logged. With any empty the feed
-  is off, and its log says so once.
+- **Off until you turn it on.** Unattended uploads refuse, and the status says off, while any of these
+  holds: one of the three keys below is empty; your enable flag (`/data/surface-feed/enabled`, a file
+  root owns) is missing; the private terms file is still the image's made-up starter (its marker line
+  or its exact bytes); or it has fewer than 10 entries.
+- **Three identities.** The feed loop (`/opt/cain/feed/main.ts`) runs as root. Each upload runs as its
+  own system user, `surface` (`/opt/cain/as-surface`, `feed/side.ts`), never as Cain. Only `surface` and
+  root can read the signing key (`/data/surface-uploader/key/surface.key`, made once by the feed as
+  `surface`; the feed logs its public key-list entry) and the uploader's environment, where the three
+  keys live for an upload: they reach it on its stdin, never an argument, a file Cain can read, or
+  Cain's environment. The exporter the image carries (`/opt/cain/surface`, its `.git` included) is root's
+  and read only to everyone.
+- **The filter config is root's.** `/data/surface-policy` (root, group `surface`, mode 0750) holds
+  `private-terms.txt` and `exporter.json` (0640), committed in that folder's own repository; the
+  uploader reads them, Cain can't read or write them. Cain may only add terms: one a line in
+  `/data/cain/surface/pending-terms.txt` (or `/opt/cain/surface-feed.sh add <term>`), which the root
+  loop merges every few seconds, additions only. A line asking to remove a term, or to add an allow
+  word, a name or an area, is ignored and logged by its line number. Removing a term and changing
+  `exporter.json` (allow words, names, areas) are yours: at the Pi, as root (below).
+- **When.** The feed looks at the record keeper's copy every 5 seconds. A commit the keeper has on
+  GitHub that changed `state/PENDING.md`, `state/holds.json` or `state/notes/`, or a change to the
+  filter config, makes an upload due 10 seconds after the newest change, and never sooner than a minute
+  after the last upload. Runs are one at a time. Each exports exactly the record commit the watcher
+  confirmed: root makes a fresh copy of the record at that commit (`/data/surface-run/record`, read only
+  to `surface`), and a change that comes during a run stays pending for the next. The exporter runs
+  `--put https://ingest.heycain.com/snapshot --unattended`, always `--strict`; signing, the key check,
+  the revision rules and the Worker are unchanged. The first upload goes into the empty store.
+- **The last-upload marker** (`surface.last-upload.json`, beside the key) is on the data volume, so an
+  update or a rebuild of the App keeps it.
 - **A refusal.** Nothing is uploaded and the site keeps its last snapshot (its stale banner shows its
-  age). The exporter's last line names the refusal's class only (an unknown word, a capitalised word,
-  a row warning, a private term, the signer, the revision, the history, the site's answer), never the
-  word. Cain gets one task for each run of one class in his usual queue: fix the terms, the allowed
-  words or the row, then `/opt/cain/surface-feed.sh rerun`. `/data/cain/surface/last-run.txt` names
-  the refused places (file, line, field), never the words. Cain is told to pass you one line only when
-  the same class comes three uploads in a row. A lost answer or a moving record is tried again 5
-  minutes later by itself. No dry-run output, report or snapshot is relayed anywhere.
+  age). The exporter's last line names the refusal's class only. A word refusal also writes the refused
+  words alone (no row, no place, no snapshot) for Cain: `/data/surface-feed/diag/rejected-tokens.txt`,
+  with the places in `diag/last-run.txt` (root, group `cain`, 0640). Cain gets one line per run of one
+  class, and you hear one line through him only when the same class comes three uploads in a row. A
+  refusal's tasks and streak live in the feed's own state, never in the open list, holds or notes, so a
+  refusal never makes another upload due.
+  - Transient (the record moving, a lost answer, the store holding another snapshot): tried again 5
+    minutes later, at most 3 times for one record commit. After a lost answer the next run first reads
+    the store's revision and digest back; if it already holds this commit, that is recorded as the last
+    upload and nothing is sent again.
+  - Deterministic (a word, the config, the key, the site's refusal and the rest): not tried again until
+    the record commit or the filter config changes.
+  - History or preflight: the feed turns itself off, says so in its status and tells Cain once. Once
+    the cause is fixed, remove `/data/surface-feed/self-off` at the Pi to turn it back on.
 - **Status.** `/opt/cain/surface-feed.sh status` (from `/data/surface-feed/status.txt`): the last good
-  upload, the last refusal's class, the next upload due.
+  upload, the last refusal's class and the next due, or why it is off.
+
+### Turning it on (once, from your laptop over SSH to the Pi)
+
+In Cain's container (`sudo docker exec -i "$(sudo docker ps --format '{{.Names}}' | grep 0fcc2575_cain)" ...`, as root):
+
+1. Set the three options in the Cain App's configuration: `surface_access_client_id`,
+   `surface_access_client_secret` (the exporter's Access service token) and `surface_publisher_token`
+   (the Worker's publisher token), then restart the App. The App's log shows the signing key's public
+   key-list entry (`made the surface signing key; its key-list entry: ...`): list it in the keys the
+   Worker and the app hold (surface/README.md, Key lists) before the first upload.
+2. Install your real private terms file (at least 10 entries) and, if you keep one, your exporter
+   config: `sudo docker exec -i <container> sh -c 'cat > /data/surface-policy/private-terms.txt' < private-terms.txt`
+   (and the same for `exporter.json`). The feed commits them itself within a few seconds.
+3. Set the enable flag: `sudo docker exec <container> touch /data/surface-feed/enabled`. Within a minute the
+   status leaves "off". Removing that file stops the uploads again.
+
+Removing a term or adding allow words later is the same as step 2, done by you.
 
 ## Your record: one hand on each item (since 0.6.0)
 

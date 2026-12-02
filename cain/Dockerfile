@@ -53,25 +53,29 @@ ENV S6_SERVICES_GRACETIME=8000 S6_KILL_FINISH_MAXTIME=5000 S6_KILL_GRACETIME=300
 # C1: Cain's session runs as its own user, and the Discord plugin's server as another, so
 # neither reaches a key root keeps. Fixed ids: /data keeps numeric owners across versions.
 RUN groupadd -g 1000 cain && useradd -u 1000 -g cain -d /data/cain -M -s /bin/bash cain \
-    && groupadd -g 1001 discord && useradd -u 1001 -g discord -d /data/discord -M -s /usr/sbin/nologin discord
+    && groupadd -g 1001 discord && useradd -u 1001 -g discord -d /data/discord -M -s /usr/sbin/nologin discord \
+    && groupadd -g 1002 surface && useradd -u 1002 -g surface -d /data/surface-uploader -M -s /usr/sbin/nologin surface
 
 COPY rootfs /
-RUN chmod a+x /etc/services.d/*/run /etc/services.d/*/finish /opt/cain/*.sh /opt/cain/c1/*.sh /opt/cain/as-cain
+RUN chmod a+x /etc/services.d/*/run /etc/services.d/*/finish /opt/cain/*.sh /opt/cain/c1/*.sh /opt/cain/as-cain /opt/cain/as-surface
 # The record keeper's copy (/data/record) is root's; record.sh reads it as cain, and git refuses
 # a repository another user owns (Nov 19, Cain 0.13.5).
 RUN git config --system --add safe.directory /data/record
-# The surface feed (0.21.0) fetches from that copy as cain, and git's local transport checks its .git
-# folder by its own path too.
-RUN git config --system --add safe.directory /data/record/.git
 # The surface exporter (a copy of surface/export and surface/shared, cain/tools/vendor-surface.sh), in a
 # git work tree of its own, committed here: the exporter signs only with its own code committed (its
-# policy digest holds that tree). The feed runs it as cain, so git must accept a repository root owns.
+# policy digest holds that tree). Root's and read only to everyone, its .git included (0.21.0, round 1 of
+# pull request 130). The feed's uploader (the surface user) runs it, and reads the filter config and the
+# pinned record copy root keeps (both root's), so git must accept those repositories root owns.
 RUN git -C /opt/cain/surface init -q -b main \
     && git -C /opt/cain/surface add -A \
     && git -C /opt/cain/surface -c user.name=image -c user.email=image@localhost -c commit.gpgsign=false \
          commit -q -m "The surface exporter, as this image carries it" \
-    && chmod -R a+rX,go-w /opt/cain/surface \
+    && chown -R root:root /opt/cain/surface \
+    && chmod -R a+rX,a-w /opt/cain/surface \
     && git config --system --add safe.directory /opt/cain/surface \
+    && git config --system --add safe.directory /data/surface-policy \
+    && git config --system --add safe.directory /data/surface-run/record \
+    && git config --system --add safe.directory /data/surface-run/record/.git \
     && test -z "$(git -C /opt/cain/surface status --porcelain --untracked-files=all --ignored)"
 
 # The Discord plugin, pinned in the image (/opt/cain/discord/pin.json), fetched only here:

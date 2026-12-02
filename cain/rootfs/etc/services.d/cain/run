@@ -540,8 +540,9 @@ if [ "$mode" != none ] && [ -z "$held" ] && session_up; then with_session; fi
   while true; do bun "$OPT/record/main.ts" 2>&1; sleep 10; done
 ) &
 # The surface feed (feed/main.ts, 0.21.0): a fresh signed snapshot of the open list to Dane's site
-# after each change, at most once a minute, uploaded as cain. Its three keys come from the App's options
-# and go only into its environment (and from there to each upload on its stdin). Any empty: it is off.
+# after each change, at most once a minute, uploaded as its own user, surface (never cain). Its three keys
+# come from the App's options and go only into its root environment, and from there to each upload on its
+# stdin. Any empty: it is off. So is it while the owner's enable flag or his own terms file is missing.
 (
   opt() { v="$(bashio::config "$1" 2>/dev/null || true)"; [ "$v" = "null" ] && v=""; printf '%s' "$v"; }
   SURFACE_ACCESS_CLIENT_ID="$(opt surface_access_client_id)"

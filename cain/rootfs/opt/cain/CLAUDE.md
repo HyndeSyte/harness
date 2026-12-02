@@ -678,11 +678,15 @@ read (`/opt/cain/keeper.sh store-host <host>` adds one); Amazon is refused in co
   as your own user), so never work around them by reading a store some other way.
 
 ## The surface feed
-Your App uploads a signed snapshot of the open list to his site after each change, by itself.
-`/opt/cain/surface-feed.sh status` says the last good upload, the last refusal and the next due.
-When it tells you an upload was refused, fix it as the line says: the terms file and the exporter
-config in /data/cain/surface are yours to keep, then `/opt/cain/surface-feed.sh rerun`. Never put a
-word it refused, a row, a snapshot or a dry run's output in a message, the record, a review or a job.
+Your App uploads a signed snapshot of the open list to his site after each change, by itself, as its
+own user (never you). `/opt/cain/surface-feed.sh status` says the last good upload, the last refusal
+and the next due, or why it is off. The filter (the private terms and the exporter config) is root's:
+you can't read or change it, and you can only add terms. When you're told a word stopped an upload,
+`surface-feed.sh words` lists the refused words and `places` where they are; a word of his that must
+stay home goes in with `surface-feed.sh add <term>` (the feed merges it, and that row is then left
+out), or fix the row in the record. A word that should show as it is needs the allow list, which is
+his to change. Keep the feed's refusals out of the open list, holds and notes. Never put a refused
+word, a row or a snapshot in a message, the record, a review or a job.
 
 ## Outside reviews
 Other models catch what you and the builders (all Claude) share as blind spots. Get a

@@ -1,0 +1,13 @@
+#!/bin/bash
+# Runs a command as the surface uploader (Cain 0.21.0, round 1 of pull request 130): the system user
+# `surface`, made in the image, the only one besides root that can read the surface signing key
+# (/data/surface-uploader/key) and its own process environment, where the feed's three keys live for an
+# upload (they come on stdin, never as arguments). Nothing of root's: no capabilities, no way to gain any,
+# and none of root's environment. Only the surface feed (feed/main.ts, root) uses it.
+#   as-surface <command> [args...]
+set -eu
+cd /data/surface-uploader 2>/dev/null || cd /
+exec prlimit --nproc=512:512 setpriv --reuid=surface --regid=surface --init-groups --no-new-privs --inh-caps=-all --bounding-set=-all \
+  env -i HOME=/data/surface-uploader USER=surface LOGNAME=surface SHELL=/usr/sbin/nologin \
+    PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ="${TZ:-America/New_York}" \
+    "$@"

@@ -650,5 +650,77 @@ ship-card)
   kill "$link" "$stub" 2>/dev/null
   note "the link built the Ship card from the stand-in GitHub, posted it with Ship and Not now, and refused one for a failing check"
   ;;
-*) fail "usage: in.sh points|template|switch [point]|final|alarm|plant-connector|unplant-connector|unlist-connectors|journal-there|legacy-here|record-write|build-hook|ship-card" ;;
+surface-feed)
+  # 4. The surface feed's identities (Cain 0.21.0, round 1 of pull request 130, items 1 to 3), with the
+  # image's real users: the feed (feed/main.ts, root, as the run script starts it) lays out its files,
+  # makes the filter config from the starter and the signing key as the surface user, and stays off (its
+  # keys set but no enable flag, the terms the starter). Then, as cain and as surface: who can read and
+  # write what, the uploader's environment, Cain's pending terms merged by root (additions only), and a
+  # pinned record copy surface can read, fetch and not write.
+  umask 027
+  app_start
+  as_surface() { setpriv --reuid=surface --regid=surface --init-groups env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/data/surface-uploader "$@"; }
+  ( export SURFACE_ACCESS_CLIENT_ID=img-id SURFACE_ACCESS_CLIENT_SECRET=img-secret-not-real SURFACE_PUBLISHER_TOKEN=img-token-not-real RECORD_DIR=/tmp/no-record
+    exec bun "$OPT/feed/main.ts" ) > /fp/feed.log 2>&1 &
+  feed=$!
+  waitfor 60 "the feed didn't write its status" grep -q "^surface feed: off (the owner's enable flag" $D/surface-feed/status.txt
+  kill "$feed" 2>/dev/null; wait "$feed" 2>/dev/null
+  grep -q "made the surface signing key" /fp/feed.log || fail "the feed didn't make the key as surface: $(tail -n 5 /fp/feed.log | tr '\n' ' ')"
+  ! grep -q "img-secret-not-real\|img-token-not-real" /fp/feed.log || fail "a key reached the feed's log"
+  want() { [ "$(modes "$1")" = "$2" ] || fail "$1 is $(modes "$1"), not $2"; }
+  want $D/surface-uploader "surface:surface 700"
+  want $D/surface-uploader/key "surface:surface 700"
+  want $D/surface-uploader/key/surface.key "surface:surface 600"
+  want $D/surface-policy "root:surface 750"
+  want $D/surface-policy/private-terms.txt "root:surface 640"
+  want $D/surface-policy/exporter.json "root:surface 640"
+  want $D/surface-feed "root:root 755"
+  want $D/surface-feed/diag "root:cain 750"
+  want $D/surface-feed/status.txt "root:root 644"
+  want $D/surface-run "root:surface 750"
+  [ -z "$(find /opt/cain/surface \( -perm /222 -o ! -user root \) -print -quit)" ] || fail "the exporter tree (its .git included) isn't root's and read only"
+  [ -d /opt/cain/surface/.git ] || fail "the exporter tree has no .git"
+  # Cain can read none of the uploader's, write none of the config, and set no flag.
+  ! as_cain cat $D/surface-uploader/key/surface.key >/dev/null 2>&1 || fail "cain read the signing key"
+  ! as_cain ls $D/surface-uploader >/dev/null 2>&1 || fail "cain listed the uploader's home"
+  ! as_cain cat $D/surface-policy/private-terms.txt >/dev/null 2>&1 || fail "cain read the private terms"
+  ! as_cain sh -c "echo x >> $D/surface-policy/private-terms.txt" 2>/dev/null || fail "cain wrote the private terms"
+  ! as_cain sh -c "echo '{}' > $D/surface-policy/exporter.json" 2>/dev/null || fail "cain wrote the exporter config"
+  ! as_cain touch $D/surface-feed/enabled 2>/dev/null || fail "cain set the enable flag"
+  ! as_cain sh -c "echo x > /opt/cain/surface/export/lib.ts" 2>/dev/null || fail "cain wrote the exporter"
+  as_cain cat $D/surface-feed/status.txt >/dev/null || fail "cain can't read the status"
+  # Surface reads the config and the key, and writes neither the config nor the exporter.
+  as_surface cat $D/surface-policy/private-terms.txt >/dev/null || fail "surface can't read the private terms"
+  as_surface git -C $D/surface-policy status --porcelain >/dev/null || fail "surface's git doesn't trust the policy repository"
+  as_surface cat $D/surface-uploader/key/surface.key >/dev/null || fail "surface can't read its key"
+  ! as_surface sh -c "echo x >> $D/surface-policy/private-terms.txt" 2>/dev/null || fail "surface wrote the private terms"
+  ! as_surface sh -c "echo x > /opt/cain/surface/export/lib.ts" 2>/dev/null || fail "surface wrote the exporter"
+  # The uploader's environment: a process of surface's holding a made-up token; cain can't read it.
+  /opt/cain/as-surface env SURFACE_PUBLISHER_TOKEN=img-token-not-real sleep 30 &
+  waitfor 10 "the uploader's stand-in process didn't start" pgrep -u surface -x sleep
+  pid="$(pgrep -u surface -x sleep | head -n 1)"
+  grep -qa img-token-not-real /proc/$pid/environ || fail "the stand-in didn't hold the token"
+  ! as_cain cat /proc/$pid/environ >/dev/null 2>&1 || fail "cain read the uploader's environment"
+  ! as_cain grep -qa img-token-not-real /proc/$pid/cmdline 2>/dev/null || fail "the token was in the uploader's arguments"
+  kill "$pid" 2>/dev/null
+  # Cain's pending terms: an addition merged and committed by root, a removal ignored and logged.
+  as_cain sh -c "printf 'Pinecrest\n-Juniper\nallow: zorblat\n' > $D/cain/surface/pending-terms.txt" || fail "cain couldn't write his pending terms"
+  r="$(cd "$OPT/feed" && bun -e 'import { layout } from "./layout.ts"; import { mergePending, mergeLine } from "./policy.ts"; console.log(mergeLine(mergePending(layout())!))')"
+  case "$r" in *"added 1 term"*"ignored 1 removal (line 2)"*"ignored 1 allow-list line (line 3)"*) ;; *) fail "the merge said: $r" ;; esac
+  grep -qx Pinecrest $D/surface-policy/private-terms.txt && grep -qx Juniper $D/surface-policy/private-terms.txt || fail "the merge didn't add only"
+  [ -z "$(git -C $D/surface-policy status --porcelain)" ] || fail "the merged terms weren't committed"
+  # A pinned record copy: surface reads it, fetches its upstream (the exporter's check), writes nothing.
+  { git init -q --bare -b main /tmp/gh.git && git clone -q /tmp/gh.git /tmp/keeper 2>/dev/null && mkdir -p /tmp/keeper/state \
+    && echo one > /tmp/keeper/state/PENDING.md && git -C /tmp/keeper add -A \
+    && git -C /tmp/keeper -c user.name=t -c user.email=t@example.invalid commit -qm one && git -C /tmp/keeper push -q origin HEAD:main \
+    && git -C /tmp/keeper fetch -q; } || fail "couldn't make the scratch record"
+  sha="$(git -C /tmp/keeper rev-parse HEAD)"
+  (cd "$OPT/feed" && SHA="$sha" bun -e 'import { layout, systemIds } from "./layout.ts"; import { pinRecord } from "./main.ts"; pinRecord(layout(), "/tmp/keeper", process.env.SHA!, systemIds())') || fail "pinRecord failed"
+  [ "$(as_surface git -C $D/surface-run/record rev-parse @{upstream})" = "$sha" ] || fail "surface's git doesn't see the pinned copy's upstream"
+  as_surface env GIT_OPTIONAL_LOCKS=0 git -C $D/surface-run/record fetch -q --no-tags || fail "surface couldn't fetch the pinned copy's upstream"
+  ! as_surface sh -c "echo x > $D/surface-run/record/state/PENDING.md" 2>/dev/null || fail "surface wrote the pinned copy"
+  ! as_cain ls $D/surface-run/record >/dev/null 2>&1 || fail "cain listed the pinned copy"
+  note "the feed's files are the surface user's and root's as the table says; cain reads only the status and his diagnostics"
+  ;;
+*) fail "usage: in.sh points|template|switch [point]|final|alarm|plant-connector|unplant-connector|unlist-connectors|journal-there|legacy-here|record-write|build-hook|ship-card|surface-feed" ;;
 esac
