@@ -990,9 +990,9 @@ describe("seventh round: the name gate's tokens", () => {
   test("a lower-case [common] name-word is known, and reported as name-like; a [names] one is unknown", () => {
     expect(NAME_WORDS_COMMON.has("will")).toBe(true);
     expect(NAME_WORDS.has("doug") && !NAME_WORDS_COMMON.has("doug")).toBe(true);
-    expect(unknownTokens("the job will run", policy.vocabulary)).toEqual([]);
+    expect(unknownTokens("the build will run", policy.vocabulary)).toEqual([]);
     expect(unknownTokens("ask doug", policy.vocabulary)).toEqual(["doug"]);
-    expect(sanitise("the job will run", policy).nameLike).toEqual(["will"]);
+    expect(sanitise("the build will run", policy).nameLike).toEqual(["will"]);
   });
 });
 
