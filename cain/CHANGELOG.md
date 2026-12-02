@@ -1,12 +1,19 @@
 # Changelog
 
-## 0.22.1
+## 0.23.1
 
 - A fix-only review round is still let through when the earlier findings hold a tool name ending in a date, but only that: a date written as eight digits on its own, or followed by more digits, now blocks the round, and the date has to be a real one (leap days included).
 - A card number written in groups with hyphens or spaces now blocks, in your brief and in the earlier findings.
 - The earlier findings sent with a fix-only round now come only from the seats' answers as the review runner kept them when they arrived; findings from rounds answered before this version aren't sent.
 - A review id can't be used twice: not for another change, not for the same change again, and not while a review with that id is queued.
 - A brief can't name a change key that looks like a pull request's.
+
+## 0.23.0
+
+- When Cain's session stops on a Claude usage limit, your phone and your chat hear it within 30 minutes, with nothing needed from Cain: "Cain hit his Claude usage limit". The App reads Claude Code's own limit line on his screen and his session's own history every 5 minutes. The limit's words in his own output, a diff or your messages don't raise it.
+- When his session is frozen, you hear "Cain is frozen" within 30 minutes too. The App's liveness check of his session now runs every 15 minutes instead of hourly, and he has 10 minutes to answer it. That costs about 72 more short turns of your Claude usage a day.
+- No alarm while he works on a long job whose history keeps growing or whose tool is still running, waits on you (a draft in his box, a question on his screen), restarts on purpose, or while one of his parts is down (that has its own alarm). None of these can hold the alarm past the 30 minutes.
+- Each stop is told once, in your chat and as a push to your phone, and comes down ("Cain is answering again") only when he answers a liveness check asked after it. A frozen stop later seen to be the usage limit is told once more, as the limit.
 
 ## 0.22.0
 

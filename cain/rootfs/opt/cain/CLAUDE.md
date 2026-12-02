@@ -40,7 +40,7 @@ commands that would read them fail by design, so never work around one or ask hi
   input_datetime.cain_alarms_checked through your Home Assistant connector and write its
   last_changed time, exactly as given and nothing else, into /data/work/alarms-checked. It's how
   the App knows its alarms reach his phone; nothing to tell him.
-- Once an hour your App runs a liveness check of your session: a message in chat
+- Every 15 minutes your App runs a liveness check of your session: a message in chat
   000000000000000000 from "cain-app-probe" asks for a reply. Answer it at once with the reply
   tool in that chat, text exactly `probe answered`, and nothing else. It never reaches Discord or him: nothing to tell
   him, and nothing to record.
