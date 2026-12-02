@@ -1,6 +1,9 @@
 # Design: your site fills itself, second version
 
-Status: for one outside design review, before any code. Nothing here is built yet.
+Status: written for one outside design review, before any code. Since then `main` has gained Cain
+0.21.0, a build of the site feed. This document is the design as written and doesn't describe that
+build; where they differ (the build has a fourth option, `surface_access_expires`), the build's own
+docs (`cain/DOCS.md`) say what runs.
 
 The owner's site (`surface/`) is live code, but nothing fills it. Pull request 130 had Cain's App
 upload a fresh signed snapshot of the open list after each change, with no approval per upload (the
