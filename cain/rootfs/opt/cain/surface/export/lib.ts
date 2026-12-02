@@ -905,13 +905,15 @@ function noteTimes(source: RecordSource, id: string): string[] {
 // A time from the record. One written without a year ("Dec 1", "1 Dec 10:30", "12/01") takes the year
 // of `now` (the snapshot's made_at), or the year before when that would put it more than a day after
 // `now` (Cain 0.21.0, fixes: the date parser alone gave such a time the year 2001). A two-digit year
-// ("12/01/26") is a year. One that doesn't parse with the year added is no time.
+// ("12/01/26") is a year. One that doesn't parse alone, or with the year added, is no time.
 const YEAR_WRITTEN = /\d{4}|\d{1,2}[/.-]\d{1,2}[/.-]\d{2}(?!\d)/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 export function toTime(s: string | undefined, now: number = Date.now()): number | null {
   if (!s) return null;
   const v = s.trim();
   if (!YEAR_WRITTEN.test(v)) {
+    // It must parse on its own first: the date parser takes almost anything with a year after it.
+    if (Number.isNaN(Date.parse(v))) return null;
     const year = new Date(now).getUTCFullYear();
     const t = Date.parse(`${v} ${year}`);
     if (Number.isNaN(t)) return null;

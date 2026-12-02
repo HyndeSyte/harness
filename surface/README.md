@@ -346,6 +346,20 @@ is.
   capitalised word itself (a month or weekday only beside a parsed date). The signer also walks every
   string of the signed object, whatever its field, and refuses one not in the one normal form (NFKC,
   the cut's ellipsis aside, no invisible formatting character).
+- **The vocabulary (Cain 0.21.0, fixes).** `export/vocabulary.txt` is the lower-case allow list: SCOWL's
+  English, American and British words of sizes 10, 20 and 35 (http://wordlist.aspell.net/, pinned as the
+  npm package wordlist-english 1.2.1, its tarball's integrity in the file's header with SCOWL's
+  permissive licence), lower-case a to z words only, about 38,600. Every word that is also a given name
+  or surname (the bundled name lists, `name-words.txt`) and every month and weekday is left out; of
+  those, the ones of sizes 10 and 20 and the size 35 ones that are surnames only (heater, long, case)
+  are in `name-words.txt`'s `[common]` section instead, so they are known in lower case and listed in
+  the dry run's report, but not ken, chuck or cam; the other size 35 given names (sally, peter, martin)
+  stay unknown in lower case. It never makes a capitalised word known: that is `common-words.txt` and
+  `allow_words` alone, as before. `export/tools/build-vocabulary.ts` rebuilds it from the unpacked
+  package and prints the `[common]` words. `cain/tools/vendor-surface.sh` copies it into Cain's image.
+- **Times without a year (Cain 0.21.0, fixes).** A Since or note time written with no year ("Dec 1",
+  "12/01") takes the year of the snapshot's made_at, or the year before when that would put it more
+  than a day after made_at; one that doesn't parse alone is no time. A two-digit year ("12/01/26") is a year.
 - **The gate's words.** Words are runs of Unicode letters (with their marks), joined by an apostrophe
   or a hyphen; digits, underscores and everything else split them. A possessive ('s, or ' after s)
   and the contractions ('d, 'll, 're, 've, 'm, n't; can't, won't, shan't) are taken off before a
@@ -354,8 +368,8 @@ is.
   all-caps word is a capitalised word: "KESTREL" is gated, "OK" and "DONE" stand. "a.m." and "p.m."
   are known.
 - **Unknown words.** Every lower-case or uncased word in an exported text that isn't in the word
-  list (the allow words, the months and weekdays, `name-words.txt`'s `[common]` words, and the words
-  the exporter puts in itself: you, your, someone, a link, an email address and so on), looked up
+  list (the allow words, the months and weekdays, `name-words.txt`'s `[common]` words, the vocabulary,
+  and the words the exporter puts in itself: you, your, someone, a link, an email address and so on), looked up
   with its possessive or contraction off and as an inflection of a known word ("brings", "carried",
   "fixing", "stopped"), is counted and listed in the dry run's `--report` file. Eighth round: a letter
   run touching a digit is looked up by its letters ("zorblat2" by "zorblat"); only a whole record-code
