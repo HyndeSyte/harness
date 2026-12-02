@@ -12,30 +12,59 @@ within 30 minutes:
 
 1. a stuck Cain session;
 2. a failed cloud or scheduled job;
-3. plan usage at 80 percent.
-
-Where a rule below waits longer than 30 minutes (a Build's 1 hour to its first push, a 2 hour
-hang), the 30 minutes runs from the moment the rule is met.
+3. plan usage at 80 percent, best effort only (3.2 says why it can't be guaranteed).
 
 This document covers detection and the delivery it needs. Alarms off Discord are pull request
-114 (`docs/design/alarms-approvals-off-discord.md`, branch
-`claude/alarms-approvals-off-discord-design`); section 6 says how the two fit.
+114 (`docs/design/alarms-approvals-off-discord.md`); section 6 says how the two fit.
 
 Paths are relative to the repository root. `opt/` means `cain/rootfs/opt/cain/`.
 
-## Round 1 review: where each point is closed
+## The bounds, added up
+
+Each bound runs from the stop to Home Assistant's 2xx for its push, with the checker's 5 minute
+pass counted once. A post Home Assistant refuses is retried at the next 10 minute tick (2.1);
+Home Assistant down is pull request 114's case.
+
+| Stop | Sum | Bound |
+|---|---|---|
+| The limit on his screen or in his transcript | next pass | 5 |
+| A typed line not answered | 20, then one pass | 25 |
+| An idle session, nothing typed | next ask at most 10, its 10 minute deadline, one pass | 25 |
+| A typed line across a session start | the grace never holds a line past 25 (2.4), one pass | 30 |
+| The plan at its limit, whatever the figure says | the stuck path, rows above | 30 |
+| A Build check that ends red | next pass | 5 |
+| A Build that breaks its push rule (4.3) | from the push it owed: 5 more to 30 minutes, one pass | 10 |
+| A failed laptop beat, a failed PC result | next pass | 5 |
+| Plan usage at 80, the figure honest and fresh | next pass after the figure is written | 5 |
+
+Stated limits, where 30 minutes is not claimed:
+
+- **A Build that dies silently** right after a push is told 35 minutes after that push: its
+  rule allows 25 minutes between pushes, and the raise waits for 30.
+- **A Ship** is judged 45 minutes after its pass, so a failed install is told within 50
+  minutes of the pass, however early it failed.
+- **A stop inside a planned window** (2.4) is told when the window closes.
+- **A hung laptop task** is told within one pass of the laptop's next request after its
+  deadline; asleep, it is not news (4.5).
+- **A hung PC run** is told one pass after its expiry plus 30 minutes (4.4).
+- **Usage at 80** is best effort (3.2).
+- **Receipt on the phone** is unprovable here (2.2).
+
+## Round 2 review: where each point is closed
 
 | Point | Closed in |
 |---|---|
-| 1. Delivery that can't be lost in one call | 2.1, 6 |
-| 2. Cloud jobs within 30 minutes | 4.3 |
-| 3. A stuck idle session within 30 minutes | 4.2 |
-| 4. Usage honestly bounded | 3.2, 3.3 |
-| 5. Start grace bounded | 2.3 |
-| 6. Only root can clear | 2.4 |
-| 7. Laptop sleep is not news | 4.5, 3.2 |
-| 8. End-to-end proof | 7 |
-| 9. The gateway-down case stated for now | 6 |
+| 1. The idle-session bound adds up | 4.2 |
+| 2. Builds report within 30 minutes | 4.3 |
+| 3. No start grace for stops | 2.4 |
+| 4. Usage, honestly | 3.2 |
+| 5. Delivery confirmed per group | 2.2, 7.2 |
+| 6. What clears, and why it is trustworthy | 2.5 |
+| 7. Laptop sleep and the usage cap | 4.5, 2.3 |
+| 8. Planned gateway restarts | 2.4, 6 |
+| 9. Owed lines after an outage | 2.1 |
+
+Round 1's points are closed in the same sections; its table is in the pull request's history.
 
 ## 1. Rules this design keeps
 
@@ -43,376 +72,326 @@ Paths are relative to the repository root. `opt/` means `cain/rootfs/opt/cain/`.
 - No persistent Home Assistant notification. Every push goes through the existing "Cain App
   alarms" automation (`cain/DOCS.md`, "If Cain stops"), which calls only
   `notify.mobile_app_<his phone>`.
-- No alarm for an install or a planned restart (2.3).
-- No new paid service, account or key. Where one might help, it is an open question
-  (section 9) with what it gives and what it costs.
-- No recurring drills. The proof (section 7) runs once.
+- No alarm for an install or a planned restart (2.4).
+- No new paid service, account or key; no new taps, cards or approvals; no drills he runs.
 - Reuse what exists before adding anything, and the simplest path before machinery.
-- One signal per stop, cleared when it is over. No repeats beyond that.
+- One signal per stop, cleared when it is over.
 - Detection and delivery run as root inside Cain's App, outside his session, like
   `notice.sh`, `unstick.sh`, `watch.sh` and the probe. Nothing here asks Cain's session to
   notice anything: a stuck session is one of the things to catch.
 
 ## 2. How a signal travels
 
-### 2.1 The route and its delivery
+### 2.1 The route and the outbox
 
 One root checker, run in the probe's 5 minute pass (`opt/probe/main.ts`), judges every rule in
 sections 3 and 4. Each signal is one `opt/notice.sh tell <kind> [cause]`, and its end one
 `opt/notice.sh clear <group>`.
 
 - **The outbox.** `notice.sh` keeps each group's state in root's own folder
-  (`/data/c1/notice.d`), including whether Home Assistant took its push. That folder is the
-  outbox. A push Home Assistant has not accepted (no 2xx from the `notice_hook` webhook) is
-  tried again by `notice.sh tick`, every 10 minutes, until it is accepted. One failed call
-  loses nothing.
+  (`/data/c1/notice.d`). A push Home Assistant has not accepted (no 2xx from the
+  `notice_hook` webhook) is tried again by `notice.sh tick`, every 10 minutes, until it is.
 - **Root's own code only.** `notice.sh`, `alert.sh`, the probe and the checker are image files
-  under `/opt/cain`, owned by root. The session's user can't edit them, and the outbox is not
-  readable or writable by it. No signal passes through a script the session can edit.
-- **A crossing stays owed.** A usage crossing not yet delivered stays owed: its clear waits
-  until its raise was accepted, so a figure that drops back first still sends the push.
-- **A dead checker is told.** The root checker pings the existing uptime service
-  (`probe_heartbeat_url`, Healthchecks) each pass, once it has finished that pass.
-  A checker that dies or hangs stops the pings, and the service emails him. So does a dead Pi.
-- **The App or Pi down** is pull request 114's case. Until it lands, those are told only by
-  the uptime service's emails (`heartbeat_url`, `probe_heartbeat_url`).
+  under `/opt/cain`, owned by root; the outbox is not readable or writable by the session's
+  user. No signal passes through a script the session can edit.
+- **A crossing stays owed.** A usage raise not yet accepted is not cleared first, so a figure
+  that drops back still sends the push.
+- **Owed lines after an outage.** When the App starts with lines still owed, each one whose
+  cause is already resolved (its clear holds now) is dropped with its clear before the outbox
+  flushes. Then one summary line says how long the App was down and what was raised and
+  resolved meanwhile.
+- **A dead checker is told.** The checker pings the existing uptime service
+  (`probe_heartbeat_url`) at the end of each pass. A checker that dies or hangs stops the
+  pings, and the service emails him. So does a dead Pi.
+- **The App or Pi down** is pull request 114's case; until it lands, the uptime emails.
 
-The "Cain App alarms" automation turns `state: on` into a time-sensitive push tagged
-`cain_app_<group>`, and `state: clear` into an active push under the same tag, which replaces
-it on the phone. It needs no change: a new group is a new tag. Each new kind needs a group in
-`group_of`, a title and text in `alarm`, and a clear text, in the plain style of the others.
+The automation turns `state: on` into a time-sensitive push tagged `cain_app_<group>`, and
+`state: clear` into an active push under the same tag, which replaces it on the phone. Each new
+kind needs a group in `group_of`, a title and text in `alarm`, and a clear text.
 
-### 2.2 One push per stop
+### 2.2 Delivery confirmed per group
 
-`notice.sh` sends an alarm that still stands again once a day (`DAY`). The usage kinds instead
-use the no-repeat case `self-off` already has (`[ "$kind" != self-off ] || [ "$sent" = 0 ]`):
-sent once, and again only after a clear. The stopped-work kinds keep the daily reminder,
-since a job that stays stopped is still news a day later.
+A 2xx says only that Home Assistant took the post: it answers every webhook alike.
 
-### 2.3 Starts, installs and restarts
+- Each push carries a short random message id that root makes and keeps in the outbox.
+- After its notify step, the automation appends that id to a per-group helper
+  (`input_text.cain_alarm_<group>`, the last few ids, oldest dropped). Job groups share one
+  helper per kind of job (cloud, PC, laptop).
+- Root reads the helper back by the route `notice.sh` already uses for its daily probe, and
+  marks the line confirmed when its id is there.
+- **Unconfirmed also goes to chat.** A line not confirmed by the next tick also goes to his
+  Discord chat through the link, once. The App keeps Home Assistant's API off, so the read goes
+  through Cain's read-only connector: while his session is the thing stuck, lines stay
+  unconfirmed and so reach chat as well.
+- The automation's added step and the helpers are a one-time setup written in `cain/DOCS.md`,
+  like the helper the daily probe already uses.
+- The id proves the automation ran its notify step for that line. Receipt on the phone itself
+  stays unprovable.
 
-- **Grace.** No new signal is raised in the 20 minutes after Cain's App starts. That is longer
-  than an install and pull request 114's 15 minute hold.
-- **Persisted, not renewed.** The grace's start time is kept in root's `/data`. A start within
-  an hour of the last grace's start gets no new grace, so repeated starts can mute nothing for
-  more than 20 minutes in an hour.
-- **A limit is never muted.** `usage-limit` seen on screen or in the transcript is raised at
-  once, grace or not.
-- **Deadlines missed while down** are judged at once when the grace ends.
-- **Cain's session restart** (not the App) neither raises nor clears anything by itself: the
-  checker's state is root's, in `/data`. The stuck-session check starts its count afresh on a
-  new session.
+### 2.3 One push per stop
 
-### 2.4 Who writes each input, and who can clear
+`notice.sh` sends an alarm that still stands again once a day. The usage kinds instead use the
+no-repeat case `self-off` already has: sent once, and again only after a clear. So every 80
+percent crossing after a clear is told. The once-a-day cap applies only to `usage-limit` from
+the five hour window, which can cross several times a day.
 
-Every input names its writer. An input the session's user can write may raise a signal, but
-clears it only together with a sign root observed itself.
+### 2.4 Starts, installs and restarts
 
-| Input | Writer | Raises | Clears with |
-|---|---|---|---|
-| His screen (tmux) | the session's user | `usage-limit`, `unanswered` | the link's record of a reply posted |
-| His transcripts | the session's user | `usage-limit`, `unanswered`, `extra-spend` | the link's record of a reply posted |
-| Plan file (`/data/cain/plan-usage.json`) | the session's user | `usage-80`, `usage-limit`, `usage-unknown` | root's clock past the reset recorded at the raise (at most 7 days, or 5 hours for the five hour window) |
-| PC job files | the session's user and the PC worker | `job-stopped` (PC) | a job's result pushed through root (the PC keeper's fetch) |
-| The link's run records | root (the link) | `job-stopped` (cloud) | root's own GitHub read |
-| GitHub checks and pushes | GitHub, read by root | `job-stopped` (cloud) | itself |
-| Laptop beats | laptop sessions, through the record keeper (root) | `job-stopped` (laptop) | itself; the record keeper refuses a beat from `cain` |
-| The installed version | root (`probe/main.ts install`) | `job-stopped` (Ship) | itself |
+- **No start grace.** Every deadline that passed while the App was down is judged at once
+  when it starts.
+- **One grace: a session start.** For 10 minutes after Cain's session starts, `unanswered` is
+  not raised. It never holds a line past 25 minutes from when it went in, so with one pass a
+  line is told within 30.
+- **One quiet window: planned work.** The install record (`probe/main.ts install`, root's)
+  is the planned-work marker. A Ship's pass, which the link records, opens the window; it
+  closes 10 minutes after that Ship's install record, or 45 minutes after the pass if none
+  comes (then the Ship's own alarm, 4.3, raises). Inside it the stuck checks and the gateway
+  check raise nothing. Each pass opens one window, once: it never renews. A stop still standing
+  when it closes is judged at once, against its real onset.
+- **A limit is never muted.** `usage-limit` on screen or in the transcript is raised at once,
+  window or not.
+- **Cain's session restart** neither raises nor clears anything by itself: the checker's state
+  is root's, in `/data`.
+
+### 2.5 What clears, and why it is trustworthy
+
+A clear needs a fact root observed itself. What the fact says doesn't matter, only that it
+happened: the session can write any text, but it can't make root record a post root didn't
+make. An input the session's user can write may raise a signal; it never clears one.
+
+| Group | Raised from (writer) | Cleared by (root's own fact) |
+|---|---|---|
+| `stuck`, `limit` | his screen, his transcripts (the session's user) | the link posted a reply of Cain's after the raise; for `limit`, also root's clock past the reset |
+| `usage` | the plan file (the session's user) | root's clock past the reset recorded at the raise |
+| `extra` | the plan file and his transcripts | root's clock past the week's reset |
+| `jobs-<cloud run>` | the link's run records, GitHub (read by root) | a later push whose checks all pass, read by root |
+| `jobs-ship` | the link's pass, the installed version (root) | the install record of the shipped version |
+| `jobs-pc` | PC job files (the session's user, the PC worker) | a job's result arriving through root (the PC keeper's fetch) |
+| `jobs-<laptop task>` | beats through the record keeper (root) | its next `finished` beat; the keeper refuses a beat from `cain` |
 
 ## 3. Usage early warning
 
 ### 3.1 What exists
 
-- `opt/statusline.ts` runs as Cain on each refresh of his session. From the session's JSON
-  it keeps `rate_limits.seven_day` (`used_percentage`, `resets_at`) in
-  `/data/cain/plan-usage.json`.
-- `opt/plan-usage.ts` reads that file defensively (owner, size, no symlink, not in the
-  future, not past its reset, not older than 2 hours) and returns a fraction or "unknown".
-- `opt/guard.ts` uses the fraction to hold "other" work below the reserve floor
-  (`usage_reserve_percent`, default 25). It tells no one: a hold is a line in
-  `/data/review-guard.log`, and `review.sh guard` prints two lines for his daily usage row.
-- The review seats' spend is capped per month in code and refused at the cap.
-
-So today the plan figure is read and acted on, but nothing tells the owner at any level.
+- `opt/statusline.ts` runs as Cain on each refresh of his session and keeps
+  `rate_limits.seven_day` (`used_percentage`, `resets_at`) in `/data/cain/plan-usage.json`.
+- `opt/plan-usage.ts` reads it defensively and returns a fraction or "unknown".
+- `opt/guard.ts` holds "other" work below the reserve floor and tells no one.
 
 ### 3.2 The signals
 
 The checker reads the plan with the same `readPlanUsage` the guard uses.
 
-The figure is advisory: the session's user writes the file. A wrong figure can only cause or
-hide a usage push. It never releases work (root's cap in `opt/other-cap.ts` still limits that),
-and it never hides a limit: the limit is always also caught by the stuck path (4.2), which
-does not read this file.
-
 | Kind | Group | Raised when | Cleared when |
 |---|---|---|---|
-| `usage-80` | `usage` | the week's figure is 80 percent or more | the reset recorded at the raise has passed |
-| `usage-limit` | `limit` | the week's figure is 100, the five hour figure is 100 (3.3), or the limit is on his screen or in his transcript (4.2) | the reset recorded at the raise has passed and the link has recorded a reply posted since |
-| `usage-unknown` | `usage` | his session is at work and the figure is more than 2 hours old | a fresh figure is read |
+| `usage-80` | `usage` | the week's figure is 80 or more | the reset recorded at the raise has passed |
+| `usage-limit` | `limit` | the week's or the five hour figure is 100 (3.3), or the limit is on his screen or in his transcript (4.2) | 2.5 |
+| `usage-unknown` | `usage` | his session is at work and the figure has not been refreshed for 30 minutes | a fresh figure is read |
 | `extra-spend` | `extra` | see 3.4 | the week resets |
 
-- Each kind is raised once, and again only after its clear (2.2).
-- "At work" means his screen shows a turn at work, or the link recorded a reply in the last 2
-  hours. An idle session's old figure is not news and raises nothing.
-- `usage-limit` from the five hour window pushes at most once a day.
-- The push says the figure, when it resets (written as people say it), and what the App does
-  meanwhile ("other work is held; calendar and answers go on").
+- "At work" means his screen shows a turn at work, or the link posted a reply of Cain's in the
+  last 30 minutes. An idle session's old figure is not news.
+- `usage-unknown` is raised once, and again only after its clear (2.3).
+- The push says the figure, when it resets, and what the App does meanwhile.
+
+**Honestly:** the figure is written by the session's user. A false low reading can hide the 80
+percent warning; the file's checks catch a damaged figure, not a wrong one. The limit itself is
+always caught by the stuck path (4.2), which doesn't read this file, within 30 minutes. A
+crossing driven by other use of the plan (a laptop session) while Cain is idle is read only
+once his session next refreshes. So the 80 percent case is best effort, not guaranteed. A
+wrong figure never releases work: root's cap in `opt/other-cap.ts` still limits that.
 
 ### 3.3 The five hour window
 
-The freeze the owner hit is most likely the short window. Claude Code hands the status line
-`rate_limits` for a Pro or Max plan, and the code keeps only `seven_day`. If that input also
-carries a `five_hour` window of the same shape, `statusline.ts` keeps it beside the week in the
-same file, under the same rules. The Build must first confirm the field from a captured status
-line input. If it is not there, this row is dropped and the limit is caught by the stuck path
-alone (4.2).
+The freeze the owner hit is most likely the short window. If the status line input carries a
+`five_hour` window beside `seven_day`, `statusline.ts` keeps it in the same file, under the same
+rules. The Build first confirms the field from a captured input; if it is absent, this row is
+dropped and the limit is caught by the stuck path alone.
 
 ### 3.4 Extra spend
 
-Nothing in the repo reads extra spend. The plan's figures are percentages of the allowance;
-past 100 percent, a plan with extra usage turned on keeps answering and bills it, and nothing
-local can see the bill.
-
-The one sign the Pi can read: the week or five hour figure at 100 and his session still
-finishing turns after it. That raises `extra-spend` once per week. It is a sign, not a
-measurement. The certain answer is to switch extra usage off in the account's settings, so a
-limit is simply a stop (open question 1).
+Nothing local can see extra spend's bill. The one sign the Pi can read: a figure at 100 and his
+session still finishing turns after it. That raises `extra-spend` once per week. It is a sign,
+not a measurement; the certain answer is open question 1.
 
 ## 4. Stopped work
 
 ### 4.1 The rule for every job
 
-Each automated job leaves a start record and a finish record, or a heartbeat. The checker
-reads them against a table of expected times and raises one signal per job that is late:
-
-- **Missed:** no start since its last expected start plus its grace.
-- **Hung:** started, and no finish by start plus its longest normal run plus its grace.
-- **Failed:** a finish that says it failed. Raised at the next pass.
-
-A late or failed job raises `job-stopped` (group `jobs-<job>`, so one job's push never
-replaces another's) and clears when the job next finishes well, by the signs in 2.4. Expected
-times live beside each job's code, except the laptop tasks (4.5).
+Each automated job leaves a start and a finish record, or a heartbeat. The checker reads them
+against a table of expected times and raises `job-stopped` (one group per job, so one job's
+push never replaces another's) when one is missed, hung or failed. A failed finish is raised
+at the next pass. It clears by the facts in 2.5.
 
 ### 4.2 Cain's session
 
-What exists:
-
-- `opt/prompt-state.sh` reads his screen: `ready`, `draft`, `dialog` or `other`. A usage-limit
-  message above an empty prompt reads `ready`.
-- `opt/unstick.sh`, every 10 seconds: a `dialog` for 5 minutes gets Esc; still there 5 minutes
-  later, a fresh session, at most once an hour. It tells the owner (`waiting`) only on three
-  Escs in an hour.
-- `opt/watch.sh` raises `stalled` when lines wait to go in and nothing went in for 30 minutes,
-  and `signin` after 30 minutes at a sign-in.
-- The probe (`opt/probe/core.ts`): every 5 minutes, his parts are up; every hour, a fixed line
-  he must answer within 20 minutes, else `probe`. `screenOf` raises `api-down` and
-  `needs-signin` from the screen. `turn-long` after 2 hours at work.
-
-What they miss for a usage-limit freeze: "went in" is not "answered"; the Esc can hide a limit
-dialog; no pattern knows the limit's words; and the hourly ask with 20 minutes to answer
-bounds an idle session at 80 minutes, under a title that does not say limit.
+What exists: `opt/prompt-state.sh` reads his screen (`ready`, `draft`, `dialog`, `other`);
+`opt/unstick.sh` gives a `dialog` Esc after 5 minutes; `opt/watch.sh` raises `stalled` when
+lines can't go in; the probe asks an hourly liveness line with 20 minutes to answer and reads
+`api-down` and `needs-signin` from the screen. What they miss for a limit freeze: "went in" is
+not "answered", the Esc can hide a limit prompt, no pattern knows the limit's words, and the
+hourly ask bounds an idle session at 80 minutes.
 
 The additions, all in the checker's pass:
 
-- **Unanswered input.** A line went in (`/data/checkin.delivered`) 20 minutes ago or more, his
-  screen is not at work, and no answer since: raise `unanswered` (group `stuck`). Any typed
-  line counts. An answer is a complete assistant message, one whose turn ended. A partial
-  assistant line does not count. A limit line in the transcript does not count.
-- **Liveness every 20 minutes, by default.** The probe's fixed line goes in every 20 minutes
-  instead of hourly. It goes in only while his screen is ready, and an idle session that has
-  not answered it within 5 minutes raises `unanswered`. Cost: about 50 more short turns a day
-  from the plan.
-- **The limit by its words, from both sources.** A usage-limit pattern beside the sign-in and
-  API ones in `screenOf`, and the same limit read from the transcript, where Claude Code writes
-  it as an error line in place of an answer. A prompt that flashes between screen samples is
-  still caught in the transcript. Either raises `usage-limit` at once. The Build takes both
-  patterns from a real capture, and a test holds the capture.
-- **Esc does not clear it.** The unanswered check does not look at the Esc.
-- **Clears** need the link's record of a reply posted (2.4).
-
-The bounds, from the moment his session stops answering:
-
-- the limit on screen or in the transcript: the next 5 minute pass;
-- a typed line not answered: 20 minutes plus one pass, so 25;
-- an idle session, nothing typed: the next liveness line (at most 20 minutes), 5 minutes to
-  answer, one pass, so 30.
+- **Unanswered input.** A line went in (`/data/checkin.delivered`) 20 minutes ago or more and
+  no answer since: raise `unanswered` (group `stuck`). An answer is a complete assistant
+  message; a partial line or a limit line in the transcript is not one.
+- **The liveness ask every 10 minutes, with a 10 minute deadline.** The probe's fixed line is
+  due every 10 minutes instead of hourly, and is due answered 10 minutes after it was due. Not
+  answered by then raises `unanswered`. So from a freeze to the push is at most 20 minutes plus
+  one pass. Cost: 144 asks a day instead of 24, about 120 more short turns from the plan.
+- **Never typed over his own input.** While his screen shows his own input (`draft`), or
+  anything but `ready`, the ask waits. The wait counts toward its deadline, so a screen that
+  never comes back to `ready` raises on time.
+- **The limit by its words, from both sources.** A usage-limit pattern in `screenOf`, and the
+  same limit read from the transcript, where Claude Code writes it in place of an answer. So a
+  prompt that was dismissed (by Esc or by hand) or flashed between samples is still seen.
+  Either raises `usage-limit` at once. Both patterns come from a real capture, kept in a test.
 
 ### 4.3 Cloud Build and Ship runs started by Cain
 
-What exists: Cain starts each run with RemoteTrigger. `checkin.sh` types "cloud job check"
-into his session every 15 minutes while `/data/jobs` has files. That check runs through his
-session, so a stuck session checks nothing, and "still running" has no bound.
+Today the cloud job check runs through his session, so a stuck session checks nothing, and
+"still running" has no bound. The start record already reaches root: the RemoteTrigger hook
+sends every Build start to the link (`POST /guard-hold`) and every Ship run to `/ship-pass`.
 
-The start record already reaches root: the RemoteTrigger hook sends every Build start to the
-link (`POST /guard-hold`) and every Ship run to `/ship-pass`. The link runs as root and reads
-GitHub. So:
-
-- **One record per run.** The link gives each start it is told of its own run id, with its
-  branch, label and start time, in its own state. A run is tracked by that id, never by branch
-  or tag: two runs on one branch are two records. Cain's session cannot write or delete them.
-- **Build, red:** a check on a head the run pushed that finished red raises `job-stopped` at
-  the next pass. It clears when a later push's checks all pass.
-- **Build, no push:** no push to its branch within 1 hour of its start raises it.
-- **Build, hung:** no push for 2 hours, while its checks are not all green, raises it.
-- **Build, finished:** a pull request from its branch, head pushed after its start, every
-  check green.
-- **Ship:** finished when the installed version is the shipped one, within 1 hour of its pass.
-  For Cain, `probe/main.ts install` records each version at start. For Harness, the version in
-  its health answer; the Build confirms it carries one and adds it if not.
-- The 2 day delete in `checkin.sh` stays. Alarms no longer depend on it.
-
-A run that stops at the usage limit is caught here too, whatever the cause.
+- **One record per run.** The link gives each start its own run id, with branch, label and
+  start time, in its own state. Two runs on one branch are two records. Cain's session can't
+  write or delete them.
+- **A run that never reached the hook is not a run.** It has no record and nothing watches it;
+  Cain's own RemoteTrigger call is what failed then.
+- **The push rule.** Every Build job's text requires a first push within 15 minutes of its start
+  and a push at least every 25 minutes while it works. Cain's job template carries the line.
+- **No push for 30 minutes** (from its start or its last push) raises `job-stopped`, unless its
+  pull request's checks are all green on a head it pushed (finished).
+- **A red check:** a check on a head the run pushed that has finished red (terminal, not
+  queued or re-running) raises at the next pass. It clears when a later push's checks all pass.
+- **Ship:** no installed version equal to the shipped one 45 minutes after its pass raises.
+  For Cain, the install record; for Harness, the version in its health answer (the Build adds
+  it if missing).
 
 ### 4.4 PC jobs
 
-What exists (`opt/pcjobs/`, `cain/docs/pc-jobs.md`): the PC keeper sends its notices to
-Discord through the link, once each. None reaches the phone.
-
-PC jobs run only while he is at the PC and starts a run himself, so what can stop unseen is a
-run he started and walked away from:
-
-- **Hung run:** a job claimed by the worker with no result by its expiry plus 30 minutes
-  raises `job-stopped` (group `jobs-pc`).
-- **Failed run:** a result whose code is a failure, not a hand-off, raises it at the next pass.
-  Hand-offs (`needs_login`, `blocked_captcha`, `pending_email_confirmation`) wait on him at the
-  PC and are not pushed.
-- It clears only on a job's result pushed through root (2.4).
-- The keeper's existing notices stay on Discord. The keeper, already root, calls
-  `notice.sh tell` for these two cases.
+PC jobs run only while he is at the PC and starts a run himself; what can stop unseen is a run
+he walked away from. A job claimed with no result by its expiry plus 30 minutes, or a result
+whose code is a failure (not a hand-off such as `needs_login`), raises `job-stopped` (group
+`jobs-pc`). The keeper, already root, calls `notice.sh tell`; its Discord notices stay.
 
 ### 4.5 Laptop scheduled tasks
 
-Nothing on the Pi sees them today. Laptop sessions reach the Pi one way: a request file in the
-record's `inbox/`, which the record keeper (`opt/record/main.ts`) reads every minute.
+Laptop sessions reach the Pi one way: a request file in the record's `inbox/`, read every
+minute by the record keeper (`opt/record/main.ts`).
 
-- **Registration.** Each laptop task adds one row to `state/expected-jobs.md` in the record:
-  its name, its longest normal run and its grace. An unregistered task is not watched.
-- **Beats.** A task's first step leaves an inbox request
-  `{"op": "beat", "task": "<name>", "state": "started"}`, and its last step one with
-  `"finished"` or `"failed"`. The record keeper keeps beats in its own `/data` file and commits
-  nothing for them. Only `laptop:<session>` senders may beat.
-- **Pushed only when failed or hung.** A laptop asleep or off is not news: a missed run never
-  pushes. This answers what was open question 3, by default.
+- **Registration.** Each laptop task adds a row to `state/expected-jobs.md` in the record: its
+  name, its longest normal run and its grace. An unregistered task is not watched.
+- **Beats.** A task's first step leaves `{"op": "beat", "task": "<name>", "state":
+  "started"}`, and its last one `"finished"` or `"failed"`. Only `laptop:<session>` senders may
+  beat. The keeper keeps beats in its own `/data`.
+- **Failed** raises at the next pass.
+- **Hung only once seen awake.** A task past its run plus grace is judged hung only after the
+  keeper next receives any laptop request, so a laptop asleep or off mid-task is not news. A
+  missed run never pushes.
 
 ### 4.6 Cain's own timed work
 
 The check-ins, the probe and the alarm tick are the App's own loops. While the App is up, the
-probe's checks and the "boots", "unseen" and "all" groups catch one dying, and a dead checker
-stops the uptime pings (2.1). While the App is down, it is pull request 114's case.
+probe and the "boots", "unseen" and "all" groups catch one dying, and a dead checker stops the
+uptime pings (2.1). While it is down, it is pull request 114's case.
 
 ## 5. Every way work can stop today
 
-"Told" means it reaches the phone today (Discord alone is noted as such).
+"Told" means it reaches the phone today.
 
-| Way it stops | Told today? | How | Gap | This design |
-|---|---|---|---|---|
-| Cain's session frozen at a usage limit | Late and unclear | hourly probe answer, `probe`, 80 minutes or more | not told as a limit; too slow | `usage-limit` from screen and transcript (next pass), `unanswered` (25 minutes) |
-| A dialog on his screen | Only on repeats | `unstick.sh` Esc, `waiting` after 3 in an hour | one Esc over a broken session is silent | `unanswered` after the Esc |
-| Lines typed in but not answered | No | `watch.sh` counts "went in" as fine | "went in" is not "answered" | `unanswered` |
-| Lines that cannot go in | Yes | `watch.sh` `stalled`, 30 minutes | none | unchanged |
-| His session idle and dead, nothing typed in | Late | hourly probe, up to 80 minutes | over 30 minutes | liveness every 20 minutes, 5 to answer (30) |
-| Turn at work for hours | Yes | `turn-long`, 2 hours | none | unchanged |
-| Sign-in needed | Yes | `needs-signin`, `signin` | none | unchanged |
-| Model API errors on screen | Yes | `api-down`, at once | none | unchanged |
-| Session or App restart loops | Yes | `restarts`, `self`, `unseen`, `boots`, `asked`, `all`, `update` | none | unchanged |
-| The stop checker dead or hung | No | nothing | not seen | uptime pings stop, email (2.1) |
-| Cain's App down or crashed | Email only | `heartbeat_url`, `probe_heartbeat_url` | no push | pull request 114 |
-| The gateway down | Yes | `probe` (gateway layer) | none | this route until 114 lands, then Discord only (6) |
-| Harness down | Discord only | `link/watch.ts` | no push | pull request 114 |
-| Plan at 80 percent | No | guard holds silently | not told | `usage-80` |
-| Plan at its limit | No | guard holds silently | not told | `usage-limit`, and the stuck path |
-| Plan figure stale while at work | No | read as unknown | not told | `usage-unknown`, once |
-| Extra spend past the plan | No | nothing reads it | not seen | `extra-spend` (a sign), or open question 1 |
-| Cloud Build run red, silent or hung | Only through Cain | cloud job check in his session | lost if he is stuck; no bound | link's run record, `job-stopped` |
-| Cloud Ship run fails or hangs | Only through Cain | same | same | link's run record and the installed version |
-| PC run hung or failed | Discord only | keeper notices | no push | `job-stopped` |
-| Laptop task hung or failed | No | nothing sees them | not seen | registration, `beat`, `job-stopped` |
-| Laptop task missed (asleep or off) | No | nothing | none: not news | not pushed |
-| Home Assistant down | Email | uptime emails, pull request 114 | no push possible | pull request 114 |
-| Pi down | Email | uptime emails | no push possible | unchanged |
-| The alarm route itself broken | Yes | `notice.sh probe` readback, `phone` group to Discord | none | unchanged |
+| Way it stops | Told today | This design |
+|---|---|---|
+| Session frozen at a usage limit | late, 80 minutes or more, not as a limit | `usage-limit` (next pass), the stuck path (25) |
+| A dialog on his screen | only on 3 Escs in an hour | `unanswered` after the Esc |
+| Lines typed in, not answered | no | `unanswered` (25) |
+| Lines that can't go in | `stalled`, 30 minutes | unchanged |
+| Session idle and dead | hourly probe, up to 80 minutes | the 10 minute ask (25) |
+| Turn at work for hours, sign-in, API errors, restart loops | yes | unchanged |
+| The stop checker dead | no | uptime pings stop, email |
+| Cain's App, Harness, Home Assistant down | email or Discord only | pull request 114 |
+| The gateway down | `probe` | unchanged; quiet in a planned window (6) |
+| Plan at 80 percent, at its limit, figure stale | no | `usage-80`, `usage-limit`, `usage-unknown` |
+| Extra spend past the plan | no | `extra-spend` (a sign), or open question 1 |
+| Cloud Build or Ship red, silent or hung | only through Cain | the link's run records, `job-stopped` |
+| PC run hung or failed | Discord only | `job-stopped` |
+| Laptop task hung or failed | no | `beat`, `job-stopped` |
+| Laptop task missed (asleep or off) | no | not news |
+| Pi down | email | unchanged |
+| The alarm route itself broken | the daily probe's readback | per-line confirmation, chat fallback (2.2) |
 
 ## 6. Fit with pull request 114
 
-Consistent: both use only `notify.mobile_app_<his phone>`, no persistent notifications, tags
-per signal; 114 watches what Cain's App cannot see of itself (the App, Harness, Home Assistant,
-the Pi), and this design what only the App can see. Neither adds a paid service, account or
-key.
+Both use only `notify.mobile_app_<his phone>`, no persistent notifications, tags per signal,
+and no paid service, account or key. 114 watches what Cain's App can't see of itself, this
+design what only the App can see.
 
-Where they meet:
-
-1. **The gateway down.** Until pull request 114 lands, the probe's gateway failure pushes
-   through this route. After it lands, a probe failure whose only failed layer is the gateway
-   goes to Discord only, and 114's push is the one he sees.
-2. **The App or the Pi down.** These signals are down with them. That is 114's case; until it
-   lands, the uptime service's emails (2.1).
-3. **Tests.** 114's alarm test needs Cain to write one helper. This design's proof needs no
-   write by Cain. They do not depend on each other.
+1. **The gateway down.** The probe's gateway check uses the same planned-work marker (2.4): a
+   gateway restart inside a Ship's window raises nothing. Until 114 lands, a gateway failure
+   pushes through this route; after, a probe failure whose only failed layer is the gateway goes
+   to Discord only, and 114's push is the one he sees.
+2. **The App or the Pi down.** These signals are down with them: 114's case.
+3. **Tests.** Independent of each other.
 
 ## 7. Proof: one deliberate test per done case
 
 ### 7.1 In CI (`cain/tests`, the `bun` check)
 
-Each test drives the real checker with a fake clock, fake files and a fake webhook standing in
-for Home Assistant, and asserts one `on` post for the right group within 30 minutes of
-simulated time, a retry after a failed post, nothing during the grace, nothing repeated, and
-one `clear` only on a root-observed sign.
+Each test drives the real checker with a fake clock, fake files and a fake webhook, and
+asserts one `on` post for the right group within the bound in the table above, a retry after a
+failed post, nothing repeated, and one `clear` only on a root-observed fact.
 
-1. **Stuck session.** A captured limit screen; the same limit only in the transcript; a line
-   taken with no answer; a partial assistant line; an idle session that misses its liveness
-   line. Asserts `usage-limit` at the next pass, `unanswered` by 25 and 30 minutes, and that
-   an Esc or a transcript line alone clears nothing.
-2. **Failed job.** A Build with a red check; one with no push for 1 hour; a laptop beat
-   `failed`; a PC job claimed with no result past its expiry. One `job-stopped` each, in
-   separate groups. A laptop task that never starts pushes nothing.
-3. **Usage at 80.** A plan file at 79, 80, 81, 79, 81, then its reset. Asserts `usage-80` once,
-   delivered even when the figure dropped before the first post was accepted, and a clear only
-   after the reset.
+1. **Stuck session.** A captured limit screen; the limit only in the transcript, after an Esc; a
+   line with no answer; a partial assistant line; an idle session that misses its ask; an ask
+   due while `draft` shows. Asserts `usage-limit` at the next pass, `unanswered` by 25 minutes,
+   and that a transcript line alone clears nothing.
+2. **Failed job.** A Build with a red check; one with no push for 30 minutes; a Ship with no
+   install at 45; a laptop beat `failed`; a hung laptop task told only after a later request. A
+   laptop task that never starts pushes nothing.
+3. **Usage at 80.** A plan file at 79, 80, 81, 79, 81, then its reset, then 80 again. Asserts
+   `usage-80` once before the reset and once after, delivered even when the figure dropped
+   before the first post was accepted.
+4. **Starts.** A deadline passed while down raises at once on start; a resolved owed line is
+   dropped and the summary line sent; a second start in one window opens nothing new.
 
 ### 7.2 On the Pi, once
 
 The version that adds these checks carries a one-time test, keyed to that version in root's
-`/data`, run by the App after the grace and never again. For each done case it fires the real
-failure input through the real checker and the real route, each push titled "Test: nothing is
-wrong":
+`/data`, run by the App once and never again. For each done case it fires the real failure
+input through the real checker and the real route, each push titled "Test: nothing is wrong":
 
 - **Stuck session:** a test line the App types into his session, marked as one he must not
-  answer, so the real checker sees a real unanswered line;
+  answer, so the checker sees a real unanswered line;
 - **Failed job:** a test job in the expected-jobs table whose real `failed` beat is written
   through the record keeper;
-- **Usage at 80:** a plan file at 80 percent in the real file's format, in root's test folder,
-  read by the real `readPlanUsage` and checker (the session's file is not touched).
+- **Usage at 80:** a plan file at 80 percent in the real format, in root's test folder, read by
+  the real `readPlanUsage` and checker.
 
-The App records each test's onset-to-accepted time: from the input written to Home Assistant's
-2xx for its push. Cain puts the three times in his next report. Each test clears itself 5
-minutes later.
-
-What it cannot show: that the push reached the iPhone. Phone receipt stays unprovable here; it
-rests on his word, as with the Keeper's phone test and pull request 114. The test is not
-repeated: the first real signal is the next proof.
-
-These three pushes are the only ones this design sends outside a real stop (open question 4).
+For each it records the time from the failure onset (the input written) to the confirmed id
+read back from the group's helper (2.2). Cain puts the three times in his next report. Each
+test clears itself 5 minutes later. That the push reached the iPhone stays unprovable: it rests
+on his word, as with the Keeper's phone test and pull request 114.
 
 ## 8. Order of work
 
-1. **Stuck session** (4.2) and the delivery rules (2.1, 2.3, 2.4): the unanswered check, the
-   20 minute liveness line, the limit patterns from a real capture. A Cain patch. Largest gain.
-2. **Usage** (3): `usage-80`, `usage-limit`, `usage-unknown`, `extra-spend`, the five hour
-   window if the status line carries it. A Cain patch.
-3. **Cloud runs** (4.3): the link's run records and its GitHub reads. A Cain minor.
-4. **PC jobs and laptop tasks** (4.4, 4.5): the keeper's two calls, the `beat` op and the
-   expected-jobs table. A Cain minor.
+1. **Stuck session** (4.2) and the delivery rules (2): the unanswered check, the 10 minute ask,
+   the limit patterns, the message ids and their readback. A Cain patch. Largest gain.
+2. **Usage** (3). A Cain patch.
+3. **Cloud runs** (4.3): the run records, GitHub reads and the push rule in the job template. A
+   Cain minor.
+4. **PC jobs and laptop tasks** (4.4, 4.5). A Cain minor.
 5. The one-time test (7.2) ships with whichever lands last, so it tests all three.
 
 ## 9. Open questions for the owner
 
 Each is answerable with a tap. Where a default is given, nothing is needed to keep it.
 
-1. Turn extra usage off in your Claude account settings, so nothing past the plan can be spent
-   and a limit is simply a stop the App tells you about? Yes, I'll turn it off / No, keep it on
-   and use the App's sign of it.
-2. The liveness ask runs every 20 minutes by default, about 50 more short turns a day. Keep
-   every 20 minutes (default) / Hourly, and accept up to 80 minutes for an idle stuck session.
+1. Turn extra usage off in your Claude account settings, so a limit is simply a stop the App
+   tells you about? Yes, I'll turn it off / No, keep it on and use the App's sign of it.
+2. The liveness ask runs every 10 minutes by default, about 120 more short turns a day. Keep
+   that (default) / Hourly, and accept up to 75 minutes for an idle stuck session.
 3. Laptop tasks push only when failed or hung, by default. Keep that (default) / Also push a
    missed run.
 4. Send the three one-time test pushes after the install that adds this, each titled "Test:
