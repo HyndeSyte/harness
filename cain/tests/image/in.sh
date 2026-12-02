@@ -650,5 +650,50 @@ ship-card)
   kill "$link" "$stub" 2>/dev/null
   note "the link built the Ship card from the stand-in GitHub, posted it with Ship and Not now, and refused one for a failing check"
   ;;
-*) fail "usage: in.sh points|template|switch [point]|final|alarm|plant-connector|unplant-connector|unlist-connectors|journal-there|legacy-here|record-write|build-hook|ship-card" ;;
+surface-feed)
+  # 4. The site feed (Cain 0.21.0) with the image's real users, as root starts it. Made-up values only.
+  # Point 11: the tokens stay App options, root's 0600 after a save and a restart, and nothing of the
+  # Supervisor's reaches cain.
+  mkdir -p /run/s6/container_environment && echo img-sup-not-real > /run/s6/container_environment/SUPERVISOR_TOKEN
+  printf '{"github_token": "", "surface_access_client_id": "img-id", "surface_access_client_secret": "img-secret-not-real", "surface_publisher_token": "img-token-not-real", "surface_access_expires": "2099-01-01"}\n' > $D/options.json
+  chmod 0644 $D/options.json   # as a save in Home Assistant may leave it
+  app_start                    # the restart
+  [ "$(modes $D/options.json)" = "root:root 600" ] || fail "options.json is $(modes $D/options.json) after a restart"
+  ! as_cain cat $D/options.json >/dev/null 2>&1 || fail "cain read options.json"
+  ! as_cain ls /run/s6/container_environment >/dev/null 2>&1 || fail "cain listed the s6 container environment"
+  ! as_cain cat /run/s6/container_environment/SUPERVISOR_TOKEN >/dev/null 2>&1 || fail "cain read the Supervisor's token"
+  ! SUPERVISOR_TOKEN=img-sup-not-real HASSIO_TOKEN=img-sup-not-real "$OPT/as-cain" env | grep -q 'img-sup-not-real\|^SUPERVISOR_TOKEN\|^HASSIO_TOKEN' || fail "a Supervisor token reached cain's environment"
+  ! as_cain curl -fsS -m 5 -o /dev/null http://supervisor/addons/self/options 2>/dev/null || fail "cain reached the Supervisor's options"
+  # A planted link at the old key's path reaches nothing more: the feed reads it as cain, no link followed.
+  as_cain sh -c "mkdir -p $D/cain/surface/key && ln -s $D/options.json $D/cain/surface/key/surface.key" || fail "couldn't plant the link"
+  tick() { (cd "$OPT/feed" && bun -e 'import { makeFeed, defaults } from "./main.ts"; console.log(await makeFeed(defaults()).tick())') 2>&1 | tail -n 1; }
+  r="$(tick)"; [ "$r" = "the old key isn't captured" ] || fail "the first tick said: $r"
+  [ ! -e $D/surface-feed/old/surface.key ] || fail "the link was captured as the old key"
+  want() { [ "$(modes "$1")" = "$2" ] || fail "$1 is $(modes "$1"), not $2"; }
+  want $D/surface-feed "root:root 711"; want $D/surface-feed/key "surface:surface 700"; want $D/surface-feed/key/surface.key "surface:surface 600"
+  want $D/surface-feed/uploader "surface:surface 700"
+  want $D/surface-feed/status.txt "root:root 644"; want $D/surface-feed/state.json "root:root 600"; want $D/surface-policy "root:surface 750"
+  grep -q "key-list line [0-9a-f]\{16\}:" $D/surface-feed/status.txt || fail "the status has no key-list line"
+  ! grep -rqa 'img-secret-not-real\|img-token-not-real' $D/surface-feed || fail "a token reached the feed's files"
+  # Point 12: cain can never become the uploader or read its key.
+  ! id -nG cain | grep -qw surface || fail "cain is in group surface"
+  ! command -v sudo >/dev/null && ! command -v doas >/dev/null || fail "the image has sudo or doas"
+  [ -z "$(find / -xdev -type f -perm /6000 -print -quit 2>/dev/null)" ] || fail "the image has a setuid or setgid file"
+  ! as_cain /opt/cain/as-surface true 2>/dev/null || fail "cain ran as-surface"
+  ! as_cain setpriv --reuid=surface --regid=surface --clear-groups true 2>/dev/null || fail "cain became surface"
+  ! as_cain cat $D/surface-feed/key/surface.key >/dev/null 2>&1 || fail "cain read the signing key"
+  ! as_cain ls $D/surface-feed >/dev/null 2>&1 || fail "cain listed the feed's folder"
+  ! as_cain touch $D/surface-feed/enabled 2>/dev/null || fail "cain wrote the enable flag"
+  as_cain cat $D/surface-feed/status.txt >/dev/null || fail "cain can't read the status"
+  # The real exporter, as the uploader, accepts what root pins: the check passes, nothing sent.
+  cp /fp/exporter.json /fp/private-terms.txt $D/surface-policy/
+  { git init -q --bare -b main /tmp/rec.git && git clone -q /tmp/rec.git /tmp/rec 2>/dev/null && mkdir -p /tmp/rec/state && cp /fp/PENDING.md /tmp/rec/state/ \
+    && git -C /tmp/rec add -A && git -C /tmp/rec -c user.name=t -c user.email=t@example.invalid commit -qm one && git -C /tmp/rec push -q origin HEAD:main \
+    && git clone -q --bare /tmp/rec.git $D/surface-feed/mirror; } || fail "couldn't make the scratch record"
+  r="$(cd "$OPT/feed" && bun -e 'import { makeFeed, defaults } from "./main.ts"; const f = makeFeed(defaults()); const tip = Bun.spawnSync(["git", "-C", "/data/surface-feed/mirror", "rev-parse", "main"]).stdout.toString().trim(); f.pin(tip, f.digests()!); const c = f.check(); console.error(c.err); console.log(JSON.stringify({ code: c.code, counts: c.counts }))' 2>/fp/check.err | tail -n 1)"
+  [ "$r" = '{"code":0,"counts":{"rowsIn":2,"term":0,"word":0,"other":0,"up":2,"vocab":0,"allow":2}}' ] || fail "the exporter's check as the uploader said: $r; $(grep -v '^unattended:' /fp/check.err | tail -n 6 | tr '\n' ' ')"
+  ! as_cain ls $D/surface-feed/run/record >/dev/null 2>&1 || fail "cain listed the run copy"
+  note "the feed's files, users and options are as the design says; the uploader's check passed on root's pinned copy"
+  ;;
+*) fail "usage: in.sh points|template|switch [point]|final|alarm|plant-connector|unplant-connector|unlist-connectors|journal-there|legacy-here|record-write|build-hook|ship-card|surface-feed" ;;
 esac
