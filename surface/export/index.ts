@@ -921,7 +921,7 @@ export function reportText(b: Built, approval: string | null = null, bytesFile: 
   for (const l of b.unknowns) lines.push(`${l.where}: ${l.field}: ${l.word}`, `  suggest: ${suggestion(l, false)}`);
   lines.push("", "lower-case words that are also names (name-words.txt [common]; not a failure):");
   for (const l of b.nameLike) lines.push(`${l.where}: ${l.field}: ${l.word}`);
-  // Unattended (Cain 0.23.0): the digests of the rows up only through the large word list or the allow list.
+  // Unattended (Cain 0.24.0): the digests of the rows up only through the large word list or the allow list.
   if (prints) lines.push("", `${ROW_PRINTS}${prints.join(" ")}`);
   return lines.join("\n") + "\n";
 }

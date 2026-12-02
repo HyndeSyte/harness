@@ -48,6 +48,10 @@
 # Since its third round, "decisions" (kind "review-decisions": the link's file of his answers at the review cap
 # didn't parse and was moved aside; cleared once the copy is gone) and "holds" (kind "review-holds": the usage
 # guard's hold route hit its cap; cleared after an hour without another).
+# Since 0.21.0, "stuck" (the session stop signal, probe/core.ts stopJudge: kind "usage-limit", his session
+# stopped on a Claude usage limit, or "frozen", it didn't answer the liveness check by its deadline while
+# nothing excused it). Told once a stop, his bot and Home Assistant at the raise, never repeated daily;
+# cleared only when he answers a liveness check asked after the raise.
 # Since 0.21.0, the site feed (feed/main.ts), one group per kind so no feed alarm replaces another (round 1):
 # "surfaceoff", "surfacedrop", "surfaceempty" and "surfacerot" (kinds "surface-off", "surface-dropped",
 # "surface-empty", "surface-rotation"; cleared together at its next good upload, "clear surface"),
@@ -56,7 +60,7 @@
 # ("surface-ready", for information) and "surfacedry" ("surface-dryrun": the dry run, counts only, a newer one
 # replacing the last). Round 2: "surfacewd" ("surface-stopped"), this script's own watch of the feed's status,
 # apart from the feed's failures so it never replaces one; cleared here once the status is written again.
-# Cain 0.23.0: "surfacelock" ("surface-lock", the feed's lock can't be taken; cleared with the failures at the
+# Cain 0.24.0: "surfacelock" ("surface-lock", the feed's lock can't be taken; cleared with the failures at the
 # next good upload). Each clear name is its group's name (feed/core.ts GROUPS), "clear surface" the failures'.
 # Within a group a newer
 # alarm replaces the last.
@@ -84,6 +88,7 @@
 #   notice.sh clear review           the review cap's and guard's files are right again: the review group
 #   notice.sh clear decisions        his decisions file's moved-aside copy is gone: the decisions group
 #   notice.sh clear holds            the guard's hold route stayed under its caps an hour: the holds group
+#   notice.sh clear stuck            he answered a liveness check asked after the stop signal: the stuck group
 #   notice.sh clear surface          the site feed uploaded again: its failure groups (off, drop, empty, rot, lock)
 #   notice.sh clear surfacestale     the feed's copy of the record is GitHub's again
 #   notice.sh clear surfacesetup     the feed's blocked prerequisite is met
@@ -109,7 +114,7 @@ OPTIONS="${NOTICE_OPTIONS:-$D/options.json}"
 URL="${NOTICE_URL:-http://homeassistant:8123}"
 DAY="${NOTICE_DAY_S:-86400}"
 FEED_STALE_S=900   # feed/core.ts FEED_STALE_S: above its longest step (6 minutes) and the minute between ticks
-GROUPS_ALL="stop session switch screen deliver phone probe restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surfaceoff surfacedrop surfaceempty surfacerot surfacelock surfacestale surfacesetup surfaceready surfacedry surfacewd"
+GROUPS_ALL="stop session switch screen deliver phone probe restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surfaceoff surfacedrop surfaceempty surfacerot surfacelock surfacestale surfacesetup surfaceready surfacedry surfacewd stuck"
 export TZ="${CHECKIN_TZ:-America/New_York}"
 
 # What every alarm says (Cain 0.15.0): the real cause and the step the App takes itself, never a step
@@ -142,6 +147,7 @@ group_of() {
     review-files) echo review ;;
     review-decisions) echo decisions ;;
     review-holds) echo holds ;;
+    usage-limit|frozen) echo stuck ;;
     surface-off) echo surfaceoff ;;
     surface-dropped) echo surfacedrop ;;
     surface-empty) echo surfaceempty ;;
@@ -237,13 +243,17 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
       M="Cain's App container has started several times since the update to ${2:-his last version}. It comes back each time, and nothing rolls back by itself. $DETAILS" ;;
     turn-long) local mins; mins="$(printf '%s' "${2:-}" | tr -cd '0-9' | cut -c1-5)"
       T="Cain's turn has been running for ${mins:-over 120} minutes"
-      M="Cain's turn has been running for ${mins:-over 120} minutes without a break. This may be normal for a long job, or he may be stuck on one task. The App's hourly liveness check waits no more than 2 hours for a turn, so it goes in anyway. $SELFRESTART $DETAILS" ;;
+      M="Cain's turn has been running for ${mins:-over 120} minutes without a break. This may be normal for a long job, or he may be stuck on one task. The App's liveness check waits no more than 2 hours for a turn, so it goes in anyway. $SELFRESTART $DETAILS" ;;
     tampered) T="Cain's probe folder isn't the App's alone"
       M="Cain's probe folder isn't the App's alone${c}: a folder where the App keeps its liveness records, or one above it, has an owner or mode it must not have, so the App stopped reading and writing there, and its liveness checks and outside heartbeat ping are off until it is right (this alarm comes again each day meanwhile). The App sets its own folders up again at its next start and fixes what it can above them; Cain files the path for a fix if it stays." ;;
     review-files) T="Cain's review safeguards are off"
       M="Cain's review-round cap and usage guard are off: one of their files isn't the App's alone${c}. Until that file is right, Ship decisions are paused for every pull request (no Ship card goes out for any change), and no outside review round and no other-labelled build starts. The App checks the file again every minute and turns them back on by itself once it is right, and this clears then; it also sets those files up again at its next start. Cain files it for a fix. $DETAILS" ;;
     review-decisions) T="Cain's review-cap answers are paused"
       M="Cain's file of your answers on review-cap decision cards didn't parse, so the App moved it aside, never deleting it${c}. While that moved-aside copy stands, no new answer on such a card is kept and Ship cards for changes at the cap stay refused; the App doesn't set this file up again by itself. The step that turns answers back on: as root on the Pi, remove the moved-aside copy named above, or rename it so its name no longer starts with review-decisions.json.corrupt-. Answers are kept again as soon as it is gone, and the link's next sweep clears this. Cain files it for a fix. $DETAILS" ;;
+    usage-limit) T="Cain hit his Claude usage limit"
+      M="Cain's session stopped on a Claude usage limit${c}, so he can't answer you until it resets. The App keeps asking him its liveness check, and says so once he answers again. $DETAILS" ;;
+    frozen) T="Cain is frozen"
+      M="Cain's session didn't answer the App's liveness check in time${c}, and nothing on his screen was moving or waiting on you. The App keeps asking him, and says so once he answers again. $WAYBACK $DETAILS" ;;
     review-holds) T="Cain's usage-guard holds hit their limit"
       M="Cain's usage guard hold route hit its limit${c}. Every held build is still refused; past the limit a hold isn't logged until the next minute, and a full log is rotated keeping one previous file. The App clears this after an hour without another. Cain files it for a fix. $DETAILS" ;;
     surface-off) T="Your site stopped updating"
@@ -293,6 +303,7 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     tamper) CT="Cain's probe folders are right again"; CM="Cain's probe folders are the App's alone again, and its liveness checks run." ;;
     review) CT="Cain's review safeguards are back on"; CM="Cain's review-round cap and usage guard are on again, and Ship decisions resume: their files are the App's alone." ;;
     decisions) CT="Cain's review-cap answers are kept again"; CM="The moved-aside copy of Cain's file of your review-cap answers is gone, so new answers are kept again." ;;
+    stuck) CT="Cain is answering again"; CM="Cain answered the App's liveness check again: his session is back." ;;
     holds) CT="Cain's usage-guard holds are back under their limit"; CM="Cain's usage guard hold route stayed under its limit for an hour." ;;
     surfaceoff|surfacedrop|surfaceempty|surfacerot|surfacelock) CT="Your site is updating again"; CM="Cain's App uploaded a fresh snapshot to your site." ;;
     surfacestale) CT="Your site's record is fresh again"; CM="Cain's App read your record from GitHub again." ;;
@@ -364,9 +375,9 @@ deliver() {   # a group's raised alarm: Discord once, Home Assistant daily or wh
   fi
   now="$(date +%s)"
   if h="$(hook)"; then
-    # The switch-off alarm goes once (Cain 0.15.0), and so does each site feed alarm (0.21.0): again only
-    # when the hook changes.
-    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { [[ "$kind" != self-off && "$kind" != surface-* ]] || [ "$sent" = 0 ]; }; }; then
+    # The switch-off alarm goes once (Cain 0.15.0), and so does the session stop signal (one signal per
+    # stop) and each site feed alarm (0.21.0): again only when the hook changes.
+    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|usage-limit|frozen|surface-*) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
       if ha_send on "$T" "$M"; then sent="$now"; fp="$(hash16 "$h")"; shown=1; said="${said:+$said and }Home Assistant"
       else missed="${missed:+$missed and }Home Assistant"; fi
     fi
@@ -389,7 +400,7 @@ finish_clear() {   # a group's cleared alarm: its notification comes down, then 
 # instead. The same rank, or a greater, replaces it.
 rank() {
   case "$1" in breach) echo 6 ;; switch-stopped) echo 5 ;; switch-blocked|damaged) echo 4 ;; setup) echo 3 ;; exited) echo 2 ;;
-    held|switch-restart|session|channel|server-gone|self-restart|self-off|self-refused|self-loops|switch-waits|waiting|stalled|signin|phone|probe|needs-signin|api-down|restarts|self-loop|boots|asked-loop|start-loop|update-exits|update-unseen|update-boots|update-asked|update-starts|unseen-loop|turn-long|tampered|nginx) echo 1 ;; *) echo 0 ;; esac
+    held|switch-restart|session|channel|server-gone|self-restart|self-off|self-refused|self-loops|switch-waits|waiting|stalled|signin|phone|probe|needs-signin|api-down|restarts|self-loop|boots|asked-loop|start-loop|update-exits|update-unseen|update-boots|update-asked|update-starts|unseen-loop|turn-long|tampered|nginx|usage-limit|frozen) echo 1 ;; *) echo 0 ;; esac
 }
 tell() {   # tell <kind> [cause]
   local g c
@@ -418,9 +429,9 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
     delivered) groups="deliver" ;; phone) groups="phone" ;; probe) groups="probe" ;; restarts) groups="restarts" ;;
     self) groups="self" ;; boots) groups="boots" ;; asked) groups="asked" ;; all) groups="all" ;; update) groups="update" ;; unseen) groups="unseen" ;;
     turn) groups="turn" ;; tampered) groups="tamper" ;; watchdog) groups="watchdog" ;; selfrestart) groups="selfrestart" ;; panel) groups="panel" ;;
-    review) groups="review" ;; decisions) groups="decisions" ;; holds) groups="holds" ;;
+    review) groups="review" ;; decisions) groups="decisions" ;; holds) groups="holds" ;; stuck) groups="stuck" ;;
     surface) groups="surfaceoff surfacedrop surfaceempty surfacerot surfacelock" ;; surfacestale|surfacesetup|surfacewd) groups="$1" ;;
-    *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions, holds, surface, surfacestale, surfacesetup or surfacewd" >&2; return 2 ;; esac
+    *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions, holds, stuck, surface, surfacestale, surfacesetup or surfacewd" >&2; return 2 ;; esac
   for g in $groups; do
     load "$g" || continue
     if [ "$clear" != 1 ]; then
@@ -525,7 +536,7 @@ case "${1:-}" in tell|clear|tick|probe) ;; text) alarm "${2:-}" "$(plain "${3:-}
     [ -n "$l" ] || exit 2
     if discord_send "$l"; then echo "[cain] the keeper's line went to his bot"; exit 0; fi
     echo "[cain] the keeper's line didn't reach his bot: tried again at the next start" >&2; exit 1 ;;
-  *) echo "usage: notice.sh tell <alarm> [cause] | clear running|switched|screen|delivered|phone|probe|restarts|self|boots|asked|all|update|unseen|turn|tampered|watchdog|selfrestart|review|decisions|holds|surface|surfacestale|surfacesetup|surfacewd | tick | probe | proven | hooked | say <line> | text <alarm> [cause]" >&2; exit 2 ;; esac
+  *) echo "usage: notice.sh tell <alarm> [cause] | clear running|switched|screen|delivered|phone|probe|restarts|self|boots|asked|all|update|unseen|turn|tampered|watchdog|selfrestart|review|decisions|holds|stuck|surface|surfacestale|surfacesetup|surfacewd | tick | probe | proven | hooked | say <line> | text <alarm> [cause]" >&2; exit 2 ;; esac
 # One writer at a time: the start, the check and the ticks may all call it, and none goes on
 # without the lock.
 mkdir -p "$DIR" 2>/dev/null && exec 9>"$DIR/.lock" \

@@ -148,7 +148,7 @@ export interface State {
   raised: Record<string, string>; started?: boolean; ready?: boolean; asked?: number;
 }
 
-// The lock failure told, per feed folder, kept in memory too (Cain 0.23.0): a lock-told file that can't be
+// The lock failure told, per feed folder, kept in memory too (Cain 0.24.0): a lock-told file that can't be
 // written doesn't repeat the alarm every tick.
 const lockTold = new Map<string, string>();
 
@@ -169,7 +169,7 @@ export function makeFeed(e: Env) {
   const beat = () => { try { const t = new Date(); utimesSync(p("status.txt"), t, t); } catch { /* none yet */ } };
   // Each git call in look and pin may take its 2 minutes: the heartbeat moves before each (round 2, point 7).
   const g = (cwd: string, args: string[], token = "", extra: string[] = []) => (beat(), git(e, cwd, args, token, extra));
-  // Cain 0.23.0: a heartbeat before every spawn of a tick.
+  // Cain 0.24.0: a heartbeat before every spawn of a tick.
   const notice = (...a: string[]) => (beat(), spawnAs([...e.notice, ...a], { env: noticeEnv() }).exitCode);
 
   // Alarms through root's notice.sh (design section 4): once per episode. Each kind has its own group
@@ -355,7 +355,7 @@ export function makeFeed(e: Env) {
     // vocabulary is another dry run, for the owner to turn on again.
     return { code: r?.code ?? 99, counts, approval, prints: C.printsOf(text.toString("utf8")), id: sha(Buffer.concat([Buffer.from(`${JSON.stringify(counts)}\0`), text])).slice(0, 16), text, err: r?.err ?? "" };
   }
-  // `again`: the same filter run again because the approved dry run predates row digests (Cain 0.23.0).
+  // `again`: the same filter run again because the approved dry run predates row digests (Cain 0.24.0).
   function dryLine(c: ReturnType<typeof check>, owner: string, now: number, again = false) {
     const pass = c.code === 0 && !!c.counts && !!c.approval && !!c.prints && c.counts.rowsIn > 0 && c.counts.up > 0;
     st.dry[c.id] = { owner, pass, left: c.counts ? C.leftOf(c.counts) : 0, vocab: c.counts?.vocab ?? 0, prints: c.prints ?? undefined, at: now };
@@ -370,7 +370,7 @@ export function makeFeed(e: Env) {
   // changes, and the alarm goes once for the episode.
   const blocked = (why: string, now: number) => {
     st.setup = { why, since: st.setup?.since ?? now };
-    // Cain 0.23.0: raised again when its cause changes (raise sends nothing for the same cause).
+    // Cain 0.24.0: raised again when its cause changes (raise sends nothing for the same cause).
     if (now - st.setup.since >= C.SETUP_GRACE) raise("surface-setup", why);
     return why;
   };
@@ -411,7 +411,7 @@ export function makeFeed(e: Env) {
     const due = !last || gone || last.owner !== d2.owner || last.added !== d2.addedHash || (last.commit !== tip && diff());
     if (!due) return "up to date";
     const flag = st.dry[enabled];
-    // Cain 0.23.0: an approval from before row digests (0.21.0: none, or no vocabulary count either) runs the
+    // Cain 0.24.0: an approval from before row digests (0.21.0: none, or no vocabulary count either) runs the
     // dry run once again, for the owner to turn on.
     const stale = !!flag && flag.pass && flag.owner === d2.owner && !flag.prints;
     const enabledOk = !!flag && flag.pass && flag.owner === d2.owner && !!flag.prints;
@@ -436,7 +436,7 @@ export function makeFeed(e: Env) {
       return "the check failed";
     }
     const B = flag.at > (last?.at ?? 0) ? flag.left : last!.left;
-    // Cain 0.23.0: rows already seen (the approved dry run's, the last upload's) never count; the reference is
+    // Cain 0.24.0: rows already seen (the approved dry run's, the last upload's) never count; the reference is
     // the newer of the two, as B is.
     const known = [...flag.prints!, ...(last?.prints ?? [])];
     const ref = (flag.at > (last?.at ?? 0) ? flag.prints! : last?.prints ?? flag.prints!).length;
@@ -474,14 +474,14 @@ export function makeFeed(e: Env) {
   return {
     // Point 7: the lock first, then the state loaded afresh, and the lock let go in the outer finally.
     // Point 4: a lock that can't be taken (no flock, an error) is a hard stop: its status and surface-lock, its
-    // own group (Cain 0.23.0), so its cause never goes stale behind another alarm.
+    // own group (Cain 0.24.0), so its cause never goes stale behind another alarm.
     tick: async () => {
       let fd: number | null;
       try { dir(F, 0o711); fd = takeLock(join(F, ".lock")); }
       catch (x) {
         const why = `stopped: ${(x as Error).message}`;
         try { writeAtomic(p("status.txt"), `surface feed: ${why}\n`, 0o644); } catch { /* the alarm still goes */ }
-        // Round 2, point 8: told once per cause, through a small root file and in memory (Cain 0.23.0); a good
+        // Round 2, point 8: told once per cause, through a small root file and in memory (Cain 0.24.0); a good
         // upload removes both.
         let told = lockTold.get(F) ?? "";
         if (!told) try { told = readFileSync(p("lock-told"), "utf8"); } catch { /* none yet */ }

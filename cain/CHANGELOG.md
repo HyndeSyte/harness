@@ -1,12 +1,19 @@
 # Changelog
 
-## 0.23.0
+## 0.24.0
 
 - Far fewer taps for your site: a new task or two in plain English now uploads by itself. Only many new rows at once that pass only through the large word list or your allow list hold an upload, and then you get at most one new dry run line a day.
 - The App now tells those rows apart, not just counts them, so one row can no longer quietly take another's place. It keeps a short digest of each, never the text, and never sends one anywhere.
 - If the dry run you turned on came from an earlier version, the App runs it once again and its line says so: turn that one on to keep uploading.
 - The feed's lock failing has an alarm of its own, told once even when the App can't write down that it told you.
 - The setup alarm comes again when what it waits on changes.
+
+## 0.23.0
+
+- When Cain's session stops on a Claude usage limit, your phone and your chat hear it within 30 minutes, with nothing needed from Cain: "Cain hit his Claude usage limit". The App reads Claude Code's own limit line on his screen and his session's own history every 5 minutes. The limit's words in his own output, a diff or your messages don't raise it.
+- When his session is frozen, you hear "Cain is frozen" within 30 minutes too. The App's liveness check of his session now runs every 15 minutes instead of hourly, and he has 10 minutes to answer it. That costs about 72 more short turns of your Claude usage a day.
+- No alarm while he works on a long job whose history keeps growing or whose tool is still running, waits on you (a draft in his box, a question on his screen), restarts on purpose, or while one of his parts is down (that has its own alarm). None of these can hold the alarm past the 30 minutes.
+- Each stop is told once, in your chat and as a push to your phone, and comes down ("Cain is answering again") only when he answers a liveness check asked after it. A frozen stop later seen to be the usage limit is told once more, as the limit.
 
 ## 0.22.0
 

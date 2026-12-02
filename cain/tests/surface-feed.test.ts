@@ -329,7 +329,7 @@ test("the real exporter accepts the run copy and the policy the feed pins (a che
   const c = feed.check();
   expect(c.code).toBe(0);
   expect(c.counts).toEqual({ rowsIn: 2, term: 0, word: 0, other: 0, up: 2, vocab: 0, allow: 2 });
-  // Cain 0.23.0: the two allow-listed rows' digests, from the private report; no row text in them.
+  // Cain 0.24.0: the two allow-listed rows' digests, from the private report; no row text in them.
   expect(c.prints).toHaveLength(2);
   expect(c.prints!.every((x) => /^[0-9a-f]{16}$/.test(x))).toBe(true);
   expect(c.approval![1]).toMatch(/^[0-9a-f]{64}$/);
@@ -673,8 +673,8 @@ describe("round 2", () => {
   });
 });
 
-// Cain 0.23.0, the follow-ups to the feed: each point's test.
-describe("0.23.0 follow-ups", () => {
+// Cain 0.24.0, the follow-ups to the feed: each point's test.
+describe("0.24.0 follow-ups", () => {
   const P = (n: number, from = 0) => Array.from({ length: n }, (_, i) => (from + i).toString(16).padStart(16, "0"));
   // Enabled with an approved dry run whose rows up only through a word list are `prints`.
   async function enabledWith(prints: string[]) {

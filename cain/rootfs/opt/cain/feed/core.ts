@@ -72,10 +72,10 @@ export const leftOf = (c: Counts) => c.term + c.word + c.other;
 export const approvalOf = (stderr: string) => /--approved (\S+) --approve ([0-9a-f]{64})/.exec(stderr)?.slice(1) ?? null;
 
 // The gate between check and put (design section 6): a jump in rows left out, a jump in new rows up only
-// through the vocabulary or the allow list (Cain 0.23.0), or an empty list.
+// through the vocabulary or the allow list (Cain 0.24.0), or an empty list.
 export const isJump = (left: number, base: number) => left >= base + 5 && left >= 2 * base;
-// The row digests from the exporter's private report (Cain 0.23.0): digests only, never row text. Null when the
-// report has no such line (an exporter from before 0.23.0).
+// The row digests from the exporter's private report (Cain 0.24.0): digests only, never row text. Null when the
+// report has no such line (an exporter from before 0.24.0).
 export const ROW_PRINTS = "row digests (rows up only through the large word list or the allow list): ";
 export function printsOf(report: string): string[] | null {
   const line = report.split("\n").find((l) => l.startsWith(ROW_PRINTS));
@@ -97,7 +97,7 @@ export function gate(c: Counts, base: number, prints: string[], known: string[],
 }
 
 // The notice groups of the feed's alarms (notice.sh's group_of), and the ones a good upload clears together
-// ("notice.sh clear surface"). The lock failure has its own group (Cain 0.23.0).
+// ("notice.sh clear surface"). The lock failure has its own group (Cain 0.24.0).
 export const GROUPS: Record<string, string> = {
   "surface-off": "surfaceoff", "surface-dropped": "surfacedrop", "surface-empty": "surfaceempty", "surface-rotation": "surfacerot",
   "surface-lock": "surfacelock", "surface-stale": "surfacestale", "surface-setup": "surfacesetup", "surface-ready": "surfaceready",
