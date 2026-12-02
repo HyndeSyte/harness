@@ -1,11 +1,24 @@
 # Changelog
 
-## 0.21.0
+## 0.22.0
 
 - When Cain's session stops on a Claude usage limit, your phone and your chat hear it within 30 minutes, with nothing needed from Cain: "Cain hit his Claude usage limit". The App reads Claude Code's own limit line on his screen and his session's own history every 5 minutes. The limit's words in his own output, a diff or your messages don't raise it.
 - When his session is frozen, you hear "Cain is frozen" within 30 minutes too. The App's liveness check of his session now runs every 15 minutes instead of hourly, and he has 10 minutes to answer it. That costs about 72 more short turns of your Claude usage a day.
 - No alarm while he works on a long job whose history keeps growing or whose tool is still running, waits on you (a draft in his box, a question on his screen), restarts on purpose, or while one of his parts is down (that has its own alarm). None of these can hold the alarm past the 30 minutes.
 - Each stop is told once, in your chat and as a push to your phone, and comes down ("Cain is answering again") only when he answers a liveness check asked after it. A frozen stop later seen to be the usage limit is told once more, as the limit.
+
+## 0.21.0
+
+- Your site fills itself: after each change to your open list, Cain's App uploads a fresh snapshot to your site, with no approval per upload. It runs as root and as an uploader user of its own, never as Cain.
+- A fresh signing key, made inside the App where Cain can't read it. Before the first upload the App checks the old key live, then proves the rotation against your site: the new key works and the old one is refused.
+- Uploads start only once you turn on a dry run: one line with its counts (rows in, left out, up) and the command that turns it on reaches your phone. A change to your filter stops uploads until you turn on its new dry run.
+- Nothing is uploaded when far more rows than before would be left out, or when the list would be empty: your site keeps its last snapshot with its time, and you hear why.
+- New options for the feed's Access service token, its expiry day and the publisher token. Alarms come through the App's own channel when setup stalls, the keys need you, the record can't be read for a day, an upload fails, or the token is 30 days from expiring.
+- Terms Cain adds to your filter are kept in a file of their own that can only add to it, never change how your own file is read; a file of them that can't be read stops uploads and tells you.
+- Each site alarm stands on its own, so a newer one never hides another, and you also hear when the feed stops without a word: no status at all, its lock failing, or setup still waiting a day on.
+- A dry run that failed runs again by itself. Rows with a name-like word are left off too, unless the word is on your allow list, and the dry run line says how many rows pass only because of the large word list and how many only because of your allow list.
+- More rows passing only because of the large word list than in the dry run you turned on holds uploads until you turn on the new one.
+- A feed that stops running has an alarm of its own, which clears once it runs again and never hides a failed upload. Setup's day of grace no longer restarts when the reason changes, and the site alarms always clear after a good upload.
 
 ## 0.20.5
 

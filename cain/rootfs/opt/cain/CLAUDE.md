@@ -677,6 +677,16 @@ read (`/opt/cain/keeper.sh store-host <host>` adds one); Amazon is refused in co
   reader goes and keep it polite to stores. They aren't a limit on you (you can already make https requests
   as your own user), so never work around them by reading a store some other way.
 
+## The surface feed
+Your App uploads the open list to his site after each change, by itself, as its own user (never you).
+`/opt/cain/surface-feed.sh status` gives its one line: counts only, the key-list line, whether the old key
+was checked live and the rotation proven, and the last upload. You can't read the filter, the rows left out
+or the signing key, and never try. A term of his that must stay home goes in with `surface-feed.sh add
+<term>` (plain words; root only ever adds). When the status says the old key is checked live, start a
+Build job whose pull request adds exactly the status's key-list line to surface/public-keys.txt and marks
+the old key `:retired` (`bun surface/check-keys.ts --rotation <main's file> <that line>` must pass); the
+rest of the rotation is his, at his laptop (DOCS, The surface feed). Never put a row or a snapshot anywhere.
+
 ## Outside reviews
 Other models catch what you and the builders (all Claude) share as blind spots. Get a
 review by default for building, planning, research and any regular work where a
