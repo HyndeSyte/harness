@@ -342,10 +342,30 @@ itself, where Cain can't change it. Each brief names its change (a pull request'
 stable `change` key for a plan or document); a replacement pull request or a new key names the one
 it `supersedes`, and the count carries over, so a new id or a new pull request doesn't start it
 again. The first round reads the whole change; every later round is fix-only: the seats get only the
-fixes and the earlier findings, and mark each finding serious (could lose or corrupt something of
-yours, act without your go, expose a secret, widen reach, or fail silently) or follow-up (a window
-that needs a crash or rare timing and fails safe, hardening, edge cases, wording, polish). A fourth
-round is refused, with the count and the rule.
+fixes and the earlier findings, and mark each finding serious or follow-up by your test (below). A
+fourth round is refused, with the count and the rule.
+
+### What the reviewers judge by, and what they read (since 0.21.0)
+
+Your severity test is in the seats' prompt word for word, in full rounds and fix-only rounds, for every
+seat: a finding holds a change only if the change itself causes it, and a risk that already exists
+without it is filed as its own Build item instead. Every seat marks each finding SERIOUS or FOLLOW-UP;
+in a fix-only round an unmarked one still counts as serious.
+
+A review of a pull request can carry the real diff in its brief, after Cain's short statement of
+scope, so the seats judge code they were shown rather than a summary. `review.sh diff <base> <head>
+[checkout] [room]` builds that part from a checkout on the Pi with git alone. Vendored and generated
+files are left out and named. When the rest doesn't fit the room (50,000 characters by default, of the
+brief's 60,000), tests and docs go first and are named; a code file that still doesn't fit is named
+plainly as not shown, never replaced by a summary, and a part with no code hunk is refused. The privacy
+check is unchanged. Spans it would block that a reviewer doesn't need (git's index lines, a hash then a
+file mode, a dashed date, an email address) are replaced by a plain placeholder (`[mode]`, `[date]`,
+`[email]`); a line it still blocks (a private term, a key, an account number) is left out, with its
+file and line count named; and the whole part must pass the check before it is printed. The brief is
+checked again as always when it is submitted.
+
+A design document (a plan with no pull request) gets one outside review, for advice: it is never held
+by its findings. That is Cain's practice, not something the runner checks.
 
 **Since 0.19.1** (your review rule as you changed it on Nov 26, 2026): if the third round still leaves
 something serious, the change is held and Cain tells you in one line, with no card. The review runner
