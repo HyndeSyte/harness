@@ -3,9 +3,11 @@
 When the mail-date path writes a date onto his Gmail calendar (mail_dates._write_found), the event
 keeps a link to the very mail it was found in: that mail's Message-ID and the calendar event's id.
 mail_heads.py then finds that exact mail in All Mail (by its Message-ID, never by what it says) and
-keeps its Gmail thread id and its All Mail UID within UIDVALIDITY. Never another mail that only looks
-like it, and never his own mail, unless it is his forward of the source. The link lives only in the
-ledger's mail_links table, never in the event's own text. Events written before this version have none.
+keeps Gmail's own id for that message (X-GM-MSGID), its thread, From and Date, and its All Mail UID
+within UIDVALIDITY. Never another mail that only looks like it, and never his own mail, unless it is
+his forward of the source. The link lives only in the ledger's mail_links table, never in the event's
+own text. Events written before this version have none. A link follows its event: a later write of the
+same entry gives it that write's event id, and keeps its thread and marker.
 
 Plain code: no model sees anything here.
 """
@@ -17,18 +19,21 @@ from email.utils import parseaddr
 
 from .ledger import iso
 
-_MSGID = re.compile(r"<[!#-\[\]-~]{1,250}>")   # as mail_dates._MSGID: a Message-ID safe to search for
+# A well-formed Message-ID, safe to search for: <left@right>, both sides there, one @, and no quote,
+# backslash, space or angle bracket inside (so "<abc>", "<@x>" and "<a@>" make no link).
+_MSGID = re.compile(r"<[!#-;=?A-\[\]-~]{1,200}@[!#-;=?A-\[\]-~]{1,200}>")
 _FORWARD = re.compile(r"(?i)^\s*(fwd?|fw)\s*:")
 
 
 def written(db, now: datetime, *, key: str, message_id: str, event_id: str) -> None:
     """The entry `key`, found in the mail `message_id`, is on his calendar now as `event_id`. Only a real
-    Message-ID makes a link (a mail with none was kept as "uid:N", which names no exact mail). Kept once:
-    a later write never replaces it."""
+    Message-ID makes a link (a mail with none was kept as "uid:N", which names no exact mail). A later
+    write of the same entry gives the link that write's event id, and keeps its thread and marker."""
     if not key or not event_id or not _MSGID.fullmatch(message_id or ""):
         return
-    db.execute("INSERT OR IGNORE INTO mail_links(event_key, event_id, source_msgid, created_at)"
-               " VALUES(?,?,?,?)", (key, event_id, message_id, iso(now)))
+    db.execute("INSERT INTO mail_links(event_key, event_id, source_msgid, created_at, read_at)"
+               " VALUES(?,?,?,?,?) ON CONFLICT(event_key) DO UPDATE SET event_id=excluded.event_id",
+               (key, event_id, message_id, iso(now), iso(now)))
 
 
 def sender_address(header: str) -> str:

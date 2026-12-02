@@ -219,36 +219,52 @@ CREATE TABLE IF NOT EXISTS mail_dates(
   at TEXT
 );
 -- 0.25.0: where an event from his mail came from (mail_heads.py): the very mail it was written from
--- (its Message-ID), and once found in All Mail its Gmail thread, its All Mail UID within UIDVALIDITY,
--- and the calendar event's id. 'new' until found there, then 'live'; 'none' when it can never be one.
+-- (its Message-ID), and once found in All Mail that message's own Gmail id (X-GM-MSGID), thread, From
+-- and Date, which a later find must match; its UID within UIDVALIDITY; and the calendar event's id,
+-- which follows the event. 'new' until found, then 'live'; 'none' when it can never be one; 'off'.
+-- origin: the UIDVALIDITY it was first found in (there, mail at or below source_uid was there before).
 -- last_uid: the marker, never past a message whose card isn't posted; read_uid: read up to.
+-- read_at: its thread's last whole read (its write, until then); note_out: the outbox id of the note
+-- that it went unread for a day; noted: that note was posted, once per outage.
 CREATE TABLE IF NOT EXISTS mail_links(
   event_key TEXT PRIMARY KEY,
   event_id TEXT NOT NULL,
   source_msgid TEXT NOT NULL,
+  source_gmid TEXT NOT NULL DEFAULT '',
+  source_from TEXT NOT NULL DEFAULT '',
+  source_date TEXT NOT NULL DEFAULT '',
   thread TEXT NOT NULL DEFAULT '',
+  origin TEXT NOT NULL DEFAULT '',
   validity TEXT NOT NULL DEFAULT '',
   source_uid INTEGER NOT NULL DEFAULT 0,
   last_uid INTEGER NOT NULL DEFAULT 0,
   read_uid INTEGER NOT NULL DEFAULT 0,
   state TEXT NOT NULL DEFAULT 'new',
-  failing_since TEXT NOT NULL DEFAULT '',
+  read_at TEXT NOT NULL DEFAULT '',
+  note_out INTEGER,
   noted INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
 );
--- 0.25.0: one heads-up card per new message on a linked thread: queued until its card is posted.
+-- 0.25.0: each message on a linked thread, by Gmail's own id for it (gmid, X-GM-MSGID), which no UID
+-- epoch changes: 'before' (there when the link was found: never a card); 'queued' until its card is
+-- posted, its words kept to make it again; 'posted'; 'plain' (refused three times: one plain line);
+-- 'gone' (its event went first). validity and uid: where it was last seen. tries: cards given up on.
 -- answer: '' until he taps; 'take_off' waits for its Approve card, then 'asked'; 'left'.
 CREATE TABLE IF NOT EXISTS mail_heads(
   event_key TEXT NOT NULL,
-  validity TEXT NOT NULL,
-  uid INTEGER NOT NULL,
+  gmid TEXT NOT NULL,
+  validity TEXT NOT NULL DEFAULT '',
+  uid INTEGER NOT NULL DEFAULT 0,
   msgid TEXT NOT NULL DEFAULT '',
+  who TEXT NOT NULL DEFAULT '',
+  lines TEXT NOT NULL DEFAULT '',
   outbox_id INTEGER,
+  tries INTEGER NOT NULL DEFAULT 0,
   state TEXT NOT NULL DEFAULT 'queued',
   answer TEXT NOT NULL DEFAULT '',
   job_id TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
-  PRIMARY KEY(event_key, validity, uid)
+  PRIMARY KEY(event_key, gmid)
 );
 CREATE TABLE IF NOT EXISTS family_rules(
   said TEXT PRIMARY KEY,

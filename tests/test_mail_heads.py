@@ -2,7 +2,8 @@
 
 Each test replays mail as a fixture: what Gmail's All Mail holds, read only past each link's marker. No
 model is called anywhere here. All names are invented."""
-from dataclasses import dataclass
+import itertools
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -24,6 +25,7 @@ CLINIC_AT = "scheduling@valleyclinic.example"
 ME = f"Owner <{GMAIL}>"
 THREAD = "1278455344230334865"
 SOURCE = "<booked-1@valleyclinic.example>"
+_GMIDS = itertools.count(1_700_000_000_000_000_001)
 
 
 @dataclass
@@ -36,6 +38,8 @@ class Mail:
     thread: str = THREAD
     draft: bool = False
     sent_label: bool = False
+    gmid: str = field(default_factory=lambda: str(next(_GMIDS)))     # Gmail's own id: no rebuild changes it
+    date: str = "Mon, 2 Nov 2026 09:00:00 -0500"
 
 
 class Box:
@@ -58,7 +62,7 @@ class Box:
         return m
 
     def _head(self, m):
-        return mail_heads.Head(m.uid, m.msgid, m.sender, m.subject, m.thread, m.draft, m.sent_label)
+        return mail_heads.Head(m.uid, m.gmid, m.msgid, m.sender, m.subject, m.thread, m.draft, m.sent_label, m.date)
 
     def validity(self):
         if self.down:
@@ -69,10 +73,10 @@ class Box:
         self.located.append(msgid)
         return [self._head(m) for m in self.messages if m.msgid == msgid]
 
-    def after(self, thread, last_uid):
+    def thread(self, thread, last_uid):
         self.threads_read.append((thread, last_uid))
         return [self._head(m) for m in sorted(self.messages, key=lambda m: m.uid)
-                if m.thread == thread and m.uid > last_uid]
+                if m.thread == thread and m.uid > last_uid], None
 
     def text(self, uid):
         self.texts_read.append(uid)
@@ -131,10 +135,19 @@ class IMAP:
         self.log.append("logout")
 
 
-def _fetched(uid, thread, labels, flags, frm="Valley Clinic <scheduling@valleyclinic.example>", mid="<7@y>"):
-    head = f"From: {frm}\r\nSubject: Re: Physio\r\nMessage-ID: {mid}\r\n\r\n"
-    return (f"{uid} (UID {uid} FLAGS ({flags}) X-GM-THRID {thread} X-GM-LABELS ({labels}) "
-            f"BODY[HEADER.FIELDS (FROM SUBJECT MESSAGE-ID)] {{99}}").encode(), head.encode()
+def _fetched(uid, thread, labels, flags, frm="Valley Clinic <scheduling@valleyclinic.example>", mid="<7@y>",
+             gmid=None, date="Mon, 2 Nov 2026 09:00:00 -0500"):
+    """One message's answer to the header fetch, the way imaplib hands it over: the line up to the header
+    literal, then the literal; its closing ")" follows as the next item."""
+    head = f"From: {frm}\r\nSubject: Re: Physio\r\nDate: {date}\r\nMessage-ID: {mid}\r\n\r\n"
+    gm = f"X-GM-MSGID {gmid if gmid is not None else 9000 + uid} " if gmid != "" else ""
+    return (f"{uid} (UID {uid} FLAGS ({flags}) {gm}X-GM-THRID {thread} X-GM-LABELS ({labels}) "
+            f"BODY[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)] {{{len(head)}}}").encode(), head.encode()
+
+
+def _body(uid, text):
+    raw = f"Subject: x\r\n\r\n{text}".encode()
+    return (f"{uid} (UID {uid} BODY[]<0> {{{len(raw)}}}").encode(), raw
 
 
 def test_the_reader_opens_all_mail_read_only_and_marks_drafts_and_sent():
@@ -144,39 +157,122 @@ def test_the_reader_opens_all_mail_read_only_and_marks_drafts_and_sent():
         if command == "SEARCH":
             return "OK", [b"7 8 9 10"]
         if "BODY.PEEK[]" in args[1]:
-            return "OK", [(b"7 (BODY[] {9})", b"Subject: x\r\n\r\nHello\nthere"), b")"]
-        return "OK", [_fetched(7, THREAD, '"\\\\Sent"', "\\Seen"), b")",
+            return "OK", [_body(7, "Hello\nthere"), b")"]
+        return "OK", [_fetched(7, THREAD, '"\\\\Important" "\\\\Sent"', "\\Seen"), b")",
                       _fetched(8, THREAD, '"\\\\Draft"', "\\Seen"), b")",
                       _fetched(9, THREAD, "", "\\Seen \\Draft"), b")",
-                      _fetched(10, THREAD, "Sent-ish", "\\Seen"), b")"]
+                      _fetched(10, THREAD, "Sent-ish \\Inbox", "\\Seen"), b")"]
 
     box = AllMail(GMAIL, "pw", connect=lambda: IMAP(log, answers))
     assert box.validity() == "9"
-    heads = box.after(THREAD, 6)
+    heads, stop = box.thread(THREAD, 6)
+    assert stop is None
     assert ("select", '"[Gmail]/Alle Nachrichten"', True) in log
     assert ("SEARCH", (None, "UID 7:*", "X-GM-THRID", THREAD)) in log
-    assert [(h.uid, h.draft, h.sent_label) for h in heads] == [(7, False, True), (8, True, False),
-                                                                (9, True, False), (10, False, False)]
+    assert [(h.uid, h.gmid, h.draft, h.sent_label) for h in heads] == [
+        (7, "9007", False, True), (8, "9008", True, False), (9, "9009", True, False), (10, "9010", False, False)]
     assert all("PEEK" in x[1][1] for x in log if isinstance(x, tuple) and x[0] == "FETCH")
     assert box.text(7) == "Hello\nthere"
     box.close()
     assert log.count("login") == 1 and log.count("logout") == 1
 
 
-def test_the_reader_finds_the_source_by_its_exact_message_id_only():
+def test_only_whole_system_labels_count_for_sent_and_draft():
+    """X-GM-LABELS is an IMAP list: a label of his own whose name contains \\Sent or \\Draft is not one."""
+    def answers(command, args):
+        if command == "SEARCH":
+            return "OK", [b"7 8 9"]
+        return "OK", [_fetched(7, THREAD, '"Old \\\\Sent mail" Receipts', "\\Seen"), b")",
+                      _fetched(8, THREAD, '"\\\\Sent stuff" "My \\\\Draft"', "\\Seen"), b")",
+                      _fetched(9, THREAD, '\\Sent "Clinic"', "\\Seen"), b")"]
+
+    box = AllMail(GMAIL, "pw", connect=lambda: IMAP([], answers))
+    heads, stop = box.thread(THREAD, 6)
+    assert stop is None
+    assert [(h.uid, h.sent_label, h.draft) for h in heads] == [(7, False, False), (8, False, False), (9, True, False)]
+
+
+def test_the_reader_finds_the_source_by_gmails_message_id_search_and_its_exact_header():
     log = []
 
     def answers(command, args):
         if command == "SEARCH":
             return "OK", [b"3 4"]
         return "OK", [_fetched(3, THREAD, "", "", mid=SOURCE), b")",
-                      _fetched(4, "55", "", "", mid="<other@y>"), b")"]
+                      _fetched(4, "55", "", "", mid="<booked-1@valleyclinic.example.other>"), b")"]
 
     box = AllMail(GMAIL, "pw", connect=lambda: IMAP(log, answers))
     [h] = box.locate(SOURCE)
-    assert (h.uid, h.thread) == (3, THREAD)
-    assert ("SEARCH", (None, f'HEADER Message-ID "{SOURCE}"')) in log
-    assert box.locate('<bad"id>') == []                      # never a search with a quote in it
+    assert (h.uid, h.thread, h.gmid) == (3, THREAD, "9003")
+    assert ("SEARCH", (None, "X-GM-RAW", '"rfc822msgid:booked-1@valleyclinic.example"')) in log
+    searches = len([x for x in log if isinstance(x, tuple) and x[0] == "SEARCH"])
+    assert box.locate('<bad"id@x>') == []                    # never a search with a quote in it
+    assert box.locate("<abc>") == []                         # not a well-formed Message-ID: no @
+    assert box.locate("<@x>") == [] and box.locate("<a@>") == []
+    assert len([x for x in log if isinstance(x, tuple) and x[0] == "SEARCH"]) == searches
+
+
+def test_a_malformed_message_id_makes_no_link():
+    with_at = mail_links.safe_msgid
+    assert not with_at("<abc>") and not with_at("<a@b@c>") and not with_at("<a b@c>")
+    assert with_at(SOURCE) and with_at("<CAF+x=y_z@mail.gmail.com>")
+
+
+@pytest.mark.parametrize("case", ["no_gmid", "no_uid", "wrong_thread", "cut_short"])
+def test_a_partial_or_inconsistent_answer_is_a_failed_read_and_the_marker_stays_behind_it(case):
+    """Each UID asked for must come back whole: its UID, Gmail id, this thread and its header literal.
+    Otherwise nothing from it on counts as read; the ones before it do."""
+    def answers(command, args):
+        if command == "SEARCH":
+            return "OK", [b"7 8 9"]
+        if "BODY.PEEK[]" in args[1]:
+            return "OK", [_body(int(args[0]), "Hi"), b")"]
+        eight = {"no_gmid": [_fetched(8, THREAD, "", "", gmid=""), b")"],
+                 "no_uid": [],
+                 "wrong_thread": [_fetched(8, "4242", "", ""), b")"],
+                 "cut_short": [b"8 (UID 8 FLAGS () X-GM-MSGID 9008 X-GM-THRID " + THREAD.encode()]}[case]
+        return "OK", [_fetched(7, THREAD, "", ""), b")"] + eight + [_fetched(9, THREAD, "", ""), b")"]
+
+    box = AllMail(GMAIL, "pw", connect=lambda: IMAP([], answers))
+    heads, stop = box.thread(THREAD, 6)
+    assert [h.uid for h in heads] == [7] and stop == 8
+    link = mail_heads.Link("k1", SOURCE, THREAD, "9", 6, frozenset())
+    p = mail_heads.read_links(AllMail(GMAIL, "pw", connect=lambda: IMAP([], answers)), [link], GMAIL)
+    [r] = p.reads
+    assert r.ok and r.short and r.read_to == 7 and [n.uid for n in r.new] == [7]
+
+
+def test_an_ok_with_no_body_literal_is_a_failed_read_not_an_empty_message():
+    def answers(command, args):
+        if command == "SEARCH":
+            return "OK", [b"7 8"]
+        if "BODY.PEEK[]" in args[1]:
+            uid = int(args[0])
+            return "OK", ([_body(7, "Hi"), b")"] if uid == 7 else [b"8 (UID 8)"])
+        return "OK", [_fetched(7, THREAD, "", ""), b")", _fetched(8, THREAD, "", ""), b")"]
+
+    box = AllMail(GMAIL, "pw", connect=lambda: IMAP([], answers))
+    box.validity()
+    with pytest.raises(mail_heads.Partial):
+        box.text(8)
+    link = mail_heads.Link("k1", SOURCE, THREAD, "9", 6, frozenset())
+    p = mail_heads.read_links(AllMail(GMAIL, "pw", connect=lambda: IMAP([], answers)), [link], GMAIL)
+    [r] = p.reads
+    assert r.short and r.read_to == 7 and [n.uid for n in r.new] == [7]
+
+
+def test_a_partial_answer_through_the_controller_keeps_the_marker_and_reads_it_next_pass(cr):
+    """End to end: a message Gmail answers only in part makes no card and isn't passed; whole, it's shown."""
+    cr.bot.sent.clear()
+    cr.box.add(Mail(8, "<m8@x>", CLINIC, "Re: Physio booked", "Could we move you?"))
+    real = cr.box.thread
+    cr.box.thread = lambda thread, last: ([], 8)            # uid 8's answer wasn't whole
+    ticks(cr)
+    assert heads(cr) == []
+    assert cr.ledger.db.execute("SELECT last_uid FROM mail_links").fetchone()["last_uid"] == 3   # the source
+    cr.box.thread = real
+    ticks(cr)
+    assert len(heads(cr)) == 1
 
 
 # -- the link: only from the exact mail a date was written from ---------------------------------------
@@ -206,12 +302,12 @@ def test_a_date_not_written_or_from_a_mail_without_a_message_id_has_no_link(g):
 
 # -- through the controller: real cards, real taps, the normal Approve ---------------------------------
 
-def hold(ledger, *, key="k1", what="Physio", day="2026-11-20", at="15:00", mid=SOURCE):
+def hold(ledger, *, key="k1", what="Physio", day="2026-11-20", at="15:00", mid=SOURCE, sender=CLINIC_AT):
     """An appointment from his mail, written onto his Gmail calendar, with its link as the write keeps it."""
     with ledger.tx() as db:
         db.execute("INSERT INTO mail_dates(key, message_id, what, day, kind, state, event_id, created_at, at, sender)"
                    " VALUES(?,?,?,?,'appointment','live',?,?,?,?)",
-                   (key, mid, what, day, note_id(key), "2026-11-01T00:00:00+00:00", at, CLINIC_AT))
+                   (key, mid, what, day, note_id(key), "2026-11-01T00:00:00+00:00", at, sender))
         mail_links.written(db, ledger.now(), key=key, message_id=mid, event_id=note_id(key))
 
 
@@ -458,8 +554,8 @@ def test_his_own_mail_is_no_source_unless_it_is_his_forward(cr):
     with cr.ledger.tx() as db:
         db.execute("DELETE FROM mail_links")
         db.execute("DELETE FROM mail_dates")
-    hold(cr.ledger, key="k1", mid="<own@gmail.example>")
-    hold(cr.ledger, key="k2", day="2026-11-21", mid="<fwd@gmail.example>")
+    hold(cr.ledger, key="k1", mid="<own@gmail.example>", sender=GMAIL)
+    hold(cr.ledger, key="k2", day="2026-11-21", mid="<fwd@gmail.example>", sender=GMAIL)
     cr.box.add(Mail(20, "<own@gmail.example>", ME, "Physio booked for me", thread="77"))
     cr.box.add(Mail(21, "<fwd@gmail.example>", ME, "Fwd: Physio booked", thread="78"))
     ticks(cr)
@@ -488,3 +584,272 @@ def test_nothing_is_read_or_shown_while_stopped(cr):
         pytest.skip("paused is kept another way")
     ticks(cr)
     assert heads(cr) == []
+
+
+# -- round 1 of the review ------------------------------------------------------------------------------
+
+def rebuild(r, validity, uids):
+    """Gmail rebuilt All Mail: a new UIDVALIDITY and new UIDs, the same Gmail ids and Message-IDs."""
+    r.box.validity_ = validity
+    for m, uid in zip(sorted(r.box.messages, key=lambda m: m.uid), uids):
+        m.uid = uid
+
+
+def test_a_card_queued_before_a_rebuild_and_then_given_up_is_made_again_not_lost(cr):
+    """Round 1, 1: queued under the old UIDVALIDITY, still not posted when All Mail is rebuilt, then given up
+    by the outbox. It is known by Gmail's id: the marker waits for it in the new UIDVALIDITY too, and its card
+    is made again from what was kept."""
+    cr.bot.sent.clear()
+    cr.bot.fail_sends = [chat_error(429)] * 4             # Discord busy: it waits on the outbox
+    cr.box.add(Mail(8, "<m8@x>", CLINIC, "Re: Physio booked", "Could we move you?"))
+    ticks(cr)
+    assert heads(cr) == []
+    rebuild(cr, "10", (103, 108))
+    cr.box.add(Mail(109, "<m9@x>", CLINIC, "Re: Physio booked", "Or the 25th?"))
+    cr.bot.fail_sends = [chat_error(429)] * 4
+    ticks(cr)
+    link = cr.ledger.db.execute("SELECT * FROM mail_links").fetchone()
+    assert link["validity"] == "10" and link["last_uid"] < 108   # never past the card still waiting
+    [h8] = [h for h in cr.ledger.db.execute("SELECT * FROM mail_heads WHERE msgid='<m8@x>'")]
+    assert (h8["validity"], h8["uid"], h8["state"]) == ("10", 108, "queued")
+    with cr.ledger.tx() as db:                            # the outbox gives the old card up
+        db.execute("UPDATE outbox SET state='dead' WHERE id=?", (h8["outbox_id"],))
+    cr.bot.fail_sends = []
+    cr.clock.t += timedelta(minutes=10)
+    ticks(cr, 3)
+    texts = [s[1] for s in heads(cr)]
+    assert sum("Could we move you?" in t for t in texts) == 1 and sum("Or the 25th?" in t for t in texts) == 1
+    assert cr.ledger.db.execute("SELECT last_uid FROM mail_links").fetchone()["last_uid"] == 109
+
+
+def test_a_reply_given_a_uid_below_the_source_after_a_rebuild_is_still_shown(cr):
+    """Round 1, 1: a rebuilt All Mail needn't keep UID order. The whole thread is read again by Gmail's ids:
+    what was there before the link isn't shown, a new reply is, wherever its UID falls."""
+    with cr.ledger.tx() as db:
+        db.execute("DELETE FROM mail_links")
+        db.execute("DELETE FROM mail_heads")
+        db.execute("DELETE FROM mail_dates")
+    cr.box.messages.clear()
+    cr.box.add(Mail(2, "<older@x>", CLINIC, "Physio", "An older note on the thread."))
+    cr.box.add(Mail(3, SOURCE, CLINIC, "Physio booked", "See you Nov 20 at 3pm."))
+    hold(cr.ledger)
+    ticks(cr)
+    cr.bot.sent.clear()
+    rebuild(cr, "10", (50, 60))
+    cr.box.add(Mail(40, "<late@x>", CLINIC, "Re: Physio booked", "Please bring your referral."))
+    ticks(cr, 3)
+    [card] = heads(cr)
+    assert "bring your referral" in card[1]
+    assert "older note" not in card[1]
+
+
+def test_a_message_without_a_message_id_is_shown_once_across_a_rebuild(cr):
+    cr.bot.sent.clear()
+    cr.box.add(Mail(8, "", CLINIC, "Re: Physio booked", "No id on this one."))
+    ticks(cr)
+    assert len(heads(cr)) == 1
+    rebuild(cr, "10", (103, 108))
+    ticks(cr, 3)
+    assert len(heads(cr)) == 1
+
+
+def test_another_message_with_the_same_message_id_after_the_original_is_gone_makes_no_link(cr):
+    """Round 1, 2: once found, the source is that very message (Gmail's id, thread, From, Date)."""
+    src = next(m for m in cr.box.messages if m.msgid == SOURCE)
+    cr.box.messages.remove(src)
+    cr.box.validity_ = "10"
+    cr.box.add(Mail(70, SOURCE, CLINIC, "Physio booked", "Pay here to keep it.", thread=THREAD))
+    cr.box.add(Mail(71, "<m71@x>", CLINIC, "Re: Physio booked", "Anything."))
+    cr.bot.sent.clear()
+    ticks(cr)
+    assert cr.ledger.db.execute("SELECT state FROM mail_links").fetchone()["state"] == "none"
+    assert heads(cr) == []
+
+
+def test_a_first_find_from_another_sender_than_the_date_was_read_from_makes_no_link(cr):
+    with cr.ledger.tx() as db:
+        db.execute("DELETE FROM mail_links")
+        db.execute("DELETE FROM mail_dates")
+    hold(cr.ledger, key="k1", mid="<x1@valleyclinic.example>")
+    cr.box.add(Mail(40, "<x1@valleyclinic.example>", "Someone <a@else.example>", "Booked", thread="90"))
+    ticks(cr)
+    assert cr.ledger.db.execute("SELECT state FROM mail_links").fetchone()["state"] == "none"
+
+
+def test_source_mail_from_an_alias_with_the_sent_label_is_his_own(cr):
+    """Round 1, 4: his own mail is from his login address or labelled Sent (an alias sends with Sent)."""
+    with cr.ledger.tx() as db:
+        db.execute("DELETE FROM mail_links")
+        db.execute("DELETE FROM mail_dates")
+    alias = "owner.alias@work.example"
+    hold(cr.ledger, key="k1", mid="<a1@work.example>", sender=alias)
+    hold(cr.ledger, key="k2", day="2026-11-21", mid="<a2@work.example>", sender=alias)
+    cr.box.add(Mail(20, "<a1@work.example>", f"Owner <{alias}>", "Physio booked for me", thread="77",
+                    sent_label=True))
+    cr.box.add(Mail(21, "<a2@work.example>", f"Owner <{alias}>", "Fwd: Physio booked", thread="78",
+                    sent_label=True))
+    ticks(cr)
+    states = dict(cr.ledger.db.execute("SELECT event_key, state FROM mail_links").fetchall())
+    assert states == {"k1": "none", "k2": "live"}
+
+
+def test_credentials_removed_for_a_day_still_get_the_unread_note_once(cr):
+    """Round 1, 5: with no password nothing is read, and the link's last whole read is kept: a day on, one note."""
+    cr.bot.sent.clear()
+    cr.heads.password = lambda: ""
+    cr.clock.t += timedelta(hours=12)
+    cr.mark_daily_done()
+    ticks(cr)
+    assert not [t for t in cr.bot.texts() if "couldn't read the mail thread" in t]
+    cr.clock.t += timedelta(hours=13)
+    cr.mark_daily_done()
+    ticks(cr, 4)
+    notes = [t for t in cr.bot.texts() if "couldn't read the mail thread" in t]
+    assert len(notes) == 1 and "Physio, Fri Nov 20 at 3:00 PM" in notes[0]
+    assert cr.ledger.db.execute("SELECT noted FROM mail_links").fetchone()["noted"] == 1
+
+
+def test_an_unread_note_refused_once_is_sent_again_and_counted_only_when_posted(cr):
+    cr.bot.sent.clear()
+    cr.box.down = True
+    cr.clock.t += timedelta(hours=25)
+    cr.mark_daily_done()
+    cr.bot.fail_sends = [chat_error(400, "Bad Request")]   # the note's first send is refused for good
+    ticks(cr, 2)
+    assert not [t for t in cr.bot.texts() if "couldn't read the mail thread" in t]
+    assert cr.ledger.db.execute("SELECT noted FROM mail_links").fetchone()["noted"] == 0
+    cr.clock.t += timedelta(minutes=10)
+    ticks(cr, 3)
+    notes = [t for t in cr.bot.texts() if "couldn't read the mail thread" in t]
+    assert len(notes) == 1
+    assert cr.ledger.db.execute("SELECT noted FROM mail_links").fetchone()["noted"] == 1
+    cr.clock.t += timedelta(hours=2)
+    ticks(cr, 3)
+    assert len([t for t in cr.bot.texts() if "couldn't read the mail thread" in t]) == 1   # one per outage
+
+
+def test_a_title_with_a_mention_is_inert_on_every_card_and_reply(cr):
+    """Round 1, 6: every part from mail, the appointment's title too, is inert where it's shown."""
+    with cr.ledger.tx() as db:
+        db.execute("UPDATE mail_dates SET what='@everyone Physio'")
+    cr.gmail.events[cr.uid_ev]["summary"] = "Appt: @everyone Physio"
+    cr.bot.sent.clear()
+    cr.box.add(Mail(8, "<m8@x>", "<@123> <a@b.example>", "Re: Physio booked", "Hi @here, see you"))
+    ticks(cr)
+    [card] = heads(cr)
+    cr.press(card, "Leave it")
+    cr.box.down = True
+    cr.clock.t += timedelta(hours=25)
+    cr.mark_daily_done()
+    ticks(cr, 3)
+    shown = [s[1] for s in cr.bot.sent] + list(cr.bot.texts())
+    assert any("everyone" in t for t in shown) and any("Left as it is" in t for t in shown)
+    assert any("couldn't read the mail thread" in t for t in shown)
+    for t in shown:
+        assert "@everyone" not in t and "@here" not in t
+
+
+def test_nothing_is_read_or_moved_before_the_owner_chat_is_bound(ledger, clock):
+    """Round 1, 7: before binding, a pass reads nothing and moves no marker; once bound, the card comes."""
+    clock.t = datetime(2026, 11, 5, 15, 0, tzinfo=timezone.utc)
+    box = Box()
+    mh = MailHeads(ledger, SyncExecutor(), address=lambda: GMAIL, password=lambda: "pw", tz=TZ, mailbox=box)
+    hold(ledger)
+    box.add(Mail(3, SOURCE, CLINIC, "Physio booked", "See you."))
+    box.add(Mail(8, "<m8@x>", CLINIC, "Re: Physio booked", "Could we move you?"))
+    for _ in range(3):
+        ledger.db.execute("DELETE FROM meta WHERE key='mail_heads_read_at'")
+        mh.run(paused=False)
+    assert box.located == [] and box.threads_read == []
+    link = ledger.db.execute("SELECT * FROM mail_links").fetchone()
+    assert (link["state"], link["last_uid"]) == ("new", 0)
+    mh.bind(1)
+    for _ in range(2):
+        ledger.db.execute("DELETE FROM meta WHERE key='mail_heads_read_at'")
+        mh.run(paused=False)
+    [row] = ledger.db.execute("SELECT text FROM outbox").fetchall()
+    assert "Could we move you?" in row["text"]
+
+
+def test_a_link_follows_its_event_through_the_mail_date_move(g):
+    """Round 1, 8: the mail-date path moves the event (a rescheduling mail); the link follows and a new message
+    on the first mail's thread still gets its card. A second write of the same entry updates the link's id."""
+    from test_mail_dates import APPT, msg, rig_mail as rig_dates
+    rig_dates(g, [msg(1, "Your service appointment")], {"Your service appointment": APPT})
+    read(g)
+    [link] = g.ledger.db.execute("SELECT * FROM mail_links").fetchall()
+    g.box.messages.append(msg(2, "Appointment rescheduled"))
+    g.engine.answers["Appointment rescheduled"] = [{"what": "Service appointment at Valley Motors",
+                                                   "date": "2026-11-20", "kind": "appointment", "rescheduled": True}]
+    read(g)
+    [row] = g.ledger.db.execute("SELECT * FROM mail_dates WHERE state='live'").fetchall()
+    assert row["key"] == link["event_key"] and row["day"] == "2026-11-20"
+    box = Box()
+    box.add(Mail(1, "<1@mail.example>", "Shop <orders@shop.example>", "Your service appointment", thread="5"))
+    mh = MailHeads(g.ledger, SyncExecutor(), address=lambda: GMAIL, password=lambda: "pw", tz=TZ, mailbox=box)
+    mh.bind(1)
+    for _ in range(2):
+        g.ledger.db.execute("DELETE FROM meta WHERE key='mail_heads_read_at'")
+        mh.run(paused=False)
+    assert g.ledger.db.execute("SELECT state FROM mail_links").fetchone()["state"] == "live"
+    box.add(Mail(9, "<9@mail.example>", "Shop <orders@shop.example>", "Re: Your service appointment",
+                 "Your car is ready early.", thread="5"))
+    with g.ledger.tx() as db:                              # a second write of the same entry with a new id
+        mail_links.written(db, g.ledger.now(), key=row["key"], message_id="<1@mail.example>", event_id="newid1")
+        db.execute("UPDATE mail_dates SET event_id='newid1' WHERE key=?", (row["key"],))
+    for _ in range(2):
+        g.ledger.db.execute("DELETE FROM meta WHERE key='mail_heads_read_at'")
+        mh.run(paused=False)
+    link = g.ledger.db.execute("SELECT * FROM mail_links").fetchone()
+    assert (link["event_id"], link["thread"], link["state"]) == ("newid1", "5", "live")
+    cards = [r["text"] for r in g.ledger.db.execute("SELECT text FROM outbox WHERE text LIKE '%New mail about%'")]
+    assert len(cards) == 1 and "Your car is ready early." in cards[0] and "Nov 20" in cards[0]
+
+
+def test_a_card_refused_every_time_gets_three_tries_then_one_plain_line_then_nothing(cr):
+    """Round 1, 9: given up three times, one plain line naming the appointment and who wrote (none of the
+    words), and the marker moves on."""
+    cr.bot.sent.clear()
+    real = cr.bot.send_message
+    tries = []
+
+    def refuse(chat_id, text, buttons=None, **kw):
+        if "New mail about" in text:
+            tries.append(text)
+            raise chat_error(400, "Bad Request")
+        return real(chat_id, text, buttons, **kw)
+
+    cr.bot.send_message = refuse
+    cr.box.add(Mail(8, "<m8@x>", CLINIC, "Re: Physio booked", "Secret words & more"))
+    for _ in range(6):
+        cr.clock.t += timedelta(minutes=10)
+        ticks(cr, 2)
+    assert len(tries) == 3
+    plain = [t for t in cr.bot.texts() if "New mail came about" in t]
+    assert len(plain) == 1 and "Physio, Fri Nov 20 at 3:00 PM" in plain[0] and "valleyclinic" in plain[0]
+    assert "Secret" not in plain[0]
+    assert cr.ledger.db.execute("SELECT last_uid FROM mail_links").fetchone()["last_uid"] == 8
+    for _ in range(3):
+        cr.clock.t += timedelta(minutes=10)
+        ticks(cr, 2)
+    assert len(tries) == 3 and len([t for t in cr.bot.texts() if "New mail came about" in t]) == 1
+
+
+def test_a_long_message_is_cut_as_plain_text_so_no_entity_is_cut():
+    said = mail_heads._clip("a" * 298 + "&<>", mail_heads.LINE_CHARS)
+    assert render.escape(said).endswith("&amp;…") or render.escape(said).endswith("…")
+    assert "&am…" not in render.escape(said) and "&a…" not in render.escape(said)
+
+
+def test_a_null_outbox_id_is_a_bug_logged_not_a_give_up(cr):
+    cr.bot.sent.clear()
+    cr.bot.fail_sends = [chat_error(429)] * 3
+    cr.box.add(Mail(8, "<m8@x>", CLINIC, "Re: Physio booked", "Could we move you?"))
+    ticks(cr)
+    with cr.ledger.tx() as db:
+        db.execute("UPDATE mail_heads SET outbox_id=NULL WHERE msgid='<m8@x>'")
+    ticks(cr, 3)
+    row = cr.ledger.db.execute("SELECT * FROM mail_heads WHERE msgid='<m8@x>'").fetchone()
+    assert (row["state"], row["tries"]) == ("queued", 0)
+    assert cr.ledger.db.execute("SELECT COUNT(*) FROM events WHERE kind='mail_head_bug'").fetchone()[0] == 1
+    assert cr.ledger.db.execute("SELECT last_uid FROM mail_links").fetchone()["last_uid"] == 7
