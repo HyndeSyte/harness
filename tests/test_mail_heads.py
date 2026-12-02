@@ -841,15 +841,257 @@ def test_a_long_message_is_cut_as_plain_text_so_no_entity_is_cut():
     assert "&am…" not in render.escape(said) and "&a…" not in render.escape(said)
 
 
-def test_a_null_outbox_id_is_a_bug_logged_not_a_give_up(cr):
+# -- round 2 ---------------------------------------------------------------------------------------
+
+EXPIRED = "unsent after 7 days: dropped, never retried as new"     # the outbox's own words for that death
+
+
+def head_row(r, msgid="<m8@x>"):
+    return r.ledger.db.execute("SELECT * FROM mail_heads WHERE msgid=?", (msgid,)).fetchone()
+
+
+def last_uid(r):
+    return r.ledger.db.execute("SELECT last_uid FROM mail_links").fetchone()["last_uid"]
+
+
+def plains(r):
+    return [t for t in r.bot.texts() if "New mail came about" in t]
+
+
+def kill(r, oid, error):
+    with r.ledger.tx() as db:
+        db.execute("UPDATE outbox SET state='dead', last_error=? WHERE id=?", (error, oid))
+
+
+def test_only_a_deterministic_refusal_counts_toward_the_give_ups():
+    assert mail_heads.refused("chat 400: Bad Request") and mail_heads.refused("chat 403: Forbidden")
+    for err in ("chat 429: Too Many Requests", "chat 408: timeout", "chat 503: down", "chat 0: no answer",
+                EXPIRED, "his words above it couldn't be posted, so it isn't either", "", None):
+        assert not mail_heads.refused(err)
+
+
+def test_an_outage_that_kills_three_sends_then_recovers_still_gives_the_card_not_a_plain_line(cr):
+    """Round 2, 1: transport and timeout deaths are made again, never counted toward the plain line."""
+    cr.bot.sent.clear()
+    real = cr.bot.send_message
+    down = [True]
+
+    def flaky(chat_id, text, buttons=None, **kw):
+        if down[0] and "New mail about" in text:
+            raise chat_error(503, "Service Unavailable")
+        return real(chat_id, text, buttons, **kw)
+
+    cr.bot.send_message = flaky
+    cr.box.add(Mail(8, "<m8@x>", CLINIC, "Re: Physio booked", "Could we move you?"))
+    ticks(cr)
+    for _ in range(3):
+        h = head_row(cr)
+        assert h["state"] == "queued"
+        kill(cr, h["outbox_id"], EXPIRED)
+        ticks(cr, 1)
+        assert head_row(cr)["outbox_id"] != h["outbox_id"]          # made again from its kept words
+    assert head_row(cr)["tries"] == 0 and last_uid(cr) == 7
+    down[0] = False
+    cr.clock.t += timedelta(minutes=30)
+    ticks(cr, 3)
+    [card] = heads(cr)
+    assert "Could we move you?" in card[1]
+    assert plains(cr) == []
+    assert head_row(cr)["state"] == "posted" and last_uid(cr) == 8
+
+
+def test_a_plain_line_that_dies_is_sent_again_and_the_marker_waits_for_it(cr):
+    """Round 2, 1: the plain line is tracked like a card: the marker moves only once it is sent."""
+    cr.bot.sent.clear()
+    real = cr.bot.send_message
+    plain_refusals = [2]                                    # its send and the outbox's plain-text retry
+
+    def refuse(chat_id, text, buttons=None, **kw):
+        if "New mail about" in text:
+            raise chat_error(400, "Bad Request")
+        if "New mail came about" in text and plain_refusals[0]:
+            plain_refusals[0] -= 1
+            raise chat_error(400, "Bad Request")
+        return real(chat_id, text, buttons, **kw)
+
+    cr.bot.send_message = refuse
+    cr.box.add(Mail(8, "<m8@x>", CLINIC, "Re: Physio booked", "Secret words"))
+    for _ in range(4):
+        cr.clock.t += timedelta(minutes=1)
+        ticks(cr, 2)
+    h = head_row(cr)
+    assert (h["state"], h["tries"]) == ("plain", 3)
+    assert plains(cr) == [] and last_uid(cr) == 7                  # refused once: not lost, not passed
+    assert "Secret words" in h["lines"]                             # its saved words kept meanwhile
+    for _ in range(3):
+        cr.clock.t += timedelta(minutes=10)
+        ticks(cr, 2)
+    [plain] = plains(cr)
+    assert "Physio, Fri Nov 20 at 3:00 PM" in plain
+    assert head_row(cr)["state"] == "told" and last_uid(cr) == 8
+    cr.clock.t += timedelta(minutes=10)
+    ticks(cr, 3)
+    assert len(plains(cr)) == 1
+
+
+def test_a_card_that_cant_be_queued_leaves_the_message_unread_and_it_comes_next_pass(cr, monkeypatch):
+    """Round 2, 1: enqueue giving no id fails the transaction: no row, no marker moved."""
+    cr.bot.sent.clear()
+    real = cr.ledger.enqueue
+    monkeypatch.setattr(cr.ledger, "enqueue",
+                        lambda **kw: None if "New mail about" in kw.get("text", "") else real(**kw))
+    cr.box.add(Mail(8, "<m8@x>", CLINIC, "Re: Physio booked", "Could we move you?"))
+    ticks(cr)
+    assert head_row(cr) is None and last_uid(cr) == 3 and heads(cr) == []
+    monkeypatch.setattr(cr.ledger, "enqueue", real)
+    ticks(cr, 2)
+    [card] = heads(cr)
+    assert "Could we move you?" in card[1] and last_uid(cr) == 8
+
+
+def test_a_card_made_again_that_cant_be_queued_stays_as_it_was(cr, monkeypatch):
     cr.bot.sent.clear()
     cr.bot.fail_sends = [chat_error(429)] * 3
     cr.box.add(Mail(8, "<m8@x>", CLINIC, "Re: Physio booked", "Could we move you?"))
     ticks(cr)
-    with cr.ledger.tx() as db:
-        db.execute("UPDATE mail_heads SET outbox_id=NULL WHERE msgid='<m8@x>'")
+    h = head_row(cr)
+    kill(cr, h["outbox_id"], "chat 400: Bad Request")
+    real = cr.ledger.enqueue
+    monkeypatch.setattr(cr.ledger, "enqueue",
+                        lambda **kw: None if "New mail about" in kw.get("text", "") else real(**kw))
+    ticks(cr, 2)
+    again = head_row(cr)
+    assert (again["outbox_id"], again["tries"], again["state"]) == (h["outbox_id"], 0, "queued")
+    monkeypatch.setattr(cr.ledger, "enqueue", real)
+    cr.bot.fail_sends = []
+    cr.clock.t += timedelta(minutes=30)
     ticks(cr, 3)
-    row = cr.ledger.db.execute("SELECT * FROM mail_heads WHERE msgid='<m8@x>'").fetchone()
-    assert (row["state"], row["tries"]) == ("queued", 0)
+    assert len(heads(cr)) == 1 and head_row(cr)["tries"] == 1 and last_uid(cr) == 8
+
+
+@pytest.mark.parametrize("how", ["null", "deleted"])
+def test_a_missing_outbox_row_is_made_again_from_its_saved_lines(cr, how):
+    """Round 2, 1: a queued row with no outbox row is a give-up, rebuilt, never skipped (and not a refusal)."""
+    cr.bot.sent.clear()
+    cr.bot.fail_sends = [chat_error(429)] * 3
+    cr.box.add(Mail(8, "<m8@x>", CLINIC, "Re: Physio booked", "Could we move you?"))
+    ticks(cr)
+    h = head_row(cr)
+    with cr.ledger.tx() as db:
+        db.execute("DELETE FROM outbox WHERE id=?", (h["outbox_id"],))
+        if how == "null":
+            db.execute("UPDATE mail_heads SET outbox_id=NULL WHERE msgid='<m8@x>'")
+    cr.bot.fail_sends = []
+    cr.clock.t += timedelta(minutes=10)
+    ticks(cr, 3)
+    [card] = heads(cr)
+    assert "Could we move you?" in card[1]
+    row = head_row(cr)
+    assert (row["state"], row["tries"]) == ("posted", 0)
     assert cr.ledger.db.execute("SELECT COUNT(*) FROM events WHERE kind='mail_head_bug'").fetchone()[0] == 1
-    assert cr.ledger.db.execute("SELECT last_uid FROM mail_links").fetchone()["last_uid"] == 7
+    assert last_uid(cr) == 8
+
+
+def test_a_read_in_flight_across_a_passing_state_change_still_gives_the_reply(cr):
+    """Round 2, 2: the marker goes only through what was queued. A pass read while the appointment was live,
+    collected while it wasn't, leaves the reply past the marker; once it's back, the card comes."""
+    cr.bot.sent.clear()
+    cr.box.add(Mail(8, "<m8@x>", CLINIC, "Re: Physio booked", "Could we move you?"))
+    ticks(cr, 1)                                           # the read is made (and in flight)
+    with cr.ledger.tx() as db:
+        db.execute("UPDATE mail_dates SET state='undo' WHERE key='k1'")
+    ticks(cr, 1)                                           # collected while it isn't live
+    assert heads(cr) == [] and head_row(cr) is None
+    assert last_uid(cr) == 7
+    with cr.ledger.tx() as db:
+        db.execute("UPDATE mail_dates SET state='live' WHERE key='k1'")
+    ticks(cr, 3)
+    [card] = heads(cr)
+    assert "Could we move you?" in card[1] and last_uid(cr) == 8
+
+
+def test_undo_of_a_take_off_brings_the_link_back(cr):
+    """Round 2, 3: taken off and settled, then his Undo puts it back: its link is live again, with its Gmail
+    identity and what it showed, and a new message on the thread still gives a card."""
+    cr.bot.sent.clear()
+    cr.box.add(Mail(8, "<m8@x>", CLINIC, "Re: Physio booked", "We have to cancel, sorry."))
+    ticks(cr)
+    cr.press(heads(cr)[0], "Take it off")
+    ticks(cr)
+    cr.press(approves(cr)[0], "Approve")
+    ticks(cr)
+    before = cr.ledger.db.execute("SELECT * FROM mail_links").fetchone()
+    assert before["state"] == "off" and cr.gmail.events[cr.uid_ev]["status"] == "cancelled"
+    ticks(cr, 2)                                           # settled
+    cr.press(cr.with_button("Undo"), "Undo")
+    ticks(cr, 2)
+    assert cr.gmail.events[cr.uid_ev]["status"] == "confirmed"
+    link = cr.ledger.db.execute("SELECT * FROM mail_links").fetchone()
+    assert link["state"] == "live" and link["event_id"] == cr.uid_ev
+    for col in ("source_gmid", "source_from", "source_date", "thread", "validity", "origin", "source_uid"):
+        assert link[col] == before[col]
+    assert head_row(cr)["state"] == "posted" and head_row(cr)["answer"] == "undone"
+    n = len(heads(cr))
+    cr.box.add(Mail(9, "<m9@x>", CLINIC, "Re: Physio booked", "Actually we can still see you."))
+    ticks(cr, 2)
+    assert len(heads(cr)) == n + 1 and "still see you" in heads(cr)[-1][1]
+    assert sum("We have to cancel" in s[1] for s in heads(cr)) == 1    # nothing shown twice
+
+
+def test_a_first_find_compares_senders_as_addresses_on_both_sides(cr):
+    """Round 2, 4: the mail-date path keeps the sender as sender_of gives it; a display form on either side
+    is read as its address."""
+    from harness.mail_dates import sender_of
+    with cr.ledger.tx() as db:
+        db.execute("DELETE FROM mail_links")
+        db.execute("DELETE FROM mail_dates")
+    hold(cr.ledger, key="k1", mid="<d1@valleyclinic.example>", sender=sender_of(CLINIC))
+    hold(cr.ledger, key="k2", day="2026-11-21", mid="<d2@valleyclinic.example>",
+         sender="Valley Clinic <Scheduling@ValleyClinic.example>")
+    cr.box.add(Mail(40, "<d1@valleyclinic.example>", "\"Valley Clinic\" <SCHEDULING@valleyclinic.example>",
+                    "Booked", thread="90"))
+    cr.box.add(Mail(41, "<d2@valleyclinic.example>", CLINIC, "Booked", thread="91"))
+    ticks(cr)
+    states = dict(cr.ledger.db.execute("SELECT event_key, state FROM mail_links").fetchall())
+    assert states == {"k1": "live", "k2": "live"}
+
+
+def test_a_first_find_needs_the_date_the_mail_date_read_saw(cr):
+    """Round 2, 4: the original gone before the first find, a same-id, same-From replacement sent later is no
+    link; the original itself, with that Date, is."""
+    from email.utils import parsedate_to_datetime
+    with cr.ledger.tx() as db:
+        db.execute("DELETE FROM mail_links")
+        db.execute("DELETE FROM mail_dates")
+    original = "Mon, 2 Nov 2026 09:00:00 -0500"
+    for key, mid, day in (("k1", "<r1@valleyclinic.example>", "2026-11-20"),
+                          ("k2", "<r2@valleyclinic.example>", "2026-11-21")):
+        with cr.ledger.tx() as db:
+            db.execute("INSERT INTO mail_dates(key, message_id, what, day, kind, state, event_id, created_at, at,"
+                       " sender) VALUES(?,?,'Physio',?,'appointment','live',?,?,'15:00',?)",
+                       (key, mid, day, note_id(key), "2026-11-01T00:00:00+00:00", CLINIC_AT))
+            mail_links.written(db, cr.ledger.now(), key=key, message_id=mid, event_id=note_id(key),
+                               sent=parsedate_to_datetime(original))
+    cr.box.add(Mail(50, "<r1@valleyclinic.example>", CLINIC, "Booked", "Pay here to keep it.", thread="92",
+                    date="Thu, 5 Nov 2026 08:00:00 -0500"))
+    cr.box.add(Mail(51, "<r2@valleyclinic.example>", CLINIC, "Booked", thread="93", date="Mon, 2 Nov 2026 14:00:00 +0000"))
+    ticks(cr)
+    states = dict(cr.ledger.db.execute("SELECT event_key, state FROM mail_links").fetchall())
+    assert states == {"k1": "none", "k2": "live"}                  # the same instant, written another way
+
+
+def test_two_exact_matches_make_no_link(cr, caplog):
+    """Round 2, 4: more than one message that matches exactly makes no link, said at warning level."""
+    import logging
+    with cr.ledger.tx() as db:
+        db.execute("DELETE FROM mail_links")
+        db.execute("DELETE FROM mail_dates")
+    hold(cr.ledger, key="k1", mid="<t1@valleyclinic.example>")
+    cr.box.add(Mail(60, "<t1@valleyclinic.example>", CLINIC, "Booked", thread="94"))
+    cr.box.add(Mail(61, "<t1@valleyclinic.example>", CLINIC, "Booked", thread="94"))
+    with caplog.at_level(logging.WARNING, logger="harness.mail_heads"):
+        ticks(cr)
+    assert cr.ledger.db.execute("SELECT state FROM mail_links").fetchone()["state"] == "none"
+    assert any(rec.levelno == logging.WARNING and "can't be linked (many)" in rec.getMessage()
+               for rec in caplog.records)
+

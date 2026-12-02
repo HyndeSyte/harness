@@ -3,11 +3,12 @@
 A date from his mail that Harness wrote onto his Gmail calendar keeps a link to the very mail it was
 written from (mail_links.py): its Message-ID and the calendar event's id. Here that exact mail is found
 in All Mail: a well-formed Message-ID, searched with Gmail's rfc822msgid, and the found message's own
-Message-ID header equal to it. The first find also needs its From to be the sender the date was read
-from, and keeps Gmail's own id for that message (X-GM-MSGID), its thread, From and Date: any later find
-must be that very message. Never a look-alike: a Message-ID found on two threads makes no link, and
-neither does his own mail (from his address, or with Gmail's Sent label, as an alias's is), unless it
-is his forward of the source.
+Message-ID header equal to it. The first find also needs its From to give the address the date was read
+from (both sides read as an address), and its Date to be the one the mail-date read saw when the write
+kept it; exactly one message may match, or there is no link. It keeps Gmail's own id for that message
+(X-GM-MSGID), its thread, From and Date: any later find must be that very message. Never a look-alike: a
+Message-ID found on two threads makes no link, and neither does his own mail (from his address, or with
+Gmail's Sent label, as an alias's is), unless it is his forward of the source.
 
 Every message is known by its X-GM-MSGID, which no UIDVALIDITY changes: what was shown, what is waiting
 to be shown, and what was on the thread before the link was found. Then, each read interval
@@ -25,9 +26,13 @@ exactly that event id, offered on the normal Approve card (controller._mail_head
 A move stays something he asks for in words.
 
 Nothing is withdrawn, replaced or consumed without being shown: a link's marker never moves past a
-message whose card isn't posted, and a card the outbox gave up on is made again from what was kept of
-it. One refused three times becomes one plain line naming the appointment and who wrote. A linked
-thread with no whole read for a day gets one plain note, naming the appointment, once per outage.
+message whose card or plain line isn't posted, nor past a message a pass read but didn't queue, and a
+card the outbox gave up on is made again from what was kept of it. Only a deterministic refusal (the
+chat answering 4xx, never a transport or timeout death) counts toward GIVE_UP; one refused that often
+becomes one plain line naming the appointment and who wrote, tracked like a card and sent again until it
+posts. A message whose outbox row is missing is made again, never skipped; one that can't be queued at
+all stays unread. A linked thread with no whole read for a day gets one plain note, naming the
+appointment, once per outage. An Undo of a take-off brings its link back, with all it knew.
 """
 from __future__ import annotations
 
@@ -56,7 +61,8 @@ LINES = 4                             # a message's own first lines on its card
 LINE_CHARS = 300                      # of those lines together
 MAX_NEW = 20                          # new messages read on one thread in one pass; the rest the next
 MAX_HEADS = 200                       # headers looked at on one thread in one pass; the rest the next
-GIVE_UP = 3                           # a card the outbox gave up on this often: one plain line instead
+GIVE_UP = 3                           # a card the chat refused this often: one plain line instead
+_REFUSAL = re.compile(r"^(?:chat|discord) (\d{3}):")    # the outbox's last_error for a refusal (ChatError)
 _HHMM = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 _ON_WROTE = re.compile(r"(?i)^\s*On\b.*\bwrote:\s*$")
 _ON = re.compile(r"(?i)^\s*On\b")
@@ -370,6 +376,7 @@ class Link:
     source_from: str = ""
     source_date: str = ""
     sender: str = ""                       # who the date was read from (mail_dates.sender), for the first find
+    read_date: str = ""                    # the Date the mail-date read saw on it, when the write kept it
     origin: str = ""                       # the UIDVALIDITY it was first found in
     source_uid: int = 0                    # its UID there
 
@@ -420,10 +427,15 @@ def _source(box: AllMail, link: Link, owner: str, r: LinkRead) -> Head | None:
             r.never = "other"
             return None
         return src
-    src = found[0]
-    if link.sender not in ("", "-") and mail_links.sender_address(src.sender) != link.sender:
-        r.never = "other"                          # not from whom the date was read: not that mail
+    # The first find (round 2): from the address the date was read from, both read as an address, and with
+    # the Date the mail-date read saw when the write kept it. Exactly one such message, or no link.
+    exact = [h for h in found
+             if (link.sender in ("", "-") or mail_links.same_sender(h.sender, link.sender))
+             and (not link.read_date or mail_links.same_date(h.date, link.read_date))]
+    if len(exact) != 1:
+        r.never = "many" if exact else "other"     # two that match, or none from whom it was read
         return None
+    src = exact[0]
     sender = mail_links.sender_address(src.sender)
     if ((owner and sender == owner) or src.sent_label) and not mail_links.forwarded(src.subject):
         r.never = "own"
@@ -484,6 +496,18 @@ def read_links(box: AllMail, links: list[Link], owner: str) -> Pass:
         return p
     finally:
         box.close()
+
+
+class NotQueued(RuntimeError):
+    """The outbox gave no id for a card or line: the transaction it was in fails, so nothing moves."""
+
+
+def refused(last_error: str | None) -> bool:
+    """An outbox death that is the chat's own deterministic refusal (a 4xx answer other than a timeout or a
+    rate limit), as outbox._failed records it. A transport or timeout death (7 days unsent, never confirmed,
+    a 5xx, no answer) isn't one: sending again may well work."""
+    m = _REFUSAL.match(last_error or "")
+    return bool(m) and 400 <= int(m.group(1)) < 500 and int(m.group(1)) not in (408, 429)
 
 
 def _clip(text: str, limit: int) -> str:
@@ -598,8 +622,8 @@ class MailHeads:
                 "SELECT gmid FROM mail_heads WHERE event_key=?", (r["event_key"],)))
             links.append(Link(r["event_key"], r["source_msgid"], r["thread"], r["validity"],
                               int(r["last_uid"] or 0), known, r["source_gmid"], r["source_from"],
-                              r["source_date"], (r["sender"] or "").strip().casefold(), r["origin"],
-                              int(r["source_uid"] or 0)))
+                              r["source_date"], (r["sender"] or "").strip(), r["read_date"] or "",
+                              r["origin"], int(r["source_uid"] or 0)))
         owner = (self.address() or "").strip().casefold()
         self._future = self.executor.submit(read_links, self.mailbox(self.address(), self.password()),
                                             links, owner)
@@ -627,47 +651,60 @@ class MailHeads:
         self._failed_kind = ""
         cards = 0
         for r in p.reads:
-            with self.ledger.tx() as db:
-                if not r.ok:
-                    continue                       # unread: its last whole read stays as it was
-                if r.never:
-                    db.execute("UPDATE mail_links SET state='none' WHERE event_key=?", (r.key,))
-                    log.info("mail heads: a written date's mail can't be linked (%s)", r.never)
-                    continue
-                if r.anchor is not None:
-                    a = r.anchor
-                    db.execute("UPDATE mail_links SET state='live', thread=?, validity=?, source_uid=?,"
-                               " source_gmid=?, source_from=?, source_date=?, origin=CASE WHEN origin=''"
-                               " THEN ? ELSE origin END, last_uid=0, read_uid=0 WHERE event_key=?",
-                               (a.thread, p.validity, a.uid, a.gmid, a.sender, a.date, p.validity, r.key))
-                row = self._row(db, r.key)
-                if row is None or row["validity"] != p.validity:
-                    continue
-                for gmid, uid in r.before:
-                    db.execute("INSERT OR IGNORE INTO mail_heads(event_key, gmid, validity, uid, state, created_at)"
-                               " VALUES(?,?,?,?,'before',?)", (r.key, gmid, p.validity, uid, now))
-                for gmid, uid in r.seen.items():   # where a message it knows is now (a rebuilt All Mail)
-                    db.execute("UPDATE mail_heads SET validity=?, uid=? WHERE event_key=? AND gmid=?",
-                               (p.validity, uid, r.key, gmid))
-                if not r.short:                    # a whole read, as of when it began
-                    db.execute("UPDATE mail_links SET read_at=?, noted=0, note_out=NULL WHERE event_key=?",
-                               (self._started or now, r.key))
-                for n in r.new:
-                    if row["dstate"] != "live" or not self._ahead(row):
-                        break
-                    had = db.execute("SELECT 1 FROM mail_heads WHERE event_key=? AND gmid=?",
-                                     (r.key, n.gmid)).fetchone()
-                    if had is not None:
-                        continue
-                    oid = self._card(db, row, n.gmid, n.who, n.lines)
-                    db.execute("INSERT INTO mail_heads(event_key, gmid, validity, uid, msgid, who, lines, outbox_id,"
-                               " created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                               (r.key, n.gmid, p.validity, n.uid, n.msgid, n.who, json.dumps(n.lines), oid, now))
-                    cards += 1
-                db.execute("UPDATE mail_links SET read_uid=MAX(read_uid, ?) WHERE event_key=?", (r.read_to, r.key))
-                self._mark(db, r.key)
+            try:
+                cards += self._collect_one(p, r, now)
+            except NotQueued:                      # rolled back whole: its messages stay unread, read again
+                log.warning("mail heads: a card couldn't be queued; its messages stay unread")
         with self.ledger.tx() as db:
             self.ledger.event("mail_heads_read", {"links": len(p.reads), "cards": cards}, db=db)
+
+    def _collect_one(self, p: Pass, r: LinkRead, now: str) -> int:
+        """One link's read, in one transaction: its cards queued and its marker moved together, or neither.
+        The marker goes only through what was queued: a reply this pass read but didn't queue (its event no
+        longer live or ahead just now) stays past it, read again next time."""
+        cards = 0
+        with self.ledger.tx() as db:
+            if not r.ok:
+                return 0                           # unread: its last whole read stays as it was
+            if r.never:
+                db.execute("UPDATE mail_links SET state='none' WHERE event_key=?", (r.key,))
+                log.warning("mail heads: a written date's mail can't be linked (%s)", r.never)
+                return 0
+            if r.anchor is not None:
+                a = r.anchor
+                db.execute("UPDATE mail_links SET state='live', thread=?, validity=?, source_uid=?,"
+                           " source_gmid=?, source_from=?, source_date=?, origin=CASE WHEN origin=''"
+                           " THEN ? ELSE origin END, last_uid=0, read_uid=0 WHERE event_key=?",
+                           (a.thread, p.validity, a.uid, a.gmid, a.sender, a.date, p.validity, r.key))
+            row = self._row(db, r.key)
+            if row is None or row["validity"] != p.validity:
+                return 0
+            for gmid, uid in r.before:
+                db.execute("INSERT OR IGNORE INTO mail_heads(event_key, gmid, validity, uid, state, created_at)"
+                           " VALUES(?,?,?,?,'before',?)", (r.key, gmid, p.validity, uid, now))
+            for gmid, uid in r.seen.items():   # where a message it knows is now (a rebuilt All Mail)
+                db.execute("UPDATE mail_heads SET validity=?, uid=? WHERE event_key=? AND gmid=?",
+                           (p.validity, uid, r.key, gmid))
+            if not r.short:                    # a whole read, as of when it began
+                db.execute("UPDATE mail_links SET read_at=?, noted=0, note_out=NULL WHERE event_key=?",
+                           (self._started or now, r.key))
+            upto = r.read_to
+            for n in r.new:
+                if row["state"] != "live" or row["dstate"] != "live" or not self._ahead(row):
+                    upto = min(upto, n.uid - 1)   # not queued: read again from it, once it's back
+                    break
+                had = db.execute("SELECT 1 FROM mail_heads WHERE event_key=? AND gmid=?",
+                                 (r.key, n.gmid)).fetchone()
+                if had is not None:
+                    continue
+                oid = self._card(db, row, n.gmid, n.who, n.lines)
+                db.execute("INSERT INTO mail_heads(event_key, gmid, validity, uid, msgid, who, lines, outbox_id,"
+                           " created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                           (r.key, n.gmid, p.validity, n.uid, n.msgid, n.who, json.dumps(n.lines), oid, now))
+                cards += 1
+            db.execute("UPDATE mail_links SET read_uid=MAX(read_uid, ?) WHERE event_key=?", (upto, r.key))
+            self._mark(db, r.key)
+        return cards
 
     def _card(self, db, row, gmid: str, who: str, lines: list[str]) -> int:
         """One heads-up card, queued on the outbox: what it's about, who wrote, and the message's own words.
@@ -683,18 +720,24 @@ class MailHeads:
                            ttl_s=ASK_TTL_S, db=db)
         leave = choices.mint(self.ledger, kind="mail_heads_leave", target=target, chat_id=self.chat_id,
                              ttl_s=ASK_TTL_S, db=db)
-        return self.ledger.enqueue(chat_id=self.chat_id, kind="reply", text=render.fit(text),
-                                   buttons=[[("Take it off", choices.callback_data(off)),
-                                             ("Leave it", choices.callback_data(leave))]],
-                                   binds=[{"type": "choice", "nonce": off}, {"type": "choice", "nonce": leave}],
-                                   db=db)
+        oid = self.ledger.enqueue(chat_id=self.chat_id, kind="reply", text=render.fit(text),
+                                  buttons=[[("Take it off", choices.callback_data(off)),
+                                            ("Leave it", choices.callback_data(leave))]],
+                                  binds=[{"type": "choice", "nonce": off}, {"type": "choice", "nonce": leave}],
+                                  db=db)
+        if oid is None:
+            raise NotQueued("card")                # its transaction fails: nothing about it moves
+        return oid
 
     def _plain(self, db, row, who: str) -> int:
         """The card refused GIVE_UP times: one plain line, the appointment and who wrote, no words of it."""
-        return self.ledger.enqueue(
+        oid = self.ledger.enqueue(
             chat_id=self.chat_id, kind="reply", db=db,
             text=render.fit(f"New mail came about {self.said(row)}, from {render.escape(render.inert(who))}. "
                             "Its card couldn't be posted. Nothing on your calendar changed."))
+        if oid is None:
+            raise NotQueued("plain")
+        return oid
 
     @staticmethod
     def _mark(db, key: str) -> None:
@@ -702,50 +745,38 @@ class MailHeads:
         r = db.execute("SELECT read_uid, validity FROM mail_links WHERE event_key=?", (key,)).fetchone()
         if r is None:
             return
-        q = db.execute("SELECT MIN(uid) FROM mail_heads WHERE event_key=? AND validity=? AND state='queued'",
+        q = db.execute("SELECT MIN(uid) FROM mail_heads WHERE event_key=? AND validity=?"
+                       " AND state IN ('queued','plain')",
                        (key, r["validity"])).fetchone()[0]
         mark = int(r["read_uid"] or 0) if q is None else min(int(r["read_uid"] or 0), int(q) - 1)
         db.execute("UPDATE mail_links SET last_uid=? WHERE event_key=?", (mark, key))
 
     def _settle(self) -> None:
-        """Each card the outbox posted is seen. One it gave up on is made again from what was kept of it, in
-        whatever UIDVALIDITY it was read; after GIVE_UP of those, one plain line. And a removal he approved,
-        once done, ends its link."""
-        for h in self.ledger.db.execute("SELECT h.*, o.id AS oid, o.state AS ostate FROM mail_heads h"
-                                        " LEFT JOIN outbox o ON o.id=h.outbox_id WHERE h.state='queued'").fetchall():
+        """Each card or plain line the outbox posted is seen. One it gave up on is made again from what was kept
+        of it, in whatever UIDVALIDITY it was read; only a deterministic refusal of a card counts toward GIVE_UP,
+        and after that many, one plain line, tracked the same way and sent again until it posts. A row whose
+        outbox row is missing (none was kept, or it's gone) is made again the same way, never skipped. A removal
+        he approved, once done, ends its link; his Undo of it brings the link back."""
+        now = self.ledger.now()
+        for h in self.ledger.db.execute(
+                "SELECT h.*, o.id AS oid, o.state AS ostate, o.last_error AS oerr FROM mail_heads h"
+                " LEFT JOIN outbox o ON o.id=h.outbox_id WHERE h.state IN ('queued','plain')").fetchall():
             ident = (h["event_key"], h["gmid"])
-            if h["oid"] is None:                   # never queued, or its row is gone: a bug, not a give-up
-                if ident not in self._bugs:
-                    self._bugs.add(ident)
-                    log.warning("mail heads: a card has no outbox row (a bug)")
-                    self.ledger.event("mail_head_bug", {"outbox": h["outbox_id"]})
-                continue
-            if h["ostate"] not in ("sent", "dead", "dropped"):
+            if h["oid"] is not None and h["ostate"] not in ("sent", "dead", "dropped"):
                 continue                           # still on its way (queued, or held while stopped)
-            with self.ledger.tx() as db:
-                if h["ostate"] == "sent":
-                    db.execute("UPDATE mail_heads SET state='posted', lines='' WHERE event_key=? AND gmid=?", ident)
-                else:
-                    tries = int(h["tries"]) + 1
-                    row = self._row(db, h["event_key"])
-                    if row is None or row["dstate"] != "live" or not self._ahead(row):
-                        db.execute("UPDATE mail_heads SET state='gone', tries=?, lines='' WHERE event_key=? AND gmid=?",
-                                   (tries, *ident))
-                    elif tries >= GIVE_UP:
-                        oid = self._plain(db, row, h["who"])
-                        db.execute("UPDATE mail_heads SET state='plain', tries=?, outbox_id=?, lines=''"
-                                   " WHERE event_key=? AND gmid=?", (tries, oid, *ident))
-                        log.warning("mail heads: a card was refused %d times; a plain line went instead", tries)
-                    else:
-                        try:
-                            lines = [str(x) for x in json.loads(h["lines"] or "[]")]
-                        except ValueError:
-                            lines = []
-                        oid = self._card(db, row, h["gmid"], h["who"], lines)
-                        db.execute("UPDATE mail_heads SET tries=?, outbox_id=? WHERE event_key=? AND gmid=?",
-                                   (tries, oid, *ident))
-                    self.ledger.event("mail_head_again", {"outbox": h["outbox_id"], "tries": tries}, db=db)
-                self._mark(db, h["event_key"])
+            if h["oid"] is None and ident not in self._bugs:
+                self._bugs.add(ident)
+                log.warning("mail heads: a %s has no outbox row; made again", "card" if h["state"] == "queued"
+                            else "plain line")
+                self.ledger.event("mail_head_bug", {"outbox": h["outbox_id"]})
+            if h["oid"] is not None and h["ostate"] != "sent" and h["state"] == "plain" \
+                    and now < self._retry_at.get(("plain",) + ident, now):
+                continue                           # a plain line refused just now: again a little later
+            try:
+                with self.ledger.tx() as db:
+                    self._settle_one(db, h, ident)
+            except NotQueued:                      # left as it was: tried again next pass
+                log.warning("mail heads: a card couldn't be queued again; tried next pass")
         for h in self.ledger.db.execute("SELECT * FROM mail_heads WHERE answer='asked' AND job_id<>''").fetchall():
             job = self.ledger.job(h["job_id"])
             if job is not None and job["state"] == "executed":
@@ -753,6 +784,56 @@ class MailHeads:
                     db.execute("UPDATE mail_links SET state='off' WHERE event_key=?", (h["event_key"],))
                     db.execute("UPDATE mail_heads SET answer='taken_off' WHERE event_key=? AND answer='asked'",
                                (h["event_key"],))
+        self._undone()
+
+    def _settle_one(self, db, h, ident: tuple) -> None:
+        if h["oid"] is not None and h["ostate"] == "sent":
+            db.execute("UPDATE mail_heads SET state=?, lines='' WHERE event_key=? AND gmid=?",
+                       ("posted" if h["state"] == "queued" else "told", *ident))
+            self._mark(db, h["event_key"])
+            return
+        missing = h["oid"] is None
+        tries = int(h["tries"]) + (1 if not missing and h["state"] == "queued" and refused(h["oerr"]) else 0)
+        row = self._row(db, h["event_key"])
+        if row is None or row["dstate"] != "live" or not self._ahead(row):
+            db.execute("UPDATE mail_heads SET state='gone', tries=?, lines='' WHERE event_key=? AND gmid=?",
+                       (tries, *ident))
+        elif h["state"] == "plain" or tries >= GIVE_UP:
+            if h["state"] == "plain" and not missing and refused(h["oerr"]):
+                self._retry_at[("plain",) + ident] = self.ledger.now() + READ_EVERY
+            oid = self._plain(db, row, h["who"])
+            db.execute("UPDATE mail_heads SET state='plain', tries=?, outbox_id=? WHERE event_key=? AND gmid=?",
+                       (tries, oid, *ident))
+            if h["state"] == "queued":
+                log.warning("mail heads: a card was refused %d times; a plain line goes instead", tries)
+        else:
+            try:
+                lines = [str(x) for x in json.loads(h["lines"] or "[]")]
+            except ValueError:
+                lines = []
+            oid = self._card(db, row, h["gmid"], h["who"], lines)
+            db.execute("UPDATE mail_heads SET tries=?, outbox_id=? WHERE event_key=? AND gmid=?", (tries, oid, *ident))
+        self.ledger.event("mail_head_again", {"outbox": h["outbox_id"], "tries": tries,
+                                              "refused": bool(not missing and refused(h["oerr"])),
+                                              "missing": missing}, db=db)
+        self._mark(db, h["event_key"])
+
+    def _undone(self) -> None:
+        """His Undo of a take-off put the appointment back (calendar_change's Undo, undo_state 'undone'): its
+        link is live again, with its Gmail identity, its marker and every card it knew, and the event id the
+        mail-date path holds for it (a Gmail Undo restores the same event)."""
+        for r in self.ledger.db.execute(
+                "SELECT DISTINCT h.event_key FROM mail_heads h JOIN mail_links l ON l.event_key=h.event_key"
+                " JOIN calendar_changes c ON c.job_id=h.job_id"
+                " WHERE h.answer='taken_off' AND l.state='off' AND c.undo_state='undone'").fetchall():
+            with self.ledger.tx() as db:
+                db.execute("UPDATE mail_links SET state='live', event_id=COALESCE((SELECT event_id FROM mail_dates"
+                           " WHERE key=?), event_id) WHERE event_key=? AND state='off'",
+                           (r["event_key"], r["event_key"]))
+                db.execute("UPDATE mail_heads SET answer='undone' WHERE event_key=? AND answer='taken_off'",
+                           (r["event_key"],))
+                self.ledger.event("mail_head_link_back", {}, db=db)
+            log.info("mail heads: an Undo put an appointment back; its link is live again")
 
     # -- his taps ---------------------------------------------------------------------------
     def on_choice(self, kind: str, target: str) -> str:

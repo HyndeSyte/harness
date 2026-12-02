@@ -225,11 +225,13 @@ CREATE TABLE IF NOT EXISTS mail_dates(
 -- origin: the UIDVALIDITY it was first found in (there, mail at or below source_uid was there before).
 -- last_uid: the marker, never past a message whose card isn't posted; read_uid: read up to.
 -- read_at: its thread's last whole read (its write, until then); note_out: the outbox id of the note
--- that it went unread for a day; noted: that note was posted, once per outage.
+-- that it went unread for a day; noted: that note was posted, once per outage. read_date (round 2): the
+-- Date the mail-date read saw on the source, when the write kept it; the first find must carry it.
 CREATE TABLE IF NOT EXISTS mail_links(
   event_key TEXT PRIMARY KEY,
   event_id TEXT NOT NULL,
   source_msgid TEXT NOT NULL,
+  read_date TEXT NOT NULL DEFAULT '',
   source_gmid TEXT NOT NULL DEFAULT '',
   source_from TEXT NOT NULL DEFAULT '',
   source_date TEXT NOT NULL DEFAULT '',
@@ -247,9 +249,12 @@ CREATE TABLE IF NOT EXISTS mail_links(
 );
 -- 0.25.0: each message on a linked thread, by Gmail's own id for it (gmid, X-GM-MSGID), which no UID
 -- epoch changes: 'before' (there when the link was found: never a card); 'queued' until its card is
--- posted, its words kept to make it again; 'posted'; 'plain' (refused three times: one plain line);
--- 'gone' (its event went first). validity and uid: where it was last seen. tries: cards given up on.
--- answer: '' until he taps; 'take_off' waits for its Approve card, then 'asked'; 'left'.
+-- posted, its words kept to make it again; 'posted'; 'plain' (round 2: its card refused three times, so
+-- one plain line is on its way, outbox_id that line's, its words still kept; the marker waits for it
+-- too); 'told' (that line was posted); 'gone' (its event went first). validity and uid: where it was
+-- last seen. tries: deterministic refusals of its card (a transport or timeout death doesn't count).
+-- answer: '' until he taps; 'take_off' waits for its Approve card, then 'asked', then 'taken_off' once
+-- done; 'undone' once his Undo of that put it back (round 2); 'left'.
 CREATE TABLE IF NOT EXISTS mail_heads(
   event_key TEXT NOT NULL,
   gmid TEXT NOT NULL,

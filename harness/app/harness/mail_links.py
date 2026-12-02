@@ -9,13 +9,17 @@ his forward of the source. The link lives only in the ledger's mail_links table,
 own text. Events written before this version have none. A link follows its event: a later write of the
 same entry gives it that write's event id, and keeps its thread and marker.
 
+Round 2: the write can also keep the Date the mail-date read saw on that mail (`sent`, an aware datetime).
+When it is kept, the first find in All Mail must carry that same Date (same_date), so a replacement sent
+later under the same Message-ID and From is never taken for it.
+
 Plain code: no model sees anything here.
 """
 from __future__ import annotations
 
 import re
 from datetime import datetime
-from email.utils import parseaddr
+from email.utils import parseaddr, parsedate_to_datetime
 
 from .ledger import iso
 
@@ -25,19 +29,41 @@ _MSGID = re.compile(r"<[!#-;=?A-\[\]-~]{1,200}@[!#-;=?A-\[\]-~]{1,200}>")
 _FORWARD = re.compile(r"(?i)^\s*(fwd?|fw)\s*:")
 
 
-def written(db, now: datetime, *, key: str, message_id: str, event_id: str) -> None:
+def written(db, now: datetime, *, key: str, message_id: str, event_id: str,
+            sent: datetime | None = None) -> None:
     """The entry `key`, found in the mail `message_id`, is on his calendar now as `event_id`. Only a real
     Message-ID makes a link (a mail with none was kept as "uid:N", which names no exact mail). A later
-    write of the same entry gives the link that write's event id, and keeps its thread and marker."""
+    write of the same entry gives the link that write's event id, and keeps its thread and marker. `sent`:
+    the Date the mail-date read saw on that mail, kept for the first find (round 2)."""
     if not key or not event_id or not _MSGID.fullmatch(message_id or ""):
         return
-    db.execute("INSERT INTO mail_links(event_key, event_id, source_msgid, created_at, read_at)"
-               " VALUES(?,?,?,?,?) ON CONFLICT(event_key) DO UPDATE SET event_id=excluded.event_id",
-               (key, event_id, message_id, iso(now), iso(now)))
+    read_date = iso(sent) if isinstance(sent, datetime) and sent.tzinfo is not None else ""
+    db.execute("INSERT INTO mail_links(event_key, event_id, source_msgid, read_date, created_at, read_at)"
+               " VALUES(?,?,?,?,?,?) ON CONFLICT(event_key) DO UPDATE SET event_id=excluded.event_id",
+               (key, event_id, message_id, read_date, iso(now), iso(now)))
 
 
 def sender_address(header: str) -> str:
+    """An address, from a From header or a bare address alike ("Clinic <A@x>" and "a@x" give "a@x")."""
     return parseaddr(header or "")[1].strip().casefold()
+
+
+def same_sender(a: str, b: str) -> bool:
+    """Two senders are one when both give the same address (round 2: compared the same way on both sides)."""
+    x = sender_address(a)
+    return bool(x) and x == sender_address(b)
+
+
+def same_date(header: str, read_date: str) -> bool:
+    """A Date header names the instant the mail-date read kept (read_date, ISO). An unreadable one doesn't."""
+    try:
+        got = parsedate_to_datetime(header or "")
+        want = datetime.fromisoformat(read_date)
+    except (TypeError, ValueError, IndexError):
+        return False
+    if got is None or got.tzinfo is None or want.tzinfo is None:
+        return False
+    return got == want
 
 
 def forwarded(subject: str) -> bool:
