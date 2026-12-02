@@ -214,6 +214,12 @@ export const COMMON_WORDS_FILE: readonly string[] = parseWordList(readFileSync(j
 export const COMMON_WORDS: readonly string[] = COMMON_WORDS_FILE.filter(
   (w) => !NAME_WORDS.has(w.toLowerCase()) && !CALENDAR_WORDS.includes(w.toLowerCase()),
 );
+// The lower-case allow list (Cain 0.21.0): SCOWL's common English words, vendored as vocabulary.txt (its
+// header names the source and licence; tools/build-vocabulary.ts builds it). Lower case only: a
+// capitalised word is still judged by common-words.txt and allow_words alone.
+export const VOCABULARY_WORDS: readonly string[] = parseWordList(readFileSync(join(import.meta.dir, "vocabulary.txt"), "utf8")).filter(
+  (w) => /^[a-z]+$/.test(w) && !NAME_WORDS.has(w) && !CALENDAR_WORDS.includes(w),
+);
 // The denylist (tenth round, follow-up 3): words that are names only ([names]), and the months and
 // weekdays. None is ever an allow word; the signer refuses a capitalised one but a month or weekday
 // beside a parsed date.
@@ -238,6 +244,8 @@ export interface Policy {
   // words, the months and weekdays, name-words.txt's [common] section, and the words the exporter
   // itself puts in. Folded.
   vocabulary: Set<string>;
+  // The same without vocabulary.txt (Cain 0.21.0): a word known only through that large list is counted.
+  baseVocabulary?: Set<string>;
 }
 
 export interface ExporterConfig {
@@ -328,6 +336,25 @@ export function parseTermList(text: string, where = "the private terms file"): {
   return { terms };
 }
 
+// The terms the owner's assistant added (Cain 0.21.0, --added-terms): their own file, parsed only as
+// plain private terms. Each line is plain words (letters, spaces, ' and -, 2 to 48 characters); no note,
+// no `re:` and no section header, so nothing there can change how the owner's own file is read. Any
+// other line, or a file over ADDED_TERMS_MAX bytes, refuses (by line number): the exporter fails
+// closed. An empty file adds nothing.
+export const ADDED_TERM_RE = /^[A-Za-z][A-Za-z' -]{1,47}$/;
+export const ADDED_TERMS_MAX = 64 * 1024;
+export function parseAddedTerms(text: string, where = "the added terms file"): RegExp[] {
+  if (Buffer.byteLength(text) > ADDED_TERMS_MAX) throw new Error(`${where} is over ${ADDED_TERMS_MAX} bytes`);
+  const terms: RegExp[] = [];
+  text.replace(/\r\n/g, "\n").split("\n").forEach((line, i) => {
+    const t = line.trim();
+    if (!t) return;
+    if (!ADDED_TERM_RE.test(t)) throw new Error(`${where}:${i + 1}: not a plain term`);
+    terms.push(wholeWord(escapeRe(t)));
+  });
+  return terms;
+}
+
 const list = (v: unknown, name: string): string[] => {
   if (v === undefined) return [];
   if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) throw new Error(`config: ${name} must be a list of words`);
@@ -337,7 +364,7 @@ const envList = (v: string | undefined) => (v ?? "").split(",").map((x) => x.tri
 
 // The config: a JSON file (--config) and/or SURFACE_OWNER_NAMES, SURFACE_NAMES and
 // SURFACE_EXCLUDE_STEMS (comma-separated). Both add to the generic defaults.
-export function makePolicy(termsText: string, config: ExporterConfig = {}, env: Record<string, string | undefined> = {}): Policy {
+export function makePolicy(termsText: string, config: ExporterConfig = {}, env: Record<string, string | undefined> = {}, addedText?: string): Policy {
   const extra = [...list(config.exclude_stems, "exclude_stems"), ...envList(env.SURFACE_EXCLUDE_STEMS)];
   // The role words are never name parts ("the" would otherwise become "you" everywhere).
   const ownerNames = [...list(config.owner_names, "owner_names"), ...envList(env.SURFACE_OWNER_NAMES)].filter(
@@ -352,6 +379,8 @@ export function makePolicy(termsText: string, config: ExporterConfig = {}, env: 
     .map(fold)
     .filter((w) => !DENIED_WORDS.has(w));
   const { terms } = parseTermList(termsText);
+  if (addedText !== undefined) terms.push(...parseAddedTerms(addedText));
+  const base = [...allow, ...CALENDAR_WORDS, ...OUTPUT_WORDS, ...NAME_WORDS_COMMON];
   return {
     terms,
     stems: stemPattern([...STEM_RULES, ...extra.map((stem): StemRule => ({ stem, mode: "prefix" }))]),
@@ -360,7 +389,8 @@ export function makePolicy(termsText: string, config: ExporterConfig = {}, env: 
     names,
     areas,
     allowWords: new Set(allow),
-    vocabulary: new Set([...allow, ...CALENDAR_WORDS, ...OUTPUT_WORDS, ...NAME_WORDS_COMMON]),
+    vocabulary: new Set([...base, ...VOCABULARY_WORDS]),
+    baseVocabulary: new Set(base),
   };
 }
 
@@ -622,16 +652,22 @@ export function inflections(w: string): string[] {
 export function unknownTokens(text: string, vocabulary: Set<string>): string[] {
   return wordCheck(text, vocabulary).unknown;
 }
-export function wordCheck(text: string, vocabulary: Set<string>): { unknown: string[]; nameLike: string[] } {
+export function wordCheck(text: string, vocabulary: Set<string>, base?: Set<string>): { unknown: string[]; nameLike: string[]; vocabOnly: string[] } {
   const unknown: string[] = [];
   const nameLike: string[] = [];
+  // Known only through vocabulary.txt (base given: the vocabulary without it).
+  const vocabOnly: string[] = [];
+  const known = (t: GateToken, set: Set<string>) => knownIn(t, set) || inflections(t.forms[t.forms.length - 1]).some((f) => set.has(f));
   for (const t of gateTokens(text)) {
     if (t.capital || t.codeForm) continue;
     if (/\p{Nd}/u.test(text[t.at - 1] ?? "") && NUMBER_SUFFIXES.includes(t.forms[0])) continue;
-    if (!knownIn(t, vocabulary) && !inflections(t.forms[t.forms.length - 1]).some((f) => vocabulary.has(f))) unknown.push(t.text);
-    else if (t.forms.some((f) => NAME_WORDS_COMMON.has(f))) nameLike.push(t.text);
+    if (!known(t, vocabulary)) unknown.push(t.text);
+    else {
+      if (t.forms.some((f) => NAME_WORDS_COMMON.has(f))) nameLike.push(t.text);
+      if (base && !known(t, base)) vocabOnly.push(t.text);
+    }
   }
-  return { unknown, nameLike };
+  return { unknown, nameLike, vocabOnly };
 }
 
 // The private marker: a `#private` tag anywhere in the row, or a Private column whose cell is
@@ -1031,12 +1067,12 @@ export function sanitise(
   raw: string,
   policy: Policy,
   max?: number,
-): { text: GatedText; capitalised: string[]; unknown: string[]; nameLike: string[] } {
+): { text: GatedText; capitalised: string[]; unknown: string[]; nameLike: string[]; vocabOnly: string[] } {
   const named = replaceNames(strip(normalise(raw)), policy);
   const g = properNounGate(max ? firstSentence(named, max) : named, policy.allowWords);
   const text = max ? cutCodePoints(g.text, max) : g.text;
-  const words = wordCheck(text, policy.vocabulary);
-  return { text: mark(text), capitalised: g.words, unknown: words.unknown, nameLike: words.nameLike };
+  const words = wordCheck(text, policy.vocabulary, policy.baseVocabulary);
+  return { text: mark(text), capitalised: g.words, unknown: words.unknown, nameLike: words.nameLike, vocabOnly: words.vocabOnly };
 }
 
 // A free text's problem at signing, or null: sanitise is run again on it, under this policy and with
@@ -1293,8 +1329,8 @@ export interface Leftover {
 }
 
 export type Outcome =
-  | { kind: "thread"; thread: ExportThread; leftovers: Leftover[]; unknowns: Leftover[]; nameLike: Leftover[] }
-  | { kind: "excluded"; warning?: string }
+  | { kind: "thread"; thread: ExportThread; leftovers: Leftover[]; unknowns: Leftover[]; nameLike: Leftover[]; vocabOnly?: number }
+  | { kind: "excluded"; warning?: string; term?: boolean }
   | { kind: "skipped"; reason: string };
 
 // The roadmap's context for a row: the open table's record codes and the snapshot's time.
@@ -1313,7 +1349,7 @@ export function threadOf(
   if (markedPrivate(row.cells, row.raw)) return { kind: "excluded" };
   // A cell too long to match whole is left out, and named as a warning (so --strict fails on it).
   if (allCells(row).some(oversize)) return { kind: "excluded", warning: `a cell longer than ${MATCH_SPAN} characters` };
-  if (isExcluded(policy, ...allCells(row))) return { kind: "excluded" };
+  if (isExcluded(policy, ...allCells(row))) return { kind: "excluded", term: true };
   if (!ID_RE.test(row.id)) return { kind: "skipped", reason: "no valid id" };
   const since = toTime(row.since);
   if (since === null) return { kind: "skipped", reason: "no valid Since time" };
@@ -1324,11 +1360,13 @@ export function threadOf(
   const leftovers: Leftover[] = [];
   const unknowns: Leftover[] = [];
   const nameLike: Leftover[] = [];
+  let vocabOnly = 0;
   const clean = (field: TextField, t: string, max?: number) => {
     const r = sanitise(t, policy, max);
     for (const word of r.capitalised) leftovers.push({ field, word });
     for (const word of r.unknown) unknowns.push({ field, word });
     for (const word of r.nameLike) nameLike.push({ field, word });
+    vocabOnly += r.vocabOnly.length;
     return r.text;
   };
   const waits = row.waits === null ? null : clean("waits_for", row.waits) || null;
@@ -1349,6 +1387,7 @@ export function threadOf(
     leftovers,
     unknowns,
     nameLike,
+    vocabOnly,
   };
 }
 
@@ -1371,6 +1410,16 @@ export interface Built {
   nameLike: LeftoverAt[];
   // How many exported threads each area has ("other" included). Area names are on the config's list.
   areas: Record<string, number>;
+  // The rows left out by reason (Cain 0.21.0): a private term (money, an account shape and the rest
+  // included), and, only when buildSnapshot drops them (unattended), a word off the lists. Counts only.
+  leftOut: { term: number; word: number };
+  // The words of the rows dropped for a word: never in the snapshot, only the private report.
+  dropped: { leftovers: LeftoverAt[]; unknowns: LeftoverAt[]; nameLike: LeftoverAt[] };
+  // The exported rows that hold a word known only through vocabulary.txt (Cain 0.21.0): counts only.
+  vocabOnly: number;
+  // Unattended: the exported rows that a name-like word would have left out but for the allow list
+  // (round 2, point 5): counts only.
+  allowSaved: number;
 }
 
 export const leftoverPlace = (l: LeftoverAt) => `${l.where}: ${l.field}`;
@@ -1394,6 +1443,9 @@ export function buildSnapshot(
   revision: Revision | null = null,
   // Ninth round: a signed revision's files come from that commit's tree (main passes treeSource).
   source: RecordSource = diskSource(record),
+  // Unattended (Cain 0.21.0): a row holding an unknown word, or a capitalised word off the allow list, is
+  // left out instead of failing the whole snapshot.
+  opts: { dropWords?: boolean } = {},
 ): Built {
   const path = join(record, "state", "PENDING.md");
   const pending = source.read("state/PENDING.md");
@@ -1407,6 +1459,10 @@ export function buildSnapshot(
   const areas: Record<string, number> = {};
   let excluded = 0;
   let skipped = 0;
+  const leftOut = { term: 0, word: 0 };
+  const dropped: Built["dropped"] = { leftovers: [], unknowns: [], nameLike: [] };
+  let vocabOnly = 0;
+  let allowSaved = 0;
   const table = openTable(pending);
   // Every well-formed code in the open table, for the roadmap's "queued behind another open row".
   const openIds = new Set(table.rows.map((r) => r.cells["id"].trim()).filter((id) => ID_RE.test(id)).map((id) => id.toUpperCase()));
@@ -1416,14 +1472,27 @@ export function buildSnapshot(
     const okId = ID_RE.test(row.id);
     const out = threadOf(row, okId ? holds[row.id] : undefined, okId ? noteTimes(source, row.id) : [], policy, ctx);
     const where = `${path}:${row.line}`;
-    if (out.kind === "thread") {
+    // Unattended, a row with a name-like word ("will", "rose") is left out too: no one reads it first. The
+    // words the exporter writes itself ("you") and the allow list's (the owner's config) don't count.
+    const nameLike = out.kind === "thread" ? out.nameLike.filter((n) => !OUTPUT_WORDS.includes(fold(n.word))) : [];
+    const named = nameLike.filter((n) => !policy.allowWords.has(fold(n.word)));
+    if (out.kind === "thread" && opts.dropWords && (out.unknowns.length || out.leftovers.length || named.length)) {
+      excluded++;
+      leftOut.word++;
+      for (const l of out.leftovers) dropped.leftovers.push({ ...l, where });
+      for (const u of out.unknowns) dropped.unknowns.push({ ...u, where });
+      for (const u of named) dropped.nameLike.push({ ...u, where });
+    } else if (out.kind === "thread") {
       threads.push(out.thread);
+      if (out.vocabOnly) vocabOnly++;
+      if (opts.dropWords && nameLike.length) allowSaved++;
       areas[out.thread.area] = (areas[out.thread.area] ?? 0) + 1;
       for (const l of out.leftovers) leftovers.push({ ...l, where });
       for (const u of out.unknowns) unknowns.push({ ...u, where });
       for (const u of out.nameLike) nameLike.push({ ...u, where });
     } else if (out.kind === "excluded") {
       excluded++;
+      if (out.term) leftOut.term++;
       if (out.warning) warnings.push(`${where}: row left out, ${out.warning}`);
     } else {
       skipped++;
@@ -1446,6 +1515,10 @@ export function buildSnapshot(
     unknowns,
     nameLike,
     areas,
+    leftOut,
+    dropped,
+    vocabOnly,
+    allowSaved,
   };
 }
 
@@ -1580,6 +1653,9 @@ export interface ExportInputs {
   // The exact text the policy was made from (main reads each file once and passes it here).
   configText?: string;
   termsText?: string;
+  // The added terms file (--added-terms), committed like the terms file; in the digest only when given.
+  added?: string;
+  addedText?: string;
   env?: Record<string, string | undefined>;
 }
 export const POLICY_ENV = ["SURFACE_OWNER_NAMES", "SURFACE_NAMES", "SURFACE_EXCLUDE_STEMS"] as const;
@@ -1751,6 +1827,10 @@ export function inputsProblem(inputs: ExportInputs, dirs: readonly string[] = EX
     const p = inputFileProblem(inputs.terms, "the private terms file", inputs.termsText);
     if (p) return p;
   }
+  if (inputs.added) {
+    const p = inputFileProblem(inputs.added, "the added terms file", inputs.addedText);
+    if (p) return p;
+  }
   return null;
 }
 
@@ -1781,7 +1861,11 @@ export function policyDigest(inputs: ExportInputs, dirs: readonly string[] = EXP
   const config = bytes(inputs.config, inputs.configText);
   const terms = bytes(inputs.terms, inputs.termsText);
   if (config === undefined || terms === undefined) return null;
-  return sha256hex(JSON.stringify({ v: 1, code, config, terms }));
+  if (!inputs.added) return sha256hex(JSON.stringify({ v: 1, code, config, terms }));
+  const added = bytes(inputs.added, inputs.addedText);
+  // Round 2, point 6: only a file that can't be read fails; an empty one is a digest like any other.
+  if (added === undefined) return null;
+  return sha256hex(JSON.stringify({ v: 1, code, config, terms, added }));
 }
 
 // Ninth round: the record's upstream is fetched before the revision is read, so a checkout behind its

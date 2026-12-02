@@ -1,0 +1,117 @@
+// The surface feed's rules (Cain 0.21.0, DOCS.md "The surface feed"): pure functions, no files, no
+// network. feed/main.ts (root) runs them; cain/tests/surface-feed.test.ts tests them.
+
+export const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
+// The key listed active on main when this was built; its private half was in Cain's folder.
+export const OLD_KEY_ID = "6cb795b5feece885";
+export const OLD_KEY_PATH = "/data/cain/surface/key/surface.key";
+export const PUT_HOST = "ingest.heycain.com";
+export const PROBE_AGE = 30 * DAY;
+export const TOO_OLD = "made_at is more than 24 hours old";
+export const SIGNATURE = "signature does not verify under an active key";
+// The longest single step of a tick (an exporter run as the uploader); the feed touches its status before
+// each long step, and notice.sh alarms when the status is older than FEED_STALE_S (above this plus the
+// minute's sleep). A spawn as the assistant or of notice.sh has CHILD_MS.
+export const STEP_MS = 6 * MIN, CHILD_MS = 60_000, FEED_STALE_S = 900;
+// A blocked prerequisite (the key list, the record, the owner's files) alarms after this long.
+export const SETUP_GRACE = DAY;
+export const WATCHED = [/^state\/PENDING\.md$/, /^state\/holds\.json$/, /^state\/notes\//];
+
+// The Worker's answer to a probe. "worker" only with the Worker's own JSON body; "access" only with no
+// JSON body at all and a refusal Access gives (a redirect, 401 or 403); anything else is unknown.
+export interface Answer { from: "worker" | "access" | "unknown"; status: number; error?: string; stored?: boolean }
+export function answerOf(status: number, body: string): Answer {
+  let j: unknown = undefined;
+  try { j = JSON.parse(body); } catch { /* not JSON */ }
+  const o = j && typeof j === "object" && !Array.isArray(j) ? (j as Record<string, unknown>) : null;
+  if (o && typeof o.error === "string") return { from: "worker", status, error: o.error.slice(0, 200) };
+  if (o && status === 200 && "stored" in o) return { from: "worker", status, stored: true };
+  if (j === undefined && (status === 401 || status === 403 || (status >= 300 && status < 400))) return { from: "access", status };
+  return { from: "unknown", status };
+}
+// A probe's verdict: pass, fail (the Worker answered otherwise), or unknown (try again).
+export type Want = "fresh" | "refused";
+export function verdict(want: Want, a: Answer): "pass" | "fail" | "unknown" {
+  if (a.from !== "worker") return "unknown";
+  if (want === "fresh") return a.status === 400 && a.error?.startsWith(TOO_OLD) ? "pass" : "fail";
+  return a.status === 403 && a.error?.startsWith(SIGNATURE) ? "pass" : "fail";
+}
+
+// The key list's active entries (the image's vendored surface/public-keys.txt).
+export const activeKeys = (text: string) =>
+  text.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#") && !l.endsWith(":retired"));
+
+// Terms the assistant proposes (point 14): plain words only, appended to added-terms.txt by root.
+export const TERM_RE = /^[A-Za-z][A-Za-z' -]{1,47}$/;
+export const TERMS_MAX_LINES = 200, TERMS_MAX_BYTES = 16 * 1024;
+// The added terms file root keeps (the exporter's --added-terms takes up to 64 KB): a merge past it is refused.
+export const ADDED_MAX = 64 * 1024;
+export function proposedTerms(text: string, have: Set<string>): { add: string[]; bad: number[] } {
+  const add: string[] = [], bad: number[] = [];
+  if (Buffer.byteLength(text) > TERMS_MAX_BYTES || text.includes("\0")) return { add, bad: [0] };
+  text.split("\n").slice(0, TERMS_MAX_LINES).forEach((raw, i) => {
+    const t = raw.trim().replace(/\s+/g, " ");
+    if (!t) return;
+    if (!TERM_RE.test(t)) return void bad.push(i + 1);
+    if (!have.has(t.toLowerCase()) && !add.some((a) => a.toLowerCase() === t.toLowerCase())) add.push(t);
+  });
+  return { add, bad };
+}
+
+// The exporter's counts line (surface/export --unattended --dry-run).
+// vocab: of the rows up, those that pass only because of the exporter's large word list; allow: those a
+// name-like word would have left out but for the owner's allow list (round 2, point 5).
+export interface Counts { rowsIn: number; term: number; word: number; other: number; up: number; vocab: number; allow: number }
+export function countsOf(stderr: string): Counts | null {
+  const m = /^unattended: (\d+) in, (\d+) term, (\d+) word, (\d+) other, (\d+) up, (\d+) by the vocabulary, (\d+) by the allow list\.$/m.exec(stderr);
+  if (!m) return null;
+  const [rowsIn, term, word, other, up, vocab, allow] = m.slice(1).map(Number);
+  return rowsIn === term + word + other + up && vocab <= up && allow <= up ? { rowsIn, term, word, other, up, vocab, allow } : null;
+}
+export const leftOf = (c: Counts) => c.term + c.word + c.other;
+export const approvalOf = (stderr: string) => /--approved (\S+) --approve ([0-9a-f]{64})/.exec(stderr)?.slice(1) ?? null;
+
+// The gate between check and put (design section 6): a jump in rows left out, more rows up only through the
+// vocabulary than the approved dry run had (round 2, point 4), or an empty list.
+export const isJump = (left: number, base: number) => left >= base + 5 && left >= 2 * base;
+export function gate(c: Counts, base: number, vocabBase: number): "ok" | "jump" | "vocab" | "empty" {
+  if (c.rowsIn === 0 || c.up === 0) return "empty";
+  if (isJump(leftOf(c), base)) return "jump";
+  return c.vocab > vocabBase ? "vocab" : "ok";
+}
+
+// Whether a diff between the last uploaded commit and the tip touches what the exporter reads.
+export const touches = (names: string[]) => names.some((n) => WATCHED.some((r) => r.test(n)));
+
+// The mirror's cadence (point 15): ls-remote every minute, 5 minutes after an error.
+export const nextLook = (now: number, ok: boolean) => now + (ok ? MIN : 5 * MIN);
+// A failed dry run is tried again on the next relevant change, or after 1, 2, 4 ... hours (at most a day).
+export const dryBackoff = (n: number) => Math.min(HOUR * 2 ** Math.max(0, n - 1), DAY);
+
+// The rotation's state, kept in rotation.json (answers, times; never a token).
+export interface Probe { at: number; answer: Answer; verdict: string }
+export interface Rotation {
+  a?: Probe;                                   // Phase A: the old key with the new tokens, "fresh"
+  b?: { at: number; key: string; opts: string; b0: Probe; b1: Probe; pass: boolean };
+  bSince?: number;                             // first Phase B attempt not yet passed
+  bTried?: number;                             // the last attempt: at most one an hour
+}
+// Whether Phase B stands for uploads now (point 9): passed under 25 hours ago, for this key and options.
+export const bStands = (r: Rotation, key: string, opts: string, now: number) =>
+  !!r.b && r.b.pass && r.b.key === key && r.b.opts === opts && now - r.b.at < 25 * HOUR;
+// Whether Phase B runs this tick: never passed (hourly), other key or options, or a day since.
+export function bDue(r: Rotation, key: string, opts: string, now: number): boolean {
+  if (!r.b || r.b.key !== key || r.b.opts !== opts) return true;
+  return now - r.b.at >= (r.b.pass ? DAY : HOUR);
+}
+
+// The rotation alarms (points 5, 8): why surface-rotation stands now, or null.
+export interface Setup { firstStart: number; optsOk: boolean; expires?: string; aPassed: boolean; bFailedSince?: number }
+export function rotationAlarm(s: Setup, now: number): string | null {
+  if (!s.optsOk && now - s.firstStart >= DAY) return "the feed's options are not set";
+  if (!s.aPassed && now - s.firstStart >= DAY) return "the old key has not been checked live";
+  if (s.bFailedSince !== undefined && now - s.bFailedSince >= DAY) return "the rotation is not proven";
+  const exp = s.expires ? Date.parse(s.expires + "T00:00:00Z") : NaN;
+  if (s.optsOk && now >= exp - 30 * DAY) return "the Access service token expires within 30 days";
+  return null;
+}
