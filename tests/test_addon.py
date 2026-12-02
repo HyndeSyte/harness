@@ -1193,6 +1193,9 @@ def test_the_apps_alarms_reach_the_owner_from_root_by_his_bot_and_home_assistant
     options.write_text(json.dumps({"github_token": "x", "notice_hook": "", "owner_user_id": owner}))
     env = {**os.environ, "STUB": stub.as_posix(), "NOTICE_OPT": opt.as_posix(), "NOTICE_DATA": data.as_posix(),
            "NOTICE_URL": "http://ha.test:8123", "NOTICE_DAY_S": "100000",
+           # The App started just now, so the site feed's catch-all (no status since the App started) waits its
+           # 15 minutes from here, not from when this machine booted (Cain 0.21.0 reads /proc/1 otherwise).
+           "NOTICE_BOOT": str(int(__import__("time").time())),
            "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}"}
     groups = data / "c1/notice.d"
 
@@ -2543,7 +2546,8 @@ def test_the_alarm_channel_is_read_back_without_dane(tmp_path):
     options = data / "options.json"
     options.write_text(json.dumps({"notice_hook": ""}))
     env = {**os.environ, "STUB": stub.as_posix(), "NOTICE_OPT": opt.as_posix(), "NOTICE_DATA": data.as_posix(),
-           "NOTICE_URL": "http://ha.test:8123", "NOTICE_DAY_S": "100000", "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}"}
+           "NOTICE_URL": "http://ha.test:8123", "NOTICE_DAY_S": "100000", "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
+           "NOTICE_BOOT": str(int(__import__("time").time()))}       # the App started just now (as above)
     env.pop("CAIN_AS", None)
 
     def call(*args, want=0):
