@@ -82,14 +82,15 @@ const str = (v: unknown): v is string => typeof v === "string";
 const isTime = (v: unknown): v is string => str(v) && !Number.isNaN(Date.parse(v));
 
 // Only the known fields, each checked; a thread that doesn't fit is left out and counted. A thread
-// with no phase (version 2), or one this app doesn't know, is in motion: shown, never dropped.
+// with no phase (version 2), or one this app doesn't know, is in motion: shown, never dropped; so is
+// one whose area is not a string (its area is then blank: No area).
 export function sanitize(raw: { made_at: string; threads: unknown[]; excluded_rows?: number; skipped_rows?: number }): Snapshot {
   const threads: Thread[] = [];
   let dropped = 0;
   for (const t of raw.threads) {
     const r = (t && typeof t === "object" ? t : {}) as Record<string, unknown>;
     if (
-      !str(r.id) || !str(r.title) || !str(r.area) || !str(r.step) || !str(r.outcome) ||
+      !str(r.id) || !str(r.title) || !str(r.step) || !str(r.outcome) ||
       !isTime(r.last_moved) || (r.waits_for !== null && !str(r.waits_for))
     ) {
       dropped++;
@@ -98,7 +99,9 @@ export function sanitize(raw: { made_at: string; threads: unknown[]; excluded_ro
     threads.push({
       id: r.id,
       title: r.title,
-      area: r.area,
+      // An area that is missing or not a string is kept as blank: the item shows, under No area
+      // (src/areas.ts), never dropped.
+      area: str(r.area) ? r.area : "",
       who: (WHO as readonly unknown[]).includes(r.who) ? (r.who as Who) : "other",
       step: r.step,
       waits_for: (r.waits_for as string | null) || null,
