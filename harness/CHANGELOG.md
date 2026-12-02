@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.25.0
+
+- **An appointment from your mail now follows its mail.** When a date from your mail goes on your calendar, or another email turns out to be about one already there, Harness remembers where it came from: the email thread, who sent it, and a booking reference or calendar invite when the email has one. That is kept in Harness's own records, never written into the event.
+- **A new message on that thread re-checks the appointment,** from either side, your own reply included. You get one card: move it (with the new time) or take it off, each with Approve, or a short note that it stays. The card quotes the line from the mail it rests on. Nothing on your calendar changes until you tap Approve.
+- **A question still waiting on your answer makes no card.** If the office asks to move you, the card comes once your reply settles it: decline the new time and you get one card to take it off. A newer mail on the same appointment replaces a card that's still open, and the same answer twice never makes a second card.
+- **Calendar invites and booking systems are taken at their word.** An updated or cancelled invite, or a booking system's own "cancelled" or new time, makes the card without asking Claude. Claude reads only mail from people who just write, and only on the threads of your own appointments.
+- **Only new mail is looked at, and only what's about your appointments.** Harness reads on from where it left off, even after a restart. Any other mail is never opened past who sent it and its subject, and never goes to Claude.
+- **The day before a linked appointment,** Harness looks once at the newest message on its thread, and the morning digest says in one line whether anything changed.
+- A rescheduling email about an appointment that follows its mail now comes on that card instead of moving the entry by itself.
+
 ## 0.24.7
 
 - **One card per ask.** When one message asks for the same change on several dates (a whole repeating series, "every Friday", a list of dates), you get one card that lists every date compactly, like "Fri Dec 4, 11, 18; Jan 8, 15". Approve applies to each date, and any that fail are listed; Decline does none.

@@ -129,12 +129,13 @@ class Controller:
                  status_box: dict | None = None, requests: "queue.Queue | None" = None,
                  poll_timeout: int = 25, calendar=None, family=None, mirror=None,
                  family_add=None, family_copy=None, family_gmail=None, calendar_change=None,
-                 mail_dates=None, meaning=None, meaning_live=None):
+                 mail_dates=None, meaning=None, meaning_live=None, mail_sources=None):
         self.calendar_change = calendar_change   # changes he asks for (calendar_change.py), or None
         self.family_add = family_add       # the one calendar write (family_add.py), or None
         self.family_copy = family_copy     # Family kept true to Gmail (family_copy.py), or None
         self.family_gmail = family_gmail   # Gmail kept true to Family (family_gmail.py), or None
         self.mail_dates = mail_dates       # dates from his mail onto Gmail (mail_dates.py), or None
+        self.mail_sources = mail_sources   # those dates re-checked when their mail changes (mail_sources.py), or None
         self.meaning = meaning             # the shadow judging of Family events (meaning.py), or None
         self.meaning_live = meaning_live   # his answers (meaning_live.py), or None
         self.ledger = ledger
@@ -185,6 +186,9 @@ class Controller:
             self.calendar_change.bind(owner)
         if self.mail_dates is not None:
             self.mail_dates.bind(owner)
+        if self.mail_sources is not None:
+            self.mail_sources.bind(owner)
+            self.mail_sources.propose = self._mail_source_card
         if self.meaning_live is not None:
             self.meaning_live.bind(owner)
         self.runner = Runner(self.ledger, self.config, self.engines, self.executor,
@@ -303,6 +307,47 @@ class Controller:
         # reaches a calendar any other way (runner._offer puts anything else from mail on a card).
         self.runner._offer(self.ledger.job(job_id), d, params, {"source": "mail", "tapped": True}, [], None)
         return True
+
+    def _mail_source_card(self, o: dict) -> str | None:
+        """What a new message on an event's source means (mail_sources.py), as one card through the
+        usual card path: a move or a take-off on his Gmail calendar, with Approve, and the mail line it
+        rests on in its warning. Never applied without his tap. With calendar changes off, one note says
+        what the mail says and why there's no Approve. The request's id; "" when it can't ever be
+        offered; None to try again next tick."""
+        if self.config is None or self.runner is None:
+            return None
+        cc = self.calendar_change
+        owner = self.config.owner_user_id
+        if cc is None or not cc.on():
+            words = ("move it to " + o["start"][:16].replace("T", " ") if o["op"] == "move" else "take it off")
+            text = (f"<b>From your mail, about {render.escape(o['named'])}:</b> it says to {render.escape(words)}. "
+                    f"The mail: \u201c{render.escape(render.inert(o['quote']))}\u201d ({render.escape(o['who'])}).\n"
+                    "Changing it needs the calendar_changes option, which is off, so there's no Approve.")
+            with self.ledger.tx() as db:
+                self.ledger.enqueue(chat_id=owner, kind="reply", text=render.fit(text), db=db)
+            return ""
+        day = o["day"]
+        if o["op"] == "move":
+            first, last = o["start"], o["end"]
+        else:
+            first = last = ""
+        change = {"calendar": "gmail", "op": o["op"], "title": o["title"], "dates": day, "start": first,
+                  "end": last, "days": "", "until": "", "location": ""}
+        d = effects.REGISTRY[effects.CALENDAR_CHANGE]
+        try:
+            params = d.validate({"changes": [change]})
+        except Exception as e:
+            log.warning("a change from his mail couldn't be offered: %s", str(e)[:80])
+            return ""
+        with self.ledger.tx() as db:
+            job_id = self.ledger.made_job(owner, f"From his mail, about {o['named']}: {o['quote']}",
+                                          kind="mail_source", db=db)
+        job = self.ledger.job(job_id)
+        seen = cc.preview_quiet(job, params)
+        warnings = [o["note"]] + (seen.checks if seen is not None else [])
+        self.runner._offer(job, d, params, {"source": "mail", "from": o.get("source", "")}, warnings,
+                           seen.lines if seen is not None else None, seen=seen)
+        return job_id
 
     def _check_adds(self) -> str:
         words = self.family_add.check_adds()
@@ -482,6 +527,9 @@ class Controller:
             self._beat()
         if self.mail_dates is not None:
             self.mail_dates.run(paused=commands.is_paused(self.ledger))
+            self._beat()
+        if self.mail_sources is not None:
+            self.mail_sources.run(paused=commands.is_paused(self.ledger))
             self._beat()
         if self.meaning is not None:
             self.meaning.run(paused=commands.is_paused(self.ledger))   # judges; writes no calendar
@@ -3773,7 +3821,8 @@ class Controller:
                                 self.family_copy.digest_line() if self.family_copy else "",
                                 self.family_gmail.digest_line() if self.family_gmail else "",
                                 self.calendar_change.digest_line() if self.calendar_change else "",
-                                self.mail_dates.digest_line() if self.mail_dates else "")
+                                self.mail_dates.digest_line() if self.mail_dates else "",
+                                self.mail_sources.digest_line() if self.mail_sources else "")
                                 if x), watch=self.inputs)
 
     # -- status ------------------------------------------------------------------------------

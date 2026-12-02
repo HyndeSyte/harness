@@ -56,7 +56,7 @@ from email.utils import parseaddr, parsedate_to_datetime
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import choices, drive, google_cal, policy, render
+from . import choices, drive, google_cal, mail_links, policy, render
 from .engines import CallOutcome, call_with_retries
 from .ledger import Ledger, iso
 
@@ -286,6 +286,9 @@ class Message:
     subject: str
     sent: datetime
     text: str = ""
+    thread: str = ""                      # 0.25.0: its Gmail thread id, hex as Gmail's API gives it
+    to: str = ""                          # 0.25.0: who it was sent to (his own reply is from him)
+    invite: object = None                 # 0.25.0: a calendar invite in it (mail_links.Invite), once its text is read
 
 
 @dataclass(frozen=True)
@@ -521,15 +524,20 @@ def text_of(raw: bytes) -> str:
 class Mailbox:
     """One read-only look at the inbox. Built per read and closed after."""
 
-    def __init__(self, address: str, password: str, connect: Callable | None = None):
+    def __init__(self, address: str, password: str, connect: Callable | None = None, tz: str = "UTC"):
         self.address = address
         self.password = password
         self.connect = connect or (lambda: imaplib.IMAP4_SSL(HOST, PORT, timeout=30))
+        self.tz = tz                       # for an invite's times that name no zone
+        self.folder = "INBOX"
 
-    def _open(self) -> None:
+    def _open(self, folder: str = "INBOX") -> None:
         self.imap = self.connect()
         self.imap.login(self.address, self.password)
-        typ, _ = self.imap.select("INBOX", readonly=True)
+        if folder != "INBOX":
+            folder = self._all_mail()
+        self.folder = folder
+        typ, _ = self.imap.select(_quote(folder), readonly=True)
         if typ != "OK":
             raise OSError("inbox")
 
@@ -569,7 +577,7 @@ class Mailbox:
         for chunk in range(0, len(uids), 50):
             part = uids[chunk:chunk + 50]
             typ, data = self.imap.uid("FETCH", ",".join(map(str, part)),
-                                      "(UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)])")
+                                      "(UID X-GM-THRID BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID)])")
             if typ != "OK":
                 raise OSError("fetch")
             for item in data:
@@ -583,17 +591,92 @@ class Mailbox:
                     sent = parsedate_to_datetime(str(h.get("Date", "")))
                 except (TypeError, ValueError):
                     sent = None
+                thread = re.search(rb"X-GM-THRID (\d+)", item[0])
                 out.append(Message(int(m.group(1)), str(h.get("Message-ID", "")).strip(),
                                    str(h.get("From", "")), str(h.get("Subject", "")),
-                                   sent if sent and sent.tzinfo else datetime.now().astimezone()))
+                                   sent if sent and sent.tzinfo else datetime.now().astimezone(),
+                                   thread=mail_links.thread_hex(thread.group(1).decode()) if thread else "",
+                                   to=str(h.get("To", ""))))
         return sorted(out, key=lambda m: m.uid)
 
     def text_for(self, m: Message) -> str:
+        """Its text, and (0.25.0) a calendar invite in it, kept on the message."""
         typ, data = self.imap.uid("FETCH", str(m.uid), f"(BODY.PEEK[]<0.{MAX_BYTES}>)")
         if typ != "OK":
             raise OSError("fetch")
         raw = next((x[1] for x in data if isinstance(x, tuple)), b"")
+        m.invite = mail_links.invite_of(raw, self.tz)
         return text_of(raw)
+
+    # -- 0.25.0: all his mail, his own sent replies included, read only from where it left off ----------
+    def _all_mail(self) -> str:
+        """Gmail's All Mail, by its special-use flag (its name differs by language), else its usual name."""
+        try:
+            typ, data = self.imap.list('""', "*")
+        except (imaplib.IMAP4.error, AttributeError):
+            typ, data = "NO", []
+        for line in data or []:
+            raw = line.decode("utf-8", "replace") if isinstance(line, bytes) else str(line or "")
+            m = re.match(r'\((?P<flags>[^)]*)\)\s+(?:"[^"]*"|NIL)\s+(?P<name>.+)$', raw)
+            if typ == "OK" and m and "\\all" in m.group("flags").casefold():
+                return m.group("name").strip().strip('"')
+        return "[Gmail]/All Mail"
+
+    def changes(self, last_uid: int, validity: str | None, most: int, gap_after: int
+                ) -> tuple[str, int, list[Message], bool, bool]:
+        """What's new in All Mail since `last_uid`, with headers and thread ids, oldest first: (validity,
+        the newest uid now, messages, more left after `most`, gap). A gap is a cursor that can't be read on
+        from: none yet (no validity kept), a rebuilt folder (another UIDVALIDITY), or more than `gap_after`
+        messages behind.
+        Then nothing is listed and the cursor moves to the newest message; the caller reads linked
+        threads instead (thread())."""
+        self._open("all")
+        now_validity, newest = self._status()
+        if not validity or validity != now_validity or newest - last_uid > gap_after:
+            return now_validity, newest, [], False, True
+        if newest <= last_uid:
+            return now_validity, last_uid, [], False, False
+        typ, data = self.imap.uid("SEARCH", None, f"UID {last_uid + 1}:*")
+        if typ != "OK":
+            raise OSError("search")
+        uids = sorted(int(x) for x in (data[0] or b"").split() if int(x) > last_uid)
+        more = len(uids) > most
+        uids = uids[:most]
+        return now_validity, (uids[-1] if uids else last_uid), self._headers(uids), more, False
+
+    def thread(self, thread_hex: str, most: int = 5) -> list[Message]:
+        """The newest `most` messages of one Gmail thread in All Mail, oldest first, with headers."""
+        if self.folder == "INBOX":
+            self._open("all")
+        dec = mail_links.thread_dec(thread_hex)
+        if not dec:
+            return []
+        typ, data = self.imap.uid("SEARCH", None, "X-GM-THRID", dec)
+        if typ != "OK":
+            raise OSError("search")
+        uids = sorted(int(x) for x in (data[0] or b"").split())[-most:]
+        return self._headers(uids)
+
+    def find_all(self, message_ids: list[str], since: date) -> list[Message]:
+        """find(), in All Mail: the emails behind events already on his calendar, for their threads."""
+        self._open("all")
+        uids: set[int] = set()
+        for mid in message_ids:
+            if not _MSGID.fullmatch(mid):
+                continue
+            typ, data = self.imap.uid("SEARCH", None, f'SINCE {since:%d-%b-%Y} HEADER Message-ID "{mid}"')
+            if typ != "OK":
+                raise OSError("search")
+            uids |= {int(x) for x in (data[0] or b"").split()}
+        wanted = set(message_ids)
+        return [m for m in self._headers(sorted(uids)) if m.message_id in wanted]
+
+    def _status(self) -> tuple[str, int]:
+        typ, data = self.imap.status(_quote(self.folder), "(UIDVALIDITY UIDNEXT)")
+        said = data[0] if data else b""
+        v = re.search(rb"UIDVALIDITY (\d+)", said)
+        n = re.search(rb"UIDNEXT (\d+)", said)
+        return (v.group(1).decode() if v else ""), (int(n.group(1)) - 1 if n else 0)
 
     def close(self) -> None:
         try:
@@ -605,6 +688,13 @@ class Mailbox:
         typ, data = self.imap.status("INBOX", "(UIDVALIDITY)")
         m = re.search(rb"UIDVALIDITY (\d+)", data[0] if data else b"")
         return m.group(1).decode() if m else ""
+
+
+def _quote(folder: str) -> str:
+    """A folder name as IMAP takes it: quoted when it has a space or a bracket."""
+    if folder == "INBOX" or re.fullmatch(r"[A-Za-z0-9_./-]+", folder):
+        return folder
+    return '"' + folder.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 # -- the work --------------------------------------------------------------------------
@@ -796,7 +886,8 @@ class MailDates:
             self._read, self.address(), self.password(), engine,
             int(self.ledger.get_meta("mail_last_uid") or 0), self.ledger.get_meta("mail_validity"),
             self.ledger.now().astimezone(ZoneInfo(self.tz)).date(), self._seen(),
-            int(self.ledger.get_meta("mail_stuck_uid") or 0), int(self.ledger.get_meta("mail_stuck_tries") or 0))
+            int(self.ledger.get_meta("mail_stuck_uid") or 0), int(self.ledger.get_meta("mail_stuck_tries") or 0),
+            linked=mail_links.linked_threads(self.ledger.db, self.ledger.now().astimezone(ZoneInfo(self.tz)).date()))
 
     def _seen(self) -> frozenset[str]:
         return frozenset(r["message_id"] for r in self.ledger.db.execute(
@@ -852,9 +943,10 @@ class MailDates:
             box.close()
 
     def _read(self, address, password, engine, last_uid, validity, today, seen,
-              stuck_uid=0, stuck_tries=0) -> Read:
+              stuck_uid=0, stuck_tries=0, linked: frozenset = frozenset()) -> Read:
         """In a worker: mail and the engine both take time. It touches no ledger: what it did comes
-        back, spend included, whatever went wrong."""
+        back, spend included, whatever went wrong. A message on a thread an event on his calendar is
+        linked to (`linked`, 0.25.0) is mail_sources.py's: it re-checks that event, on a card."""
         box = self.mailbox(address, password)
         r = Read(validity or "", last_uid, [], [], [], 0, passed=[])
         kinds, r.skip_problem = skip_file_check(self.data_dir)
@@ -875,6 +967,8 @@ class MailDates:
             for m in messages:
                 if _SCRIPT_FAILED.search(m.subject) and SCRIPT_SENDER in m.sender.casefold():
                     r.script_failed.append(m.sent)
+                elif getattr(m, "thread", "") and m.thread in linked:
+                    pass                               # its event's source: re-checked by mail_sources.py
                 elif (rule := skipped_kind(m.sender, m.subject, kinds, body=lambda m=m: text_of(m))):
                     r.skipped += 1                     # he said no to this kind: never sent, never said
                     r.skipped_list.append({"sender": m.sender[:80], "subject": m.subject[:100], "rule": rule})
@@ -946,6 +1040,8 @@ class MailDates:
                 key = _key(key_src or f"uid:{m.uid}", f)
                 mid = m.message_id or f"uid:{m.uid}"
                 if mid in live:
+                    for k in db.execute("SELECT key FROM mail_dates WHERE message_id=? AND state='live'", (mid,)):
+                        self._link(db, k["key"], m)
                     db.execute("UPDATE mail_dates SET sender=? WHERE message_id=? AND sender=''",
                                (sender_of(m.sender), mid))
                     if f.place:
@@ -959,6 +1055,7 @@ class MailDates:
                             whose(m.sender, m.subject, f.what)))
                 if f.at:
                     db.execute("UPDATE mail_dates SET at=? WHERE key=? AND at IS NULL", (f.at, key))
+                self._link(db, key, m)             # 0.25.0: where it came from, kept with it
                 # Read again (a new rule), what's already here learns who sent it and where.
                 db.execute("UPDATE mail_dates SET sender=? WHERE message_id=? AND sender=''",
                            (sender_of(m.sender), m.message_id or f"uid:{m.uid}"))
@@ -995,6 +1092,11 @@ class MailDates:
             key = _key(key_src or f"uid:{m.uid}", f)
             row = self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=?", (key,)).fetchone()
             if row is not None and row["state"] == "found" and self._already(row):
+                same = self._already_key(row)
+                with self.ledger.tx() as db:       # 0.25.0: this mail is about one already there: linked too
+                    if same:
+                        self._link(db, same, m)
+                    db.execute("DELETE FROM mail_links WHERE event_key=?", (key,))
                 self._set(key, "skipped")
                 log.info("mail date: %s %s (from %s), already found", f.day.isoformat(), title(f),
                          clean(m.subject))
@@ -1090,6 +1192,9 @@ class MailDates:
                 continue
             if room <= 0:
                 break
+            if row["batch"] == MOVED and self._linked_old(row):
+                self._set(row["key"], "skipped")   # 0.25.0: its source re-checks it, on a card
+                continue
             if row["batch"] == MOVED:
                 done = self._move(address, row, day)
                 if done is None:
@@ -1201,12 +1306,41 @@ class MailDates:
         """The same thing from two emails (an order and its shipping notice, two insurers' notes
         on one renewal): once. Same day and kind, and a name in common: "Pay water bill" and
         "Pay electric bill" are two. Compared with what's live or found before it."""
+        return bool(self._already_key(row, any_state=True))
+
+    def _already_key(self, row, *, any_state: bool = False) -> str:
+        """The key of the entry `row` is the same thing as (_already): a live one first, or with
+        `any_state` one found before it too; "" when there's none."""
         mine = _names(row["what"])
         for other in self.ledger.db.execute(
-                "SELECT what FROM mail_dates WHERE day=? AND kind=? AND key<>? AND (state='live'"
-                " OR (state='found' AND rowid<(SELECT rowid FROM mail_dates WHERE key=?)))",
+                "SELECT key, what, state FROM mail_dates WHERE day=? AND kind=? AND key<>? AND (state='live'"
+                " OR (state='found' AND rowid<(SELECT rowid FROM mail_dates WHERE key=?)))"
+                " ORDER BY state='live' DESC, rowid",
                 (row["day"], row["kind"], row["key"], row["key"])):
-            if mine & _names(other["what"]):
+            if mine & _names(other["what"]) and (any_state or other["state"] == "live"):
+                return other["key"]
+        return ""
+
+    def _link(self, db, key: str, m: Message) -> None:
+        """0.25.0: the event `key` came from, or is about, this mail's thread (mail_links.py)."""
+        thread = getattr(m, "thread", "")
+        if not thread:
+            return
+        invite = getattr(m, "invite", None)
+        mail_links.link(db, self.ledger.now(), key=key, thread=thread,
+                        sender=mail_links.sender_address(m.sender),
+                        booking=mail_links.booking_ref(f"{m.subject}\n{m.text}"),
+                        ics_uid=getattr(invite, "uid", "") or "", sent=m.sent, message_id=m.message_id)
+
+    def _linked_old(self, row) -> bool:
+        """0.25.0: a rescheduled email about an entry that's linked to its source: mail_sources.py
+        re-checks that one on a card, so nothing moves here without his tap."""
+        mine = _names(row["what"])
+        for old in self.ledger.db.execute(
+                "SELECT d.what FROM mail_dates d WHERE d.state='live' AND d.kind=? AND d.day<>?"
+                " AND EXISTS (SELECT 1 FROM mail_links l WHERE l.event_key=d.key AND l.state='live')",
+                (row["kind"], row["day"])).fetchall():
+            if mine & _names(old["what"]):
                 return True
         return False
 

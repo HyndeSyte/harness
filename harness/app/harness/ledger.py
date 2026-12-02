@@ -218,6 +218,23 @@ CREATE TABLE IF NOT EXISTS mail_dates(
   created_at TEXT NOT NULL,
   at TEXT
 );
+-- 0.25.0: where an event from his mail came from (mail_links.py): its Gmail thread, who sent it,
+-- a booking system's reference and a calendar invite's UID, so a new message there re-checks it.
+CREATE TABLE IF NOT EXISTS mail_links(
+  event_key TEXT NOT NULL,
+  thread TEXT NOT NULL,
+  sender TEXT NOT NULL DEFAULT '',
+  booking TEXT NOT NULL DEFAULT '',
+  ics_uid TEXT NOT NULL DEFAULT '',
+  last_at TEXT NOT NULL DEFAULT '',
+  last_msgid TEXT NOT NULL DEFAULT '',
+  last_outcome TEXT NOT NULL DEFAULT '',
+  pending TEXT NOT NULL DEFAULT '',
+  job_id TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'live',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY(event_key, thread)
+);
 CREATE TABLE IF NOT EXISTS family_rules(
   said TEXT PRIMARY KEY,
   kind TEXT NOT NULL,

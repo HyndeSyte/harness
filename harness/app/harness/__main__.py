@@ -35,6 +35,7 @@ from .family_gmail import (FamilyGmail, cleanup_from_options, his_calendar_from_
                            school_address_from_options, school_from_options)
 from .ledger import Ledger, TransactionAborted
 from .mail_dates import MailDates, option_on as mail_option_on
+from .mail_sources import MailSources
 from .mirror_shadow import read_days
 from .net import CalDavTransport, GoogleTransport, MapTransport, UrllibTransport
 from .setup_web import SetupApp, serve
@@ -182,7 +183,12 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
                                 writes_on=lambda: mail_option_on(data_dir), tz=base.timezone,
                                 family=client,
                                 budget_ok=lambda provider: controller._budget_ok(provider)),
-                            meaning=judging, meaning_live=live)
+                            meaning=judging, meaning_live=live,
+                            mail_sources=MailSources(
+                                ledger, executor, address=family_gmail._address,
+                                password=lambda: "".join((vault.get("gmail_app_password") or "").split()),
+                                engine_fn=lambda: engines.get(policy.engine_for("message")), tz=base.timezone,
+                                budget_ok=lambda provider: controller._budget_ok(provider)))
     # An input that stops is told: what only he can fix at once, anything else after six hours,
     # and the digest names each one down. Only what's set up is watched: mail once its password is
     # in (whatever the feeds say today), and the sorting of Family events only when its judgments
