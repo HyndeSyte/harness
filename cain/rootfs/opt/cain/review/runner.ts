@@ -72,10 +72,11 @@ export function maxOutFor(cfg: Pick<RunnerConfig, "maxOut">, seat: SeatName, kin
 }
 
 // Git in a copy, as the runner (round 2): safe.directory names that copy, so a copy another user owns is still read
-// (git refuses one by default), and no prompt or credential helper ever runs. Only PATH and HOME go in: never a key.
+// (git refuses one by default), and no prompt, credential helper or system git config ever applies. Only PATH and HOME go in:
+// never a key.
 function gitIn(dir: string, args: string[], timeout = 60_000) {
   return spawnSync("git", ["-c", `safe.directory=${resolve(dir)}`, "-c", "credential.helper=", "-C", dir, ...args],
-    { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout, env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? "/tmp", GIT_TERMINAL_PROMPT: "0" } });
+    { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout, env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? "/tmp", GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1" } });
 }
 // A pull request's diff from a local git copy (round 1 of 0.21.0), for review.sh diff and the runner's cut check
 // alike: both commits must be there; git only, never the network. Refs resolve to full shas.

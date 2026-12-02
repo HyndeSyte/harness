@@ -421,11 +421,16 @@ describe("round 2, 2: a copy another user owns", () => {
     const run = (...a: string[]) => { const g = asRoot ? spawnSync(a[0], a.slice(1)) : spawnSync("sudo", ["-n", ...a]); expect(g.status).toBe(0); };
     run("chmod", "-R", "a+rwX", dir);
     run("chown", "-R", "4242:4242", dir);
-    // Plain git refuses it.
-    const plain = spawnSync("git", ["-C", dir, "rev-parse", "--git-dir"], { encoding: "utf8" });
+    // Plain git refuses it, with no global or system config that could mark every folder safe (GitHub's runners do).
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    const plain = spawnSync("git", ["-C", dir, "rev-parse", "--git-dir"], { encoding: "utf8",
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, GIT_CONFIG_NOSYSTEM: "1" } });
     expect(plain.status).not.toBe(0);
     expect(plain.stderr).toContain("dubious ownership");
-    const got = cutRebuild(dir, PRN(70), CUT_HEAD, REPO.dir);
+    const was = process.env.HOME;
+    process.env.HOME = home;
+    let got: ReturnType<typeof cutRebuild>;
+    try { got = cutRebuild(dir, PRN(70), CUT_HEAD, REPO.dir); } finally { process.env.HOME = was; }
     expect(got).toMatchObject({ ok: true, base: REPO.base, head: CUT_HEAD, part: CUT_DIFF });
     expect(readDiff(dir, REPO.base, CUT_HEAD)).toMatchObject({ ok: true });
   });
