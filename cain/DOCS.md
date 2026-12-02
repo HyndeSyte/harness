@@ -895,20 +895,35 @@ back anything, it has no Supervisor access, and no switch.
   more than 8 in 24 hours; late error exits, more than 4 in 60 minutes; counted container starts, more
   than 3 in 30 minutes; asked restarts, more than 6 in 60 minutes, or more than 12 in 24 hours; every
   start together, more than 8 in 60 minutes, or more than 12 in 24 hours.
-- **Installs aren't restarts (0.20.6)**: exactly one start per new version string is left out of the
-  restart count: the first start whose logged version differs from the previous start's version. It is
-  decided at that start and is final: there is nothing provisional, no 10 minute wait and no later second
-  look. Every other start counts. The alarms are decided on that count at each start exactly as before 0.20.6,
-  with no delay, so an alarm is never later than before for the starts that count. The one difference is by
-  design: when the left-out start is the very one that would have crossed a limit, the alarm comes at the
-  next counted start instead. A crash loop after an
-  install still alarms, because only the first start of the version is left out. If the version string can't
-  be read, the start counts, and so does the start after it (it has no version before it to differ from), as
-  does a start with no start kept before it. The version is the App's version that the run script reads from
-  bashio's addon.version, in the form "0.20.6"; it is kept on each container start's line in
-  `/data/probe/boots`, which keeps 48 hours, so the previous version is known across a restart. "Left out"
-  means left out of the requested-restart and every-start counts; a rollback to an earlier version is a new
-  version string too. The first start of 0.20.6 itself counts, since the start before it kept no version.
+- **Installs aren't restarts (0.20.6)**: a container start is left out of the restart counts only when its
+  version appears on no start line kept in the 48 hours before it, the lines of starts left out included. So
+  each version is left out at most once in 48 hours. At most 1 start is left out in any hour and 4 in any 24
+  hours, the start itself included; beyond that, starts count. It is decided at that start, with no 10 minute
+  wait. The version is the App's version the run script reads from bashio's addon.version, normalised: trimmed,
+  a leading "v" dropped and only the released X.Y.Z compared ("v0.20.6-dev" is 0.20.6). It is kept on each
+  container start's line in `/data/probe/boots`, which keeps 48 hours, so it is known across a restart.
+- **Which counts leave it out**: a left-out start is left out of all four of these counts: requested restarts
+  in an hour, requested restarts in 24 hours, every start in an hour and every start in 24 hours. The
+  container-start count (more than 3 in 30 minutes) still counts it, and so do the counts of his session's
+  restarts.
+- **When the history is unknown, the start counts**: if the version, or the version of the start before it,
+  can't be established from an intact history, the start counts. That covers a version that can't be read, a
+  boots file that is missing, empty, damaged or ends in a cut-off line, lines from before 0.20.6 with no
+  version (so the first start of 0.20.6 itself counts), no start kept in the 48 hours before (after a long
+  power-off), a history at its 500-line cap, and a clock that went back (a line later than now, or out of
+  order).
+- **A left-out start can count again**: if counting a left-out start would have crossed any of the four limits
+  at that moment, its line says so ("excused breach"). If any further start of any kind (a container start or
+  a restart of his session) follows within 24 hours, the left-out start counts again from then on, and the
+  alarm is decided at once with it included. So an install that is the start that would cross a limit raises
+  no alarm unless another start follows within 24 hours; then the alarm comes at that next start. Any
+  left-out start also counts again once a later start runs a version, other than its own, that a start before
+  it ran (a flip back, as in A, B, A): versions going back and forth are not installs, so they alarm at the
+  same start as if every start counted.
+- **The decision is on disk first**: the start's line, with its version and whether it is left out, is written
+  and synced (the file and its folder) before any other work of that start in the probe: before the stop
+  marks are taken and before any count is checked. "The start before" is the last start whose line exists, so
+  a start killed before its line is written leaves no line, and at most one start of its version is left out.
 - **The backup's start still counts**: Home Assistant's backup before an update stops and starts the old
   version, and that start is an ordinary requested restart. So a day of planned work with more than 12
   counted starts in 24 hours raises one message. The real Dec 1 day had 13 requested starts, 10 of them
@@ -918,8 +933,8 @@ back anything, it has no Supervisor access, and no switch.
   are one message (its own notice group) that stays up while either count stands. Every breach has one
   heading, "This needs you: Cain's App keeps restarting.", followed by the facts: the starts of every kind
   with counts by kind (crashes or plain starts named first when there are any), the minutes since the last
-  restart, the limits crossed, the update line when it applies, and how many new-version starts were
-  left out. A re-send goes out only when a count newly trips, trips again after its own re-arm, or a start
+  restart, the limits crossed, the update line when it applies, and, in the same window as each tripped alarm,
+  how many starts were left out and of which version ("in an hour, 1 not counted: install of 0.20.6"). A re-send goes out only when a count newly trips, trips again after its own re-arm, or a start
   that wasn't requested joins the message while it is up: one per such event, never one per start. A
   re-send carries the full combined counts and says which message it replaces ("Replaces the restart
   message from 3:12 PM"), so the earlier one is never left as the latest word. A re-send his bot can't take

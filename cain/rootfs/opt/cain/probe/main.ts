@@ -7,7 +7,7 @@
 //   bun main.ts boot <start id> [<version>]
 //                                    the run script started (its own id for this start): the first in a
 //                                    container is kept in /data (boot, asked or update, with the version it
-//                                    runs, and "new" when newVersion leaves it out) and the
+//                                    runs, and "excused" when excuseFor leaves it out) and the
 //                                    container-start alarm raised or down; every start clears any stop
 //                                    mark and keeps its id as the last start record
 //   bun main.ts stop-finish <code> <signal> [<t0>]
@@ -54,7 +54,7 @@ import {
   inWindow, lastCode, lastSlot, logLine, longTurn, parseBoots, pass, type Pass, PASS_EVERY_S, PROBE_LINE, pruneStarts, parseSelf, parseStarts,
   parseAsked, parseUnseen, type Screen, allStarts, screenOf, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
   unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
-  askedTrip, everyTrip, BOOTS_KEEP_S, freshStarts, newVersion, readVersion, restartMessage,
+  askedTrip, everyTrip, BOOTS_KEEP_S, excuseFor, leftOut, readVersion, restartMessage,
 } from "./core";
 
 const env = process.env;
@@ -116,7 +116,7 @@ const num = (p: string) => { const n = Number((text(p) ?? "").trim().split(/\s+/
 // Whole or not at all, root's alone: written under a fresh temp name created exclusively (never
 // following a link or reusing a file), synced, then renamed over the mark. Every mark and record the
 // probe keeps goes through here, in folders root alone may write (/run/cain/probe, /data/probe).
-export function writeWhole(p: string, body: string, mode = 0o600): void {
+export function writeWhole(p: string, body: string, mode = 0o600, syncDir = false): void {
   guard(p);
   mkdirSync(dirname(p), { recursive: true, mode: 0o700 });
   guard(p);
@@ -125,6 +125,9 @@ export function writeWhole(p: string, body: string, mode = 0o600): void {
   try { writeSync(fd, body); fsyncSync(fd); } catch (e) { closeSync(fd); rmSync(tmp, { force: true }); throw e; }
   closeSync(fd);
   try { renameSync(tmp, p); } catch (e) { rmSync(tmp, { force: true }); throw e; }
+  // Cain 0.20.6 (round 3): a record that must outlive a power cut the moment it is written (the start's boots
+  // line) has its folder synced too, so the rename itself is on disk.
+  if (syncDir) { const d = openSync(dirname(p), constants.O_RDONLY); try { fsyncSync(d); } finally { closeSync(d); } }
 }
 const log = (m: string) => console.log(`[cain] probe: ${m}`);
 
@@ -339,9 +342,9 @@ export function stopFinish(p: Paths, now: number, code: number, sig: number, t0?
 // The stop mark, taken: whether it counts for a container start now, after the start whose record is
 // last (its id). Only a promoted mark counts: a pending one (the stop never finished), a mark from
 // another start, an old-format, stale or garbled one never does.
-export function takeStopMark(p: Paths, now: number, last: string | null): boolean {
+export function takeStopMark(p: Paths, now: number, last: string | null, remove = true): boolean {
   const m = json<{ at?: unknown; id?: unknown; state?: unknown }>(p.stopAsked);
-  rm(p.stopAsked);
+  if (remove) rm(p.stopAsked);
   if (!m || typeof m.at !== "number" || !Number.isFinite(m.at) || typeof m.id !== "string" || !START_ID.test(m.id)) return false;
   if (m.state === "pending") { log("a pending stop mark: the stop never finished (a kill or a power cut), so this start counts"); return false; }
   if (m.state !== "asked") return false;
@@ -381,9 +384,9 @@ export function sessionStart(p: Paths, now: number, code: number | null, notice:
   return { kind, id };
 }
 // A line added to a file of root's, the whole file rewritten (never appended in place).
-function addLine(path: string, line: string, now: number, keepS?: number): string {
+function addLine(path: string, line: string, now: number, keepS?: number, syncDir = false): string {
   const body = pruneStarts(`${text(path) ?? ""}${line}\n`, now, keepS);
-  writeWhole(path, body);
+  writeWhole(path, body, 0o600, syncDir);
   return body;
 }
 export function recordStart(p: Paths, now: number, end: string, notice: PassDeps["notice"]): number {
@@ -458,22 +461,22 @@ export function checkStarts(p: Paths, now: number, notice: PassDeps["notice"]): 
 // (a start that wasn't a requested one enters its window while it is up; its flag notes whether one was in it):
 // one per such event, never one per start. notice.sh says in it which restart message it replaces. Each count
 // keeps its own flag, raised at its trip and cleared (with its own clear) once back under; the message comes
-// down only once neither count stands. The first start of a new version (kept "new" at its start) is in neither.
+// down only once neither count stands. A start left out (kept "excused" at its start, and not re-armed) is in neither.
 export function checkAll(p: Paths, now: number, notice: PassDeps["notice"]): void {
   const bootsText = text(p.boots) ?? "", startsText = text(p.starts) ?? "";
   const all = allStarts(bootsText, startsText);
   const flag = flagOf(p, "all"), aflag = flagOf(p, "asked"), lflag = flagOf(p, "loop");
   const every = everyTrip(all, now);
-  const asked = askedTrip(parseAsked(bootsText), now);
+  const asked = askedTrip(parseAsked(bootsText, startsText), now);
   if (!asked && exists(aflag) && notice("clear", "asked") <= 1) rm(aflag);
   if (!every && exists(flag) && notice("clear", "all") <= 1) rm(flag);
   const newAsked = !!asked && !exists(aflag), newEvery = !!every && !exists(flag);
   const up = exists(lflag) ? (text(lflag) ?? "").trim() : null;
   if (asked || every) {
     // The App's own restarts among the asked ones are named with their cause (Cain 0.15.0).
-    const fresh = freshStarts(bootsText);
+    const fresh = leftOut(bootsText, startsText);
     const own = bootsText.split("\n").map((l) => l.trim().split(/\s+/))
-      .filter((f) => f[1] === "asked" && (f[2] ?? "").startsWith("self:") && !fresh.includes(Number(f[0])) && now - Number(f[0]) < 24 * 3600)
+      .filter((f) => f[1] === "asked" && (f[2] ?? "").startsWith("self:") && !fresh.some((x) => x.at === Number(f[0])) && now - Number(f[0]) < 24 * 3600)
       .map((f) => selfWords(f[2].slice(5)));
     const m = restartMessage({ all, fresh, now, asked, every, install: json<Install>(p.install), own: asked ? own : [] });
     const escalate = up !== null && up !== "unrequested" && m.unrequested;
@@ -500,18 +503,29 @@ export function recordBoot(p: Paths, now: number, notice: PassDeps["notice"], st
   let kind: string | null = null;
   if (!exists(p.booted)) {
     writeWhole(p.booted, `${now}\n`);
-    const self = takeSelfMark(p, now, last);
-    kind = self ? "asked" : bootKind({ now, stopAsked: takeStopMark(p, now, last), install: json<Install>(p.install), bootsText: text(p.boots) ?? "" });
-    if (self) rm(p.stopAsked);
-    // Cain 0.20.6: the version this start runs (bashio's addon.version, "X.Y.Z"; anything else is none) is kept
-    // on its line, and the line is kept "new" when newVersion says so, decided here and final. The boots file
-    // keeps 48 hours, so the start before is known across a restart.
+    // Cain 0.20.6 (round 3): the marks are read, not yet taken, so this start's line, with its version and
+    // whether it is left out, is written and synced (file and folder) before any other work of this start: a
+    // kill before it leaves no line, and the next start decides afresh from the lines that exist.
+    const self = takeSelfMark(p, now, last, false);
+    const bootsBefore = text(p.boots);
+    kind = self ? "asked" : bootKind({ now, stopAsked: takeStopMark(p, now, last, false), install: json<Install>(p.install), bootsText: bootsBefore ?? "" });
+    // The version this start runs (bashio's addon.version), normalised to its released X.Y.Z; left out only
+    // when excuseFor says so (its version on no start of the 48 hours before, the history intact, the caps).
     const v = readVersion(version);
-    const fresh = newVersion(text(p.boots) ?? "", v, now);
+    const ex = excuseFor(bootsBefore, v, now);
+    const head = `${now} ${self ? `asked self:${self}` : kind}${v ? ` v=${v}` : ""}`;
+    // An excused start that, counted, would cross a limit at this moment is kept "excused breach": any start
+    // after it within 24 hours makes it count again (leftOut), and the alarm is decided then with it in.
+    let breach = false;
+    if (ex.excused) {
+      const withIt = `${bootsBefore ?? ""}${head}\n`, startsText = text(p.starts) ?? "";
+      breach = !!askedTrip(parseAsked(withIt, startsText), now) || !!everyTrip(allStarts(withIt, startsText), now);
+    }
+    addLine(p.boots, `${head}${ex.excused ? (breach ? " excused breach" : " excused") : ""}`, now, BOOTS_KEEP_S, true);
+    if (self) rm(p.selfAsked);
+    rm(p.stopAsked);
     log(`this container start runs ${v ? `Cain ${v}` : "a version that couldn't be read"}, kept as ${self ? "asked (the App's own restart)" : kind}`
-      + (fresh ? ": the first start of a new version, left out of the restart counts" : ""));
-    // A restart the App asked for itself counts as an asked one, its requester and cause named.
-    addLine(p.boots, `${now} ${self ? `asked self:${self}` : kind}${v ? ` v=${v}` : ""}${fresh ? " new" : ""}`, now, BOOTS_KEEP_S);
+      + (ex.excused ? `: left out of the restart counts (${ex.why})${breach ? "; counted it would cross a limit, so any start within 24 hours counts it again" : ""}` : `, counted (${ex.why})`));
     checkBoots(p, now, notice);
   } else if (exists(p.stopAsked)) log("a stop mark left by a restart of the run script alone: cleared");
   rm(p.stopAsked); rm(p.term);
@@ -540,10 +554,10 @@ export function checkBoots(p: Paths, now: number, notice: PassDeps["notice"]): n
 
 // The mark of a restart the App asked for itself (selfRestart below): taken once, at the next container
 // start, and counted only when it names the last start record and is under 15 minutes old. Its kind, or null.
-export function takeSelfMark(p: Paths, now: number, last: string | null): string | null {
+export function takeSelfMark(p: Paths, now: number, last: string | null, remove = true): string | null {
   if (!exists(p.selfAsked)) return null;
   const m = json<{ at?: unknown; id?: unknown; kind?: unknown }>(p.selfAsked);
-  rm(p.selfAsked);
+  if (remove) rm(p.selfAsked);
   if (!m || typeof m.at !== "number" || typeof m.kind !== "string" || !SELF_KINDS.test(m.kind) || typeof m.id !== "string") return null;
   if (last === null || m.id !== last) { log("a self-restart mark from another start of the run script: not counted as asked"); return null; }
   if (now - m.at < -60 || now - m.at > SELF_MARK_S) { log("a self-restart mark older than 15 minutes: not counted as asked"); return null; }

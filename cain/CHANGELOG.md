@@ -2,11 +2,11 @@
 
 ## 0.20.6
 
-- Installing a new version of Cain no longer counts as a restart. Exactly one start per new version is left out of the restart count: the first start whose version differs from the start before it. That is decided at that start and is final, with no 10 minute wait.
-- Every other start counts, and the alarms are decided at each start just as before, with no delay. A crash loop after an install still alarms, because only the first start of the version is left out.
-- If the version can't be read, the start counts. The version of each start is kept for 48 hours, so it is known across a restart.
+- Installing a new version of Cain no longer counts as a restart. A start is left out of the restart count only if its version hasn't started in the last 48 hours, so each version is left out at most once. At most 1 start is left out in an hour and 4 in a day.
+- If the history of starts can't be read whole (missing, damaged, from before this version, or the clock went back), the start counts.
+- If the start left out is the one that would have crossed a limit, it counts again as soon as any other start follows within a day, and the alarm comes then. Versions that go back and forth count every start.
 - The backup's start before each update still counts, so a busy install day can still raise one message.
-- When restarts pass the limits, you get one message instead of up to four, always headed "This needs you: Cain's App keeps restarting." It gives the counts by kind (crashes first), how long since the last restart, the limits crossed, the update when there was one, and how many new-version starts weren't counted.
+- When restarts pass the limits, you get one message instead of up to four, always headed "This needs you: Cain's App keeps restarting." It gives the counts by kind (crashes first), how long since the last restart, the limits crossed, the update when there was one, and, for each limit's window, which installs weren't counted ("in an hour, 1 not counted: install of 0.20.6").
 - It is sent again only when another limit is crossed or a crash joins it, with all the counts, and says which earlier message it replaces. It comes down once neither count is over.
 
 ## 0.20.5

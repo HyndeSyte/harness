@@ -288,7 +288,7 @@ describe("the App restarts itself as a last resort (B)", () => {
     writeFileSync(p.boots, lines);
     checkBoots(p, T + 2100, n);
     const told = notices.find((x) => x[1] === "restart-needs");
-    expect(told?.[2]).toBe("7 starts of every kind in an hour (7 requested), the last 5 minutes ago, over the limit of more than 6 requested restarts in an hour, 2 of the requested ones the App's own restarts (for his Discord channel down 10 minutes), 0 starts were the first of a new version and not counted");
+    expect(told?.[2]).toBe("7 starts of every kind in an hour (7 requested), the last 5 minutes ago, over the limit of more than 6 requested restarts in an hour, 2 of the requested ones the App's own restarts (for his Discord channel down 10 minutes), in an hour, 0 not counted");
   });
 });
 
