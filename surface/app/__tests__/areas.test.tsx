@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { readFileSync } from "fs";
 import { join } from "path";
-import { areaFromSegment, areaHref, areaTiles, areaView, everythingElse, MAX_TILES } from "../src/areas";
+import { areaFromSegment, areaHref, areaTiles, areaView, everythingElse, isBlank, MAX_TILES, NO_AREA, UNASSIGNED } from "../src/areas";
 import { Surface } from "../src/components/Surface";
 import { check, sanitize, type Loaded, type Snapshot, type Thread } from "../src/snapshot";
 
@@ -187,7 +187,7 @@ describe("an area's page", () => {
     const tiles = areaTiles(snap(list)).map((t) => t.area);
     expect(tiles).toEqual(["apple", "banana", "cherry", "date", "elder", "fig", "grape", "honey", "kiwi", null]);
     const view = everythingElse(snap(list));
-    expect(view.groups).toEqual(["iris", "other", null]);
+    expect(view.groups).toEqual(["iris", "other", UNASSIGNED]);
     render(<Surface loaded={ok(snap(list))} now={now} talkUrl="x" view="everything-else" />);
     expect(screen.getByTestId("area-title").textContent).toBe("Everything else");
     expect(ids(screen.getByTestId("in-motion"))).toEqual(["O1"]);
@@ -338,7 +338,7 @@ describe("point 4: no item goes missing", () => {
     const view = everythingElse(loaded);
     expect(view.next.map((t) => t.id)).toEqual(["O1", "N1", "N2", "N3", "N4", "N5"]);
     render(<Surface loaded={ok(loaded)} now={now} talkUrl="x" view="everything-else" />);
-    const none = screen.getByTestId("group-no-area");
+    const none = screen.getByTestId("group-");
     expect(none.textContent).toContain("No area");
     expect(ids(none)).toEqual(["N1", "N2", "N3", "N4", "N5"]);
     expect(ids(screen.getByTestId("group-other"))).toEqual(["O1"]);
@@ -390,6 +390,211 @@ describe("point 8: rendering stays text", () => {
     const { container } = render(<Surface loaded={ok(snap(list))} now={now} talkUrl="x" view="area" area={area} />);
     expect(screen.getByTestId("area-title").textContent).toBe(area);
     expect(container.querySelector("img, script, b")).toBeNull();
+    expect((globalThis as { hit?: number }).hit).toBeUndefined();
+  });
+});
+
+// The second outside review (round 2), fix by fix.
+describe("round 2, fix 1: the name codec round-trips every name", () => {
+  test("the tilde is always escaped, escapes are written upper-case and read in either case", () => {
+    expect(areaHref("~")).toBe("/area/~007E");
+    expect(areaHref("/")).toBe("/area/~002F");
+    expect(areaHref("~002F")).toBe("/area/~007E002F");
+    expect(areaHref("Project ~1")).toBe("/area/Project~0020~007E1");
+    expect(areaHref("a~002fb")).toBe("/area/a~007E002fb");
+    expect(areaFromSegment("~002f")).toBe("/");
+    expect(areaFromSegment("~007e002F")).toBe("~002F");
+    expect(areaFromSegment("a~002fb")).toBe("a/b");
+    // UTF-16 code units, no normalization: a lone surrogate and both forms of é stay as they are.
+    for (const name of ["\ud83d", "café", "café", "ﬁ", "KK"]) expect(areaFromSegment(areaHref(name).slice(6))).toBe(name);
+    expect(areaHref("café")).not.toBe(areaHref("café"));
+  });
+
+  test("a snapshot holding /, ~002F, Project ~1 and a~002fb: each address opens only its own page", () => {
+    const names = ["/", "~002F", "Project ~1", "a~002fb"];
+    const s = snap(names.map((a, i) => thread(`T${i}`, { area: a })));
+    names.forEach((name, i) => {
+      const segment = areaHref(name).slice("/area/".length);
+      const v = areaView(s, areaFromSegment(segment))!;
+      expect(v.inMotion.map((t) => t.id)).toEqual([`T${i}`]);
+      // The lower-case spelling of the same escapes opens the same page.
+      expect(areaView(s, areaFromSegment(segment.replace(/~[0-9A-F]{4}/g, (e) => e.toLowerCase())))!.inMotion.map((t) => t.id)).toEqual([`T${i}`]);
+    });
+    // a~002fb typed into the address is the name a/b, which is no area here.
+    expect(areaView(s, areaFromSegment("a~002fb"))).toBeNull();
+  });
+});
+
+describe("round 2, fix 2: Map membership is the only lookup", () => {
+  const odd = ["__proto__", "constructor", "toString"];
+
+  test("absent: each is the no-area line", () => {
+    const s = snap([thread("G1", { area: "garden" })]);
+    for (const name of odd) {
+      expect(areaView(s, name)).toBeNull();
+      const { container, unmount } = render(<Surface loaded={ok(s)} now={now} talkUrl="x" view="area" area={name} />);
+      expect(container.textContent).toContain("There is no area by that name.Home");
+      unmount();
+    }
+    expect(areaTiles(s).map((t) => t.area)).toEqual(["garden"]);
+  });
+
+  test("present as real areas: each shows only its own items, on its page and its tile", () => {
+    const list = [
+      ...odd.flatMap((a, i) => [thread(`M${i}`, { area: a, title: `Moving ${i}` }), thread(`X${i}`, { area: a, phase: "next" }), thread(`L${i}`, { area: a, phase: "later" })]),
+      thread("G1", { area: "garden" }),
+    ];
+    const s = snap(list);
+    expect(areaTiles(s).map((t) => [t.area, t.line])).toEqual([
+      ["__proto__", "Moving 0"],
+      ["constructor", "Moving 1"],
+      ["garden", "Title G1"],
+      ["toString", "Moving 2"],
+    ]);
+    odd.forEach((name, i) => {
+      const { unmount } = render(<Surface loaded={ok(s)} now={now} talkUrl="x" view="area" area={name} />);
+      expect(screen.getByTestId("area-title").textContent).toBe(name.charAt(0).toUpperCase() + name.slice(1));
+      expect(ids(screen.getByTestId("in-motion"))).toEqual([`M${i}`]);
+      expect(ids(screen.getByTestId("next"))).toEqual([`X${i}`]);
+      fireEvent.click(screen.getByTestId(`fold-${name}`));
+      expect(ids(screen.getByTestId("later"))).toEqual([`L${i}`]);
+      unmount();
+    });
+  });
+});
+
+describe("round 2, fix 3: the unassigned bucket has its own identity", () => {
+  test("blank is exactly the empty string or whitespace only, the same on Home and on the route", () => {
+    for (const a of ["", " ", "\t\n", "  "]) expect(isBlank(a)).toBe(true);
+    for (const a of ["a", " a ", "No area", "~", "​"]) expect(isBlank(a)).toBe(false);
+    const s = snap([thread("B1", { area: " " }), thread("Z1", { area: "​" })]);
+    // A blank area is No area on Home and no page on the route; a zero-width space is a real area on both.
+    expect(areaTiles(s).map((t) => t.area)).toEqual(["​", null]);
+    for (const a of ["", " ", "\t"]) expect(areaView(s, a)).toBeNull();
+    expect(areaView(s, "​")!.inMotion.map((t) => t.id)).toEqual(["Z1"]);
+  });
+
+  test("a real area named No area, past the nine, beside unassigned items: two groups, only the real one a link", () => {
+    const tiled = ["apple", "banana", "cherry", "date", "elder", "fig", "grape", "honey", "iris"];
+    const list = [
+      ...tiled.flatMap((n) => [1, 2, 3].map((i) => thread(`${n}${i}`, { area: n, phase: "next" }))),
+      thread("R1", { area: NO_AREA, phase: "next", title: "Real one" }),
+      thread("R2", { area: NO_AREA, phase: "later" }),
+      thread("U1", { area: "", phase: "next", title: "Loose one" }),
+      thread("U2", { area: "   ", phase: "later" }),
+    ];
+    const s = snap(list);
+    expect(areaTiles(s).map((t) => t.area)).toEqual([...tiled, null]);
+    expect(everythingElse(s).groups).toEqual([NO_AREA, "other", UNASSIGNED]);
+    expect(everythingElse(s).next.map((t) => t.id)).toEqual(["R1", "U1"]);
+    expect(areaView(s, NO_AREA)!.next.map((t) => t.id)).toEqual(["R1"]);
+    expect(areaView(s, NO_AREA)!.later.map((t) => t.id)).toEqual(["R2"]);
+    const open = jest.fn();
+    render(<Surface loaded={ok(s)} now={now} talkUrl="x" view="everything-else" onOpenArea={open} />);
+    const next = screen.getByTestId("next");
+    const real = within(next).getByTestId(`group-${NO_AREA}`);
+    const none = within(next).getByTestId("group-");
+    expect(ids(real)).toEqual(["R1"]);
+    expect(ids(none)).toEqual(["U1"]);
+    // The unassigned group's name is plain text: no link, no role.
+    expect(within(none).queryByTestId("group-link")).toBeNull();
+    expect(within(none).queryByRole("link")).toBeNull();
+    expect(within(none).getByText(NO_AREA).closest("[role=link]")).toBeNull();
+    fireEvent.click(within(real).getByTestId("group-link"));
+    expect(open).toHaveBeenCalledWith("/area/No~0020area");
+    // Later folds them apart too.
+    fireEvent.click(screen.getByTestId(`fold-${NO_AREA}`));
+    fireEvent.click(screen.getByTestId("fold-"));
+    expect(ids(screen.getByTestId(`area-${NO_AREA}`))).toEqual(["R2"]);
+    expect(ids(screen.getByTestId("area-"))).toEqual(["U2"]);
+  });
+});
+
+describe("round 2, fix 4: no item hides because of an odd phase", () => {
+  test("an absent or unknown phase, in either version, counts as In motion on Home, the tile and the page", () => {
+    const base = { title: "T", who: "you", step: "S.", waits_for: null, outcome: "Done.", state: "moving", area: "garden" };
+    const loaded = sanitize({
+      made_at: "2026-11-18T10:00:00Z",
+      threads: [
+        { ...base, id: "U1", phase: "someday", title: "Unknown phase", last_moved: "2026-11-18T09:30:00Z" },
+        { ...base, id: "U2", phase: 7, last_moved: "2026-11-18T09:20:00Z" },
+        { ...base, id: "U3", phase: "In Motion", last_moved: "2026-11-18T09:10:00Z" },
+        { ...base, id: "U4", last_moved: "2026-11-18T09:00:00Z" },
+        { ...base, id: "N1", phase: "next", last_moved: "2026-11-18T08:00:00Z" },
+      ],
+    });
+    expect(loaded.hidden).toBe(0);
+    expect(loaded.threads.map((t) => t.id)).toEqual(["U1", "U2", "U3", "U4"]);
+    expect(areaTiles(loaded).map((t) => [t.area, t.line, t.quiet])).toEqual([["garden", "Unknown phase", false]]);
+    expect(areaView(loaded, "garden")!.inMotion.map((t) => t.id)).toEqual(["U1", "U2", "U3", "U4"]);
+    const home = render(<Surface loaded={ok(loaded)} now={now} talkUrl="x" />);
+    expect(ids(screen.getByTestId("in-motion"))).toEqual(["U1", "U2", "U3", "U4"]);
+    home.unmount();
+    render(<Surface loaded={ok(loaded)} now={now} talkUrl="x" view="area" area="garden" />);
+    expect(ids(screen.getByTestId("in-motion"))).toEqual(["U1", "U2", "U3", "U4"]);
+    expect(ids(screen.getByTestId("next"))).toEqual(["N1"]);
+  });
+});
+
+describe("round 2, fix 5: Needs you keeps its tile", () => {
+  test("ten or more areas: the smallest, holding the Needs you item, still has a tile", () => {
+    const names = ["apple", "banana", "cherry", "date", "elder", "fig", "grape", "honey", "iris", "kiwi", "lime"];
+    // Every area has three items, but zeta, whose one item is the Needs you item.
+    const list = names.flatMap((n) => [1, 2, 3].map((i) => thread(`${n}${i}`, { area: n, phase: "next" })));
+    const needsYou = [thread("Z1", { area: "zeta", state: "waiting on you", title: "Sign the lease" })];
+    const tiles = areaTiles(snap(list), needsYou);
+    expect(tiles.length).toBe(MAX_TILES + 1);
+    // zeta keeps its tile; of the rest, the first eight by name keep theirs.
+    expect(tiles.map((t) => t.area)).toEqual(["apple", "banana", "cherry", "date", "elder", "fig", "grape", "honey", "zeta", null]);
+    expect(tiles[8].line).toBe("Sign the lease");
+    expect(everythingElse(snap(list), needsYou).groups).toEqual(["iris", "kiwi", "lime", "other", UNASSIGNED]);
+    // The same with the Needs you item also listed as a Later item of zeta's.
+    const listed = areaTiles(snap([...list, { ...needsYou[0], phase: "later" }]), needsYou);
+    expect(listed.map((t) => t.area)).toContain("zeta");
+    render(<Surface loaded={ok(snap(list))} now={now} talkUrl="x" needsYou={needsYou} />);
+    expect(screen.getByTestId("tile-zeta").getAttribute("aria-label")).toBe("Zeta. Sign the lease");
+  });
+});
+
+describe("round 2, fix 6: hostile text stays literal everywhere it shows", () => {
+  const H = '<img src=x onerror="globalThis.hit=1">';
+  const T = "<script>globalThis.hit=1</script><b>x</b>";
+  const noMarkup = (el: Element) => expect(el.querySelector("img, script, b")).toBeNull();
+
+  test("as an area name, the tile line, an overflow group name and the page title", () => {
+    const tiled = ["apple", "banana", "cherry", "date", "elder", "fig", "grape", "honey", "iris"];
+    const overflow = `${H} past`;
+    const list = [
+      ...tiled.flatMap((n) => [thread(`${n}1`, { area: n }), thread(`${n}2`, { area: n })]),
+      // The tile line is this title: the first in motion in the hostile area.
+      thread("H1", { area: H, title: T, last_moved: "2026-11-18T11:00:00Z" }),
+      thread("H2", { area: H }),
+      thread("O1", { area: overflow, title: T }),
+    ];
+    // H ties the others at two items and sorts first by name, so it keeps a tile; iris goes past the nine.
+    const s = snap(list);
+    const tiles = areaTiles(s);
+    expect(tiles.map((t) => t.area)).toContain(H);
+    expect(tiles.find((t) => t.area === H)!.line).toBe(T);
+    expect(everythingElse(s).groups).toContain(overflow);
+
+    const home = render(<Surface loaded={ok(s)} now={now} talkUrl="x" />);
+    const tile = [...document.querySelectorAll("[data-testid]")].find((e) => e.getAttribute("data-testid") === `tile-${H}`)!;
+    expect(tile.textContent).toBe(H + T);
+    expect(tile.getAttribute("aria-label")).toBe(`${H}. ${T}`);
+    noMarkup(home.container);
+    home.unmount();
+
+    const rest = render(<Surface loaded={ok(s)} now={now} talkUrl="x" view="everything-else" />);
+    const link = screen.getAllByTestId("group-link").find((l) => l.textContent === overflow);
+    expect(link).toBeTruthy();
+    noMarkup(rest.container);
+    rest.unmount();
+
+    const page = render(<Surface loaded={ok(s)} now={now} talkUrl="x" view="area" area={H} />);
+    expect(screen.getByTestId("area-title").textContent).toBe(H);
+    expect(page.container.textContent).toContain(T);
+    noMarkup(page.container);
     expect((globalThis as { hit?: number }).hit).toBeUndefined();
   });
 });

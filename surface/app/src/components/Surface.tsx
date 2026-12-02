@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { areaHref, areaName, areaOf, areaTiles, areaView, everythingElse, type AreaView } from "../areas";
+import { areaHref, areaName, areaOf, areaTiles, areaView, everythingElse, groupKey, UNASSIGNED, type AreaView, type Group } from "../areas";
 import { laterByArea, NEXT_ON_HOME, type Loaded, type Thread } from "../snapshot";
 import { useTheme } from "../theme";
 import { isStale, snapshotAge, staleBanner, stateLine } from "../time";
@@ -125,7 +125,7 @@ export function Surface({
   }
   const rows = (list: Thread[]) => list.map((t, i) => <Row key={`${t.id}-${i}`} thread={t} now={now} theme={theme} />);
   // On Everything else, each list is grouped by its own area, each named area's heading a link to its
-  // own page; No area has no page.
+  // own page; No area has no page, so its name is plain text.
   const grouped = (list: Thread[], p: AreaView) =>
     p.groups.length < 2
       ? rows(list)
@@ -133,8 +133,8 @@ export function Surface({
           const mine = list.filter((t) => areaOf(t) === g);
           if (!mine.length) return null;
           return (
-            <View key={g ?? ""} testID={g === null ? "group-no-area" : `group-${g}`}>
-              {g === null ? (
+            <View key={groupKey(g)} testID={`group-${testSuffix(g)}`}>
+              {g === UNASSIGNED ? (
                 <Text style={[styles.group, { color: theme.muted }]}>{areaName(g)}</Text>
               ) : (
                 <Pressable accessibilityRole="link" onPress={() => onOpenArea?.(areaHref(g))} testID="group-link" style={styles.groupLink}>
@@ -163,10 +163,17 @@ export function Surface({
     </Section>
   ) : null;
   const later = place ? place.later : snapshot.later;
+  // On an area's page and Everything else, Later is folded by the view's own groups (No area by its
+  // own identity); the Roadmap folds by the record's area strings.
+  const laterGroups = place
+    ? place.groups
+        .map((g) => ({ key: groupKey(g), id: testSuffix(g), name: areaName(g), threads: later.filter((t) => areaOf(t) === g) }))
+        .filter((g) => g.threads.length)
+    : laterByArea(later).map((g) => ({ key: g.area, id: g.area, name: areaName(areaOf({ area: g.area })), threads: g.threads }));
   const laterSection = later.length ? (
     <Section title="Later" color={theme.text} testID="later">
-      {laterByArea(later).map((g) => (
-        <AreaGroup key={g.area} area={g.area} count={g.threads.length}>
+      {laterGroups.map((g) => (
+        <AreaGroup key={g.key} id={g.id} name={g.name} count={g.threads.length}>
           {rows(g.threads)}
         </AreaGroup>
       ))}
@@ -259,18 +266,23 @@ function StaleBanner({ madeAt, now, onRefresh }: { madeAt: string; now: Date; on
   );
 }
 
+// A group's test id suffix: an area's exact name, or the empty string for No area (no real area is
+// blank, so none can share it).
+function testSuffix(g: Group): string {
+  return g === UNASSIGNED ? "" : g;
+}
+
 // One area of Later, folded until tapped: its name and how many items, then the items.
-function AreaGroup({ area, count, children }: { area: string; count: number; children: React.ReactNode }) {
+function AreaGroup({ id, name, count, children }: { id: string; name: string; count: number; children: React.ReactNode }) {
   const theme = useTheme();
   const [open, setOpen] = useState(false);
-  const name = areaName(areaOf({ area }));
   return (
-    <View testID={`area-${area}`}>
+    <View testID={`area-${id}`}>
       <Pressable
         accessibilityRole="button"
         aria-expanded={open}
         onPress={() => setOpen(!open)}
-        testID={`fold-${area}`}
+        testID={`fold-${id}`}
         style={[styles.fold, { borderBottomColor: theme.rule }]}
       >
         <Text style={[styles.foldText, { color: theme.text }]}>{name}</Text>

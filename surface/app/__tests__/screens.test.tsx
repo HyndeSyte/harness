@@ -207,3 +207,45 @@ describe("point 7: Back on a cold load", () => {
     }
   });
 });
+
+describe("round 2: names that differ by case, normalization or escapes, through the exported routes", () => {
+  const open = (name: string) => {
+    jest.clearAllMocks();
+    const home = show(<Home />);
+    fireEvent.click([...document.querySelectorAll("[data-testid]")].find((e) => e.getAttribute("data-testid") === `tile-${name}`)!);
+    const href: string = mockRouter.push.mock.calls[0][0];
+    home.unmount();
+    return href;
+  };
+
+  test("case pairs, NFC and NFD pairs and escape-looking names each open only their own page", () => {
+    const H = '<img src=x onerror="globalThis.hit=1">';
+    // Nine names, so each has a tile: case pairs, both forms of é and of Å, the escape-looking ones, markup.
+    const set = ["Garden", "garden", "café", "café", "Å", "Å", "/", "~002F", H];
+    mockLoaded = snapshotOf(set);
+    const hrefs = set.map(open);
+    expect(new Set(hrefs).size).toBe(set.length);
+    set.forEach((name, i) => {
+      for (const load of [0, 1]) {
+        mockRouter.canGoBack.mockReturnValue(load === 0);
+        mockParams = { name: delivered(hrefs[i].slice("/area/".length)) };
+        const page = show(<Area />);
+        expect(screen.getByTestId("area-title").textContent).toBe(name.charAt(0).toUpperCase() + name.slice(1));
+        expect(screen.getAllByTestId(/^row-/).map((r) => r.getAttribute("data-testid"))).toEqual([`row-T${i}`]);
+        expect(page.container.querySelector("img, script")).toBeNull();
+        page.unmount();
+      }
+    });
+    // A second set: Project ~1 and a~002fb beside each other, and the address a~002fb typed by hand.
+    mockLoaded = snapshotOf(["Project ~1", "a~002fb", "a/b"]);
+    ["Project ~1", "a~002fb", "a/b"].forEach((name, i) => {
+      mockParams = { name: delivered(open(name).slice("/area/".length)) };
+      const page = show(<Area />);
+      expect(screen.getAllByTestId(/^row-/).map((r) => r.getAttribute("data-testid"))).toEqual([`row-T${i}`]);
+      page.unmount();
+    });
+    mockParams = { name: delivered("a~002fb") };
+    show(<Area />);
+    expect(screen.getAllByTestId(/^row-/).map((r) => r.getAttribute("data-testid"))).toEqual(["row-T2"]);
+  });
+});

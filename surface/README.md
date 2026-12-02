@@ -557,8 +557,8 @@ label, never dropped.
 
 Home ends with **Your life**, after Needs you, Next and In motion, so their places don't move: one
 tile per area named in the snapshot, sorted by name, then **Everything else** last. At most nine area
-tiles: with more, the nine with the most items (ties by name) keep theirs and the rest are in
-Everything else. Everything else also holds the area `other` and a **No area** group for any item
+tiles: with more, the areas holding a Needs you item come first, then the most items (ties by name),
+and the rest are in Everything else. Everything else also holds the area `other` and a **No area** group for any item
 whose area is missing, blank or not a string (the loader keeps such an item with a blank area instead
 of dropping it), and its tile shows only when there is something of that kind. A tile shows the
 area's name and one line: the first item that needs the owner, else the first in-motion title, else
@@ -569,8 +569,9 @@ on a wide screen as many fit as the column allows. Each tile is a link at least 
 for a screen reader with its line (and "Quiet" when dimmed).
 
 A tile opens `/area/<name>` (`app/src/app/area/[name].tsx`). The name is one path segment
-(`areaHref` in `app/src/areas.ts`): letters, digits, `-` and `_` stand as they are, and every other
-character is `~` and its four hex digits, so `/`, `%`, `?`, `#`, `.` and spaces never reach the URL,
+(`areaHref` in `app/src/areas.ts`), worked on UTF-16 code units with no normalization: letters,
+digits, `-` and `_` stand as they are, and every other unit, `~` itself always included, is `~` and its
+four hex digits, written upper-case and read in either case, so `/`, `%`, `?`, `#`, `.` and spaces never reach the URL,
 no name makes a dot segment, and expo-router's own decoding (which runs twice on web, so a
 percent-encoded `%` would not come back) leaves it as it is. Anything else in that segment, malformed
 or percent-encoded, is no name. Everything else has its own fixed address, `/everything-else`

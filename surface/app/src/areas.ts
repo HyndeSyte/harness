@@ -9,11 +9,15 @@ export const OTHER = "other";
 export const MAX_TILES = 9;
 // Everything else's own fixed address, outside /area/ so no real area's name can reach it.
 export const EVERYTHING_ELSE = "/everything-else";
-// The group, inside Everything else, of items whose area is blank, missing or not a string.
+// The name drawn for the group, inside Everything else, of items whose area is blank, missing or not a
+// string. Only a name: the group itself is UNASSIGNED, never this string, so a real area named "No
+// area" stays its own area.
 export const NO_AREA = "No area";
+// The unassigned group's own identity: not a string, so no area's name can ever equal it.
+export const UNASSIGNED: unique symbol = Symbol("unassigned");
 
-// A group on Everything else: an area's exact name, or null for No area.
-export type Group = string | null;
+// A group on Everything else: an area's exact name, or UNASSIGNED for No area.
+export type Group = string | typeof UNASSIGNED;
 
 export interface Tile {
   // The area's exact name; null for Everything else.
@@ -40,30 +44,43 @@ export interface AreaView {
   groups: Group[];
 }
 
-// An item's area, exactly as the snapshot has it; null (No area) when it is blank or not a string.
+// Blank: exactly the empty string or whitespace only. The one predicate for Home's tiles and groups
+// and for the address's lookup.
+export function isBlank(a: string): boolean {
+  return /^\s*$/.test(a);
+}
+
+// An item's area, exactly as the snapshot has it; UNASSIGNED (No area) when it is blank or not a string.
 export function areaOf(t: { area: unknown }): Group {
   const a = t.area;
-  return typeof a === "string" && a.trim() ? a : null;
+  return typeof a === "string" && !isBlank(a) ? a : UNASSIGNED;
 }
 
 // "garden" reads as "Garden"; no area reads as "No area".
 export function areaName(area: Group): string {
-  return area === null ? NO_AREA : area.charAt(0).toUpperCase() + area.slice(1);
+  return area === UNASSIGNED ? NO_AREA : area.charAt(0).toUpperCase() + area.slice(1);
 }
 
-// An area's address: /area/ and its name as one path segment. Letters, digits, "-" and "_" stand as
-// they are; every other UTF-16 unit is "~" and its four upper-case hex digits, so the segment never
-// holds "/", "%", "?", "#", "." or a space, can't be a dot segment, and the router's own decoding
-// (which runs twice on web) leaves it as it is.
+// A group's key and test id: an area's is "area:" and its name, so none can be No area's.
+export function groupKey(area: Group): string {
+  return area === UNASSIGNED ? "no-area" : `area:${area}`;
+}
+
+// An area's address: /area/ and its name as one path segment, worked on UTF-16 code units with no
+// normalization. Letters, digits, "-" and "_" stand as they are; every other unit, "~" itself always
+// included, is "~" and its four hex digits, written upper-case, so the segment never holds "/", "%",
+// "?", "#", "." or a space, can't be a dot segment, and the router's own decoding (which runs twice on
+// web) leaves it as it is. Every "~" in a segment starts an escape, so every name round-trips.
 export function areaHref(area: string): string {
   return "/area/" + area.replace(/[^A-Za-z0-9_-]/g, (c) => "~" + c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0"));
 }
 
-// The name a segment from the address stands for, or null when it isn't one areaHref writes (anything
-// else, malformed escapes and percent-encoding included, is no area; this never throws).
+// The name a segment from the address stands for, or null when it isn't made of plain units and
+// escapes (anything else, a malformed escape and percent-encoding included, is no area; this never
+// throws). An escape's hex digits are read in either case; nothing is normalized.
 export function areaFromSegment(segment: unknown): string | null {
-  if (typeof segment !== "string" || !/^(?:[A-Za-z0-9_-]|~[0-9A-F]{4})+$/.test(segment)) return null;
-  return segment.replace(/~([0-9A-F]{4})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)));
+  if (typeof segment !== "string" || !/^(?:[A-Za-z0-9_-]|~[0-9A-Fa-f]{4})+$/.test(segment)) return null;
+  return segment.replace(/~([0-9A-Fa-f]{4})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)));
 }
 
 const byName = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -75,22 +92,24 @@ function items(s: Snapshot, needsYou: Thread[]): Thread[] {
   return [...needsYou.filter((t) => !ids.has(t.id)), ...listed];
 }
 
-// The areas, keyed by the exact snapshot string, and the ones that keep a tile: all of them but
-// "other" up to nine, else the nine with the most items (ties by name), sorted by name so a tile's
-// place never jumps. rest: the named areas past the nine. unassigned: some item is in "other" or has
-// no area.
+// The areas, keyed by the exact snapshot string (a Map, the only lookup: no object keys), and the
+// ones that keep a tile: all of them but "other" up to nine, else the areas holding a Needs you item
+// first, then the most items (ties by name), sorted by name so a tile's place never jumps. rest: the
+// named areas past the nine. unassigned: some item is in "other" or has no area.
 function split(s: Snapshot, needsYou: Thread[]) {
   const areas = new Map<string, Thread[]>();
   let unassigned = false;
   for (const t of items(s, needsYou)) {
     const a = areaOf(t);
-    if (a === null) unassigned = true;
+    if (a === UNASSIGNED) unassigned = true;
     else areas.set(a, [...(areas.get(a) ?? []), t]);
   }
   if (areas.has(OTHER)) unassigned = true;
+  const needed = new Set<Group>(needsYou.map(areaOf));
+  const needs = (a: string) => (needed.has(a) ? 1 : 0);
   const ranked = [...areas]
     .filter(([a]) => a !== OTHER)
-    .sort((a, b) => b[1].length - a[1].length || byName(a[0], b[0]))
+    .sort((a, b) => needs(b[0]) - needs(a[0]) || b[1].length - a[1].length || byName(a[0], b[0]))
     .map(([a]) => a);
   return { areas, tiled: ranked.slice(0, MAX_TILES).sort(byName), rest: ranked.slice(MAX_TILES).sort(byName), unassigned };
 }
@@ -109,7 +128,7 @@ export function areaTiles(s: Snapshot, needsYou: Thread[] = []): Tile[] {
   const { tiled, rest, unassigned } = split(s, needsYou);
   const tiles = tiled.map((a) => tile(a, areaName(a), areaHref(a), s, needsYou, (t) => areaOf(t) === a));
   if (rest.length || unassigned) {
-    const elsewhere = new Set<Group>([...rest, OTHER, null]);
+    const elsewhere = new Set<Group>([...rest, OTHER, UNASSIGNED]);
     tiles.push(tile(null, "Everything else", EVERYTHING_ELSE, s, needsYou, (t) => elsewhere.has(areaOf(t))));
   }
   return tiles;
@@ -121,9 +140,9 @@ const view = (name: string, s: Snapshot, groups: Group[]): AreaView => {
 };
 
 // The page for a name taken from the address: looked up exactly (no case folding) among the snapshot's
-// own areas, never drawn as given. Unknown, blank or not a string: null.
+// own areas, never drawn as given. Unknown, blank (isBlank, as on Home) or not a string: null.
 export function areaView(s: Snapshot, requested: unknown, needsYou: Thread[] = []): AreaView | null {
-  if (typeof requested !== "string") return null;
+  if (typeof requested !== "string" || isBlank(requested)) return null;
   const { areas } = split(s, needsYou);
   return areas.has(requested) ? view(areaName(requested), s, [requested]) : null;
 }
@@ -132,5 +151,5 @@ export function areaView(s: Snapshot, requested: unknown, needsYou: Thread[] = [
 // by its own area.
 export function everythingElse(s: Snapshot, needsYou: Thread[] = []): AreaView {
   const { rest } = split(s, needsYou);
-  return view("Everything else", s, [...rest, OTHER, null]);
+  return view("Everything else", s, [...rest, OTHER, UNASSIGNED]);
 }
