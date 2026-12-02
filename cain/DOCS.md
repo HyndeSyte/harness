@@ -911,15 +911,41 @@ back anything, it has no Supervisor access, and no switch.
   the last check-in over an hour old. Two failed passes in a row alarm, once for the stretch, with
   its all-clear when a pass goes through. A sign-in on his screen alarms "Cain needs sign-in", and
   the model's API errors on his screen "The model's API isn't answering", instead of a failure.
-- **The hourly liveness check of his session**: once an hour the App hands his session one fixed
-  line on his Discord channel and he must answer it with a fixed reply. It shows his session takes a
-  turn. It never reaches Discord or you, and costs a few short turns of your Claude usage a day. It
-  waits while a turn is at work and for 5 minutes after a message of yours reaches him, and is asked
-  at the next 5-minute pass instead, so it never cuts in on you. A long turn doesn't count against
-  it: while his screen is at work, the 20 minutes he has to answer stretch, up to an hour more. The
-  wait has a cap: once the line has been held back for 2 hours, it goes in anyway. A turn at work for
-  2 hours without a break also raises "Cain's turn has been running for N minutes", once for that
-  stretch, and it comes down when the turn ends. The 5-minute checks above never wait on a turn.
+- **The liveness check of his session** (every 15 minutes since 0.21.0; it was hourly): the App
+  hands his session one fixed line on his Discord channel and he must answer it with a fixed reply.
+  It shows his session takes a turn. It never reaches Discord or you, and costs a few short turns of
+  your Claude usage: 96 a day, 72 more than the hourly check made. It waits while he is excused (a
+  draft of yours in his box, a permission prompt or other question on his screen, or a turn at work
+  whose transcript keeps growing or whose tool is still running), and for 5 minutes after a message
+  of yours reaches him, and is asked at the next 5-minute pass instead. Every such wait counts inside
+  the 30 minutes below. The wait has a cap: once the line has been held back for 2 hours, it goes in
+  anyway. A turn at work for 2 hours without a break also raises "Cain's turn has been running for N
+  minutes", once for that stretch, and it comes down when the turn ends. The 5-minute checks above
+  never wait on a turn.
+- **If his session stops** (0.21.0): when his session stops on a Claude usage limit, or is frozen,
+  your phone and your chat hear it within 30 minutes, with nothing needed from his session. A usage
+  limit is told on the pass that sees Claude Code's own limit line on his screen (its own line under
+  a turn, or its limit menu), or its own error entry in his active session's transcript ("Cain hit
+  his Claude usage limit"), during a planned restart too. The limit's words anywhere else on his
+  screen (his own output, a diff, a message of yours) raise nothing by themselves: only when the next
+  liveness check also goes unanswered, and then as the limit. Frozen ("Cain is frozen") is the
+  liveness check not answered within 10 minutes while nothing excuses him, or, whatever excuses him,
+  no answer and no change to his transcript for 25 minutes: every excuse ends. His screen moving is
+  never progress (Claude Code's timer and spinner move by themselves). The bound: an ask every 15
+  minutes, 10 minutes to answer it, and one 5-minute pass, 15 + 10 + 5 = 30 minutes at most
+  (`probe/core.ts`, `ASK_EVERY_S`, `ANSWER_S`, `STOP_BOUND_S`), each deadline read with half a pass of
+  slack so a pass a moment early or late still counts. No frozen judgement while his session
+  restarts on purpose, while one of his parts is down or his screen can't be read, or at a sign-in or
+  API error screen (the 5-minute checks tell those): it starts afresh after, and a check asked before
+  doesn't count. Each stop is told once, from his bot in your chat and as a push to your phone
+  through the Cain App alarms automation, both at the raise, never again daily; a frozen stop later
+  seen to be the usage limit is told once more, as the limit. While a stop stands the liveness check
+  is asked every 15 minutes whatever holds, and the stop comes down ("Cain is answering again") only
+  when he answers one asked after it: what his session writes on its screen or in its transcript can
+  raise it, never clear it. Its state is the App's own, in `/data/probe/stuck.json`, so a restart of
+  his session or of the App neither raises nor clears it. The limit's words aren't from a real
+  capture yet: they are Claude Code's known wordings, kept in one list in `probe/core.ts`
+  (`LIMIT_PATTERNS`). A limit they miss is still told as frozen.
 - **Plainly: these are liveness checks.** They show his parts run, not that he answers you. They
   can say alive while your messages are lost. A real round trip (a message of yours seen reaching
   his session) is a later item; this release has none, and the App reads nothing of your messages

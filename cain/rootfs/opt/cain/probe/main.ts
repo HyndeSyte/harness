@@ -50,7 +50,7 @@ import { chainVerdicts, checkFolder, FolderTampered, folderWhy } from "./folder"
 import {
   afterStart, alarmFor, askDue, bootKind, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
   inWindow, lastCode, lastSlot, logLine, longTurn, parseBoots, pass, type Pass, PASS_EVERY_S, PROBE_LINE, pruneStarts, parseSelf, parseStarts,
-  parseAsked, parseUnseen, type Screen, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
+  parseAsked, parseUnseen, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, toolLive, type Stuck, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
   unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
 } from "./core";
 
@@ -65,6 +65,11 @@ export const paths = (e: Record<string, string | undefined> = env) => {
     dir: D, run: R,
     starts: join(D, "starts"), install: join(D, "install.json"), passes: join(D, "passes.jsonl"), hourly: join(D, "hourly.json"),
     alive: join(D, "alive"), alarmed: join(D, "alarmed"), boots: join(D, "boots"),
+    // The session stop signal (Cain 0.21.0, core stopJudge): raised or not, and when, root's own.
+    stuck: join(D, "stuck.json"),
+    // His session's own project folder of transcripts (session.sh runs him in /data/work): the newest
+    // one is the active session's, read for the usage limit and its progress (transcriptTail).
+    transcripts: e.CAIN_TRANSCRIPTS ?? "/data/cain/.claude/projects/-data-work",
     // The Supervisor asked the App to stop (stop-asked): the next container start isn't counted, when the
     // mark names the last start of the run script (start.json, its id and time).
     stopAsked: join(D, "stop-asked"), start: join(D, "start.json"),
@@ -184,11 +189,46 @@ function sh(cmd: string, input?: string, ms = 15_000): { code: number; out: stri
   return { code: p.exitCode ?? 1, out: p.stdout.toString() };
 }
 function tmuxUp(): boolean { return sh(`timeout -k 2 10 ${env.TMUX_CMD ?? "tmux"} -u has-session -t cain 2>/dev/null`).code === 0; }
-// His screen, from a capture of his pane: ready, at work, a sign-in, an API error, or other.
-function screenNow(p: Paths): Screen {
+// His screen, from one capture of his pane: what prompt-state.sh reads there, and the capture itself
+// (the stop signal reads the limit's words and the progress of a turn from it).
+function viewNow(p: Paths): { capture: string; prompt: string } | null {
   const s = sh(`timeout -k 2 10 ${env.TMUX_CMD ?? "tmux"} -u capture-pane -p -J -t cain -S -60 2>/dev/null`);
-  if (s.code !== 0) return "other";
-  return screenOf(s.out, sh(`"${p.promptState}" 2>/dev/null`, s.out).out);
+  if (s.code !== 0) return null;
+  return { capture: s.out, prompt: sh(`"${p.promptState}" 2>/dev/null`, s.out).out };
+}
+// ready, at work, a sign-in, an API error, or other.
+function screenFrom(v: { capture: string; prompt: string } | null): Screen { return v ? screenOf(v.capture, v.prompt) : "other"; }
+// The active session's transcript (Cain 0.21.0): the newest .jsonl directly in his project folder, its
+// size and time as a signature (a change is progress) and its last TAIL_BYTES. His user writes those
+// files, so the walk is bounded (TX_ENTRIES names, TX_MS) and follows no link, and only a plain file with
+// one name, root's or his, is read, opened without following a link and checked after the open.
+export const TAIL_BYTES = 64 * 1024;
+export const TX_ENTRIES = 2000;
+export const TX_MS = 1000;
+export function transcriptTail(dir: string): { sig: string; tail: string } | null {
+  const cain = Number(env.CAIN_UID ?? 1000), me = typeof process.getuid === "function" ? process.getuid() : 0;
+  const until = Date.now() + TX_MS;
+  let best: { name: string; mtime: number } | null = null;
+  let es: import("node:fs").Dirent[];
+  try { es = readdirSync(dir, { withFileTypes: true }); } catch { return null; }
+  for (const e of es.slice(0, TX_ENTRIES)) {
+    if (Date.now() > until) break;
+    if (!e.isFile() || !e.name.endsWith(".jsonl")) continue;
+    try { const st = lstatSync(join(dir, e.name)); if (st.isFile() && (!best || st.mtimeMs > best.mtime)) best = { name: e.name, mtime: st.mtimeMs }; } catch { /* gone */ }
+  }
+  if (!best) return null;
+  const name = (best as { name: string }).name;
+  let fd: number;
+  try { fd = openSync(join(dir, name), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)); } catch { return null; }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.nlink !== 1 || ![0, cain, me].includes(st.uid)) return null;
+    const n = Math.min(st.size, TAIL_BYTES);
+    const buf = Buffer.alloc(n);
+    readSync(fd, buf, 0, n, st.size - n);
+    const t = buf.toString("utf8");
+    return { sig: `${name} ${st.size} ${st.mtimeMs}`, tail: n < st.size ? t.slice(t.indexOf("\n") + 1) : t };   // a cut first line left out
+  } catch { return null; } finally { closeSync(fd); }
 }
 export function gatewayState(p: Paths): Facts["gateway"] {
   const t = (text(p.gateway) ?? "").trim().split(/\s+/);
@@ -198,6 +238,8 @@ export function gatewayState(p: Paths): Facts["gateway"] {
 export interface PassDeps {
   p: Paths; now: number; tz: string; mode: string;
   plugin: () => boolean; tmux: () => boolean; screen: () => Screen;
+  view?: () => { capture: string; prompt: string } | null;   // the capture the screen was read from (stop signal)
+  transcript?: () => { sig: string; tail: string } | null;   // the active session's transcript (stop signal)
   ping: () => Promise<boolean>;                      // false: not sent (unset, or it failed)
   notice: (...args: string[]) => number;             // notice.sh's exit code
 }
@@ -223,20 +265,48 @@ export async function runPass(d: PassDeps): Promise<Pass> {
   const appStopped = d.mode === "none";
   // The hourly check goes through the broker (the new way only): the old way has no broker, so it
   // isn't asked there, and an ask from before doesn't count.
+  if (own && askStale(h, readRun(p)?.at ?? null)) { log("the liveness check was open from before his session's current run: asked again"); delete h.asked; delete h.answered; delete h.timedOut; }
   const hh: Hourly = own ? h : {};
   const result = pass(facts, hh, { screen, appStopped });
-  // Not while a turn is at work (his screen not ready) or within 5 minutes of a message of the
-  // owner's: asked at the next pass that may instead, or, once it has waited 2 hours, anyway.
+  // The session stop signal (core stopJudge), judged before this pass's ask, so an ask past its deadline
+  // is judged before a new one replaces it: a limit raises at once, whatever the mode; frozen only where
+  // asks run and can be answered. Not during a planned restart of his session (the run script's stop
+  // request, or his run ended), a failed layer or a missing capture (the probe group tells those), a
+  // sign-in or API screen (the same), or the App's own stop: then the judgement starts afresh (since), and
+  // an ask made before it no longer counts. Kept only once notice.sh took it (exit 0, its "done"), so one
+  // it didn't is tried again next pass.
+  const v = d.view?.() ?? null;
+  const run = readRun(p);
+  const tx = d.transcript?.() ?? null;
+  if (tx && h.tx !== undefined && tx.sig !== h.tx) h.grew = now;
+  if (tx) h.tx = tx.sig;
+  const restarting = exists(p.asked) || run?.ended !== undefined;
+  const hold = !own || appStopped || restarting || v === null || screen === "signin" || screen === "api"
+    || result.failed.some((l) => l === "plugin" || l === "tmux" || l === "gateway");
+  if (hold || h.since === undefined) h.since = now;
+  const excused = stopExcused(screen, v?.prompt ?? "", tx !== null && (h.grew === now || toolLive(tx.tail, now)));
+  const st: Stuck = json<Stuck>(p.stuck) ?? {};
+  const limit = (v ? limitOnScreen(v.capture) : null) ?? limitInTranscript(tx?.tail ?? "");
+  const alive = Math.max(h.answered ?? 0, h.grew ?? 0, h.since, run?.at ?? 0);
+  const j = stopJudge(st, { now, h, limit, hint: v ? limitHint(v.capture) : false, excused, judge: !hold, alive, since: h.since });
+  if (j.tell) {
+    if (d.notice("tell", j.tell.kind, j.tell.cause) === 0) { writeWhole(p.stuck, JSON.stringify(j.st)); log(`the session stop signal: ${j.tell.kind}, ${j.tell.cause}`); }
+  } else if (j.clear) {
+    if (d.notice("clear", "stuck") === 0) { writeWhole(p.stuck, JSON.stringify(j.st)); log("the session stop signal cleared: he answered a liveness check asked after it"); }
+  } else if (JSON.stringify(j.st) !== JSON.stringify(st)) writeWhole(p.stuck, JSON.stringify(j.st));
   if (own) {
-    if (askDue(h, now, screen === "ready", num(p.heard))) {
+    // Held back while he is excused or within 5 minutes of a message of the owner's, both inside the
+    // bound; while a stop is raised, asked every 15 minutes whatever holds, so the clear tracks recovery.
+    const raised = (json<Stuck>(p.stuck) ?? {}).raised !== undefined;
+    if (askDue(h, now, raised || !excused, raised ? null : num(p.heard))) {
       try {
         writeWhole(p.ask, `${now} ${PROBE_LINE.length}\n`);
         rm(p.answered);
-        if (h.deferred !== undefined) log(`the hourly liveness check went in after waiting ${Math.floor((now - h.deferred) / 60)} minutes`);
+        if (h.deferred !== undefined) log(`the liveness check went in after waiting ${Math.floor((now - h.deferred) / 60)} minutes`);
         h.asked = now; delete h.answered; delete h.deferred;
-      } catch (e) { if (e instanceof FolderTampered) throw e; log(`couldn't ask the hourly liveness check: ${String(e).slice(0, 80)}`); }
+      } catch (e) { if (e instanceof FolderTampered) throw e; log(`couldn't ask the liveness check: ${String(e).slice(0, 80)}`); }
     } else if (clockDue(h, now) && h.deferred === undefined) h.deferred = now;
-    if (hourlyState(h, now, screen === "working") === "timeout" && h.timedOut !== h.asked) { h.timedOut = h.asked; log("he didn't answer the hourly liveness check of his session"); }
+    if (hourlyState(h, now, screen === "working") === "timeout" && h.timedOut !== h.asked) { h.timedOut = h.asked; log("he didn't answer the liveness check of his session"); }
     // A turn at work without a break for 2 hours: alarmed once a stretch, down when it ends.
     if (screen === "working") {
       h.busy ??= now;
@@ -246,8 +316,8 @@ export async function runPass(d: PassDeps): Promise<Pass> {
       if (h.turnTold !== undefined && d.notice("clear", "turn") <= 1) delete h.turnTold;
       if (h.turnTold === undefined) delete h.busy;
     }
-    writeWhole(p.hourly, JSON.stringify(h));
   }
+  writeWhole(p.hourly, JSON.stringify(h));
   const old = (text(p.passes) ?? "").split("\n").filter(Boolean).slice(-299);
   writeWhole(p.passes, [...old, JSON.stringify(result)].join("\n") + "\n");
   writeWhole(p.alive, `${now}\n`);
@@ -588,8 +658,10 @@ if (import.meta.main) {
   const tz = env.CHECKIN_TZ ?? "America/New_York";
   const now = () => Math.floor(Date.now() / 1000);
   const mode = () => (text(p.mode) ?? "").trim();
-  const deps = (): PassDeps => ({ p, now: now(), tz, mode: mode(), plugin: () => pluginUp(p.proc), tmux: tmuxUp, screen: () => screenNow(p),
-    ping: () => pingOnce(url), notice: noticeCall(p) });
+  // One capture a pass: the screen and the stop signal read the same one.
+  let lastView: { capture: string; prompt: string } | null = null;
+  const deps = (): PassDeps => { lastView = viewNow(p); return { p, now: now(), tz, mode: mode(), plugin: () => pluginUp(p.proc), tmux: tmuxUp, screen: () => screenFrom(lastView), view: () => lastView,
+    transcript: () => transcriptTail(p.transcripts), ping: () => pingOnce(url), notice: noticeCall(p) }; };
   const [cmd, arg] = process.argv.slice(2);
   const idArg = (a: string | undefined) => /^[0-9a-f]{16}$/.test(a ?? "") ? a! : "";
   try {
