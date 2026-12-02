@@ -378,7 +378,7 @@ def test_a_changed_calendar_closes_gmail_at_the_next_tick_and_a_check_that_cant_
 
     def cant(*a, **k):
         raise ValueError("no answer")
-    monkeypatch.setattr(m.cc, "_conform_gmail", cant)
+    monkeypatch.setattr(calendar_change.CalendarChange, "_conform_gmail", cant)
     m.c.tick()
     assert "gmail" in calendar_change.closed_providers(m.ledger)
     mine = calendar_change.card_gate(m.ledger)["self_check"]["gmail"]

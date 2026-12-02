@@ -630,7 +630,8 @@ class Runner:
         groups = ask_groups(params["changes"], self.config.timezone) if may_split is not None else []
         if len(groups) > 1:
             log.info("job %s: its card is over Discord's limit, so each change comes on its own card", job["id"])
-            self._split(job, d, params, receipt, kw.get("head", ()), replaced=may_split, groups=groups)
+            self._split(job, d, params, receipt, kw.get("head", ()), replaced=may_split, groups=groups,
+                        then=kw.get("then"))
             return
         log.info("job %s: its card is over Discord's limit, so it's refused", job["id"])
         self.calendar_change.refuse_in_words(
@@ -639,7 +640,7 @@ class Runner:
 
     def _offer_card(self, job, d, params, receipt, warnings, lines, *, seen=None, head=(),
                     replaced: bool | None = None, keep_versions: bool = True, new_family: bool = False,
-                    keys: list[str] | None = None) -> None:
+                    keys: list[str] | None = None, then: Callable[[str, Any], None] | None = None) -> None:
         """The proposal, and the card that tells him about it, or its run with no tap. Only his
         own newest message, under 2 minutes old, with nothing of Cain's and not split, runs with
         no tap: anything else carries a flag (_provenance) and comes on a card."""
@@ -668,6 +669,8 @@ class Runner:
                                             ttl_s=min(d.ttl_s, self.config.approval_ttl_s),
                                             db=db)
             self.ledger.transition(job["id"], "proposed", db=db)
+            if then is not None:
+                then(job["id"], db)            # PR 143 round 1: with this card, in this transaction (recard)
             if warnings and family:
                 self.family_add.note_warned(pid, db)
             if change:
@@ -795,18 +798,21 @@ class Runner:
             return "Already on the calendar, so nothing to bring back." if found else "Nothing to bring back there."
         return f"Back on {n} new card{'s' * (n != 1)}, each waiting for your tap."
 
-    def recard(self, p, changes: list, why: str, keep_versions: bool = False, keys: list[str] | None = None) -> str:
+    def recard(self, p, changes: list, why: str, keep_versions: bool = False, keys: list[str] | None = None,
+               then: Callable[[str, Any], None] | None = None) -> str:
         """A change on a fresh card for the same message (sixth round): one the calendar refused for
         its version (calendar_change._finish), read anew so the card is bound to the event's version
         now, never to the old card's; or one that waited on a card while writes were paused
         (calendar_change._resume_paused), keeping the version its card was bound to. Its request's id,
         or "" when there's none to offer. Twentieth round: `keys`, the keys of the fixed ids it must
-        write to (a retry's, from its first offer): set with its proposal, and its preview read at them."""
+        write to (a retry's, from its first offer): set with its proposal, and its preview read at them.
+        PR 143 round 1: `then(new request's id, db)` runs in the very transaction that makes the new card (its first,
+        when it splits), so what it writes and the card commit together or not at all; it may raise to undo both."""
         old = self.ledger.job(p["job_id"])
         if old is None or not changes:
             return ""
         return self._offer_new(old, {"changes": list(changes)}, why, replaced=True if keep_versions else False,
-                               keep_versions=keep_versions, keys=keys)
+                               keep_versions=keep_versions, keys=keys, then=then)
 
     def script_card(self, chat_id: int, text: str, params: dict, own: Callable[[str, Any], None]) -> str:
         """A smoke run's step, from its own script (tenth round): a request the specialist makes itself
@@ -870,7 +876,7 @@ class Runner:
                     replaced=False)
 
     def _split(self, job, d, params, receipt, head=(), replaced: set | frozenset = frozenset(),
-               groups: list[list[int]] | None = None) -> None:
+               groups: list[list[int]] | None = None, then: Callable[[str, Any], None] | None = None) -> None:
         """A message with several changes that needs his tap: each change on its own card, so he
         can take one and not the other (Nov 15: a drop-off removal and a term schedule change in
         one message). Every part of a split comes on a card, even one clear on its own: the
@@ -912,7 +918,8 @@ class Runner:
         for (sub, warnings, lines, seen), jid in zip(parts, [job["id"]] + others):
             self._offer(self.ledger.job(jid), d, sub, dict(receipt, part=True), warnings, lines,
                         seen=seen, head=head if jid == job["id"] else (),
-                        replaced=any(_change_key(c) in replaced for c in sub["changes"]) or None)
+                        replaced=any(_change_key(c) in replaced for c in sub["changes"]) or None,
+                        **({"then": then} if then is not None and jid == job["id"] else {}))
 
     # -- where it came from, and what's already done --------------------------------------------
     def _origin(self, job, params) -> tuple[list[str], bool]:
@@ -1217,7 +1224,8 @@ class Runner:
         return "The correction is on a new card." + (" That card is off." if won else "")
 
     def _offer_new(self, src, params: dict, why: str, *, replaced: bool, keep_versions: bool = True,
-                   new_family: bool = False, keys: list[str] | None = None) -> str:
+                   new_family: bool = False, keys: list[str] | None = None,
+                   then: Callable[[str, Any], None] | None = None) -> str:
         """A change for the same message as `src` (its quote, flags and fixed ids kept), as a new
         request, on a card: never applied without his tap. Its request's id."""
         root = self.ledger.get_meta(f"job_parent:{src['id']}") or src["id"]
@@ -1235,7 +1243,7 @@ class Runner:
         warnings = [why] + (seen.checks if seen else [])
         self._offer(job, effects.REGISTRY[effects.CALENDAR_CHANGE], params, {"reason": "offered_again"}, warnings,
                     seen.lines if seen else None, seen=seen, replaced=replaced, keep_versions=keep_versions,
-                    new_family=new_family, keys=keys)
+                    new_family=new_family, keys=keys, **({"then": then} if then is not None else {}))
         return new
 
     def _newer_note(self, job, pids: list[str]) -> str:

@@ -545,36 +545,45 @@ Cain doesn't pass your words on: Harness reads your DM itself.
   check proves this build's writer: one that dropped If-Match would have its out of date test writes
   taken, and Gmail would stay closed. Its test events are private, free, with no alerts, no attendees and
   no updates sent, at 3 AM in January 2001 (the series repeats daily with COUNT=3).
-  Each try is disposable. It makes a brand new calendar, "Harness check", under the Google account
-  Harness writes as, on a sign-in with only `calendar.app.created` (which reaches only calendars this app
-  made, and names no person to act for), shared with no one. It holds that calendar's id, from Google's
-  answer to that create, only while the try runs and never stores it; every test event goes there, and
-  nothing goes to his calendar, not even a read. At the end the whole calendar is deleted, by that same
-  id, on that same sign-in: the one request Harness ever sends without If-Match, refused before any
-  request for any id that client's own create didn't answer with (his calendar and the account's primary
-  always), and sent once. Nothing ever lists, adopts, sweeps, remakes or deletes a calendar the try
-  didn't make.
-  Gmail opens only when every step of the try had a definite answer: the calendar made, every test write
-  answered, every out of date write refused with 412, strong versions, and the calendar's delete
-  confirmed. Then its held changes come back on fresh cards, and nothing is said. Anything else (a
-  timeout, an unclear answer, a refused create, a delete that isn't confirmed) fails the try: Gmail
-  stays closed as before, and the try's calendar is abandoned, logged by its id, and never used again,
-  so a write that lands late can only land in that abandoned calendar.
-  Each try runs on a worker thread of its own and has one hard deadline, 15 minutes from its start, which
-  is kept in the ledger before anything is sent. Harness's own tick loop judges it, not the worker: a try
-  still running at its deadline is failed, whatever its worker does later, and a try this process didn't
-  start (a restart partway through) is failed at once. At most three tries per installed build, about 20
-  minutes apart. After the third failed one he gets one plain message through the outbox, once per
-  build (a restart never sends it again): Gmail stays closed, what the last try found, that nothing of
-  his was written, and that Gmail changes keep coming on cards. No tap.
-  The result is kept with the build and version that ran it: only a result of this very build and
-  version counts, and an older copy still running after a newer install checks and opens nothing. A
-  pass also counts only for the Google Calendar API it spoke to, the Google account Harness writes as and
-  his calendar's id: when the account or calendar changes, Gmail closes again until the check has passed
-  for the new one, with fresh tries. While Gmail is open on its check, the one Gmail writer never sends an
-  edit or removal without If-Match: a read that gives a weak version or none sends nothing and the
-  request comes back on one card. Only his *Open without protection* still sends without If-Match, as
-  before, every receipt saying Unprotected; where the check found Gmail takes a stale write or gives weak
+  Each try is disposable. It makes a brand new calendar, "Harness check" and the try's own run id, under
+  the Google account Harness writes as, on a sign-in with only `calendar.app.created` (which reaches only
+  calendars this app made, and names no person to act for), shared with no one. It takes Google's answer
+  to that create only when it gives the id as a string and the very name sent, and holds that id only
+  while the try runs, never storing it. The try's Google client sends every test call there and refuses,
+  before sending, any call that names another calendar, so nothing goes to his calendar, not even a read.
+  At the end the whole calendar is deleted, by that same id, on that same sign-in: the one calendar delete
+  Harness ever sends without If-Match, refused before any request for any id that client's own create
+  didn't answer with (his calendar and the account's primary always), and sent once. Nothing ever lists,
+  adopts, sweeps, remakes or deletes a calendar the try didn't make.
+  Gmail opens only when every step of the try had a definite answer: the calendar made; the edit, the
+  removal and the day of a series all tested, each one's fresh write gone through and its out of date
+  write refused with 412; strong versions; and the calendar's delete confirmed. Then its held changes come
+  back on fresh cards, and nothing is said. Anything else (a timeout, an unclear answer, a refused create,
+  a delete that isn't confirmed) fails the try: Gmail stays closed as before, and the try's calendar is
+  abandoned, logged by its id, and never used again, so a write that lands late can only land in that
+  abandoned calendar.
+  Each try runs on a worker thread of its own, on a check object of its own with no ledger, so his own
+  changes and Undo running meanwhile share nothing with it. It is given at its start all it needs: one
+  Google client with the key and his calendar read then, used for the whole try, and whether he opened
+  Gmail without protection. It has one hard deadline, 15 minutes from its start, which is kept in the
+  ledger before anything is sent. Harness's own tick loop judges it, not the worker: a try still running
+  at its deadline, or finished at or after it, is failed, whatever its worker does later, and the worker
+  sends nothing more once it is past it, not even the delete. A try this process didn't start (a restart
+  partway through) is failed at once. At most three tries per installed build and version, about 20
+  minutes apart, and none while an earlier try's worker hasn't finished. After the third failed one he
+  gets one plain message through the outbox, once per build (a restart never sends it again): Gmail stays
+  closed, what the last try found, that nothing of his was written, and that Gmail changes keep coming on
+  cards. No tap.
+  The result is kept with the build and version that ran it: only a result of this very build and version
+  counts, and an older copy still running after a newer install checks and opens nothing. A pass also
+  counts only for the Google Calendar API it spoke to, the Google account Harness writes as and his
+  calendar's id, and for the key it signed in with: when the account or calendar changes, Gmail closes
+  again until the check has passed for the new one, within the same three tries; a key that changed during
+  a try fails it. A tick where the account or calendar can't be read judges nothing. While Gmail is open
+  on its check, the one Gmail writer never sends an edit or removal without If-Match: a read that gives a
+  weak version or none sends nothing and the request comes back on one card. Only his *Open without
+  protection* still sends without If-Match, as before (a removal there by the client's own named flag),
+  every receipt saying Unprotected; where the check found Gmail takes a stale write or gives weak
   versions, Cain's `gate-open` sends him the message with that tap instead of opening it. No sign-in
   Harness holds has any calendar list scope.
 - **Family is not checked by Harness itself** (0.25.0). Family is a shared calendar, and the check

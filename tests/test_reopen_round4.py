@@ -157,7 +157,7 @@ def test_the_probe_writes_only_on_the_brand_new_calendar_its_try_made_and_delete
     calls = _spy_addresses(m, monkeypatch)
     assert run_check(m, monkeypatch) == ["gmail"]
     made = [x[1] for x in m.gmail.log if x[0] == "make_calendar"]
-    assert made == ["Harness check"]
+    assert [x.split(" install-")[0] for x in made] == ["Harness check"]
     ident = next(iter(m.gmail.made))
     assert ident != GMAIL and ("delete_calendar", ident) in m.gmail.log and m.gmail.calendars == {}
     writes = [c for c in calls if c[0] != "look"]

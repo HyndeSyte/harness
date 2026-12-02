@@ -40,9 +40,10 @@ HOSTS = frozenset({"oauth2.googleapis.com", "www.googleapis.com"})
 SCOPE = "https://www.googleapis.com/auth/calendar.events"    # events only, no calendar settings
 # 0.25.0: the check after installing's own brand new calendar, one per try, is made and deleted whole on a token with
 # calendar.app.created alone, which Google lets touch only calendars this app made. Every other call, the check's own
-# test events included, keeps the events-only scope above (one writer, one credential). That calendar's delete is the
-# one request ever sent without If-Match (_unversioned_delete), and only for an id this client's own create answered
-# with; the events token never sends a delete without If-Match (_call). No token holds any calendar list scope.
+# test events included, keeps the events-only scope above (one writer, one credential). That calendar's delete is the one
+# calendar delete sent without If-Match (_unversioned_delete), and only for an id this client's own create answered
+# with; the events token sends a delete without If-Match only for a removal on a calendar he opened without
+# protection (drop's unversioned flag), never otherwise (_call). No token holds any calendar list scope.
 APP_SCOPE = "https://www.googleapis.com/auth/calendar.app.created"
 MARK = {"harness": "family_gmail"}
 # Beside the mark, on the drive blocks around his own appointments only (family_gmail.py): what tells
@@ -439,7 +440,8 @@ class GoogleCalendar:
     def _call(self, token: str, method: str, url: str, *, body: dict | None = None,
               etag: str | None = None, fresh: bool = False, unversioned: bool = False):
         if method == "DELETE" and not etag and not unversioned:
-            # A delete with no If-Match is never sent from here; only _unversioned_delete sends one.
+            # A delete with no If-Match is never sent from here; only _unversioned_delete sends one, and drop on his
+            # Open without protection (unversioned, named by its caller).
             raise TransportError("blocked", "a delete with no If-Match")
         headers = {"Authorization": "Bearer " + token}
         if fresh:                       # a read back read once more: past any cache on the way
@@ -678,7 +680,8 @@ class GoogleCalendar:
             found = None
         return ("ok", found) if isinstance(found, dict) else ("unknown", None)
 
-    def _ask(self, address: str, method: str, uid: str, body: dict | None, etag: str | None) -> Outcome:
+    def _ask(self, address: str, method: str, uid: str, body: dict | None, etag: str | None,
+             unversioned: bool = False) -> Outcome:
         url = self._events(address)
         if url is None or (uid and not _ANY_ID_RE.fullmatch(uid)):
             return Outcome("failed")
@@ -687,7 +690,7 @@ class GoogleCalendar:
             return problem
         where = f"{url}/{uid}?sendUpdates=none" if uid else f"{url}?sendUpdates=none"
         try:
-            r = self._call(token, method, where, body=body, etag=etag)
+            r = self._call(token, method, where, body=body, etag=etag, unversioned=unversioned)
         except TransportError as e:
             return Outcome("failed" if e.kind == "blocked" else "unknown")
         if r.status in (200, 204):
@@ -703,8 +706,11 @@ class GoogleCalendar:
     def change(self, address: str, uid: str, fields: dict, etag: str | None) -> Outcome:
         return self._ask(address, "PATCH", uid, fields, etag)
 
-    def drop(self, address: str, uid: str, etag: str | None) -> Outcome:
-        return self._ask(address, "DELETE", uid, None, etag)
+    def drop(self, address: str, uid: str, etag: str | None, *, unversioned: bool = False) -> Outcome:
+        """A removal, sent with If-Match `etag`. With no etag it is never sent (_call), except with `unversioned`,
+        named by the one writer (calendar_change._gmail_write) only on a calendar he opened without protection,
+        where his receipt says Unprotected (PR 143 round 1)."""
+        return self._ask(address, "DELETE", uid, None, etag, unversioned=unversioned)
 
     def insert(self, address: str, event: dict) -> Outcome:
         """Its id is fixed per request, so a lost answer can't become a second one."""
@@ -737,14 +743,31 @@ class GoogleCalendar:
     def make_calendar(self, summary: str, description: str) -> tuple[str, str]:
         """A brand new secondary calendar of this account's own, never shared with anyone, made on the
         calendar.app.created token. ("ok", its id from this create's answer) or ("unknown", "") when the answer
-        doesn't give one (a lost answer included: nothing then ever deletes it)."""
+        doesn't give one (a lost answer included: nothing then ever deletes it). PR 143 round 1: the answer is taken
+        strictly: its id exactly as returned, a string, and its summary exactly the one sent (the check's carries its
+        try's run id), or it is no answer."""
         kind, got = self._check_call("POST", API, {"summary": summary, "description": description})
-        ident = str((got or {}).get("id") or "")
-        if kind != "ok" or not _ADDRESS_RE.fullmatch(ident) or ident.casefold() in self._never():
+        ident = (got or {}).get("id")
+        if kind != "ok" or not isinstance(ident, str) or not _ADDRESS_RE.fullmatch(ident) \
+                or (got or {}).get("summary") != summary or ident.casefold() in self._never():
             return "unknown", ""
         with self._made_lock:
             self._made.add(ident)
         return "ok", ident
+
+    def for_one_try(self) -> "GoogleCalendar":
+        """PR 143 round 1: a client for one try of the check after installing: the stored key and his calendar read
+        once, now, and kept for the whole try, with tokens and made calendars of its own. Same transport and API."""
+        stored, mine = self.key(), self.mine()
+        client = GoogleCalendar(self.transport, lambda: stored, self.clock, self.seen)
+        client.mine = lambda: mine
+        return client
+
+    def stamp(self) -> dict:
+        """PR 143 round 1: which credential and endpoint this client speaks with, as a fingerprint (no secret): the
+        API and the first 16 hex digits of the stored key's SHA-256. A try's pass counts only under the same stamp."""
+        stored = self.key() or ""
+        return {"api": API, "key": hashlib.sha256(stored.encode()).hexdigest()[:16] if stored else ""}
 
     def _never(self) -> set[str]:
         """His calendar and this account's primary: never a calendar this client deletes."""

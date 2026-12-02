@@ -89,6 +89,15 @@ class FakeGmail:
     def account(self):
         return WRITER
 
+    # PR 143 round 1: the key it speaks with, by name only; one try's client is this one, under the same key.
+    key_name = "k1"
+
+    def stamp(self):
+        return {"api": "fake", "key": self.key_name}
+
+    def for_one_try(self):
+        return self
+
     # -- the check after installing's own brand new calendar, one per try (0.25.0) ---------------------
     def make_calendar(self, summary, description):
         self.log.append(("make_calendar", summary))
@@ -175,11 +184,11 @@ class FakeGmail:
             self._bump(uid)
         return self._out()
 
-    def drop(self, address, uid, etag):
-        if not etag:                       # PR 135 round 2: the events token never sends a delete without If-Match
+    def drop(self, address, uid, etag, unversioned=False):
+        if not etag and not unversioned:   # PR 135 round 2: the events token never sends a delete without If-Match
             self.log.append(("drop_unversioned_refused", uid))
             return caldav.Outcome("failed")
-        self.log.append(("drop", uid))
+        self.log.append(("drop_unversioned", uid) if not etag else ("drop", uid))
         if self._stale(uid, etag):
             return caldav.Outcome("changed", 412)
         if self.answer == "ok":

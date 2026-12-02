@@ -151,7 +151,7 @@ def test_a_calendar_that_takes_a_stale_write_stays_closed_and_his_events_are_unt
 def test_a_check_that_cannot_finish_stays_closed_with_one_message(m, monkeypatch):
     def broken(*a, **k):
         raise ValueError("no answer")
-    monkeypatch.setattr(m.cc, "_conform_gmail", broken)
+    monkeypatch.setattr(calendar_change.CalendarChange, "_conform_gmail", broken)
     assert run_check(m, monkeypatch) == []
     assert not closed_told(m, "Gmail")                   # tried again first, nothing said yet
     m.clock.t += calendar_change.timedelta(seconds=calendar_change.SELF_CHECK_RETRY_S)
@@ -178,7 +178,7 @@ def test_a_passing_result_from_another_build_never_opens_the_gate(m, monkeypatch
     # A record handed in from another build keeps nothing and opens nothing.
     record = {"result": "enforced", "etag_strength": "strong", "build": "an-older-build",
               "version": calendar_change.app_version(), "kinds": {}}
-    assert m.cc._end_run("install-another-run", record) == []
+    assert m.cc._end_run("install-another-run", record, m.cc._gmail_where()) == []
     assert "gmail" in calendar_change.closed_providers(m.ledger)
     # The older passing record isn't taken as done: this build checks again, and Gmail failing keeps it shut.
     _gmail_takes_any_if_match(m, monkeypatch)
@@ -192,7 +192,8 @@ def test_a_passing_result_from_another_build_never_opens_the_gate(m, monkeypatch
 def test_an_older_copy_still_running_after_a_newer_install_checks_and_opens_nothing(m, monkeypatch):
     migrate.install(m.ledger, m.cc, build="a-newer-build")       # a newer build is installed on this ledger
     asked = []
-    monkeypatch.setattr(m.cc, "_conform_record", lambda run_id, provider, address="": asked.append(provider))
+    monkeypatch.setattr(calendar_change.CalendarChange, "_conform_record",
+                        lambda self, run_id, provider, address="": asked.append(provider))
     assert run_check(m, monkeypatch) == []
     assert asked == [] and set(calendar_change.closed_providers(m.ledger)) == {"gmail", "family"}
     assert not calendar_change.card_gate(m.ledger).get("self_check")
@@ -319,7 +320,7 @@ def test_an_error_partway_is_kept_as_a_failed_check_and_not_run_again_every_tick
     def fails(*a, **k):
         calls.append(1)
         raise OSError("network down")
-    monkeypatch.setattr(m.cc, "_conform_gmail", fails)
+    monkeypatch.setattr(calendar_change.CalendarChange, "_conform_gmail", fails)
     run_check(m, monkeypatch)
     for _ in range(3):
         m.c.tick()
@@ -910,7 +911,7 @@ def test_the_check_after_installing_never_writes_on_family_and_family_stays_clos
     assert calendar_change.closed_providers(m.ledger) == ["family"]
     assert "family" not in (calendar_change.card_gate(m.ledger).get("self_check") or {})
     assert m.cc._end_run("install-a-family-run", {"result": "enforced", "etag_strength": "strong", "kinds": {},
-                                                  "deleted": "ok"}) == []
+                                                  "deleted": "ok"}, m.cc._gmail_where()) == []
     assert calendar_change.closed_providers(m.ledger) == ["family"]
     # A Family request is held with the one existing message, which names what still opens Family.
     m.tells("add piano at 1 today to family", ask(change("family", "add", "Piano", dates="",
