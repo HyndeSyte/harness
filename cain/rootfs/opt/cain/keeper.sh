@@ -68,8 +68,14 @@
 #                                        id. Run it before a Ship card for a specialist update: the
 #                                        specialist keeps the result in its ledger (by build and the
 #                                        copy's checksum), and this writes it to the marker file
-#                                        /data/markers/harness-migrate-check.json, which a Ship card for
-#                                        the specialist needs (ok, under 24 hours old). An installed
+#                                        /data/work/markers/harness-migrate-check.json (CAIN_MARKERS
+#                                        moves the folder), which a Ship card for the specialist needs
+#                                        (ok, under 24 hours old). Only status ok with result.ok true
+#                                        is a pass. The older marker goes before the specialist is
+#                                        asked, so no older pass outlives a run that fails or times out.
+#                                        A marker that can't be cleared or written: the answer is one
+#                                        status error naming the path and the reason (the check's own
+#                                        answer under rehearsal) and exit 1. An installed
 #                                        build rehearses itself on a copy and moves its records with
 #                                        no command; only a failed rehearsal waits (Dane has Run
 #                                        check). This, run then, rehearses again and moves them on a pass
@@ -390,19 +396,61 @@ case "$cmd" in
   morning)  text="${1:-}"; shift || true
             body=$(jq -nc --arg t "$text" '{text: $t, options: $ARGS.positional}' --args "$@") ;;
 esac
+# The migration dry run's marker (ninth round): Cain's rules need it, ok and fresh, before a Ship card
+# for the specialist. Kept in Cain's own folder, /data/work/markers (Cain 0.24.2; CAIN_MARKERS moves it
+# for the tests): /data is root's since he runs as his own user, so the old folder at /data could never
+# be made. Any older marker is taken out before the specialist is asked, so a timeout, a refused
+# connection or a restart of the link never leaves an older pass standing; where it can't be taken out
+# or marked failed, nothing is asked and the answer says so. One JSON object comes out of each run.
+mc=""
+if [ "$cmd" = fastpath ] && [ "${1:-}" = migrate-check ]; then
+  mc=1
+  markers="${CAIN_MARKERS:-/data/work/markers}"
+  marker="$markers/harness-migrate-check.json"
+  at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  # The marker's own failure: one top-level error naming the path and the reason, the rehearsal's
+  # answer (when there was one) kept in its own field, and exit 1.
+  marker_failed() {
+    jq -nc --arg p "$marker" --arg e "$1" --argjson r "${2:-null}" \
+      '{status: "error", said: ("The migrate-check marker at " + $p + " failed: " + $e + ". No Ship card for the calendar App until a migrate-check writes it."),
+        marker: {path: $p, written: false, error: $e}} + (if $r == null then {} else {rehearsal: $r} end)'
+    exit 1
+  }
+  if [ -e "$marker" ] || [ -L "$marker" ]; then
+    if ! e=$(rm -f "$marker" 2>&1); then
+      # Not removable (a folder he can't write): a failing record over it in place, or stop.
+      e2=$( { jq -nc --arg at "$at" '{at: $at, ok: false, status: "stale"}' > "$marker"; } 2>&1 ) \
+        || marker_failed "the older marker could neither be removed ($e) nor marked failed ($e2), so it was left as it was and the check was not run"
+    fi
+  fi
+fi
 out=$(curl -sS -m 45 -H "@$hdr" -d "$body" "$url" 2>&1) \
   || { jq -nc --arg e "$out" '{status: "error", said: ("No answer: " + $e)}'; exit 1; }
-echo "$out"
-# The migration dry run's marker (ninth round): Cain's rules need it, ok and fresh, before a Ship card
-# for the specialist. Rewritten on every migrate-check, so a failed one replaces an older pass.
-if [ "$cmd" = fastpath ] && [ "${1:-}" = migrate-check ]; then
-  markers="${CAIN_MARKERS:-/data/markers}"
-  mkdir -p "$markers" 2>/dev/null
-  printf '%s' "$out" | jq -c --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    '{at: $at, ok: (.status == "ok" and (.result.ok // false)), status: .status,
-      build: (.result.build // ""), checksum: (.result.checksum // ""), candidate: (.result.candidate // ""),
-      result: (.result // {})}' \
-    > "$markers/harness-migrate-check.json" 2>/dev/null \
-    || jq -nc --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{at: $at, ok: false, status: "unreadable"}' \
-         > "$markers/harness-migrate-check.json" 2>/dev/null
+if [ -z "$mc" ]; then echo "$out"; exit 0; fi
+# The answer must be one JSON object; anything else (empty, malformed, several values) is one error
+# object holding the text, and a failed rehearsal. A pass is status ok and result.ok exactly true.
+code=0
+if answer=$(printf '%s' "$out" | jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else error("not one object") end' 2>/dev/null); then
+  record=$(printf '%s' "$answer" | jq -c --arg at "$at" '
+    (if (.result | type) == "object" then .result else {} end) as $r
+    | {at: $at, ok: (.status == "ok" and $r.ok == true), status: .status,
+       build: ($r.build // "" | tostring), checksum: ($r.checksum // "" | tostring),
+       candidate: ($r.candidate // "" | tostring), result: $r}')
+else
+  answer=$(jq -nc --arg t "${out:0:2000}" \
+    '{status: "error", said: "The specialist'"'"'s answer to migrate-check was not one JSON object, so it counts as a failed check.", answer: $t}')
+  record=$(jq -nc --arg at "$at" '{at: $at, ok: false, status: "unreadable"}')
+  code=1
 fi
+# Written whole or not at all: a temp file in the marker folder, moved over the marker (-T: a folder in
+# the marker's place is a failed move, never a file dropped inside it).
+e=$(mkdir -p "$markers" 2>&1) || marker_failed "the folder couldn't be made: $e" "$answer"
+tmp=$(mktemp "$markers/.harness-migrate-check.XXXXXX" 2>&1) || marker_failed "the marker couldn't be written: $tmp" "$answer"
+if ! e=$( { printf '%s\n' "$record" > "$tmp"; } 2>&1 ); then
+  rm -f "$tmp" 2>/dev/null; marker_failed "the marker couldn't be written: $e" "$answer"
+fi
+if ! e=$(mv -fT "$tmp" "$marker" 2>&1); then
+  rm -f "$tmp" 2>/dev/null; marker_failed "the marker couldn't be written (moving it into place failed): $e" "$answer"
+fi
+printf '%s' "$answer" | jq -c --arg p "$marker" '. + {marker: {path: $p, written: true}}'
+exit "$code"
