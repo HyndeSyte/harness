@@ -1,0 +1,215 @@
+// The pieces every screen is built from: section headers (always present), the quiet one-line empty
+// state, the move chip, item rows, the Needs you card and the area tiles.
+import type { ReactNode } from "react";
+import { StyleSheet, View } from "react-native";
+import type { Area } from "../../../shared/v4";
+import { MOVE_LABEL, areaName, askLine, tile, tileLabel } from "../model";
+import type { Ask, Board, Item, Move } from "../snapshot";
+import { RADIUS, useTheme, type Theme } from "../theme";
+import { Icon } from "./Icon";
+import { Press } from "./Press";
+import { T } from "./Text";
+
+export function Section({ title, right, need, testID }: { title: string; right?: string; need?: boolean; testID?: string }) {
+  const theme = useTheme();
+  return (
+    <View style={styles.section}>
+      <T variant="section" role="heading" aria-level={2} accessibilityRole="header" color={need ? theme.accent : theme.muted} testID={testID}>
+        {title}
+      </T>
+      {right ? (
+        <T variant="footnote" color={theme.muted} style={{ fontVariant: ["tabular-nums"] }}>
+          {right}
+        </T>
+      ) : null}
+    </View>
+  );
+}
+
+export function Empty({ children, testID }: { children: string; testID?: string }) {
+  const theme = useTheme();
+  return (
+    <T variant="subhead" color={theme.muted} style={styles.empty} testID={testID}>
+      {children}
+    </T>
+  );
+}
+
+const chipColors = (theme: Theme, move: Move) =>
+  move === "you"
+    ? { color: theme.accent, backgroundColor: theme.accentSoft, borderColor: theme.accentSoft }
+    : move === "cain"
+      ? { color: theme.ok, backgroundColor: theme.okSoft, borderColor: theme.okSoft }
+      : move === "queued"
+        ? { color: theme.queue, backgroundColor: theme.soft, borderColor: theme.line }
+        : { color: theme.faint, backgroundColor: theme.soft, borderColor: theme.soft };
+
+export function Chip({ move }: { move: Move }) {
+  const theme = useTheme();
+  const c = chipColors(theme, move);
+  return (
+    <View style={[styles.chip, { backgroundColor: c.backgroundColor, borderColor: c.borderColor }]}>
+      <T variant="footnote" color={c.color} style={{ fontWeight: "600" }} numberOfLines={1}>
+        {MOVE_LABEL[move]}
+      </T>
+    </View>
+  );
+}
+
+export function Card({ children, style }: { children: ReactNode; style?: object }) {
+  const theme = useTheme();
+  return <View style={[styles.card, shadow(theme), { backgroundColor: theme.card, borderColor: theme.line }, style]}>{children}</View>;
+}
+
+export const shadow = (theme: Theme) => ({
+  shadowColor: "#000",
+  shadowOpacity: theme.dark ? 0.3 : 0.06,
+  shadowRadius: 10,
+  shadowOffset: { width: 0, height: 3 },
+  elevation: 1,
+});
+
+// One item: its title, where it stands, and its move. One tap opens its sheet.
+export function ItemRow({ item, onOpen }: { item: Item; onOpen: (item: Item) => void }) {
+  const theme = useTheme();
+  return (
+    <Press
+      onPress={() => onOpen(item)}
+      label={`${item.title}. ${MOVE_LABEL[item.move]}. ${item.status}`}
+      hint="Opens where it stands"
+      testID={`row-${item.id}`}
+      style={[styles.row, { backgroundColor: theme.card, borderColor: theme.line }]}
+    >
+      <View style={styles.rowText}>
+        <T variant="bodyStrong">{item.title}</T>
+        <T variant="subhead" color={theme.muted} numberOfLines={3}>
+          {item.status}
+        </T>
+      </View>
+      <Chip move={item.move} />
+    </Press>
+  );
+}
+
+// A row that goes somewhere: a title, one line, and a chevron.
+export function LinkRow({ title, line, onPress, label, testID }: { title: string; line?: string; onPress: () => void; label: string; testID?: string }) {
+  const theme = useTheme();
+  return (
+    <Press onPress={onPress} role="link" label={label} testID={testID} style={[styles.row, { backgroundColor: theme.card, borderColor: theme.line }]}>
+      <View style={styles.rowText}>
+        <T variant="bodyStrong">{title}</T>
+        {line ? (
+          <T variant="subhead" color={theme.muted}>
+            {line}
+          </T>
+        ) : null}
+      </View>
+      <Icon name="chev" size={18} color={theme.faint} />
+    </Press>
+  );
+}
+
+export function List({ children }: { children: ReactNode }) {
+  return <View style={styles.list}>{children}</View>;
+}
+
+// A thing that needs him: where it is from, the question, where it stands, what happens if he does
+// nothing, and two answers. The card opens the item's sheet; the buttons open the message to Cain.
+export function NeedCard({
+  item,
+  ask,
+  now,
+  onOpen,
+  onTalk,
+}: {
+  item: Item;
+  ask?: Ask;
+  now: Date;
+  onOpen: (item: Item) => void;
+  onTalk: (item: Item, prefill?: string) => void;
+}) {
+  const theme = useTheme();
+  const heading = ask?.question ?? item.title;
+  return (
+    <View
+      role="group"
+      aria-label={`Needs you: ${heading}`}
+      testID={`need-${item.id}`}
+      style={[styles.card, shadow(theme), { backgroundColor: theme.card, borderColor: theme.accent + "61" }]}
+    >
+      <Press onPress={() => onOpen(item)} label={`${heading}. ${item.status}`} hint="Opens where it stands" testID={`need-${item.id}-open`} style={styles.cardBody}>
+        <T variant="footnote" color={theme.muted}>
+          {askLine(item, now)}
+        </T>
+        <T variant="headline">{heading}</T>
+        <T variant="callout" color={theme.muted} numberOfLines={4}>
+          {item.status}
+        </T>
+        <View style={[styles.def, { backgroundColor: theme.soft }]}>
+          <T variant="footnote" color={theme.muted}>
+            If you do nothing, nothing is booked.
+          </T>
+        </View>
+      </Press>
+      <View style={styles.acts}>
+        <Press
+          onPress={() => onTalk(item, ask?.replyText)}
+          label={ask ? ask.reply : `Answer Cain about ${item.title}`}
+          testID={`need-${item.id}-answer`}
+          style={[styles.btn, { backgroundColor: theme.accent }]}
+        >
+          <T variant="subheadStrong" color={theme.onAccent}>
+            {ask?.reply ?? "Answer Cain"}
+          </T>
+        </Press>
+        <Press onPress={() => onTalk(item)} label={`Ask Cain about ${item.title}`} testID={`need-${item.id}-ask`} style={[styles.btn, { backgroundColor: theme.soft }]}>
+          <T variant="subheadStrong">Ask Cain</T>
+        </Press>
+      </View>
+    </View>
+  );
+}
+
+// An area tile: its icon, name and one line; a dot when something in it needs him; quiet when empty.
+export function Tile({ board, area, width, onOpen }: { board: Board; area: Area; width: number; onOpen: (area: Area) => void }) {
+  const theme = useTheme();
+  const t = tile(board, area);
+  return (
+    <Press
+      onPress={() => onOpen(area)}
+      role="link"
+      label={tileLabel(board, area)}
+      testID={`tile-${area}`}
+      containerStyle={{ width }}
+      style={[
+        styles.tile,
+        t.quiet ? { backgroundColor: theme.soft, borderColor: theme.line } : [shadow(theme), { backgroundColor: theme.card, borderColor: theme.line }],
+      ]}
+    >
+      {t.needsYou ? <View style={[styles.dot, { backgroundColor: theme.accent }]} testID={`dot-${area}`} /> : null}
+      <Icon name={area} size={24} color={theme.ink} />
+      <T variant="subheadStrong" style={{ marginTop: 6 }}>
+        {areaName(area)}
+      </T>
+      <T variant="footnote" color={theme.muted} numberOfLines={3}>
+        {t.line}
+      </T>
+    </Press>
+  );
+}
+
+export const styles = StyleSheet.create({
+  section: { marginTop: 28, marginBottom: 10, flexDirection: "row", justifyContent: "space-between", alignItems: "baseline", gap: 8 },
+  empty: { paddingVertical: 4 },
+  chip: { borderRadius: 999, paddingHorizontal: 9, paddingVertical: 3, borderWidth: 1, flexShrink: 0, alignSelf: "center" },
+  card: { borderWidth: 1, borderRadius: RADIUS, padding: 16, gap: 10 },
+  row: { flexDirection: "row", alignItems: "center", gap: 12, borderWidth: 1, borderRadius: 14, paddingVertical: 13, paddingHorizontal: 14, minHeight: 60 },
+  rowText: { flex: 1, minWidth: 0, gap: 2 },
+  list: { gap: 8 },
+  cardBody: { gap: 10 },
+  def: { borderRadius: 10, paddingVertical: 8, paddingHorizontal: 11 },
+  acts: { flexDirection: "row", gap: 8, flexWrap: "wrap" },
+  btn: { borderRadius: 12, paddingVertical: 10, paddingHorizontal: 16, alignItems: "center", justifyContent: "center" },
+  tile: { borderWidth: 1, borderRadius: 14, paddingTop: 12, paddingHorizontal: 10, paddingBottom: 10, minHeight: 104, gap: 3 },
+  dot: { position: "absolute", top: 11, right: 11, width: 9, height: 9, borderRadius: 5 },
+});
