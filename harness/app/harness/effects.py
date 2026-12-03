@@ -458,6 +458,11 @@ def _changes_shape(p: dict) -> str | None:
         raise ChangeRefusal("I couldn't tell what to change")
     for c in p["changes"]:
         _one_change(c)
+    if len(p["changes"]) > 1 and any(c["op"] == "rule" and c.get("kind") == "runs" for c in p["changes"]):
+        # 0.26.1: his school-runs rule goes on its own card, so its Undo (which checks the rule's revision for the
+        # whole change) never leaves another step of the same change without one.
+        raise ChangeRefusal("which school runs go on ahead is set on its own, not with other changes. Ask for it "
+                            "in a message of its own")
     count = sum(change_dates(c) for c in p["changes"])
     if count > MAX_CHANGES:
         raise ChangeRefusal(too_many_words(count))
