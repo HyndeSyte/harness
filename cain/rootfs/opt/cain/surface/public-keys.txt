@@ -5,4 +5,5 @@
 # (EXPO_PUBLIC_SURFACE_PUBLIC_KEY) both take this list, so the two can't differ; surface/check-keys.ts
 # checks it in CI, and its --line --require-active (the deploy's key step) refuses while it holds no
 # active key. Empty until the first deploy (surface/README.md, One-time setup).
-6cb795b5feece885:SuGlz2ihTPn66uNvRwl/qE3RmxcXM/bobjFJmnOAkFo=
+6cb795b5feece885:SuGlz2ihTPn66uNvRwl/qE3RmxcXM/bobjFJmnOAkFo=:retired
+4dfb5bdf7a62193c:G/6T9MRcyFlvLUYUVWyPgC5hvE396M+/DflNAxhdE8k=
