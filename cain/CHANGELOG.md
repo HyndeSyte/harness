@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.24.2
+
+- Ship cards for calendar App updates no longer wait for you to tap "Show it now". The migration check's result is now kept in Cain's own folder (/data/work/markers), which he can write since he runs as his own user; the old folder could never be made, so the card was always held.
+- If that result can't be written, Cain's answer now says so plainly, with the path and the reason, instead of failing quietly, and an older passing result never stays behind to stand in for it.
+- An older passing result is cleared before each new check starts, so a check that times out or can't reach the calendar App never leaves an old pass to stand in for it.
+- Only a clear yes from the calendar App counts as a pass: an empty, garbled or doubled answer, or a "true" or "false" given as words, counts as a failed check, and the result is written whole or not at all.
+
+## 0.24.1
+
+- Your site's feed now trusts its new signing key and no longer accepts the old one. Nothing to switch on: after this install, deploy the site as usual.
+
 ## 0.24.0
 
 - Far fewer taps for your site: a new task or two in plain English now uploads by itself. Only many new rows at once that pass only through the large word list or your allow list hold an upload, and then you get at most one new dry run line a day.
