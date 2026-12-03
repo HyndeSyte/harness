@@ -768,7 +768,7 @@ On Gmail, and then the same on Family:
     iCloud returned are in `/data/copy-check` (`created.ics`, `moved.ics`, `summary.json`): read them through,
     then have a build copy them into `tests/fixtures/family_copy_icloud/<a folder of their own>/`, where the
     tests check every kept body still reads as the App's own. Until then the tests have only the modelled set
-    (`modeled/`). Since 0.26.1 the same run also probes what Harness's guarded writes rest on, each its own
+    (`modeled/`). Since 0.26.2 the same run also probes what Harness's guarded writes rest on, each its own
     line and kept under `probes` in `summary.json`: an untouched copy read twice keeps its version (`etag
     stable`), the copy shows in the same window read the sync uses at that version (`listed`), a second create
     at its address with If-None-Match is refused and changes nothing (`if-none-match`), and a write with If-Match
@@ -1653,8 +1653,7 @@ how many blocks are on Gmail.
   runs on every school day, as before. Once school runs are in use, one card asks "Which school runs
   should go on your Gmail calendar ahead each week?" with three buttons: *Only Friday pickups*, *Both
   runs every school day* and *None*. Your tap stores the rule, and the reply says what's stored. The
-  rule applies to runs added from the next new week: runs already on your calendar this week and next
-  stay, and you can ask to take any of them off. One card, one answer: once a rule is stored, by a tap
+  rule applies to every run added from now on. Runs already on your calendar stay; ask me to take any off. One card, one answer: once a rule is stored, by a tap
   or by an approved request, the card's buttons are used up and it shows the choice stored, and a later
   tap on it changes nothing. The card counts as asked once it is actually posted: its 3 days run from
   then, and if it runs out untapped it is posted again by itself at most once a week after that post. A
@@ -1663,7 +1662,9 @@ how many blocks are on Gmail.
   ("only block Friday pickups ahead", "don't put school runs on ahead"): that comes on a card for your
   *Approve*, with *Undo*, never straight through. That *Undo* puts back the rule from before only if
   nothing set the rule since (a tap on the card, say); otherwise it says the rule was changed since and
-  leaves it. Undone back to no rule, the card isn't posted again at once, only a week later. A rule
+  leaves it. Undone back to no rule, the card isn't posted again at once, only a week later. If the rule stored before couldn't be read, *Undo* puts that back, so again no new school runs are
+  added until you set it (0.26.1). A request that sets the rule goes on its own card: asked together with
+  another change in one message, it is refused and you're asked to send it on its own. A rule
   names runs the way taking runs off does: drop-offs or pickups, every day or on named weekdays
   ("Monday drop-offs and Friday pickups"). The rule only decides which runs are added: a run block
   already on your calendar stays exactly as it is and follows its school day as before, whatever the
@@ -1808,7 +1809,7 @@ how many blocks are on Gmail.
   there and a drive back, each from the real drive time rounded up to the quarter hour, one drive between
   back-to-back places, and the last drive home. A moved or cancelled event takes its drive blocks with it.
   The switch is kept in Harness's own record, never in the settings, and no setting turns it on. After
-  installing 0.26.1, while they're only logged, one card asks once: "Drive blocks: add them to your Gmail
+  installing 0.26.2, while they're only logged, one card asks once: "Drive blocks: add them to your Gmail
   calendar from now on? Last week's dry run would have added N.", with Turn on and Keep logging; it isn't
   sent again, answered or not. Turn on's receipt carries Turn off, which puts them back to the log. Keep
   logging and Turn off each answer with a Turn on button, valid for a week, so the way back to turning them

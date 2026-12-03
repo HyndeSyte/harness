@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.26.1
+## 0.26.2
 
 - **A Family copy follows its Gmail event every time**, whether you move that day yourself or Harness moves it on a card. A copy knows its event by the event itself (for one day of a repeating event, which day of the series it is), never by its time, so the coffee copy that stayed at 1:45 on Nov 27 now moves with its event.
 - **A copy someone changes on Family stays theirs**, even at a time Harness once put there. Harness tells its own late reads from real edits by the copy's version, not by its times, and after two refused writes in an hour it leaves the copy and says so.
@@ -26,6 +26,21 @@
 - **Drive blocks stay in their dry run until you tap Turn on**, even if you had them on before this update. One card asks once: "Drive blocks: add them to your Gmail calendar from now on?", with how many last week's dry run would have added; if they were on before, it says "Drive blocks were on before this update; tap Turn on to keep them on." Turn on's receipt has Turn off. No setting turns them on; drive_dry_run turns them back off. Keep logging and Turn off each answer with a Turn on button, so the way to turn them on is always on your latest drive blocks message.
 - A note from Cain naming a drive block now gets you a card about your drive blocks, marked as from his note.
 - The copy you fixed by hand on Nov 27 stays as you left it.
+
+## 0.26.1
+
+- **Undo after a broken rule puts the broken rule back.** If your school-runs rule couldn't be read and you then approved a new one in your own words, Undo now goes back to that state (no new school runs) instead of to both runs every school day.
+- **Clearer words about when the rule applies.** The card, its reply and the approval card now say: the rule applies to every run added from now on; runs already on your calendar stay; ask me to take any off.
+- **A school-runs rule goes on its own card.** Asked together with another change in the same message, it is refused and you're asked to send it on its own, so Undo always works for both.
+- **A rule stored while the card is being sent** no longer leaves the card with buttons that do nothing: once it's out, it's edited to show the rule stored.
+- **A tap on a card that a newer rule replaced** stores nothing, checked by a new test.
+- **Asked for the school-runs rule and something else in one message,** Harness now does neither and asks you to send the school-runs rule in a message of its own, instead of quietly doing only one of them.
+- **A late note that an older card was sent** can no longer clear the follow-up for a newer card: the check and the edit happen together.
+- **Undo after a broken rule** always puts back exactly what was stored before, never "no rule", even if that value happens to read fine by then.
+- **Approve checks the card again:** a stored change that mixes the school-runs rule with another change is refused at your tap, and nothing changes.
+- **The Undo reply says so** when it puts back a rule that can't be read: no new school runs are added until you set it again.
+- **A card sent while a rule is stored** is edited using the id it was just sent with; if that id isn't known yet, it tries again instead of giving up.
+- **Tests and notes tidied** for the new wording and the current release.
 
 ## 0.26.0
 
