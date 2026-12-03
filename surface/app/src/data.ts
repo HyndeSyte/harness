@@ -5,7 +5,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import NetInfo, { useNetInfo } from "@react-native-community/netinfo";
 import { createAsyncStoragePersister } from "@tanstack/query-async-storage-persister";
-import { focusManager, onlineManager, QueryClient, useQuery } from "@tanstack/react-query";
+import { focusManager, onlineManager, QueryClient, useQuery, type Query } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import { AppState, Platform } from "react-native";
 import { config } from "./config";
@@ -57,7 +57,14 @@ export function makeQueryClient() {
 }
 
 export const persister = createAsyncStoragePersister({ storage: AsyncStorage, key: "cain-app-cache" });
-export const persistOptions = { persister, maxAge: 7 * DAY, buster: CACHE_BUSTER };
+// Only a query holding a board is saved: a refresh that fails leaves its error on the query, and saving
+// that would overwrite the last good snapshot with nothing.
+export const persistOptions = {
+  persister,
+  maxAge: 7 * DAY,
+  buster: CACHE_BUSTER,
+  dehydrateOptions: { shouldDehydrateQuery: (q: Query) => q.state.data !== undefined },
+};
 
 // Online and focus come from the device: NetInfo (navigator.onLine on web) and the app's state on native.
 let wired = false;
@@ -73,12 +80,35 @@ export function wireDevice() {
   }
 }
 
-// The minute clock, for "Updated" and every "N days ago".
+// The minute clock, for "Updated", the date and every "N days ago". It also ticks the moment the app
+// comes back (the page shown again or focused on web, the app active on native), so a PWA reopened the
+// next morning shows today at once, not after the next minute.
 export function useNow(): Date {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
-    const t = setInterval(() => setNow(new Date()), 60_000);
-    return () => clearInterval(t);
+    const tick = () => setNow(new Date());
+    const t = setInterval(tick, 60_000);
+    if (Platform.OS === "web" && typeof window !== "undefined") {
+      const onVisible = () => {
+        if (document.visibilityState !== "hidden") tick();
+      };
+      document.addEventListener("visibilitychange", onVisible);
+      window.addEventListener("focus", tick);
+      window.addEventListener("pageshow", tick);
+      return () => {
+        clearInterval(t);
+        document.removeEventListener("visibilitychange", onVisible);
+        window.removeEventListener("focus", tick);
+        window.removeEventListener("pageshow", tick);
+      };
+    }
+    const sub = AppState.addEventListener("change", (s) => {
+      if (s === "active") tick();
+    });
+    return () => {
+      clearInterval(t);
+      sub.remove();
+    };
   }, []);
   return now;
 }

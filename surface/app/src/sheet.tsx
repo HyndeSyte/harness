@@ -69,7 +69,7 @@ export function SheetProvider({ children, now }: { children: ReactNode; now: Dat
   return (
     <Ctx.Provider value={api}>
       {children}
-      <Host sheetRef={ref} onDismiss={dismissed} onClose={close}>
+      <Host sheetRef={ref} onDismiss={dismissed} onClose={close} dialogKey={state ? `${state.kind}-${key}` : "none"}>
         {state?.kind === "item" ? (
           <ItemSheet item={state.item} now={now} onTalk={(item) => open({ kind: "talk", item })} />
         ) : state?.kind === "talk" ? (
@@ -80,7 +80,21 @@ export function SheetProvider({ children, now }: { children: ReactNode; now: Dat
   );
 }
 
-function Host({ sheetRef, onDismiss, onClose, children }: { sheetRef: React.RefObject<BottomSheetModal | null>; onDismiss: () => void; onClose: () => void; children: ReactNode }) {
+// dialogKey changes with every open (an item's detail, then the message about it, is two opens), so the
+// dialog mounts afresh and focus moves into the new content instead of staying on a button that is gone.
+function Host({
+  sheetRef,
+  onDismiss,
+  onClose,
+  dialogKey,
+  children,
+}: {
+  sheetRef: React.RefObject<BottomSheetModal | null>;
+  onDismiss: () => void;
+  onClose: () => void;
+  dialogKey: string;
+  children: ReactNode;
+}) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const reduced = useReducedMotion();
@@ -108,7 +122,9 @@ function Host({ sheetRef, onDismiss, onClose, children }: { sheetRef: React.RefO
       accessible={false}
     >
       <BottomSheetScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: GUTTER, paddingBottom: 24 + insets.bottom }}>
-        <Dialog onClose={onClose}>{children}</Dialog>
+        <Dialog key={dialogKey} onClose={onClose}>
+          {children}
+        </Dialog>
       </BottomSheetScrollView>
     </BottomSheetModal>
   );

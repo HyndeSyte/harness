@@ -3,7 +3,7 @@
 // words exactly as he will.
 import type { Area, Move, Theme } from "../../shared/v4";
 import type { Board, Item, Reason } from "./snapshot";
-import { clock, daysAgo, relative, word } from "./time";
+import { daysAgo, madeWhen, staleLine, word } from "./time";
 
 // The nine areas, in the fixed order of the tiles. Their places never move.
 export const AREA_LIST: { id: Area; name: string }[] = [
@@ -58,14 +58,17 @@ export const inMotion = (b: Board) => b.items.filter((i) => i.move !== "you");
 export const inArea = (b: Board, area: Area) => b.items.filter((i) => i.area === area);
 
 // The state line, in Cain's voice, from the data alone. Many asks are not counted out loud: one is
-// named, two to five are "a few", more are "several", with the first one up top.
+// named, two to five are "a few", more are "several", with the first one up top. Dry dock's themes count
+// too: with no items but Cain's own fixes open, it is not "all clear".
+export const OWN_FIXES = "Cain is working on his own fixes.";
 export function stateLine(b: Board): string {
   const you = needsYou(b).length;
   const rest = b.items.length - you + b.unwritten;
-  if (you === 0) return rest ? "Nothing needs you. Cain has it in hand." : "All clear. Nothing is open.";
+  const fixes = fixesTotal(b) > 0;
+  if (you === 0) return rest ? "Nothing needs you. Cain has it in hand." : fixes ? `Nothing needs you. ${OWN_FIXES}` : "All clear. Nothing is open.";
   if (you > 5) return "Several things need you. The first is up top.";
   const lead = you === 1 ? "One thing needs you." : "A few things need you.";
-  return rest ? `${lead} Cain has the rest.` : lead;
+  return rest ? `${lead} Cain has the rest.` : fixes ? `${lead} ${OWN_FIXES}` : lead;
 }
 
 // How many Needs you cards Home shows in full; past that, one "Show all N" row.
@@ -82,6 +85,9 @@ export function motionSummary(b: Board): { title: string; line: string } {
 }
 
 export const unwrittenLine = (b: Board) => (b.unwritten ? `${b.unwritten} more being written up.` : null);
+
+// Rows the snapshot left out, or that couldn't be drawn: counted in one quiet line, never named.
+export const hiddenLine = (b: Board) => (b.hidden > 0 ? `${b.hidden} more ${b.hidden === 1 ? "isn't" : "aren't"} shown here.` : null);
 
 export const fixesTotal = (b: Board) => b.themes.reduce((n, t) => n + t.count, 0);
 
@@ -159,13 +165,13 @@ export function notice(
   madeAt: string | null,
   now: Date,
 ): { text: string; action: NoticeAction } | null {
-  const shown = madeAt ? ` Showing what came in at ${clock(madeAt)}.` : "";
+  const shown = madeAt ? ` Showing what came in ${madeWhen(madeAt, now)}.` : "";
   switch (condition) {
     case "loading":
     case "ready":
       return null;
     case "stale":
-      return { text: `No new update for ${relative(madeAt!, now).replace(/ ago$/, "")}.`, action: "retry" };
+      return { text: staleLine(madeAt!, now), action: "retry" };
     case "offline":
       return { text: madeAt ? `You're offline.${shown}` : "You're offline, so there's nothing to show yet.", action: "retry" };
     case "problem":

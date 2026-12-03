@@ -16,6 +16,7 @@ import {
   tileLabel,
   whenLine,
   askLine,
+  hiddenLine,
 } from "../src/model";
 import { toBoard, type Board } from "../src/snapshot";
 
@@ -37,9 +38,11 @@ describe("the state line, in Cain's voice", () => {
   });
   test("nothing needs him, and nothing open at all", () => {
     expect(stateLine(board({ items: makeFixture(now).items.slice(1) }))).toBe("Nothing needs you. Cain has it in hand.");
-    expect(stateLine(board({ items: [] }))).toBe("All clear. Nothing is open.");
+    expect(stateLine(board({ items: [] }))).toBe("Nothing needs you. Cain is working on his own fixes.");
+    expect(stateLine(board({ items: [], themes: [] }))).toBe("All clear. Nothing is open.");
+    expect(stateLine(board({ items: [fx.items[0]], themes: [] }))).toBe("One thing needs you.");
     expect(stateLine(board({ items: [], unwritten_rows: 2 }))).toBe("Nothing needs you. Cain has it in hand.");
-    expect(stateLine(board({ items: [fx.items[0]] }))).toBe("One thing needs you.");
+    expect(stateLine(board({ items: [fx.items[0]] }))).toBe("One thing needs you. Cain is working on his own fixes.");
   });
 });
 
@@ -124,6 +127,12 @@ describe("the calm notice", () => {
     expect(notice("problem", "unreadable", at, now)).toEqual({ text: "Couldn't get the newest update. Showing what came in at 2:02 PM.", action: "retry" });
     expect(notice("failed", "offline", null, now)).toEqual({ text: "You're offline, so there's nothing to show yet.", action: "retry" });
   });
+  test("a day or more old: said by calendar day, never 'for yesterday'", () => {
+    expect(notice("stale", null, "2026-12-02T08:00:00.000Z", now)?.text).toBe("No new update since yesterday at 8:00 AM.");
+    expect(notice("stale", null, "2026-12-01T20:00:00.000Z", now)?.text).toBe("No new update since Tuesday.");
+    expect(notice("offline", "offline", "2026-12-02T08:00:00.000Z", now)?.text).toBe("You're offline. Showing what came in yesterday at 8:00 AM.");
+    expect(notice("problem", "unreadable", "2026-12-01T20:00:00.000Z", now)?.text).toBe("Couldn't get the newest update. Showing what came in on Tuesday.");
+  });
   test("a sign-in that ran out reloads; a refusal offers nothing to press", () => {
     expect(notice("failed", "signin", null, now)).toEqual({ text: "Your sign-in ran out.", action: "signin" });
     expect(notice("problem", "notallowed", at, now)?.action).toBeNull();
@@ -133,5 +142,13 @@ describe("the calm notice", () => {
       (["unreadable", "unverified", "unsupported", "signin", "notallowed", "offline"] as const).map((r) => notice(c, r, at, now)?.text ?? ""),
     );
     for (const t of all) expect(t).not.toMatch(/sorry|error|fail|warning|urgent|!/i);
+  });
+});
+
+describe("rows not shown", () => {
+  test("one quiet count, or nothing", () => {
+    expect(hiddenLine(board())).toBeNull();
+    expect(hiddenLine(board({ skipped_rows: 1 }))).toBe("1 more isn't shown here.");
+    expect(hiddenLine(board({ excluded_rows: 2, skipped_rows: 1 }))).toBe("3 more aren't shown here.");
   });
 });

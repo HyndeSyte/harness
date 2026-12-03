@@ -131,6 +131,13 @@ export function deepLinkProblems(files, indexHtml, webOutput = "single") {
   return problems;
 }
 
+// Paths under dist with a node_modules segment: Cloudflare Pages deploys skip them, so the app would
+// ask for files that 404 (a font, an image). Package assets export under assets/vendor/ instead
+// (scripts/asset-path.js). files: relative paths, "/" separated.
+export function nodeModulesPaths(files) {
+  return files.filter((f) => f.split("/").includes("node_modules"));
+}
+
 function allFiles(dir, root = dir) {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
     e.isDirectory() ? allFiles(join(dir, e.name), root) : [relative(root, join(dir, e.name)).split("\\").join("/")],
@@ -157,7 +164,9 @@ if (import.meta.main) {
   if (existsSync(dist)) {
     const index = join(dist, "index.html");
     const app = JSON.parse(readFileSync(join(import.meta.dirname, "..", "app.json"), "utf8"));
-    problems.push(...deepLinkProblems(allFiles(dist), existsSync(index) ? readFileSync(index, "utf8") : null, app.expo?.web?.output ?? null));
+    const every = allFiles(dist);
+    problems.push(...deepLinkProblems(every, existsSync(index) ? readFileSync(index, "utf8") : null, app.expo?.web?.output ?? null));
+    for (const f of nodeModulesPaths(every)) problems.push(`dist/${f} is under node_modules, which a Pages deploy skips, so it would 404`);
   }
   if (existsSync(dist))
     for (const file of snapshotFiles(dist)) problems.push(`dist/${relative(dist, file)} holds a snapshot; the build artifact is synthetic only`);
@@ -167,5 +176,5 @@ if (import.meta.main) {
     for (const p of problems) console.error("dist check: " + p);
     process.exit(1);
   }
-  console.log(`dist check: ${files.length} .html file(s) with no inline script; _headers' content policy holds; no snapshot or dev fixture in dist; nested addresses get the app`);
+  console.log(`dist check: ${files.length} .html file(s) with no inline script; _headers' content policy holds; no snapshot, dev fixture or node_modules path in dist; nested addresses get the app`);
 }

@@ -113,8 +113,15 @@ export function List({ children }: { children: ReactNode }) {
   return <View style={styles.list}>{children}</View>;
 }
 
-// A thing that needs him: where it is from, the question, where it stands, what happens if he does
-// nothing, and two answers. The card opens the item's sheet; the buttons open the message to Cain.
+// Lines read as one label, each ending once with its own stop.
+const sentences = (...lines: (string | null)[]) =>
+  lines
+    .filter((l): l is string => !!l)
+    .map((l) => (/[.?!]$/.test(l.trim()) ? l.trim() : `${l.trim()}.`))
+    .join(" ");
+
+// A thing that needs him: where it is from, its title (or Cain's question), what Cain needs from him,
+// where it stands, and two answers. The card opens the item's sheet; the buttons open the message to Cain.
 export function NeedCard({
   item,
   ask,
@@ -130,6 +137,9 @@ export function NeedCard({
 }) {
   const theme = useTheme();
   const heading = ask?.question ?? item.title;
+  // What Cain needs from him, in the item's own words (its waits line); nothing is said that the
+  // snapshot doesn't carry.
+  const question = item.waits?.trim() || null;
   return (
     <View
       role="group"
@@ -137,19 +147,19 @@ export function NeedCard({
       testID={`need-${item.id}`}
       style={[styles.card, shadow(theme), { backgroundColor: theme.card, borderColor: theme.accent + "61" }]}
     >
-      <Press onPress={() => onOpen(item)} label={`${heading}. ${item.status}`} hint="Opens where it stands" testID={`need-${item.id}-open`} style={styles.cardBody}>
+      <Press onPress={() => onOpen(item)} label={sentences(heading, question, item.status)} hint="Opens where it stands" testID={`need-${item.id}-open`} style={styles.cardBody}>
         <T variant="footnote" color={theme.muted}>
           {askLine(item, now)}
         </T>
         <T variant="headline">{heading}</T>
+        {question ? (
+          <T variant="callout" testID={`need-${item.id}-question`}>
+            {question}
+          </T>
+        ) : null}
         <T variant="callout" color={theme.muted} numberOfLines={4}>
           {item.status}
         </T>
-        <View style={[styles.def, { backgroundColor: theme.soft }]}>
-          <T variant="footnote" color={theme.muted}>
-            If you do nothing, nothing is booked.
-          </T>
-        </View>
       </Press>
       <View style={styles.acts}>
         <Press
@@ -207,7 +217,6 @@ export const styles = StyleSheet.create({
   rowText: { flex: 1, minWidth: 0, gap: 2 },
   list: { gap: 8 },
   cardBody: { gap: 10 },
-  def: { borderRadius: 10, paddingVertical: 8, paddingHorizontal: 11 },
   acts: { flexDirection: "row", gap: 8, flexWrap: "wrap" },
   btn: { borderRadius: 12, paddingVertical: 10, paddingHorizontal: 16, alignItems: "center", justifyContent: "center" },
   tile: { borderWidth: 1, borderRadius: 14, paddingTop: 12, paddingHorizontal: 10, paddingBottom: 10, minHeight: 104, gap: 3 },
