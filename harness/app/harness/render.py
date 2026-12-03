@@ -340,6 +340,13 @@ def change_line(c: dict, tz: str, now: datetime) -> str:
         return f"From now on, Family events with {title} in the name {escape(meaning)}"
     days = [datetime.fromisoformat(x).date() for x in c.get("dates", "").split(",") if x]
     named = ", ".join(day_words(d, today) for d in days)
+    if c["op"] == "remove_runs":
+        # 0.25.0: Harness's own school-run blocks by a rule; the card's line from the read lists every date.
+        from .calendar_change import keep_words
+        keep = keep_words(c.get("days", ""))
+        last = f" through {date_words(datetime.fromisoformat(c['until']).date(), today)}" if c.get("until") else ""
+        return (f"Take off Harness's school-run blocks from your Gmail calendar after {date_words(days[0], today)}"
+                f"{last}" + (f", keeping {escape(keep)}" if keep else ""))
     if c["op"] == "remove":
         owner = day_owner(days[0], today) if len(days) == 1 else None
         return f"Take off {owner} {title}{where}" if owner else f"Take {title} off {named}{where}"
