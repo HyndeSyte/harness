@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 // @ts-ignore: a plain .mjs script, checked here by its behaviour.
-import { cspProblems, deepLinkProblems, FIXTURE_MARK, fixtureFiles, inlineScripts, SAMPLE_PATHS, servedAt, snapshotFiles } from "./check-dist.mjs";
+import { cspProblems, deepLinkProblems, FIXTURE_MARK, fixtureFiles, inlineScripts, nodeModulesPaths, SAMPLE_PATHS, servedAt, snapshotFiles } from "./check-dist.mjs";
 import { AREAS } from "../../shared/v4";
 import { FIXTURE_MARK as APP_FIXTURE_MARK } from "../src/dev/fixture";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -100,5 +100,19 @@ describe("the dev fixture never ships", () => {
     writeFileSync(join(dir, "a.js"), "var x=1;");
     writeFileSync(join(dir, "b.js"), `var m="${FIXTURE_MARK}";`);
     expect(fixtureFiles(dir).map((f: string) => basename(f))).toEqual(["b.js"]);
+  });
+});
+
+describe("no node_modules path in dist", () => {
+  test("a font or image exported under node_modules is caught; vendor and the app's own assets pass", () => {
+    expect(
+      nodeModulesPaths([
+        "assets/node_modules/@expo-google-fonts/instrument-serif/400Regular/x.ttf",
+        "assets/vendor/expo-router/assets/error.png",
+        "assets/assets/fonts/InstrumentSerif_400Regular.ttf",
+        "index.html",
+      ]),
+    ).toEqual(["assets/node_modules/@expo-google-fonts/instrument-serif/400Regular/x.ttf"]);
+    expect(nodeModulesPaths(["node_modules/a.png", "x/node_modules_y/b.png"])).toEqual(["node_modules/a.png"]);
   });
 });

@@ -1,7 +1,7 @@
-import { InstrumentSerif_400Regular, InstrumentSerif_400Regular_Italic, useFonts } from "@expo-google-fonts/instrument-serif";
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PersistQueryClientProvider } from "@tanstack/react-query-persist-client";
 import { Stack } from "expo-router";
+import { useFonts } from "expo-font";
 import { StatusBar } from "expo-status-bar";
 import { useState } from "react";
 import { View } from "react-native";
@@ -12,7 +12,7 @@ import { FontScale } from "../components/Text";
 import { makeQueryClient, persistOptions, useNow, wireDevice } from "../data";
 import { useFontScale } from "../fontScale";
 import { SheetProvider } from "../sheet";
-import { useTheme } from "../theme";
+import { SERIF, SERIF_ITALIC, useTheme } from "../theme";
 import { ToastProvider } from "../toast";
 
 wireDevice();
@@ -25,7 +25,12 @@ export default function Layout() {
   const scale = useFontScale();
   const now = useNow();
   const [client] = useState(makeQueryClient);
-  const [fontsLoaded, fontError] = useFonts({ InstrumentSerif_400Regular, InstrumentSerif_400Regular_Italic });
+  // The serif ships in the app's own assets (assets/fonts, OFL), never from node_modules: Pages deploys
+  // skip node_modules paths, so a font exported from there would 404.
+  const [fontsLoaded, fontError] = useFonts({
+    [SERIF]: require("../../assets/fonts/InstrumentSerif_400Regular.ttf"),
+    [SERIF_ITALIC]: require("../../assets/fonts/InstrumentSerif_400Regular_Italic.ttf"),
+  });
   return (
     <GestureHandlerRootView style={{ flex: 1, backgroundColor: theme.bg }}>
       <SafeAreaProvider>
