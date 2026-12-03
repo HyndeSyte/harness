@@ -811,6 +811,13 @@ class Outbox:
             # button is ever left unbound. It stays queued; at the next unfenced start it's sent and bound as
             # usual (the fence is engaged and lifted only on the controller's thread, which also runs this).
             return False
+        if binds:
+            # Harness 0.26.0, fix round of #155: the school-runs card's buttons run out from its post, not its queueing.
+            from . import school_rule
+            try:
+                school_rule.posting(self.ledger, binds)
+            except Exception as e:           # noqa: BLE001: its buttons then run out from their queueing, as before
+                log.warning("couldn't restart the school-runs card's expiry: %s", type(e).__name__)
         try:
             # One operation, one id at the link across every retry, though the text may gain its
             # "Delayed" line: the row and when it was written (unique even if the database is new).
@@ -899,6 +906,12 @@ class Outbox:
                     choices.bind(self.ledger, b["nonce"], mid)
             except (ValueError, LedgerError) as e:
                 self.ledger.event("bind_failed", {"outbox": row["id"], "error": scrubbed(e)[:100]})
+        if binds:
+            from . import school_rule
+            try:
+                school_rule.posted(self.ledger, binds)   # 0.26.0: the school-runs card counts as asked from its post
+            except Exception as e:           # noqa: BLE001: due() reads the post time from the outbox instead
+                log.warning("couldn't record the school-runs card's post: %s", type(e).__name__)
         return True
 
     def _unbutton(self, row) -> bool:
