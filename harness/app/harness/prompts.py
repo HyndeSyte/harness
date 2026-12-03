@@ -60,7 +60,7 @@ def output_schema(stage_at_least: Callable[[str], bool], *, family_add: bool = F
     if calendar_change:
         one = _obj({"calendar": {"type": "string", "enum": ["family", "gmail"]},
                     "op": {"type": "string",
-                           "enum": ["remove", "end_series", "move", "add", "add_series", "rule"]},
+                           "enum": ["remove", "remove_runs", "end_series", "move", "add", "add_series", "rule"]},
                     "title": s, "dates": s, "start": s, "end": s, "days": s, "until": s,
                     "location": s, "every": {"type": "string", "enum": ["", "1", "2", "3", "4"]},
                     "kind": {"type": "string", "enum": ["", "me", "kids", "school", "none"]}})
@@ -106,6 +106,7 @@ PROPOSAL_FAMILY = """
 PROPOSAL_CHANGE = """
 - proposal: he asked you to add, move or take off events on a calendar. effect_type is calendar_change; params.changes is a list, one item per event he named, each event once. Each has: calendar (family is the shared Family calendar, gmail is his own; if he doesn't say: family when it's about the kids or the household, gmail otherwise, never a question; anything from the kids' school, a teacher, a coach or the kids' doctor is always family, never gmail); op; title (the words he uses for the event, like "PT" or "drop-off"; for a new event, its short title); location (empty unless he named one for a new event); and the fields below, with every field that op doesn't use an empty string. For a move or a removal, plain code looks on both calendars: the Family copy of one of his Gmail events moves or goes with it, and the blocks Harness puts on his Gmail calendar (school drop-off and pickup, drives, "Busy (...)") are found wherever they are. So name each event once, as he does.
   remove: dates, the days it comes off, as YYYY-MM-DD with commas, in one go however many there are. Works for one-off events and days of a repeating one.
+  remove_runs: he asks to take Harness's own school-run blocks (the school drop-off and pickup blocks on his Gmail calendar) off from a day on, by a rule, not naming each date ("take off all the school runs after Friday, but keep Friday pickups"). Always this, never remove, for that, however many there are. calendar is gmail; dates, one YYYY-MM-DD: every run block on a day after it comes off; until, the last day, or empty for all of them; days, what stays: empty, or with commas dropoff or pickup, each alone (every one of that run) or followed by a colon and a two-letter day (pickup:FR keeps Friday pickups). start, end and location are empty.
   end_series: dates, one YYYY-MM-DD, the first day it no longer happens. days is empty, or two-letter days with commas if he's ending only those days of the week.
   move: dates, the one YYYY-MM-DD it's on now, plus its new start and end (ISO 8601 with the timezone offset in force on that date in his zone; for an all-day event, YYYY-MM-DD for both, end being the last day). When he gives only a new start, or says it moved earlier or later, it keeps its length: take its times from <calendar>.
   add: start and end, as ISO 8601 with offset; for an all-day event, YYYY-MM-DD for both, end being the last day.
