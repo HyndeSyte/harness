@@ -1,12 +1,19 @@
 # Changelog
 
-## 0.24.2
+## 0.24.3
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.24.2
+
+- Ship cards for calendar App updates no longer wait for you to tap "Show it now". The migration check's result is now kept in Cain's own folder (/data/work/markers), which he can write since he runs as his own user; the old folder could never be made, so the card was always held.
+- If that result can't be written, Cain's answer now says so plainly, with the path and the reason, instead of failing quietly, and an older passing result never stays behind to stand in for it.
+- An older passing result is cleared before each new check starts, so a check that times out or can't reach the calendar App never leaves an old pass to stand in for it.
+- Only a clear yes from the calendar App counts as a pass: an empty, garbled or doubled answer, or a "true" or "false" given as words, counts as a failed check, and the result is written whole or not at all.
 
 ## 0.24.1
 

@@ -128,7 +128,7 @@ checkin_done() {   # checkin_done <day>-<slot> <records named> <newest note list
   [ "$3" = - ] || printf '%s' "$3" > "$seen"      # listed: never again
   find "$dir" -type f -mtime +7 -delete 2>/dev/null
   # Relayed records named to Cain can hold someone's words: gone once none was added for 30 days
-  # (Cain 0.24.2), besides the newest-500 bound above.
+  # (Cain 0.24.3), besides the newest-500 bound above.
   find "$bad.named" -maxdepth 0 -type f -mtime +30 -delete 2>/dev/null
   as_him find "$FROM_APP" -type f -mtime +7 -delete 2>/dev/null
   echo "[cain] check-in went in (${1##*-})"
