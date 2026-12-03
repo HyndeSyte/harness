@@ -342,10 +342,30 @@ itself, where Cain can't change it. Each brief names its change (a pull request'
 stable `change` key for a plan or document); a replacement pull request or a new key names the one
 it `supersedes`, and the count carries over, so a new id or a new pull request doesn't start it
 again. The first round reads the whole change; every later round is fix-only: the seats get only the
-fixes and the earlier findings, and mark each finding serious (could lose or corrupt something of
-yours, act without your go, expose a secret, widen reach, or fail silently) or follow-up (a window
-that needs a crash or rare timing and fails safe, hardening, edge cases, wording, polish). A fourth
-round is refused, with the count and the rule.
+fixes and the earlier findings, and mark each finding serious or follow-up by your test (below). A
+fourth round is refused, with the count and the rule.
+
+### What the reviewers judge by, and what they read (since 0.21.0)
+
+Your severity test is in the seats' prompt word for word, in full rounds and fix-only rounds, for every
+seat: a finding holds a change only if the change itself causes it, and a risk that already exists
+without it is filed as its own Build item instead. Every seat marks each finding SERIOUS or FOLLOW-UP;
+in a fix-only round an unmarked one still counts as serious.
+
+A review of a pull request can carry the real diff in its brief, after Cain's short statement of
+scope, so the seats judge code they were shown rather than a summary. `review.sh diff <base> <head>
+[checkout] [room]` builds that part from a checkout on the Pi with git alone. Vendored and generated
+files are left out and named. When the rest doesn't fit the room (50,000 characters by default, of the
+brief's 60,000), tests and docs go first and are named; a code file that still doesn't fit is named
+plainly as not shown, never replaced by a summary, and a part with no code hunk is refused. The privacy
+check is unchanged. Spans it would block that a reviewer doesn't need (git's index lines, a hash then a
+file mode, a dashed date, an email address) are replaced by a plain placeholder (`[mode]`, `[date]`,
+`[email]`); a line it still blocks (a private term, a key, an account number) is left out, with its
+file and line count named; and the whole part must pass the check before it is printed. The brief is
+checked again as always when it is submitted.
+
+A design document (a plan with no pull request) gets one outside review, for advice: it is never held
+by its findings. That is Cain's practice, not something the runner checks.
 
 **Since 0.19.1** (your review rule as you changed it on Nov 26, 2026): if the third round still leaves
 something serious, the change is held and Cain tells you in one line, with no card. The review runner
@@ -866,15 +886,41 @@ back anything, it has no Supervisor access, and no switch.
   the last check-in over an hour old. Two failed passes in a row alarm, once for the stretch, with
   its all-clear when a pass goes through. A sign-in on his screen alarms "Cain needs sign-in", and
   the model's API errors on his screen "The model's API isn't answering", instead of a failure.
-- **The hourly liveness check of his session**: once an hour the App hands his session one fixed
-  line on his Discord channel and he must answer it with a fixed reply. It shows his session takes a
-  turn. It never reaches Discord or you, and costs a few short turns of your Claude usage a day. It
-  waits while a turn is at work and for 5 minutes after a message of yours reaches him, and is asked
-  at the next 5-minute pass instead, so it never cuts in on you. A long turn doesn't count against
-  it: while his screen is at work, the 20 minutes he has to answer stretch, up to an hour more. The
-  wait has a cap: once the line has been held back for 2 hours, it goes in anyway. A turn at work for
-  2 hours without a break also raises "Cain's turn has been running for N minutes", once for that
-  stretch, and it comes down when the turn ends. The 5-minute checks above never wait on a turn.
+- **The liveness check of his session** (every 15 minutes since 0.21.0; it was hourly): the App
+  hands his session one fixed line on his Discord channel and he must answer it with a fixed reply.
+  It shows his session takes a turn. It never reaches Discord or you, and costs a few short turns of
+  your Claude usage: 96 a day, 72 more than the hourly check made. It waits while he is excused (a
+  draft of yours in his box, a permission prompt or other question on his screen, or a turn at work
+  whose transcript keeps growing or whose tool is still running), and for 5 minutes after a message
+  of yours reaches him, and is asked at the next 5-minute pass instead. Every such wait counts inside
+  the 30 minutes below. The wait has a cap: once the line has been held back for 2 hours, it goes in
+  anyway. A turn at work for 2 hours without a break also raises "Cain's turn has been running for N
+  minutes", once for that stretch, and it comes down when the turn ends. The 5-minute checks above
+  never wait on a turn.
+- **If his session stops** (0.21.0): when his session stops on a Claude usage limit, or is frozen,
+  your phone and your chat hear it within 30 minutes, with nothing needed from his session. A usage
+  limit is told on the pass that sees Claude Code's own limit line on his screen (its own line under
+  a turn, or its limit menu), or its own error entry in his active session's transcript ("Cain hit
+  his Claude usage limit"), during a planned restart too. The limit's words anywhere else on his
+  screen (his own output, a diff, a message of yours) raise nothing by themselves: only when the next
+  liveness check also goes unanswered, and then as the limit. Frozen ("Cain is frozen") is the
+  liveness check not answered within 10 minutes while nothing excuses him, or, whatever excuses him,
+  no answer and no change to his transcript for 25 minutes: every excuse ends. His screen moving is
+  never progress (Claude Code's timer and spinner move by themselves). The bound: an ask every 15
+  minutes, 10 minutes to answer it, and one 5-minute pass, 15 + 10 + 5 = 30 minutes at most
+  (`probe/core.ts`, `ASK_EVERY_S`, `ANSWER_S`, `STOP_BOUND_S`), each deadline read with half a pass of
+  slack so a pass a moment early or late still counts. No frozen judgement while his session
+  restarts on purpose, while one of his parts is down or his screen can't be read, or at a sign-in or
+  API error screen (the 5-minute checks tell those): it starts afresh after, and a check asked before
+  doesn't count. Each stop is told once, from his bot in your chat and as a push to your phone
+  through the Cain App alarms automation, both at the raise, never again daily; a frozen stop later
+  seen to be the usage limit is told once more, as the limit. While a stop stands the liveness check
+  is asked every 15 minutes whatever holds, and the stop comes down ("Cain is answering again") only
+  when he answers one asked after it: what his session writes on its screen or in its transcript can
+  raise it, never clear it. Its state is the App's own, in `/data/probe/stuck.json`, so a restart of
+  his session or of the App neither raises nor clears it. The limit's words aren't from a real
+  capture yet: they are Claude Code's known wordings, kept in one list in `probe/core.ts`
+  (`LIMIT_PATTERNS`). A limit they miss is still told as frozen.
 - **Plainly: these are liveness checks.** They show his parts run, not that he answers you. They
   can say alive while your messages are lost. A real round trip (a message of yours seen reaching
   his session) is a later item; this release has none, and the App reads nothing of your messages
