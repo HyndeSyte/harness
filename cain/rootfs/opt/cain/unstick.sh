@@ -45,6 +45,11 @@ SIGNIN_S="${UNSTICK_SIGNIN_S:-900}"; ESCS_N="${UNSTICK_ESCS_N:-3}"; ODD_S="${UNS
 now="${UNSTICK_NOW:-$(date +%s)}"
 PS="${PROMPT_STATE:-$OPT/prompt-state.sh}"
 . "${TYPING_SH:-$OPT/typing.sh}" || { echo "[cain] no typing.sh: the way out of a question on his screen doesn't run" >&2; exit 0; }
+# A backup's pause (Cain 0.25.1 round 1): nothing done while it stands or in the minutes after (a screen the
+# pause held still isn't stuck), and a stretch that began before it counts from its resume.
+. "$OPT/paused.sh" 2>/dev/null || { backup_quiet() { return 1; }; backup_resumed_at() { echo 0; }; }
+if backup_quiet "$now"; then exit 0; fi
+bk_at="$(backup_resumed_at)"
 say() { echo "[cain] $*" >&2; }
 # A kept number: printed (nothing when there's none); 1 when it's there but can't be read as one.
 stamp() {
@@ -137,7 +142,7 @@ odd_screen() {
     drop odd; return 0
   fi
   since="$(head -n 1 "$DIR/odd" 2>/dev/null | cut -d' ' -f1 | tr -cd '0-9')"
-  if [ -z "$since" ] || [ "$(head -n 1 "$DIR/odd" 2>/dev/null | cut -d' ' -f2-)" != "$sig" ] || [ "$now" -lt "$since" ]; then
+  if [ -z "$since" ] || [ "$(head -n 1 "$DIR/odd" 2>/dev/null | cut -d' ' -f2-)" != "$sig" ] || [ "$now" -lt "$since" ] || [ "$since" -lt "$bk_at" ]; then
     printf '%s %s\n' "$now" "$sig" > "$DIR/odd" 2>/dev/null || say "the way out of a stuck screen couldn't keep its state ($DIR/odd)"
     return 0
   fi
@@ -193,7 +198,7 @@ if ! { since=$(stamp since) && seen=$(stamp seen) && esc=$(stamp esc); }; then
   forget
   if ! { since=$(stamp since) && seen=$(stamp seen) && esc=$(stamp esc); }; then tell_dane "$cant"; exit 0; fi
 fi
-if [ -z "$since" ] || [ -z "$seen" ] || [ $((now - seen)) -gt "$GAP_S" ] || [ "$now" -lt "$seen" ]; then
+if [ -z "$since" ] || [ -z "$seen" ] || [ $((now - seen)) -gt "$GAP_S" ] || [ "$now" -lt "$seen" ] || [ "$since" -lt "$bk_at" ]; then
   forget
   since=$now; esc=""
   put since "$now" || { tell_dane "$cant"; exit 0; }

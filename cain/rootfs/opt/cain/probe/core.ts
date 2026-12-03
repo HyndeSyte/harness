@@ -76,6 +76,22 @@ export const GATEWAY_ACK_S = 180;                // Discord acknowledges the lin
 export const INPUT_GRACE_S = 3600;               // a check-in has its hour to go in (watch.sh)
 export const CHECKIN_SLOTS = ["0710", "1230", "1730"];
 
+// A backup's pause (Cain 0.25.1 round 1, backup.ts): its marks, root's, "paused" (since when) while it stands
+// and "resumed" (since when, and when it ended) after. While paused, and for BACKUP_QUIET_S after the resume,
+// nothing the pause made stale raises an alarm or asks a restart: the liveness check asked before the resume
+// is asked afresh, the stop signal's judgement starts afresh, a long turn counts without the paused minutes,
+// and the probe's own alarm waits. A paused mark older than the watcher's deadline and a margin counts for
+// nothing (a pause can't outlast its watcher), so a stale mark can't silence the checks for good.
+export const BACKUP_QUIET_S = 600;                // backup.ts QUIET_S
+export const BACKUP_PAUSE_MAX_S = 2100;           // backup.ts RESUME_AFTER_S and BUSY_MARGIN_S
+export interface BackupMarks { paused: number | null; resumed: { since: number; at: number } | null }
+export function backupQuiet(m: BackupMarks, now: number): { quiet: boolean; since: number | null; at: number | null } {
+  const paused = m.paused !== null && now >= m.paused && now - m.paused < BACKUP_PAUSE_MAX_S;
+  const r = m.resumed && m.resumed.at >= m.resumed.since && now >= m.resumed.at ? m.resumed : null;
+  const after = r !== null && now - r.at < BACKUP_QUIET_S;
+  return { quiet: paused || after, since: paused ? m.paused : r?.since ?? null, at: paused ? null : r?.at ?? null };
+}
+
 // The hourly liveness check. The chat id is no Discord chat (no real id starts with zeros): the
 // broker answers a reply to it itself and never sends it on, to Discord or to the gate.
 export const PROBE_CHAT = "000000000000000000";
@@ -159,7 +175,7 @@ export function lastSlot(now: number, tz: string, grace = INPUT_GRACE_S): number
 // stretch, cleared when it isn't. turnTold: the stretch (its busy) whose long turn was alarmed.
 // tx, grew, since: the stop signal's (stopJudge): his transcript as last seen, when it last changed, and
 // when the judgement last (re)started (a restart, a failed layer, the App's own stop).
-export interface Hourly { asked?: number; answered?: number; timedOut?: number; deferred?: number; busy?: number; turnTold?: number; tx?: string; grew?: number; since?: number }
+export interface Hourly { asked?: number; answered?: number; timedOut?: number; deferred?: number; busy?: number; turnTold?: number; tx?: string; grew?: number; since?: number; resumed?: number }
 export type HourlyState = "none" | "waiting" | "answered" | "timeout";
 // working: his screen is at work on a turn now. A long turn isn't a missed answer: the window
 // stretches while the screen is at work, up to WORK_MAX_S more.

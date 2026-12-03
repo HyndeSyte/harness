@@ -97,7 +97,11 @@
 #                                    (0.25.1) the restart alarms of one moment (the probe's one start or pass):
 #                                    each raised as tell does, its group, state and Home Assistant push its own,
 #                                    and his bot sends their texts as one message, plainly joined (in more than
-#                                    one only past Discord's length). Restart alarms only.
+#                                    one only past Discord's length). Restart alarms only. Prints "took
+#                                    <alarm>" for each it raised; a joined message that failed goes alarm by
+#                                    alarm at once.
+#   notice.sh backup incomplete|failed  (0.25.1) a backup of the App may not be whole, or wasn't taken: one
+#                                    line to his bot, at most once a day (backup.ts)
 #   notice.sh tick                   the repeats, retries, the probe and its readback (every 10 minutes)
 #   notice.sh probe                  the probe, now
 #   notice.sh proven                 0 when a probe was read back moved within two days (no lock)
@@ -378,7 +382,8 @@ deliver() {   # a group's raised alarm: Discord once, Home Assistant daily or wh
   local now h said="" missed="" held=""
   if [ "$discord" != 1 ]; then
     # (0.25.1) In a moment (tells), his bot's message waits for the moment's others: sent once, all together.
-    if [ -n "$HOLD" ]; then HELD_G+=("$G"); HELD_M+=("$M"); held=1
+    # A group already held in this moment isn't held again (round 1): one line of it in the message.
+    if [ -n "$HOLD" ]; then held=1; case " ${HELD_G[*]} " in *" $G "*) ;; *) HELD_G+=("$G"); HELD_M+=("$M") ;; esac
     elif discord_send "$M"; then discord=1; told="$(date +%s)"; said="his bot"; else missed="his bot"; fi
   fi
   now="$(date +%s)"
@@ -398,37 +403,41 @@ deliver() {   # a group's raised alarm: Discord once, Home Assistant daily or wh
 }
 # (0.25.1) The restart alarms one moment raised, as one message to his bot: each alarm's own text, in the
 # order raised, joined by a blank line, nothing reworded, nothing left out. Discord takes at most 2000
-# characters, so a moment past that goes in as few messages as fit, never splitting an alarm. A group is
-# marked sent to his bot only once every text of it went through; one that didn't is sent again alone by the
-# next tick, as any alarm his bot missed.
+# characters, so a moment past that goes in as few messages as fit, never splitting an alarm. A message his
+# bot didn't take is tried again at once alarm by alarm, each alone (round 1); a group is marked sent to his
+# bot once its text went through, joined or alone, and one still not through keeps its own alarm, sent again
+# alone by the next tick, as any alarm his bot missed. tells prints "took <alarm>" for each alarm it raised
+# (its tell's exit 0 or 1), so the probe keeps the flag of exactly those.
 RESTART_KINDS=" restarts self-loop unseen-loop boots asked-loop start-loop update-exits update-unseen update-boots update-asked update-starts "
 MOMENT_MAX=1900
 send_held() {
-  local i g m cur="" nsent=0 rc=0 now
-  local -a packs=() pack_g=() cur_g=()
+  local i j g m cur="" nsent=0 alone=0 rc=0 now
+  local -a packs=() pack_i=() cur_i=()
   local -A bad=()
   [ "${#HELD_M[@]}" -gt 0 ] || return 0
   for i in "${!HELD_M[@]}"; do
-    m="${HELD_M[$i]}"; g="${HELD_G[$i]}"
+    m="${HELD_M[$i]}"
     if [ -n "$cur" ] && [ $(( ${#cur} + 2 + ${#m} )) -gt "$MOMENT_MAX" ]; then
-      packs+=("$cur"); pack_g+=("${cur_g[*]}"); cur=""; cur_g=()
+      packs+=("$cur"); pack_i+=("${cur_i[*]}"); cur=""; cur_i=()
     fi
-    cur="${cur:+$cur$'\n\n'}$m"; cur_g+=("$g")
+    cur="${cur:+$cur$'\n\n'}$m"; cur_i+=("$i")
   done
-  packs+=("$cur"); pack_g+=("${cur_g[*]}")
+  packs+=("$cur"); pack_i+=("${cur_i[*]}")
   for i in "${!packs[@]}"; do
-    if discord_send "${packs[$i]}"; then nsent=$((nsent + 1))
-    else for g in ${pack_g[$i]}; do bad[$g]=1; done; rc=1; fi
+    if discord_send "${packs[$i]}"; then nsent=$((nsent + 1)); continue; fi
+    for j in ${pack_i[$i]}; do
+      if discord_send "${HELD_M[$j]}"; then alone=$((alone + 1)); else bad[${HELD_G[$j]}]=1; rc=1; fi
+    done
   done
   now="$(date +%s)"
-  for g in $(printf '%s\n' "${HELD_G[@]}" | awk '!seen[$0]++'); do
+  for g in "${HELD_G[@]}"; do
     [ -z "${bad[$g]:-}" ] || continue
     load "$g" || continue
     [ "$clear" != 1 ] && [ "$discord" != 1 ] || continue
     discord=1; told="$now"; save || rc=1
   done
-  echo "[cain] alarms: ${#HELD_M[@]} raised together went to his bot as ${nsent} of ${#packs[@]} message$([ "${#packs[@]}" = 1 ] || echo s)"
-  [ "$rc" = 0 ] || echo "[cain] alarms: a message of this moment didn't reach his bot: each alarm in it is tried again alone in 10 minutes" >&2
+  echo "[cain] alarms: ${#HELD_M[@]} raised together went to his bot as ${nsent} of ${#packs[@]} message$([ "${#packs[@]}" = 1 ] || echo s)$([ "$alone" = 0 ] || echo ", and $alone alone after a joined one failed")"
+  [ "$rc" = 0 ] || echo "[cain] alarms: ${#bad[@]} of this moment's alarms didn't reach his bot even alone: each is tried again alone in 10 minutes" >&2
   HELD_G=(); HELD_M=()
   return "$rc"
 }
@@ -440,10 +449,32 @@ tells() {   # tells <kind> <cause> [<kind> <cause> ...]
     case "$RESTART_KINDS" in *" $a "*) ;; *) echo "notice: tells takes the restart alarms only, not '$a'" >&2; return 2 ;; esac
   done
   HOLD=1
-  while [ $# -ge 2 ]; do r=0; tell "$1" "$2" || r=$?; [ "$r" -le "$rc" ] || rc=$r; shift 2; done
+  while [ $# -ge 2 ]; do
+    r=0; tell "$1" "$2" || r=$?
+    [ "$r" -gt 1 ] || echo "took $1"
+    [ "$r" -le "$rc" ] || rc=$r; shift 2
+  done
   HOLD=""
   send_held || true
   return "$rc"
+}
+# (0.25.1 round 1) A backup of the App that may not be whole (its watcher had to resume the App), or that
+# wasn't taken (backup_pre failed): one plain line to his bot, at most once a day (backup.ts). No group, no
+# repeat, no Home Assistant push: Cain runs as usual, and the next backup is a fresh one.
+backup_line() {   # backup_line incomplete|failed
+  local l now last
+  case "$1" in
+    incomplete) l="This backup of Cain's App may not be whole: the App paused for it and wasn't told within 30 minutes that the backup was written, so it carried on by itself. Cain runs as usual, and the next backup takes a fresh copy. $DETAILS" ;;
+    failed) l="This backup of Cain's App wasn't taken: the App couldn't pause cleanly for it, so it kept running and Home Assistant's backup of it failed. Cain runs as usual, and the next backup tries again. $DETAILS" ;;
+    *) echo "notice: backup incomplete or failed" >&2; return 2 ;;
+  esac
+  now="$(date +%s)"; last="$(head -c 20 "$DIR/backup-told" 2>/dev/null | tr -cd '0-9')"
+  if [ -n "$last" ] && [ "$now" -ge "$last" ] && [ $((now - last)) -lt "$DAY" ]; then echo "[cain] backup: he was told of a backup today already, so not again"; return 0; fi
+  if discord_send "$l"; then
+    { printf '%s\n' "$now" > "$DIR/.backup-told.tmp" && mv -fT "$DIR/.backup-told.tmp" "$DIR/backup-told"; } 2>/dev/null || true
+    echo "[cain] backup: he was told this backup of the App $([ "$1" = failed ] && echo "wasn't taken" || echo "may not be whole")"; return 0
+  fi
+  echo "[cain] backup: the line didn't reach his bot" >&2; return 1
 }
 finish_clear() {   # a group's cleared alarm: its notification comes down, then its state goes
   cleared_text "$G"
@@ -582,7 +613,7 @@ tick() {
   return "$rc"
 }
 
-case "${1:-}" in tell|tells|clear|tick|probe) ;; text) alarm "${2:-}" "$(plain "${3:-}")" || exit 2; printf '%s\n%s\n' "$T" "$M"; exit 0 ;;
+case "${1:-}" in tell|tells|clear|tick|probe|backup) ;; text) alarm "${2:-}" "$(plain "${3:-}")" || exit 2; printf '%s\n%s\n' "$T" "$M"; exit 0 ;;
   # A proof within two days, made with the hook set now (none set, or another, proves nothing).
   proven) t="$(head -n 1 "$PROVEN" 2>/dev/null | cut -d' ' -f1 | tr -cd '0-9')"
           f="$(head -n 1 "$PROVEN" 2>/dev/null | cut -s -d' ' -f2)"; h="$(hook)" || exit 1
@@ -594,7 +625,7 @@ case "${1:-}" in tell|tells|clear|tick|probe) ;; text) alarm "${2:-}" "$(plain "
     [ -n "$l" ] || exit 2
     if discord_send "$l"; then echo "[cain] the keeper's line went to his bot"; exit 0; fi
     echo "[cain] the keeper's line didn't reach his bot: tried again at the next start" >&2; exit 1 ;;
-  *) echo "usage: notice.sh tell <alarm> [cause] | tells <alarm> <cause> [<alarm> <cause> ...] | clear running|switched|screen|delivered|phone|probe|restarts|self|boots|asked|all|update|unseen|turn|tampered|watchdog|selfrestart|review|decisions|holds|stuck|surface|surfacestale|surfacesetup|surfacewd | tick | probe | proven | hooked | say <line> | text <alarm> [cause]" >&2; exit 2 ;; esac
+  *) echo "usage: notice.sh tell <alarm> [cause] | tells <alarm> <cause> [<alarm> <cause> ...] | backup incomplete|failed | clear running|switched|screen|delivered|phone|probe|restarts|self|boots|asked|all|update|unseen|turn|tampered|watchdog|selfrestart|review|decisions|holds|stuck|surface|surfacestale|surfacesetup|surfacewd | tick | probe | proven | hooked | say <line> | text <alarm> [cause]" >&2; exit 2 ;; esac
 # One writer at a time: the start, the check and the ticks may all call it, and none goes on
 # without the lock.
 mkdir -p "$DIR" 2>/dev/null && exec 9>"$DIR/.lock" \
@@ -603,6 +634,7 @@ flock -w "${NOTICE_LOCK_S:-30}" 9 || { echo "[cain] alarms: another writer kept 
 case "$1" in
   tell) tell "${2:-}" "${3:-}" ;;
   tells) shift; tells "$@" ;;
+  backup) backup_line "${2:-}" ;;
   clear) clear_groups "${2:-}" ;;
   tick) tick ;;
   probe) probe ;;

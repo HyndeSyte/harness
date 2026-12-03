@@ -31,6 +31,8 @@ umask 027
 cd /
 export TMPDIR=/run/cain/root-tmp CAIN_ROOT_TMP=/run/cain/root-tmp
 OPT=/opt/cain
+# A backup's pause (Cain 0.25.1 round 1, backup.ts and paused.sh): the channel watchdog below waits it out.
+. "$OPT/paused.sh" 2>/dev/null || { backup_quiet() { return 1; }; backup_resumed_at() { echo 0; }; }
 SOCK_TMUX=/run/cain/tmux/cain.sock
 # Whether his session as it runs now has passed its check of his own user (the old way: at once,
 # as 0.11.0 ran): checkin.sh and unstick.sh send nothing into one that hasn't (Cain's third service
@@ -1013,6 +1015,10 @@ while session_up; do
       if [ $(( now - at )) -ge "${C1_CHANNEL_STEADY_S:-600}" ]; then chan_restarts=0; fi
     elif waiting_signin; then
       signin_held=1
+    elif backup_quiet "$now"; then
+      # A backup's pause, or the minutes after it: a channel the pause dropped is no reason to restart his
+      # session or the App (Cain 0.25.1 round 1). It reconnects by itself; a stretch down counts from the resume.
+      :
     else
       if [ -n "$signin_held" ]; then
         signin_held=""; signin_end=$now
@@ -1021,6 +1027,10 @@ while session_up; do
       # The grace runs from his session's start, or from the end of a sign-in wait, whichever is later.
       grace_from=$up_since; [ "$signin_end" -le "$grace_from" ] || grace_from=$signin_end
       down_since="${at:-$first_up}"; [ "$down_since" -ge "$signin_end" ] || down_since=$signin_end
+      bk_at="$(backup_resumed_at)"
+      [ -z "$at" ] || [ "$at" -ge "$bk_at" ] || at=$bk_at
+      [ "$down_since" -ge "$bk_at" ] || down_since=$bk_at
+      [ "$grace_from" -ge "$bk_at" ] || grace_from=$bk_at
       if [ "$st" = server-down ] && [ -n "$at" ] && [ $(( now - at )) -gt "${C1_SERVER_DOWN_S:-60}" ] \
          && [ $(( now - grace_from )) -gt "${C1_SERVER_DOWN_S:-60}" ]; then
         why="the Discord plugin's server has been stopped $(( now - at )) seconds and the broker couldn't keep it running"

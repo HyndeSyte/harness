@@ -28,6 +28,9 @@ now="${WATCH_NOW:-$(date +%s)}"
 export TZ="${CHECKIN_TZ:-America/New_York}"
 PS="${PROMPT_STATE:-$OPT/prompt-state.sh}"
 . "${TYPING_SH:-$OPT/typing.sh}" || { echo "[cain] no typing.sh: the watchdog doesn't run" >&2; exit 0; }
+# A backup's pause (Cain 0.25.1 round 1): no alarm while it stands or in the minutes after, and a stretch that
+# began before it counts from its resume.
+. "$OPT/paused.sh" 2>/dev/null || { backup_quiet() { return 1; }; backup_resumed_at() { echo 0; }; }
 say() { echo "[cain] $*" >&2; }
 num() { head -n 1 "$DIR/$1" 2>/dev/null | tr -cd '0-9'; }
 keep() { printf '%s\n' "$2" > "$DIR/.$1" 2>/dev/null && mv -f "$DIR/.$1" "$DIR/$1" 2>/dev/null; }
@@ -81,6 +84,10 @@ else
   rm -f "$DIR/odd"
 fi
 
+bk_at="$(backup_resumed_at)"
+if [ -n "$since" ] && [ "$since" -lt "$bk_at" ]; then since="$bk_at"; idle=0; keep since "$since"; keep idle 0; fi
+if [ -n "$odd_since" ] && [ "$odd_since" -lt "$bk_at" ]; then odd_since="$bk_at"; keep odd "$bk_at $odd"; fi
+if backup_quiet "$now"; then exit 0; fi
 cause=""; kind=stalled
 if [ -n "$odd_since" ] && [ "$odd" = signin ] && [ $((now - odd_since)) -ge "$ODD_S" ]; then
   kind=signin; cause="for $(( (now - odd_since) / 60 )) minutes"

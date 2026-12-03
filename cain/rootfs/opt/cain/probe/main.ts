@@ -48,7 +48,7 @@ import { dirname, join } from "node:path";
 import { heartbeatUrl } from "../security/core";
 import { chainVerdicts, checkFolder, FolderTampered, folderWhy } from "./folder";
 import {
-  afterStart, alarmFor, askDue, bootKind, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
+  afterStart, alarmFor, type BackupMarks, backupQuiet, askDue, bootKind, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
   inWindow, lastCode, lastSlot, logLine, longTurn, parseBoots, pass, type Pass, PASS_EVERY_S, PROBE_LINE, pruneStarts, parseSelf, parseStarts,
   parseAsked, parseUnseen, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, toolLive, type Stuck, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
   unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
@@ -95,6 +95,8 @@ export const paths = (e: Record<string, string | undefined> = env) => {
     proc: e.PROBE_PROC ?? "/proc",
     notice: e.PROBE_NOTICE ?? "/opt/cain/notice.sh",
     promptState: e.PROMPT_STATE ?? "/opt/cain/prompt-state.sh",
+    // A backup's pause marks (backup.ts, Cain 0.25.1 round 1): root's, read only.
+    backup: e.BACKUP_DIR ?? "/run/cain/backup",
   };
 };
 type Paths = ReturnType<typeof paths>;
@@ -235,6 +237,26 @@ export function gatewayState(p: Paths): Facts["gateway"] {
   return t.length === 2 ? { state: t[0], ack: Number(t[1]) || 0 } : null;
 }
 
+// A backup's pause marks (backup.ts): read only from its own folder, root's (or the probe's own user's in the
+// tests) and 0700, never through a link, each a plain file of the same owner. Anything else reads as no mark.
+export function backupMarks(dir: string): BackupMarks {
+  const me = typeof process.getuid === "function" ? process.getuid() : 0;
+  const none: BackupMarks = { paused: null, resumed: null };
+  try { const st = lstatSync(dir); if (!st.isDirectory() || ![0, me].includes(st.uid) || (st.mode & 0o077) !== 0) return none; } catch { return none; }
+  const nums = (name: string): number[] | null => {
+    let fd: number;
+    try { fd = openSync(join(dir, name), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)); } catch { return null; }
+    try {
+      const st = fstatSync(fd);
+      if (!st.isFile() || ![0, me].includes(st.uid) || st.size > 64) return null;
+      const t = readFileSync(fd, "utf8").trim().split(/\s+/).map(Number);
+      return t.length && t.every((x) => Number.isSafeInteger(x) && x > 0) ? t : null;
+    } catch { return null; } finally { closeSync(fd); }
+  };
+  const p = nums("paused"), r = nums("resumed");
+  return { paused: p ? p[0] : null, resumed: r && r.length >= 2 ? { since: r[0], at: r[1] } : null };
+}
+
 export interface PassDeps {
   p: Paths; now: number; tz: string; mode: string;
   plugin: () => boolean; tmux: () => boolean; screen: () => Screen;
@@ -256,6 +278,17 @@ export async function runPass(d: PassDeps): Promise<Pass> {
   const h: Hourly = json<Hourly>(p.hourly) ?? {};
   const ans = num(p.answered);
   if (ans && h.asked && ans >= h.asked && !(h.answered && h.answered >= h.asked)) h.answered = ans;
+  // A backup's pause (Cain 0.25.1 round 1): while it stands and for a while after, nothing it made stale is
+  // alarmed (core backupQuiet). Once per resume, the liveness check asked before it is asked afresh and a turn
+  // at work counts without the paused minutes.
+  const bk = backupQuiet(backupMarks(p.backup), now);
+  if (bk.at !== null && bk.since !== null && h.resumed !== bk.at) {
+    if (h.asked && h.asked < bk.at && !(h.answered && h.answered >= h.asked)) {
+      log("the liveness check asked before a backup's pause is asked afresh"); delete h.asked; delete h.answered; delete h.timedOut;
+    }
+    if (h.busy !== undefined && h.busy < bk.at) h.busy = Math.min(now, h.busy + (bk.at - Math.max(bk.since, h.busy)));
+    h.resumed = bk.at;
+  }
   const own = d.mode === "own";
   const facts: Facts = {
     now, plugin: d.plugin(), tmux: d.tmux(), gateway: gatewayState(p),
@@ -281,7 +314,7 @@ export async function runPass(d: PassDeps): Promise<Pass> {
   if (tx && h.tx !== undefined && tx.sig !== h.tx) h.grew = now;
   if (tx) h.tx = tx.sig;
   const restarting = exists(p.asked) || run?.ended !== undefined;
-  const hold = !own || appStopped || restarting || v === null || screen === "signin" || screen === "api"
+  const hold = bk.quiet || !own || appStopped || restarting || v === null || screen === "signin" || screen === "api"
     || result.failed.some((l) => l === "plugin" || l === "tmux" || l === "gateway");
   if (hold || h.since === undefined) h.since = now;
   const excused = stopExcused(screen, v?.prompt ?? "", tx !== null && (h.grew === now || toolLive(tx.tail, now)));
@@ -311,7 +344,7 @@ export async function runPass(d: PassDeps): Promise<Pass> {
     if (screen === "working") {
       h.busy ??= now;
       const mins = longTurn(h, now);
-      if (mins !== null && !appStopped && d.notice("tell", "turn-long", String(mins)) <= 1) h.turnTold = h.busy;
+      if (mins !== null && !appStopped && !bk.quiet && d.notice("tell", "turn-long", String(mins)) <= 1) h.turnTold = h.busy;
     } else {
       if (h.turnTold !== undefined && d.notice("clear", "turn") <= 1) delete h.turnTold;
       if (h.turnTold === undefined) delete h.busy;
@@ -328,7 +361,8 @@ export async function runPass(d: PassDeps): Promise<Pass> {
   const kind = alarmFor(recent);
   const had = (text(p.alarmed) ?? "").trim().split(/\s+/)[1] ?? (exists(p.alarmed) ? "probe" : "");
   // Stopped on purpose (the mode file says none), his stop's own alarm already tells Dane why.
-  if (kind && kind !== had && !appStopped) {
+  // Nor in a backup's pause or the minutes after it: what failed may only be what the pause left stale.
+  if (kind && kind !== had && !appStopped && !bk.quiet) {
     const cause = kind === "needs-signin" || kind === "api-down" ? "" : failedWords(result);
     if (d.notice("tell", kind, cause) <= 1) writeWhole(p.alarmed, `${now} ${kind}\n`, 0o600);
   } else if (result.status === "ok" && had) {
@@ -465,34 +499,43 @@ const flagOf = (p: Paths, k: string) => `${p.alarmed}-${k}`;
 // start count) go to notice.sh together ("tells"), so his bot sends them as one message, each alarm's own
 // text in it, plainly joined, instead of one message each (Dec 3: one install, four messages at once).
 // Nothing else changes: the same counts, windows and limits decide which alarm is raised, each keeps its own
-// group, cause and Home Assistant push, and each flag is written only once notice.sh took the alarm (its exit
-// 0 or 1), exactly as with one tell each. A raise held in a moment counts as raised for the rest of that
-// moment (so a second look in the same pass doesn't raise it twice, and the update line isn't taken down under
-// it), and its flag is written at the moment's flush. Without a moment (the tests' plain notice), each alarm is
-// told alone, as before.
+// group, cause and Home Assistant push, and each flag is written only for an alarm notice.sh says it took
+// (its "took <alarm>" line, round 1), as with one tell each. A raise held in a moment counts as raised for the
+// rest of that moment (so a second look in the same pass doesn't raise it twice, the update line goes in once,
+// and it isn't taken down under it), and its flag is written at the moment's flush. Without a moment (the
+// tests' plain notice), each alarm is told alone, as before.
 type Notice = PassDeps["notice"];
+// notice.sh tells, and the alarms it says it took ("took <alarm>" lines, round 1).
+export type Tells = (pairs: string[]) => { rc: number; took: string[] };
 interface Held { kind: string; cause: string; flag: string; at: number }
 const HELD = new WeakMap<Notice, Held[]>();
 export type Moment = Notice & { flush: () => number };
-export function moment(notice: Notice): Moment {
+// Without a tells of its own (the tests' plain notice), every alarm counts as taken when the exit says so.
+export function moment(notice: Notice, tells?: Tells): Moment {
   const held: Held[] = [];
   const fn = ((...a: string[]) => notice(...a)) as Moment;
   HELD.set(fn, held);
+  const send: Tells = tells ?? ((pairs) => {
+    const rc = notice("tells", ...pairs);
+    return { rc, took: rc <= 1 ? pairs.filter((_, i) => i % 2 === 0) : [] };
+  });
   fn.flush = () => {
     if (!held.length) return 0;
-    const rc = notice("tells", ...held.flatMap((h) => [h.kind, h.cause]));
-    if (rc <= 1) for (const h of held) writeWhole(h.flag, `${h.at}\n`);
+    const r = send(held.flatMap((h) => [h.kind, h.cause]));
+    // Each flag only for an alarm notice.sh took (round 1): one it didn't is raised again next pass.
+    for (const h of held) if (r.took.includes(h.kind)) writeWhole(h.flag, `${h.at}\n`);
     held.length = 0;
-    return rc;
+    return r.rc;
   };
   return fn;
 }
 // A flag that stands, or one held in this moment.
 const flagged = (notice: Notice, flag: string) => exists(flag) || (HELD.get(notice)?.some((h) => h.flag === flag) ?? false);
-// Raise one alarm and keep its flag: told now (alone), or held for its moment's one message.
+// Raise one alarm and keep its flag: told now (alone), or held for its moment's one message. One already held
+// in this moment under the same flag isn't held again (round 1: one update line in a message).
 function raise(notice: Notice, kind: string, cause: string, flag: string, now: number): boolean {
   const held = HELD.get(notice);
-  if (held) { held.push({ kind, cause, flag, at: now }); return true; }
+  if (held) { if (!held.some((h) => h.flag === flag)) held.push({ kind, cause, flag, at: now }); return true; }
   if (notice("tell", kind, cause) <= 1) { writeWhole(flag, `${now}\n`); return true; }
   return false;
 }
@@ -667,6 +710,20 @@ export function recordInstall(p: Paths, version: string, now: number): Install |
   return install;
 }
 
+// notice.sh tells, its output passed on to the probe's log but for the "took" lines it reads (round 1).
+function tellsCall(p: Paths): Tells {
+  return (pairs) => {
+    const { PROBE_PING_URL: _drop, ...rest } = env;
+    const s = Math.min(300, 60 * Math.max(1, Math.floor(pairs.length / 2)));
+    const r = Bun.spawnSync(["timeout", "-k", "2", String(s), p.notice, "tells", ...pairs], { stdout: "pipe", stderr: "inherit", env: { ...rest, NOTICE_LOCK_S: "20" } });
+    const took: string[] = [];
+    for (const l of r.stdout.toString().split("\n")) {
+      const m = /^took ([a-z-]+)$/.exec(l);
+      if (m) took.push(m[1]); else if (l) console.log(l);
+    }
+    return { rc: r.exitCode ?? 1, took };
+  };
+}
 function noticeCall(p: Paths) {
   return (...args: string[]) => {
     const { PROBE_PING_URL: _drop, ...rest } = env;
@@ -709,7 +766,7 @@ if (import.meta.main) {
         try { tamperCleared(p, noticeCall(p), first); } catch { /* told at the next pass */ }
         first = false;
         try { await runPass(deps()); } catch (e) { if (!onTamper(e, noticeCall(p))) log(`a pass failed: ${(e as Error).name}`); }
-        try { const m = moment(noticeCall(p)); try { checkStarts(p, now(), m); checkBoots(p, now(), m); } finally { m.flush(); } }
+        try { const m = moment(noticeCall(p), tellsCall(p)); try { checkStarts(p, now(), m); checkBoots(p, now(), m); } finally { m.flush(); } }
         catch (e) { if (!onTamper(e, noticeCall(p))) log(`the start count failed: ${(e as Error).name}`); }
         await Bun.sleep(PASS_EVERY_S * 1000);
       }
@@ -717,7 +774,7 @@ if (import.meta.main) {
       const r = await runPass(deps());
       console.log(r.ok ? "passed" : `${r.status}: ${failedWords(r)}`);
     } else if (cmd === "boot") {
-      const m = moment(noticeCall(p));
+      const m = moment(noticeCall(p), tellsCall(p));
       let k: string | null;
       try { k = recordBoot(p, now(), m, idArg(arg)); } finally { m.flush(); }
       console.log(k ? `this container's start kept as ${k}` : "this container's start was kept already");
@@ -734,7 +791,7 @@ if (import.meta.main) {
       markGone(p, now(), idArg(arg));
     } else if (cmd === "session-start") {
       const raw = (arg ?? "").replace(/[^0-9]/g, "").slice(0, 8);
-      const m = moment(noticeCall(p));
+      const m = moment(noticeCall(p), tellsCall(p));
       let r: { kind: string; id: string };
       try { r = sessionStart(p, now(), raw === "" ? null : Number(raw), m, idArg(process.argv[4])); } finally { m.flush(); }
       console.log(`run ${r.id} ${r.kind}`);

@@ -1116,9 +1116,13 @@ archive it runs two commands of the App's own (`config.yaml`, `backup_pre` and `
   runner, the probe, the check-ins, the site feed, the PC job keeper and the security watch. Left running:
   s6, nginx (it answers the Supervisor's watchdog and writes nothing in `/data`), ttyd (the panel) and the
   command itself. A process takes those names' place only while it runs as root (or nginx's worker user),
-  never as Cain's own user.
-- **After**, exactly the processes it paused are resumed (SIGCONT), matched by their id and start time.
-  The Supervisor runs it whether or not the archive was written.
+  never as Cain's own user. **The panel's shell pauses with the App during a backup**: ttyd itself keeps
+  running, but the terminal you have open on the Cain page, and anything you run in it, stops for the
+  minutes the backup takes and carries on after it.
+- **After**, exactly the processes it paused are resumed (SIGCONT), matched by their id and start time:
+  his session, its Discord plugin and the broker first, then the start script, the probe and the
+  check-ins, so he can answer again before anything looks at him. The Supervisor runs it whether or not
+  the archive was written.
 
 Why that is safe here:
 
@@ -1136,26 +1140,44 @@ Why that is safe here:
   remove temporary files all the time, and the Supervisor fails the whole backup on such a file). The
   moment kept is the same as a power cut at that instant, which every part of the App already comes back
   from: a clone's leftover git lock is cleared at the next sync, and the clone syncs itself from GitHub.
-- **It waits for a quiet moment.** A pause that caught a git command half done, or a command with a time
-  limit of 5 minutes or less (its timer runs on while paused, so it would fire the moment the App resumes;
-  the start script would read a `tmux` check cut short that way as his session gone), resumes everything
-  and tries again a second later, for up to 30 seconds. After that it pauses as things are, and the App's
-  log says so.
+- **It never pauses a busy moment.** A pause that caught a git command half done, or a command with a
+  time limit whose time left is under 35 minutes (the watcher's 30 and a 5-minute margin, worked out from
+  when that command started; its timer runs on while paused, so it could fire the moment the App resumes,
+  and the start script would read a `tmux` check cut short that way as his session gone), resumes
+  everything and tries again a second later, for up to 30 seconds. Still busy then, nothing stays paused
+  and this backup of the App isn't taken: the before-step fails, so the Supervisor marks it failed.
+- **Whole or not at all.** The before-step succeeds only when every process it paused shows stopped and a
+  last look finds none it would pause still running. Otherwise it resumes everything and fails.
 - **It always resumes.** The Supervisor runs the after-step in a `finally`, even when the archive fails.
   It never runs it when the before-step fails, so the before-step resumes what it paused itself before it
-  exits on an error or past its 60 seconds (its command is cut off at 90). A watcher, started before
-  anything is paused, resumes by itself when the before-step stopped part way, or when no after-step came
-  within 10 minutes (the Supervisor restarted mid-backup, say). Should the list of paused processes be
-  lost, the after-step resumes every such process it finds stopped: nothing else in the App stops one.
+  exits on an error or past its 60 seconds (its command is cut off at 90). Nothing is paused until a
+  watcher is seen running: it resumes by itself when the before-step stopped part way, or when no
+  after-step came within 30 minutes (the Supervisor restarted mid-backup, say). It leaves only once the
+  list of paused processes is gone; a list it can't read keeps it watching, and at 30 minutes it resumes
+  every process it finds stopped. A process that couldn't be resumed stays on the list, and the
+  after-step reports a failure until it is. Should the list be lost, the after-step resumes every such
+  process it finds stopped that started before the last pause, except under the panel's terminal (a job
+  you stopped there yourself stays as you left it).
+- **You hear when a backup may be short.** When the watcher had to resume the App, or the before-step
+  failed, the App's log says so and his bot tells you once, at most once a day, in plain words: this
+  backup of Cain's App may not be whole, or wasn't taken. Cain runs as usual either way.
+- **The pause raises no false alarm.** The before-step writes a "paused since" mark and the resume a
+  "resumed at" mark, root's, under `/run/cain`. While paused and for 10 minutes after, the probe, the
+  start script's Discord channel watchdog and the screen watches hold their alarms and restarts: a
+  liveness check asked before the pause is asked afresh, the stop signal starts its judgement afresh, a
+  long turn counts without the paused minutes, and anything they time (a channel down, a line waiting to
+  go in, a screen left as it was) counts from the resume. The outside heartbeats (`heartbeat_url` and
+  `probe_heartbeat_url`) are pinged from inside the App, so they pause too: their service should allow a
+  gap of at least 35 minutes before it alarms.
 - **The pause is shorter than the stop it replaces.** A cold backup of the App on Dec 3 had it down for
   2 minutes 17 seconds, image included, then started it fresh. Now he pauses for the same stretch and
   carries on where he was: a message of yours that comes in meanwhile waits at Discord and reaches him
   when he resumes. A network call in flight at the pause may time out when he resumes; each part retries
-  as it does after any dropped call. The liveness checks need two failed passes in a row to alarm, and a
-  pause of a few minutes costs at most one.
+  as it does after any dropped call. The liveness checks hold their alarms through the pause and the
+  minutes after it (above).
 - **What the App's log shows**: `backup: paused <n> processes so /data stays still while the Supervisor
   writes the archive`, then `backup: resumed <n> processes (the backup is written)`. If the watcher had
-  to step in, its line says why. `bun /opt/cain/backup.ts state` in the App's container says whether
+  to step in, or the before-step failed, its lines say why. `bun /opt/cain/backup.ts state` in the App's container says whether
   anything is paused now.
 
 Backups still leave out the link's two keys and the drill files (`backup_exclude`, unchanged), and a
