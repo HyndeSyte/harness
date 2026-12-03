@@ -199,7 +199,7 @@ specialist (the Harness add-on) does.
   where it can read, run it without `--candidate` (the running build's own rehearsal); the install step
   below covers the new build. It runs that build's own migration on a copy, never the ledger
   itself; the specialist keeps the result in its ledger under that build's id with the copy's
-  checksum, and keeper.sh writes it to /data/markers/harness-migrate-check.json.
+  checksum, and keeper.sh writes it to /data/work/markers/harness-migrate-check.json.
   Show the card only if that marker exists, says ok and is under 24 hours old, and the answer showed
   the schema version, the no-card paths off, the gate set and no open Turn on cards; otherwise say what
   it found to him instead of the card. The link doesn't check the marker itself yet: this rule is the

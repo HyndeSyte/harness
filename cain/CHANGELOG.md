@@ -1,12 +1,19 @@
 # Changelog
 
-## 0.24.2
+## 0.24.3
 
 - A fix-only review round is still let through when the earlier findings hold a tool name ending in a date, but only that: a date written as eight digits on its own, or followed by more digits, now blocks the round, and the date has to be a real one (leap days included).
 - A card number written in groups with hyphens or spaces now blocks, in your brief and in the earlier findings.
 - The earlier findings sent with a fix-only round now come only from the seats' answers as the review runner kept them when they arrived; findings from rounds answered before this version aren't sent.
 - A review id can't be used twice: not for another change, not for the same change again, and not while a review with that id is queued.
 - A brief can't name a change key that looks like a pull request's.
+
+## 0.24.2
+
+- Ship cards for calendar App updates no longer wait for you to tap "Show it now". The migration check's result is now kept in Cain's own folder (/data/work/markers), which he can write since he runs as his own user; the old folder could never be made, so the card was always held.
+- If that result can't be written, Cain's answer now says so plainly, with the path and the reason, instead of failing quietly, and an older passing result never stays behind to stand in for it.
+- An older passing result is cleared before each new check starts, so a check that times out or can't reach the calendar App never leaves an old pass to stand in for it.
+- Only a clear yes from the calendar App counts as a pass: an empty, garbled or doubled answer, or a "true" or "false" given as words, counts as a failed check, and the result is written whole or not at all.
 
 ## 0.24.1
 
