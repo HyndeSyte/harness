@@ -333,6 +333,10 @@ def change_line(c: dict, tz: str, now: datetime) -> str:
 
     title = family_text(no_dashes(c["title"]))
     where = f" ({escape(c['calendar'].title())})"
+    if c["op"] == "rule" and c.get("kind") == "runs":
+        # 0.26.0: his standing school-runs rule (school_rule.py): no dates, no calendar write.
+        from .school_rule import words
+        return f"From now on, school runs on your Gmail calendar ahead: {escape(words(c.get('days', '')))}"
     if c["op"] == "rule":
         # What a Family event's name means for him: no dates, no calendar write.
         from .calendar_change import RULE_WORDS
