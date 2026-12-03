@@ -479,6 +479,10 @@ class Controller:
             self._beat()
         if self.family_gmail is not None:
             self.family_gmail.run(paused=commands.is_paused(self.ledger))
+            # 0.26.0: while no school-runs rule is set, one card asks him which runs go on ahead.
+            if self.family_add is not None and self.family_add.enabled() and self._proactive_ok():
+                self.family_gmail.ask_school_rule(self.config.owner_user_id,
+                                                  paused=commands.is_paused(self.ledger))
             self._beat()
         if self.mail_dates is not None:
             self.mail_dates.run(paused=commands.is_paused(self.ledger))
@@ -3798,6 +3802,9 @@ class Controller:
                 far = self.family_gmail.school_far_line()
                 if far:
                     lines.append(far)
+                rule = self.family_gmail.school_rule_line()
+                if rule:
+                    lines.append(rule)
         if self.calendar_change is not None:
             lines.append(self.calendar_change.status_line())
         if last:

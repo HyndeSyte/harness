@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.26.0
+
+- **Your school-run rule, set once.** You choose which school runs go on your Gmail calendar ahead each week, and Harness adds only those. No more taking the rest off every week.
+- **One card asks you, with three buttons:** "Only Friday pickups", "Both runs every school day" or "None". Your tap stores it, and the reply says what's stored and that it starts at the next sync. Until you tap, it stays as before: both runs every school day.
+- **Asked once.** If the card runs out untapped, it comes again by itself at most once a week. A restart doesn't post it again.
+- **Nothing already there comes off.** The rule only stops new runs being added. Runs already on your calendar stay exactly as they are, and ones you edited or removed by hand keep today's rules.
+- **You can also say it in your own words,** like "only block Friday pickups ahead". That comes on a card for your Approve, with Undo.
+- **The status page says which rule is in force,** and the next morning's digest says so once after you set it.
+
 ## 0.25.0
 
 - **Take off the school runs in one tap.** Asking to take off every school-run block on your Gmail calendar after a date, keeping some (like the Friday pickups), is now one change on one card, however many dates it covers. It's no longer refused as too many dates, and you never have to split it.

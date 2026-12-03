@@ -60,7 +60,7 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from . import (caldav, choices, commands, effects, family_copy, family_rules, google_cal, ical, ics_edit,
-               net, provenance, render, scrub)
+               net, provenance, render, school_rule, scrub)
 from .scrub import scrub_owner as owner_scrubbed   # twenty-seventh round: his own words, known secrets only
 from .canonical import canonical_hash
 from .family_add import GAVE_UP_WORDS, _looks_pasted, gave_up, read_due
@@ -1912,6 +1912,9 @@ class CalendarChange:
         elif any((part.change or {}).get("op") == "remove_runs" for part in parts):
             # 0.25.0: a removal of school runs by a rule always waits for his tap, however few it finds.
             out.append("this takes off school-run blocks by a rule, so every one is on this card for your tap.")
+        if any((part.change or {}).get("op") == "rule" and (part.change or {}).get("kind") == "runs" for part in parts):
+            # 0.26.0: his standing school-runs rule is set only by his tap.
+            out.append("this sets which school runs go on your Gmail calendar ahead, so it waits for your tap.")
         out += [w for part in parts for w in self._part_checks(part, length=False)]
         return list(dict.fromkeys(out))
 
@@ -7451,6 +7454,8 @@ class CalendarChange:
 
     # -- what an event means for him -------------------------------------------------------------
     def _rule(self, c: dict) -> Step:
+        if c["kind"] == "runs":
+            return self._runs_rule(c)
         said, kind = c["title"].strip(), c["kind"]
         if not family_rules.words(said):
             raise Refuse("which event isn't clear")
@@ -7471,6 +7476,26 @@ class CalendarChange:
                  else f" That's {n} event{'' if n == 1 else 's'} on Family in the next two months.")
         return Step(f"From now on, Family events with {_safe(said)} in the name {RULE_WORDS[kind]}.{reach} "
                     "Gmail and work follow within a few minutes.", run, spec={"fn": "rule", "c": c})
+
+    def _runs_rule(self, c: dict) -> Step:
+        """0.26.0: which school runs the sync puts on his Gmail calendar ahead, his standing rule (school_rule.py), from
+        his own words on a card he approves. Stored as one rule; Undo puts back what was stored before. No calendar
+        write: the sync follows it at its next read, and never takes off a block already there because of it."""
+        spec = c["days"]
+        if not school_rule.valid(spec):
+            raise Refuse("I couldn't read which school runs should go on ahead")
+
+        def run() -> dict:
+            entry = {"cal": "rule", "how": "runs", "said": "school runs", "rule": spec,
+                     "before": school_rule.stored(self.ledger) or None}
+            self._attempt(entry)
+            with self.ledger.tx() as db:
+                school_rule.put(self.ledger, spec, db)
+            return entry
+        what = ("no school runs go" if spec == "none" else "both runs, drop-off and pickup, go every school day"
+                if spec == "both" else f"{school_rule.words(spec)} go")
+        return Step(f"From now on, {what} on your Gmail calendar ahead, from the next sync. School-run blocks already "
+                    "there stay as they are.", run, spec={"fn": "rule", "c": c})
 
     def _rule_reach(self, said: str) -> int | None:
         """How much one sentence moves, so he isn't surprised. None when Family can't be read."""
@@ -8438,6 +8463,8 @@ class CalendarChange:
         write made, without the change); "gone"; "other" (someone else's change since, the same
         lines under a new version included); or "unread" (the read couldn't tell)."""
         try:
+            if entry["cal"] == "rule" and entry.get("how") == "runs":
+                return ("landed" if school_rule.stored(self.ledger) == entry.get("rule") else "before"), {}
             if entry["cal"] == "rule":
                 now = family_rules.find(self.ledger, entry["said"])
                 return ("landed" if now is not None and now.kind == entry.get("kind") else "before"), {}
@@ -8968,6 +8995,8 @@ class CalendarChange:
         """One event however a step names it: one day of a Gmail series is part of the series."""
         if step["cal"] == "family":
             return "family:" + caldav.href_path(step["href"])
+        if step["cal"] == "rule" and step.get("how") == "runs":
+            return "rule:school-runs"
         if step["cal"] == "rule":
             return "rule:" + " ".join(sorted(family_rules.words(step["said"])))
         return "gmail:" + (step.get("series") or _gmail_series(step["id"]) or step["id"])
@@ -9180,6 +9209,10 @@ class CalendarChange:
         if step["cal"] in ("gmail", "family") and step.get("how") in ("drop", "delete") \
                 and not self._made_here(step):
             return "not_made"
+        if step["cal"] == "rule" and step.get("how") == "runs":
+            with self.ledger.tx() as db:     # 0.26.0: the school-runs rule stored before, or none
+                school_rule.put(self.ledger, step.get("before") or None, db)
+            return "ok"
         if step["cal"] == "rule":
             with self.ledger.tx() as db:     # put back what it said before, or nothing
                 family_rules.put(self.ledger, step["said"], None, db)

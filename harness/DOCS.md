@@ -1509,12 +1509,25 @@ how many blocks are on Gmail.
   hold, or an all-day event other than a stay, doesn't count. Enter the school's street address in `family_school_address`, and an event within three hours of a run counts too if you can't drive between it and the school in time. An event with no street address is taken as nearby, and the digest says so. If a drive time can't be looked up, the run stays and the digest says so. If your Gmail calendar can't be read,
   school runs don't change and the digest says so. If one event on it can't be read, blocks already
   there stay.
-- **School runs only for this week and next:** you decide the school runs week by week, so Harness
-  puts both runs on every school day from this Monday through next Sunday (your time zone), as if
-  you do both, and nothing further out. Each Monday the new week's runs are added. Runs already on
-  your Gmail further out are left exactly as they are: Harness doesn't move or remove them, and the
-  status page says how many there are. Cain asks you about the runs each week and can take them off
-  for you. School runs get no *Added* card, and since 0.24.6 no other block does either.
+- **School runs only for this week and next:** Harness puts school runs on the school days from this
+  Monday through next Sunday (your time zone), and nothing further out. Each Monday the new week's
+  runs are added. Runs already on your Gmail further out are left exactly as they are: Harness
+  doesn't move or remove them, and the status page says how many there are. Cain asks you about the
+  runs each week and can take them off for you. School runs get no *Added* card, and since 0.24.6 no other block does either.
+- **Which runs go on ahead: your standing rule (0.26.0).** While you haven't set one, Harness puts both
+  runs on every school day, as before. Once school runs are in use, one card asks "Which school runs
+  should go on your Gmail calendar ahead each week?" with three buttons: *Only Friday pickups*, *Both
+  runs every school day* and *None*. Your tap stores the rule, and the reply says what's stored and
+  that it takes effect at the next sync. The card is asked once: if it runs out (after 3 days)
+  untapped, it is posted again by itself at most once a week, and a restart doesn't post it again.
+  It isn't sent while Harness is stopped or before 7 AM. You can also say it in your own words
+  ("only block Friday pickups ahead", "don't put school runs on ahead"): that comes on a card for your
+  *Approve*, with *Undo*, never straight through. A rule names runs the way taking runs off does: drop-offs or
+  pickups, every day or on named weekdays ("Monday drop-offs and Friday pickups"). The rule only
+  decides which runs are added: a run block already on your calendar stays exactly as it is and
+  follows its school day as before, whatever the rule says, and one you edited or removed by hand keeps
+  its own rules. The status page says which rule is in force, and the first digest after you set it
+  says so once. It's not an App option: only your tap sets it.
 - **Limit:** 100 changes a day. Past that, the digest says so and the rest go the next day.
 - **What it can touch:** only blocks it wrote. Your share lets it do more than that, so to end it for
   good, remove the service account from the calendar's sharing.
