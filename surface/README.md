@@ -110,6 +110,12 @@ skips the ancestry check once. `export/vocabulary.txt` is the lower-case word li
 built by `export/tools/build-vocabulary.ts`, its header naming the source and licence). Cain's App runs this
 after each change to the open list (cain/DOCS.md, The surface feed).
 
+From snapshot version 4 (The plain lines, below) the text sent is the plain lines', which skip the word
+lists, so the line keeps its form with `word`, `by the vocabulary` and `by the allow list` always 0 and the
+digests line empty: `term` counts the rows a gate left out, `other` the rows skipped (a line or row that
+can't be read) or with no line yet, `up` the items plus the rows counted by theme. A first run over a record
+with many rows and few lines counts them all as `other`.
+
 **An upload needs a revision (eighth round; ninth round: every input committed, the upstream fetched,
 the last upload's ancestry).** `--put` refuses with exit 2, nothing sent, when the record's revision
 can't be signed (The signature, below), naming why: not a git checkout, not the top of its own work
@@ -203,10 +209,10 @@ unknown try, the read-back decides: exit 4, or 3 if it fails).
 list, config JSON that doesn't parse, a missing or empty terms file, a term that doesn't compile)
 and the whole pipeline before it prints anything; then it prints the snapshot it would sign on
 stdout (gated text only; with `--key`, the very object signed, key id included), the approval flags
-for those bytes on stderr (with `--key`; without it, a line saying there is no digest), and on stderr counts only: threads, rows left out and skipped, the
-threads per area (`surface 2, garden 1, other 5`: the config's `areas` list is the primary control
-on what an area may be), and how many capitalised words were replaced and how many lower-case or
-uncased words aren't in the word list, and (eighth round) the run-time gate's verdict, checked without
+for those bytes on stderr (with `--key`; without it, a line saying there is no digest), and on stderr counts only
+(version 4): `Dry run: <n> items (<s> stale), <t> counted by theme, <x> rows left out, <k> skipped, <u> with no
+line in state/surface.md yet. Nothing written.`, then `Dry run, items per area: dock 5, farm 2, home 1.` (the
+fixed areas, by name), and (eighth round) the run-time gate's verdict, checked without
 signing: "the gate would refuse to sign: <path>", with no approval printed. **The words themselves
 never go to stderr or stdout.** With `--report <file>` they go to that file alone, written with mode 0600 from the moment it exists (a
 new temporary file, `<file>.tmp-<pid>-<random>`, created exclusively, then renamed over the path),
@@ -226,7 +232,8 @@ failure, an exception, an exit or a signal; and `surface/.gitignore` lists the d
 temporary-file pattern as a second line. `--report` goes only with `--dry-run` (else exit 2). With `--put` or `--out` a dry run is refused (exit 2). With `--strict` a leftover fails it
 like a real run, and no snapshot is printed.
 
-What it keeps: per snapshot, `app` and `purpose` (fixed: `harness-surface` and `in-motion-snapshot`),
+What version 3 keeps (its builder, `buildSnapshotV3`, stays until the first version 4 upload; the command
+line signs version 4, The plain lines, below, and keeps the same envelope): per snapshot, `app` and `purpose` (fixed: `harness-surface` and `in-motion-snapshot`),
 `key_id` (the signing key's id) and `revision` (the record's commit, see The signature, or null); per
 open row: `id`, `title` (the Item's first sentence, at most 140 code points),
 `area` (the project folder the Item names, as in `projects/surface`, when it passes the privacy
@@ -243,8 +250,58 @@ clusters where `Intl.Segmenter` exists (Bun has it), so a joiner sequence like a
 flag or a letter with its accent is never split; code points elsewhere, so a surrogate pair never
 is.
 
+### The plain lines (snapshot version 4)
+
+The exporter signs version 4 (`shared/v4.ts`, the contract the app reads). What he reads is written
+for him, one plain line per open row, in `state/surface.md` beside the open list; the open list's own
+cells are never sent. The file is a Markdown table with the columns `Id | Area | Theme | Title | Status |
+Waits | Done | Move | Asked | Written`, read from the same commit as the open list (An upload needs a
+revision, above: it is one of the files read from the commit's tree).
+
+- **Area** is one of `farm, family, home, money, health, vehicles, outdoors, dock, else`; **Move** one of
+  `you, cain, queued, parked`; **Theme** (empty, or one of `installs, checks, calendars, discord, app,
+  other`) only on a `dock` line with an empty Asked: the assistant's own work, counted, never listed.
+- **Title** at most 60 characters; **Status**, **Done** and **Waits** (or empty) at most 160; no control
+  characters. **Asked** is the day he asked (`Nov 20` or `2026-11-20`), or empty. **Written** is when the
+  line was last written (an ISO time).
+- Per item the snapshot carries `id, area, title, status, waits, done, move, asked, since, last_moved,
+  fresh`. `move` is forced to `you` whenever the open row waits on the owner (Who is the owner, or Waits
+  for names him), whatever the line says. `since` is the row's Since (a yearless day is placed by
+  made_at), `last_moved` the newest of Since, the notes and the hold, `asked` the Asked day, and `fresh`
+  is whether Written is at or after `last_moved` (an unreadable Written is not fresh).
+- Items are in the app's order: Move (`you`, `cain`, `queued`, `parked`), then `last_moved` newest first;
+  `themes` lists every theme in order with its `count` and `paused` (a parked row), zeros included.
+- The counts: `excluded_rows` (a gate left the row out), `skipped_rows` (the row or its line can't be
+  read, or there are two lines for it: a warning names the file and row, never the text, and fails
+  `--strict` and `--put`), and `unwritten_rows` (an open row with no line yet: counted, never shown).
+  A line whose Id is not an open row is ignored. Without `state/surface.md` every open row is unwritten;
+  a file with no such table refuses the run.
+
+**The lines check** (`export/tools/lines-check.ts`, for the assistant's nightly self-repair):
+`bun surface/export/tools/lines-check.ts --record <record> [--config <exporter config>] [--now <ISO time>]`
+prints `no line: <Id>` for each open row with no line, `stale: <Id>` for each line older than its row's
+last move, and `rule: <Id>: <what>` for each line that breaks a rule (a length or a fixed word, a Theme out
+of place, Written empty, a code-like token such as P123 or R-013, a path with a slash, "pull request", a
+word or a configured name the exporter would leave out, the private marker, two lines, or a Theme on a
+row that waits on the owner, which would show him only a count). It prints Ids and field names only,
+never a cell's text, reads no private terms, and exits 0 with nothing to fix, 1 with findings, 2 when the
+record can't be read.
+
 ### Privacy: it fails closed
 
+- **Version 4: the plain cells skip the rewrite, never an exclusion gate** (`export/lib.ts`, beside
+  `openRowTopic`). Title, Status, Waits and Done are written for him, so the strippers, the name
+  replacement, the proper-noun gate and the word lists below don't touch them: what he reads is what the
+  line says. Every gate that leaves a row out still runs: the private marker (`#private`) on the open row
+  or the line; a cell too long to match whole, on either; on the plain cells, the private terms, the
+  stems, money, account shapes, long numbers and (in place of the replacement) any part of a configured
+  name (`owner_names`, `names`); on the open row, the stems, money and account shapes, since they say what
+  the row is about, however its line is worded. A private term or a long number only in the open row
+  doesn't leave it out: that text is never sent. A row counted by theme sends no text, so only the private
+  marker leaves it out. The signer's run-time gate (`checkSigned`) walks the closed schema again and
+  refuses an item holding the marker, a term, a stem, money, an account shape, a long number or a
+  configured name, an id given twice, or items out of the app's order. A name on no list is not caught:
+  the line's own rules keep names out, and the lines check names the lines to fix.
 - **The private terms file is required** (`--private-terms <file>`). One term a line; a line
   starting `re:` is a regular expression; a line starting `#` is a note. Every term matches any
   case, as a whole word. It has the same shape as the owner's review privacy list. A missing
@@ -472,19 +529,22 @@ and the excluded and skipped counts are unchanged.
 ### The signature
 
 Ed25519 over the canonical JSON (sorted keys, no whitespace, UTF-8 by the standard `TextEncoder`) of
-`{version, app, purpose, key_id, made_at, revision, threads, excluded_rows, skipped_rows}`, in base64
-as `sig`. Everything but `sig` is signed:
+the version's signed fields, in base64 as `sig`: for version 4 `{version, app, purpose, key_id, made_at,
+revision, items, themes, excluded_rows, skipped_rows, unwritten_rows}` (`SIGNED_FIELDS_V4`), for version 3
+`{version, app, purpose, key_id, made_at, revision, threads, excluded_rows, skipped_rows}`. Everything but
+`sig` is signed:
 
-- `version` is 3, the only version the exporter signs (the Roadmap added each thread's `phase`). The
-  app and the Worker also take version 2, the same signed fields with no `phase` on its threads, so a
-  snapshot made before the change still draws In motion (every thread in it in motion); a version 2
-  thread with a `phase`, or a version 3 thread without one, is refused before the signature is read
-  (`wellFormed` checks each thread's fields against its version). Version 1 (no app, purpose or key
-  id in its signed bytes) is refused, and a test replays a validly signed version 1 blob to each. The
-  version goes up with every change to the signed fields, a thread's fields or a revision's fields: a
-  test pins each version to its schema's fingerprint. Version 2 was never deployed, so the seventh
-  round settled its fields (key_id and revision joined) in place, with its fingerprint re-pinned; the
-  tenth round added the revision's policy digest the same way.
+- `version` is 4, the only version the exporter signs (the plain lines: items and theme counts in place of
+  threads). The app and the Worker read versions 3 and 4 (`READ_VERSIONS`), so the version 3 snapshot
+  already stored is still served and drawn until the first version 4 upload replaces it; version 2 is no
+  longer read. `wellFormed` checks the exact shape for each version before the signature is read: for 4,
+  every item's exact fields, fixed words, lengths and times (`itemProblem`), every theme in order with
+  `count >= paused >= 0` (`themesProblem`), and `unwritten_rows`; for 3, each thread's exact fields.
+  Version 1 (no app, purpose or key id in its signed bytes) is refused, and a test replays a validly
+  signed version 1 blob to each. The version goes up with every change to the signed fields, an item's
+  or a thread's fields or a revision's fields: a test pins each version to its schema's fingerprint.
+  Version 2 was never deployed, so the seventh round settled its fields (key_id and revision joined) in
+  place, with its fingerprint re-pinned; the tenth round added the revision's policy digest the same way.
 - `app` (`harness-surface`) and `purpose` (`in-motion-snapshot`) are fixed identifiers, so a later
   command envelope can carry its own purpose under its own key and neither signature can be replayed
   as the other.
@@ -494,7 +554,7 @@ as `sig`. Everything but `sig` is signed:
   `commit` the full hash, `seq` the commit's count of ancestors, itself included (`git rev-list
   --count`), which only grows along a branch, and (tenth round) `policy` the policy digest (An upload
   needs a revision, above). Ninth round: the commit is resolved once (`git rev-parse HEAD`), its
-  `seq` is counted from that hash, and the files the snapshot is made from (`state/PENDING.md`, the
+  `seq` is counted from that hash, and the files the snapshot is made from (`state/PENDING.md`, the plain lines `state/surface.md`, the
   holds file, the notes) are read from that commit's tree (`git ls-tree` and `git cat-file --batch`, held
   in memory), never the checkout: an edit, a commit or a pull during the export changes nothing signed,
   and the signed revision always matches the bytes (a test edits, commits and pushes in the middle of an
@@ -635,11 +695,21 @@ number alone (kept). The fixture config's `allow_words` lists the fixture record
 as the owner's would.
 P122 and P123 are the assistant's rows touched within 14 days: the fixture's Next.
 
+**The plain lines** (`export/v4.test.ts`, with the fixture `export/fixtures/plain`, a record with
+`state/surface.md`, holds and a note): version 4's items in the app's order, Move forced to `you`, since,
+last_moved, asked and fresh, every theme counted with zeros, the left-out, skipped and unwritten counts, a
+line for a closed row ignored; each privacy gate on the plain cells and the open row (the marker, a private
+term, a stem, money and account shapes, a long number, a configured name, an oversize cell), the plain text
+sent as written; every malformed version 4 shape refused by `wellFormed`, signed or not; the signer's gate;
+the command line (`--out`, the dry run and the unattended line); and the lines check, as functions and as a
+command. The Worker accepts and serves version 4 and still 3, and refuses a malformed 4 (`worker/worker.test.ts`
+and under workerd).
+
 **The roadmap** (`export/roadmap.test.ts`, `app/__tests__/roadmap.test.tsx`): each rule of the phase
 and its order, every fixture row's phase, threads in the open table's order, a private or skipped row
 in no phase, the phase refused by the gate as anything but its three words (a private term included,
-the refusal naming the path only), version 3's and version 2's shapes under `wellFormed` and their
-signatures, the Worker storing and serving both (in Bun and under workerd), and the app drawing Home's
+the refusal naming the path only), version 3's shape under `wellFormed` and its signature (version 2 now
+refused), the Worker storing and serving it (in Bun and under workerd), and the app drawing Home's
 Next and the Roadmap (In motion, Next, Later folded by area) from the signed fixture snapshot
 (`app/__tests__/fixtures/snapshot.json`, made by `fixtures/make.ts`), and an older snapshot as In
 motion only.
@@ -1203,7 +1273,7 @@ cross-site simple request.
   text or other field; 404 when nothing is stored. Any other method is 405.
 - **PUT** needs the same assertion check with the exporter's client id (`common_name` only), the right
   `X-Surface-Publisher` value, a body of at most 512 KiB counted in bytes (else 413), exactly the
-  signed fields and `sig` with version 3 (or 2, from before the Roadmap), each thread with exactly its
+  signed fields and `sig` with version 4 (or 3, from before the plain lines), each item and theme, or each thread, with exactly its
   version's fields, the app and the purpose, a signature that verifies under the
   listed entry its signed `key_id` names, that entry not retired (else 403, one message for both since
   the eighth round, so the answer doesn't say which keys still count), a `made_at` no more than 5 minutes ahead of the Worker's clock and no more than 24

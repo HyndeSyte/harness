@@ -14,14 +14,40 @@ import {
   isRevision,
   PURPOSE_SNAPSHOT,
   type Revision,
+  isLine,
+  itemProblem,
   REVISION_FIELDS,
-  SIGNED_FIELDS,
+  SIGNED_FIELDS_V3,
   signedBytes,
   SNAPSHOT_VERSION,
+  themesProblem,
   THREAD_FIELDS,
   toBase64,
 } from "../shared/canonical";
 import { PHASES, STATES, WHO, type Phase, type Signed, type Snapshot, type State, type Thread, type Who } from "../shared/snapshot";
+import {
+  AREAS,
+  ITEM_FIELDS,
+  LINE_MAX,
+  MOVES,
+  SIGNED_FIELDS_V4,
+  THEME_FIELDS,
+  THEMES,
+  TITLE_MAX as PLAIN_TITLE_MAX,
+  type Area,
+  type Item,
+  type Move,
+  type SignedV4,
+  type SnapshotV4,
+  type Theme,
+  type ThemeCount,
+} from "../shared/v4";
+
+// The version the exporter builds (main): 4, the plain lines (state/surface.md). The version 3 pipeline
+// below (threadOf, buildSnapshotV3, sanitise and the word lists) is no longer run by main; it stays,
+// with its tests, until the first version 4 upload has replaced the live version 3 snapshot, and goes
+// in a later change.
+export const SNAPSHOT_VERSION_3 = 3;
 
 export const TITLE_MAX = 140;
 export const STEP_MAX = 200;
@@ -914,14 +940,14 @@ export function treeSource(record: string, commit: string): RecordSource {
   return { read: (rel) => files.get(rel) };
 }
 
-function readHolds(source: RecordSource): Record<string, Hold> {
+export function readHolds(source: RecordSource): Record<string, Hold> {
   const text = source.read("state/holds.json");
   if (text === undefined) return {};
   const data = JSON.parse(text);
   return data && typeof data === "object" ? data : {};
 }
 
-function noteTimes(source: RecordSource, id: string): string[] {
+export function noteTimes(source: RecordSource, id: string): string[] {
   const text = source.read(`state/notes/${id}.md`);
   if (text === undefined) return [];
   const times: string[] = [];
@@ -1059,8 +1085,9 @@ export function gateId(id: string): GatedText {
 export function gateTime(ms: number): GatedText {
   return mark(new Date(ms).toISOString());
 }
-// One of the fixed words: a who, a state, the app or the purpose.
-const FIXED: readonly string[] = [...WHO, ...STATES, ...PHASES, APP_ID, PURPOSE_SNAPSHOT];
+// One of the fixed words: a who, a state, a phase, the app or the purpose; and version 4's areas, moves
+// and themes (shared/v4.ts).
+const FIXED: readonly string[] = [...WHO, ...STATES, ...PHASES, APP_ID, PURPOSE_SNAPSHOT, ...AREAS, ...MOVES, ...THEMES];
 export function gateFixed<T extends string>(word: T): T & GatedText {
   if (!FIXED.includes(word)) throw new Error("gateFixed: not a fixed word");
   return mark(word) as T & GatedText;
@@ -1195,7 +1222,7 @@ function threadItems(v: unknown, path: string): unknown[] {
 // once from an enumerable data property after the input's shape is checked (closed() on the object
 // and each thread and the revision, the array's index descriptors), with the key id added. Nothing of
 // the caller's object is kept, so what is checked is what is signed. Frozen.
-export function plainSignedCopy(s: unknown, keyIdHex: string): Signed {
+export function plainSignedCopyV3(s: unknown, keyIdHex: string): Signed {
   const src = closed(s, PIPELINE_FIELDS, "snapshot");
   const field = (k: string) => primitive(dataValue(src, k, `snapshot.${k}`), `snapshot.${k}`);
   const str = (v: unknown, path: string): string => {
@@ -1209,7 +1236,7 @@ export function plainSignedCopy(s: unknown, keyIdHex: string): Signed {
   const isWho = (v: unknown): v is Who => (WHO as readonly unknown[]).includes(v);
   const isState = (v: unknown): v is State => (STATES as readonly unknown[]).includes(v);
   const isPhase = (v: unknown): v is Phase => (PHASES as readonly unknown[]).includes(v);
-  if (field("version") !== SNAPSHOT_VERSION) throw new Error("snapshot.version: not the version this exporter signs");
+  if (field("version") !== SNAPSHOT_VERSION_3) throw new Error("snapshot.version: not the version this exporter signs");
   if (field("app") !== APP_ID) throw new Error("snapshot.app: not the app");
   if (field("purpose") !== PURPOSE_SNAPSHOT) throw new Error("snapshot.purpose: not the purpose");
   const items = threadItems(dataValue(src, "threads", "snapshot.threads"), "snapshot.threads");
@@ -1247,7 +1274,7 @@ export function plainSignedCopy(s: unknown, keyIdHex: string): Signed {
   }
   Object.freeze(threads);
   return Object.freeze({
-    version: SNAPSHOT_VERSION,
+    version: SNAPSHOT_VERSION_3,
     app: APP_ID,
     purpose: PURPOSE_SNAPSHOT,
     key_id: keyIdHex,
@@ -1259,7 +1286,7 @@ export function plainSignedCopy(s: unknown, keyIdHex: string): Signed {
   });
 }
 // The pipeline's fields: every signed field but the key id, which signing adds.
-const PIPELINE_FIELDS: readonly string[] = SIGNED_FIELDS.filter((k) => k !== "key_id");
+const PIPELINE_FIELDS: readonly string[] = SIGNED_FIELDS_V3.filter((k) => k !== "key_id");
 
 // Every string in a plain value (objects and arrays walked, own enumerable data fields only) is its own
 // normal form (normalise). Throws, naming the path only.
@@ -1278,13 +1305,13 @@ function everyStringNormal(v: unknown, path: string): void {
 // and by the unknown-word check (freeTextProblem); the area against the config's list (and sanitise);
 // the id, times, key id and revision by their shapes; who, state, app and purpose by their fixed lists.
 // Throws, naming the path only, never the value.
-export function checkSigned(value: unknown, policy: Policy): void {
-  const s = closed(value, SIGNED_FIELDS, "snapshot");
+export function checkSignedV3(value: unknown, policy: Policy): void {
+  const s = closed(value, SIGNED_FIELDS_V3, "snapshot");
   // Tenth round (follow-up 3): every string anywhere in the signed object, whatever its field, is in the
   // one normal form (NFKC, the cut's ellipsis aside, no invisible formatting character), before any
   // field's own check.
   everyStringNormal(s, "snapshot");
-  if (s.version !== SNAPSHOT_VERSION) throw new Error("snapshot.version: not the version this exporter signs");
+  if (s.version !== SNAPSHOT_VERSION_3) throw new Error("snapshot.version: not the version this exporter signs");
   if (s.app !== APP_ID) throw new Error("snapshot.app: not the app");
   if (s.purpose !== PURPOSE_SNAPSHOT) throw new Error("snapshot.purpose: not the purpose");
   if (typeof s.key_id !== "string" || !/^[0-9a-f]{16}$/.test(s.key_id)) throw new Error("snapshot.key_id: not a key id");
@@ -1455,15 +1482,15 @@ export const leftoverLine = (l: LeftoverAt) => `${l.where}: ${l.field}: ${l.word
 // What fails a --strict run (and so every --put): a warning (a malformed or oversized row), a
 // capitalised word the gate replaced, or an unknown word in any free-text field. Places only, never
 // words.
-export function strictProblems(b: Built): { warnings: string[]; leftovers: LeftoverAt[]; unknown: LeftoverAt[] } {
+export function strictProblems(b: Pick<Built, "warnings" | "leftovers" | "unknowns">): { warnings: string[]; leftovers: LeftoverAt[]; unknown: LeftoverAt[] } {
   return { warnings: b.warnings, leftovers: b.leftovers, unknown: b.unknowns };
 }
-export const strictFails = (b: Built) => {
+export const strictFails = (b: Pick<Built, "warnings" | "leftovers" | "unknowns">) => {
   const p = strictProblems(b);
   return p.warnings.length + p.leftovers.length + p.unknown.length > 0;
 };
 
-export function buildSnapshot(
+export function buildSnapshotV3(
   record: string,
   policy: Policy,
   now = new Date(),
@@ -1530,7 +1557,7 @@ export function buildSnapshot(
   }
   return {
     snapshot: {
-      version: SNAPSHOT_VERSION,
+      version: SNAPSHOT_VERSION_3,
       app: gateFixed(APP_ID),
       purpose: gateFixed(PURPOSE_SNAPSHOT),
       made_at: gateTime(now.getTime()),
@@ -1550,6 +1577,446 @@ export function buildSnapshot(
     allowSaved,
     prints,
   };
+}
+
+// --- version 4: the plain lines (shared/v4.ts) ------------------------------------------------
+
+// The record's plain lines: org/state/surface.md, one table, one row per open item, written for the
+// owner. Read from the same source as the open list (the checkout, or the signed revision's tree), so
+// the revision checks cover it as they cover the rest of state/.
+export const SURFACE_FILE = "state/surface.md";
+export const SURFACE_COLUMNS = ["id", "area", "theme", "title", "status", "waits", "done", "move", "asked", "written"] as const;
+
+export interface SurfaceLine {
+  id: string;
+  area: string;
+  theme: string; // "" when empty
+  title: string;
+  status: string;
+  waits: string | null;
+  done: string;
+  move: string;
+  asked: string; // "" when empty
+  written: string; // "" when empty
+  line: number;
+  raw: string;
+}
+
+// The plain lines' table, or null when the file has no table with every column. Every cell in the one
+// normal form (normalise: NFKC, no invisible formatting character), trimmed; the fixed words (area,
+// theme, move) in lower case. Nothing else is rewritten: the line is his to read as it was written.
+export function surfaceLines(text: string): SurfaceLine[] | null {
+  const t = tables(text).find((tb) => SURFACE_COLUMNS.every((c) => tb.header.includes(c)));
+  if (!t) return null;
+  return t.rows.map((r) => {
+    const c = (k: string) => normalise(r.cells[k] ?? "").trim();
+    const opt = (k: string) => (empty(r.cells[k]) ? "" : c(k));
+    return {
+      id: c("id"),
+      area: c("area").toLowerCase(),
+      theme: opt("theme").toLowerCase(),
+      title: c("title"),
+      status: c("status"),
+      waits: empty(r.cells["waits"]) ? null : c("waits"),
+      done: c("done"),
+      move: c("move").toLowerCase(),
+      asked: opt("asked"),
+      written: opt("written"),
+      line: r.line,
+      raw: r.raw,
+    };
+  });
+}
+
+// A day he asked: "Nov 15" (placed by toTime against made_at) or an ISO day, as midnight UTC; null when
+// the cell is not a day.
+export function askedDay(cell: string, madeAt: number): number | null {
+  if (!/^[A-Za-z]{3}[a-z]*\.? \d{1,2}$/.test(cell) && !/^\d{4}-\d{2}-\d{2}$/.test(cell)) return null;
+  const t = toTime(cell, madeAt);
+  return t !== null && t % DAY_MS === 0 ? t : null;
+}
+
+// What makes a line unusable (the row is then skipped, with a warning naming the file and row), or
+// null. The shape the app reads (shared/canonical.ts itemProblem) and the contract's rules for Theme.
+// A Written that can't be read is not one: the line still shows, as not fresh.
+export function lineProblem(l: SurfaceLine, madeAt: number): string | null {
+  if (!(AREAS as readonly string[]).includes(l.area)) return "Area is not one of the fixed areas";
+  if (l.theme && !(THEMES as readonly string[]).includes(l.theme)) return "Theme is not one of the fixed themes";
+  if (l.theme && (l.area !== "dock" || l.asked)) return "a Theme is only for the assistant's own work (Area dock, Asked empty)";
+  if (!isLine(l.title, PLAIN_TITLE_MAX)) return `Title is empty or longer than ${PLAIN_TITLE_MAX} characters`;
+  for (const [k, v] of [["Status", l.status], ["Done", l.done]] as const) if (!isLine(v, LINE_MAX)) return `${k} is empty or longer than ${LINE_MAX} characters`;
+  if (l.waits !== null && !isLine(l.waits, LINE_MAX)) return `Waits is longer than ${LINE_MAX} characters`;
+  if (!(MOVES as readonly string[]).includes(l.move)) return "Move is not one of the fixed moves";
+  if (l.asked && askedDay(l.asked, madeAt) === null) return "Asked is not a day";
+  return null;
+}
+
+// The privacy gates for version 4 (surface/README.md, Privacy). The plain cells (Title, Status, Waits,
+// Done) are written for the owner, so they skip the version 3 rewrite (strippers, names, the proper-noun
+// gate, the word lists): what he reads is what was written. They still pass every exclusion gate:
+// - the private marker: on the open row (final, as before) and on the line itself;
+// - a cell too long to match whole (MATCH_SPAN), on the open row and on the plain cells: left out, warned;
+// - on the plain cells, everything isExcluded checks: the private terms, the stems, money, account
+//   shapes and long numbers. A plain cell that matches leaves the row out: it is the text that is sent;
+// - on the plain cells, a configured name (the config's owner_names and names, namesConfigured): version 3
+//   rewrote one to "you" or "someone"; without the rewrite, a line that names a configured person leaves
+//   its row out instead (lines-check names the line to fix). A name on no list is not caught here: the
+//   line's own rules keep names out (surface/README.md, The plain lines);
+// - on the open row, the stems, money and account shapes (openRowTopic): they say what the row is about
+//   (money, health), which the surface never shows, however its line is worded. Not the private terms
+//   or long numbers: those guard the text itself, and the open row's text is never sent, so a row whose
+//   open-row text holds a private term is still sent when its plain cells are clean.
+// A row counted by theme sends no text at all (only a count), so only the private marker leaves it out.
+// Whether a text names a configured person (owner_names or names, in any part, case or accent): the
+// version 3 name replacement would change it.
+export function namesConfigured(policy: Pick<Policy, "ownerNames" | "names">, ...texts: string[]): boolean {
+  return texts.some((t) => replaceNames(t, policy) !== t.replace(/[\u0001-\u0004]/g, ""));
+}
+
+export function openRowTopic(policy: Policy, ...texts: string[]): boolean {
+  return texts.some((t) => policy.stems.test(fold(t)) || namesMoney(t) || namesAccount(t));
+}
+
+export interface ExportItem extends Item {
+  id: GatedText;
+  area: Area & GatedText;
+  title: GatedText;
+  status: GatedText;
+  waits: GatedText | null;
+  done: GatedText;
+  move: Move & GatedText;
+  asked: GatedText | null;
+  since: GatedText;
+  last_moved: GatedText;
+}
+export interface ExportThemeCount extends ThemeCount {
+  theme: Theme & GatedText;
+}
+export interface ExportSignedV4 extends Omit<SignedV4, "key_id"> {
+  app: typeof APP_ID & GatedText;
+  purpose: typeof PURPOSE_SNAPSHOT & GatedText;
+  made_at: GatedText;
+  revision: { seq: number; commit: GatedText; policy: GatedText } | null;
+  items: ExportItem[];
+  themes: ExportThemeCount[];
+}
+
+// A plain cell for the snapshot: a line of at most `max` characters in the one normal form.
+export function gatePlain(text: string, max: number): GatedText {
+  if (!isLine(text, max) || normalise(text) !== text) throw new Error("gatePlain: not a line in the normal form");
+  return mark(text);
+}
+
+export type OutcomeV4 =
+  | { kind: "item"; item: ExportItem }
+  | { kind: "theme"; theme: Theme; parked: boolean }
+  | { kind: "unwritten" }
+  | { kind: "excluded"; warning?: string; term?: boolean }
+  | { kind: "skipped"; reason: string };
+
+// One open row and its line (undefined: none; "twice": more than one line has its Id) to what the
+// snapshot carries of it. In order: a malformed id or Since is skipped; the private marker leaves it
+// out; no line is unwritten (a count, never shown); a line that can't be read is skipped; Move is "you"
+// whenever the open row waits on the owner (stateOf); the assistant's own work (Area dock, Asked
+// empty, a Theme) is a theme count; anything else is an item once it passes the gates above.
+export function itemOf(
+  row: OpenRow,
+  hold: Hold | undefined,
+  notes: string[],
+  line: SurfaceLine | undefined | "twice",
+  policy: Policy,
+  madeAt: number,
+): OutcomeV4 {
+  if (!ID_RE.test(row.id)) return { kind: "skipped", reason: "no valid id" };
+  if (markedPrivate(row.cells, row.raw)) return { kind: "excluded" };
+  const since = toTime(row.since, madeAt);
+  if (since === null) return { kind: "skipped", reason: "no valid Since time" };
+  if (line === undefined) return { kind: "unwritten" };
+  if (line === "twice") return { kind: "skipped", reason: `more than one line in ${SURFACE_FILE}` };
+  if (PRIVATE_TAG.test(line.raw)) return { kind: "excluded" };
+  const problem = lineProblem(line, madeAt);
+  if (problem) return { kind: "skipped", reason: `its line in ${SURFACE_FILE} (row ${line.line}): ${problem}` };
+  const move = (stateOf(row, hold, policy.owners) === "waiting on you" ? "you" : line.move) as Move;
+  if (line.area === "dock" && !line.asked && line.theme) return { kind: "theme", theme: line.theme as Theme, parked: move === "parked" };
+  const plain = [line.title, line.status, line.waits ?? "", line.done];
+  if ([...allCells(row), ...plain].some(oversize)) return { kind: "excluded", warning: `a cell longer than ${MATCH_SPAN} characters` };
+  if (openRowTopic(policy, ...allCells(row)) || isExcluded(policy, ...plain) || namesConfigured(policy, ...plain)) return { kind: "excluded", term: true };
+  const at = (t: string | undefined) => toTime(t, madeAt);
+  const times = [since, ...notes.map(at), at(hold?.taken), at(hold?.renewed)].filter((t): t is number => t !== null);
+  const lastMoved = Math.max(...times);
+  const written = line.written ? at(line.written) : null;
+  const asked = line.asked ? askedDay(line.asked, madeAt) : null;
+  return {
+    kind: "item",
+    item: {
+      id: gateId(row.id),
+      area: gateFixed(line.area as Area),
+      title: gatePlain(line.title, PLAIN_TITLE_MAX),
+      status: gatePlain(line.status, LINE_MAX),
+      waits: line.waits === null ? null : gatePlain(line.waits, LINE_MAX),
+      done: gatePlain(line.done, LINE_MAX),
+      move: gateFixed(move),
+      asked: asked === null ? null : gateTime(asked),
+      since: gateTime(since),
+      last_moved: gateTime(lastMoved),
+      fresh: written !== null && written >= lastMoved,
+    },
+  };
+}
+
+// The app's order: Move (you, cain, queued, parked), then last_moved newest first; the open table's
+// order breaks a tie (the sort is stable).
+export function itemOrder(a: Item, b: Item): number {
+  return MOVES.indexOf(a.move) - MOVES.indexOf(b.move) || Date.parse(b.last_moved) - Date.parse(a.last_moved);
+}
+
+export interface BuiltV4 {
+  snapshot: ExportSignedV4;
+  // One line per malformed or oversized row: path and row number, never the row's text.
+  warnings: string[];
+  // Version 3's word reports: always empty here (the plain lines skip the word lists), kept so the
+  // dry run and --strict read both the same way.
+  leftovers: LeftoverAt[];
+  unknowns: LeftoverAt[];
+  nameLike: LeftoverAt[];
+  // How many items each area has.
+  areas: Record<string, number>;
+  // The rows left out by a gate (term), and (version 3 only) by a word: counts only.
+  leftOut: { term: number; word: number };
+  dropped: { leftovers: LeftoverAt[]; unknowns: LeftoverAt[]; nameLike: LeftoverAt[] };
+  vocabOnly: number;
+  allowSaved: number;
+  prints: string[];
+  // Rows counted in a theme, and items whose line is older than the row's last move.
+  themed: number;
+  stale: number;
+}
+
+// The version 4 snapshot from the record: the open table (state/PENDING.md), the holds, the notes and
+// the plain lines (state/surface.md). A line whose Id is not an open row is ignored. Without the file,
+// every open row is unwritten.
+export function buildSnapshot(
+  record: string,
+  policy: Policy,
+  now = new Date(),
+  revision: Revision | null = null,
+  source: RecordSource = diskSource(record),
+): BuiltV4 {
+  const path = join(record, "state", "PENDING.md");
+  const pending = source.read("state/PENDING.md");
+  if (pending === undefined) throw new Error("the record has no state/PENDING.md");
+  const surfaceText = source.read(SURFACE_FILE);
+  const lines = surfaceText === undefined ? [] : surfaceLines(surfaceText);
+  if (lines === null) throw new Error(`${SURFACE_FILE} has no table with columns ${SURFACE_COLUMNS.join(", ")}`);
+  const byId = new Map<string, SurfaceLine | "twice">();
+  for (const l of lines) byId.set(l.id.toUpperCase(), byId.has(l.id.toUpperCase()) ? "twice" : l);
+  const holds = readHolds(source);
+  const madeAt = now.getTime();
+  const items: ExportItem[] = [];
+  const counts = new Map<Theme, { count: number; paused: number }>(THEMES.map((t) => [t, { count: 0, paused: 0 }]));
+  const warnings: string[] = [];
+  const areas: Record<string, number> = {};
+  let excluded = 0;
+  let skipped = 0;
+  let unwritten = 0;
+  let themed = 0;
+  let stale = 0;
+  const leftOut = { term: 0, word: 0 };
+  for (const r of openTable(pending).rows) {
+    const row = toOpenRow(r);
+    const okId = ID_RE.test(row.id);
+    const out = itemOf(row, okId ? holds[row.id] : undefined, okId ? noteTimes(source, row.id) : [], okId ? byId.get(row.id.toUpperCase()) : undefined, policy, madeAt);
+    const where = `${path}:${row.line}`;
+    if (out.kind === "item") {
+      items.push(out.item);
+      areas[out.item.area] = (areas[out.item.area] ?? 0) + 1;
+      if (!out.item.fresh) stale++;
+    } else if (out.kind === "theme") {
+      const c = counts.get(out.theme)!;
+      c.count++;
+      if (out.parked) c.paused++;
+      themed++;
+    } else if (out.kind === "unwritten") unwritten++;
+    else if (out.kind === "excluded") {
+      excluded++;
+      if (out.term) leftOut.term++;
+      if (out.warning) warnings.push(`${where}: row left out, ${out.warning}`);
+    } else {
+      skipped++;
+      warnings.push(`${where}: row skipped, ${out.reason}`);
+    }
+  }
+  items.sort(itemOrder);
+  return {
+    snapshot: {
+      version: SNAPSHOT_VERSION_4_SIGNED,
+      app: gateFixed(APP_ID),
+      purpose: gateFixed(PURPOSE_SNAPSHOT),
+      made_at: gateTime(madeAt),
+      revision: revision ? gateRevision(revision.seq, revision.commit, revision.policy) : null,
+      items,
+      themes: THEMES.map((t) => ({ theme: gateFixed(t), ...counts.get(t)! })),
+      excluded_rows: excluded,
+      skipped_rows: skipped,
+      unwritten_rows: unwritten,
+    },
+    warnings,
+    leftovers: [],
+    unknowns: [],
+    nameLike: [],
+    areas,
+    leftOut,
+    dropped: { leftovers: [], unknowns: [], nameLike: [] },
+    vocabOnly: 0,
+    allowSaved: 0,
+    prints: [],
+    themed,
+    stale,
+  };
+}
+const SNAPSHOT_VERSION_4_SIGNED = 4 as const;
+
+// The copy signing uses for version 4, as plainSignedCopyV3 does for version 3: a fresh, frozen plain
+// object built only from the input's primitive values, each read once from an enumerable data property
+// after the shape is checked (closed() on the object, each item, each theme count and the revision).
+export function plainSignedCopyV4(s: unknown, keyIdHex: string): SignedV4 {
+  const src = closed(s, PIPELINE_FIELDS_V4, "snapshot");
+  const field = (k: string) => primitive(dataValue(src, k, `snapshot.${k}`), `snapshot.${k}`);
+  const count = (v: unknown, path: string): number => {
+    if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0) throw new Error(`${path}: not a count`);
+    return v;
+  };
+  if (field("version") !== SNAPSHOT_VERSION) throw new Error("snapshot.version: not the version this exporter signs");
+  if (field("app") !== APP_ID) throw new Error("snapshot.app: not the app");
+  if (field("purpose") !== PURPOSE_SNAPSHOT) throw new Error("snapshot.purpose: not the purpose");
+  const str = (v: unknown, path: string): string => {
+    if (typeof v !== "string") throw new Error(`${path}: not a string`);
+    return v;
+  };
+  const strOrNull = (v: unknown, path: string): string | null => (v === null ? null : str(v, path));
+  const valuesOf = (raw: unknown, keys: readonly string[], path: string) => {
+    const o = closed(raw, keys, path);
+    const v: Record<string, string | number | boolean | null> = {};
+    for (const k of keys) {
+      const x = dataValue(o, k, `${path}.${k}`);
+      v[k] = typeof x === "boolean" ? x : primitive(x, `${path}.${k}`);
+    }
+    return v;
+  };
+  const isArea = (v: unknown): v is Area => (AREAS as readonly unknown[]).includes(v);
+  const isMove = (v: unknown): v is Move => (MOVES as readonly unknown[]).includes(v);
+  const isTheme = (v: unknown): v is Theme => (THEMES as readonly unknown[]).includes(v);
+  const items: Item[] = threadItems(dataValue(src, "items", "snapshot.items"), "snapshot.items").map((raw, i) => {
+    const path = `snapshot.items[${i}]`;
+    const v = valuesOf(raw, ITEM_FIELDS, path);
+    if (!isArea(v.area)) throw new Error(`${path}.area: not a fixed word`);
+    if (!isMove(v.move)) throw new Error(`${path}.move: not a fixed word`);
+    if (typeof v.fresh !== "boolean") throw new Error(`${path}.fresh: not true or false`);
+    return Object.freeze({
+      id: str(v.id, `${path}.id`),
+      area: v.area,
+      title: str(v.title, `${path}.title`),
+      status: str(v.status, `${path}.status`),
+      waits: strOrNull(v.waits, `${path}.waits`),
+      done: str(v.done, `${path}.done`),
+      move: v.move,
+      asked: strOrNull(v.asked, `${path}.asked`),
+      since: str(v.since, `${path}.since`),
+      last_moved: str(v.last_moved, `${path}.last_moved`),
+      fresh: v.fresh,
+    });
+  });
+  const themes: ThemeCount[] = threadItems(dataValue(src, "themes", "snapshot.themes"), "snapshot.themes").map((raw, i) => {
+    const path = `snapshot.themes[${i}]`;
+    const v = valuesOf(raw, THEME_FIELDS, path);
+    if (!isTheme(v.theme)) throw new Error(`${path}.theme: not a fixed word`);
+    return Object.freeze({ theme: v.theme, count: count(v.count, `${path}.count`), paused: count(v.paused, `${path}.paused`) });
+  });
+  const rawRevision = dataValue(src, "revision", "snapshot.revision");
+  let revision: Revision | null = null;
+  if (rawRevision !== null) {
+    const r = valuesOf(rawRevision, REVISION_FIELDS, "snapshot.revision");
+    const rev = { seq: r.seq, commit: r.commit, policy: r.policy };
+    if (!isRevision(rev)) throw new Error("snapshot.revision: not a revision");
+    revision = Object.freeze({ seq: rev.seq, commit: rev.commit, policy: rev.policy });
+  }
+  Object.freeze(items);
+  Object.freeze(themes);
+  return Object.freeze({
+    version: SNAPSHOT_VERSION_4_SIGNED,
+    app: APP_ID,
+    purpose: PURPOSE_SNAPSHOT,
+    key_id: keyIdHex,
+    made_at: str(field("made_at"), "snapshot.made_at"),
+    revision,
+    items,
+    themes,
+    excluded_rows: count(field("excluded_rows"), "snapshot.excluded_rows"),
+    skipped_rows: count(field("skipped_rows"), "snapshot.skipped_rows"),
+    unwritten_rows: count(field("unwritten_rows"), "snapshot.unwritten_rows"),
+  });
+}
+const PIPELINE_FIELDS_V4: readonly string[] = SIGNED_FIELDS_V4.filter((k) => k !== "key_id");
+
+// The run-time gate for version 4, on every signing: the closed schema (exactly the signed fields, an
+// item's, a theme count's, a revision's), every string in the one normal form, each item's shape as the
+// app reads it (itemProblem: fixed words, times, lengths), the themes exactly THEMES in order with
+// count >= paused >= 0, the ids each once, the items in the app's order, and the privacy gates again on
+// each item's plain text itself (isExcluded and the private marker), whatever made the string. Throws,
+// naming the path only, never the value.
+export function checkSignedV4(value: unknown, policy: Policy): void {
+  const s = closed(value, SIGNED_FIELDS_V4, "snapshot");
+  everyStringNormal(s, "snapshot");
+  if (s.version !== SNAPSHOT_VERSION) throw new Error("snapshot.version: not the version this exporter signs");
+  if (s.app !== APP_ID) throw new Error("snapshot.app: not the app");
+  if (s.purpose !== PURPOSE_SNAPSHOT) throw new Error("snapshot.purpose: not the purpose");
+  if (typeof s.key_id !== "string" || !/^[0-9a-f]{16}$/.test(s.key_id)) throw new Error("snapshot.key_id: not a key id");
+  if (!isIsoTime(s.made_at)) throw new Error("snapshot.made_at: not a time");
+  if (s.revision !== null) {
+    closed(s.revision, REVISION_FIELDS, "snapshot.revision");
+    if (!isRevision(s.revision)) throw new Error("snapshot.revision: not a revision");
+  }
+  for (const k of ["excluded_rows", "skipped_rows", "unwritten_rows"] as const)
+    if (typeof s[k] !== "number" || !Number.isSafeInteger(s[k]) || (s[k] as number) < 0) throw new Error(`snapshot.${k}: not a count`);
+  const items = threadItems(s.items, "snapshot.items");
+  const seen = new Set<string>();
+  // Whether one item may come before another in the app's order: its Move's rank first, then
+  // last_moved newest first (itemProblem has checked both fields of each by then).
+  const rank = (o: Record<string, unknown>) => MOVES.findIndex((m) => m === o.move);
+  const inOrder = (a: Record<string, unknown>, b: Record<string, unknown>) =>
+    rank(a) < rank(b) || (rank(a) === rank(b) && Date.parse(String(a.last_moved)) >= Date.parse(String(b.last_moved)));
+  items.forEach((raw, i) => {
+    const path = `snapshot.items[${i}]`;
+    const t = closed(raw, ITEM_FIELDS, path);
+    const problem = itemProblem(t);
+    if (problem) throw new Error(problem.includes(":") ? `${path}.${problem}` : `${path}: ${problem}`);
+    const texts = [t.title, t.status, t.waits, t.done] as (string | null)[];
+    if (texts.some((x) => x !== null && PRIVATE_TAG.test(x))) throw new Error(`${path}: the private marker`);
+    if (isExcluded(policy, ...texts)) throw new Error(`${path}: a number, an amount, an account shape, a stem or a private term`);
+    if (namesConfigured(policy, ...texts.filter((x): x is string => x !== null))) throw new Error(`${path}: a configured name`);
+    const id = (t.id as string).toUpperCase();
+    if (seen.has(id)) throw new Error(`${path}.id: a record code given twice`);
+    seen.add(id);
+    if (i > 0 && !inOrder(closed(items[i - 1], ITEM_FIELDS, `snapshot.items[${i - 1}]`), t)) throw new Error(`${path}: not in the app's order`);
+  });
+  const themes = threadItems(s.themes, "snapshot.themes");
+  themes.forEach((raw, i) => closed(raw, THEME_FIELDS, `snapshot.themes[${i}]`));
+  const tp = themesProblem(themes);
+  if (tp) throw new Error(`snapshot.themes${tp.startsWith("[") ? "" : ": "}${tp}`);
+}
+
+// --- either version, at signing ---------------------------------------------------------------
+
+// The plain copy and the run-time gate of the snapshot's own version: version 4 (what main builds), or
+// version 3 (the earlier pipeline, still signed for its tests until it goes). Any other version is
+// refused by the version 3 path's own check.
+export function plainSignedCopy(s: unknown, keyIdHex: string): Signed | SignedV4 {
+  const version = isPlainObject(s) ? Object.getOwnPropertyDescriptor(s, "version")?.value : undefined;
+  return version === SNAPSHOT_VERSION ? plainSignedCopyV4(s, keyIdHex) : plainSignedCopyV3(s, keyIdHex);
+}
+export function checkSigned(value: unknown, policy: Policy): void {
+  const version = isPlainObject(value) ? Object.getOwnPropertyDescriptor(value, "version")?.value : undefined;
+  return version === SNAPSHOT_VERSION ? checkSignedV4(value, policy) : checkSignedV3(value, policy);
 }
 
 // --- keys and signatures ------------------------------------------------------------------
@@ -1572,24 +2039,44 @@ export function keyId(raw: Uint8Array): string {
 }
 
 // The signed object: the pipeline's fields with the key id, in the signed fields' order.
-export function withKeyId(s: ExportSigned, keyIdHex: string): Signed {
+export function withKeyId(s: ExportSigned, keyIdHex: string): Signed;
+export function withKeyId(s: ExportSignedV4, keyIdHex: string): SignedV4;
+export function withKeyId(s: ExportSigned | ExportSignedV4, keyIdHex: string): Signed | SignedV4;
+export function withKeyId(s: ExportSigned | ExportSignedV4, keyIdHex: string): Signed | SignedV4 {
+  if (s.version === SNAPSHOT_VERSION) {
+    const v = s as ExportSignedV4;
+    return {
+      version: v.version,
+      app: v.app,
+      purpose: v.purpose,
+      key_id: keyIdHex,
+      made_at: v.made_at,
+      revision: v.revision,
+      items: v.items,
+      themes: v.themes,
+      excluded_rows: v.excluded_rows,
+      skipped_rows: v.skipped_rows,
+      unwritten_rows: v.unwritten_rows,
+    };
+  }
+  const v = s as ExportSigned;
   return {
-    version: s.version,
-    app: s.app,
-    purpose: s.purpose,
+    version: v.version,
+    app: v.app,
+    purpose: v.purpose,
     key_id: keyIdHex,
-    made_at: s.made_at,
-    revision: s.revision,
-    threads: s.threads,
-    excluded_rows: s.excluded_rows,
-    skipped_rows: s.skipped_rows,
+    made_at: v.made_at,
+    revision: v.revision,
+    threads: v.threads,
+    excluded_rows: v.excluded_rows,
+    skipped_rows: v.skipped_rows,
   };
 }
 
 // The snapshot's identity (the same as shared/snapshot.ts snapshotId): the SHA-256 of its signed
 // bytes, in hex. It is also the approval digest: the dry run prints it, and --put signs only bytes
 // with this digest (--approve).
-export function snapshotIdOf(s: Signed): string {
+export function snapshotIdOf(s: Signed | SignedV4): string {
   return createHash("sha256").update(signedBytes(s)).digest("hex");
 }
 
@@ -1606,7 +2093,7 @@ export function keyIdOfPrivate(key: KeyObject): string {
 // The object signing would sign, checked without signing: the plain copy (plainSignedCopy) with the key
 // id, through the run-time gate (checkSigned). The dry run calls it to report the gate's verdict and
 // to compute the approval digest; --put calls it, compares the digest, and signs this same object.
-export function gateForSigning(s: unknown, keyIdHex: string, policy: Policy): Signed {
+export function gateForSigning(s: unknown, keyIdHex: string, policy: Policy): Signed | SignedV4 {
   const copy = plainSignedCopy(s, keyIdHex);
   checkSigned(copy, policy);
   return copy;
@@ -1614,7 +2101,7 @@ export function gateForSigning(s: unknown, keyIdHex: string, policy: Policy): Si
 
 // Signs an object gateForSigning returned: the gate runs again on it (it is frozen, so it is the same
 // object checked), and its key id must be this key's. The signature covers exactly its signed bytes.
-export function signGated(gated: Signed, key: KeyObject, policy: Policy): Snapshot {
+export function signGated(gated: Signed | SignedV4, key: KeyObject, policy: Policy): Snapshot | SnapshotV4 {
   if (!Object.isFrozen(gated)) throw new Error("snapshot: not an object the gate returned");
   if (gated.key_id !== keyIdOfPrivate(key)) throw new Error("snapshot.key_id: not this key's id");
   checkSigned(gated, policy);
@@ -1626,7 +2113,7 @@ export function signGated(gated: Signed, key: KeyObject, policy: Policy): Snapsh
 // Signs only what passes the run-time gate, and only a plain copy built from validated values, never
 // the caller's object: the input's shape is checked before the key id is added, the array's index
 // descriptors before any value is read, and the copy is what checkSigned walks and what is signed.
-export function signSnapshot(s: ExportSigned, key: KeyObject, policy: Policy): Snapshot {
+export function signSnapshot(s: ExportSigned | ExportSignedV4, key: KeyObject, policy: Policy): Snapshot | SnapshotV4 {
   return signGated(gateForSigning(s, keyIdOfPrivate(key), policy), key, policy);
 }
 
@@ -1652,6 +2139,7 @@ export const READ_PATHS: readonly (readonly [string, string])[] = [
   ["state/PENDING.md", "state/PENDING.md"],
   ["state/holds.json", "the holds file (state/holds.json)"],
   ["state/notes", "the notes folder (state/notes)"],
+  ["state/surface.md", "the plain lines (state/surface.md)"],
   ["state", "state/"],
 ];
 

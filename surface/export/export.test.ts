@@ -8,7 +8,7 @@ import { verifySnapshot, canonical, fromBase64, WHO } from "../shared/snapshot";
 import { cutCodePoints, signedBytes } from "../shared/canonical";
 import {
   areaOf,
-  buildSnapshot,
+  buildSnapshotV3,
   configProblem,
   fold,
   normalise,
@@ -51,9 +51,9 @@ import {
 } from "./lib";
 import { main, PRIVATE_REPORT, PUT_MAX_BYTES, uploadPreflight } from "./index";
 import { SCHEMA, snapshotId } from "../shared/snapshot";
-import { gitIn, gitRecord, gitRecordFrom, signableRecord, tempRecord } from "./fixtures/temp-record";
+import { gitIn, gitRecord, gitRecordFrom, plainLine, signableRecord, tempRecord } from "./fixtures/temp-record";
 import { keyId, STEM_RULES, namesAccount, namesMoney, gateTokens, inflections, NAME_WORDS_COMMON, recordRevision, parseWordList, parseNameWords } from "./lib";
-import { DEFAULT_REPORT, insideGitWorkTree, writePrivate } from "./index";
+import { DEFAULT_REPORT, insideGitWorkTree, reportText, writePrivate } from "./index";
 import { keyList } from "../shared/snapshot";
 import { fileProblems } from "../check-casts";
 import type { KeyEntry } from "../shared/snapshot";
@@ -63,17 +63,19 @@ const entry = (raw: Uint8Array, retired = false): KeyEntry[] => [{ id: keyId(raw
 
 const FIX = join(import.meta.dir, "fixtures");
 const RECORD = join(FIX, "record");
+// The plain lines' fixture: the command line writes version 4 (export/v4.test.ts has its own tests).
+const PLAIN = join(FIX, "plain");
 const TERMS = join(FIX, "private-terms.txt");
 const CONFIG = join(FIX, "exporter.json");
 const NOW = new Date("2026-11-18T12:00:00Z");
 const policy = makePolicy(readFileSync(TERMS, "utf8"), JSON.parse(readFileSync(CONFIG, "utf8")));
-const built = buildSnapshot(RECORD, policy, NOW);
+const built = buildSnapshotV3(RECORD, policy, NOW);
 const snap = built.snapshot;
 const byId = Object.fromEntries(snap.threads.map((t) => [t.id, t]));
 // The fixture record without the rows holding an unknown word, which the signer refuses whatever the
 // flags (eighth round): what a plain signed export of the fixture uses.
 const SIGNABLE = signableRecord();
-const signableSnap = buildSnapshot(SIGNABLE, policy, NOW).snapshot;
+const signableSnap = buildSnapshotV3(SIGNABLE, policy, NOW).snapshot;
 
 describe("the open list", () => {
   test("reads the open table and not the Done table", () => {
@@ -365,12 +367,14 @@ describe("signature", () => {
     const dir = mkdtempSync(join(tmpdir(), "surface-"));
     expect(await main(["--keygen", dir])).toBe(0);
     const out = join(dir, "snap.json");
-    const run = ["--record", SIGNABLE, "--private-terms", TERMS, "--config", CONFIG];
+    // The command line writes version 4, from the plain lines' fixture.
+    const run = ["--record", PLAIN, "--private-terms", TERMS, "--config", CONFIG];
     expect(await main([...run, "--out", out, "--key", join(dir, "surface.key")])).toBe(0);
     expect(await main(["--verify", out, "--pub", join(dir, "surface.pub")])).toBe(0);
     expect(await main(["--verify", out, "--pub", join(dir, "surface.pub.b64")])).toBe(0);
     const body = readFileSync(out, "utf8");
-    writeFileSync(out, body.replace("Back up", "Back uP"));
+    expect(body).toContain("Tidy the shed");
+    writeFileSync(out, body.replace("Tidy the shed", "Tidy the sheD"));
     expect(await main(["--verify", out, "--pub", join(dir, "surface.pub")])).toBe(1);
   });
 });
@@ -421,14 +425,14 @@ describe("the command line fails closed", () => {
     console.log = (m: string) => void out.push(m);
     console.error = () => {};
     try {
-      expect(await main(["--record", RECORD, "--private-terms", TERMS, "--config", CONFIG, "--dry-run"])).toBe(0);
+      expect(await main(["--record", PLAIN, "--private-terms", TERMS, "--config", CONFIG, "--dry-run"])).toBe(0);
     } finally {
       console.error = err;
       console.log = log;
     }
     const s = JSON.parse(out.join("\n"));
     expect(s.sig).toBeUndefined();
-    expect(s.excluded_rows).toBe(47);
+    expect([s.version, s.excluded_rows, s.unwritten_rows]).toEqual([4, 3, 1]);
   });
 });
 
@@ -492,7 +496,7 @@ describe("the area", () => {
     expect(areaOf("see projects/garden", p)).toBe("garden");
     // And the row itself never exports.
     const rec = tempRecord(["| P1 | Tidy projects/juniper. | Cain | Go. | | Done. | 2026-11-01 |"]);
-    const b = buildSnapshot(rec, p, NOW);
+    const b = buildSnapshotV3(rec, p, NOW);
     expect(b.snapshot.threads.length).toBe(0);
     expect(b.snapshot.excluded_rows).toBe(1);
   });
@@ -541,46 +545,40 @@ describe("the proper-noun gate", () => {
     expect(built.leftovers.map(leftoverPlace).join("\n")).not.toMatch(/Kestrel|Robinsons/);
   });
 
+  // From version 4 the command line sends the plain lines, which skip the gate: what he reads is what
+  // the line says (a configured name or a private term still leaves the row out: export/v4.test.ts).
+  // The gate above stays for version 3, until the first version 4 upload.
   const dir = mkdtempSync(join(tmpdir(), "surface-gate-"));
   const key = join(dir, "surface.key");
-  const rec = tempRecord(["| P1 | Return the drill to Kestrel next door, then lunch. | Cain | Ring at lunch. | | Drill back. | 2026-11-01 |"]);
+  const rec = tempRecord(
+    ["| P1 | Return the drill to Kestrel next door, then lunch. | Cain | Ring at lunch. | | Drill back. | 2026-11-01 |"],
+    [plainLine("P1", { title: "Return the drill", status: "Kestrel next door has it." })],
+  );
   const run = ["--record", rec, "--private-terms", TERMS, "--config", CONFIG];
-  test("under --strict a leftover fails the run: exit 1, nothing written, the field and row only, never the word", async () => {
+  test("under --strict a plain line has no leftover: written as the line says, the open row's text never", async () => {
     await capture(() => main(["--keygen", dir]));
     const out = join(dir, "strict.json");
     const r = await capture(() => main([...run, "--strict", "--out", out, "--key", key]));
-    expect(r.code).toBe(1);
-    expect(existsSync(out)).toBe(false);
-    expect(r.err).toMatch(/PENDING\.md:5: title$/m);
-    expect(r.err).not.toContain("Kestrel");
-    expect(r.err).not.toContain("drill");
-    expect(r.err).not.toContain("next door");
-    expect(r.out).toBe("");
-  });
-  test("without --strict it is replaced and written", async () => {
-    const out = join(dir, "plain.json");
-    expect((await capture(() => main([...run, "--out", out, "--key", key]))).code).toBe(0);
+    expect(r.code).toBe(0);
     const s = JSON.parse(readFileSync(out, "utf8"));
-    expect(s.threads[0].title).toBe("Return the drill to someone next door, then lunch.");
+    expect([s.items[0].title, s.items[0].status]).toEqual(["Return the drill", "Kestrel next door has it."]);
+    expect(JSON.stringify(s)).not.toContain("lunch");
+    expect(r.err).not.toMatch(/word\(s\) replaced/);
   });
-  test("a dry run never prints the words: counts only on stderr, the words in a --report file with mode 0600", async () => {
+  test("a dry run never prints the record's words on stderr; a --report file has mode 0600 and the private header", async () => {
     const r = await capture(() => main([...run, "--dry-run"]));
     expect(r.code).toBe(0);
     expect(r.err).not.toContain("Kestrel");
     expect(r.err).not.toContain(PRIVATE_REPORT);
-    expect(r.err).toMatch(/1 capitalised word\(s\) replaced/);
-    expect(r.err).toMatch(/--report \[<file>\]/);
-    expect(r.out).not.toContain("Kestrel");
-    expect(JSON.parse(r.out).threads[0].title).toBe("Return the drill to someone next door, then lunch.");
+    expect(JSON.parse(r.out).items[0].title).toBe("Return the drill");
     const file = join(mkdtempSync(join(tmpdir(), "surface-report-")), "report.txt");
     const w = await capture(() => main([...run, "--dry-run", "--report", file]));
     expect(w.code).toBe(0);
     expect(w.err).not.toContain("Kestrel");
-    expect(w.out).not.toContain("Kestrel");
     expect(statSync(file).mode & 0o777).toBe(0o600);
-    const lines = readFileSync(file, "utf8").split("\n");
+    const lines = readFileSync(file, "utf8").split(/\r?\n/);
     expect(lines[0]).toBe(PRIVATE_REPORT);
-    expect(lines.some((l) => /PENDING\.md:5: title: Kestrel$/.test(l))).toBe(true);
+    expect(lines).toContain("strict failures: 0 (each fails --strict and --put; an unknown word also stops the signer)");
     // Run again: the file is replaced, still 0600.
     chmodSync(file, 0o644);
     expect((await capture(() => main([...run, "--dry-run", "--report", file]))).code).toBe(0);
@@ -592,16 +590,15 @@ describe("the proper-noun gate", () => {
     expect(r.code).toBe(2);
     expect(existsSync(file)).toBe(false);
   });
-  test("a dry run under --strict fails on a leftover with no word and no snapshot", async () => {
-    const r = await capture(() => main([...run, "--dry-run", "--strict"]));
+  test("a dry run under --strict fails on a line that can't be read, naming the file and row, never its text", async () => {
+    const bad = tempRecord(
+      ["| P1 | Return the drill to Kestrel next door. | Cain | Ring. | | Drill back. | 2026-11-01 |"],
+      [plainLine("P1", { title: "Kestrel " + "x".repeat(60) })],
+    );
+    const r = await capture(() => main(["--record", bad, "--private-terms", TERMS, "--config", CONFIG, "--dry-run", "--strict"]));
     expect(r.code).toBe(1);
     expect(r.out).toBe("");
-    expect(r.err).not.toContain("Kestrel");
-  });
-  test("a plain run says only how many words were replaced", async () => {
-    const r = await capture(() => main([...run, "--out", join(dir, "count.json"), "--key", key]));
-    expect(r.code).toBe(0);
-    expect(r.err).toMatch(/1 capitalised word\(s\) replaced/);
+    expect(r.err).toMatch(/PENDING\.md:5: row skipped, its line in state\/surface\.md \(row \d+\): Title is empty or longer than 60 characters/);
     expect(r.err).not.toContain("Kestrel");
   });
 });
@@ -695,8 +692,9 @@ describe("the synthetic record", () => {
     const r = await capture(() => main([...run, "--out", out, "--key", join(dir, "surface.key")]));
     expect(r.code).toBe(0);
     const s = JSON.parse(readFileSync(out, "utf8"));
-    expect(s.threads.map((t: { id: string }) => t.id)).toEqual(["S1", "S2"]);
-    expect(s.excluded_rows + s.skipped_rows).toBe(0);
+    // Version 4: S2 waits on the owner (its Who), so it comes first, as his.
+    expect(s.items.map((t: { id: string; move: string }) => [t.id, t.move])).toEqual([["S2", "you"], ["S1", "cain"]]);
+    expect(s.excluded_rows + s.skipped_rows + s.unwritten_rows).toBe(0);
   });
 });
 
@@ -728,8 +726,6 @@ describe("fifth round: the gate takes sentence starts too", () => {
     expect(words.some((l) => /:70: title: Penrose$/.test(l))).toBe(true);
   });
 
-  const dir = mkdtempSync(join(tmpdir(), "surface-start-"));
-  const key = join(dir, "surface.key");
   const cases: [string, string, keyof (typeof snap.threads)[number], string][] = [
     ["a name starting the title", "| P1 | Ottoline wants the ladder back. | Cain | Fetch it. | | Ladder returned. | 2026-11-01 |", "title", "someone wants the ladder back."],
     ["a name leading waits_for", "| P1 | Read the draft. | Cain | Read it. | Thessaly to send the draft | Draft read. | 2026-11-01 |", "waits_for", "someone to send the draft"],
@@ -737,18 +733,16 @@ describe("fifth round: the gate takes sentence starts too", () => {
     ["a full-width name mid-sentence", "| P1 | Return the ladder to Ｏｔｔｏｌｉｎｅ today. | Cain | Ask. | | Ladder returned. | 2026-11-01 |", "title", "Return the ladder to someone today."],
     ["an accented name mid-sentence", "| P1 | Return the ladder to Ásta today. | Cain | Ask. | | Ladder returned. | 2026-11-01 |", "title", "Return the ladder to someone today."],
   ];
+  // Version 3's gate, which the command line no longer runs (it sends the plain lines, version 4): the
+  // leftover is named by row and field only, which fails --strict, and the word becomes someone.
   for (const [what, row, field, want] of cases) {
-    test(`${what}: fails --strict without the word; becomes someone otherwise`, async () => {
-      await capture(() => main(["--keygen", dir]));
-      const run = ["--record", tempRecord([row]), "--private-terms", TERMS, "--config", CONFIG];
-      const out = join(mkdtempSync(join(dir, "case-")), "s.json");
-      const r = await capture(() => main([...run, "--strict", "--out", out, "--key", key]));
-      expect(r.code).toBe(1);
-      expect(existsSync(out)).toBe(false);
-      expect(r.err).toMatch(new RegExp(`PENDING\\.md:5: ${field}$`, "m"));
-      expect(r.err).not.toMatch(/Ottoline|Thessaly|Penrose|Ásta|Ｏ/);
-      expect((await capture(() => main([...run, "--out", out, "--key", key]))).code).toBe(0);
-      expect(JSON.parse(readFileSync(out, "utf8")).threads[0][field]).toBe(want);
+    test(`${what}: a leftover named without the word (a --strict failure); becomes someone`, () => {
+      const b = buildSnapshotV3(tempRecord([row]), policy, NOW);
+      const places = b.leftovers.map(leftoverPlace);
+      expect(places.some((p) => p.endsWith(`PENDING.md:5: ${field}`))).toBe(true);
+      expect(places.join(" ")).not.toMatch(/Ottoline|Thessaly|Penrose|Ásta|Ｏ/);
+      expect(strictProblems(b).leftovers.length).toBeGreaterThan(0);
+      expect(b.snapshot.threads[0][field]).toBe(want);
     });
   }
   test("the gate reads the case-preserved form: normalising doesn't lose a capital", () => {
@@ -794,10 +788,11 @@ describe("fifth round: the dry run and failed runs", () => {
       SURFACE_ACCESS_CLIENT_SECRET: "secret-example",
       SURFACE_PUBLISHER_TOKEN: "publisher-example",
     };
-    const leftover = tempRecord(["| P1 | Ottoline wants the ladder back. | Cain | Fetch it. | | Done. | 2026-11-01 |"]);
+    // Version 4: a plain line that can't be read (a Move off the list) is a warning, which fails --strict.
+    const badLine = tempRecord(["| P1 | Ottoline wants the ladder back. | Cain | Fetch it. | | Done. | 2026-11-01 |"], [plainLine("P1", { move: "soon" })]);
     const runs: [string, string[]][] = [
       ...exit2().map(([w, a]) => [w, ["--record", RECORD, ...a]] as [string, string[]]),
-      ["a leftover under --strict", ["--record", leftover, "--private-terms", TERMS, "--config", CONFIG, "--strict"]],
+      ["a line that can't be read, under --strict", ["--record", badLine, "--private-terms", TERMS, "--config", CONFIG, "--strict"]],
       ["the fixture under --strict", ["--record", RECORD, "--private-terms", TERMS, "--config", CONFIG, "--strict"]],
       ["a bad key", ["--record", RECORD, "--private-terms", TERMS, "--config", CONFIG, "--key-override"]],
       ["no record", ["--record", join(dir, "no-record"), "--private-terms", TERMS, "--config", CONFIG]],
@@ -921,26 +916,19 @@ describe("sixth round: unknown words", () => {
     expect(unknownTokens("the zorblat quillon at 7:30 with someone's 中文 Ladder", policy.vocabulary)).toEqual(["zorblat", "quillon", "中文"]);
     expect(unknownTokens("you and your pick, a link, an email address", policy.vocabulary)).toEqual([]);
   });
-  test("seventh round: the dry run's report lists them; --strict fails on them in every field", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "surface-unknown-"));
-    await capture(() => main(["--keygen", dir]));
+  // Version 3's word list, which the command line no longer runs (the plain lines skip it): checked on
+  // the version 3 build and its report text.
+  test("seventh round: the dry run's report lists them; --strict fails on them in every field", () => {
     const rec = tempRecord(["| P1 | Sort the tools. | Cain | Sort the zorblat. | the zorblat crew | Done. | 2026-11-01 |"]);
-    const run = ["--record", rec, "--private-terms", TERMS, "--config", CONFIG];
-    const r = await capture(() => main([...run, "--strict", "--out", join(dir, "o.json"), "--key", join(dir, "surface.key")]));
-    expect(r.code).toBe(1);
-    expect(r.err).toMatch(/unknown word: .*PENDING\.md:5: waits_for$/m);
-    expect(r.err).toMatch(/unknown word: .*PENDING\.md:5: step$/m);
-    expect(r.err).not.toContain("zorblat");
-    const b = buildSnapshot(rec, policy, NOW);
+    const b = buildSnapshotV3(rec, policy, NOW);
     expect(strictProblems(b).unknown.map((u) => u.field).sort()).toEqual(["step", "waits_for"]);
-    const report = join(mkdtempSync(join(tmpdir(), "surface-unknown-report-")), "report.txt");
-    expect((await capture(() => main([...run, "--dry-run", "--report", report]))).code).toBe(0);
-    expect(readFileSync(report, "utf8")).toMatch(/PENDING\.md:5: waits_for: zorblat/);
+    expect(strictProblems(b).unknown.map(leftoverPlace).join(" ")).not.toContain("zorblat");
+    expect(reportText(b)).toMatch(/PENDING\.md:5: waits_for: zorblat/);
     // The same word in the step alone now fails --strict too.
     const step = tempRecord(["| P1 | Sort the tools. | Cain | Sort the zorblat. | | Done. | 2026-11-01 |"]);
-    expect(strictProblems(buildSnapshot(step, policy, NOW)).unknown.map((u) => u.field)).toEqual(["step"]);
+    expect(strictProblems(buildSnapshotV3(step, policy, NOW)).unknown.map((u) => u.field)).toEqual(["step"]);
     for (const [cell, field] of [["| P1 | Sort the zorblat. | Cain | Sort it. | | Done. | 2026-11-01 |", "title"], ["| P1 | Sort it. | Cain | Sort it. | | The zorblat is done. | 2026-11-01 |", "outcome"]] as const)
-      expect([field, strictProblems(buildSnapshot(tempRecord([cell]), policy, NOW)).unknown.map((u) => u.field)]).toEqual([field, [field]]);
+      expect([field, strictProblems(buildSnapshotV3(tempRecord([cell]), policy, NOW)).unknown.map((u) => u.field)]).toEqual([field, [field]]);
   });
 });
 
@@ -1000,14 +988,16 @@ describe("long cells fail closed", () => {
   test("a cell longer than the chunk size leaves the row out, and fails --strict", async () => {
     const long = "word ".repeat(MATCH_SPAN / 4);
     const rec = tempRecord([`| P1 | ${long} | Cain | Go. | | Done. | 2026-11-01 |`]);
-    const b = buildSnapshot(rec, policy, NOW);
+    const b = buildSnapshotV3(rec, policy, NOW);
     expect(b.snapshot.threads.length).toBe(0);
     expect(b.snapshot.excluded_rows).toBe(1);
     expect(b.warnings).toEqual([expect.stringMatching(/PENDING\.md:5: row left out, a cell longer than 4000 characters/)]);
     expect(isExcluded(makePolicy("Juniper"), "a ".repeat(6000))).toBe(true);
+    // Version 4 too: the open row is too long to match whole, so its row is left out with a warning.
+    const withLine = tempRecord([`| P1 | ${long} | Cain | Go. | | Done. | 2026-11-01 |`], [plainLine("P1")]);
     const dir = mkdtempSync(join(tmpdir(), "surface-long-"));
     await capture(() => main(["--keygen", dir]));
-    const r = await capture(() => main(["--record", rec, "--private-terms", TERMS, "--config", CONFIG, "--strict", "--out", join(dir, "o.json"), "--key", join(dir, "surface.key")]));
+    const r = await capture(() => main(["--record", withLine, "--private-terms", TERMS, "--config", CONFIG, "--strict", "--out", join(dir, "o.json"), "--key", join(dir, "surface.key")]));
     expect(r.code).toBe(1);
     expect(existsSync(join(dir, "o.json"))).toBe(false);
   });
@@ -1036,10 +1026,10 @@ describe("sixth round: more stems", () => {
     }
     expect(isExcluded(policy, "urgent matters")).toBe(false);
   });
-  test("the dry run gives the threads per area", async () => {
-    const r = await capture(() => main(["--record", RECORD, "--private-terms", TERMS, "--config", CONFIG, "--dry-run"]));
+  test("the dry run gives the items per area", async () => {
+    const r = await capture(() => main(["--record", PLAIN, "--private-terms", TERMS, "--config", CONFIG, "--dry-run"]));
     expect(r.code).toBe(0);
-    expect(r.err).toMatch(/threads per area: garden 2, harness 1, surface 1, other \d+\./);
+    expect(r.err).toContain("Dry run, items per area: dock 1, family 1, farm 1, home 2.");
     expect(built.areas.surface).toBe(1);
   });
 });
@@ -1134,10 +1124,16 @@ describe("sixth round: the signed version follows the schema", () => {
     2: "cca64b663c8a53f7",
     // each thread's phase (the Roadmap)
     3: "5a5d1e4f1cc94d07",
+    // the plain lines: items and theme counts in place of threads (shared/v4.ts); from version 4 the
+    // fingerprint is of {signed, item, theme, revision}
+    4: "b158a877ab803853",
   };
   test("this version's schema is the one pinned for it", async () => {
     const fp = new Uint8Array(
-      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical({ signed: SCHEMA.signed, thread: SCHEMA.thread, revision: SCHEMA.revision }))),
+      await crypto.subtle.digest(
+        "SHA-256",
+        new TextEncoder().encode(canonical({ signed: SCHEMA.signed, item: SCHEMA.item, theme: SCHEMA.theme, revision: SCHEMA.revision })),
+      ),
     );
     const hex = Array.from(fp, (b) => b.toString(16).padStart(2, "0")).join("").slice(0, 16);
     expect([SCHEMA.version, hex]).toEqual([SCHEMA.version, KNOWN[SCHEMA.version]]);
@@ -1148,8 +1144,8 @@ describe("sixth round: the signed version follows the schema", () => {
     const signed = signSnapshot(signableSnap, privateKey(keys.privatePem), policy);
     const raw = rawPublicKey(keys.publicPem);
     expect(await verifySnapshot(signed, entry(raw))).toBe(true);
-    // Version 2 is still read, but these bytes were signed as 3 and carry a phase, which version 2's
-    // threads don't have.
+    // Version 2 is no longer read; version 4 is, but these bytes were signed as 3 and carry threads,
+    // which version 4 doesn't have.
     for (const over of [{ version: 1 }, { version: 2 }, { version: 4 }, { app: "other-app" }, { purpose: "command" }])
       expect([over, await verifySnapshot({ ...signed, ...over }, entry(raw))]).toEqual([over, false]);
   });
@@ -1542,18 +1538,17 @@ describe("eighth round: the signer signs a plain copy of validated values", () =
       expect([field, sanitise(text, policy, field === "title" ? TITLE_MAX : field === "step" ? STEP_MAX : undefined).text]).toEqual([field, text]);
       expect([field, outcome(t)]).toEqual([field, `snapshot.threads[0].${field}: an unknown lower-case or uncased word (not in the word list)`]);
     }
-    // And the command line, without --strict: exit 1, nothing written, the place only.
   });
-  test("the plain run without --strict refuses a record with an unknown word: exit 1, nothing written, no word printed", async () => {
+  // Version 4: the plain lines skip the word list, so the command line signs a line's own words.
+  test("the plain run signs a plain line's words as written: no word list from version 4", async () => {
     const dir = mkdtempSync(join(tmpdir(), "surface-unknown-sign-"));
     await capture(() => main(["--keygen", dir]));
-    const rec = tempRecord(["| P1 | Sort the tools. | Cain | Sort the zorblat. | | Done. | 2026-11-01 |"]);
+    const rec = tempRecord(["| P1 | Sort the tools. | Cain | Sort the zorblat. | | Done. | 2026-11-01 |"], [plainLine("P1", { status: "Sorting the zorblat." })]);
     const out = join(dir, "o.json");
     const r = await capture(() => main(["--record", rec, "--private-terms", TERMS, "--config", CONFIG, "--out", out, "--key", join(dir, "surface.key")]));
-    expect(r.code).toBe(1);
-    expect(r.err).toMatch(/the gate refused to sign: snapshot\.threads\[0\]\.step: an unknown lower-case or uncased word/);
+    expect(r.code).toBe(0);
     expect(r.err).not.toContain("zorblat");
-    expect(existsSync(out)).toBe(false);
+    expect(JSON.parse(readFileSync(out, "utf8")).items[0].status).toBe("Sorting the zorblat.");
   });
   test("the caller's object is never what is signed: changing it afterwards changes nothing signed", async () => {
     const t = copy();
@@ -1589,14 +1584,14 @@ describe("eighth round: the unknown-word check and digits", () => {
     expect(unknownTokens("on the 3rd and the 20th at 10am or 5pm", policy.vocabulary)).toEqual([]);
     expect(unknownTokens("the th", policy.vocabulary)).toEqual(["th"]);
   });
-  test("the dry run reports unknown words and does not sign; the gate's verdict is named, with no approval", async () => {
+  test("the dry run reports no word-list words for the plain lines, and gives no approval without a revision", async () => {
     const dir = mkdtempSync(join(tmpdir(), "surface-dry-gate-"));
     await capture(() => main(["--keygen", dir]));
-    const rec = tempRecord(["| P1 | Sort the tools. | Cain | Sort the zorblat2. | | Done. | 2026-11-01 |"]);
+    const rec = tempRecord(["| P1 | Sort the tools. | Cain | Sort the zorblat2. | | Done. | 2026-11-01 |"], [plainLine("P1", { status: "Sorting the zorblat2." })]);
     const r = await capture(() => main(["--record", rec, "--private-terms", TERMS, "--config", CONFIG, "--dry-run", "--key", join(dir, "surface.key")]));
     expect(r.code).toBe(0);
-    expect(r.err).toMatch(/1 lower-case or uncased word\(s\) not in the word list/);
-    expect(r.err).toMatch(/the gate would refuse to sign: snapshot\.threads\[0\]\.step: an unknown/);
+    expect(r.err).not.toMatch(/word\(s\) not in the word list/);
+    expect(r.err).not.toMatch(/the gate would refuse/);
     expect(r.err).toMatch(/no approval digest/);
     expect(r.err).not.toContain("zorblat");
     expect(JSON.parse(r.out).sig).toBeUndefined();
@@ -1709,9 +1704,8 @@ describe("eighth round: money and account gates", () => {
       "| P2 | Ask Will about it. | Cain | Ask. | | Done. | 2026-11-01 |",
       "| bad | No id. | Cain | Go. | | Done. | 2026-11-01 |",
     ]);
-    const report = join(mkdtempSync(join(tmpdir(), "surface-suggest-")), "report.txt");
-    expect((await capture(() => main(["--record", rec, "--private-terms", TERMS, "--config", CONFIG, "--dry-run", "--report", report]))).code).toBe(0);
-    const text = readFileSync(report, "utf8");
+    // Version 3's report (the command line sends the plain lines, which have no word reports).
+    const text = reportText(buildSnapshotV3(rec, policy, NOW));
     const lines = text.split("\n");
     const after = (re: RegExp) => lines[lines.findIndex((l) => re.test(l)) + 1];
     expect(text).toMatch(/strict failures: 4/);

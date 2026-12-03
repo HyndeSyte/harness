@@ -3,11 +3,11 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DIGEST_BODY_MAX, DIGEST_KEYS, lastUploadFile, main as exporter, parseDigest, REDIRECTED } from "../export/index";
-import { gitIn, gitRecord, gitRecordFrom, primeLastUpload, tempRecord } from "../export/fixtures/temp-record";
+import { gitIn, gitRecord, gitRecordFrom, plainLine, primeLastUpload, tempRecord } from "../export/fixtures/temp-record";
 import { execFileSync } from "node:child_process";
 import { routesFor, wranglerProblems } from "./check-wrangler";
 import { renderDeployConfig } from "./deploy-config";
-import { buildSnapshot, makeKeyPair, makePolicy, privateKey, signSnapshot } from "../export/lib";
+import { buildSnapshot, buildSnapshotV3, makeKeyPair, makePolicy, privateKey, signSnapshot } from "../export/lib";
 import { canonical, signedBytes, toBase64 } from "../shared/canonical";
 import { snapshotId } from "../shared/snapshot";
 import { sign } from "node:crypto";
@@ -106,7 +106,7 @@ const policy = makePolicy(readFileSync(join(FIX, "private-terms.txt"), "utf8"), 
 // A revision's policy digest (made up; tenth round: every revision carries one).
 const POLICY = "7".repeat(64);
 const snap = (when: string, k = keys, revision: { seq: number; commit: string; policy?: string } | null = null) =>
-  signSnapshot(buildSnapshot(join(FIX, "synthetic"), policy, new Date(when), revision ? { policy: POLICY, ...revision } : null).snapshot, privateKey(k.privatePem), policy);
+  signSnapshot(buildSnapshotV3(join(FIX, "synthetic"), policy, new Date(when), revision ? { policy: POLICY, ...revision } : null).snapshot, privateKey(k.privatePem), policy);
 // A response's JSON body, untyped fields read as unknown.
 const bodyOf = async (res: Response): Promise<Record<string, unknown>> => (await res.json()) as Record<string, unknown>;
 function env(over: Partial<Storage> = {}, delay?: () => Promise<void>): Env & { store: ReturnType<typeof memoryStore> } {
@@ -574,12 +574,12 @@ describe("the exporter's --put, against this Worker in-process", () => {
   };
   const dir = mkdtempSync(join(tmpdir(), "surface-put-"));
   const keyFile = join(dir, "surface.key");
-  // --put implies --strict, so it uploads a clean record: no malformed row, no capitalised word left.
+  // --put implies --strict, so it uploads a clean record: no malformed row, and a plain line for each.
   // A git checkout at its upstream's tip, so a revision is signed (--put refuses without one).
   const record = gitRecord(tempRecord([
     "| P1 | Tidy the garage shelves. | Cain | Sort the bins. | | Shelves sorted. | 2026-11-01 |",
     "| P2 | Pick the reminder time. | Robin | Choose a time. | Robin's pick | The reminder fires. | 2026-11-02 |",
-  ]));
+  ], [plainLine("P1", { title: "Tidy the garage shelves" }), plainLine("P2", { title: "Pick the reminder time", move: "you" })]));
   const run = ["--record", record, "--private-terms", join(FIX, "private-terms.txt"), "--config", join(FIX, "exporter.json")];
   const URL_ = "https://ingest.example.com/snapshot";
   // The exporter dates its snapshot now, so this Worker reads the real clock.
@@ -630,7 +630,7 @@ describe("the exporter's --put, against this Worker in-process", () => {
     expect(h.calls.length).toBe(1);
     expect(h.calls[0].headers.get("x-surface-publisher")).toBe(PUBLISHER);
     const stored = e.store.held()!.snapshot;
-    expect((stored.threads as unknown[]).length).toBeGreaterThan(0);
+    expect((stored.items as unknown[]).length).toBeGreaterThan(0);
     expect(out).not.toContain(SECRET);
     expect(out).not.toContain(PUBLISHER);
   });
@@ -1022,16 +1022,14 @@ describe("seventh round: the store's ordering", () => {
     const changed = { ...v3, threads: v3.threads.map((t) => ({ ...t, phase: t.phase === "later" ? "next" : "later" })) };
     expect((await worker.fetch(await put(changed), env())).status).toBe(403);
   });
-  test("an older snapshot, version 2 signed in its own form (no phase), is still taken and served", async () => {
+  test("version 2 (no phase) is no longer read: validly signed in its own form, it is refused (snapshot version 4)", async () => {
     const e = env();
     const v3 = snap("2026-11-18T12:00:00Z");
     const v2Signed = { ...v3, version: 2, threads: v3.threads.map(({ phase: _p, ...t }) => t) };
     const { sig: _s, ...unsigned } = v2Signed;
     const sig = toBase64(new Uint8Array(sign(null, new TextEncoder().encode(canonical(unsigned)), privateKey(keys.privatePem))));
-    const v2 = { ...v2Signed, sig };
-    expect((await worker.fetch(await put(v2), e)).status).toBe(200);
-    expect(((await bodyOf(await worker.fetch(await get(), e))) as { version: number }).version).toBe(2);
-    // Version 2 carrying a phase is not version 2's shape.
+    expect((await worker.fetch(await put({ ...v2Signed, sig }), e)).status).toBe(403);
+    expect(e.store.held()).toBeUndefined();
     expect((await worker.fetch(await put({ ...v3, version: 2 }), env())).status).toBe(403);
   });
   test("an older version 2 blob replayed is 409 naming the identity held", async () => {
@@ -1044,6 +1042,77 @@ describe("seventh round: the store's ordering", () => {
     expect(res.status).toBe(409);
     expect((await bodyOf(res)).id).toBe(await snapshotId(newer));
     expect(e.store.held()!.id).toBe(await snapshotId(newer));
+  });
+});
+
+describe("snapshot version 4: the plain lines", () => {
+  // The synthetic record's plain lines (export/fixtures/synthetic/state/surface.md), signed by the exporter.
+  const snap4 = (when: string, revision: { seq: number; commit: string } | null = null) =>
+    signSnapshot(buildSnapshot(join(FIX, "synthetic"), policy, new Date(when), revision ? { policy: POLICY, ...revision } : null).snapshot, privateKey(keys.privatePem), policy);
+  // Signed as given, past the exporter's gate: what a broken or hostile signer could send.
+  const signRaw = (v: Record<string, unknown>) => {
+    const { sig: _s, ...rest } = v;
+    return { ...rest, sig: toBase64(new Uint8Array(sign(null, signedBytes(rest), privateKey(keys.privatePem)))) };
+  };
+
+  test("a version 4 snapshot is stored and served unchanged", async () => {
+    const e = env();
+    const v4 = snap4("2026-11-18T12:00:00Z");
+    expect(v4.version).toBe(4);
+    const res = await worker.fetch(await put(v4), e);
+    expect(res.status).toBe(200);
+    expect((await bodyOf(res)).id).toBe(await snapshotId(v4));
+    const served = await worker.fetch(await get(), e);
+    expect(await served.json()).toEqual(v4);
+    expect(served.headers.get(SNAPSHOT_AT_HEADER)).toBe(v4.made_at);
+  });
+
+  test("version 3 is still taken; a version 4 then replaces it in the store's order", async () => {
+    const e = env();
+    expect((await worker.fetch(await put(snap("2026-11-18T11:00:00Z")), e)).status).toBe(200);
+    expect((await worker.fetch(await put(snap4("2026-11-18T11:30:00Z")), e)).status).toBe(200);
+    expect(((await bodyOf(await worker.fetch(await get(), e))) as { version: number }).version).toBe(4);
+    // By revision too: the first version 4 upload goes over the live version 3 one at a higher seq.
+    const r = env();
+    const commit = (c: string) => c.repeat(40);
+    const v3 = signSnapshot(buildSnapshotV3(join(FIX, "synthetic"), policy, new Date("2026-11-18T11:00:00Z"), { seq: 5, commit: commit("a"), policy: POLICY }).snapshot, privateKey(keys.privatePem), policy);
+    expect((await worker.fetch(await put(v3), r)).status).toBe(200);
+    expect((await worker.fetch(await put(snap4("2026-11-18T11:30:00Z", { seq: 6, commit: commit("b") })), r)).status).toBe(200);
+    expect(r.store.held()!.snapshot.version).toBe(4);
+  });
+
+  test("a malformed version 4, validly signed in that shape, is refused and nothing is stored", async () => {
+    type Loose = Record<string, unknown> & { items: Record<string, unknown>[]; themes: Record<string, unknown>[] };
+    const good: Loose = JSON.parse(JSON.stringify(snap4("2026-11-18T12:00:00Z")));
+    const bad: [string, (s: Loose) => void][] = [
+      ["a title over 60 characters", (s) => void (s.items[0].title = "x".repeat(61))],
+      ["a move off the list", (s) => void (s.items[0].move = "soon")],
+      ["fresh as a string", (s) => void (s.items[0].fresh = "yes")],
+      ["themes out of order", (s) => void s.themes.reverse()],
+      ["paused over count", (s) => void (s.themes[0].paused = 1)],
+      ["no unwritten_rows", (s) => void delete s.unwritten_rows],
+      ["threads beside items", (s) => void (s.threads = [])],
+      ["an item field outside the schema", (s) => void (s.items[0].note = "x")],
+    ];
+    for (const [what, f] of bad) {
+      const s = JSON.parse(JSON.stringify(good));
+      f(s);
+      const e = env();
+      const res = await worker.fetch(await put(signRaw(s)), e);
+      expect([what, res.status, (await bodyOf(res)).error]).toEqual([what, 403, SIGNATURE_REFUSED]);
+      expect(e.store.held()).toBeUndefined();
+    }
+    // Version 4's fields under version 3, and version 3's under version 4, are refused too.
+    expect((await worker.fetch(await put(signRaw({ ...good, version: 3 })), env())).status).toBe(403);
+    expect((await worker.fetch(await put(signRaw({ ...snap("2026-11-18T12:00:00Z"), version: 4 })), env())).status).toBe(403);
+  });
+
+  test("the made_at window and the key list hold for version 4", async () => {
+    expect((await worker.fetch(await put(snap4("2026-11-18T12:06:00Z")), env())).status).toBe(400);
+    expect((await worker.fetch(await put(snap4("2026-11-17T11:00:00Z")), env())).status).toBe(400);
+    const other = makeKeyPair();
+    const foreign = signSnapshot(buildSnapshot(join(FIX, "synthetic"), policy, new Date(NOW)).snapshot, privateKey(other.privatePem), policy);
+    expect((await worker.fetch(await put(foreign), env())).status).toBe(403);
   });
 });
 
@@ -1116,7 +1185,7 @@ describe("sixth round: the synthetic deployment, a lost response reconciled", ()
     expect(r.out).toContain("reconciling");
     const held = e.store.held()!;
     expect(r.out).toContain(`(snapshot ${held.id})`);
-    expect((held.snapshot.threads as { id: string }[]).map((t) => t.id)).toEqual(["S1", "S2"]);
+    expect((held.snapshot.items as { id: string }[]).map((t) => t.id)).toEqual(["S2", "S1"]);
   });
   test("every response lost: an unknown remote outcome, exit 3, though the Worker holds it", async () => {
     const e = workerEnv();
@@ -1219,7 +1288,7 @@ describe("sixth round: the synthetic deployment, a lost response reconciled", ()
     // Review round 1: the read-back is the digest route, and it carries the digest alone, no text.
     expect(reads.map((x) => [x.url, x.status])).toEqual([["https://ingest.example.com/snapshot/digest", 200]]);
     expect(Object.keys(JSON.parse(reads[0].body)).sort()).toEqual(["commit", "digest", "key_id", "seq"]);
-    const titles = (e.store.held()!.snapshot.threads as { title: string }[]).map((t) => t.title);
+    const titles = (e.store.held()!.snapshot.items as { title: string }[]).map((t) => t.title);
     expect(titles.length).toBeGreaterThan(0);
     for (const t of titles) expect(reads[0].body).not.toContain(t);
     // The same credentials on the full body: refused.
@@ -1537,7 +1606,7 @@ describe("ninth round: one snapshot per record revision", () => {
       areas: ["harness", "garden"],
     });
     const other = signSnapshot(
-      buildSnapshot(join(FIX, "synthetic"), wider, new Date("2026-11-18T11:00:00Z"), { seq: 9, commit: commit("a"), policy: "8".repeat(64) }).snapshot,
+      buildSnapshotV3(join(FIX, "synthetic"), wider, new Date("2026-11-18T11:00:00Z"), { seq: 9, commit: commit("a"), policy: "8".repeat(64) }).snapshot,
       privateKey(keys.privatePem),
       wider,
     );
