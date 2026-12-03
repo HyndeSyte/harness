@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 from typing import Callable
 
-from . import approvals, choices, commands, render, rules
+from . import approvals, choices, commands, render, rules, school_rule
 from .scrub import scrub_owner as owner_scrubbed   # twenty-seventh round: his own words, known secrets only
 from .chat import ChatError
 from .ledger import Ledger
@@ -118,6 +118,8 @@ class Callbacks:
         if kind in ("migration_check", "migration_override", "migration_restore", "migration_clock") \
                 and self.migration_fn is not None:
             return self.migration_fn(kind, target)            # the ledger's own migration (eleventh round)
+        if kind == "school_runs_rule":
+            return school_rule.on_choice(self.ledger, target)   # 0.26.0: his standing rule, a fixed template
         if kind == "tap_reconfirm" and self.reconfirm_fn is not None:
             return self.reconfirm_fn(target)                  # the tap he made before the restore, taken now
         if kind in ("family_copy_back", "family_copy_off") and self.family_copy is not None:
