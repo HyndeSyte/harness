@@ -68,8 +68,11 @@
 #                                        id. Run it before a Ship card for a specialist update: the
 #                                        specialist keeps the result in its ledger (by build and the
 #                                        copy's checksum), and this writes it to the marker file
-#                                        /data/markers/harness-migrate-check.json, which a Ship card for
-#                                        the specialist needs (ok, under 24 hours old). An installed
+#                                        /data/work/markers/harness-migrate-check.json (CAIN_MARKERS
+#                                        moves the folder), which a Ship card for the specialist needs
+#                                        (ok, under 24 hours old). A marker that can't be written says
+#                                        so in the answer (marker.written false, the path and the
+#                                        error, exit 1), and no older pass is left standing. An installed
 #                                        build rehearses itself on a copy and moves its records with
 #                                        no command; only a failed rehearsal waits (Dane has Run
 #                                        check). This, run then, rehearses again and moves them on a pass
@@ -392,17 +395,39 @@ case "$cmd" in
 esac
 out=$(curl -sS -m 45 -H "@$hdr" -d "$body" "$url" 2>&1) \
   || { jq -nc --arg e "$out" '{status: "error", said: ("No answer: " + $e)}'; exit 1; }
-echo "$out"
+if ! { [ "$cmd" = fastpath ] && [ "${1:-}" = migrate-check ]; }; then echo "$out"; exit 0; fi
 # The migration dry run's marker (ninth round): Cain's rules need it, ok and fresh, before a Ship card
-# for the specialist. Rewritten on every migrate-check, so a failed one replaces an older pass.
-if [ "$cmd" = fastpath ] && [ "${1:-}" = migrate-check ]; then
-  markers="${CAIN_MARKERS:-/data/markers}"
-  mkdir -p "$markers" 2>/dev/null
-  printf '%s' "$out" | jq -c --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    '{at: $at, ok: (.status == "ok" and (.result.ok // false)), status: .status,
-      build: (.result.build // ""), checksum: (.result.checksum // ""), candidate: (.result.candidate // ""),
-      result: (.result // {})}' \
-    > "$markers/harness-migrate-check.json" 2>/dev/null \
-    || jq -nc --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{at: $at, ok: false, status: "unreadable"}' \
-         > "$markers/harness-migrate-check.json" 2>/dev/null
+# for the specialist. Rewritten on every migrate-check, so a failed one replaces an older pass. Kept in
+# Cain's own folder (/data/work/markers, Cain 0.24.2): /data is root's since he runs as his own user, so
+# the old markers folder at /data could never be made. Any older marker goes first, so a write that fails can't
+# leave a stale pass standing, and a failure is in the answer (marker.written false, with the path and
+# the error) and the exit code, never silent.
+markers="${CAIN_MARKERS:-${CAIN_WORK:-/data/work}/markers}"
+marker="$markers/harness-migrate-check.json"
+at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+record=$(printf '%s' "$out" | jq -c --arg at "$at" \
+  '{at: $at, ok: (.status == "ok" and (.result.ok // false)), status: .status,
+    build: (.result.build // ""), checksum: (.result.checksum // ""), candidate: (.result.candidate // ""),
+    result: (.result // {})}' 2>/dev/null) \
+  || record=$(jq -nc --arg at "$at" '{at: $at, ok: false, status: "unreadable"}')
+failed=""
+if [ -e "$marker" ] || [ -L "$marker" ]; then
+  # Out with the older one; where it can't be removed, a failing record over it.
+  e=$(rm -f "$marker" 2>&1) \
+    || { jq -nc --arg at "$at" '{at: $at, ok: false, status: "stale"}' 2>/dev/null > "$marker" \
+         || failed="the older marker could neither be removed nor marked failed: $e"; }
 fi
+if [ -z "$failed" ]; then
+  if ! e=$(mkdir -p "$markers" 2>&1); then failed="the folder couldn't be made: $e"
+  elif ! e=$( { printf '%s\n' "$record" > "$marker"; } 2>&1 ); then failed="the marker couldn't be written: $e"
+  fi
+fi
+if [ -z "$failed" ]; then note=$(jq -nc --arg p "$marker" '{path: $p, written: true}')
+else
+  [ -e "$marker" ] && ! jq -e '.ok == false' "$marker" >/dev/null 2>&1 && rm -f "$marker" 2>/dev/null
+  note=$(jq -nc --arg p "$marker" --arg e "$failed" \
+    '{path: $p, written: false, error: $e,
+      said: ("The migrate-check marker was not written to " + $p + ": " + $e + ". No Ship card for the calendar App until it is.")}')
+fi
+printf '%s' "$out" | jq -c --argjson m "$note" '. + {marker: $m}' 2>/dev/null || { echo "$out"; echo "{\"marker\":$note}"; }
+[ -z "$failed" ] || exit 1

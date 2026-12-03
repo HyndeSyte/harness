@@ -2,7 +2,7 @@
 // Cain's link with the link's key: keeper.sh run for real against a fake link.
 import { describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -177,7 +177,8 @@ describe("keeper.sh against a fake link", () => {
       seen.push({ path: new URL(req.url).pathname, keyed: req.headers.get("x-harness-key") === key, body: JSON.parse(await req.text()) });
       return Response.json({ status: "ok", result: { schema: 2, open_turn_on_cards: 0 } });
     } });
-    const env = { ...process.env, CAIN_HARNESS: `http://127.0.0.1:${server.port}`, CAIN_KEEPER_TEST: "1", CAIN_DISCORD_DIR: dir };
+    const env = { ...process.env, CAIN_HARNESS: `http://127.0.0.1:${server.port}`, CAIN_KEEPER_TEST: "1", CAIN_DISCORD_DIR: dir,
+                  CAIN_MARKERS: mkdtempSync(join(tmpdir(), "markers-")) };
     const keeper = async (...args: string[]) => {
       const p = Bun.spawn(["bash", KEEPER, ...args], { env, stdout: "pipe", stderr: "pipe" });
       const out = (await new Response(p.stdout).text()).trim();
@@ -290,6 +291,72 @@ describe("keeper.sh against a fake link", () => {
       expect(usage).toContain("keeper.sh fastpath migrate-restore <schema> <build>");
       expect(usage).toContain("keeper.sh fastpath migrate-clock");
       expect(usage).toContain("harness-migrate-check.json");
+    } finally { server.stop(true); }
+  }, 30_000);
+
+  // Cain 0.24.2: the marker lives in Cain's own folder (/data/work/markers), since /data is root's and
+  // the old /data/markers could never be made; a marker that can't be written is loud, never a stale pass.
+  test.skipIf(!ready)("migrate-check's marker defaults to Cain's work folder, and a failed write is loud", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "keeper-"));
+    const work = mkdtempSync(join(tmpdir(), "work-"));          // stands in for /data/work
+    writeFileSync(join(dir, ".env"), `DISCORD_BOT_TOKEN=${TOKEN}\n`);
+    writeFileSync(join(dir, "access.json"), JSON.stringify({ dmPolicy: "allowlist", allowFrom: ["4242"], groups: {} }));
+    let answer: any = { status: "ok", result: { ok: true, build: "b1", checksum: "c".repeat(64), open_turn_on_cards: 0 } };
+    const server = Bun.serve({ port: 0, fetch() { return Response.json(answer); } });
+    const base: Record<string, string | undefined> = { ...process.env, CAIN_HARNESS: `http://127.0.0.1:${server.port}`,
+                  CAIN_KEEPER_TEST: "1", CAIN_DISCORD_DIR: dir, CAIN_WORK: work };
+    delete base.CAIN_MARKERS;
+    const keeper = async (env: Record<string, string | undefined>, ...args: string[]) => {
+      const p = Bun.spawn(["bash", KEEPER, ...args], { env, stdout: "pipe", stderr: "pipe" });
+      const out = (await new Response(p.stdout).text()).trim();
+      return { code: await p.exited, out };
+    };
+    try {
+      // CAIN_MARKERS unset: the folder is <work>/markers, made when missing.
+      const marker = join(work, "markers", "harness-migrate-check.json");
+      expect(existsSync(join(work, "markers"))).toBe(false);
+      const pass = await keeper(base, "fastpath", "migrate-check");
+      expect(pass.code).toBe(0);
+      expect(JSON.parse(pass.out)).toMatchObject({ status: "ok", marker: { path: marker, written: true } });
+      expect(JSON.parse(readFileSync(marker, "utf8"))).toMatchObject({ ok: true, status: "ok", build: "b1" });
+      // A failed run replaces the older pass.
+      answer = { status: "refused", said: "The dry run failed.", result: { ok: false } };
+      expect((await keeper(base, "fastpath", "migrate-check")).code).toBe(0);
+      expect(JSON.parse(readFileSync(marker, "utf8"))).toMatchObject({ ok: false, status: "refused" });
+      // A folder that can't be made (it would sit under a file, which stops root too): loud, the path
+      // and the error in the answer, exit 1, and no marker at all.
+      answer = { status: "ok", result: { ok: true, build: "b2", checksum: "d".repeat(64) } };
+      const blocker = join(work, "a-file");
+      writeFileSync(blocker, "not a folder");
+      const stuck = join(blocker, "markers");
+      const loud = await keeper({ ...base, CAIN_MARKERS: stuck }, "fastpath", "migrate-check");
+      expect(loud.code).toBe(1);
+      const said = JSON.parse(loud.out);
+      expect(said.status).toBe("ok");                             // the check's own answer is kept
+      expect(said.marker).toMatchObject({ path: join(stuck, "harness-migrate-check.json"), written: false });
+      expect(said.marker.error).toContain("couldn't be made");
+      expect(said.marker.said).toContain(join(stuck, "harness-migrate-check.json"));
+      expect(existsSync(join(stuck, "harness-migrate-check.json"))).toBe(false);
+      // An older pass where the new marker can't be written: it doesn't stand. The marker's place is a
+      // folder with something in it, so neither removing it nor writing over it works, for root too.
+      const held = mkdtempSync(join(tmpdir(), "markers-"));
+      const heldMarker = join(held, "harness-migrate-check.json");
+      await keeper({ ...base, CAIN_MARKERS: held }, "fastpath", "migrate-check");
+      expect(JSON.parse(readFileSync(heldMarker, "utf8"))).toMatchObject({ ok: true });
+      rmSync(heldMarker);
+      mkdirSync(join(heldMarker, "x"), { recursive: true });
+      const blocked = await keeper({ ...base, CAIN_MARKERS: held }, "fastpath", "migrate-check");
+      expect(blocked.code).toBe(1);
+      expect(JSON.parse(blocked.out).marker).toMatchObject({ path: heldMarker, written: false });
+      // The help and Cain's rules name the new folder, and the old one is gone from both.
+      const usage = (await keeper(base, "help")).out;
+      expect(usage).toContain("/data/work/markers/harness-migrate-check.json");
+      const rules = await Bun.file(join(import.meta.dir, "../rootfs/opt/cain/CLAUDE.md")).text();
+      expect(rules).toContain("keeper.sh writes it to /data/work/markers/harness-migrate-check.json.");
+      expect(rules).not.toContain("/data/markers/");
+      const text = await Bun.file(KEEPER).text();
+      expect(text).toContain('markers="${CAIN_MARKERS:-${CAIN_WORK:-/data/work}/markers}"');
+      expect(text).not.toContain("/data/markers");
     } finally { server.stop(true); }
   }, 30_000);
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.2
+
+- Ship cards for calendar App updates no longer wait for you to tap "Show it now". The migration check's result is now kept in Cain's own folder (/data/work/markers), which he can write since he runs as his own user; the old folder could never be made, so the card was always held.
+- If that result can't be written, Cain's answer now says so plainly, with the path and the reason, instead of failing quietly, and an older passing result never stays behind to stand in for it.
+
 ## 0.24.1
 
 - Your site's feed now trusts its new signing key and no longer accepts the old one. Nothing to switch on: after this install, deploy the site as usual.
