@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.26.0
+## 0.27.0
 
 - **After an update, your Gmail calendar opens again by itself.** Harness checks Gmail by itself right after installing, with no Open, no tap and nothing for Cain to start. Until the check passes, your Gmail changes stay held, as now.
 - **Gmail opens only when it proves it's safe:** an edit, a removal and one day of a series, each sent with an out of date version, must be turned down with Google's own version answer, and each sent with the version just read must go through. The test goes through the very same code that writes your own changes.
@@ -19,6 +19,17 @@
 - **A change on both Gmail and Family waits for both.** It's never done on one calendar alone because one opened first.
 - **No change goes to Gmail without its safety check.** While Gmail is open on its check, a change whose event gives only a loose version, or none, isn't sent: it comes back on one card. Open without protection works as before.
 - **Harness never holds a sign-in that can change your calendar list.**
+
+## 0.26.0
+
+- **Your school-run rule, set once.** You choose which school runs go on your Gmail calendar ahead each week, and Harness adds only those. No more taking the rest off every week.
+- **One card asks you, with three buttons:** "Only Friday pickups", "Both runs every school day" or "None". Your tap stores it. Until you tap, it stays as before: both runs every school day.
+- **When it applies.** The rule applies to runs added from the next new week. Runs already on your calendar this week and next stay, and you can ask to take any of them off. The card and the reply both say so.
+- **One card, one answer.** Once a rule is stored, by your tap or an approved request, the card's buttons are used up and the card shows what's stored. A second tap on it changes nothing.
+- **Asked once.** The card counts as asked when it's actually posted. If it runs out untapped, it comes again by itself at most once a week after that. A restart doesn't post it again. It comes whenever school runs are in use, in the hours Harness may message you first, and not while stopped.
+- **You can also say it in your own words,** like "only block Friday pickups ahead". That always comes on a card for your Approve, with Undo. Undo puts back the rule from before only if nothing changed the rule since; otherwise it says so and leaves it. Undone back to no rule, the card waits a week before asking again.
+- **If the stored rule can't be read,** Harness adds no new school runs, and the status page and digest say to set it again.
+- **The status page says which rule is in force,** and the next morning's digest says so once after you set it.
 
 ## 0.25.0
 
