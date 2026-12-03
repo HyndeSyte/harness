@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.25.0
+## 0.26.0
 
 - **After an update, your Gmail calendar opens again by itself.** Harness checks Gmail by itself right after installing, with no Open, no tap and nothing for Cain to start. Until the check passes, your Gmail changes stay held, as now.
 - **Gmail opens only when it proves it's safe:** an edit, a removal and one day of a series, each sent with an out of date version, must be turned down with Google's own version answer, and each sent with the version just read must go through. The test goes through the very same code that writes your own changes.
@@ -19,6 +19,13 @@
 - **A change on both Gmail and Family waits for both.** It's never done on one calendar alone because one opened first.
 - **No change goes to Gmail without its safety check.** While Gmail is open on its check, a change whose event gives only a loose version, or none, isn't sent: it comes back on one card. Open without protection works as before.
 - **Harness never holds a sign-in that can change your calendar list.**
+
+## 0.25.0
+
+- **Take off the school runs in one tap.** Asking to take off every school-run block on your Gmail calendar after a date, keeping some (like the Friday pickups), is now one change on one card, however many dates it covers. It's no longer refused as too many dates, and you never have to split it.
+- **The card lists every date it takes off,** by what goes that day ("Drop-off and pickup: Dec 7, 8, 9. Drop-off only: Dec 11, 18"), says what stays and how many, and when the list is too long for the card, gives the count and the first and last date with every block listed in a message just above.
+- **One Approve takes them all off,** and each is read back like any removal: Done only for those the calendar shows gone, Not confirmed named for any that didn't, one Undo for all of them. They stay off: the school-run sync won't put them back.
+- **Only Harness's own school-run blocks go this way,** and only those the card listed. It always waits for your tap. Everything else, removals of your own events included, keeps the limit of 12 dates a message.
 
 ## 0.24.7
 
