@@ -1,4 +1,4 @@
-// What a line from another program may say in Cain's App log (Cain 0.24.1, the privacy pass).
+// What a line from another program may say in Cain's App log (Cain 0.24.2, the privacy pass).
 // The Discord plugin's server writes free text to its stderr, and that text can carry a message's
 // words, a person's name or a calendar event's title. So such a line is never logged as it is: only
 // its shape is, which is its length, a kind word when it starts with one (Error, TypeError, warn),
