@@ -8,8 +8,10 @@ import { execFileSync } from "node:child_process";
 import { routesFor, wranglerProblems } from "./check-wrangler";
 import { renderDeployConfig } from "./deploy-config";
 import { buildSnapshot, buildSnapshotV3, makeKeyPair, makePolicy, privateKey, signSnapshot } from "../export/lib";
-import { canonical, signedBytes, toBase64 } from "../shared/canonical";
-import { snapshotId } from "../shared/snapshot";
+import { canonical, signedBytes, toBase64, wellFormed } from "../shared/canonical";
+import { keyList, snapshotId, verifyVerdict } from "../shared/snapshot";
+import { SNAPSHOT_VERSION_4, type SignedV4 } from "../shared/v4";
+import { probeBody } from "../../cain/rootfs/opt/cain/feed/side";
 import { sign } from "node:crypto";
 import {
   CANDIDATE_RETIRED,
@@ -178,6 +180,20 @@ async function put(body: unknown, headers: Record<string, string> = {}) {
     headers: { "cf-access-jwt-assertion": await serviceJwt(), "x-surface-publisher": PUBLISHER, ...headers },
   });
 }
+
+describe("the feed's rotation probe (cain/rootfs/opt/cain/feed/side.ts)", () => {
+  test("a signed version 4: well formed, its signature verifies, refused for its age, nothing stored", async () => {
+    const body = JSON.parse(probeBody(keys.privatePem, NOW)) as SignedV4 & { sig: string };
+    expect(body.version).toBe(SNAPSHOT_VERSION_4);
+    expect(wellFormed(body)).toBe(true);
+    expect(await verifyVerdict(body, await keyList(keys.publicEntry))).toBe("ok");
+    const e = env();
+    const res = await worker.fetch(await put(body), e);
+    expect(res.status).toBe(400);
+    expect((await bodyOf(res)).error).toMatch(/^made_at is more than 24 hours old/);
+    expect((await worker.fetch(await get(), e)).status).toBe(404);
+  });
+});
 
 describe("the store", () => {
   test("GET before any PUT is 404", async () => {

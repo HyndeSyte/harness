@@ -19,7 +19,6 @@ import {
   REVISION_FIELDS,
   SIGNED_FIELDS_V3,
   signedBytes,
-  SNAPSHOT_VERSION,
   themesProblem,
   THREAD_FIELDS,
   toBase64,
@@ -31,6 +30,7 @@ import {
   LINE_MAX,
   MOVES,
   SIGNED_FIELDS_V4,
+  SNAPSHOT_VERSION_4,
   THEME_FIELDS,
   THEMES,
   TITLE_MAX as PLAIN_TITLE_MAX,
@@ -1623,13 +1623,17 @@ export interface SurfaceLine {
   written: string; // "" when empty
   line: number;
   raw: string;
+  cells: Record<string, string>; // every cell as written, metadata cells included
 }
 
-// The plain lines' table, or null when the file has no table with every column. Every cell in the one
-// normal form (normalise: NFKC, no invisible formatting character), trimmed; the fixed words (area,
+// The plain lines' table, or null when the file has no table with every column. More than one such
+// table refuses: which one is meant can't be told, so the export stops with a diagnostic naming the file
+// only, never its contents. Every cell in the one normal form (normalise: NFKC, no invisible formatting character), trimmed; the fixed words (area,
 // theme, move) in lower case. Nothing else is rewritten: the line is his to read as it was written.
 export function surfaceLines(text: string): SurfaceLine[] | null {
-  const t = tables(text).find((tb) => SURFACE_COLUMNS.every((c) => tb.header.includes(c)));
+  const found = tables(text).filter((tb) => SURFACE_COLUMNS.every((c) => tb.header.includes(c)));
+  if (found.length > 1) throw new Error(`${SURFACE_FILE} has more than one table with columns ${SURFACE_COLUMNS.join(", ")}; keep exactly one`);
+  const t = found[0];
   if (!t) return null;
   return t.rows.map((r) => {
     const c = (k: string) => normalise(r.cells[k] ?? "").trim();
@@ -1647,6 +1651,7 @@ export function surfaceLines(text: string): SurfaceLine[] | null {
       written: opt("written"),
       line: r.line,
       raw: r.raw,
+      cells: r.cells,
     };
   });
 }
@@ -1694,6 +1699,14 @@ export function lineProblem(l: SurfaceLine, madeAt: number): string | null {
 
 // Whether a text names a configured person (owner_names or names, in any part, case or accent): the
 // version 3 name replacement would change it.
+// The private marker on a plain line: on the row as written and in its normal form (so a full-width
+// or zero-width-split marker counts), in every cell, the metadata cells (Id, Area, Theme, Move, Asked,
+// Written) included.
+export function linePrivate(l: Pick<SurfaceLine, "raw" | "cells">): boolean {
+  const normal = Object.fromEntries(Object.entries(l.cells).map(([k, v]) => [k, normalise(v)]));
+  return markedPrivate(l.cells, l.raw) || markedPrivate(normal, normalise(l.raw));
+}
+
 export function namesConfigured(policy: Pick<Policy, "ownerNames" | "names">, ...texts: string[]): boolean {
   return texts.some((t) => replaceNames(t, policy) !== t.replace(/[\u0001-\u0004]/g, ""));
 }
@@ -1736,10 +1749,12 @@ export type OutcomeV4 =
   | { kind: "skipped"; reason: string };
 
 // One open row and its line (undefined: none; "twice": more than one line has its Id) to what the
-// snapshot carries of it. In order: a malformed id or Since is skipped; the private marker leaves it
-// out; no line is unwritten (a count, never shown); a line that can't be read is skipped; Move is "you"
-// whenever the open row waits on the owner (stateOf); the assistant's own work (Area dock, Asked
-// empty, a Theme) is a theme count; anything else is an item once it passes the gates above.
+// snapshot carries of it. In order: a malformed id or Since is skipped; the private marker on the open
+// row leaves it out; no line is unwritten (a count, never shown); the private marker on the line (as
+// written and in its normal form, any cell: linePrivate) leaves it out; a line that can't be read is
+// skipped; Move is "you" whenever the open row waits on the owner (stateOf); the assistant's own work
+// (Area dock, Asked empty, a Theme) is a theme count, unless the open row waits on the owner: then it
+// is an item, so he sees what he is asked; anything else is an item once it passes the gates above.
 export function itemOf(
   row: OpenRow,
   hold: Hold | undefined,
@@ -1754,11 +1769,12 @@ export function itemOf(
   if (since === null) return { kind: "skipped", reason: "no valid Since time" };
   if (line === undefined) return { kind: "unwritten" };
   if (line === "twice") return { kind: "skipped", reason: `more than one line in ${SURFACE_FILE}` };
-  if (PRIVATE_TAG.test(line.raw)) return { kind: "excluded" };
+  if (linePrivate(line)) return { kind: "excluded" };
   const problem = lineProblem(line, madeAt);
   if (problem) return { kind: "skipped", reason: `its line in ${SURFACE_FILE} (row ${line.line}): ${problem}` };
-  const move = (stateOf(row, hold, policy.owners) === "waiting on you" ? "you" : line.move) as Move;
-  if (line.area === "dock" && !line.asked && line.theme) return { kind: "theme", theme: line.theme as Theme, parked: move === "parked" };
+  const waitsOnOwner = stateOf(row, hold, policy.owners) === "waiting on you";
+  const move = (waitsOnOwner ? "you" : line.move) as Move;
+  if (line.area === "dock" && !line.asked && line.theme && !waitsOnOwner) return { kind: "theme", theme: line.theme as Theme, parked: move === "parked" };
   const plain = [line.title, line.status, line.waits ?? "", line.done];
   if ([...allCells(row), ...plain].some(oversize)) return { kind: "excluded", warning: `a cell longer than ${MATCH_SPAN} characters` };
   if (isPlainExcluded(policy, ...plain) || namesConfigured(policy, ...plain)) return { kind: "excluded", term: true };
@@ -1843,9 +1859,19 @@ export function buildSnapshot(
   let themed = 0;
   let stale = 0;
   const leftOut = { term: 0, word: 0 };
-  for (const r of openTable(pending).rows) {
-    const row = toOpenRow(r);
+  // An id on more than one open row (in any case) can't be joined to one line: before the join and
+  // before any theme count, every copy is skipped, with a warning naming the file and the rows' numbers.
+  const open = openTable(pending).rows.map(toOpenRow);
+  const rowsOfId = new Map<string, number[]>();
+  for (const row of open) if (ID_RE.test(row.id)) rowsOfId.set(row.id.toUpperCase(), [...(rowsOfId.get(row.id.toUpperCase()) ?? []), row.line]);
+  for (const row of open) {
     const okId = ID_RE.test(row.id);
+    const copies = okId ? rowsOfId.get(row.id.toUpperCase())! : [];
+    if (copies.length > 1) {
+      skipped++;
+      warnings.push(`${path}:${row.line}: row skipped, its id is on more than one open row (rows ${copies.join(", ")})`);
+      continue;
+    }
     const out = itemOf(row, okId ? holds[row.id] : undefined, okId ? noteTimes(source, row.id) : [], okId ? byId.get(row.id.toUpperCase()) : undefined, policy, madeAt);
     const where = `${path}:${row.line}`;
     if (out.kind === "item") {
@@ -1870,7 +1896,7 @@ export function buildSnapshot(
   items.sort(itemOrder);
   return {
     snapshot: {
-      version: SNAPSHOT_VERSION_4_SIGNED,
+      version: SNAPSHOT_VERSION_4,
       app: gateFixed(APP_ID),
       purpose: gateFixed(PURPOSE_SNAPSHOT),
       made_at: gateTime(madeAt),
@@ -1895,7 +1921,6 @@ export function buildSnapshot(
     stale,
   };
 }
-const SNAPSHOT_VERSION_4_SIGNED = 4 as const;
 
 // The copy signing uses for version 4, as plainSignedCopyV3 does for version 3: a fresh, frozen plain
 // object built only from the input's primitive values, each read once from an enumerable data property
@@ -1907,7 +1932,7 @@ export function plainSignedCopyV4(s: unknown, keyIdHex: string): SignedV4 {
     if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0) throw new Error(`${path}: not a count`);
     return v;
   };
-  if (field("version") !== SNAPSHOT_VERSION) throw new Error("snapshot.version: not the version this exporter signs");
+  if (field("version") !== SNAPSHOT_VERSION_4) throw new Error("snapshot.version: not the version this exporter signs");
   if (field("app") !== APP_ID) throw new Error("snapshot.app: not the app");
   if (field("purpose") !== PURPOSE_SNAPSHOT) throw new Error("snapshot.purpose: not the purpose");
   const str = (v: unknown, path: string): string => {
@@ -1964,7 +1989,7 @@ export function plainSignedCopyV4(s: unknown, keyIdHex: string): SignedV4 {
   Object.freeze(items);
   Object.freeze(themes);
   return Object.freeze({
-    version: SNAPSHOT_VERSION_4_SIGNED,
+    version: SNAPSHOT_VERSION_4,
     app: APP_ID,
     purpose: PURPOSE_SNAPSHOT,
     key_id: keyIdHex,
@@ -1983,12 +2008,14 @@ const PIPELINE_FIELDS_V4: readonly string[] = SIGNED_FIELDS_V4.filter((k) => k !
 // item's, a theme count's, a revision's), every string in the one normal form, each item's shape as the
 // app reads it (itemProblem: fixed words, times, lengths), the themes exactly THEMES in order with
 // count >= paused >= 0, the ids each once, the items in the app's order, and the privacy gates again on
-// each item's plain text itself (isExcluded and the private marker), whatever made the string. Throws,
+// each item's plain text itself (title, status, waits, done), whatever made the string: the private
+// marker, isPlainExcluded (the private terms, the owner's own exclude_stems, money amounts, account
+// shapes, long numbers; not the generic stems) and namesConfigured (owner_names and names). Throws,
 // naming the path only, never the value.
 export function checkSignedV4(value: unknown, policy: Policy): void {
   const s = closed(value, SIGNED_FIELDS_V4, "snapshot");
   everyStringNormal(s, "snapshot");
-  if (s.version !== SNAPSHOT_VERSION) throw new Error("snapshot.version: not the version this exporter signs");
+  if (s.version !== SNAPSHOT_VERSION_4) throw new Error("snapshot.version: not the version this exporter signs");
   if (s.app !== APP_ID) throw new Error("snapshot.app: not the app");
   if (s.purpose !== PURPOSE_SNAPSHOT) throw new Error("snapshot.purpose: not the purpose");
   if (typeof s.key_id !== "string" || !/^[0-9a-f]{16}$/.test(s.key_id)) throw new Error("snapshot.key_id: not a key id");
@@ -2033,11 +2060,11 @@ export function checkSignedV4(value: unknown, policy: Policy): void {
 // refused by the version 3 path's own check.
 export function plainSignedCopy(s: unknown, keyIdHex: string): Signed | SignedV4 {
   const version = isPlainObject(s) ? Object.getOwnPropertyDescriptor(s, "version")?.value : undefined;
-  return version === SNAPSHOT_VERSION ? plainSignedCopyV4(s, keyIdHex) : plainSignedCopyV3(s, keyIdHex);
+  return version === SNAPSHOT_VERSION_4 ? plainSignedCopyV4(s, keyIdHex) : plainSignedCopyV3(s, keyIdHex);
 }
 export function checkSigned(value: unknown, policy: Policy): void {
   const version = isPlainObject(value) ? Object.getOwnPropertyDescriptor(value, "version")?.value : undefined;
-  return version === SNAPSHOT_VERSION ? checkSignedV4(value, policy) : checkSignedV3(value, policy);
+  return version === SNAPSHOT_VERSION_4 ? checkSignedV4(value, policy) : checkSignedV3(value, policy);
 }
 
 // --- keys and signatures ------------------------------------------------------------------
@@ -2064,7 +2091,7 @@ export function withKeyId(s: ExportSigned, keyIdHex: string): Signed;
 export function withKeyId(s: ExportSignedV4, keyIdHex: string): SignedV4;
 export function withKeyId(s: ExportSigned | ExportSignedV4, keyIdHex: string): Signed | SignedV4;
 export function withKeyId(s: ExportSigned | ExportSignedV4, keyIdHex: string): Signed | SignedV4 {
-  if (s.version === SNAPSHOT_VERSION) {
+  if (s.version === SNAPSHOT_VERSION_4) {
     const v = s as ExportSignedV4;
     return {
       version: v.version,

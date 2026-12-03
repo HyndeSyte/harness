@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isLine, itemProblem, READ_VERSIONS, signedBytes, SNAPSHOT_VERSION, themesProblem, toBase64, wellFormed } from "../shared/canonical";
 import { keyList, verifySnapshot } from "../shared/snapshot";
-import { ITEM_FIELDS, SIGNED_FIELDS_V4, THEMES, TITLE_MAX, LINE_MAX } from "../shared/v4";
+import { ITEM_FIELDS, SIGNED_FIELDS_V4, SNAPSHOT_VERSION_4, THEMES, TITLE_MAX, LINE_MAX } from "../shared/v4";
 import { buildSnapshot, checkSigned, gateForSigning, keyIdOfPrivate, makeKeyPair, makePolicy, MATCH_SPAN, privateKey, signSnapshot, withKeyId } from "./lib";
 import { main } from "./index";
 import { linesCheck } from "./tools/lines-check";
@@ -44,6 +44,10 @@ describe("version 4 from the record", () => {
   test("the version and the readers' versions", () => {
     expect(SNAPSHOT_VERSION).toBe(4);
     expect(READ_VERSIONS).toEqual([3, 4]);
+    // One version 4 constant (shared/v4.ts): canonical's version, the builder's and the dispatch's.
+    expect(SNAPSHOT_VERSION).toBe(SNAPSHOT_VERSION_4);
+    expect(snap.version).toBe(SNAPSHOT_VERSION_4);
+    expect(signSnapshot(snap, pk, policy).version).toBe(SNAPSHOT_VERSION_4);
     expect(Object.keys(snap).sort()).toEqual(SIGNED_FIELDS_V4.filter((k) => k !== "key_id").sort());
     for (const t of snap.items) expect(Object.keys(t).sort()).toEqual([...ITEM_FIELDS].sort());
   });
@@ -113,6 +117,46 @@ describe("version 4 from the record", () => {
     const dir = record([row("P1")], []);
     writeFileSync(join(dir, "state", "surface.md"), "no table here\n");
     expect(() => buildSnapshot(dir, policy, NOW)).toThrow(/state\/surface\.md has no table/);
+  });
+
+  test("an id on more than one open row (any case): every copy skipped before the join and any theme count, the rows named, never their text", () => {
+    const b = one(
+      [row("P1", "Secret shed plan."), row("p1", "Other shed plan."), row("P2")],
+      [line("P1", { area: "dock", theme: "installs", title: "Nightly install" }), line("P2")],
+    );
+    expect([b.snapshot.skipped_rows, b.snapshot.excluded_rows, b.snapshot.unwritten_rows]).toEqual([2, 0, 0]);
+    expect(b.snapshot.items.map((t) => t.id)).toEqual(["P2"]);
+    expect(b.snapshot.themes.every((t) => t.count === 0)).toBe(true);
+    expect(b.themed).toBe(0);
+    expect(b.warnings).toHaveLength(2);
+    expect(b.warnings[0]).toMatch(/PENDING\.md:5: row skipped, its id is on more than one open row \(rows 5, 6\)$/);
+    expect(b.warnings[1]).toMatch(/PENDING\.md:6: row skipped, its id is on more than one open row \(rows 5, 6\)$/);
+    for (const w of b.warnings) expect(w).not.toMatch(/shed|Nightly/);
+  });
+
+  test("more than one plain lines table refuses the export, naming the file only", () => {
+    const dir = record([row("P1")], [line("P1", { title: "Hidden shed title" })]);
+    const text = readFileSync(join(dir, "state", "surface.md"), "utf8");
+    writeFileSync(join(dir, "state", "surface.md"), text + "\n" + LINE_HEAD + line("P1", { title: "Another shed title" }) + "\n");
+    let msg = "";
+    try {
+      buildSnapshot(dir, policy, NOW);
+    } catch (e) {
+      msg = e instanceof Error ? e.message : String(e);
+    }
+    expect(msg).toMatch(/^state\/surface\.md has more than one table/);
+    expect(msg).not.toMatch(/shed|P1/);
+    expect(() => linesCheck(dir, NOW.getTime())).toThrow(/state\/surface\.md has more than one table/);
+  });
+
+  test("a themed dock line whose open row waits on the owner is sent as an item, Move you, not counted", () => {
+    const b = one([row("P1", "Approve the install.", "Robin")], [line("P1", { area: "dock", theme: "installs", title: "Approve the install", move: "cain" })]);
+    expect(b.snapshot.items.map((t) => [t.id, t.area, t.move, t.title])).toEqual([["P1", "dock", "you", "Approve the install"]]);
+    expect(b.snapshot.themes.every((t) => t.count === 0)).toBe(true);
+    expect(b.themed).toBe(0);
+    // Not waiting on him: still a theme count.
+    const c = one([row("P1", "Approve the install.")], [line("P1", { area: "dock", theme: "installs", title: "Approve the install" })]);
+    expect([c.snapshot.items.length, c.snapshot.themes[0].count]).toEqual([0, 1]);
   });
 
   test("a line that can't be read is skipped with a warning: lengths, fixed words, Theme's place, Asked, twice", () => {
@@ -233,6 +277,20 @@ describe("version 4 privacy: the plain cells skip the rewrite, never the exclusi
     expect(sent([row("P1", "Nightly. #private")], [line("P1", { area: "dock", theme: "checks" })]).themes[1].count).toBe(0);
   });
 
+  test("the private marker on the line: as written or in its normal form, in any cell, before the item or theme branch", () => {
+    // Zero-width split, in a themed row's Title: left out, not counted.
+    const t = sent([row("P1")], [line("P1", { area: "dock", theme: "checks", title: "Nightly #pri\u200bvate check" })]);
+    expect([t.excluded_rows, t.themes[1].count]).toEqual([1, 0]);
+    // Full-width, in an item's Status.
+    const i = sent([row("P1")], [line("P1", { status: "Nothing here ＃ｐｒｉｖａｔｅ." })]);
+    expect([i.excluded_rows, i.items.length]).toEqual([1, 0]);
+    // In metadata cells: Written (a soft hyphen inside), Asked (full-width: left out, not skipped), Theme.
+    for (const cells of [{ written: "#pri\u00advate" }, { asked: "＃private" }, { area: "dock", theme: "#pri\u200bvate" }]) {
+      const s = sent([row("P1")], [line("P1", cells)]);
+      expect([cells, s.excluded_rows, s.skipped_rows, s.items.length]).toEqual([cells, 1, 0, 0]);
+    }
+  });
+
   test("plain cells are put in the one normal form", () => {
     const s = sent([row("P1")], [line("P1", { title: "Ｔｉｄｙ the​ shed" })]);
     expect(s.items[0].title).toBe("Tidy the shed");
@@ -318,6 +376,14 @@ describe("version 4: the signer's run-time gate", () => {
       const r = refusal(g);
       expect(r).toMatch(/^snapshot\.items\[0\]: /);
       expect(r).not.toContain(text);
+    }
+  });
+
+  test("what the gate runs on a plain cell: a generic health stem passes, an exclude_stems entry fails", () => {
+    for (const [text, refused] of [["The health check is booked.", false], ["Ask the lawyer about it.", true]] as const) {
+      const g = gated();
+      g.items[0].status = text;
+      expect([text, refusal(g) !== null]).toEqual([text, refused]);
     }
   });
 
