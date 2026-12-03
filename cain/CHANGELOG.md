@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.24.2
+## 0.24.3
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,13 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.24.2
+
+- Ship cards for calendar App updates no longer wait for you to tap "Show it now". The migration check's result is now kept in Cain's own folder (/data/work/markers), which he can write since he runs as his own user; the old folder could never be made, so the card was always held.
+- If that result can't be written, Cain's answer now says so plainly, with the path and the reason, instead of failing quietly, and an older passing result never stays behind to stand in for it.
+- An older passing result is cleared before each new check starts, so a check that times out or can't reach the calendar App never leaves an old pass to stand in for it.
+- Only a clear yes from the calendar App counts as a pass: an empty, garbled or doubled answer, or a "true" or "false" given as words, counts as a failed check, and the result is written whole or not at all.
 
 ## 0.24.1
 

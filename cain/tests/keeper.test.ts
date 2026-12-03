@@ -2,7 +2,7 @@
 // Cain's link with the link's key: keeper.sh run for real against a fake link.
 import { describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -177,7 +177,8 @@ describe("keeper.sh against a fake link", () => {
       seen.push({ path: new URL(req.url).pathname, keyed: req.headers.get("x-harness-key") === key, body: JSON.parse(await req.text()) });
       return Response.json({ status: "ok", result: { schema: 2, open_turn_on_cards: 0 } });
     } });
-    const env = { ...process.env, CAIN_HARNESS: `http://127.0.0.1:${server.port}`, CAIN_KEEPER_TEST: "1", CAIN_DISCORD_DIR: dir };
+    const env = { ...process.env, CAIN_HARNESS: `http://127.0.0.1:${server.port}`, CAIN_KEEPER_TEST: "1", CAIN_DISCORD_DIR: dir,
+                  CAIN_MARKERS: mkdtempSync(join(tmpdir(), "markers-")) };
     const keeper = async (...args: string[]) => {
       const p = Bun.spawn(["bash", KEEPER, ...args], { env, stdout: "pipe", stderr: "pipe" });
       const out = (await new Response(p.stdout).text()).trim();
@@ -292,6 +293,210 @@ describe("keeper.sh against a fake link", () => {
       expect(usage).toContain("harness-migrate-check.json");
     } finally { server.stop(true); }
   }, 30_000);
+
+  // Cain 0.24.2: the marker lives in Cain's own folder (/data/work/markers), since /data is root's and the
+  // old folder could never be made. Second round (outside review of pull request 156): the older marker
+  // goes before the specialist is asked, one JSON object per run, a pass only on result.ok exactly true,
+  // an atomic write, CAIN_MARKERS the only override, and a prior pass that can't be cleared is an error.
+  describe("migrate-check's marker", () => {
+    const MARKER = "harness-migrate-check.json";
+    const PASS = { status: "ok", result: { ok: true, build: "b1", checksum: "c".repeat(64), open_turn_on_cards: 0 } };
+    // A fake specialist that answers with raw text (so a malformed answer can be sent), a hook run in
+    // its handler, and keeper.sh run against it with its own environment per call.
+    const rig = () => {
+      const dir = mkdtempSync(join(tmpdir(), "keeper-"));
+      writeFileSync(join(dir, ".env"), `DISCORD_BOT_TOKEN=${TOKEN}\n`);
+      writeFileSync(join(dir, "access.json"), JSON.stringify({ dmPolicy: "allowlist", allowFrom: ["4242"], groups: {} }));
+      const r = { raw: JSON.stringify(PASS), calls: 0, during: () => {} };
+      const server = Bun.serve({ port: 0, async fetch(req) {
+        await req.text(); r.calls++; r.during();
+        return new Response(r.raw, { headers: { "content-type": "application/json" } });
+      } });
+      const base: Record<string, string | undefined> = { ...process.env, CAIN_HARNESS: `http://127.0.0.1:${server.port}`,
+        CAIN_KEEPER_TEST: "1", CAIN_DISCORD_DIR: dir };
+      delete base.CAIN_MARKERS;
+      const run = async (env: Record<string, string | undefined>, script = KEEPER, ...args: string[]) => {
+        const p = Bun.spawn(["bash", script, ...(args.length ? args : ["fastpath", "migrate-check"])], { env, stdout: "pipe", stderr: "pipe" });
+        const out = (await new Response(p.stdout).text()).trim();
+        return { code: await p.exited, out };
+      };
+      const one = (out: string) => {                              // exactly one JSON object, one line
+        expect(out.split("\n").length).toBe(1);
+        const v = JSON.parse(out);
+        expect(typeof v === "object" && v !== null && !Array.isArray(v)).toBe(true);
+        return v;
+      };
+      return { r, server, base, run, one, at: (markers: string) => ({ ...base, CAIN_MARKERS: markers }) };
+    };
+    const read = (f: string) => JSON.parse(readFileSync(f, "utf8"));
+
+    test.skipIf(!ready)("point 5: the default is /data/work/markers with CAIN_MARKERS unset, CAIN_WORK moves nothing", async () => {
+      const { server, base, run, one } = rig();
+      try {
+        // The real script's one default line, run from a copy whose default sits under a temp root, so
+        // the real /data/work is never written.
+        const text = await Bun.file(KEEPER).text();
+        const line = 'markers="${CAIN_MARKERS:-/data/work/markers}"';
+        expect(text.split(line).length).toBe(2);
+        const root = mkdtempSync(join(tmpdir(), "root-"));
+        const copy = join(root, "keeper.sh");
+        writeFileSync(copy, text.replace(line, `markers="\${CAIN_MARKERS:-${root}/data/work/markers}"`));
+        const work = mkdtempSync(join(tmpdir(), "work-"));
+        const env = { ...base, CAIN_WORK: work };
+        expect(env.CAIN_MARKERS).toBeUndefined();
+        const marker = join(root, "data/work/markers", MARKER);
+        const pass = await run(env, copy);
+        expect(pass.code).toBe(0);
+        expect(one(pass.out)).toMatchObject({ status: "ok", marker: { path: marker, written: true } });
+        expect(read(marker)).toMatchObject({ ok: true, status: "ok", build: "b1" });
+        expect(existsSync(join(work, "markers"))).toBe(false);   // CAIN_WORK is no override
+      } finally { server.stop(true); }
+    }, 30_000);
+
+    test.skipIf(!ready)("point 1: the older pass goes before the specialist is asked, so an unreachable link leaves none", async () => {
+      const { server, run, one, at } = rig();
+      const markers = mkdtempSync(join(tmpdir(), "markers-"));
+      const marker = join(markers, MARKER);
+      try {
+        expect((await run(at(markers))).code).toBe(0);
+        expect(read(marker)).toMatchObject({ ok: true });          // a real pass, written by keeper.sh
+      } finally { server.stop(true); }
+      // The link is gone now (connection refused).
+      const gone = await run(at(markers));
+      expect(gone.code).not.toBe(0);
+      expect(one(gone.out)).toMatchObject({ status: "error" });
+      const left = existsSync(marker) ? read(marker) : null;
+      expect(left === null || left.ok === false).toBe(true);
+      expect(existsSync(marker)).toBe(false);
+    }, 30_000);
+
+    test.skipIf(!ready)("point 3: only status ok with result.ok exactly true passes; point 2: a bad answer is one error object", async () => {
+      const { r, server, run, one, at } = rig();
+      const markers = mkdtempSync(join(tmpdir(), "markers-"));
+      const marker = join(markers, MARKER);
+      const seedPass = async () => {
+        r.raw = JSON.stringify(PASS);
+        expect((await run(at(markers))).code).toBe(0);
+        expect(read(marker)).toMatchObject({ ok: true });
+      };
+      try {
+        // Empty, malformed and multi-value answers: a failed rehearsal, one error object holding the text, exit 1.
+        for (const raw of ["", "{\"status\":\"ok\",", JSON.stringify(PASS) + "\n" + JSON.stringify(PASS), "[" + JSON.stringify(PASS) + "]", "\"ok\""]) {
+          await seedPass();
+          r.raw = raw;
+          const got = await run(at(markers));
+          expect(got.code).toBe(1);
+          const v = one(got.out);
+          expect(v).toMatchObject({ status: "error", answer: raw, marker: { path: marker, written: true } });
+          expect(v.said).toContain("not one JSON object");
+          expect(read(marker)).toMatchObject({ ok: false, status: "unreadable" });
+        }
+        // ok given as anything but the boolean true, or a status other than ok: a failed rehearsal.
+        for (const answer of [
+          { status: "ok", result: { ok: "false", build: "b9" } },
+          { status: "ok", result: { ok: "true", build: "b9" } },
+          { status: "ok", result: { ok: 1, build: "b9" } },
+          { status: "ok", result: { build: "b9" } },
+          { status: "ok", result: "ok" },
+          { status: "refused", said: "The dry run failed.", result: { ok: true } },
+        ]) {
+          await seedPass();
+          r.raw = JSON.stringify(answer);
+          const got = await run(at(markers));
+          expect(got.code).toBe(0);
+          expect(one(got.out)).toMatchObject({ ...answer, marker: { path: marker, written: true } });
+          expect(read(marker)).toMatchObject({ ok: false, status: answer.status });
+        }
+        await seedPass();
+        expect(readdirSync(markers)).toEqual([MARKER]);           // no temp file left behind
+      } finally { server.stop(true); }
+    }, 60_000);
+
+    test.skipIf(!ready)("point 2: a marker that can't be written is a top-level error, the rehearsal in its own field", async () => {
+      const { r, server, run, one, at } = rig();
+      // The folder can't be made: it would sit under a file, which stops root too.
+      const blocker = join(mkdtempSync(join(tmpdir(), "work-")), "a-file");
+      writeFileSync(blocker, "not a folder");
+      const stuck = join(blocker, "markers");
+      const env = at(stuck);
+      try {
+        const loud = await run(env);
+        expect(loud.code).toBe(1);
+        const v = one(loud.out);
+        expect(v).toMatchObject({ status: "error", marker: { path: join(stuck, MARKER), written: false }, rehearsal: PASS });
+        expect(v.marker.error).toContain("couldn't be made");
+        expect(v.said).toContain(join(stuck, MARKER));
+        expect(v.said).toContain(v.marker.error);
+        // Malformed output and a marker that can't be written: still one object, the bad answer under rehearsal.
+        r.raw = "not json at all";
+        const both = await run(env);
+        expect(both.code).toBe(1);
+        const w = one(both.out);
+        expect(w).toMatchObject({ status: "error", marker: { path: join(stuck, MARKER), written: false },
+                                  rehearsal: { status: "error", answer: "not json at all" } });
+        expect(w.said).toContain(join(stuck, MARKER));
+      } finally { server.stop(true); }
+    }, 30_000);
+
+    test.skipIf(!ready)("point 4: written through a temp file and moved over the marker; a failed move is reported like a failed write", async () => {
+      const { r, server, run, one, at } = rig();
+      const markers = mkdtempSync(join(tmpdir(), "markers-"));
+      const marker = join(markers, MARKER);
+      try {
+        expect((await run(at(markers))).code).toBe(0);
+        expect(readdirSync(markers)).toEqual([MARKER]);
+        // While the specialist answers, something takes the marker's place (a folder with something in
+        // it), so the move over it fails, for root too.
+        r.during = () => mkdirSync(join(marker, "x"), { recursive: true });
+        const got = await run(at(markers));
+        expect(got.code).toBe(1);
+        const v = one(got.out);
+        expect(v).toMatchObject({ status: "error", marker: { path: marker, written: false }, rehearsal: PASS });
+        expect(v.marker.error).toContain("moving it into place failed");
+        expect(v.said).toContain(marker);
+        expect(readdirSync(markers)).toEqual([MARKER]);           // the temp file is cleaned up
+        expect(existsSync(join(marker, "x"))).toBe(true);         // and nothing passes
+      } finally { server.stop(true); }
+    }, 30_000);
+
+    const root = typeof process.getuid === "function" && process.getuid() === 0;
+    test.skipIf(!ready || root)("point 6: a readable prior pass that can't be removed or overwritten is a top-level error, nothing asked", async () => {
+      const { r, server, run, one, at } = rig();
+      const markers = mkdtempSync(join(tmpdir(), "markers-"));
+      const marker = join(markers, MARKER);
+      try {
+        expect((await run(at(markers))).code).toBe(0);
+        expect(read(marker)).toMatchObject({ ok: true });
+        chmodSync(marker, 0o444);
+        chmodSync(markers, 0o555);
+        const calls = r.calls;
+        const got = await run(at(markers));
+        expect(got.code).toBe(1);
+        const v = one(got.out);
+        expect(v).toMatchObject({ status: "error", marker: { path: marker, written: false } });
+        expect(v.marker.error).toContain("could neither be removed");
+        expect(v.said).toContain(marker);
+        expect(v.rehearsal).toBeUndefined();
+        expect(r.calls).toBe(calls);                              // the specialist was never asked
+      } finally {
+        chmodSync(markers, 0o755);
+        server.stop(true);
+      }
+    }, 30_000);
+
+    test.skipIf(!ready)("the rendered help and Cain's rules name the new folder, and the old one is gone from both", async () => {
+      const { server, base, run } = rig();
+      try {
+        const usage = (await run(base, KEEPER, "help")).out;
+        expect(usage).toContain("/data/work/markers/harness-migrate-check.json");
+        expect(usage).not.toContain("/data/markers");
+        expect(usage).not.toContain("CAIN_WORK");
+        const rules = await Bun.file(join(import.meta.dir, "../rootfs/opt/cain/CLAUDE.md")).text();
+        expect(rules).toContain("keeper.sh writes it to /data/work/markers/harness-migrate-check.json.");
+        expect(rules).not.toContain("/data/markers/");
+      } finally { server.stop(true); }
+    }, 30_000);
+  });
 
   test.skipIf(!ready)("the specialist's address moves only with the test flag, and an ignored one is logged", async () => {
     const dir = mkdtempSync(join(tmpdir(), "keeper-"));
