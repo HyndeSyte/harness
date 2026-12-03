@@ -5,8 +5,8 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { snapshotId } from "../shared/snapshot";
-import { lastUploadFile, main, type IO } from "./index";
-import { policyDigest } from "./lib";
+import { lastUploadFile, main, ROW_PRINTS, type IO } from "./index";
+import { policyDigest, rowPrint } from "./lib";
 import { gitIn, gitRecordFrom } from "./fixtures/temp-record";
 
 const FIX = join(import.meta.dir, "fixtures");
@@ -140,4 +140,26 @@ test("policyDigest: an empty added terms file is a digest, apart from none and f
   expect(empty).toMatch(/^[0-9a-f]{64}$/);
   expect(new Set([none, empty, one]).size).toBe(3);
   expect(policyDigest({ ...base, added: join(tmpdir(), "no-such-added-terms.txt") }, [])).toBeNull();
+});
+
+// Cain 0.24.0 (points 1 and 3): the private report carries a digest of each row up only through the large word
+// list or the allow list, never its text; a row seen before keeps its digest, and a new one adds one.
+test("unattended: the report names rows up through a word list or the allow list by digest only", async () => {
+  const prints = (t: string) => readFileSync(t, "utf8").split("\n").find((l) => l.startsWith(ROW_PRINTS))!.slice(ROW_PRINTS.length).split(" ").filter(Boolean);
+  const row = "| S4 | The build will run. | Cain | Fix it. | | Done. | 2026-11-18 |";
+  const a = await setup();
+  expect((await a.check()).code).toBe(0);
+  const before = prints(a.report);
+  expect(before).toHaveLength(2);
+  expect(before.every((x) => /^[0-9a-f]{16}$/.test(x))).toBe(true);
+  expect(before).toContain(rowPrint("| S1 | A synthetic row for projects/surface. | Cain | Nothing; this snapshot is a placeholder. | | A real snapshot replaces it. | 2026-11-18 |"));
+  const b = await setup(row);
+  const cfg = JSON.parse(readFileSync(join(b.policy, "exporter.json"), "utf8"));
+  cfg.allow_words.push("will");
+  writeFileSync(join(b.policy, "exporter.json"), JSON.stringify(cfg));
+  gitIn(b.policy, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qam", "w");
+  expect((await b.check()).code).toBe(0);
+  const after = prints(b.report);
+  expect(after).toEqual([...before, rowPrint(row)]);
+  expect(readFileSync(b.report, "utf8").split("\n").find((l) => l.startsWith(ROW_PRINTS))).not.toMatch(/build|will|S4/);
 });
