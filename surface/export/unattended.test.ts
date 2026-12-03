@@ -1,5 +1,5 @@
-// The unattended mode (Cain 0.21.0; surface/README.md, Unattended uploads): the check leaves a row with a
-// word off the lists out and counts it, and the put sends only the bytes the check approved.
+// The unattended mode (Cain 0.21.0; surface/README.md, Unattended uploads): the check counts the rows it
+// leaves out (from version 4, by a gate or with no plain line yet), and the put sends only the bytes it approved.
 import { expect, test } from "bun:test";
 import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,10 +32,12 @@ function worker(held = false) {
   };
   return { f, puts };
 }
-async function setup(extraRow = "") {
+// The synthetic record, with extra open rows and extra plain lines (state/surface.md) when given.
+async function setup(extraRow = "", extraLines: string[] = []) {
   const src = mkdtempSync(join(tmpdir(), "surface-un-src-"));
   cpSync(join(FIX, "synthetic"), src, { recursive: true });
   if (extraRow) writeFileSync(join(src, "state", "PENDING.md"), readFileSync(join(src, "state", "PENDING.md"), "utf8") + extraRow + "\n");
+  if (extraLines.length) writeFileSync(join(src, "state", "surface.md"), readFileSync(join(src, "state", "surface.md"), "utf8") + extraLines.join("\n") + "\n");
   const record = gitRecordFrom(src);
   const policy = mkdtempSync(join(tmpdir(), "surface-un-pol-"));
   for (const f of ["private-terms.txt", "exporter.json"]) cpSync(join(FIX, f), join(policy, f));
@@ -54,18 +56,21 @@ async function setup(extraRow = "") {
   return { check, put, report, policy, keyDir };
 }
 
-test("the check counts the rows, leaves out a row with an unknown word, and the put sends exactly its bytes", async () => {
+// Version 4: the plain lines skip the word lists, so "word", "by the vocabulary" and "by the allow list"
+// are 0; a row left out with no line yet (or skipped) is "other"; a row counted by theme is "up".
+test("the check counts the rows, a row with no line yet is other, and the put sends exactly its bytes", async () => {
   const t = await setup("| S3 | A zorblat row. | Cain | Fix the zorblat. | | Done. | 2026-11-18 |");
   const c = await t.check();
   expect(c.code).toBe(0);
-  expect(c.err).toContain("unattended: 3 in, 0 term, 1 word, 0 other, 2 up, 0 by the vocabulary, 2 by the allow list.");
+  expect(c.err).toContain("unattended: 3 in, 0 term, 0 word, 1 other, 2 up, 0 by the vocabulary, 0 by the allow list.");
   expect(c.err).not.toContain("zorblat");
-  expect(readFileSync(t.report, "utf8")).toContain("zorblat");
+  expect(readFileSync(t.report, "utf8")).not.toContain("zorblat");
   const w = worker();
   const p = await t.put(c, { fetch: w.f });
   expect(p.code).toBe(0);
   expect(w.puts.length).toBe(1);
-  expect(JSON.parse(w.puts[0]).threads.length).toBe(2);
+  expect(JSON.parse(w.puts[0]).items.length).toBe(2);
+  expect(JSON.parse(w.puts[0]).unwritten_rows).toBe(1);
   expect(existsSync(lastUploadFile(join(t.keyDir, "surface.key")))).toBe(true);
 });
 
@@ -89,9 +94,12 @@ test("unattended takes no --first-upload, and needs the terms and config", async
 });
 
 // Cain 0.21.0, round 1 (points 1 and 10): the assistant's added terms in a file of their own, parsed only
-// as plain terms; a row with a name-like word left out; the rows up only by the vocabulary counted.
+// as plain terms. From version 4 a term leaves a row out when its plain line holds it (the line is the
+// text sent; the open row's text never is).
+const S3 = "| S3 | A walrus row. | Cain | Read the turnip notes. | | Done. | 2026-11-18 |";
+const S3_LINE = "| S3 | else | | The walrus row | Reading the walrus notes. | | Done. | cain | | 2026-11-18T00:00:00Z |";
 test("added terms are their own file: they leave a row out whatever the owner's file ends with, and only plain terms parse", async () => {
-  const t = await setup("| S3 | A walrus row. | Cain | Read the turnip notes. | | Done. | 2026-11-18 |");
+  const t = await setup(S3, [S3_LINE]);
   // The owner's file ends in a note line with no newline: the added terms are read apart from it.
   writeFileSync(join(t.policy, "private-terms.txt"), readFileSync(join(t.policy, "private-terms.txt"), "utf8") + "# notes below\n# re:");
   writeFileSync(join(t.policy, "added-terms.txt"), "walrus\n");
@@ -100,7 +108,7 @@ test("added terms are their own file: they leave a row out whatever the owner's 
   const added = ["--added-terms", join(t.policy, "added-terms.txt")];
   const c = await t.check(added);
   expect(c.code).toBe(0);
-  expect(c.err).toContain("unattended: 3 in, 1 term, 0 word, 0 other, 2 up, 0 by the vocabulary, 2 by the allow list.");
+  expect(c.err).toContain("unattended: 3 in, 1 term, 0 word, 0 other, 2 up, 0 by the vocabulary, 0 by the allow list.");
   for (const bad of ["re:wal.*\n", "# a note\n", "[names]\n", "a".repeat(70) + "\n", "x\n".repeat(40_000)]) {
     writeFileSync(join(t.policy, "added-terms.txt"), bad);
     gitIn(t.policy, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qam", "b");
@@ -111,26 +119,23 @@ test("added terms are their own file: they leave a row out whatever the owner's 
   expect((await t.check(["--added-terms", join(t.policy, "none.txt")])).code).toBe(2);
 });
 
-test("unattended: a row with a name-like word is left out, and the rows up only by the vocabulary are counted", async () => {
-  const t = await setup("| S3 | A walrus row. | Cain | Read the turnip notes. | | Done. | 2026-11-18 |\n| S4 | The build will run. | Cain | Fix it. | | Done. | 2026-11-18 |");
+// Version 4: the plain lines skip the word lists. A name-like word or a word on no list is sent as the
+// line says, whatever the allow list holds, and no row is counted by a list.
+test("unattended: the plain lines skip the word lists: a name-like or unknown word is sent, the allow list changes nothing", async () => {
+  const S4 = "| S4 | The build will run. | Cain | Fix it. | | Done. | 2026-11-18 |";
+  const S4_LINE = "| S4 | dock | | The build | The build will run. | | Done. | cain | 2026-11-18 | 2026-11-18T00:00:00Z |";
+  const t = await setup(`${S3}\n${S4}`, [S3_LINE, S4_LINE]);
   const c = await t.check();
   expect(c.code).toBe(0);
-  expect(c.err).toContain("unattended: 4 in, 0 term, 1 word, 0 other, 3 up, 1 by the vocabulary, 3 by the allow list.");
+  expect(c.err).toContain("unattended: 4 in, 0 term, 0 word, 0 other, 4 up, 0 by the vocabulary, 0 by the allow list.");
   expect(c.err).not.toContain("walrus");
-  expect(readFileSync(t.report, "utf8")).toContain("will");
-});
-
-// Cain 0.21.0, round 2 (points 5 and 6): a row a name-like word would leave out but for the owner's allow
-// list is counted (the synthetic rows hold two such already); an empty added terms file is a policy digest like any other.
-test("unattended: a row kept only because its name-like word is on the allow list is counted", async () => {
-  const t = await setup("| S4 | The build will run. | Cain | Fix it. | | Done. | 2026-11-18 |");
   const cfg = JSON.parse(readFileSync(join(t.policy, "exporter.json"), "utf8"));
   cfg.allow_words.push("will");
   writeFileSync(join(t.policy, "exporter.json"), JSON.stringify(cfg));
   gitIn(t.policy, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qam", "w");
-  const c = await t.check();
-  expect(c.code).toBe(0);
-  expect(c.err).toMatch(/unattended: 3 in, 0 term, 0 word, 0 other, 3 up, \d+ by the vocabulary, 3 by the allow list\./);
+  const d = await t.check();
+  expect(d.code).toBe(0);
+  expect(d.err).toContain("unattended: 4 in, 0 term, 0 word, 0 other, 4 up, 0 by the vocabulary, 0 by the allow list.");
 });
 
 test("policyDigest: an empty added terms file is a digest, apart from none and from one with a term", () => {
@@ -143,23 +148,14 @@ test("policyDigest: an empty added terms file is a digest, apart from none and f
 });
 
 // Cain 0.24.0 (points 1 and 3): the private report carries a digest of each row up only through the large word
-// list or the allow list, never its text; a row seen before keeps its digest, and a new one adds one.
-test("unattended: the report names rows up through a word list or the allow list by digest only", async () => {
-  const prints = (t: string) => readFileSync(t, "utf8").split("\n").find((l) => l.startsWith(ROW_PRINTS))!.slice(ROW_PRINTS.length).split(" ").filter(Boolean);
-  const row = "| S4 | The build will run. | Cain | Fix it. | | Done. | 2026-11-18 |";
+// list or the allow list, never its text. From version 4 no row is up through a list, so the line is empty;
+// version 3's digests stay tested on rowPrint itself.
+test("unattended: the report's row digests line is there and empty: no row is up through a word list", async () => {
+  const prints = (t: string) => readFileSync(t, "utf8").split(/\r?\n/).find((l) => l.startsWith(ROW_PRINTS))!.slice(ROW_PRINTS.length).split(" ").filter(Boolean);
   const a = await setup();
   expect((await a.check()).code).toBe(0);
-  const before = prints(a.report);
-  expect(before).toHaveLength(2);
-  expect(before.every((x) => /^[0-9a-f]{16}$/.test(x))).toBe(true);
-  expect(before).toContain(rowPrint("| S1 | A synthetic row for projects/surface. | Cain | Nothing; this snapshot is a placeholder. | | A real snapshot replaces it. | 2026-11-18 |"));
-  const b = await setup(row);
-  const cfg = JSON.parse(readFileSync(join(b.policy, "exporter.json"), "utf8"));
-  cfg.allow_words.push("will");
-  writeFileSync(join(b.policy, "exporter.json"), JSON.stringify(cfg));
-  gitIn(b.policy, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qam", "w");
-  expect((await b.check()).code).toBe(0);
-  const after = prints(b.report);
-  expect(after).toEqual([...before, rowPrint(row)]);
-  expect(readFileSync(b.report, "utf8").split("\n").find((l) => l.startsWith(ROW_PRINTS))).not.toMatch(/build|will|S4/);
+  expect(prints(a.report)).toEqual([]);
+  const row = "| S1 | A synthetic row for projects/surface. | Cain | Nothing; this snapshot is a placeholder. | | A real snapshot replaces it. | 2026-11-18 |";
+  expect(rowPrint(row)).toMatch(/^[0-9a-f]{16}$/);
+  expect(rowPrint(row)).not.toBe(rowPrint(row.replace("S1", "S9")));
 });
