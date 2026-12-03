@@ -8,7 +8,8 @@ him for it, once; his tap stores it. A plain-words request can set it too, on a 
 The title-rule rig's clock starts Wednesday Oct 21, 2026, 9:00 in New York: Fridays this week and next are Oct 23
 and Oct 30. All names are invented.
 """
-from datetime import timedelta
+import json
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -149,8 +150,9 @@ def test_one_card_three_buttons_its_tap_stores_the_rule_and_the_next_sync_follow
     school.press(card, "Only Friday pickups")
     assert school_rule.stored(school.ledger) == "pickup:FR"
     receipt = school.bot.sent[-1][1]
-    assert receipt.startswith("Stored: only Friday pickups go on your Gmail calendar ahead. It takes effect at the "
-                              "next sync")
+    assert receipt == ("Stored: only Friday pickups go on your Gmail calendar ahead. It applies to runs added from "
+                       "the next new week. Runs already on your calendar this week and next stay, and you can ask me "
+                       "to take any of them off.")
     two_weeks(school)
     go(school)
     assert runs_on(school) == FRIDAY_PICKUPS
@@ -271,3 +273,217 @@ def test_a_typed_request_goes_through_a_card_he_approves_and_undo_puts_it_back(m
     assert any("only Friday pickups go on your Gmail calendar ahead" in x for x in m.seen())
     m.tap("Undo")
     assert school_rule.stored(m.ledger) == ""
+
+
+# -- fix round of #155 -------------------------------------------------------------------------------
+
+def card_of(rig):
+    return next(s for s in rig.bot.sent if school_rule.QUESTION in s[1])
+
+
+# 1. One card, one answer.
+
+def test_a_sibling_tap_after_the_first_leaves_the_rule_and_the_card_shows_the_choice(school):
+    go(school)
+    card = card_of(school)
+    school.press(card, "Only Friday pickups")
+    assert school_rule.stored(school.ledger) == "pickup:FR"
+    rev = school_rule.revision(school.ledger)
+    school.press(card, "None")                                    # the other button, on the same card
+    school.press(card, "Both runs every school day")
+    assert school_rule.stored(school.ledger) == "pickup:FR" and school_rule.revision(school.ledger) == rev
+    # The card was edited to show what's stored, its three buttons gone.
+    shown = [b for _, mid, b in school.bot.edits if mid == card[3]]
+    assert shown and [t for row in shown[-1] for t, _ in row] == ["Stored: Only Friday pickups"]
+    # Even past the buttons' own single use: a sibling's target on its own is refused by the rule's card check.
+    sib = school.ledger.db.execute("SELECT target FROM choices WHERE kind=? AND target LIKE '%\"none\"%'",
+                                   (school_rule.KIND,)).fetchone()["target"]
+    assert "nothing changed" in school_rule.on_choice(school.ledger, sib)
+    assert school_rule.stored(school.ledger) == "pickup:FR" and school_rule.revision(school.ledger) == rev
+
+
+def test_a_tap_counts_only_on_the_current_card(school):
+    go(school)
+    old = school.ledger.db.execute("SELECT target FROM choices WHERE kind=? AND target LIKE '%\"both\"%'",
+                                   (school_rule.KIND,)).fetchone()["target"]
+    with school.ledger.tx() as db:                               # a newer card took its place
+        asked = json.loads(school.ledger.get_meta(school_rule.ASKED))
+        school.ledger.set_meta(school_rule.ASKED, json.dumps({**asked, "id": "another"}), db)
+    assert "nothing changed" in school_rule.on_choice(school.ledger, old)
+    assert school_rule.state(school.ledger) == ("absent", "")
+
+
+@pytest.fixture
+def m(ledger, tmp_path, clock):
+    from test_plain_commands import Morning
+    return Morning(ledger, tmp_path, clock)
+
+
+from harness.handover import Handover  # noqa: E402
+
+
+def school_card(m):
+    """The school-runs card, posted to him on the link."""
+    assert school_rule.ask(m.ledger, m.c.config.owner_user_id, m.ledger.now(), "America/New_York")
+    m.c.tick()
+    return next(cid for cid in m.link.cards if school_rule.QUESTION in m.link.cards[cid]["text"])
+
+
+def test_a_card_tap_after_a_typed_approval_leaves_the_rule(m):
+    from test_plain_commands import ask
+    cid = school_card(m)
+    none = next(c["custom_id"] for r in m.link.cards[cid]["rows"] for c in r["components"] if c["label"] == "None")
+    m.tells("only block friday pickups ahead", ask(RULE))
+    m.tap("Approve")
+    assert school_rule.stored(m.ledger) == "pickup:FR"
+    rev = school_rule.revision(m.ledger)
+    assert json.loads(m.ledger.get_meta(school_rule.ASKED))["open"] is False   # the approval retired the card
+    m.send(Handover(kind="press", press={"id": "90999", "token": "t", "app": "999", "custom_id": none,
+                                         "message_id": str(cid)}))   # his tap on the card's old None button
+    assert m.link.answers[-1][1] == "Already done."            # refused as used up, on the right card
+    assert school_rule.stored(m.ledger) == "pickup:FR" and school_rule.revision(m.ledger) == rev
+    labels = [c["label"] for r in m.link.cards[cid]["rows"] for c in r["components"]]
+    assert "None" not in labels and "Stored: Only Friday pickups" in labels
+
+
+# 2. Undo only what it set.
+
+def test_typed_set_then_a_card_tap_then_undo_leaves_the_tapped_rule(m):
+    from test_plain_commands import ask
+    m.tells("only block friday pickups ahead", ask(RULE))
+    m.tap("Approve")
+    assert school_rule.stored(m.ledger) == "pickup:FR"
+    with m.ledger.tx() as db:                    # what's stored becomes unreadable, so the card may ask again
+        m.ledger.set_meta(school_rule.RULE, "fridays", db)
+    school_card(m)
+    m.tap("Both runs every school day")
+    assert school_rule.stored(m.ledger) == "both"
+    m.tap("Undo")
+    assert school_rule.stored(m.ledger) == "both"
+    assert any("your school-runs rule was changed since, so I left it as it is" in x for x in m.seen())
+
+
+def test_every_write_moves_the_revision_on_by_either_path(school):
+    assert school_rule.revision(school.ledger) == 0
+    go(school)
+    school.press(card_of(school), "None")                        # the card's path
+    assert school_rule.revision(school.ledger) == 1
+    with school.ledger.tx() as db:                               # the typed path's write, and its Undo, use put too
+        assert school_rule.put(school.ledger, "pickup:FR", db) == 2
+        assert school_rule.put(school.ledger, None, db) == 3
+
+
+def test_undo_back_to_no_rule_does_not_post_the_card_at_once(m):
+    from test_plain_commands import ask
+    m.tells("only block friday pickups ahead", ask(RULE))
+    m.tap("Approve")
+    m.tap("Undo")
+    assert school_rule.state(m.ledger) == ("absent", "")
+    assert not school_rule.due(m.ledger, m.ledger.now())
+    assert not school_rule.due(m.ledger, m.ledger.now() + timedelta(days=6))
+    assert school_rule.due(m.ledger, m.ledger.now() + school_rule.ASK_AGAIN)
+
+
+# 3. A rule that can't be read.
+
+def test_a_corrupt_stored_rule_adds_no_new_runs_warns_and_says_so(school, caplog):
+    import logging
+    with school.ledger.tx() as db:
+        school.ledger.set_meta(school_rule.RULE, "pickup:FRI", db)
+    assert school_rule.state(school.ledger) == ("invalid", "")
+    two_weeks(school)
+    with caplog.at_level(logging.WARNING, logger="harness.school_rule"):
+        go(school)
+    assert school.google.live() == {}                            # "none": no new runs
+    assert any("can't be read" in r.getMessage() for r in caplog.records)
+    line = "Problem: the school-runs rule can't be read, so no new school runs are added. Set it again."
+    assert line in school.c.status_text()
+    assert line in school.gm.digest_line()
+    assert len(cards(school)) == 1                               # the card may ask again
+    school.press(card_of(school), "Only Friday pickups")
+    assert school_rule.state(school.ledger) == ("set", "pickup:FR")
+    go(school)
+    assert runs_on(school) == FRIDAY_PICKUPS and line not in school.c.status_text()
+
+
+# 4. The card's gate, and when it counts as asked.
+
+def test_the_card_comes_with_school_runs_in_use_whether_family_adds_are_on_or_not(school):
+    from harness.family_add import ENABLED
+    with school.ledger.tx() as db:
+        school.ledger.set_meta(ENABLED, "0", db)
+    assert not school.fa.enabled()
+    go(school)
+    assert len(cards(school)) == 1
+
+
+def test_the_card_counts_as_asked_only_once_posted_and_runs_out_from_then(school):
+    from fakes import chat_error
+    school.bot.fail_sends = [chat_error(500, "down")] * 3
+    go(school)
+    assert cards(school) == []
+    card = json.loads(school.ledger.get_meta(school_rule.ASKED))
+    assert card["open"] and "at" not in card                    # queued, not asked
+    assert not school_rule.due(school.ledger, school.clock())   # and never queued twice meanwhile
+    for _ in range(6):
+        school.advance(hours=6)
+        go(school)
+        if cards(school):
+            break
+    assert len(cards(school)) == 1
+    posted = school.clock()
+    card = json.loads(school.ledger.get_meta(school_rule.ASKED))
+    assert abs((datetime.fromisoformat(card["at"]) - posted).total_seconds()) < 600
+    ends = {datetime.fromisoformat(r["expires_at"]) for r in school.ledger.db.execute(
+        "SELECT expires_at FROM choices WHERE kind=?", (school_rule.KIND,)).fetchall()}
+    assert len(ends) == 1 and abs((ends.pop() - posted).total_seconds() - school_rule.CARD_TTL_S) < 600
+    # The weekly re-ask runs from the post, not the queueing.
+    at = datetime.fromisoformat(card["at"])
+    assert not school_rule.due(school.ledger, at + school_rule.ASK_AGAIN - timedelta(minutes=1))
+    assert school_rule.due(school.ledger, at + school_rule.ASK_AGAIN)
+
+
+# 5. Wording.
+
+def test_the_card_says_from_the_next_new_week_and_that_runs_already_on_stay(school):
+    go(school)
+    text = card_of(school)[1]
+    assert "It applies to runs added from the next new week." in text
+    assert "Runs already on your calendar this week and next stay, and you can ask me to take any of them off." in text
+
+
+# 6. The typed path, as the model shapes it.
+
+def test_a_model_shaped_rule_is_validated_run_and_always_on_a_card(m):
+    from harness import calendar_change
+    from test_plain_commands import ask
+    shaped = {"op": "rule", "kind": "runs", "calendar": "gmail", "title": "school runs", "days": "pickup:FR"}
+    fixed, _ = effects.repair_fields({"type": "proposal", "effect_type": "calendar_change", "summary": "s",
+                                      "params": {"changes": [shaped]}})
+    assert fixed is not None
+    effects.REGISTRY["calendar_change"].validate(fixed["params"])
+    calendar_change.set_fast_path(m.ledger, True, {"run": "abc123"}, by="1")   # even with changes going straight through
+    out = m.tells("only block friday pickups ahead", ask(shaped))
+    assert out["status"] == "waiting for his tap"                # the card is forced
+    from test_school_runs_bulk_removal import _approve_cards
+    assert len(_approve_cards(m)) == 1
+    assert "this sets which school runs go on your Gmail calendar ahead" in m.seen()[-1]
+    assert school_rule.state(m.ledger) == ("absent", "") and school_rule.revision(m.ledger) == 0
+    m.tap("Approve")
+    assert school_rule.stored(m.ledger) == "pickup:FR"
+
+
+# 7. A school day re-created on Family.
+
+def test_a_recreated_school_day_loses_its_old_runs_and_gets_only_the_rules(school):
+    path = school_day(school, days=2)                            # Friday Oct 23
+    go(school)
+    assert len(school.google.live()) == 2                        # both, written before the rule
+    set_rule(school, "pickup:FR")
+    href, ics = path, school.icloud.events[path][1]
+    uid = href.rsplit("/", 1)[1].removesuffix(".ics")
+    del school.icloud.events[href]
+    school.icloud.seed(href.replace(uid, "remade-1"), ics.replace(f"UID:{uid}", "UID:remade-1"))
+    for _ in range(4):
+        go(school)
+    assert runs_on(school) == [FRIDAY_PICKUPS[0]]

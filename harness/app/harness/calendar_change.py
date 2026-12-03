@@ -146,6 +146,8 @@ WORDS = {"unknown": "I couldn't confirm it yet",
          "exists": "that one is already there",
          "not_made": "that event was there before the add, so Undo leaves it",
          "read_back": "the calendar doesn't read back that way",
+         # Fix round of #155: a school-runs rule set from his words, set again since (his tap or another change).
+         "rule_changed": "your school-runs rule was changed since, so I left it as it is",
          # Nineteenth round: an undo step journaled with no version of what the change left.
          "legacy": "this change was made before Harness kept the version each change leaves, so it can't be "
                    "undone safely from here; ask Harness for the change you want and it comes on a new card for "
@@ -7486,16 +7488,18 @@ class CalendarChange:
             raise Refuse("I couldn't read which school runs should go on ahead")
 
         def run() -> dict:
+            # Fix round of #155: the write's own revision is journaled before it, so its Undo puts back what was
+            # stored before only while this write is still the current one. Storing it retires any open card.
             entry = {"cal": "rule", "how": "runs", "said": "school runs", "rule": spec,
-                     "before": school_rule.stored(self.ledger) or None}
+                     "before": school_rule.stored(self.ledger) or None, "rev": school_rule.revision(self.ledger) + 1}
             self._attempt(entry)
             with self.ledger.tx() as db:
-                school_rule.put(self.ledger, spec, db)
+                entry["rev"] = school_rule.put(self.ledger, spec, db)
             return entry
         what = ("no school runs go" if spec == "none" else "both runs, drop-off and pickup, go every school day"
                 if spec == "both" else f"{school_rule.words(spec)} go")
-        return Step(f"From now on, {what} on your Gmail calendar ahead, from the next sync. School-run blocks already "
-                    "there stay as they are.", run, spec={"fn": "rule", "c": c})
+        return Step(f"From now on, {what} on your Gmail calendar ahead. {school_rule.APPLIES}", run,
+                    spec={"fn": "rule", "c": c})
 
     def _rule_reach(self, said: str) -> int | None:
         """How much one sentence moves, so he isn't surprised. None when Family can't be read."""
@@ -8464,7 +8468,10 @@ class CalendarChange:
         lines under a new version included); or "unread" (the read couldn't tell)."""
         try:
             if entry["cal"] == "rule" and entry.get("how") == "runs":
-                return ("landed" if school_rule.stored(self.ledger) == entry.get("rule") else "before"), {}
+                rev = school_rule.revision(self.ledger)
+                if rev == entry.get("rev") and school_rule.stored(self.ledger) == entry.get("rule"):
+                    return "landed", {}
+                return ("before" if rev == (entry.get("rev") or 0) - 1 else "other"), {}
             if entry["cal"] == "rule":
                 now = family_rules.find(self.ledger, entry["said"])
                 return ("landed" if now is not None and now.kind == entry.get("kind") else "before"), {}
@@ -8649,7 +8656,7 @@ class CalendarChange:
         done = [part["done"] for row in rows for part in _plan(row).get("parts", []) if part.get("done")]
         return ("\u201c" + "; ".join(done) + "\u201d") if done else "that calendar change"
 
-    def _no_undo(self, row, words: str) -> None:
+    def _no_undo(self, row, words: str, *, event: str = "calendar_change_undo_refused_legacy") -> None:
         """Nineteenth round: an Undo that can't be done safely from here (a step journaled with no version of what
         the change left): no automatic undo and no Undo button again; the receipt says why and asks for a new
         change to review."""
@@ -8658,7 +8665,7 @@ class CalendarChange:
         with self.ledger.tx() as db:
             db.execute("UPDATE calendar_changes SET undo_state='none', settle_json=?, updated_at=? WHERE proposal_id=?",
                        (json.dumps(plan) if plan else "", iso(self.ledger.now()), row["proposal_id"]))
-            self.ledger.event("calendar_change_undo_refused_legacy", {"proposal": row["proposal_id"]}, db=db)
+            self.ledger.event(event, {"proposal": row["proposal_id"]}, db=db)
             self._say(db, self.chat_id, row["job_id"], words)
 
     def _reopen(self, row, words: str) -> None:
@@ -8715,6 +8722,10 @@ class CalendarChange:
             return
         if problem == "legacy":
             self._no_undo(row, f"<b>Not undone:</b> {_safe(WORDS['legacy'])}. Nothing changed.")
+            return
+        if problem == "rule_changed":
+            self._no_undo(row, f"<b>Not undone:</b> {_safe(WORDS['rule_changed'])}. Nothing changed.",
+                          event="calendar_change_undo_refused_rule_changed")
             return
         if problem == "changed" and row["state"] == "landed_late":
             # A late landing's Undo is fenced by the event's version now (sixth round): changed since,
@@ -8826,6 +8837,10 @@ class CalendarChange:
             return
         if problem == "legacy":
             self._no_undo(row, f"<b>Not fully undone:</b> {_safe(WORDS['legacy'])}. What was put back stays back.")
+            return
+        if problem == "rule_changed":
+            self._no_undo(row, f"<b>Not fully undone:</b> {_safe(WORDS['rule_changed'])}. What was put back stays "
+                               "back.", event="calendar_change_undo_refused_rule_changed")
             return
         with self.ledger.tx() as db:
             self.ledger.set_meta(PROBLEM, "Calendar change: an undo didn't finish", db)
@@ -9109,6 +9124,9 @@ class CalendarChange:
         failed: dict = {}
         for step, group in reversed(list(zip(steps, groups))):
             key = self._object_key(step)
+            if step["cal"] == "rule" and step.get("how") == "runs" \
+                    and school_rule.revision(self.ledger) != step.get("rev"):
+                return "rule_changed", edited, failed   # fix round of #155: the rule was set again since
             if step["cal"] == "rule" or key in seen:
                 continue                     # an earlier step on it is checked once the later one runs
             seen.add(key)
@@ -9210,7 +9228,11 @@ class CalendarChange:
                 and not self._made_here(step):
             return "not_made"
         if step["cal"] == "rule" and step.get("how") == "runs":
-            with self.ledger.tx() as db:     # 0.26.0: the school-runs rule stored before, or none
+            # 0.26.0: the school-runs rule stored before, or none; fix round of #155: only while this change's own
+            # write is still the current one, checked and written in one transaction.
+            with self.ledger.tx() as db:
+                if school_rule.revision(self.ledger) != step.get("rev"):
+                    return "rule_changed"
                 school_rule.put(self.ledger, step.get("before") or None, db)
             return "ok"
         if step["cal"] == "rule":

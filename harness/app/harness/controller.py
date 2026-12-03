@@ -479,10 +479,10 @@ class Controller:
             self._beat()
         if self.family_gmail is not None:
             self.family_gmail.run(paused=commands.is_paused(self.ledger))
-            # 0.26.0: while no school-runs rule is set, one card asks him which runs go on ahead.
+            # 0.26.0: while no school-runs rule is set, one card asks him which runs go on ahead: whenever school
+            # runs are in use here (ask_school_rule checks), in proactive hours and not while stopped.
             ask_rule = getattr(self.family_gmail, "ask_school_rule", None)
-            if ask_rule is not None and self.family_add is not None and self.family_add.enabled() \
-                    and self._proactive_ok():
+            if ask_rule is not None and self._proactive_ok():
                 ask_rule(self.config.owner_user_id, paused=commands.is_paused(self.ledger))
             self._beat()
         if self.mail_dates is not None:
