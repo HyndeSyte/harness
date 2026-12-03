@@ -909,7 +909,8 @@ class Outbox:
         if binds:
             from . import school_rule
             try:
-                school_rule.posted(self.ledger, binds)   # 0.26.0: the school-runs card counts as asked from its post
+                # After the binds above, never before: posted() is handed the id the card was just posted with.
+                school_rule.posted(self.ledger, binds, mid)   # 0.26.0: the school-runs card counts as asked from its post
             except Exception as e:           # noqa: BLE001: due() reads the post time from the outbox instead
                 log.warning("couldn't record the school-runs card's post: %s", type(e).__name__)
         return True

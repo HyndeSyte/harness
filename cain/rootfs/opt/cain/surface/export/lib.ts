@@ -930,9 +930,29 @@ function noteTimes(source: RecordSource, id: string): string[] {
   return times;
 }
 
-function toTime(s: string | undefined): number | null {
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// A record time. The open list's Since cell is a day with no year ("Nov 15"), which Date.parse reads
+// as 2001; such a day is placed in the latest year that puts it no more than a day after `now`. A full ISO day or time is read as written.
+export function toTime(s: string | undefined, now: number = Date.now()): number | null {
   if (!s) return null;
-  const t = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(s.trim()) ? s.trim() + "T00:00:00Z" : s.trim());
+  const v = s.trim();
+  const m = v.match(/^([A-Za-z]{3})[a-z]*\.? (\d{1,2})$/);
+  if (m) {
+    const month = MONTHS.indexOf(m[1].toLowerCase());
+    const day = Number(m[2]);
+    if (month < 0 || day < 1 || day > 31) return null;
+    const year = new Date(now).getUTCFullYear();
+    // Next year first (a clock ahead of UTC on Dec 31 reading "Jan 1"), back four years so Feb 29 always lands.
+    for (let y = year + 1; y >= year - 4; y--) {
+      const t = Date.UTC(y, month, day);
+      if (new Date(t).getUTCDate() !== day) continue;
+      if (t <= now + DAY_MS) return t;
+    }
+    return null;
+  }
+  const t = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(v) ? v + "T00:00:00Z" : v);
   return Number.isNaN(t) ? null : t;
 }
 
@@ -997,7 +1017,7 @@ export function phaseOf(
   if (whoOf(row, hold, owners) !== "the assistant") return "in motion";
   if (stateOf(row, hold, owners) === "waiting on you") return "in motion";
   if (codesNamed(row).some((c) => openIds.has(c))) return "later";
-  const since = toTime(row.since);
+  const since = toTime(row.since, madeAt);
   if (since !== null && madeAt - since > LATER_AFTER_MS) return "later";
   return "next";
 }
@@ -1351,9 +1371,10 @@ export function threadOf(
   if (allCells(row).some(oversize)) return { kind: "excluded", warning: `a cell longer than ${MATCH_SPAN} characters` };
   if (isExcluded(policy, ...allCells(row))) return { kind: "excluded", term: true };
   if (!ID_RE.test(row.id)) return { kind: "skipped", reason: "no valid id" };
-  const since = toTime(row.since);
+  const since = toTime(row.since, ctx.madeAt);
   if (since === null) return { kind: "skipped", reason: "no valid Since time" };
-  const times = [since, ...notes.map(toTime), toTime(hold?.taken), toTime(hold?.renewed)].filter(
+  const at = (t: string | undefined) => toTime(t, ctx.madeAt);
+  const times = [since, ...notes.map(at), at(hold?.taken), at(hold?.renewed)].filter(
     (t): t is number => t !== null,
   );
   // Classified first (who and state read the names), then every text through the one pipeline.

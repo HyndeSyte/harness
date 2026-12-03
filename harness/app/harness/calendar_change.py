@@ -6791,7 +6791,7 @@ class CalendarChange:
             f.block = self._block_key(f)
             if not f.block:
                 continue                                   # not one of Harness's own: never taken off this way
-            # A run by its record, never by its words on Gmail ("School pickup" since Harness 0.26.1).
+            # A run by its record, never by its words on Gmail ("School pickup" since Harness 0.26.2).
             row = self.ledger.db.execute("SELECT title FROM family_gmail WHERE event_id=?",
                                          ((f.raw or {}).get("id"),)).fetchone()
             run = row["title"] if row is not None else f.title   # no record (yet): its old words, as before
@@ -7498,6 +7498,10 @@ class CalendarChange:
             # stored before only while this write is still the current one. Storing it retires any open card.
             entry = {"cal": "rule", "how": "runs", "said": "school runs", "rule": spec,
                      "before": school_rule.stored(self.ledger) or None, "rev": school_rule.revision(self.ledger) + 1}
+            if school_rule.unreadable(self.ledger):
+                # 0.26.1: a stored rule that couldn't be read is journaled as its own value, so Undo puts it back
+                # (no new runs) and never leaves no rule set, which reads as both runs every school day.
+                entry["before_unreadable"] = self.ledger.get_meta(school_rule.RULE) or ""
             self._attempt(entry)
             with self.ledger.tx() as db:
                 entry["rev"] = school_rule.put(self.ledger, spec, db)
@@ -8836,7 +8840,7 @@ class CalendarChange:
                 self._carry_versions(db, row, latest)
                 if words != "<b>Undone.</b> It's back the way it was.":
                     self.ledger.set_meta(PROBLEM, "Calendar change: an undo didn't read back", db)
-                self._say(db, self.chat_id, row["job_id"], words + self._rcw_words())
+                self._say(db, self.chat_id, row["job_id"], words + self._runs_rule_words(steps) + self._rcw_words())
             return
         if problem == "unknown":
             self._undo_not_yet(row)
@@ -8852,6 +8856,14 @@ class CalendarChange:
             self.ledger.set_meta(PROBLEM, "Calendar change: an undo didn't finish", db)
         self._reopen(row, f"<b>Not fully undone:</b> {_safe(WORDS.get(problem, 'the calendar refused it'))}. "
                           "Undo tries what's left again.")
+
+    def _runs_rule_words(self, steps: list) -> str:
+        """0.26.1: an Undo that put back a school-runs rule that can't be read says so, as the status page does
+        (school_rule.PROBLEM_LINE): no new school runs are added until he sets it, never that no rule is set."""
+        if any(st.get("cal") == "rule" and st.get("how") == "runs" and st.get("before_unreadable") for st in steps) \
+                and school_rule.unreadable(self.ledger):
+            return " " + school_rule.UNDONE_UNREADABLE
+        return ""
 
     def _rcw_words(self) -> str:
         """Twelfth round: an undo sent without If-Match says so."""
@@ -9239,7 +9251,16 @@ class CalendarChange:
             with self.ledger.tx() as db:
                 if school_rule.revision(self.ledger) != step.get("rev"):
                     return "rule_changed"
-                school_rule.put(self.ledger, step.get("before") or None, db)
+                raw = step.get("before_unreadable")
+                if isinstance(raw, str) and raw:
+                    # 0.26.1: the value that couldn't be read goes back verbatim, whatever valid() says now: as the
+                    # rule if it reads now, otherwise as unreadable. Never no rule (before is None) because of it.
+                    if school_rule.valid(raw):
+                        school_rule.put(self.ledger, raw, db)
+                    else:
+                        school_rule.put(self.ledger, None, db, unreadable=raw)
+                else:
+                    school_rule.put(self.ledger, step.get("before") or None, db)
             return "ok"
         if step["cal"] == "rule":
             with self.ledger.tx() as db:     # put back what it said before, or nothing
