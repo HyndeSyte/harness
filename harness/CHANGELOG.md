@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.25.1
+## 0.26.1
 
 - **Blocks on your Gmail from Family say what they are.** A Family event's block on Gmail now carries that event's own title and its place, so you don't have to open Family to know what it is. Watching the kids reads like "Watching kids (Swim lesson)", and the school runs read "School drop-off" and "School pickup".
 - **Drives are named for their event,** like "Drive to Swim lesson" and "Drive back from Swim lesson".
@@ -11,6 +11,18 @@
 - **Your work login sees your Family blocks by name.** Every block Harness puts on your Gmail from a Family event (copies, watching the kids, school runs, their drives, maybes) is now written at your calendar's default visibility instead of private, so a calendar shared to see event details shows what it is, not just "Busy".
 - **Everything else stays private, as before:** appointments and dates from your mail, drives around your own Gmail appointments, and every block from a private or confidential Family event, its place included. A school run or drive that is held over or kept as it is stays private too.
 - **Blocks already there are switched where they are,** once each, never removed and added again. One you made private or public yourself stays as you set it.
+- **Taking off school runs by a rule still finds every one** under their new names.
+
+## 0.26.0
+
+- **Your school-run rule, set once.** You choose which school runs go on your Gmail calendar ahead each week, and Harness adds only those. No more taking the rest off every week.
+- **One card asks you, with three buttons:** "Only Friday pickups", "Both runs every school day" or "None". Your tap stores it. Until you tap, it stays as before: both runs every school day.
+- **When it applies.** The rule applies to runs added from the next new week. Runs already on your calendar this week and next stay, and you can ask to take any of them off. The card and the reply both say so.
+- **One card, one answer.** Once a rule is stored, by your tap or an approved request, the card's buttons are used up and the card shows what's stored. A second tap on it changes nothing.
+- **Asked once.** The card counts as asked when it's actually posted. If it runs out untapped, it comes again by itself at most once a week after that. A restart doesn't post it again. It comes whenever school runs are in use, in the hours Harness may message you first, and not while stopped.
+- **You can also say it in your own words,** like "only block Friday pickups ahead". That always comes on a card for your Approve, with Undo. Undo puts back the rule from before only if nothing changed the rule since; otherwise it says so and leaves it. Undone back to no rule, the card waits a week before asking again.
+- **If the stored rule can't be read,** Harness adds no new school runs, and the status page and digest say to set it again.
+- **The status page says which rule is in force,** and the next morning's digest says so once after you set it.
 
 ## 0.25.0
 

@@ -32,7 +32,9 @@ events that mean a school day. Each gets two blocks, drop-off and pickup, unless
 on his own calendar is in the way, in which case the other parent has that run: one during the
 trip to school, or, with the school's address entered, one he can't drive to or from in time
 (drive.py). If the event goes, the block comes back. Only this week's and next week's school days get
-runs (SCHOOL_WEEKS, Dane's rule); blocks already written further out are left as they are.
+runs (SCHOOL_WEEKS, Dane's rule); blocks already written further out are left as they are. Which runs go on
+ahead is his standing rule (school_rule.py, 0.26.0): "both" while none is set; the rule only stops new runs
+being added, and never takes off or moves one already there.
 
 The two can't chase each other: a block is known by its id (google_cal.made_here), whatever its title
 says, so family_copy.py never copies one to Family, and a copy on Family (hx- uid) never gets a block.
@@ -97,7 +99,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from . import caldav, calendar_feed, drive, drive_cards, family_rules, google_cal, ical, render
+from . import caldav, calendar_feed, drive, drive_cards, family_rules, google_cal, ical, render, school_rule
 from .family_copy import (_SKIP, _STAY, AHEAD_DAYS, GIVE_UP_READS, HOLD_READS, MAX_REMOVALS_AT_ONCE,
                           READS_BEFORE_REMOVING, _same, confirm_soon)
 from .ledger import Ledger, iso
@@ -686,6 +688,18 @@ class FamilyGmail:
         return (f"School runs on Gmail further out than this week and next: {n}"
                 if n or self.school_fn() or self._live_on() else "")
 
+    def school_rule_line(self) -> str:
+        """For the status page, beside school_far_line: which school runs go on Gmail ahead (school_rule.py)."""
+        return school_rule.status_line(self.ledger) if self.school_fn() or self._live_on() else ""
+
+    def ask_school_rule(self, chat_id: int | None, *, paused: bool = False) -> bool:
+        """0.26.0: while he has set no school-runs rule, one card asks him (school_rule.ask): only once school runs
+        are in use here, not while stopped, and not before breakfast."""
+        if paused or not (self.school_fn() or self._live_on()):
+            return False
+        from .places import ASK_FROM
+        return school_rule.ask(self.ledger, chat_id, self.ledger.now(), self.tz, from_time=ASK_FROM)
+
     def digest_line(self) -> str:
         """Counts only. Silent when nothing changed and nothing is wrong."""
         since = self.ledger.meta_time("last_digest_at")
@@ -699,8 +713,9 @@ class FamilyGmail:
                 parts.append(f"{n} {label}")
         line = "Blocks on Gmail from Family: " + ", ".join(parts) + "." if parts else ""
         problem = self.ledger.get_meta(PROBLEM)
+        rule = school_rule.digest_line(self.ledger, since) if self.school_fn() or self._live_on() else ""
         return " ".join(x for x in (line, problem, self._removed_line(since), self._ask_line(),
-                                    self._dry_line()) if x)
+                                    self._dry_line(), rule) if x)
 
     def _removed_line(self, since) -> str:
         """Each drive block taken off because a school run is that drive, by its event's day and time (only
@@ -1301,6 +1316,15 @@ class FamilyGmail:
         # its day comes inside the horizon.
         horizon = school_horizon(self.ledger.now(), self.tz)
         runs = {k: w for k, w in runs.items() if w.start < horizon}
+        # His standing rule (school_rule.py, 0.26.0): only the runs it names are added. A run block already on
+        # Gmail is wanted as before whatever the rule says, so nothing comes off or moves because of it; one he
+        # removed or edited by hand keeps its own rules (it isn't live, so it's never written again here).
+        spec = school_rule.in_force(self.ledger)
+        if spec != school_rule.DEFAULT:
+            zone = ZoneInfo(self.tz)
+            already = {r["key"] for r in self._live()}
+            runs = {k: w for k, w in runs.items()
+                    if k in already or school_rule.names(spec, w.title, w.start.astimezone(zone).weekday())}
         held = {r["key"]: Want(r["key"], r["title"], self._when(r["start"]), self._when(r["end"]),
                                place=r["place"] or "", shown=_written(r), private=_hid(r))
                 for r in self._live() if r["key"] not in runs and r["title"] in _RUN_TITLES
