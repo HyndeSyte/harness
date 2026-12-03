@@ -208,6 +208,9 @@ _DAY_NAMES = re.compile(r"(?:MO|TU|WE|TH|FR|SA|SU)(?:,(?:MO|TU|WE|TH|FR|SA|SU)){
 # "pickup", each alone (every one of that kind) or with a day of the week ("pickup:FR", Friday pickups).
 _KEEP_ONE = r"(?:dropoff|pickup)(?::(?:MO|TU|WE|TH|FR|SA|SU))?"
 KEEP_RUNS = re.compile(_KEEP_ONE + r"(?:," + _KEEP_ONE + r"){0,15}")
+# Harness 0.26.0: his standing school-runs rule (school_rule.py), set by a rule change with kind "runs": which runs the
+# sync puts on his Gmail calendar ahead, in KEEP_RUNS's grammar, or "both" or "none".
+RUNS_RULE = re.compile(r"both|none|" + KEEP_RUNS.pattern)
 
 
 def _change_date(text: str) -> bool:
@@ -246,6 +249,13 @@ def _one_change(c: Any) -> None:
                                 "is too long")
     if not _visible(c["title"]):
         raise ChangeRefusal("which event isn't clear")
+    if op == "rule" and c.get("kind") == "runs":
+        # 0.26.0: which school runs go on his Gmail calendar ahead (school_rule.py). No dates, no calendar write.
+        if c["calendar"] != "gmail" or not RUNS_RULE.fullmatch(c["days"]):
+            raise ChangeRefusal("which school runs should go on ahead isn't clear")
+        if any(c[k] for k in _CHANGE_KEYS - {"calendar", "op", "title", "days"}):
+            raise ParamError("rule doesn't fit dates or times")
+        return
     if op == "rule":
         # What a Family event's name means for him (family_rules.py). No dates, no calendar write.
         if c["calendar"] != "family" or c.get("kind") not in ("me", "kids", "school", "none"):
@@ -362,6 +372,8 @@ def repair_fields(output) -> tuple[dict | None, list[str]]:
         if not isinstance(c, dict) or not isinstance(c.get("op"), str) or c["op"] not in _NEEDS:
             return None, []
         needs = set(_NEEDS[c["op"]])
+        if c["op"] == "rule" and c.get("kind") == "runs":
+            needs.add("days")                    # 0.26.0: the school-runs rule itself
         bearing = {k for k in _LOAD_BEARING if k in ("calendar", "op", "title") or k in needs}
         if c["op"] in ("end_series", "remove_runs"):
             bearing.discard("days")              # empty: every day of the week, or nothing kept
