@@ -1,12 +1,20 @@
 # Changelog
 
-## 0.23.1
+## 0.24.1
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.24.0
+
+- Far fewer taps for your site: a new task or two in plain English now uploads by itself. Only many new rows at once that pass only through the large word list or your allow list hold an upload, and then you get at most one new dry run line a day.
+- The App now tells those rows apart, not just counts them, so one row can no longer quietly take another's place. It keeps a short digest of each, never the text, and never sends one anywhere.
+- If the dry run you turned on came from an earlier version, the App runs it once again and its line says so: turn that one on to keep uploading.
+- The feed's lock failing has an alarm of its own, told once even when the App can't write down that it told you.
+- The setup alarm comes again when what it waits on changes.
 
 ## 0.23.0
 
