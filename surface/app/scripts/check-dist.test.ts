@@ -1,10 +1,11 @@
 // Run with Bun (the surface-bun job): bun test surface/app/scripts
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 // @ts-ignore: a plain .mjs script, checked here by its behaviour.
-import { cspProblems, deepLinkProblems, inlineScripts, SAMPLE_PATHS, servedAt, snapshotFiles } from "./check-dist.mjs";
-import { areaHref, EVERYTHING_ELSE } from "../src/areas";
+import { cspProblems, deepLinkProblems, FIXTURE_MARK, fixtureFiles, inlineScripts, SAMPLE_PATHS, servedAt, snapshotFiles } from "./check-dist.mjs";
+import { AREAS } from "../../shared/v4";
+import { FIXTURE_MARK as APP_FIXTURE_MARK } from "../src/dev/fixture";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
@@ -49,7 +50,7 @@ describe("seventh round: the artifact holds no snapshot", () => {
     expect(snapshotFiles(dir)).toEqual([]);
     writeFileSync(join(dir, "snapshot.json"), "{}");
     writeFileSync(join(dir, "_expo", "static", "data.js"), 'x={"app":"harness-surface","purpose":"in-motion-snapshot","sig":"abc"}');
-    expect(snapshotFiles(dir).map((f: string) => f.slice(dir.length + 1)).sort()).toEqual(["_expo/static/data.js", "snapshot.json"]);
+    expect(snapshotFiles(dir).map((f: string) => f.slice(dir.length + 1).split("\\").join("/")).sort()).toEqual(["_expo/static/data.js", "snapshot.json"]);
   });
 });
 
@@ -77,8 +78,8 @@ describe("areas: a reload or a direct link to /area/<name> gets the app", () => 
     expect(deepLinkProblems(["index.html"], page, null).length).toBe(1);
   });
   test("the sample addresses are the app's own, dotted and index names included", () => {
-    for (const name of ["garden", "a.b", "index", "."]) expect(SAMPLE_PATHS).toContain(areaHref(name));
-    expect(SAMPLE_PATHS).toContain(EVERYTHING_ELSE);
+    for (const id of AREAS) expect(SAMPLE_PATHS).toContain(`/area/${id}`);
+    for (const p of ["/in-motion", "/needs-you", "/roadmap", "/everything-else"]) expect(SAMPLE_PATHS).toContain(p);
     expect(SAMPLE_PATHS.filter((p: string) => p.includes("."))).toEqual(["/area/a.b", "/area/v1.2.json", "/area/index.html"]);
   });
   test("dotted paths get the app unless a file answers them", () => {
@@ -89,5 +90,15 @@ describe("areas: a reload or a direct link to /area/<name> gets the app", () => 
     expect(deepLinkProblems([...files, "area/index.html"], page)).toContain("Pages would serve dist/area/index.html at /area/index, not the app");
     expect(deepLinkProblems([...files, "area/404.html"], page)).toContain("Pages would serve dist/area/404.html at /area/garden, not the app");
     expect(deepLinkProblems([...files, "everything-else.html"], page)).toEqual(["Pages would serve dist/everything-else.html at /everything-else, not the app"]);
+  });
+});
+
+describe("the dev fixture never ships", () => {
+  test("the check's mark is the fixture's own", () => expect(FIXTURE_MARK).toBe(APP_FIXTURE_MARK));
+  test("a file holding the mark is found", () => {
+    const dir = mkdtempSync(join(tmpdir(), "dist-"));
+    writeFileSync(join(dir, "a.js"), "var x=1;");
+    writeFileSync(join(dir, "b.js"), `var m="${FIXTURE_MARK}";`);
+    expect(fixtureFiles(dir).map((f: string) => basename(f))).toEqual(["b.js"]);
   });
 });
