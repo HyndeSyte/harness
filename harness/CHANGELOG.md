@@ -1,12 +1,27 @@
 # Changelog
 
-## 0.26.1
+## 0.26.2
 
 - **Ending one of two series with the same name finds the one you mean**: by its exact name (emoji included), the days of the week you named ("Mondays", "every Monday", "the Monday series", matched to a series on exactly those days), or the id ending you gave. "Monday swim" means one Monday, not the schedule. When nothing you said tells them apart, or it points two ways, one card lists each series with its days and next date, a button each. Two on the same days also show their time and calendar. Harness never picks one just because of the date you gave, and never only because Cain's note named one: that one is listed first on the card instead. More than 20 to choose from: Harness asks you to narrow it down (calendar, time or name) instead.
 - **A card that would take off a whole series says so**, with its days of the week and first date.
 - **What you approve is exactly what comes off**: the card holds every day it takes off, and for a series end every day from that date on. If one of them moved, was taken off, or a new one appeared before your tap, or the series was edited, nothing changes and one fresh card follows.
 - **A new note on a message Harness answered "not a change" is read afresh**, up to two times per message, even when two notes arrive at once. A card that comes from it starts with "Reconsidered after Cain's note:". A message that already had a card is not read again that way. The same note twice is still taken once.
 - **The same "Nothing changed" answer comes once per message**, again only if it never reached you or what it is about changed.
+
+## 0.26.1
+
+- **Undo after a broken rule puts the broken rule back.** If your school-runs rule couldn't be read and you then approved a new one in your own words, Undo now goes back to that state (no new school runs) instead of to both runs every school day.
+- **Clearer words about when the rule applies.** The card, its reply and the approval card now say: the rule applies to every run added from now on; runs already on your calendar stay; ask me to take any off.
+- **A school-runs rule goes on its own card.** Asked together with another change in the same message, it is refused and you're asked to send it on its own, so Undo always works for both.
+- **A rule stored while the card is being sent** no longer leaves the card with buttons that do nothing: once it's out, it's edited to show the rule stored.
+- **A tap on a card that a newer rule replaced** stores nothing, checked by a new test.
+- **Asked for the school-runs rule and something else in one message,** Harness now does neither and asks you to send the school-runs rule in a message of its own, instead of quietly doing only one of them.
+- **A late note that an older card was sent** can no longer clear the follow-up for a newer card: the check and the edit happen together.
+- **Undo after a broken rule** always puts back exactly what was stored before, never "no rule", even if that value happens to read fine by then.
+- **Approve checks the card again:** a stored change that mixes the school-runs rule with another change is refused at your tap, and nothing changes.
+- **The Undo reply says so** when it puts back a rule that can't be read: no new school runs are added until you set it again.
+- **A card sent while a rule is stored** is edited using the id it was just sent with; if that id isn't known yet, it tries again instead of giving up.
+- **Tests and notes tidied** for the new wording and the current release.
 
 ## 0.26.0
 
