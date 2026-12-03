@@ -4,7 +4,7 @@
 # page is Ingress: a terminal for the one-time sign-in, reachable only through
 # Home Assistant (nginx admits the Ingress proxy and nothing else).
 name: Cain
-version: "0.24.3"
+version: "0.24.4"
 slug: cain
 description: >-
   A Claude Code session that stays running on this box and answers your private
@@ -31,7 +31,15 @@ panel_admin: true
 homeassistant_api: false
 hassio_api: false
 auth_api: false
-backup: cold
+# Hot (0.24.4): a backup no longer stops and starts the App (each such stop counted as an asked restart, so
+# a day of installs set off the restart alarms). backup_pre pauses every process that can write /data while
+# the Supervisor writes the archive, and backup_post resumes them: nothing ends and nothing starts again
+# (backup.ts, DOCS.md "Backups"). The Supervisor runs each inside the container as root with no time limit of
+# its own, so each carries its own; a pre that fails resumes what it paused before it exits, and a watcher
+# resumes by itself if no post follows.
+backup: hot
+backup_pre: /usr/bin/timeout -k 5 90 /usr/local/bin/bun /opt/cain/backup.ts pre
+backup_post: /usr/bin/timeout -k 5 60 /usr/local/bin/bun /opt/cain/backup.ts post
 # The link's two keys stay out of backups: whoever holds a backup can't sign a Ship
 # tap or update main with them. A restored Pi makes new ones (RELEASING.md, "If the
 # deploy key is remade"). Keeper 0.1.14: the drill flags' spent nonces too (link/drill.ts), so a restored backup

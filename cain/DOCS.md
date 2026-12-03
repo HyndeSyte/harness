@@ -797,7 +797,7 @@ bad one back from the backup taken just before it. Cain's part:
 
 ### Since 0.19.4: Cain's own installs don't go through the keeper
 
-Cain's backup is cold, so the keeper's backup of him stopped and started him in the middle of his own install, and the restarted link called the install off (Nov 27). Since 0.19.4 the link no longer asks the keeper about Cain (`KEEPER_WATCHES` is WATCHED minus Cain): a Ship tap for Cain lands, and the Ship job installs him through Home Assistant's update with a backup taken first, like every other App. The keeper no longer rolls back a bad Cain update by itself; the backup Home Assistant takes before the install can be restored by hand (Settings, System, Backups, the backup named for that update). Other Apps the keeper watches keep its registration and rollback; only Cain is left out. The one-time install of 0.19.4 itself is in RELEASING.md ("The one-time install of Cain 0.19.4"): his Ship tap lands it, the running 0.19.3 link's keeper pass fails as expected, and the laptop runs the Ship job once on that tap, installing with a backup.
+Cain's backup was cold until 0.24.4 ("Backups", below), so the keeper's backup of him stopped and started him in the middle of his own install, and the restarted link called the install off (Nov 27). Since 0.19.4 the link no longer asks the keeper about Cain (`KEEPER_WATCHES` is WATCHED minus Cain): a Ship tap for Cain lands, and the Ship job installs him through Home Assistant's update with a backup taken first, like every other App. The keeper no longer rolls back a bad Cain update by itself; the backup Home Assistant takes before the install can be restored by hand (Settings, System, Backups, the backup named for that update). Other Apps the keeper watches keep its registration and rollback; only Cain is left out. The one-time install of 0.19.4 itself is in RELEASING.md ("The one-time install of Cain 0.19.4"): his Ship tap lands it, the running 0.19.3 link's keeper pass fails as expected, and the laptop runs the Ship job once on that tap, installing with a backup.
 
 ## What 0.15.0 does: Cain stays on Discord
 
@@ -1000,6 +1000,8 @@ back anything, it has no Supervisor access, and no switch.
   that looked unhealthy), to check the Supervisor log for who asked and why, and that if the watchdog
   asked, the App looked unhealthy to it, and that is what to fix, not the watchdog. Nothing rolls
   back by itself. Within a day of an update it carries the update line too, with the same words.
+  Since 0.24.4 a backup no longer stops the App ("Backups", below), so an install counts one requested
+  start (its update), and the nightly backup none.
 - **Every start together**: each kind of start above is counted in its own windows, so a loop that
   mixes kinds (5 asked restarts and 3 unseen ends in an hour) or paces one kind under its own limits
   would stay under each of them. One combined window counts them all, whatever the kind: each
@@ -1081,6 +1083,94 @@ step reruns alone: `bash probe-drill.sh 1b`.
 
 For a hand restore to be there when the update line asks for it, keep a backup taken before each
 update of Cain: the Ship job takes one, and Home Assistant's **Backup before update** does too.
+
+### One message per moment (since 0.24.4)
+
+When more than one of the restart alarms above trips at the same moment (one start of the App's
+container, one start of his session, or one 5-minute pass of the start count), his bot sends them as one
+message: each alarm's own text, in the order raised, separated by a blank line, nothing reworded and none
+left out. Only past Discord's 2000 characters does it take more than one message, never splitting an
+alarm. Everything else is as before: the same counts, windows and limits raise the same alarms, each keeps
+its own group, its own "back" message when it clears, and its own push to your phone through Home
+Assistant (each push replaces the last of its own group there). A message of the moment that doesn't
+reach his bot is sent again alone, alarm by alarm, by the next 10-minute tick. On Dec 3 one install
+raised four of them at once ("keeps being restarted", "keeps starting", and the update line for each):
+they now come as one.
+
+## Backups (since 0.24.4)
+
+Until 0.24.3 the App's backups were cold: every Home Assistant backup of it, the nightly one and the one
+taken before each update, stopped the App and started it again. Each of those stops reached the App as a
+requested one, so it counted in the asked-restart and every-start windows above, and a day of three or
+four installs (each a backup and an update, two requested restarts) plus the nightly backup passed their
+day limits with no loop at all: on Dec 3 one install set off four alarms. Earlier tries to excuse those
+starts from the counts were turned down, rightly: any exemption can hide or delay a real loop. So the
+counts, windows and limits stay exactly as they are, and the backups stop restarting the App.
+
+Since 0.24.4 the backup is **hot**: the App keeps running. Around the moment the Supervisor writes the
+archive it runs two commands of the App's own (`config.yaml`, `backup_pre` and `backup_post`;
+`rootfs/opt/cain/backup.ts`):
+
+- **Before**, every process that can write `/data` is paused (SIGSTOP): the start script and everything
+  it started, his session and its Discord plugin, the broker, the link, the record keeper, the review
+  runner, the probe, the check-ins, the site feed, the PC job keeper and the security watch. Left running:
+  s6, nginx (it answers the Supervisor's watchdog and writes nothing in `/data`), ttyd (the panel) and the
+  command itself. A process takes those names' place only while it runs as root (or nginx's worker user),
+  never as Cain's own user.
+- **After**, exactly the processes it paused are resumed (SIGCONT), matched by their id and start time.
+  The Supervisor runs it whether or not the archive was written.
+
+Why that is safe here:
+
+- **Nothing restarts, so nothing counts.** A paused process doesn't end: the start script never sees his
+  session go, no stop is marked and no start is recorded. The probe's start and container-start records
+  are written only by the start script's own start and session-start steps, so a backup adds nothing to
+  any window. A day of installs now counts one requested start for each install (its update) and nothing
+  for its backups or the nightly one: four installs in a day are 4, under the asked limit of 12 and the
+  every-start limit of 12. A real loop counts exactly as before: a requested restart every 11 minutes
+  still alarms within the day.
+- **The archive is one whole moment.** With every writer paused, nothing under `/data` changes, appears
+  or vanishes while the Supervisor reads it. That matters twice: the archive is consistent (the clone of
+  your record, his transcripts, the link's and the probe's state all from the same instant), and the
+  backup itself can't fail on a file that vanished or shrank under it (the App's own writes make and
+  remove temporary files all the time, and the Supervisor fails the whole backup on such a file). The
+  moment kept is the same as a power cut at that instant, which every part of the App already comes back
+  from: a clone's leftover git lock is cleared at the next sync, and the clone syncs itself from GitHub.
+- **It waits for a quiet moment.** A pause that caught a git command half done, or a command with a time
+  limit of 5 minutes or less (its timer runs on while paused, so it would fire the moment the App resumes;
+  the start script would read a `tmux` check cut short that way as his session gone), resumes everything
+  and tries again a second later, for up to 30 seconds. After that it pauses as things are, and the App's
+  log says so.
+- **It always resumes.** The Supervisor runs the after-step in a `finally`, even when the archive fails.
+  It never runs it when the before-step fails, so the before-step resumes what it paused itself before it
+  exits on an error or past its 60 seconds (its command is cut off at 90). A watcher, started before
+  anything is paused, resumes by itself when the before-step stopped part way, or when no after-step came
+  within 10 minutes (the Supervisor restarted mid-backup, say). Should the list of paused processes be
+  lost, the after-step resumes every such process it finds stopped: nothing else in the App stops one.
+- **The pause is shorter than the stop it replaces.** A cold backup of the App on Dec 3 had it down for
+  2 minutes 17 seconds, image included, then started it fresh. Now he pauses for the same stretch and
+  carries on where he was: a message of yours that comes in meanwhile waits at Discord and reaches him
+  when he resumes. A network call in flight at the pause may time out when he resumes; each part retries
+  as it does after any dropped call. The liveness checks need two failed passes in a row to alarm, and a
+  pause of a few minutes costs at most one.
+- **What the App's log shows**: `backup: paused <n> processes so /data stays still while the Supervisor
+  writes the archive`, then `backup: resumed <n> processes (the backup is written)`. If the watcher had
+  to step in, its line says why. `bun /opt/cain/backup.ts state` in the App's container says whether
+  anything is paused now.
+
+Backups still leave out the link's two keys and the drill files (`backup_exclude`, unchanged), and a
+restore works as before: restore the backup taken before an update from Settings, System, Backups.
+
+The Keeper and backups: the Keeper checks a backup it makes before an install only by what the
+Supervisor says of it (that App alone, at the version being replaced, protected with Keeper's key, dated
+after the Ship token), never whether it was hot or cold, so a hot backup of Cain passes that check. Since
+0.19.4 the link doesn't register Cain's own installs with the Keeper, because the Keeper's cold backup of
+Cain restarted the link that was waiting for it and the restarted link called the install off. A hot
+backup no longer restarts the link: it pauses with everything else and carries on waiting where it was,
+so that cause is gone, as long as the pause stays inside the link's wait for the Keeper (`keeper_accept_min`, 5
+minutes by default). Asking the Keeper about Cain's installs again is a separate change to the link and
+isn't part of this one; until it lands, Cain's installs go through Home Assistant's update with its own
+backup, as since 0.19.4.
 
 ## Your record: one hand on each item (since 0.6.0)
 

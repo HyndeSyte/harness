@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.4
+
+- Backups and installs no longer set off false alarms that Cain keeps restarting. Backups now run while Cain keeps going: his App pauses for the minute or two the backup takes and carries on where it was, instead of being stopped and started again, so the nightly backup and the one before each install no longer count as restarts.
+- Real restart loops are still caught exactly as before: the same counts, the same limits.
+- Alarms that fire together now come as one message in your chat, each with its own words, instead of several at once. Your phone still gets each one as before.
+
 ## 0.24.3
 
 - Your site no longer says items "moved 25 years ago". Your list writes days without a year, like "Nov 15", and the site read them as 2001; they now land in the right year.
