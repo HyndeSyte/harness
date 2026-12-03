@@ -1,7 +1,6 @@
-import { AreaPage } from "../components/AreaPage";
+import { Redirect } from "expo-router";
 
-// Everything else, at its own fixed address (/everything-else), outside /area/ so no area's name can
-// reach it: the areas past the nine, "other" and No area, each grouped by its own area.
+// Everything else's old address now opens its area.
 export default function EverythingElse() {
-  return <AreaPage view="everything-else" />;
+  return <Redirect href="/area/else" />;
 }

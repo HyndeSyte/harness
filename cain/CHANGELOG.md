@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.24.4
+## 0.25.1
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,16 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.25.0
+
+- Your site moves to the new app's data: every item now shows as a plain-word line written for you, saying what it is, where it stands, what it waits on and when it's done.
+- Your money and health items now show on your site by their title. Amounts and account numbers are still kept off it: a line that holds one is left out until it's reworded.
+- Dates land in the right year.
+- An item listed twice on your open list, even in a different case, is now left off your site with a warning that names the rows, instead of being shown or counted twice.
+- A line marked private is kept off your site however the mark is written, in any cell of the line.
+- If your site's lines file ever holds two tables, nothing is uploaded and you're told the file needs one table.
+- Cain's own work that is waiting on you now shows as an item you can act on, not just a number in a theme.
 
 ## 0.24.3
 
