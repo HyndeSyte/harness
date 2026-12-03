@@ -687,11 +687,12 @@ surface-feed)
   as_cain cat $D/surface-feed/status.txt >/dev/null || fail "cain can't read the status"
   # The real exporter, as the uploader, accepts what root pins: the check passes, nothing sent.
   cp /fp/exporter.json /fp/private-terms.txt $D/surface-policy/
-  { git init -q --bare -b main /tmp/rec.git && git clone -q /tmp/rec.git /tmp/rec 2>/dev/null && mkdir -p /tmp/rec/state && cp /fp/PENDING.md /tmp/rec/state/ \
+  { git init -q --bare -b main /tmp/rec.git && git clone -q /tmp/rec.git /tmp/rec 2>/dev/null && mkdir -p /tmp/rec/state && cp /fp/PENDING.md /fp/surface.md /tmp/rec/state/ \
     && git -C /tmp/rec add -A && git -C /tmp/rec -c user.name=t -c user.email=t@example.invalid commit -qm one && git -C /tmp/rec push -q origin HEAD:main \
     && git clone -q --bare /tmp/rec.git $D/surface-feed/mirror; } || fail "couldn't make the scratch record"
   r="$(cd "$OPT/feed" && bun -e 'import { makeFeed, defaults } from "./main.ts"; const f = makeFeed(defaults()); const tip = Bun.spawnSync(["git", "-C", "/data/surface-feed/mirror", "rev-parse", "main"]).stdout.toString().trim(); f.pin(tip, f.digests()!); const c = f.check(); console.error(c.err); console.log(JSON.stringify({ code: c.code, counts: c.counts }))' 2>/fp/check.err | tail -n 1)"
-  [ "$r" = '{"code":0,"counts":{"rowsIn":2,"term":0,"word":0,"other":0,"up":2,"vocab":0,"allow":2}}' ] || fail "the exporter's check as the uploader said: $r; $(grep -v '^unattended:' /fp/check.err | tail -n 6 | tr '\n' ' ')"
+  # Version 4 (Cain 0.25.0): both rows up through their plain lines; no row passes by a word list.
+  [ "$r" = '{"code":0,"counts":{"rowsIn":2,"term":0,"word":0,"other":0,"up":2,"vocab":0,"allow":0}}' ] || fail "the exporter's check as the uploader said: $r; $(grep -v '^unattended:' /fp/check.err | tail -n 6 | tr '\n' ' ')"
   ! as_cain ls $D/surface-feed/run/record >/dev/null 2>&1 || fail "cain listed the run copy"
   note "the feed's files, users and options are as the design says; the uploader's check passed on root's pinned copy"
   ;;
