@@ -150,9 +150,8 @@ def test_one_card_three_buttons_its_tap_stores_the_rule_and_the_next_sync_follow
     school.press(card, "Only Friday pickups")
     assert school_rule.stored(school.ledger) == "pickup:FR"
     receipt = school.bot.sent[-1][1]
-    assert receipt == ("Stored: only Friday pickups go on your Gmail calendar ahead. It applies to runs added from "
-                       "the next new week. Runs already on your calendar this week and next stay, and you can ask me "
-                       "to take any of them off.")
+    assert receipt == ("Stored: only Friday pickups go on your Gmail calendar ahead. The rule applies to every run "
+                       "added from now on. Runs already on your calendar stay; ask me to take any off.")
     two_weeks(school)
     go(school)
     assert runs_on(school) == FRIDAY_PICKUPS
@@ -445,11 +444,10 @@ def test_the_card_counts_as_asked_only_once_posted_and_runs_out_from_then(school
 
 # 5. Wording.
 
-def test_the_card_says_from_the_next_new_week_and_that_runs_already_on_stay(school):
+def test_the_card_says_from_now_on_and_that_runs_already_on_stay(school):
     go(school)
     text = card_of(school)[1]
-    assert "It applies to runs added from the next new week." in text
-    assert "Runs already on your calendar this week and next stay, and you can ask me to take any of them off." in text
+    assert APPLIES in text
 
 
 # 6. The typed path, as the model shapes it.
@@ -487,3 +485,298 @@ def test_a_recreated_school_day_loses_its_old_runs_and_gets_only_the_rules(schoo
     for _ in range(4):
         go(school)
     assert runs_on(school) == [FRIDAY_PICKUPS[0]]
+
+
+# -- 0.26.1: follow-ups to the outside review of 0.26.0 ----------------------------------------------
+
+APPLIES = ("The rule applies to every run added from now on. Runs already on your calendar stay; "
+           "ask me to take any off.")
+
+
+# 1. Undo after a repair puts the unreadable rule back.
+
+def test_undo_of_a_typed_rule_over_an_unreadable_one_puts_the_unreadable_one_back(m):
+    from test_plain_commands import ask
+    with m.ledger.tx() as db:
+        m.ledger.set_meta(school_rule.RULE, "pickup:FRI", db)
+    assert school_rule.state(m.ledger) == ("invalid", "")
+    m.tells("only block friday pickups ahead", ask(RULE))
+    m.tap("Approve")
+    assert school_rule.stored(m.ledger) == "pickup:FR"
+    m.tap("Undo")
+    assert m.ledger.get_meta(school_rule.RULE) == "pickup:FRI"        # exactly what was there, not "no rule"
+    assert school_rule.state(m.ledger) == ("invalid", "") and school_rule.in_force(m.ledger) == "none"
+    assert not any("your school-runs rule was changed since" in x for x in m.seen())
+
+
+def test_corrupt_rule_typed_approve_undo_then_the_sync_adds_nothing_new(school):
+    from harness.calendar_change import CalendarChange
+    with school.ledger.tx() as db:
+        school.ledger.set_meta(school_rule.RULE, "pickup:FRI", db)
+    cc = CalendarChange(school.ledger, None, None, enabled=lambda: True, address=lambda: "x",
+                        tz="America/New_York")
+    entry = cc._rule(RULE).run()                                       # the typed rule, as his Approve runs it
+    assert entry["before"] is None and entry["before_unreadable"] == "pickup:FRI"
+    assert school_rule.stored(school.ledger) == "pickup:FR"
+    assert cc._undo_step(entry, {}) == "ok"                            # his Undo
+    assert school_rule.state(school.ledger) == ("invalid", "")
+    two_weeks(school)
+    for _ in range(2):
+        go(school)
+    assert school.google.live() == {}                                  # no new runs, never "both"
+
+
+def test_undo_over_no_rule_still_goes_back_to_no_rule(school):
+    from harness.calendar_change import CalendarChange
+    cc = CalendarChange(school.ledger, None, None, enabled=lambda: True, address=lambda: "x",
+                        tz="America/New_York")
+    entry = cc._rule(RULE).run()
+    assert "before_unreadable" not in entry
+    assert cc._undo_step(entry, {}) == "ok"
+    assert school_rule.state(school.ledger) == ("absent", "") and school_rule.in_force(school.ledger) == "both"
+
+
+def test_put_back_unreadable_takes_only_an_unreadable_value(school):
+    with school.ledger.tx() as db:
+        for bad in ("pickup:FR", ""):
+            with pytest.raises(ValueError):
+                school_rule.put(school.ledger, None, db, unreadable=bad)
+        with pytest.raises(ValueError):
+            school_rule.put(school.ledger, "both", db, unreadable="pickup:FRI")
+
+
+# 2. The same words everywhere.
+
+def test_the_applies_words_are_the_same_on_the_card_the_receipt_the_typed_card_and_docs(school, m):
+    from pathlib import Path
+    from test_plain_commands import ask
+    assert school_rule.APPLIES == APPLIES
+    go(school)
+    card = card_of(school)
+    assert APPLIES in card[1]
+    school.press(card, "Only Friday pickups")
+    assert school.bot.sent[-1][1].endswith(APPLIES)                    # the receipt
+    m.tells("only block friday pickups ahead", ask(RULE))
+    assert f"From now on, only Friday pickups go on your Gmail calendar ahead. {APPLIES}" in m.seen()[-1]
+    docs = " ".join((Path(__file__).parent.parent / "harness" / "DOCS.md").read_text(encoding="utf-8").split())
+    assert APPLIES in docs
+    assert "next new week" not in docs and "next new week" not in school_rule.APPLIES
+
+
+# 3. A school-runs rule never shares a proposal.
+
+def test_a_runs_rule_mixed_with_another_change_is_refused_at_validation():
+    check = effects.REGISTRY["calendar_change"].validate
+    other = {"calendar": "gmail", "op": "remove", "title": "Dentist", "dates": "2026-11-12", "start": "",
+             "end": "", "days": "", "until": "", "location": ""}
+    check({"changes": [other]})
+    for changes in ([RULE, other], [other, RULE], [RULE, {**RULE, "days": "none"}]):
+        with pytest.raises(effects.ChangeRefusal, match="on its own"):
+            check({"changes": changes})
+    assert check({"changes": [RULE]}) == {"changes": [RULE]}
+
+
+def test_the_model_is_told_to_send_it_on_its_own():
+    from harness import prompts
+    line = next(x for x in prompts.PROPOSAL_CHANGE.splitlines() if x.strip().startswith("rule with kind runs"))
+    assert ("when his message asks for the school-runs rule and any other change, propose neither, and use clarify "
+            "to ask him to send the school-runs rule in a message of its own") in line
+    assert "never with another change in the same proposal" not in prompts.PROPOSAL_CHANGE
+
+
+# 4. A tap whose nonce is still live, after a rule was stored without retiring the card.
+
+def test_a_live_tap_after_a_rule_stored_since_the_card_was_made_stores_nothing(school, monkeypatch):
+    go(school)
+    card = card_of(school)
+    with monkeypatch.context() as patched:                             # as a race with retire would leave it
+        patched.setattr(school_rule, "retire", lambda *a, **k: False)
+        set_rule(school, "none")
+    assert json.loads(school.ledger.get_meta(school_rule.ASKED))["open"] is True
+    live = school.ledger.db.execute("SELECT COUNT(*) AS n FROM choices WHERE kind=? AND consumed_at IS NULL",
+                                    (school_rule.KIND,)).fetchone()["n"]
+    assert live == 3                                                   # its buttons are still live
+    rev = school_rule.revision(school.ledger)
+    school.press(card, "Only Friday pickups")
+    assert school_rule.stored(school.ledger) == "none" and school_rule.revision(school.ledger) == rev
+    assert any("was set since that card was posted, so nothing changed" in s[1] for s in school.bot.sent)
+    assert json.loads(school.ledger.get_meta(school_rule.ASKED))["open"] is False   # and the card is retired
+
+
+# 5. A rule stored while the card is on its way.
+
+def _store_mid_send(school, monkeypatch, spec):
+    real = school_rule.posting
+
+    def posting(ledger, binds):
+        real(ledger, binds)
+        set_rule(school, spec)                                         # between posting() and choices.bind()
+    monkeypatch.setattr(school_rule, "posting", posting)
+    go(school)
+    monkeypatch.setattr(school_rule, "posting", real)
+    go(school)                                                         # the edit goes out
+
+
+def test_a_rule_stored_while_the_card_is_sent_edits_the_card_once_posted(school, monkeypatch):
+    _store_mid_send(school, monkeypatch, "pickup:FR")
+    card = card_of(school)
+    asked = json.loads(school.ledger.get_meta(school_rule.ASKED))
+    assert asked["open"] is False and "unbound" not in asked
+    shown = [b for _, mid, b in school.bot.edits if mid == card[3]]
+    assert shown and [t for row in shown[-1] for t, _ in row] == ["Stored: Only Friday pickups"]
+    rev = school_rule.revision(school.ledger)
+    school.press(card, "None")                                         # its old buttons stay used up
+    assert school_rule.stored(school.ledger) == "pickup:FR" and school_rule.revision(school.ledger) == rev
+
+
+def test_back_to_no_rule_while_the_card_is_sent_takes_its_buttons_off(school, monkeypatch):
+    _store_mid_send(school, monkeypatch, None)
+    card = card_of(school)
+    assert [b for _, mid, b in school.bot.edits if mid == card[3]][-1] in (None, [], ())
+
+
+def test_a_card_killed_before_it_went_leaves_no_edit(school):
+    from fakes import chat_error
+    school.bot.fail_sends = [chat_error(500, "down")] * 3
+    go(school)                                                         # queued, not sent
+    set_rule(school, "pickup:FR")
+    school.bot.fail_sends = []
+    for _ in range(3):
+        school.advance(hours=1)
+        go(school)
+    assert cards(school) == []
+    assert school.ledger.db.execute("SELECT COUNT(*) AS n FROM outbox WHERE kind IN ('rebutton','unbutton')"
+                                    " AND text IN (SELECT CAST(message_id AS TEXT) FROM choices WHERE kind=?)",
+                                    (school_rule.KIND,)).fetchone()["n"] == 0
+    assert not school.ledger.db.execute("SELECT 1 FROM events WHERE kind='school_runs_rule_card_retired_late'"
+                                        ).fetchone()
+
+
+# -- 0.26.1, round 2: the outside review's follow-ups -------------------------------------------------
+
+# 1. Asked with another change, the model proposes neither and asks him to send the rule on its own.
+
+ASK_ALONE = "Please send the school-runs rule in a message of its own, then the other change."
+
+
+def test_a_mixed_message_gets_no_card_and_asks_for_the_rule_on_its_own(m):
+    from test_plain_commands import result
+    from test_school_runs_bulk_removal import _approve_cards
+    out = m.tells("only block friday pickups ahead and take PT off today",
+                  result({"type": "clarify", "question": ASK_ALONE}))
+    assert out["status"] == "needs_clarification" and ASK_ALONE in out["said"]
+    assert "propose neither, and use clarify to ask him to send the school-runs rule in a message of its own" \
+        in m.claude.calls[0]["system"]                               # what the model was told
+    assert _approve_cards(m) == []
+    assert school_rule.state(m.ledger) == ("absent", "") and school_rule.revision(m.ledger) == 0
+
+
+# 2. A delayed callback for an older card never takes a newer card's flag.
+
+def test_a_delayed_posted_for_an_older_card_leaves_a_newer_cards_flag(school, monkeypatch):
+    from contextlib import contextmanager
+    with school.ledger.tx() as db:
+        school.ledger.set_meta(school_rule.ASKED, json.dumps({"id": "old", "nonces": ["n-old"], "open": False,
+                                                              "unbound": True}), db)
+    real, swapped = school.ledger.tx, []
+
+    @contextmanager
+    def tx():                                                          # a newer card lands just before the write
+        with real() as db:
+            if not swapped:
+                swapped.append(1)
+                school.ledger.set_meta(school_rule.ASKED, json.dumps(
+                    {"id": "new", "nonces": ["n-new"], "open": False, "unbound": True}), db)
+            yield db
+    monkeypatch.setattr(school.ledger, "tx", tx)
+    school_rule.posted(school.ledger, [{"type": "choice", "nonce": "n-old"}], 4242)
+    monkeypatch.setattr(school.ledger, "tx", real)
+    card = json.loads(school.ledger.get_meta(school_rule.ASKED))
+    assert card["id"] == "new" and card["unbound"] is True and "at" not in card
+    assert not school.ledger.db.execute("SELECT 1 FROM outbox WHERE kind IN ('rebutton','unbutton')").fetchone()
+
+
+# 3. Undo writes the unreadable value back verbatim, whatever valid() says at Undo time.
+
+def test_undo_puts_the_kept_value_back_verbatim_even_when_it_reads_at_undo_time(school, monkeypatch):
+    from harness.calendar_change import CalendarChange
+    with school.ledger.tx() as db:
+        school.ledger.set_meta(school_rule.RULE, "pickup:FRI", db)
+    cc = CalendarChange(school.ledger, None, None, enabled=lambda: True, address=lambda: "x",
+                        tz="America/New_York")
+    entry = cc._rule(RULE).run()
+    assert entry["before"] is None and entry["before_unreadable"] == "pickup:FRI"
+    real = school_rule.valid
+    monkeypatch.setattr(school_rule, "valid", lambda spec: spec == "pickup:FRI" or real(spec))
+    assert cc._undo_step(entry, {}) == "ok"
+    assert school.ledger.get_meta(school_rule.RULE) == "pickup:FRI"   # never back to no rule
+    assert school_rule.state(school.ledger) == ("set", "pickup:FRI")
+
+
+# 4. Approve checks the stored proposal's shape again: a mixed one is refused at execute time.
+
+def test_approve_refuses_a_stored_proposal_that_mixes_the_rule_with_another_change(m):
+    from harness.canonical import canonical_hash
+    from test_plain_commands import ask
+    from test_school_runs_bulk_removal import _approve_cards
+    m.tells("only block friday pickups ahead", ask(RULE))
+    assert len(_approve_cards(m)) == 1
+    row = m.ledger.db.execute("SELECT id, params_json FROM proposals WHERE effect_type='calendar_change'"
+                              " ORDER BY rowid DESC LIMIT 1").fetchone()
+    other = {"calendar": "gmail", "op": "remove", "title": "PT", "dates": "2026-11-11", "start": "", "end": "",
+             "days": "", "until": "", "location": "", "every": "", "kind": ""}
+    params = json.loads(row["params_json"])
+    params["changes"].append({k: other.get(k, "") for k in params["changes"][0]})
+    with m.ledger.tx() as db:                                          # stored as if it had passed the check
+        db.execute("UPDATE proposals SET params_json=?, params_hash=? WHERE id=?",
+                   (json.dumps(params), canonical_hash(params), row["id"]))
+        db.execute("UPDATE approvals SET params_hash=? WHERE proposal_id=?", (canonical_hash(params), row["id"]))
+    m.tap("Approve")
+    assert school_rule.state(m.ledger) == ("absent", "") and school_rule.revision(m.ledger) == 0
+    assert m.gmail.events[next(iter(m.gmail.events))].get("status") != "cancelled"
+    assert m.seen()[-1] == "That changed after you saw it, so nothing changed."
+
+
+# 5. The Undo reply says the rule can't be read, as the status page does.
+
+def test_the_undo_reply_says_the_put_back_rule_cant_be_read(m):
+    from test_plain_commands import ask
+    with m.ledger.tx() as db:
+        m.ledger.set_meta(school_rule.RULE, "pickup:FRI", db)
+    m.tells("only block friday pickups ahead", ask(RULE))
+    m.tap("Approve")
+    m.tap("Undo")
+    reply = m.seen()[-1]
+    assert "can't be read" in reply and "no new school runs are added until you set it again" in reply
+    assert "no rule" not in reply.lower() and "not set" not in reply.lower()
+
+
+# 6. posted() takes the id the card was just posted with; with none known yet the flag stays.
+
+def _flag_unbound(school):
+    go(school)
+    asked = json.loads(school.ledger.get_meta(school_rule.ASKED))
+    with school.ledger.tx() as db:
+        db.execute("UPDATE choices SET message_id=NULL WHERE kind=?", (school_rule.KIND,))
+        school.ledger.set_meta(school_rule.ASKED, json.dumps({**asked, "open": False, "unbound": True}), db)
+    return asked, [{"type": "choice", "nonce": n} for n in asked["nonces"]]
+
+
+def test_posted_edits_the_card_by_the_id_it_was_posted_with(school):
+    asked, binds = _flag_unbound(school)
+    set_rule(school, "pickup:FR")
+    school_rule.posted(school.ledger, binds, 777)
+    card = json.loads(school.ledger.get_meta(school_rule.ASKED))
+    assert "unbound" not in card and card.get("at")
+    assert school.ledger.db.execute("SELECT 1 FROM outbox WHERE kind='rebutton' AND text='777'").fetchone()
+
+
+def test_posted_with_no_id_known_keeps_the_flag_and_tries_again(school):
+    asked, binds = _flag_unbound(school)
+    school_rule.posted(school.ledger, binds)                         # no id passed, none bound
+    card = json.loads(school.ledger.get_meta(school_rule.ASKED))
+    assert card["unbound"] is True
+    assert not school.ledger.db.execute("SELECT 1 FROM outbox WHERE kind IN ('rebutton','unbutton')").fetchone()
+    school_rule.posted(school.ledger, binds, 778)                    # the next one, with the id
+    assert "unbound" not in json.loads(school.ledger.get_meta(school_rule.ASKED))
+    assert school.ledger.db.execute("SELECT 1 FROM outbox WHERE kind='unbutton' AND text='778'").fetchone()
