@@ -18,6 +18,13 @@ describe("a Since day with no year", () => {
   test("never earlier than last year", () => {
     expect(now - toTime("Jan 1", now)!).toBeLessThan(366 * 24 * 3600 * 1000);
   });
+  test("Dec 31 reading Jan 1 (a clock ahead of UTC) is next year's", () => {
+    const eve = Date.UTC(2026, 11, 31, 18, 0);
+    expect(new Date(toTime("Jan 1", eve)!).toISOString()).toBe("2027-01-01T00:00:00.000Z");
+  });
+  test("Feb 29 lands on the last leap year even two years on", () => {
+    expect(new Date(toTime("Feb 29", Date.UTC(2027, 2, 1))!).toISOString()).toBe("2024-02-29T00:00:00.000Z");
+  });
   test("a day that does not exist, or a word that is not a month, is no time", () => {
     expect(toTime("Feb 30", now)).toBeNull();
     expect(toTime("Foo 3", now)).toBeNull();

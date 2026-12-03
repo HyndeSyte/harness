@@ -934,8 +934,7 @@ const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 // A record time. The open list's Since cell is a day with no year ("Nov 15"), which Date.parse reads
-// as 2001; such a day is placed in the year that puts it at or before `now` (a day later than `now`
-// by more than a day is last year's). A full ISO day or time is read as written.
+// as 2001; such a day is placed in the latest year that puts it no more than a day after `now`. A full ISO day or time is read as written.
 export function toTime(s: string | undefined, now: number = Date.now()): number | null {
   if (!s) return null;
   const v = s.trim();
@@ -945,7 +944,8 @@ export function toTime(s: string | undefined, now: number = Date.now()): number 
     const day = Number(m[2]);
     if (month < 0 || day < 1 || day > 31) return null;
     const year = new Date(now).getUTCFullYear();
-    for (const y of [year, year - 1]) {
+    // Next year first (a clock ahead of UTC on Dec 31 reading "Jan 1"), back four years so Feb 29 always lands.
+    for (let y = year + 1; y >= year - 4; y--) {
       const t = Date.UTC(y, month, day);
       if (new Date(t).getUTCDate() !== day) continue;
       if (t <= now + DAY_MS) return t;
