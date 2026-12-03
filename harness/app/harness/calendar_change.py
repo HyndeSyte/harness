@@ -589,6 +589,104 @@ NAME_MIN = 20
 EACH_DATE = "applies to each date; any that fail are listed"
 
 
+# 0.25.0: a removal of Harness's own school-run blocks by a rule (remove_runs). Its card lists every date it takes off
+# on its one line while that list is at most this long; past it, the line gives the count and the first and last
+# date, and every block is listed in messages posted just above the card (runs_messages).
+RUNS_LIST_MAX = 900
+RUNS_PART_LIMIT = 1800        # each such message, well inside Discord's limit with room for "(sent again)"
+SCHOOL_RUNS_AHEAD = 21        # with no block on record, how far on a removal of school runs reads
+_WEEKDAYS = ("MO", "TU", "WE", "TH", "FR", "SA", "SU")
+_WEEKDAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+
+def run_kind(title: str) -> str:
+    """"dropoff" or "pickup": which school run one of Harness's run blocks is, by its title."""
+    return "dropoff" if "drop-off" in title else "pickup"
+
+
+def keep_rule(spec: str) -> set[tuple[str, int | None]]:
+    """What a removal of school runs keeps (effects.KEEP_RUNS): {(run, weekday or None for every day)}."""
+    out: set[tuple[str, int | None]] = set()
+    for token in (x for x in str(spec or "").split(",") if x):
+        run, _, day = token.partition(":")
+        out.add((run, _WEEKDAYS.index(day) if day in _WEEKDAYS else None))
+    return out
+
+
+def keep_words(spec: str) -> str:
+    """"Friday pickups", "every drop-off", "Monday drop-offs and Friday pickups"; "" when it keeps nothing."""
+    words = []
+    for run, day in sorted(keep_rule(spec), key=lambda x: (x[1] if x[1] is not None else -1, x[0])):
+        kind = "drop-off" if run == "dropoff" else "pickup"
+        words.append(f"every {kind}" if day is None else f"{_WEEKDAY_NAMES[day]} {kind}s")
+    return " and ".join([", ".join(words[:-1]), words[-1]] if len(words) > 2 else words)
+
+
+def _run_blocks(parts: list, tz: str) -> list[tuple[date, str]]:
+    """Each block a removal of school runs takes off: (its day in his time zone, "dropoff" or "pickup"), from what
+    its card bound (Part.bound), so a receipt rebuilt from the record says the same."""
+    zone = ZoneInfo(tz)
+    out = []
+    for part in parts:
+        for b in part.bound:
+            when = _when(b["start"]) if b.get("start") else None
+            if isinstance(when, datetime):
+                out.append((when.astimezone(zone).date(), run_kind(str(b.get("title", "")))))
+    return sorted(out)
+
+
+def _month_days(days: list[date]) -> str:
+    """Dec 7, 8, 9; Jan 4, 5: every date, by month, each month naming its year when they span over ten months."""
+    days = sorted(set(days))
+    months: list[list[date]] = []
+    for d in days:
+        if months and (months[-1][0].year, months[-1][0].month) == (d.year, d.month):
+            months[-1].append(d)
+        else:
+            months.append([d])
+    long = bool(days) and (days[-1] - days[0]).days > 300
+    return "; ".join(f"{m[0]:%b} " + ", ".join(str(d.day) for d in m) + (f" {m[0].year}" if long else "")
+                     for m in months)
+
+
+def runs_listing(blocks: list[tuple[date, str]]) -> str:
+    """Every date a removal of school runs takes off, by what goes that day: "Drop-off and pickup: Dec 7, 8; Jan 4.
+    Drop-off only: Fri Dec 11, 18." Never cut."""
+    by_day: dict[date, set[str]] = {}
+    for day, run in blocks:
+        by_day.setdefault(day, set()).add(run)
+    out = []
+    for words, runs in (("Drop-off and pickup", {"dropoff", "pickup"}), ("Drop-off only", {"dropoff"}),
+                        ("Pickup only", {"pickup"})):
+        days = [d for d, r in sorted(by_day.items()) if r == runs]
+        if days:
+            out.append(f"{words}: {_month_days(days)}.")
+    return " ".join(out)
+
+
+def runs_messages(blocks: list[tuple[date, str]], limit: int | None = None) -> list[str]:
+    """Every block a removal of school runs takes off, as messages for just above its card: one when it fits, else
+    split at spaces over as many as it takes, each saying which part it is. Nothing dropped."""
+    limit = RUNS_PART_LIMIT if limit is None else limit
+    n = len(blocks)
+    head = f"Every school-run block the card below takes off ({n}):"
+    words = runs_listing(blocks).split(" ")
+    pieces: list[str] = []
+    cur = ""
+    room = limit - len(head) - 40
+    for word in words:
+        if cur and len(cur) + 1 + len(word) > room:
+            pieces.append(cur)
+            cur = word
+        else:
+            cur = f"{cur} {word}" if cur else word
+    if cur:
+        pieces.append(cur)
+    if len(pieces) == 1:
+        return [f"{head} {pieces[0]}"]
+    return [f"{head[:-1]}, part {i} of {len(pieces)}: {p}" for i, p in enumerate(pieces, 1)]
+
+
 def _local_wall(text: str, tz: str) -> datetime | None:
     """The local wall clock (naive) an ISO time means in `tz`. Round 2: the clock as written when its offset is
     one that clock has in his zone on that date (either side of a change of clocks, so "02:30-05:00" on the
@@ -791,6 +889,7 @@ def _copy_line(c: dict, tz: str) -> str:
     """One requested change as a ready-to-copy line (eleventh round): calendar, what, title, when."""
     name = provider_name(c.get("calendar", ""))
     what = {"add": "Add", "add_series": "Add, repeating", "move": "Move", "remove": "Take off",
+            "remove_runs": "Take off school runs after",
             "end": "End the series"}.get(c.get("op", ""), "Change")
     when = ""
     try:
@@ -1276,6 +1375,8 @@ class Part:
     # Round 1: a move's event as the read found it (Found), for a set's cancelled day; round 2: also a removal's,
     # for what the card says about the rest of its series.
     found: Any = None
+    # 0.25.0: a removal of school-run blocks by a rule (remove_runs): how many blocks in its days the rule keeps.
+    kept: int = 0
 
 
 @dataclass
@@ -1289,6 +1390,9 @@ class Preview:
     summary: list[str] = field(default_factory=list)
     # Round 1: the warnings the summary names by date, said there and not again on the warning line.
     dated: list[str] = field(default_factory=list)
+    # 0.25.0: messages posted just above the card, before it: every block a removal of school runs takes off, when
+    # there are too many dates for the card's own line (runs_messages).
+    listed: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -1447,7 +1551,21 @@ class CalendarChange:
                 lines.append(p.loose)
         summary, dated = self._summary(parts)
         return Preview(lines, checks, [b for p in parts for b in p.bound], [p.loose for p in parts if p.loose],
-                       summary, dated)
+                       summary, dated, self._runs_listed(parts))
+
+    def _runs_listed(self, parts: list[Part]) -> list[str]:
+        """0.25.0: for each removal of school runs whose dates are too many for the card's line, every block it takes
+        off, as messages posted just above the card (runs_messages), so the whole list is always there to read."""
+        sets: dict[tuple, list[Part]] = {}
+        for part in parts:
+            if (part.change or {}).get("op") == "remove_runs" and not part.already:
+                sets.setdefault(ask_key(part.change, self.tz), []).append(part)
+        out: list[str] = []
+        for group in sets.values():
+            blocks = _run_blocks(group, self.tz)
+            if len(runs_listing(blocks)) > RUNS_LIST_MAX:
+                out += runs_messages(blocks)
+        return out
 
     def summary_of(self, parts: list[Part], past: bool = False) -> list[str]:
         """One line for each set of parts (set_key): a single part by its own words, a set by every one of its
@@ -1469,7 +1587,10 @@ class CalendarChange:
         # date whose event has another title or room, or another length now (so "instead of" would be wrong for
         # it), is a line of its own on the card. The request alone decides the cards (ask_groups).
         # Round 2: a date refused for its clock (a time that doesn't exist or happens twice) is always its own line.
+        # 0.25.0: a removal of school runs by a rule is one set whatever each block is (drop-off or pickup): its line
+        # names what goes each day (_runs_line).
         return [("exception", index) if part.exception and (base.count(key) > 1 or part.exception == "clock")
+                else key if part.change and part.change.get("op") == "remove_runs"
                 else key + (self._resolved(part),) if part.change else key
                 for index, (part, key) in enumerate(zip(parts, base))]
 
@@ -1515,7 +1636,7 @@ class CalendarChange:
 
     def _part_days(self, part: Part) -> list[date]:
         c = part.change or {}
-        if c.get("op") == "remove" and part.bound:
+        if c.get("op") in ("remove", "remove_runs") and part.bound:
             return sorted({self._day_of(b) for b in part.bound if b.get("start")})
         days = _dates(str(c.get("dates", "")))
         if not days and c.get("start"):
@@ -1531,6 +1652,8 @@ class CalendarChange:
     def _set_line(self, parts: list[Part], past: bool = False, apart: bool = False, asked: set | None = None) -> str:
         first = parts[0]
         c = first.change or {}
+        if c.get("op") == "remove_runs" and not apart and not first.already:
+            return self._runs_line(parts, past)
         days = sorted({d for part in parts for d in self._part_days(part)})
         if apart:
             # Round 1: a day that's already an exception, or cancelled, is never folded into the set. Round 2: its
@@ -1562,6 +1685,36 @@ class CalendarChange:
         elif already:
             line = "Already so, nothing written: " + line
         return line
+
+    def _runs_line(self, parts: list[Part], past: bool = False) -> str:
+        """0.25.0: one line for a removal of Harness's school-run blocks by a rule: how many, after which day, what it
+        keeps, and every date it takes off ("Drop-off and pickup: Dec 7, 8; Jan 4. Drop-off only: Dec 11"). Too many
+        dates for one line: the count and the first and last date, and on a card, that every one is listed just
+        above it (runs_messages). Never cut."""
+        c = parts[0].change or {}
+        today = self._today()
+        blocks = _run_blocks(parts, self.tz)
+        n = len(blocks)
+        after = _dates(str(c.get("dates", "")))
+        head = (f"{'Took' if past else 'Take'} off {n} school-run block{'s' if n != 1 else ''} from your Gmail "
+                f"calendar after {render.date_words(after[0], today) if after else 'that day'}")
+        if c.get("until"):
+            head += f" through {render.date_words(date.fromisoformat(str(c['until'])), today)}"
+        keep = keep_words(str(c.get("days", "")))
+        kept = parts[0].kept
+        if keep:
+            head += f", keeping {keep}" + (f" ({kept} left as {'they are' if kept != 1 else 'it is'})"
+                                            if kept and not past else "")
+        listing = runs_listing(blocks)
+        days = sorted({d for d, _ in blocks})
+        if len(listing) <= RUNS_LIST_MAX:
+            line = f"{head}. {listing}"
+        else:
+            line = (f"{head}, on {len(days)} days from {render.date_words(days[0], today)} to "
+                    f"{render.date_words(days[-1], today)}")
+            if not past:
+                line += ". Every one is listed in the message just above"
+        return line + ("" if past else f" ({EACH_DATE})")
 
     def _series_rest(self, parts: list[Part], asked: list[date]) -> str:
         """Round 2: what happens to the rest of the series a set's dates are days of, in a sentence: "The series
@@ -1776,6 +1929,9 @@ class CalendarChange:
         removes = sum(part.removes for part in parts)
         if removes >= 3:
             out.append(f"this takes off {removes} events at once.")
+        elif any((part.change or {}).get("op") == "remove_runs" for part in parts):
+            # 0.25.0: a removal of school runs by a rule always waits for his tap, however few it finds.
+            out.append("this takes off school-run blocks by a rule, so every one is on this card for your tap.")
         out += [w for part in parts for w in self._part_checks(part, length=False)]
         return list(dict.fromkeys(out))
 
@@ -3046,7 +3202,7 @@ class CalendarChange:
             return []
         out = [p for p in self.providers_of(params, bound) if p in closed]
         for c in params.get("changes") or []:     # tenth round: removals where stale removals weren't refused
-            if c.get("op") == "remove" and c.get("calendar") in removals and c["calendar"] not in out:
+            if c.get("op") in ("remove", "remove_runs") and c.get("calendar") in removals and c["calendar"] not in out:
                 out.append(c["calendar"])
         return out
 
@@ -3281,7 +3437,7 @@ class CalendarChange:
             changes = json.loads(p["params_json"])["changes"]
         except (ValueError, KeyError, TypeError):
             return False
-        return any(c.get("op") == "remove" and removals_unprotected(self.ledger, c.get("calendar", ""))
+        return any(c.get("op") in ("remove", "remove_runs") and removals_unprotected(self.ledger, c.get("calendar", ""))
                    for c in changes)
 
     def _held_for(self, held: dict) -> str:
@@ -4490,7 +4646,7 @@ class CalendarChange:
     def _part_record(self, part: Part) -> dict:
         return {"will": part.will, "done": part.done, "name": part.name, "adds": part.adds,
                 "bound": part.bound, "already": part.already, "expect": part.expect, "loose": part.loose,
-                "change": part.change,
+                "change": part.change, "kept": part.kept,
                 "steps": [{"spec": step.spec, "label": step.label, "what": step.what, "rows": step.rows,
                            "removed": [[c, u, i, t, d.isoformat()] for c, u, i, t, d in step.removed],
                            "status": "pending", "entry": None, "kind": "", "words": ""}
@@ -5122,6 +5278,10 @@ class CalendarChange:
         self._forcing = bool(self.ledger.get_meta(f"calendar_change_force:{pid}"))
         skip = self._skip_now(pid) if run else set()
         self._skipping = skip
+        # 0.25.0: a removal of school runs by a rule takes off, at the run, only the blocks its card named: one the
+        # school-run sync wrote since stays (and one gone since stops the run before any write, _drifted).
+        kept = self.bound_of(pid) if run else None
+        self._runs_bound = {b.get("id") for b in kept.get("bound", [])} if kept is not None else None
         deferred: list[tuple[int, dict, Unclear]] = []
         for index, change in enumerate(params["changes"]):
             if index in skip:
@@ -6918,6 +7078,8 @@ class CalendarChange:
             self._gmail_address()
         if op in ("add", "add_series"):
             return [self._add_part(c, key, force=self._forcing)], []
+        if op == "remove_runs":
+            return self._plan_runs(c), []
         days = _dates(c["dates"])
         self._check_days(days)
         if op == "end_series":
@@ -7166,6 +7328,71 @@ class CalendarChange:
             parts.append((min(g.first for g in group), part))
         return [part for _, part in sorted(parts, key=lambda x: x[0])], notes
 
+    def _plan_runs(self, c: dict) -> list[Part]:
+        """0.25.0: Harness's own school-run blocks on his Gmail calendar (family_gmail.py's drop-offs and pickups, sure
+        or maybe), taken off by a rule: every one starting on a day after `dates` (and not yet begun), up to `until`
+        when given, but those the rule keeps (`days`, KEEP_RUNS: "pickup:FR" keeps Friday pickups). One part per
+        block, each its own removal, bound to the block as read now and read back before Done like any removal; all of
+        them are one set, so one card, one Approve and one receipt. Only Harness's own blocks: any other event is
+        never taken off this way. At the run, only the blocks the card named (_runs_bound)."""
+        from .family_gmail import _RUN_TITLES
+        zone = ZoneInfo(self.tz)
+        today = self._today()
+        after = _dates(c["dates"])[0]
+        first = max(after + timedelta(days=1), today)
+        until = date.fromisoformat(c["until"]) if c.get("until") else None
+        horizon = today + timedelta(days=effects.MAX_DAYS_AHEAD)
+        last = until
+        if last is None:
+            rows = self.ledger.db.execute("SELECT title, start FROM family_gmail WHERE state='live'").fetchall()
+            ends = []
+            for r in rows:
+                if r["title"] not in _RUN_TITLES:
+                    continue
+                try:
+                    ends.append(datetime.fromisoformat(r["start"]).astimezone(zone).date())
+                except (ValueError, TypeError):
+                    continue
+            last = max(ends + [first + timedelta(days=SCHOOL_RUNS_AHEAD)])
+        last = min(last, horizon)
+        when = render.date_words(after, today)
+        if last < first:
+            raise Refuse(f"there are no school-run blocks of Harness's on your Gmail calendar after {when}")
+        found, _ = self._read("gmail", [first, last])
+        now = self.ledger.now()
+        keep = keep_rule(c.get("days", ""))
+        bound = getattr(self, "_runs_bound", None)
+        picked, kept = [], 0
+        for f in sorted(found, key=self._order):
+            if f.repeats or f.invited or not isinstance(f.start, datetime) or f.title not in _RUN_TITLES:
+                continue
+            f.block = self._block_key(f)
+            if not f.block:
+                continue                                   # not one of Harness's own: never taken off this way
+            day = f.start.astimezone(zone).date()
+            if not first <= day <= last or f.start <= now:
+                continue
+            if (run_kind(f.title), day.weekday()) in keep or (run_kind(f.title), None) in keep:
+                kept += 1
+                continue
+            if bound is not None and (f.raw or {}).get("id") not in bound:
+                continue                                   # written since the card: not on it, so it stays
+            picked.append(f)
+        if not picked:
+            left = f" ({kept} kept, as you said)" if kept else ""
+            raise Refuse(f"there are no school-run blocks of Harness's on your Gmail calendar to take off after "
+                         f"{when}{left}")
+        parts = []
+        for f in picked:
+            name = _safe(block_name(f.title))
+            will, done = self._remove_words(name, [f], [f.first], "")
+            bound_f = self._bound_of(f)
+            parts.append(Part(will, done, [self._gmail_remove(f)], (frozenset({(f.calendar, f.series, f.instance)}),
+                                                                      ("remove",)),
+                              removes=1, name=name, bound=bound_f, expect=[{"kind": "gone", **b} for b in bound_f],
+                              found=f, kept=kept))
+        return parts
+
     def _series_facts(self, calendar: str, f: Found) -> tuple[date, set[int]]:
         """When a series starts and which days of the week it's on, from its own rule: the
         days around now can't say, with some of them off or moved."""
@@ -7297,7 +7524,8 @@ class CalendarChange:
         pid = str((op or {}).get("proposal") or "")
         keys = [str(k) for k in (op or {}).get("keys") or []]
         bound = [b for b in (op or {}).get("bound") or [] if isinstance(b, dict)]
-        removals = [i for i, c in enumerate(changes) if c.get("op") == "remove" and c.get("calendar") == "gmail"]
+        removals = [i for i, c in enumerate(changes) if c.get("op") in ("remove", "remove_runs")
+                    and c.get("calendar") == "gmail"]
         got = []
         for i, c in enumerate(changes):
             kind, calendar = c.get("op"), c.get("calendar")
@@ -7308,7 +7536,7 @@ class CalendarChange:
                     got.append("absent" if there in ("not_done", "removed") else there)
                 else:
                     got.append("absent" if there == "not_done" else there)
-            elif kind == "remove" and calendar == "gmail":
+            elif kind in ("remove", "remove_runs") and calendar == "gmail":
                 gm = [b for b in bound if b.get("op") == "remove" and b.get("calendar") == "gmail"]
                 mine = [b for b in gm if b.get("change") == i]
                 if not mine and removals == [i]:
@@ -7350,7 +7578,7 @@ class CalendarChange:
         out = []
         for i, v in enumerate(got):
             c = changes[i] if i < len(changes) else {}
-            if v == "not_done" and c.get("op") == "remove":
+            if v == "not_done" and c.get("op") in ("remove", "remove_runs"):
                 out.append(i)
             elif v == "absent" and c.get("op") in ("add", "add_series"):
                 key = keys[i] if i < len(keys) else f"{pid}:{i}"
@@ -8815,7 +9043,7 @@ class CalendarChange:
             whole = Part(part["will"], part["done"], steps, name=part.get("name", ""),
                          bound=part.get("bound") or [], already=part.get("already", ""),
                          change=part.get("change") or {},
-                         expect=part.get("expect") or [], loose=part.get("loose", ""))
+                         expect=part.get("expect") or [], loose=part.get("loose", ""), kept=part.get("kept", 0))
             landed = [s for s, r in zip(steps, recs) if r["status"] == "landed"]
             if len(landed) == len(recs):
                 results.append((whole, landed, None, None))
@@ -10172,7 +10400,7 @@ def _copy_words(text: str) -> set[str]:
     return {w for w in re.findall(r"[a-z]{3,}", (text or "").casefold()) if w not in _COPY_STOP}
 
 
-_WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+_DAY_NAMES_LOWER = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
 
 def _days_named(text: str, today: date) -> set[date]:
@@ -10183,7 +10411,7 @@ def _days_named(text: str, today: date) -> set[date]:
         out.add(today)
     if re.search(r"\btomorrow\b", low):
         out.add(today + timedelta(days=1))
-    for i, name in enumerate(_WEEKDAYS):
+    for i, name in enumerate(_DAY_NAMES_LOWER):
         if re.search(rf"\b{name}\b", low):
             out.add(today + timedelta(days=(i - today.weekday()) % 7))
     return out

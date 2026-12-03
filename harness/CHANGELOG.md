@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.24.8
+## 0.25.1
 
 - **A Family copy follows its Gmail event every time**, whether you move that day yourself or Harness moves it on a card. A copy knows its event by the event itself (for one day of a repeating event, which day of the series it is), never by its time, so the coffee copy that stayed at 1:45 on Nov 27 now moves with its event.
 - **A copy someone changes on Family stays theirs**, even at a time Harness once put there. Harness tells its own late reads from real edits by the copy's version, not by its times, and after two refused writes in an hour it leaves the copy and says so.
@@ -26,6 +26,13 @@
 - **Drive blocks stay in their dry run until you tap Turn on**, even if you had them on before this update. One card asks once: "Drive blocks: add them to your Gmail calendar from now on?", with how many last week's dry run would have added; if they were on before, it says "Drive blocks were on before this update; tap Turn on to keep them on." Turn on's receipt has Turn off. No setting turns them on; drive_dry_run turns them back off. Keep logging and Turn off each answer with a Turn on button, so the way to turn them on is always on your latest drive blocks message.
 - A note from Cain naming a drive block now gets you a card about your drive blocks, marked as from his note.
 - The copy you fixed by hand on Nov 27 stays as you left it.
+
+## 0.25.0
+
+- **Take off the school runs in one tap.** Asking to take off every school-run block on your Gmail calendar after a date, keeping some (like the Friday pickups), is now one change on one card, however many dates it covers. It's no longer refused as too many dates, and you never have to split it.
+- **The card lists every date it takes off,** by what goes that day ("Drop-off and pickup: Dec 7, 8, 9. Drop-off only: Dec 11, 18"), says what stays and how many, and when the list is too long for the card, gives the count and the first and last date with every block listed in a message just above.
+- **One Approve takes them all off,** and each is read back like any removal: Done only for those the calendar shows gone, Not confirmed named for any that didn't, one Undo for all of them. They stay off: the school-run sync won't put them back.
+- **Only Harness's own school-run blocks go this way,** and only those the card listed. It always waits for your tap. Everything else, removals of your own events included, keeps the limit of 12 dates a message.
 
 ## 0.24.7
 
