@@ -265,8 +265,9 @@ revision, above: it is one of the files read from the commit's tree).
   characters. **Asked** is the day he asked (`Nov 20` or `2026-11-20`), or empty. **Written** is when the
   line was last written (an ISO time).
 - Per item the snapshot carries `id, area, title, status, waits, done, move, asked, since, last_moved,
-  fresh`. `move` is forced to `you` whenever the open row waits on the owner (Who is the owner, or Waits
-  for names him), whatever the line says. `since` is the row's Since (a yearless day is placed by
+  fresh`. `move` is the line's while the line is fresh: it is the judged answer, and a
+  word match on the open row ("Dane, only if he wants") is not. Once the line is stale, `move` is forced
+  to `you` when the open row waits on the owner (Who is the owner, or Waits for names him). `since` is the row's Since (a yearless day is placed by
   made_at), `last_moved` the newest of Since, the notes and the hold, `asked` the Asked day, and `fresh`
   is whether Written is at or after `last_moved` (an unreadable Written is not fresh).
 - Items are in the app's order: Move (`you`, `cain`, `queued`, `parked`), then `last_moved` newest first;
@@ -283,8 +284,7 @@ prints `no line: <Id>` for each open row with no line, `stale: <Id>` for each li
 last move, and `rule: <Id>: <what>` for each line that breaks a rule (a length or a fixed word, a Theme out
 of place, Written empty, a code-like token such as P123 or R-013, a path with a slash, "pull request", an
 amount, an account number, a long number, one of the config's added stems or a configured name, which the
-exporter would leave out, the private marker, two lines, or a Theme on a row that waits on the owner,
-which would show him only a count). A money or health topic is no rule break: it shows. It prints Ids and
+exporter would leave out, the private marker or two lines). A money or health topic is no rule break: it shows. It prints Ids and
 field names only, never a cell's text, reads no private terms (the config, when given, gives only the
 names and the added stems), and exits 0 with nothing to fix, 1 with findings, 2 when the
 record can't be read.
@@ -702,7 +702,7 @@ as the owner's would.
 P122 and P123 are the assistant's rows touched within 14 days: the fixture's Next.
 
 **The plain lines** (`export/v4.test.ts`, with the fixture `export/fixtures/plain`, a record with
-`state/surface.md`, holds and a note): version 4's items in the app's order, Move forced to `you`, since,
+`state/surface.md`, holds and a note): version 4's items in the app's order, Move forced to `you` only on a stale line, since,
 last_moved, asked and fresh, every theme counted with zeros, the left-out, skipped and unwritten counts, a
 line for a closed row ignored; each privacy gate on the plain cells and the open row (the marker, a private
 term, an added stem, an amount, an account shape, a long number, a configured name, an oversize cell), a money

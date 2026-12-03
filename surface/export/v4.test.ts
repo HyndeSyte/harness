@@ -63,10 +63,17 @@ describe("version 4 from the record", () => {
     ]);
   });
 
-  test("Move is you whenever the open row waits on the owner, whatever the line says", () => {
-    const byId = Object.fromEntries(snap.items.map((t) => [t.id, t]));
-    // P201: Who is the owner (line says cain). P204: Waits for names the owner (line says queued).
-    expect([byId.P201.move, byId.P204.move]).toEqual(["you", "you"]);
+  test("a fresh line's Move is the answer; a stale one is forced to you when the row waits on the owner", () => {
+    // Dec 3 ("TWENTY things needs me"): rows whose Waits said "Robin, only if he wants" showed as asks.
+    const move = (who: string, waits: string, since: string, m: string) => one([row("P1", "Tidy the shed.", who, waits, since)], [line("P1", { move: m })]).snapshot.items[0].move;
+    // Fresh (written Dec 1, the row last moved Nov 20): the line decides, whoever the row names.
+    expect(move("Robin", "", "2026-11-20", "cain")).toBe("cain");
+    expect(move("Cain", "Robin, only if he wants it", "2026-11-20", "parked")).toBe("parked");
+    // Stale (the row moved Dec 2, after the line): the row waiting on him wins.
+    expect(move("Robin", "", "2026-12-02", "cain")).toBe("you");
+    expect(move("Cain", "Robin's OK on the layout", "2026-12-02", "queued")).toBe("you");
+    // Stale but not waiting on him: still the line's.
+    expect(move("Cain", "", "2026-12-02", "queued")).toBe("queued");
   });
 
   test("since, last moved, asked and fresh", () => {
@@ -149,8 +156,11 @@ describe("version 4 from the record", () => {
     expect(() => linesCheck(dir, NOW.getTime())).toThrow(/state\/surface\.md has more than one table/);
   });
 
-  test("a themed dock line whose open row waits on the owner is sent as an item, Move you, not counted", () => {
-    const b = one([row("P1", "Approve the install.", "Robin")], [line("P1", { area: "dock", theme: "installs", title: "Approve the install", move: "cain" })]);
+  test("a themed dock line whose open row waits on the owner is sent as an item, Move you, once the line is stale", () => {
+    // Fresh: the line's judgment stands, a count.
+    const f = one([row("P1", "Approve the install.", "Robin")], [line("P1", { area: "dock", theme: "installs", title: "Approve the install", move: "cain" })]);
+    expect([f.snapshot.items.length, f.snapshot.themes[0].count]).toEqual([0, 1]);
+    const b = one([row("P1", "Approve the install.", "Robin", "", "2026-12-02")], [line("P1", { area: "dock", theme: "installs", title: "Approve the install", move: "cain" })]);
     expect(b.snapshot.items.map((t) => [t.id, t.area, t.move, t.title])).toEqual([["P1", "dock", "you", "Approve the install"]]);
     expect(b.snapshot.themes.every((t) => t.count === 0)).toBe(true);
     expect(b.themed).toBe(0);
@@ -484,7 +494,8 @@ describe("the lines check (export/tools/lines-check.ts)", () => {
     expect(rules).toMatch(/^P4: Status has a path$/m);
     expect(rules).toMatch(/^P5: Done says "pull request"$/m);
     expect(rules).toMatch(/^P6: Move is not one of the fixed moves$/m);
-    expect(rules).toMatch(/^P7: counted in a theme, but the row waits on the owner/m);
+    // A Theme on a row whose Waits names him is no rule break: a fresh line's judgment stands (Dec 3).
+    expect(rules).not.toMatch(/counted in a theme/);
     expect(rules).toMatch(/^P8: Written is empty$/m);
     expect(rules).toMatch(/^P8: Status has an amount, an account number, a long number or one of your added words/m);
     expect(rules).toMatch(/^P9: Waits names a configured person/m);

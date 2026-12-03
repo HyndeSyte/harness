@@ -692,7 +692,7 @@ describe("the synthetic record", () => {
     const r = await capture(() => main([...run, "--out", out, "--key", join(dir, "surface.key")]));
     expect(r.code).toBe(0);
     const s = JSON.parse(readFileSync(out, "utf8"));
-    // Version 4: S2 waits on the owner (its Who), so it comes first, as his.
+    // Version 4: S2 is his (its line says you, and its Who is the owner), so it comes first.
     expect(s.items.map((t: { id: string; move: string }) => [t.id, t.move])).toEqual([["S2", "you"], ["S1", "cain"]]);
     expect(s.excluded_rows + s.skipped_rows + s.unwritten_rows).toBe(0);
   });

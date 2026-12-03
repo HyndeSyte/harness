@@ -26,7 +26,6 @@ import {
   noteTimes,
   openTable,
   readHolds,
-  stateOf,
   stemPattern,
   SURFACE_FILE,
   surfaceLines,
@@ -84,7 +83,7 @@ export interface Findings {
   rules: string[];
 }
 
-export function linesCheck(record: string, now = Date.now(), owners: string[] = DEFAULT_OWNER_NAMES, people: People = NOBODY): Findings {
+export function linesCheck(record: string, now = Date.now(), _owners: string[] = DEFAULT_OWNER_NAMES, people: People = NOBODY): Findings {
   const source = diskSource(record);
   const pending = source.read("state/PENDING.md");
   if (pending === undefined) throw new Error("the record has no state/PENDING.md");
@@ -107,8 +106,6 @@ export function linesCheck(record: string, now = Date.now(), owners: string[] = 
     if (seen.get(id)! > 1) out.rules.push(`${row.id}: more than one line in ${SURFACE_FILE}`);
     for (const b of ruleBreaks(line, now, people)) out.rules.push(`${row.id}: ${b}`);
     const hold = holds[row.id];
-    if (line.theme && stateOf(row, hold, owners) === "waiting on you")
-      out.rules.push(`${row.id}: counted in a theme, but the row waits on the owner, so it shows only as a count (clear its Theme)`);
     const notes = noteTimes(source, row.id);
     const times = [row.since, ...notes, hold?.taken, hold?.renewed].map((t) => toTime(t, now)).filter((t): t is number => t !== null);
     const written = line.written ? toTime(line.written, now) : null;
