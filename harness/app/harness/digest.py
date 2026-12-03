@@ -17,7 +17,7 @@ overlaps marked. A calendar not read today is said to be unread, never
 shown as an empty day.
 
 That full text is Cain's (Digest.text, "detail" on keeper.sh digest). What
-he sees on his phone is Digest.owner (0.26.1, Nov 27: "This digest is not
+he sees on his phone is Digest.owner (0.26.2, Nov 27: "This digest is not
 digestible"): the shape of Cain's Today section and nothing else. One line
 per timed event, its start in bold, as each calendar has it (Harness's Family
 copy of his own event marked "(Family copy)"); all-day items on one small line;
@@ -231,7 +231,7 @@ def agenda_lines(a: Agenda, *, now: datetime, local: ZoneInfo) -> list[str]:
     return [head] + lines                  # all of the day, never "and N more"
 
 
-# -- his digest (0.26.1) -------------------------------------------------------------------------
+# -- his digest (0.26.2) -------------------------------------------------------------------------
 # Nov 27, 7:47 AM, about the digest that went out on its own at 7:40: "This digest is not
 # digestible." What he reads every day is Cain's Today section, so his digest is that shape:
 #

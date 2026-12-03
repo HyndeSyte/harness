@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.26.1
+## 0.26.2
 
 - **Your calendar digest reads like the Today part of Cain's morning message**: one line per event with its start time in bold, and the all-day items on one small line.
 - **Each event is listed as its calendar has it, never joined with another.** The copy Harness keeps on Family of one of your events is marked "(Family copy)" on its own line, and never counts as clashing with your event.
@@ -10,6 +10,21 @@
 - An event that started yesterday and runs into today is listed, marked "since yesterday".
 - A very long day comes in parts marked "1 of 2" and "2 of 2", the first ending "continued below". A part that doesn't go through is tried again, and Cain is told which one.
 - No status line, counts, drive dry run or lists of other days on your digest any more. Cain still gets all of that.
+
+## 0.26.1
+
+- **Undo after a broken rule puts the broken rule back.** If your school-runs rule couldn't be read and you then approved a new one in your own words, Undo now goes back to that state (no new school runs) instead of to both runs every school day.
+- **Clearer words about when the rule applies.** The card, its reply and the approval card now say: the rule applies to every run added from now on; runs already on your calendar stay; ask me to take any off.
+- **A school-runs rule goes on its own card.** Asked together with another change in the same message, it is refused and you're asked to send it on its own, so Undo always works for both.
+- **A rule stored while the card is being sent** no longer leaves the card with buttons that do nothing: once it's out, it's edited to show the rule stored.
+- **A tap on a card that a newer rule replaced** stores nothing, checked by a new test.
+- **Asked for the school-runs rule and something else in one message,** Harness now does neither and asks you to send the school-runs rule in a message of its own, instead of quietly doing only one of them.
+- **A late note that an older card was sent** can no longer clear the follow-up for a newer card: the check and the edit happen together.
+- **Undo after a broken rule** always puts back exactly what was stored before, never "no rule", even if that value happens to read fine by then.
+- **Approve checks the card again:** a stored change that mixes the school-runs rule with another change is refused at your tap, and nothing changes.
+- **The Undo reply says so** when it puts back a rule that can't be read: no new school runs are added until you set it again.
+- **A card sent while a rule is stored** is edited using the id it was just sent with; if that id isn't known yet, it tries again instead of giving up.
+- **Tests and notes tidied** for the new wording and the current release.
 
 ## 0.26.0
 

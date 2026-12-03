@@ -3425,7 +3425,7 @@ class Controller:
             h.finish("none", "No calendar digest is waiting. Today's was already posted, "
                              "or it isn't 7:00 AM yet.")
             return
-        # 0.26.1: "said" is his digest as he'd see it (Today, one line per event, its problems), ready
+        # 0.26.2: "said" is his digest as he'd see it (Today, one line per event, its problems), ready
         # to fold in, each message marked "1 of 2" when a long day takes two; "parts" one by one.
         # "detail" is the full digest, for Cain only, never posted.
         detail = render.plain(self.ledger.get_meta("last_digest_text") or "")
@@ -3619,7 +3619,7 @@ class Controller:
             return
         with self.ledger.tx() as db:
             self.ledger.set_meta("digest_held_at", "", db)
-            # 0.26.1: his digest alone, the shape he reads every morning, one message or two in
+            # 0.26.2: his digest alone, the shape he reads every morning, one message or two in
             # order, each marked; the full text stays Cain's. The next digest names to Cain any
             # that didn't reach him (daily.unsent).
             daily.sent_parts(self.ledger, [self.ledger.enqueue(chat_id=self.config.owner_user_id, kind="alert",

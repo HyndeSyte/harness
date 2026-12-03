@@ -1528,8 +1528,7 @@ how many blocks are on Gmail.
   runs on every school day, as before. Once school runs are in use, one card asks "Which school runs
   should go on your Gmail calendar ahead each week?" with three buttons: *Only Friday pickups*, *Both
   runs every school day* and *None*. Your tap stores the rule, and the reply says what's stored. The
-  rule applies to runs added from the next new week: runs already on your calendar this week and next
-  stay, and you can ask to take any of them off. One card, one answer: once a rule is stored, by a tap
+  rule applies to every run added from now on. Runs already on your calendar stay; ask me to take any off. One card, one answer: once a rule is stored, by a tap
   or by an approved request, the card's buttons are used up and it shows the choice stored, and a later
   tap on it changes nothing. The card counts as asked once it is actually posted: its 3 days run from
   then, and if it runs out untapped it is posted again by itself at most once a week after that post. A
@@ -1538,7 +1537,9 @@ how many blocks are on Gmail.
   ("only block Friday pickups ahead", "don't put school runs on ahead"): that comes on a card for your
   *Approve*, with *Undo*, never straight through. That *Undo* puts back the rule from before only if
   nothing set the rule since (a tap on the card, say); otherwise it says the rule was changed since and
-  leaves it. Undone back to no rule, the card isn't posted again at once, only a week later. A rule
+  leaves it. Undone back to no rule, the card isn't posted again at once, only a week later. If the rule stored before couldn't be read, *Undo* puts that back, so again no new school runs are
+  added until you set it (0.26.1). A request that sets the rule goes on its own card: asked together with
+  another change in one message, it is refused and you're asked to send it on its own. A rule
   names runs the way taking runs off does: drop-offs or pickups, every day or on named weekdays
   ("Monday drop-offs and Friday pickups"). The rule only decides which runs are added: a run block
   already on your calendar stays exactly as it is and follows its school day as before, whatever the
