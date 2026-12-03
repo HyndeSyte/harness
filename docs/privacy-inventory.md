@@ -1,7 +1,7 @@
 # Privacy inventory
 
 What personal data each part of this repository holds, where, for how long, why, and what removes
-it. Written from the code as of Cain 0.24.2 and Harness 0.24.7 (December 2026). "No expiry found" means no code was found
+it. Written from the code as of Cain 0.24.2 and Harness 0.25.0 (December 2026). "No expiry found" means no code was found
 that deletes or ages the item out. "Unknown" means the code doesn't settle it; nothing here is a guess.
 
 Kinds of personal data: calendar event titles, places (names, street addresses, map points), people's
@@ -19,7 +19,7 @@ This change leaves `harness/` alone (another change holds that code). Each line,
 
 | File and line | Log line | What it carries |
 |---|---|---|
-| `calendar_change.py:5875` | `read back of %s (%s): %s` | The first 40 characters of the title of every event on the days read back after a change or undo, twice per change |
+| `calendar_change.py:6035` | `read back of %s (%s): %s` | The first 40 characters of the title of every event on the days read back after a change or undo, twice per change |
 | `mail_dates.py:999` | `mail date: %s %s (from %s), already found` | The day, the mail date's title (up to 60 characters taken from the mail) and the mail's subject |
 | `mail_dates.py:1002` | `mail date: %s %s (from %s)` | The same |
 | `mail_dates.py:1063` | `mail date waiting: %s %s` | The day and the mail date's title |
