@@ -13,8 +13,10 @@ The mirror image of family_copy.py, and it keeps the same safety:
     below), and no guest or update (google_cal.py). His own default reminders apply: they're
     his, and a service account can't turn them off. Since 0.24.8 a block is at the calendar's default
     visibility, so his work login, which sees his Gmail's event details, reads it by name; a block from
-    a Family event marked private or confidential stays private (Want.private), and one written private
-    before is patched in place once (_hid).
+    a Family event marked private or confidential stays private (Want.private), and so does a drive
+    around his own appointment, which is no Family event; one written private before is patched in place
+    once (_hid). Every path that rebuilds a want from its row (a held school run, a kept drive) carries
+    the row's private mark, so nothing private is ever rewritten at default.
   * It changes only blocks it wrote. A block someone has since edited is left alone for
     good, and one someone removed, with its Family event still there, stays removed.
   * Nothing is removed, or taken as removed, on one read. It takes two good reads in a
@@ -1300,7 +1302,7 @@ class FamilyGmail:
         horizon = school_horizon(self.ledger.now(), self.tz)
         runs = {k: w for k, w in runs.items() if w.start < horizon}
         held = {r["key"]: Want(r["key"], r["title"], self._when(r["start"]), self._when(r["end"]),
-                               place=r["place"] or "", shown=_written(r))
+                               place=r["place"] or "", shown=_written(r), private=_hid(r))
                 for r in self._live() if r["key"] not in runs and r["title"] in _RUN_TITLES
                 and self._when(r["start"]) >= horizon}
         if not runs:
@@ -1639,7 +1641,8 @@ class FamilyGmail:
                                                drive_cards.PLACE if ask else drive_cards.FAILED)
                 continue
             self._own_meta[key] = (o.uid, where, o.instance)
-            out[key] = Want(key, "", o.start, o.end, "own", "confirmed", where)
+            # His own appointment is not a Family event: its drives stay private, as before 0.24.8.
+            out[key] = Want(key, "", o.start, o.end, "own", "confirmed", where, private=True)
             if dry and o.instance and o.instance != ical._key(o.start):
                 self._sample(res, "edit", {o.uid})     # one week of a series moved on its own
         rows = {r["key"].removeprefix("dry:"): r for r in cards.own_rows(self._own_kind())}
@@ -2136,7 +2139,7 @@ class FamilyGmail:
                 state = "provisional" if row["title"] in MAYBE_DRIVE.values() else "confirmed"
                 self._kept_own[row["key"]] = Want(row["key"], row["title"], self._when(row["start"]),
                                                   self._when(row["end"]), "", state, row["place"],
-                                                  shown=_written(row))
+                                                  shown=_written(row), private=_hid(row))
                 kept = True
         return kept
 
@@ -2737,7 +2740,7 @@ class FamilyGmail:
         at = now.replace(hour=7, minute=0, second=0, microsecond=0) + timedelta(days=45)
         tried = int(self.ledger.get_meta(TEST_TRY) or 0)
         uid = google_cal.event_id(f"test:{tried}")     # a try whose answer was lost finds itself
-        out = self.google.add(address, uid, TEST_TITLE, at, at + timedelta(minutes=15))
+        out = self.google.add(address, uid, TEST_TITLE, at, at + timedelta(minutes=15), private=True)
         if out.kind == "exists":
             # Its last try came off and the record of that didn't land. Next read, a new id.
             with self.ledger.tx() as db:

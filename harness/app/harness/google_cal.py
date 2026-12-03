@@ -223,8 +223,9 @@ def _sound_place(location: str) -> bool:
 def _body(uid: str, title: str, start: datetime, end: datetime, location: str = "", kind: str = "",
           private: bool = False) -> dict:
     """Default visibility since 0.24.8 (Dane, Dec 2: his work login sees his Gmail's event details, so a
-    block reads there by name); "private" only for a block from a Family event marked private or
-    confidential, which keeps its "Busy" words too (family_gmail.copy_name)."""
+    block reads there by name); "private" for a block from a Family event marked private or
+    confidential, which keeps its "Busy" words too (family_gmail.copy_name), and for every block not
+    from a Family event (a drive around his own appointment, the test event)."""
     place = {"location": location} if location else {}
     mark = {**MARK, KIND: kind} if kind else dict(MARK)
     return {"id": uid, "summary": title, "status": "confirmed", **place,
@@ -267,11 +268,11 @@ def _note_body(uid: str, title: str, day: date, start: datetime | None = None, *
                place: str = "", busy: bool = False) -> dict:
     """Free, so nothing reaches work: all day with no reminder, or, when the email gives the time
     he has to be there, at that time with his usual reminder. A timed appointment is busy, since
-    he really is (Nov 11), with the street address the email gave, so it opens in Maps, and since 0.24.8
-    at the calendar's default visibility, so his work login reads it by name; a free date stays private."""
+    he really is (Nov 11), with the street address the email gave, so it opens in Maps. Always private,
+    busy or free: only a block from a Family event goes to the calendar's default visibility (0.24.8)."""
     return {"id": uid, "summary": title, "status": "confirmed", **note_span(day, start),
             **({"location": place} if place else {}),
-            "visibility": "default" if busy else "private", "transparency": "opaque" if busy else "transparent",
+            "visibility": "private", "transparency": "opaque" if busy else "transparent",
             "reminders": {"useDefault": start is not None},
             "guestsCanInviteOthers": False, "guestsCanSeeOtherGuests": False,
             "extendedProperties": {"private": dict(NOTE_MARK)}}

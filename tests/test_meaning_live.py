@@ -2907,7 +2907,7 @@ def test_a_partial_read_never_retitles_a_kept_drive_and_a_crossing_is_told(drive
     # no record) is there: neither gets any write while the read isn't full.
     mine(drives, "Checkup", when(drives, days=2, hour=10), CLINIC)
     assert drives.gm.google.add(GMAIL, google_cal.event_id("duplicate:0"), *haircut_there[:3], "",
-                                google_cal.OWN_DRIVE).kind == "ok"
+                                google_cal.OWN_DRIVE, private=True).kind == "ok"
     writes = list(drives.google.writes())
     for _ in range(3):
         go(drives)
@@ -2976,7 +2976,7 @@ def test_with_no_state_blocks_beside_his_appointment_are_taken_back_and_an_exact
     mine(drives, "Dentist", a, CLINIC)
     for n, (title, s, e) in enumerate([("Busy (drive there)", a - 30 * M, a), ("Busy (drive back)", a + 60 * M, a + 90 * M)]):
         assert drives.gm.google.add(GMAIL, google_cal.event_id(f"from-before:{n}"), title, s, e, "",
-                                    google_cal.OWN_DRIVE).kind == "ok"
+                                    google_cal.OWN_DRIVE, private=True).kind == "ok"
     written = len(drives.google.writes())
     for _ in range(3):
         go(drives)
@@ -2985,7 +2985,7 @@ def test_with_no_state_blocks_beside_his_appointment_are_taken_back_and_an_exact
     assert drives.ledger.db.execute("SELECT COUNT(*) FROM family_gmail WHERE state='live'").fetchone()[0] == 2
     # A duplicate of a block kept (same title, times and place, the add-on's mark) comes off.
     assert drives.gm.google.add(GMAIL, google_cal.event_id("from-before:9"), "Busy (drive there)", a - 30 * M, a, "",
-                                google_cal.OWN_DRIVE).kind == "ok"
+                                google_cal.OWN_DRIVE, private=True).kind == "ok"
     written = len(drives.google.writes())
     go(drives)
     assert blocks(drives) == [("Busy (drive there)", a - 30 * M, a, ""), ("Busy (drive back)", a + 60 * M, a + 90 * M, "")]
@@ -3496,7 +3496,7 @@ def test_an_older_state_file_restored_takes_back_the_blocks_it_doesnt_know(drive
     mine(drives, "Haircut", b, PARK)
     for n, (title, s, e) in enumerate([("Busy (drive there)", b - 30 * M, b), ("Busy (drive back)", b + 60 * M, b + 90 * M)]):
         assert drives.gm.google.add(GMAIL, google_cal.event_id(f"restored:{n}"), title, s, e, "",
-                                    google_cal.OWN_DRIVE).kind == "ok"
+                                    google_cal.OWN_DRIVE, private=True).kind == "ok"
     written = len(drives.google.writes())
     for _ in range(3):
         go(drives)
@@ -3511,7 +3511,7 @@ def test_two_marked_blocks_for_one_slot_adopt_nothing_and_are_named(drives):
     for n, (title, s, e) in enumerate([("Busy (drive there)", a - 30 * M, a), ("Busy (drive there)", a - 45 * M, a),
                                        ("Busy (drive back)", a + 60 * M, a + 90 * M)]):
         assert drives.gm.google.add(GMAIL, google_cal.event_id(f"lost:{n}"), title, s, e, "",
-                                    google_cal.OWN_DRIVE).kind == "ok"
+                                    google_cal.OWN_DRIVE, private=True).kind == "ok"
     before, written = blocks(drives), len(drives.google.writes())
     for _ in range(3):
         go(drives)

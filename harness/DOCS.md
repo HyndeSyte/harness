@@ -1485,7 +1485,8 @@ how many blocks are on Gmail.
   calendar's default visibility so a calendar shared to see event details shows them by name, and in
   live mode an event's street
   address (see Drive blocks). An event marked private or confidential on Family gives a private block
-  that just says "Busy". No other text from Family, guests or invitation emails. Your calendar's default reminders still apply to it.
+  that just says "Busy". Appointments from your mail and drives around your own Gmail appointments stay
+  private. No other text from Family, guests or invitation emails. Your calendar's default reminders still apply to it.
 - **Moved or cancelled** on Family, the block follows.
 - **Edited or removed on Gmail:** a block you edit in any way (the time, a note, a guest) is left
   alone from then on. A block you remove isn't put back.

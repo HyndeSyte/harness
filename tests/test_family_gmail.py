@@ -205,11 +205,11 @@ class FakeGoogle:
         timed_note = "dateTime" in event["start"] and (event.get("extendedProperties") or {}).get(
             "private") == google_cal.NOTE_MARK                  # a mail date he has to be at, at its time
         assert event["reminders"] == {"useDefault": timed_note}
-        # 0.24.8: the calendar's default, or private for a private Family event's block; a mail date is
-        # by name only when busy, a free one stays private.
+        # 0.24.8: the calendar's default, or private for a private Family event's block; anything from
+        # his mail, busy or free, is always private, as on main.
         assert event["visibility"] in ("default", "private")
         if (event.get("extendedProperties") or {}).get("private") == google_cal.NOTE_MARK:
-            assert (event["visibility"] == "default") == (event["transparency"] == "opaque")
+            assert event["visibility"] == "private"
         self.events[uid] = {**self._local(event), "etag": self._etag()}
         return self._maybe_lost(HttpResponse(200, {}, json.dumps(self.events[uid]).encode()))
 

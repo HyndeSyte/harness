@@ -2,25 +2,28 @@
 
 Dane, Dec 2: his personal Gmail calendar is shared with his own work login (see event details only), so
 that he sees his blocks there by name. A private event shows that viewer only "Busy", so every block
-Harness writes there (Family copies, watching kids, school runs, drives, maybes, and the timed
-appointments from his mail) is written at default visibility. A block from a Family event marked
-private or confidential stays private, with its "Busy" words. Blocks already on Gmail are patched in
+Harness writes there from a Family event (copies, watching kids, school runs, their drives, maybes) is
+written at default visibility. A block from a Family event marked private or confidential stays
+private, with its "Busy" words, and so does everything not from Family: the appointments and dates
+from his mail and the drives around his own appointments (round 1). Every path that rebuilds a block
+from its record (a held school run, a kept drive) keeps its private mark. Blocks already on Gmail are patched in
 place once, read back, never removed and added again. A block is still known by its id and its mark,
 whatever its visibility.
 
 All names, titles and addresses are invented. No network.
 """
+import dataclasses
 from datetime import datetime, timedelta, timezone
 
-from harness import google_cal
+from harness import family_gmail, google_cal
 from harness.family_copy import plan as copy_plan
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401  (autouse)
 from test_family_add import on, rig  # noqa: F401
-from test_family_copy import GMAIL, TZ, when
-from test_family_gmail import g, go as go_g, only, sit  # noqa: F401
+from test_family_copy import GMAIL, TZ, seed, when
+from test_family_gmail import g, go as go_g, only, school, sit  # noqa: F401
 from test_gmail_copy_titles import goes
-from test_mail_dates import DEALER, VAN, appt_of, msg, read, rig_mail, RETURN
-from test_meaning_live import CLINIC, _ics, blocks, drives, go, live, wipe_state, M  # noqa: F401
+from test_mail_dates import DEALER, VAN, again, appt_of, msg, read, rig_mail, RETURN
+from test_meaning_live import CLINIC, _ics, blocks, drives, go, live, mine, quiet_family, wipe_state, M  # noqa: F401
 from test_drive_round5 import his_feed_shows_gmail
 
 
@@ -191,48 +194,98 @@ def test_what_is_written():
     assert google_cal._body("hb" + "0" * 32, "Swim lesson", at, at + M)["visibility"] == "default"
     assert google_cal._body("hb" + "0" * 32, "Busy (family)", at, at + M, private=True)["visibility"] == "private"
     day = at.date()
-    assert google_cal._note_body("hb" + "1" * 32, "Appt: Checkup", day, at, busy=True)["visibility"] == "default"
+    assert google_cal._note_body("hb" + "1" * 32, "Appt: Checkup", day, at, busy=True)["visibility"] == "private"
     assert google_cal._note_body("hb" + "1" * 32, "Last day: return", day)["visibility"] == "private"
 
 
-# -- 5. the timed appointments from his mail ------------------------------------------------------
+# -- 5. what is not from Family stays private, as before (round 1) ---------------------------------
 
-def test_a_timed_appointment_from_his_mail_is_written_at_the_default_and_a_free_date_stays_private(g):
+def test_a_timed_appointment_from_his_mail_is_written_private_and_stays_private_after_every_read(g):
     rig_mail(g, [msg(1, "Your service appointment", sender=DEALER), msg(2, "Your order of PC parts")],
              {"Your service appointment": VAN, "Your order of PC parts": RETURN})
     read(g)
-    _, ev = appt_of(g)
-    assert "visibility" not in ev and ev["transparency"] == "opaque"
+    uid, ev = appt_of(g)
+    assert ev["visibility"] == "private" and ev["transparency"] == "opaque"
     [free] = [e for e in g.google.live().values() if not e["summary"].startswith("Appt:")]
     assert free["visibility"] == "private"
-
-
-def test_an_old_private_appointment_from_his_mail_is_patched_once_and_read_back(g):
-    rig_mail(g, [msg(1, "Your service appointment", sender=DEALER)], {"Your service appointment": VAN})
-    read(g)
-    uid, _ = appt_of(g)
-    g.google.hand_edit(uid, visibility="private")          # as written before this update
-    g.ledger.set_meta("mail_visible", "")
     calls = len(g.google.calls)
-    g.md.run(paused=False)
-    done = g.google.calls[calls:]
-    assert [c[0] for c in done if c[0] != "GET"] == ["PATCH"]
-    patch_at = next(i for i, c in enumerate(done) if c[0] == "PATCH")
-    assert any(c[0] == "GET" and c[1].endswith(uid) for c in done[patch_at + 1:])    # read back
-    assert "visibility" not in g.google.live()[uid] and uid in g.google.live()
-    assert g.ledger.get_meta("mail_visible") == "1"
-    writes = len(g.google.writes()) + len([c for c in g.google.calls if c[0] == "PATCH"])
     for _ in range(3):
         g.md.run(paused=False)
-    assert len(g.google.writes()) + len([c for c in g.google.calls if c[0] == "PATCH"]) == writes
+    assert not [c for c in g.google.calls[calls:] if c[0] not in ("GET",)]      # nothing moves it to default
+    assert {e["visibility"] for e in g.google.live().values()} == {"private"}
+    assert not g.ledger.get_meta("mail_visible")
 
 
-def test_an_appointment_he_changed_is_left_private(g):
-    rig_mail(g, [msg(1, "Your service appointment", sender=DEALER)], {"Your service appointment": VAN})
+def test_an_appointment_from_his_mail_made_busy_or_rescheduled_stays_private(g):
+    rig_mail(g, [msg(1, "Your service appointment", sender=DEALER)],
+             {"Your service appointment": [{**VAN[0], "address": ""}]})
     read(g)
     uid, _ = appt_of(g)
-    g.google.hand_edit(uid, visibility="private", summary="Van service")
-    g.ledger.set_meta("mail_visible", "")
-    g.md.run(paused=False)
-    assert g.google.live()[uid]["visibility"] == "private"
-    assert not [c for c in g.google.calls if c[0] == "PATCH" and c[1].endswith(uid)]
+    g.google.events[uid]["transparency"] = "transparent"           # free, recorded before busy was a thing
+    g.ledger.db.execute("UPDATE mail_dates SET busy=0, shown='', sender='', place=''")
+    g.engine.answers["Your service appointment"] = VAN
+    again(g)                                                        # made busy in place, with its address
+    uid, ev = appt_of(g)
+    assert ev["transparency"] == "opaque" and ev["visibility"] == "private"
+    g.box.messages.append(msg(2, "Appointment rescheduled", sender=DEALER))
+    g.engine.answers["Appointment rescheduled"] = [{**VAN[0], "date": "2026-11-20", "time": "09:00",
+                                                     "rescheduled": True}]
+    read(g)                                                         # moved to the new email's time
+    uid, ev = appt_of(g)
+    assert ev["start"]["dateTime"].startswith("2026-11-20") and ev["visibility"] == "private"
+
+
+def test_a_family_copy_still_goes_to_the_default_beside_a_private_mail_appointment(drives):
+    dentist(drives)
+    assert {v for _, v in shown(drives)} == {None}
+
+
+def test_drives_around_his_own_appointment_are_written_private(drives):
+    quiet_family(drives)
+    mine(drives, "Dentist", when(drives, days=3, hour=10), CLINIC)
+    go(drives)
+    go(drives)
+    assert shown(drives) == [("Busy (drive back)", "private"), ("Busy (drive there)", "private")]
+    assert set(private_col(drives).values()) == {1}
+    writes = len(drives.google.writes())
+    go(drives)
+    assert len(drives.google.writes()) == writes
+
+
+# -- 6. a block rebuilt from its record keeps its private mark (round 1) ------------------------------
+
+def as_it_is(rig):
+    return {u: {k: v for k, v in e.items() if k != "etag"} for u, e in rig.google.live().items()}
+
+
+def test_a_private_school_run_held_over_a_read_stays_private_with_its_words_and_place(school, monkeypatch):
+    seed(school, "School Day", when(school, days=3, hour=8, minute=30), hours=6.75, extra=("CLASS:PRIVATE",))
+    go_g(school)
+    go_g(school)
+    before = as_it_is(school)
+    assert len(before) == 2 and {e["visibility"] for e in before.values()} == {"private"}
+    # The horizon now falls before these runs: each is held exactly as written, from its row.
+    first = min(datetime.fromisoformat(e["start"]["dateTime"]) for e in before.values())
+    monkeypatch.setattr(family_gmail, "school_horizon", lambda now, tz: first - timedelta(days=1))
+    writes = len(school.google.writes())
+    for _ in range(3):
+        go_g(school)
+    assert len(school.google.writes()) == writes
+    assert as_it_is(school) == before                               # private, the old words, no place change
+
+
+def test_a_kept_drive_of_a_private_appointment_stays_private_with_its_words_and_place(drives, monkeypatch):
+    quiet_family(drives)
+    o = mine(drives, "Dentist", when(drives, days=3, hour=10), CLINIC)
+    drives.feeds.window.occurrences[-1] = dataclasses.replace(o, private=True)
+    go(drives)
+    go(drives)
+    before = as_it_is(drives)
+    assert len(before) == 2 and {e["visibility"] for e in before.values()} == {"private"}
+    # Its place can't be found this read: its drives are kept exactly as they are, from their rows.
+    monkeypatch.setattr(drives.live.places, "resolve", lambda location, find: ("", False))
+    writes = len(drives.google.writes())
+    for _ in range(3):
+        go(drives)
+    assert len(drives.google.writes()) == writes
+    assert as_it_is(drives) == before
