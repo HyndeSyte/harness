@@ -271,7 +271,7 @@ class FamilyCopy:
         return (self.name_fn() or "").strip()
 
     def copies(self, occurrences) -> set[int]:
-        """0.24.8, third round: the positions in `occurrences` of the events on Family that are this
+        """0.25.1, third round: the positions in `occurrences` of the events on Family that are this
         record's copies of his Gmail events (ours, or his own we took over), as written: the same
         title, start and end. Read only; his digest marks each "(Family copy)"."""
         from .family import LABEL

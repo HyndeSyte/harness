@@ -342,7 +342,22 @@ straight away when it's clear, with one receipt and an *Undo* button: "Moved PT 
   half of a date (Gmail but not its Family copy), and says each date's outcome: put back, left as you
   made it because you changed it since, or not put back and why (a date that didn't go back is never
   called done, and *Undo* is offered again for it). A message can change at most 12 dates, each date
-  counted, so 13 are refused whole with a note to split them.
+  counted, so 13 are refused whole with a note to split them. The one exception is below.
+- **Taking off school runs by a rule (0.25.0).** "Take off all the school runs after Friday, keep the
+  Friday pickups" is one change on one card, however many dates it covers. It takes off only
+  Harness's own school-run blocks on your Gmail calendar (drop-off and pickup, sure or maybe) on the
+  days after the date you name (up to a last day, if you give one), and keeps the ones you said to
+  keep: every drop-off, every pickup, or those of named weekdays ("Friday pickups"). The card says
+  how many go, after which day, what stays and how many of those, then every date by what goes that
+  day ("Drop-off and pickup: Dec 7, 8, 9; Jan 4. Drop-off only: Dec 11, 18"). When there are too many
+  dates for one line, the card gives the count and the first and last date, and every block is
+  listed in a message posted just above the card (over several when needed, each saying which part
+  it is). One *Approve* takes them all off. Each block is its own removal, read back like any other:
+  the receipt says *Done* only for those the calendar shows gone, names any that are *Not confirmed*,
+  and one *Undo* puts back what went. A block taken off this way stays off: the school-run sync won't
+  write it again. Only the blocks the card listed are taken off: one written after the card stays.
+  It always comes on a card for your tap, never straight through. Events Harness didn't make, and
+  removals by naming dates, keep the 12-date limit.
 - **Short cards.** Every change card is the change in one line ("Move Computer Lab elective to 1:15
   to 3:00, Fri Dec 4, 11, 18, Gmail"), a line of its own for each warning that holds for only some
   dates (naming those dates), and at most one more warning line, the most important of those every

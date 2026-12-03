@@ -180,7 +180,7 @@ def gather(ledger: Ledger, config: Config, *, paused: bool,
     calendar adds skip his tap.
     `watch` (inputs.Watch): each input with no success since its last error,
     mail included, and one line for those that came back since the last digest.
-    `copies` (0.24.8, third round): given events, the positions of those on Family that are
+    `copies` (0.25.1, third round): given events, the positions of those on Family that are
     Harness's copies of his own events, by its record: marked "(Family copy)" on his digest.
     `name`: his first name. `blocks`: a callable naming the automatic blocks that need his action."""
     now = ledger.now()
@@ -316,7 +316,7 @@ def deliver(ledger: Ledger, config: Config, d: digest.Digest, *, hold: bool = Fa
         # Kept for the add-on page, so a silent (pre-launch) digest can be
         # read there and checked against the real calendar.
         ledger.set_meta("last_digest_text", d.text, db)
-        # 0.24.8: what he sees is his digest, one message or two; the full text above is Cain's
+        # 0.25.1: what he sees is his digest, one message or two; the full text above is Cain's
         # (keeper.sh digest).
         parts = list(d.owner_parts) or [d.text]
         ledger.set_meta("last_digest_owner", "\n\n".join(parts), db)
@@ -399,8 +399,8 @@ def _failed(ledger: Ledger, job, detail: dict, tz: str) -> str:
 
 
 def owner_parts(ledger: Ledger) -> list[str]:
-    """His last digest as the messages he gets (0.24.8): one, or two when the day is long. A digest
-    kept before the split is one message; one kept before 0.24.8 is the full text."""
+    """His last digest as the messages he gets (0.25.1): one, or two when the day is long. A digest
+    kept before the split is one message; one kept before 0.25.1 is the full text."""
     try:
         parts = json.loads(ledger.get_meta("last_digest_owner_parts") or "[]")
     except ValueError:
