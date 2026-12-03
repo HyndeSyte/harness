@@ -7,6 +7,13 @@
 - **A school-runs rule goes on its own card.** Asked together with another change in the same message, it is refused and you're asked to send it on its own, so Undo always works for both.
 - **A rule stored while the card is being sent** no longer leaves the card with buttons that do nothing: once it's out, it's edited to show the rule stored.
 - **A tap on a card that a newer rule replaced** stores nothing, checked by a new test.
+- **Asked for the school-runs rule and something else in one message,** Harness now does neither and asks you to send the school-runs rule in a message of its own, instead of quietly doing only one of them.
+- **A late note that an older card was sent** can no longer clear the follow-up for a newer card: the check and the edit happen together.
+- **Undo after a broken rule** always puts back exactly what was stored before, never "no rule", even if that value happens to read fine by then.
+- **Approve checks the card again:** a stored change that mixes the school-runs rule with another change is refused at your tap, and nothing changes.
+- **The Undo reply says so** when it puts back a rule that can't be read: no new school runs are added until you set it again.
+- **A card sent while a rule is stored** is edited using the id it was just sent with; if that id isn't known yet, it tries again instead of giving up.
+- **Tests and notes tidied** for the new wording and the current release.
 
 ## 0.26.0
 

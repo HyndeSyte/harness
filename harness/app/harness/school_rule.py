@@ -49,6 +49,9 @@ BUTTONS = (("Only Friday pickups", "pickup:FR"), ("Both runs every school day", 
 # 0.26.1: the same words on the card, its receipt, the typed card's line and DOCS.md.
 APPLIES = "The rule applies to every run added from now on. Runs already on your calendar stay; ask me to take any off."
 PROBLEM_LINE = "Problem: the school-runs rule can't be read, so no new school runs are added. Set it again."
+# 0.26.1: an Undo that put that unreadable rule back says the same, never that no rule is set.
+UNDONE_UNREADABLE = ("Your school-runs rule is back to the one that can't be read, so no new school runs are added "
+                     "until you set it again.")
 SPEC = effects.RUNS_RULE
 _WEEKDAYS = ("MO", "TU", "WE", "TH", "FR", "SA", "SU")
 _WEEKDAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
@@ -316,11 +319,14 @@ def posting(ledger: Ledger, binds: list) -> None:
             db.execute("UPDATE choices SET expires_at=? WHERE nonce=? AND consumed_at IS NULL", (ends, n))
 
 
-def posted(ledger: Ledger, binds: list) -> None:
+def posted(ledger: Ledger, binds: list, message_id: int | None = None) -> None:
     """The outbox posted a card: when it's this one, it now counts as asked, and the weekly re-ask runs from now.
     0.26.1: when it's this one but a rule was stored while it was on its way (retire left the flag), its buttons are
-    replaced at once by one showing the rule stored now (or taken off while none is)."""
-    if _late(ledger, binds):
+    replaced at once by one showing the rule stored now (or taken off while none is).
+
+    The order is pinned: the outbox binds the card's buttons to `message_id` (choices.bind) and only then calls this,
+    passing the id it was just posted with, so the edit never rests on re-reading choices for it."""
+    if _late(ledger, binds, message_id):
         return
     card = _ours(ledger, binds)
     if card is None:
@@ -330,29 +336,37 @@ def posted(ledger: Ledger, binds: list) -> None:
         ledger.event("school_runs_rule_asked", {}, db=db)
 
 
-def _late(ledger: Ledger, binds: list) -> bool:
-    """posted() for a card retired before its message id was bound: edited now to show what's stored. True when so."""
-    card = _asked(ledger)
-    mine = set(card.get("nonces", []))
+def _late(ledger: Ledger, binds: list, message_id: int | None = None) -> bool:
+    """posted() for a card retired before its message id was bound: edited now to show what's stored. True when so.
+    The binds are matched to the current card (closed, flagged unbound) inside the same transaction that queues the
+    edit and clears the flag, so a delayed call for an older card never takes a newer card's flag. While no message
+    id is known yet the flag stays, so the next posted() for it tries again."""
     got = {b.get("nonce") for b in binds or [] if isinstance(b, dict) and b.get("type") == "choice"}
-    if card.get("open") or not card.get("unbound") or not got or not got <= mine:
+    if not got:
         return False
     with ledger.tx() as db:
         card = _asked(ledger)
-        if not card.get("unbound"):
-            return True
-        chat, mid = None, None
+        mine = {n for n in card.get("nonces", []) if isinstance(n, str)}
+        if card.get("open") or not card.get("unbound") or not got <= mine:
+            return False
+        chat, mid = None, message_id if isinstance(message_id, int) and message_id > 0 else None
         for n in card.get("nonces", []):
             row = db.execute("SELECT chat_id, message_id FROM choices WHERE nonce=?", (n,)).fetchone()
-            if row is not None and row["message_id"]:
-                chat, mid = row["chat_id"], row["message_id"]
+            if row is None:
+                continue
+            chat = row["chat_id"] if chat is None else chat
+            if mid is None and row["message_id"]:
+                mid = row["message_id"]
+            if chat is not None and mid is not None:
                 break
+        if not mid or chat is None:
+            ledger.event("school_runs_rule_card_retired_late", {"bound": False}, db=db)
+            return True                             # the flag stays: the next posted() edits it once the id is known
         rest = {k: v for k, v in card.items() if k != "unbound"}
-        if mid:
-            _show(ledger, db, card, chat, mid, stored(ledger) or None)
-            rest["at"] = iso(ledger.now())          # it did go out: the weekly re-ask runs from this post
+        _show(ledger, db, card, chat, mid, stored(ledger) or None)
+        rest["at"] = iso(ledger.now())              # it did go out: the weekly re-ask runs from this post
         ledger.set_meta(ASKED, json.dumps(rest), db)
-        ledger.event("school_runs_rule_card_retired_late", {"bound": bool(mid)}, db=db)
+        ledger.event("school_runs_rule_card_retired_late", {"bound": True}, db=db)
     return True
 
 
