@@ -10,11 +10,14 @@
 //                          $ per useful; then the round count per open change against the round cap
 //   guard                  the usage guard's reading now, in two lines (the plan, the seats and the floor)
 //   health                 the last nightly seat check
+//   diff <base> <head> [checkout] [room]   (0.21.0) a pull request's diff from a local checkout with git, as a ready
+//                          part of a brief's body (diff.ts): what was left out, and why, named at its top
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readStop, stoppedWhy } from "../stop.ts";
 import { FINAL, LABEL, SEATS, newReview, parseBrief, privacyCheck, resultJson, safeId, shownId, type Brief, type SeatName } from "./core.ts";
 import { configFromEnv } from "./config.ts";
+import { DIFF_ROOM, MAX_ROOM, diffBody, readDiff } from "./diff.ts";
 import { atCap, existsReview, loadReview, type Ledger, type Health } from "./runner.ts";
 import { DEFAULT_ROUND_CAP, admit, countedRounds, decisionOf, groupOf, readRounds } from "./rounds.ts";
 import { capWords, grantsFor, grantWords, readGrants } from "./grants.ts";
@@ -93,6 +96,19 @@ switch (cmd) {
     // While stopped it's queued all the same, and nothing goes out until he turns it back on.
     const st = readStop();
     if (st.stopped) console.error(`Queued, not sent: ${stoppedWhy(st, "no review is sent")} It goes out by itself once he does.`);
+    break;
+  }
+  // Cain 0.21.0: review.sh diff <base> <head> [checkout folder] [room]. Git only, in a local checkout: no network,
+  // no token. Fails, printing nothing, when no part can be built that passes the privacy check.
+  case "diff": {
+    const ref = /^(?!-)[A-Za-z0-9._\/~^-]{1,200}$/;
+    if (!a1 || !a2 || !ref.test(a1) || !ref.test(a2)) fail("usage: review.sh diff <base> <head> [checkout folder] [room]");
+    const given = process.argv[6] ? Number(process.argv[6]) : undefined;
+    const room = given !== undefined && Number.isInteger(given) && given > 0 && given <= MAX_ROOM ? given : DIFF_ROOM;
+    const g = readDiff(a3 ?? ".", a1, a2);
+    if (!g.ok) fail(g.why);
+    try { process.stdout.write(diffBody((g as { diff: string }).diff, terms(), room)); }
+    catch (e) { fail(`no diff part: ${String((e as Error)?.message ?? e)}`); }
     break;
   }
   case "status": {
@@ -195,5 +211,5 @@ switch (cmd) {
     break;
   }
   default:
-    fail("usage: review.sh submit <brief.json> | status <id> | result <id> | useful <id> <seat> <n> | spend | guard | health");
+    fail("usage: review.sh submit <brief.json> | status <id> | result <id> | useful <id> <seat> <n> | spend | guard | health | diff <base> <head> [checkout] [room]");
 }
