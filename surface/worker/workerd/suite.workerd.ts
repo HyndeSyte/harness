@@ -9,8 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sign } from "node:crypto";
 import { Miniflare } from "miniflare";
-import { buildSnapshot, makeKeyPair, makePolicy, privateKey, signSnapshot } from "../../export/lib";
-import { canonical, toBase64 } from "../../shared/canonical";
+import { buildSnapshot, buildSnapshotV3, makeKeyPair, makePolicy, privateKey, signSnapshot } from "../../export/lib";
+import { canonical, signedBytes, toBase64 } from "../../shared/canonical";
 import { snapshotId } from "../../shared/snapshot";
 import { REVISION_REQUIRED, SAME_REVISION, SAME_REVISION_TIME, SIGNATURE_REFUSED } from "../src/worker";
 import { keysLine, keysOfFile } from "../../check-keys";
@@ -41,7 +41,7 @@ type Pair = ReturnType<typeof makeKeyPair>;
 // A revision's policy digest (made up; tenth round: every revision carries one).
 const POLICY = "7".repeat(64);
 const snap = (ms: number, k: Pair = keys, revision: { seq: number; commit: string; policy?: string } | null = null) =>
-  signSnapshot(buildSnapshot(join(FIX, "synthetic"), policy, new Date(Date.now() + ms), revision ? { policy: POLICY, ...revision } : null).snapshot, privateKey(k.privatePem), policy);
+  signSnapshot(buildSnapshotV3(join(FIX, "synthetic"), policy, new Date(Date.now() + ms), revision ? { policy: POLICY, ...revision } : null).snapshot, privateKey(k.privatePem), policy);
 
 // wrangler deploy --dry-run writes the bundle it would upload, and nothing else: no account, no token.
 function bundleWithWrangler(): string {
@@ -222,7 +222,7 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     expect((await get()).status).toBe(404);
   });
 
-  test("the Roadmap: version 3 with its phases is stored and served; an older version 2 is still taken", async () => {
+  test("the Roadmap: version 3 with its phases is stored and served; version 2 is no longer read", async () => {
     await fresh("v3", keys.publicEntry);
     const v3 = snap(-120_000);
     expect(v3.version).toBe(3);
@@ -232,9 +232,23 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     await fresh("v2", keys.publicEntry);
     const { sig: _s, ...unsigned } = { ...v3, version: 2, threads: v3.threads.map(({ phase: _p, ...t }) => t) };
     const sig = toBase64(new Uint8Array(sign(null, new TextEncoder().encode(canonical(unsigned)), privateKey(keys.privatePem))));
-    expect((await put({ ...unsigned, sig })).status).toBe(200);
-    expect(((await bodyOf(await get())) as { version: number }).version).toBe(2);
+    expect((await put({ ...unsigned, sig })).status).toBe(403);
+    expect((await get()).status).toBe(404);
     expect((await put({ ...v3, version: 2 })).status).toBe(403);
+  });
+
+  test("snapshot version 4: stored and served unchanged; a malformed one, validly signed, is refused", async () => {
+    await fresh("v4", keys.publicEntry);
+    const v4 = signSnapshot(buildSnapshot(join(FIX, "synthetic"), policy, new Date(Date.now() - 60_000)).snapshot, privateKey(keys.privatePem), policy);
+    expect(v4.version).toBe(4);
+    expect((await put(v4)).status).toBe(200);
+    expect(await bodyOf(await get())).toEqual(v4);
+    await fresh("v4-bad", keys.publicEntry);
+    const { sig: _s, ...unsigned } = JSON.parse(JSON.stringify(v4));
+    unsigned.themes.reverse();
+    const sig = toBase64(new Uint8Array(sign(null, signedBytes(unsigned), privateKey(keys.privatePem))));
+    expect((await put({ ...unsigned, sig })).status).toBe(403);
+    expect((await get()).status).toBe(404);
   });
 
   test("Access is checked in the Worker: the owner's assertion can't upload, the publisher's can't read", async () => {

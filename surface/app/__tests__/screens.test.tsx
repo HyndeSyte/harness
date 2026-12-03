@@ -1,251 +1,338 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
-import type { Loaded } from "../src/snapshot";
+import type { BoardState, Condition } from "../src/data";
+import { FIXTURE_ASKS, makeFixture } from "../src/dev/fixture";
+import { toBoard, type Board, type Reason } from "../src/snapshot";
 
-// The screens' navigation, with the router and the snapshot hook stood in for: Home's tile opens the
-// area's own address, and an area's control goes back to wherever the owner came from, or Home when
-// the page was opened directly (a reload or a link).
+// The screens with the router and the data hook stood in for: what he sees for each state of the data,
+// that every section header is always there, and that one tap reaches an item's sheet and from there a
+// message to Cain.
 const mockRouter = { push: jest.fn(), back: jest.fn(), replace: jest.fn(), canGoBack: jest.fn(() => true) };
 let mockParams: Record<string, unknown> = {};
-jest.mock("expo-router", () => ({ useRouter: () => mockRouter, useLocalSearchParams: () => mockParams }));
-const home: Loaded = {
-  ok: true,
-  snapshot: {
-    made_at: "2026-11-18T10:00:00Z",
-    threads: [
-      { id: "P1", title: "Mend the fence", area: "garden", who: "you", step: "Buy posts.", waits_for: null, outcome: "Done.", last_moved: "2026-11-18T09:00:00Z", state: "moving", phase: "in motion" },
-    ],
-    next: [],
-    later: [],
-    hidden: 0,
-  },
+jest.mock("expo-router", () => ({ useRouter: () => mockRouter, useLocalSearchParams: () => mockParams, Redirect: () => null }));
+
+const now = new Date("2026-12-03T14:02:00.000Z");
+const fixture = (over = {}): Board => ({ ...toBoard(makeFixture(now, over)), asks: FIXTURE_ASKS });
+const refresh = jest.fn(async () => {});
+let mockState: BoardState;
+const set = (board: Board | null, condition: Condition = "ready", reason: Reason | null = null) => {
+  mockState = { board, condition, reason, refreshing: false, now, refresh };
 };
-let mockLoaded: Loaded = home;
-jest.mock("../src/useSnapshot", () => ({
-  useSnapshot: () => ({ loaded: mockLoaded, now: new Date("2026-11-18T10:05:00Z"), retry: jest.fn(), refresh: jest.fn() }),
-}));
+jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState }));
+const mockSend = jest.fn(async () => ({ copied: true, told: "Copied. Paste it to Cain." }));
+jest.mock("../src/talk", () => ({ send: (...a: unknown[]) => mockSend(...(a as [])) }));
 
-import { areaFromSegment } from "../src/areas";
-import Area from "../src/app/area/[name]";
-import EverythingElse from "../src/app/everything-else";
-import NoArea from "../src/app/area/index";
+import AreaScreen from "../src/app/area/[id]";
 import Home from "../src/app/index";
+import InMotion from "../src/app/in-motion";
+import NeedsYou from "../src/app/needs-you";
+import { TalkBar } from "../src/components/TalkBar";
+import { SheetProvider } from "../src/sheet";
+import { ToastProvider } from "../src/toast";
 
-const metrics = { frame: { x: 0, y: 0, width: 390, height: 844 }, insets: { top: 0, left: 0, right: 0, bottom: 0 } };
-const show = (el: ReactElement) => render(<SafeAreaProvider initialMetrics={metrics}>{el}</SafeAreaProvider>);
+const metrics = { frame: { x: 0, y: 0, width: 390, height: 844 }, insets: { top: 47, left: 0, right: 0, bottom: 34 } };
+const show = (el: ReactElement) =>
+  render(
+    <SafeAreaProvider initialMetrics={metrics}>
+      <ToastProvider>
+        <SheetProvider now={now}>
+          {el}
+          <TalkBar />
+        </SheetProvider>
+      </ToastProvider>
+    </SafeAreaProvider>,
+  );
+const text = (id: string) => screen.getByTestId(id).textContent;
 
 beforeEach(() => {
   jest.clearAllMocks();
-  mockRouter.canGoBack.mockReturnValue(true);
   mockParams = {};
-  mockLoaded = home;
+  set(fixture());
 });
 
-test("a tile on Home opens that area's own address", () => {
-  show(<Home />);
-  fireEvent.click(screen.getByTestId("tile-garden"));
-  expect(mockRouter.push).toHaveBeenCalledWith("/area/garden");
+describe("Home", () => {
+  test("the skeleton in its fixed order, with the prototype's words", () => {
+    show(<Home />);
+    expect(text("heading")).toBe("One thing needs you. Cain has the rest.");
+    expect(text("sub")).toBe("Thursday, December 3");
+    expect(text("updated")).toBe("Updated 2:02 PM");
+    const order = ["sec-needs", "sec-next", "sec-motion", "sec-areas"].map((id) => screen.getByTestId(id));
+    for (let i = 1; i < order.length; i++) expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(order.map((n) => n.textContent)).toEqual(["Needs you", "Next from Cain", "In motion", "Your life"]);
+    expect(text("need-F1-open")).toContain("Should Cain find a sight-in slot this week?");
+    expect(text("need-F1-question")).toBe("Your yes or no on Cain finding a sight-in slot.");
+    expect(text("need-F1-answer")).toBe("Yes, find one");
+    expect(text("motion-row")).toBe("6 more things of yoursNone of them need you today.");
+  });
+
+  test("a Needs you card says only what the snapshot carries: no made-up default, the waits line as its question", () => {
+    const base = makeFixture(now).items[0];
+    set(fixture({ items: [{ ...base, id: "Q1", title: "Roof quote", waits: null }] }));
+    show(<Home />);
+    const card = text("need-Q1")!;
+    expect(card).not.toMatch(/if you do nothing/i);
+    expect(card).not.toMatch(/booked/i);
+    expect(screen.queryByTestId("need-Q1-question")).toBeNull();
+    expect(screen.getByTestId("need-Q1-open").getAttribute("aria-label")).toBe(`Roof quote. ${base.status}`);
+  });
+
+  test("every section header stays, each with a quiet line, when nothing is open", () => {
+    set(fixture({ items: [], themes: [] }));
+    show(<Home />);
+    expect(text("heading")).toBe("All clear. Nothing is open.");
+    for (const id of ["sec-needs", "sec-next", "sec-motion", "sec-areas"]) expect(screen.getByTestId(id)).toBeTruthy();
+    expect(text("empty-needs")).toBe("Nothing needs you right now.");
+    expect(text("empty-next")).toBe("Nothing new from Cain yet.");
+    expect(text("empty-motion")).toBe("Nothing is moving right now.");
+    expect(screen.getAllByRole("link").filter((n) => n.getAttribute("data-testid")?.startsWith("tile-")).length).toBe(9);
+  });
+
+  test("the tiles say their line out loud, and the one that needs him has the dot", () => {
+    show(<Home />);
+    expect(screen.getByTestId("tile-outdoors").getAttribute("aria-label")).toBe("Outdoors, needs you");
+    expect(screen.getByTestId("tile-farm").getAttribute("aria-label")).toBe("Farm, nothing open");
+    expect(screen.getByTestId("dot-outdoors")).toBeTruthy();
+    expect(screen.queryByTestId("dot-home")).toBeNull();
+    fireEvent.click(screen.getByTestId("tile-dock"));
+    expect(mockRouter.push).toHaveBeenCalledWith("/area/dock");
+  });
+
+  test("many things that need him: three cards, then Show all", () => {
+    const base = makeFixture(now).items[0];
+    set(fixture({ items: Array.from({ length: 17 }, (_, i) => ({ ...base, id: `Y${i}`, title: `Ask ${i}` })) }));
+    show(<Home />);
+    expect(text("heading")).toBe("Several things need you. The first is up top.");
+    expect(screen.getAllByTestId(/^need-Y\d+-open$/).length).toBe(3);
+    expect(text("show-all")).toContain("Show all 17");
+    fireEvent.click(screen.getByTestId("show-all"));
+    expect(mockRouter.push).toHaveBeenCalledWith("/needs-you");
+  });
+
+  test("the In motion row says what is still being written up, in neutral words", () => {
+    set(fixture({ unwritten_rows: 3 }));
+    show(<Home />);
+    expect(text("motion-row")).toContain("3 more being written up.");
+    fireEvent.click(screen.getByTestId("motion-row"));
+    expect(mockRouter.push).toHaveBeenCalledWith("/in-motion");
+  });
 });
 
-test("from Home or the Roadmap, the area's control is Back and goes back", () => {
-  mockParams = { name: "garden" };
-  show(<Area />);
-  expect(screen.getByTestId("area-title").textContent).toBe("Garden");
-  expect(screen.getByTestId("to-back").textContent).toBe("Back");
-  fireEvent.click(screen.getByTestId("to-back"));
-  expect(mockRouter.back).toHaveBeenCalledTimes(1);
-  expect(mockRouter.replace).not.toHaveBeenCalled();
-});
+describe("loading, stale, offline and failing, calmly", () => {
+  test("first load: the skeleton only", () => {
+    set(null, "loading");
+    show(<Home />);
+    expect(screen.getByTestId("skeleton")).toBeTruthy();
+    expect(screen.queryByTestId("heading")).toBeNull();
+    expect(screen.queryByTestId("notice")).toBeNull();
+  });
 
-test("opened directly (a reload or a link), the control is Home and goes Home", () => {
-  mockRouter.canGoBack.mockReturnValue(false);
-  mockParams = { name: "garden" };
-  show(<Area />);
-  expect(screen.getByTestId("to-back").textContent).toBe("Home");
-  fireEvent.click(screen.getByTestId("to-back"));
-  expect(mockRouter.replace).toHaveBeenCalledWith("/");
-  expect(mockRouter.back).not.toHaveBeenCalled();
-});
+  test("stale: the bar says how old, plainly, and one Retry", () => {
+    set(toBoard(makeFixture(new Date("2026-12-03T11:00:00.000Z"))), "stale");
+    show(<Home />);
+    expect(text("updated")).toBe("Updated 3 hours ago");
+    expect(text("notice-text")).toBe("No new update for 3 hours.");
+    fireEvent.click(screen.getByTestId("retry"));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("sec-needs")).toBeTruthy();
+  });
 
-test("an unknown name in the address, or none, is the one line with the way Home", () => {
-  mockParams = { name: "lawn" };
-  const { unmount } = show(<Area />);
-  expect(screen.getByTestId("notice").textContent).toBe("There is no area by that name.");
-  fireEvent.click(screen.getByTestId("go-home"));
-  expect(mockRouter.replace).toHaveBeenCalledWith("/");
-  unmount();
-  show(<NoArea />);
-  expect(screen.getByTestId("notice").textContent).toBe("There is no area by that name.");
-});
+  test("offline with the last snapshot: it stays on screen, with one line and Retry", () => {
+    set(fixture(), "offline", "offline");
+    show(<Home />);
+    expect(text("notice-text")).toBe("You're offline. Showing what came in at 2:02 PM.");
+    expect(screen.getAllByTestId("retry").length).toBe(1);
+    expect(text("heading")).toBe("One thing needs you. Cain has the rest.");
+  });
 
-// What expo-router hands the page for a segment of the address: on web it decodes the segment once
-// when it reads the path and once more in useLocalSearchParams, each time leaving a malformed one as
-// it is (expo-router's getStateFromPath and useLocalSearchParams).
-const delivered = (segment: string) => {
-  const once = (v: string) => {
-    try {
-      return decodeURIComponent(v);
-    } catch {
-      return v;
-    }
-  };
-  return once(once(segment));
-};
-const thread = (id: string, area: string) => ({
-  id, title: `Title ${id}`, area, who: "the assistant" as const, step: "Step.", waits_for: null, outcome: "Done.",
-  last_moved: "2026-11-18T09:00:00Z", state: "moving" as const, phase: "in motion" as const,
-});
-const snapshotOf = (areas: string[]): Loaded => ({
-  ok: true,
-  snapshot: { made_at: "2026-11-18T10:00:00Z", threads: areas.map((a, i) => thread(`T${i}`, a)), next: [], later: [], hidden: 0 },
-});
+  test("nothing yet and offline: one line and Retry, no data invented", () => {
+    set(null, "failed", "offline");
+    show(<Home />);
+    expect(text("heading")).toBe("Nothing to show yet.");
+    expect(text("notice-text")).toBe("You're offline, so there's nothing to show yet.");
+    expect(screen.queryByTestId("sec-needs")).toBeNull();
+  });
 
-describe("point 2: every name round-trips through its address", () => {
-  // Names that differ only in the characters a path mangles, each its own area (nine, so each has a
-  // tile).
-  const names = ["a/b", "a", "100%", "%41", "A", "what?", "c#d", "a.b", "end "];
-  const more = [".", "..", "index", "Garden shed", "café"];
+  test("a sign-in that ran out offers Sign in again", () => {
+    set(null, "failed", "signin");
+    show(<Home />);
+    expect(text("sign-in")).toBe("Sign in again");
+  });
 
-  test("each tile opens its own page after a direct load and after a refresh", () => {
-    for (const set of [names, more]) {
-      mockLoaded = snapshotOf(set);
-      for (const name of set) {
-        jest.clearAllMocks();
-        const home = show(<Home />);
-        // By the attribute itself: the testing library's matcher would trim "end ".
-        fireEvent.click([...document.querySelectorAll("[data-testid]")].find((e) => e.getAttribute("data-testid") === `tile-${name}`)!);
-        const href: string = mockRouter.push.mock.calls[0][0];
-        home.unmount();
-        // One segment under /area/, never a dot segment, nothing a URL would split or fold.
-        expect(href).toMatch(/^\/area\/[A-Za-z0-9_~-]+$/);
-        const segment = href.slice("/area/".length);
-        expect(areaFromSegment(segment)).toBe(name);
-        // A direct load of that address, then a refresh of it: the same page each time.
-        for (let load = 0; load < 2; load++) {
-          mockParams = { name: delivered(segment) };
-          mockRouter.canGoBack.mockReturnValue(false);
-          const page = show(<Area />);
-          expect(screen.getByTestId("area-title").textContent).toBe(name.charAt(0).toUpperCase() + name.slice(1));
-          expect(screen.getAllByTestId(/^row-/).map((r) => r.textContent)).toEqual([expect.stringContaining(`Title T${set.indexOf(name)}`)]);
-          page.unmount();
-        }
+  test("no red or amber anywhere in either theme", () => {
+    const { light, dark } = require("../src/theme");
+    for (const t of [light, dark])
+      for (const v of Object.values(t)) if (typeof v === "string" && v.startsWith("#")) {
+        const [r, g, b] = [1, 3, 5].map((i) => parseInt(v.slice(i, i + 2), 16));
+        // Red or amber: a strong red channel well above green and blue, short of the accent's muted clay.
+        expect(r > 200 && g < 120 && b < 90).toBe(false);
       }
-    }
-  });
-
-  test("malformed or foreign encodings show the no-area line and never throw", () => {
-    mockLoaded = snapshotOf(names);
-    for (const name of ["%E0%A4%A", "%", "a%2Fb", "~", "~12", "~00g1", "~D800x", "a b", "a.b", "..", "", undefined, ["a"]]) {
-      mockParams = { name };
-      const page = show(<Area />);
-      expect(screen.getByTestId("notice").textContent).toBe("There is no area by that name.");
-      page.unmount();
-    }
   });
 });
 
-describe("point 3: Everything else has its own fixed address", () => {
-  test("a real area named Everything else is a different page from Everything else", () => {
-    mockLoaded = snapshotOf(["Everything else", "other"]);
-    const home = show(<Home />);
-    fireEvent.click(screen.getByTestId("tile-Everything else"));
-    fireEvent.click(screen.getByTestId("tile-everything-else"));
-    home.unmount();
-    const [area, rest] = mockRouter.push.mock.calls.map((c) => c[0]);
-    expect(rest).toBe("/everything-else");
-    expect(area).not.toBe(rest);
-    mockParams = { name: delivered(area.slice("/area/".length)) };
-    const page = show(<Area />);
-    expect(screen.getByTestId("area-title").textContent).toBe("Everything else");
-    expect(screen.getByTestId("row-T0")).toBeTruthy();
-    expect(screen.queryByTestId("row-T1")).toBeNull();
-    page.unmount();
-    show(<EverythingElse />);
-    expect(screen.getByTestId("area-title").textContent).toBe("Everything else");
-    expect(screen.getByTestId("row-T1")).toBeTruthy();
-    expect(screen.queryByTestId("row-T0")).toBeNull();
+describe("the sheet", () => {
+  test("one tap from an item opens where it stands, waiting on, done when", () => {
+    show(<Home />);
+    expect(screen.queryByTestId("item-sheet")).toBeNull();
+    fireEvent.click(screen.getByTestId("row-F2"));
+    expect(screen.getByTestId("sheet").getAttribute("role")).toBe("dialog");
+    expect(screen.getByTestId("sheet").getAttribute("aria-modal")).toBe("true");
+    const sheet = text("item-sheet")!;
+    expect(sheet).toContain("Cain's on it");
+    expect(sheet).toContain("Second vehicle");
+    expect(sheet).toContain("Vehicles · You asked 17 days ago · moved 2 days ago");
+    expect(sheet).toContain("Where it stands");
+    expect(sheet).toContain("Waiting onCain's answer");
+    expect(sheet).toContain("Done whenA vehicle bought on your go, or you drop it.");
+    expect(screen.queryByTestId("talk-bar")).toBeNull();
   });
 
-  test("each group on Everything else links to its own area page, and that link resolves", () => {
-    const tiled = ["apple", "banana", "cherry", "date", "elder", "fig", "grape", "honey", "iris"];
-    mockLoaded = snapshotOf([...tiled, ...tiled, "kiwi/2", "other"]);
-    const list = show(<EverythingElse />);
-    const links = screen.getAllByTestId("group-link");
-    expect(links.map((l) => l.textContent)).toEqual(["Kiwi/2", "Other"]);
-    for (const link of links) fireEvent.click(link);
-    list.unmount();
-    for (const i of [0, 1]) {
-      const href: string = mockRouter.push.mock.calls[i][0];
-      mockParams = { name: delivered(href.slice("/area/".length)) };
-      const page = show(<Area />);
-      expect(screen.getByTestId("area-title").textContent).toBe(["Kiwi/2", "Other"][i]);
-      page.unmount();
-    }
-  });
-});
-
-describe("point 7: Back on a cold load", () => {
-  test("a deep load then Back goes Home by replace; with history it goes back", () => {
-    for (const page of [<Area key="a" />, <EverythingElse key="e" />]) {
-      jest.clearAllMocks();
-      mockParams = { name: "garden" };
-      mockRouter.canGoBack.mockReturnValue(false);
-      const cold = show(page);
-      fireEvent.click(screen.getByTestId("to-back"));
-      expect(mockRouter.canGoBack).toHaveBeenCalled();
-      expect(mockRouter.replace).toHaveBeenCalledWith("/");
-      expect(mockRouter.back).not.toHaveBeenCalled();
-      cold.unmount();
-      jest.clearAllMocks();
-      mockRouter.canGoBack.mockReturnValue(true);
-      const warm = show(page);
-      fireEvent.click(screen.getByTestId("to-back"));
-      expect(mockRouter.back).toHaveBeenCalledTimes(1);
-      expect(mockRouter.replace).not.toHaveBeenCalled();
-      warm.unmount();
-    }
-  });
-});
-
-describe("round 2: names that differ by case, normalization or escapes, through the exported routes", () => {
-  const open = (name: string) => {
-    jest.clearAllMocks();
-    const home = show(<Home />);
-    fireEvent.click([...document.querySelectorAll("[data-testid]")].find((e) => e.getAttribute("data-testid") === `tile-${name}`)!);
-    const href: string = mockRouter.push.mock.calls[0][0];
-    home.unmount();
-    return href;
-  };
-
-  test("case pairs, NFC and NFD pairs and escape-looking names each open only their own page", () => {
-    const H = '<img src=x onerror="globalThis.hit=1">';
-    // Nine names, so each has a tile: case pairs, both forms of é and of Å, the escape-looking ones, markup.
-    const set = ["Garden", "garden", "café", "café", "Å", "Å", "/", "~002F", H];
-    mockLoaded = snapshotOf(set);
-    const hrefs = set.map(open);
-    expect(new Set(hrefs).size).toBe(set.length);
-    set.forEach((name, i) => {
-      for (const load of [0, 1]) {
-        mockRouter.canGoBack.mockReturnValue(load === 0);
-        mockParams = { name: delivered(hrefs[i].slice("/area/".length)) };
-        const page = show(<Area />);
-        expect(screen.getByTestId("area-title").textContent).toBe(name.charAt(0).toUpperCase() + name.slice(1));
-        expect(screen.getAllByTestId(/^row-/).map((r) => r.getAttribute("data-testid"))).toEqual([`row-T${i}`]);
-        expect(page.container.querySelector("img, script")).toBeNull();
-        page.unmount();
-      }
+  test("from the sheet, Talk to Cain about this opens the message with the item pinned; Send copies and says so", async () => {
+    show(<Home />);
+    fireEvent.click(screen.getByTestId("row-F2"));
+    fireEvent.click(screen.getByTestId("sheet-talk"));
+    expect(text("talk-pin")).toBe("About: Second vehicle");
+    const input = screen.getByTestId("talk-input") as HTMLTextAreaElement;
+    expect(input.value).toBe("");
+    expect(screen.getByTestId("talk-send").getAttribute("aria-disabled")).toBe("true");
+    fireEvent.change(input, { target: { value: "What about a long bed?" } });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("talk-send"));
     });
-    // A second set: Project ~1 and a~002fb beside each other, and the address a~002fb typed by hand.
-    mockLoaded = snapshotOf(["Project ~1", "a~002fb", "a/b"]);
-    ["Project ~1", "a~002fb", "a/b"].forEach((name, i) => {
-      mockParams = { name: delivered(open(name).slice("/area/".length)) };
-      const page = show(<Area />);
-      expect(screen.getAllByTestId(/^row-/).map((r) => r.getAttribute("data-testid"))).toEqual([`row-T${i}`]);
-      page.unmount();
+    expect(mockSend).toHaveBeenCalledWith("Second vehicle", "What about a long bed?");
+    expect(screen.queryByTestId("talk-sheet")).toBeNull();
+    expect(text("toast")).toBe("Copied. Paste it to Cain.");
+  });
+
+  test("when copying doesn't work, the message stays open with his words and he is told plainly", async () => {
+    mockSend.mockResolvedValueOnce({ copied: false, told: "Couldn't copy it. Your message is still here to copy by hand." });
+    show(<Home />);
+    fireEvent.click(screen.getByTestId("talk-bar"));
+    fireEvent.change(screen.getByTestId("talk-input"), { target: { value: "Hello" } });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("talk-send"));
     });
-    mockParams = { name: delivered("a~002fb") };
-    show(<Area />);
-    expect(screen.getAllByTestId(/^row-/).map((r) => r.getAttribute("data-testid"))).toEqual(["row-T2"]);
+    expect((screen.getByTestId("talk-input") as HTMLTextAreaElement).value).toBe("Hello");
+    expect(text("toast")).toBe("Couldn't copy it. Your message is still here to copy by hand.");
+  });
+
+  test("the card's answer opens the message prefilled; Close shuts the sheet", () => {
+    show(<Home />);
+    fireEvent.click(screen.getByTestId("need-F1-answer"));
+    expect(text("talk-pin")).toBe("About: Deer season");
+    expect((screen.getByTestId("talk-input") as HTMLTextAreaElement).value).toBe("Yes, find me a sight-in slot this week.");
+    fireEvent.click(screen.getByTestId("sheet-close"));
+    expect(screen.queryByTestId("talk-sheet")).toBeNull();
+    expect(screen.getByTestId("talk-bar")).toBeTruthy();
+  });
+
+  test("from an item's detail to the message, focus moves into the new sheet", async () => {
+    const frame = () => act(() => new Promise((r) => setTimeout(r, 40)));
+    show(<Home />);
+    fireEvent.click(screen.getByTestId("row-F2"));
+    await frame();
+    expect(document.activeElement?.getAttribute("data-testid")).toBe("sheet-close");
+    const talk = screen.getByTestId("sheet-talk");
+    talk.focus();
+    fireEvent.click(talk);
+    await frame();
+    expect(screen.getByTestId("talk-sheet")).toBeTruthy();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(screen.getByTestId("sheet").contains(document.activeElement)).toBe(true);
+  });
+
+  test("Escape closes it on web", () => {
+    show(<Home />);
+    fireEvent.click(screen.getByTestId("row-F2"));
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(screen.queryByTestId("item-sheet")).toBeNull();
+  });
+
+  test("the talk bar opens a message with nothing pinned", () => {
+    show(<Home />);
+    fireEvent.click(screen.getByTestId("talk-bar"));
+    expect(screen.queryByTestId("talk-pin")).toBeNull();
+    expect(text("talk-sheet")).toContain("Say anything. Cain files it and keeps it moving.");
+  });
+});
+
+describe("the other screens", () => {
+  test("In motion: everything that doesn't need him, and what is still being written up", () => {
+    set(fixture({ unwritten_rows: 2 }));
+    show(<InMotion />);
+    expect(text("heading")).toBe("Moving for you");
+    expect(text("bar-title")).toBe("In motion");
+    expect(screen.getAllByTestId(/^row-/).map((n) => n.getAttribute("data-testid"))).toEqual(["row-F6", "row-F2", "row-F4", "row-F5", "row-F7", "row-F3"]);
+    expect(text("unwritten")).toBe("2 more being written up.");
+    expect(screen.queryByTestId("hidden")).toBeNull();
+    fireEvent.click(screen.getByTestId("back"));
+    expect(mockRouter.back).toHaveBeenCalled();
+  });
+
+  test("In motion: rows left out or that couldn't be drawn are counted in one quiet line", () => {
+    set(fixture({ excluded_rows: 2, skipped_rows: 1 }));
+    show(<InMotion />);
+    expect(text("hidden")).toBe("3 more aren't shown here.");
+    expect(text("hidden")).not.toMatch(/excluded|skipped|private|malformed/i);
+  });
+
+  test("Back opened directly (a reload or a link) goes Home by replace", () => {
+    mockRouter.canGoBack.mockReturnValue(false);
+    show(<InMotion />);
+    fireEvent.click(screen.getByTestId("back"));
+    expect(mockRouter.replace).toHaveBeenCalledWith("/");
+    mockRouter.canGoBack.mockReturnValue(true);
+  });
+
+  test("an area: its items, or a quiet line", () => {
+    mockParams = { id: "else" };
+    show(<AreaScreen />);
+    expect(text("heading")).toBe("Everything else");
+    expect(text("sub")).toBe("Two things on the list.");
+    expect(screen.getAllByTestId(/^row-/).length).toBe(2);
+  });
+
+  test("an empty area keeps its header and says so", () => {
+    mockParams = { id: "farm" };
+    show(<AreaScreen />);
+    expect(text("sec-list")).toBe("On the list");
+    expect(text("empty-list")).toBe("Nothing in Farm is open.");
+  });
+
+  test("an unknown area is one plain line", () => {
+    mockParams = { id: "garden" };
+    show(<AreaScreen />);
+    expect(text("heading")).toBe("There is no area by that name.");
+  });
+
+  test("Dry dock: his asks, then Cain's own fixes by theme in plain words, and the footnote", () => {
+    mockParams = { id: "dock" };
+    show(<AreaScreen />);
+    expect(text("sub")).toBe("Where Cain gets better. Nothing here needs you.");
+    expect(screen.getAllByTestId(/^row-/).map((n) => n.getAttribute("data-testid"))).toEqual(["row-F6", "row-F7"]);
+    expect(text("sec-fixes")).toBe("Cain's own fixes");
+    expect(text("theme-installs-n")).toBe("18 · 3 paused");
+    expect(text("theme-checks-n")).toBe("10");
+    expect(screen.queryByTestId("theme-other")).toBeNull();
+    expect(text("dock-foot")).toBe("Paused means a check found problems, and Cain is making the fix smaller before trying again.");
+  });
+
+  test("Needs you, all of them", () => {
+    const base = makeFixture(now).items[0];
+    set(fixture({ items: Array.from({ length: 7 }, (_, i) => ({ ...base, id: `Y${i}` })) }));
+    show(<NeedsYou />);
+    expect(text("sub")).toBe("Seven things waiting on you.");
+    expect(screen.getAllByTestId(/^need-Y\d+$/).length).toBe(7);
+  });
+});
+
+describe("accessibility", () => {
+  test("headers are headers, and every control has a name", () => {
+    show(<Home />);
+    expect(screen.getByTestId("heading").getAttribute("role")).toBe("heading");
+    expect(screen.getByTestId("sec-needs").getAttribute("role")).toBe("heading");
+    for (const b of [...screen.getAllByRole("button"), ...screen.getAllByRole("link")]) expect(b.getAttribute("aria-label") || b.textContent).toBeTruthy();
   });
 });

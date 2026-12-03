@@ -1,12 +1,22 @@
 # Changelog
 
-## 0.24.4
+## 0.25.1
 
 - A fix-only review round is still let through when the earlier findings hold a tool name ending in a date, but only that: a date written as eight digits on its own, or followed by more digits, now blocks the round, and the date has to be a real one (leap days included).
 - A card number written in groups with hyphens or spaces now blocks, in your brief and in the earlier findings.
 - The earlier findings sent with a fix-only round now come only from the seats' answers as the review runner kept them when they arrived; findings from rounds answered before this version aren't sent.
 - A review id can't be used twice: not for another change, not for the same change again, and not while a review with that id is queued.
 - A brief can't name a change key that looks like a pull request's.
+
+## 0.25.0
+
+- Your site moves to the new app's data: every item now shows as a plain-word line written for you, saying what it is, where it stands, what it waits on and when it's done.
+- Your money and health items now show on your site by their title. Amounts and account numbers are still kept off it: a line that holds one is left out until it's reworded.
+- Dates land in the right year.
+- An item listed twice on your open list, even in a different case, is now left off your site with a warning that names the rows, instead of being shown or counted twice.
+- A line marked private is kept off your site however the mark is written, in any cell of the line.
+- If your site's lines file ever holds two tables, nothing is uploaded and you're told the file needs one table.
+- Cain's own work that is waiting on you now shows as an item you can act on, not just a number in a theme.
 
 ## 0.24.3
 

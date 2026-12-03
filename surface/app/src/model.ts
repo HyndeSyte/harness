@@ -1,0 +1,186 @@
+// Everything the screens say that is worked out from the data: the state line in Cain's voice, which
+// items go where, each area tile's line, and Dry dock's themes. Plain functions, so the tests read the
+// words exactly as he will.
+import type { Area, Move, Theme } from "../../shared/v4";
+import type { Board, Item, Reason } from "./snapshot";
+import { daysAgo, madeWhen, staleLine, word } from "./time";
+
+// The nine areas, in the fixed order of the tiles. Their places never move.
+export const AREA_LIST: { id: Area; name: string }[] = [
+  { id: "farm", name: "Farm" },
+  { id: "family", name: "Family" },
+  { id: "home", name: "Home" },
+  { id: "money", name: "Money" },
+  { id: "health", name: "Health" },
+  { id: "vehicles", name: "Vehicles" },
+  { id: "outdoors", name: "Outdoors" },
+  { id: "dock", name: "Dry dock" },
+  { id: "else", name: "Everything else" },
+];
+
+export const areaName = (id: Area) => AREA_LIST.find((a) => a.id === id)?.name ?? "Everything else";
+export const isArea = (v: unknown): v is Area => AREA_LIST.some((a) => a.id === v);
+
+export const MOVE_LABEL: Record<Move, string> = {
+  you: "Your move",
+  cain: "Cain's on it",
+  queued: "Queued",
+  parked: "Parked",
+};
+
+// Dry dock's themes, in plain words, with what each one covers.
+export const THEME_LABEL: Record<Theme, { title: string; about: string }> = {
+  installs: { title: "Installing and recovering on his own", about: "Updates, backups, restarts and safety, so he never needs the laptop or you." },
+  checks: { title: "How his work gets checked", about: "Reviews, tests and watching for better ways of working." },
+  calendars: { title: "Your calendars", about: "Getting the right things onto the right calendar, and easy to read." },
+  discord: { title: "Talking with you on Discord", about: "How Cain's messages to you arrive and read." },
+  app: { title: "This app", about: "How this app shows where everything stands." },
+  other: { title: "Other fixes", about: "Smaller fixes that don't fit the others." },
+};
+
+// Area tiles: three columns; two when text is large or the screen is narrow.
+export function tileColumns(width: number, fontScale: number): number {
+  return fontScale >= 1.2 || Math.min(width, 440) < 360 ? 2 : 3;
+}
+
+// How many Next from Cain rows Home shows.
+export const NEXT_ON_HOME = 3;
+
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+// "one thing", "two things", "13 things".
+export const things = (n: number) => `${word(n)} thing${n === 1 ? "" : "s"}`;
+
+export const needsYou = (b: Board) => b.items.filter((i) => i.move === "you");
+// What Cain will bring him next: his own items Cain is working on now, outside Dry dock (Cain's own work).
+export const nextFromCain = (b: Board) => b.items.filter((i) => i.move === "cain" && i.area !== "dock").slice(0, NEXT_ON_HOME);
+// Everything that doesn't need him, in the order shown.
+export const inMotion = (b: Board) => b.items.filter((i) => i.move !== "you");
+export const inArea = (b: Board, area: Area) => b.items.filter((i) => i.area === area);
+
+// The state line, in Cain's voice, from the data alone. Many asks are not counted out loud: one is
+// named, two to five are "a few", more are "several", with the first one up top. Dry dock's themes count
+// too: with no items but Cain's own fixes open, it is not "all clear".
+export const OWN_FIXES = "Cain is working on his own fixes.";
+export function stateLine(b: Board): string {
+  const you = needsYou(b).length;
+  const rest = b.items.length - you + b.unwritten;
+  const fixes = fixesTotal(b) > 0;
+  if (you === 0) return rest ? "Nothing needs you. Cain has it in hand." : fixes ? `Nothing needs you. ${OWN_FIXES}` : "All clear. Nothing is open.";
+  if (you > 5) return "Several things need you. The first is up top.";
+  const lead = you === 1 ? "One thing needs you." : "A few things need you.";
+  return rest ? `${lead} Cain has the rest.` : fixes ? `${lead} ${OWN_FIXES}` : lead;
+}
+
+// How many Needs you cards Home shows in full; past that, one "Show all N" row.
+export const CARDS_ON_HOME = 3;
+
+// The In motion row on Home: how many, and that none of them needs him; rows still being written up
+// are said in neutral words.
+export function motionSummary(b: Board): { title: string; line: string } {
+  const n = inMotion(b).length;
+  const parts: string[] = [];
+  if (n) parts.push(n === 1 ? "It doesn't need you today." : "None of them need you today.");
+  if (b.unwritten) parts.push(`${b.unwritten} more being written up.`);
+  return { title: n ? `${n} more ${n === 1 ? "thing" : "things"} of yours` : "More on the way", line: parts.join(" ") };
+}
+
+export const unwrittenLine = (b: Board) => (b.unwritten ? `${b.unwritten} more being written up.` : null);
+
+// Rows the snapshot left out, or that couldn't be drawn: counted in one quiet line, never named.
+export const hiddenLine = (b: Board) => (b.hidden > 0 ? `${b.hidden} more ${b.hidden === 1 ? "isn't" : "aren't"} shown here.` : null);
+
+export const fixesTotal = (b: Board) => b.themes.reduce((n, t) => n + t.count, 0);
+
+// One area tile: its one line, how a screen reader says it, whether it needs him (the dot), and whether
+// it is quiet (nothing in it).
+export function tile(b: Board, area: Area): { line: string; spoken: string; needsYou: boolean; quiet: boolean } {
+  const its = inArea(b, area);
+  const you = its.some((i) => i.move === "you");
+  if (area === "dock") {
+    const fixes = fixesTotal(b);
+    const asked = its.length;
+    const parts = [fixes ? `${fixes} ${fixes === 1 ? "fix" : "fixes"}` : "", asked ? `${asked} you asked for` : ""].filter(Boolean);
+    if (you) return { line: "Needs you", spoken: "needs you", needsYou: true, quiet: false };
+    if (!parts.length) return { line: "Nothing open", spoken: "nothing open", needsYou: false, quiet: true };
+    const line = parts.join(", ");
+    return { line, spoken: line, needsYou: false, quiet: false };
+  }
+  if (you) return { line: "Needs you", spoken: "needs you", needsYou: true, quiet: false };
+  if (!its.length) return { line: "Nothing open", spoken: "nothing open", needsYou: false, quiet: true };
+  if (its.length === 1) return { line: its[0].title, spoken: its[0].title, needsYou: false, quiet: false };
+  return { line: `${its.length} things`, spoken: `${its.length} things`, needsYou: false, quiet: false };
+}
+
+export const tileLabel = (b: Board, area: Area) => `${areaName(area)}, ${tile(b, area).spoken}`;
+
+// The line under an area's title.
+export function areaSub(b: Board, area: Area): string {
+  const n = inArea(b, area).length;
+  if (!n) return "Nothing open here right now.";
+  return `${cap(things(n))} on the list.`;
+}
+
+export function dockSub(b: Board): string {
+  const you = inArea(b, "dock").filter((i) => i.move === "you").length;
+  if (!you) return "Where Cain gets better. Nothing here needs you.";
+  return `Where Cain gets better. ${cap(things(you))} here need${you === 1 ? "s" : ""} you.`;
+}
+
+// "18 · 3 paused"
+export const themeCount = (t: { count: number; paused: number }) => (t.paused > 0 ? `${t.count} · ${t.paused} paused` : String(t.count));
+export const themeCountSpoken = (t: { count: number; paused: number }) =>
+  `${t.count} open${t.paused > 0 ? `, ${t.paused} paused` : ""}`;
+
+// The sheet's line under the title: "Outdoors · You asked 18 days ago · moved 2 days ago".
+export function whenLine(item: Item, now: Date): string {
+  const days = (iso: string) => daysAgo(iso, now);
+  const start = item.asked
+    ? `You asked ${daysAgo(item.asked, now, true)}`
+    : days(item.since) === "today"
+      ? "Added today"
+      : days(item.since) === "yesterday"
+        ? "Added yesterday"
+        : `On the list ${days(item.since).replace(/ ago$/, "")}`;
+  const moved = item.last_moved !== item.since ? ` · moved ${days(item.last_moved)}` : "";
+  return `${areaName(item.area)} · ${start}${moved}`;
+}
+
+// The Needs you card's small line: "Outdoors · you asked 18 days ago".
+export function askLine(item: Item, now: Date): string {
+  return item.asked ? `${areaName(item.area)} · you asked ${daysAgo(item.asked, now, true)}` : `${areaName(item.area)} · moved ${daysAgo(item.last_moved, now)}`;
+}
+
+// What Send copies for Cain: the item pinned, then his words.
+export function talkText(title: string | null, message: string): string {
+  const m = message.trim();
+  return title ? `About ${title}: ${m}` : m;
+}
+
+// The one calm line under a screen's title when something is off, and its one action. Never red or
+// amber, never an apology: what happened and what he can do.
+export type NoticeAction = "retry" | "signin" | null;
+export function notice(
+  condition: "loading" | "ready" | "stale" | "offline" | "problem" | "failed",
+  reason: Reason | null,
+  madeAt: string | null,
+  now: Date,
+): { text: string; action: NoticeAction } | null {
+  const shown = madeAt ? ` Showing what came in ${madeWhen(madeAt, now)}.` : "";
+  switch (condition) {
+    case "loading":
+    case "ready":
+      return null;
+    case "stale":
+      return { text: staleLine(madeAt!, now), action: "retry" };
+    case "offline":
+      return { text: madeAt ? `You're offline.${shown}` : "You're offline, so there's nothing to show yet.", action: "retry" };
+    case "problem":
+    case "failed":
+      if (reason === "signin") return { text: `Your sign-in ran out.${shown}`, action: "signin" };
+      if (reason === "notallowed") return { text: `This account can't read Cain's updates.${shown}`, action: null };
+      if (reason === "unsupported") return { text: `The newest update is in a format this app doesn't know yet.${shown}`, action: "retry" };
+      if (reason === "unverified") return { text: `The newest update couldn't be checked, so it isn't shown.${shown}`, action: "retry" };
+      if (reason === "offline") return { text: madeAt ? `You're offline.${shown}` : "You're offline, so there's nothing to show yet.", action: "retry" };
+      return { text: `Couldn't get the newest update.${shown}`, action: "retry" };
+  }
+}
