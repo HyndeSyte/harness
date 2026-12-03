@@ -7492,6 +7492,10 @@ class CalendarChange:
             # stored before only while this write is still the current one. Storing it retires any open card.
             entry = {"cal": "rule", "how": "runs", "said": "school runs", "rule": spec,
                      "before": school_rule.stored(self.ledger) or None, "rev": school_rule.revision(self.ledger) + 1}
+            if school_rule.unreadable(self.ledger):
+                # 0.26.1: a stored rule that couldn't be read is journaled as its own value, so Undo puts it back
+                # (no new runs) and never leaves no rule set, which reads as both runs every school day.
+                entry["before_unreadable"] = self.ledger.get_meta(school_rule.RULE) or ""
             self._attempt(entry)
             with self.ledger.tx() as db:
                 entry["rev"] = school_rule.put(self.ledger, spec, db)
@@ -9233,7 +9237,11 @@ class CalendarChange:
             with self.ledger.tx() as db:
                 if school_rule.revision(self.ledger) != step.get("rev"):
                     return "rule_changed"
-                school_rule.put(self.ledger, step.get("before") or None, db)
+                raw = step.get("before_unreadable")
+                if isinstance(raw, str) and raw and not school_rule.valid(raw):
+                    school_rule.put(self.ledger, None, db, unreadable=raw)   # 0.26.1: back to unreadable
+                else:
+                    school_rule.put(self.ledger, step.get("before") or None, db)
             return "ok"
         if step["cal"] == "rule":
             with self.ledger.tx() as db:     # put back what it said before, or nothing

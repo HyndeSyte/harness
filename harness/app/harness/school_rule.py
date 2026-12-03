@@ -46,8 +46,8 @@ CARD_TTL_S = 3 * 24 * 3600             # well inside ASK_AGAIN, so two of these 
 KIND = "school_runs_rule"              # the choice kind of the card's buttons (choices.KINDS)
 QUESTION = "Which school runs should go on your Gmail calendar ahead each week?"
 BUTTONS = (("Only Friday pickups", "pickup:FR"), ("Both runs every school day", "both"), ("None", "none"))
-APPLIES = ("It applies to runs added from the next new week. Runs already on your calendar this week and next stay, "
-           "and you can ask me to take any of them off.")
+# 0.26.1: the same words on the card, its receipt, the typed card's line and DOCS.md.
+APPLIES = "The rule applies to every run added from now on. Runs already on your calendar stay; ask me to take any off."
 PROBLEM_LINE = "Problem: the school-runs rule can't be read, so no new school runs are added. Set it again."
 SPEC = effects.RUNS_RULE
 _WEEKDAYS = ("MO", "TU", "WE", "TH", "FR", "SA", "SU")
@@ -113,27 +113,47 @@ def _label(spec: str) -> str:
     return render.no_dashes(("Stored: " + name))[:80]
 
 
-def put(ledger: Ledger, spec: str | None, db) -> int:
+def put(ledger: Ledger, spec: str | None, db, *, unreadable: str | None = None) -> int:
     """Store his rule (None: back to none set, an Undo of the first one), in the caller's transaction. Moves the
     revision on and returns it; retires the open card, its buttons used up and the stored choice shown on it. Back
-    to none set, the card isn't posted again at once: the next one waits ASK_AGAIN."""
+    to none set, the card isn't posted again at once: the next one waits ASK_AGAIN.
+
+    0.26.1: `unreadable` (with spec None) puts back exactly the value that couldn't be read, an Undo of a typed rule
+    that replaced it: the sync again adds no new runs ("none"), never "both" as for no rule set."""
     if spec is not None and not valid(spec):
         raise ValueError("not a school-runs rule")
+    if unreadable is not None and (spec is not None or not unreadable or valid(unreadable)):
+        raise ValueError("not an unreadable school-runs rule")
     rev = revision(ledger) + 1
     now = ledger.now()
-    ledger.set_meta(RULE, spec or "", db)
+    ledger.set_meta(RULE, spec or unreadable or "", db)
     ledger.set_meta(RULE_AT, iso(now), db)
     ledger.set_meta(REV, str(rev), db)
     retire(ledger, db, shown=spec)
     if spec is None:
         ledger.set_meta(ASKED, json.dumps({**_asked(ledger), "open": False, "at": iso(now)}), db)
-    ledger.event("school_runs_rule", {"rule": spec or "", "rev": rev}, db=db)
+    ledger.event("school_runs_rule", {"rule": spec or "", "rev": rev, "unreadable": unreadable is not None}, db=db)
     return rev
+
+
+def _show(ledger: Ledger, db, card: dict, chat, mid, shown: str | None) -> None:
+    """The posted card `mid` edited: its buttons replaced by one showing the stored choice, or taken off."""
+    now = iso(ledger.now())
+    if shown:
+        # A used-up button that names the choice: a tap on it is refused as already used.
+        n = choices.mint(ledger, kind=KIND, target=json.dumps({"id": card.get("id", ""), "shown": shown}),
+                         chat_id=chat, ttl_s=60, db=db)
+        db.execute("UPDATE choices SET message_id=?, consumed_at=? WHERE nonce=?", (mid, now, n))
+        ledger.enqueue(chat_id=chat, kind="rebutton", text=str(mid),
+                       buttons=[[(_label(shown), choices.callback_data(n))]], db=db)
+    else:
+        ledger.enqueue(chat_id=chat, kind="unbutton", text=str(mid), db=db)
 
 
 def retire(ledger: Ledger, db, *, shown: str | None) -> bool:
     """The open card, if any, answered: every button on it used up and, once posted, its buttons replaced by one
-    showing the stored choice (none taken off: `shown` None); a card not posted yet never goes. True when one was."""
+    showing the stored choice (none taken off: `shown` None); a card not posted yet never goes, and one already on its
+    way is edited by posted() once it's out (0.26.1). True when one was."""
     card = _asked(ledger)
     if not card.get("open"):
         return False
@@ -145,21 +165,18 @@ def retire(ledger: Ledger, db, *, shown: str | None) -> bool:
         if row is not None:
             chat, mid = row["chat_id"], row["message_id"] or mid
         db.execute("UPDATE choices SET consumed_at=? WHERE nonce=? AND consumed_at IS NULL", (now, n))
+    unbound = False
     if mid:
-        if shown:
-            # A used-up button that names the choice: a tap on it is refused as already used.
-            n = choices.mint(ledger, kind=KIND, target=json.dumps({"id": card.get("id", ""), "shown": shown}),
-                             chat_id=chat, ttl_s=60, db=db)
-            db.execute("UPDATE choices SET message_id=?, consumed_at=? WHERE nonce=?", (mid, now, n))
-            ledger.enqueue(chat_id=chat, kind="rebutton", text=str(mid),
-                           buttons=[[(_label(shown), choices.callback_data(n))]], db=db)
-        else:
-            ledger.enqueue(chat_id=chat, kind="unbutton", text=str(mid), db=db)
+        _show(ledger, db, card, chat, mid, shown)
     else:
         for n in nonces:
             db.execute("UPDATE outbox SET state='dead', last_error=? WHERE state IN ('queued','held')"
                        " AND binds_json LIKE ?", ("school-runs rule stored before its card went", f"%{n}%"))
-    ledger.set_meta(ASKED, json.dumps({**card, "open": False}), db)
+        # 0.26.1: no message id bound yet, but the card may be on its way: between posting() and choices.bind() its
+        # row is in flight (the outbox marks it sent whatever this did to it). A flag, so that if it does go out,
+        # posted() edits it to show what's stored instead of leaving its used-up buttons on it.
+        unbound = True
+    ledger.set_meta(ASKED, json.dumps({**card, "open": False, **({"unbound": True} if unbound else {})}), db)
     ledger.event("school_runs_rule_card_retired", {"posted": bool(mid)}, db=db)
     return True
 
@@ -300,13 +317,43 @@ def posting(ledger: Ledger, binds: list) -> None:
 
 
 def posted(ledger: Ledger, binds: list) -> None:
-    """The outbox posted a card: when it's this one, it now counts as asked, and the weekly re-ask runs from now."""
+    """The outbox posted a card: when it's this one, it now counts as asked, and the weekly re-ask runs from now.
+    0.26.1: when it's this one but a rule was stored while it was on its way (retire left the flag), its buttons are
+    replaced at once by one showing the rule stored now (or taken off while none is)."""
+    if _late(ledger, binds):
+        return
     card = _ours(ledger, binds)
     if card is None:
         return
     with ledger.tx() as db:
         ledger.set_meta(ASKED, json.dumps({**card, "at": iso(ledger.now())}), db)
         ledger.event("school_runs_rule_asked", {}, db=db)
+
+
+def _late(ledger: Ledger, binds: list) -> bool:
+    """posted() for a card retired before its message id was bound: edited now to show what's stored. True when so."""
+    card = _asked(ledger)
+    mine = set(card.get("nonces", []))
+    got = {b.get("nonce") for b in binds or [] if isinstance(b, dict) and b.get("type") == "choice"}
+    if card.get("open") or not card.get("unbound") or not got or not got <= mine:
+        return False
+    with ledger.tx() as db:
+        card = _asked(ledger)
+        if not card.get("unbound"):
+            return True
+        chat, mid = None, None
+        for n in card.get("nonces", []):
+            row = db.execute("SELECT chat_id, message_id FROM choices WHERE nonce=?", (n,)).fetchone()
+            if row is not None and row["message_id"]:
+                chat, mid = row["chat_id"], row["message_id"]
+                break
+        rest = {k: v for k, v in card.items() if k != "unbound"}
+        if mid:
+            _show(ledger, db, card, chat, mid, stored(ledger) or None)
+            rest["at"] = iso(ledger.now())          # it did go out: the weekly re-ask runs from this post
+        ledger.set_meta(ASKED, json.dumps(rest), db)
+        ledger.event("school_runs_rule_card_retired_late", {"bound": bool(mid)}, db=db)
+    return True
 
 
 def on_choice(ledger: Ledger, target: str) -> str:

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.26.1
+
+- **Undo after a broken rule puts the broken rule back.** If your school-runs rule couldn't be read and you then approved a new one in your own words, Undo now goes back to that state (no new school runs) instead of to both runs every school day.
+- **Clearer words about when the rule applies.** The card, its reply and the approval card now say: the rule applies to every run added from now on; runs already on your calendar stay; ask me to take any off.
+- **A school-runs rule goes on its own card.** Asked together with another change in the same message, it is refused and you're asked to send it on its own, so Undo always works for both.
+- **A rule stored while the card is being sent** no longer leaves the card with buttons that do nothing: once it's out, it's edited to show the rule stored.
+- **A tap on a card that a newer rule replaced** stores nothing, checked by a new test.
+
 ## 0.26.0
 
 - **Your school-run rule, set once.** You choose which school runs go on your Gmail calendar ahead each week, and Harness adds only those. No more taking the rest off every week.
