@@ -460,7 +460,7 @@ export function recordStart(p: Paths, now: number, end: string, notice: PassDeps
 }
 const flagOf = (p: Paths, k: string) => `${p.alarmed}-${k}`;
 
-// -- one message per moment (Cain 0.24.4) -----------------------------------------------------------------
+// -- one message per moment (Cain 0.25.1) -----------------------------------------------------------------
 // The restart alarms one probe call raises (one container start, one start of his session, or one pass's
 // start count) go to notice.sh together ("tells"), so his bot sends them as one message, each alarm's own
 // text in it, plainly joined, instead of one message each (Dec 3: one install, four messages at once).

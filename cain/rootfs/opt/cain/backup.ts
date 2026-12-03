@@ -1,4 +1,4 @@
-// Hot backups (Cain 0.24.4): config.yaml's backup_pre and backup_post. Until 0.24.3 the App's backup was
+// Hot backups (Cain 0.25.1): config.yaml's backup_pre and backup_post. Until 0.24.3 the App's backup was
 // cold: every Home Assistant backup of it (the nightly one, and the one taken before each update) stopped
 // the App and started it again, and each of those stops reached the probe as an asked restart, so a day of
 // a few installs passed the asked and every-start day windows with no loop at all. A hot backup leaves the

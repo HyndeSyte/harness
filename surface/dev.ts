@@ -12,7 +12,8 @@ const dev = join(here, ".dev");
 const args = process.argv.slice(2);
 const opt = (name: string, fallback?: string) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
 const fixtures = join(here, "export/fixtures");
-const record = opt("--record", join(fixtures, "record"))!;
+// The small version 4 record (an open list and its plain lines in state/surface.md).
+const record = opt("--record", join(fixtures, "plain"))!;
 // A real record needs the owner's own private terms file: the exporter refuses to run without one.
 const terms = opt("--private-terms", opt("--record") ? undefined : join(fixtures, "private-terms.txt"));
 const config = opt("--config", opt("--record") ? undefined : join(fixtures, "exporter.json"));

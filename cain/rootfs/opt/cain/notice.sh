@@ -94,7 +94,7 @@
 #   notice.sh clear surfacesetup     the feed's blocked prerequisite is met
 #   notice.sh clear surfacewd        the feed writes its status again (tick does this itself)
 #   notice.sh tells <alarm> <cause> [<alarm> <cause> ...]
-#                                    (0.24.4) the restart alarms of one moment (the probe's one start or pass):
+#                                    (0.25.1) the restart alarms of one moment (the probe's one start or pass):
 #                                    each raised as tell does, its group, state and Home Assistant push its own,
 #                                    and his bot sends their texts as one message, plainly joined (in more than
 #                                    one only past Discord's length). Restart alarms only.
@@ -377,7 +377,7 @@ deliver() {   # a group's raised alarm: Discord once, Home Assistant daily or wh
   alarm "$kind" "$cause" || return 1
   local now h said="" missed="" held=""
   if [ "$discord" != 1 ]; then
-    # (0.24.4) In a moment (tells), his bot's message waits for the moment's others: sent once, all together.
+    # (0.25.1) In a moment (tells), his bot's message waits for the moment's others: sent once, all together.
     if [ -n "$HOLD" ]; then HELD_G+=("$G"); HELD_M+=("$M"); held=1
     elif discord_send "$M"; then discord=1; told="$(date +%s)"; said="his bot"; else missed="his bot"; fi
   fi
@@ -396,7 +396,7 @@ deliver() {   # a group's raised alarm: Discord once, Home Assistant daily or wh
   [ -z "$missed" ] || echo "[cain] alarm '$kind' not yet through to $missed: tried again in 10 minutes" >&2
   return 0
 }
-# (0.24.4) The restart alarms one moment raised, as one message to his bot: each alarm's own text, in the
+# (0.25.1) The restart alarms one moment raised, as one message to his bot: each alarm's own text, in the
 # order raised, joined by a blank line, nothing reworded, nothing left out. Discord takes at most 2000
 # characters, so a moment past that goes in as few messages as fit, never splitting an alarm. A group is
 # marked sent to his bot only once every text of it went through; one that didn't is sent again alone by the

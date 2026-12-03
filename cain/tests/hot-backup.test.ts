@@ -1,4 +1,4 @@
-// Cain 0.24.4: hot backups (config.yaml backup_pre/backup_post, rootfs/opt/cain/backup.ts) and one message per
+// Cain 0.25.1: hot backups (config.yaml backup_pre/backup_post, rootfs/opt/cain/backup.ts) and one message per
 // moment (probe/main.ts moment, notice.sh tells). The restart counts, their windows, their limits and which
 // starts count are untouched: these tests replay the days that matter against them.
 import { afterAll, describe, expect, test } from "bun:test";
@@ -305,7 +305,7 @@ describe("a backup_pre and backup_post cycle adds no counted start", () => {
   test("the probe's records are the same after a pause and resume as before it", async () => {
     const w = startsWorld();
     const a = app(w);
-    a.start(T, "0.24.4");
+    a.start(T, "0.25.1");
     const before = [readFileSync(w.p.boots, "utf8"), readFileSync(w.p.starts, "utf8")];
     const pw = procWorld();
     expect(await pre(pw.d)).toBe(0);
@@ -393,14 +393,14 @@ describe("a requested restart every 11 minutes all day still alarms exactly as t
     const w = startsWorld();
     const a = app(w);
     const out: { i: number; calls: string[][] }[] = [];
-    a.start(T, "0.24.4");
+    a.start(T, "0.25.1");
     for (let i = 1; i <= 140; i++) {
       const t = T + i * 660;
       a.stop(t - 30);
       const before = w.notices.length;
       // As on the Pi: the start is one moment, the pass a minute later another.
-      if (useMoment) { const m = moment(w.n); a.start(t, "0.24.4", m); m.flush(); const m2 = moment(w.n); a.pass(t + 60, m2); m2.flush(); }
-      else { a.start(t, "0.24.4"); a.pass(t + 60); }
+      if (useMoment) { const m = moment(w.n); a.start(t, "0.25.1", m); m.flush(); const m2 = moment(w.n); a.pass(t + 60, m2); m2.flush(); }
+      else { a.start(t, "0.25.1"); a.pass(t + 60); }
       const calls = w.notices.slice(before).filter((x) => x[0] === "tell" || x[0] === "tells");
       if (calls.length) out.push({ i, calls });
     }
@@ -503,9 +503,9 @@ describe("one message per moment: notice.sh tells", () => {
   test("a moment longer than Discord takes goes in as few messages as fit, never splitting an alarm", () => {
     const r = rig();
     const all = ["restarts", "4 in 30 minutes", "self-loop", "5 in 60 minutes", "unseen-loop", "4 in 30 minutes", "boots", "4 in 30 minutes",
-      "asked-loop", "7 in 60 minutes", "start-loop", "9 starts in an hour: 7 asked, 2 plain", "update-exits", "Cain 0.24.4, installed 1 hour ago",
-      "update-unseen", "Cain 0.24.4, installed 1 hour ago", "update-boots", "Cain 0.24.4, installed 1 hour ago", "update-asked", "Cain 0.24.4, installed 1 hour ago",
-      "update-starts", "Cain 0.24.4, installed 1 hour ago"];
+      "asked-loop", "7 in 60 minutes", "start-loop", "9 starts in an hour: 7 asked, 2 plain", "update-exits", "Cain 0.25.1, installed 1 hour ago",
+      "update-unseen", "Cain 0.25.1, installed 1 hour ago", "update-boots", "Cain 0.25.1, installed 1 hour ago", "update-asked", "Cain 0.25.1, installed 1 hour ago",
+      "update-starts", "Cain 0.25.1, installed 1 hour ago"];
     expect(r.run("tells", ...all).exitCode).toBe(0);
     const bot = r.bot();
     const texts = all.filter((_, i) => i % 2 === 0).map((k, j) => r.text(k, all[2 * j + 1]));

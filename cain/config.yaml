@@ -4,7 +4,7 @@
 # page is Ingress: a terminal for the one-time sign-in, reachable only through
 # Home Assistant (nginx admits the Ingress proxy and nothing else).
 name: Cain
-version: "0.24.4"
+version: "0.25.1"
 slug: cain
 description: >-
   A Claude Code session that stays running on this box and answers your private
@@ -31,7 +31,7 @@ panel_admin: true
 homeassistant_api: false
 hassio_api: false
 auth_api: false
-# Hot (0.24.4): a backup no longer stops and starts the App (each such stop counted as an asked restart, so
+# Hot (0.25.1): a backup no longer stops and starts the App (each such stop counted as an asked restart, so
 # a day of installs set off the restart alarms). backup_pre pauses every process that can write /data while
 # the Supervisor writes the archive, and backup_post resumes them: nothing ends and nothing starts again
 # (backup.ts, DOCS.md "Backups"). The Supervisor runs each inside the container as root with no time limit of

@@ -1,10 +1,20 @@
 # Changelog
 
-## 0.24.4
+## 0.25.1
 
 - Backups and installs no longer set off false alarms that Cain keeps restarting. Backups now run while Cain keeps going: his App pauses for the minute or two the backup takes and carries on where it was, instead of being stopped and started again, so the nightly backup and the one before each install no longer count as restarts.
 - Real restart loops are still caught exactly as before: the same counts, the same limits.
 - Alarms that fire together now come as one message in your chat, each with its own words, instead of several at once. Your phone still gets each one as before.
+
+## 0.25.0
+
+- Your site moves to the new app's data: every item now shows as a plain-word line written for you, saying what it is, where it stands, what it waits on and when it's done.
+- Your money and health items now show on your site by their title. Amounts and account numbers are still kept off it: a line that holds one is left out until it's reworded.
+- Dates land in the right year.
+- An item listed twice on your open list, even in a different case, is now left off your site with a warning that names the rows, instead of being shown or counted twice.
+- A line marked private is kept off your site however the mark is written, in any cell of the line.
+- If your site's lines file ever holds two tables, nothing is uploaded and you're told the file needs one table.
+- Cain's own work that is waiting on you now shows as an item you can act on, not just a number in a theme.
 
 ## 0.24.3
 

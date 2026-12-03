@@ -797,7 +797,7 @@ bad one back from the backup taken just before it. Cain's part:
 
 ### Since 0.19.4: Cain's own installs don't go through the keeper
 
-Cain's backup was cold until 0.24.4 ("Backups", below), so the keeper's backup of him stopped and started him in the middle of his own install, and the restarted link called the install off (Nov 27). Since 0.19.4 the link no longer asks the keeper about Cain (`KEEPER_WATCHES` is WATCHED minus Cain): a Ship tap for Cain lands, and the Ship job installs him through Home Assistant's update with a backup taken first, like every other App. The keeper no longer rolls back a bad Cain update by itself; the backup Home Assistant takes before the install can be restored by hand (Settings, System, Backups, the backup named for that update). Other Apps the keeper watches keep its registration and rollback; only Cain is left out. The one-time install of 0.19.4 itself is in RELEASING.md ("The one-time install of Cain 0.19.4"): his Ship tap lands it, the running 0.19.3 link's keeper pass fails as expected, and the laptop runs the Ship job once on that tap, installing with a backup.
+Cain's backup was cold until 0.25.1 ("Backups", below), so the keeper's backup of him stopped and started him in the middle of his own install, and the restarted link called the install off (Nov 27). Since 0.19.4 the link no longer asks the keeper about Cain (`KEEPER_WATCHES` is WATCHED minus Cain): a Ship tap for Cain lands, and the Ship job installs him through Home Assistant's update with a backup taken first, like every other App. The keeper no longer rolls back a bad Cain update by itself; the backup Home Assistant takes before the install can be restored by hand (Settings, System, Backups, the backup named for that update). Other Apps the keeper watches keep its registration and rollback; only Cain is left out. The one-time install of 0.19.4 itself is in RELEASING.md ("The one-time install of Cain 0.19.4"): his Ship tap lands it, the running 0.19.3 link's keeper pass fails as expected, and the laptop runs the Ship job once on that tap, installing with a backup.
 
 ## What 0.15.0 does: Cain stays on Discord
 
@@ -1000,7 +1000,7 @@ back anything, it has no Supervisor access, and no switch.
   that looked unhealthy), to check the Supervisor log for who asked and why, and that if the watchdog
   asked, the App looked unhealthy to it, and that is what to fix, not the watchdog. Nothing rolls
   back by itself. Within a day of an update it carries the update line too, with the same words.
-  Since 0.24.4 a backup no longer stops the App ("Backups", below), so an install counts one requested
+  Since 0.25.1 a backup no longer stops the App ("Backups", below), so an install counts one requested
   start (its update), and the nightly backup none.
 - **Every start together**: each kind of start above is counted in its own windows, so a loop that
   mixes kinds (5 asked restarts and 3 unseen ends in an hour) or paces one kind under its own limits
@@ -1084,7 +1084,7 @@ step reruns alone: `bash probe-drill.sh 1b`.
 For a hand restore to be there when the update line asks for it, keep a backup taken before each
 update of Cain: the Ship job takes one, and Home Assistant's **Backup before update** does too.
 
-### One message per moment (since 0.24.4)
+### One message per moment (since 0.25.1)
 
 When more than one of the restart alarms above trips at the same moment (one start of the App's
 container, one start of his session, or one 5-minute pass of the start count), his bot sends them as one
@@ -1097,7 +1097,7 @@ reach his bot is sent again alone, alarm by alarm, by the next 10-minute tick. O
 raised four of them at once ("keeps being restarted", "keeps starting", and the update line for each):
 they now come as one.
 
-## Backups (since 0.24.4)
+## Backups (since 0.25.1)
 
 Until 0.24.3 the App's backups were cold: every Home Assistant backup of it, the nightly one and the one
 taken before each update, stopped the App and started it again. Each of those stops reached the App as a
@@ -1107,7 +1107,7 @@ day limits with no loop at all: on Dec 3 one install set off four alarms. Earlie
 starts from the counts were turned down, rightly: any exemption can hide or delay a real loop. So the
 counts, windows and limits stay exactly as they are, and the backups stop restarting the App.
 
-Since 0.24.4 the backup is **hot**: the App keeps running. Around the moment the Supervisor writes the
+Since 0.25.1 the backup is **hot**: the App keeps running. Around the moment the Supervisor writes the
 archive it runs two commands of the App's own (`config.yaml`, `backup_pre` and `backup_post`;
 `rootfs/opt/cain/backup.ts`):
 
