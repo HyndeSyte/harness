@@ -1420,7 +1420,13 @@ export interface Built {
   // Unattended: the exported rows that a name-like word would have left out but for the allow list
   // (round 2, point 5): counts only.
   allowSaved: number;
+  // Unattended (Cain 0.24.0): a digest of each exported row counted in vocabOnly or allowSaved, never its
+  // text, so the feed can tell rows it has seen from new ones. Only the private report holds them.
+  prints: string[];
 }
+
+// A row's digest (Cain 0.24.0): 16 hex digits of the SHA-256 of its raw table line, never the line itself.
+export const rowPrint = (raw: string) => createHash("sha256").update(`surface-row\0${raw.trim()}`).digest("hex").slice(0, 16);
 
 export const leftoverPlace = (l: LeftoverAt) => `${l.where}: ${l.field}`;
 export const leftoverLine = (l: LeftoverAt) => `${l.where}: ${l.field}: ${l.word}`;
@@ -1463,6 +1469,7 @@ export function buildSnapshot(
   const dropped: Built["dropped"] = { leftovers: [], unknowns: [], nameLike: [] };
   let vocabOnly = 0;
   let allowSaved = 0;
+  const prints: string[] = [];
   const table = openTable(pending);
   // Every well-formed code in the open table, for the roadmap's "queued behind another open row".
   const openIds = new Set(table.rows.map((r) => r.cells["id"].trim()).filter((id) => ID_RE.test(id)).map((id) => id.toUpperCase()));
@@ -1486,6 +1493,7 @@ export function buildSnapshot(
       threads.push(out.thread);
       if (out.vocabOnly) vocabOnly++;
       if (opts.dropWords && nameLike.length) allowSaved++;
+      if (out.vocabOnly || (opts.dropWords && nameLike.length)) prints.push(rowPrint(r.raw));
       areas[out.thread.area] = (areas[out.thread.area] ?? 0) + 1;
       for (const l of out.leftovers) leftovers.push({ ...l, where });
       for (const u of out.unknowns) unknowns.push({ ...u, where });
@@ -1519,6 +1527,7 @@ export function buildSnapshot(
     dropped,
     vocabOnly,
     allowSaved,
+    prints,
   };
 }
 
