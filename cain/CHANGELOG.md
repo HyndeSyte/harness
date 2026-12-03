@@ -1,12 +1,16 @@
 # Changelog
 
-## 0.24.3
+## 0.24.4
 
 - A fix-only review round is still let through when the earlier findings hold a tool name ending in a date, but only that: a date written as eight digits on its own, or followed by more digits, now blocks the round, and the date has to be a real one (leap days included).
 - A card number written in groups with hyphens or spaces now blocks, in your brief and in the earlier findings.
 - The earlier findings sent with a fix-only round now come only from the seats' answers as the review runner kept them when they arrived; findings from rounds answered before this version aren't sent.
 - A review id can't be used twice: not for another change, not for the same change again, and not while a review with that id is queued.
 - A brief can't name a change key that looks like a pull request's.
+
+## 0.24.3
+
+- Your site no longer says items "moved 25 years ago". Your list writes days without a year, like "Nov 15", and the site read them as 2001; they now land in the right year.
 
 ## 0.24.2
 
