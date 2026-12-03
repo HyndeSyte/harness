@@ -1000,7 +1000,7 @@ back anything, it has no Supervisor access, and no switch.
   that looked unhealthy), to check the Supervisor log for who asked and why, and that if the watchdog
   asked, the App looked unhealthy to it, and that is what to fix, not the watchdog. Nothing rolls
   back by itself. Within a day of an update it carries the update line too, with the same words.
-- **Maintenance starts** (0.24.4): the Supervisor's own stops and starts count in no window, not as
+- **Maintenance starts** (0.25.1): the Supervisor's own stops and starts count in no window, not as
   asked restarts and not in the combined window below. A start after an asked stop is maintenance when
   the stop came while the Supervisor was frozen for a backup (the App's cold backup, nightly or before
   an install: the stop handler reads the Supervisor's `/info`, which every App may read, for at most

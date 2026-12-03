@@ -548,7 +548,7 @@ describe("stops that are asked", () => {
       const p = at(`c${i}`);                                              // each a new container
       if (i === 3) recordInstall(p, "0.14.0", t);                         // one of them an update
       const sid = `${i}`.padStart(16, "a");                               // each start of the run script its own id
-      // The update's own starts, the first two within 10 minutes of it, are maintenance (Cain 0.24.4); the others asked.
+      // The update's own starts, the first two within 10 minutes of it, are maintenance (Cain 0.25.1); the others asked.
       expect(recordBoot(p, t, n, sid)).toBe(i === 0 ? "boot" : i === 3 || i === 4 ? "maintenance" : "asked");
       const r = sessionStart(p, t + 5, null, n, "");
       expect(r.kind).toBe("boot");                                        // the first start in a container
@@ -643,7 +643,7 @@ describe("starts of the App's container, kept in /data", () => {
     expect(bootKind({ now: T + 601, stopAsked: false, install: i, bootsText: "" })).toBe("boot");
     expect(bootKind({ now: T + 601, stopAsked: true, install: i, bootsText: "" })).toBe("asked");
   });
-  test("Cain 0.24.4: an asked stop during the Supervisor's backup, or one of the update's own, starts as maintenance", () => {
+  test("Cain 0.25.1: an asked stop during the Supervisor's backup, or one of the update's own, starts as maintenance", () => {
     const i: Install = { id: "x", version: "0.14.0", previous: "0.13.5", at: T };
     // The update's own asked stops: the first two within 10 minutes of the version change; a third is asked.
     expect(bootKind({ now: T, stopAsked: true, install: i, bootsText: "" })).toBe("maintenance");
@@ -1664,7 +1664,7 @@ describe("one window over every start, asked restarts over a day, alarm texts th
   });
 });
 
-describe("restart alarms and the Supervisor's own work (Cain 0.24.4)", () => {
+describe("restart alarms and the Supervisor's own work (Cain 0.25.1)", () => {
   type At = (r?: string) => ReturnType<typeof paths>;
   // The Supervisor's /info, faked: its state, or a failure.
   const info = (state: string, status = 200) => (async () => new Response(JSON.stringify({ result: "ok", data: { state } }), { status })) as unknown as typeof fetch;

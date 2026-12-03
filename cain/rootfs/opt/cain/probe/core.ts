@@ -461,7 +461,7 @@ export function exitCause(count: string, code: string | null, line: string | nul
 }
 // The boots file: one "<epoch seconds> <kind>" line per start of the App's container, in /data:
 // "boot" counts; "asked" (after a stop the Supervisor asked for) and "update" (one of the first two
-// within UPDATE_BOOT_S of a version change) don't. "maintenance" (Cain 0.24.4) is the Supervisor's own
+// within UPDATE_BOOT_S of a version change) don't. "maintenance" (Cain 0.25.1) is the Supervisor's own
 // work, a kind of its own, counted in no window at all, not even the combined one: a start after an
 // asked stop that came while the Supervisor was frozen for a backup (its cold backup of the App, nightly
 // or before an install: "maintenance backup"), and a start after an asked stop that is one of the first
@@ -510,7 +510,7 @@ export function askedCount(asked: number[], now: number): string {
 // Each class of start is counted in its own windows, so a loop that mixes them (5 asked and 3 unseen in
 // an hour) or paces one class under its own limits stayed silent. Here every start counts, whatever its
 // kind: each container start from the boots file (boot, asked, update; never maintenance, the Supervisor's
-// own backup and update stops, Cain 0.24.4), and each restart of his session
+// own backup and update stops, Cain 0.25.1), and each restart of his session
 // from the starts file after an early exit, an unseen end or a late error exit. A container start also
 // writes a "boot" line to the starts file (the first session in it), and a requested or clean end of his
 // session is no restart of the App: neither is counted again here.

@@ -381,7 +381,7 @@ export function stopAsked(p: Paths, now: number, mem: string, start: string, t0?
   stopTime(p, now, "trap", since(t0));
   return marked;
 }
-// The stop came while the Supervisor was frozen for a backup (Cain 0.24.4): the trap's pending mark for
+// The stop came while the Supervisor was frozen for a backup (Cain 0.25.1): the trap's pending mark for
 // this very start says so, and the start after it is maintenance, counted in no window. Only a pending
 // mark naming this start is changed; anything else is left as it is.
 export function markBackup(p: Paths, start: string): boolean {
@@ -433,7 +433,7 @@ export function stopFinish(p: Paths, now: number, code: number, sig: number, t0?
 // The stop mark, taken: whether it counts for a container start now, after the start whose record is
 // last (its id). Only a promoted mark counts: a pending one (the stop never finished), a mark from
 // another start, an old-format, stale or garbled one never does. takeStop also says whether the stop came
-// during the Supervisor's backup (Cain 0.24.4), only for a mark that counts.
+// during the Supervisor's backup (Cain 0.25.1), only for a mark that counts.
 export function takeStop(p: Paths, now: number, last: string | null): { asked: boolean; backup: boolean } {
   const no = { asked: false, backup: false };
   const m = json<{ at?: unknown; id?: unknown; state?: unknown; backup?: unknown }>(p.stopAsked);
@@ -569,7 +569,7 @@ export function checkAll(p: Paths, now: number, notice: PassDeps["notice"]): voi
 // "Cain's App container keeps starting", and within a day of an install the line that names it.
 // Every start, an s6-only restart of the run script included, then clears any stop mark and the trap's
 // nonce, and keeps its id as the last start record, so a stale mark can never absorb a later crash.
-// Cain 0.24.4: "maintenance" (counted in no window) when the stop before it came during the Supervisor's
+// Cain 0.25.1: "maintenance" (counted in no window) when the stop before it came during the Supervisor's
 // backup (the mark says so, or frozen: the Supervisor is still frozen at this start), or is one of the
 // update's own (the first two within 10 minutes of a version change); the boots line names which.
 export function recordBoot(p: Paths, now: number, notice: PassDeps["notice"], start = "", frozen = false): string | null {
@@ -723,7 +723,7 @@ if (import.meta.main) {
       console.log(markAsked(p, idArg(arg)) ? "marked: this run's end was asked for" : "no run of his to mark");
     } else if (cmd === "stop-asked") {
       const marked = stopAsked(p, now(), idArg(arg), idArg(process.argv[4]), process.argv[5]);
-      // Cain 0.24.4: a stop while the Supervisor is frozen is its backup's (the mark is written first).
+      // Cain 0.25.1: a stop while the Supervisor is frozen is its backup's (the mark is written first).
       const backup = await supervisorFrozen(supervisorToken()) && markBackup(p, idArg(process.argv[4]));
       console.log(`${marked ? "the stop was asked for: pending, and his run marked" : "the stop was asked for: pending"}${backup ? ", during the Supervisor's backup" : ""}`);
     } else if (cmd === "stop-finish") {
