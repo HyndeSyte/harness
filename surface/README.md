@@ -281,27 +281,33 @@ revision, above: it is one of the files read from the commit's tree).
 `bun surface/export/tools/lines-check.ts --record <record> [--config <exporter config>] [--now <ISO time>]`
 prints `no line: <Id>` for each open row with no line, `stale: <Id>` for each line older than its row's
 last move, and `rule: <Id>: <what>` for each line that breaks a rule (a length or a fixed word, a Theme out
-of place, Written empty, a code-like token such as P123 or R-013, a path with a slash, "pull request", a
-word or a configured name the exporter would leave out, the private marker, two lines, or a Theme on a
-row that waits on the owner, which would show him only a count). It prints Ids and field names only,
-never a cell's text, reads no private terms, and exits 0 with nothing to fix, 1 with findings, 2 when the
+of place, Written empty, a code-like token such as P123 or R-013, a path with a slash, "pull request", an
+amount, an account number, a long number, one of the config's added stems or a configured name, which the
+exporter would leave out, the private marker, two lines, or a Theme on a row that waits on the owner,
+which would show him only a count). A money or health topic is no rule break: it shows. It prints Ids and
+field names only, never a cell's text, reads no private terms (the config, when given, gives only the
+names and the added stems), and exits 0 with nothing to fix, 1 with findings, 2 when the
 record can't be read.
 
 ### Privacy: it fails closed
 
-- **Version 4: the plain cells skip the rewrite, never an exclusion gate** (`export/lib.ts`, beside
-  `openRowTopic`). Title, Status, Waits and Done are written for him, so the strippers, the name
-  replacement, the proper-noun gate and the word lists below don't touch them: what he reads is what the
-  line says. Every gate that leaves a row out still runs: the private marker (`#private`) on the open row
-  or the line; a cell too long to match whole, on either; on the plain cells, the private terms, the
-  stems, money, account shapes, long numbers and (in place of the replacement) any part of a configured
-  name (`owner_names`, `names`); on the open row, the stems, money and account shapes, since they say what
-  the row is about, however its line is worded. A private term or a long number only in the open row
-  doesn't leave it out: that text is never sent. A row counted by theme sends no text, so only the private
+- **Version 4: the plain cells skip the rewrite and the topic gate, never a gate on what the text says**
+  (`export/lib.ts`, `isPlainExcluded` and the comment beside `namesConfigured`). Title, Status, Waits and
+  Done are written for him, so the strippers, the name replacement, the proper-noun gate and the word lists
+  below don't touch them: what he reads is what the line says. The owner decided (Dec 3) that his money and
+  health items show on his signed-in site, so no gate asks what a row is about: the generic money and
+  health stems below apply to neither the plain cells nor the open row ("Student loan plan", or "Your
+  patient portal is locked" over an open row that says "bank" or "clinic", is shown). What still leaves a
+  row out: the private marker (`#private`) on the open row or the line; a cell too long to match whole, on
+  either; and on the plain cells, the private terms, the owner's own added stems (the config's
+  `exclude_stems`), money amounts, account shapes, long numbers and (in place of the replacement) any part
+  of a configured name (`owner_names`, `names`). The open row's text is never sent, so nothing in it but
+  the marker and its length leaves a row out. A row counted by theme sends no text, so only the private
   marker leaves it out. The signer's run-time gate (`checkSigned`) walks the closed schema again and
-  refuses an item holding the marker, a term, a stem, money, an account shape, a long number or a
-  configured name, an id given twice, or items out of the app's order. A name on no list is not caught:
-  the line's own rules keep names out, and the lines check names the lines to fix.
+  refuses an item holding the marker, a term, an added stem, an amount, an account shape, a long number or
+  a configured name, an id given twice, or items out of the app's order. A name on no list is not caught:
+  the line's own rules keep names out, and the lines check names the lines to fix. Version 3 is unchanged:
+  the rules below, the generic stems included, still hold for it.
 - **The private terms file is required** (`--private-terms <file>`). One term a line; a line
   starting `re:` is a regular expression; a line starting `#` is a note. Every term matches any
   case, as a whole word. It has the same shape as the owner's review privacy list. A missing
@@ -699,7 +705,8 @@ P122 and P123 are the assistant's rows touched within 14 days: the fixture's Nex
 `state/surface.md`, holds and a note): version 4's items in the app's order, Move forced to `you`, since,
 last_moved, asked and fresh, every theme counted with zeros, the left-out, skipped and unwritten counts, a
 line for a closed row ignored; each privacy gate on the plain cells and the open row (the marker, a private
-term, a stem, money and account shapes, a long number, a configured name, an oversize cell), the plain text
+term, an added stem, an amount, an account shape, a long number, a configured name, an oversize cell), a money
+or health topic shown (the owner's decision of Dec 3), the plain text
 sent as written; every malformed version 4 shape refused by `wellFormed`, signed or not; the signer's gate;
 the command line (`--out`, the dry run and the unattended line); and the lines check, as functions and as a
 command. The Worker accepts and serves version 4 and still 3, and refuses a malformed 4 (`worker/worker.test.ts`

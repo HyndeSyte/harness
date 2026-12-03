@@ -53,6 +53,7 @@ describe("version 4 from the record", () => {
       ["P204", "you"],
       ["P201", "you"],
       ["P205", "cain"],
+      ["P211", "cain"],
       ["P206", "queued"],
       ["P209", "parked"],
     ]);
@@ -92,8 +93,10 @@ describe("version 4 from the record", () => {
   });
 
   test("the counts: left out, skipped (with a warning), with no line yet; a line for a closed item is ignored", () => {
-    expect([snap.excluded_rows, snap.skipped_rows, snap.unwritten_rows]).toEqual([3, 1, 1]);
-    expect(built.leftOut.term).toBe(2);
+    // Left out: P208 (the private marker) and P210 (a private term in its line). P211, a money row,
+    // is shown (the owner's decision of Dec 3: his money and health items show on his signed-in site).
+    expect([snap.excluded_rows, snap.skipped_rows, snap.unwritten_rows]).toEqual([2, 1, 1]);
+    expect(built.leftOut.term).toBe(1);
     expect(built.warnings).toHaveLength(1);
     expect(built.warnings[0]).toMatch(/PENDING\.md:\d+: row skipped, no valid Since time$/);
     expect(JSON.stringify(snap)).not.toContain("P299");
@@ -184,20 +187,37 @@ describe("version 4 privacy: the plain cells skip the rewrite, never the exclusi
     expect(sent([row("P1")], [line("P1", { status: "Ask ｊｕｎｉｐｅｒ." })]).excluded_rows).toBe(1);
   });
 
-  test("a stem leaves the row out in a plain cell or in the open row (the topic is never shown)", () => {
-    expect(sent([row("P1")], [line("P1", { title: "The dentist visit" })]).excluded_rows).toBe(1);
-    expect(sent([row("P1", "Book the dentist.")], [line("P1", { title: "A visit" })]).excluded_rows).toBe(1);
-    // The config's own stem too.
-    expect(sent([row("P1", "Call the lawyer.")], [line("P1")]).excluded_rows).toBe(1);
+  // The owner's decision of Dec 3: his money and health items show on his signed-in site. No gate asks
+  // what a row is about: the generic money and health stems apply to neither the plain cells nor the open row.
+  test("a money or health topic is shown: in a plain cell, and over an open row that names one", () => {
+    for (const [open, cells] of [
+      ["Tidy the shed.", { title: "Student loan plan" }],
+      ["Call the bank about the card.", { title: "Student loan plan", status: "The plan is drafted." }],
+      ["Ring the clinic.", { title: "The patient portal", status: "Your patient portal is locked." }],
+      ["Book the dentist.", { title: "The dentist visit", done: "Teeth cleaned." }],
+      ["Pay the $40 vet bill.", { title: "The vet visit" }],
+    ] as const) {
+      const s = sent([row("P1", open)], [line("P1", cells)]);
+      expect([open, s.items.length, s.excluded_rows]).toEqual([open, 1, 0]);
+    }
+    expect(sent([row("P1")], [line("P1", { status: "Your patient portal is locked." })]).items[0].status).toBe("Your patient portal is locked.");
   });
 
-  test("money and account shapes, in a plain cell or the open row; a long number in a plain cell", () => {
-    expect(sent([row("P1")], [line("P1", { status: "It came to $40." })]).excluded_rows).toBe(1);
-    expect(sent([row("P1", "Return the $40 drill.")], [line("P1")]).excluded_rows).toBe(1);
-    expect(sent([row("P1")], [line("P1", { waits: "The acct number" })]).excluded_rows).toBe(1);
-    expect(sent([row("P1")], [line("P1", { status: "Reference 88812345." })]).excluded_rows).toBe(1);
-    // A long number in the open row only is text that is never sent.
-    expect(sent([row("P1", "Shelf kit 88812345.")], [line("P1")]).items).toHaveLength(1);
+  test("in a plain cell, an amount, an account number, a long number or an added stem leaves the row out", () => {
+    for (const cells of [
+      { status: "It came to $40." },
+      { title: "Student loan, 40 dollars" },
+      { waits: "The acct number" },
+      { status: "Reference 88812345." },
+      // The config's own added stem (exclude_stems: lawyer).
+      { title: "Ask the lawyer" },
+    ]) {
+      const s = sent([row("P1")], [line("P1", cells)]);
+      expect([cells, s.items.length, s.excluded_rows]).toEqual([cells, 0, 1]);
+    }
+    // In the open row only, none of them leaves it out: that text is never sent.
+    for (const open of ["Return the $40 drill.", "Shelf kit 88812345.", "Call the lawyer.", "The acct number."])
+      expect([open, sent([row("P1", open)], [line("P1")]).items.length]).toEqual([open, 1]);
   });
 
   test("a cell too long to match whole, in the open row, leaves the row out with a warning", () => {
@@ -291,13 +311,21 @@ describe("version 4: the signer's run-time gate", () => {
     expect(await verifySnapshot(signSnapshot(snap, pk, policy), await keyList(key.publicEntry))).toBe(true);
   });
 
-  test("a private term, a stem, money or the marker put into a plain cell is refused, naming the path only", () => {
-    for (const text of ["Ask Juniper.", "The dentist.", "It was $40.", "Hidden #private", "Morgan has it."]) {
+  test("a private term, an amount, an account number, a long number, an added stem, a name or the marker in a plain cell is refused, naming the path only", () => {
+    for (const text of ["Ask Juniper.", "It was $40.", "The acct number.", "Reference 88812345.", "Ask the lawyer.", "Hidden #private", "Morgan has it."]) {
       const g = gated();
       g.items[0].status = text;
       const r = refusal(g);
       expect(r).toMatch(/^snapshot\.items\[0\]: /);
       expect(r).not.toContain(text);
+    }
+  });
+
+  test("a money or health topic passes the signer's gate (the owner's decision of Dec 3)", () => {
+    for (const text of ["Student loan plan.", "Your patient portal is locked.", "The dentist visit is booked."]) {
+      const g = gated();
+      g.items[0].status = text;
+      expect([text, refusal(g)]).toEqual([text, null]);
     }
   });
 
@@ -342,20 +370,20 @@ describe("version 4: the command line", () => {
     const r = await capture(["--record", PLAIN, "--private-terms", TERMS, "--config", CONFIG, "--out", outFile, "--key", join(keyDir, "surface.key"), "--made-at", NOW.toISOString()]);
     expect(r.code).toBe(0);
     const s = JSON.parse(readFileSync(outFile, "utf8"));
-    expect([s.version, s.items.length, s.unwritten_rows]).toEqual([4, 5, 1]);
+    expect([s.version, s.items.length, s.unwritten_rows]).toEqual([4, 6, 1]);
     expect(await verifySnapshot(s, await keyList(key.publicEntry))).toBe(true);
-    expect(r.out).toMatch(/Wrote 5 items/);
+    expect(r.out).toMatch(/Wrote 6 items/);
   });
 
   test("the dry run's counts; the unattended line keeps the feed's form and adds up", async () => {
     const report = join(mkdtempSync(join(tmpdir(), "surface-v4-report-")), "report.txt");
     // (--unattended takes no --made-at: the clock's time; the counts don't depend on it.)
     const r = await capture(["--record", PLAIN, "--private-terms", TERMS, "--config", CONFIG, "--dry-run", "--unattended", "--key", join(keyDir, "surface.key"), "--report", report]);
-    expect(r.err).toMatch(/Dry run: 5 items \(\d+ stale\), 3 counted by theme, 3 rows left out, 1 skipped, 1 with no line in state\/surface\.md yet\./);
+    expect(r.err).toMatch(/Dry run: 6 items \(\d+ stale\), 3 counted by theme, 2 rows left out, 1 skipped, 1 with no line in state\/surface\.md yet\./);
     const m = /^unattended: (\d+) in, (\d+) term, (\d+) word, (\d+) other, (\d+) up, (\d+) by the vocabulary, (\d+) by the allow list\.$/m.exec(r.err);
     expect(m).not.toBeNull();
     const [rowsIn, term, word, other, up, vocab, allow] = m!.slice(1).map(Number);
-    expect([rowsIn, term, word, other, up, vocab, allow]).toEqual([13, 2, 0, 3, 8, 0, 0]);
+    expect([rowsIn, term, word, other, up, vocab, allow]).toEqual([13, 1, 0, 3, 9, 0, 0]);
     expect(rowsIn).toBe(term + word + other + up);
   });
 });
@@ -367,7 +395,7 @@ describe("the lines check (export/tools/lines-check.ts)", () => {
 
   test("each rule, named by Id and field only", () => {
     const rec = record(
-      [row("P1"), row("P2"), row("P3"), row("P4"), row("P5"), row("P6"), row("P7", "Nightly.", "Robin"), row("P8"), row("P9")],
+      [row("P1"), row("P2"), row("P3"), row("P4"), row("P5"), row("P6"), row("P7", "Nightly.", "Robin"), row("P8"), row("P9"), row("P10"), row("P11")],
       [
         line("P1", { title: "x".repeat(61) }),
         line("P2", { status: "Waiting on P123 first." }),
@@ -376,11 +404,13 @@ describe("the lines check (export/tools/lines-check.ts)", () => {
         line("P5", { done: "The pull request is merged." }),
         line("P6", { move: "soon" }),
         line("P7", { area: "dock", theme: "checks" }),
-        line("P8", { status: "The dentist visit.", written: "" }),
+        line("P8", { status: "It came to $40.", written: "" }),
         line("P9", { waits: "Morgan's reply" }),
+        line("P10", { title: "Ask the lawyer" }),
+        line("P11", { title: "Student loan plan", status: "Your patient portal is locked." }),
       ],
     );
-    const f = linesCheck(rec, NOW.getTime(), ["owner", "robin"], { ownerNames: ["Robin"], names: ["Morgan Vale"] });
+    const f = linesCheck(rec, NOW.getTime(), ["owner", "robin"], { ownerNames: ["Robin"], names: ["Morgan Vale"], stems: ["lawyer"] });
     const rules = f.rules.join("\n");
     expect(rules).toMatch(/^P1: Title is empty or longer than 60 characters$/m);
     expect(rules).toMatch(/^P2: Status has a code-like token$/m);
@@ -390,10 +420,13 @@ describe("the lines check (export/tools/lines-check.ts)", () => {
     expect(rules).toMatch(/^P6: Move is not one of the fixed moves$/m);
     expect(rules).toMatch(/^P7: counted in a theme, but the row waits on the owner/m);
     expect(rules).toMatch(/^P8: Written is empty$/m);
-    expect(rules).toMatch(/^P8: Status has a money or health word/m);
+    expect(rules).toMatch(/^P8: Status has an amount, an account number, a long number or one of your added words/m);
     expect(rules).toMatch(/^P9: Waits names a configured person/m);
+    expect(rules).toMatch(/^P10: Title has an amount, an account number, a long number or one of your added words/m);
+    // A money or health topic is no rule break: it shows (the owner's decision of Dec 3).
+    expect(rules).not.toMatch(/^P11:/m);
     // Never a cell's text.
-    for (const w of ["P123 first", "R-013 review", "state/surface.md", "dentist", "Morgan"]) expect(rules).not.toContain(w);
+    for (const w of ["P123 first", "R-013 review", "state/surface.md", "$40", "Morgan", "lawyer"]) expect(rules).not.toContain(w);
   });
 
   test("the command: exit 1 with findings, 0 with none, 2 when the record can't be read", () => {

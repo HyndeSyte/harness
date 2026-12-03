@@ -256,6 +256,10 @@ const DOTTED_WORDS = ["a.m.", "p.m."];
 export interface Policy {
   terms: RegExp[];
   stems: RegExp;
+  // Only the stems the owner's config adds (exclude_stems), or null: version 4's plain lines are
+  // written for him and checked by lines-check, so the generic stems don't apply to them (Dane, Dec 3:
+  // his money and health items show on his signed-in site); his own added stems still do.
+  ownStems: RegExp | null;
   // Every word that classifies a row as the owner's: the role words and the configured names.
   owners: string[];
   // The owner's configured names only, replaced by "you" in every exported text.
@@ -410,6 +414,7 @@ export function makePolicy(termsText: string, config: ExporterConfig = {}, env: 
   return {
     terms,
     stems: stemPattern([...STEM_RULES, ...extra.map((stem): StemRule => ({ stem, mode: "prefix" }))]),
+    ownStems: extra.length ? stemPattern(extra.map((stem): StemRule => ({ stem, mode: "prefix" }))) : null,
     owners: [...DEFAULT_OWNER_NAMES, ...ownerNames].map(fold),
     ownerNames,
     names,
@@ -716,6 +721,24 @@ export function isExcluded(policy: Policy, ...texts: (string | null | undefined)
     const f = fold(t);
     return (
       policy.stems.test(f) ||
+      policy.terms.some((re) => re.test(n) || re.test(f)) ||
+      namesMoney(t) ||
+      namesAccount(t) ||
+      namesLongNumber(t)
+    );
+  });
+}
+
+// Version 4's gate on the plain cells: everything isExcluded checks except the generic stems (only the
+// owner's own added stems): the private terms, money amounts, account shapes and long numbers.
+export function isPlainExcluded(policy: Policy, ...texts: (string | null | undefined)[]): boolean {
+  return texts.some((t) => {
+    if (!t) return false;
+    if (oversize(t)) return true;
+    const n = normalise(t);
+    const f = fold(t);
+    return (
+      (policy.ownStems !== null && policy.ownStems.test(f)) ||
       policy.terms.some((re) => re.test(n) || re.test(f)) ||
       namesMoney(t) ||
       namesAccount(t) ||
@@ -1653,28 +1676,26 @@ export function lineProblem(l: SurfaceLine, madeAt: number): string | null {
 
 // The privacy gates for version 4 (surface/README.md, Privacy). The plain cells (Title, Status, Waits,
 // Done) are written for the owner, so they skip the version 3 rewrite (strippers, names, the proper-noun
-// gate, the word lists): what he reads is what was written. They still pass every exclusion gate:
+// gate, the word lists): what he reads is what was written. The owner decided (Dec 3) that his money
+// and health items show on his signed-in site, so no gate asks what a row is about: the generic stems
+// don't apply, and the open row's text (never sent) is checked only for the private marker and length.
+// The plain cells still pass every gate on what the text itself says:
 // - the private marker: on the open row (final, as before) and on the line itself;
 // - a cell too long to match whole (MATCH_SPAN), on the open row and on the plain cells: left out, warned;
-// - on the plain cells, everything isExcluded checks: the private terms, the stems, money, account
-//   shapes and long numbers. A plain cell that matches leaves the row out: it is the text that is sent;
+// - on the plain cells, isPlainExcluded: the private terms, the owner's own added stems (the config's
+//   exclude_stems), money amounts, account shapes and long numbers. A plain cell that matches leaves the
+//   row out: it is the text that is sent;
 // - on the plain cells, a configured name (the config's owner_names and names, namesConfigured): version 3
 //   rewrote one to "you" or "someone"; without the rewrite, a line that names a configured person leaves
 //   its row out instead (lines-check names the line to fix). A name on no list is not caught here: the
-//   line's own rules keep names out (surface/README.md, The plain lines);
-// - on the open row, the stems, money and account shapes (openRowTopic): they say what the row is about
-//   (money, health), which the surface never shows, however its line is worded. Not the private terms
-//   or long numbers: those guard the text itself, and the open row's text is never sent, so a row whose
-//   open-row text holds a private term is still sent when its plain cells are clean.
+//   line's own rules keep names out (surface/README.md, The plain lines).
 // A row counted by theme sends no text at all (only a count), so only the private marker leaves it out.
+// Version 3 is unchanged: its rows still pass isExcluded, generic stems included.
+
 // Whether a text names a configured person (owner_names or names, in any part, case or accent): the
 // version 3 name replacement would change it.
 export function namesConfigured(policy: Pick<Policy, "ownerNames" | "names">, ...texts: string[]): boolean {
   return texts.some((t) => replaceNames(t, policy) !== t.replace(/[\u0001-\u0004]/g, ""));
-}
-
-export function openRowTopic(policy: Policy, ...texts: string[]): boolean {
-  return texts.some((t) => policy.stems.test(fold(t)) || namesMoney(t) || namesAccount(t));
 }
 
 export interface ExportItem extends Item {
@@ -1740,7 +1761,7 @@ export function itemOf(
   if (line.area === "dock" && !line.asked && line.theme) return { kind: "theme", theme: line.theme as Theme, parked: move === "parked" };
   const plain = [line.title, line.status, line.waits ?? "", line.done];
   if ([...allCells(row), ...plain].some(oversize)) return { kind: "excluded", warning: `a cell longer than ${MATCH_SPAN} characters` };
-  if (openRowTopic(policy, ...allCells(row)) || isExcluded(policy, ...plain) || namesConfigured(policy, ...plain)) return { kind: "excluded", term: true };
+  if (isPlainExcluded(policy, ...plain) || namesConfigured(policy, ...plain)) return { kind: "excluded", term: true };
   const at = (t: string | undefined) => toTime(t, madeAt);
   const times = [since, ...notes.map(at), at(hold?.taken), at(hold?.renewed)].filter((t): t is number => t !== null);
   const lastMoved = Math.max(...times);
@@ -1992,7 +2013,7 @@ export function checkSignedV4(value: unknown, policy: Policy): void {
     if (problem) throw new Error(problem.includes(":") ? `${path}.${problem}` : `${path}: ${problem}`);
     const texts = [t.title, t.status, t.waits, t.done] as (string | null)[];
     if (texts.some((x) => x !== null && PRIVATE_TAG.test(x))) throw new Error(`${path}: the private marker`);
-    if (isExcluded(policy, ...texts)) throw new Error(`${path}: a number, an amount, an account shape, a stem or a private term`);
+    if (isPlainExcluded(policy, ...texts)) throw new Error(`${path}: a number, an amount, an account shape, an added stem or a private term`);
     if (namesConfigured(policy, ...texts.filter((x): x is string => x !== null))) throw new Error(`${path}: a configured name`);
     const id = (t.id as string).toUpperCase();
     if (seen.has(id)) throw new Error(`${path}.id: a record code given twice`);

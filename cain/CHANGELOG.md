@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.25.0
+
+- Your site moves to the new app's data: every item now shows as a plain-word line written for you, saying what it is, where it stands, what it waits on and when it's done.
+- Your money and health items now show on your site by their title. Amounts and account numbers are still kept off it: a line that holds one is left out until it's reworded.
+- Dates land in the right year.
+
 ## 0.24.3
 
 - Your site no longer says items "moved 25 years ago". Your list writes days without a year, like "Nov 15", and the site read them as 2001; they now land in the right year.

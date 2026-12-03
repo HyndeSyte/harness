@@ -432,7 +432,7 @@ describe("the command line fails closed", () => {
     }
     const s = JSON.parse(out.join("\n"));
     expect(s.sig).toBeUndefined();
-    expect([s.version, s.excluded_rows, s.unwritten_rows]).toEqual([4, 3, 1]);
+    expect([s.version, s.excluded_rows, s.unwritten_rows]).toEqual([4, 2, 1]);
   });
 });
 
@@ -1029,7 +1029,7 @@ describe("sixth round: more stems", () => {
   test("the dry run gives the items per area", async () => {
     const r = await capture(() => main(["--record", PLAIN, "--private-terms", TERMS, "--config", CONFIG, "--dry-run"]));
     expect(r.code).toBe(0);
-    expect(r.err).toContain("Dry run, items per area: dock 1, family 1, farm 1, home 2.");
+    expect(r.err).toContain("Dry run, items per area: dock 1, family 1, farm 1, home 2, money 1.");
     expect(built.areas.surface).toBe(1);
   });
 });

@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
 // The plain lines' check, for the assistant's nightly self-repair (surface/README.md, The plain lines):
 //   bun surface/export/tools/lines-check.ts --record <record checkout> [--config <exporter config>] [--now <ISO time>]
-// (the config, when given, gives only the names: the owner's, so a row waiting on him is known as the
-// exporter knows it, and every configured name, which leaves a line's row out)
+// (the config, when given, gives only the names and the added stems: the owner's, so a row waiting on him is known as the
+// exporter knows it, every configured name, and the config's own added stems, which leave a line's row out)
 // Reads the record's state/PENDING.md, state/surface.md, the holds file and the notes from the checkout,
 // and prints one line per finding:
 //   no line: <Id>                 an open row with no line in state/surface.md (the app counts it, unshown)
@@ -27,7 +27,6 @@ import {
   openTable,
   readHolds,
   stateOf,
-  STEM_RULES,
   stemPattern,
   SURFACE_FILE,
   surfaceLines,
@@ -44,18 +43,21 @@ const CODE_LIKE = /(?<![\p{L}\p{N}_])\p{L}{1,3}-?\p{Nd}+(?![\p{L}\p{N}_])/u;
 const PATH_LIKE = /\S\/\S/u;
 const DIGIT_SLASH = /^\p{Nd}+(?:\/\p{Nd}+)+$/u;
 const JARGON = /(?<![\p{L}])(?:pull\s+requests?|PRs?)(?![\p{L}])/u;
-const STEMS = stemPattern(STEM_RULES);
 
 // The configured names (the config's owner_names and names), as the exporter reads them.
 export interface People {
   ownerNames: string[];
   names: string[];
+  // The config's own added stems (exclude_stems). The generic stems don't apply to the plain lines
+  // (Dane, Dec 3: his money and health items show on his signed-in site).
+  stems?: string[];
 }
 const NOBODY: People = { ownerNames: [], names: [] };
 
 // The rule breaks in one line's plain cells, by field name only.
 export function ruleBreaks(l: SurfaceLine, madeAt: number, people: People = NOBODY): string[] {
   const out: string[] = [];
+  const own = people.stems?.length ? stemPattern(people.stems.map((stem) => ({ stem, mode: "prefix" as const }))) : null;
   const shape = lineProblem(l, madeAt);
   if (shape) out.push(shape);
   if (!l.written) out.push("Written is empty");
@@ -68,8 +70,8 @@ export function ruleBreaks(l: SurfaceLine, madeAt: number, people: People = NOBO
     if (text.split(/\s+/).some((w) => PATH_LIKE.test(w) && !DIGIT_SLASH.test(w.replace(/[.,;:!?)]+$/, "")))) out.push(`${name} has a path`);
     if (JARGON.test(text)) out.push(`${name} says "pull request"`);
     // Only an item's text is sent, so only an item's line is left out for these (a theme line is a count).
-    if (!themed && (STEMS.test(fold(text)) || namesMoney(text) || namesAccount(text) || namesLongNumber(text)))
-      out.push(`${name} has a money or health word, an amount or a long number: the exporter leaves the row out`);
+    if (!themed && ((own !== null && own.test(fold(text))) || namesMoney(text) || namesAccount(text) || namesLongNumber(text)))
+      out.push(`${name} has an amount, an account number, a long number or one of your added words: the exporter leaves the row out`);
     if (!themed && namesConfigured(people, text)) out.push(`${name} names a configured person: the exporter leaves the row out`);
     if (/#private/i.test(text)) out.push(`${name} carries the private marker: the exporter leaves the row out`);
   }
@@ -133,7 +135,7 @@ if (import.meta.main) {
     const strings = (v: unknown) => (Array.isArray(v) ? v.filter((n): n is string => typeof n === "string") : []);
     const ownerNames = strings(config?.owner_names).filter((n) => !DEFAULT_OWNER_NAMES.includes(fold(n).trim()));
     const owners = [...DEFAULT_OWNER_NAMES, ...ownerNames.map((n) => fold(n).trim())];
-    f = linesCheck(record, now, owners, { ownerNames, names: strings(config?.names) });
+    f = linesCheck(record, now, owners, { ownerNames, names: strings(config?.names), stems: strings(config?.exclude_stems) });
   } catch (e) {
     console.error(`lines-check: ${e instanceof Error ? e.message : String(e)}`);
     process.exit(2);
