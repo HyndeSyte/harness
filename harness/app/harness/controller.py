@@ -479,6 +479,11 @@ class Controller:
             self._beat()
         if self.family_gmail is not None:
             self.family_gmail.run(paused=commands.is_paused(self.ledger))
+            # 0.26.0: while no school-runs rule is set, one card asks him which runs go on ahead: whenever school
+            # runs are in use here (ask_school_rule checks), in proactive hours and not while stopped.
+            ask_rule = getattr(self.family_gmail, "ask_school_rule", None)
+            if ask_rule is not None and self._proactive_ok():
+                ask_rule(self.config.owner_user_id, paused=commands.is_paused(self.ledger))
             self._beat()
         if self.mail_dates is not None:
             self.mail_dates.run(paused=commands.is_paused(self.ledger))
@@ -3420,7 +3425,7 @@ class Controller:
             h.finish("none", "No calendar digest is waiting. Today's was already posted, "
                              "or it isn't 7:00 AM yet.")
             return
-        # 0.25.1: "said" is his digest as he'd see it (Today, one line per event, its problems), ready
+        # 0.26.1: "said" is his digest as he'd see it (Today, one line per event, its problems), ready
         # to fold in, each message marked "1 of 2" when a long day takes two; "parts" one by one.
         # "detail" is the full digest, for Cain only, never posted.
         detail = render.plain(self.ledger.get_meta("last_digest_text") or "")
@@ -3614,7 +3619,7 @@ class Controller:
             return
         with self.ledger.tx() as db:
             self.ledger.set_meta("digest_held_at", "", db)
-            # 0.25.1: his digest alone, the shape he reads every morning, one message or two in
+            # 0.26.1: his digest alone, the shape he reads every morning, one message or two in
             # order, each marked; the full text stays Cain's. The next digest names to Cain any
             # that didn't reach him (daily.unsent).
             daily.sent_parts(self.ledger, [self.ledger.enqueue(chat_id=self.config.owner_user_id, kind="alert",
@@ -3810,6 +3815,9 @@ class Controller:
                 far = self.family_gmail.school_far_line()
                 if far:
                     lines.append(far)
+                rule = getattr(self.family_gmail, "school_rule_line", lambda: "")()
+                if rule:
+                    lines.append(rule)
         if self.calendar_change is not None:
             lines.append(self.calendar_change.status_line())
         if last:
