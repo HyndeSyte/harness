@@ -323,16 +323,18 @@ test("the real exporter accepts the run copy and the policy the feed pins (a che
   writeFileSync(join(r.e.policy, "private-terms.txt"), readFileSync(join(src, "private-terms.txt")));
   writeFileSync(join(r.e.policy, "exporter.json"), readFileSync(join(src, "exporter.json")));
   r.commit("state/PENDING.md", readFileSync(join(src, "synthetic", "state", "PENDING.md"), "utf8"));
+  // Version 4 (Cain 0.25.0): the plain lines beside the open list; both rows go up through them, none by a word list.
+  r.commit("state/surface.md", readFileSync(join(src, "synthetic", "state", "surface.md"), "utf8"));
   const feed = makeFeed({ ...r.e, now: () => Date.now() });
   await feed.tick();
   const tip = sh(join(r.R, "work"), "rev-parse", "HEAD");
   feed.pin(tip, feed.digests()!);
   const c = feed.check();
   expect(c.code).toBe(0);
-  expect(c.counts).toEqual({ rowsIn: 2, term: 0, word: 0, other: 0, up: 2, vocab: 0, allow: 2 });
-  // Cain 0.24.0: the two allow-listed rows' digests, from the private report; no row text in them.
-  expect(c.prints).toHaveLength(2);
-  expect(c.prints!.every((x) => /^[0-9a-f]{16}$/.test(x))).toBe(true);
+  expect(c.counts).toEqual({ rowsIn: 2, term: 0, word: 0, other: 0, up: 2, vocab: 0, allow: 0 });
+  // Cain 0.24.0 kept the allow-listed rows' digests; from version 4 no row is up through a list, so the
+  // report's digests line is there and empty.
+  expect(c.prints).toEqual([]);
   expect(c.approval![1]).toMatch(/^[0-9a-f]{64}$/);
 }, 30_000);
 
