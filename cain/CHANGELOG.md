@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.4
+
+- Restart alarms no longer fire for a normal install or backup. The stops and starts Home Assistant makes for a backup of the App, or to install an update, are now counted as maintenance, not as restarts.
+- A real loop of restarts, asked for or crashing, still alarms as before.
+
 ## 0.24.3
 
 - Your site no longer says items "moved 25 years ago". Your list writes days without a year, like "Nov 15", and the site read them as 2001; they now land in the right year.

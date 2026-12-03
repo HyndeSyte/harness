@@ -461,16 +461,34 @@ export function exitCause(count: string, code: string | null, line: string | nul
 }
 // The boots file: one "<epoch seconds> <kind>" line per start of the App's container, in /data:
 // "boot" counts; "asked" (after a stop the Supervisor asked for) and "update" (one of the first two
-// within UPDATE_BOOT_S of a version change) don't.
-export type BootKind = "boot" | "asked" | "update";
-export function bootKind(o: { now: number; stopAsked: boolean; install: Install | null; bootsText: string }): BootKind {
-  if (o.stopAsked) return "asked";
+// within UPDATE_BOOT_S of a version change) don't. "maintenance" (Cain 0.24.4) is the Supervisor's own
+// work, a kind of its own, counted in no window at all, not even the combined one: a start after an
+// asked stop that came while the Supervisor was frozen for a backup (its cold backup of the App, nightly
+// or before an install: "maintenance backup"), and a start after an asked stop that is one of the first
+// two within UPDATE_BOOT_S of a version change (the update's own stops: "maintenance update"). On Dec 3
+// one install (a cold backup's stop and start, then the update's stops and the new version's start)
+// counted twice as asked, so a day of installs and the nightly backup passed the 12-a-day limits and
+// alarmed for work the owner chose. A loop of asked restarts outside those still counts as asked.
+export type BootKind = "boot" | "asked" | "update" | "maintenance";
+export type MaintenanceWhy = "backup" | "update";
+export function bootKind(o: { now: number; stopAsked: boolean; install: Install | null; bootsText: string; backup?: boolean }): BootKind {
   const i = o.install;
+  let update = false;
   if (i && i.at > 0 && o.now >= i.at && o.now - i.at <= UPDATE_BOOT_S) {
-    const since = o.bootsText.split("\n").map((l) => l.trim().split(/\s+/)).filter((p) => Number(p[0]) >= i.at && p[1] === "update").length;
-    if (since < UPDATE_BOOTS) return "update";
+    const since = o.bootsText.split("\n").map((l) => l.trim().split(/\s+/))
+      .filter((p) => Number(p[0]) >= i.at && (p[1] === "update" || (p[1] === "maintenance" && p[2] === "update"))).length;
+    update = since < UPDATE_BOOTS;
   }
-  return "boot";
+  if (o.stopAsked) return o.backup === true || update ? "maintenance" : "asked";
+  return update ? "update" : "boot";
+}
+// Why a maintenance start is one (the boots line names it): the backup when the Supervisor was frozen.
+export function maintenanceWhy(backup: boolean): MaintenanceWhy { return backup ? "backup" : "update"; }
+// The Supervisor's /info (every App may read it, no API role): its state is "freeze" for the whole of a
+// backup (and a restore), the App's cold-backup stop and the start after it included. Only an answer that
+// is the Supervisor's JSON with result "ok" and data.state exactly "freeze" counts; anything else is no.
+export function frozenAnswer(body: string): boolean {
+  try { const j = JSON.parse(body); return j?.result === "ok" && j?.data?.state === "freeze"; } catch { return false; }
 }
 export function parseBoots(text: string): number[] { return startLines(text, /^boot$/); }
 export function tooManyBoots(boots: number[], now: number): boolean { return startsIn(boots, now) > BOOTS_MAX; }
@@ -491,7 +509,8 @@ export function askedCount(asked: number[], now: number): string {
 // -- every start together (eighth round) -------------------------------------------------------------
 // Each class of start is counted in its own windows, so a loop that mixes them (5 asked and 3 unseen in
 // an hour) or paces one class under its own limits stayed silent. Here every start counts, whatever its
-// kind: each container start from the boots file (boot, asked, update), and each restart of his session
+// kind: each container start from the boots file (boot, asked, update; never maintenance, the Supervisor's
+// own backup and update stops, Cain 0.24.4), and each restart of his session
 // from the starts file after an early exit, an unseen end or a late error exit. A container start also
 // writes a "boot" line to the starts file (the first session in it), and a requested or clean end of his
 // session is no restart of the App: neither is counted again here.

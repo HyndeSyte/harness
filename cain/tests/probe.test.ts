@@ -6,12 +6,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  afterStart, ago, ASK_EVERY_S, allCount, allStarts, alarmFor, askDue, askedCount, bootKind, tooManyAll, endKind, exitCause, type Facts, hourlyState, inWindow, type Install,
+  afterStart, ago, ASK_EVERY_S, allCount, allStarts, alarmFor, askDue, askedCount, bootKind, frozenAnswer, tooManyAll, endKind, exitCause, type Facts, hourlyState, inWindow, type Install,
   lastCode, lastSlot, layers, localTime, logLine, parseAsked, parseBoots, parseSelf, parseStarts, parseUnseen, pass, PROBE_CHAT, PROBE_LINE,
   PROBE_REPLY, screenOf, shouldPing, startsIn, tooManyAsked, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen, unseenCount,
 } from "../rootfs/opt/cain/probe/core";
 import {
-  classify, markAsked, markGone, paths, since, recordBoot, recordInstall, recordStart, runPass, sessionLogLine, sessionStart, stopAsked, stopFinish, takeStopMark,
+  checkBoots, classify, markAsked, markBackup, markGone, paths, since, recordBoot, recordInstall, recordStart, runPass, sessionLogLine, sessionStart, stopAsked, stopFinish, supervisorFrozen, takeStop, takeStopMark,
   writeWhole, type PassDeps,
 } from "../rootfs/opt/cain/probe/main";
 import { aboveWhy, chainVerdicts, folderWhy } from "../rootfs/opt/cain/probe/folder";
@@ -548,7 +548,8 @@ describe("stops that are asked", () => {
       const p = at(`c${i}`);                                              // each a new container
       if (i === 3) recordInstall(p, "0.14.0", t);                         // one of them an update
       const sid = `${i}`.padStart(16, "a");                               // each start of the run script its own id
-      expect(recordBoot(p, t, n, sid)).toBe(i === 0 ? "boot" : "asked");
+      // The update's own starts, the first two within 10 minutes of it, are maintenance (Cain 0.24.4); the others asked.
+      expect(recordBoot(p, t, n, sid)).toBe(i === 0 ? "boot" : i === 3 || i === 4 ? "maintenance" : "asked");
       const r = sessionStart(p, t + 5, null, n, "");
       expect(r.kind).toBe("boot");                                        // the first start in a container
       stopAsked(p, t + 60, r.id, sid);                                    // the owner stops it within a minute
@@ -641,6 +642,26 @@ describe("starts of the App's container, kept in /data", () => {
     expect(bootKind({ now: T + 200, stopAsked: false, install: i, bootsText: `${T} update\n${T + 100} update\n` })).toBe("boot");
     expect(bootKind({ now: T + 601, stopAsked: false, install: i, bootsText: "" })).toBe("boot");
     expect(bootKind({ now: T + 601, stopAsked: true, install: i, bootsText: "" })).toBe("asked");
+  });
+  test("Cain 0.24.4: an asked stop during the Supervisor's backup, or one of the update's own, starts as maintenance", () => {
+    const i: Install = { id: "x", version: "0.14.0", previous: "0.13.5", at: T };
+    // The update's own asked stops: the first two within 10 minutes of the version change; a third is asked.
+    expect(bootKind({ now: T, stopAsked: true, install: i, bootsText: "" })).toBe("maintenance");
+    expect(bootKind({ now: T + 100, stopAsked: true, install: i, bootsText: `${T} maintenance update\n` })).toBe("maintenance");
+    expect(bootKind({ now: T + 200, stopAsked: true, install: i, bootsText: `${T} maintenance update\n${T + 100} update\n` })).toBe("asked");
+    // A backup's maintenance start doesn't use up the update's two.
+    expect(bootKind({ now: T + 200, stopAsked: true, install: i, bootsText: `${T} maintenance backup\n${T + 100} maintenance backup\n` })).toBe("maintenance");
+    // The backup: maintenance whenever the stop was asked, with or without an install.
+    expect(bootKind({ now: T, stopAsked: true, install: null, bootsText: "", backup: true })).toBe("maintenance");
+    expect(bootKind({ now: T + 601, stopAsked: true, install: i, bootsText: "", backup: true })).toBe("maintenance");
+    // A start with no asked stop (a crash) is never maintenance, frozen or not.
+    expect(bootKind({ now: T + 601, stopAsked: false, install: i, bootsText: "", backup: true })).toBe("boot");
+    expect(bootKind({ now: T, stopAsked: false, install: null, bootsText: "", backup: true })).toBe("boot");
+    // Maintenance is in no window: not asked, not a counted boot, not in the combined count.
+    const boots = `${T - 9} maintenance backup\n${T - 8} maintenance update\n`;
+    expect(parseAsked(boots)).toEqual([]);
+    expect(parseBoots(boots)).toEqual([]);
+    expect(allStarts(boots, "")).toEqual([]);
   });
   test("a boot loop within a day of an install raises the update line too, and it comes down once neither loop stands", () => {
     const { notices, n, at } = startsWorld();
@@ -1640,5 +1661,126 @@ describe("one window over every start, asked restarts over a day, alarm texts th
       expect(d).not.toMatch(/turn it off/i);
     }
     expect(src("DOCS.md").replace(/\s+/g, " ")).toContain("a stop that took too long to finish (the stop drill timings show it)");
+  });
+});
+
+describe("restart alarms and the Supervisor's own work (Cain 0.24.4)", () => {
+  type At = (r?: string) => ReturnType<typeof paths>;
+  // The Supervisor's /info, faked: its state, or a failure.
+  const info = (state: string, status = 200) => (async () => new Response(JSON.stringify({ result: "ok", data: { state } }), { status })) as unknown as typeof fetch;
+  test("the Supervisor's state: only an ok answer saying freeze counts, and no token, an error or a timeout is no", async () => {
+    expect(await supervisorFrozen("tok-0123456789", info("freeze"))).toBe(true);
+    expect(await supervisorFrozen("tok-0123456789", info("running"))).toBe(false);
+    expect(await supervisorFrozen("tok-0123456789", info("freeze", 403))).toBe(false);
+    expect(await supervisorFrozen(null, info("freeze"))).toBe(false);
+    expect(await supervisorFrozen("bad token\n", info("freeze"))).toBe(false);
+    expect(await supervisorFrozen("tok-0123456789", (async () => { throw new Error("no answer"); }) as unknown as typeof fetch)).toBe(false);
+    const slow = ((_u: string, o: RequestInit) => new Promise((_r, j) => o.signal!.addEventListener("abort", () => j(new Error("timeout"))))) as unknown as typeof fetch;
+    expect(await supervisorFrozen("tok-0123456789", slow, 50)).toBe(false);
+    expect(frozenAnswer('{"result":"error","data":{"state":"freeze"}}')).toBe(false);
+    expect(frozenAnswer("freeze")).toBe(false);
+    // The token goes in the header only, to the Supervisor's own address.
+    let seen: [string, Headers] | null = null;
+    const spy = (async (u: string, o: RequestInit) => { seen = [u, new Headers(o.headers)]; return new Response('{"result":"ok","data":{"state":"freeze"}}'); }) as unknown as typeof fetch;
+    await supervisorFrozen("tok-0123456789", spy);
+    expect(seen![0]).toBe("http://supervisor/info");
+    expect(seen![1].get("authorization")).toBe("Bearer tok-0123456789");
+  });
+  test("the backup mark: only on this start's pending mark, carried through the finish script, and only a counted mark says backup", () => {
+    const { p, n, at } = startsWorld();
+    recordBoot(at("c0"), T - 100, n, S1);
+    expect(markBackup(at("c0"), S1)).toBe(false);                         // no mark yet
+    stopAsked(at("c0"), T, "", S1);
+    expect(markBackup(at("c0"), S2)).toBe(false);                         // another start's
+    expect(markBackup(at("c0"), S1)).toBe(true);
+    expect(JSON.parse(readFileSync(p.stopAsked, "utf8"))).toEqual({ at: T, id: S1, state: "pending", backup: true });
+    expect(stopFinish(at("c0"), T + 1, 256, 15)).toBe(true);
+    expect(JSON.parse(readFileSync(p.stopAsked, "utf8"))).toEqual({ at: T + 1, id: S1, state: "asked", backup: true });
+    expect(markBackup(at("c0"), S1)).toBe(false);                         // a promoted mark isn't changed
+    expect(takeStop(p, T + 20, S1)).toEqual({ asked: true, backup: true });
+    // A backup mark the stop never finished (a kill): no asked stop, so the start counts.
+    recordBoot(at("c1"), T + 100, n, S2);
+    stopAsked(at("c1"), T + 200, "", S2);
+    markBackup(at("c1"), S2);
+    expect(stopFinish(at("c1"), T + 201, 256, 9)).toBe(false);
+    expect(recordBoot(at("c2"), T + 230, n, S3, true)).toBe("boot");
+  });
+
+  // One container: the run script starts (frozen: the Supervisor still frozen at the start), his session
+  // starts; then the caller stops it.
+  function start(at: At, n: (...a: string[]) => number, c: string, t: number, sid: string, frozen = false) {
+    const p = at(c);
+    const kind = recordBoot(p, t, n, sid, frozen);
+    const r = sessionStart(p, t + 5, null, n, "");
+    return { p, kind, run: r.id, sid };
+  }
+  // The Supervisor stops it (the trap, then the finish script with 256/15), during a backup or not.
+  function stop(c: { p: ReturnType<typeof paths>; run: string; sid: string }, t: number, backup: boolean) {
+    stopAsked(c.p, t, c.run, c.sid);
+    if (backup) expect(markBackup(c.p, c.sid)).toBe(true);
+    expect(stopFinish(c.p, t + 1, 256, 15)).toBe(true);
+  }
+  test("Dec 3 replayed: six installs, each with its cold backup, and the nightly backup, in one day, send no restart alarm", () => {
+    const { notices, n, at } = startsWorld();
+    recordInstall(at("c0"), "0.24.0", T - 86400 * 3);
+    let k = 0;
+    // The next container, its own start id (each start of the run script its own).
+    const next = (t: number, frozen = false) => { k++; return start(at, n, `c${k}`, t, `${k}`.padStart(16, "b"), frozen); };
+    const kinds: string[] = [];
+    let c = next(T - 3600);                       // running since before the day
+    kinds.push(c.kind!);
+    let t = T;
+    // The nightly backup, at 2 AM: the cold backup's stop and the start after it.
+    stop(c, t, true);
+    c = next(t + 40); kinds.push(c.kind!);
+    // Six installs through the day, each as the Supervisor log showed Dec 3's: a shutdown for the cold
+    // backup, a start after it, the update's stop, and the start of the new version.
+    for (let i = 1; i <= 6; i++) {
+      t = T + i * 1800;
+      stop(c, t, true);                                                   // the backup before the update
+      c = next(t + 45, i % 2 === 0); kinds.push(c.kind!);
+      stop(c, t + 180, false);                                            // the update's stop
+      recordInstall(at(`c${k + 1}`), `0.24.${i}`, t + 200);               // the run script: install, then boot
+      c = next(t + 200); kinds.push(c.kind!);
+      checkBoots(c.p, t + 600, n);                                        // the probe's pass in between
+    }
+    expect(kinds).toEqual(["boot", ...Array(13).fill("maintenance")]);
+    const boots = readFileSync(at().boots, "utf8");
+    expect(boots.match(/ maintenance backup$/gm)!.length).toBe(7);
+    expect(boots.match(/ maintenance update$/gm)!.length).toBe(6);
+    expect(parseAsked(boots)).toEqual([]);
+    expect(allStarts(boots, readFileSync(at().starts, "utf8")).length).toBe(1);
+    expect(notices.filter((x) => x[0] === "tell")).toEqual([]);
+  });
+  test("a requested restart every 11 minutes still alarms, an install in the middle forgiving only its own start", () => {
+    const { notices, n, at } = startsWorld();
+    const kinds: string[] = [];
+    let c = start(at, n, "c0", T, "0".padStart(16, "9"));
+    kinds.push(c.kind!);
+    for (let i = 1; i <= 15; i++) {
+      const t = T + i * 660;
+      stop(c, t - 30, false);
+      if (i === 5) recordInstall(at(`c${i}`), "0.24.4", t);
+      c = start(at, n, `c${i}`, t, `${i}`.padStart(16, "9"));
+      kinds.push(c.kind!);
+    }
+    expect(kinds.filter((x) => x === "maintenance").length).toBe(1);      // the new version's start only
+    expect(kinds.filter((x) => x === "asked").length).toBe(14);
+    expect(tells(notices)).toContain("asked-loop");
+    expect(tells(notices)).toContain("start-loop");
+  });
+  test("a crash loop (no clean stop) still alarms, during a backup too", () => {
+    const { notices, n, at } = startsWorld();
+    let c = start(at, n, "c0", T, "0".padStart(16, "8"));
+    const kinds: string[] = [c.kind!];
+    for (let i = 1; i <= 4; i++) {
+      stopAsked(c.p, T + i * 300 - 20, c.run, c.sid);                     // the trap ran, the stop never finished
+      markBackup(c.p, c.sid);
+      expect(stopFinish(c.p, T + i * 300 - 19, 256, 9)).toBe(false);      // killed
+      c = start(at, n, `c${i}`, T + i * 300, `${i}`.padStart(16, "8"), true);
+      kinds.push(c.kind!);
+    }
+    expect(kinds).toEqual(["boot", "boot", "boot", "boot", "boot"]);
+    expect(tells(notices)).toContain("boots");
   });
 });
