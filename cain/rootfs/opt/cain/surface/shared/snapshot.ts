@@ -7,7 +7,6 @@ import {
   parseKeyEntries,
   PURPOSE_SNAPSHOT,
   signedBytesOf,
-  SNAPSHOT_VERSION,
   wellFormed,
   type KeyEntry,
   type Revision,
@@ -17,8 +16,9 @@ export {
   isCount,
   READ_VERSIONS,
   THREAD_FIELDS,
-  THREAD_FIELDS_V2,
   wellFormed,
+  itemProblem,
+  themesProblem,
   APP_ID,
   canonical,
   fromBase64,
@@ -57,8 +57,9 @@ export interface Thread {
   phase: Phase;
 }
 
+// Version 3's signed object (threads). Version 4's is SignedV4 in ./v4.
 export interface Signed {
-  version: typeof SNAPSHOT_VERSION;
+  version: 3;
   app: typeof APP_ID;
   purpose: typeof PURPOSE_SNAPSHOT;
   // The signing key's id, inside the signed bytes.
@@ -76,6 +77,8 @@ export interface Signed {
 export interface Snapshot extends Signed {
   sig: string;
 }
+export type { Area, Item, Move, SignedV4, SnapshotV4, Theme, ThemeCount } from "./v4";
+export { AREAS, MOVES, THEMES, TITLE_MAX as ITEM_TITLE_MAX, LINE_MAX } from "./v4";
 // (wellFormed, in canonical.ts, checks a received value has exactly this shape.)
 
 export async function keyIdOf(rawPublicKey: Uint8Array): Promise<string> {
