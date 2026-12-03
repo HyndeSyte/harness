@@ -1,12 +1,20 @@
 # Changelog
 
-## 0.23.1
+## 0.24.1
 
 - A fix-only review round is still let through when the earlier findings hold a tool name ending in a date, but only that: a date written as eight digits on its own, or followed by more digits, now blocks the round, and the date has to be a real one (leap days included).
 - A card number written in groups with hyphens or spaces now blocks, in your brief and in the earlier findings.
 - The earlier findings sent with a fix-only round now come only from the seats' answers as the review runner kept them when they arrived; findings from rounds answered before this version aren't sent.
 - A review id can't be used twice: not for another change, not for the same change again, and not while a review with that id is queued.
 - A brief can't name a change key that looks like a pull request's.
+
+## 0.24.0
+
+- Far fewer taps for your site: a new task or two in plain English now uploads by itself. Only many new rows at once that pass only through the large word list or your allow list hold an upload, and then you get at most one new dry run line a day.
+- The App now tells those rows apart, not just counts them, so one row can no longer quietly take another's place. It keeps a short digest of each, never the text, and never sends one anywhere.
+- If the dry run you turned on came from an earlier version, the App runs it once again and its line says so: turn that one on to keep uploading.
+- The feed's lock failing has an alarm of its own, told once even when the App can't write down that it told you.
+- The setup alarm comes again when what it waits on changes.
 
 ## 0.23.0
 
