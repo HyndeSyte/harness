@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  afterStart, ago, allCount, allStarts, alarmFor, askDue, askedCount, bootKind, tooManyAll, endKind, exitCause, type Facts, hourlyState, inWindow, type Install,
+  afterStart, ago, ASK_EVERY_S, allCount, allStarts, alarmFor, askDue, askedCount, bootKind, tooManyAll, endKind, exitCause, type Facts, hourlyState, inWindow, type Install,
   lastCode, lastSlot, layers, localTime, logLine, parseAsked, parseBoots, parseSelf, parseStarts, parseUnseen, pass, PROBE_CHAT, PROBE_LINE,
   PROBE_REPLY, screenOf, shouldPing, startsIn, tooManyAsked, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen, unseenCount,
 } from "../rootfs/opt/cain/probe/core";
@@ -27,6 +27,27 @@ const S1 = "1111111111111111", S2 = "2222222222222222", S3 = "3333333333333333";
 const ROOT = join(import.meta.dir, "..");
 const MAIN = join(ROOT, "rootfs/opt/cain/probe/main.ts");
 const src = (p: string) => readFileSync(join(ROOT, p), "utf8");
+// The lines of a file that could read or keep the owner's messages: the removed round trip's names
+// (probe/seen, lostMessages, parseIds, and "reached", its mark that a message reached his session).
+// The one place "reached" may stand is a regex literal inside LIMIT_PATTERNS or LIMIT_UI, Claude Code's
+// own limit screen; every line in those lists must be a lone regex literal, and its comment is checked.
+const READ_GUARD = /reached|probe\/seen|lostMessages|parseIds/;
+function noReadCode(text: string): string[] {
+  const bad: string[] = [];
+  let inList = false;
+  for (const line of text.split("\n")) {
+    if (inList) {
+      if (/^\];\s*$/.test(line)) { inList = false; continue; }
+      const m = line.match(/^\s*(\/.+?\/[dgimsuy]*),\s*(\/\/.*)?$/);
+      if (!m) { bad.push(line); continue; }
+      if (/probe\/seen|lostMessages|parseIds/.test(m[1]) || READ_GUARD.test(m[2] ?? "")) bad.push(line);
+      continue;
+    }
+    if (/^(export )?const (LIMIT_PATTERNS|LIMIT_UI)\b[^=]*= \[\s*$/.test(line)) { inList = true; continue; }
+    if (READ_GUARD.test(line)) bad.push(line);
+  }
+  return bad;
+}
 
 function good(now = T): Facts {
   return { now, plugin: true, tmux: true, gateway: { state: "connected", ack: now - 30 }, delivered: now - 600, slot: lastSlot(now, TZ) };
@@ -62,8 +83,22 @@ describe("no second Discord connection, no message text", () => {
     expect(main).not.toContain("MESSAGE_CREATE");
     expect(src("rootfs/opt/cain/link/core.ts")).not.toContain("MESSAGE_CREATE");
     for (const f of ["rootfs/opt/cain/discord/broker.ts", "rootfs/opt/cain/discord/broker-main.ts", "rootfs/opt/cain/probe/main.ts", "rootfs/opt/cain/probe/core.ts"]) {
-      expect(src(f)).not.toMatch(/reached|probe\/seen|lostMessages|parseIds/);
+      expect(noReadCode(src(f))).toEqual([]);
     }
+  });
+  // Changed in 0.21.0, openly: this line refused the word "reached" anywhere in these four files. The
+  // word stood for the removed round trip (a mark that a message of the owner's had reached his session,
+  // DOCS.md "a message of yours seen reaching his session"), with probe/seen, lostMessages and parseIds.
+  // It still refuses all of those, "reached" anywhere, except inside the two lists of Claude Code's own
+  // limit screen in probe/core.ts (LIMIT_PATTERNS and LIMIT_UI), which may hold nothing but regex lines.
+  test("the read guard still refuses a message-read mark, and allows only the limit lists", () => {
+    const core = src("rootfs/opt/cain/probe/core.ts");
+    expect(noReadCode(core)).toEqual([]);
+    expect(noReadCode(core + "\nconst reached = existsSync(\"/data/probe/reached\");\n")).not.toEqual([]);
+    expect(noReadCode("// his message reached him\n")).not.toEqual([]);
+    expect(noReadCode("const LIMIT_UI = [\n  /limit reached/i,\n];\nlet lostMessages = 0;\n")).not.toEqual([]);
+    expect(noReadCode("export const LIMIT_PATTERNS: RegExp[] = [\n  /limit reached/i,\n  reached,\n];\n")).not.toEqual([]);
+    expect(noReadCode("export const LIMIT_PATTERNS: RegExp[] = [\n  /limit reached/i, // the window's line\n];\n")).toEqual([]);
   });
   test("the broker notes nothing of his messages", () => {
     const notes: string[] = [];
@@ -79,27 +114,30 @@ describe("no second Discord connection, no message text", () => {
   });
 });
 
-describe("the hourly liveness check of his session", () => {
-  test("asked only when his screen is free, hourly, never while one waits", () => {
+describe("the liveness check of his session (every 15 minutes since 0.21.0)", () => {
+  test("asked only when he isn't excused, every 15 minutes, never while one waits", () => {
     expect(askDue({}, T, false)).toBe(false);
     expect(askDue({}, T, true)).toBe(true);
     expect(askDue({ asked: T - 60 }, T, true)).toBe(false);
-    expect(askDue({ asked: T - 3599, answered: T - 3500 }, T, true)).toBe(false);
-    expect(askDue({ asked: T - 3600, answered: T - 3500 }, T, true)).toBe(true);
+    expect(askDue({ asked: T - 749, answered: T - 700 }, T, true)).toBe(false);   // half a pass of slack
+    expect(askDue({ asked: T - 750, answered: T - 700 }, T, true)).toBe(true);
+    expect(ASK_EVERY_S).toBe(900);
   });
-  test("no answer within 20 minutes fails the pass", () => {
-    expect(hourlyState({ asked: T - 1199 }, T)).toBe("waiting");
-    expect(hourlyState({ asked: T - 1200 }, T)).toBe("timeout");
+  test("no answer within 10 minutes fails the pass, with no probe alarm: the stop signal tells it", () => {
+    expect(hourlyState({ asked: T - 599 }, T)).toBe("waiting");
+    expect(hourlyState({ asked: T - 600 }, T)).toBe("timeout");
     expect(hourlyState({ asked: T - 5000, answered: T - 4900 }, T)).toBe("answered");
-    const p = pass(good(), { asked: T - 1200 });
+    const p = pass(good(), { asked: T - 600 });
     expect(p.failed).toEqual(["answer"]);
-    expect(alarmFor([p])).toBe("probe");
+    expect(alarmFor([p])).toBeNull();
+    expect(alarmFor([p, p])).toBeNull();
+    expect(alarmFor([pass({ ...good(), tmux: false }, { asked: T - 600 }), pass({ ...good(), tmux: false }, { asked: T - 600 })])).toBe("probe");
     expect(shouldPing(p)).toBe(false);
   });
-  test("a long turn with his screen at work is not a missed answer, up to a bound", () => {
-    expect(hourlyState({ asked: T - 1200 }, T, true)).toBe("waiting");
-    expect(hourlyState({ asked: T - 4799 }, T, true)).toBe("waiting");
-    expect(hourlyState({ asked: T - 4800 }, T, true)).toBe("timeout");     // 20 minutes and the hour's bound
+  test("a long turn with his screen at work doesn't fail the pass, up to a bound", () => {
+    expect(hourlyState({ asked: T - 600 }, T, true)).toBe("waiting");
+    expect(hourlyState({ asked: T - 4199 }, T, true)).toBe("waiting");
+    expect(hourlyState({ asked: T - 4200 }, T, true)).toBe("timeout");     // 10 minutes and the hour's bound
     expect(pass(good(), { asked: T - 1500 }, { screen: "working" }).ok).toBe(true);
   });
   test("named as what it is", () => {
@@ -117,9 +155,11 @@ function passDeps(dir: string, over: Partial<PassDeps> = {}) {
   };
   return { d, p, pings, notices };
 }
-function world(dir: string, now = T) {
+// answer: his session answers an ask the probe left (the broker's answered mark), as a live session does.
+function world(dir: string, now = T, answer = true) {
   writeFileSync(join(dir, "delivered"), `${now - 600}\n`);
   writeFileSync(join(dir, "gw"), `connected ${now - 20}\n`);
+  if (answer && existsSync(join(dir, "run", "ask"))) writeFileSync(join(dir, "run", "answered"), `${now}\n`);
 }
 
 describe("the probe's alarms and its outside heartbeat", () => {
@@ -141,13 +181,13 @@ describe("the probe's alarms and its outside heartbeat", () => {
   });
   test("the hourly ask goes to the broker, and no answer alarms without a ping", async () => {
     const dir = tmp(); world(dir);
-    const { d, p, pings, notices } = passDeps(dir, { screen: () => "ready" });
+    const { d, p, pings, notices } = passDeps(dir, { screen: () => "ready", view: () => ({ capture: "", prompt: "ready" }) });
     await runPass(d);
     expect(readFileSync(p.ask, "utf8").startsWith(`${T} `)).toBe(true);
-    world(dir, T + 1200);
-    expect((await runPass({ ...d, now: T + 1200 })).failed).toEqual(["answer"]);
+    world(dir, T + 600, false);
+    expect((await runPass({ ...d, now: T + 600 })).failed).toEqual(["answer"]);
     expect(pings.length).toBe(1);
-    expect(notices[0][1]).toBe("probe");
+    expect(notices).toEqual([["tell", "frozen", "asked 10 minutes ago"]]);
   });
   test("only the App's own stopped mode (mode none) silences the alarm and the ask", async () => {
     const dir = tmp(); world(dir);
@@ -201,7 +241,7 @@ describe("the probe's alarms and its outside heartbeat", () => {
   });
 });
 
-describe("the hourly liveness line waits for a turn and for the owner", () => {
+describe("the liveness line waits for a turn and for the owner", () => {
   test("not while a turn is at work, nor within 5 minutes of a message of the owner's; asked at the next pass", () => {
     expect(askDue({}, T, false)).toBe(false);                          // a turn at work: his screen isn't free
     expect(askDue({}, T, true, T - 299)).toBe(false);                  // the owner wrote 4:59 ago
@@ -210,13 +250,13 @@ describe("the hourly liveness line waits for a turn and for the owner", () => {
   });
   test("a pass skips the ask while the owner's note is fresh, and the next pass asks", async () => {
     const dir = tmp(); world(dir);
-    const { d, p } = passDeps(dir, { screen: () => "ready" });
+    const { d, p } = passDeps(dir, { screen: () => "ready", transcript: () => ({ sig: "a", tail: "" }) });
     mkdirSync(p.run, { recursive: true, mode: 0o700 });
     writeFileSync(p.heard, `${T - 60}\n`);
     await runPass(d);
     expect(existsSync(p.ask)).toBe(false);
     world(dir, T + 300);
-    await runPass({ ...d, screen: () => "working", now: T + 300 });     // a turn at work now
+    await runPass({ ...d, screen: () => "working", transcript: () => ({ sig: "b", tail: "" }), now: T + 300 });   // a turn at work, moving
     expect(existsSync(p.ask)).toBe(false);
     world(dir, T + 600);
     await runPass({ ...d, now: T + 600 });
@@ -269,9 +309,11 @@ describe("the hourly line's wait is capped, and a long turn alarms once a stretc
     const dir = tmp(); world(dir);
     const { d, p, notices } = passDeps(dir, { screen: () => "working" });
     let t = T;
-    for (; t < T + 7200; t += 300) { world(dir, t); await runPass({ ...d, now: t }); expect(existsSync(p.ask)).toBe(false); }
+    // His transcript grows, a tool call at a time: a turn making progress.
+    const moving = (at: number) => () => ({ sig: `s${at}`, tail: JSON.stringify({ type: "assistant", timestamp: new Date((at - 60) * 1000).toISOString(), message: { content: [{ type: "tool_use", id: `t${at}` }] } }) });
+    for (; t < T + 7200; t += 300) { world(dir, t); await runPass({ ...d, now: t, transcript: moving(t) }); expect(existsSync(p.ask)).toBe(false); }
     world(dir, t);
-    await runPass({ ...d, now: t });
+    await runPass({ ...d, now: t, transcript: moving(t) });
     expect(readFileSync(p.ask, "utf8").startsWith(`${t} `)).toBe(true);
     expect(notices.filter((x) => x[0] === "tell")).toEqual([["tell", "turn-long", "120"]]);
     for (const k of [1, 2]) { world(dir, t + k * 300); await runPass({ ...d, now: t + k * 300 }); }
