@@ -98,7 +98,9 @@ takes no `--first-upload` or `--made-at`. A row holding an unknown word, a capit
 list, or a name-like word (name-words.txt's [common], such as "will") is left out instead of the snapshot
 refused; the report holds only those rows' words; one stderr line gives the counts, `unattended: <n> in, <t>
 term, <w> word, <o> other, <u> up, <v> by the vocabulary.` (in = the rest summed; v = the rows up that pass only
-because of `vocabulary.txt`); and the check fails unless the bytes can be uploaded. `--added-terms <file>` takes
+because of `vocabulary.txt`); since Cain 0.24.0 the report ends with one line of 16-digit digests of the rows up only
+through `vocabulary.txt` or the allow list (`rowPrint`, of each row's table line; never its text), so the feed can
+tell rows it has seen from new ones; and the check fails unless the bytes can be uploaded. `--added-terms <file>` takes
 the terms Cain's App adds for its assistant in a file of their own, parsed only as plain private terms (letters,
 spaces, ' and -, one a line; any other line or a file over 64 KB refuses), committed and in the policy digest
 like the terms file, so they can only add to the owner's filter, never change how his file is read. The put then takes the check's `--approved` and `--approve`, as
