@@ -9,7 +9,8 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { createPrivateKey, createPublicKey, createHash, sign } from "node:crypto";
 import { join } from "node:path";
-import { APP_ID, PURPOSE_SNAPSHOT, SNAPSHOT_VERSION, signedBytes, toBase64 } from "../surface/shared/canonical.ts";
+import { APP_ID, PURPOSE_SNAPSHOT, signedBytes, toBase64 } from "../surface/shared/canonical.ts";
+import { SNAPSHOT_VERSION_4, THEMES, type SignedV4 } from "../surface/shared/v4.ts";
 import { answerOf, PROBE_AGE, PUT_HOST, type Answer } from "./core.ts";
 
 export const EXPORTER = process.env.SURFACE_EXPORTER ?? "/opt/cain/surface/export/index.ts";
@@ -39,13 +40,15 @@ export function keyIdOf(pem: string): string {
   const raw = createPublicKey(createPrivateKey(pem)).export({ format: "der", type: "spki" }).subarray(-32);
   return createHash("sha256").update(raw).digest("hex").slice(0, 16);
 }
-// The probe (design, Phase A and B): a well-formed snapshot with no threads, dated 30 days back, signed
-// by this key. The Worker checks Access, the client, the publisher header and the signature before the
-// time, and refuses a time that old before it asks the store: nothing is ever stored.
+// The probe (design, Phase A and B): a well-formed snapshot with no items (snapshot version 4: every
+// theme at zero), dated 30 days back, signed by this key. The Worker checks Access, the client, the
+// publisher header and the signature before the time, and refuses a time that old before it asks the
+// store: nothing is ever stored.
 export function probeBody(pem: string, now = Date.now()): string {
-  const s = { version: SNAPSHOT_VERSION, app: APP_ID, purpose: PURPOSE_SNAPSHOT, key_id: keyIdOf(pem),
-    made_at: new Date(now - PROBE_AGE).toISOString(), revision: null, threads: [], excluded_rows: 0, skipped_rows: 0 };
-  return JSON.stringify({ ...s, sig: toBase64(new Uint8Array(sign(null, signedBytes(s as never), createPrivateKey(pem)))) });
+  const s: SignedV4 = { version: SNAPSHOT_VERSION_4, app: APP_ID, purpose: PURPOSE_SNAPSHOT, key_id: keyIdOf(pem),
+    made_at: new Date(now - PROBE_AGE).toISOString(), revision: null, items: [], themes: THEMES.map((theme) => ({ theme, count: 0, paused: 0 })),
+    excluded_rows: 0, skipped_rows: 0, unwritten_rows: 0 };
+  return JSON.stringify({ ...s, sig: toBase64(new Uint8Array(sign(null, signedBytes(s), createPrivateKey(pem)))) });
 }
 export async function probe(pem: string, t: Tokens, f: typeof fetch = fetch): Promise<Answer> {
   try {

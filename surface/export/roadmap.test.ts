@@ -5,9 +5,9 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { verifySnapshot } from "../shared/snapshot";
-import { canonical, signedBytes, THREAD_FIELDS_V2, toBase64, wellFormed } from "../shared/canonical";
+import { canonical, signedBytes, toBase64, wellFormed } from "../shared/canonical";
 import {
-  buildSnapshot,
+  buildSnapshotV3,
   checkSigned,
   codesNamed,
   keyId,
@@ -81,13 +81,13 @@ describe("the rule: next and later", () => {
   });
   test("the phase follows the snapshot's made_at, not the clock: the same record a day later moves a row to later", () => {
     const rec = tempRecord(["| P1 | Tidy the shed. | Cain | Sort it. | | Done. | 2026-11-04 |"]);
-    expect(buildSnapshot(rec, policy, new Date("2026-11-18T00:00:00Z")).snapshot.threads[0].phase).toBe("next");
-    expect(buildSnapshot(rec, policy, new Date("2026-11-19T00:00:00Z")).snapshot.threads[0].phase).toBe("later");
+    expect(buildSnapshotV3(rec, policy, new Date("2026-11-18T00:00:00Z")).snapshot.threads[0].phase).toBe("next");
+    expect(buildSnapshotV3(rec, policy, new Date("2026-11-19T00:00:00Z")).snapshot.threads[0].phase).toBe("later");
   });
 });
 
 describe("the fixture record", () => {
-  const snap = buildSnapshot(join(FIX, "record"), policy, NOW).snapshot;
+  const snap = buildSnapshotV3(join(FIX, "record"), policy, NOW).snapshot;
   const phase = Object.fromEntries(snap.threads.map((t) => [t.id, t.phase]));
   test("each row's phase", () => {
     // Held: P40 (a job), P43 (a laptop), P45 (the assistant, drafting).
@@ -117,7 +117,7 @@ describe("the fixture record", () => {
 describe("nothing new can carry a private term", () => {
   const key = makeKeyPair();
   const pk = privateKey(key.privatePem);
-  const signable = buildSnapshot(signableRecord(), policy, NOW).snapshot;
+  const signable = buildSnapshotV3(signableRecord(), policy, NOW).snapshot;
   const gated = () => loose(withKeyId(signable, keyIdOfPrivate(pk)));
   test("the phase is only one of the three fixed words: free text, a private term or a missing phase is refused", () => {
     for (const bad of ["Morgan Vale", "lawyer", "soon", "", null, 3]) {
@@ -145,7 +145,7 @@ describe("nothing new can carry a private term", () => {
       "| P2 | Tidy the shed. #private | Cain | Sort it. | | Done. | 2026-11-17 |",
       "| P3 | Tidy the shed. | Cain | After P2. | | Done. | 2026-11-17 |",
     ]);
-    const s = buildSnapshot(rec, policy, NOW).snapshot;
+    const s = buildSnapshotV3(rec, policy, NOW).snapshot;
     expect(s.threads.map((t) => [t.id, t.phase])).toEqual([["P3", "later"]]);
     expect(s.excluded_rows).toBe(2);
     expect(JSON.stringify(s)).not.toContain("lawyer");
@@ -162,7 +162,7 @@ describe("shape checks", () => {
   const pk = privateKey(key.privatePem);
   const raw = rawPublicKey(key.publicPem);
   const keys = [{ id: keyId(raw), raw, retired: false }];
-  const signed = signSnapshot(buildSnapshot(signableRecord(), policy, NOW).snapshot, pk, policy);
+  const signed = signSnapshot(buildSnapshotV3(signableRecord(), policy, NOW).snapshot, pk, policy);
 
   test("version 3 is well formed with a phase on every thread, and not without one", () => {
     expect(wellFormed(signed)).toBe(true);
@@ -174,22 +174,16 @@ describe("shape checks", () => {
     expect(wellFormed(extra)).toBe(false);
   });
 
-  test("an older version 2 snapshot, signed in its own form (no phase), still verifies", async () => {
-    const v2 = {
-      ...signed,
-      version: 2,
-      threads: signed.threads.map((t) => Object.fromEntries(THREAD_FIELDS_V2.map((k) => [k, t[k]]))),
-    };
+  test("version 2 (no phase), signed in its own form, is no longer read (snapshot version 4)", async () => {
+    const v2 = { ...signed, version: 2, threads: signed.threads.map(({ phase: _p, ...t }) => t) };
     const sig = toBase64(new Uint8Array(sign(null, signedBytes(v2 as never), pk)));
-    expect(wellFormed({ ...v2, sig })).toBe(true);
-    expect(await verifySnapshot({ ...v2, sig }, keys)).toBe(true);
-    // A version 2 thread carrying a phase is not version 2's shape.
-    const mixed = { ...signed, version: 2 };
-    expect(wellFormed(mixed)).toBe(false);
+    expect(wellFormed({ ...v2, sig })).toBe(false);
+    expect(await verifySnapshot({ ...v2, sig }, keys)).toBe(false);
   });
 
   test("version 1 and an unknown version are refused", async () => {
-    for (const version of [1, 4]) expect([version, await verifySnapshot({ ...signed, version }, keys)]).toEqual([version, false]);
+    // 4 is read, but these bytes were signed as 3, with threads: not version 4's shape.
+    for (const version of [1, 2, 4, 5]) expect([version, await verifySnapshot({ ...signed, version }, keys)]).toEqual([version, false]);
   });
 
   test("the canonical form sorts the phase in with the other thread fields", () => {
