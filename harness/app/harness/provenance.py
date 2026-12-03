@@ -19,7 +19,7 @@ QUOTE_MAX = 160
 FROM_CAIN = " (from Cain)"
 NOT_SAID = " (not in your words)"
 _OPS = {"add": "Add", "add_series": "Add, repeating", "remove": "Take off", "move": "Move",
-        "end_series": "End", "rule": "Keep as a rule"}
+        "end_series": "End", "rule": "Keep as a rule", "remove_runs": "Take off school runs after"}
 _MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september",
            "october", "november", "december")
 _DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
@@ -240,7 +240,7 @@ def detail_line(c: dict, his: str, cain: str, tz: str, now: datetime,
     op = c.get("op", "")
     # A removal, move or end is found by plain code on both calendars: the line under this names the
     # event where it is, so the calendar the model named isn't shown as if it were the one.
-    found = op in ("remove", "move", "end_series")
+    found = op in ("remove", "remove_runs", "move", "end_series")
     fields = [(_OPS.get(op, "Change") if found else f"{_OPS.get(op, 'Change')} on {cal}"
                + mark(_calendar_in(his, c.get("calendar", "")), _calendar_in(cain, c.get("calendar", "")))),
               f"event {title}" + mark(_title_in(his, c.get("title", "")), _title_in(cain, c.get("title", "")))]
