@@ -256,9 +256,15 @@ uploads and says so at once.
 **How it decides.** Every minute it asks GitHub whether main moved and fetches only then (every 5 minutes
 after an error). Before each upload it pins the commit and the filter, runs the exporter's check on them
 (rows in, left out and up), holds the upload when the list is empty or far more rows than before would be
-left out (at least 5 more and at least twice as many) or more rows pass only through the large word list than
-in the dry run you turned on (a new dry run line follows, for you to turn on), and only then sends the very
-bytes it checked. A
+left out (at least 5 more and at least twice as many) or many new rows pass only through the large word list
+or your allow list, and only then sends the very bytes it checked. A row counts as new for that only when the
+dry run you turned on and the last upload both lacked it (the App keeps a digest of each such row, never its
+text, in its own state); new rows hold the upload by the same rule as rows left out (at least 5 new, and at
+least as many as before), so a new task or two in plain English goes up with no tap. A hold for new rows sends
+a new dry run line for you to turn on, at most one a day. Rows kept only by your allow list are counted exactly
+like rows kept only by the large word list: a word you add to your allow list changes your filter, so it
+already needs a new dry run of yours, and after that only many new rows hold. A dry run you turned on before
+0.24.0 has no row digests: the App runs it once again and its line says so; turn that one on. A
 filter changed meanwhile sends nothing. Any failed check or upload stops uploads until the filter changes
 or a day passes; a failed dry run runs again on the next change, or after 1, 2, 4 hours and on (at most a
 day). A rewritten record history means one full upload, logged, checked and sent alike. Unattended, a row
@@ -288,7 +294,8 @@ variables that script reads.
 
 **Alarms** come through the App's own channel (Discord and your phone), once each, each kind on its own so
 none replaces another: "Your site stopped updating" (a failed check or upload, a broken run copy, an added
-terms file it can't read, or its lock failing, told once per cause), "Your site's feed stopped running" (its
+terms file it can't read), "Your site's feed can't take its lock" (an alarm of its own, told once per cause),
+"Your site's feed stopped running" (its
 status over 15 minutes old, or missing 15 minutes after the App started; it clears once the status is written
 again), "Your site's record isn't fresh" (no fetch for a day; it clears once the App's copy
 matches GitHub), "Your site held an upload" or "...an empty list", "Your site's keys need you" (options
@@ -296,7 +303,8 @@ unset or the old key unchecked a day after the first start, the rotation unprove
 uploads began, any probe answered 200, or the token 30 days from expiring), "Your site's feed is waiting on
 its setup" (the key list, the record or your filter files still missing a day on; it clears by itself) and
 "Your site's dry run". Setup's day of grace runs from the first blocked minute until every prerequisite is met,
-whatever stood in the way meanwhile. A good upload always clears the first and the two held ones and the keys one.
+whatever stood in the way meanwhile; the setup alarm comes again when the reason changes. A good upload always
+clears the first, the lock one, the two held ones and the keys one.
 
 ## If the calendar specialist stops
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.23.1
+## 0.24.1
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,14 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.24.0
+
+- Far fewer taps for your site: a new task or two in plain English now uploads by itself. Only many new rows at once that pass only through the large word list or your allow list hold an upload, and then you get at most one new dry run line a day.
+- The App now tells those rows apart, not just counts them, so one row can no longer quietly take another's place. It keeps a short digest of each, never the text, and never sends one anywhere.
+- If the dry run you turned on came from an earlier version, the App runs it once again and its line says so: turn that one on to keep uploading.
+- The feed's lock failing has an alarm of its own, told once even when the App can't write down that it told you.
+- The setup alarm comes again when what it waits on changes.
 
 ## 0.23.0
 
