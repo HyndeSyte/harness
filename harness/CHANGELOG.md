@@ -1,12 +1,19 @@
 # Changelog
 
-## 0.24.8
+## 0.25.1
 
 - **Ending one of two series with the same name finds the one you mean**: by its exact name (emoji included), the days of the week you named ("Mondays", "every Monday", "the Monday series", matched to a series on exactly those days), or the id ending you gave. "Monday swim" means one Monday, not the schedule. When nothing you said tells them apart, or it points two ways, one card lists each series with its days and next date, a button each. Two on the same days also show their time and calendar. Harness never picks one just because of the date you gave, and never only because Cain's note named one: that one is listed first on the card instead. More than 20 to choose from: Harness asks you to narrow it down (calendar, time or name) instead.
 - **A card that would take off a whole series says so**, with its days of the week and first date.
 - **What you approve is exactly what comes off**: the card holds every day it takes off, and for a series end every day from that date on. If one of them moved, was taken off, or a new one appeared before your tap, or the series was edited, nothing changes and one fresh card follows.
 - **A new note on a message Harness answered "not a change" is read afresh**, up to two times per message, even when two notes arrive at once. A card that comes from it starts with "Reconsidered after Cain's note:". A message that already had a card is not read again that way. The same note twice is still taken once.
 - **The same "Nothing changed" answer comes once per message**, again only if it never reached you or what it is about changed.
+
+## 0.25.0
+
+- **Take off the school runs in one tap.** Asking to take off every school-run block on your Gmail calendar after a date, keeping some (like the Friday pickups), is now one change on one card, however many dates it covers. It's no longer refused as too many dates, and you never have to split it.
+- **The card lists every date it takes off,** by what goes that day ("Drop-off and pickup: Dec 7, 8, 9. Drop-off only: Dec 11, 18"), says what stays and how many, and when the list is too long for the card, gives the count and the first and last date with every block listed in a message just above.
+- **One Approve takes them all off,** and each is read back like any removal: Done only for those the calendar shows gone, Not confirmed named for any that didn't, one Undo for all of them. They stay off: the school-run sync won't put them back.
+- **Only Harness's own school-run blocks go this way,** and only those the card listed. It always waits for your tap. Everything else, removals of your own events included, keeps the limit of 12 dates a message.
 
 ## 0.24.7
 

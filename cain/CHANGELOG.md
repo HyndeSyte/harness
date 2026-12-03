@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.1
+
+- Your site's feed now trusts its new signing key and no longer accepts the old one. Nothing to switch on: after this install, deploy the site as usual.
+
 ## 0.24.0
 
 - Far fewer taps for your site: a new task or two in plain English now uploads by itself. Only many new rows at once that pass only through the large word list or your allow list hold an upload, and then you get at most one new dry run line a day.

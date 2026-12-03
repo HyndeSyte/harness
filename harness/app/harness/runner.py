@@ -754,6 +754,9 @@ class Runner:
                     above = render.quote_messages(quote)
                 if not render.fits_card(card):
                     raise _CardTooLong()             # rolls this back: _offer splits it or refuses it
+                # 0.25.0: every block a removal of school runs takes off, when too many for the card's line, goes just
+                # above it too, first, so his words (when they go above) stay right above the card.
+                above = list(seen.listed if seen is not None else []) + above
                 # Round 1 of #117's review: both measures keep room for the outbox's Delayed line (fits_card), so a
                 # card that waits out a long restart still says so and never goes over Discord's limit.
             else:
