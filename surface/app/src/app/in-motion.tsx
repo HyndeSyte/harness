@@ -1,7 +1,7 @@
 import { Empty, ItemRow, List, Section } from "../components/Parts";
 import { Screen } from "../components/Screen";
 import { useBoard } from "../data";
-import { inMotion, unwrittenLine } from "../model";
+import { hiddenLine, inMotion, unwrittenLine } from "../model";
 import { useSheet } from "../sheet";
 
 // In motion: everything that doesn't need him, each saying who has it and what it waits on.
@@ -13,6 +13,7 @@ export default function InMotion() {
       {(board) => {
         const items = inMotion(board);
         const more = unwrittenLine(board);
+        const left = hiddenLine(board);
         return (
           <>
             <Section title="On the list" testID="sec-list" />
@@ -26,6 +27,7 @@ export default function InMotion() {
               <Empty testID="empty-list">Nothing is moving right now.</Empty>
             )}
             {more ? <Empty testID="unwritten">{more}</Empty> : null}
+            {left ? <Empty testID="hidden">{left}</Empty> : null}
           </>
         );
       }}

@@ -61,13 +61,24 @@ describe("Home", () => {
     for (let i = 1; i < order.length; i++) expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(order.map((n) => n.textContent)).toEqual(["Needs you", "Next from Cain", "In motion", "Your life"]);
     expect(text("need-F1-open")).toContain("Should Cain find a sight-in slot this week?");
-    expect(text("need-F1-open")).toContain("If you do nothing, nothing is booked.");
+    expect(text("need-F1-question")).toBe("Your yes or no on Cain finding a sight-in slot.");
     expect(text("need-F1-answer")).toBe("Yes, find one");
     expect(text("motion-row")).toBe("6 more things of yoursNone of them need you today.");
   });
 
+  test("a Needs you card says only what the snapshot carries: no made-up default, the waits line as its question", () => {
+    const base = makeFixture(now).items[0];
+    set(fixture({ items: [{ ...base, id: "Q1", title: "Roof quote", waits: null }] }));
+    show(<Home />);
+    const card = text("need-Q1")!;
+    expect(card).not.toMatch(/if you do nothing/i);
+    expect(card).not.toMatch(/booked/i);
+    expect(screen.queryByTestId("need-Q1-question")).toBeNull();
+    expect(screen.getByTestId("need-Q1-open").getAttribute("aria-label")).toBe(`Roof quote. ${base.status}`);
+  });
+
   test("every section header stays, each with a quiet line, when nothing is open", () => {
-    set(fixture({ items: [] }));
+    set(fixture({ items: [], themes: [] }));
     show(<Home />);
     expect(text("heading")).toBe("All clear. Nothing is open.");
     for (const id of ["sec-needs", "sec-next", "sec-motion", "sec-areas"]) expect(screen.getByTestId(id)).toBeTruthy();
@@ -92,7 +103,7 @@ describe("Home", () => {
     set(fixture({ items: Array.from({ length: 17 }, (_, i) => ({ ...base, id: `Y${i}`, title: `Ask ${i}` })) }));
     show(<Home />);
     expect(text("heading")).toBe("Several things need you. The first is up top.");
-    expect(screen.getAllByText("If you do nothing, nothing is booked.").length).toBe(3);
+    expect(screen.getAllByTestId(/^need-Y\d+-open$/).length).toBe(3);
     expect(text("show-all")).toContain("Show all 17");
     fireEvent.click(screen.getByTestId("show-all"));
     expect(mockRouter.push).toHaveBeenCalledWith("/needs-you");
@@ -215,6 +226,21 @@ describe("the sheet", () => {
     expect(screen.getByTestId("talk-bar")).toBeTruthy();
   });
 
+  test("from an item's detail to the message, focus moves into the new sheet", async () => {
+    const frame = () => act(() => new Promise((r) => setTimeout(r, 40)));
+    show(<Home />);
+    fireEvent.click(screen.getByTestId("row-F2"));
+    await frame();
+    expect(document.activeElement?.getAttribute("data-testid")).toBe("sheet-close");
+    const talk = screen.getByTestId("sheet-talk");
+    talk.focus();
+    fireEvent.click(talk);
+    await frame();
+    expect(screen.getByTestId("talk-sheet")).toBeTruthy();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(screen.getByTestId("sheet").contains(document.activeElement)).toBe(true);
+  });
+
   test("Escape closes it on web", () => {
     show(<Home />);
     fireEvent.click(screen.getByTestId("row-F2"));
@@ -240,8 +266,16 @@ describe("the other screens", () => {
     expect(text("bar-title")).toBe("In motion");
     expect(screen.getAllByTestId(/^row-/).map((n) => n.getAttribute("data-testid"))).toEqual(["row-F6", "row-F2", "row-F4", "row-F5", "row-F7", "row-F3"]);
     expect(text("unwritten")).toBe("2 more being written up.");
+    expect(screen.queryByTestId("hidden")).toBeNull();
     fireEvent.click(screen.getByTestId("back"));
     expect(mockRouter.back).toHaveBeenCalled();
+  });
+
+  test("In motion: rows left out or that couldn't be drawn are counted in one quiet line", () => {
+    set(fixture({ excluded_rows: 2, skipped_rows: 1 }));
+    show(<InMotion />);
+    expect(text("hidden")).toBe("3 more aren't shown here.");
+    expect(text("hidden")).not.toMatch(/excluded|skipped|private|malformed/i);
   });
 
   test("Back opened directly (a reload or a link) goes Home by replace", () => {

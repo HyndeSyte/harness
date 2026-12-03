@@ -13,19 +13,6 @@ const WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "e
 export const word = (n: number) => WORDS[n] ?? String(n);
 const plural = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"}`;
 
-// "<this> ago" to the minute: for how old the snapshot is.
-export function relative(iso: string, now: Date): string {
-  const ms = now.getTime() - Date.parse(iso);
-  // Dated ahead of this device's clock: labelled, never a negative age.
-  if (ms < -MINUTE) return "ahead of this device's clock";
-  if (ms < MINUTE) return "just now";
-  if (ms < HOUR) return plural(Math.floor(ms / MINUTE), "minute") + " ago";
-  if (ms < DAY) return plural(Math.floor(ms / HOUR), "hour") + " ago";
-  if (ms < 2 * DAY) return "yesterday";
-  if (ms <= OLD_AFTER) return `${Math.floor(ms / DAY)} days ago`;
-  return ageInWords(ms) + " ago";
-}
-
 export function ageInWords(ms: number): string {
   const days = Math.floor(ms / DAY);
   if (days < 21) return "over two weeks";
@@ -70,8 +57,52 @@ export function isStale(madeAt: string, now: Date): boolean {
   return Number.isFinite(made) && now.getTime() - made > STALE_AFTER;
 }
 
-// The bar's words: "Updated 2:02 PM" while fresh; once stale, how long ago, plainly.
+// When a snapshot was made, said from now by calendar day on this device's clock, so it is always
+// true: the same day "at 2:02 PM"; one calendar day back "yesterday at 2:02 PM"; two to six days back
+// the weekday, "on Monday"; a week or more back the date, "on Nov 20" (with the year once it is another
+// year's). A time ahead of this device's clock is said as a time, never a negative age.
+export function madeWhen(iso: string, now: Date): string {
+  const days = calendarDays(iso, now);
+  const d = new Date(iso);
+  if (days <= 0) return `at ${clock(iso)}`;
+  if (days === 1) return `yesterday at ${clock(iso)}`;
+  if (days < 7) return `on ${d.toLocaleDateString("en-US", { weekday: "long" })}`;
+  const sameYear = d.getFullYear() === now.getFullYear();
+  return `on ${d.toLocaleDateString("en-US", sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" })}`;
+}
+
+// How long there has been no new update, once stale, in one of three shapes:
+//   under an hour: minutes ("45 minutes ago" / "for 45 minutes")
+//   under a day: hours ("an hour", "3 hours"), true across midnight too
+//   a day or more: no length at all, only when, by calendar day (madeWhen): "since yesterday at 2:02
+//   PM", "since Monday", "since Nov 20". So 30 hours back across two midnights never says yesterday.
+type Age = { kind: "span"; span: string } | { kind: "when"; when: string };
+function ageOf(madeAt: string, now: Date): Age {
+  const ms = now.getTime() - Date.parse(madeAt);
+  if (ms < HOUR) {
+    const m = Math.max(1, Math.floor(ms / MINUTE));
+    return { kind: "span", span: plural(m, "minute") };
+  }
+  if (ms < DAY) {
+    const h = Math.floor(ms / HOUR);
+    return { kind: "span", span: h === 1 ? "an hour" : plural(h, "hour") };
+  }
+  return { kind: "when", when: madeWhen(madeAt, now) };
+}
+
+// The bar's words: "Updated 2:02 PM" while fresh; once stale, plainly how old: "Updated 45 minutes ago",
+// "Updated 3 hours ago", "Updated yesterday at 2:02 PM", "Updated Monday", "Updated Nov 20".
 export function updatedLabel(madeAt: string, now: Date): string {
   if (!isStale(madeAt, now)) return `Updated ${clock(madeAt)}`;
-  return `Updated ${relative(madeAt, now)}`;
+  const age = ageOf(madeAt, now);
+  if (age.kind === "span") return `Updated ${age.span} ago`;
+  return `Updated ${age.when.replace(/^on /, "")}`;
+}
+
+// The stale notice: "No new update for 45 minutes.", "for 3 hours.", "since yesterday at 2:02 PM.",
+// "since Monday.", "since Nov 20."
+export function staleLine(madeAt: string, now: Date): string {
+  const age = ageOf(madeAt, now);
+  if (age.kind === "span") return `No new update for ${age.span}.`;
+  return `No new update since ${age.when.replace(/^on /, "").replace(/^at /, "")}.`;
 }
