@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.26.2
+## 0.26.3
 
 - **Your calendar digest reads like the Today part of Cain's morning message**: one line per event with its start time in bold, and the all-day items on one small line.
 - **Each event is listed as its calendar has it, never joined with another.** The copy Harness keeps on Family of one of your events is marked "(Family copy)" on its own line, and never counts as clashing with your event.
@@ -10,6 +10,16 @@
 - An event that started yesterday and runs into today is listed, marked "since yesterday".
 - A very long day comes in parts marked "1 of 2" and "2 of 2", the first ending "continued below". A part that doesn't go through is tried again, and Cain is told which one.
 - No status line, counts, drive dry run or lists of other days on your digest any more. Cain still gets all of that.
+
+## 0.26.2
+
+- **A day you name settles which event you mean.** "PT today is cancelled" now takes off today's PT, even when a PT with a near-identical name was on your calendar last week. For a removal, an event already past never makes it a question.
+- **For a removal, the day in your words counts.** If another event like it is on a different day, the one on the day you named is the one taken off. It counts only from your message, your reply or Cain's newest note, only when that names exactly one day, and never in words like "not today". A weekly series by that name on other days is still asked about, and a move still asks as before.
+- **"Today" means the day it was said.** In your message, your reply and each note from Cain, a word like "today" or "tomorrow" is read against the day that message was sent, even when it is run again after midnight.
+- **A note from Cain answers the open question.** A note naming the event's id picks that event, only when it is the event you named, on the calendar you meant, read fresh from your calendar. Only your reply or Cain's newest note counts, only when it names one event, and never in words like "leave it" or "not". A removal picked this way always comes on a card for your tap.
+- **The card and the change agree.** What settled which event is kept with the card, so a note arriving after the card never changes which event your tap takes off.
+- **Never the same question twice.** If what was added still doesn't settle which event, Harness says once that it won't ask again, tells Cain it already asked, and keeps the request open for a day: a later note or your reply naming the day or the event still settles it.
+- Card and approval rules are otherwise unchanged: a removal still comes on a card whenever it did before.
 
 ## 0.26.1
 

@@ -386,7 +386,7 @@ def test_the_morning_digest_carries_todays_calendar(ledger, tmp_path, clock):
     r.c.tick()
     at_local(clock, 7, 0)
     r.c.tick()
-    d = ledger.get_meta("last_digest_text")          # the full digest, Cain's (0.26.2)
+    d = ledger.get_meta("last_digest_text")          # the full digest, Cain's (0.26.3)
     assert d.startswith("Clear · inputs fresh")
     assert "<b>Today</b>\nAll day · Feed delivery\n9:00 AM–10:00 AM Car service ⚠ overlaps\n" \
            "9:30 AM–10:30 AM School call ⚠ overlaps" in d
@@ -420,7 +420,7 @@ def test_a_dead_feed_makes_the_digest_say_so(ledger, tmp_path, clock):
     r.c.tick()
     at_local(clock, 7, 0)
     r.c.tick()
-    d = ledger.get_meta("last_digest_text")          # the full digest, Cain's (0.26.2)
+    d = ledger.get_meta("last_digest_text")          # the full digest, Cain's (0.26.3)
     assert d.startswith("<b>Attention needed</b>")
     assert "One of your calendars: not read yet; Google says" in d and "reset" in d
     assert "can't say what's on it" in d
@@ -453,7 +453,7 @@ def test_a_feed_that_stopped_reading_goes_stale_after_two_hours(ledger, tmp_path
         r.c.tick()
     at_local(clock, 7, 0)
     r.c.tick()
-    d = ledger.get_meta("last_digest_text")          # the full digest, Cain's (0.26.2)
+    d = ledger.get_meta("last_digest_text")          # the full digest, Cain's (0.26.3)
     assert d.startswith("<b>Attention needed</b>")
     assert "Calendar owner@example.com: not working since 4:30 AM today; Google isn't answering right now" in d
 

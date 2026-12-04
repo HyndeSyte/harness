@@ -480,7 +480,7 @@ def test_the_digest_carries_the_line_and_a_shadow_failure_leaves_it_clear(ledger
     at_local(clock, 7, 0)
     s.inbox.receive(KEY, push(clock(), FAMILY))
     s.c.tick()
-    d = ledger.get_meta("last_digest_text")          # the full digest, Cain's (0.26.2)
+    d = ledger.get_meta("last_digest_text")          # the full digest, Cain's (0.26.3)
     assert d.startswith("Clear · inputs fresh")
     assert "Mirror: shadow only, not writing · last run failed (ZeroDivisionError)" in d
     assert "Mirror" not in s.bot.texts()[-1]
