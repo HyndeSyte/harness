@@ -100,7 +100,7 @@
 #                                    one only past Discord's length). Restart alarms only. Prints "took
 #                                    <alarm>" for each it raised; a joined message that failed goes alarm by
 #                                    alarm at once.
-#   notice.sh backup incomplete|failed  (0.25.1) a backup of the App may not be whole, or wasn't taken: one
+#   notice.sh backup incomplete|failed [command]  (0.25.1) a backup of the App may not be whole, or wasn't taken: one
 #                                    line to his bot, at most once a day (backup.ts)
 #   notice.sh tick                   the repeats, retries, the probe and its readback (every 10 minutes)
 #   notice.sh probe                  the probe, now
@@ -461,11 +461,13 @@ tells() {   # tells <kind> <cause> [<kind> <cause> ...]
 # (0.25.1 round 1) A backup of the App that may not be whole (its watcher had to resume the App), or that
 # wasn't taken (backup_pre failed): one plain line to his bot, at most once a day (backup.ts). No group, no
 # repeat, no Home Assistant push: Cain runs as usual, and the next backup is a fresh one.
-backup_line() {   # backup_line incomplete|failed
-  local l now last
+backup_line() {   # backup_line incomplete|failed [the command that kept it busy]
+  local l now last c
+  # (round 2) A pause a command kept busy names it: one plain word, as its process is named.
+  c="$(printf '%s' "${2:-}" | tr -cd 'A-Za-z0-9._-' | cut -c1-40)"
   case "$1" in
     incomplete) l="This backup of Cain's App may not be whole: the App paused for it and wasn't told within 30 minutes that the backup was written, so it carried on by itself. Cain runs as usual, and the next backup takes a fresh copy. $DETAILS" ;;
-    failed) l="This backup of Cain's App wasn't taken: the App couldn't pause cleanly for it, so it kept running and Home Assistant's backup of it failed. Cain runs as usual, and the next backup tries again. $DETAILS" ;;
+    failed) l="This backup of Cain's App wasn't taken: the App couldn't pause cleanly for it${c:+ (a command named $c kept it busy)}, so it kept running and Home Assistant's backup of it failed. Cain runs as usual, and the next backup tries again. $DETAILS" ;;
     *) echo "notice: backup incomplete or failed" >&2; return 2 ;;
   esac
   now="$(date +%s)"; last="$(head -c 20 "$DIR/backup-told" 2>/dev/null | tr -cd '0-9')"
@@ -634,7 +636,7 @@ flock -w "${NOTICE_LOCK_S:-30}" 9 || { echo "[cain] alarms: another writer kept 
 case "$1" in
   tell) tell "${2:-}" "${3:-}" ;;
   tells) shift; tells "$@" ;;
-  backup) backup_line "${2:-}" ;;
+  backup) backup_line "${2:-}" "${3:-}" ;;
   clear) clear_groups "${2:-}" ;;
   tick) tick ;;
   probe) probe ;;

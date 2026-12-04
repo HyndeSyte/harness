@@ -83,7 +83,7 @@ export const CHECKIN_SLOTS = ["0710", "1230", "1730"];
 // and the probe's own alarm waits. A paused mark older than the watcher's deadline and a margin counts for
 // nothing (a pause can't outlast its watcher), so a stale mark can't silence the checks for good.
 export const BACKUP_QUIET_S = 600;                // backup.ts QUIET_S
-export const BACKUP_PAUSE_MAX_S = 2100;           // backup.ts RESUME_AFTER_S and BUSY_MARGIN_S
+export const BACKUP_PAUSE_MAX_S = 11100;          // backup.ts FREEZE_CAP_S and BUSY_MARGIN_S (round 2: a pause the Supervisor's backup holds)
 export interface BackupMarks { paused: number | null; resumed: { since: number; at: number } | null }
 export function backupQuiet(m: BackupMarks, now: number): { quiet: boolean; since: number | null; at: number | null } {
   const paused = m.paused !== null && now >= m.paused && now - m.paused < BACKUP_PAUSE_MAX_S;

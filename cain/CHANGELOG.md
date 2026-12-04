@@ -5,7 +5,8 @@
 - Backups and installs no longer set off false alarms that Cain keeps restarting. Backups now run while Cain keeps going: his App pauses for the minute or two the backup takes and carries on where it was, instead of being stopped and started again, so the nightly backup and the one before each install no longer count as restarts.
 - Real restart loops are still caught exactly as before: the same counts, the same limits.
 - Alarms that fire together now come as one message in your chat, each with its own words, instead of several at once. Your phone still gets each one as before.
-- If a backup of Cain's App may not be whole, or wasn't taken, his bot tells you once that day in plain words.
+- If a backup of Cain's App may not be whole, or wasn't taken, his bot tells you once that day in plain words, naming the command that held it up when one did.
+- A long backup keeps Cain paused until Home Assistant has finished it (3 hours at most), and he carries on by himself as soon as it ends. A job you stopped yourself in the Cain page stays stopped.
 
 ## 0.25.0
 

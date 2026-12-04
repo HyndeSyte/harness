@@ -1,6 +1,6 @@
 # A backup's pause (Cain 0.25.1 round 1), for the run script's channel watchdog, watch.sh and unstick.sh:
 # sourced, it defines two functions over backup.ts's marks, root's, in its folder under /run/cain:
-#   backup_quiet [now]     0 while a pause stands (its "paused" mark, at most 35 minutes old: a pause never
+#   backup_quiet [now]     0 while a pause stands (its "paused" mark, at most 3 hours 5 minutes old: a pause never
 #                          outlasts its watcher) or for 10 minutes after its resume ("resumed"): nothing a pause
 #                          left stale raises an alarm or asks a restart meanwhile (probe/core.ts backupQuiet)
 #   backup_resumed_at      when the last pause ended, or 0: a stretch that began before it counts from it
@@ -8,7 +8,7 @@
 # plain file of the same owner counts. Anything else reads as no pause.
 BACKUP_MARKS="${BACKUP_DIR:-/run/cain/backup}"
 BACKUP_QUIET_S="${BACKUP_QUIET_S:-600}"
-BACKUP_PAUSE_MAX_S=2100
+BACKUP_PAUSE_MAX_S=11100   # backup.ts FREEZE_CAP_S and BUSY_MARGIN_S (round 2)
 _backup_mark() {   # _backup_mark <name>: its numbers, on one line
   local d="$BACKUP_MARKS" f="$BACKUP_MARKS/$1" me
   me="$(id -u)"

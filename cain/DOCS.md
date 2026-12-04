@@ -1118,7 +1118,9 @@ archive it runs two commands of the App's own (`config.yaml`, `backup_pre` and `
   command itself. A process takes those names' place only while it runs as root (or nginx's worker user),
   never as Cain's own user. **The panel's shell pauses with the App during a backup**: ttyd itself keeps
   running, but the terminal you have open on the Cain page, and anything you run in it, stops for the
-  minutes the backup takes and carries on after it.
+  minutes the backup takes and carries on after it. A shell or service started while the archive is
+  written is paused too, and resumed with the rest. A process already stopped (a job you stopped there
+  yourself) is never paused, so it is never resumed either: it stays as you left it.
 - **After**, exactly the processes it paused are resumed (SIGCONT), matched by their id and start time:
   his session, its Discord plugin and the broker first, then the start script, the probe and the
   check-ins, so he can answer again before anything looks at him. The Supervisor runs it whether or not
@@ -1152,15 +1154,20 @@ Why that is safe here:
   It never runs it when the before-step fails, so the before-step resumes what it paused itself before it
   exits on an error or past its 60 seconds (its command is cut off at 90). Nothing is paused until a
   watcher is seen running: it resumes by itself when the before-step stopped part way, or when no
-  after-step came within 30 minutes (the Supervisor restarted mid-backup, say). It leaves only once the
-  list of paused processes is gone; a list it can't read keeps it watching, and at 30 minutes it resumes
-  every process it finds stopped. A process that couldn't be resumed stays on the list, and the
-  after-step reports a failure until it is. Should the list be lost, the after-step resumes every such
-  process it finds stopped that started before the last pause, except under the panel's terminal (a job
-  you stopped there yourself stays as you left it).
+  after-step came in time (the Supervisor restarted mid-backup, say). In time means: while the
+  Supervisor's own state (its `/info`, read as root) says a backup runs ("freeze"), up to 3 hours; as soon
+  as that backup has ended with no after-step, at once; and when `/info` can't be read, 30 minutes. It
+  leaves only once the list of paused processes is gone; a list it can't read keeps it watching. A
+  process that couldn't be resumed stays on the list, and the after-step reports a failure until it is.
+  Besides the list, the pause keeps its own record of every process it stopped (its id and start time);
+  should the list be lost, exactly those are resumed, and nothing else. Every resume goes through one
+  path that checks each process is still the same one. Should the watcher itself die, the guard (a small
+  service of the App's, root's, never paused) runs the after-step once the pause is past the same
+  deadline.
 - **You hear when a backup may be short.** When the watcher had to resume the App, or the before-step
   failed, the App's log says so and his bot tells you once, at most once a day, in plain words: this
-  backup of Cain's App may not be whole, or wasn't taken. Cain runs as usual either way.
+  backup of Cain's App may not be whole, or wasn't taken (naming the command that kept it busy, when one
+  did). Cain runs as usual either way.
 - **The pause raises no false alarm.** The before-step writes a "paused since" mark and the resume a
   "resumed at" mark, root's, under `/run/cain`. While paused and for 10 minutes after, the probe, the
   start script's Discord channel watchdog and the screen watches hold their alarms and restarts: a
@@ -1168,7 +1175,7 @@ Why that is safe here:
   long turn counts without the paused minutes, and anything they time (a channel down, a line waiting to
   go in, a screen left as it was) counts from the resume. The outside heartbeats (`heartbeat_url` and
   `probe_heartbeat_url`) are pinged from inside the App, so they pause too: their service should allow a
-  gap of at least 35 minutes before it alarms.
+  gap of at least 35 minutes before it alarms (a pause a long backup holds can last up to 3 hours).
 - **The pause is shorter than the stop it replaces.** A cold backup of the App on Dec 3 had it down for
   2 minutes 17 seconds, image included, then started it fresh. Now he pauses for the same stretch and
   carries on where he was: a message of yours that comes in meanwhile waits at Discord and reaches him

@@ -6,8 +6,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  BUSY_MARGIN_S, BUSY_WAIT_S, busy, candidates, type Deps, type Marks, parseStat, post, pre, type Proc, QUIET_S, RESUME_AFTER_S, type State, strays,
-  timeoutSeconds, watch,
+  BUSY_MARGIN_S, BUSY_WAIT_S, busy, isBackupCmd, liveDeps, candidates, type Deps, FREEZE_CAP_S, guardMem, guardOnce, type Marks, overdue, parseStat, type Paused, post, pre, type Proc,
+  QUIET_S, recover, RESUME_AFTER_S, type State, timeoutSeconds, watch,
 } from "../rootfs/opt/cain/backup.ts";
 import { ASKED_DAY_MAX, ALL_DAY_MAX, allStarts, parseAsked } from "../rootfs/opt/cain/probe/core.ts";
 import { checkBoots, checkStarts, moment, type PassDeps, paths, recordBoot, recordInstall, runPass, sessionStart, stopAsked, stopFinish } from "../rootfs/opt/cain/probe/main.ts";
@@ -64,7 +64,9 @@ function procWorld(extra: Proc[] = []) {
   const UP = 100_000;                                                       // the system started UP seconds before the clock's start
   const boot = clock / 1000 - UP;
   let stored: string | null = null;
-  let unreadable = false;
+  let taken: string | null = null;                                          // the pause's own record (round 2)
+  let unreadable = false, recordUnreadable = false;
+  let frozen: boolean | null = null;                                        // the Supervisor's state: null, /info unread
   let failSaveAfter = Infinity;
   const marks: Marks = { paused: null, resumed: null };
   const d: Deps = {
@@ -85,11 +87,14 @@ function procWorld(extra: Proc[] = []) {
     sleep: async (ms) => { clock += ms; },
     load: () => { if (unreadable) throw new Error("bad json"); return stored === null ? null : JSON.parse(stored) as State; },
     save: (s) => { if (failSaveAfter-- <= 0) throw new Error("disk"); stored = JSON.stringify(s); },
-    drop: () => { stored = null; },
+    drop: () => { stored = null; taken = null; },
+    note: (t) => { taken = JSON.stringify(t.map(({ pid, start, first }) => ({ pid, start, comm: "a paused process", first: !!first }))); },
+    noted: () => { if (recordUnreadable) throw new Error("bad record"); return taken === null ? null : JSON.parse(taken) as Paused[]; },
+    freeze: async () => frozen,
     watch: (token) => { procs.push(p(52, SELF, "bun")); cmd.set(52, ["/usr/local/bin/bun", "/opt/cain/backup.ts", "watch", token]); return 52; },
     marks: () => ({ paused: marks.paused, resumed: marks.resumed && { ...marks.resumed } }),
     mark: (m) => { if ("paused" in m) marks.paused = m.paused; else { marks.resumed = m.resumed; marks.paused = null; } },
-    tell: (what) => { told.push(what); },
+    tell: (what, command) => { told.push(command ? `${what}: ${command}` : what); },
     log: (l) => logs.push(l),
   };
   return {
@@ -97,6 +102,10 @@ function procWorld(extra: Proc[] = []) {
     // backup_post runs as a process of its own (pre's watcher isn't its child).
     post: () => post({ ...d, self: 53 }),
     unreadable: (on: boolean) => { unreadable = on; },
+    recordUnreadable: (on: boolean) => { recordUnreadable = on; },
+    loseList: () => { stored = null; },                                     // the list alone is lost; the record stays
+    taken: () => (taken === null ? null : (JSON.parse(taken) as Paused[]).map((p) => p.pid).sort((a, b) => a - b)),
+    setFreeze: (f: boolean | null) => { frozen = f; },
     // A start time, in clock ticks after the system started, of a process started at epoch second t.
     ticks: (t: number) => String(Math.round((t - boot) * 100)),
     stopped: () => procs.filter((q) => q.state === "T").map((q) => q.pid).sort((a, b) => a - b),
@@ -140,7 +149,7 @@ describe("backup.ts pre and post: pause what writes /data, resume exactly that",
     expect(lines).not.toMatch(/probe\/main|session-start|stop-asked|stop-finish|recordBoot|sessionStart/);
     // notice.sh only for the owner's backup line (round 1): never a tell, tells or clear of the probe's alarms.
     expect(lines.replace(/\s\/\/ .*$/gm, "").match(/notice\.sh/g)?.length).toBe(1);
-    expect(lines).toMatch(/notice\.sh", "backup", what\]/);
+    expect(lines).toMatch(/notice\.sh", "backup", what, \.\.\.\(command \? \[command\] : \[\]\)\]/);
     expect(lines).not.toMatch(/"tells?"|"clear"/);
   });
   test("a process that ended, or whose pid was reused, is never signalled on resume", async () => {
@@ -189,16 +198,16 @@ describe("backup.ts waits for a quiet moment: no git command or short time limit
     // Uptime 10,000 seconds; each started at the 9,990th second (10 seconds ago).
     const t: Proc = { pid: 71, ppid: 3, comm: "timeout", state: "T", start: String(9990 * 100), uid: 0 };
     const up = 10_000;
-    expect(busy([t], () => ["timeout", "10", "tmux", "-u", "has-session", "-t", "cain"], up)).toContain("0 seconds left");
-    expect(busy([t], () => ["timeout", "-k", "5", "900", "bun", "keeper.ts"], up)).toContain("890 seconds left");   // 15 minutes: busy now
+    expect(busy([t], () => ["timeout", "10", "tmux", "-u", "has-session", "-t", "cain"], up)?.why).toContain("0 seconds left");
+    expect(busy([t], () => ["timeout", "-k", "5", "900", "bun", "keeper.ts"], up)?.why).toContain("890 seconds left");   // 15 minutes: busy now
     const deadline = RESUME_AFTER_S + BUSY_MARGIN_S;
     expect(busy([t], () => ["timeout", String(deadline + 10), "x"], up)).toBeNull();                         // just enough left
-    expect(busy([t], () => ["timeout", String(deadline + 9), "x"], up)).toContain("seconds left");           // a second short
+    expect(busy([t], () => ["timeout", String(deadline + 9), "x"], up)?.why).toContain("seconds left");           // a second short
     // A long one started long ago has little left: busy.
-    expect(busy([{ ...t, start: String(1000 * 100) }], () => ["timeout", "2h", "x"], up)).toContain("seconds left");
+    expect(busy([{ ...t, start: String(1000 * 100) }], () => ["timeout", "2h", "x"], up)?.why).toContain("seconds left");
     expect(busy([t], () => ["timeout", "0", "x"], up)).toBeNull();                                           // no limit at all
-    expect(busy([t], () => null, up)).toContain("couldn't be read");                                         // unreadable: busy
-    expect(busy([{ ...t, comm: "git-remote-https" }], () => null, up)).toContain("git");
+    expect(busy([t], () => null, up)?.why).toContain("couldn't be read");                                         // unreadable: busy
+    expect(busy([{ ...t, comm: "git-remote-https" }], () => null, up)?.why).toContain("git");
   });
   test("still busy after 30 seconds: nothing stays paused, pre fails, and the log and the owner hear why (round 1)", async () => {
     const w = procWorld([{ pid: 70, ppid: 7, comm: "git", state: "S", start: "1070", uid: 0 }]);
@@ -206,7 +215,7 @@ describe("backup.ts waits for a quiet moment: no git command or short time limit
     expect(w.stopped()).toEqual([]);
     expect(w.logs.some((l) => l.includes(`a git command (git) was running after ${BUSY_WAIT_S} seconds of waiting`))).toBe(true);
     expect(w.logs.at(-1)).toBe("backup: the pause didn't finish, so nothing stays paused and this backup of the App isn't taken");
-    expect(w.told).toEqual(["failed"]);
+    expect(w.told).toEqual(["failed: git"]);                              // the owner's line names it (round 2)
     expect(w.state()).toBeNull();
   });
   test("a short `timeout` in flight is waited out, then the pause is taken", async () => {
@@ -287,14 +296,15 @@ describe("backup.ts always resumes", () => {
     expect(w.signalled("SIGCONT")).toEqual(WRITERS);
     expect(w.stopped()).toEqual(WRITERS);
   });
-  test("with its list lost, post resumes every process a pause would take that shows stopped", async () => {
+  test("with its list lost, post resumes exactly what the pause's own record holds (round 2)", async () => {
     const w = procWorld();
     await pre(w.d);
-    w.d.drop();
+    w.loseList();
     expect(w.post()).toBe(0);
     expect(w.stopped()).toEqual([]);
-    expect(w.logs.at(-1)).toBe("backup: no pause list could be read, so the 8 stopped processes were resumed");
-    expect(strays(w.d)).toBe(0);
+    expect(w.logs.at(-1)).toBe("backup: with no pause list, the 8 processes its record says it stopped were resumed");
+    expect(w.taken()).toBeNull();
+    expect(recover(w.d)).toEqual({ n: 0, left: 0 });
   });
   test("post with nothing paused does nothing and succeeds (the Supervisor fails a backup whose post fails)", () => {
     const w = procWorld();
@@ -638,7 +648,7 @@ describe("round 1, point 1: no pause without a live watcher", () => {
     expect(await watch(watcher, token)).toBe(0);
     expect(slept).toBeGreaterThanOrEqual(RESUME_AFTER_S * 1000);         // it didn't leave on the error
     expect(w.stopped()).toEqual([]);
-    expect(w.logs.at(-1)).toContain("the pause list couldn't be read for 30 minutes, so the 8 stopped processes it would hold were resumed");
+    expect(w.logs.at(-1)).toContain("the pause list couldn't be read (no backup_post came within 30 minutes), so the 8 processes its record says it stopped were resumed");
     expect(w.told).toEqual(["incomplete"]);
   });
   test("the watcher leaves at once only when the list is truly gone or another pause's", async () => {
@@ -739,6 +749,14 @@ describe("round 1, point 4: notice.sh tells, a failed joined send", () => {
     expect(r.bot()[0]).not.toMatch(/—|add-on/);
     expect(r.run("backup", "other").exitCode).toBe(2);
   });
+  test("round 2, point 7: the day's line names the command that kept a backup busy, as one plain word", () => {
+    const r = rig();
+    expect(r.run("backup", "failed", "git;rm -rf /").exitCode).toBe(0);
+    expect(r.bot()[0]).toContain("couldn't pause cleanly for it (a command named gitrm-rf kept it busy), so it kept running");
+    const r2 = rig();
+    expect(r2.run("backup", "failed").exitCode).toBe(0);
+    expect(r2.bot()[0]).toContain("couldn't pause cleanly for it, so it kept running");
+  });
 });
 
 describe("round 1, point 5: the pause causes no false restart or alarm", () => {
@@ -796,7 +814,8 @@ describe("round 1, point 5: the pause causes no false restart or alarm", () => {
     expect(q(T)).toEqual(["no", "0"]);
     writeFileSync(join(bk, "paused"), `${T}\n`);
     expect(q(T + 60)).toEqual(["quiet", "0"]);
-    expect(q(T + 2100)).toEqual(["no", "0"]);                              // a pause mark past any watcher's deadline counts for nothing
+    expect(q(T + 2100)).toEqual(["quiet", "0"]);                           // a pause the Supervisor's backup holds (round 2)
+    expect(q(T + FREEZE_CAP_S + 300)).toEqual(["no", "0"]);                // a pause mark past any watcher's deadline counts for nothing
     rmSync(join(bk, "paused"));
     writeFileSync(join(bk, "resumed"), `${T} ${T + 900}\n`);
     expect(q(T + 900 + QUIET_S - 1)).toEqual(["quiet", String(T + 900)]);
@@ -866,18 +885,285 @@ describe("round 1, point 7: resume keeps what it couldn't confirm resumed", () =
   });
 });
 
-describe("round 1, point 8: strays", () => {
-  test("only stopped processes that started before the last pause and aren't under the panel's terminal", () => {
+// -- round 2 ------------------------------------------------------------------------------------------------
+// The watcher as it runs after a successful pre: its own process (52), pre gone.
+const watcherOf = (w: ReturnType<typeof procWorld>, sleep?: (ms: number) => Promise<void>) => {
+  w.procs.splice(w.procs.findIndex((q) => q.pid === SELF), 1);
+  w.procs.splice(w.procs.findIndex((q) => q.pid === 50), 1);
+  w.procs.find((q) => q.pid === 52)!.ppid = 1;
+  return { ...w.d, self: 52, sleep: sleep ?? (async (ms: number) => { w.advance(ms); }) };
+};
+
+describe("round 2, point 1: the watcher is tied to the Supervisor's backup", () => {
+  test("overdue: 3 hours while the Supervisor reads freeze; at once once it left freeze; 30 minutes when /info can't be read", () => {
+    const at = 1_000_000;
+    expect(overdue(at, at + RESUME_AFTER_S + 60, true, true)).toBeNull();
+    expect(overdue(at, at + FREEZE_CAP_S, true, true)).toContain("past 3 hours");
+    expect(overdue(at, at + 10, false, true)).toContain("ended and no backup_post came");
+    expect(overdue(at, at + RESUME_AFTER_S - 1, null, true)).toBeNull();
+    expect(overdue(at, at + RESUME_AFTER_S, null, true)).toContain("within 30 minutes");
+    expect(overdue(at, at + 10, false, false)).toBeNull();                 // never seen in freeze: the 30 minutes stand
+    expect(FREEZE_CAP_S).toBe(3 * 3600);
+  });
+  test("while the Supervisor reads freeze, no resume at 30 minutes; at 3 hours it resumes", async () => {
     const w = procWorld();
+    await pre(w.d);
+    w.setFreeze(true);
+    let slept = 0;
+    expect(await watch(watcherOf(w, async (ms) => { slept += ms; w.advance(ms); }), w.state()!.token)).toBe(0);
+    expect(slept).toBeGreaterThanOrEqual(FREEZE_CAP_S * 1000);
+    expect(slept).toBeLessThan((FREEZE_CAP_S + 10) * 1000);
+    expect(w.stopped()).toEqual([]);
+    expect(w.logs.some((l) => l.includes("the Supervisor's backup ran past 3 hours"))).toBe(true);
+  });
+  test("once the state leaves freeze with no post, it resumes at once", async () => {
+    const w = procWorld();
+    await pre(w.d);
+    w.setFreeze(true);
+    let slept = 0;
+    const d = watcherOf(w, async (ms) => { slept += ms; w.advance(ms); if (slept >= 600_000) w.setFreeze(false); });
+    expect(await watch(d, w.state()!.token)).toBe(0);
+    expect(slept).toBe(600_000);                                          // the first look after it left
+    expect(w.stopped()).toEqual([]);
+    expect(w.logs.some((l) => l.includes("the Supervisor's backup ended and no backup_post came"))).toBe(true);
+  });
+  test("the live reading: root's token from its file, /info's state, a short time limit; anything else reads as unknown", async () => {
+    const dir = tmp();
+    writeFileSync(join(dir, "token"), "tok-123\n");
+    let state: unknown = "freeze", code = 200, slow = false, auth = "";
+    const srv = Bun.serve({ port: 0, async fetch(req) {
+      auth = req.headers.get("authorization") ?? "";
+      if (new URL(req.url).pathname !== "/info") return new Response("no", { status: 404 });
+      if (slow) await Bun.sleep(4000);
+      return Response.json({ result: "ok", data: { state } }, { status: code });
+    } });
+    const env = { BACKUP_SUPERVISOR: process.env.BACKUP_SUPERVISOR, BACKUP_TOKEN_FILE: process.env.BACKUP_TOKEN_FILE };
+    process.env.BACKUP_SUPERVISOR = `http://127.0.0.1:${srv.port}`;
+    process.env.BACKUP_TOKEN_FILE = join(dir, "token");
+    try {
+      const f = liveDeps().freeze;
+      expect(await f()).toBe(true);
+      expect(auth).toBe("Bearer tok-123");
+      state = "running"; expect(await f()).toBe(false);
+      state = 7; expect(await f()).toBeNull();
+      code = 401; state = "freeze"; expect(await f()).toBeNull();
+      code = 200; slow = true;
+      const t0 = Date.now();
+      expect(await f()).toBeNull();
+      expect(Date.now() - t0).toBeLessThan(3800);
+      slow = false;
+      rmSync(join(dir, "token")); expect(await f()).toBeNull();          // no token: unknown
+    } finally {
+      srv.stop(true);
+      for (const [k, v] of Object.entries(env)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  }, 15_000);
+});
+
+describe("round 2, point 2: writers started during the archive are paused too", () => {
+  test("a new panel shell and a service s6 started again are taken, on the list before their signal, and post resumes them", async () => {
+    const w = procWorld();
+    await pre(w.d);
+    const token = w.state()!.token;
+    const d = watcherOf(w);
+    const onList: Record<number, boolean> = {};
+    const sig = d.signal;
+    d.signal = (pid, s) => { if (s === "SIGSTOP") onList[pid] = !!w.state()?.pids.some((p) => p.pid === pid) && !!w.taken()?.includes(pid); return sig(pid, s); };
+    w.procs.push({ pid: 90, ppid: 12, comm: "bash", state: "S", start: "1090", uid: 1000 });   // a panel shell
+    w.procs.push({ pid: 91, ppid: 2, comm: "bash", state: "S", start: "1091", uid: 0 });       // a service s6 started again
+    let looks = 0;
+    d.sleep = async (ms) => { w.advance(ms); if (++looks === 3) { w.post(); } };
+    expect(await watch(d, token)).toBe(0);
+    expect(onList).toEqual({ 90: true, 91: true });
+    expect(w.signalled("SIGCONT")).toEqual([...WRITERS, 90, 91].sort((a, b) => a - b));
+    expect(w.stopped()).toEqual([]);
+    expect(w.logs.some((l) => l === "backup: paused 2 more processes started while the archive was written")).toBe(true);
+  });
+  test("the watcher's scan never takes root's other backup.ts commands (the Supervisor's post and its time limit, the guard)", async () => {
+    const w = procWorld();
+    await pre(w.d);
+    const d = watcherOf(w);
+    w.procs.push({ pid: 95, ppid: 0, comm: "timeout", state: "S", start: "1095", uid: 0 }, { pid: 96, ppid: 95, comm: "bun", state: "S", start: "1096", uid: 0 });
+    w.cmd.set(96, ["/usr/local/bin/bun", "/opt/cain/backup.ts", "post"]);
+    w.procs.push({ pid: 97, ppid: 2, comm: "bun", state: "S", start: "1097", uid: 0 });
+    w.cmd.set(97, ["/usr/local/bin/bun", "/opt/cain/backup.ts", "guard"]);
+    w.procs.push({ pid: 98, ppid: 4, comm: "bun", state: "S", start: "1098", uid: 1000 });     // his own, named the same: taken
+    w.cmd.set(98, ["bun", "/opt/cain/backup.ts", "guard"]);
+    expect(isBackupCmd(["bun", "/opt/cain/backup.ts", "guard"])).toBe(true);
+    expect(isBackupCmd(["bun", "/opt/cain/backup.ts", "other"])).toBe(false);
+    const c = candidates(w.d.procs(), 52, null, w.d.cmdline).map((q) => q.pid);
+    expect(c).toEqual([98]);
+  });
+});
+
+describe("round 2, point 3: a process already stopped is never taken, so never resumed", () => {
+  test("stopped before the pause (a job the owner stopped in the panel, any other): not on the list, never signalled, on any path", async () => {
+    const extra: Proc[] = [
+      { pid: 80, ppid: 12, comm: "bash", state: "S", start: "1080", uid: 1000 },
+      { pid: 81, ppid: 80, comm: "vim", state: "T", start: "1081", uid: 1000 },
+      { pid: 82, ppid: 3, comm: "sleep", state: "t", start: "1082", uid: 0 },
+    ];
+    for (const path of ["post", "watcher", "lost list", "failed pre"] as const) {
+      const w = procWorld(extra.map((q) => ({ ...q })));
+      if (path === "failed pre") { const sig = w.d.signal; w.d.signal = (pid, s) => (pid === 9 && s === "SIGSTOP" ? false : sig(pid, s)); }
+      const r = await pre(w.d);
+      expect(r).toBe(path === "failed pre" ? 1 : 0);
+      if (path !== "failed pre") expect(w.state()!.pids.map((p) => p.pid)).not.toContain(81);
+      if (path === "post") w.post();
+      if (path === "watcher") await watch(watcherOf(w), w.state()!.token);
+      if (path === "lost list") { w.loseList(); w.post(); }
+      for (const pid of [81, 82]) expect(w.sent.filter(([p]) => p === pid)).toEqual([]);
+      expect(w.stopped()).toEqual([81, 82].filter((x) => x !== 82));      // "t" isn't "T" in the world's own count
+      expect(w.procs.find((q) => q.pid === 82)!.state).toBe("t");
+    }
+  });
+  test("one whose SIGSTOP failed comes off the list again: it wasn't this pause's to stop", async () => {
+    const w = procWorld();
+    const sig = w.d.signal;
+    let fail = true;
+    w.d.signal = (pid, s) => (pid === 9 && s === "SIGSTOP" && fail ? (fail = false, w.procs.find((q) => q.pid === 9)!.state = "T", false) : sig(pid, s));
+    expect(await pre(w.d)).toBe(0);                                       // stopped by another meanwhile: not ours
+    expect(w.state()!.pids.map((p) => p.pid)).not.toContain(9);
+    expect(w.taken()).not.toContain(9);
+    w.post();
+    expect(w.sent.filter(([p, s]) => p === 9 && s === "SIGCONT")).toEqual([]);
+  });
+});
+
+describe("round 2, point 4: one identity-checked resume path, and a record that outlives the list", () => {
+  test("a busy retry thaws through it: a pid reused meanwhile isn't signalled, and a failed SIGCONT stays on the list", async () => {
+    const w = procWorld([{ pid: 70, ppid: 7, comm: "git", state: "S", start: "1070", uid: 0 }]);
+    const sig = w.d.signal;
+    let round = 0;
+    w.d.signal = (pid, s) => {
+      if (pid === 70 && s === "SIGSTOP" && round === 0) {
+        round = 1;
+        const nap = w.procs.find((q) => q.pid === 9)!; nap.start = "99999"; nap.state = "T";   // the nap ended; a new process took its pid, stopped by another
+      }
+      if (pid === 8 && s === "SIGCONT" && round === 1) return false;
+      return sig(pid, s);
+    };
+    w.d.sleep = async (ms) => { w.advance(ms); w.procs.splice(w.procs.findIndex((q) => q.pid === 70), 1); round = 2; };
+    expect(await pre(w.d)).toBe(0);
+    expect(w.sent.filter(([p, s]) => p === 9 && s === "SIGCONT")).toEqual([]);
+    expect(w.state()!.pids.filter((p) => p.pid === 8).length).toBe(1);   // kept through the thaw, not taken twice
+    expect(w.state()!.pids.map((p) => p.pid)).not.toContain(9);
+  });
+  test("with the list unreadable, exactly the record's processes are resumed, a paused panel shell included, and nothing else", async () => {
+    const w = procWorld([{ pid: 80, ppid: 12, comm: "bash", state: "S", start: "1080", uid: 1000 }]);
+    await pre(w.d);
+    expect(w.taken()).toEqual([...WRITERS, 80].sort((a, b) => a - b));
+    w.procs.push({ pid: 99, ppid: 3, comm: "sleep", state: "T", start: "1099", uid: 0 });     // stopped by another, not the pause
+    w.unreadable(true);
+    w.sent.length = 0;
+    expect(w.post()).toBe(0);
+    expect(w.signalled("SIGCONT")).toEqual([...WRITERS, 80].sort((a, b) => a - b));
+    expect(w.stopped()).toEqual([99]);
+    expect(w.taken()).toBeNull();
+  });
+  test("a stopped process that started in the same second as the pause, but after it, is never resumed (round 2: no floored seconds)", async () => {
+    const w = procWorld();
+    await pre(w.d);
     const t0 = Math.floor(w.d.now() / 1000);
-    w.procs.push({ pid: 80, ppid: 12, comm: "bash", state: "S", start: "1080", uid: 1000 });      // the panel's shell
-    w.procs.push({ pid: 81, ppid: 80, comm: "vim", state: "T", start: "1081", uid: 1000 });       // a job he stopped there
-    w.procs.push({ pid: 82, ppid: 3, comm: "sleep", state: "T", start: w.ticks(t0 + 60), uid: 0 });   // stopped after the pause began
-    for (const pid of [7, 8]) w.procs.find((q) => q.pid === pid)!.state = "T";                    // the pause's own
-    expect(strays(w.d)).toBe(0);                                          // no pause known: nothing
-    w.marks.paused = t0;
-    w.advance(300_000);
-    expect(strays(w.d)).toBe(2);
-    expect(w.stopped()).toEqual([81, 82]);
+    w.procs.push({ pid: 99, ppid: 3, comm: "sleep", state: "T", start: w.ticks(t0 + 0.5), uid: 0 });
+    w.loseList();
+    w.post();
+    expect(w.stopped()).toEqual([99]);
+    expect(readFileSync(join(OPT, "backup.ts"), "utf8")).not.toMatch(/startedAt|Math\.floor\(.*start/);
+  });
+  test("with the record unreadable too, nothing is resumed: nothing else is known to be the pause's", async () => {
+    const w = procWorld();
+    await pre(w.d);
+    w.unreadable(true); w.recordUnreadable(true);
+    w.sent.length = 0;
+    w.post();
+    expect(w.signalled("SIGCONT")).toEqual([]);
+    expect(w.logs.at(-1)).toContain("its record of what it stopped couldn't be read either, so nothing was resumed");
+  });
+});
+
+describe("round 2, point 5: the guard", () => {
+  test("the watcher killed after a successful pre, no post: the guard resumes everything once the pause is past its deadline", async () => {
+    const w = procWorld([{ pid: 97, ppid: 2, comm: "bun", state: "S", start: "1097", uid: 0 }]);
+    w.cmd.set(97, ["/usr/local/bin/bun", "/opt/cain/backup.ts", "guard"]);
+    expect(await pre(w.d)).toBe(0);
+    expect(w.stopped()).toEqual(WRITERS);                                 // the guard itself runs on
+    w.procs.splice(w.procs.findIndex((q) => q.pid === 52), 1);           // the watcher, killed
+    w.procs.splice(w.procs.findIndex((q) => q.pid === SELF), 1);
+    const g = { ...w.d, self: 97 };
+    const m = guardMem();
+    expect(await guardOnce(g, m)).toBe(false);                           // not past its deadline yet
+    w.advance((RESUME_AFTER_S - 60) * 1000);
+    expect(await guardOnce(g, m)).toBe(false);
+    w.advance(60_000);
+    expect(await guardOnce(g, m)).toBe(true);
+    expect(w.stopped()).toEqual([]);
+    expect(w.state()).toBeNull();
+    expect(w.taken()).toBeNull();
+    expect(w.logs.some((l) => l.includes("the guard found the pause's watcher gone"))).toBe(true);
+    expect(w.told).toEqual(["incomplete"]);
+    expect(await guardOnce(g, m)).toBe(false);                           // nothing left
+  });
+  test("a live watcher is left to its work, and the Supervisor's freeze holds the guard as it holds the watcher", async () => {
+    const w = procWorld();
+    await pre(w.d);
+    const g = { ...w.d, self: 97 };
+    w.advance(FREEZE_CAP_S * 1000);
+    expect(await guardOnce(g, guardMem())).toBe(false);                   // the watcher still runs
+    w.procs.splice(w.procs.findIndex((q) => q.pid === 52), 1);
+    const w2 = procWorld();
+    await pre(w2.d);
+    w2.procs.splice(w2.procs.findIndex((q) => q.pid === 52), 1);
+    w2.setFreeze(true);
+    w2.advance(RESUME_AFTER_S * 1000);
+    expect(await guardOnce({ ...w2.d, self: 97 }, guardMem())).toBe(false);
+    expect(w2.stopped()).toEqual(WRITERS);
+  });
+  test("its s6 service runs it as root, and nothing else of the App changes", () => {
+    const run = readFileSync(join(ROOT, "rootfs", "etc", "services.d", "backup-guard", "run"), "utf8");
+    expect(run).toMatch(/^#!\/bin\/sh\n/);
+    expect(run).toMatch(/^exec \/usr\/local\/bin\/bun \/opt\/cain\/backup\.ts guard$/m);
+    expect(run).not.toMatch(/as-cain|s6-setuidgid|su /);
+    expect(src("Dockerfile")).toMatch(/chmod a\+x \/etc\/services\.d\/\*\/run/);
+  });
+});
+
+describe("round 2, point 6: who reads the pause marks", () => {
+  test("the probe, the channel watchdog, watch.sh and unstick.sh all run as root, from the run script; paused.sh is sourced only by them", () => {
+    const run = src("rootfs/etc/services.d/cain/run");
+    for (const re of [/^\s*while true; do bun "\$OPT\/probe\/main\.ts" loop/m, /^\s*timeout -k 5 60 "\$OPT\/watch\.sh" \|\| true$/m,
+      /"\$\(timeout -k 5 90 "\$OPT\/unstick\.sh" \|\| true\)"/m, /^\. "\$OPT\/paused\.sh"/m]) expect(run).toMatch(re);
+    expect(run.split("\n").filter((l) => /watch\.sh|unstick\.sh|probe\/main\.ts|paused\.sh/.test(l) && /as-cain|s6-setuidgid|runuser|su -/.test(l))).toEqual([]);
+    const sourcing = Bun.spawnSync(["grep", "-rlE", "^\\s*\\. \"\\$OPT/paused\\.sh\"", join(ROOT, "rootfs")]).stdout.toString().trim().split("\n")
+      .map((f) => f.slice(join(ROOT, "rootfs").length)).filter((f) => !f.endsWith("paused.sh")).sort();
+    expect(sourcing).toEqual(["/etc/services.d/cain/run", "/opt/cain/unstick.sh", "/opt/cain/watch.sh"]);
+  });
+});
+
+describe("round 2, point 7", () => {
+  test("the last scan skips zombie and dead processes", async () => {
+    for (const st of ["Z", "X"]) {
+      const w = procWorld();
+      let n = 0;
+      const procs = w.d.procs;
+      w.d.procs = () => { const a = procs(); if (++n > 4) a.push({ pid: 75, ppid: 3, comm: "sh", state: st, start: "1075", uid: 0 }); return a; };
+      expect(await pre(w.d)).toBe(0);
+    }
+  });
+  test("pre keeps looking for its watcher through the whole window, not only once", async () => {
+    const w = procWorld();
+    let spawned = 0;
+    w.d.watch = (token) => { spawned = w.d.now(); w.cmd.set(52, ["bun", "/opt/cain/backup.ts", "watch", token]); return 52; };
+    const sleep = w.d.sleep;
+    w.d.sleep = async (ms) => { await sleep(ms); if (w.d.now() - spawned >= 1000 && !w.procs.some((q) => q.pid === 52)) w.procs.push({ pid: 52, ppid: SELF, comm: "bun", state: "S", start: "1052", uid: 0 }); };
+    expect(await pre(w.d)).toBe(0);
+    expect(w.state()!.watcher?.pid).toBe(52);
+  });
+  test("the watcher's SIGTERM is sent, even from pre's own resume (its watcher is its child)", async () => {
+    const w = procWorld();
+    const sig = w.d.signal;
+    w.d.signal = (pid, s) => (pid === 9 && s === "SIGSTOP" ? false : sig(pid, s));
+    expect(await pre(w.d)).toBe(1);
+    expect(w.signalled("SIGTERM")).toEqual([52]);
   });
 });

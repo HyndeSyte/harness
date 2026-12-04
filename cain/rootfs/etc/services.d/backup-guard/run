@@ -1,0 +1,7 @@
+#!/bin/sh
+# The backup guard (Cain 0.25.1 round 2, backup.ts guard): root's, a loop of its own that no backup's pause ever
+# stops (backup.ts spares root's backup.ts commands). When a pause stands past its deadline and its watcher is
+# gone, it runs backup_post, so a dead watcher can't leave the App paused. No token in its environment: it reads
+# the Supervisor's state as root from s6's copy, only when it must.
+unset SUPERVISOR_TOKEN HASSIO_TOKEN
+exec /usr/local/bin/bun /opt/cain/backup.ts guard
