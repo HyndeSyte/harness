@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.26.2
+## 0.26.3
 
 - **A Family copy follows its Gmail event every time**, whether you move that day yourself or Harness moves it on a card. A copy knows its event by the event itself (for one day of a repeating event, which day of the series it is), never by its time, so the coffee copy that stayed at 1:45 on Nov 27 now moves with its event.
 - **A copy someone changes on Family stays theirs**, even at a time Harness once put there. Harness tells its own late reads from real edits by the copy's version, not by its times, and after two refused writes in an hour it leaves the copy and says so.
@@ -26,6 +26,16 @@
 - **Drive blocks stay in their dry run until you tap Turn on**, even if you had them on before this update. One card asks once: "Drive blocks: add them to your Gmail calendar from now on?", with how many last week's dry run would have added; if they were on before, it says "Drive blocks were on before this update; tap Turn on to keep them on." Turn on's receipt has Turn off. No setting turns them on; drive_dry_run turns them back off. Keep logging and Turn off each answer with a Turn on button, so the way to turn them on is always on your latest drive blocks message.
 - A note from Cain naming a drive block now gets you a card about your drive blocks, marked as from his note.
 - The copy you fixed by hand on Nov 27 stays as you left it.
+
+## 0.26.2
+
+- **A day you name settles which event you mean.** "PT today is cancelled" now takes off today's PT, even when a PT with a near-identical name was on your calendar last week. For a removal, an event already past never makes it a question.
+- **For a removal, the day in your words counts.** If another event like it is on a different day, the one on the day you named is the one taken off. It counts only from your message, your reply or Cain's newest note, only when that names exactly one day, and never in words like "not today". A weekly series by that name on other days is still asked about, and a move still asks as before.
+- **"Today" means the day it was said.** In your message, your reply and each note from Cain, a word like "today" or "tomorrow" is read against the day that message was sent, even when it is run again after midnight.
+- **A note from Cain answers the open question.** A note naming the event's id picks that event, only when it is the event you named, on the calendar you meant, read fresh from your calendar. Only your reply or Cain's newest note counts, only when it names one event, and never in words like "leave it" or "not". A removal picked this way always comes on a card for your tap.
+- **The card and the change agree.** What settled which event is kept with the card, so a note arriving after the card never changes which event your tap takes off.
+- **Never the same question twice.** If what was added still doesn't settle which event, Harness says once that it won't ask again, tells Cain it already asked, and keeps the request open for a day: a later note or your reply naming the day or the event still settles it.
+- Card and approval rules are otherwise unchanged: a removal still comes on a card whenever it did before.
 
 ## 0.26.1
 

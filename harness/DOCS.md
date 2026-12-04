@@ -768,7 +768,7 @@ On Gmail, and then the same on Family:
     iCloud returned are in `/data/copy-check` (`created.ics`, `moved.ics`, `summary.json`): read them through,
     then have a build copy them into `tests/fixtures/family_copy_icloud/<a folder of their own>/`, where the
     tests check every kept body still reads as the App's own. Until then the tests have only the modelled set
-    (`modeled/`). Since 0.26.2 the same run also probes what Harness's guarded writes rest on, each its own
+    (`modeled/`). Since 0.26.3 the same run also probes what Harness's guarded writes rest on, each its own
     line and kept under `probes` in `summary.json`: an untouched copy read twice keeps its version (`etag
     stable`), the copy shows in the same window read the sync uses at that version (`listed`), a second create
     at its address with If-None-Match is refused and changes nothing (`if-none-match`), and a write with If-Match
@@ -1809,7 +1809,7 @@ how many blocks are on Gmail.
   there and a drive back, each from the real drive time rounded up to the quarter hour, one drive between
   back-to-back places, and the last drive home. A moved or cancelled event takes its drive blocks with it.
   The switch is kept in Harness's own record, never in the settings, and no setting turns it on. After
-  installing 0.26.2, while they're only logged, one card asks once: "Drive blocks: add them to your Gmail
+  installing 0.26.3, while they're only logged, one card asks once: "Drive blocks: add them to your Gmail
   calendar from now on? Last week's dry run would have added N.", with Turn on and Keep logging; it isn't
   sent again, answered or not. Turn on's receipt carries Turn off, which puts them back to the log. Keep
   logging and Turn off each answer with a Turn on button, valid for a week, so the way back to turning them
