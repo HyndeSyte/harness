@@ -1703,7 +1703,7 @@ how many blocks are on Gmail.
   there and a drive back, each from the real drive time rounded up to the quarter hour, one drive between
   back-to-back places, and the last drive home. A moved or cancelled event takes its drive blocks with it.
   The switch is kept in Harness's own record, never in the settings, and no setting turns it on. After
-  installing 0.26.2, while they're only logged, one card asks once: "Drive blocks: add them to your Gmail
+  installing 0.26.3, while they're only logged, one card asks once: "Drive blocks: add them to your Gmail
   calendar from now on? Last week's dry run would have added N.", with Turn on and Keep logging; it isn't
   sent again, answered or not. Turn on's receipt carries Turn off, which puts them back to the log. A note
   from Cain on your message that names a drive block gets one card about them (marked as from his note):

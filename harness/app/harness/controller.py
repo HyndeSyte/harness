@@ -96,14 +96,24 @@ def echoes_message(suggestion: str, message: str) -> bool:
     return len(shared) >= 2 and len(shared) * 2 >= len(said)
 
 
-def _note(suggestion: str, *, echoes: bool = False) -> str:
+_NOTE_SENT = re.compile(r"(?<=\[A suggestion from Cain) \(sent \d{4}-\d{2}-\d{2}\)")
+
+
+def _note(suggestion: str, *, echoes: bool = False, sent: str = "") -> str:
     """Cain's own words with a request of his, fenced so they're never taken for his. When they
     pass on what his message says, the fence says so: the request is his, and the details are
-    Cain's reading of it."""
+    Cain's reading of it. Harness 0.26.2, round 2: `sent`, the day the note came (an ISO date, his
+    time zone), in the fence, so a "today" in it is read against that day (calendar_change.note_parts)."""
+    head = NOTE_HEAD + (f" (sent {sent})" if sent else "")
     if echoes:
-        return (NOTE_HEAD + ", his assistant, passing on what he asks in this message. Act on his "
+        return (head + ", his assistant, passing on what he asks in this message. Act on his "
                 "message; these words only spell it out: " + suggestion + "]")
-    return NOTE_HEAD + ", his assistant. These are not his words: " + suggestion + "]"
+    return head + ", his assistant. These are not his words: " + suggestion + "]"
+
+
+def _undated(text: str) -> str:
+    """A note, or a request's text, with each note's sent day taken out: the same note on another day is the same."""
+    return _NOTE_SENT.sub("", text)
 
 
 def family_line(st: dict, tz: ZoneInfo) -> str:
@@ -3280,7 +3290,8 @@ class Controller:
         if h.suggestion:
             echoes = echoes_message(h.suggestion, text)
             flags.append("cain_detail" if echoes else "suggestion")
-            note = _note(h.suggestion, echoes=echoes)
+            note = _note(h.suggestion, echoes=echoes, sent=self.ledger.now().astimezone(
+                ZoneInfo(self.config.timezone)).date().isoformat())
             text += note
         if not text.strip():
             h.finish("nothing", "His message has no words to act on.")
@@ -3341,7 +3352,7 @@ class Controller:
             return
         parts = json.loads(self.ledger.get_meta(f"job_parts:{job_id}") or "[]")
         family = [job_id] + parts
-        if any(note in self.ledger.job_text(j) for j in family):
+        if any(_undated(note) in _undated(self.ledger.job_text(j)) for j in family):
             return
         states = {j: (self.ledger.job(j) or {"state": ""})["state"] for j in family}
         in_place = job["state"] == "needs_clarification" or (
@@ -3366,7 +3377,9 @@ class Controller:
                                               reply_to=job["reply_to_message_id"], created_at=job["created_at"],
                                               state="received")
                 self.ledger.set_meta(f"job_flags:{target}", json.dumps(sorted(set(flagged + flags))), db)
-                self.ledger.set_meta(f"job_parent:{target}", job_id, db)
+                # Harness 0.26.2, round 2: the message's own request, the true root, as every other rerun keeps it.
+                self.ledger.set_meta(f"job_parent:{target}", self.ledger.get_meta(f"job_parent:{job_id}") or job_id,
+                                     db)
                 self.ledger.set_meta(f"job_parts:{job_id}", json.dumps(parts + [target]), db)
                 self.ledger.set_meta(f"job_rerun:{job_id}", target, db)
             self.ledger.event("job_note", {"job": target}, db=db)
@@ -3656,13 +3669,31 @@ class Controller:
             status = {"answered": "not a change" if to_cain else "card",
                       "no_action": "not a change",
                       "proposed": "waiting for his tap"}.get(lead["state"], lead["state"])
+            again = self._asked_already(receipts) if lead["state"] == "needs_clarification" else ""
+            if again:
+                # Harness 0.26.2, round 2: the question was asked once already and isn't again: Cain is told so,
+                # never left with silence.
+                status = again
             if parts and "proposed" in states:
                 status = "waiting for his tap"
-            words = to_cain or "\n\n".join(said) or "Done."
+            words = to_cain or "\n\n".join(said) or ("Nothing changed: he was already asked which event this is, and "
+                                                      "what was added didn't say. A note naming its day or its id "
+                                                      "settles it." if again else "Done.")
             cards = [int(r["message_id"]) for r in sent if r["message_id"]]
             for h in waiting:
                 h.finish(status, words, cards=cards)
             del self._handover_jobs[job_id]
+
+    @staticmethod
+    def _asked_already(receipts) -> str:
+        if not receipts:
+            return ""
+        try:
+            detail = json.loads(receipts[-1]["detail"] or "{}")
+        except ValueError:
+            return ""
+        return str(detail.get("status") or "") if isinstance(detail, dict) and \
+            detail.get("reason") == "calendar_change_unclear_again" else ""
 
     def _busy(self) -> bool:
         return bool(self.runner and self.runner.in_flight) or bool(
