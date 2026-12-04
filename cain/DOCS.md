@@ -1000,7 +1000,7 @@ back anything, it has no Supervisor access, and no switch.
   that looked unhealthy), to check the Supervisor log for who asked and why, and that if the watchdog
   asked, the App looked unhealthy to it, and that is what to fix, not the watchdog. Nothing rolls
   back by itself. Within a day of an update it carries the update line too, with the same words.
-- **Maintenance starts** (0.25.1): the Supervisor's own stops and starts count in no window, not as
+- **Maintenance starts** (0.25.2): the Supervisor's own stops and starts count in no window, not as
   asked restarts and not in the combined window below. A start after an asked stop is maintenance in two
   cases. The backup's: the stop came while the Supervisor was frozen for a backup (the App's cold backup,
   nightly or before an install). The stop handler reads the Supervisor's `/info`, which every App may
@@ -1013,7 +1013,7 @@ back anything, it has no Supervisor access, and no switch.
   `maintenance update`. A start whose stop wasn't asked (a crash, a kill) is never maintenance, frozen
   or not. On Dec 3 one install counted twice as asked (its backup and its update), so a day of installs
   and the nightly backup passed the 12-a-day limits and alarmed for work Dane chose.
-- **One message per moment** (0.25.1): the restart alarms one probe call raises (a container start, a start
+- **One message per moment** (0.25.2): the restart alarms one probe call raises (a container start, a start
   of his session, or a pass's start count) go to `notice.sh tells` together, and his bot sends their texts as
   one message, in the order raised, joined by a blank line (in more than one only past Discord's 2000
   characters, never splitting an alarm). Each alarm's own text goes in, two alarms of one group included,

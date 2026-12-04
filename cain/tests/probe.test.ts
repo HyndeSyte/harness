@@ -643,7 +643,7 @@ describe("starts of the App's container, kept in /data", () => {
     expect(bootKind({ now: T + 601, stopAsked: false, install: i, bootsText: "" })).toBe("boot");
     expect(bootKind({ now: T + 601, stopAsked: true, install: i, bootsText: "" })).toBe("asked");
   });
-  test("Cain 0.25.1: an asked stop during the Supervisor's backup, or the update's own, starts as maintenance", () => {
+  test("Cain 0.25.2: an asked stop during the Supervisor's backup, or the update's own, starts as maintenance", () => {
     const i: Install = { id: "x", version: "0.14.0", previous: "0.13.5", at: T };
     // The update's own: the start right after the version change, its asked stop directly before it.
     expect(bootKind({ now: T, stopAsked: true, install: i, bootsText: "", stopAt: T - 20 })).toBe("maintenance");
@@ -1670,7 +1670,7 @@ describe("one window over every start, asked restarts over a day, alarm texts th
   });
 });
 
-describe("restart alarms and the Supervisor's own work (Cain 0.25.1)", () => {
+describe("restart alarms and the Supervisor's own work (Cain 0.25.2)", () => {
   type At = (r?: string) => ReturnType<typeof paths>;
   // The Supervisor's /info, faked: its state, or a failure.
   const info = (state: string, status = 200) => (async () => new Response(JSON.stringify({ result: "ok", data: { state } }), { status })) as unknown as typeof fetch;

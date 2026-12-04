@@ -372,7 +372,7 @@ function stopTime(p: Paths, now: number, what: string, ms: number | null): void 
   try { addLine(p.stopTimes, `${now} ${what} ${ms === null ? "unmeasured" : `${ms}ms`}`, now); }
   catch (e) { if (e instanceof FolderTampered) throw e; }
 }
-// backup (Cain 0.25.1): the Supervisor's /info said freeze, read before this, so the mark is written once,
+// backup (Cain 0.25.2): the Supervisor's /info said freeze, read before this, so the mark is written once,
 // with its backup bit, and nothing rewrites it but the finish script's promotion.
 export function stopAsked(p: Paths, now: number, mem: string, start: string, t0?: string, backup = false): boolean {
   if (START_ID.test(start)) {
@@ -443,7 +443,7 @@ export function stopFinish(p: Paths, now: number, code: number, sig: number, t0?
 // The stop mark, taken: whether it counts for a container start now, after the start whose record is
 // last (its id). Only a promoted mark counts: a pending one (the stop never finished), a mark from
 // another start, an old-format, stale or garbled one never does. takeStop also says whether the stop came
-// during the Supervisor's backup (Cain 0.25.1), only for a mark that counts.
+// during the Supervisor's backup (Cain 0.25.2), only for a mark that counts.
 export function takeStop(p: Paths, now: number, last: string | null): { asked: boolean; backup: boolean; at?: number } {
   const no = { asked: false, backup: false };
   const m = json<{ at?: unknown; id?: unknown; state?: unknown; backup?: unknown }>(p.stopAsked);
@@ -500,7 +500,7 @@ export function recordStart(p: Paths, now: number, end: string, notice: PassDeps
 }
 const flagOf = (p: Paths, k: string) => `${p.alarmed}-${k}`;
 
-// -- one message per moment (Cain 0.25.1) -----------------------------------------------------------------
+// -- one message per moment (Cain 0.25.2) -----------------------------------------------------------------
 // The restart alarms one probe call raises (one container start, one start of his session, or one pass's
 // start count) go to notice.sh together ("tells"), so his bot sends them as one message, each alarm's own
 // text in it, plainly joined, instead of one message each (Dec 3: one install, four messages at once).
@@ -623,7 +623,7 @@ export function checkAll(p: Paths, now: number, notice: PassDeps["notice"]): voi
 // "Cain's App container keeps starting", and within a day of an install the line that names it.
 // Every start, an s6-only restart of the run script included, then clears any stop mark and the trap's
 // nonce, and keeps its id as the last start record, so a stale mark can never absorb a later crash.
-// Cain 0.25.1: "maintenance" (counted in no window) when the stop before it came during the Supervisor's
+// Cain 0.25.2: "maintenance" (counted in no window) when the stop before it came during the Supervisor's
 // backup (its mark says so: freeze seen at the stop itself; at most 2 in any hour), or it is the update's own
 // (the start right after a version change, its stop directly before it); the boots line names which.
 export function recordBoot(p: Paths, now: number, notice: PassDeps["notice"], start = ""): string | null {
@@ -798,7 +798,7 @@ if (import.meta.main) {
     } else if (cmd === "session-asked") {
       console.log(markAsked(p, idArg(arg)) ? "marked: this run's end was asked for" : "no run of his to mark");
     } else if (cmd === "stop-asked") {
-      // Cain 0.25.1: a stop while the Supervisor is frozen is its backup's: read first, the mark written once.
+      // Cain 0.25.2: a stop while the Supervisor is frozen is its backup's: read first, the mark written once.
       const backup = await supervisorFrozen(supervisorToken());
       const marked = stopAsked(p, now(), idArg(arg), idArg(process.argv[4]), process.argv[5], backup);
       console.log(`${marked ? "the stop was asked for: pending, and his run marked" : "the stop was asked for: pending"}${backup ? ", during the Supervisor's backup" : ""}`);

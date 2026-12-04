@@ -1,10 +1,16 @@
 # Changelog
 
-## 0.25.1
+## 0.25.2
 
 - Restart alarms no longer fire for a normal install or backup. The stops and starts Home Assistant makes for a backup of the App, or to install an update, are now counted as maintenance, not as restarts.
 - A real loop of restarts, asked for or crashing, still alarms as before.
 - Restart alarms raised at the same moment now reach you as one message instead of one each.
+
+## 0.25.1
+
+- Your site's Needs you list shows only what really waits on you. An item Cain has judged optional, parked or his own no longer counts as needing you just because its record row mentions you; that only decides it once its plain line is out of date.
+- One of Cain's own jobs that he marks as needing you now shows in Needs you, not only as a count under its theme.
+- When who an item waits on changes, it comes back to Needs you if it now names you, until Cain rewrites its line, even if that line had parked it.
 
 ## 0.25.0
 

@@ -16,7 +16,8 @@
 // - Area: one of AREAS.
 // - Theme: one of THEMES, only for Cain's own work (Area dock, Asked empty); empty otherwise.
 // - Title: at most 60 characters. Status, Waits, Done: one sentence each, at most 160.
-// - Move: one of MOVES. "you" is also forced whenever the open row is waiting on him.
+// - Move: one of MOVES, the judged answer while the line is fresh. "you" is forced only when the
+//   line is stale and the open row is waiting on him (its Who or Waits names him).
 // - Asked: the day he asked for it ("Nov 15", or an ISO day), or empty.
 // - Written: the ISO time the Status was written. An item is fresh when Written is at or after
 //   the row's last move; a stale item still shows, with fresh false, so the app can say so.

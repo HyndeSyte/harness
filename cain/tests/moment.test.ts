@@ -1,4 +1,4 @@
-// Cain 0.25.1: one message per moment (probe/main.ts moment, notice.sh tells). The restart alarms one probe
+// Cain 0.25.2: one message per moment (probe/main.ts moment, notice.sh tells). The restart alarms one probe
 // call raises go to his bot as one message; the counts, windows, limits and words that decide them are main's.
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

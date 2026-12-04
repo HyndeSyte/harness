@@ -3,6 +3,7 @@
 // words exactly as he will.
 import type { Area, Move, Theme } from "../../shared/v4";
 import type { Board, Item, Reason } from "./snapshot";
+import { WIDE_AT } from "./theme";
 import { daysAgo, madeWhen, staleLine, word } from "./time";
 
 // The nine areas, in the fixed order of the tiles. Their places never move.
@@ -73,6 +74,17 @@ export function stateLine(b: Board): string {
 
 // How many Needs you cards Home shows in full; past that, one "Show all N" row.
 export const CARDS_ON_HOME = 3;
+
+// Home's layout from the content width Screen gives it (contentWidth): on a desktop (WIDE_AT and up) two
+// columns, what needs him on the left and the rest on the right, SPLIT_GAP apart; the tiles fill their column.
+export const SPLIT_GAP = 40;
+export function homeLayout(window: number, content: number, fontScale: number) {
+  const twoUp = window >= WIDE_AT;
+  const side = twoUp ? Math.floor((content - SPLIT_GAP) * 0.44) : content;
+  const main = twoUp ? content - SPLIT_GAP - side : content;
+  const cols = tileColumns(side, fontScale);
+  return { twoUp, main, side, cols, tileW: Math.floor((side - 8 * (cols - 1)) / cols) };
+}
 
 // The In motion row on Home: how many, and that none of them needs him; rows still being written up
 // are said in neutral words.

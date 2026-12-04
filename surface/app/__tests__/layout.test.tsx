@@ -1,0 +1,81 @@
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { SafeAreaProvider } from "react-native-safe-area-context";
+import type { BoardState } from "../src/data";
+import { FIXTURE_ASKS, makeFixture } from "../src/dev/fixture";
+import { toBoard } from "../src/snapshot";
+
+// Home at the widths where its layout changes (theme.ts READ_AT 780 and WIDE_AT 1100): the column's
+// width and hairlines, the desktop split, and tiles per row, as rendered, from the content width Screen
+// gives (the column less its hairlines and padding). The talk bar and the sheet follow Home's column.
+let mockWidth = 390;
+let mockPath = "/";
+// The window's width as react-native-web reads it (the document's client width), changed with a resize.
+Object.defineProperty(document.documentElement, "clientWidth", { configurable: true, get: () => mockWidth });
+Object.defineProperty(document.documentElement, "clientHeight", { configurable: true, get: () => 900 });
+jest.mock("expo-router", () => ({ useRouter: () => ({ push: jest.fn() }), usePathname: () => mockPath, Redirect: () => null }));
+const now = new Date("2026-12-03T14:02:00.000Z");
+const mockState: BoardState = { board: { ...toBoard(makeFixture(now)), asks: FIXTURE_ASKS }, condition: "ready", reason: null, refreshing: false, now, refresh: async () => {} };
+jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState }));
+
+import Home from "../src/app/index";
+import { TalkBar } from "../src/components/TalkBar";
+import { SheetProvider } from "../src/sheet";
+import { ToastProvider } from "../src/toast";
+
+const metrics = { frame: { x: 0, y: 0, width: 390, height: 844 }, insets: { top: 0, left: 0, right: 0, bottom: 0 } };
+const show = (width: number, path = "/") => {
+  mockWidth = width;
+  mockPath = path;
+  act(() => {
+    window.dispatchEvent(new Event("resize"));
+  });
+  return render(
+    <SafeAreaProvider initialMetrics={metrics}>
+      <ToastProvider>
+        <SheetProvider now={now}>
+          <Home />
+          <TalkBar />
+        </SheetProvider>
+      </ToastProvider>
+    </SafeAreaProvider>,
+  );
+};
+const style = (id: string) => getComputedStyle(screen.getByTestId(id));
+const px = (v: string) => (v === "" ? NaN : parseFloat(v));
+const tileWidth = () => px(style("tile-farm").width);
+
+describe("Home's layout by window width", () => {
+  // [window, column max width, hairlines, two-up, main, side, tiles per row]
+  // 779: the phone column (440), its padding 18 a side, hairlines: 440 - 2 - 36 = 402 for content.
+  // 780: the reading column (720), padding 32: 720 - 2 - 64 = 654.
+  // 1099: still the reading column, one column.
+  // 1100: Home's wide column (1120) fills a 1100 window, so no hairlines: 1100 - 64 = 1036, split 40 apart.
+  test.each([
+    [779, 440, true, false, 402, 402, 3],
+    [780, 720, true, false, 654, 654, 3],
+    [1099, 720, true, false, 654, 654, 3],
+    [1100, 1120, false, true, 1036 - 40 - 438, 438, 3],
+  ])("at %i points", (w, column, lines, twoUp, main, side, perRow) => {
+    show(w);
+    expect(px(style("column").maxWidth)).toBe(column);
+    expect(px(style("column").borderLeftWidth) > 0).toBe(lines);
+    if (twoUp) {
+      expect(px(style("split-main").width)).toBe(main);
+      expect(px(style("split-side").width)).toBe(side);
+    } else {
+      expect(screen.queryByTestId("split")).toBeNull();
+    }
+    const tile = tileWidth();
+    expect(Math.floor((side + 8) / (tile + 8))).toBe(perRow);
+    expect(tile * perRow + 8 * (perRow - 1)).toBeLessThanOrEqual(side);
+  });
+
+  test("the talk bar follows Home's column on a desktop, and the reading column elsewhere", () => {
+    const left = () => px(getComputedStyle(screen.getByRole("navigation")).left);
+    show(1400);
+    expect(left()).toBe((1400 - 1120) / 2);
+    cleanup();
+    show(1400, "/needs-you");
+    expect(left()).toBe((1400 - 720) / 2);
+  });
+});
