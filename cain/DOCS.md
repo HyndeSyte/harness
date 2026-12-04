@@ -1000,6 +1000,28 @@ back anything, it has no Supervisor access, and no switch.
   that looked unhealthy), to check the Supervisor log for who asked and why, and that if the watchdog
   asked, the App looked unhealthy to it, and that is what to fix, not the watchdog. Nothing rolls
   back by itself. Within a day of an update it carries the update line too, with the same words.
+- **Maintenance starts** (0.25.2): the Supervisor's own stops and starts count in no window, not as
+  asked restarts and not in the combined window below. A start after an asked stop is maintenance in two
+  cases. The backup's: the stop came while the Supervisor was frozen for a backup (the App's cold backup,
+  nightly or before an install). The stop handler reads the Supervisor's `/info`, which every App may
+  read, for at most 1.5 seconds of its 6 (at most 64 KB of answer), before it writes the stop mark, and
+  writes the mark once, as the backup's, when the state is `freeze`. Freeze holds for the whole system,
+  so at most 2 such starts count as maintenance in any 60 minutes; past that a start counts as asked, as
+  before, and a loop of restarts during a long or unrelated backup still alarms. The update's: the start
+  right after a version change, whose asked stop came directly before it. A start minutes later (a
+  watchdog restart after an upgrade) counts as asked. Each is kept in `/data` as `maintenance backup` or
+  `maintenance update`. A start whose stop wasn't asked (a crash, a kill) is never maintenance, frozen
+  or not. On Dec 3 one install counted twice as asked (its backup and its update), so a day of installs
+  and the nightly backup passed the 12-a-day limits and alarmed for work Dane chose.
+- **One message per moment** (0.25.2): the restart alarms one probe call raises (a container start, a start
+  of his session, or a pass's start count) go to `notice.sh tells` together, and his bot sends their texts as
+  one message, in the order raised, joined by a blank line (in more than one only past Discord's 2000
+  characters, never splitting an alarm). Each alarm's own text goes in, two alarms of one group included,
+  and each keeps its own group, cause and Home Assistant push. The probe keeps an alarm's flag only for each
+  alarm `tells` says it took (its `took <alarm>` line). A joined message his bot didn't take is tried again
+  at once alarm by alarm. Each send that went through is saved at once, and a group is marked sent only once
+  every text it held went through; one still not through keeps its own alarm, sent alone by the next tick.
+  On Dec 3 one install's start sent four messages at once.
 - **Every start together**: each kind of start above is counted in its own windows, so a loop that
   mixes kinds (5 asked restarts and 3 unseen ends in an hour) or paces one kind under its own limits
   would stay under each of them. One combined window counts them all, whatever the kind: each
