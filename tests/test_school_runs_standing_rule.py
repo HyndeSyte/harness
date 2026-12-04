@@ -133,7 +133,7 @@ def test_a_block_he_removed_by_hand_stays_removed_and_none_comes_back(school):
     set_rule(school, "pickup:FR")    # the rule names it, but he took it off: it stays off
     for _ in range(3):
         go(school)
-    assert [v["summary"] for v in school.google.live().values()] == ["School drop-off"]       # its words on Gmail (0.26.2)
+    assert [v["summary"] for v in school.google.live().values()] == ["School drop-off"]       # its words on Gmail (0.26.3)
 
 
 # -- the one card ------------------------------------------------------------------------------------

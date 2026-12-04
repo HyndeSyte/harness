@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.26.2
+## 0.26.3
 
 - **Blocks on your Gmail from Family say what they are.** A Family event's block on Gmail now carries that event's own title and its place, so you don't have to open Family to know what it is. Watching the kids reads like "Watching kids (Swim lesson)", and the school runs read "School drop-off" and "School pickup".
 - **Drives are named for their event,** like "Drive to Swim lesson" and "Drive back from Swim lesson".
@@ -12,6 +12,16 @@
 - **Everything else stays private, as before:** appointments and dates from your mail, drives around your own Gmail appointments, and every block from a private or confidential Family event, its place included. A school run or drive that is held over or kept as it is stays private too.
 - **Blocks already there are switched where they are,** once each, never removed and added again. One you made private or public yourself stays as you set it.
 - **Taking off school runs by a rule still finds every one** under their new names.
+
+## 0.26.2
+
+- **A day you name settles which event you mean.** "PT today is cancelled" now takes off today's PT, even when a PT with a near-identical name was on your calendar last week. For a removal, an event already past never makes it a question.
+- **For a removal, the day in your words counts.** If another event like it is on a different day, the one on the day you named is the one taken off. It counts only from your message, your reply or Cain's newest note, only when that names exactly one day, and never in words like "not today". A weekly series by that name on other days is still asked about, and a move still asks as before.
+- **"Today" means the day it was said.** In your message, your reply and each note from Cain, a word like "today" or "tomorrow" is read against the day that message was sent, even when it is run again after midnight.
+- **A note from Cain answers the open question.** A note naming the event's id picks that event, only when it is the event you named, on the calendar you meant, read fresh from your calendar. Only your reply or Cain's newest note counts, only when it names one event, and never in words like "leave it" or "not". A removal picked this way always comes on a card for your tap.
+- **The card and the change agree.** What settled which event is kept with the card, so a note arriving after the card never changes which event your tap takes off.
+- **Never the same question twice.** If what was added still doesn't settle which event, Harness says once that it won't ask again, tells Cain it already asked, and keeps the request open for a day: a later note or your reply naming the day or the event still settles it.
+- Card and approval rules are otherwise unchanged: a removal still comes on a card whenever it did before.
 
 ## 0.26.1
 
