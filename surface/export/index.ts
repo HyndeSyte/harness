@@ -37,10 +37,12 @@ import {
   makeKeyPair,
   makePolicy,
   NAME_WORDS,
+  parseRowSeen,
   privateKey,
   rawPublicKey,
   recordRevision,
   revisionStill,
+  rowSeenText,
   signGated,
   snapshotIdOf,
   strictProblems,
@@ -372,6 +374,12 @@ export async function upload(url: string, body: string, id: string, io: IO, fail
 // leaves this run's count in memory.
 export const PUSH_FAILURES = "surface.push-failures.json";
 export const PUSH_FAILURES_ALERT = 3;
+// The open rows' Who and Waits for as last seen (lib.ts seeRow; Dec 4, round 2): the exporter's own
+// state, beside the key with the two files above (mode 0600), read and rewritten by every run with
+// --key. Digests and times only, never a cell's text. A file that can't be read is lost state: every
+// row is a first sighting, which makes nothing stale; one that can't be written is noted, nothing more.
+export const ROW_SEEN = "surface.row-seen.json";
+export const rowSeenFile = (key: string) => join(dirname(resolve(key)), ROW_SEEN);
 export interface PushFailures {
   add(): number;
   reset(): void;
@@ -609,7 +617,11 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     const source = rev.revision ? treeSource(record, rev.revision.commit) : diskSource(record);
     // Version 4: the plain lines (state/surface.md). Unattended changes nothing here any more: the plain
     // lines skip the word lists, so no row is left out for a word.
-    built = buildSnapshot(record, policy, madeAt ? new Date(madeAt) : new Date(), rev.revision, source);
+    let seenText: string | undefined;
+    try {
+      seenText = key ? readFileSync(rowSeenFile(key), "utf8") : undefined;
+    } catch {}
+    built = buildSnapshot(record, policy, madeAt ? new Date(madeAt) : new Date(), rev.revision, source, key ? parseRowSeen(seenText) : null);
   } catch (e) {
     // Never the record's text: only our own message about its shape, or that it couldn't be read.
     const msg = e instanceof Error ? e.message : String(e);
@@ -618,6 +630,13 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
       : "the record could not be read (state/PENDING.md, state/surface.md, state/holds.json or a note)";
     console.error(`${own}; nothing written.`);
     return 1;
+  }
+  if (key && built.seen) {
+    try {
+      renameOver(writeTemp(rowSeenFile(key), rowSeenText(built.seen), 0o600), rowSeenFile(key));
+    } catch {
+      console.error(`note: ${rowSeenFile(key)} could not be written; a later edit to a row's Who or Waits for may not make its line stale.`);
+    }
   }
   // Follow-up 6: everything is read; the revision is checked again (the same commit, sequence and policy
   // digest), so an input that changed while it was read means no upload and no approval.
