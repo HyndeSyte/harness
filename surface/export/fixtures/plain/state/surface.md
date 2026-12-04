@@ -4,7 +4,7 @@ One plain line per open item, written for the owner. The exporter sends these, n
 
 | Id | Area | Theme | Title | Status | Waits | Done | Move | Asked | Written |
 |----|------|-------|-------|--------|-------|------|------|-------|---------|
-| P201 | home | | Pick a gate latch | Two latches are in the cart; either fits the gate. | Your pick | A latch is on order. | cain | | 2026-12-01T10:00:00Z |
+| P201 | home | | Pick a gate latch | Two latches are in the cart; either fits the gate. | Your pick | A latch is on order. | parked | | 2026-12-01T10:00:00Z |
 | P202 | dock | checks | Morning check | Running every night. | | Green three nights running. | cain | | 2026-12-01T10:00:00Z |
 | P203 | dock | installs | Media server update | Waiting for the next point release. | The release | Installed and restarted. | parked | | 2026-12-01T10:00:00Z |
 | P204 | home | | Tidy the shed | The shelf layout is drafted. | Your OK on the layout | Shelves are up. | queued | | 2026-12-01T10:00:00Z |
