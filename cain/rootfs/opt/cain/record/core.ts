@@ -64,7 +64,34 @@ export const MAX_NOTE_TEXT = 2_000;           // characters in one note
 // never conflicts with anything.
 const WRITABLE = /^(areas|state|archive|rules|projects|reviews)\/[A-Za-z0-9._ \/&()-]+$/;
 const KEEPERS = /^state\/(holds\.json|notes)(\/|$)/i;
-const APPEND_ONLY = /(^|\/)decisions\.md$/i;
+const APPEND_ONLY = /(^|\/)decisions(-\d+)?\.md$/i;
+// Dec 3 2026: a decisions file is only ever added to, so once one reached MAX_BYTES nothing could be
+// decided again and nothing could split it. An append that would take the newest volume past the cap
+// starts the next one instead: decisions.md, then decisions-2.md, decisions-3.md, beside it. A request
+// may name decisions.md or any volume; the keeper adds to the newest volume with room.
+const VOLUME = /^(.*?decisions)(?:-(\d+))?\.md$/i;
+export function volumePath(p: string, n: number): string {
+  const m = VOLUME.exec(p)!;
+  return n <= 1 ? `${m[1]}.md` : `${m[1]}-${n}.md`;
+}
+const withLine = (was: string, text: string) => was + (was === "" || was.endsWith("\n") ? "" : "\n") + text.replace(/\n*$/, "\n");
+// Where an append to a decisions file lands, and what it makes of that file.
+export function decisionsAppend(p: string, text: string, read: (q: string) => string | null): { path: string; content: string } {
+  if (read(volumePath(p, 1)) === null) return { path: p, content: withLine(read(p) ?? "", text) };
+  let n = 1;
+  while (read(volumePath(p, n + 1)) !== null) n++;
+  const last = volumePath(p, n), grown = withLine(read(last)!, text);
+  if (Buffer.byteLength(grown) <= MAX_BYTES) return { path: last, content: grown };
+  return { path: volumePath(p, n + 1), content: withLine(volumeHead(read(volumePath(p, 1))!, n + 1, last.split("/").pop()!), text) };
+}
+// A new volume's head: a title naming the one before, then the first volume's table header (its
+// header row and separator), so the volume reads as the same table.
+function volumeHead(first: string, n: number, before: string): string {
+  const lines = first.split(/\r?\n/);
+  const sepAt = lines.findIndex((l) => /^\|\s*:?-{3,}/.test(l));
+  const table = sepAt > 0 ? `${lines[sepAt - 1]}\n${lines[sepAt]}\n` : "";
+  return `# Decisions, volume ${n}\n\nContinued from ${before}, which is full. Read every volume, oldest first.\n\n${table}`;
+}
 
 // Text that ends up in Cain's terminal: one line, no control characters, short.
 export function clean(s: unknown, max = 160): string {
@@ -662,6 +689,15 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
       writes.set(p, content);
     } else if (o.op === "append") {
       if (NOTE.test(p) && before === null) return rejected(`${p}: a new note is made with put, with its front matter`);
+      if (APPEND_ONLY.test(p)) {
+        const t = decisionsAppend(p, o.text, current);
+        if (t.path !== p) {
+          if (tree.isDir?.(t.path)) return rejected(`${t.path}: is a folder`);
+          if (Buffer.byteLength(t.content) > MAX_BYTES) return rejected(`${t.path}: over ${MAX_BYTES / 1000} KB; split it into topics`);
+          writes.set(t.path, t.content);
+          continue;
+        }
+      }
       const was = before ?? "";
       const sep = was === "" || was.endsWith("\n") ? "" : "\n";
       writes.set(p, was + sep + o.text.replace(/\n*$/, "\n"));

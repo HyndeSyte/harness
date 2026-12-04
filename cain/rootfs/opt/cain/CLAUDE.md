@@ -1058,8 +1058,8 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
    leave it, or leave its holder a note). If it doesn't apply, you're also told directly.
 
 Rules the keeper enforces: requests write only under areas/, state/, archive/, rules/,
-projects/ and reviews/; any decisions.md is only ever added to (a new decision supersedes an
-old one and names it); notes under areas/<area>/notes/ start with front matter holding
+projects/ and reviews/; any decisions.md (and its volumes, decisions-2.md on) is only ever
+added to (a new decision supersedes an old one and names it); notes under areas/<area>/notes/ start with front matter holding
 at least `id` and `sources`; no file over 200 KB; nothing is removed except the losing
 side of a recorded merge. Before creating a note, look for an existing one by title
 and aliases and update it instead: one home per thing.
@@ -1077,8 +1077,10 @@ What's in the record:
   keep current. Read it at the start of each conversation and check-in.
 - state/RESTART.md: where things stand. Read it before any request that touches
   ongoing work.
-- state/decisions.md: what he has decided, with his words. Check it before asking him
-  something he may have settled. Add a row when he decides something new, starting with
+- state/decisions.md: what he has decided, with his words. Once it is full the keeper
+  carries on in state/decisions-2.md, -3.md and so on: read every volume, oldest first,
+  and keep sending appends to state/decisions.md (the keeper picks the volume). Check
+  them before asking him something he may have settled. Add a row when he decides something new, starting with
   its item and question id (P08 Q2) so "already settled?" is a lookup, then the question
   and his exact answer: the label he tapped, or his words.
 - rules/: standing rules from his corrections. Follow them.
