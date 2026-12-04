@@ -6420,11 +6420,15 @@ class CalendarChange:
             except Refuse:
                 raise Refuse(f"I couldn't read the days around it to tell which {asked} you mean") from None
             around += more
+        # Not a rival: one already over (a PT last Friday isn't what "PT today is cancelled" means),
+        # or the same event by name as the one he named ("PT - Synergy" and "PT at Synergy", Dec 4).
+        today = self._today()
+        kind = {title_words(f.title) - _FILLER for f in chosen}
         rivals = [f for f in around if not any(f.first <= d <= f.last for d in days)
+                  and f.last >= today and title_words(f.title) - _FILLER not in kind
                   and ((f.repeats and fit(asked, f.title)) or fit(asked, f.title) >= HEAD)]
         if rivals:
             other = min(rivals, key=lambda f: abs((f.first - days[0]).days))
-            today = self._today()
             raise Unclear(f"{other.title} is {render.day_words(other.first, today)}, and {chosen[0].title} is "
                           f"{render.day_words(days[0], today)}", "Which did you mean?")
 

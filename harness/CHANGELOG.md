@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.26.2
+
+- **"PT today is cancelled" takes off today's PT, no question.** Before taking off an event, Harness looks at the week around it for a different event your words fit better. It no longer counts an event that's already over (last Friday's PT), or the same event written another way ("PT - Synergy" and "PT at Synergy"). A different event still ahead, like a PT insurance call tomorrow, is still asked about.
+
 ## 0.26.1
 
 - **Undo after a broken rule puts the broken rule back.** If your school-runs rule couldn't be read and you then approved a new one in your own words, Undo now goes back to that state (no new school runs) instead of to both runs every school day.

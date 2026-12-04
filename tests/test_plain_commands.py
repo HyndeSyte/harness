@@ -798,6 +798,28 @@ def test_part_of_a_name_with_a_better_fit_on_another_day_is_asked(m):
     assert m.gmail_times("ptcall12") == ("09:00", "09:30")
 
 
+def test_the_same_pt_under_another_title_is_not_a_rival(m):
+    """Dec 4: "PT today is cancelled" was asked back because last Friday's PT was written
+    "PT — Synergy" and today's "PT at Synergy". Today's PT here is "PT at Example Clinic"
+    tomorrow's: the PT with a dash around it is the same visit, so it's taken off without asking."""
+    gmail_event(m, "ptat12", "PT at Example Clinic", at(8, day=12), at(9, day=12))
+    out = m.tells("PT tomorrow is cancelled", ask(change("gmail", "remove", "PT", dates="2026-11-12")))
+    assert out["status"] == "executed", out
+    assert m.gmail.events["ptat12"].get("status") == "cancelled"
+    assert m.gmail.events[PT_ID].get("status", "confirmed") == "confirmed"
+
+
+def test_a_pt_already_over_is_not_a_rival(m):
+    """A different PT last week can't be what he means by tomorrow's: only events not yet over
+    are asked about."""
+    gmail_event(m, "ptat12", "PT at Example Clinic", at(8, day=12), at(9, day=12))
+    gmail_event(m, "ptlee05", "PT — Dr Lee", at(8, day=5), at(9, day=5))
+    out = m.tells("PT tomorrow is cancelled", ask(change("gmail", "remove", "PT", dates="2026-11-12")))
+    assert out["status"] == "executed", out
+    assert m.gmail.events["ptat12"].get("status") == "cancelled"
+    assert m.gmail.events["ptlee05"].get("status", "confirmed") == "confirmed"
+
+
 SHORT_PT = change("gmail", "move", "PT", start="2026-11-11T11:30:00-05:00", end="2026-11-11T12:00:00-05:00")
 
 
