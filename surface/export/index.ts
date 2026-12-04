@@ -45,7 +45,7 @@ import {
   snapshotIdOf,
   strictProblems,
   withKeyId,
-  type Built,
+  type BuiltV4,
   type ExporterConfig,
   type LeftoverAt,
 } from "./lib";
@@ -607,11 +607,15 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   let built;
   try {
     const source = rev.revision ? treeSource(record, rev.revision.commit) : diskSource(record);
-    built = buildSnapshot(record, policy, madeAt ? new Date(madeAt) : new Date(), rev.revision, source, { dropWords: unattended });
+    // Version 4: the plain lines (state/surface.md). Unattended changes nothing here any more: the plain
+    // lines skip the word lists, so no row is left out for a word.
+    built = buildSnapshot(record, policy, madeAt ? new Date(madeAt) : new Date(), rev.revision, source);
   } catch (e) {
     // Never the record's text: only our own message about its shape, or that it couldn't be read.
     const msg = e instanceof Error ? e.message : String(e);
-    const own = /^PENDING\.md has no open table/.test(msg) ? msg : "the record could not be read (state/PENDING.md, state/holds.json or a note)";
+    const own = /^(?:PENDING\.md has no open table|state\/surface\.md has no table)/.test(msg)
+      ? msg
+      : "the record could not be read (state/PENDING.md, state/surface.md, state/holds.json or a note)";
     console.error(`${own}; nothing written.`);
     return 1;
   }
@@ -648,12 +652,10 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   if (dryRun) {
     // For the owner to read before the first upload: exactly what would be signed.
     console.log(JSON.stringify(signingKey ? withKeyId(s, kid) : s, null, 2));
-    console.error(`Dry run: ${s.threads.length} threads, ${s.excluded_rows} rows left out, ${s.skipped_rows} skipped. Nothing written.`);
-    // Per area, the config's areas list being the primary control on what an area may be.
-    console.error(`Dry run, threads per area: ${areaLine(built)}.`);
     console.error(
-      `Dry run: ${built.leftovers.length} capitalised word(s) replaced, ${built.unknowns.length} lower-case or uncased word(s) not in the word list.`,
+      `Dry run: ${s.items.length} items (${built.stale} stale), ${built.themed} counted by theme, ${s.excluded_rows} rows left out, ${s.skipped_rows} skipped, ${s.unwritten_rows} with no line in state/surface.md yet. Nothing written.`,
     );
+    console.error(`Dry run, items per area: ${areaLine(built)}.`);
     if (gateRefusal) console.error(`Dry run: the gate would refuse to sign: ${gateRefusal}.`);
     // The approval: the signed-bytes file and the SHA-256 of exactly those canonical signed bytes, only
     // when they can be uploaded (a key, a record revision, the gate passes, nothing fails --strict,
@@ -687,10 +689,12 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     else console.error("Dry run: no approval digest without --report: the approval is of the signed-bytes file written beside the report.");
     if (unattended) {
       const { term, word } = built.leftOut;
-      const left = s.excluded_rows + s.skipped_rows;
-      // The last counts: of the rows up, those that pass only because of vocabulary.txt, and those a
-      // name-like word would have left out but for the allow list.
-      console.error(`unattended: ${s.threads.length + left} in, ${term} term, ${word} word, ${left - term - word} other, ${s.threads.length} up, ${built.vocabOnly} by the vocabulary, ${built.allowSaved} by the allow list.`);
+      // Version 4: up is every row on the surface, an item or a theme count; other is the rest left out
+      // (the private marker, a skipped row, a row with no line yet). No row is left out for a word, and
+      // none passes by the vocabulary or the allow list: those counts are 0.
+      const up = s.items.length + built.themed;
+      const left = s.excluded_rows + s.skipped_rows + s.unwritten_rows;
+      console.error(`unattended: ${up + left} in, ${term} term, ${word} word, ${left - term - word} other, ${up} up, ${built.vocabOnly} by the vocabulary, ${built.allowSaved} by the allow list.`);
       return approval ? 0 : 1;
     }
     return 0;
@@ -757,7 +761,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   }
   if (out) {
     writeWhole(out, body);
-    console.log(`Wrote ${snapshot.threads.length} threads to ${out} (${s.excluded_rows} left out, ${s.skipped_rows} skipped).`);
+    console.log(`Wrote ${s.items.length} items to ${out} (${s.excluded_rows} left out, ${s.skipped_rows} skipped, ${s.unwritten_rows} with no line yet).`);
   }
   return 0;
 }
@@ -881,8 +885,8 @@ export function insideGitWorkTree(path: string): boolean {
 // whose SHA-256 is the approval digest.
 export const signedBytesFile = (report: string) => `${report}.signed.json`;
 
-// "surface 2, garden 1, other 5": the exported threads per area.
-export function areaLine(b: Built): string {
+// "dock 5, farm 2, home 1": the exported items per area, by name.
+export function areaLine(b: Pick<BuiltV4, "areas">): string {
   const parts = Object.entries(b.areas)
     .sort(([a], [b2]) => (a === "other" ? 1 : b2 === "other" ? -1 : a.localeCompare(b2)))
     .map(([a, n]) => `${a} ${n}`);
@@ -902,7 +906,7 @@ export function suggestion(l: LeftoverAt, capitalised: boolean): string {
 // The dry run's private report: the warning line, the approval flags, then every strict failure with
 // its place, field and word and a suggested line, then the name-like words.
 export const ROW_PRINTS = "row digests (rows up only through the large word list or the allow list): ";
-export function reportText(b: Built, approval: string | null = null, bytesFile: string | null = null, prints: string[] | null = null): string {
+export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" | "unknowns" | "nameLike">, approval: string | null = null, bytesFile: string | null = null, prints: string[] | null = null): string {
   const lines = [PRIVATE_REPORT, ""];
   lines.push(
     approval
@@ -910,7 +914,7 @@ export function reportText(b: Built, approval: string | null = null, bytesFile: 
       : "no approval digest (no --key, or the gate or --strict refuses these bytes)",
   );
   if (bytesFile) lines.push(`the exact signed bytes (the approval digest is their SHA-256): ${bytesFile}`);
-  lines.push("", `threads per area: ${areaLine(b)}`, "");
+  lines.push("", `items per area: ${areaLine(b)}`, "");
   const total = b.warnings.length + b.leftovers.length + b.unknowns.length;
   lines.push(`strict failures: ${total} (each fails --strict and --put; an unknown word also stops the signer)`, "");
   lines.push("row warnings (fix the row in the record):");
