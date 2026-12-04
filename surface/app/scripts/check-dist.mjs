@@ -59,26 +59,44 @@ export function inlineScripts(html) {
 export function snapshotFiles(dir) {
   const all = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? all(join(d, e.name)) : [join(d, e.name)]));
   return all(dir).filter((f) => {
-    if (/(^|\/)snapshot\.json$/i.test(f)) return true;
+    // Either separator: the path is the platform's own (Windows writes backslashes).
+    if (/(^|[\\/])snapshot\.json$/i.test(f)) return true;
     const text = readFileSync(f, "latin1");
     return text.includes('"purpose":"in-motion-snapshot"') || (text.includes('"in-motion-snapshot"') && /"sig"\s*:/.test(text));
   });
 }
 
-// Addresses a reload or a direct link must get the app at: the app's own, as src/areas.ts writes them
-// (garden, "a.b", "index" and "." as areaHref escapes them), Everything else, and dotted ones typed by
-// hand, which the app shows as no area.
+// Addresses a reload or a direct link must get the app at: every screen's own (In motion, Needs you,
+// each of the nine areas), the old addresses that now redirect (/roadmap, /everything-else), an unknown
+// area, and dotted ones typed by hand, which the app shows as no area.
 export const SAMPLE_PATHS = [
+  "/in-motion",
+  "/needs-you",
+  "/area/farm",
+  "/area/family",
+  "/area/home",
+  "/area/money",
+  "/area/health",
+  "/area/vehicles",
+  "/area/outdoors",
+  "/area/dock",
+  "/area/else",
   "/roadmap",
   "/everything-else",
   "/area/garden",
-  "/area/a~002Eb",
   "/area/index",
-  "/area/~002E",
   "/area/a.b",
   "/area/v1.2.json",
   "/area/index.html",
 ];
+
+// The dev fixture's mark (src/dev/fixture.ts): the fixture holds real item text and must never ship.
+export const FIXTURE_MARK = "surface-dev-fixture-v4";
+
+export function fixtureFiles(dir) {
+  const all = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? all(join(d, e.name)) : [join(d, e.name)]));
+  return all(dir).filter((f) => readFileSync(f, "latin1").includes(FIXTURE_MARK));
+}
 
 // What Cloudflare Pages serves at a path, from dist's file list (paths relative to dist, "/"
 // separated): the file itself, else <path>.html, else <path>/index.html; else the nearest 404.html up
@@ -113,6 +131,13 @@ export function deepLinkProblems(files, indexHtml, webOutput = "single") {
   return problems;
 }
 
+// Paths under dist with a node_modules segment: Cloudflare Pages deploys skip them, so the app would
+// ask for files that 404 (a font, an image). Package assets export under assets/vendor/ instead
+// (scripts/asset-path.js). files: relative paths, "/" separated.
+export function nodeModulesPaths(files) {
+  return files.filter((f) => f.split("/").includes("node_modules"));
+}
+
 function allFiles(dir, root = dir) {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
     e.isDirectory() ? allFiles(join(dir, e.name), root) : [relative(root, join(dir, e.name)).split("\\").join("/")],
@@ -139,13 +164,17 @@ if (import.meta.main) {
   if (existsSync(dist)) {
     const index = join(dist, "index.html");
     const app = JSON.parse(readFileSync(join(import.meta.dirname, "..", "app.json"), "utf8"));
-    problems.push(...deepLinkProblems(allFiles(dist), existsSync(index) ? readFileSync(index, "utf8") : null, app.expo?.web?.output ?? null));
+    const every = allFiles(dist);
+    problems.push(...deepLinkProblems(every, existsSync(index) ? readFileSync(index, "utf8") : null, app.expo?.web?.output ?? null));
+    for (const f of nodeModulesPaths(every)) problems.push(`dist/${f} is under node_modules, which a Pages deploy skips, so it would 404`);
   }
   if (existsSync(dist))
     for (const file of snapshotFiles(dist)) problems.push(`dist/${relative(dist, file)} holds a snapshot; the build artifact is synthetic only`);
+  if (existsSync(dist))
+    for (const file of fixtureFiles(dist)) problems.push(`dist/${relative(dist, file)} holds the dev fixture; a production build must resolve it to nothing`);
   if (problems.length) {
     for (const p of problems) console.error("dist check: " + p);
     process.exit(1);
   }
-  console.log(`dist check: ${files.length} .html file(s) with no inline script; _headers' content policy holds; no snapshot in dist; nested addresses get the app`);
+  console.log(`dist check: ${files.length} .html file(s) with no inline script; _headers' content policy holds; no snapshot, dev fixture or node_modules path in dist; nested addresses get the app`);
 }
