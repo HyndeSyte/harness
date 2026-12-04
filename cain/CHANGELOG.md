@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.25.2
+
+- Your site keeps filling itself after an update of Cain that changes only how it builds the site. Before, any such update stopped the uploads until you turned on a new dry run. Now the App first runs the new version on the very list and filter of its last upload: if it holds back exactly the same items and puts up the same number, your earlier approval carries over and uploads go on with no tap. If anything differs, or your filter changed, you're asked as before.
+- Installing this version asks you once more, since the last upload before it didn't record which items it held back. Later updates carry your approval.
+
 ## 0.25.1
 
 - Your site's Needs you list shows only what really waits on you. An item Cain has judged optional, parked or his own no longer counts as needing you just because its record row mentions you; that only decides it once its plain line is out of date.

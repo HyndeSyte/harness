@@ -143,7 +143,9 @@ export function readOptions(e: Env): Options {
 export interface State {
   firstStart: number; keyMade?: boolean; addedMade?: boolean; oldTried?: number; nextLook?: number; fetchedAt?: number; force?: string;
   dryFail?: { key: string; at: number; n: number }; setup?: { why: string; since: number };
-  last?: { commit: string; owner: string; added: string; left: number; at: number; up: number; prints?: string[] };
+  // Cain 0.25.2: `policy`, the digest of the owner's two filter files, and `out`, the rows the upload held back.
+  last?: { commit: string; owner: string; added: string; left: number; at: number; up: number; prints?: string[]; policy?: string; out?: string[] };
+  carryTried?: string;
   wait?: { key: string; at: number }; dry: Record<string, { owner: string; pass: boolean; left: number; vocab?: number; prints?: string[]; at: number }>;
   raised: Record<string, string>; started?: boolean; ready?: boolean; asked?: number;
 }
@@ -290,7 +292,8 @@ export function makeFeed(e: Env) {
   // The owner digest (section 5): his two files and the exporter's code, hashed file by file; the added
   // terms apart (they can only add to the filter: the exporter takes them as plain terms, --added-terms).
   // A reason instead when one can't be read; `added` marks the added terms file (it holds uploads at once).
-  type Digests = { terms: Buffer; config: Buffer; added: Buffer; owner: string; addedHash: string };
+  // `policy`: the owner's two files alone, without the exporter's code (Cain 0.25.2, the approval carry).
+  type Digests = { terms: Buffer; config: Buffer; added: Buffer; owner: string; addedHash: string; policy: string };
   function digests(): Digests | { why: string; added?: boolean } {
     const rd = (f: string, max: number) => readNoFollow(join(e.policy, f), max);
     const terms = rd("private-terms.txt", 1 << 20), config = rd("exporter.json", 1 << 20), added = rd("added-terms.txt", C.ADDED_MAX);
@@ -298,7 +301,8 @@ export function makeFeed(e: Env) {
     if (typeof terms === "string" || typeof config === "string") return { why: "the owner's filter files aren't there" };
     const code = treeHash(e.surface);
     if (!code) return { why: "the exporter's code can't be read" };
-    return { terms, config, added, owner: sha(`${code}\0${sha(terms)}\0${sha(config)}`).slice(0, 16), addedHash: sha(added).slice(0, 16) };
+    return { terms, config, added, owner: sha(`${code}\0${sha(terms)}\0${sha(config)}`).slice(0, 16), addedHash: sha(added).slice(0, 16),
+      policy: sha(`${sha(terms)}\0${sha(config)}`).slice(0, 16) };
   }
 
   // The assistant's proposals (section 7, point 14): read as him, validated, only ever added. Point 1: the
@@ -345,15 +349,16 @@ export function makeFeed(e: Env) {
     ...(reset ? ["--history-reset"] : [])];
   // The check (the dry run): counts, the approval of the exact bytes, and the report root keeps. Point 5:
   // the same reset flag as the put that follows, so the bytes approved are the bytes put.
-  function check(reset = false) {
+  // `replay`: a run of an older commit (the approval carry), which leaves the exporter's row sightings as they are.
+  function check(reset = false, replay = false) {
     const report = p("key", "report.txt");
-    const r = (beat(), side<{ code: number; err: string }>(e.asSurface, "export", { args: [...base(reset), "--dry-run", "--report", report] }, e));
+    const r = (beat(), side<{ code: number; err: string }>(e.asSurface, "export", { args: [...base(reset), "--dry-run", "--report", report, ...(replay ? ["--keep-row-state"] : [])] }, e));
     const counts = r ? C.countsOf(r.err) : null, approval = r ? C.approvalOf(r.err) : null;
     const text = existsSync(report) ? readFileSync(report) : Buffer.from("");
     rmSync(report, { force: true });
     // The id names the counts too (round 2, point 4): the same report with more rows up only through the
     // vocabulary is another dry run, for the owner to turn on again.
-    return { code: r?.code ?? 99, counts, approval, prints: C.printsOf(text.toString("utf8")), id: sha(Buffer.concat([Buffer.from(`${JSON.stringify(counts)}\0`), text])).slice(0, 16), text, err: r?.err ?? "" };
+    return { code: r?.code ?? 99, counts, approval, prints: C.printsOf(text.toString("utf8")), out: C.outOf(text.toString("utf8")), id: sha(Buffer.concat([Buffer.from(`${JSON.stringify(counts)}\0`), text])).slice(0, 16), text, err: r?.err ?? "" };
   }
   // `again`: the same filter run again because the approved dry run predates row digests (Cain 0.24.0).
   function dryLine(c: ReturnType<typeof check>, owner: string, now: number, again = false) {
@@ -364,6 +369,23 @@ export function makeFeed(e: Env) {
     raise("surface-dryrun", pass && n ? `${c.id} ${n.rowsIn} ${n.term} ${n.word + n.other} ${n.up} ${n.vocab} ${n.allow}${again ? " again" : ""}`
       : `failed ${c.code !== 0 ? `exit ${c.code}` : !n ? "no counts" : !c.prints && c.approval ? "no row digests" : "nothing to upload"}`);
     return pass;
+  }
+  // Cain 0.25.2, the approval carry (core.ts carries): the owner's digest moved only because the exporter's
+  // code did. The new exporter checks the last upload's own commit with the same filter; when it holds back
+  // exactly the rows that upload held back, with the same counts, its dry run stands as the owner's, with no
+  // ask, and the next tick checks the tip through the usual gate. Why it didn't carry, or null.
+  function carry(last: NonNullable<State["last"]>, d: Digests, now: number): string | null {
+    const why = C.carryable(last, d.policy, d.addedHash);
+    if (why) return why;
+    try { pin(last.commit, d); } catch (x) { return (x as Error).message; }
+    const c = check(false, true);
+    const no = C.carries(c, last);
+    if (no) return no;
+    st.dry[c.id] = { owner: d.owner, pass: true, left: C.leftOf(c.counts!), vocab: c.counts!.vocab, prints: c.prints!, at: now };
+    writeAtomic(p("dry-run", `${c.id}.txt`), c.text.toString("utf8"));
+    writeAtomic(p("enabled"), `${c.id}\n`);
+    log(`carried the approval to the new exporter: on the last upload's record it holds back the same ${last.left} rows and puts up the same ${last.up}`);
+    return null;
   }
   // Point 4: a blocked prerequisite alarms once it has stood its grace, and clears once it is gone. Round 2,
   // point 3: `since` stands from the first blocked tick until a tick passes every prerequisite; only `why`
@@ -417,6 +439,13 @@ export function makeFeed(e: Env) {
     const enabledOk = !!flag && flag.pass && flag.owner === d2.owner && !!flag.prints;
     const k = [d2.owner, d2.addedHash, enabled];
     if (st.wait && now - st.wait.at < C.DAY && (st.wait.key === k.join() || st.wait.key === [tip, ...k].join())) return "waiting after a refusal";
+    // Cain 0.25.2: a new exporter under the same filter tries to carry the approval once, before any ask.
+    if (!enabledOk && last && !gone && last.owner !== d2.owner && st.carryTried !== d2.owner) {
+      st.carryTried = d2.owner;
+      const no = carry(last, d2, now);
+      if (no === null) return (said.push("the approval carried to the new exporter"), "approval carried");
+      log(`the approval didn't carry: ${no}`);
+    }
     // Only a dry run with row digests holds here: one from before them (0.23.0 and earlier) is run again below,
     // and counting it would block that rerun for good.
     if (!enabledOk && Object.values(st.dry).some((x) => x.pass && !!x.prints && x.owner === d2.owner && x.at > (st.last?.at ?? 0))) return "uploads are off until the owner enables the dry run";
@@ -466,7 +495,8 @@ export function makeFeed(e: Env) {
       st.wait = { key: k.join(), at: now };
       return "the upload failed";
     }
-    st.last = { commit: tip, owner: d2.owner, added: d2.addedHash, left: C.leftOf(c.counts), up: c.counts.up, prints: c.prints, at: now };
+    st.last = { commit: tip, owner: d2.owner, added: d2.addedHash, left: C.leftOf(c.counts), up: c.counts.up, prints: c.prints, at: now,
+      policy: d2.policy, out: c.out ?? undefined };
     st.started = true;
     st.wait = undefined;
     clearAll();

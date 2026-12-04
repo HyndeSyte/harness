@@ -1,11 +1,11 @@
 // The unattended mode (Cain 0.21.0; surface/README.md, Unattended uploads): the check counts the rows it
 // leaves out (from version 4, by a gate or with no plain line yet), and the put sends only the bytes it approved.
 import { expect, test } from "bun:test";
-import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { snapshotId } from "../shared/snapshot";
-import { lastUploadFile, main, ROW_PRINTS, type IO } from "./index";
+import { lastUploadFile, main, ROW_OUT, ROW_PRINTS, ROW_SEEN, type IO } from "./index";
 import { policyDigest, rowPrint } from "./lib";
 import { gitIn, gitRecordFrom } from "./fixtures/temp-record";
 
@@ -158,4 +158,21 @@ test("unattended: the report's row digests line is there and empty: no row is up
   const row = "| S1 | A synthetic row for projects/surface. | Cain | Nothing; this snapshot is a placeholder. | | A real snapshot replaces it. | 2026-11-18 |";
   expect(rowPrint(row)).toMatch(/^[0-9a-f]{16}$/);
   expect(rowPrint(row)).not.toBe(rowPrint(row.replace("S1", "S9")));
+});
+
+// Cain 0.25.2: the report lists the open rows not up, by id, for the feed's approval carry; and the feed's
+// replay of an older commit (--keep-row-state) reads the row sightings but never writes them.
+test("unattended: the report lists the rows not up by id; --keep-row-state writes no row sightings", async () => {
+  const t = await setup("| S3 | A zorblat row. | Cain | Fix the zorblat. | | Done. | 2026-11-18 |");
+  const seen = join(t.keyDir, ROW_SEEN);
+  rmSync(seen, { force: true });
+  expect((await t.check(["--keep-row-state"])).code).toBe(0);
+  expect(existsSync(seen)).toBe(false);
+  const out = readFileSync(t.report, "utf8").split(/\r?\n/).filter((l) => l.startsWith(ROW_OUT));
+  expect(out).toEqual([`${ROW_OUT}S3`]);
+  expect((await t.check()).code).toBe(0);
+  expect(existsSync(seen)).toBe(true);
+  const before = readFileSync(seen, "utf8");
+  expect((await t.check(["--keep-row-state"])).code).toBe(0);
+  expect(readFileSync(seen, "utf8")).toBe(before);
 });

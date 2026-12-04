@@ -106,7 +106,7 @@ spaces, ' and -, one a line; any other line or a file over 64 KB refuses), commi
 like the terms file, so they can only add to the owner's filter, never change how his file is read. The put then takes the check's `--approved` and `--approve`, as
 attended, so it sends exactly the bytes checked or nothing. With no `surface.last-upload.json` beside the key
 it goes only into an empty store; `--history-reset` (the feed saw the last uploaded commit rewritten away)
-skips the ancestry check once. `export/vocabulary.txt` is the lower-case word list (SCOWL sizes 10 to 35,
+skips the ancestry check once. Since Cain 0.25.2 the report also lists the open rows not up, by id (`rows not up, by id: `, sorted; `line:<n>` for a row with no valid id or an id on more than one row), and `--keep-row-state` reads the row sightings beside the key but never writes them: the feed's replay of its last upload's commit, which carries the owner's approval to a new exporter that holds back the same rows (cain/DOCS.md, The surface feed). `export/vocabulary.txt` is the lower-case word list (SCOWL sizes 10 to 35,
 built by `export/tools/build-vocabulary.ts`, its header naming the source and licence). Cain's App runs this
 after each change to the open list (cain/DOCS.md, The surface feed).
 

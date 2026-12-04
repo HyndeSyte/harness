@@ -90,6 +90,36 @@ export function newRows(prints: string[], known: string[]): number {
   const k = new Set(known);
   return new Set(prints.filter((x) => !k.has(x))).size;
 }
+// The open rows not up, from the same report (Cain 0.25.2): ids in upper case, or "line:N" for a row with
+// no valid id. Null when the report has no such line (an exporter from before 0.25.2) or a token isn't one.
+export const ROW_OUT = "rows not up, by id: ";
+export function outOf(report: string): string[] | null {
+  const line = report.split("\n").find((l) => l.startsWith(ROW_OUT));
+  if (line === undefined) return null;
+  const ids = line.slice(ROW_OUT.length).split(" ").filter(Boolean);
+  return ids.every((x) => /^(?:[A-Z]{1,3}\d+|line:\d+)$/.test(x)) ? [...ids].sort() : null;
+}
+// Carrying an approval across a new exporter (Cain 0.25.2). The owner's dry run approves his filter and the
+// exporter's code together, so a new exporter alone used to need his tap again. Now the feed first runs the
+// new exporter on the very commit and filter of the last upload: when it passes and holds back exactly the
+// rows that upload held back, with the same counts, the approval carries. Why it doesn't, or null.
+export interface Last { commit: string; owner: string; added: string; left: number; up: number; prints?: string[]; policy?: string; out?: string[] }
+const same = (a: string[], b: string[]) => { const x = [...a].sort(), y = [...b].sort(); return x.length === y.length && x.every((v, i) => v === y[i]); };
+export function carryable(last: Last, policy: string, added: string): string | null {
+  if (!last.out) return "the last upload has no list of rows not up";
+  if (last.policy !== policy) return "the filter changed since the last upload";
+  if (last.added !== added) return "the added terms changed since the last upload";
+  return null;
+}
+export interface Replay { code: number; counts: Counts | null; approval: string[] | null; prints: string[] | null; out: string[] | null }
+export function carries(r: Replay, last: Last): string | null {
+  if (r.code !== 0 || !r.counts || !r.approval || !r.prints || !r.out) return "the new exporter's check of the last upload failed";
+  if (r.counts.rowsIn === 0 || r.counts.up === 0) return "nothing to upload";
+  if (leftOf(r.counts) !== last.left || r.counts.up !== last.up) return "other counts than the last upload";
+  if (!same(r.out, last.out ?? [])) return "other rows held back than the last upload";
+  if (!same(r.prints, last.prints ?? [])) return "other rows up only through a word list than the last upload";
+  return null;
+}
 export function gate(c: Counts, base: number, prints: string[], known: string[], ref: number): "ok" | "jump" | "vocab" | "empty" {
   if (c.rowsIn === 0 || c.up === 0) return "empty";
   if (isJump(leftOf(c), base)) return "jump";
