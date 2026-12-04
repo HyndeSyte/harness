@@ -260,7 +260,8 @@ revision, above: it is one of the files read from the commit's tree).
 
 - **Area** is one of `farm, family, home, money, health, vehicles, outdoors, dock, else`; **Move** one of
   `you, cain, queued, parked`; **Theme** (empty, or one of `installs, checks, calendars, discord, app,
-  other`) only on a `dock` line with an empty Asked: the assistant's own work, counted, never listed.
+  other`) only on a `dock` line with an empty Asked: the assistant's own work, counted, never listed,
+  unless its Move (the line's, or forced) is `you`: then it is an item.
 - **Title** at most 60 characters; **Status**, **Done** and **Waits** (or empty) at most 160; no control
   characters. **Asked** is the day he asked (`Nov 20` or `2026-11-20`), or empty. **Written** is when the
   line was last written (an ISO time).
@@ -270,6 +271,8 @@ revision, above: it is one of the files read from the commit's tree).
   to `you` when the open row waits on the owner (Who is the owner, or Waits for names him). `since` is the row's Since (a yearless day is placed by
   made_at), `last_moved` the newest of Since, the notes and the hold, `asked` the Asked day, and `fresh`
   is whether Written is at or after `last_moved` (an unreadable Written is not fresh).
+- **The writer's rule**: any change to a row's Who or Waits for updates its line in the same change
+  (Written included), so a fresh line never trails the row it judges.
 - Items are in the app's order: Move (`you`, `cain`, `queued`, `parked`), then `last_moved` newest first;
   `themes` lists every theme in order with its `count` and `paused` (a parked row), zeros included.
 - The counts: `excluded_rows` (a gate left the row out), `skipped_rows` (the row or its line can't be
@@ -284,7 +287,10 @@ prints `no line: <Id>` for each open row with no line, `stale: <Id>` for each li
 last move, and `rule: <Id>: <what>` for each line that breaks a rule (a length or a fixed word, a Theme out
 of place, Written empty, a code-like token such as P123 or R-013, a path with a slash, "pull request", an
 amount, an account number, a long number, one of the config's added stems or a configured name, which the
-exporter would leave out, the private marker or two lines). A money or health topic is no rule break: it shows. It prints Ids and
+exporter would leave out, the private marker, two lines, or a Theme on a line whose Move is `you`). It also
+prints `judged: <Id>` (Ids only) for each fresh line whose Move is not `you` over an open row whose Who or
+Waits for names the owner: the exporter trusts the line there, so the self-repair re-confirms it; a judged
+line is not counted as a fix. A money or health topic is no rule break: it shows. It prints Ids and
 field names only, never a cell's text, reads no private terms (the config, when given, gives only the
 names and the added stems), and exits 0 with nothing to fix, 1 with findings, 2 when the
 record can't be read.
