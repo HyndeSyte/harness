@@ -1879,6 +1879,10 @@ export interface BuiltV4 {
   vocabOnly: number;
   allowSaved: number;
   prints: string[];
+  // Unattended (Cain 0.25.2): each open row not up (left out, skipped or with no line yet), by its id in
+  // upper case, or "line:N" for one with no valid id or an id on more than one row; sorted. Only the private
+  // report holds them, so the feed can tell a new exporter holds back the very rows the last upload did.
+  outIds: string[];
   // Rows counted in a theme, and items whose line is older than the row's last move.
   themed: number;
   stale: number;
@@ -1920,6 +1924,7 @@ export function buildSnapshot(
   let stale = 0;
   const leftOut = { term: 0, word: 0 };
   const nextSeen: RowSeen = {};
+  const outIds: string[] = [];
   // An id on more than one open row (in any case) can't be joined to one line: before the join and
   // before any theme count, every copy is skipped, with a warning naming the file and the rows' numbers.
   const open = openTable(pending).rows.map(toOpenRow);
@@ -1930,9 +1935,11 @@ export function buildSnapshot(
     const copies = okId ? rowsOfId.get(row.id.toUpperCase())! : [];
     if (copies.length > 1) {
       skipped++;
+      outIds.push(`line:${row.line}`);
       warnings.push(`${path}:${row.line}: row skipped, its id is on more than one open row (rows ${copies.join(", ")})`);
       continue;
     }
+    const outId = okId ? row.id.toUpperCase() : `line:${row.line}`;
     const sighting = okId && seen ? seeRow(seen[row.id.toUpperCase()], row, madeAt) : undefined;
     if (sighting) nextSeen[row.id.toUpperCase()] = sighting;
     const out = itemOf(row, okId ? holds[row.id] : undefined, okId ? noteTimes(source, row.id) : [], okId ? byId.get(row.id.toUpperCase()) : undefined, policy, madeAt, changedAt(sighting));
@@ -1946,17 +1953,22 @@ export function buildSnapshot(
       c.count++;
       if (out.parked) c.paused++;
       themed++;
-    } else if (out.kind === "unwritten") unwritten++;
-    else if (out.kind === "excluded") {
+    } else if (out.kind === "unwritten") {
+      unwritten++;
+      outIds.push(outId);
+    } else if (out.kind === "excluded") {
       excluded++;
+      outIds.push(outId);
       if (out.term) leftOut.term++;
       if (out.warning) warnings.push(`${where}: row left out, ${out.warning}`);
     } else {
       skipped++;
+      outIds.push(outId);
       warnings.push(`${where}: row skipped, ${out.reason}`);
     }
   }
   items.sort(itemOrder);
+  outIds.sort();
   return {
     snapshot: {
       version: SNAPSHOT_VERSION_4,
@@ -1980,6 +1992,7 @@ export function buildSnapshot(
     vocabOnly: 0,
     allowSaved: 0,
     prints: [],
+    outIds,
     themed,
     stale,
     seen: seen ? nextSeen : null,

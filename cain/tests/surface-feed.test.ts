@@ -12,6 +12,7 @@ import { keyIdOf, probe, probeBody, readNoFollow } from "../rootfs/opt/cain/feed
 import { makeFeed, readOptions, resetLockLib, spawnAs, takeLock, treeHash, type Env } from "../rootfs/opt/cain/feed/main.ts";
 import { UP_HOME } from "../rootfs/opt/cain/feed/side.ts";
 import { signedBytes, wellFormed } from "../rootfs/opt/cain/surface/shared/canonical.ts";
+import { ROW_OUT as EXPORTER_ROW_OUT } from "../rootfs/opt/cain/surface/export/index.ts";
 
 const OPT = join(import.meta.dir, "..", "rootfs", "opt", "cain");
 const sh = (cwd: string, ...a: string[]) => {
@@ -141,15 +142,18 @@ function rig() {
   // approval and runs its side effect, a put that only logs itself (it is the network).
   writeFileSync(join(R, "exporter.ts"), `import { appendFileSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { generateKeyPairSync, createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 const a = process.argv.slice(2), at = (f) => a[a.indexOf(f) + 1];
-const c = existsSync(${JSON.stringify(ctl)}) ? JSON.parse(readFileSync(${JSON.stringify(ctl)}, "utf8")) : {};
-appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ a, tokened: !!process.env.SURFACE_PUBLISHER_TOKEN, home: process.env.HOME, tmp: process.env.TMPDIR }) + "\\n");
+const c0 = existsSync(${JSON.stringify(ctl)}) ? JSON.parse(readFileSync(${JSON.stringify(ctl)}, "utf8")) : {};
+const c = a.includes("--keep-row-state") ? { ...c0, ...(c0.replay ?? {}) } : c0;
+const head = a.includes("--record") ? execFileSync("git", ["-C", at("--record"), "rev-parse", "HEAD"]).toString().trim() : "";
+appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ a, head, tokened: !!process.env.SURFACE_PUBLISHER_TOKEN, home: process.env.HOME, tmp: process.env.TMPDIR }) + "\\n");
 if (a.includes("--keygen")) {
   const k = generateKeyPairSync("ed25519"), raw = k.publicKey.export({ format: "der", type: "spki" }).subarray(-32);
   writeFileSync(at("--keygen") + "/surface.key", k.privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
   writeFileSync(at("--keygen") + "/surface.pub.entry", createHash("sha256").update(raw).digest("hex").slice(0, 16) + ":" + raw.toString("base64") + "\\n");
 } else if (a.includes("--dry-run")) {
-  writeFileSync(at("--report"), "PRIVATE words: " + (c.words ?? "none") + "\\n" + (c.prints === null ? "" : ${JSON.stringify(C.ROW_PRINTS)} + (c.prints ?? []).join(" ") + "\\n"));
+  writeFileSync(at("--report"), "PRIVATE words: " + (c.words ?? "none") + "\\n" + (c.prints === null ? "" : ${JSON.stringify(C.ROW_PRINTS)} + (c.prints ?? []).join(" ") + "\\n") + (c.out === null ? "" : ${JSON.stringify(C.ROW_OUT)} + (c.out ?? ["P8", "P9"]).join(" ") + "\\n"));
   if (c.touch) writeFileSync(c.touch, "Juniper\\nChanged\\n");
   const n = c.counts ?? [10, 1, 1, 0, 8];
   console.error("unattended: " + n[0] + " in, " + n[1] + " term, " + n[2] + " word, " + n[3] + " other, " + n[4] + " up, " + (n[5] ?? 0) + " by the vocabulary, " + (n[6] ?? 0) + " by the allow list.");
@@ -849,5 +853,139 @@ describe("0.24.0 follow-ups", () => {
     expect(sh).toMatch(new RegExp(`GROUPS_ALL="[^"]*\\b${Object.values(C.GROUPS).join("\\b[^\"]*\\b")}\\b`));
     expect(main).not.toMatch(/notice\("clear", "surface[a-z]+"/);
     expect(main).not.toMatch(/\bclear\("surface[a-z]+"/);
+  });
+});
+
+// Cain 0.25.2: the owner's approval carries across a new exporter that holds back the very rows the last
+// upload held back, on that upload's own commit and filter. Anything else asks him as before, once.
+describe("0.25.2: the approval carry", () => {
+  const rows = (n: number) => "| ID |\n|--|\n" + Array.from({ length: n }, (_, i) => `| P${i + 1} |\n`).join("");
+  const newExporter = (r: Awaited<ReturnType<typeof enabled>>) => writeFileSync(join(r.e.surface, "export", "x.ts"), "export, a new version");
+  const asks = (r: Awaited<ReturnType<typeof enabled>>) => r.notices().filter((n) => n.startsWith("tell surface-dryrun")).length;
+  const state = (r: Awaited<ReturnType<typeof enabled>>) => JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8"));
+  const replays = (r: Awaited<ReturnType<typeof enabled>>, from: number) =>
+    r.calls().slice(from).map((l) => JSON.parse(l)).filter((x) => x.a.includes("--keep-row-state"));
+
+  test("the rules: the list of rows not up, and when an approval carries", () => {
+    expect(C.outOf(`x\n${C.ROW_OUT}P9 line:12 P10\n`)).toEqual(["P10", "P9", "line:12"]);
+    expect(C.outOf(`${C.ROW_OUT}\n`)).toEqual([]);
+    expect(C.outOf("no such line\n")).toBeNull();
+    expect(C.outOf(`${C.ROW_OUT}P9 some words\n`)).toBeNull();
+    expect(C.outOf(`${C.ROW_OUT}p9\n`)).toBeNull();
+    const last = { commit: "c", owner: "o", added: "a", left: 2, up: 8, prints: [], policy: "p", out: ["P8", "P9"] };
+    expect(C.carryable(last, "p", "a")).toBeNull();
+    expect(C.carryable({ ...last, out: undefined }, "p", "a")).toBe("the last upload has no list of rows not up");
+    expect(C.carryable(last, "q", "a")).toBe("the filter changed since the last upload");
+    expect(C.carryable(last, "p", "b")).toBe("the added terms changed since the last upload");
+    const counts = { rowsIn: 10, term: 1, word: 1, other: 0, up: 8, vocab: 0, allow: 0 };
+    const ok = { code: 0, counts, approval: ["f", "a".repeat(64)], prints: [] as string[], out: ["P9", "P8"] };
+    expect(C.carries(ok, last)).toBeNull();
+    expect(C.carries({ ...ok, code: 1 }, last)).toBe("the new exporter's check of the last upload failed");
+    expect(C.carries({ ...ok, approval: null }, last)).toBe("the new exporter's check of the last upload failed");
+    expect(C.carries({ ...ok, out: null }, last)).toBe("the new exporter's check of the last upload failed");
+    expect(C.carries({ ...ok, counts: { ...counts, up: 0, rowsIn: 2 } }, { ...last, up: 0 })).toBe("nothing to upload");
+    expect(C.carries({ ...ok, counts: { ...counts, term: 2, up: 7 } }, last)).toBe("other counts than the last upload");
+    expect(C.carries({ ...ok, out: ["P7", "P9"] }, last)).toBe("other rows held back than the last upload");
+    expect(C.carries({ ...ok, out: ["P8", "P9", "P9"] }, last)).toBe("other rows held back than the last upload");
+    expect(C.carries({ ...ok, prints: ["00000000000000aa"], counts: { ...counts, vocab: 1 } }, last)).toBe("other rows up only through a word list than the last upload");
+    expect(C.carries({ ...ok, prints: ["00000000000000aa"] }, { ...last, prints: ["00000000000000aa"] })).toBeNull();
+  });
+
+  test("the feed's list line is the exporter's", () => {
+    expect(C.ROW_OUT).toBe(EXPORTER_ROW_OUT);
+  });
+
+  test("the same rows held back on the last upload's commit: no ask, and the tip goes up through the usual gate", async () => {
+    const r = await enabled();
+    const last = state(r).last;
+    expect(last.out).toEqual(["P8", "P9"]);
+    expect(last.policy).toMatch(/^[0-9a-f]{16}$/);
+    const n = asks(r), puts = r.puts().length, from = r.calls().length;
+    newExporter(r);
+    r.commit("state/PENDING.md", rows(2));
+    expect(await r.tick()).toBe("approval carried");
+    const [replay, ...more] = replays(r, from);
+    expect(more).toEqual([]);
+    expect(replay.a).toContain("--dry-run");
+    expect(replay.a).not.toContain("--history-reset");
+    expect(replay.head).toBe(last.commit);
+    expect(asks(r)).toBe(n);
+    expect(r.puts().length).toBe(puts);
+    expect(readFileSync(join(r.e.feed, "status.txt"), "utf8")).toContain("the approval carried to the new exporter");
+    const id = readFileSync(join(r.e.feed, "enabled"), "utf8").trim();
+    expect(state(r).dry[id]).toMatchObject({ pass: true, left: 2, prints: [] });
+    expect(existsSync(join(r.e.feed, "dry-run", `${id}.txt`))).toBe(true);
+    expect(await r.tick()).toBe("uploaded");
+    const put = r.puts().at(-1);
+    expect(put.head).not.toBe(last.commit);
+    expect(put.a).not.toContain("--keep-row-state");
+    expect(asks(r)).toBe(n);
+    expect(state(r).last.out).toEqual(["P8", "P9"]);
+    // The next new exporter carries again, from this upload.
+    const from2 = r.calls().length;
+    writeFileSync(join(r.e.surface, "export", "x.ts"), "export, a third version");
+    r.commit("state/PENDING.md", rows(3));
+    expect(await r.tick()).toBe("approval carried");
+    expect(replays(r, from2)[0].head).toBe(state(r).last.commit);
+  });
+
+  for (const [what, replay] of [
+    ["other rows held back", { out: ["P7", "P9"] }],
+    ["other counts", { counts: [10, 2, 1, 0, 7], out: ["P7", "P8", "P9"] }],
+    ["a check that fails", { check: 1 }],
+    ["no list of rows not up", { out: null }],
+    ["a row up only through a word list", { counts: [10, 1, 1, 0, 8, 1, 0], prints: ["00000000000000aa"] }],
+  ] as const)
+    test(`${what} on the last upload's commit: he is asked as before, and the replay runs once`, async () => {
+      const r = await enabled();
+      const n = asks(r), puts = r.puts().length;
+      r.ctl({ replay });
+      newExporter(r);
+      r.commit("state/PENDING.md", rows(2));
+      expect(await r.tick()).toBe("dry run sent");
+      expect(asks(r)).toBe(n + 1);
+      const from = r.calls().length;
+      r.commit("state/PENDING.md", rows(3));
+      expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
+      expect(replays(r, from)).toEqual([]);
+      expect(r.puts().length).toBe(puts);
+      writeFileSync(join(r.e.feed, "enabled"), r.notices().filter((x) => x.startsWith("tell surface-dryrun")).at(-1)!.split(" ")[2] + "\n");
+      expect(await r.tick()).toBe("uploaded");
+    });
+
+  test("a changed filter, a force push, or an upload from before 0.25.2 never replays: he is asked", async () => {
+    const r = await enabled();
+    let from = r.calls().length;
+    newExporter(r);
+    writeFileSync(join(r.e.policy, "private-terms.txt"), "Juniper\nCedar\n");
+    r.commit("state/PENDING.md", rows(2));
+    expect(await r.tick()).toBe("dry run sent");
+    expect(replays(r, from)).toEqual([]);
+
+    const s = await enabled();
+    const st = state(s);
+    delete st.last.out; delete st.last.policy;
+    writeFileSync(join(s.e.feed, "state.json"), JSON.stringify(st));
+    from = s.calls().length;
+    newExporter(s);
+    s.commit("state/PENDING.md", rows(2));
+    expect(await s.tick()).toBe("dry run sent");
+    expect(replays(s, from)).toEqual([]);
+
+    // Only the code changed, but the last uploaded commit is gone from main: one full upload, asked for.
+    const t = await enabled();
+    const work = join(t.R, "work");
+    sh(work, "checkout", "-q", "--orphan", "fresh");
+    sh(work, "rm", "-rqf", ".");
+    mkdirSync(join(work, "state"), { recursive: true });
+    writeFileSync(join(work, "state", "PENDING.md"), rows(2));
+    sh(work, "add", "-A");
+    sh(work, "commit", "-qm", "fresh");
+    sh(work, "push", "-qf", "origin", "HEAD:main");
+    from = t.calls().length;
+    newExporter(t);
+    t.advance(10 * C.MIN);
+    expect(await t.tick()).toBe("dry run sent");
+    expect(replays(t, from)).toEqual([]);
   });
 });

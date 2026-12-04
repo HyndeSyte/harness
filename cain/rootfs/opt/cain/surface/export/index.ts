@@ -104,7 +104,7 @@ const USAGE = `usage:
       [--report [<file>]]   (the private word list, mode 0600, outside any git work tree; without a
       file, ~/${DEFAULT_REPORT}; without --report, counts only)
   bun run surface/export ... --unattended (with --dry-run --key --report, or --put --approved --approve)
-      [--added-terms <file>] [--history-reset]   (Cain's App's feed: rows with a word off the lists left out; README, Unattended)
+      [--added-terms <file>] [--history-reset] [--keep-row-state]   (Cain's App's feed: rows with a word off the lists left out; README, Unattended)
   bun run surface/export --verify <file> --pub <public key: PEM, raw base64 or a key list>
   bun run surface/export --key-match --key <private key PEM> --pub <file or key list>
   bun run surface/export --keygen <dir>`;
@@ -631,7 +631,9 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     console.error(`${own}; nothing written.`);
     return 1;
   }
-  if (key && built.seen) {
+  // --keep-row-state (Cain 0.25.2): the feed's replay of an older commit reads the sightings but never
+  // writes them, so the next run at the tip sees each row's Who and Waits for as before.
+  if (key && built.seen && !args.includes("--keep-row-state")) {
     try {
       renameOver(writeTemp(rowSeenFile(key), rowSeenText(built.seen), 0o600), rowSeenFile(key));
     } catch {
@@ -689,7 +691,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
       const bytesFile = signedBytesFile(report);
       try {
         const words = unattended ? { ...built, leftovers: built.dropped.leftovers, unknowns: built.dropped.unknowns, nameLike: built.dropped.nameLike } : built;
-        writePrivate(report, reportText(words, approval, signedText ? bytesFile : null, unattended ? built.prints : null));
+        writePrivate(report, reportText(words, approval, signedText ? bytesFile : null, unattended ? built.prints : null, unattended ? built.outIds : null));
         if (signedText) writePrivate(bytesFile, signedText);
       } catch {
         console.error(`${report}: the private report could not be written; nothing written.`);
@@ -925,7 +927,8 @@ export function suggestion(l: LeftoverAt, capitalised: boolean): string {
 // The dry run's private report: the warning line, the approval flags, then every strict failure with
 // its place, field and word and a suggested line, then the name-like words.
 export const ROW_PRINTS = "row digests (rows up only through the large word list or the allow list): ";
-export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" | "unknowns" | "nameLike">, approval: string | null = null, bytesFile: string | null = null, prints: string[] | null = null): string {
+export const ROW_OUT = "rows not up, by id: ";
+export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" | "unknowns" | "nameLike">, approval: string | null = null, bytesFile: string | null = null, prints: string[] | null = null, out: string[] | null = null): string {
   const lines = [PRIVATE_REPORT, ""];
   lines.push(
     approval
@@ -946,6 +949,9 @@ export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" |
   for (const l of b.nameLike) lines.push(`${l.where}: ${l.field}: ${l.word}`);
   // Unattended (Cain 0.24.0): the digests of the rows up only through the large word list or the allow list.
   if (prints) lines.push("", `${ROW_PRINTS}${prints.join(" ")}`);
+  // Unattended (Cain 0.25.2): the open rows not up, by id, so the feed can carry an approval across a new
+  // exporter that holds back the very same rows.
+  if (out) lines.push(`${ROW_OUT}${out.join(" ")}`);
   return lines.join("\n") + "\n";
 }
 

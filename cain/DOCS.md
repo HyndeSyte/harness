@@ -239,7 +239,7 @@ least as many as before), so a new task or two in plain English goes up with no 
 a new dry run line for you to turn on, at most one a day. Rows kept only by your allow list are counted exactly
 like rows kept only by the large word list: a word you add to your allow list changes your filter, so it
 already needs a new dry run of yours, and after that only many new rows hold. A dry run you turned on before
-0.24.0 has no row digests: the App runs it once again and its line says so; turn that one on. A
+0.24.0 has no row digests: the App runs it once again and its line says so; turn that one on. Since 0.25.2 a new exporter alone (an update of Cain that changes only how the site is built, your filter and added terms as they were) asks nothing when it can be shown to hold back the same rows: the App runs it once on the last upload's own commit and filter, reading but never writing the exporter's row sightings (`--keep-row-state`), and when that dry run passes, holds back exactly the rows that upload held back (by id, from the private report's list of rows not up) and puts up as many, your approval carries to it and the next upload goes through the usual gate. Anything else, or an upload from before 0.25.2, sends the dry run line as before. A
 filter changed meanwhile sends nothing. Any failed check or upload stops uploads until the filter changes
 or a day passes; a failed dry run runs again on the next change, or after 1, 2, 4 hours and on (at most a
 day). A rewritten record history means one full upload, logged, checked and sent alike. Unattended, a row
