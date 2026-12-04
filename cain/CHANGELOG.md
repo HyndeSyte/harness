@@ -1,12 +1,18 @@
 # Changelog
 
-## 0.25.1
+## 0.25.2
 
 - A fix-only review round is still let through when the earlier findings hold a tool name ending in a date, but only that: a date written as eight digits on its own, or followed by more digits, now blocks the round, and the date has to be a real one (leap days included).
 - A card number written in groups with hyphens or spaces now blocks, in your brief and in the earlier findings.
 - The earlier findings sent with a fix-only round now come only from the seats' answers as the review runner kept them when they arrived; findings from rounds answered before this version aren't sent.
 - A review id can't be used twice: not for another change, not for the same change again, and not while a review with that id is queued.
 - A brief can't name a change key that looks like a pull request's.
+
+## 0.25.1
+
+- Your site's Needs you list shows only what really waits on you. An item Cain has judged optional, parked or his own no longer counts as needing you just because its record row mentions you; that only decides it once its plain line is out of date.
+- One of Cain's own jobs that he marks as needing you now shows in Needs you, not only as a count under its theme.
+- When who an item waits on changes, it comes back to Needs you if it now names you, until Cain rewrites its line, even if that line had parked it.
 
 ## 0.25.0
 
