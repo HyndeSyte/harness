@@ -1491,7 +1491,8 @@ class CalendarChange:
         and None. When the read itself goes wrong here, no lines: the run reads again and says
         what it finds."""
         try:
-            parts, _ = self._plan_all(params, "preview", job_id=job["id"])
+            self._settling_words = self._settle_of(job["id"])
+            parts, _ = self._plan_all(params, "preview")
         except Unclear as why:
             self._ask(job, receipt, f"Nothing changed: {owner_scrubbed(why)}."
                       + (f" {owner_scrubbed(why.ask)}" if why.ask else ""))
@@ -1519,7 +1520,8 @@ class CalendarChange:
         Twentieth round: `keys`, the keys its fixed ids are made from when they're already known (a
         retry's, from its first offer), so the preview reads the very ids the write will."""
         try:
-            parts, _ = self._plan_all(params, "preview", keys=keys, job_id=job["id"])
+            self._settling_words = self._settle_of(job["id"])
+            parts, _ = self._plan_all(params, "preview", keys=keys)
         except (Refuse, ValueError, KeyError, TypeError, ical.Unreadable, ics_edit.Cant):
             return None
         return self._preview_of(parts, self._checks(job, parts))
@@ -4202,7 +4204,8 @@ class CalendarChange:
             plan = {}
         if not p["x_state"]:
             try:
-                parts, _ = self._plan_all(json.loads(p["params_json"]), p["id"], job_id=p["job_id"])
+                self._settling_words = self._settle_of(p["job_id"])
+                parts, _ = self._plan_all(json.loads(p["params_json"]), p["id"])
             except (Refuse, ValueError, KeyError, TypeError, ical.Unreadable, ics_edit.Cant):
                 return "unverified", [], []
             approved = self._approved_at(p)
@@ -4435,7 +4438,8 @@ class CalendarChange:
         self._smoke_now = self._smoke_tag(p)         # the run's adds are tagged as tests (_add_part)
         self._smoke_nonce = self._step_nonce(p) if self._smoke_now else ""
         try:
-            parts, notes = self._plan_all(params, p["id"], run=True, job_id=p["job_id"])
+            self._settling_words = self._settle_of(p["job_id"])
+            parts, notes = self._plan_all(params, p["id"], run=True)
         except Refuse as why:
             self._smoke_now = ""
             adopted = self._adopt_late(p, None, None)
@@ -5272,7 +5276,7 @@ class CalendarChange:
             self._save_plan(pid, plan, db)
 
     def _plan_all(self, params: dict, pid: str, *, run: bool = False,
-                  keys: list[str] | None = None, job_id: str | None = None) -> tuple[list[Part], list[str]]:
+                  keys: list[str] | None = None) -> tuple[list[Part], list[str]]:
         """Every change he asked for, found and decided before anything is written. One event
         named twice for the same thing is one part (Nov 11: a card moved PT on Gmail and its copy
         on Family as two lines); named for two different things, it's unclear. Eighteenth round: each
@@ -5283,7 +5287,6 @@ class CalendarChange:
         notes: list[str] = []
         keys = self.keys_of(pid) if keys is None else [str(k) for k in keys]
         self._forcing = bool(self.ledger.get_meta(f"calendar_change_force:{pid}"))
-        self._settling_words = self._settle_of(job_id)
         skip = self._skip_now(pid) if run else set()
         self._skipping = skip
         # 0.25.0: a removal of school runs by a rule takes off, at the run, only the blocks its card named: one the
