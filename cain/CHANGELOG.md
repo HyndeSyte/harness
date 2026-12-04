@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.3
+
+- Your decisions can't run out of room. When the decisions list in your record fills up, new decisions go into a second list beside it, then a third, instead of being refused. Cain reads them all.
+
 ## 0.25.0
 
 - Your site moves to the new app's data: every item now shows as a plain-word line written for you, saying what it is, where it stands, what it waits on and when it's done.
