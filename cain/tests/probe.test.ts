@@ -548,7 +548,7 @@ describe("stops that are asked", () => {
       const p = at(`c${i}`);                                              // each a new container
       if (i === 3) recordInstall(p, "0.14.0", t);                         // one of them an update
       const sid = `${i}`.padStart(16, "a");                               // each start of the run script its own id
-      // The update's own start, right after the version change, is maintenance (Cain 0.25.1); the others asked.
+      // The update's own start, right after the version change, is maintenance (Cain 0.25.2); the others asked.
       expect(recordBoot(p, t, n, sid)).toBe(i === 0 ? "boot" : i === 3 ? "maintenance" : "asked");
       const r = sessionStart(p, t + 5, null, n, "");
       expect(r.kind).toBe("boot");                                        // the first start in a container
