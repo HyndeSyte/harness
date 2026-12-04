@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.25.2
+## 0.25.1
 
 - Your site's Needs you list shows only what really waits on you. An item Cain has judged optional, parked or his own no longer counts as needing you just because its record row mentions you; that only decides it once its plain line is out of date.
 
