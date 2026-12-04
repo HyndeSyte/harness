@@ -61,7 +61,7 @@ def test_the_owner_scrub_still_replaces_known_secrets(m):
 
 @pytest.mark.parametrize("title", TITLES)
 def test_a_refusal_card_names_his_event_as_written(m, monkeypatch, title):
-    def refuse(self, params, pid, run=False):
+    def refuse(self, params, pid, run=False, settle=None):
         raise Refuse(f"“{title}” isn't on your calendar")
     monkeypatch.setattr(CalendarChange, "_plan_all", refuse)
     m.tells("not doing the 8:00 drop-off today", ask(TAKE_OFF))
