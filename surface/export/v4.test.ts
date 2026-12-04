@@ -9,8 +9,24 @@ import { join } from "node:path";
 import { isLine, itemProblem, READ_VERSIONS, signedBytes, SNAPSHOT_VERSION, themesProblem, toBase64, wellFormed } from "../shared/canonical";
 import { keyList, verifySnapshot } from "../shared/snapshot";
 import { ITEM_FIELDS, SIGNED_FIELDS_V4, SNAPSHOT_VERSION_4, THEMES, TITLE_MAX, LINE_MAX } from "../shared/v4";
-import { buildSnapshot, checkSigned, gateForSigning, keyIdOfPrivate, makeKeyPair, makePolicy, MATCH_SPAN, privateKey, signSnapshot, withKeyId } from "./lib";
-import { main } from "./index";
+import { statSync } from "node:fs";
+import {
+  buildSnapshot,
+  checkSigned,
+  diskSource,
+  gateForSigning,
+  keyIdOfPrivate,
+  makeKeyPair,
+  makePolicy,
+  MATCH_SPAN,
+  parseRowSeen,
+  privateKey,
+  rowSeenText,
+  signSnapshot,
+  withKeyId,
+  type RowSeen,
+} from "./lib";
+import { main, ROW_SEEN } from "./index";
 import { linesCheck } from "./tools/lines-check";
 
 const FIX = join(import.meta.dir, "fixtures");
@@ -211,6 +227,84 @@ describe("version 4 from the record", () => {
   test("a dock item he asked for is an item; a dock line with neither Theme nor Asked is an item too", () => {
     const b = one([row("P1"), row("P2")], [line("P1", { area: "dock", asked: "2026-11-15" }), line("P2", { area: "dock" })]);
     expect(b.snapshot.items.map((t) => [t.id, t.asked])).toEqual([["P1", "2026-11-15T00:00:00.000Z"], ["P2", null]]);
+  });
+});
+
+describe("version 4: an edit to a row's Who or Waits for makes its line stale (the exporter's state)", () => {
+  // Robin is the owner (the fixture config). The line is parked, written Dec 1; the row's Since is Nov 20.
+  const DEC2 = new Date("2026-12-02T12:00:00Z");
+  const runAt = (rec: string, at: Date, seen: RowSeen | null) => buildSnapshot(rec, policy, at, null, diskSource(rec), seen);
+  const edit = (rec: string, rows: string[]) => writeFileSync(join(rec, "state", "PENDING.md"), "# Pending\n\n" + OPEN_HEAD + rows.join("\n") + "\n");
+  const parked = [line("P1", { move: "parked" })];
+  // The first run (Dec 2) on `before`, then `after` written in, then a run at NOW with that state.
+  const twoRuns = (before: string, after: string) => {
+    const rec = record([before], parked);
+    const first = runAt(rec, DEC2, {});
+    edit(rec, [after]);
+    return { first, second: runAt(rec, NOW, first.seen) };
+  };
+
+  test("a Who-only edit after Written forces you", () => {
+    const { second } = twoRuns(row("P1", "Tidy the shed.", "Cain"), row("P1", "Tidy the shed.", "Robin"));
+    expect(second.snapshot.items[0]).toMatchObject({ move: "you", fresh: false, last_moved: NOW.toISOString() });
+    expect(second.seen!.P1.changed).toBe(true);
+  });
+
+  test("a Waits-only edit after Written forces you", () => {
+    const { second } = twoRuns(row("P1", "Tidy the shed.", "Cain", ""), row("P1", "Tidy the shed.", "Cain", "Robin's OK on the layout"));
+    expect(second.snapshot.items[0]).toMatchObject({ move: "you", fresh: false, last_moved: NOW.toISOString() });
+  });
+
+  test("an unchanged row keeps the line's Move: an intentional parked line stays parked", () => {
+    const r = row("P1", "Tidy the shed.", "Cain", "Robin, only if he wants");
+    const { first, second } = twoRuns(r, r);
+    expect(second.snapshot.items[0]).toMatchObject({ move: "parked", fresh: true, last_moved: "2026-11-20T00:00:00.000Z" });
+    // The sighting is kept as it was: the time it first saw these values, not a change.
+    expect(second.seen).toEqual(first.seen);
+    expect(first.seen!.P1).toMatchObject({ seen: DEC2.toISOString(), changed: false });
+  });
+
+  test("a line written after the change is fresh again, and keeps its Move", () => {
+    const rec = record([row("P1", "Tidy the shed.", "Cain")], parked);
+    const first = runAt(rec, new Date("2026-11-29T00:00:00Z"), {});
+    edit(rec, [row("P1", "Tidy the shed.", "Robin")]);
+    // Seen changed Nov 30, before the line's Written (Dec 1): the next runs keep that time.
+    const second = runAt(rec, new Date("2026-11-30T00:00:00Z"), first.seen);
+    const third = runAt(rec, NOW, second.seen);
+    expect(third.seen!.P1).toEqual({ ...second.seen!.P1, seen: "2026-11-30T00:00:00.000Z", changed: true });
+    expect(third.snapshot.items[0]).toMatchObject({ move: "parked", fresh: true, last_moved: "2026-11-30T00:00:00.000Z" });
+  });
+
+  test("the first run changes nothing: every row is a first sighting, no time counts", () => {
+    const rec = record([row("P1", "Tidy the shed.", "Robin"), row("P2", "Tidy.", "Cain", "Robin, only if he wants")], [line("P1", { move: "parked" }), line("P2", { move: "queued" })]);
+    const first = runAt(rec, NOW, {});
+    expect(first.snapshot).toEqual(runAt(rec, NOW, null).snapshot);
+    expect(first.snapshot.items.map((t) => [t.id, t.move, t.fresh])).toEqual([["P2", "queued", true], ["P1", "parked", true]]);
+    expect(Object.values(first.seen!).map((e) => e.changed)).toEqual([false, false]);
+    // The fixture record too.
+    expect(buildSnapshot(PLAIN, policy, NOW, null, diskSource(PLAIN), {}).snapshot).toEqual(snap);
+  });
+
+  test("lost state changes nothing: an edit before it was lost is a first sighting after", () => {
+    const rec = record([row("P1", "Tidy the shed.", "Cain")], parked);
+    runAt(rec, DEC2, {});
+    edit(rec, [row("P1", "Tidy the shed.", "Robin")]);
+    for (const lost of [{}, parseRowSeen(undefined), parseRowSeen("not json"), parseRowSeen('{"rows":{"P1":{"who":1}}}')]) {
+      const b = runAt(rec, NOW, lost);
+      expect(b.snapshot.items[0]).toMatchObject({ move: "parked", fresh: true });
+      expect(b.seen!.P1.changed).toBe(false);
+    }
+  });
+
+  test("the state keeps open rows only, by digest, never a cell's text", () => {
+    const { second } = twoRuns(row("P1", "Tidy the shed.", "Cain", "Morgan's reply"), row("P1", "Tidy the shed.", "Robin", "Morgan's reply"));
+    const text = rowSeenText(second.seen!);
+    expect(text).not.toMatch(/Robin|Morgan|Cain/);
+    expect(parseRowSeen(text)).toEqual(second.seen!);
+    const rec = record([row("P1"), row("P2")], [line("P1"), line("P2")]);
+    const s1 = runAt(rec, DEC2, {}).seen!;
+    edit(rec, [row("P2")]);
+    expect(Object.keys(runAt(rec, NOW, s1).seen!)).toEqual(["P2"]);
   });
 });
 
@@ -463,6 +557,25 @@ describe("version 4: the command line", () => {
     expect(r.out).toMatch(/Wrote 6 items/);
   });
 
+  test("with --key, the exporter keeps its state beside the key (0600): a Who edit between runs forces you", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "surface-v4-seen-key-"));
+    writeFileSync(join(dir, "surface.key"), key.privatePem);
+    const rec = record([row("P1", "Tidy the shed.", "Cain")], [line("P1", { move: "parked" })]);
+    const run = async (at: Date) => {
+      const out = join(mkdtempSync(join(tmpdir(), "surface-v4-seen-out-")), "s.json");
+      expect((await capture(["--record", rec, "--private-terms", TERMS, "--config", CONFIG, "--out", out, "--key", join(dir, "surface.key"), "--made-at", at.toISOString()])).code).toBe(0);
+      return JSON.parse(readFileSync(out, "utf8")).items[0];
+    };
+    expect(await run(new Date("2026-12-02T12:00:00Z"))).toMatchObject({ move: "parked", fresh: true });
+    expect(statSync(join(dir, ROW_SEEN)).mode & 0o777).toBe(0o600);
+    writeFileSync(join(rec, "state", "PENDING.md"), "# Pending\n\n" + OPEN_HEAD + row("P1", "Tidy the shed.", "Robin") + "\n");
+    expect(await run(NOW)).toMatchObject({ move: "you", fresh: false });
+    expect(await run(NOW)).toMatchObject({ move: "you", fresh: false });
+    // The state lost: a first sighting again, the line's Move.
+    writeFileSync(join(dir, ROW_SEEN), "{");
+    expect(await run(NOW)).toMatchObject({ move: "parked", fresh: true });
+  });
+
   test("the dry run's counts; the unattended line keeps the feed's form and adds up", async () => {
     const report = join(mkdtempSync(join(tmpdir(), "surface-v4-report-")), "report.txt");
     // (--unattended takes no --made-at: the clock's time; the counts don't depend on it.)
@@ -477,25 +590,33 @@ describe("version 4: the command line", () => {
 });
 
 describe("the lines check (export/tools/lines-check.ts)", () => {
-  test("the fixture: one open row with no line, two stale lines, one judged line to re-confirm, no rule broken", () => {
-    expect(linesCheck(PLAIN, NOW.getTime(), ["owner", "robin"])).toEqual({ noLine: ["P207"], stale: ["P204", "P206"], rules: [], judged: ["P201"] });
+  test("the fixture: one open row with no line, two stale lines, no rule broken, nothing judged without the state", () => {
+    expect(linesCheck(PLAIN, NOW.getTime(), ["owner", "robin"])).toEqual({ noLine: ["P207"], stale: ["P204", "P206"], rules: [], judged: [] });
   });
 
-  test("judged: a fresh line whose Move is not you over a row whose Who or Waits names the owner, Ids only", () => {
-    const rec = record(
-      [row("P1", "Pick a latch.", "Robin"), row("P2", "Tidy.", "Cain", "Robin, only if he wants"), row("P3", "Tidy.", "Robin", "", "2026-12-02"), row("P4", "Tidy.", "Robin"), row("P5")],
-      [line("P1", { move: "parked" }), line("P2", { move: "parked" }), line("P3", { move: "parked" }), line("P4", { move: "you" }), line("P5", { move: "parked" })],
-    );
-    // P3 is stale (already a finding), P4 says you, P5 names nobody.
-    const f = linesCheck(rec, NOW.getTime(), ["owner", "robin"]);
-    expect([f.judged, f.stale, f.rules]).toEqual([["P1", "P2"], ["P3"], []]);
-    // Without the owner's name, nothing names him.
-    expect(linesCheck(rec, NOW.getTime(), ["owner"]).judged).toEqual([]);
+  test("judged, with the exporter's state: a fresh non-you line whose row's Who or Waits for changed after its Written, Ids only", () => {
+    const DEC2 = new Date("2026-12-02T12:00:00Z");
+    const before = [row("P1", "Pick.", "Cain"), row("P2", "Tidy.", "Cain"), row("P3", "Tidy.", "Robin", "Robin, only if he wants"), row("P4", "Tidy.", "Cain"), row("P5", "Tidy.", "Cain"), row("P6", "Tidy.", "Cain")];
+    const lines = [line("P1", { move: "parked" }), line("P2", { move: "queued" }), line("P3", { move: "parked" }), line("P4", { move: "you" }), line("P5", { move: "cain" }), line("P6", { move: "cain" })];
+    const rec = record(before, lines);
+    const seen = buildSnapshot(rec, policy, DEC2, null, diskSource(rec), {}).seen!;
+    // P1 Who, P2 Waits, P4 (Move you) and P5 (to Cain's own name: not the owner) edited; P3 and P6 not.
+    writeFileSync(join(rec, "state", "PENDING.md"), "# Pending\n\n" + OPEN_HEAD + [row("P1", "Pick.", "Robin"), row("P2", "Tidy.", "Cain", "Robin's OK"), before[2], row("P4", "Tidy.", "Robin"), row("P5", "Tidy.", "Cain", "the parts"), before[5]].join("\n") + "\n");
+    // Seen at Dec 2 (after the lines' Dec 1): the exporter's next run forces P1 and P2 to you.
+    const changed = buildSnapshot(rec, policy, NOW, null, diskSource(rec), seen);
+    const f = linesCheck(rec, NOW.getTime(), ["owner", "robin"], undefined, changed.seen);
+    expect([f.judged, f.stale, f.rules]).toEqual([["P1", "P2", "P5"], [], []]);
+    expect(Object.fromEntries(changed.snapshot.items.map((t) => [t.id, t.move]))).toMatchObject({ P1: "you", P2: "you", P3: "parked", P5: "cain" });
+    // The state from before the edit: the same Ids (the exporter will record the change on its next run).
+    expect(linesCheck(rec, NOW.getTime(), ["owner", "robin"], undefined, seen).judged).toEqual(["P1", "P2", "P5"]);
+    // No state, or lost state: nothing judged.
+    expect(linesCheck(rec, NOW.getTime(), ["owner", "robin"]).judged).toEqual([]);
+    expect(linesCheck(rec, NOW.getTime(), ["owner", "robin"], undefined, {}).judged).toEqual([]);
   });
 
   test("each rule, named by Id and field only", () => {
     const rec = record(
-      [row("P1"), row("P2"), row("P3"), row("P4"), row("P5"), row("P6"), row("P7", "Nightly.", "Robin"), row("P8"), row("P9"), row("P10"), row("P11"), row("P12")],
+      [row("P1"), row("P2"), row("P3"), row("P4"), row("P5"), row("P6"), row("P7", "Nightly.", "Robin"), row("P8"), row("P9"), row("P10"), row("P11"), row("P12"), row("P13"), row("P14")],
       [
         line("P1", { title: "x".repeat(61) }),
         line("P2", { status: "Waiting on P123 first." }),
@@ -505,6 +626,8 @@ describe("the lines check (export/tools/lines-check.ts)", () => {
         line("P6", { move: "soon" }),
         line("P7", { area: "dock", theme: "checks" }),
         line("P12", { area: "dock", theme: "checks", move: "you" }),
+        line("P13", { area: "home", theme: "checks", move: "you" }),
+        line("P14", { area: "dock", theme: "nonsense", move: "you" }),
         line("P8", { status: "It came to $40.", written: "" }),
         line("P9", { waits: "Morgan's reply" }),
         line("P10", { title: "Ask the lawyer" }),
@@ -521,7 +644,11 @@ describe("the lines check (export/tools/lines-check.ts)", () => {
     expect(rules).toMatch(/^P6: Move is not one of the fixed moves$/m);
     // A Theme on a row whose Waits names him is no rule break: a fresh line's judgment stands (Dec 3).
     expect(rules).not.toMatch(/counted in a theme/);
-    expect(rules).toMatch(/^P12: Theme on a line whose Move is you \(shows only as a count\)$/m);
+    expect(rules).toMatch(/^P12: Theme on a line whose Move is you \(drop the Theme; it shows as an item\)$/m);
+    // A Theme already out of place is flagged for that alone.
+    expect(rules).toMatch(/^P13: a Theme is only for the assistant's own work \(Area dock, Asked empty\)$/m);
+    expect(rules).toMatch(/^P14: Theme is not one of the fixed themes$/m);
+    expect(rules).not.toMatch(/^P1[34]: Theme on a line whose Move is you/m);
     expect(rules).not.toMatch(/^P7:/m);
     expect(rules).toMatch(/^P8: Written is empty$/m);
     expect(rules).toMatch(/^P8: Status has an amount, an account number, a long number or one of your added words/m);
@@ -538,10 +665,37 @@ describe("the lines check (export/tools/lines-check.ts)", () => {
     const runTool = (args: string[]) => Bun.spawnSync([process.execPath, tool, ...args], { stdout: "pipe", stderr: "pipe" });
     const found = runTool(["--record", PLAIN, "--config", CONFIG, "--now", NOW.toISOString()]);
     expect(found.exitCode).toBe(1);
-    // A judged line is printed to re-confirm, not counted as a fix.
-    expect(found.stdout.toString()).toBe("no line: P207\nstale: P204\nstale: P206\njudged: P201\nlines-check: 3 to fix\n");
+    expect(found.stdout.toString()).toBe("no line: P207\nstale: P204\nstale: P206\nlines-check: 3 to fix\n");
     const clean = runTool(["--record", record([row("P1")], [line("P1")]), "--now", NOW.toISOString()]);
     expect([clean.exitCode, clean.stdout.toString()]).toEqual([0, "lines-check: every open row has a fresh line within the rules\n"]);
     expect(runTool(["--record", mkdtempSync(join(tmpdir(), "surface-v4-none-"))]).exitCode).toBe(2);
+  });
+
+  test("the command line: with --state, a run whose only findings are judged lines says so and exits 1", () => {
+    const tool = join(import.meta.dir, "tools", "lines-check.ts");
+    const runTool = (args: string[]) => Bun.spawnSync([process.execPath, tool, ...args], { stdout: "pipe", stderr: "pipe" });
+    const rec = record([row("P1", "Tidy the shed.", "Cain")], [line("P1", { move: "parked" })]);
+    const state = join(mkdtempSync(join(tmpdir(), "surface-v4-state-")), ROW_SEEN);
+    writeFileSync(state, rowSeenText(buildSnapshot(rec, policy, new Date("2026-12-02T12:00:00Z"), null, diskSource(rec), {}).seen!));
+    const args = ["--record", rec, "--config", CONFIG, "--now", NOW.toISOString(), "--state", state];
+    // Unchanged: nothing to fix.
+    const clean = runTool(args);
+    expect([clean.exitCode, clean.stdout.toString()]).toEqual([0, "lines-check: every open row has a fresh line within the rules\n"]);
+    writeFileSync(join(rec, "state", "PENDING.md"), "# Pending\n\n" + OPEN_HEAD + row("P1", "Tidy the shed.", "Robin") + "\n");
+    const judged = runTool(args);
+    expect([judged.exitCode, judged.stdout.toString()]).toEqual([
+      1,
+      "judged: P1\nlines-check: nothing else to fix, but 1 judged line to re-judge (the row's Who or Waits for changed after the line was written)\n",
+    ]);
+    // With another finding too, both are counted in the summary.
+    writeFileSync(join(rec, "state", "PENDING.md"), "# Pending\n\n" + OPEN_HEAD + [row("P1", "Tidy the shed.", "Robin"), row("P2")].join("\n") + "\n");
+    const both = runTool(args);
+    expect([both.exitCode, both.stdout.toString()]).toEqual([
+      1,
+      "no line: P2\njudged: P1\nlines-check: 1 to fix, and 1 judged line to re-judge (the row's Who or Waits for changed after the line was written)\n",
+    ]);
+    // A missing state file is lost state: nothing judged.
+    const lost = runTool(["--record", rec, "--config", CONFIG, "--now", NOW.toISOString(), "--state", state + ".gone"]);
+    expect([lost.exitCode, lost.stdout.toString()]).toEqual([1, "no line: P2\nlines-check: 1 to fix\n"]);
   });
 });

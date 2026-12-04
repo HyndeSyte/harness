@@ -1748,11 +1748,59 @@ export type OutcomeV4 =
   | { kind: "excluded"; warning?: string; term?: boolean }
   | { kind: "skipped"; reason: string };
 
+// The open rows' Who and Waits for, as the exporter last saw them (Dec 4, round 2: an edit to either must
+// make the row's line stale, however the edit was made). The exporter's own state, kept by index.ts beside
+// the key with its other state (surface.row-seen.json, next to surface.last-upload.json and
+// surface.push-failures.json). Per open row, by its Id in upper case: the SHA-256 of each value (never the
+// text), the time it first saw those values, and whether that sighting was a change. A change's time
+// counts in the row's last move; a first sighting's doesn't, so nothing goes stale on the first run or
+// after the state is lost.
+export interface SeenRow {
+  who: string;
+  waits: string;
+  seen: string;
+  changed: boolean;
+}
+export type RowSeen = Record<string, SeenRow>;
+const valueDigest = (v: string | null) => createHash("sha256").update((v ?? "").trim(), "utf8").digest("hex");
+// This row as seen at `now`: the last sighting when Who and Waits for are unchanged, else a new one.
+export function seeRow(prev: SeenRow | undefined, row: OpenRow, now: number): SeenRow {
+  const who = valueDigest(row.who);
+  const waits = valueDigest(row.waits);
+  if (prev && prev.who === who && prev.waits === waits) return prev;
+  return { who, waits, seen: new Date(now).toISOString(), changed: !!prev };
+}
+// The time a row's Who or Waits for changed, as its sighting says, or null (first sighting, none).
+export const changedAt = (s: SeenRow | undefined): number | null => (s?.changed && isIsoTime(s.seen) ? Date.parse(s.seen) : null);
+// The state file's text to sightings. Anything unreadable is lost state: an entry that isn't one is
+// dropped, and text that isn't JSON is no sightings.
+export function parseRowSeen(text: string | undefined): RowSeen {
+  const out: RowSeen = {};
+  let v: unknown;
+  try {
+    v = JSON.parse(text ?? "");
+  } catch {
+    return out;
+  }
+  const rows = (v as { rows?: unknown } | null)?.rows;
+  if (!rows || typeof rows !== "object" || Array.isArray(rows)) return out;
+  for (const [id, e] of Object.entries(rows as Record<string, unknown>)) {
+    const r = e as Partial<SeenRow> | null;
+    if (!ID_RE.test(id) || !r || typeof r.who !== "string" || typeof r.waits !== "string" || typeof r.seen !== "string" || !isIsoTime(r.seen) || typeof r.changed !== "boolean")
+      continue;
+    out[id.toUpperCase()] = { who: r.who, waits: r.waits, seen: r.seen, changed: r.changed };
+  }
+  return out;
+}
+export const rowSeenText = (seen: RowSeen) => JSON.stringify({ rows: seen }, null, 2) + "\n";
+
 // One open row and its line (undefined: none; "twice": more than one line has its Id) to what the
 // snapshot carries of it. In order: a malformed id or Since is skipped; the private marker on the open
 // row leaves it out; no line is unwritten (a count, never shown); the private marker on the line (as
 // written and in its normal form, any cell: linePrivate) leaves it out; a line that can't be read is
-// skipped; Move is the line's, or "you" when the line is stale and the open row waits on the owner
+// skipped; the row's last move is the newest of Since, the notes, the hold and `changed` (when its Who or
+// Waits for last changed, by the exporter's state: seeRow; not after made_at); Move is the line's, or
+// "you" when the line is stale and the open row waits on the owner
 // (stateOf); the assistant's own work (Area dock, Asked empty, a Theme) is a theme count, unless its
 // Move is "you" (the line's or forced): then it is an item, so he sees what he is asked; anything else is an item once it passes the gates above.
 export function itemOf(
@@ -1762,6 +1810,7 @@ export function itemOf(
   line: SurfaceLine | undefined | "twice",
   policy: Policy,
   madeAt: number,
+  changed: number | null = null,
 ): OutcomeV4 {
   if (!ID_RE.test(row.id)) return { kind: "skipped", reason: "no valid id" };
   if (markedPrivate(row.cells, row.raw)) return { kind: "excluded" };
@@ -1773,7 +1822,9 @@ export function itemOf(
   const problem = lineProblem(line, madeAt);
   if (problem) return { kind: "skipped", reason: `its line in ${SURFACE_FILE} (row ${line.line}): ${problem}` };
   const at = (t: string | undefined) => toTime(t, madeAt);
-  const times = [since, ...notes.map(at), at(hold?.taken), at(hold?.renewed)].filter((t): t is number => t !== null);
+  const times = [since, ...notes.map(at), at(hold?.taken), at(hold?.renewed), changed !== null && changed <= madeAt ? changed : null].filter(
+    (t): t is number => t !== null,
+  );
   const lastMoved = Math.max(...times);
   const written = line.written ? at(line.written) : null;
   const fresh = written !== null && written >= lastMoved;
@@ -1831,17 +1882,22 @@ export interface BuiltV4 {
   // Rows counted in a theme, and items whose line is older than the row's last move.
   themed: number;
   stale: number;
+  // The open rows' sightings after this run (seeRow), to keep as the exporter's state; null when the
+  // run was given none to read.
+  seen: RowSeen | null;
 }
 
 // The version 4 snapshot from the record: the open table (state/PENDING.md), the holds, the notes and
 // the plain lines (state/surface.md). A line whose Id is not an open row is ignored. Without the file,
-// every open row is unwritten.
+// every open row is unwritten. With `seen` (the exporter's state, {} when it has none), a row's Who or
+// Waits for changed since then counts in its last move (seeRow), and the result carries the new state.
 export function buildSnapshot(
   record: string,
   policy: Policy,
   now = new Date(),
   revision: Revision | null = null,
   source: RecordSource = diskSource(record),
+  seen: RowSeen | null = null,
 ): BuiltV4 {
   const path = join(record, "state", "PENDING.md");
   const pending = source.read("state/PENDING.md");
@@ -1863,6 +1919,7 @@ export function buildSnapshot(
   let themed = 0;
   let stale = 0;
   const leftOut = { term: 0, word: 0 };
+  const nextSeen: RowSeen = {};
   // An id on more than one open row (in any case) can't be joined to one line: before the join and
   // before any theme count, every copy is skipped, with a warning naming the file and the rows' numbers.
   const open = openTable(pending).rows.map(toOpenRow);
@@ -1876,7 +1933,9 @@ export function buildSnapshot(
       warnings.push(`${path}:${row.line}: row skipped, its id is on more than one open row (rows ${copies.join(", ")})`);
       continue;
     }
-    const out = itemOf(row, okId ? holds[row.id] : undefined, okId ? noteTimes(source, row.id) : [], okId ? byId.get(row.id.toUpperCase()) : undefined, policy, madeAt);
+    const sighting = okId && seen ? seeRow(seen[row.id.toUpperCase()], row, madeAt) : undefined;
+    if (sighting) nextSeen[row.id.toUpperCase()] = sighting;
+    const out = itemOf(row, okId ? holds[row.id] : undefined, okId ? noteTimes(source, row.id) : [], okId ? byId.get(row.id.toUpperCase()) : undefined, policy, madeAt, changedAt(sighting));
     const where = `${path}:${row.line}`;
     if (out.kind === "item") {
       items.push(out.item);
@@ -1923,6 +1982,7 @@ export function buildSnapshot(
     prints: [],
     themed,
     stale,
+    seen: seen ? nextSeen : null,
   };
 }
 

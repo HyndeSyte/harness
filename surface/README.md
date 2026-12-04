@@ -269,8 +269,16 @@ revision, above: it is one of the files read from the commit's tree).
   fresh`. `move` is the line's while the line is fresh: it is the judged answer, and a
   word match on the open row ("Dane, only if he wants") is not. Once the line is stale, `move` is forced
   to `you` when the open row waits on the owner (Who is the owner, or Waits for names him). `since` is the row's Since (a yearless day is placed by
-  made_at), `last_moved` the newest of Since, the notes and the hold, `asked` the Asked day, and `fresh`
-  is whether Written is at or after `last_moved` (an unreadable Written is not fresh).
+  made_at), `last_moved` the newest of Since, the notes, the hold and the last change the exporter saw to
+  the row's Who or Waits for, `asked` the Asked day, and `fresh` is whether Written is at or after
+  `last_moved` (an unreadable Written is not fresh).
+- **An edit to Who or Waits for makes the line stale**, however it was made: with `--key`, the exporter
+  keeps its own state beside the key, with its other state (`surface.row-seen.json`, mode 0600, beside
+  `surface.last-upload.json` and `surface.push-failures.json`). Per open row it holds a digest of the
+  Who and of the Waits for it last saw (never the text) and when it first saw them. When either differs,
+  it records the time it saw the change, and that time counts in `last_moved`, so a line written before
+  it is stale and the word match forces `you` again. A first sighting records no change, so the first
+  run, or a run after the file is lost or unreadable, makes nothing stale.
 - **The writer's rule**: any change to a row's Who or Waits for updates its line in the same change
   (Written included), so a fresh line never trails the row it judges.
 - Items are in the app's order: Move (`you`, `cain`, `queued`, `parked`), then `last_moved` newest first;
@@ -282,15 +290,18 @@ revision, above: it is one of the files read from the commit's tree).
   a file with no such table refuses the run.
 
 **The lines check** (`export/tools/lines-check.ts`, for the assistant's nightly self-repair):
-`bun surface/export/tools/lines-check.ts --record <record> [--config <exporter config>] [--now <ISO time>]`
+`bun surface/export/tools/lines-check.ts --record <record> [--config <exporter config>] [--now <ISO time>] [--state <surface.row-seen.json>]`
 prints `no line: <Id>` for each open row with no line, `stale: <Id>` for each line older than its row's
 last move, and `rule: <Id>: <what>` for each line that breaks a rule (a length or a fixed word, a Theme out
 of place, Written empty, a code-like token such as P123 or R-013, a path with a slash, "pull request", an
 amount, an account number, a long number, one of the config's added stems or a configured name, which the
-exporter would leave out, the private marker, two lines, or a Theme on a line whose Move is `you`). It also
-prints `judged: <Id>` (Ids only) for each fresh line whose Move is not `you` over an open row whose Who or
-Waits for names the owner: the exporter trusts the line there, so the self-repair re-confirms it; a judged
-line is not counted as a fix. A money or health topic is no rule break: it shows. It prints Ids and
+exporter would leave out, the private marker, two lines, or a Theme on a line whose Move is `you`: drop
+the Theme, it shows as an item). Given the exporter's state (`--state`), it also prints `judged: <Id>`
+(Ids only) for each line, fresh by its row's own times, whose Move is not `you`, over a row whose Who or
+Waits for changed after its Written (a value that differs from the state counts as changed now, as the
+exporter's next run will record it): the exporter counts it stale, and forces `you` when the row waits on
+the owner, so the self-repair re-judges it. A judged line is a finding; a run with only judged lines says
+so in its summary. Without the state, or with it lost, nothing is judged. A money or health topic is no rule break: it shows. It prints Ids and
 field names only, never a cell's text, reads no private terms (the config, when given, gives only the
 names and the added stems), and exits 0 with nothing to fix, 1 with findings, 2 when the
 record can't be read.
