@@ -127,8 +127,10 @@ describe("one message per moment: the probe's side", () => {
     const main = readFileSync(join(OPT, "probe", "main.ts"), "utf8");
     expect(main).toMatch(/const m = moment\(noticeCall\(p\), tellsCall\(p\)\); try \{ checkStarts\(p, now\(\), m\); checkBoots\(p, now\(\), m\); \} finally \{ m\.flush\(\); \}/);
     expect(main.match(/const m = moment\(noticeCall\(p\), tellsCall\(p\)\);/g)?.length).toBe(3);
-    expect(main).toMatch(/try \{ k = recordBoot\(p, now\(\), m, idArg\(arg\), frozen\); \} finally \{ m\.flush\(\); \}/);
-    expect(main).toMatch(/try \{ r = sessionStart\(p, now\(\), raw === "" \? null : Number\(raw\), m, idArg\(process\.argv\[4\]\)\); \} finally \{ m\.flush\(\); \}/);
+    // The boot and session-start commands catch and log a failed flush.
+    expect(main).toMatch(/try \{ k = recordBoot\(p, now\(\), m, idArg\(arg\)\); \} finally \{ flushed\(m\); \}/);
+    expect(main).toMatch(/try \{ r = sessionStart\(p, now\(\), raw === "" \? null : Number\(raw\), m, idArg\(process\.argv\[4\]\)\); \} finally \{ flushed\(m\); \}/);
+    expect(main).toMatch(/function flushed\(m: Moment\): void \{\n  try \{ m\.flush\(\); \} catch \(e\) \{ log\(/);
   });
 });
 
@@ -160,13 +162,13 @@ describe("one message per moment: notice.sh tells", () => {
   const took = (r: ReturnType<ReturnType<typeof rig>["run"]>) => r.stdout.toString().split("\n").filter((l) => l.startsWith("took "));
   const FOUR = ["asked-loop", "13 in 24 hours", "update-asked", "Cain 0.24.3, installed 3 minutes ago",
     "start-loop", "13 starts in 24 hours: 13 asked", "update-starts", "Cain 0.24.3, installed 3 minutes ago"];
-  test("four alarms at one moment make one message, each group's own text in it once, in order, plainly joined", () => {
+  test("four alarms at one moment make one message, each alarm's own text in it, in order, plainly joined", () => {
     const r = rig();
     const out = r.run("tells", ...FOUR);
     expect(out.exitCode).toBe(0);
     expect(took(out)).toEqual(["took asked-loop", "took update-asked", "took start-loop", "took update-starts"]);
     expect(r.sent().length).toBe(1);
-    const want = [0, 2, 4].map((i) => r.text(FOUR[i], FOUR[i + 1]));   // the update group's second line isn't held again
+    const want = [0, 2, 4, 6].map((i) => r.text(FOUR[i], FOUR[i + 1]));   // both alarms of the update group reach his bot
     expect(r.sent()[0]).toBe(want.join("\n\n"));
     for (const g of ["asked", "all", "update"]) expect(r.state(g)).toMatch(/^discord 1$/m);
     expect(r.state("asked")).toMatch(/^kind asked-loop$/m);
@@ -181,7 +183,7 @@ describe("one message per moment: notice.sh tells", () => {
       "update-unseen", "Cain 0.25.1, installed 1 hour ago", "update-boots", "Cain 0.25.1, installed 1 hour ago", "update-asked", "Cain 0.25.1, installed 1 hour ago",
       "update-starts", "Cain 0.25.1, installed 1 hour ago"];
     expect(r.run("tells", ...all).exitCode).toBe(0);
-    const texts = all.filter((_, i) => i % 2 === 0).map((k, j) => r.text(k, all[2 * j + 1])).filter((_, j) => j <= 6);
+    const texts = all.filter((_, i) => i % 2 === 0).map((k, j) => r.text(k, all[2 * j + 1]));
     expect(r.sent().length).toBeGreaterThan(1);
     expect(r.sent().length).toBeLessThan(texts.length);
     for (const m of r.sent()) expect(m.length).toBeLessThanOrEqual(2000);
@@ -192,13 +194,14 @@ describe("one message per moment: notice.sh tells", () => {
     const out = r.run("tells", ...FOUR);
     expect(out.exitCode).toBe(0);
     expect(took(out).length).toBe(4);
-    expect(r.sent()).toEqual([0, 2, 4].map((i) => r.text(FOUR[i], FOUR[i + 1])));
+    expect(r.sent()).toEqual([0, 2, 4, 6].map((i) => r.text(FOUR[i], FOUR[i + 1])));
     for (const g of ["asked", "all", "update"]) expect(r.state(g)).toMatch(/^discord 1$/m);
   });
   test("one still failing alone keeps its own alarm and payload, and the next tick sends that one alone", () => {
     const r = rig("joined", "13 starts");
     const pairs = ["asked-loop", "13 in 24 hours", "start-loop", "13 starts in 24 hours: 13 asked"];
-    r.run("tells", ...pairs);
+    const out = r.run("tells", ...pairs);
+    expect(took(out)).toEqual(["took asked-loop", "took start-loop"]);       // still reported as took: its flag is kept, the tick retries
     expect(r.sent()).toEqual([r.text(pairs[0], pairs[1])]);
     expect(r.state("asked")).toMatch(/^discord 1$/m);
     expect(r.state("all")).toMatch(/^discord 0$/m);
@@ -206,6 +209,50 @@ describe("one message per moment: notice.sh tells", () => {
     r.fix();
     r.run("tick");
     expect(r.sent()).toEqual([r.text(pairs[0], pairs[1]), r.text(pairs[2], pairs[3])]);
+  });
+  test("two alarms of one group: the group is marked sent only once both its texts went through", () => {
+    const r = rig("joined", "installed 9 minutes");
+    const pairs = ["update-asked", "Cain 0.25.1, installed 3 minutes ago", "update-starts", "Cain 0.25.1, installed 9 minutes ago"];
+    const out = r.run("tells", ...pairs);
+    expect(took(out)).toEqual(["took update-asked", "took update-starts"]);
+    expect(r.sent()).toEqual([r.text(pairs[0], pairs[1])]);
+    expect(r.state("update")).toMatch(/^discord 0$/m);
+  });
+  test("each send's success is saved as soon as it returns, before the next send", () => {
+    // His bot checks, at each send, what the group files say: the earlier pack's group is already saved as sent.
+    const r = rig();
+    const states = join(r.dir, "states");
+    writeFileSync(join(r.dir, "opt", "alert.sh"), `#!/bin/bash\ngrep -l '^discord 1$' "${r.dir}"/c1/notice.d/* 2>/dev/null | xargs -r -n1 basename | tr '\\n' ' ' >> "${states}"; echo >> "${states}"\nprintf '%s\\n\\x1e\\n' "$1" >> "${r.dir}/bot"\n`, { mode: 0o755 });
+    const big = ["restarts", "4 in 30 minutes", "self-loop", "5 in 60 minutes", "unseen-loop", "4 in 30 minutes", "boots", "4 in 30 minutes",
+      "asked-loop", "7 in 60 minutes", "start-loop", "9 starts in an hour: 7 asked, 2 plain"];
+    expect(r.run("tells", ...big).exitCode).toBe(0);
+    const seen = readFileSync(states, "utf8").split("\n").filter((_, i, a) => i < a.length - 1);
+    expect(seen.length).toBe(r.sent().length);
+    expect(seen.length).toBeGreaterThan(1);
+    expect(seen[0].trim()).toBe("");
+    expect(seen[1].trim()).not.toBe("");                                      // the first pack's groups, saved before the second send
+  });
+  test("packing splits at Discord's 2000 characters: a moment of exactly 2000 goes as one message, 2001 as two", () => {
+    const r = rig();
+    // Alarms of different groups, the last one's cause tuned so the joined moment is exactly the length wanted.
+    const head = ["restarts", "4 in 30 minutes", "self-loop", "5 in 60 minutes", "unseen-loop", "4 in 30 minutes", "boots", "4 in 30 minutes"];
+    const texts = (pairs: string[]) => pairs.filter((_, i) => i % 2 === 0).map((k, j) => r.text(k, pairs[2 * j + 1]));
+    const joined = (pairs: string[]) => texts(pairs).join("\n\n").length;
+    let used = head;
+    while (2000 - joined(used) - 2 - r.text("asked-loop", "").length > 150) used = [...used, ...head];   // never needed, kept safe
+    for (const total of [2000, 2001]) {
+      const k = total - joined(used) - 2 - r.text("asked-loop", "").length - 3;   // " (" and ")" around the cause
+      expect(k).toBeGreaterThan(0);
+      expect(k).toBeLessThanOrEqual(160);
+      const pairs = [...used, "asked-loop", "x".repeat(k)];
+      expect(joined(pairs)).toBe(total);
+      const r2 = rig();
+      expect(r2.run("tells", ...pairs).exitCode).toBe(0);
+      expect(r2.sent().length).toBe(total === 2000 ? 1 : 2);
+      for (const m of r2.sent()) expect(m.length).toBeLessThanOrEqual(2000);
+      expect(r2.sent().join("\n\n")).toBe(texts(pairs).join("\n\n"));
+    }
+    expect(readFileSync(NOTICE, "utf8")).toMatch(/^MOMENT_MAX=2000$/m);
   });
   test("his bot down for the whole moment: every alarm kept, each sent alone by the next tick", () => {
     const r = rig("none");

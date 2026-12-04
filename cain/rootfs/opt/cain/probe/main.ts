@@ -48,7 +48,7 @@ import { dirname, join } from "node:path";
 import { heartbeatUrl } from "../security/core";
 import { chainVerdicts, checkFolder, FolderTampered, folderWhy } from "./folder";
 import {
-  afterStart, alarmFor, askDue, bootKind, frozenAnswer, maintenanceWhy, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
+  afterStart, alarmFor, askDue, bootKind, frozenAnswer, maintenanceKind, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
   inWindow, lastCode, lastSlot, logLine, longTurn, parseBoots, pass, type Pass, PASS_EVERY_S, PROBE_LINE, pruneStarts, parseSelf, parseStarts,
   parseAsked, parseUnseen, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, toolLive, type Stuck, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
   unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
@@ -372,34 +372,44 @@ function stopTime(p: Paths, now: number, what: string, ms: number | null): void 
   try { addLine(p.stopTimes, `${now} ${what} ${ms === null ? "unmeasured" : `${ms}ms`}`, now); }
   catch (e) { if (e instanceof FolderTampered) throw e; }
 }
-export function stopAsked(p: Paths, now: number, mem: string, start: string, t0?: string): boolean {
+// backup (Cain 0.25.1): the Supervisor's /info said freeze, read before this, so the mark is written once,
+// with its backup bit, and nothing rewrites it but the finish script's promotion.
+export function stopAsked(p: Paths, now: number, mem: string, start: string, t0?: string, backup = false): boolean {
   if (START_ID.test(start)) {
     writeWhole(p.term, `${start}\n`);
-    writeWhole(p.stopAsked, `${JSON.stringify({ at: now, id: start, state: "pending" } satisfies StopMark)}\n`);
+    const mark: StopMark = backup ? { at: now, id: start, state: "pending", backup: true } : { at: now, id: start, state: "pending" };
+    writeWhole(p.stopAsked, `${JSON.stringify(mark)}\n`);
   } else log("a stop with no start id: not kept as asked");
   const marked = mem !== "" && markAsked(p, mem);
   stopTime(p, now, "trap", since(t0));
   return marked;
 }
-// The stop came while the Supervisor was frozen for a backup (Cain 0.25.1): the trap's pending mark for
-// this very start says so, and the start after it is maintenance, counted in no window. Only a pending
-// mark naming this start is changed; anything else is left as it is.
-export function markBackup(p: Paths, start: string): boolean {
-  const m = json<{ at?: unknown; id?: unknown; state?: unknown }>(p.stopAsked);
-  if (!START_ID.test(start) || !m || typeof m.at !== "number" || m.id !== start || m.state !== "pending") return false;
-  writeWhole(p.stopAsked, `${JSON.stringify({ at: m.at, id: start, state: "pending", backup: true } satisfies StopMark)}\n`);
-  return true;
-}
 // The Supervisor's state from /info, as root reads it (the token from s6's saved environment, which only
 // root reads; never logged): whether it is frozen for a backup. Bounded (1.5 seconds by default, inside the
-// trap's budget); no answer, an error or any other state is no.
-export async function supervisorFrozen(token: string | null, f: typeof fetch = fetch, ms = 1500): Promise<boolean> {
+// trap's budget), the body read included, and at most INFO_MAX bytes of it read: past that it stops reading
+// and the answer is no. No answer, an error or any other state is no.
+export const INFO_MAX = 65536;
+export async function supervisorFrozen(token: string | null, f: typeof fetch = fetch, ms = 1500, max = INFO_MAX): Promise<boolean> {
   if (!token || !/^[A-Za-z0-9._-]{8,512}$/.test(token)) return false;
+  const ac = new AbortController();
+  const late = new Promise<never>((_, no) => ac.signal.addEventListener("abort", () => no(new Error("timeout"))));
+  late.catch(() => { /* awaited only in the race */ });
+  const timer = setTimeout(() => ac.abort(), ms);
   try {
-    const r = await f("http://supervisor/info", { redirect: "manual", signal: AbortSignal.timeout(ms), headers: { authorization: `Bearer ${token}` } });
-    if (r.status !== 200) return false;
-    return frozenAnswer((await r.text()).slice(0, 65536));
-  } catch { return false; }
+    const r = await Promise.race([f("http://supervisor/info", { redirect: "manual", signal: ac.signal, headers: { authorization: `Bearer ${token}` } }), late]);
+    if (r.status !== 200 || !r.body) { r.body?.cancel().catch(() => {}); return false; }
+    const reader = r.body.getReader();
+    const parts: Uint8Array[] = [];
+    let n = 0;
+    for (;;) {
+      const { done, value } = await Promise.race([reader.read(), late]);
+      if (done) break;
+      n += value.byteLength;
+      if (n > max) { reader.cancel().catch(() => {}); return false; }
+      parts.push(value);
+    }
+    return frozenAnswer(Buffer.concat(parts).toString("utf8"));
+  } catch { ac.abort(); return false; } finally { clearTimeout(timer); }
 }
 function supervisorToken(): string | null {
   for (const k of ["SUPERVISOR_TOKEN", "HASSIO_TOKEN"]) {
@@ -434,7 +444,7 @@ export function stopFinish(p: Paths, now: number, code: number, sig: number, t0?
 // last (its id). Only a promoted mark counts: a pending one (the stop never finished), a mark from
 // another start, an old-format, stale or garbled one never does. takeStop also says whether the stop came
 // during the Supervisor's backup (Cain 0.25.1), only for a mark that counts.
-export function takeStop(p: Paths, now: number, last: string | null): { asked: boolean; backup: boolean } {
+export function takeStop(p: Paths, now: number, last: string | null): { asked: boolean; backup: boolean; at?: number } {
   const no = { asked: false, backup: false };
   const m = json<{ at?: unknown; id?: unknown; state?: unknown; backup?: unknown }>(p.stopAsked);
   rm(p.stopAsked);
@@ -444,7 +454,7 @@ export function takeStop(p: Paths, now: number, last: string | null): { asked: b
   if (last === null || m.id !== last) { log("a stop mark from another start of the run script: not counted as asked"); return no; }
   const age = now - m.at;
   if (age < -60 || age > STOP_MARK_S) { log("a stop mark older than 5 minutes: not counted as asked"); return no; }
-  return { asked: true, backup: m.backup === true };
+  return { asked: true, backup: m.backup === true, at: m.at };
 }
 export function takeStopMark(p: Paths, now: number, last: string | null): boolean { return takeStop(p, now, last).asked; }
 // The run script saw his session gone: the first time it saw so is when the run ended. A run script
@@ -614,9 +624,9 @@ export function checkAll(p: Paths, now: number, notice: PassDeps["notice"]): voi
 // Every start, an s6-only restart of the run script included, then clears any stop mark and the trap's
 // nonce, and keeps its id as the last start record, so a stale mark can never absorb a later crash.
 // Cain 0.25.1: "maintenance" (counted in no window) when the stop before it came during the Supervisor's
-// backup (the mark says so, or frozen: the Supervisor is still frozen at this start), or is one of the
-// update's own (the first two within 10 minutes of a version change); the boots line names which.
-export function recordBoot(p: Paths, now: number, notice: PassDeps["notice"], start = "", frozen = false): string | null {
+// backup (its mark says so: freeze seen at the stop itself; at most 2 in any hour), or it is the update's own
+// (the start right after a version change, its stop directly before it); the boots line names which.
+export function recordBoot(p: Paths, now: number, notice: PassDeps["notice"], start = ""): string | null {
   const prev = json<{ id?: unknown }>(p.start);
   const last = prev && typeof prev.id === "string" && START_ID.test(prev.id) ? prev.id : null;
   let kind: string | null = null;
@@ -624,12 +634,13 @@ export function recordBoot(p: Paths, now: number, notice: PassDeps["notice"], st
     writeWhole(p.booted, `${now}\n`);
     const self = takeSelfMark(p, now, last);
     const stop = self ? { asked: false, backup: false } : takeStop(p, now, last);
-    const backup = stop.backup || frozen;
-    kind = self ? "asked" : bootKind({ now, stopAsked: stop.asked, install: json<Install>(p.install), bootsText: text(p.boots) ?? "", backup });
+    const facts = { now, install: json<Install>(p.install), bootsText: text(p.boots) ?? "", backup: stop.backup, stopAt: stop.at };
+    const why = stop.asked ? maintenanceKind(facts) : null;
+    kind = self ? "asked" : bootKind({ ...facts, stopAsked: stop.asked });
     if (self) rm(p.stopAsked);
     // A restart the App asked for itself counts as an asked one, its requester and cause named.
-    addLine(p.boots, self ? `${now} asked self:${self}` : kind === "maintenance" ? `${now} maintenance ${maintenanceWhy(backup)}` : `${now} ${kind}`, now);
-    if (kind === "maintenance") log(`this start follows the Supervisor's ${maintenanceWhy(backup)}: maintenance, not counted`);
+    addLine(p.boots, self ? `${now} asked self:${self}` : kind === "maintenance" ? `${now} maintenance ${why}` : `${now} ${kind}`, now);
+    if (kind === "maintenance") log(`this start follows the Supervisor's ${why}: maintenance, not counted`);
     checkBoots(p, now, notice);
   } else if (exists(p.stopAsked)) log("a stop mark left by a restart of the run script alone: cleared");
   rm(p.stopAsked); rm(p.term);
@@ -726,6 +737,10 @@ function tellsCall(p: Paths): Tells {
     return { rc: r.exitCode ?? 1, took };
   };
 }
+// A moment's flush that failed is logged, never thrown past the command's own answer.
+function flushed(m: Moment): void {
+  try { m.flush(); } catch (e) { log(`this moment's alarms couldn't be sent: ${(e as Error).name}`); }
+}
 function noticeCall(p: Paths) {
   return (...args: string[]) => {
     const { PROBE_PING_URL: _drop, ...rest } = env;
@@ -776,17 +791,16 @@ if (import.meta.main) {
       const r = await runPass(deps());
       console.log(r.ok ? "passed" : `${r.status}: ${failedWords(r)}`);
     } else if (cmd === "boot") {
-      const frozen = await supervisorFrozen(supervisorToken());
       const m = moment(noticeCall(p), tellsCall(p));
       let k: string | null;
-      try { k = recordBoot(p, now(), m, idArg(arg), frozen); } finally { m.flush(); }
+      try { k = recordBoot(p, now(), m, idArg(arg)); } finally { flushed(m); }
       console.log(k ? `this container's start kept as ${k}` : "this container's start was kept already");
     } else if (cmd === "session-asked") {
       console.log(markAsked(p, idArg(arg)) ? "marked: this run's end was asked for" : "no run of his to mark");
     } else if (cmd === "stop-asked") {
-      const marked = stopAsked(p, now(), idArg(arg), idArg(process.argv[4]), process.argv[5]);
-      // Cain 0.25.1: a stop while the Supervisor is frozen is its backup's (the mark is written first).
-      const backup = await supervisorFrozen(supervisorToken()) && markBackup(p, idArg(process.argv[4]));
+      // Cain 0.25.1: a stop while the Supervisor is frozen is its backup's: read first, the mark written once.
+      const backup = await supervisorFrozen(supervisorToken());
+      const marked = stopAsked(p, now(), idArg(arg), idArg(process.argv[4]), process.argv[5], backup);
       console.log(`${marked ? "the stop was asked for: pending, and his run marked" : "the stop was asked for: pending"}${backup ? ", during the Supervisor's backup" : ""}`);
     } else if (cmd === "stop-finish") {
       const n = (a: string | undefined) => { const v = (a ?? "").replace(/[^0-9]/g, "").slice(0, 4); return v === "" ? -1 : Number(v); };
@@ -799,7 +813,7 @@ if (import.meta.main) {
       const raw = (arg ?? "").replace(/[^0-9]/g, "").slice(0, 8);
       const m = moment(noticeCall(p), tellsCall(p));
       let r: { kind: string; id: string };
-      try { r = sessionStart(p, now(), raw === "" ? null : Number(raw), m, idArg(process.argv[4])); } finally { m.flush(); }
+      try { r = sessionStart(p, now(), raw === "" ? null : Number(raw), m, idArg(process.argv[4])); } finally { flushed(m); }
       console.log(`run ${r.id} ${r.kind}`);
     } else if (cmd === "self-restart") {
       const sw = (process.argv[4] === "on" || process.argv[4] === "off" ? process.argv[4] : "unknown") as Switch;

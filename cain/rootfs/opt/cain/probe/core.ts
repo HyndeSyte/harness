@@ -463,27 +463,43 @@ export function exitCause(count: string, code: string | null, line: string | nul
 // "boot" counts; "asked" (after a stop the Supervisor asked for) and "update" (one of the first two
 // within UPDATE_BOOT_S of a version change) don't. "maintenance" (Cain 0.25.1) is the Supervisor's own
 // work, a kind of its own, counted in no window at all, not even the combined one: a start after an
-// asked stop that came while the Supervisor was frozen for a backup (its cold backup of the App, nightly
-// or before an install: "maintenance backup"), and a start after an asked stop that is one of the first
-// two within UPDATE_BOOT_S of a version change (the update's own stops: "maintenance update"). On Dec 3
-// one install (a cold backup's stop and start, then the update's stops and the new version's start)
-// counted twice as asked, so a day of installs and the nightly backup passed the 12-a-day limits and
-// alarmed for work the owner chose. A loop of asked restarts outside those still counts as asked.
+// asked stop that came while the Supervisor was frozen for a backup, seen at the stop itself (its cold
+// backup of the App, nightly or before an install: "maintenance backup"), at most BACKUP_STARTS in any
+// BACKUP_WINDOW_S since freeze is system-wide and a long or unrelated backup mustn't hide a loop; and the
+// update's own: the start right after the version change, whose asked stop came directly before it
+// ("maintenance update"), at most UPDATE_BOOTS per version change. On Dec 3 one install (a cold backup's
+// stop and start, then the update's stop and the new version's start) counted twice as asked, so a day of
+// installs and the nightly backup passed the 12-a-day limits and alarmed for work the owner chose. Every
+// other asked restart still counts as asked, as before.
+export const BACKUP_STARTS = 2;
+export const BACKUP_WINDOW_S = 60 * 60;
 export type BootKind = "boot" | "asked" | "update" | "maintenance";
 export type MaintenanceWhy = "backup" | "update";
-export function bootKind(o: { now: number; stopAsked: boolean; install: Install | null; bootsText: string; backup?: boolean }): BootKind {
+export function bootKind(o: { now: number; stopAsked: boolean; install: Install | null; bootsText: string; backup?: boolean; stopAt?: number }): BootKind {
+  if (o.stopAsked) return maintenanceKind(o) ? "maintenance" : "asked";
   const i = o.install;
-  let update = false;
   if (i && i.at > 0 && o.now >= i.at && o.now - i.at <= UPDATE_BOOT_S) {
     const since = o.bootsText.split("\n").map((l) => l.trim().split(/\s+/))
       .filter((p) => Number(p[0]) >= i.at && (p[1] === "update" || (p[1] === "maintenance" && p[2] === "update"))).length;
-    update = since < UPDATE_BOOTS;
+    if (since < UPDATE_BOOTS) return "update";
   }
-  if (o.stopAsked) return o.backup === true || update ? "maintenance" : "asked";
-  return update ? "update" : "boot";
+  return "boot";
 }
-// Why a maintenance start is one (the boots line names it): the backup when the Supervisor was frozen.
-export function maintenanceWhy(backup: boolean): MaintenanceWhy { return backup ? "backup" : "update"; }
+// Which maintenance an asked stop's start is, or null: the backup's (freeze seen at the stop, under its cap),
+// else the update's (this start the first since the version change, its stop before it, under the cap).
+export function maintenanceKind(o: { now: number; install: Install | null; bootsText: string; backup?: boolean; stopAt?: number }): MaintenanceWhy | null {
+  const lines = o.bootsText.split("\n").map((l) => l.trim().split(/\s+/));
+  if (o.backup === true) {
+    const done = lines.filter((p) => p[1] === "maintenance" && p[2] === "backup").map((p) => Number(p[0]));
+    if (startsIn(done, o.now, 0, BACKUP_WINDOW_S) < BACKUP_STARTS) return "backup";
+  }
+  const i = o.install;
+  if (!i || !(i.at > 0) || o.now < i.at || o.now - i.at > UPDATE_BOOT_S) return null;
+  if (typeof o.stopAt !== "number" || o.stopAt > i.at) return null;           // a stop after the version change isn't the update's
+  // Only the start right after it: any start kept since the version change (a watchdog restart minutes
+  // later included) is past the update's own, which keeps it within UPDATE_BOOTS per version change.
+  return lines.some((p) => Number(p[0]) >= i.at) ? null : "update";
+}
 // The Supervisor's /info (every App may read it, no API role): its state is "freeze" for the whole of a
 // backup (and a restore), the App's cold-backup stop and the start after it included. Only an answer that
 // is the Supervisor's JSON with result "ok" and data.state exactly "freeze" counts; anything else is no.

@@ -110,7 +110,7 @@
 # use, 75 when it couldn't have the lock.
 set -uo pipefail
 umask 077
-HOLD=""; HELD_G=(); HELD_M=()   # tells: the texts held for this moment's one message, and their groups
+HOLD=""; HELD_G=(); HELD_M=(); HELD_OK=(); HELD_RC=0   # tells: each alarm's text held for this moment, its group, and what went through
 OPT="${NOTICE_OPT:-/opt/cain}"
 D="${NOTICE_DATA:-/data}"
 DIR="${NOTICE_DIR:-$D/c1/notice.d}"
@@ -380,8 +380,8 @@ deliver() {   # a group's raised alarm: Discord once, Home Assistant daily or wh
   local now h said="" missed="" held=""
   if [ "$discord" != 1 ]; then
     # (0.25.1) In a moment (tells), his bot's message waits for the moment's others: sent once, all together.
-    # A group already held in this moment isn't held again: one line of it in the message.
-    if [ -n "$HOLD" ]; then held=1; case " ${HELD_G[*]} " in *" $G "*) ;; *) HELD_G+=("$G"); HELD_M+=("$M") ;; esac
+    # Each alarm's own text is held, two of one group included; only the very same text isn't held twice.
+    if [ -n "$HOLD" ]; then held=1; hold_text "$G" "$M"
     elif discord_send "$M"; then discord=1; told="$(date +%s)"; said="his bot"; else missed="his bot"; fi
   fi
   now="$(date +%s)"
@@ -402,16 +402,33 @@ deliver() {   # a group's raised alarm: Discord once, Home Assistant daily or wh
 # (0.25.1) The restart alarms one moment raised, as one message to his bot: each alarm's own text, in the
 # order raised, joined by a blank line, nothing reworded, nothing left out. Discord takes at most 2000
 # characters, so a moment past that goes in as few messages as fit, never splitting an alarm. A message his
-# bot didn't take is tried again at once alarm by alarm, each alone; a group is marked sent to his
-# bot once its text went through, joined or alone, and one still not through keeps its own alarm, sent again
-# alone by the next tick, as any alarm his bot missed. tells prints "took <alarm>" for each alarm it raised
-# (its tell's exit 0 or 1), so the probe keeps the flag of exactly those.
+# bot didn't take is tried again at once alarm by alarm, each alone. Each send's success is saved as soon as
+# it returns: a group is marked sent to his bot once every text it held went through, joined or alone, and
+# one still not through keeps its own alarm, sent again alone by the next tick, as any alarm his bot missed.
+# tells prints "took <alarm>" for each alarm it raised (its tell's exit 0 or 1), so the probe keeps the flag
+# of exactly those.
 RESTART_KINDS=" restarts self-loop unseen-loop boots asked-loop start-loop update-exits update-unseen update-boots update-asked update-starts "
-MOMENT_MAX=1900
+MOMENT_MAX=2000
+hold_text() {   # hold_text <group> <text>
+  local i
+  for i in "${!HELD_M[@]}"; do [ "${HELD_G[$i]}" != "$1" ] || [ "${HELD_M[$i]}" != "$2" ] || return 0; done
+  HELD_G+=("$1"); HELD_M+=("$2")
+}
+held_ok() {   # held_ok <index>...: those texts went through; each group whose every held text has is saved as sent now
+  local i j g all now
+  now="$(date +%s)"
+  for i in "$@"; do HELD_OK[$i]=1; done
+  for i in "$@"; do
+    g="${HELD_G[$i]}"; all=1
+    for j in "${!HELD_G[@]}"; do [ "${HELD_G[$j]}" != "$g" ] || [ -n "${HELD_OK[$j]:-}" ] || all=""; done
+    [ -n "$all" ] && load "$g" && [ "$clear" != 1 ] && [ "$discord" != 1 ] || continue
+    discord=1; told="$now"; save || HELD_RC=1
+  done
+}
 send_held() {
-  local i j g m cur="" nsent=0 alone=0 rc=0 now
-  local -a packs=() pack_i=() cur_i=()
-  local -A bad=()
+  local i j m cur="" nsent=0 alone=0 bad=0
+  local -a packs=() pack_i=() cur_i=() one
+  HELD_OK=(); HELD_RC=0
   [ "${#HELD_M[@]}" -gt 0 ] || return 0
   for i in "${!HELD_M[@]}"; do
     m="${HELD_M[$i]}"
@@ -422,22 +439,17 @@ send_held() {
   done
   packs+=("$cur"); pack_i+=("${cur_i[*]}")
   for i in "${!packs[@]}"; do
-    if discord_send "${packs[$i]}"; then nsent=$((nsent + 1)); continue; fi
-    for j in ${pack_i[$i]}; do
-      if discord_send "${HELD_M[$j]}"; then alone=$((alone + 1)); else bad[${HELD_G[$j]}]=1; rc=1; fi
+    if discord_send "${packs[$i]}"; then nsent=$((nsent + 1)); held_ok ${pack_i[$i]}; continue; fi
+    read -ra one <<< "${pack_i[$i]}"
+    if [ "${#one[@]}" = 1 ]; then bad=$((bad + 1)); HELD_RC=1; continue; fi   # alone already: the tick sends it again
+    for j in "${one[@]}"; do
+      if discord_send "${HELD_M[$j]}"; then alone=$((alone + 1)); held_ok "$j"; else bad=$((bad + 1)); HELD_RC=1; fi
     done
   done
-  now="$(date +%s)"
-  for g in "${HELD_G[@]}"; do
-    [ -z "${bad[$g]:-}" ] || continue
-    load "$g" || continue
-    [ "$clear" != 1 ] && [ "$discord" != 1 ] || continue
-    discord=1; told="$now"; save || rc=1
-  done
   echo "[cain] alarms: ${#HELD_M[@]} raised together went to his bot as ${nsent} of ${#packs[@]} message$([ "${#packs[@]}" = 1 ] || echo s)$([ "$alone" = 0 ] || echo ", and $alone alone after a joined one failed")"
-  [ "$rc" = 0 ] || echo "[cain] alarms: ${#bad[@]} of this moment's alarms didn't reach his bot even alone: each is tried again alone in 10 minutes" >&2
-  HELD_G=(); HELD_M=()
-  return "$rc"
+  [ "$bad" = 0 ] || echo "[cain] alarms: $bad of this moment's alarm texts didn't reach his bot even alone: each is tried again alone in 10 minutes" >&2
+  HELD_G=(); HELD_M=(); HELD_OK=()
+  return "$HELD_RC"
 }
 tells() {   # tells <kind> <cause> [<kind> <cause> ...]
   local i a rc=0 r
