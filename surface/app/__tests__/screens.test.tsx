@@ -10,7 +10,7 @@ import { toBoard, type Board, type Reason } from "../src/snapshot";
 // message to Cain.
 const mockRouter = { push: jest.fn(), back: jest.fn(), replace: jest.fn(), canGoBack: jest.fn(() => true) };
 let mockParams: Record<string, unknown> = {};
-jest.mock("expo-router", () => ({ useRouter: () => mockRouter, useLocalSearchParams: () => mockParams, Redirect: () => null }));
+jest.mock("expo-router", () => ({ useRouter: () => mockRouter, useLocalSearchParams: () => mockParams, usePathname: () => "/", Redirect: () => null }));
 
 const now = new Date("2026-12-03T14:02:00.000Z");
 const fixture = (over = {}): Board => ({ ...toBoard(makeFixture(now, over)), asks: FIXTURE_ASKS });
