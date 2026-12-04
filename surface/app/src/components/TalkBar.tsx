@@ -1,7 +1,7 @@
 import { Platform, StyleSheet, View, useWindowDimensions, type ViewStyle } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSheet } from "../sheet";
-import { COLUMN, useTheme } from "../theme";
+import { columnFor, useTheme } from "../theme";
 import { Icon } from "./Icon";
 import { shadow } from "./Parts";
 import { Press } from "./Press";
@@ -13,7 +13,7 @@ export function TalkBar() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const { openTalk, open } = useSheet();
-  const side = Math.max(0, (width - COLUMN) / 2);
+  const side = Math.max(0, (width - columnFor(width)) / 2);
   const fade: ViewStyle =
     Platform.OS === "web"
       ? ({ backgroundImage: `linear-gradient(to top, ${theme.app} 72%, transparent)` } as ViewStyle)

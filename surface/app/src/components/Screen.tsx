@@ -18,7 +18,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { BoardState } from "../data";
 import { notice } from "../model";
 import type { Board } from "../snapshot";
-import { COLUMN, GUTTER, useTheme } from "../theme";
+import { columnFor, gutterFor, useTheme } from "../theme";
 import { updatedLabel } from "../time";
 import { Icon } from "./Icon";
 import { Press } from "./Press";
@@ -68,11 +68,11 @@ export function Screen({
 
   return (
     <View style={[styles.page, { backgroundColor: theme.bg }]} testID={testID}>
-      <View style={[styles.column, { backgroundColor: theme.app }, wide ? { borderLeftWidth: 1, borderRightWidth: 1, borderColor: theme.line } : null]}>
+      <View style={[styles.column, { maxWidth: columnFor(width, home), backgroundColor: theme.app }, wide ? { borderLeftWidth: 1, borderRightWidth: 1, borderColor: theme.line } : null]}>
         <Animated.ScrollView
           onScroll={onScroll}
           scrollEventThrottle={16}
-          contentContainerStyle={{ paddingTop: barH, paddingBottom: 110 + insets.bottom, paddingLeft: Math.max(GUTTER, insets.left), paddingRight: Math.max(GUTTER, insets.right) }}
+          contentContainerStyle={{ paddingTop: barH, paddingBottom: 110 + insets.bottom, paddingLeft: Math.max(gutterFor(width), insets.left), paddingRight: Math.max(gutterFor(width), insets.right) }}
           refreshControl={
             Platform.OS === "web" ? undefined : <RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={theme.muted} progressViewOffset={barH} />
           }
@@ -125,6 +125,7 @@ function Bar({
 }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
   const router = useRouter();
   const edge = useAnimatedStyle(() => ({ opacity: interpolate(scrollY.value, [20, 44], [0, 1], "clamp") }));
   const mid = useAnimatedStyle(() => ({ opacity: interpolate(scrollY.value, [24, 52], [0, 1], "clamp") }));
@@ -146,7 +147,7 @@ function Bar({
         </>
       )}
       <Animated.View style={[styles.edge, { backgroundColor: theme.line }, edge]} />
-      <View style={[styles.barRow, { marginTop: insets.top, paddingLeft: Math.max(GUTTER, insets.left), paddingRight: Math.max(GUTTER, insets.right) }]}>
+      <View style={[styles.barRow, { marginTop: insets.top, paddingLeft: Math.max(gutterFor(width), insets.left), paddingRight: Math.max(gutterFor(width), insets.right) }]}>
         {home ? (
           <>
             <T variant="wordmark" accessibilityLabel="Cain">
@@ -249,7 +250,7 @@ function useWebPull(scrollY: { value: number }, refresh: () => Promise<void>) {
 
 const styles = StyleSheet.create({
   page: { flex: 1, alignItems: "center" },
-  column: { flex: 1, width: "100%", maxWidth: COLUMN },
+  column: { flex: 1, width: "100%" },
   heading: { marginTop: 10, marginBottom: 6 },
   bar: { position: "absolute", top: 0, left: 0, right: 0, zIndex: 5, overflow: "hidden" },
   edge: { position: "absolute", left: 0, right: 0, bottom: 0, height: StyleSheet.hairlineWidth || 1 },

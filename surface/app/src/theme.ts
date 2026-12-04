@@ -102,5 +102,19 @@ export type Variant = keyof typeof RAMP;
 export const MAX_FONT_SCALE = 1.4;
 // The phone column: centred, with a hairline either side, on anything wider.
 export const COLUMN = 440;
+// Dec 3 ("the site is not desktop friendly"): on a desktop the column widens to a reading width, and
+// Home, from WIDE_AT, to two columns: what needs him on the left, the rest on the right.
+export const READ_COLUMN = 720;
+export const WIDE_COLUMN = 1120;
+export const READ_AT = 780;
+export const WIDE_AT = 1100;
+export function columnFor(width: number, home = false): number {
+  if (home && width >= WIDE_AT) return WIDE_COLUMN;
+  return width >= READ_AT ? READ_COLUMN : COLUMN;
+}
+// The side gutter: wider once the column is.
+export function gutterFor(width: number): number {
+  return width >= READ_AT ? 32 : GUTTER;
+}
 export const RADIUS = 16;
 export const GUTTER = 18;

@@ -11,7 +11,7 @@ import { CloseButton, ItemSheet, SHEET_TITLE_ID, TalkSheet } from "./components/
 import { tap } from "./haptics";
 import type { Item } from "./snapshot";
 import { send as sendToCain } from "./talk";
-import { COLUMN, GUTTER, useTheme } from "./theme";
+import { GUTTER, columnFor, useTheme } from "./theme";
 import { useToast } from "./toast";
 
 export type SheetState = { kind: "item"; item: Item } | { kind: "talk"; item: Item | null; prefill?: string };
@@ -116,7 +116,7 @@ function Host({
       keyboardBehavior="interactive"
       keyboardBlurBehavior="restore"
       android_keyboardInputMode="adjustResize"
-      style={{ marginHorizontal: Math.max(0, (width - COLUMN) / 2) }}
+      style={{ marginHorizontal: Math.max(0, (width - columnFor(width)) / 2) }}
       backgroundStyle={{ backgroundColor: theme.app, borderTopLeftRadius: 22, borderTopRightRadius: 22 }}
       handleIndicatorStyle={{ backgroundColor: theme.soft2, width: 40, height: 5 }}
       accessible={false}
