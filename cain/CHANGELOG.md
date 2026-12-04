@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.25.0
+
+- Your site moves to the new app's data: every item now shows as a plain-word line written for you, saying what it is, where it stands, what it waits on and when it's done.
+- Your money and health items now show on your site by their title. Amounts and account numbers are still kept off it: a line that holds one is left out until it's reworded.
+- Dates land in the right year.
+- An item listed twice on your open list, even in a different case, is now left off your site with a warning that names the rows, instead of being shown or counted twice.
+- A line marked private is kept off your site however the mark is written, in any cell of the line.
+- If your site's lines file ever holds two tables, nothing is uploaded and you're told the file needs one table.
+- Cain's own work that is waiting on you now shows as an item you can act on, not just a number in a theme.
+
+## 0.24.3
+
+- Your site no longer says items "moved 25 years ago". Your list writes days without a year, like "Nov 15", and the site read them as 2001; they now land in the right year.
+
 ## 0.24.2
 
 - Ship cards for calendar App updates no longer wait for you to tap "Show it now". The migration check's result is now kept in Cain's own folder (/data/work/markers), which he can write since he runs as his own user; the old folder could never be made, so the card was always held.

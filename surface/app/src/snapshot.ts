@@ -1,78 +1,112 @@
-// Reads the snapshot, checks its signature, and keeps only the fields the screen knows.
+// Reads the snapshot (version 4, surface/shared/v4.ts), checks its signature, and keeps only the fields
+// the screens know. The signed bytes are the canonical form (surface/shared/canonical.ts) of exactly
+// the version 4 signed fields; the signature is Ed25519 under the key list's entry the signed key_id
+// names, never a retired one.
 import * as ed from "@noble/ed25519";
 import { sha256, sha512 } from "@noble/hashes/sha2.js";
-import { APP_ID, fromBase64, hex, parseKeyEntries, PURPOSE_SNAPSHOT, READ_VERSIONS, signedBytesOf, wellFormed } from "../../shared/canonical";
+import {
+  APP_ID,
+  canonical,
+  fromBase64,
+  hex,
+  isCount,
+  isIsoTime,
+  isPlainObject,
+  isRevision,
+  parseKeyEntries,
+  PURPOSE_SNAPSHOT,
+} from "../../shared/canonical";
+import {
+  AREAS,
+  ITEM_FIELDS,
+  MOVES,
+  SIGNED_FIELDS_V4,
+  SNAPSHOT_VERSION_4,
+  THEME_FIELDS,
+  THEMES,
+  type Area,
+  type Item,
+  type Move,
+  type SignedV4,
+  type ThemeCount,
+} from "../../shared/v4";
 
 ed.hashes.sha512 = sha512;
 
-export const WHO = ["you", "the assistant", "a build job", "a laptop session", "at his PC", "someone"] as const;
-export const STATES = ["running", "waiting on you", "at his PC", "moving"] as const;
-// Where a thread sits on the roadmap (surface/README.md, The roadmap). A version 2 snapshot has no
-// phase: every thread in it is in motion, as it was drawn before.
-export const PHASES = ["in motion", "next", "later"] as const;
-export type Phase = (typeof PHASES)[number];
-// A who or state the app doesn't know shows as a plain "other" label, never dropped.
-export type Who = (typeof WHO)[number] | "other";
-export type State = (typeof STATES)[number] | "other";
+export type { Area, Item, Move, ThemeCount };
 
-export interface Thread {
-  id: string;
-  title: string;
-  area: string;
-  who: Who;
-  step: string;
-  waits_for: string | null;
-  outcome: string;
-  last_moved: string;
-  state: State;
-  phase: Phase;
+// What the screens draw: the items in the order they are shown, every theme's counts, and the counts of
+// rows not shown.
+export interface Board {
+  madeAt: string;
+  items: Item[];
+  themes: ThemeCount[];
+  // Open rows with no line written for him yet: "N more being written up".
+  unwritten: number;
+  // Rows left out on purpose or skipped by the exporter, and items dropped here as malformed.
+  hidden: number;
+  // A question and a one-tap reply for a Needs you card, by item id. Version 4 carries none, so only the
+  // dev fixture fills it today; a card without one asks with its title.
+  asks?: Record<string, Ask>;
 }
 
-export interface Snapshot {
-  made_at: string;
-  // In motion, newest move first.
-  threads: Thread[];
-  // Next and Later, each in the record's open-table order.
-  next: Thread[];
-  later: Thread[];
-  // Rows not shown: the exporter's signed counts (left out, skipped) and threads dropped here.
-  hidden: number;
+export interface Ask {
+  question: string;
+  // The primary button's words, and what it puts in the message to Cain.
+  reply: string;
+  replyText: string;
 }
 
 // signin: the read was redirected or refused as unauthenticated (an expired Access session).
-// notallowed: the Worker itself refused it (a 403 with its JSON message). offline: no HTTP answer
-// at all (no network, DNS, a timeout). unsupported: a version, app or purpose this app doesn't know,
-// refused before its signature is even read (its signed fields may not be these).
+// notallowed: the Worker itself refused it (a 403 with its JSON message). offline: no HTTP answer at all
+// (no network, DNS, a timeout). unsupported: a version, app or purpose this app doesn't know, refused
+// before its signature is even read. unverified: the signature or the shape is wrong.
 export type Reason = "unreadable" | "unverified" | "unsupported" | "signin" | "notallowed" | "offline";
-// snapshotAt: the held snapshot's time from the Worker's own status header (pull request 109's
-// follow-up, item 2), when the Worker answered with one; so the app can say a snapshot is stale even when
-// it can't show it. The screen's age otherwise comes from the signed made_at.
-export type Loaded = { ok: true; snapshot: Snapshot; snapshotAt?: string } | { ok: false; reason: Reason; snapshotAt?: string };
-// The Worker's status header naming the held snapshot's time (surface/worker/src/worker.ts).
-export const SNAPSHOT_AT_HEADER = "x-surface-snapshot-at";
+export type Loaded = { ok: true; board: Board } | { ok: false; reason: Reason };
 
-const isCount = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
-
-// The versions (3, and 2 from before the Roadmap), app and purpose this app knows.
+// The version, app and purpose this app knows.
 export function supported(raw: unknown): boolean {
   if (!raw || typeof raw !== "object") return false;
   const s = raw as Record<string, unknown>;
-  return READ_VERSIONS.includes(s.version as number) && s.app === APP_ID && s.purpose === PURPOSE_SNAPSHOT;
+  return s.version === SNAPSHOT_VERSION_4 && s.app === APP_ID && s.purpose === PURPOSE_SNAPSHOT;
 }
 
-// The public keys (EXPO_PUBLIC_SURFACE_PUBLIC_KEY): a key list, comma-separated `<key id>:<raw base64>`
-// entries with `:retired` after a key that may no longer sign. The snapshot verifies under the entry
-// its signed key_id names, whose id must be its key's own; a retired key's snapshot is refused, and
-// so is every snapshot when the list has a mistake in it. A snapshot with any field outside the
-// signed ones, or a version other than 2 or 3, is refused before its signature is read.
+const hasExactly = (o: Record<string, unknown>, fields: readonly string[]) => {
+  const keys = Object.keys(o);
+  return keys.length === fields.length && keys.every((k) => fields.includes(k));
+};
+
+// A received version 4 snapshot's shape before its signature: exactly the signed fields and sig, a known
+// envelope, a 16-hex key id, an exact ISO made_at, a revision or null, items and themes each with exactly
+// their fields, and three counts.
+export function wellFormedV4(s: unknown): s is SignedV4 & { sig: string } {
+  if (!isPlainObject(s) || !hasExactly(s, [...SIGNED_FIELDS_V4, "sig"]) || !supported(s)) return false;
+  if (typeof s.sig !== "string" || typeof s.key_id !== "string" || !/^[0-9a-f]{16}$/.test(s.key_id)) return false;
+  if (!isIsoTime(s.made_at) || (s.revision !== null && !isRevision(s.revision))) return false;
+  if (!Array.isArray(s.items) || !s.items.every((i) => isPlainObject(i) && hasExactly(i, ITEM_FIELDS))) return false;
+  if (!Array.isArray(s.themes) || !s.themes.every((t) => isPlainObject(t) && hasExactly(t, THEME_FIELDS))) return false;
+  return isCount(s.excluded_rows) && isCount(s.skipped_rows) && isCount(s.unwritten_rows);
+}
+
+// What the signature covers: exactly the version 4 signed fields as received.
+export function signedBytesV4(s: object): Uint8Array {
+  const picked: Record<string, unknown> = {};
+  for (const k of SIGNED_FIELDS_V4) picked[k] = Reflect.get(s, k);
+  return new TextEncoder().encode(canonical(picked));
+}
+
+// The public keys (EXPO_PUBLIC_SURFACE_PUBLIC_KEY): comma-separated `<key id>:<raw base64>` entries, with
+// `:retired` after a key that may no longer sign. The snapshot verifies under the entry its signed key_id
+// names, whose id must be its key's own; a retired key's snapshot is refused, and so is every snapshot
+// when the list has a mistake in it.
 export function verify(raw: unknown, publicKeys: string): boolean {
   try {
-    if (!supported(raw) || !wellFormed(raw)) return false;
+    if (!wellFormedV4(raw)) return false;
     const entries = parseKeyEntries(publicKeys);
     if (!entries || !entries.every((e) => hex(sha256(e.raw)).slice(0, 16) === e.id)) return false;
     const entry = entries.find((e) => e.id === raw.key_id);
     if (!entry || entry.retired) return false;
-    return ed.verify(fromBase64(raw.sig), signedBytesOf(raw), entry.raw);
+    return ed.verify(fromBase64(raw.sig), signedBytesV4(raw), entry.raw);
   } catch {
     return false;
   }
@@ -80,85 +114,85 @@ export function verify(raw: unknown, publicKeys: string): boolean {
 
 const str = (v: unknown): v is string => typeof v === "string";
 const isTime = (v: unknown): v is string => str(v) && !Number.isNaN(Date.parse(v));
+const MOVE_ORDER: Record<Move, number> = { you: 0, cain: 1, queued: 2, parked: 3 };
 
-// Only the known fields, each checked; a thread that doesn't fit is left out and counted. A thread
-// with no phase (version 2), or one this app doesn't know, is in motion: shown, never dropped; so is
-// one whose area is not a string (its area is then blank: No area).
-export function sanitize(raw: { made_at: string; threads: unknown[]; excluded_rows?: number; skipped_rows?: number }): Snapshot {
-  const threads: Thread[] = [];
+// Only the known fields, each checked; an item that doesn't fit is left out and counted. An area this
+// app doesn't know is Everything else and a move it doesn't know is Queued: shown, never dropped.
+export function toBoard(raw: {
+  made_at: string;
+  items: unknown[];
+  themes: unknown[];
+  excluded_rows?: unknown;
+  skipped_rows?: unknown;
+  unwritten_rows?: unknown;
+}): Board {
+  const items: Item[] = [];
   let dropped = 0;
-  for (const t of raw.threads) {
-    const r = (t && typeof t === "object" ? t : {}) as Record<string, unknown>;
+  for (const it of raw.items) {
+    const r = (it && typeof it === "object" ? it : {}) as Record<string, unknown>;
     if (
-      !str(r.id) || !str(r.title) || !str(r.step) || !str(r.outcome) ||
-      !isTime(r.last_moved) || (r.waits_for !== null && !str(r.waits_for))
+      !str(r.id) || !str(r.title) || !r.title.trim() || !str(r.status) || !str(r.done) ||
+      (r.waits !== null && !str(r.waits)) || (r.asked !== null && !isTime(r.asked)) ||
+      !isTime(r.since) || !isTime(r.last_moved)
     ) {
       dropped++;
       continue;
     }
-    threads.push({
+    items.push({
       id: r.id,
+      area: (AREAS as readonly unknown[]).includes(r.area) ? (r.area as Area) : "else",
       title: r.title,
-      // An area that is missing or not a string is kept as blank: the item shows, under No area
-      // (src/areas.ts), never dropped.
-      area: str(r.area) ? r.area : "",
-      who: (WHO as readonly unknown[]).includes(r.who) ? (r.who as Who) : "other",
-      step: r.step,
-      waits_for: (r.waits_for as string | null) || null,
-      outcome: r.outcome,
+      status: r.status,
+      waits: (r.waits as string | null) || null,
+      done: r.done,
+      move: (MOVES as readonly unknown[]).includes(r.move) ? (r.move as Move) : "queued",
+      asked: (r.asked as string | null) ?? null,
+      since: r.since,
       last_moved: r.last_moved,
-      state: (STATES as readonly unknown[]).includes(r.state) ? (r.state as State) : "other",
-      phase: (PHASES as readonly unknown[]).includes(r.phase) ? (r.phase as Phase) : "in motion",
+      fresh: r.fresh !== false,
     });
   }
-  const hidden = (isCount(raw.excluded_rows) ? raw.excluded_rows : 0) + (isCount(raw.skipped_rows) ? raw.skipped_rows : 0) + dropped;
+  const themes: ThemeCount[] = THEMES.map((theme) => {
+    const t = raw.themes.find((x) => !!x && typeof x === "object" && (x as ThemeCount).theme === theme) as ThemeCount | undefined;
+    const count = t && isCount(t.count) ? t.count : 0;
+    const paused = t && isCount(t.paused) ? Math.min(t.paused, count) : 0;
+    return { theme, count, paused };
+  });
+  const n = (v: unknown) => (isCount(v) ? v : 0);
   return {
-    made_at: raw.made_at,
-    threads: sortThreads(threads.filter((t) => t.phase === "in motion")),
-    next: threads.filter((t) => t.phase === "next"),
-    later: threads.filter((t) => t.phase === "later"),
-    hidden,
+    madeAt: raw.made_at,
+    items: sortItems(items),
+    themes,
+    unwritten: n(raw.unwritten_rows),
+    hidden: n(raw.excluded_rows) + n(raw.skipped_rows) + dropped,
   };
 }
 
-// How many Next items Home shows; the rest are on the Roadmap.
-export const NEXT_ON_HOME = 3;
-
-// Later, grouped by area: each area in the order its first item appears in the record, "other" last;
-// within an area, the record's order.
-export function laterByArea(later: Thread[]): { area: string; threads: Thread[] }[] {
-  const groups = new Map<string, Thread[]>();
-  for (const t of later) groups.set(t.area, [...(groups.get(t.area) ?? []), t]);
-  const out = [...groups].map(([area, threads]) => ({ area, threads }));
-  return [...out.filter((g) => g.area !== "other"), ...out.filter((g) => g.area === "other")];
-}
-
-// Newest move first; ties keep the record's order.
-export function sortThreads(threads: Thread[]): Thread[] {
-  return threads
+// The order the app shows items in: Your move, Cain's on it, Queued, Parked; within each, newest move
+// first; ties keep the snapshot's order.
+export function sortItems(items: Item[]): Item[] {
+  return items
     .map((t, i) => ({ t, i, at: Date.parse(t.last_moved) }))
-    .sort((a, b) => b.at - a.at || a.i - b.i)
+    .sort((a, b) => MOVE_ORDER[a.t.move] - MOVE_ORDER[b.t.move] || b.at - a.at || a.i - b.i)
     .map((x) => x.t);
 }
 
-export function check(raw: unknown, publicKeyB64: string): Loaded {
+export function check(raw: unknown, publicKeys: string): Loaded {
   if (!supported(raw)) return { ok: false, reason: "unsupported" };
-  if (!verify(raw, publicKeyB64)) return { ok: false, reason: "unverified" };
-  const s = raw as { made_at: string; threads: unknown[] };
-  if (!isTime(s.made_at)) return { ok: false, reason: "unverified" };
-  return { ok: true, snapshot: sanitize(s) };
+  if (!verify(raw, publicKeys)) return { ok: false, reason: "unverified" };
+  return { ok: true, board: toBoard(raw as SignedV4) };
 }
 
 type FetchLike = (
   u: string,
   init?: RequestInit,
-) => Promise<{ ok: boolean; status: number; type?: string; redirected?: boolean; headers?: { get(name: string): string | null }; json(): Promise<unknown> }>;
+) => Promise<{ ok: boolean; status: number; type?: string; redirected?: boolean; json(): Promise<unknown> }>;
 
-// The snapshot is read from the app's own origin. A redirect (Access sending an expired session
-// to sign in) is never followed. Only an opaque redirect, a 3xx, a 401 or a redirect flag means
-// the owner should sign in again; a 403 carrying the Worker's own JSON message is "not allowed"; a
-// fetch that throws without any HTTP answer is "offline". Anything else that fails is unreadable.
-export async function loadSnapshot(url: string, publicKeyB64: string, fetchImpl: FetchLike = (u, init) => fetch(u, init)): Promise<Loaded> {
+// The snapshot is read from the app's own origin. A redirect (Access sending an expired session to sign
+// in) is never followed. Only an opaque redirect, a 3xx, a 401 or a redirect flag means he should sign in
+// again; a 403 carrying the Worker's own JSON message is "not allowed"; a fetch that throws without any
+// HTTP answer is "offline". Anything else that fails is unreadable.
+export async function loadSnapshot(url: string, publicKeys: string, fetchImpl: FetchLike = (u, init) => fetch(u, init)): Promise<Loaded> {
   let res: Awaited<ReturnType<FetchLike>>;
   try {
     res = await fetchImpl(url, { cache: "no-store", credentials: "same-origin", redirect: "manual" });
@@ -176,13 +210,11 @@ export async function loadSnapshot(url: string, publicKeyB64: string, fetchImpl:
     return { ok: false, reason: fromWorker ? "notallowed" : "unreadable" };
   }
   if (!res.ok) return { ok: false, reason: "unreadable" };
-  const at = res.headers?.get(SNAPSHOT_AT_HEADER) ?? null;
-  const status = isTime(at) ? { snapshotAt: at } : {};
   let raw: unknown;
   try {
     raw = await res.json();
   } catch {
-    return { ok: false, reason: "unreadable", ...status };
+    return { ok: false, reason: "unreadable" };
   }
-  return { ...check(raw, publicKeyB64), ...status };
+  return check(raw, publicKeys);
 }

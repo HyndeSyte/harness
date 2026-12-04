@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Surface",
+    "name": "Cain",
     "slug": "surface",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -11,7 +11,7 @@
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#faf8f4",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -21,11 +21,21 @@
     "web": {
       "favicon": "./assets/favicon.png",
       "output": "single",
-      "bundler": "metro"
+      "bundler": "metro",
+      "name": "Cain",
+      "shortName": "Cain",
+      "backgroundColor": "#faf8f4",
+      "display": "standalone"
     },
     "plugins": [
-      "expo-router"
+      "expo-router",
+      "expo-font"
     ],
-    "scheme": "surface"
+    "scheme": "surface",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "backgroundColor": "#faf8f4",
+      "resizeMode": "contain"
+    }
   }
 }
