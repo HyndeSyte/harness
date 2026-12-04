@@ -1,13 +1,14 @@
 // Cain 0.21.0: the session stop signal (probe/core.ts stopJudge, probe/main.ts runPass, notice.sh group
 // "stuck"). A fake clock drives every case: the probe's pass takes its time as `now`, and nothing here
-// sleeps. When his session stops on a usage limit or is frozen, the owner's phone and chat hear it within
-// 30 minutes; it clears only when he answers a liveness check asked after the raise.
+// sleeps. When his session stops on a usage limit, the owner's phone and chat hear it within 30 minutes; a
+// frozen one is started fresh first, quietly (0.25.2), and told only if that didn't bring him back. It
+// clears only when he answers a liveness check asked after the raise, out loud only if it was told.
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  ANSWER_S, ASK_EVERY_S, HOLD_MAX_S, LIMIT_PATTERNS, limitInTranscript, limitOnScreen, localTime, PASS_EVERY_S, stopExcused, stopJudge, STOP_BOUND_S, toolLive,
+  ANSWER_S, ASK_EVERY_S, FRESH_GAP_S, HOLD_MAX_S, LIMIT_PATTERNS, SLACK_S, limitInTranscript, limitOnScreen, localTime, PASS_EVERY_S, stopExcused, stopJudge, STOP_BOUND_S, toolLive,
 } from "../rootfs/opt/cain/probe/core";
 import { paths, runPass, transcriptTail, TX_ENTRIES, TX_MS, type PassDeps } from "../rootfs/opt/cain/probe/main";
 
@@ -51,16 +52,21 @@ function world() {
     tells: () => notices.filter((n) => n[0] === "tell" && (n[1] === "usage-limit" || n[1] === "frozen")),
     clears: () => notices.filter((n) => n[0] === "clear" && n[1] === "stuck"),
     stuck: () => JSON.parse(readFileSync(p.stuck, "utf8")),
+    raised: () => existsSync(p.stuck) && JSON.parse(readFileSync(p.stuck, "utf8")).raised !== undefined,
+    // His session's current run as root (session.json), as the run script records it.
+    session(id: string, at: number) { mkdirSync(p.run, { recursive: true, mode: 0o700 }); writeFileSync(p.session, JSON.stringify({ id, at })); },
+    fresh: () => existsSync(join(p.run, "fresh")) ? readFileSync(join(p.run, "fresh"), "utf8").trim() : null,
   };
   return w;
 }
+
 // Passes every 5 minutes from `from` until `until` (inclusive), with an optional change before each.
 async function run(w: ReturnType<typeof world>, from: number, until: number, each?: (t: number) => void) {
   for (let t = from; t <= until; t += PASS_EVERY_S) { each?.(t); await w.pass(t); }
 }
-// The first pass at which a stop was told, from `from` on, or null.
+// The first pass at which a stop was raised (told, or healed quietly), from `from` on, or null.
 async function toldAt(w: ReturnType<typeof world>, from: number, until: number, each?: (t: number) => void): Promise<number | null> {
-  for (let t = from; t <= until; t += PASS_EVERY_S) { each?.(t); await w.pass(t); if (w.tells().length) return t; }
+  for (let t = from; t <= until; t += PASS_EVERY_S) { each?.(t); await w.pass(t); if (w.tells().length || w.raised()) return t; }
   return null;
 }
 // A transcript entry: a tool call (no result yet) started at `at`.
@@ -78,14 +84,18 @@ describe("the bound: ask, deadline and one pass add up to at most 30 minutes", (
     const core = readFileSync(join(ROOT, "rootfs/opt/cain/probe/core.ts"), "utf8");
     expect(core).toContain("15 + 10 + 5 = 30 minutes");
   });
-  test("frozen at any moment between two passes is told within 30 minutes of the freeze", async () => {
+  test("frozen at any moment between two passes is raised within 30 minutes of the freeze, and healed quietly", async () => {
     for (let off = 0; off < ASK_EVERY_S; off += 60) {
       const w = world();
+      w.session("e".repeat(16), T - 600);
       await w.pass(T);                                         // the first ask, answered
       const freeze = T + PASS_EVERY_S + off;
       const told = await toldAt(w, T + PASS_EVERY_S, T + 4 * 3600, (t) => { w.answers = t < freeze; });
       expect([off, told !== null && told - freeze <= 30 * 60]).toEqual([off, true]);
-      expect(w.tells().map((n) => n[1])).toEqual(["frozen"]);
+      expect(w.tells()).toEqual([]);
+      expect(w.stuck()).toMatchObject({ raised: "frozen", fresh: told, freshAt: told });
+      expect(w.stuck().told).toBeUndefined();
+      expect(w.fresh()).toBe("e".repeat(16));                 // the run script's mark names this run
     }
   });
   test("with 1 second of jitter on every pass, early or late, the bound still holds", async () => {
@@ -98,7 +108,7 @@ describe("the bound: ask, deadline and one pass add up to at most 30 minutes", (
           const t = T + k * PASS_EVERY_S + jit(k);
           w.answers = t < freeze;
           await w.pass(t);
-          if (w.tells().length) told = t;
+          if (w.raised()) told = t;
         }
         expect([off, told !== null && told - freeze <= 30 * 60]).toEqual([off, true]);
       }
@@ -123,7 +133,8 @@ describe("every excuse is capped, and his screen moving is never progress (round
     const told = await toldAt(w, T + 300, T + 4 * 3600, (t) => { w.view = { capture: working(t - T), prompt: "other", screen: "working" }; });
     expect(told).not.toBeNull();
     expect(told! - T).toBeLessThanOrEqual(STOP_BOUND_S);
-    expect(w.tells().map((n) => n[1])).toEqual(["frozen"]);
+    expect(w.tells()).toEqual([]);
+    expect(w.stuck().raised).toBe("frozen");
   });
   test("a dialog and a draft that never clear both raise by a fixed time", async () => {
     for (const prompt of ["dialog", "draft\nhalf a sentence"]) {
@@ -133,7 +144,7 @@ describe("every excuse is capped, and his screen moving is never progress (round
       w.view = { capture: `Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel\n`, prompt, screen: "other" };
       const told = await toldAt(w, T + 300, T + 4 * 3600);
       expect([prompt, told !== null && told - T <= STOP_BOUND_S]).toEqual([prompt, true]);
-      expect(w.tells()[0][2]).toMatch(/^no answer and no change in his session for \d+ minutes$/);
+      expect([prompt, w.tells(), w.stuck().raised]).toEqual([prompt, [], "frozen"]);
     }
   });
   test("excused: a draft or a dialog, or a turn whose transcript moves or whose tool runs; never the screen alone", () => {
@@ -268,14 +279,18 @@ describe("restarts (point 5)", () => {
     const w = world();
     w.answers = false;
     await run(w, T, T + 600);
-    expect(w.tells().length).toBe(1);
+    expect(w.stuck()).toMatchObject({ raised: "frozen", fresh: T + 600 });
     rmSync(w.p.run, { recursive: true, force: true });
     mkdirSync(w.p.run, { recursive: true, mode: 0o700 });
     writeFileSync(w.p.session, JSON.stringify({ id: "a".repeat(16), at: T + 1000 }));
-    await run(w, T + 1200, T + 2400);
-    expect(w.tells().length).toBe(1);
+    await run(w, T + 1200, T + 2100);
+    expect(w.tells()).toEqual([]);
     expect(w.clears()).toEqual([]);
-    expect(w.stuck().raised).toBe("frozen");
+    expect(w.stuck()).toMatchObject({ raised: "frozen", at: T + 600 });
+    // 30 minutes after the fresh start and still no answer: told now, once.
+    await run(w, T + 2400, T + 3600);
+    expect(w.tells()).toEqual([["tell", "frozen", "his session was started fresh 30 minutes ago and still doesn't answer"]]);
+    expect(w.stuck()).toMatchObject({ raised: "frozen", told: true });
   });
   test("a session restart with an ask still open asks again instead of raising", async () => {
     const w = world();
@@ -295,8 +310,8 @@ describe("while raised (point 6)", () => {
     await run(w, T, T + 900);
     w.view = { capture: LIMIT_SCREEN, prompt: "ready", screen: "ready" };
     await run(w, T + 1200, T + 3600);
-    expect(w.tells().map((n) => n[1])).toEqual(["frozen", "usage-limit"]);
-    expect(w.stuck()).toMatchObject({ raised: "usage-limit", up: true });
+    expect(w.tells().map((n) => n[1])).toEqual(["usage-limit"]);    // the quiet freeze, then the limit, told
+    expect(w.stuck()).toMatchObject({ raised: "usage-limit", up: true, told: true });
   });
   test("a raised stop is asked every 15 minutes whatever excuses him, and clears when he answers", async () => {
     const w = world();
@@ -322,14 +337,15 @@ describe("the stop state is kept only on notice.sh's exit 0 (point 7)", () => {
     const w = world();
     w.answers = false;
     w.code = 1;
-    await run(w, T, T + 600);
+    w.view = { capture: LIMIT_SCREEN, prompt: "ready", screen: "ready" };
+    await w.pass(T);
     expect(w.tells().length).toBe(1);
     expect(existsSync(w.p.stuck) ? w.stuck().raised : undefined).toBeUndefined();
     w.code = 0;
-    await w.pass(T + 900);
+    await w.pass(T + 300);
     expect(w.tells().length).toBe(2);
-    expect(w.stuck().raised).toBe("frozen");
-    await run(w, T + 1200, T + 2400);
+    expect(w.stuck().raised).toBe("usage-limit");
+    await run(w, T + 600, T + 2400);
     expect(w.tells().length).toBe(2);
   });
 });
@@ -370,7 +386,7 @@ describe("a failed layer or no capture is the probe group's (point 9)", () => {
       w.tmux = true; w.capture = true; w.view = { capture: READY, prompt: "ready", screen: "ready" };
       const back = T + 3 * 3600 + 300;
       await w.pass(back);
-      expect(w.tells()).toEqual([]);                                    // not raised on the first pass back
+      expect([w.tells(), w.raised()]).toEqual([[], false]);              // not raised on the first pass back
       const told = await toldAt(w, back + 300, back + 3 * 3600);
       expect(told! - back).toBeLessThanOrEqual(STOP_BOUND_S);
     });
@@ -431,6 +447,86 @@ describe("the clear", () => {
     expect(stopJudge(raised, { now: T + 200, h, limit: null, excused: false, judge: true }).clear).toBeUndefined();
     expect(stopJudge(raised, { now: T + 2000, h: { asked: T + 1000, answered: T + 1010 }, limit: null, excused: false, judge: true }).clear).toBe(true);
     expect(stopJudge(raised, { now: T + 2000, h: { asked: T + 1000 }, limit: null, excused: false, judge: true }).clear).toBeUndefined();
+  });
+});
+
+describe("a frozen session is healed first, and he hears only if that fails (0.25.2)", () => {
+  test("started fresh and back: nothing told, nothing cleared out loud, and the run script's mark names the run", async () => {
+    const w = world();
+    w.session("e".repeat(16), T - 600);
+    await w.pass(T);
+    w.answers = false;
+    const at = await toldAt(w, T + 300, T + 3600);
+    expect(w.fresh()).toBe("e".repeat(16));
+    // The run script: his session stopped on purpose, and a new run a minute later answers.
+    writeFileSync(w.p.asked, `${"e".repeat(16)}\n`);
+    rmSync(join(w.p.run, "fresh"));
+    await w.pass(at! + 300);
+    rmSync(w.p.asked);
+    w.session("f".repeat(16), at! + 360);
+    w.answers = true;
+    await run(w, at! + 600, at! + 3600);
+    expect(w.tells()).toEqual([]);
+    expect(w.clears()).toEqual([]);
+    expect(w.notices.filter((n) => n[1] === "stuck" || n[1] === "frozen")).toEqual([]);
+    expect(w.stuck()).toEqual({ freshAt: at });                      // down, the last fresh start kept
+  });
+  test("a second freeze within the hour of a fresh start is told at once, and its clear is told", async () => {
+    const w = world();
+    w.session("e".repeat(16), T - 600);
+    await w.pass(T);
+    w.answers = false;
+    const first = (await toldAt(w, T + 300, T + 3600))!;
+    w.answers = true;
+    await run(w, first + 300, first + 900);                          // back: answered an ask after the raise
+    expect(w.raised()).toBe(false);
+    w.answers = false;
+    const second = (await toldAt(w, first + 1200, first + 3 * 3600))!;
+    expect(second - first).toBeLessThan(FRESH_GAP_S);
+    expect(w.tells().map((n) => n[1])).toEqual(["frozen"]);
+    expect(w.tells()[0][2]).toMatch(/^(asked \d+ minutes ago|no answer and no change in his session for \d+ minutes), and his session was already started fresh \d+ minutes ago$/);
+    expect(w.stuck()).toMatchObject({ raised: "frozen", told: true, freshAt: first });
+    expect(w.stuck().fresh).toBeUndefined();
+    w.answers = true;
+    await run(w, second + 300, second + 1800);
+    expect(w.clears()).toEqual([["clear", "stuck"]]);
+  });
+  test("past the hour, a new freeze is healed quietly again", async () => {
+    const w = world();
+    w.session("e".repeat(16), T - 600);
+    await w.pass(T);
+    w.answers = false;
+    const first = (await toldAt(w, T + 300, T + 3600))!;
+    w.answers = true;
+    await run(w, first + 300, first + FRESH_GAP_S);
+    w.answers = false;
+    await toldAt(w, first + FRESH_GAP_S + 300, first + 4 * 3600);
+    expect(w.tells()).toEqual([]);
+    expect(w.stuck().fresh).toBeGreaterThanOrEqual(first + FRESH_GAP_S);
+  });
+  test("the judge: a quiet raise, its bound, and the hour", () => {
+    const f = { h: { asked: T } as { asked: number; answered?: number }, limit: null, excused: false, judge: true, since: T - 60 };
+    const j = stopJudge({}, { ...f, now: T + ANSWER_S });
+    expect(j).toEqual({ st: { raised: "frozen", at: T + ANSWER_S, fresh: T + ANSWER_S, freshAt: T + ANSWER_S }, fresh: true });
+    const st = j.st;
+    expect(stopJudge(st, { ...f, now: T + ANSWER_S + STOP_BOUND_S - SLACK_S - 1 }).tell).toBeUndefined();
+    expect(stopJudge(st, { ...f, now: T + ANSWER_S + STOP_BOUND_S - SLACK_S }).tell?.kind).toBe("frozen");
+    expect(stopJudge(st, { ...f, now: T + ANSWER_S + STOP_BOUND_S, judge: false }).tell).toBeUndefined();   // another path tells
+    const told = stopJudge({ ...st, told: true }, { ...f, now: T + 2 * STOP_BOUND_S });
+    expect(told.tell).toBeUndefined();
+    const back = stopJudge(st, { ...f, h: { asked: T + 900, answered: T + 930 }, now: T + 1200 });
+    expect(back).toEqual({ st: { freshAt: T + ANSWER_S }, clear: true });
+    expect(stopJudge({ ...st, told: true }, { ...f, h: { asked: T + 900, answered: T + 930 }, now: T + 1200 }).told).toBe(true);
+    // A limit is still told at once, and keeps the last fresh start.
+    expect(stopJudge({ freshAt: T }, { ...f, now: T + 60, limit: "screen x" })).toMatchObject({ st: { raised: "usage-limit", told: true, freshAt: T }, tell: { kind: "usage-limit" } });
+  });
+  test("the run script starts his session fresh only for a mark naming its current run", () => {
+    const run = readFileSync(join(ROOT, "rootfs/etc/services.d/cain/run"), "utf8");
+    const block = run.slice(run.indexOf("the probe names this run in its fresh mark"), run.indexOf("A question waiting on his screen"));
+    expect(block).toContain('[ "$mode" = own ] && [ -n "$run_id" ]');
+    expect(block).toContain("rm -f /run/cain/probe/fresh");
+    expect(block).toMatch(/if \[ "\$fresh_for" = "\$run_id" \]; then[\s\S]*end_his_session \|\| fail_closed\s+break/);
+    expect(paths({}).fresh).toBe("/run/cain/probe/fresh");
   });
 });
 

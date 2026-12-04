@@ -253,7 +253,7 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
     usage-limit) T="Cain hit his Claude usage limit"
       M="Cain's session stopped on a Claude usage limit${c}, so he can't answer you until it resets. The App keeps asking him its liveness check, and says so once he answers again. $DETAILS" ;;
     frozen) T="Cain is frozen"
-      M="Cain's session didn't answer the App's liveness check in time${c}, and nothing on his screen was moving or waiting on you. The App keeps asking him, and says so once he answers again. $WAYBACK $DETAILS" ;;
+      M="Cain's session didn't answer the App's liveness check in time${c}, and nothing on his screen was moving or waiting on you. The App already started his session fresh once, without telling you, and that didn't bring him back. It keeps asking him, and says so once he answers again. $WAYBACK $DETAILS" ;;
     review-holds) T="Cain's usage-guard holds hit their limit"
       M="Cain's usage guard hold route hit its limit${c}. Every held build is still refused; past the limit a hold isn't logged until the next minute, and a full log is rotated keeping one previous file. The App clears this after an hour without another. Cain files it for a fix. $DETAILS" ;;
     surface-off) T="Your site stopped updating"

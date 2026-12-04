@@ -87,6 +87,9 @@ export const paths = (e: Record<string, string | undefined> = env) => {
     session: join(R, "session.json"), asked: join(R, "asked"), booted: join(R, "booted"),
     // The run script's TERM trap ran for this start (its start id): only then is a stop "real".
     term: join(R, "term"),
+    // The quiet heal of a frozen session (Cain 0.25.2, core stopJudge): the run id the App asks the run
+    // script to start fresh, read and removed by the run script's loop.
+    fresh: join(R, "fresh"),
     delivered: e.CHECKIN_DELIVERED ?? "/data/checkin.delivered",
     gateway: e.PROBE_GATEWAY ?? "/run/cain/link-gateway.state",
     mode: e.PROBE_MODE_FILE ?? "/run/cain/mode",
@@ -291,8 +294,16 @@ export async function runPass(d: PassDeps): Promise<Pass> {
   const j = stopJudge(st, { now, h, limit, hint: v ? limitHint(v.capture) : false, excused, judge: !hold, alive, since: h.since });
   if (j.tell) {
     if (d.notice("tell", j.tell.kind, j.tell.cause) === 0) { writeWhole(p.stuck, JSON.stringify(j.st)); log(`the session stop signal: ${j.tell.kind}, ${j.tell.cause}`); }
-  } else if (j.clear) {
+  } else if (j.fresh) {
+    // Healed first, nobody told: the run script starts this run of his session fresh. Without a run to
+    // name, no fresh start comes, and the owner is told once the bound passes (stopJudge).
+    try { if (run) writeWhole(p.fresh, `${run.id}\n`); } catch (e) { if (e instanceof FolderTampered) throw e; log(`couldn't ask for a fresh start: ${String(e).slice(0, 80)}`); }
+    writeWhole(p.stuck, JSON.stringify(j.st));
+    log(`his session didn't answer and nothing moved: ${run ? "asked the run script to start it fresh" : "no run to start fresh"}, nobody told`);
+  } else if (j.clear && j.told) {
     if (d.notice("clear", "stuck") === 0) { writeWhole(p.stuck, JSON.stringify(j.st)); log("the session stop signal cleared: he answered a liveness check asked after it"); }
+  } else if (j.clear) {
+    writeWhole(p.stuck, JSON.stringify(j.st)); log("his session answered again after it was started fresh: nobody was told, nothing to take down");
   } else if (JSON.stringify(j.st) !== JSON.stringify(st)) writeWhole(p.stuck, JSON.stringify(j.st));
   if (own) {
     // Held back while he is excused or within 5 minutes of a message of the owner's, both inside the

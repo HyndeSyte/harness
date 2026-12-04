@@ -240,9 +240,12 @@ export function failedWords(p: Pass): string {
 }
 
 // -- the session stop signal (Cain 0.21.0) ---------------------------------------------------------
-// When his session stops on a Claude usage limit, or is frozen, the owner's phone and his chat hear it
-// within STOP_BOUND_S, with nothing needed from the session (notice.sh, group "stuck": his bot and the
-// Cain App alarms automation, both at the raise). Two raises, one signal per stop, one clear:
+// When his session stops on a Claude usage limit, the owner's phone and his chat hear it within
+// STOP_BOUND_S, with nothing needed from the session (notice.sh, group "stuck": his bot and the Cain App
+// alarms automation, both at the raise). A frozen session is healed first, quietly (Cain 0.25.2): the
+// App starts his session fresh (the run script reads the fresh mark), and the owner hears only when that
+// fresh start didn't bring him back within STOP_BOUND_S, or when one was already tried within
+// FRESH_GAP_S. A stop he never heard of clears without a word. Two raises, one signal per stop, one clear:
 //   - usage-limit: Claude Code's own limit line on his screen (anchored: limitOnScreen), or Claude Code's
 //     own error entry as the last assistant entry of the active session's transcript. Raised at once,
 //     whatever else holds. The limit's words anywhere else on his screen (his output, a diff, a message
@@ -326,9 +329,13 @@ export function stopExcused(screen: Screen, prompt: string, moving: boolean): bo
   return ps === "draft" || ps === "dialog" || (screen === "working" && moving);
 }
 export type StopKind = "usage-limit" | "frozen";
-// raised: the signal told and its time; up: a frozen raise already named usage-limit; sig: a limit line
-// already told (or seen at the clear), not told again while it stays in sight.
-export interface Stuck { raised?: StopKind; at?: number; up?: true; sig?: string }
+// At most one quiet fresh start of his session an hour: a second freeze within it is told at once.
+export const FRESH_GAP_S = 3600;
+// raised: the stop and its time; told: the owner was told of it (only then is the clear told); fresh:
+// when the App asked for a fresh start of his session for it; freshAt: the last such ask, kept across
+// clears (FRESH_GAP_S); up: a frozen raise already named usage-limit; sig: a limit line already told (or
+// seen at the clear), not told again while it stays in sight.
+export interface Stuck { raised?: StopKind; at?: number; told?: true; fresh?: number; freshAt?: number; up?: true; sig?: string }
 export interface StopFacts {
   now: number; h: Hourly;
   limit: string | null;                          // limitOnScreen or limitInTranscript, this pass
@@ -338,31 +345,41 @@ export interface StopFacts {
   alive?: number;                                // his last sign of life: an answer, a transcript change, a restart
   since?: number;                                // the judgement (re)started: an ask made before it isn't judged
 }
-export function stopJudge(st: Stuck, f: StopFacts): { st: Stuck; tell?: { kind: StopKind; cause: string }; clear?: true } {
+// tell: notice.sh tells the owner (state kept only on its exit 0); fresh: the App starts his session
+// fresh, nobody told; clear with told: notice.sh takes the told stop down; clear without: back quietly.
+export function stopJudge(st: Stuck, f: StopFacts): { st: Stuck; tell?: { kind: StopKind; cause: string }; fresh?: true; clear?: true; told?: true } {
   const sig = f.limit ?? undefined;
   const h = f.h;
+  const last: Stuck = st.freshAt !== undefined ? { freshAt: st.freshAt } : {};
   if (st.raised) {
     // Only an answer to an ask made after the raise: root's own fact.
     if (h.asked !== undefined && st.at !== undefined && h.asked > st.at && h.answered !== undefined && h.answered >= h.asked)
-      return { st: sig ? { sig } : {}, clear: true };
-    // Frozen, then the limit seen: named once more as what it is.
+      return { st: { ...last, ...(sig ? { sig } : {}) }, clear: true, ...(st.told ? { told: true as const } : {}) };
+    // Frozen, then the limit seen: named once more as what it is (and told, whether or not frozen was).
     if (st.raised === "frozen" && !st.up && (sig || f.hint))
-      return { st: { ...st, raised: "usage-limit", up: true, ...(sig ? { sig } : {}) }, tell: { kind: "usage-limit", cause: "seen after he stopped answering" } };
+      return { st: { ...st, raised: "usage-limit", up: true, told: true, ...(sig ? { sig } : {}) }, tell: { kind: "usage-limit", cause: "seen after he stopped answering" } };
+    // Frozen and healed quietly, but the fresh start didn't bring him back within the bound: told now.
+    // Not while another path owns the telling (a failed layer, the App's own stop: f.judge false).
+    if (st.raised === "frozen" && !st.told && f.judge && st.fresh !== undefined && f.now - st.fresh >= STOP_BOUND_S - SLACK_S)
+      return { st: { ...st, told: true }, tell: { kind: "frozen", cause: `his session was started fresh ${Math.floor((f.now - st.fresh) / 60)} minutes ago and still doesn't answer` } };
     return { st };
   }
   if (sig && sig !== st.sig) {
-    return { st: { raised: "usage-limit", at: f.now, sig }, tell: { kind: "usage-limit", cause: sig.startsWith("screen") ? "seen on his screen" : "seen in his session's transcript" } };
+    return { st: { ...last, raised: "usage-limit", at: f.now, told: true, sig }, tell: { kind: "usage-limit", cause: sig.startsWith("screen") ? "seen on his screen" : "seen in his session's transcript" } };
   }
-  const keep: Stuck = sig ? { sig } : {};
+  const keep: Stuck = { ...last, ...(sig ? { sig } : {}) };
   if (!f.judge) return { st: keep };
   const open = h.asked !== undefined && h.asked >= (f.since ?? 0) && !(h.answered !== undefined && h.answered >= h.asked);
   const late = open && !f.excused && f.now - h.asked! >= ANSWER_S - SLACK_S;
   const quiet = f.alive !== undefined ? f.now - f.alive : 0;
   if (late || quiet >= HOLD_MAX_S - SLACK_S) {
     const cause = late ? `asked ${Math.floor((f.now - h.asked!) / 60)} minutes ago` : `no answer and no change in his session for ${Math.floor(quiet / 60)} minutes`;
-    // The limit's words on his screen and an unanswered ask: the limit, corroborated.
-    const kind: StopKind = f.hint ? "usage-limit" : "frozen";
-    return { st: { ...keep, raised: kind, at: f.now }, tell: { kind, cause } };
+    // The limit's words on his screen and an unanswered ask: the limit, corroborated, and told.
+    if (f.hint) return { st: { ...keep, raised: "usage-limit", at: f.now, told: true }, tell: { kind: "usage-limit", cause } };
+    // Frozen: his session starts fresh, nobody told, unless a fresh start was already tried this hour.
+    if (st.freshAt !== undefined && f.now - st.freshAt < FRESH_GAP_S)
+      return { st: { ...keep, raised: "frozen", at: f.now, told: true }, tell: { kind: "frozen", cause: `${cause}, and his session was already started fresh ${Math.floor((f.now - st.freshAt) / 60)} minutes ago` } };
+    return { st: { ...keep, raised: "frozen", at: f.now, fresh: f.now, freshAt: f.now }, fresh: true };
   }
   return { st: keep };
 }

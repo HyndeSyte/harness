@@ -1048,6 +1048,18 @@ while session_up; do
       fi
     fi
   fi
+  # His session didn't answer the liveness check and nothing moved (probe/core.ts stopJudge, Cain 0.25.2):
+  # the probe names this run in its fresh mark, and his session starts fresh with nobody told. Dane hears
+  # only if that doesn't bring him back, or if it was already tried within the hour.
+  if [ "$mode" = own ] && [ -n "$run_id" ] && [ -s /run/cain/probe/fresh ]; then
+    fresh_for="$(head -c 40 /run/cain/probe/fresh 2>/dev/null | tr -cd '0-9a-f')"
+    rm -f /run/cain/probe/fresh
+    if [ "$fresh_for" = "$run_id" ]; then
+      bashio::log.warning "His session didn't answer the liveness check and nothing moved (probe, above): starting his session fresh"
+      end_his_session || fail_closed
+      break
+    fi
+  fi
   # A question waiting on his screen, where no one answers it (unstick.sh): Esc after 5 minutes;
   # still there 5 minutes later, his session starts fresh, at most once an hour (Dane hears of one
   # that comes back sooner).

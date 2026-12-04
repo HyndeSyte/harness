@@ -187,7 +187,8 @@ describe("the probe's alarms and its outside heartbeat", () => {
     world(dir, T + 600, false);
     expect((await runPass({ ...d, now: T + 600 })).failed).toEqual(["answer"]);
     expect(pings.length).toBe(1);
-    expect(notices).toEqual([["tell", "frozen", "asked 10 minutes ago"]]);
+    expect(notices).toEqual([]);                                  // frozen: healed quietly first (0.25.2)
+    expect(JSON.parse(readFileSync(p.stuck, "utf8"))).toMatchObject({ raised: "frozen", fresh: T + 600 });
   });
   test("only the App's own stopped mode (mode none) silences the alarm and the ask", async () => {
     const dir = tmp(); world(dir);

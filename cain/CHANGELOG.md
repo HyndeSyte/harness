@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.25.2
+
+- When Cain's session freezes, the App now starts it fresh by itself without telling you. You hear "Cain is frozen" only if he still doesn't answer half an hour after that, or if he freezes again within the hour.
+- When that fresh start brings him back, you get no message at all, so no "his session is back" either. That message now comes only after a stop you were told about.
+- A usage limit is still told straight away, as before.
+
 ## 0.25.1
 
 - Your site's Needs you list shows only what really waits on you. An item Cain has judged optional, parked or his own no longer counts as needing you just because its record row mentions you; that only decides it once its plain line is out of date.
