@@ -893,7 +893,9 @@ class Runner:
         raw = self.ledger.get_meta(f"calendar_change_lines:{p['id']}")
         lines = json.loads(raw) if raw else None
         from .calendar_change import Preview
-        seen = Preview(lines or [], [], kept.get("bound", []), kept.get("loose", []), writes=kept.get("writes") or "")
+        seen = Preview(lines or [], [], kept.get("bound", []), kept.get("loose", []),
+                       settle=kept.get("settle") if isinstance(kept.get("settle"), dict) else {},
+                       writes=kept.get("writes") or "")
         self._offer(job, d, params, {"reason": "fast_path_recheck"},
                     [f"{why}, so this waits for your tap. Nothing has changed."], lines, seen=seen,
                     replaced=False)
