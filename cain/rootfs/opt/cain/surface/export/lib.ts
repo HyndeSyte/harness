@@ -1752,9 +1752,9 @@ export type OutcomeV4 =
 // snapshot carries of it. In order: a malformed id or Since is skipped; the private marker on the open
 // row leaves it out; no line is unwritten (a count, never shown); the private marker on the line (as
 // written and in its normal form, any cell: linePrivate) leaves it out; a line that can't be read is
-// skipped; Move is "you" whenever the open row waits on the owner (stateOf); the assistant's own work
-// (Area dock, Asked empty, a Theme) is a theme count, unless the open row waits on the owner: then it
-// is an item, so he sees what he is asked; anything else is an item once it passes the gates above.
+// skipped; Move is the line's, or "you" when the line is stale and the open row waits on the owner
+// (stateOf); the assistant's own work (Area dock, Asked empty, a Theme) is a theme count, unless it is
+// forced to "you": then it is an item, so he sees what he is asked; anything else is an item once it passes the gates above.
 export function itemOf(
   row: OpenRow,
   hold: Hold | undefined,
@@ -1772,16 +1772,20 @@ export function itemOf(
   if (linePrivate(line)) return { kind: "excluded" };
   const problem = lineProblem(line, madeAt);
   if (problem) return { kind: "skipped", reason: `its line in ${SURFACE_FILE} (row ${line.line}): ${problem}` };
-  const waitsOnOwner = stateOf(row, hold, policy.owners) === "waiting on you";
-  const move = (waitsOnOwner ? "you" : line.move) as Move;
-  if (line.area === "dock" && !line.asked && line.theme && !waitsOnOwner) return { kind: "theme", theme: line.theme as Theme, parked: move === "parked" };
-  const plain = [line.title, line.status, line.waits ?? "", line.done];
-  if ([...allCells(row), ...plain].some(oversize)) return { kind: "excluded", warning: `a cell longer than ${MATCH_SPAN} characters` };
-  if (isPlainExcluded(policy, ...plain) || namesConfigured(policy, ...plain)) return { kind: "excluded", term: true };
   const at = (t: string | undefined) => toTime(t, madeAt);
   const times = [since, ...notes.map(at), at(hold?.taken), at(hold?.renewed)].filter((t): t is number => t !== null);
   const lastMoved = Math.max(...times);
   const written = line.written ? at(line.written) : null;
+  const fresh = written !== null && written >= lastMoved;
+  // Dec 3 ("TWENTY things needs me"): a fresh line's Move is the judged answer. The open row's Who or
+  // Waits naming the owner is only a word match ("Dane, only if he wants"), so it forces "you" only
+  // once the line is stale, when the row may have moved onto him since it was written.
+  const forced = !fresh && stateOf(row, hold, policy.owners) === "waiting on you";
+  const move = (forced ? "you" : line.move) as Move;
+  if (line.area === "dock" && !line.asked && line.theme && !forced) return { kind: "theme", theme: line.theme as Theme, parked: move === "parked" };
+  const plain = [line.title, line.status, line.waits ?? "", line.done];
+  if ([...allCells(row), ...plain].some(oversize)) return { kind: "excluded", warning: `a cell longer than ${MATCH_SPAN} characters` };
+  if (isPlainExcluded(policy, ...plain) || namesConfigured(policy, ...plain)) return { kind: "excluded", term: true };
   const asked = line.asked ? askedDay(line.asked, madeAt) : null;
   return {
     kind: "item",
@@ -1796,7 +1800,7 @@ export function itemOf(
       asked: asked === null ? null : gateTime(asked),
       since: gateTime(since),
       last_moved: gateTime(lastMoved),
-      fresh: written !== null && written >= lastMoved,
+      fresh,
     },
   };
 }
