@@ -939,7 +939,8 @@ describe("0.25.2: the approval carry", () => {
     test(`${what} on the last upload's commit: he is asked as before, and the replay runs once`, async () => {
       const r = await enabled();
       const n = asks(r), puts = r.puts().length;
-      r.ctl({ replay });
+      // The new exporter's report differs from the approved one's, so its dry run is a new line for him.
+      r.ctl({ replay, words: "new" });
       newExporter(r);
       r.commit("state/PENDING.md", rows(2));
       expect(await r.tick()).toBe("dry run sent");
