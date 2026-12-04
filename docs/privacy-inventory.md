@@ -1,7 +1,7 @@
 # Privacy inventory
 
 What personal data each part of this repository holds, where, for how long, why, and what removes
-it. Written from the code as of Cain 0.25.2 and Harness 0.26.1 (December 2026). "No expiry found" means no code was found
+it. Written from the code as of Cain 0.25.2 and Harness 0.26.2 (December 2026). "No expiry found" means no code was found
 that deletes or ages the item out. "Unknown" means the code doesn't settle it; nothing here is a guess.
 
 Kinds of personal data: calendar event titles, places (names, street addresses, map points), people's
@@ -19,7 +19,7 @@ This change leaves `harness/` alone (another change holds that code). Each line,
 
 | File and line | Log line | What it carries |
 |---|---|---|
-| `calendar_change.py:6040` | `read back of %s (%s): %s` | The first 40 characters of the title of every event on the days read back after a change or undo, twice per change |
+| `calendar_change.py:6188` | `read back of %s (%s): %s` | The first 40 characters of the title of every event on the days read back after a change or undo, twice per change |
 | `mail_dates.py:999` | `mail date: %s %s (from %s), already found` | The day, the mail date's title (up to 60 characters taken from the mail) and the mail's subject |
 | `mail_dates.py:1002` | `mail date: %s %s (from %s)` | The same |
 | `mail_dates.py:1063` | `mail date waiting: %s %s` | The day and the mail date's title |
@@ -34,7 +34,7 @@ names the Google service account's address (`family_gmail.py:2720`).
 
 Unknown: these log raw exception text, which is scrubbed of secrets but not of titles, and whether a
 title can reach them wasn't proved: `__main__.py:217`, `__main__.py:271`, `__main__.py:369`,
-`controller.py:296`, `controller.py:664`, `controller.py:3105`, `callbacks.py:180`, `callbacks.py:186`, `outbox.py:1038`.
+`controller.py:306`, `controller.py:674`, `controller.py:3115`, `callbacks.py:180`, `callbacks.py:186`, `outbox.py:1038`.
 
 The Ship run reads the Harness App's log (RELEASING.md, Ship step 5), so these lines can reach a cloud
 session's transcript.
