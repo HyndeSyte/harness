@@ -1,12 +1,22 @@
 # Changelog
 
-## 0.26.2
+## 0.26.3
 
 - **Ending one of two series with the same name finds the one you mean**: by its exact name (emoji included), the days of the week you named ("Mondays", "every Monday", "the Monday series", matched to a series on exactly those days), or the id ending you gave. "Monday swim" means one Monday, not the schedule. When nothing you said tells them apart, or it points two ways, one card lists each series with its days and next date, a button each. Two on the same days also show their time and calendar. Harness never picks one just because of the date you gave, and never only because Cain's note named one: that one is listed first on the card instead. More than 20 to choose from: Harness asks you to narrow it down (calendar, time or name) instead.
 - **A card that would take off a whole series says so**, with its days of the week and first date.
 - **What you approve is exactly what comes off**: the card holds every day it takes off, and for a series end every day from that date on. If one of them moved, was taken off, or a new one appeared before your tap, or the series was edited, nothing changes and one fresh card follows.
 - **A new note on a message Harness answered "not a change" is read afresh**, up to two times per message, even when two notes arrive at once. A card that comes from it starts with "Reconsidered after Cain's note:". A message that already had a card is not read again that way. The same note twice is still taken once.
 - **The same "Nothing changed" answer comes once per message**, again only if it never reached you or what it is about changed.
+
+## 0.26.2
+
+- **A day you name settles which event you mean.** "PT today is cancelled" now takes off today's PT, even when a PT with a near-identical name was on your calendar last week. For a removal, an event already past never makes it a question.
+- **For a removal, the day in your words counts.** If another event like it is on a different day, the one on the day you named is the one taken off. It counts only from your message, your reply or Cain's newest note, only when that names exactly one day, and never in words like "not today". A weekly series by that name on other days is still asked about, and a move still asks as before.
+- **"Today" means the day it was said.** In your message, your reply and each note from Cain, a word like "today" or "tomorrow" is read against the day that message was sent, even when it is run again after midnight.
+- **A note from Cain answers the open question.** A note naming the event's id picks that event, only when it is the event you named, on the calendar you meant, read fresh from your calendar. Only your reply or Cain's newest note counts, only when it names one event, and never in words like "leave it" or "not". A removal picked this way always comes on a card for your tap.
+- **The card and the change agree.** What settled which event is kept with the card, so a note arriving after the card never changes which event your tap takes off.
+- **Never the same question twice.** If what was added still doesn't settle which event, Harness says once that it won't ask again, tells Cain it already asked, and keeps the request open for a day: a later note or your reply naming the day or the event still settles it.
+- Card and approval rules are otherwise unchanged: a removal still comes on a card whenever it did before.
 
 ## 0.26.1
 
