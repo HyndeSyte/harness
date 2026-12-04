@@ -5283,7 +5283,7 @@ class CalendarChange:
         notes: list[str] = []
         keys = self.keys_of(pid) if keys is None else [str(k) for k in keys]
         self._forcing = bool(self.ledger.get_meta(f"calendar_change_force:{pid}"))
-        self._settle = self._settle_of(job_id)
+        self._settling_words = self._settle_of(job_id)
         skip = self._skip_now(pid) if run else set()
         self._skipping = skip
         # 0.25.0: a removal of school runs by a rule takes off, at the run, only the blocks its card named: one the
@@ -6488,7 +6488,7 @@ class CalendarChange:
         """0.26.2: his words, or a note of Cain's on his message, name the very day a removal is for
         ("today", "tomorrow", a weekday, a date), so a one-off like it on another day doesn't make it a
         question (_part_guard). A removal only: in "move PT tomorrow" the day may be where it goes."""
-        settle = getattr(self, "_settle", None) or {}
+        settle = getattr(self, "_settling_words", None) or {}
         text, sent = settle.get("text", ""), settle.get("today")
         if c.get("op") != "remove" or not text or sent is None or len(days) != 1:
             return False
@@ -6497,7 +6497,7 @@ class CalendarChange:
     def _pinned(self, on: list[Found]) -> list[Found]:
         """0.26.2: the events on the day a note (or his words) names by id: the event's own id, or its
         series's id for every day of it there. Only an id the calendar read just now holds counts."""
-        text = (getattr(self, "_settle", None) or {}).get("text", "")
+        text = (getattr(self, "_settling_words", None) or {}).get("text", "")
         if not text:
             return []
 
