@@ -55,12 +55,20 @@ describe("version 4 from the record", () => {
   test("items in the app's order: Move (you, cain, queued, parked), then last moved newest first", () => {
     expect(snap.items.map((t) => [t.id, t.move])).toEqual([
       ["P204", "you"],
-      ["P201", "you"],
       ["P205", "cain"],
       ["P211", "cain"],
       ["P206", "queued"],
       ["P209", "parked"],
+      ["P201", "parked"],
     ]);
+  });
+
+  test("the fixture: a fresh line over a row naming the owner keeps its Move; a stale one is forced to you", () => {
+    const byId = Object.fromEntries(snap.items.map((t) => [t.id, t]));
+    // P201: Who is the owner, Since Nov 20, its line (Dec 1) fresh and parked: parked.
+    expect(byId.P201).toMatchObject({ since: "2026-11-20T00:00:00.000Z", fresh: true, move: "parked" });
+    // P204: Waits for names the owner, Since Dec 2, after its line (Dec 1, queued): stale, forced to you.
+    expect(byId.P204).toMatchObject({ since: "2026-12-02T00:00:00.000Z", fresh: false, move: "you" });
   });
 
   test("a fresh line's Move is the answer; a stale one is forced to you when the row waits on the owner", () => {
@@ -86,7 +94,7 @@ describe("version 4 from the record", () => {
     });
     // P206 moved (a note) after its line was written: stale, still shown.
     expect(byId.P206).toMatchObject({ last_moved: "2026-12-02T09:00:00.000Z", fresh: false });
-    expect(built.stale).toBe(1);
+    expect(built.stale).toBe(2);
     expect(byId.P201.asked).toBeNull();
   });
 
@@ -164,6 +172,10 @@ describe("version 4 from the record", () => {
     expect(b.snapshot.items.map((t) => [t.id, t.area, t.move, t.title])).toEqual([["P1", "dock", "you", "Approve the install"]]);
     expect(b.snapshot.themes.every((t) => t.count === 0)).toBe(true);
     expect(b.themed).toBe(0);
+    // A fresh themed dock line whose own Move is you is an item too, Move you, not a count.
+    const y = one([row("P1", "Approve the install.")], [line("P1", { area: "dock", theme: "installs", title: "Approve the install", move: "you" })]);
+    expect(y.snapshot.items.map((t) => [t.id, t.move, t.fresh])).toEqual([["P1", "you", true]]);
+    expect([y.snapshot.themes.every((t) => t.count === 0), y.themed]).toEqual([true, 0]);
     // Not waiting on him: still a theme count.
     const c = one([row("P1", "Approve the install.")], [line("P1", { area: "dock", theme: "installs", title: "Approve the install" })]);
     expect([c.snapshot.items.length, c.snapshot.themes[0].count]).toEqual([0, 1]);
@@ -465,13 +477,25 @@ describe("version 4: the command line", () => {
 });
 
 describe("the lines check (export/tools/lines-check.ts)", () => {
-  test("the fixture: one open row with no line, one stale line, no rule broken", () => {
-    expect(linesCheck(PLAIN, NOW.getTime(), ["owner", "robin"])).toEqual({ noLine: ["P207"], stale: ["P206"], rules: [] });
+  test("the fixture: one open row with no line, two stale lines, one judged line to re-confirm, no rule broken", () => {
+    expect(linesCheck(PLAIN, NOW.getTime(), ["owner", "robin"])).toEqual({ noLine: ["P207"], stale: ["P204", "P206"], rules: [], judged: ["P201"] });
+  });
+
+  test("judged: a fresh line whose Move is not you over a row whose Who or Waits names the owner, Ids only", () => {
+    const rec = record(
+      [row("P1", "Pick a latch.", "Robin"), row("P2", "Tidy.", "Cain", "Robin, only if he wants"), row("P3", "Tidy.", "Robin", "", "2026-12-02"), row("P4", "Tidy.", "Robin"), row("P5")],
+      [line("P1", { move: "parked" }), line("P2", { move: "parked" }), line("P3", { move: "parked" }), line("P4", { move: "you" }), line("P5", { move: "parked" })],
+    );
+    // P3 is stale (already a finding), P4 says you, P5 names nobody.
+    const f = linesCheck(rec, NOW.getTime(), ["owner", "robin"]);
+    expect([f.judged, f.stale, f.rules]).toEqual([["P1", "P2"], ["P3"], []]);
+    // Without the owner's name, nothing names him.
+    expect(linesCheck(rec, NOW.getTime(), ["owner"]).judged).toEqual([]);
   });
 
   test("each rule, named by Id and field only", () => {
     const rec = record(
-      [row("P1"), row("P2"), row("P3"), row("P4"), row("P5"), row("P6"), row("P7", "Nightly.", "Robin"), row("P8"), row("P9"), row("P10"), row("P11")],
+      [row("P1"), row("P2"), row("P3"), row("P4"), row("P5"), row("P6"), row("P7", "Nightly.", "Robin"), row("P8"), row("P9"), row("P10"), row("P11"), row("P12")],
       [
         line("P1", { title: "x".repeat(61) }),
         line("P2", { status: "Waiting on P123 first." }),
@@ -480,6 +504,7 @@ describe("the lines check (export/tools/lines-check.ts)", () => {
         line("P5", { done: "The pull request is merged." }),
         line("P6", { move: "soon" }),
         line("P7", { area: "dock", theme: "checks" }),
+        line("P12", { area: "dock", theme: "checks", move: "you" }),
         line("P8", { status: "It came to $40.", written: "" }),
         line("P9", { waits: "Morgan's reply" }),
         line("P10", { title: "Ask the lawyer" }),
@@ -496,6 +521,8 @@ describe("the lines check (export/tools/lines-check.ts)", () => {
     expect(rules).toMatch(/^P6: Move is not one of the fixed moves$/m);
     // A Theme on a row whose Waits names him is no rule break: a fresh line's judgment stands (Dec 3).
     expect(rules).not.toMatch(/counted in a theme/);
+    expect(rules).toMatch(/^P12: Theme on a line whose Move is you \(shows only as a count\)$/m);
+    expect(rules).not.toMatch(/^P7:/m);
     expect(rules).toMatch(/^P8: Written is empty$/m);
     expect(rules).toMatch(/^P8: Status has an amount, an account number, a long number or one of your added words/m);
     expect(rules).toMatch(/^P9: Waits names a configured person/m);
@@ -511,7 +538,8 @@ describe("the lines check (export/tools/lines-check.ts)", () => {
     const runTool = (args: string[]) => Bun.spawnSync([process.execPath, tool, ...args], { stdout: "pipe", stderr: "pipe" });
     const found = runTool(["--record", PLAIN, "--config", CONFIG, "--now", NOW.toISOString()]);
     expect(found.exitCode).toBe(1);
-    expect(found.stdout.toString()).toBe("no line: P207\nstale: P206\nlines-check: 2 to fix\n");
+    // A judged line is printed to re-confirm, not counted as a fix.
+    expect(found.stdout.toString()).toBe("no line: P207\nstale: P204\nstale: P206\njudged: P201\nlines-check: 3 to fix\n");
     const clean = runTool(["--record", record([row("P1")], [line("P1")]), "--now", NOW.toISOString()]);
     expect([clean.exitCode, clean.stdout.toString()]).toEqual([0, "lines-check: every open row has a fresh line within the rules\n"]);
     expect(runTool(["--record", mkdtempSync(join(tmpdir(), "surface-v4-none-"))]).exitCode).toBe(2);

@@ -1753,8 +1753,8 @@ export type OutcomeV4 =
 // row leaves it out; no line is unwritten (a count, never shown); the private marker on the line (as
 // written and in its normal form, any cell: linePrivate) leaves it out; a line that can't be read is
 // skipped; Move is the line's, or "you" when the line is stale and the open row waits on the owner
-// (stateOf); the assistant's own work (Area dock, Asked empty, a Theme) is a theme count, unless it is
-// forced to "you": then it is an item, so he sees what he is asked; anything else is an item once it passes the gates above.
+// (stateOf); the assistant's own work (Area dock, Asked empty, a Theme) is a theme count, unless its
+// Move is "you" (the line's or forced): then it is an item, so he sees what he is asked; anything else is an item once it passes the gates above.
 export function itemOf(
   row: OpenRow,
   hold: Hold | undefined,
@@ -1782,7 +1782,7 @@ export function itemOf(
   // once the line is stale, when the row may have moved onto him since it was written.
   const forced = !fresh && stateOf(row, hold, policy.owners) === "waiting on you";
   const move = (forced ? "you" : line.move) as Move;
-  if (line.area === "dock" && !line.asked && line.theme && !forced) return { kind: "theme", theme: line.theme as Theme, parked: move === "parked" };
+  if (line.area === "dock" && !line.asked && line.theme && move !== "you") return { kind: "theme", theme: line.theme as Theme, parked: move === "parked" };
   const plain = [line.title, line.status, line.waits ?? "", line.done];
   if ([...allCells(row), ...plain].some(oversize)) return { kind: "excluded", warning: `a cell longer than ${MATCH_SPAN} characters` };
   if (isPlainExcluded(policy, ...plain) || namesConfigured(policy, ...plain)) return { kind: "excluded", term: true };

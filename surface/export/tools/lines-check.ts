@@ -9,6 +9,8 @@
 //   stale: <Id>                   the row moved after its line's Written time (the app marks it not fresh)
 //   rule: <Id>: <what>            a line that breaks the rules (length, fixed words, a code-like token,
 //                                 a path, "pull request", a word or name the exporter leaves out, ...)
+//   judged: <Id>                  a fresh line whose Move is not you over a row whose Who or Waits names the
+//                                 owner: the line's judgment stands, so re-confirm it (not counted as a fix)
 // Exit 0 when there is nothing to fix, 1 when there is, 2 when the record can't be read. Only Ids and
 // field names are printed, never a cell's text, and no private term is read: the private terms stay with
 // the exporter, which checks them itself.
@@ -26,6 +28,7 @@ import {
   noteTimes,
   openTable,
   readHolds,
+  stateOf,
   stemPattern,
   SURFACE_FILE,
   surfaceLines,
@@ -61,7 +64,8 @@ export function ruleBreaks(l: SurfaceLine, madeAt: number, people: People = NOBO
   if (shape) out.push(shape);
   if (!l.written) out.push("Written is empty");
   else if (toTime(l.written, madeAt) === null) out.push("Written is not a time");
-  const themed = l.area === "dock" && !l.asked && !!l.theme;
+  const themed = l.area === "dock" && !l.asked && !!l.theme && l.move !== "you";
+  if (l.theme && l.move === "you") out.push("Theme on a line whose Move is you (shows only as a count)");
   const cells: [string, string | null][] = [["Title", l.title], ["Status", l.status], ["Waits", l.waits], ["Done", l.done]];
   for (const [name, text] of cells) {
     if (!text) continue;
@@ -81,9 +85,12 @@ export interface Findings {
   noLine: string[];
   stale: string[];
   rules: string[];
+  // Fresh lines whose Move is not you over a row whose Who or Waits names the owner (Dec 3): the
+  // exporter trusts the line, so the nightly self-repair re-confirms it. Ids only.
+  judged: string[];
 }
 
-export function linesCheck(record: string, now = Date.now(), _owners: string[] = DEFAULT_OWNER_NAMES, people: People = NOBODY): Findings {
+export function linesCheck(record: string, now = Date.now(), owners: string[] = DEFAULT_OWNER_NAMES, people: People = NOBODY): Findings {
   const source = diskSource(record);
   const pending = source.read("state/PENDING.md");
   if (pending === undefined) throw new Error("the record has no state/PENDING.md");
@@ -91,7 +98,7 @@ export function linesCheck(record: string, now = Date.now(), _owners: string[] =
   const lines = text === undefined ? [] : surfaceLines(text);
   if (lines === null) throw new Error(`${SURFACE_FILE} has no table with its columns`);
   const holds = readHolds(source);
-  const out: Findings = { noLine: [], stale: [], rules: [] };
+  const out: Findings = { noLine: [], stale: [], rules: [], judged: [] };
   const seen = new Map<string, number>();
   for (const l of lines) seen.set(l.id.toUpperCase(), (seen.get(l.id.toUpperCase()) ?? 0) + 1);
   for (const r of openTable(pending).rows) {
@@ -110,6 +117,7 @@ export function linesCheck(record: string, now = Date.now(), _owners: string[] =
     const times = [row.since, ...notes, hold?.taken, hold?.renewed].map((t) => toTime(t, now)).filter((t): t is number => t !== null);
     const written = line.written ? toTime(line.written, now) : null;
     if (times.length && written !== null && written < Math.max(...times)) out.stale.push(row.id);
+    else if (written !== null && line.move !== "you" && stateOf(row, hold, owners) === "waiting on you") out.judged.push(row.id);
   }
   return out;
 }
@@ -140,6 +148,7 @@ if (import.meta.main) {
   for (const id of f.noLine) console.log(`no line: ${id}`);
   for (const id of f.stale) console.log(`stale: ${id}`);
   for (const r of f.rules) console.log(`rule: ${r}`);
+  for (const id of f.judged) console.log(`judged: ${id}`);
   const n = f.noLine.length + f.stale.length + f.rules.length;
   console.log(n ? `lines-check: ${n} to fix` : "lines-check: every open row has a fresh line within the rules");
   process.exit(n ? 1 : 0);
