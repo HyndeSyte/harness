@@ -500,7 +500,7 @@ def fit(asked: str, title: str) -> int:
         return 0
     if want == have or want == have - _FILLER:
         return EXACT
-    head = title_words(_said_head(title))
+    head = title_words(_event_head(title))
     if head != have and (want == head or want == head - _FILLER):
         return HEAD
     return PART if want <= have else 0
@@ -554,14 +554,6 @@ def block_name(title: str) -> str:
 def _event_head(title: str) -> str:
     """How a title like "PT — Clinic" is said: the part before the dash."""
     head = re.split(r"\s+[—–]\s+", title.strip(), maxsplit=1)[0].strip()
-    return head or title
-
-
-def _said_head(title: str) -> str:
-    """How a title is said, for matching his words to it: the part before an em dash, an en dash, a
-    spaced hyphen or " at ", so "PT", "PT — Clinic", "PT - Clinic" and "PT at Clinic" all fit him
-    alike (0.26.2: a dash or "at" no longer makes one of two like events a better fit than the other)."""
-    head = re.split(r"\s+(?:[—–-]|at)\s+", title.strip(), maxsplit=1, flags=re.I)[0].strip()
     return head or title
 
 
@@ -1288,8 +1280,12 @@ class Unclear(Refuse):
     """What he named isn't one event: none fits, or more than one does. He's asked, by name;
     `ask` is the question, which only makes sense before anything is approved."""
 
-    def __init__(self, words: str, ask: str = ""):
+    def __init__(self, words: str, ask: str = "", events: list | None = None):
         super().__init__(words, ask=ask)
+        # 0.26.2: the events it can't tell between, by calendar and id, and (set in _plan for the which-event
+        # question only) what makes the question the same one again: the operation and those events.
+        self.events = list(events or [])
+        self.which = ""
 
 
 class Stopped(Exception):
@@ -1297,6 +1293,22 @@ class Stopped(Exception):
         super().__init__(kind)
         self.kind, self.status, self.words, self.undo = kind, status, words, undo
         self.unsent = False              # eighth round: stale before any write went out (_card_etag)
+
+
+NOTE_HEAD = "\n\n[A suggestion from Cain"        # how a note of Cain's is fenced in a request's text (controller)
+
+
+def _ident(f) -> str:
+    """0.26.2: an event as the same question names it, by calendar and id, whatever day words render it."""
+    return f"{f.calendar}:{f.series}:{f.instance}"
+
+
+def _note_for(detail: str) -> str:
+    try:
+        got = json.loads(detail or "{}")
+    except ValueError:
+        return ""
+    return str(got.get("job", "")) if isinstance(got, dict) else ""
 
 
 @dataclass
@@ -1383,6 +1395,9 @@ class Preview:
     # 0.25.0: messages posted just above the card, before it: every block a removal of school runs takes off, when
     # there are too many dates for the card's own line (runs_messages).
     listed: list[str] = field(default_factory=list)
+    # 0.26.2: what settled which event it means, as read for this card (_settle_of): the run plans from it, so the
+    # card and the write find the same event.
+    settle: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -1490,12 +1505,12 @@ class CalendarChange:
         and None: the job waits for his answer, and nothing changes. Not possible: said in words,
         and None. When the read itself goes wrong here, no lines: the run reads again and says
         what it finds."""
+        settle = self._settle_of(job["id"])
         try:
-            self._settling_words = self._settle_of(job["id"])
-            parts, _ = self._plan_all(params, "preview")
+            parts, _ = self._plan_all(params, "preview", settle=settle)
         except Unclear as why:
             self._ask(job, receipt, f"Nothing changed: {owner_scrubbed(why)}."
-                      + (f" {owner_scrubbed(why.ask)}" if why.ask else ""))
+                      + (f" {owner_scrubbed(why.ask)}" if why.ask else ""), which=why.which)
             return None
         except Refuse as why:
             # Titles in it come from a calendar anyone can invite him to: made safe, like a receipt.
@@ -1512,21 +1527,21 @@ class CalendarChange:
         checks = self._checks(job, parts)
         log.info("calendar change job %s: clear, %d part(s), %d check(s)", render.short(job["id"]),
                  len(parts), len(checks))
-        return self._preview_of(parts, checks)
+        return self._preview_of(parts, checks, settle)
 
     def preview_quiet(self, job, params: dict, keys: list[str] | None = None) -> Preview | None:
         """preview for one change of several already found clear together (runner._split): what it
         will do and what to check, saying nothing and moving no job. None: it can't be read alone.
         Twentieth round: `keys`, the keys its fixed ids are made from when they're already known (a
         retry's, from its first offer), so the preview reads the very ids the write will."""
+        settle = self._settle_of(job["id"])
         try:
-            self._settling_words = self._settle_of(job["id"])
-            parts, _ = self._plan_all(params, "preview", keys=keys)
+            parts, _ = self._plan_all(params, "preview", keys=keys, settle=settle)
         except (Refuse, ValueError, KeyError, TypeError, ical.Unreadable, ics_edit.Cant):
             return None
-        return self._preview_of(parts, self._checks(job, parts))
+        return self._preview_of(parts, self._checks(job, parts), settle)
 
-    def _preview_of(self, parts: list[Part], checks: list[str]) -> Preview:
+    def _preview_of(self, parts: list[Part], checks: list[str], settle: dict | None = None) -> Preview:
         """Each part's line, a removal's naming the very events it takes off (calendar, title,
         time, id), so what he approves is those events and nothing a later read finds instead."""
         lines = []
@@ -1543,7 +1558,7 @@ class CalendarChange:
                 lines.append(p.loose)
         summary, dated = self._summary(parts)
         return Preview(lines, checks, [b for p in parts for b in p.bound], [p.loose for p in parts if p.loose],
-                       summary, dated, self._runs_listed(parts))
+                       summary, dated, self._runs_listed(parts), dict(settle or {}))
 
     def _runs_listed(self, parts: list[Part]) -> list[str]:
         """0.25.0: for each removal of school runs whose dates are too many for the card's line, every block it takes
@@ -1969,36 +1984,38 @@ class CalendarChange:
         hours = {hour % 12 + (12 if half == "p" else 0)} if half else {hour % 12, hour % 12 + 12}
         return t.hour in hours and t.minute == minute
 
-    def _ask(self, job, receipt: dict, question: str) -> None:
+    def _ask(self, job, receipt: dict, question: str, which: str = "") -> None:
         """Once, by name. His answer is a new message, with this one before it. 0.26.2: never the same
-        question twice for one message (Dec 2 and Dec 4: every note got it back, each on a new card). Asked
-        again after a note, it is not asked: the request stops there, saying so, and waits for a new
-        message or a note naming the day or the event."""
-        root = self.ledger.get_meta(f"job_parent:{job['id']}") or job["id"]
-        key = f"clarify_asked:{root}"
-        mark = hashlib.sha256(question.encode()).hexdigest()[:16]
-        try:
-            asked = list(json.loads(self.ledger.get_meta(key) or "[]"))
-        except (ValueError, TypeError):
-            asked = []
-        if mark in asked:
-            log.info("calendar change job %s: the same question again, not asked", render.short(job["id"]))
-            with self.ledger.tx() as db:
-                self.ledger.transition(job["id"], "no_action", db=db, receipt=json.dumps(
-                    {**receipt, "reason": "calendar_change_unclear_again"}))
+        which-event question twice for one request (Dec 2 and Dec 4: every note got it back, each on a new card).
+        `which` is what makes it the same question (the operation and the events it can't tell between, _plan),
+        kept for the request's root (_chain: a note's rerun, his reply to it, a reply to that), so a question asked
+        again across midnight, in other day words, is still the same one. Asked again, it is not asked: he is told
+        once for that root that it won't be, and the request stays open (needs_clarification), so a later note or
+        his reply naming the day or the event settles it."""
+        root = self._chain(job["id"])[-1]
+        key, told = f"clarify_asked:{root}", f"clarify_told:{root}"
+        with self.ledger.tx() as db:
+            row = db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+            try:
+                asked = [str(x) for x in json.loads(row["value"] if row else "[]")]
+            except (ValueError, TypeError):
+                asked = []
+            again = bool(which) and which in asked
+            if which and not again:
+                self.ledger.set_meta(key, json.dumps(asked + [which]), db)
+            self.ledger.transition(job["id"], "needs_clarification", db=db, receipt=json.dumps(
+                {**receipt, "reason": "calendar_change_unclear_again" if again else "calendar_change_unclear"}))
+            if not again:
+                self.ledger.enqueue(chat_id=job["chat_id"], kind="answer", job_id=job["id"],
+                                    text=render.fit(_safe(question)), db=db)
+            elif db.execute("SELECT 1 FROM meta WHERE key=?", (told,)).fetchone() is None:
+                self.ledger.set_meta(told, "1", db)
                 self.ledger.enqueue(chat_id=job["chat_id"], kind="answer", job_id=job["id"], text=render.fit(_safe(
                     "Nothing changed, and I won't ask the same question twice: what was added didn't tell me which "
-                    "event. Say its day, or name it by its id, in a new message.")), db=db)
-                self.ledger.release_held(db=db)
-            return
-        log.info("calendar change job %s: unclear, asked", render.short(job["id"]))
-        with self.ledger.tx() as db:
-            self.ledger.set_meta(key, json.dumps(asked + [mark]), db)
-            self.ledger.transition(job["id"], "needs_clarification", db=db, receipt=json.dumps(
-                {**receipt, "reason": "calendar_change_unclear"}))
-            self.ledger.enqueue(chat_id=job["chat_id"], kind="answer", job_id=job["id"],
-                                text=render.fit(_safe(question)), db=db)
+                    "event. Say its day, or name it by its id, and I'll take it from there.")), db=db)
             self.ledger.release_held(db=db)
+        log.info("calendar change job %s: %s", render.short(job["id"]),
+                 "the same question again, not asked" if again else "unclear, asked")
 
     def recent(self, job_id: str) -> list[str]:
         """His calendar requests of the last two hours and what became of each, from the record
@@ -2046,9 +2063,11 @@ class CalendarChange:
         if summary:
             self.ledger.set_meta(f"calendar_change_summary:{proposal_id}", json.dumps(summary), db)
         if seen is not None:
-            self.ledger.set_meta(f"calendar_change_bound:{proposal_id}", json.dumps(
-                {"bound": seen.bound, "already": sum(1 for x in seen.lines if x.startswith("Already there")),
-                 "loose": list(seen.loose)}), db)
+            kept = {"bound": seen.bound, "already": sum(1 for x in seen.lines if x.startswith("Already there")),
+                    "loose": list(seen.loose)}
+            if seen.settle:
+                kept["settle"] = seen.settle      # 0.26.2: the run plans from the card's own read of it (settle_kept)
+            self.ledger.set_meta(f"calendar_change_bound:{proposal_id}", json.dumps(kept), db)
 
     def decline_words(self, proposal_id: str, db) -> str | None:
         """His Leave it on an add whose slot already holds one like it: nothing is added, and the
@@ -2059,6 +2078,12 @@ class CalendarChange:
             return None
         self.ledger.set_meta(f"calendar_change_left:{proposal_id}", iso(self.ledger.now()), db)
         return "Left as it is. Nothing was added."
+
+    def settle_kept(self, proposal_id: str) -> dict:
+        """0.26.2: what settled which event a card means, as its preview read it (note_lines). A proposal from before
+        keeps none: it plans as 0.26.1 did, with nothing pinned or settled by a day."""
+        kept = (self.bound_of(proposal_id) or {}).get("settle")
+        return kept if isinstance(kept, dict) else {}
 
     def bound_of(self, proposal_id: str) -> dict | None:
         raw = self.ledger.get_meta(f"calendar_change_bound:{proposal_id}")
@@ -4204,8 +4229,7 @@ class CalendarChange:
             plan = {}
         if not p["x_state"]:
             try:
-                self._settling_words = self._settle_of(p["job_id"])
-                parts, _ = self._plan_all(json.loads(p["params_json"]), p["id"])
+                parts, _ = self._plan_all(json.loads(p["params_json"]), p["id"], settle=self.settle_kept(p["id"]))
             except (Refuse, ValueError, KeyError, TypeError, ical.Unreadable, ics_edit.Cant):
                 return "unverified", [], []
             approved = self._approved_at(p)
@@ -4438,8 +4462,7 @@ class CalendarChange:
         self._smoke_now = self._smoke_tag(p)         # the run's adds are tagged as tests (_add_part)
         self._smoke_nonce = self._step_nonce(p) if self._smoke_now else ""
         try:
-            self._settling_words = self._settle_of(p["job_id"])
-            parts, notes = self._plan_all(params, p["id"], run=True)
+            parts, notes = self._plan_all(params, p["id"], run=True, settle=self.settle_kept(p["id"]))
         except Refuse as why:
             self._smoke_now = ""
             adopted = self._adopt_late(p, None, None)
@@ -5276,7 +5299,7 @@ class CalendarChange:
             self._save_plan(pid, plan, db)
 
     def _plan_all(self, params: dict, pid: str, *, run: bool = False,
-                  keys: list[str] | None = None) -> tuple[list[Part], list[str]]:
+                  keys: list[str] | None = None, settle: dict | None = None) -> tuple[list[Part], list[str]]:
         """Every change he asked for, found and decided before anything is written. One event
         named twice for the same thing is one part (Nov 11: a card moved PT on Gmail and its copy
         on Family as two lines); named for two different things, it's unclear. Eighteenth round: each
@@ -5311,7 +5334,8 @@ class CalendarChange:
             # Each add's fixed id comes from the proposal it was first offered under (keys_of), so a
             # change offered again writes to the same address and never makes a second event.
             try:
-                more, said_here = self._plan(change, keys[index] if index < len(keys) else f"{pid}:{index}")
+                more, said_here = self._plan(change, keys[index] if index < len(keys) else f"{pid}:{index}",
+                                             settle=settle)
             except Unclear as why:
                 # Round 1: a day of a set that can't be found may be a cancelled day of its series; judged once
                 # the set's other days are found, and unclear as before when it isn't.
@@ -6387,7 +6411,8 @@ class CalendarChange:
         return False
 
     def _resolve(self, asked: str, days: list[date], first: list[Found], rest: list[Found],
-                 unreadable: int, unread: list[str], named: str = "") -> tuple[list[Found], int]:
+                 unreadable: int, unread: list[str], named: str = "", *, op: str = "",
+                 settle: dict | None = None) -> tuple[list[Found], int]:
         """The one event he named, on the days he named: a School Board Meeting next month doesn't
         make "school" on Monday unclear. His words in a title, or its usual long form, are how
         anyone talks about it. A real event, on either calendar, comes before a block of Harness's
@@ -6397,10 +6422,11 @@ class CalendarChange:
         the PT at 4:00 or the PT at the clinic). None, two that fit alike, or one only on the
         calendar the model didn't name: he's asked, by name."""
         want, times = said(asked)
-        pinned = self._pinned([f for f in first + rest if any(f.first <= d <= f.last for d in days)])
+        pinned, score = self._pinned(asked, days, first, rest, named, op, settle)
         if pinned:
-            # 0.26.2: a note naming the event by its id picks it outright, read just now on that day.
-            return pinned, EXACT
+            # 0.26.2: a note naming the event by its id picks it, read just now on that day, with its own fit, so
+            # _part_guard and the card's rules see how well his words fit it.
+            return pinned, score
 
         def scored(pool: list[Found]) -> list[tuple[int, Found]]:
             on = [f for f in pool if any(f.first <= d <= f.last for d in days)]
@@ -6425,7 +6451,7 @@ class CalendarChange:
                 where = "Family" if named == "family" else "your Gmail calendar"
                 when = render.day_words(days[0], self._today())
                 raise Unclear(f"{asked} isn't on {where} {when}, and {self._shown(chosen[0])} is",
-                              "Did you mean that one?")
+                              "Did you mean that one?", events=[_ident(f) for f in chosen])
             return chosen, best
         raise self._missing(asked, days, first + rest, unreadable, unread)
 
@@ -6443,7 +6469,7 @@ class CalendarChange:
                          "can't find that day, so I left it. Change the event on Gmail, and the copy follows")
 
     def _part_guard(self, asked: str, days: list[date], chosen: list[Found], best: int, *,
-                    named: bool = False) -> None:
+                    op: str = "", settle: dict | None = None) -> None:
         """His words are only part of a one-off's name, and around that day something fits them
         better, or repeats under them: "no school Tuesday", when school is Mondays and Wednesdays,
         isn't School Pictures that Tuesday, and "move PT tomorrow" isn't tomorrow's PT insurance
@@ -6461,6 +6487,7 @@ class CalendarChange:
                 raise Refuse(f"I couldn't read the days around it to tell which {asked} you mean") from None
             around += more
         today = self._today()
+        named = self._day_named(op, days, settle)
         # 0.26.2: an event already past never competes with one on the day he named (Dec 2 and Dec 4: last
         # week's "PT — Synergy" made today's "PT at Synergy" a question, again after every note).
         rivals = [f for f in around if not any(f.first <= d <= f.last for d in days) and f.last >= today
@@ -6468,48 +6495,104 @@ class CalendarChange:
         if rivals:
             other = min(rivals, key=lambda f: abs((f.first - days[0]).days))
             raise Unclear(f"{other.title} is {render.day_words(other.first, today)}, and {chosen[0].title} is "
-                          f"{render.day_words(days[0], today)}", "Which did you mean?")
+                          f"{render.day_words(days[0], today)}", "Which did you mean?",
+                          events=[_ident(f) for f in chosen + rivals])
+
+    def _origin(self, job_id: str) -> str | None:
+        """0.26.2: the request this one goes on: the message it is a note's rerun or a part of (job_parent), or,
+        for his reply to a question still open, the message that question was about. None at the root."""
+        parent = self.ledger.get_meta(f"job_parent:{job_id}")
+        if parent:
+            return parent
+        job = self.ledger.job(job_id)
+        if job is None or not job["reply_to_message_id"]:
+            return None
+        sent = self.ledger.outbound(job["chat_id"], job["reply_to_message_id"])
+        if sent is None or not sent["job_id"] or sent["job_id"] == job_id:
+            return None
+        asked = self.ledger.job(sent["job_id"])
+        return asked["id"] if asked is not None and asked["state"] == "needs_clarification" else None
+
+    def _chain(self, job_id: str) -> list[str]:
+        """This request and each one it goes on, back to its root (_origin), the root last. Bounded."""
+        out = [job_id]
+        while len(out) < 12:
+            up = self._origin(out[-1])
+            if not up or up in out:
+                break
+            out.append(up)
+        return out
+
+    def _local_day(self, when: str | None) -> str | None:
+        try:
+            return datetime.fromisoformat(str(when)).astimezone(ZoneInfo(self.tz)).date().isoformat()
+        except (ValueError, TypeError):
+            return None
+
+    def _note_days(self, job_id: str, depth: int = 0) -> list[tuple[int, str | None]]:
+        """The day each note of Cain's in this request's text came, oldest first, from its job_note record: its
+        own, after those it took over from the request it was made from (a note's rerun copies that text)."""
+        own = [(r["id"], self._local_day(r["at"])) for r in self.ledger.db.execute(
+            "SELECT id, at, detail FROM events WHERE kind='job_note' AND detail LIKE ? ORDER BY id",
+            (f'%"{job_id}"%',)).fetchall() if _note_for(r["detail"]) == job_id]
+        parent = self.ledger.get_meta(f"job_parent:{job_id}")
+        if not parent or depth > 10:
+            return own
+        before = [x for x in self._note_days(parent, depth + 1) if not own or x[0] < own[0][0]]
+        return before + own
 
     def _settle_of(self, job_id: str | None) -> dict:
-        """0.26.2: what settles which event a request means, from its own message: his words, every note of
-        Cain's on it, and the message it answers when it is his reply to a question, with the day he sent
-        it. Read the same at the preview and at the run, so the card and the write find the same event."""
-        job = self.ledger.job(job_id) if job_id else None
-        if job is None:
-            return {"text": "", "today": None}
-        texts = [self.ledger.job_text(job["id"])]
-        parent = self.ledger.get_meta(f"job_parent:{job['id']}")
-        if parent:
-            texts.append(self.ledger.job_text(parent))
-        try:
-            sent = datetime.fromisoformat(job["created_at"]).astimezone(ZoneInfo(self.tz)).date()
-        except (KeyError, ValueError, TypeError, IndexError):
-            sent = None
-        return {"text": "\n".join(texts), "today": sent}
+        """0.26.2: what settles which event a request means: each text of it with the day it was sent, his message
+        and every note of Cain's on it, and the same for each request it goes on (_chain: a note's rerun, his reply
+        to the question). A day word is read against its own text's day (_day_named). Read once at the preview and
+        kept with the card (settle_kept), so the card and the write find the same event. Empty with no job."""
+        texts: list[list] = []
+        for jid in self._chain(job_id) if job_id else []:
+            job = self.ledger.job(jid)
+            if job is None:
+                continue
+            his, *notes = self.ledger.job_text(jid).split(NOTE_HEAD)
+            days = [d for _, d in self._note_days(jid)][-len(notes):] if notes else []
+            days = [None] * (len(notes) - len(days)) + days
+            texts.append([his, self._local_day(job["created_at"])])
+            texts += [[NOTE_HEAD.strip() + note, day] for note, day in zip(notes, days)]
+        return {"texts": texts} if any(t for t, _ in texts) else {}
 
-    def _day_named(self, c: dict, days: list[date]) -> bool:
+    def _day_named(self, op: str, days: list[date], settle: dict | None) -> bool:
         """0.26.2: his words, or a note of Cain's on his message, name the very day a removal is for
-        ("today", "tomorrow", a weekday, a date), so a one-off like it on another day doesn't make it a
-        question (_part_guard). A removal only: in "move PT tomorrow" the day may be where it goes."""
-        settle = getattr(self, "_settling_words", None) or {}
-        text, sent = settle.get("text", ""), settle.get("today")
-        if c.get("op") != "remove" or not text or sent is None or len(days) != 1:
+        ("today", "tomorrow", a weekday, a date), each read against the day that text was sent, so a one-off
+        like it on another day doesn't make it a question (_part_guard). A removal only: in "move PT tomorrow"
+        the day may be where it goes."""
+        if op != "remove" or len(days) != 1:
             return False
-        return provenance.date_in(text, days[0], sent)
+        for text, sent in (settle or {}).get("texts", []):
+            try:
+                on = date.fromisoformat(sent) if sent else None
+            except (ValueError, TypeError):
+                on = None
+            if text and on is not None and provenance.date_in(text, days[0], on):
+                return True
+        return False
 
-    def _pinned(self, on: list[Found]) -> list[Found]:
-        """0.26.2: the events on the day a note (or his words) names by id: the event's own id, or its
-        series's id for every day of it there. Only an id the calendar read just now holds counts."""
-        text = (getattr(self, "_settling_words", None) or {}).get("text", "")
-        if not text:
-            return []
+    def _pinned(self, asked: str, days: list[date], first: list[Found], rest: list[Found], calendar: str,
+                op: str, settle: dict | None) -> tuple[list[Found], int]:
+        """0.26.2: for a removal, the event on that day a note (or his words) names by id: the event's own id, or
+        its series's id for every day of it there. Only an id the calendar read just now holds counts, on the
+        calendar the model named, and only when his words fit its title: an id that matches an event of another
+        name or on the other calendar pins nothing, and the request is found as without it. Its own fit."""
+        text = "\n".join(t for t, _ in (settle or {}).get("texts", []) if t)
+        if op != "remove" or not text:
+            return [], 0
 
         def named(ident: str) -> bool:
             return len(ident or "") >= 5 and re.search(rf"(?<![\w-]){re.escape(ident)}(?![\w-])", text) is not None
+        on = [f for f in first + rest if any(f.first <= d <= f.last for d in days)]
         hits = [f for f in on if named(f.instance) or named(f.series)]
-        if len({(f.calendar, f.series) for f in hits}) != 1:
-            return []
-        return hits
+        if not hits or len({(f.calendar, f.series) for f in hits}) != 1:
+            return [], 0
+        if any(f.calendar != calendar or not fit(asked, f.title) for f in hits):
+            return [], 0
+        return hits, max(self._fits(asked, f) for f in hits)
 
     def _shown(self, f: Found) -> str:
         """An event as he'd name it, plain: a block of Harness's by what it's for, the rest by title."""
@@ -6535,7 +6618,8 @@ class CalendarChange:
     def _several(self, asked: str, days: list[date], events: list[Found]) -> Unclear:
         when = render.day_words(days[0], self._today()) if len(days) == 1 else f"on {_list(days)}"
         named = ", ".join(self._shown(f) for f in sorted(events, key=self._order))
-        return Unclear(f"more than one event {when} fits {asked}: {named}", "Which one?")
+        return Unclear(f"more than one event {when} fits {asked}: {named}", "Which one?",
+                       events=[_ident(f) for f in events])
 
     def _order(self, f: Found):
         start = f.start if isinstance(f.start, datetime) else \
@@ -6611,7 +6695,9 @@ class CalendarChange:
         return f"Take {name} off {_list(shown)}{where}", f"Took {name} off {_list(shown)}{where}"
 
     # -- working out what to write -------------------------------------------------------------
-    def _plan(self, c: dict, key: str) -> tuple[list[Part], list[str]]:
+    def _plan(self, c: dict, key: str, *, settle: dict | None = None) -> tuple[list[Part], list[str]]:
+        """0.26.2: `settle`, what settles which event it means, handed in by the caller (_settle_of, or the card's
+        own, settle_kept): nothing is kept between requests, and with none nothing is pinned or settled by a day."""
         calendar, op = c["calendar"], c["op"]
         if op == "rule":
             step = self._rule(c)
@@ -6628,9 +6714,16 @@ class CalendarChange:
             found, unreadable = self._read(calendar, days, END_AHEAD)
             return self._plan_end(calendar, c["title"], days[0], c["days"], found, unreadable)
         first, rest, unreadable, unread = self._pool(calendar, days)
-        chosen, best = self._resolve(c["title"], days, first, rest, unreadable, unread, calendar)
-        if best == PART:
-            self._part_guard(c["title"], days, chosen, best, named=self._day_named(c, days))
+        try:
+            chosen, best = self._resolve(c["title"], days, first, rest, unreadable, unread, calendar, op=op,
+                                         settle=settle)
+            if best == PART:
+                self._part_guard(c["title"], days, chosen, best, op=op, settle=settle)
+        except Unclear as why:
+            if why.events:
+                # 0.26.2: which event: the same question again is the same operation between the same events.
+                why.which = json.dumps([op, sorted(set(why.events))])
+            raise
         if op == "remove":
             return self._plan_remove(c["title"], days, chosen, first + rest, unreadable, unread)
         hits = self._hits(chosen, days[0], c["title"])

@@ -3,10 +3,11 @@
 ## 0.26.2
 
 - **A day you name settles which event you mean.** "PT today is cancelled" now takes off today's PT, even when a PT with a near-identical name was on your calendar last week. An event already past never makes it a question.
-- **For a removal, the day in your words counts.** If another event like it is on a different day, the one on the day you named is the one taken off. A weekly series by that name on other days is still asked about.
-- **A note from Cain answers the open question.** A note naming the event's id picks that event, read fresh from your calendar. A note saying the day settles it like your own words. Your own reply, like "the today one", does the same.
-- **Never the same question twice for one message.** If what was added still doesn't settle it, Harness says so once and stops, instead of asking the same thing again on a new card.
-- **Dashes and "at" in titles match alike.** "PT at Clinic", "PT - Clinic" and "PT" followed by a long dash and "Clinic" all fit "PT" the same way, and that never makes events on different days a question.
+- **For a removal, the day in your words counts.** If another event like it is on a different day, the one on the day you named is the one taken off. A weekly series by that name on other days is still asked about, and a move still asks as before.
+- **"Today" means the day it was said.** In your message, your reply and each note from Cain, a word like "today" or "tomorrow" is read against the day that message was sent.
+- **A note from Cain answers the open question.** A note naming the event's id picks that event, only when it is the event you named, on the calendar you meant, read fresh from your calendar. A note saying the day settles it like your own words. Your own reply, like "the today one", does the same.
+- **The card and the change agree.** What settled which event is kept with the card, so a note arriving after the card never changes which event your tap takes off.
+- **Never the same question twice.** If what was added still doesn't settle which event, Harness says once that it won't ask again, and keeps the request open: a later note or your reply naming the day or the event still settles it.
 - Card and approval rules are unchanged: a removal still comes on a card whenever it did before.
 
 ## 0.26.1

@@ -5,15 +5,18 @@ He wrote "Pt today is cancelled". His Gmail calendar held "PT at Synergy Buena V
 same question again after each note from Cain (the day, then the event's id) and after his own "I said
 today". These replay it against a fake calendar, then check each fix on its own: a past event never
 competes, a day he or a note names settles a removal, an id in a note picks the event, and the same
-question is never asked twice for one message. All names and places are invented.
+question is never asked twice for one request. Round 1 of the review (#165) narrowed each fix: an id
+pins only an event that fits, nothing is kept between requests, the card's read is the write's, and the
+request stays open after the one line. All names and places are invented.
 """
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from harness.calendar_change import EXACT, HEAD, PART, fit
-from test_plain_commands import (GMAIL, OWNER, PT_ID, Morning, ask, at, change, gmail_event,  # noqa: F401
-                                 plain_prompt, result)
+from fake_caldav import FAMILY_PATH
+from harness.calendar_change import HEAD, NOTE_HEAD, PART, Unclear, fit
+from test_plain_commands import (GMAIL, OWNER, PT_ID, Morning, ask, at, change, family_event,  # noqa: F401
+                                 gmail_event, plain_prompt, result)
 
 
 @pytest.fixture
@@ -50,13 +53,6 @@ def test_pt_today_is_cancelled_takes_off_todays_pt_and_asks_nothing(m):
         m.tap("Approve")
     assert state(m, "ptsyn1111") == "cancelled"
     assert state(m, "ptsyn1104") == "confirmed"
-
-
-@pytest.mark.parametrize("title", ["PT — Synergy Buena Vista", "PT - Synergy Buena Vista",
-                                   "PT at Synergy Buena Vista", "PT – Synergy Buena Vista"])
-def test_a_dash_a_hyphen_or_at_fit_his_words_alike(title):
-    assert fit("PT", title) == HEAD
-    assert fit("PT", "PT") == EXACT and fit("PT", "PT insurance call") == PART
 
 
 # -- 1. a day he names filters before anything is asked -------------------------------------------
@@ -145,15 +141,214 @@ def test_his_reply_with_a_day_settles_it(m, words):
     _settled(m, out, first)
 
 
-# -- never the same question twice for one message ----------------------------------------------------
+# -- never the same question twice for one request ---------------------------------------------------
 
 def test_the_same_question_is_never_asked_twice_for_one_message(m):
+    """Round 1 of #165's review: asked again, it is not asked, and the request stays open (it was no_action)."""
     mid, first = _asked(m)
     m.claude.script = [ask(REMOVE_PT_TODAY)]
     out = m.handover(paired=OWNER, message=mid, suggestion="Please look again.")
-    assert out["status"] != "needs_clarification", out
+    assert out["status"] == "needs_clarification", out
     assert out.get("said") != first["said"]
     assert "won't ask the same question twice" in out.get("said", "") + " ".join(m.seen())
     assert state(m, "ptsess1111") == "confirmed" and state(m, "ptsyn1118") == "confirmed"
     asked = [t for t in m.seen() if "Which did you mean?" in t]
     assert len(asked) <= 1
+
+
+def _job_of(m, mid):
+    return m.ledger.db.execute("SELECT * FROM jobs WHERE message_id=?", (int(mid),)).fetchone()
+
+
+def _which_asked(m):
+    return sum("Which did you mean?" in t for t in m.seen())
+
+
+def test_a_repeat_across_midnight_is_still_caught(m):
+    """The question renders "tomorrow" before midnight and "today" after: the same events, so the same question."""
+    m.clock.t = datetime(2026, 11, 12, 4, 50, tzinfo=timezone.utc)        # 11:50 PM on Nov 11 there
+    gmail_event(m, "ptsess1112", "Synergy PT session", at(8, day=12), at(9, day=12))
+    gmail_event(m, "ptsyn1118", "PT — Synergy", at(8, day=18), at(9, day=18))
+    tomorrow = change("gmail", "remove", "PT", dates="2026-11-12")
+    m.claude.script = [ask(tomorrow)]
+    mid = m.he_says("PT is off")
+    first = m.handover(paired=OWNER, message=mid)
+    assert first["status"] == "needs_clarification" and "tomorrow" in first["said"], first
+    m.clock.t += timedelta(minutes=20)                                    # 12:10 AM on Nov 12
+    m.claude.script = [ask(tomorrow)]
+    out = m.handover(paired=OWNER, message=mid, suggestion="Please look again.")
+    assert out["status"] == "needs_clarification", out
+    assert "won't ask the same question twice" in out["said"]
+    assert _which_asked(m) == 1
+    assert state(m, "ptsess1112") == "confirmed" and state(m, "ptsyn1118") == "confirmed"
+
+
+def test_a_reply_to_a_reply_is_still_caught(m):
+    mid, first = _asked(m)
+    question = first["cards"][-1]
+    m.clock.t += timedelta(minutes=1)
+    m.claude.script = [ask(REMOVE_PT_TODAY)]
+    m.link.shown_as["777001"] = question                          # Cain showed the question as this message
+    m.he_says("hmm", message_reference={"message_id": "777001"})
+    second = m.handover(paired=OWNER)
+    assert second["status"] == "needs_clarification", second
+    assert "won't ask the same question twice" in second["said"]
+    m.clock.t += timedelta(minutes=1)
+    m.claude.script = [ask(REMOVE_PT_TODAY)]
+    m.link.shown_as["777002"] = second["cards"][-1]                # and the one line as this one
+    m.he_says("what?", message_reference={"message_id": "777002"})
+    third = m.handover(paired=OWNER)
+    assert third["status"] == "needs_clarification", third
+    assert _which_asked(m) == 1
+    assert sum("won't ask the same question twice" in t for t in m.seen()) == 1
+    assert state(m, "ptsess1111") == "confirmed" and state(m, "ptsyn1118") == "confirmed"
+
+
+def test_after_the_one_line_a_note_with_the_day_settles_it(m):
+    mid, first = _asked(m)
+    m.claude.script = [ask(REMOVE_PT_TODAY)]
+    again = m.handover(paired=OWNER, message=mid, suggestion="Please look again.")
+    assert again["status"] == "needs_clarification" and "won't ask the same question twice" in again["said"]
+    assert _job_of(m, mid)["state"] == "needs_clarification"
+    m.claude.script = [ask(REMOVE_PT_TODAY)]
+    out = m.handover(paired=OWNER, message=mid, suggestion="He means today.")
+    _settled(m, out, first)
+
+
+# -- round 1 of #165's review: an id in a note picks only an event that fits ---------------------------
+
+def test_a_note_naming_the_id_of_another_titled_event_that_day_changes_nothing(m):
+    gmail_event(m, "dentist1111", "Dentist", at(14), at(15))
+    mid, first = _asked(m)
+    m.claude.script = [ask(REMOVE_PT_TODAY)]
+    m.handover(paired=OWNER, message=mid, suggestion="He means event dentist1111.")
+    if any(lab == "Approve" for lab in m.labels()):
+        m.tap("Approve")
+    assert state(m, "dentist1111") == "confirmed"
+    assert state(m, "ptsess1111") == "confirmed" and state(m, "ptsyn1118") == "confirmed"
+
+
+def test_a_note_naming_an_id_on_the_other_calendar_changes_nothing(m):
+    family_event(m, "famptx1111", "PT", at(16), at(17))
+    path = FAMILY_PATH + "famptx1111.ics"
+    mid, first = _asked(m)
+    m.claude.script = [ask(REMOVE_PT_TODAY)]
+    m.handover(paired=OWNER, message=mid, suggestion="He means event famptx1111.")
+    if any(lab == "Approve" for lab in m.labels()):
+        m.tap("Approve")
+    assert path in m.icloud.events
+    assert state(m, "ptsess1111") == "confirmed" and state(m, "ptsyn1118") == "confirmed"
+
+
+# -- round 1: no state kept between requests -----------------------------------------------------------
+
+def test_two_requests_back_to_back_share_nothing(m):
+    gmail_event(m, "ptsess1111", "Synergy PT session", at(8), at(9))
+    gmail_event(m, "ptsyn1118", "PT — Synergy", at(8, day=18), at(9, day=18))
+    params = {"changes": [REMOVE_PT_TODAY]}
+    with m.ledger.tx() as db:
+        one = m.ledger.made_job(OWNER, "PT is off" + NOTE_HEAD + ", his assistant. These are not his words: "
+                                "He means event ptsess1111, today.]", kind="message", db=db)
+        m.ledger.event("job_note", {"job": one}, db=db)               # when the note came (_note_days)
+        two = m.ledger.made_job(OWNER, "PT is off, the other one", kind="message", db=db)
+    seen = m.cc.preview(m.ledger.job(one), {}, params)
+    assert seen is not None and "Synergy PT session" in " ".join(seen.lines)
+    assert not hasattr(m.cc, "_settling_words")
+    assert m.cc.preview(m.ledger.job(two), {}, params) is None
+    assert m.ledger.job(two)["state"] == "needs_clarification"
+    assert m.cc.preview_quiet(m.ledger.job(two), params) is None
+    with pytest.raises(Unclear):
+        m.cc._plan_all(params, "preview")                     # no job, no settle: nothing pinned
+
+
+# -- round 1: the card and the write find the same event -------------------------------------------------
+
+def test_a_note_arriving_between_the_card_and_the_tap_never_moves_the_write(m):
+    gmail_event(m, "ptsess1111", "Synergy PT session", at(8), at(9))
+    gmail_event(m, "ptstr1111", "PT stretch", at(16), at(17))
+    m.claude.script = [ask(REMOVE_PT_TODAY)]
+    mid = m.he_says("PT is off")
+    first = m.handover(paired=OWNER, message=mid)
+    assert first["status"] == "needs_clarification", first
+    m.claude.script = [ask(REMOVE_PT_TODAY)]
+    out = m.handover(paired=OWNER, message=mid, suggestion="He means event ptsess1111.")
+    assert out["status"] == "waiting for his tap", out
+    card = m.ledger.db.execute("SELECT id, job_id FROM proposals WHERE state='proposed'").fetchone()
+    assert m.cc.settle_kept(card["id"]), "the card keeps what settled it"
+    # A note naming the other event lands on the request's text after the card was shown.
+    with m.ledger.tx() as db:
+        db.execute("UPDATE job_text SET text=replace(text, 'ptsess1111', 'ptstr1111') WHERE job_id=?",
+                   (card["job_id"],))
+    m.tap("Approve")
+    assert state(m, "ptstr1111") == "confirmed"
+    assert state(m, "ptsess1111") == "cancelled"
+
+
+def test_a_card_from_before_keeps_nothing_and_pins_nothing(m):
+    """A proposal with no kept settle plans as 0.26.1 did."""
+    assert m.cc.settle_kept("no-such-proposal") == {}
+
+
+# -- round 1: a day word is read against its own message's day --------------------------------------------
+
+def test_today_in_the_original_is_the_originals_day_not_the_replys(m):
+    with m.ledger.tx() as db:
+        original = m.ledger.made_job(OWNER, "PT today is cancelled", kind="message", db=db)
+    m.clock.t += timedelta(days=1)                                       # his "yes" the next day
+    with m.ledger.tx() as db:
+        reply = m.ledger.made_job(OWNER, "yes", kind="message", db=db)
+        m.ledger.set_meta(f"job_parent:{reply}", original, db)
+    settle = m.cc._settle_of(reply)
+    nov11, nov12 = at(8).date(), at(8, day=12).date()
+    assert m.cc._day_named("remove", [nov11], settle)
+    assert not m.cc._day_named("remove", [nov12], settle)
+    assert not m.cc._day_named("move", [nov11], settle)
+    assert not m.cc._day_named("remove", [nov11], {})
+
+
+def test_a_notes_today_is_read_against_the_day_the_note_came(m):
+    mid, first = _asked(m)
+    m.clock.t += timedelta(days=1)
+    m.cc.ledger.event("job_note", {"job": "unrelated"})
+    job = _job_of(m, mid)
+    with m.ledger.tx() as db:
+        db.execute("UPDATE job_text SET text=text || ? WHERE job_id=?",
+                   (NOTE_HEAD + ", his assistant. These are not his words: He means today.]", job["id"]))
+        m.ledger.event("job_note", {"job": job["id"]}, db=db)
+    settle = m.cc._settle_of(job["id"])
+    assert settle["texts"][-1][1] == at(8, day=12).date().isoformat()
+    assert m.cc._day_named("remove", [at(8, day=12).date()], settle)
+    assert not m.cc._day_named("remove", [at(8).date()], settle)
+
+
+# -- round 1: fit is as on main; the past-event filter and the day rule fix the case -------------------
+
+def test_move_pt_tomorrow_with_pt_at_insurance_tomorrow_and_pt_today_still_asks(m):
+    assert fit("PT", "PT at Insurance") == PART and fit("PT", "PT — Insurance") == HEAD
+    gmail_event(m, "pttoday1111", "PT", at(8), at(9))
+    gmail_event(m, "ptins1112", "PT at Insurance", at(10, day=12), at(11, day=12))
+    move = change("gmail", "move", "PT", dates="2026-11-12", start="2026-11-12T11:30:00-05:00",
+                  end="2026-11-12T12:30:00-05:00")
+    out = m.tells("move PT tomorrow to 11:30", ask(move))
+    assert out["status"] == "needs_clarification" and "Which did you mean?" in out["said"], out
+    assert m.gmail_times("ptins1112") == ("10:00", "11:00") and m.gmail_times("pttoday1111") == ("08:00", "09:00")
+
+
+# -- round 1: the missing edges ---------------------------------------------------------------------------
+
+def test_a_series_by_that_name_on_another_day_is_still_asked_when_a_day_is_named(m):
+    gmail_event(m, "ptsess1111", "Synergy PT session", at(8), at(9))
+    for day in (12, 19):
+        gmail_event(m, f"ptweekly_202611{day}", "PT", at(17, day=day), at(18, day=day), series="ptweekly")
+    out = m.tells("no PT today", ask(REMOVE_PT_TODAY))
+    assert out["status"] == "needs_clarification" and "Which did you mean?" in out["said"], out
+    assert state(m, "ptsess1111") == "confirmed"
+
+
+def test_a_move_with_a_day_word_keeps_the_old_check(m):
+    gmail_event(m, "ptsess1111", "Synergy PT session", at(8), at(9))
+    gmail_event(m, "ptsyn1118", "PT — Synergy", at(8, day=18), at(9, day=18))
+    move = change("gmail", "move", "PT", start="2026-11-11T11:30:00-05:00", end="2026-11-11T12:30:00-05:00")
+    out = m.tells("move PT today to 11:30", ask(move))
+    assert out["status"] == "needs_clarification" and "Which did you mean?" in out["said"], out
+    assert m.gmail_times("ptsess1111") == ("08:00", "09:00")
