@@ -187,7 +187,9 @@ describe("the probe's alarms and its outside heartbeat", () => {
     world(dir, T + 600, false);
     expect((await runPass({ ...d, now: T + 600 })).failed).toEqual(["answer"]);
     expect(pings.length).toBe(1);
-    expect(notices).toEqual([["tell", "frozen", "asked 10 minutes ago"]]);
+    // Frozen with no run of his session on file to start fresh (0.25.2 round 1): told at once, as such.
+    expect(notices).toEqual([["tell", "frozen-nostart", "asked 10 minutes ago, and there was no run of his session to start fresh"]]);
+    expect(JSON.parse(readFileSync(p.stuck, "utf8"))).toMatchObject({ raised: "frozen", told: true });
   });
   test("only the App's own stopped mode (mode none) silences the alarm and the ask", async () => {
     const dir = tmp(); world(dir);
