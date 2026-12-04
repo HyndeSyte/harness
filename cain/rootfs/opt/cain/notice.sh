@@ -56,8 +56,10 @@
 # back) and "frozen-nostart" (the App couldn't start him fresh) tell the rest). Told once a stop, his bot and Home Assistant at the raise, never repeated daily;
 # cleared only when he answers a liveness check asked after the raise.
 # Since 0.25.3, "heals" (kind "heals-unsaid": the day's count of quiet heals didn't reach his bot after 3
-# tries, so it is told once this way, every count still owed in one alarm; for information, never cleared,
-# Home Assistant once).
+# tries, or a send's outcome was lost, so it is told once this way, every count still owed in one alarm; for
+# information, never cleared, Home Assistant once a raise). Each raise carries its own fingerprint (tell's
+# third argument, kept as its ref), so a new raise is delivered afresh even when its words match the last
+# one's (round 2, C); the very same raise told again sends nothing new and exits 4.
 # Since 0.21.0, the site feed (feed/main.ts), one group per kind so no feed alarm replaces another (round 1):
 # "surfaceoff", "surfacedrop", "surfaceempty" and "surfacerot" (kinds "surface-off", "surface-dropped",
 # "surface-empty", "surface-rotation"; cleared together at its next good upload, "clear surface"),
@@ -75,7 +77,10 @@
 # is kept and tried again. The state is root's, in /data/c1/notice.d. Nothing
 # here runs without the lock: a writer that can't have it within 30 seconds exits 75, and the
 # alarm is raised again by its caller or the next tick.
-#   notice.sh tell <alarm> [cause]   raise it; raised already, only its repeats and retries run
+#   notice.sh tell <alarm> [cause] [ref]
+#                                    raise it; raised already, only its repeats and retries run (ref: a
+#                                    raise's own fingerprint, heals-unsaid only; that very raise told
+#                                    again exits 4 when nothing new was sent)
 #   notice.sh clear running          Cain runs again: the stop and session groups clear
 #   notice.sh clear switched         Cain runs as his own user: those and the switch group clear
 #   notice.sh clear screen           his prompt is back (unstick.sh): the screen group clears
@@ -108,7 +113,7 @@
 #                                    once his bot took it, 1 otherwise (its caller keeps it and tries again)
 #   notice.sh text <alarm> [cause]   an alarm's title and text, one line each (tests, docs)
 # Exits 0 when done, 1 when something stays to be kept or sent (said on stderr), 2 on a wrong
-# use, 75 when it couldn't have the lock.
+# use, 4 when a heals-unsaid raise was already raised and nothing was sent, 75 when it couldn't have the lock.
 set -uo pipefail
 umask 077
 OPT="${NOTICE_OPT:-/opt/cain}"
@@ -338,22 +343,23 @@ plain() { printf '%s' "$1" | tr '\r\n' '  ' | sed 's/ *\xe2\x80\x94 */, /g; s/ad
 # group (any alarm of it, a replaced one included: it stays to be taken down), and whether it has
 # cleared (its notification still to come down).
 load() {   # load <group>
-  kind=""; cause=""; sent=0; fp=""; discord=0; clear=0; shown=0; told=0; G="$1"
+  kind=""; cause=""; sent=0; fp=""; discord=0; clear=0; shown=0; told=0; ref=""; G="$1"
   [ -f "$DIR/$G" ] || return 1
   local k v
   while IFS=' ' read -r k v; do
     case "$k" in kind) kind="$v" ;; cause) cause="$v" ;; sent) sent="$v" ;; fp) fp="$v" ;; discord) discord="$v" ;;
-      clear) clear="$v" ;; shown) shown="$v" ;; told) told="$v" ;; esac
+      clear) clear="$v" ;; shown) shown="$v" ;; told) told="$v" ;; ref) ref="$v" ;; esac
   done < "$DIR/$G"
   case "$sent" in ''|*[!0-9]*) sent=0 ;; esac
   case "$told" in ''|*[!0-9]*) told=0 ;; esac
   [[ "$fp" =~ ^[0-9a-f]{16}$ ]] || fp=""
+  [[ "$ref" =~ ^[0-9a-f]{1,32}$ ]] || ref=""
   [ "$shown" = 1 ] || shown=0
   [ "$(group_of "$kind" 2>/dev/null)" = "$G" ] && alarm "$kind" "$cause"
 }
 save() {
   if mkdir -p "$DIR" 2>/dev/null \
-     && printf 'kind %s\ncause %s\nsent %s\nfp %s\ndiscord %s\nclear %s\nshown %s\ntold %s\n' "$kind" "$cause" "$sent" "$fp" "$discord" "$clear" "$shown" "$told" > "$DIR/.$G.tmp" 2>/dev/null \
+     && printf 'kind %s\ncause %s\nsent %s\nfp %s\ndiscord %s\nclear %s\nshown %s\ntold %s\nref %s\n' "$kind" "$cause" "$sent" "$fp" "$discord" "$clear" "$shown" "$told" "${ref:-}" > "$DIR/.$G.tmp" 2>/dev/null \
      && mv -fT "$DIR/.$G.tmp" "$DIR/$G" 2>/dev/null; then return 0; fi
   rm -f "$DIR/.$G.tmp" 2>/dev/null
   echo "[cain] alarm '$kind': its state couldn't be kept ($DIR/$G), so its caller raises it again" >&2
@@ -387,6 +393,7 @@ discord_send() {
 }
 
 deliver() {   # a group's raised alarm: Discord once, Home Assistant daily or when its hook changed
+  SAID=""
   alarm "$kind" "$cause" || return 1
   local now h said="" missed=""
   if [ "$discord" != 1 ]; then
@@ -402,6 +409,7 @@ deliver() {   # a group's raised alarm: Discord once, Home Assistant daily or wh
     fi
   else missed="${missed:+$missed and }Home Assistant (no notice_hook set)"; fi
   save || return 1
+  SAID="$said"
   [ -z "$said" ] || echo "[cain] alarm '$kind' sent to $said"
   [ -z "$missed" ] || echo "[cain] alarm '$kind' not yet through to $missed: tried again in 10 minutes" >&2
   return 0
@@ -421,12 +429,20 @@ rank() {
   case "$1" in breach) echo 6 ;; switch-stopped) echo 5 ;; switch-blocked|damaged) echo 4 ;; setup) echo 3 ;; exited) echo 2 ;;
     held|switch-restart|session|channel|server-gone|self-restart|self-off|self-refused|self-loops|switch-waits|waiting|stalled|signin|phone|probe|needs-signin|api-down|restarts|self-loop|boots|asked-loop|start-loop|update-exits|update-unseen|update-boots|update-asked|update-starts|unseen-loop|turn-long|tampered|nginx|usage-limit|frozen|frozen-unhealed|frozen-again|frozen-tried|frozen-nostart) echo 1 ;; *) echo 0 ;; esac
 }
-tell() {   # tell <kind> [cause]
-  local g c
+tell() {   # tell <kind> [cause] [ref]
+  local g c r=""
   g="$(group_of "$1")" || { echo "notice: no alarm called '$1'" >&2; return 2; }
   c="$(plain "${2:-}")"
+  # A raise's own fingerprint (heals-unsaid only): a new one is a new raise, whatever its words.
+  if [ "$1" = heals-unsaid ]; then r="$(printf '%s' "${3:-}" | tr -cd '0-9a-f' | cut -c1-32)"; fi
   if load "$g" && [ "$clear" != 1 ]; then
-    if [ "$kind" = "$1" ] && [ "$cause" = "$c" ]; then
+    if [ "$kind" = "$1" ] && [ "$cause" = "$c" ] && [ "$ref" = "$r" ]; then
+      if [ "$1" = heals-unsaid ]; then
+        deliver || return
+        [ -n "$SAID" ] && return 0
+        echo "[cain] alarm '$1' was raised already: nothing new sent" >&2
+        return 4
+      fi
       # The tamper alarm, told again (the probe does so daily while it lasts): his bot hears it again
       # once a day has passed since it last did, as Home Assistant does.
       if [ "$1" = tampered ] && [ "$discord" = 1 ] && [ $(( $(date +%s) - told )) -ge "$DAY" ]; then discord=0; fi
@@ -439,7 +455,7 @@ tell() {   # tell <kind> [cause]
   fi
   # A new alarm for the group: delivered afresh, but what Home Assistant shows for the group is
   # kept (shown), so a notification of the alarm it replaces still comes down when it clears.
-  G="$g"; kind="$1"; cause="$c"; sent=0; fp=""; discord=0; clear=0; told=0
+  G="$g"; kind="$1"; cause="$c"; sent=0; fp=""; discord=0; clear=0; told=0; ref="$r"
   deliver
 }
 clear_groups() {   # clear_groups running|switched|screen|delivered|phone
@@ -563,7 +579,7 @@ mkdir -p "$DIR" 2>/dev/null && exec 9>"$DIR/.lock" \
   || { echo "[cain] alarms: no place for their state ($DIR)" >&2; exit 75; }
 flock -w "${NOTICE_LOCK_S:-30}" 9 || { echo "[cain] alarms: another writer kept the lock; this one is raised again by its caller or the next tick" >&2; exit 75; }
 case "$1" in
-  tell) tell "${2:-}" "${3:-}" ;;
+  tell) tell "${2:-}" "${3:-}" "${4:-}" ;;
   clear) clear_groups "${2:-}" ;;
   tick) tick ;;
   probe) probe ;;

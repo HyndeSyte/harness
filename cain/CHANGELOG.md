@@ -4,7 +4,7 @@
 
 - If Cain answers again at the very moment the App starts his session fresh, the fresh start is now followed through and counted, instead of being lost.
 - If a fresh start of his session gets stuck part way, his next answer now brings the stop down quietly, instead of telling you the App couldn't start him fresh.
-- The line counting a day's quiet restarts is sent at most once. If his bot can't take it after three tries, it reaches you once as an alarm instead, and a line whose day has passed is dropped. A newer count waits behind an older one instead of replacing it.
+- The line counting a day's quiet restarts is never lost and normally comes once. If his bot can't take it after three tries, or a send is cut off before the App knows how it went, it reaches you once as an alarm instead (after a cut-off send you may rarely get both), and each such alarm reaches you, even one worded like an earlier day's. A line whose day has passed is dropped. A newer count waits behind an older one instead of replacing it.
 - A record of a stop left behind once can no longer hide later ones, so a stop that cleared stays cleared.
 
 ## 0.25.2

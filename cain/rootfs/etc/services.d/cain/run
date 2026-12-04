@@ -1057,7 +1057,9 @@ while session_up; do
   # answer once more under the probe's fresh lock, which a quiet clear also holds (Cain 0.25.3), and only
   # then writes its taken marker and answers "end <pass>"; only that answer ends the run. "wait" (the lock
   # is held) and "declined" (a newer mark) leave the mark for the next look. fresh-done then confirms that
-  # this run was ended for the mark; a take with no fresh-done within 3 minutes counts as abandoned. The
+  # this run was ended for the mark. The timeouts below bound that at 2 minutes 13 seconds from the taken
+  # marker (probe/core.ts TAKE_WORST_S); a take with no fresh-done one probe interval past that counts as
+  # abandoned. The
   # replacement run's own start record confirms the fresh start, and the probe's 30 minutes and its hour
   # both run from that recorded start. The owner is told only when the fresh start doesn't bring him back,
   # when it can't be made in time, or when one was already made within the hour before this freeze.

@@ -52,13 +52,14 @@
 // (probe/folder.ts): root's, 0700, not a symlink, or the probe refuses and alarms once.
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, writeSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
+import { dlopen, FFIType, read } from "bun:ffi";
 import { dirname, join } from "node:path";
 import { heartbeatUrl } from "../security/core";
 import { chainVerdicts, checkFolder, FolderTampered, folderWhy } from "./folder";
 import {
   afterStart, alarmFor, askDue, bootKind, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
   inWindow, lastCode, lastSlot, logLine, longTurn, parseBoots, pass, type Pass, PASS_EVERY_S, PROBE_LINE, pruneStarts, parseSelf, parseStarts,
-  parseAsked, parseUnseen, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, FRESH_WAIT_S, toolLive, type Stuck, stopTold, healsLine, healsWhen, SAY_TRIES, type Said, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
+  parseAsked, parseUnseen, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, FRESH_WAIT_S, toolLive, type Stuck, stopTold, healsLine, healsWhen, SAY_TRIES, type Said, sayId, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
   unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
 } from "./core";
 
@@ -101,7 +102,8 @@ export const paths = (e: Record<string, string | undefined> = env) => {
     // that run for the mark (freshDone: only that the old run ended; the replacement run's own record
     // confirms the fresh start). stuckTold: the stop's state when stuck.json can't be written, so a told
     // stop isn't told again every pass (round 2, 8). freshLock (0.25.3, follow-up 1): held by a pass's quiet
-    // clear and by fresh-take's publish of the taken marker, so the two never cross.
+    // clear and by fresh-take's last checks and publish of the taken marker, so the two never cross: a kernel
+    // lock on this file (flock), let go when its holder ends, and the file itself never removed (round 2, D).
     fresh: join(R, "fresh"), freshTaken: join(R, "fresh-taken"), freshDone: join(R, "fresh-done"), stuckTold: join(R, "stuck-told"),
     freshLock: join(R, "fresh.lock"),
     delivered: e.CHECKIN_DELIVERED ?? "/data/checkin.delivered",
@@ -130,8 +132,23 @@ const text = (p: string) => {
 };
 const json = <T>(p: string): T | null => { const t = text(p); try { return t === null ? null : JSON.parse(t) as T; } catch { return null; } };
 const exists = (p: string) => { guard(p); try { lstatSync(p); return true; } catch { return false; } };
-// Tests only: a removal or a write made to fail on purpose (follow-ups 3 and 4). Empty on the Pi.
-export const faults: { rm?: (p: string) => void; write?: (p: string) => void } = {};
+// Tests only: a removal or a write made to fail on purpose (follow-ups 3 and 4). Never exported (round 2, H):
+// it comes in only through a pass's or a take's own dependencies (PassDeps.faults, TakeIO.faults), is set
+// for that call alone and taken away when it ends. Nothing on the Pi passes one.
+export interface Faults { rm?: (p: string) => void; write?: (p: string) => void }
+let faults: Faults = {};
+function withFaults<T>(f: Faults | undefined, fn: () => T): T {
+  if (!f) return fn();
+  const was = faults;
+  faults = f;
+  try { return fn(); } finally { faults = was; }
+}
+async function withFaultsAsync<T>(f: Faults | undefined, fn: () => Promise<T>): Promise<T> {
+  if (!f) return fn();
+  const was = faults;
+  faults = f;
+  try { return await fn(); } finally { faults = was; }
+}
 const rm = (p: string) => { guard(p); faults.rm?.(p); rmSync(p, { force: true }); };
 const num = (p: string) => { const n = Number((text(p) ?? "").trim().split(/\s+/)[0]); return Number.isFinite(n) && n > 0 ? n : null; };
 // Whole or not at all, root's alone: written under a fresh temp name created exclusively (never
@@ -263,6 +280,7 @@ export interface PassDeps {
   ping: () => Promise<boolean>;                      // false: not sent (unset, or it failed)
   notice: (...args: string[]) => number;             // notice.sh's exit code
   between?: () => void;                              // tests: a step that lands between the stop's two reads
+  faults?: Faults;                                   // tests: a removal or a write made to fail (round 2, H)
 }
 
 // One pass: the facts, the hourly liveness check and its answer, the pass kept, the ping only when it
@@ -270,7 +288,8 @@ export interface PassDeps {
 // Stop changes none of it: his session runs and answers through a Stop. Only the App's own stopped
 // mode (mode none: the App stopped his session on purpose and has told him) silences the alarm and
 // the ping.
-export async function runPass(d: PassDeps): Promise<Pass> {
+export function runPass(d: PassDeps): Promise<Pass> { return withFaultsAsync(d.faults, () => passOnce(d)); }
+async function passOnce(d: PassDeps): Promise<Pass> {
   const { p, now } = d;
   // Both folders looked at first: a refused folder ends the pass here, so nothing is pinged.
   checkFolder(p.dir); checkFolder(p.run);
@@ -419,16 +438,19 @@ export function txSig(tx: { sig: string } | null): string { return tx ? createHa
 // be), whichever was kept last (0.25.3, follow-up 4): each write carries a sequence one above both files',
 // so a fallback whose removal failed never hides a later stuck.json. Equal (or neither numbered, from
 // before 0.25.3), the fallback, as before. 0.25.2's single owed line (sayOwed) is read as a count made
-// when it came due (healsTold).
+// when it came due (healsTold), or now when that is missing (round 2, G); one whose count can't be read is
+// dropped, and the log says so.
 type KeptStuck = Stuck & { kept?: number };
 const keptOf = (k: KeptStuck | null) => (k && Number.isSafeInteger(k.kept) && k.kept! > 0 ? k.kept! : 0);
-export function readStuck(p: Paths): Stuck {
+export function readStuck(p: Paths, now = Math.floor(Date.now() / 1000)): Stuck {
   const a = json<KeptStuck>(p.stuck), b = json<KeptStuck>(p.stuckTold);
   const pick: KeptStuck = { ...((b && keptOf(b) >= keptOf(a)) ? b : a ?? b ?? {}) };
   delete pick.kept;
-  if (typeof pick.sayOwed === "string" || pick.sayOwed !== undefined) {
+  if (pick.sayOwed !== undefined) {
     const n = Number(/restarted (\d+) times/.exec(String(pick.sayOwed))?.[1]);
-    if (Number.isSafeInteger(n) && n > 0 && pick.healsTold !== undefined) pick.says = [...(pick.says ?? []), { n, at: pick.healsTold }];
+    const at = Number.isSafeInteger(pick.healsTold) ? pick.healsTold! : now;
+    if (Number.isSafeInteger(n) && n > 0) pick.says = [...(pick.says ?? []), { n, at }];
+    else log("a line of the day's quiet heals kept by an earlier version couldn't be read: dropped");
     delete pick.sayOwed;
   }
   return pick;
@@ -452,56 +474,98 @@ function keepStuck(p: Paths, st: Stuck): boolean {
   return false;
 }
 // The fresh lock (0.25.3, follow-up 1): one holder at a time of the step between reading the fresh
-// start's steps and acting on them, a pass's quiet clear or fresh-take's publish. Taken by an exclusive
-// create (never following a link); one older than FRESH_LOCK_STALE_S was left by a holder that died and is
-// taken over. undefined when it couldn't be had within FRESH_LOCK_WAIT_MS: the caller does nothing now.
-export const FRESH_LOCK_STALE_S = 30;
+// start's steps and acting on them, a pass's quiet clear or fresh-take's last checks and publish. A kernel
+// lock (round 2, D): flock(2) on the lock file, through bun:ffi, on a descriptor this process opened, let go
+// when it closes it or ends however it ends, so a holder that dies holds nothing and no stale lock is ever
+// taken over. The file is never removed, so no holder can delete another's lock. undefined when it couldn't
+// be had within FRESH_LOCK_WAIT_MS, or flock isn't there: the caller does nothing now.
 export const FRESH_LOCK_WAIT_MS = 3000;
+const LIBCS = ["libc.so.6", "libc.musl-x86_64.so.1", "libc.musl-aarch64.so.1"];
+let flockLib: ((fd: number, op: number) => number) | null = null;
+let flockErr: () => number = () => 0;
+const LOCK_EX = 2, LOCK_NB = 4, EWOULDBLOCK = 11;
+// The lock taken now, without waiting: its descriptor, or null while another holds it (throws when flock
+// can't be had at all). Exported for tests, which hold it as another process would.
+export function freshLockTry(p: Paths): number | null {
+  if (!flockLib)
+    for (const n of LIBCS)
+      try {
+        const sy = dlopen(n, { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 }, __errno_location: { args: [], returns: FFIType.ptr } }).symbols;
+        flockLib = sy.flock as never; flockErr = () => read.i32(sy.__errno_location() as never, 0);
+        break;
+      } catch { /* the next */ }
+  if (!flockLib) throw new Error("no flock in this image's C library");
+  guard(p.freshLock);
+  const fd = openSync(p.freshLock, constants.O_RDWR | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0), 0o600);
+  try { if (!fstatSync(fd).isFile()) throw new Error("the fresh lock isn't a plain file"); }
+  catch (e) { closeSync(fd); throw e; }
+  if (flockLib(fd, LOCK_EX | LOCK_NB) === 0) return fd;
+  const err = flockErr();
+  closeSync(fd);
+  if (err === EWOULDBLOCK) return null;
+  throw new Error(`the fresh lock failed (errno ${err})`);
+}
 export function withFreshLock<T>(p: Paths, fn: () => T): T | undefined {
   const until = Date.now() + FRESH_LOCK_WAIT_MS;
   guard(p.freshLock);
   mkdirSync(dirname(p.freshLock), { recursive: true, mode: 0o700 });
+  let fd: number | null;
   for (;;) {
-    guard(p.freshLock);
-    try { const fd = openSync(p.freshLock, "wx", 0o600); try { writeSync(fd, `${process.pid}\n`); } finally { closeSync(fd); } break; }
-    catch (e: any) {
-      if (e instanceof FolderTampered) throw e;
-      if (e?.code !== "EEXIST") { log(`the fresh lock couldn't be made: ${String(e).slice(0, 80)}`); return undefined; }
-      try { if (Date.now() - lstatSync(p.freshLock).mtimeMs > FRESH_LOCK_STALE_S * 1000) { rmSync(p.freshLock, { force: true }); continue; } }
-      catch { continue; }
-      if (Date.now() > until) return undefined;
-      Bun.sleepSync(25);
-    }
+    try { fd = freshLockTry(p); }
+    catch (e) { if (e instanceof FolderTampered) throw e; log(`the fresh lock couldn't be taken: ${String(e).slice(0, 80)}`); return undefined; }
+    if (fd !== null) break;
+    if (Date.now() > until) return undefined;
+    Bun.sleepSync(25);
   }
-  try { return fn(); } finally { try { rmSync(p.freshLock, { force: true }); } catch { /* left: stale in FRESH_LOCK_STALE_S */ } }
+  try { return fn(); } finally { closeSync(fd); }
 }
 // The day's quiet heals, owed to him (0.25.3, follow-up 3; core healsLine): a line whose day has passed is
-// dropped; after SAY_TRIES failed sends every line still owed goes as one grouped alarm (notice.sh
-// heals-unsaid, his bot and his phone); otherwise the oldest is taken off the queue and kept before it is
-// said (a write that fails means it isn't said this pass), and put back with its failed send counted when
-// notice.sh says it wasn't delivered.
+// dropped. Never taken out of the state before it is sent (round 2, B): each line carries a stable delivery
+// id, and is kept marked in flight (with the time) before its send, and taken out only once notice.sh reports
+// it delivered (exit 0, and nothing else). A line found still in flight on a later pass (a send whose outcome
+// was never kept) goes out once through the grouped alarm, with any line past SAY_TRIES failed sends: a
+// repeat is possible, a loss is not. Otherwise the oldest is said; a send that fails puts it back, its failed
+// send counted, and a write that fails then leaves it in flight for the alarm. The grouped alarm (notice.sh
+// heals-unsaid, his bot and his phone) carries a fingerprint of its lines and its attempt (round 2, C), so a
+// new raise is always delivered, never taken as the one before.
 function sayHeals(d: PassDeps): void {
   const { p, now, tz } = d;
-  const st = readStuck(p);
-  const owed: Said[] = st.says ?? [];
+  const owed: Said[] = readStuck(p, now).says ?? [];
   if (!owed.length) return;
-  const save = (q: Said[]): boolean => { const n: Stuck = { ...readStuck(p) }; if (q.length) n.says = q; else delete n.says; return keepStuck(p, n); };
-  const live = owed.filter((e) => healsLine(e, now, tz) !== null);
+  const withId = owed.map((e) => (e.id ? e : { ...e, id: sayId(e) }));
+  // The queue written back: each line in `q`, the rest of the state read again; false when nothing could.
+  const save = (q: Said[]): boolean => { const n: Stuck = { ...readStuck(p, now) }; if (q.length) n.says = q; else delete n.says; return keepStuck(p, n); };
+  const live = withId.filter((e) => healsLine(e, now, tz) !== null);
   if (live.length < owed.length) log(`${owed.length - live.length} count of the day's quiet heals wasn't said before its day passed: dropped`);
+  // A line is replaced by its update (matched by id) in the queue as it is now, others left as they are.
+  const merge = (q: Said[], put: Said[], gone: Set<string> = new Set()): Said[] =>
+    q.filter((e) => !gone.has(e.id ?? sayId(e))).map((e) => put.find((x) => x.id === (e.id ?? sayId(e))) ?? e);
+  const queue = () => (readStuck(p, now).says ?? []).map((e) => (e.id ? e : { ...e, id: sayId(e) })).filter((e) => healsLine(e, now, tz) !== null);
   if (!live.length) { save([]); return; }
-  if (live.some((e) => (e.tries ?? 0) >= SAY_TRIES)) {
-    if (!save([])) { log("the day's quiet heals couldn't be taken off his queue, so no alarm this pass"); return; }
-    const cause = live.map((e) => `${e.n} times in the 24 hours up to ${healsWhen(e.at, now, tz)}`).join("; ");
-    if (d.notice("tell", "heals-unsaid", cause) <= 1) log(`the day's quiet heals didn't reach his bot after ${SAY_TRIES} tries: told once as an alarm`);
-    else if (save([...live, ...(readStuck(p).says ?? [])])) log("the alarm for the day's quiet heals wasn't taken: tried again at the next pass");
-    else log("the alarm for the day's quiet heals wasn't taken, and they couldn't be kept: dropped");
+  // Any line in flight or past its tries: every line still owed goes in the one alarm.
+  const group = live.some((e) => e.flight !== undefined || (e.tries ?? 0) >= SAY_TRIES) ? live : [];
+  if (group.length) {
+    const sent = group.map((e) => ({ ...e, flight: now, alarms: (e.alarms ?? 0) + 1 }));
+    if (!save(merge(live, sent))) { log("the day's quiet heals couldn't be marked in flight, so no alarm this pass"); return; }
+    const cause = sent.map((e) => `${e.n} times in the 24 hours up to ${healsWhen(e.at, now, tz)}`).join("; ");
+    const ref = createHash("sha256").update(sent.map((e) => `${e.id} ${e.alarms}`).join(",")).digest("hex").slice(0, 16);
+    const code = d.notice("tell", "heals-unsaid", cause, ref);
+    if (code !== 0) { log(`the alarm for the day's quiet heals wasn't taken (notice.sh ${code}): tried again at the next pass`); return; }
+    if (save(merge(queue(), [], new Set(sent.map((e) => e.id!))))) log(`the day's quiet heals didn't reach his bot after ${SAY_TRIES} tries, or a send's outcome was lost: told once as an alarm`);
+    else log("the alarm for the day's quiet heals was taken, but couldn't be marked delivered: it may come once more");
     return;
   }
-  const [first, ...rest] = live;
-  if (!save(rest)) { log("the day's quiet heals couldn't be taken off his queue before saying it: tried again at the next pass"); return; }
-  if (d.notice("say", healsLine(first, now, tz)!) === 0) { log("the day's quiet heals were said to him"); return; }
-  if (save([{ ...first, tries: (first.tries ?? 0) + 1 }, ...(readStuck(p).says ?? [])])) log("the day's quiet heals weren't delivered to his bot: tried again at the next pass");
-  else log("the day's quiet heals weren't delivered to his bot, and couldn't be kept: dropped");
+  const first: Said = { ...live[0], flight: now };
+  if (!save(merge(live, [first]))) { log("the day's quiet heals couldn't be marked in flight before saying it: tried again at the next pass"); return; }
+  if (d.notice("say", healsLine(first, now, tz)!) === 0) {
+    if (save(merge(queue(), [], new Set([first.id!])))) log("the day's quiet heals were said to him");
+    else log("the day's quiet heals were said to him, but couldn't be marked delivered: the alarm may say them once more");
+    return;
+  }
+  const back: Said = { ...first, tries: (first.tries ?? 0) + 1 };
+  delete back.flight;
+  if (save(merge(queue(), [back]))) log("the day's quiet heals weren't delivered to his bot: tried again at the next pass");
+  else log("the day's quiet heals weren't delivered to his bot, and couldn't be put back: kept in flight, for the alarm at the next pass");
 }
 // The steps of the fresh start the stop asked for, as root saw them (round 2): taken (the run script's
 // taken marker), ended (fresh-done: the run the mark named was ended), and started (a replacement run, any
@@ -523,10 +587,17 @@ export function freshSeen(p: Paths, st: Stuck, run: Run | null): { taken?: numbe
 // now and showing nothing that excuses him (stopExcused: an unsent draft, a dialog, a turn at work). The
 // taken marker is written before it answers end (round 2, 6). Any other mark is removed, and the reason
 // comes back (nothing ended).
-// between: tests only, a step that lands after the screen is read and before the lock.
-export interface TakeIO { view: () => { capture: string; prompt: string } | null; transcript: () => { sig: string; tail: string } | null; between?: () => void }
+// between: tests only, a step that lands after the screen is read and before the lock. faults: tests only
+// (round 2, H).
+export interface TakeIO { view: () => { capture: string; prompt: string } | null; transcript: () => { sig: string; tail: string } | null; between?: () => void; faults?: Faults }
 export function freshTake(p: Paths, now: number, mem: string, mode: string,
   io: TakeIO = { view: () => viewNow(p), transcript: () => transcriptTail(p.transcripts) }): string {
+  return withFaults(io.faults, () => takeOnce(p, now, mem, mode, io));
+}
+function takeOnce(p: Paths, now: number, mem: string, mode: string, io: TakeIO): string {
+  const began = Date.now();
+  // The time now, as the caller gave it plus what has passed since (the lock may be waited for).
+  const clock = () => now + Math.floor((Date.now() - began) / 1000);
   const raw = text(p.fresh);
   if (raw === null) return exists(p.fresh) ? (drop(p.fresh), "set aside: not a plain file") : "none";
   const [run, pass, at, sig] = raw.trim().split(/\s+/);
@@ -536,31 +607,42 @@ export function freshTake(p: Paths, now: number, mem: string, mode: string,
   if (!RUN_ID.test(run ?? "") || !RUN_ID.test(pass ?? "") || !Number.isFinite(t) || !sig) return aside("unreadable");
   const r = readRun(p);
   if (mem === "" || run !== mem || !r || r.id !== mem || r.ended !== undefined || exists(p.asked)) return aside("another run");
-  if (now - t > FRESH_WAIT_S || t - now > 60) return aside("stale");
+  const stale = (n: number) => n - t > FRESH_WAIT_S || t - n > 60;
+  if (stale(now)) return aside("stale");
   const st = readStuck(p);
   if (st.raised !== "frozen" || st.told !== false || st.freshRun !== run || st.freshPass !== pass) return aside("no quiet stop asks for it");
   const h = json<Hourly>(p.hourly) ?? {};
   if (Math.max(num(p.answered) ?? 0, h.answered ?? 0) >= t) return aside("he answered since");
-  const tx = io.transcript();
-  if (txSig(tx) !== sig) return aside("his transcript moved since");
-  const v = io.view();
-  if (v === null) return aside("his screen couldn't be read");
-  const ps = v.prompt.trim().split("\n")[0];
-  if (ps === "draft") return aside("an unsent draft on his screen");
-  if (ps === "dialog") return aside("a dialog on his screen");
-  if (stopExcused(screenOf(v.capture, v.prompt), v.prompt, tx !== null && toolLive(tx.tail, now))) return aside("a turn at work on his screen");
+  // His transcript and his screen, live: anything moving or waiting on him declines the take.
+  const live = (n: number): string | null => {
+    const tx = io.transcript();
+    if (txSig(tx) !== sig) return "his transcript moved since";
+    const v = io.view();
+    if (v === null) return "his screen couldn't be read";
+    const ps = v.prompt.trim().split("\n")[0];
+    if (ps === "draft") return "an unsent draft on his screen";
+    if (ps === "dialog") return "a dialog on his screen";
+    if (stopExcused(screenOf(v.capture, v.prompt), v.prompt, tx !== null && toolLive(tx.tail, n))) return "a turn at work on his screen";
+    return null;
+  };
+  const why = live(now);
+  if (why) return aside(why);
   io.between?.();
-  // Published under the fresh lock (0.25.3, follow-up 1), the request and his answer read again first: a
-  // pass's quiet clear can't land between this check and the taken marker, and one that landed before it
-  // is seen here.
+  // Published under the fresh lock (0.25.3, follow-up 1), everything read again first (round 2, A): the
+  // request, its age (the lock may have been waited for), his answer, the growth the pass saw, and his live
+  // screen and transcript, so a draft or a turn that started meanwhile, or a pass's quiet clear, declines it.
   const out = withFreshLock(p, (): string => {
     if (text(p.fresh) !== raw) return "declined: the mark changed meanwhile";
+    const n = clock();
+    if (stale(n)) return aside("stale by the time the lock was had");
     const now2 = readStuck(p);
     if (now2.raised !== "frozen" || now2.told !== false || now2.freshRun !== run || now2.freshPass !== pass || now2.fresh !== t) return aside("no quiet stop asks for it now");
     const h2 = json<Hourly>(p.hourly) ?? {};
     if (Math.max(num(p.answered) ?? 0, h2.answered ?? 0) >= t) return aside("he answered since");
     if ((h2.grew ?? 0) > t) return aside("his transcript moved since");
-    try { writeWhole(p.freshTaken, `${run} ${pass} ${now}\n`); }
+    const why2 = live(n);
+    if (why2) return aside(why2);
+    try { writeWhole(p.freshTaken, `${run} ${pass} ${n}\n`); }
     catch (e) { if (e instanceof FolderTampered) throw e; return aside("the taken marker couldn't be written"); }
     drop(p.fresh);
     return `end ${pass}`;

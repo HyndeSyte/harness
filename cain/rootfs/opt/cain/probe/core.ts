@@ -346,12 +346,15 @@ export const FRESH_GAP_S = 3600;
 // step is FRESH_WAIT_S + SLACK_S late: the mark not taken, the taken run not ended (fresh-done), or no
 // replacement run recorded after that end.
 export const FRESH_WAIT_S = PASS_EVERY_S;
-// A take abandoned (Cain 0.25.3, follow-up 2): the run script answers end and ends the run within about
-// two and a half minutes of the taken marker at worst (the rest of fresh-take, end_his_session's own
-// timeouts, then fresh-done's 30 seconds). A take older than this with no fresh-done and no replacement run
-// no longer holds the stop pending: from then on an answer to an ask made after the take counts as his
-// session back, and clears quietly.
-export const TAKEN_EXPIRE_S = 3 * 60;
+// A take abandoned (Cain 0.25.3, follow-up 2): the run script answers end and ends the run, and confirms it
+// with fresh-done, within TAKE_WORST_S of the taken marker at worst: the rest of fresh-take (its own 30
+// second timeout), end_his_session's own timeouts (session-asked 30, kill-session 10, then three rounds of a
+// 10 second kill and a 1 second sleep), then fresh-done's 30 seconds. Round 2, F: the bound is that worst
+// case plus one probe interval, so a pass never reads a take that is still being carried out as abandoned.
+// A take older than this with no fresh-done and no replacement run no longer holds the stop pending: from
+// then on an answer to an ask made after the take counts as his session back, and clears quietly.
+export const TAKE_WORST_S = 30 + 30 + 10 + 3 * (10 + 1) + 30;
+export const TAKEN_EXPIRE_S = TAKE_WORST_S + PASS_EVERY_S;
 // Quiet heals that brought him back are counted over a day; the HEALS_TELL_N-th within it is told once.
 export const HEALS_DAY_S = 24 * 3600;
 export const HEALS_TELL_N = 4;
@@ -360,19 +363,26 @@ export const HEALS_TELL_N = 4;
 // line still owed (notice.sh heals-unsaid).
 export const SAYS_MAX = 3;
 export const SAY_TRIES = 3;
-export interface Said { n: number; at: number; tries?: number }
+// id: the line's stable delivery id (sayId); flight: when its send began, kept until notice.sh reports it
+// delivered (round 2, B); alarms: how many grouped alarms carried it (each raise a fingerprint of its own).
+export interface Said { n: number; at: number; tries?: number; id?: string; flight?: number; alarms?: number }
+export const sayId = (e: { n: number; at: number }): string => `${e.at}-${e.n}`;
 const dayIn = (s: number, tz: string) => new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(s * 1000));
 const clockIn = (s: number, tz: string) => new Date(s * 1000).toLocaleTimeString("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" });
-// When the count was made, as people say it: "today at 9:15 PM" or "yesterday at 9:15 PM".
+// When the count was made, as people say it: "today at 9:15 PM" or "yesterday at 9:15 PM". A time ahead of
+// now (a clock set back) is read as now (round 2, G).
 export function healsWhen(at: number, now: number, tz: string): string {
-  return `${dayIn(at, tz) === dayIn(now, tz) ? "today" : "yesterday"} at ${clockIn(at, tz)}`;
+  const t = Math.min(at, now);
+  return `${dayIn(t, tz) === dayIn(now, tz) ? "today" : "yesterday"} at ${clockIn(t, tz)}`;
 }
 // The line his bot says for a count made at `at`, as of now: null once the day it counts has passed; on
-// the day it was made, as before ("today"); the day after, reworded to the day it counts.
+// the day it was made, as before ("today"); the day after, reworded to the day it counts. A count dated
+// ahead of now is clamped to now, never dropped (round 2, G).
 export function healsLine(e: Said, now: number, tz: string): string | null {
-  if (now - e.at >= HEALS_DAY_S || e.at - now > 60) return null;
-  if (dayIn(e.at, tz) === dayIn(now, tz)) return `Cain froze and was restarted ${e.n} times today. Each fresh start brought him back.`;
-  return `In the 24 hours up to ${healsWhen(e.at, now, tz)}, Cain froze and was restarted ${e.n} times. Each fresh start brought him back.`;
+  const at = Math.min(e.at, now);
+  if (now - at >= HEALS_DAY_S) return null;
+  if (dayIn(at, tz) === dayIn(now, tz)) return `Cain froze and was restarted ${e.n} times today. Each fresh start brought him back.`;
+  return `In the 24 hours up to ${healsWhen(at, now, tz)}, Cain froze and was restarted ${e.n} times. Each fresh start brought him back.`;
 }
 // raised: the stop and its time. told: the owner was told of it (only then is the clear told); false
 // marks a quiet frozen raise, and a raised record with no told field (from before 0.25.2) counts as told,
@@ -433,12 +443,13 @@ function across(st: Stuck): Stuck {
 //   7. A freeze within FRESH_GAP_S of a confirmed fresh start is told at once: frozen-again when that one
 //      brought him back, frozen-tried otherwise.
 //   8. The HEALS_TELL_N-th quiet heal within a day is told once in one line from his bot, queued behind
-//      any line still owed, dropped once its day has passed, taken off the queue before each send, and
-//      after SAY_TRIES failed sends told once as one grouped alarm.
+//      any line still owed, dropped once its day has passed, kept marked in flight while it is sent and
+//      taken off only once delivered, and after SAY_TRIES failed sends (or a send whose outcome was lost)
+//      told once as one grouped alarm with a fingerprint of its own.
 // tell: notice.sh tells the owner (state kept only on its exit 0); fresh: the App asks the run script to
 // start this run of his session fresh, nobody told (cause: for the tell when that can't be asked); clear
-// with told: notice.sh takes the told stop down; clear without: back quietly. The day's heals line is
-// kept in st.sayOwed, and probe/main.ts says it until notice.sh delivers it.
+// with told: notice.sh takes the told stop down; clear without: back quietly. The day's heals lines are
+// kept in st.says, and probe/main.ts says each until notice.sh delivers it.
 export function stopJudge(st: Stuck, f: StopFacts): {
   st: Stuck; tell?: { kind: StopTell; cause: string }; fresh?: { run: string; pass: string; cause: string }; clear?: true; told?: true;
 } {
@@ -470,9 +481,12 @@ export function stopJudge(st: Stuck, f: StopFacts): {
     if (!pending && h.asked !== undefined && from !== undefined && h.asked > from && h.answered !== undefined && h.answered >= h.asked) {
       const keep: Stuck = { ...across(s), ...(sig ? { sig } : {}) };
       if (told) return { st: keep, clear: true, told: true };
-      if (s.restarted === undefined) return { st: keep, clear: true };          // back by himself, before any fresh start
+      // Back by himself before any fresh start, or after a take that was abandoned (round 2, E): no fresh
+      // start happened, so nothing is counted and freshOk isn't set; only a confirmed restart heals.
+      const restarted = s.restarted;
+      if (restarted === undefined) return { st: keep, clear: true };
       // Healed quietly: counted, and the HEALS_TELL_N-th within a day told once.
-      const heals = [...(s.heals ?? []).filter((t) => f.now - t < HEALS_DAY_S), s.restarted];
+      const heals = [...(s.heals ?? []).filter((t) => f.now - t < HEALS_DAY_S), restarted];
       const out: Stuck = { ...keep, freshOk: true, heals };
       // Queued behind any line still owed, never in its place (follow-up 3).
       if (heals.length >= HEALS_TELL_N && !(s.healsTold !== undefined && f.now - s.healsTold < HEALS_DAY_S))
