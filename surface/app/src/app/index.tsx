@@ -5,9 +5,10 @@ import { Empty, ItemRow, LinkRow, List, NeedCard, Section, Tile } from "../compo
 import { Screen } from "../components/Screen";
 import { FontScale } from "../components/Text";
 import { useBoard } from "../data";
-import { AREA_LIST, CARDS_ON_HOME, tileColumns, motionSummary, needsYou, nextFromCain, stateLine } from "../model";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { AREA_LIST, CARDS_ON_HOME, SPLIT_GAP, homeLayout, motionSummary, needsYou, nextFromCain, stateLine } from "../model";
 import { useSheet } from "../sheet";
-import { COLUMN, GUTTER } from "../theme";
+import { contentWidth } from "../theme";
 import { longDate } from "../time";
 
 // Home: the state line, Needs you, Next from Cain, In motion and the nine areas, always in that order,
@@ -17,27 +18,28 @@ export default function Home() {
   const router = useRouter();
   const { openItem, openTalk } = useSheet();
   const { width } = useWindowDimensions();
-  const cols = tileColumns(width, useContext(FontScale));
-  const inner = Math.min(width, COLUMN) - 2 * GUTTER;
-  const tileW = Math.floor((inner - 8 * (cols - 1)) / cols);
+  // Dec 3: on a desktop, two columns, what needs him on the left and the rest on the right.
+  // Sized from the width Screen gives its content (less its hairlines and the safe-area insets).
+  const { twoUp, main, side: sideW, tileW } = homeLayout(width, contentWidth(width, true, useSafeAreaInsets()), useContext(FontScale));
+  const cardsShown = twoUp ? CARDS_ON_DESKTOP : CARDS_ON_HOME;
   return (
     <Screen state={state} home heading={stateLine} sub={() => longDate(state.now)} testID="home">
       {(board) => {
         const asks = needsYou(board);
         const next = nextFromCain(board);
         const motion = motionSummary(board);
-        return (
+        const needs = (
           <>
             <Section title="Needs you" need={asks.length > 0} testID="sec-needs" />
             {asks.length ? (
               <View style={styles.cards}>
-                {asks.slice(0, CARDS_ON_HOME).map((i) => (
+                {asks.slice(0, cardsShown).map((i) => (
                   <NeedCard key={i.id} item={i} ask={board.asks?.[i.id]} now={state.now} onOpen={openItem} onTalk={openTalk} />
                 ))}
-                {asks.length > CARDS_ON_HOME ? (
+                {asks.length > cardsShown ? (
                   <LinkRow
                     title={`Show all ${asks.length}`}
-                    line={`${asks.length - CARDS_ON_HOME} more need you.`}
+                    line={`${asks.length - cardsShown} more need you.`}
                     label={`Show all ${asks.length} that need you`}
                     onPress={() => router.push("/needs-you")}
                     testID="show-all"
@@ -47,7 +49,10 @@ export default function Home() {
             ) : (
               <Empty testID="empty-needs">Nothing needs you right now.</Empty>
             )}
-
+          </>
+        );
+        const rest = (
+          <>
             <Section title="Next from Cain" testID="sec-next" />
             {next.length ? (
               <List>
@@ -74,12 +79,27 @@ export default function Home() {
             </View>
           </>
         );
+        return twoUp ? (
+          <View style={styles.split} testID="split">
+            <View style={{ width: main }} testID="split-main">{needs}</View>
+            <View style={{ width: sideW }} testID="split-side">{rest}</View>
+          </View>
+        ) : (
+          <>
+            {needs}
+            {rest}
+          </>
+        );
       }}
     </Screen>
   );
 }
 
+// On a desktop Home shows this many Needs you cards before Show all, and this gap between its columns.
+const CARDS_ON_DESKTOP = 8;
+
 const styles = StyleSheet.create({
+  split: { flexDirection: "row", alignItems: "flex-start", gap: SPLIT_GAP },
   cards: { gap: 10 },
   grid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
 });
