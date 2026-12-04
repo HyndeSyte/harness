@@ -1010,6 +1010,13 @@ back anything, it has no Supervisor access, and no switch.
   `maintenance update`. A start whose stop wasn't asked (a crash, a kill) is never maintenance, frozen
   or not. On Dec 3 one install counted twice as asked (its backup and its update), so a day of installs
   and the nightly backup passed the 12-a-day limits and alarmed for work Dane chose.
+- **One message per moment** (0.25.1): the restart alarms one probe call raises (a container start, a start
+  of his session, or a pass's start count) go to `notice.sh tells` together, and his bot sends their texts as
+  one message, in the order raised, joined by a blank line (in more than one only past Discord's 2000
+  characters, never splitting an alarm). Each keeps its own group, cause and Home Assistant push, and the
+  probe keeps an alarm's flag only for each alarm `tells` says it took (its `took <alarm>` line). A joined
+  message his bot didn't take is tried again at once alarm by alarm; one still not through keeps its own
+  alarm, sent alone by the next tick. On Dec 3 one install's start sent four messages at once.
 - **Every start together**: each kind of start above is counted in its own windows, so a loop that
   mixes kinds (5 asked restarts and 3 unseen ends in an hour) or paces one kind under its own limits
   would stay under each of them. One combined window counts them all, whatever the kind: each

@@ -1769,6 +1769,17 @@ describe("restart alarms and the Supervisor's own work (Cain 0.25.1)", () => {
     expect(tells(notices)).toContain("asked-loop");
     expect(tells(notices)).toContain("start-loop");
   });
+  test("/info unreadable at the stop and at the start: the start counts as asked, as before", async () => {
+    const { p, n, at } = startsWorld();
+    const down = (async () => { throw new Error("no answer"); }) as unknown as typeof fetch;
+    const c = start(at, n, "c0", T, S1);
+    stopAsked(c.p, T + 60, c.run, c.sid);
+    // As the stop-asked command does: the backup mark only when /info says freeze.
+    expect(await supervisorFrozen("tok-0123456789", down) && markBackup(c.p, c.sid)).toBe(false);
+    expect(stopFinish(c.p, T + 61, 256, 15)).toBe(true);
+    expect(recordBoot(at("c1"), T + 90, n, S2, await supervisorFrozen("tok-0123456789", down))).toBe("asked");
+    expect(readFileSync(p.boots, "utf8")).toMatch(new RegExp(`^${T + 90} asked$`, "m"));
+  });
   test("a crash loop (no clean stop) still alarms, during a backup too", () => {
     const { notices, n, at } = startsWorld();
     let c = start(at, n, "c0", T, "0".padStart(16, "8"));
