@@ -7,6 +7,10 @@ export const config = {
   // The exporter's Ed25519 public keys, raw 32 bytes each in base64, comma-separated (the new key
   // beside the old during a rotation). Empty: nothing verifies.
   publicKey: process.env.EXPO_PUBLIC_SURFACE_PUBLIC_KEY || "",
-  // The talk bar's Discord DM link. A placeholder until Cain sets the real one.
+  // Where Send takes him after copying his message: Cain's Discord DM. A placeholder until set.
   talkUrl: process.env.EXPO_PUBLIC_SURFACE_TALK_URL || "https://discord.com/channels/@me",
+  // Dev only: EXPO_PUBLIC_SURFACE_FIXTURE=1 shows the prototype's fixture (src/dev/fixture.ts),
+  // unsigned, instead of reading the snapshot. A production build ignores it and never contains the
+  // fixture (metro.config.js).
+  fixture: typeof __DEV__ !== "undefined" && __DEV__ && process.env.EXPO_PUBLIC_SURFACE_FIXTURE === "1",
 };
