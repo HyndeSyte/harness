@@ -11,7 +11,7 @@ import * as C from "../rootfs/opt/cain/feed/core.ts";
 import { keyIdOf, probe, probeBody, readNoFollow } from "../rootfs/opt/cain/feed/side.ts";
 import { makeFeed, readOptions, resetLockLib, spawnAs, takeLock, treeHash, type Env } from "../rootfs/opt/cain/feed/main.ts";
 import { UP_HOME } from "../rootfs/opt/cain/feed/side.ts";
-import { signedBytes } from "../rootfs/opt/cain/surface/shared/canonical.ts";
+import { signedBytes, wellFormed } from "../rootfs/opt/cain/surface/shared/canonical.ts";
 
 const OPT = join(import.meta.dir, "..", "rootfs", "opt", "cain");
 const sh = (cwd: string, ...a: string[]) => {
@@ -81,7 +81,7 @@ describe("the rules", () => {
     expect(readOptions({ ...e, options: join(d, "link.json") }).why).toMatch(/link/);
     expect(readNoFollow(f, 10)).toBe("too large");
   });
-  test("the probe: a snapshot with no threads, 30 days back, signed by the key, the tokens in its headers only", async () => {
+  test("the probe: a snapshot with no items, 30 days back, signed by the key, the tokens in its headers only", async () => {
     const k = pem();
     let seen: { url: string; init: RequestInit } | null = null;
     const a = await probe(k, { id: "id-x", secret: "s-x", token: "t-x" }, (async (url: string, init: RequestInit) => ((seen = { url, init }), worker(400, C.TOO_OLD))) as never);
@@ -90,7 +90,8 @@ describe("the rules", () => {
     const h = seen!.init.headers as Record<string, string>;
     expect([h["cf-access-client-id"], h["cf-access-client-secret"], h["x-surface-publisher"]]).toEqual(["id-x", "s-x", "t-x"]);
     const body = JSON.parse(String(seen!.init.body));
-    expect(body.threads).toEqual([]);
+    expect(wellFormed(body)).toBe(true);
+    expect([body.version, body.items, body.themes.map((t: { count: number }) => t.count), body.unwritten_rows]).toEqual([4, [], [0, 0, 0, 0, 0, 0], 0]);
     expect(Date.now() - Date.parse(body.made_at)).toBeGreaterThan(29 * C.DAY);
     expect(body.key_id).toBe(keyIdOf(k));
     const pub = (await import("node:crypto")).createPublicKey(k);
@@ -101,7 +102,7 @@ describe("the rules", () => {
     const src = join(import.meta.dir, "..", "..", "surface");
     const pairs = [["export/index.ts", "export/index.ts"], ["export/lib.ts", "export/lib.ts"], ["export/vocabulary.txt", "export/vocabulary.txt"],
       ["export/name-words.txt", "export/name-words.txt"], ["export/common-words.txt", "export/common-words.txt"], ["shared/canonical.ts", "shared/canonical.ts"],
-      ["shared/snapshot.ts", "shared/snapshot.ts"], ["public-keys.txt", "public-keys.txt"]];
+      ["shared/snapshot.ts", "shared/snapshot.ts"], ["shared/v4.ts", "shared/v4.ts"], ["public-keys.txt", "public-keys.txt"]];
     for (const [a, b] of pairs) expect(readFileSync(join(OPT, "surface", b), "utf8")).toBe(readFileSync(join(src, a), "utf8"));
   });
   test("cain can't start the uploader: as-surface is root's alone", () => {
@@ -322,16 +323,18 @@ test("the real exporter accepts the run copy and the policy the feed pins (a che
   writeFileSync(join(r.e.policy, "private-terms.txt"), readFileSync(join(src, "private-terms.txt")));
   writeFileSync(join(r.e.policy, "exporter.json"), readFileSync(join(src, "exporter.json")));
   r.commit("state/PENDING.md", readFileSync(join(src, "synthetic", "state", "PENDING.md"), "utf8"));
+  // Version 4 (Cain 0.25.0): the plain lines beside the open list; both rows go up through them, none by a word list.
+  r.commit("state/surface.md", readFileSync(join(src, "synthetic", "state", "surface.md"), "utf8"));
   const feed = makeFeed({ ...r.e, now: () => Date.now() });
   await feed.tick();
   const tip = sh(join(r.R, "work"), "rev-parse", "HEAD");
   feed.pin(tip, feed.digests()!);
   const c = feed.check();
   expect(c.code).toBe(0);
-  expect(c.counts).toEqual({ rowsIn: 2, term: 0, word: 0, other: 0, up: 2, vocab: 0, allow: 2 });
-  // Cain 0.24.0: the two allow-listed rows' digests, from the private report; no row text in them.
-  expect(c.prints).toHaveLength(2);
-  expect(c.prints!.every((x) => /^[0-9a-f]{16}$/.test(x))).toBe(true);
+  expect(c.counts).toEqual({ rowsIn: 2, term: 0, word: 0, other: 0, up: 2, vocab: 0, allow: 0 });
+  // Cain 0.24.0 kept the allow-listed rows' digests; from version 4 no row is up through a list, so the
+  // report's digests line is there and empty.
+  expect(c.prints).toEqual([]);
   expect(c.approval![1]).toMatch(/^[0-9a-f]{64}$/);
 }, 30_000);
 
