@@ -116,5 +116,19 @@ export function columnFor(width: number, home = false): number {
 export function gutterFor(width: number): number {
   return width >= READ_AT ? 32 : GUTTER;
 }
+// The column draws its side hairlines only when the window is wider than it.
+export function bordered(width: number, home = false): boolean {
+  return width > columnFor(width, home);
+}
+// The space either side of the column, where the talk bar and the sheet stop.
+export function sideOf(width: number, home = false): number {
+  return Math.max(0, (width - columnFor(width, home)) / 2);
+}
+// The width Screen gives its content: the column, less its hairlines and its side padding (the gutter,
+// or the safe-area inset where that is wider).
+export function contentWidth(width: number, home: boolean, insets: { left: number; right: number }): number {
+  const g = gutterFor(width);
+  return Math.min(width, columnFor(width, home)) - (bordered(width, home) ? 2 : 0) - Math.max(g, insets.left) - Math.max(g, insets.right);
+}
 export const RADIUS = 16;
 export const GUTTER = 18;

@@ -18,7 +18,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { BoardState } from "../data";
 import { notice } from "../model";
 import type { Board } from "../snapshot";
-import { columnFor, gutterFor, useTheme } from "../theme";
+import { bordered, columnFor, gutterFor, useTheme } from "../theme";
 import { updatedLabel } from "../time";
 import { Icon } from "./Icon";
 import { Press } from "./Press";
@@ -64,11 +64,11 @@ export function Screen({
   const { board, condition, reason, now, refresh, refreshing } = state;
   const note = notice(condition, reason, board?.madeAt ?? null, now);
   const pull = useWebPull(scrollY, refresh);
-  const wide = width >= 480;
+  const wide = bordered(width, home);
 
   return (
     <View style={[styles.page, { backgroundColor: theme.bg }]} testID={testID}>
-      <View style={[styles.column, { maxWidth: columnFor(width, home), backgroundColor: theme.app }, wide ? { borderLeftWidth: 1, borderRightWidth: 1, borderColor: theme.line } : null]}>
+      <View testID="column" style={[styles.column, { maxWidth: columnFor(width, home), backgroundColor: theme.app }, wide ? { borderLeftWidth: 1, borderRightWidth: 1, borderColor: theme.line } : null]}>
         <Animated.ScrollView
           onScroll={onScroll}
           scrollEventThrottle={16}

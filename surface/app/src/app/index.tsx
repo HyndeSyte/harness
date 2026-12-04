@@ -5,9 +5,10 @@ import { Empty, ItemRow, LinkRow, List, NeedCard, Section, Tile } from "../compo
 import { Screen } from "../components/Screen";
 import { FontScale } from "../components/Text";
 import { useBoard } from "../data";
-import { AREA_LIST, CARDS_ON_HOME, tileColumns, motionSummary, needsYou, nextFromCain, stateLine } from "../model";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { AREA_LIST, CARDS_ON_HOME, SPLIT_GAP, homeLayout, motionSummary, needsYou, nextFromCain, stateLine } from "../model";
 import { useSheet } from "../sheet";
-import { WIDE_AT, columnFor, gutterFor } from "../theme";
+import { contentWidth } from "../theme";
 import { longDate } from "../time";
 
 // Home: the state line, Needs you, Next from Cain, In motion and the nine areas, always in that order,
@@ -18,11 +19,8 @@ export default function Home() {
   const { openItem, openTalk } = useSheet();
   const { width } = useWindowDimensions();
   // Dec 3: on a desktop, two columns, what needs him on the left and the rest on the right.
-  const twoUp = width >= WIDE_AT;
-  const inner = Math.min(width, columnFor(width, true)) - 2 * gutterFor(width);
-  const sideW = twoUp ? Math.floor((inner - SPLIT_GAP) * 0.44) : inner;
-  const cols = tileColumns(sideW, useContext(FontScale));
-  const tileW = Math.floor((sideW - 8 * (cols - 1)) / cols);
+  // Sized from the width Screen gives its content (less its hairlines and the safe-area insets).
+  const { twoUp, main, side: sideW, tileW } = homeLayout(width, contentWidth(width, true, useSafeAreaInsets()), useContext(FontScale));
   const cardsShown = twoUp ? CARDS_ON_DESKTOP : CARDS_ON_HOME;
   return (
     <Screen state={state} home heading={stateLine} sub={() => longDate(state.now)} testID="home">
@@ -83,8 +81,8 @@ export default function Home() {
         );
         return twoUp ? (
           <View style={styles.split} testID="split">
-            <View style={styles.main}>{needs}</View>
-            <View style={{ width: sideW }}>{rest}</View>
+            <View style={{ width: main }} testID="split-main">{needs}</View>
+            <View style={{ width: sideW }} testID="split-side">{rest}</View>
           </View>
         ) : (
           <>
@@ -99,11 +97,9 @@ export default function Home() {
 
 // On a desktop Home shows this many Needs you cards before Show all, and this gap between its columns.
 const CARDS_ON_DESKTOP = 8;
-const SPLIT_GAP = 40;
 
 const styles = StyleSheet.create({
   split: { flexDirection: "row", alignItems: "flex-start", gap: SPLIT_GAP },
-  main: { flex: 1, minWidth: 0 },
   cards: { gap: 10 },
   grid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
 });
