@@ -714,9 +714,9 @@ def test_a_lost_answer_is_never_called_nothing_changed(m):
 def test_a_misread_at_the_run_is_said_not_a_stopped_tick(m, monkeypatch):
     real = m.cc._plan_all
 
-    def misread(params, pid):
+    def misread(params, pid, settle=None):
         if pid == "preview":
-            return real(params, pid)
+            return real(params, pid, settle=settle)
         raise ValueError("odd event")
     monkeypatch.setattr(m.cc, "_plan_all", misread)
     out = m.tells("PT 11:30", ask(MOVE_PT))
