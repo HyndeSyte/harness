@@ -32,10 +32,12 @@
 //   bun main.ts session-gone <id>    the run script saw his session gone: when, for how long it ran
 //   bun main.ts fresh-take <id> <mode>
 //                                    (Cain 0.25.2) right before the run script ends his run for the fresh
-//                                    mark: "end <pass>" only for a usable mark (freshTake); any other is
-//                                    removed and the reason printed
+//                                    mark: "end <pass>" only for a usable mark, his screen read again
+//                                    and the taken marker written (freshTake); any other is removed and
+//                                    the reason printed
 //   bun main.ts fresh-done <id> <pass>
-//                                    the run script ended that run for the mark: its confirmation
+//                                    the run script ended that run for the mark (only that: the
+//                                    replacement run's own start record confirms the fresh start)
 //   bun main.ts session-start <code> <id>
 //                                    his session starts: the run before it (id: the one the run script
 //                                    holds in memory, empty after s6 restarted it) classed from root's
@@ -95,8 +97,11 @@ export const paths = (e: Record<string, string | undefined> = env) => {
     term: join(R, "term"),
     // The quiet heal of a frozen session (Cain 0.25.2, core stopJudge): the fresh mark (the run to start
     // fresh, the pass that asked, its time and the transcript's signature then), taken by the run script's
-    // loop (freshTake), and its confirmation once it ended that run for the mark (freshDone).
-    fresh: join(R, "fresh"), freshDone: join(R, "fresh-done"),
+    // loop (freshTake, which writes the taken marker before it answers end), and fresh-done once it ended
+    // that run for the mark (freshDone: only that the old run ended; the replacement run's own record
+    // confirms the fresh start). stuckTold: the stop's state when stuck.json can't be written, so a told
+    // stop isn't told again every pass (round 2, 8).
+    fresh: join(R, "fresh"), freshTaken: join(R, "fresh-taken"), freshDone: join(R, "fresh-done"), stuckTold: join(R, "stuck-told"),
     delivered: e.CHECKIN_DELIVERED ?? "/data/checkin.delivered",
     gateway: e.PROBE_GATEWAY ?? "/run/cain/link-gateway.state",
     mode: e.PROBE_MODE_FILE ?? "/run/cain/mode",
@@ -252,6 +257,7 @@ export interface PassDeps {
   transcript?: () => { sig: string; tail: string } | null;   // the active session's transcript (stop signal)
   ping: () => Promise<boolean>;                      // false: not sent (unset, or it failed)
   notice: (...args: string[]) => number;             // notice.sh's exit code
+  between?: () => void;                              // tests: a step that lands between the stop's two reads
 }
 
 // One pass: the facts, the hourly liveness check and its answer, the pass kept, the ping only when it
@@ -295,16 +301,20 @@ export async function runPass(d: PassDeps): Promise<Pass> {
     || result.failed.some((l) => l === "plugin" || l === "tmux" || l === "gateway");
   if (hold || h.since === undefined) h.since = now;
   const excused = stopExcused(screen, v?.prompt ?? "", tx !== null && (h.grew === now || toolLive(tx.tail, now)));
-  const st: Stuck = json<Stuck>(p.stuck) ?? {};
+  const st: Stuck = readStuck(p);
   const limit = (v ? limitOnScreen(v.capture) : null) ?? limitInTranscript(tx?.tail ?? "");
   const alive = Math.max(h.answered ?? 0, h.grew ?? 0, h.since, run?.at ?? 0);
   const passId = randomBytes(8).toString("hex");
-  const j = stopJudge(st, { now, h, limit, hint: v ? limitHint(v.capture) : false, excused, judge: !hold, alive, since: h.since,
-    run: run && run.ended === undefined ? run.id : undefined, pass: passId, restarted: freshConfirmed(p, st, run) });
+  const judge = () => stopJudge(st, { now, h, limit, hint: v ? limitHint(v.capture) : false, excused, judge: !hold, alive, since: h.since,
+    run: run && run.ended === undefined ? run.id : undefined, pass: passId, ...freshSeen(p, st, readRun(p)) });
+  let j = judge();
+  // Before telling that he couldn't be started fresh, fresh-done and the run record are read again
+  // (round 2, 5): a step that landed meanwhile is counted.
+  if (j.tell?.kind === "frozen-nostart" && st.fresh !== undefined) { d.between?.(); j = judge(); }
   const tellStop = (kind: string, cause: string, keep: Stuck): boolean => {
     if (d.notice("tell", kind, cause) !== 0) return false;
-    drop(p.fresh);
-    writeWhole(p.stuck, JSON.stringify(keep)); log(`the session stop signal: ${kind}, ${cause}`);
+    drop(p.fresh); drop(p.freshTaken);
+    keepStuck(p, keep); log(`the session stop signal: ${kind}, ${cause}`);
     return true;
   };
   if (j.tell) tellStop(j.tell.kind, j.tell.cause, j.st);
@@ -314,29 +324,34 @@ export async function runPass(d: PassDeps): Promise<Pass> {
     const told: Stuck = { ...j.st, told: true };
     delete told.fresh; delete told.freshRun; delete told.freshPass;
     let saved = false;
-    try { writeWhole(p.stuck, JSON.stringify(j.st)); saved = true; }
+    try { writeWhole(p.stuck, JSON.stringify(j.st)); drop(p.stuckTold); saved = true; }
     catch (e) { if (e instanceof FolderTampered) throw e; log(`couldn't keep the stop's state, so no fresh start: ${String(e).slice(0, 80)}`); }
-    if (!saved) { try { tellStop("frozen", j.fresh.cause, told); } catch (e) { if (e instanceof FolderTampered) throw e; } }
+    if (!saved) tellStop("frozen", j.fresh.cause, told);
     else {
       let marked = false;
-      try { drop(p.freshDone); writeWhole(p.fresh, `${j.fresh.run} ${j.fresh.pass} ${now} ${txSig(tx)}\n`); marked = true; }
+      try { drop(p.freshDone); drop(p.freshTaken); writeWhole(p.fresh, `${j.fresh.run} ${j.fresh.pass} ${now} ${txSig(tx)}\n`); marked = true; }
       catch (e) { if (e instanceof FolderTampered) throw e; log(`couldn't ask for a fresh start: ${String(e).slice(0, 80)}`); }
       if (marked) log("his session didn't answer and nothing moved: asked the run script to start it fresh, nobody told");
       else tellStop("frozen-nostart", `${j.fresh.cause}, and the App couldn't ask for a fresh start`, told);
     }
   } else if (j.clear && j.told) {
-    if (d.notice("clear", "stuck") === 0) { drop(p.fresh); drop(p.freshDone); writeWhole(p.stuck, JSON.stringify(j.st)); log("the session stop signal cleared: he answered a liveness check asked after it"); }
+    if (d.notice("clear", "stuck") === 0) { drop(p.fresh); drop(p.freshTaken); drop(p.freshDone); keepStuck(p, j.st); log("the session stop signal cleared: he answered a liveness check asked after it"); }
   } else if (j.clear) {
-    drop(p.fresh); drop(p.freshDone);
-    let keep = j.st;
-    if (j.say && d.notice("say", j.say) !== 0) { keep = { ...j.st }; delete keep.healsTold; }   // said at the next quiet heal
-    writeWhole(p.stuck, JSON.stringify(keep));
+    drop(p.fresh); drop(p.freshTaken); drop(p.freshDone);
+    keepStuck(p, j.st);
     log("his session answered again after a stop nobody was told of: nothing to take down");
-  } else if (JSON.stringify(j.st) !== JSON.stringify(st)) writeWhole(p.stuck, JSON.stringify(j.st));
+  } else if (JSON.stringify(j.st) !== JSON.stringify(st)) keepStuck(p, j.st);
+  // The day's quiet heals, said once (round 2, 4): kept until notice.sh says it was delivered (exit 0),
+  // and tried again on every pass until then.
+  const owed = readStuck(p);
+  if (owed.sayOwed) {
+    if (d.notice("say", owed.sayOwed) === 0) { const done = { ...owed }; delete done.sayOwed; keepStuck(p, done); log("the day's quiet heals were said to him"); }
+    else log("the day's quiet heals weren't delivered to his bot: tried again at the next pass");
+  }
   if (own) {
     // Held back while he is excused or within 5 minutes of a message of the owner's, both inside the
     // bound; while a stop is raised, asked every 15 minutes whatever holds, so the clear tracks recovery.
-    const raised = (json<Stuck>(p.stuck) ?? {}).raised !== undefined;
+    const raised = readStuck(p).raised !== undefined;
     if (askDue(h, now, raised || !excused, raised ? null : num(p.heard))) {
       try {
         writeWhole(p.ask, `${now} ${PROBE_LINE.length}\n`);
@@ -381,23 +396,38 @@ export async function runPass(d: PassDeps): Promise<Pass> {
 function drop(f: string): void { try { rm(f); } catch (e) { if (e instanceof FolderTampered) throw e; } }
 // The active transcript's signature, short: the fresh mark carries it, so the run script sees any change.
 export function txSig(tx: { sig: string } | null): string { return tx ? createHash("sha256").update(tx.sig).digest("hex").slice(0, 16) : "none"; }
-// The fresh start the stop asked for, confirmed: the run script's confirmation naming its run and pass,
-// or a run of his session recorded as started since the ask (a container start included). Its time, or
-// undefined.
-export function freshConfirmed(p: Paths, st: Stuck, run: Run | null): number | undefined {
-  if (st.fresh === undefined || !st.freshRun || !st.freshPass || st.restarted !== undefined) return undefined;
-  const [r, pass, at] = (text(p.freshDone) ?? "").trim().split(/\s+/);
-  const t = Number(at);
-  if (r === st.freshRun && pass === st.freshPass && Number.isFinite(t) && t >= st.fresh) return t;
-  if (run && run.id !== st.freshRun && run.at >= st.fresh) return run.at;
-  return undefined;
+// The stop's state: the fallback under /run/cain/probe when stuck.json couldn't be written, else stuck.json.
+export function readStuck(p: Paths): Stuck { return json<Stuck>(p.stuckTold) ?? json<Stuck>(p.stuck) ?? {}; }
+// Kept in stuck.json; when that can't be written, in the fallback (round 2, 8), so a told stop stays told.
+function keepStuck(p: Paths, st: Stuck): void {
+  try { writeWhole(p.stuck, JSON.stringify(st)); drop(p.stuckTold); return; }
+  catch (e) { if (e instanceof FolderTampered) throw e; log(`couldn't keep the stop's state in stuck.json: ${String(e).slice(0, 80)}`); }
+  try { writeWhole(p.stuckTold, JSON.stringify(st)); }
+  catch (e) { if (e instanceof FolderTampered) throw e; log(`couldn't keep the stop's state at all: ${String(e).slice(0, 80)}`); }
+}
+// The steps of the fresh start the stop asked for, as root saw them (round 2): taken (the run script's
+// taken marker), ended (fresh-done: the run the mark named was ended), and started (a replacement run, any
+// run but the one the mark named, recorded as started since the ask; a container start included). Each
+// names this stop's run and pass, at or after the ask.
+export function freshSeen(p: Paths, st: Stuck, run: Run | null): { taken?: number; ended?: number; started?: number } {
+  if (st.fresh === undefined || !st.freshRun || !st.freshPass) return {};
+  const step = (f: string) => {
+    const [r, pass, at] = (text(f) ?? "").trim().split(/\s+/);
+    const t = Number(at);
+    return r === st.freshRun && pass === st.freshPass && Number.isFinite(t) && t >= st.fresh! ? t : undefined;
+  };
+  return { taken: step(p.freshTaken), ended: step(p.freshDone), started: run && run.id !== st.freshRun && run.at >= st.fresh ? run.at : undefined };
 }
 // The run script's loop, right before it would end his run for a fresh mark: "end <pass>" only for a
 // mark that names the run it holds (mem) and the run on file, still running, the App's own way (mode
 // own), at most FRESH_WAIT_S old, still asked for by the stop's quiet state, with no answer to the
-// liveness check and no change in his transcript since the mark. Any other mark is removed, and the
-// reason comes back (nothing ended).
-export function freshTake(p: Paths, now: number, mem: string, mode: string): string {
+// liveness check and no change in his transcript since the mark, and (round 2, 1) his screen read again
+// now and showing nothing that excuses him (stopExcused: an unsent draft, a dialog, a turn at work). The
+// taken marker is written before it answers end (round 2, 6). Any other mark is removed, and the reason
+// comes back (nothing ended).
+export interface TakeIO { view: () => { capture: string; prompt: string } | null; transcript: () => { sig: string; tail: string } | null }
+export function freshTake(p: Paths, now: number, mem: string, mode: string,
+  io: TakeIO = { view: () => viewNow(p), transcript: () => transcriptTail(p.transcripts) }): string {
   const raw = text(p.fresh);
   if (raw === null) return exists(p.fresh) ? (drop(p.fresh), "set aside: not a plain file") : "none";
   const [run, pass, at, sig] = raw.trim().split(/\s+/);
@@ -408,15 +438,25 @@ export function freshTake(p: Paths, now: number, mem: string, mode: string): str
   const r = readRun(p);
   if (mem === "" || run !== mem || !r || r.id !== mem || r.ended !== undefined || exists(p.asked)) return aside("another run");
   if (now - t > FRESH_WAIT_S || t - now > 60) return aside("stale");
-  const st = json<Stuck>(p.stuck) ?? {};
+  const st = readStuck(p);
   if (st.raised !== "frozen" || st.told !== false || st.freshRun !== run || st.freshPass !== pass) return aside("no quiet stop asks for it");
   const h = json<Hourly>(p.hourly) ?? {};
   if (Math.max(num(p.answered) ?? 0, h.answered ?? 0) >= t) return aside("he answered since");
-  if (txSig(transcriptTail(p.transcripts)) !== sig) return aside("his transcript moved since");
+  const tx = io.transcript();
+  if (txSig(tx) !== sig) return aside("his transcript moved since");
+  const v = io.view();
+  if (v === null) return aside("his screen couldn't be read");
+  const ps = v.prompt.trim().split("\n")[0];
+  if (ps === "draft") return aside("an unsent draft on his screen");
+  if (ps === "dialog") return aside("a dialog on his screen");
+  if (stopExcused(screenOf(v.capture, v.prompt), v.prompt, tx !== null && toolLive(tx.tail, now))) return aside("a turn at work on his screen");
+  try { writeWhole(p.freshTaken, `${run} ${pass} ${now}\n`); }
+  catch (e) { if (e instanceof FolderTampered) throw e; return aside("the taken marker couldn't be written"); }
   drop(p.fresh);
   return `end ${pass}`;
 }
-// The run script ended his run for the mark: the confirmation, naming that run and the pass that asked.
+// The run script ended his run for the mark: that the old run ended, naming it and the pass that asked.
+// The fresh start is confirmed only by the replacement run's own record (freshSeen).
 export function freshDone(p: Paths, now: number, mem: string, pass: string): boolean {
   if (!RUN_ID.test(mem) || !RUN_ID.test(pass)) return false;
   writeWhole(p.freshDone, `${mem} ${pass} ${now}\n`);

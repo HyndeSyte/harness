@@ -909,16 +909,21 @@ back anything, it has no Supervisor access, and no switch.
   your chat hear it within 30 minutes, with nothing needed from his session. A frozen session is
   healed first, without a word to you (0.25.2): the probe leaves a fresh mark naming his current run and
   the pass that asked, and the run script, right before it ends that run, checks the mark again (the same
-  run, the App's own way, under 5 minutes old, still asked for, and no answer or transcript change since)
-  and confirms the restart once it has ended the run (a new run recorded after the ask counts too). You
-  hear "Cain is frozen" only if he still doesn't answer a full 30 minutes after that confirmed restart (at
-  most an hour after it, whatever holds the judgement), at once if no restart is confirmed within 5
-  minutes of the ask (worded as a session that could not be started fresh), and "Cain froze again" at once
-  if he freezes within an hour of a fresh start that brought him back. A session excused by a draft, a
+  run, the App's own way, under 5 minutes old, still asked for, no answer or transcript change since, and
+  his screen read again with no unsent draft, dialog or turn at work on it; a screen it can't read counts
+  against) and writes a taken marker before it ends the run. The fresh start counts only once the
+  replacement run's own start is recorded, and the 30 minutes and the hour run from that start; only an
+  answer to a liveness check asked after it counts as healed, never one from the old run before it ended.
+  You hear "Cain is frozen" only if he still doesn't answer a full 30 minutes after the replacement run
+  started (at most an hour after it, whatever holds the judgement), and at once, worded as a session that
+  could not be started fresh, if a step is more than 5 minutes and the slack late: the mark not taken, the
+  taken run not ended, or no replacement run after the old one ended. "Cain froze again" comes at once if
+  he freezes within an hour of a fresh start that brought him back, and a freeze within an hour of one
+  that didn't is told as a fresh start already tried. A session excused by a draft, a
   dialog or a turn at work until the 25-minute cap ran out is never started fresh: it is told as before.
   When the fresh start brings him back you hear nothing, neither the stop nor "Cain is answering again";
   the fourth such quiet heal within a day brings one short line from his bot ("Cain froze and was
-  restarted 4 times today"). A stop raised by an earlier version, which kept no record of whether you
+  restarted 4 times today"), kept and tried again on each pass until his bot takes it. A stop raised by an earlier version, which kept no record of whether you
   were told, counts as told, so its "Cain is answering again" still comes. A usage
   limit is told on the pass that sees Claude Code's own limit line on his screen (its own line under
   a turn, or its limit menu), or its own error entry in his active session's transcript ("Cain hit
