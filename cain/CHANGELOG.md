@@ -1,12 +1,18 @@
 # Changelog
 
-## 0.25.1
+## 0.25.2
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.25.1
+
+- Your site's Needs you list shows only what really waits on you. An item Cain has judged optional, parked or his own no longer counts as needing you just because its record row mentions you; that only decides it once its plain line is out of date.
+- One of Cain's own jobs that he marks as needing you now shows in Needs you, not only as a count under its theme.
+- When who an item waits on changes, it comes back to Needs you if it now names you, until Cain rewrites its line, even if that line had parked it.
 
 ## 0.25.0
 
