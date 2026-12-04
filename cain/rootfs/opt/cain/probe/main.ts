@@ -30,6 +30,12 @@
 // t0: the shell's $EPOCHREALTIME when the trap or the finish script began, so the time each took is
 // kept in /data/probe/stop-times for the stop drills to print.
 //   bun main.ts session-gone <id>    the run script saw his session gone: when, for how long it ran
+//   bun main.ts fresh-take <id> <mode>
+//                                    (Cain 0.25.2) right before the run script ends his run for the fresh
+//                                    mark: "end <pass>" only for a usable mark (freshTake); any other is
+//                                    removed and the reason printed
+//   bun main.ts fresh-done <id> <pass>
+//                                    the run script ended that run for the mark: its confirmation
 //   bun main.ts session-start <code> <id>
 //                                    his session starts: the run before it (id: the one the run script
 //                                    holds in memory, empty after s6 restarted it) classed from root's
@@ -43,14 +49,14 @@
 // Before every read or write under /data/probe or /run/cain/probe the folder is looked at
 // (probe/folder.ts): root's, 0700, not a symlink, or the probe refuses and alarms once.
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, writeSync } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { heartbeatUrl } from "../security/core";
 import { chainVerdicts, checkFolder, FolderTampered, folderWhy } from "./folder";
 import {
   afterStart, alarmFor, askDue, bootKind, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
   inWindow, lastCode, lastSlot, logLine, longTurn, parseBoots, pass, type Pass, PASS_EVERY_S, PROBE_LINE, pruneStarts, parseSelf, parseStarts,
-  parseAsked, parseUnseen, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, toolLive, type Stuck, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
+  parseAsked, parseUnseen, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, FRESH_WAIT_S, toolLive, type Stuck, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
   unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
 } from "./core";
 
@@ -87,9 +93,10 @@ export const paths = (e: Record<string, string | undefined> = env) => {
     session: join(R, "session.json"), asked: join(R, "asked"), booted: join(R, "booted"),
     // The run script's TERM trap ran for this start (its start id): only then is a stop "real".
     term: join(R, "term"),
-    // The quiet heal of a frozen session (Cain 0.25.2, core stopJudge): the run id the App asks the run
-    // script to start fresh, read and removed by the run script's loop.
-    fresh: join(R, "fresh"),
+    // The quiet heal of a frozen session (Cain 0.25.2, core stopJudge): the fresh mark (the run to start
+    // fresh, the pass that asked, its time and the transcript's signature then), taken by the run script's
+    // loop (freshTake), and its confirmation once it ended that run for the mark (freshDone).
+    fresh: join(R, "fresh"), freshDone: join(R, "fresh-done"),
     delivered: e.CHECKIN_DELIVERED ?? "/data/checkin.delivered",
     gateway: e.PROBE_GATEWAY ?? "/run/cain/link-gateway.state",
     mode: e.PROBE_MODE_FILE ?? "/run/cain/mode",
@@ -291,19 +298,40 @@ export async function runPass(d: PassDeps): Promise<Pass> {
   const st: Stuck = json<Stuck>(p.stuck) ?? {};
   const limit = (v ? limitOnScreen(v.capture) : null) ?? limitInTranscript(tx?.tail ?? "");
   const alive = Math.max(h.answered ?? 0, h.grew ?? 0, h.since, run?.at ?? 0);
-  const j = stopJudge(st, { now, h, limit, hint: v ? limitHint(v.capture) : false, excused, judge: !hold, alive, since: h.since });
-  if (j.tell) {
-    if (d.notice("tell", j.tell.kind, j.tell.cause) === 0) { writeWhole(p.stuck, JSON.stringify(j.st)); log(`the session stop signal: ${j.tell.kind}, ${j.tell.cause}`); }
-  } else if (j.fresh) {
-    // Healed first, nobody told: the run script starts this run of his session fresh. Without a run to
-    // name, no fresh start comes, and the owner is told once the bound passes (stopJudge).
-    try { if (run) writeWhole(p.fresh, `${run.id}\n`); } catch (e) { if (e instanceof FolderTampered) throw e; log(`couldn't ask for a fresh start: ${String(e).slice(0, 80)}`); }
-    writeWhole(p.stuck, JSON.stringify(j.st));
-    log(`his session didn't answer and nothing moved: ${run ? "asked the run script to start it fresh" : "no run to start fresh"}, nobody told`);
+  const passId = randomBytes(8).toString("hex");
+  const j = stopJudge(st, { now, h, limit, hint: v ? limitHint(v.capture) : false, excused, judge: !hold, alive, since: h.since,
+    run: run && run.ended === undefined ? run.id : undefined, pass: passId, restarted: freshConfirmed(p, st, run) });
+  const tellStop = (kind: string, cause: string, keep: Stuck): boolean => {
+    if (d.notice("tell", kind, cause) !== 0) return false;
+    drop(p.fresh);
+    writeWhole(p.stuck, JSON.stringify(keep)); log(`the session stop signal: ${kind}, ${cause}`);
+    return true;
+  };
+  if (j.tell) tellStop(j.tell.kind, j.tell.cause, j.st);
+  else if (j.fresh) {
+    // Healed first, nobody told. The state is kept before the mark: with no state kept, no mark, and the
+    // owner is told as before 0.25.2. A mark that can't be written is told at once.
+    const told: Stuck = { ...j.st, told: true };
+    delete told.fresh; delete told.freshRun; delete told.freshPass;
+    let saved = false;
+    try { writeWhole(p.stuck, JSON.stringify(j.st)); saved = true; }
+    catch (e) { if (e instanceof FolderTampered) throw e; log(`couldn't keep the stop's state, so no fresh start: ${String(e).slice(0, 80)}`); }
+    if (!saved) { try { tellStop("frozen", j.fresh.cause, told); } catch (e) { if (e instanceof FolderTampered) throw e; } }
+    else {
+      let marked = false;
+      try { drop(p.freshDone); writeWhole(p.fresh, `${j.fresh.run} ${j.fresh.pass} ${now} ${txSig(tx)}\n`); marked = true; }
+      catch (e) { if (e instanceof FolderTampered) throw e; log(`couldn't ask for a fresh start: ${String(e).slice(0, 80)}`); }
+      if (marked) log("his session didn't answer and nothing moved: asked the run script to start it fresh, nobody told");
+      else tellStop("frozen-nostart", `${j.fresh.cause}, and the App couldn't ask for a fresh start`, told);
+    }
   } else if (j.clear && j.told) {
-    if (d.notice("clear", "stuck") === 0) { writeWhole(p.stuck, JSON.stringify(j.st)); log("the session stop signal cleared: he answered a liveness check asked after it"); }
+    if (d.notice("clear", "stuck") === 0) { drop(p.fresh); drop(p.freshDone); writeWhole(p.stuck, JSON.stringify(j.st)); log("the session stop signal cleared: he answered a liveness check asked after it"); }
   } else if (j.clear) {
-    writeWhole(p.stuck, JSON.stringify(j.st)); log("his session answered again after it was started fresh: nobody was told, nothing to take down");
+    drop(p.fresh); drop(p.freshDone);
+    let keep = j.st;
+    if (j.say && d.notice("say", j.say) !== 0) { keep = { ...j.st }; delete keep.healsTold; }   // said at the next quiet heal
+    writeWhole(p.stuck, JSON.stringify(keep));
+    log("his session answered again after a stop nobody was told of: nothing to take down");
   } else if (JSON.stringify(j.st) !== JSON.stringify(st)) writeWhole(p.stuck, JSON.stringify(j.st));
   if (own) {
     // Held back while he is excused or within 5 minutes of a message of the owner's, both inside the
@@ -346,6 +374,53 @@ export async function runPass(d: PassDeps): Promise<Pass> {
     if (d.notice("clear", "probe") <= 1) rm(p.alarmed);
   }
   return result;
+}
+
+// -- the quiet heal's fresh mark (Cain 0.25.2) -------------------------------------------------------
+// A mark the probe couldn't take away is left alone: the run script's take sets aside any it can't use.
+function drop(f: string): void { try { rm(f); } catch (e) { if (e instanceof FolderTampered) throw e; } }
+// The active transcript's signature, short: the fresh mark carries it, so the run script sees any change.
+export function txSig(tx: { sig: string } | null): string { return tx ? createHash("sha256").update(tx.sig).digest("hex").slice(0, 16) : "none"; }
+// The fresh start the stop asked for, confirmed: the run script's confirmation naming its run and pass,
+// or a run of his session recorded as started since the ask (a container start included). Its time, or
+// undefined.
+export function freshConfirmed(p: Paths, st: Stuck, run: Run | null): number | undefined {
+  if (st.fresh === undefined || !st.freshRun || !st.freshPass || st.restarted !== undefined) return undefined;
+  const [r, pass, at] = (text(p.freshDone) ?? "").trim().split(/\s+/);
+  const t = Number(at);
+  if (r === st.freshRun && pass === st.freshPass && Number.isFinite(t) && t >= st.fresh) return t;
+  if (run && run.id !== st.freshRun && run.at >= st.fresh) return run.at;
+  return undefined;
+}
+// The run script's loop, right before it would end his run for a fresh mark: "end <pass>" only for a
+// mark that names the run it holds (mem) and the run on file, still running, the App's own way (mode
+// own), at most FRESH_WAIT_S old, still asked for by the stop's quiet state, with no answer to the
+// liveness check and no change in his transcript since the mark. Any other mark is removed, and the
+// reason comes back (nothing ended).
+export function freshTake(p: Paths, now: number, mem: string, mode: string): string {
+  const raw = text(p.fresh);
+  if (raw === null) return exists(p.fresh) ? (drop(p.fresh), "set aside: not a plain file") : "none";
+  const [run, pass, at, sig] = raw.trim().split(/\s+/);
+  const t = Number(at);
+  const aside = (why: string) => { drop(p.fresh); return `set aside: ${why}`; };
+  if (mode !== "own") return aside("not the App's own way");
+  if (!RUN_ID.test(run ?? "") || !RUN_ID.test(pass ?? "") || !Number.isFinite(t) || !sig) return aside("unreadable");
+  const r = readRun(p);
+  if (mem === "" || run !== mem || !r || r.id !== mem || r.ended !== undefined || exists(p.asked)) return aside("another run");
+  if (now - t > FRESH_WAIT_S || t - now > 60) return aside("stale");
+  const st = json<Stuck>(p.stuck) ?? {};
+  if (st.raised !== "frozen" || st.told !== false || st.freshRun !== run || st.freshPass !== pass) return aside("no quiet stop asks for it");
+  const h = json<Hourly>(p.hourly) ?? {};
+  if (Math.max(num(p.answered) ?? 0, h.answered ?? 0) >= t) return aside("he answered since");
+  if (txSig(transcriptTail(p.transcripts)) !== sig) return aside("his transcript moved since");
+  drop(p.fresh);
+  return `end ${pass}`;
+}
+// The run script ended his run for the mark: the confirmation, naming that run and the pass that asked.
+export function freshDone(p: Paths, now: number, mem: string, pass: string): boolean {
+  if (!RUN_ID.test(mem) || !RUN_ID.test(pass)) return false;
+  writeWhole(p.freshDone, `${mem} ${pass} ${now}\n`);
+  return true;
 }
 
 // -- his session's runs, as root saw them ----------------------------------------------------------
@@ -703,6 +778,10 @@ if (import.meta.main) {
       console.log(stopFinish(p, now(), n(arg), n(process.argv[4]), process.argv[5]) ? "a real stop: its mark promoted to asked" : "not a stop that was asked: no mark");
     } else if (cmd === "folders") {
       for (const d of [p.run, p.dir]) { console.log(`${d}:`); for (const l of chainVerdicts(d)) console.log(`  ${l}`); }
+    } else if (cmd === "fresh-take") {
+      console.log(freshTake(p, now(), idArg(arg), (process.argv[4] ?? "").replace(/[^a-z]/g, "")));
+    } else if (cmd === "fresh-done") {
+      console.log(freshDone(p, now(), idArg(arg), idArg(process.argv[4])) ? "the fresh start confirmed" : "no run to confirm");
     } else if (cmd === "session-gone") {
       markGone(p, now(), idArg(arg));
     } else if (cmd === "session-start") {
@@ -718,7 +797,7 @@ if (import.meta.main) {
       const i = recordInstall(p, arg ?? "", now());
       console.log(i ? `${i.version} since ${i.at || "before the probe"}` : "no version");
     } else {
-      console.error("usage: main.ts loop | pass | install <version> | boot <start id> | session-asked <id> | stop-asked <id> <start id> [t0] | stop-finish <code> <signal> [t0] | session-gone <id> | session-start <code> <id> | self-restart <kind> <on|off|unknown> <start id> <cause> | self-report | folders");
+      console.error("usage: main.ts loop | pass | install <version> | boot <start id> | session-asked <id> | stop-asked <id> <start id> [t0] | stop-finish <code> <signal> [t0] | fresh-take <id> <mode> | fresh-done <id> <pass> | session-gone <id> | session-start <code> <id> | self-restart <kind> <on|off|unknown> <start id> <cause> | self-report | folders");
       process.exit(2);
     }
   } catch (e) {

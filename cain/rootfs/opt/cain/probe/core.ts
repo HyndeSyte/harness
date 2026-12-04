@@ -243,9 +243,11 @@ export function failedWords(p: Pass): string {
 // When his session stops on a Claude usage limit, the owner's phone and his chat hear it within
 // STOP_BOUND_S, with nothing needed from the session (notice.sh, group "stuck": his bot and the Cain App
 // alarms automation, both at the raise). A frozen session is healed first, quietly (Cain 0.25.2): the
-// App starts his session fresh (the run script reads the fresh mark), and the owner hears only when that
-// fresh start didn't bring him back within STOP_BOUND_S, or when one was already tried within
-// FRESH_GAP_S. A stop he never heard of clears without a word. Two raises, one signal per stop, one clear:
+// App asks the run script to start his session fresh (the fresh mark, bound to the run and the pass), and
+// the owner hears only when no fresh start is confirmed within FRESH_WAIT_S of the ask, when it didn't
+// bring him back within STOP_BOUND_S of the confirmed restart, or when one already did within FRESH_GAP_S.
+// A session excused until the cap ran out is never started fresh: it is told as before. A stop he never
+// heard of clears without a word. Two raises, one signal per stop, one clear:
 //   - usage-limit: Claude Code's own limit line on his screen (anchored: limitOnScreen), or Claude Code's
 //     own error entry as the last assistant entry of the active session's transcript. Raised at once,
 //     whatever else holds. The limit's words anywhere else on his screen (his output, a diff, a message
@@ -329,13 +331,36 @@ export function stopExcused(screen: Screen, prompt: string, moving: boolean): bo
   return ps === "draft" || ps === "dialog" || (screen === "working" && moving);
 }
 export type StopKind = "usage-limit" | "frozen";
-// At most one quiet fresh start of his session an hour: a second freeze within it is told at once.
+// What the owner hears of a stop (notice.sh, group "stuck"): the limit; frozen as before 0.25.2 (an
+// excused session whose excuse ran out, or a stop whose state couldn't be kept: never started fresh);
+// frozen-unhealed (the fresh start didn't bring him back); frozen-again (healed, then frozen again within
+// FRESH_GAP_S); frozen-nostart (no fresh start could be asked for, or none was seen).
+export type StopTell = StopKind | "frozen-unhealed" | "frozen-again" | "frozen-nostart";
+// At most one quiet fresh start of his session an hour, from the confirmed restart: a second freeze
+// within it is told at once.
 export const FRESH_GAP_S = 3600;
-// raised: the stop and its time; told: the owner was told of it (only then is the clear told); fresh:
-// when the App asked for a fresh start of his session for it; freshAt: the last such ask, kept across
-// clears (FRESH_GAP_S); up: a frozen raise already named usage-limit; sig: a limit line already told (or
-// seen at the clear), not told again while it stays in sight.
-export interface Stuck { raised?: StopKind; at?: number; told?: true; fresh?: number; freshAt?: number; up?: true; sig?: string }
+// A fresh start asked for must be seen within one probe interval of the ask (the run script's
+// confirmation, or a new run of his session recorded after it); otherwise the owner is told at once. The
+// run script also uses no mark older than this (probe/main.ts freshTake).
+export const FRESH_WAIT_S = PASS_EVERY_S;
+// Quiet heals that brought him back are counted over a day; the HEALS_TELL_N-th within it is told once.
+export const HEALS_DAY_S = 24 * 3600;
+export const HEALS_TELL_N = 4;
+// raised: the stop and its time. told: the owner was told of it (only then is the clear told); false
+// marks a quiet frozen raise, and a raised record with no told field (from before 0.25.2) counts as told,
+// so its clear still goes out. fresh: when the App asked for a fresh start for it, freshRun and
+// freshPass the run it named and the probe pass that asked; restarted: when that fresh start was
+// confirmed. freshAt: the last confirmed fresh start, kept across clears (FRESH_GAP_S). heals: the
+// confirmed fresh starts that brought him back within HEALS_DAY_S; healsTold: when their count was told.
+// up: a frozen raise already named usage-limit; sig: a limit line already told (or seen at the clear),
+// not told again while it stays in sight.
+export interface Stuck {
+  raised?: StopKind; at?: number; told?: boolean;
+  fresh?: number; freshRun?: string; freshPass?: string; restarted?: number;
+  freshAt?: number; heals?: number[]; healsTold?: number;
+  up?: true; sig?: string;
+}
+export const stopTold = (st: Stuck): boolean => st.raised !== undefined && st.told !== false;
 export interface StopFacts {
   now: number; h: Hourly;
   limit: string | null;                          // limitOnScreen or limitInTranscript, this pass
@@ -344,42 +369,86 @@ export interface StopFacts {
   judge: boolean;                                // asks run and can be answered (not a restart, a failed layer, the App's own stop)
   alive?: number;                                // his last sign of life: an answer, a transcript change, a restart
   since?: number;                                // the judgement (re)started: an ask made before it isn't judged
+  run?: string;                                  // his session's current run, root's record, when one runs
+  pass?: string;                                 // this probe pass's own id, for the fresh mark
+  restarted?: number;                            // the fresh start asked for, confirmed (probe/main.ts freshConfirmed)
 }
-// tell: notice.sh tells the owner (state kept only on its exit 0); fresh: the App starts his session
-// fresh, nobody told; clear with told: notice.sh takes the told stop down; clear without: back quietly.
-export function stopJudge(st: Stuck, f: StopFacts): { st: Stuck; tell?: { kind: StopKind; cause: string }; fresh?: true; clear?: true; told?: true } {
+const mins = (s: number) => Math.floor(s / 60);
+// What lasts across stops: the last fresh start and the day's heals.
+function across(st: Stuck): Stuck {
+  return { ...(st.freshAt !== undefined ? { freshAt: st.freshAt } : {}), ...(st.heals?.length ? { heals: st.heals } : {}), ...(st.healsTold !== undefined ? { healsTold: st.healsTold } : {}) };
+}
+// tell: notice.sh tells the owner (state kept only on its exit 0); fresh: the App asks the run script to
+// start this run of his session fresh, nobody told (cause: for the tell when that can't be asked); clear
+// with told: notice.sh takes the told stop down; clear without: back quietly; say: the day's heals, once.
+export function stopJudge(st: Stuck, f: StopFacts): {
+  st: Stuck; tell?: { kind: StopTell; cause: string }; fresh?: { run: string; pass: string; cause: string }; clear?: true; told?: true; say?: string;
+} {
   const sig = f.limit ?? undefined;
   const h = f.h;
-  const last: Stuck = st.freshAt !== undefined ? { freshAt: st.freshAt } : {};
   if (st.raised) {
+    const told = stopTold(st);
+    let s: Stuck = st;
+    // The fresh start asked for, confirmed: the bound and the hour run from here, not from the ask.
+    if (!told && s.fresh !== undefined && s.restarted === undefined && f.restarted !== undefined && f.restarted >= s.fresh)
+      s = { ...s, restarted: f.restarted, freshAt: f.restarted };
     // Only an answer to an ask made after the raise: root's own fact.
-    if (h.asked !== undefined && st.at !== undefined && h.asked > st.at && h.answered !== undefined && h.answered >= h.asked)
-      return { st: { ...last, ...(sig ? { sig } : {}) }, clear: true, ...(st.told ? { told: true as const } : {}) };
+    if (h.asked !== undefined && s.at !== undefined && h.asked > s.at && h.answered !== undefined && h.answered >= h.asked) {
+      const keep: Stuck = { ...across(s), ...(sig ? { sig } : {}) };
+      if (told) return { st: keep, clear: true, told: true };
+      if (s.restarted === undefined) return { st: keep, clear: true };          // back by himself, before any fresh start
+      // Healed quietly: counted, and the HEALS_TELL_N-th within a day told once.
+      const heals = [...(s.heals ?? []).filter((t) => f.now - t < HEALS_DAY_S), s.restarted];
+      const out: Stuck = { ...keep, heals };
+      if (heals.length >= HEALS_TELL_N && !(s.healsTold !== undefined && f.now - s.healsTold < HEALS_DAY_S))
+        return { st: { ...out, healsTold: f.now }, clear: true, say: `Cain froze and was restarted ${heals.length} times today. Each fresh start brought him back.` };
+      return { st: out, clear: true };
+    }
     // Frozen, then the limit seen: named once more as what it is (and told, whether or not frozen was).
-    if (st.raised === "frozen" && !st.up && (sig || f.hint))
-      return { st: { ...st, raised: "usage-limit", up: true, told: true, ...(sig ? { sig } : {}) }, tell: { kind: "usage-limit", cause: "seen after he stopped answering" } };
-    // Frozen and healed quietly, but the fresh start didn't bring him back within the bound: told now.
-    // Not while another path owns the telling (a failed layer, the App's own stop: f.judge false).
-    if (st.raised === "frozen" && !st.told && f.judge && st.fresh !== undefined && f.now - st.fresh >= STOP_BOUND_S - SLACK_S)
-      return { st: { ...st, told: true }, tell: { kind: "frozen", cause: `his session was started fresh ${Math.floor((f.now - st.fresh) / 60)} minutes ago and still doesn't answer` } };
-    return { st };
+    if (s.raised === "frozen" && !s.up && (sig || f.hint))
+      return { st: { ...s, raised: "usage-limit", up: true, told: true, ...(sig ? { sig } : {}) }, tell: { kind: "usage-limit", cause: "seen after he stopped answering" } };
+    if (s.raised === "frozen" && !told && s.fresh !== undefined) {
+      // Back by himself before any fresh start (an answer seen by root's broker, or his transcript moved,
+      // since the ask; the run script then ends nothing): down quietly, judged afresh from here.
+      if (s.restarted === undefined && ((h.answered ?? 0) > s.fresh || (h.grew ?? 0) > s.fresh))
+        return { st: { ...across(s), ...(sig ? { sig } : {}) }, clear: true };
+      if (s.restarted === undefined) {
+        // No fresh start seen within one probe interval of the ask (no run took the mark, or it couldn't).
+        if (f.now - s.fresh >= FRESH_WAIT_S - SLACK_S)
+          return { st: { ...s, told: true }, tell: { kind: "frozen-nostart", cause: `asked ${mins(f.now - s.fresh)} minutes ago and not seen` } };
+      } else {
+        // Started fresh, and still no answer a full STOP_BOUND_S after the confirmed restart: told. Not
+        // while another path owns the telling (f.judge false), but at twice the bound whatever holds.
+        const gone = f.now - s.restarted;
+        if ((f.judge && gone >= STOP_BOUND_S) || gone >= 2 * STOP_BOUND_S)
+          return { st: { ...s, told: true }, tell: { kind: "frozen-unhealed", cause: `his session was started fresh ${mins(gone)} minutes ago and still doesn't answer` } };
+      }
+    }
+    return { st: s };
   }
   if (sig && sig !== st.sig) {
-    return { st: { ...last, raised: "usage-limit", at: f.now, told: true, sig }, tell: { kind: "usage-limit", cause: sig.startsWith("screen") ? "seen on his screen" : "seen in his session's transcript" } };
+    return { st: { ...across(st), raised: "usage-limit", at: f.now, told: true, sig }, tell: { kind: "usage-limit", cause: sig.startsWith("screen") ? "seen on his screen" : "seen in his session's transcript" } };
   }
-  const keep: Stuck = { ...last, ...(sig ? { sig } : {}) };
+  const keep: Stuck = { ...across(st), ...(sig ? { sig } : {}) };
   if (!f.judge) return { st: keep };
   const open = h.asked !== undefined && h.asked >= (f.since ?? 0) && !(h.answered !== undefined && h.answered >= h.asked);
   const late = open && !f.excused && f.now - h.asked! >= ANSWER_S - SLACK_S;
   const quiet = f.alive !== undefined ? f.now - f.alive : 0;
   if (late || quiet >= HOLD_MAX_S - SLACK_S) {
-    const cause = late ? `asked ${Math.floor((f.now - h.asked!) / 60)} minutes ago` : `no answer and no change in his session for ${Math.floor(quiet / 60)} minutes`;
+    const cause = late ? `asked ${mins(f.now - h.asked!)} minutes ago` : `no answer and no change in his session for ${mins(quiet)} minutes`;
+    const told = { ...keep, raised: "frozen" as const, at: f.now, told: true };
     // The limit's words on his screen and an unanswered ask: the limit, corroborated, and told.
-    if (f.hint) return { st: { ...keep, raised: "usage-limit", at: f.now, told: true }, tell: { kind: "usage-limit", cause } };
-    // Frozen: his session starts fresh, nobody told, unless a fresh start was already tried this hour.
+    if (f.hint) return { st: { ...told, raised: "usage-limit" }, tell: { kind: "usage-limit", cause } };
+    // Excused (an unsent draft, a dialog waiting on the owner, a turn at work) until the cap ran out:
+    // never started fresh, told as before 0.25.2.
+    if (f.excused) return { st: told, tell: { kind: "frozen", cause } };
+    // A fresh start already brought him back within the hour: told at once.
     if (st.freshAt !== undefined && f.now - st.freshAt < FRESH_GAP_S)
-      return { st: { ...keep, raised: "frozen", at: f.now, told: true }, tell: { kind: "frozen", cause: `${cause}, and his session was already started fresh ${Math.floor((f.now - st.freshAt) / 60)} minutes ago` } };
-    return { st: { ...keep, raised: "frozen", at: f.now, fresh: f.now, freshAt: f.now }, fresh: true };
+      return { st: told, tell: { kind: "frozen-again", cause: `${cause}, ${mins(f.now - st.freshAt)} minutes after his session was started fresh` } };
+    // No run to name, or no pass id: no fresh start can be asked for.
+    if (!f.run || !f.pass) return { st: told, tell: { kind: "frozen-nostart", cause: `${cause}, and there was no run of his session to start fresh` } };
+    // Frozen: his session starts fresh, nobody told.
+    return { st: { ...keep, raised: "frozen", at: f.now, told: false, fresh: f.now, freshRun: f.run, freshPass: f.pass }, fresh: { run: f.run, pass: f.pass, cause } };
   }
   return { st: keep };
 }

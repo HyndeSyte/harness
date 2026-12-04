@@ -907,10 +907,19 @@ back anything, it has no Supervisor access, and no switch.
   never wait on a turn.
 - **If his session stops** (0.21.0): when his session stops on a Claude usage limit, your phone and
   your chat hear it within 30 minutes, with nothing needed from his session. A frozen session is
-  healed first, without a word to you (0.25.2): the App starts his session fresh, and you hear "Cain is
-  frozen" only if he still doesn't answer 30 minutes after that fresh start, or at once if he freezes
-  again within an hour of the last one. When the fresh start brings him back, you hear nothing at all,
-  neither the stop nor "Cain is answering again". A usage
+  healed first, without a word to you (0.25.2): the probe leaves a fresh mark naming his current run and
+  the pass that asked, and the run script, right before it ends that run, checks the mark again (the same
+  run, the App's own way, under 5 minutes old, still asked for, and no answer or transcript change since)
+  and confirms the restart once it has ended the run (a new run recorded after the ask counts too). You
+  hear "Cain is frozen" only if he still doesn't answer a full 30 minutes after that confirmed restart (at
+  most an hour after it, whatever holds the judgement), at once if no restart is confirmed within 5
+  minutes of the ask (worded as a session that could not be started fresh), and "Cain froze again" at once
+  if he freezes within an hour of a fresh start that brought him back. A session excused by a draft, a
+  dialog or a turn at work until the 25-minute cap ran out is never started fresh: it is told as before.
+  When the fresh start brings him back you hear nothing, neither the stop nor "Cain is answering again";
+  the fourth such quiet heal within a day brings one short line from his bot ("Cain froze and was
+  restarted 4 times today"). A stop raised by an earlier version, which kept no record of whether you
+  were told, counts as told, so its "Cain is answering again" still comes. A usage
   limit is told on the pass that sees Claude Code's own limit line on his screen (its own line under
   a turn, or its limit menu), or its own error entry in his active session's transcript ("Cain hit
   his Claude usage limit"), during a planned restart too. The limit's words anywhere else on his

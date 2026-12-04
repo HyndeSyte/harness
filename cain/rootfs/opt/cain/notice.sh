@@ -50,7 +50,9 @@
 # guard's hold route hit its cap; cleared after an hour without another).
 # Since 0.21.0, "stuck" (the session stop signal, probe/core.ts stopJudge: kind "usage-limit", his session
 # stopped on a Claude usage limit, or "frozen", it didn't answer the liveness check by its deadline while
-# nothing excused it). Told once a stop, his bot and Home Assistant at the raise, never repeated daily;
+# nothing excused it; since 0.25.2 a frozen session is first started fresh quietly, and "frozen-unhealed"
+# (that didn't bring him back), "frozen-again" (he froze again within the hour after one did) and
+# "frozen-nostart" (the App couldn't start him fresh) tell the rest). Told once a stop, his bot and Home Assistant at the raise, never repeated daily;
 # cleared only when he answers a liveness check asked after the raise.
 # Since 0.21.0, the site feed (feed/main.ts), one group per kind so no feed alarm replaces another (round 1):
 # "surfaceoff", "surfacedrop", "surfaceempty" and "surfacerot" (kinds "surface-off", "surface-dropped",
@@ -147,7 +149,7 @@ group_of() {
     review-files) echo review ;;
     review-decisions) echo decisions ;;
     review-holds) echo holds ;;
-    usage-limit|frozen) echo stuck ;;
+    usage-limit|frozen|frozen-unhealed|frozen-again|frozen-nostart) echo stuck ;;
     surface-off) echo surfaceoff ;;
     surface-dropped) echo surfacedrop ;;
     surface-empty) echo surfaceempty ;;
@@ -253,7 +255,13 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
     usage-limit) T="Cain hit his Claude usage limit"
       M="Cain's session stopped on a Claude usage limit${c}, so he can't answer you until it resets. The App keeps asking him its liveness check, and says so once he answers again. $DETAILS" ;;
     frozen) T="Cain is frozen"
-      M="Cain's session didn't answer the App's liveness check in time${c}, and nothing on his screen was moving or waiting on you. The App already started his session fresh once, without telling you, and that didn't bring him back. It keeps asking him, and says so once he answers again. $WAYBACK $DETAILS" ;;
+      M="Cain's session didn't answer the App's liveness check in time${c}, and nothing on his screen was moving or waiting on you. The App keeps asking him, and says so once he answers again. $WAYBACK $DETAILS" ;;
+    frozen-unhealed) T="Cain is frozen"
+      M="Cain's session froze, and the App started it fresh without telling you, but the fresh start did not bring him back${c}. The App keeps asking him, and says so once he answers again. $WAYBACK $DETAILS" ;;
+    frozen-again) T="Cain froze again"
+      M="Cain's session froze again within the hour after a fresh start had brought him back${c}, so this time the App tells you instead of starting it fresh once more. It keeps asking him, and says so once he answers again. $WAYBACK $DETAILS" ;;
+    frozen-nostart) T="Cain is frozen"
+      M="Cain's session didn't answer the App's liveness check in time, and the App could not start it fresh${c}. The App keeps asking him, and says so once he answers again. $WAYBACK $DETAILS" ;;
     review-holds) T="Cain's usage-guard holds hit their limit"
       M="Cain's usage guard hold route hit its limit${c}. Every held build is still refused; past the limit a hold isn't logged until the next minute, and a full log is rotated keeping one previous file. The App clears this after an hour without another. Cain files it for a fix. $DETAILS" ;;
     surface-off) T="Your site stopped updating"
@@ -377,7 +385,7 @@ deliver() {   # a group's raised alarm: Discord once, Home Assistant daily or wh
   if h="$(hook)"; then
     # The switch-off alarm goes once (Cain 0.15.0), and so does the session stop signal (one signal per
     # stop) and each site feed alarm (0.21.0): again only when the hook changes.
-    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|usage-limit|frozen|surface-*) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
+    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|usage-limit|frozen|frozen-*|surface-*) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
       if ha_send on "$T" "$M"; then sent="$now"; fp="$(hash16 "$h")"; shown=1; said="${said:+$said and }Home Assistant"
       else missed="${missed:+$missed and }Home Assistant"; fi
     fi
@@ -400,7 +408,7 @@ finish_clear() {   # a group's cleared alarm: its notification comes down, then 
 # instead. The same rank, or a greater, replaces it.
 rank() {
   case "$1" in breach) echo 6 ;; switch-stopped) echo 5 ;; switch-blocked|damaged) echo 4 ;; setup) echo 3 ;; exited) echo 2 ;;
-    held|switch-restart|session|channel|server-gone|self-restart|self-off|self-refused|self-loops|switch-waits|waiting|stalled|signin|phone|probe|needs-signin|api-down|restarts|self-loop|boots|asked-loop|start-loop|update-exits|update-unseen|update-boots|update-asked|update-starts|unseen-loop|turn-long|tampered|nginx|usage-limit|frozen) echo 1 ;; *) echo 0 ;; esac
+    held|switch-restart|session|channel|server-gone|self-restart|self-off|self-refused|self-loops|switch-waits|waiting|stalled|signin|phone|probe|needs-signin|api-down|restarts|self-loop|boots|asked-loop|start-loop|update-exits|update-unseen|update-boots|update-asked|update-starts|unseen-loop|turn-long|tampered|nginx|usage-limit|frozen|frozen-unhealed|frozen-again|frozen-nostart) echo 1 ;; *) echo 0 ;; esac
 }
 tell() {   # tell <kind> [cause]
   local g c

@@ -2,8 +2,9 @@
 
 ## 0.25.2
 
-- When Cain's session freezes, the App now starts it fresh by itself without telling you. You hear "Cain is frozen" only if he still doesn't answer half an hour after that, or if he freezes again within the hour.
-- When that fresh start brings him back, you get no message at all, so no "his session is back" either. That message now comes only after a stop you were told about.
+- When Cain's session freezes, the App now starts it fresh by itself without telling you. You hear "Cain is frozen" only if he still doesn't answer a full half hour after that fresh start, or if the App couldn't start him fresh at all, and "Cain froze again" if he freezes within the hour after a fresh start brought him back.
+- When the fresh start brings him back, you get no message at all, so no "his session is back" either. If that happens a fourth time in a day, you get one short line saying how many times.
+- A session waiting on you (an unsent draft, or a question on his screen) is never started fresh: you hear about it as before. A session that answers again by itself before the fresh start is left running.
 - A usage limit is still told straight away, as before.
 
 ## 0.25.1
