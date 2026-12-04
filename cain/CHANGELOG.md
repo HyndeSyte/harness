@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.25.1
+
+- Your site's Needs you list shows only what really waits on you. An item Cain has judged optional, parked or his own no longer counts as needing you just because its record row mentions you; that only decides it once its plain line is out of date.
+- One of Cain's own jobs that he marks as needing you now shows in Needs you, not only as a count under its theme.
+- When who an item waits on changes, it comes back to Needs you if it now names you, until Cain rewrites its line, even if that line had parked it.
+
 ## 0.25.0
 
 - Your site moves to the new app's data: every item now shows as a plain-word line written for you, saying what it is, where it stands, what it waits on and when it's done.

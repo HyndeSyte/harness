@@ -1,7 +1,8 @@
 import { Platform, StyleSheet, View, useWindowDimensions, type ViewStyle } from "react-native";
+import { usePathname } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSheet } from "../sheet";
-import { COLUMN, useTheme } from "../theme";
+import { sideOf, useTheme } from "../theme";
 import { Icon } from "./Icon";
 import { shadow } from "./Parts";
 import { Press } from "./Press";
@@ -13,7 +14,8 @@ export function TalkBar() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const { openTalk, open } = useSheet();
-  const side = Math.max(0, (width - COLUMN) / 2);
+  // It follows the column of the screen under it: Home's is wider on a desktop.
+  const side = sideOf(width, usePathname() === "/");
   const fade: ViewStyle =
     Platform.OS === "web"
       ? ({ backgroundImage: `linear-gradient(to top, ${theme.app} 72%, transparent)` } as ViewStyle)

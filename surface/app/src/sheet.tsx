@@ -5,13 +5,14 @@
 import { BottomSheetBackdrop, BottomSheetModal, BottomSheetScrollView, type BottomSheetBackdropProps } from "@gorhom/bottom-sheet";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Platform, View, useWindowDimensions, type HostInstance } from "react-native";
+import { usePathname } from "expo-router";
 import { useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { CloseButton, ItemSheet, SHEET_TITLE_ID, TalkSheet } from "./components/Sheets";
 import { tap } from "./haptics";
 import type { Item } from "./snapshot";
 import { send as sendToCain } from "./talk";
-import { COLUMN, GUTTER, useTheme } from "./theme";
+import { GUTTER, sideOf, useTheme } from "./theme";
 import { useToast } from "./toast";
 
 export type SheetState = { kind: "item"; item: Item } | { kind: "talk"; item: Item | null; prefill?: string };
@@ -99,6 +100,8 @@ function Host({
   const insets = useSafeAreaInsets();
   const reduced = useReducedMotion();
   const { width } = useWindowDimensions();
+  // The sheet follows the column of the screen under it: Home's is wider on a desktop.
+  const home = usePathname() === "/";
   const snapPoints = useMemo(() => ["90%"], []);
   const backdrop = useCallback(
     (p: BottomSheetBackdropProps) => <BottomSheetBackdrop {...p} appearsOnIndex={0} disappearsOnIndex={-1} pressBehavior="close" opacity={theme.dark ? 0.5 : 0.32} />,
@@ -116,7 +119,7 @@ function Host({
       keyboardBehavior="interactive"
       keyboardBlurBehavior="restore"
       android_keyboardInputMode="adjustResize"
-      style={{ marginHorizontal: Math.max(0, (width - COLUMN) / 2) }}
+      style={{ marginHorizontal: sideOf(width, home) }}
       backgroundStyle={{ backgroundColor: theme.app, borderTopLeftRadius: 22, borderTopRightRadius: 22 }}
       handleIndicatorStyle={{ backgroundColor: theme.soft2, width: 40, height: 5 }}
       accessible={false}
