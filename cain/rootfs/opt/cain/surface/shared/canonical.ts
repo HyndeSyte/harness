@@ -1,6 +1,9 @@
 // The snapshot's one canonical form, used by the exporter, the Worker and the app alike
 // (the app's Metro config watches this folder). Plain TypeScript with no runtime imports:
-// UTF-8 comes from the standard TextEncoder, which Bun, Workers, browsers and Hermes all have.
+// UTF-8 comes from the standard TextEncoder, which Bun, Workers, browsers and Hermes all have. Its one
+// import is ./v4, the version 4 contract, itself plain constants.
+
+import { AREAS, ITEM_FIELDS, LINE_MAX, MOVES, SIGNED_FIELDS_V4, SNAPSHOT_VERSION_4, THEME_FIELDS, THEMES, TITLE_MAX } from "./v4";
 
 // Sorted keys at every level, no whitespace. JSON.stringify writes strings and numbers.
 export function canonical(value: unknown): string {
@@ -15,46 +18,48 @@ export function canonical(value: unknown): string {
   return "{" + keys.map((k) => JSON.stringify(k) + ":" + canonical(obj[k])).join(",") + "}";
 }
 
-// The signed format's version. Bumped on every change to the signed fields or a thread's fields
+// The signed format's version. Bumped on every change to the signed fields or an entry's fields
 // (SCHEMA below; a test pins each version to its schema's fingerprint), and the app and the Worker
-// refuse any version they don't know. Version 2 was never deployed, so the seventh round settled its
-// fields (key_id and revision joined the signed bytes) without a new number; version 1 is refused.
-// Version 3 (the Roadmap) adds each thread's phase. The exporter signs only SNAPSHOT_VERSION; the
-// Worker and the app also read version 2, whose threads have no phase (all of them in motion), so a
-// snapshot made before the change still draws In motion.
-export const SNAPSHOT_VERSION = 3;
+// refuse any version they don't know. Version 1 is refused. Version 3 (the Roadmap) is threads, each with
+// its phase. Version 4 (shared/v4.ts) is the plain lines: items written for the owner in the record's
+// state/surface.md, and the assistant's own work counted by theme. The exporter builds only version 4;
+// the Worker and the app read 3 and 4, so the live site keeps drawing the version 3 snapshot it holds
+// until the first version 4 upload replaces it. Version 2 (threads with no phase) is no longer read:
+// nothing holds one.
+export const SNAPSHOT_VERSION = SNAPSHOT_VERSION_4;
 // Every version a reader (the Worker, the app) takes: this one and the one before it.
-export const READ_VERSIONS: readonly number[] = [2, 3];
+export const READ_VERSIONS: readonly number[] = [3, SNAPSHOT_VERSION_4];
 // Fixed identifiers inside the signed bytes: which app the bytes are for and what they are for. A
 // later command envelope gets its own purpose (and its own key), so a snapshot's signature can never
 // be replayed as a command, nor a command's as a snapshot.
 export const APP_ID = "harness-surface";
 export const PURPOSE_SNAPSHOT = "in-motion-snapshot";
 
-// The fields the signature covers, in this order of meaning (the canonical form sorts them). The key
-// id is signed too, so a signature can't be moved under another listed key's id. `revision` is the
-// record's commit when the exporter knows it ({seq, commit, policy}: seq the commit's count of
-// ancestors, commit its hash, policy the SHA-256 of every other input that shaped the bytes), else null.
-export const SIGNED_FIELDS = ["version", "app", "purpose", "key_id", "made_at", "revision", "threads", "excluded_rows", "skipped_rows"] as const;
-// A thread's fields, every one of them signed. `phase` (version 3) is one fixed word: "in motion",
+// Version 3's signed fields, in this order of meaning (the canonical form sorts them). The key id is
+// signed too, so a signature can't be moved under another listed key's id. `revision` is the record's
+// commit when the exporter knows it ({seq, commit, policy}: seq the commit's count of ancestors, commit
+// its hash, policy the SHA-256 of every other input that shaped the bytes), else null. Version 4's are
+// SIGNED_FIELDS_V4 (shared/v4.ts): the same envelope, with items, themes and unwritten_rows in place of
+// threads.
+export const SIGNED_FIELDS_V3 = ["version", "app", "purpose", "key_id", "made_at", "revision", "threads", "excluded_rows", "skipped_rows"] as const;
+// The signed fields of a version, or null for one no reader takes. The version is itself signed, so the
+// same values under another version are other bytes.
+export function signedFieldsOf(version: unknown): readonly string[] | null {
+  return version === SNAPSHOT_VERSION_4 ? SIGNED_FIELDS_V4 : version === 3 ? SIGNED_FIELDS_V3 : null;
+}
+// A version 3 thread's fields, every one of them signed. `phase` is one fixed word: "in motion",
 // "next" or "later" (surface/README.md, The roadmap).
 export const THREAD_FIELDS = ["id", "title", "area", "who", "step", "waits_for", "outcome", "last_moved", "state", "phase"] as const;
-// Version 2's thread fields: no phase.
-export const THREAD_FIELDS_V2 = ["id", "title", "area", "who", "step", "waits_for", "outcome", "last_moved", "state"] as const;
-// Each read version's thread fields.
-export function threadFieldsOf(version: unknown): readonly string[] | null {
-  return version === SNAPSHOT_VERSION ? THREAD_FIELDS : version === 2 ? THREAD_FIELDS_V2 : null;
-}
 // A revision's fields. The policy digest (tenth round, follow-up 6) is the SHA-256 of the exporter's
 // code trees, the config file and the private terms file the export read, so one revision with two
 // policies is told apart from one revision exported twice (surface/README.md, The signature).
 export const REVISION_FIELDS = ["seq", "commit", "policy"] as const;
-// What a version stands for: its signed fields, its thread fields and its revision fields.
-export const SCHEMA = { version: SNAPSHOT_VERSION, signed: SIGNED_FIELDS, thread: THREAD_FIELDS, revision: REVISION_FIELDS } as const;
+// What the version the exporter signs stands for: its signed fields, an item's and a theme count's
+// fields, and a revision's fields.
+export const SCHEMA = { version: SNAPSHOT_VERSION, signed: SIGNED_FIELDS_V4, item: ITEM_FIELDS, theme: THEME_FIELDS, revision: REVISION_FIELDS } as const;
 
 // The version and the two identifiers, checked before a signature is: an unknown version is
-// refused whatever it carries, since its signed fields may not be these. Versions 2 and 3 have the
-// same signed fields; only a thread's fields differ.
+// refused whatever it carries, since its signed fields may not be these.
 export function knownEnvelope(s: Record<string, unknown>): boolean {
   return READ_VERSIONS.includes(s.version as number) && s.app === APP_ID && s.purpose === PURPOSE_SNAPSHOT;
 }
@@ -90,19 +95,16 @@ export function isPlainObject(v: unknown): v is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
-export type SignedFields = { [K in (typeof SIGNED_FIELDS)[number]]: unknown };
-
-// What the signature covers: exactly the signed fields of the snapshot as received.
-export function signedBytes(s: SignedFields): Uint8Array {
-  const picked: Record<string, unknown> = {};
-  for (const k of SIGNED_FIELDS) picked[k] = s[k];
-  return new TextEncoder().encode(canonical(picked));
+// What the signature covers: exactly the signed fields of the snapshot's own version (version 3's for
+// a version no reader takes, which wellFormed refuses before any signature is read).
+export function signedBytes(s: object): Uint8Array {
+  return signedBytesOf(s);
 }
 
 // The signed fields of any received value (missing ones undefined, so they drop out of the bytes).
 export function signedBytesOf(s: object): Uint8Array {
   const picked: Record<string, unknown> = {};
-  for (const k of SIGNED_FIELDS) picked[k] = Reflect.get(s, k);
+  for (const k of signedFieldsOf(Reflect.get(s, "version")) ?? SIGNED_FIELDS_V3) picked[k] = Reflect.get(s, k);
   return new TextEncoder().encode(canonical(picked));
 }
 
@@ -113,22 +115,70 @@ function hasExactly(o: Record<string, unknown>, fields: readonly string[]): bool
 
 export const isCount = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 
-// A received snapshot's shape before its signature: exactly the signed fields and sig (no other
-// field), a known version, app and purpose, a 16-hex key id, an exact ISO made_at, a revision or
-// null, a list of threads each with exactly its version's thread fields, and two counts. The Worker
-// and the app both check it.
-export function wellFormed(s: unknown): s is { sig: string; key_id: string; made_at: string; threads: unknown[]; revision: Revision | null } & Record<string, unknown> {
+// A string the version 4 shape takes: not empty, no control character, no space at either end, and at
+// most `max` characters. A character here is a code point (Array.from), the same count in every
+// runtime (Hermes has no Intl.Segmenter): the exporter refuses a longer cell rather than cut it.
+export const charCount = (v: string) => Array.from(v).length;
+export function isLine(v: unknown, max: number): v is string {
+  return typeof v === "string" && v !== "" && v === v.trim() && !/\p{Cc}/u.test(v) && charCount(v) <= max;
+}
+// A record code (P206): one to three letters, then digits.
+export const isRecordCode = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z]{1,3}\d+$/.test(v);
+
+// A version 4 item's problem, or null: exactly ITEM_FIELDS, each typed (shared/v4.ts). Names the field
+// only, never its value.
+export function itemProblem(t: unknown): string | null {
+  if (!isPlainObject(t) || !hasExactly(t, ITEM_FIELDS)) return "not exactly an item's fields";
+  if (!isRecordCode(t.id)) return "id: not a record code";
+  if (!(AREAS as readonly unknown[]).includes(t.area)) return "area: not a fixed word";
+  if (!isLine(t.title, TITLE_MAX)) return `title: not a line of at most ${TITLE_MAX} characters`;
+  for (const k of ["status", "done"] as const) if (!isLine(t[k], LINE_MAX)) return `${k}: not a line of at most ${LINE_MAX} characters`;
+  if (t.waits !== null && !isLine(t.waits, LINE_MAX)) return `waits: not null or a line of at most ${LINE_MAX} characters`;
+  if (!(MOVES as readonly unknown[]).includes(t.move)) return "move: not a fixed word";
+  if (t.asked !== null && !isIsoTime(t.asked)) return "asked: not null or a time";
+  if (!isIsoTime(t.since)) return "since: not a time";
+  if (!isIsoTime(t.last_moved)) return "last_moved: not a time";
+  if (typeof t.fresh !== "boolean") return "fresh: not true or false";
+  return null;
+}
+
+// Version 4's theme counts' problem, or null: exactly one per theme, in THEMES order, each exactly
+// THEME_FIELDS with count >= paused >= 0.
+export function themesProblem(v: unknown): string | null {
+  if (!Array.isArray(v) || v.length !== THEMES.length) return "not one count per theme";
+  for (let i = 0; i < THEMES.length; i++) {
+    const t = v[i];
+    if (!isPlainObject(t) || !hasExactly(t, THEME_FIELDS)) return `[${i}]: not exactly a theme count's fields`;
+    if (t.theme !== THEMES[i]) return `[${i}].theme: not the theme in its place`;
+    if (!isCount(t.count) || !isCount(t.paused) || t.paused > t.count) return `[${i}]: not counts with count >= paused >= 0`;
+  }
+  return null;
+}
+
+// A received snapshot's shape before its signature: exactly its version's signed fields and sig (no
+// other field), a known version, app and purpose, a 16-hex key id, an exact ISO made_at, a revision or
+// null, and the counts; then version 3's threads, each with exactly a thread's fields, or version 4's
+// items and themes, every field typed (itemProblem, themesProblem). The Worker and the app both check it.
+export interface WellFormed {
+  sig: string;
+  key_id: string;
+  made_at: string;
+  revision: Revision | null;
+  version: number;
+  [k: string]: unknown;
+}
+export function wellFormed(s: unknown): s is WellFormed {
   if (!isPlainObject(s)) return false;
-  const keys = Object.keys(s);
-  const allowed: readonly string[] = [...SIGNED_FIELDS, "sig"];
-  if (keys.length !== allowed.length || !keys.every((k) => allowed.includes(k))) return false;
   if (!knownEnvelope(s)) return false;
+  const fields = signedFieldsOf(s.version);
+  if (!fields || !hasExactly(s, [...fields, "sig"])) return false;
   if (typeof s.sig !== "string" || typeof s.key_id !== "string" || !/^[0-9a-f]{16}$/.test(s.key_id)) return false;
-  if (!isIsoTime(s.made_at) || !Array.isArray(s.threads)) return false;
-  const fields = threadFieldsOf(s.version);
-  if (!fields || !s.threads.every((t) => isPlainObject(t) && hasExactly(t, fields))) return false;
+  if (!isIsoTime(s.made_at)) return false;
   if (s.revision !== null && !isRevision(s.revision)) return false;
-  return isCount(s.excluded_rows) && isCount(s.skipped_rows);
+  if (!isCount(s.excluded_rows) || !isCount(s.skipped_rows)) return false;
+  if (s.version === 3) return Array.isArray(s.threads) && s.threads.every((t) => isPlainObject(t) && hasExactly(t, THREAD_FIELDS));
+  if (!Array.isArray(s.items) || !s.items.every((t) => itemProblem(t) === null)) return false;
+  return themesProblem(s.themes) === null && isCount(s.unwritten_rows);
 }
 
 // --- the key lists ------------------------------------------------------------------------------

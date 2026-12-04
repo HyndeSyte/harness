@@ -58,8 +58,9 @@ tls() {   # tls <dir>: a throwaway CA, and a certificate from it for the stand-i
 for S in record-write build-hook ship-card surface-feed; do
   d="$(mktemp -d)"; fp="$(mktemp -d)"; chmod 0755 "$d" "$fp"
   [ "$S" != ship-card ] || tls "$fp/tls"
-  # The site feed's scenario takes the exporter's made-up fixtures (Cain 0.21.0).
-  [ "$S" != surface-feed ] || cp "$T/../../../surface/export/fixtures/"{exporter.json,private-terms.txt} "$T/../../../surface/export/fixtures/synthetic/state/PENDING.md" "$fp/"
+  # The site feed's scenario takes the exporter's made-up fixtures (Cain 0.21.0), the plain lines too
+  # (Cain 0.25.0: a version 4 export reads state/surface.md beside the open list).
+  [ "$S" != surface-feed ] || cp "$T/../../../surface/export/fixtures/"{exporter.json,private-terms.txt} "$T/../../../surface/export/fixtures/synthetic/state/"{PENDING.md,surface.md} "$fp/"
   step -- "$S" || die "the $S scenario failed (above)"
   sudo rm -rf "$d" "$fp"; ran=$((ran + 1))
   echo "$S: passed in the image"

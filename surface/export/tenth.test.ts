@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { snapshotId } from "../shared/snapshot";
 import {
-  buildSnapshot,
+  buildSnapshotV3,
   capitalProblem,
   DENIED_WORDS,
   gateForSigning,
@@ -145,7 +145,7 @@ describe("follow-up 3: the signer checks by schema, with a denylist and parsed d
     expect(sanitise("Fix it for May 45.", policy).text).toBe("Fix it for someone 45.");
   });
   test("every string in the signed object is in the one normal form: a zero-width space or a full-width letter is refused, naming the path", () => {
-    const s = buildSnapshot(join(FIX, "synthetic"), policy, new Date("2026-11-18T12:00:00Z")).snapshot;
+    const s = buildSnapshotV3(join(FIX, "synthetic"), policy, new Date("2026-11-18T12:00:00Z")).snapshot;
     for (const bad of ["A second​ synthetic row.", "A second ｓynthetic row."]) {
       const t = { ...s, threads: s.threads.map((x, i) => (i === 1 ? { ...x, title: bad } : x)) };
       expect(() => gateForSigning(t, "0".repeat(16), policy)).toThrow(/snapshot\.threads\[1\]\.title: a string not in the normal form/);
