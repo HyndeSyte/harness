@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.26.2
+
+- **A day you name settles which event you mean.** "PT today is cancelled" now takes off today's PT, even when a PT with a near-identical name was on your calendar last week. An event already past never makes it a question.
+- **For a removal, the day in your words counts.** If another event like it is on a different day, the one on the day you named is the one taken off. A weekly series by that name on other days is still asked about.
+- **A note from Cain answers the open question.** A note naming the event's id picks that event, read fresh from your calendar. A note saying the day settles it like your own words. Your own reply, like "the today one", does the same.
+- **Never the same question twice for one message.** If what was added still doesn't settle it, Harness says so once and stops, instead of asking the same thing again on a new card.
+- **Dashes and "at" in titles match alike.** "PT at Clinic", "PT - Clinic" and "PT" followed by a long dash and "Clinic" all fit "PT" the same way, and that never makes events on different days a question.
+- Card and approval rules are unchanged: a removal still comes on a card whenever it did before.
+
 ## 0.26.1
 
 - **Undo after a broken rule puts the broken rule back.** If your school-runs rule couldn't be read and you then approved a new one in your own words, Undo now goes back to that state (no new school runs) instead of to both runs every school day.
