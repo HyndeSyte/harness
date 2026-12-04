@@ -922,8 +922,26 @@ back anything, it has no Supervisor access, and no switch.
   anyway. A turn at work for 2 hours without a break also raises "Cain's turn has been running for N
   minutes", once for that stretch, and it comes down when the turn ends. The 5-minute checks above
   never wait on a turn.
-- **If his session stops** (0.21.0): when his session stops on a Claude usage limit, or is frozen,
-  your phone and your chat hear it within 30 minutes, with nothing needed from his session. A usage
+- **If his session stops** (0.21.0): when his session stops on a Claude usage limit, your phone and
+  your chat hear it within 30 minutes, with nothing needed from his session. A frozen session is
+  healed first, without a word to you (0.25.2): the probe leaves a fresh mark naming his current run and
+  the pass that asked, and the run script, right before it ends that run, checks the mark again (the same
+  run, the App's own way, under 5 minutes old, still asked for, no answer or transcript change since, and
+  his screen read again with no unsent draft, dialog or turn at work on it; a screen it can't read counts
+  against) and writes a taken marker before it ends the run. The fresh start counts only once the
+  replacement run's own start is recorded, and the 30 minutes and the hour run from that start; only an
+  answer to a liveness check asked after it counts as healed, never one from the old run before it ended.
+  You hear "Cain is frozen" only if he still doesn't answer a full 30 minutes after the replacement run
+  started (at most an hour after it, whatever holds the judgement), and at once, worded as a session that
+  could not be started fresh, if a step is more than 5 minutes and the slack late: the mark not taken, the
+  taken run not ended, or no replacement run after the old one ended. "Cain froze again" comes at once if
+  he freezes within an hour of a fresh start that brought him back, and a freeze within an hour of one
+  that didn't is told as a fresh start already tried. A session excused by a draft, a
+  dialog or a turn at work until the 25-minute cap ran out is never started fresh: it is told as before.
+  When the fresh start brings him back you hear nothing, neither the stop nor "Cain is answering again";
+  the fourth such quiet heal within a day brings one short line from his bot ("Cain froze and was
+  restarted 4 times today"), kept and tried again on each pass until his bot takes it. A stop raised by an earlier version, which kept no record of whether you
+  were told, counts as told, so its "Cain is answering again" still comes. A usage
   limit is told on the pass that sees Claude Code's own limit line on his screen (its own line under
   a turn, or its limit menu), or its own error entry in his active session's transcript ("Cain hit
   his Claude usage limit"), during a planned restart too. The limit's words anywhere else on his
@@ -937,12 +955,12 @@ back anything, it has no Supervisor access, and no switch.
   slack so a pass a moment early or late still counts. No frozen judgement while his session
   restarts on purpose, while one of his parts is down or his screen can't be read, or at a sign-in or
   API error screen (the 5-minute checks tell those): it starts afresh after, and a check asked before
-  doesn't count. Each stop is told once, from his bot in your chat and as a push to your phone
-  through the Cain App alarms automation, both at the raise, never again daily; a frozen stop later
-  seen to be the usage limit is told once more, as the limit. While a stop stands the liveness check
-  is asked every 15 minutes whatever holds, and the stop comes down ("Cain is answering again") only
-  when he answers one asked after it: what his session writes on its screen or in its transcript can
-  raise it, never clear it. Its state is the App's own, in `/data/probe/stuck.json`, so a restart of
+  doesn't count. Each stop you hear of is told once, from his bot in your chat and as a push to your
+  phone through the Cain App alarms automation, never again daily; a frozen stop later seen to be the
+  usage limit is told as the limit, whether or not the freeze was told. While a stop stands the
+  liveness check is asked every 15 minutes whatever holds, and the stop comes down only when he
+  answers one asked after it ("Cain is answering again", sent only for a stop you were told of): what
+  his session writes on its screen or in its transcript can raise it, never clear it. Its state is the App's own, in `/data/probe/stuck.json`, so a restart of
   his session or of the App neither raises nor clears it. The limit's words aren't from a real
   capture yet: they are Claude Code's known wordings, kept in one list in `probe/core.ts`
   (`LIMIT_PATTERNS`). A limit they miss is still told as frozen.
