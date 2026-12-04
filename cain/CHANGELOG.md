@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.25.3
+
+- If Cain answers again at the very moment the App starts his session fresh, the fresh start is now followed through and counted, instead of being lost.
+- If a fresh start of his session gets stuck part way, his next answer now brings the stop down quietly, instead of telling you the App couldn't start him fresh.
+- The line counting a day's quiet restarts is sent at most once. If his bot can't take it after three tries, it reaches you once as an alarm instead, and a line whose day has passed is dropped. A newer count waits behind an older one instead of replacing it.
+- A record of a stop left behind once can no longer hide later ones, so a stop that cleared stays cleared.
+
 ## 0.25.2
 
 - When Cain's session freezes, the App now starts it fresh by itself without telling you. You hear "Cain is frozen" only if he still doesn't answer a full half hour after that fresh start, or if the App couldn't start him fresh at all, and "Cain froze again" if he freezes within the hour after a fresh start brought him back.

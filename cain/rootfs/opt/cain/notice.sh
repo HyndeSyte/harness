@@ -55,6 +55,9 @@
 # "frozen-tried" (he froze again within the hour after a fresh start that isn't known to have brought him
 # back) and "frozen-nostart" (the App couldn't start him fresh) tell the rest). Told once a stop, his bot and Home Assistant at the raise, never repeated daily;
 # cleared only when he answers a liveness check asked after the raise.
+# Since 0.25.3, "heals" (kind "heals-unsaid": the day's count of quiet heals didn't reach his bot after 3
+# tries, so it is told once this way, every count still owed in one alarm; for information, never cleared,
+# Home Assistant once).
 # Since 0.21.0, the site feed (feed/main.ts), one group per kind so no feed alarm replaces another (round 1):
 # "surfaceoff", "surfacedrop", "surfaceempty" and "surfacerot" (kinds "surface-off", "surface-dropped",
 # "surface-empty", "surface-rotation"; cleared together at its next good upload, "clear surface"),
@@ -119,7 +122,7 @@ OPTIONS="${NOTICE_OPTIONS:-$D/options.json}"
 URL="${NOTICE_URL:-http://homeassistant:8123}"
 DAY="${NOTICE_DAY_S:-86400}"
 FEED_STALE_S=900   # feed/core.ts FEED_STALE_S: above its longest step (6 minutes) and the minute between ticks
-GROUPS_ALL="stop session switch screen deliver phone probe restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surfaceoff surfacedrop surfaceempty surfacerot surfacelock surfacestale surfacesetup surfaceready surfacedry surfacewd stuck"
+GROUPS_ALL="stop session switch screen deliver phone probe restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surfaceoff surfacedrop surfaceempty surfacerot surfacelock surfacestale surfacesetup surfaceready surfacedry surfacewd stuck heals"
 export TZ="${CHECKIN_TZ:-America/New_York}"
 
 # What every alarm says (Cain 0.15.0): the real cause and the step the App takes itself, never a step
@@ -153,6 +156,7 @@ group_of() {
     review-decisions) echo decisions ;;
     review-holds) echo holds ;;
     usage-limit|frozen|frozen-unhealed|frozen-again|frozen-tried|frozen-nostart) echo stuck ;;
+    heals-unsaid) echo heals ;;
     surface-off) echo surfaceoff ;;
     surface-dropped) echo surfacedrop ;;
     surface-empty) echo surfaceempty ;;
@@ -267,6 +271,8 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
       M="Cain's session froze, and a fresh start was already tried within the hour${c}, so the App tells you instead of starting it fresh again. It keeps asking him, and says so once he answers again. $WAYBACK $DETAILS" ;;
     frozen-nostart) T="Cain is frozen"
       M="Cain's session didn't answer the App's liveness check in time, and the App could not start it fresh${c}. The App keeps asking him, and says so once he answers again. $WAYBACK $DETAILS" ;;
+    heals-unsaid) T="Cain was restarted quietly"
+      M="Cain froze and the App started him fresh without telling you, and each fresh start brought him back${c}. The short line saying so couldn't reach you from his bot after several tries, so it comes this way, once. Nothing for you to do. $DETAILS" ;;
     review-holds) T="Cain's usage-guard holds hit their limit"
       M="Cain's usage guard hold route hit its limit${c}. Every held build is still refused; past the limit a hold isn't logged until the next minute, and a full log is rotated keeping one previous file. The App clears this after an hour without another. Cain files it for a fix. $DETAILS" ;;
     surface-off) T="Your site stopped updating"
@@ -390,7 +396,7 @@ deliver() {   # a group's raised alarm: Discord once, Home Assistant daily or wh
   if h="$(hook)"; then
     # The switch-off alarm goes once (Cain 0.15.0), and so does the session stop signal (one signal per
     # stop) and each site feed alarm (0.21.0): again only when the hook changes.
-    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|usage-limit|frozen|frozen-*|surface-*) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
+    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|usage-limit|frozen|frozen-*|surface-*|heals-unsaid) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
       if ha_send on "$T" "$M"; then sent="$now"; fp="$(hash16 "$h")"; shown=1; said="${said:+$said and }Home Assistant"
       else missed="${missed:+$missed and }Home Assistant"; fi
     fi

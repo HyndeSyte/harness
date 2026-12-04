@@ -923,7 +923,14 @@ back anything, it has no Supervisor access, and no switch.
   dialog or a turn at work until the 25-minute cap ran out is never started fresh: it is told as before.
   When the fresh start brings him back you hear nothing, neither the stop nor "Cain is answering again";
   the fourth such quiet heal within a day brings one short line from his bot ("Cain froze and was
-  restarted 4 times today"), kept and tried again on each pass until his bot takes it. A stop raised by an earlier version, which kept no record of whether you
+  restarted 4 times today"), sent at most once: taken off its queue before each send, tried again on the
+  next pass when his bot doesn't take it, and after 3 failed sends told once as the alarm "Cain was
+  restarted quietly" with every count still owed. A count waits behind an older one, never replaces it,
+  is reworded the day after ("In the 24 hours up to yesterday at 9:15 PM, ...") and dropped once its day
+  has passed (0.25.3). A pass that sees him answer just as the run script takes the fresh mark reads the
+  take again under the probe's fresh lock, which the take's own last check also holds, and keeps the
+  fresh start tracked; a take with no fresh-done after 3 minutes counts as abandoned, and then his answer
+  to a later check brings the stop down quietly. A stop raised by an earlier version, which kept no record of whether you
   were told, counts as told, so its "Cain is answering again" still comes. A usage
   limit is told on the pass that sees Claude Code's own limit line on his screen (its own line under
   a turn, or its limit menu), or its own error entry in his active session's transcript ("Cain hit
