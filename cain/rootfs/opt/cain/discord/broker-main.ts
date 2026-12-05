@@ -8,6 +8,7 @@ import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { pinProblem } from "./pin";
 import { appendGate } from "../gate/log";
+import { pluginLine } from "../logsafe";
 import { checkAccess, ownerDm } from "../hooks/discord-read";
 import { SentSpool } from "./spool";
 import { BrokerSession, fileOutbox, MAX_LINE, SERVER_STEADY_S, serverWait } from "./broker";
@@ -209,9 +210,7 @@ function connection(sock: Socket): void {
     void (async () => {
       const dec = new TextDecoder();
       const read = lineReader((l) => {
-        if (!l.trim()) return;
-        log(`plugin: ${l.slice(0, 300)}`);
-        const t = tails.get(p) ?? []; t.push(l.slice(0, 160)); if (t.length > 3) t.shift(); tails.set(p, t);
+        const t = tails.get(p) ?? []; pluginLine(l, log, t); tails.set(p, t);
       }, () => {});
       for await (const chunk of p.stderr) read(dec.decode(chunk, { stream: true }));
     })();
@@ -219,11 +218,12 @@ function connection(sock: Socket): void {
       if (proc !== p) return;
       proc = null;
       // Why it stopped, as far as the broker can tell: its exit code, the signal that ended it, and the
-      // last lines it wrote to stderr (each already in the log as "plugin: ...").
+      // shapes of the last lines it wrote to stderr (each already in the log as "plugin: ...";
+      // never their text, which can carry a message's words: logsafe.ts).
       const sig = p.signalCode ? `, signal ${p.signalCode}` : "";
       const tail = (tails.get(p) ?? []).join(" | ");
       tails.delete(p);
-      if (tail) log(`the plugin's server's last words before it stopped (${code}${sig}): ${tail}`);
+      if (tail) log(`the plugin's server's last lines before it stopped (${code}${sig}): ${tail}`);
       if (!session.open() || current !== conn) { log(`the plugin's server stopped (${code}${sig}) with its connection`); return; }
       if (steady) { clearTimeout(steady); steady = null; }
       if (restarts === 0) streakAt = Math.floor(Date.now() / 1000);

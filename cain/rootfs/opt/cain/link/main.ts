@@ -71,13 +71,13 @@ import { makeToken } from "../ship-token";
 import { ensureStop, readStop, TRUST_DIR, writeStop } from "../stop";
 import { KEEPER_SENT, noteAt } from "../gate/held";
 import { readHosts } from "../gate/hosts";
-import { appendGate, GATE_LOG, GATE_LOG_MAX } from "../gate/log";
+import { appendGate, GATE_LOG, GATE_LOG_MAX, pruneGate } from "../gate/log";
 import { discordError, Link, Protocol, PULL, type Pull, type State } from "./core";
 import { loadDeployKey } from "./deploykey";
 import { keyStatus, makeGit, sshArgs, timeoutBin } from "./github";
 import { facts, headChecks, inMain, land, landingLog, onlyMainAt, type MergeDeps } from "./merge";
 import { gateHeadRead, gateState, WATCH_DIR } from "./shipgate";
-import { CARDS_DELAY_MS, CARDS_FILE, CardsWriter, readTranscripts, seedReplies, stateFile, TRANSCRIPTS, writeReplayReport } from "./publish";
+import { CARDS_DELAY_MS, CARDS_FILE, CardsWriter, readTranscripts, REPLAY_FILE, seedReplies, stateFile, TRANSCRIPTS, writeReplayReport } from "./publish";
 import { loadShipKey } from "./shipkey";
 import { attestFlow, rotationNeeded } from "./rotation";
 import { armFlag, drillDeps, drillKeyFrom, linkDrillStore, storeMarkPub } from "./drill";
@@ -406,6 +406,14 @@ every(CHECK_MS, () => check(watch, harnessAlive,
 // -- the sweep: at start (the first one also looks over cards already posted), then
 //    every minute, never two at once ---------------------------------------------------
 const sweepLog = (line: string) => console.log(`[cain] link: ${line}`);
+// The gate's report holds excerpts of messages: none is kept past GATE_KEEP_DAYS (gate/log.ts),
+// swept at start and hourly. Only counts are logged.
+const gateSweep = () => { void pruneGate(Date.now(), GATE_LOG, [REPLAY_FILE], sweepLog).then((r) => {
+  if (r.moved || r.removed) sweepLog(`gate report retention: ${r.moved} log moved aside, ${r.removed} old file(s) removed`);
+}); };
+setTimeout(gateSweep, 5000);
+setInterval(gateSweep, 3_600_000);
+
 async function sweepLoop(): Promise<void> {
   try { if (token()) await link.sweep(); } catch (e) { sweepLog(`sweep failed: ${String(e).slice(0, 80)}`); }
   finally { cards.soon(); setTimeout(sweepLoop, SWEEP_MS); }

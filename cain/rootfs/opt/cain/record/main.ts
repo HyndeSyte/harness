@@ -289,7 +289,9 @@ const message = (o: Outcome) => o.state === "done"
 function report(cfg: Config, o: Outcome, local: boolean, req: Request | undefined, unreadable: boolean) {
   // Status files are for Cain's own requests, so an inbox file can't overwrite one.
   if (local) writeFileSync(outcomeFile(cfg, o.id), JSON.stringify(o));
-  log(`${o.id} from ${o.from}: ${o.state}${o.reason ? ` (${o.reason})` : ""}`);
+  // Only the request's id, sender and state (Cain 0.26.1): its reason can name a file of the record,
+  // a person or an event, so it stays in the outcome file and the record's log/requests, never here.
+  log(`${o.id} from ${o.from}: ${o.state}`);
   if (o.state === "done" && req) {
     for (const line of passLines(req, o)) relay(cfg, line);
   } else if (o.state === "relayed" && req?.note) {
@@ -509,6 +511,25 @@ export function nightly(cfg: Config): boolean {
   }
 }
 
+// How long a status file of Cain's own requests stays in /data/record-outcomes (Cain 0.26.1). It holds
+// the request's one-line summary and reason, which can name a person or an event; the record's own
+// log/requests keeps the outcome for good. Removed hourly once older than this.
+export const OUTCOME_KEEP_DAYS = 30;
+export function pruneOutcomes(cfg: Config, now: number): number {
+  let n = 0;
+  let names: string[];
+  try { names = readdirSync(cfg.outcomes); } catch { return 0; }
+  for (const name of names) {
+    if (!name.endsWith(".json")) continue;
+    const f = join(cfg.outcomes, name);
+    try {
+      const st = lstatSync(f);
+      if (st.isFile() && now - st.mtimeMs > OUTCOME_KEEP_DAYS * 86_400_000) { rmSync(f, { force: true }); n++; }
+    } catch { /* gone meanwhile */ }
+  }
+  return n;
+}
+
 // The keeper's loop. Cain's own queue is looked at every 2 seconds and a round runs
 // as soon as it has something; GitHub's inbox gets a round every minute regardless.
 // A round that fails waits for the next minute, so an outage isn't retried every
@@ -519,8 +540,13 @@ export async function keep(cfg: Config, o: {
 } = {}) {
   const pollMs = o.pollMs ?? 2_000, fullMs = o.fullMs ?? 60_000;
   const clock = o.clock ?? Date.now, sleep = o.sleep ?? ((ms: number) => Bun.sleep(ms)), run = o.run ?? cycle;
-  let due = 0, paused = false, lastNight = "", lastTry = -Infinity;
+  let due = 0, paused = false, lastNight = "", lastTry = -Infinity, lastPrune = -Infinity;
   while (!o.stop?.()) {
+    if (clock() - lastPrune >= 3_600_000) {
+      lastPrune = clock();
+      try { const n = pruneOutcomes(cfg, Date.now()); if (n) log(`removed ${n} request status file(s) older than ${OUTCOME_KEEP_DAYS} days`); }
+      catch (e) { log(`couldn't prune the request status files: ${(e as Error).name}`); }
+    }
     if (clock() >= due || (!paused && queued(cfg))) {
       let ok = false;
       try { ok = run(cfg).ok; } catch (e) { log(`cycle error: ${e}`); }

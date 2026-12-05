@@ -1,0 +1,160 @@
+# Privacy inventory
+
+What personal data each part of this repository holds, where, for how long, why, and what removes
+it. Written from the code as of Cain 0.26.1 and Harness 0.26.2 (December 2026). "No expiry found" means no code was found
+that deletes or ages the item out. "Unknown" means the code doesn't settle it; nothing here is a guess.
+
+Kinds of personal data: calendar event titles, places (names, street addresses, map points), people's
+names, mail content (sender, subject, body), the owner's messages, and tokens and keys.
+
+Retention outside this repository is unknown for every part: the Supervisor's and the host's App
+logs, Home Assistant backups (each App's `/data` travels in them), and what Anthropic, OpenAI, Google,
+Discord, Cloudflare, GitHub and the map services keep.
+
+## Open findings for the next change
+
+The Harness App (`harness/`) writes event titles, mail subjects and Family event titles to its log.
+This change leaves `harness/` alone (another change holds that code). Each line, under
+`harness/app/harness/`:
+
+| File and line | Log line | What it carries |
+|---|---|---|
+| `calendar_change.py:6188` | `read back of %s (%s): %s` | The first 40 characters of the title of every event on the days read back after a change or undo, twice per change |
+| `mail_dates.py:999` | `mail date: %s %s (from %s), already found` | The day, the mail date's title (up to 60 characters taken from the mail) and the mail's subject |
+| `mail_dates.py:1002` | `mail date: %s %s (from %s)` | The same |
+| `mail_dates.py:1063` | `mail date waiting: %s %s` | The day and the mail date's title |
+| `mail_dates.py:1480` | `mail date for %s: %s %s, asked` | The calendar, the day and the mail date's title |
+| `meaning.py:1206` | `%s` (built at `meaning.py:945`, `meaning shadow diff: ... for <event>`) | A Family event's title (up to 40 characters), only while `meaning_shadow` is on, at most 20 lines a score |
+| `meaning_live.py:545` | `no block for %s on %s: %s` | A Family event's title, its day and time |
+| `family_gmail.py:2537` | `family to gmail: no drive blocks for %s on %s (%s)` | The title of his own Gmail appointment or of a Family event |
+
+Lighter ones that name an appointment's kind (PT, Dentist, Doctor, Vet and the like) with a date:
+`family_copy.py:699`, `family_copy.py:757`, `family_copy.py:776`. One variant of `family_gmail.py:2732`
+names the Google service account's address (`family_gmail.py:2720`).
+
+Unknown: these log raw exception text, which is scrubbed of secrets but not of titles, and whether a
+title can reach them wasn't proved: `__main__.py:217`, `__main__.py:271`, `__main__.py:369`,
+`controller.py:306`, `controller.py:674`, `controller.py:3115`, `callbacks.py:180`, `callbacks.py:186`, `outbox.py:1038`.
+
+The Ship run reads the Harness App's log (RELEASING.md, Ship step 5), so these lines can reach a cloud
+session's transcript.
+
+## Cain (`cain/`)
+
+### Logs
+
+Cain's App log is stdout, kept by the Supervisor (retention unknown). Since 0.26.1 it carries ids,
+kinds, counts and times, never an event title, a place, a person's name or a message's words. The
+Discord plugin's stderr lines are logged by length and error code only (`opt/cain/logsafe.ts`), the
+surface feed (since 0.21.0) logs counts and fixed reasons, and
+the record keeper logs a request's id, sender and state without its reason. `cain/tests/privacy-logs.test.ts`
+drives those paths with invented names and titles and fails if any reaches the log.
+
+### Stored under the App's data (`/data`)
+
+| Data | Where | For how long, and what removes it | Why |
+|---|---|---|---|
+| Everything said in his session: his messages, mail and calendar reads, tool results | Claude Code transcripts under `/data/cain/.claude/projects` | Claude Code's own cleanup; the App doesn't set `cleanupPeriodDays`, so Claude Code's default applies (30 days at the time of writing) | Cain's working memory; the link reads them for the gate replay and his replies |
+| Excerpts (up to 60 characters) of messages the gate flagged | `/data/gate/report.jsonl` and `.1` | At most 30 days (`GATE_KEEP_DAYS`, `gate/log.ts`, swept hourly by the link), and about 1 MB a file | Audit of the message gate |
+| Gate replay report: hit excerpts | `/data/gate/replay.json` | Deleted 30 days after its last write (since 0.26.1) | Cain files it in the record |
+| Status of Cain's record requests: summary and reason | `/data/record-outcomes/*.json` | 30 days (`OUTCOME_KEEP_DAYS`, `record/main.ts`, since 0.26.1) | `record.sh status` |
+| Requests waiting for the record keeper | `/data/record-queue` | Removed once applied | One writer for the record |
+| Copy of the owner's record repository | `/data/record` | Mirrors the repository (its own retention is the repository's) | Cain reads it |
+| Relayed lines for Cain: taps, page notes in his words, card lines | `/data/relay.queue` (and `.work`) | Each line leaves once it is typed into his session | How the App speaks to him |
+| Relayed lines that couldn't be read | `/data/relay.bad`, `/data/relay.bad.named` | `.bad` is named at the next check-in; `.named` keeps the newest 500 and is deleted once nothing was added for 30 days (since 0.26.1) | Nothing relayed is lost silently |
+| Long lines typed as files | `/data/work/from-app` | 7 days (`checkin.sh`) | Typing limit |
+| Check-in marks | `/data/checkins` | 7 days | One check-in per slot |
+| Files sent to him in Discord | the plugin's inbox under `/data/discord` | 7 days, and oldest first past 200 MB (`discord/upkeep.ts`) | `download_attachment` |
+| Discord ids: owner, DM channel, bot | `/data/discord/access.json`, `/data/link/state.json` | No expiry found | Only his DM is answered |
+| Cards and messages the link posted | `/data/link/state.json` (digests of text, not the text), `/data/trust/cards.json` (cards view) | Remembered messages until their `until`; finished cards leave the view after 2 days (`link/core.ts` `CARDS_KEEP_MS`) | Buttons, taps, Stop |
+| The calendar specialist's signed operations and the link's answers | `/data/link/requests.json` | 8 days (`link/auth.ts` `KEEP_MS`) | Each operation handled once |
+| Landings, Ship gate records | `/data/link/landings.jsonl`, `/data/work/ship-gate-*` | No expiry found (no personal text: pull request numbers and shas) | Shipping |
+| Review briefs (topic, question, body; since Cain 0.22.0 a pull request's code diff too, filtered by the same private-terms check) | `/data/review-queue` | No expiry found. Each brief passed the private-terms check before it was kept | Outside reviews |
+| Cut check working copy: two heads of a pull request's code, fetched from GitHub (since Cain 0.26.0) | a temporary folder under `/data/review-cut` | Removed when the check ends (`review/cut.ts`); a folder left by a crash or a failed removal: no cleanup found (unknown) | The cut check's diff |
+| Private terms: family names, employer, health words | `/data/review-private-terms.txt` | Kept on purpose, maintained by Cain | The review privacy backstop |
+| Review guard refusals | `/data/review-guard.log` | No expiry found (labels and counts) | Usage guard |
+| Meanings and place book sent markers | `/data/meanings.sent`, `/data/places.sent` | Overwritten (hashes only) | Send on change |
+| PC job queue copy: site, start address, his quoted reuse answer | `/data/pc-jobs-queue`, `/data/pc-jobs-outcomes` | No expiry found (git history of the queue repository) | PC jobs |
+| Spent reuse taps | `/data/pc-jobs-reuse-used.jsonl` | No expiry found (append only) | One tap, one job |
+| Store price reads | `/data/work/link-hosts.txt` and the store list | No expiry found (hosts, no personal text) | Store prices |
+| Copy of the record for the surface feed (since Cain 0.21.0): the open list, notes and holds | `/data/surface-feed/mirror` and `/data/surface-feed/run/record` (root's) | Mirrors the record repository; the run copy is made again for each upload | Fills his site after each change |
+| Private terms for the surface feed's filter, and terms Cain proposes | `/data/surface-policy`, `/data/surface-feed/run/policy`, `/data/cain/surface/pending-terms.txt` | Kept on purpose (terms are only ever added); pending terms leave once taken | Keeps names and private words off his site |
+| The feed's dry-run report of left-out words | `/data/surface-feed/key/report.txt` | Deleted right after each check reads it | The check before an upload |
+| Errors from his session's start | `/data/session.log` | No expiry found. Holds Claude Code's stderr; whether it can carry personal text is unknown | Why a session ended |
+| Cloud job markers | `/data/jobs/<session>` (`build | <title>`) | Deleted when Cain settles the job | 15-minute job check |
+
+### Tokens and keys
+
+| Secret | Where | For how long |
+|---|---|---|
+| GitHub token, review API keys, PC jobs token, heartbeat URLs, keeper token, notice hook id | `/data/options.json` (Supervisor) | Until changed in the App's options |
+| Discord bot token | `/data/link/discord.env`, `/data/.claude/channels/discord/.env` | Until changed |
+| Surface feed signing key | `/data/surface-feed/key` (root's) | Until rotated (DOCS, The surface feed) |
+| Deploy key, Ship key | `/data/link/deploy_key*`, `/data/link/ship.key*`, left out of backups (`config.yaml` `backup_exclude`) | Until remade |
+| ChatGPT sign-in for the review seat | `/data/codex` | Until signed out or expired |
+
+## Harness (`harness/`)
+
+Its log is stdout through one handler (`__main__.py:52-58`) at INFO, passed through a secret scrubber
+(`scrub.py:308-314`, `net.py:66-77`) that does not remove titles, places or names (see the open
+findings above). Its store is `/data/harness.sqlite` (schema `ledger.py:35-380`), with no general pruning.
+
+| Data | Where | For how long, and what removes it | Why |
+|---|---|---|---|
+| His Discord messages | `job_text.text` (`ledger.py:117-120`) | No expiry found | Every request ends in a receipt |
+| Card and message text (titles, times, places) | `outbound.text`, `outbox.text` (`ledger.py:68-93`) | No expiry found; an unsent card is marked dead after 7 days, text kept | Delivery and retry |
+| The last digest (today's titles) | meta `last_digest_text` | Overwritten daily | Status page |
+| Proposed changes: titles, locations, times | `proposals.params_json`, `calendar_changes.undo_json` | No expiry found | Approval, Undo, read back |
+| Snapshot of each card's event: title, location, attendee addresses and replies, organizer | meta `calendar_change_bound:<id>` | No expiry found | Refuse a stale write |
+| Removed events' titles | `calendar_removed.title` | Deleted on undo or restore; otherwise no expiry found | Undo |
+| Family copies (his first name and a kind word) | `family_copies` | No expiry found; holds 3 hours | Family copies in step |
+| Gmail drive blocks, with street address | `family_gmail` | No expiry found | Which blocks Harness wrote |
+| Mail dates and mail subjects | `mail_dates`, `events` (`mail_passed`, `mail_date_real`, `mail_date_unconfirmed`), meta `mail_skipped` (newest 20) | Found or skipped rows deleted when the rules change; the rest no expiry found | Dates found in his mail |
+| What Family events mean, with a name taken from the title | `meaning_examples`, `meaning_questions`, `meaning_receipts`, `meaning_event_answers` | Receipts dropped at start, answers replaced on each send from Cain, the rest no expiry found | Drive and kids blocks |
+| Place book and place asks | `places`, `place_asks` | `places` replaced on each import; asks no expiry found | Drive times |
+| Map lookups (points, minutes) | meta `drive_*` keyed by hash | No expiry found (dry run keys deleted) | One lookup per address |
+| Drive cards | `drive_cards` | Dry rows deleted; otherwise no expiry found | Undo |
+| Anonymised calendar samples | `/data/drive_samples/*.ics` | At most 3 per kind, 14 days | Test fixtures |
+| Family push: today's and tomorrow's titles | `/data/family.json` | Overwritten each push; stale after 2 hours | Digest |
+| Tap journal | `harness.sqlite.taps.jsonl` | Compacted once settled | Crash-safe taps |
+| Ledger copies | `harness-before-s*.sqlite` (newest 3 plus one per schema), `harness-replaced-*.sqlite` (latest kept), set-aside folders (unknown) | As listed | Rollback |
+| Options: his first name, home and school addresses, block titles | `/data/options.json` | Until changed | Configuration |
+| Secrets: bot token, model keys, calendar feed URLs, Family account, Google key, Gmail password, work mirror | `/data/secrets.json` (0600, `vault.py`) | Until replaced or reset | Calendar access |
+
+Sent outside: his messages and calendar context, mail bodies (up to 60 KB) and Family details to
+Anthropic and OpenAI (`engines.py`); writes to Google Calendar and iCloud; Gmail read over IMAP; street
+addresses and place names to nominatim.openstreetmap.org and router.project-osrm.org (`drive.py`); cards
+to Discord through Cain's link.
+
+## Keeper (`keeper/`)
+
+Holds no calendar titles, places, mail or messages: it reads App and backup information only. Its
+backups of watched Apps hold their whole `/data` (tokens included), encrypted, deleted 48 hours after a
+claim ends, at most 2 kept (`core.ts:248-251`). Its state is `/data/state.json` (attempts kept with no
+expiry found; spent tokens and drill nonces capped at 500). Secrets: the Healthchecks read-only key in
+`/data/hc-key` (0600, left out of backups), per-backup passwords deleted with their backup, the
+Supervisor token dropped from the environment at start. Its log carries App slugs, versions and backup
+names, and one-time codes (valid 24 hours) in plain text by design.
+
+## Surface (`surface/`)
+
+An exporter reads Cain's record (`state/PENDING.md`, holds, notes) and sends a signed snapshot to a
+Cloudflare Worker, shown by a phone app. People's names are replaced ("you", "someone"), rows marked
+`#private` are never exported, and a gate blocks name-like words (`surface/README.md`). Only the latest
+snapshot is kept, in a Durable Object, until replaced or deleted by the owner. On the exporting machine:
+the name and term lists, the dry run report of private words (0600), the signed bytes and upload state,
+with no expiry found; the signing key. The app stores nothing. Logs carry statuses and alarm lines
+only. Cloudflare Access sign-in logs (his email): retention unknown.
+
+## Cloud jobs
+
+- Build and Ship sessions (claude.ai): reach GitHub and, for Ship, Home Assistant. Job texts are written
+  without family details (Cain's rules). A Ship run reads App logs, so whatever an App logs can reach
+  its transcript (see the open findings). Transcript retention: unknown. A Ship run's backups hold the
+  Apps' `/data`; their retention is Home Assistant's.
+- PC jobs (on his PC): the queue repository holds sites, start addresses, his quoted reuse answers and
+  typed result facts (masked), with no expiry found in git. The PC keeps `worker.log`, `last-run.json`
+  (codes only), `diagnostics.log` (off by default) and `nav-decisions.jsonl` (allowed addresses in
+  full), with no rotation found; session transcripts are deleted after each session
+  (`cain/docs/pc-jobs.md`).
+- GitHub Actions: no repository secrets and no personal data; the secret scan redacts what it finds.
