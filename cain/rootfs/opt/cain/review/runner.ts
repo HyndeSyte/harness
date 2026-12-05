@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { CAIN_UID, readOwned } from "../owned.ts";
 import { keptReviewed, type Reviewed, writeReviewed } from "../reviewed.ts";
 import {
-  FINAL, JUDGES, LABEL, SEATS, SeatError, backoffMs, checkBrief, earlierCheck, readMark, estimate, fixFor, independent, markBlocked, oneLine, outbound, recordRequest,
+  FINAL, JUDGES, LABEL, SEATS, SeatError, cutResult, privacyCheck, backoffMs, checkBrief, earlierCheck, readMark, estimate, fixFor, independent, markBlocked, oneLine, outbound, recordRequest,
   newReview, parseBrief, relayLine, reviewCheck, safeId, sayLine, seatName, seriousLeft, shownId, retryLimit, seatRun, type Brief, type ErrorKind, type Outbound, type Review, type SeatName, type SeatRun,
 } from "./core.ts";
 import type { SeatFn } from "./seats/common.ts";
@@ -19,6 +19,7 @@ import { codexCredentialGone, failureOnFile, type AuthStreak, type CredentialFai
 import { DEFAULT_ROUND_CAP, addRound, admit, countedRounds, decisionOf, readRounds, writeRounds, type DecisionRec, type Rounds } from "./rounds.ts";
 import { effectiveCap, readGrants, type Grants } from "./grants.ts";
 import { DEFAULT_RESERVE_PERCENT, SETTINGS_FORMAT, guard, labelOf } from "../guard.ts";
+import { CUT_BASE, admitCut, checkCutBrief, cutBody, cutDiffPart, fetchCutDiff, isCutBrief, type CutBrief } from "./cut.ts";
 import { recordStart } from "../other-cap.ts";
 import type { PlanReading } from "../plan-usage.ts";
 
@@ -45,6 +46,10 @@ export type RunnerConfig = {
   // Cain 0.18.0: the owner's grants of extra rounds (grants.ts), written by the link on his tap only.
   // Absent: no grants count.
   grantsFile?: string;
+  // Cain 0.26.0: the cut check (cut.ts): the folder, root's alone, where the runner fetches and diffs a cut, and (tests
+  // only) where that fetch goes instead of GitHub.
+  cutDir?: string;
+  cutRemote?: (owner: string, repo: string) => string;
 };
 
 // Cain 0.21.0: the Gemini seat's output budget for a fix-only round, which carries every earlier finding and ran
@@ -216,7 +221,8 @@ export class Runner {
           if (!r) throw new Error("it can't be read as a review");
           if (r.status !== "done" || r.id_private || !safeId(r.id) || !r.finished_at) continue;
           const line = sayLine(r);
-          if (line) list.push({ id: r.id, line, finished_at: r.finished_at, pr: r.brief?.pr ?? null, head: r.brief?.head ?? null });
+          if (line) list.push({ id: r.id, line, finished_at: r.finished_at, pr: r.brief?.pr ?? null, head: r.brief?.head ?? null,
+            ...(r.cut ? { cut: { pass: cutResult(r)?.pass === true, reviewed: r.cut.reviewed, last: r.cut.last } } : {}) });
         } catch (e) {
           if (this.unreadable.has(id)) continue;
           this.unreadable.add(id);
@@ -250,6 +256,16 @@ export class Runner {
       const got = readOwned(path, this.cfg.inboxUid ?? CAIN_UID, 256 * 1024);
       try { unlinkSync(path); } catch { /* already gone */ }
       if (!got.ok) { this.relay(`A review brief in the inbox (${name.slice(0, 80)}) wasn't taken (${got.why}). Submit it again with review.sh. Nothing to tell him.`); continue; }
+      if (isCutBrief(got.text)) {
+        let j: any = null;
+        try { j = JSON.parse(got.text); } catch { /* isCutBrief read it */ }
+        const c = checkCutBrief(j);
+        if (!c.brief) { this.relay(`A cut check's brief in the inbox (${name.slice(0, 80)}) wasn't taken: not a cut check's brief: ${c.error}. Nothing to tell him.`); continue; }
+        if (existsReview(this.cfg.queueDir, c.brief.id)) { this.relay(`Cut check ${c.brief.id} wasn't taken: a review with that id already exists; use a new id. Nothing to tell him.`); continue; }
+        const why = this.admitCutCheck(c.brief);
+        if (why) this.relay(`Cut check ${c.brief.id} wasn't taken: ${why} Nothing to tell him.`);
+        continue;
+      }
       const p = parseBrief(got.text);
       if (!p.brief) { this.relay(`A review brief in the inbox (${name.slice(0, 80)}) wasn't taken: not a brief: ${p.error}. Nothing to tell him.`); continue; }
       if (existsReview(this.cfg.queueDir, p.brief.id)) { this.relay(`Review brief ${p.brief.id} wasn't taken: a review with that id already exists; use a new id. Nothing to tell him.`); continue; }
@@ -312,6 +328,88 @@ export class Runner {
     saveReview(this.cfg.queueDir, r);
     return null;
   }
+  // ---- the cut check (Cain 0.26.0, cut.ts) ----
+  // The head a round reviewed, for a round kept before 0.26.0: its queue file's brief, when it is that round of that change.
+  private roundHead(id: string, key: string): string | null {
+    const r = loadReview(this.cfg.queueDir, id);
+    return r && r.change === key && r.brief?.head ? r.brief.head : null;
+  }
+  // The one seat: OpenAI when it is on and its last health reading isn't a failure, else Gemini; never Claude. null: neither.
+  private cutSeat(): SeatName | null {
+    const h = this.health();
+    if (!this.unavailable("openai") && h.openai?.ok !== false) return "openai";
+    if (!this.unavailable("gemini") && h.gemini?.ok !== false) return "gemini";
+    return null;
+  }
+  // A cut check's brief into the queue, or why it isn't (null: queued). Every refusal before the cut is kept counts
+  // for nothing, so a fetch that failed can be tried again; once kept, there is never a second.
+  admitCutCheck(given: CutBrief): string | null {
+    const c = checkCutBrief(given);
+    if (!c.brief) return `not a cut check's brief: ${c.error}. Nothing was queued.`;
+    const b = c.brief;
+    const file = this.cfg.roundsFile;
+    if (!file) return "the review rounds aren't kept here, so no held change can be found. Nothing was queued.";
+    if (this.capOff) return `the review cap's files aren't right (${this.capOff}), so no held change can be read: it's logged for a Build item. Nothing was queued.`;
+    const rounds = readRounds(file);
+    if (!rounds) return "the review rounds file can't be read, so no held change can be found: it's logged for a Build item. Nothing was queued.";
+    const a = admitCut(rounds, b, this.roundCap, (id, key) => this.roundHead(id, key));
+    if (!a.ok) return a.why;
+    const last = loadReview(this.cfg.queueDir, a.last_id);
+    const lastLine = last && last.change === a.key ? sayLine(last) : null;
+    if (!last || !lastLine) return `refused: ${a.key}'s last round has no Reviewed line on record, so no Ship card could carry it. Nothing was queued.`;
+    const seat = this.cutSeat();
+    if (!seat) return "neither OpenAI nor Gemini can answer now, and a cut check is never Claude's: submit it again once one is back (review.sh health). Nothing was queued.";
+    const terms = this.terms();
+    // The statement first, on its own, so a private term in it is refused before anything is fetched.
+    const probe = privacyCheck({ id: b.id, topic: "Cut check", question: "Cut check", body: b.cut, needs_facts: false, consequential: false }, terms);
+    if (!probe.ok) return `blocked: privacy (${probe.why.join("; ")}). Nothing was fetched or sent.`;
+    const got = fetchCutDiff({ dir: this.cfg.cutDir ?? "/data/review-cut", owner: a.owner, repo: a.repo, reviewed: a.reviewed, head: b.cut_head, remote: this.cfg.cutRemote });
+    if (!got.ok) return `${got.why}. Nothing was queued; submit it again once that's fixed.`;
+    let part: string;
+    try { part = cutDiffPart(got.diff, terms); }
+    catch (e) { return `no cut diff to check: ${String((e as Error)?.message ?? e).slice(0, 200)}. Nothing was queued.`; }
+    const brief: Brief = { id: b.id, topic: `Cut check of a held change (${a.key})`,
+      question: "Does the cut remove each serious risk, does it add a serious one, and does what is left pass its tests?",
+      body: cutBody(b.cut, part), needs_facts: false, consequential: false, seats: [seat], pr: a.pr, head: b.cut_head,
+      ...(b.label ? { label: b.label } : {}) };
+    const checked = checkBrief(brief);
+    if (!checked.brief) return `the cut check's brief came out wrong (${checked.error}). Nothing was queued.`;
+    const g = privacyCheck(checked.brief, terms);
+    if (!g.ok) return `blocked: privacy (${g.why.join("; ")}). Nothing was sent.`;
+    const label = labelOf(b.label)!;
+    const what = `cut check ${b.id} (${a.key})`;
+    if (this.cfg.settingsFile && this.cfg.guardLog && this.cfg.spendFile) {
+      const gv = guard(label, what, { settingsFile: this.cfg.settingsFile, spendFile: this.cfg.spendFile,
+        logFile: this.cfg.guardLog, tz: this.cfg.tz, now: this.now(), plan: this.deps.plan });
+      if (!gv.ok) return `held by the usage guard: it's labelled ${label}, and ${gv.why}. Core, commitment and necessary-fix work still run; this is on the guard's log (review.sh guard). Nothing was queued.`;
+      if (this.cfg.otherStartsFile) {
+        const u = recordStart(this.cfg.otherStartsFile, "review", label, what, { now: () => this.now().getTime() });
+        if (!u.ok) this.log(`couldn't record a ${label} cut check start: ${u.why}`);
+      }
+    }
+    const r = newReview(checked.brief, this.now());
+    r.seats = [seatRun(seat, "reviewer")];
+    r.cut = { key: a.key, pr: a.pr, reviewed: a.reviewed, head: b.cut_head, last: lastLine, last_id: a.last_id, owner: a.owner, repo: a.repo, base: CUT_BASE };
+    r.earlier = last.seats.filter((s) => s.state === "done").flatMap((s) => (s.findings ?? []).filter((f) => readMark(f).severity === "serious")
+      .map((f) => `${seatName(s)}: ${oneLine(readMark(f).problem, 400)}`)).slice(0, 30);
+    // Kept before it is queued: a stop between the two leaves the change with its one check spent (fails safe).
+    rounds.changes[a.key].cut = { id: b.id, at: this.now().toISOString(), reviewed: a.reviewed, head: b.cut_head, owner: a.owner, repo: a.repo, base: CUT_BASE, seat };
+    writeRounds(file, rounds);
+    saveReview(this.cfg.queueDir, r);
+    this.log(`cut check ${b.id} for ${a.key} queued (${LABEL[seat]})`);
+    return null;
+  }
+  // A finished cut check's outcome, kept once on the change's record.
+  private settleCut(r: Review): void {
+    const file = this.cfg.roundsFile;
+    if (!file || !r.cut || !FINAL.includes(r.status)) return;
+    const rounds = readRounds(file);
+    const c = rounds?.changes[r.cut.key]?.cut;
+    if (!rounds || !c || c.id !== r.id || c.state) return;
+    c.state = r.status === "done" ? (cutResult(r)?.pass ? "pass" : "fail") : "incomplete";
+    writeRounds(file, rounds);
+  }
+
   // The findings of the change's latest round that answered, for a fix-only round to check the fixes against.
   // Read only from the runner's own files: the rounds recorded under this change's own key in the rounds file
   // (each round by its id; Cain 0.18.1: not a linked change's) and the queue record that round left, which
@@ -450,7 +548,7 @@ export class Runner {
     // on an open review is refused too.
     const g = reviewCheck(r, this.terms());
     if (!g.ok) return this.block(r, g.why);
-    const e = earlierCheck(r.round_kind === "fixes" ? r.earlier : undefined, this.terms());
+    const e = earlierCheck(r.round_kind === "fixes" || r.cut ? r.earlier : undefined, this.terms());
     if (!e.ok) return this.block(r, e.why);
     for (let pass = 0; pass < 4; pass++) {
       if (this.isStopped()) break;                       // Stop between passes: the rest waits
@@ -475,7 +573,8 @@ export class Runner {
     const hourly = s.state !== "queued";
     const fn = this.fnFor(s.seat);
     const b = r.brief!;
-    const out = outbound(b, r.round_kind === "fixes" ? { earlier: r.earlier ?? [] } : undefined);   // throws on a wrong kind: nothing is sent
+    const out = outbound(b, r.round_kind === "fixes" ? { earlier: r.earlier ?? [] } : undefined,
+      r.cut ? { earlier: r.earlier ?? [] } : undefined);   // throws on a wrong kind: nothing is sent
     const maxOut = maxOutFor(this.cfg, s.seat, r.round_kind);
     const down = this.unavailable(s.seat) ?? this.capCheck(s.seat, out, r.cost_usd, false, maxOut);
     if (down || !fn) return this.fail(r, s, down?.kind ?? "unconfigured", down?.detail ?? "not set up", hourly, 0);
@@ -492,7 +591,7 @@ export class Runner {
       const a = await Promise.race([fn({ brief: out, role: s.role, signal: ctl.signal, maxOutputTokens: maxOut, day: this.day() }), deadline]);
       const cost = this.addSpend(s.seat, a.cost_usd, a.findings.length, a.searches ?? 0);
       // A fix-only round's finding a seat didn't mark counts as serious: it fails safe.
-      if (r.round_kind === "fixes") a.findings = a.findings.map((f) => { const m = readMark(f); return m.severity ? m : { ...m, severity: "serious" as const }; });
+      if (r.round_kind === "fixes" || r.cut) a.findings = a.findings.map((f) => { const m = readMark(f); return m.severity ? m : { ...m, severity: "serious" as const }; });
       Object.assign(s, { state: "done", verdict: a.verdict, findings: a.findings, model: a.model, tokens: a.tokens,
         cost_usd: s.cost_usd + cost, finished_at: this.now().toISOString() });
       delete s.error; delete s.next_at;
@@ -525,6 +624,16 @@ export class Runner {
 
   // A stand-in only when a seat is down, once per seat, and only from Claude.
   substitute(r: Review) {
+    // A cut check is never Claude's: when OpenAI is down, Gemini answers it instead, once; otherwise it ends without a pass.
+    if (r.cut) {
+      const down = r.seats.find((s) => s.seat === "openai" && (s.state === "failed" || s.state === "blocked"));
+      if (down && !r.seats.some((s) => s.seat === "gemini") && !this.unavailable("gemini")) {
+        if (down.state === "failed") down.state = "substituted";
+        r.seats.push(seatRun("gemini", "reviewer"));
+        this.log(`cut check ${shownId(r)}: OpenAI is down (${down.error?.kind}); Gemini answers it instead`);
+      }
+      return;
+    }
     for (const s of [...r.seats]) {
       if (s.seat === "claude" || !(s.state === "failed" || s.state === "blocked")) continue;
       if (r.seats.some((x) => x.stands_in_for === s.seat)) continue;
@@ -568,6 +677,7 @@ export class Runner {
   // review is looked at on every tick until it's relayed).
   private after(r: Review) {
     this.settleRound(r);
+    this.settleCut(r);
     if (!r.recorded && r.brief && (r.status === "done" || r.status === "incomplete")) {
       // The same gate again before anything reaches the record: a review read
       // back as final may never have passed it, or the list may have grown.

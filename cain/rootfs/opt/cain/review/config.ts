@@ -49,5 +49,7 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
     grantsFile: capPaths(env).grants,
     // 0.20.0: root's start counts (../other-cap.ts), shared with the link; only the runner (root) records in it.
     otherStartsFile: capPaths(env).otherStarts,
+    // Cain 0.26.0: where the runner (root) fetches and diffs a cut (review/cut.ts), a folder only it writes.
+    cutDir: env.REVIEW_CUT_DIR || "/data/review-cut",
   };
 }

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.26.0
+
+- A change held after its last review round, with a serious finding left, can now ship once the parts that finding is about are cut and one outside check of the cut passes. Before, it stayed held for good.
+- The check reads the cut itself (the code taken out since the last round), never only Cain's account of it, and asks whether the cut removes each serious risk, adds none, and leaves the tests passing.
+- It runs once per change, ever, and only after the last round. OpenAI answers it, or Gemini when OpenAI is down, never Claude.
+- If it passes, the Ship card for that exact version says the parts were cut, with the last round's review line and the check's own line. If it fails, the change stays held, with no second try.
 ## 0.25.3
 
 - If Cain answers again at the very moment the App starts his session fresh, the fresh start is now followed through and counted, instead of being lost.

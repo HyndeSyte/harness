@@ -193,7 +193,8 @@ function shownReach(lines: string[], shown: (string | null)[], terms: RegExp[], 
   return gone;
 }
 
-export function diffBody(diff: string, termsText: string | null, room = DIFF_ROOM): string {
+// what (Cain 0.26.0): how the diff was made, for its first line (the cut check's is two-dot, reviewed head to cut head).
+export function diffBody(diff: string, termsText: string | null, room = DIFF_ROOM, what = "git diff base...head"): string {
   const loaded = loadTerms(termsText).terms;
   if (!loaded) throw new Error("no usable private-terms list, so the diff can't be checked");
   const terms = loaded.entries.map((e) => e.re);
@@ -230,7 +231,7 @@ export function diffBody(diff: string, termsText: string | null, room = DIFF_ROO
   });
   if (!kept.length) throw new Error("the diff has no file to review: only vendored or generated files, or none");
   const head = (out: typeof kept) => [
-    `The diff (git diff base...head): ${files.length} file${files.length === 1 ? "" : "s"}.`,
+    `The diff (${what}): ${files.length} file${files.length === 1 ? "" : "s"}.`,
     ...(skipped.length ? [`Left out as vendored or generated files: ${named(skipped)}.`] : []),
     ...(hidden.length ? [`Left out by the privacy check: ${hidden.length} file${hidden.length === 1 ? "" : "s"} whose name it blocks.`] : []),
     ...(dropped.length ? [`Left out by the privacy check: ${dropped.join("; ")}.`] : []),
@@ -263,7 +264,8 @@ export function diffBody(diff: string, termsText: string | null, room = DIFF_ROO
 // output is given here: names unquoted as UTF-8 (core.quotePath=false), the a/ and b/ prefixes, rename detection
 // and blank context lines. Each file's old and new paths are also read from git's NUL-delimited list for the same
 // range, and must be the ones its headers give, or nothing is shown. Only PATH and HOME go in: never a key.
-export function readDiff(dir: string, base: string, head: string): { ok: true; diff: string } | { ok: false; why: string } {
+// twoDot (Cain 0.26.0, the cut check): exactly what changed from base to head, not from their merge base.
+export function readDiff(dir: string, base: string, head: string, o: { twoDot?: boolean } = {}): { ok: true; diff: string } | { ok: false; why: string } {
   const git = (args: string[]) => spawnSync("git", ["-c", `safe.directory=${resolve(dir)}`, "-c", "credential.helper=", "-c", "core.quotePath=false",
     "-c", "diff.suppressBlankEmpty=false", "-C", dir, ...args],
     { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 60_000,
@@ -271,7 +273,7 @@ export function readDiff(dir: string, base: string, head: string): { ok: true; d
   const sha = (ref: string) => { const g = git(["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`]); return g.status === 0 ? String(g.stdout).trim() : null; };
   const b = sha(base), h = sha(head);
   if (!b || !h) return { ok: false, why: `the git copy at ${dir} doesn't have ${!b ? base : head}` };
-  const opts = ["--no-color", "--no-ext-diff", "--no-textconv", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/", `${b}...${h}`, "--"];
+  const opts = ["--no-color", "--no-ext-diff", "--no-textconv", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/", o.twoDot ? `${b}..${h}` : `${b}...${h}`, "--"];
   const g = git(["diff", ...opts]), meta = git(["diff", "--name-status", "-z", ...opts]);
   if (g.status !== 0 || meta.status !== 0) return { ok: false, why: `git couldn't diff ${base}...${head} in ${dir}` };
   const diff = String(g.stdout);

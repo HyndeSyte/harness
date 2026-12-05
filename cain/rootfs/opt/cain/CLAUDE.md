@@ -746,6 +746,19 @@ second view adds value; skip it for small, obvious things.
   with its own item and a new change. A last round that never finishes is lost: it still counts, and
   the change is held the same way. A tap he makes on an old grant or ship-or-hold card still up writes
   nothing; its buttons come off and you hear it, with nothing to tell him.
+- The cut check (his review rule): a change held after its third and last round, with a serious finding
+  left, may have the parts that finding is about cut (removed), on its own branch, as a Build job. Then
+  ONE check of the cut, never a round: write `{"kind": "cut-check", "id": "<date>-<slug>", "pr": "<the
+  held change's url>", "reviewed_head": "<the head its last round reviewed>", "cut_head": "<the cut head,
+  pushed>", "cut": "<a line or two on what was cut, in words>", "label": "<label>"}` to a temp file and
+  run `/opt/cain/review.sh cut-check <file>`. The runner checks it against its own record of the change
+  (only one whose last round left something serious, and only once, ever), fetches and diffs the cut
+  itself, and asks one outside seat (OpenAI, or Gemini when it's down; never Claude) whether the cut
+  removes each serious risk, adds none, and leaves the tests passing. Your statement is labelled a claim:
+  never paste diff lines into it (a line starting with +, - or @ is refused). Pass: show the Ship card for
+  exactly the cut head with `--review <the cut check's id>`; the link adds the last round's line and the
+  cut check's. Fail: it stays held, with no second cut and no second check: tell him in one line. Never
+  ask him about the cut.
 - Every brief and every Build or Ship run carries one label: `"label": "core"` (answering him, the
   calendar, reminders, the morning message), `commitment` (his course first), `necessary-fix`
   (something broken now) or `other`; none counts as other. For a run, put `Label: <label>` on its own

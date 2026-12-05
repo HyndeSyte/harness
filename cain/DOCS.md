@@ -353,6 +353,24 @@ again. The first round reads the whole change; every later round is fix-only: th
 fixes and the earlier findings, and mark each finding serious or follow-up by your test (below). A
 fourth round is refused, with the count and the rule.
 
+### The cut check (since 0.26.0)
+
+After a change's third and last round, if a serious finding is left, Cain may cut (remove) the parts
+that finding is about, then ask for ONE check of the cut with `review.sh cut-check <brief>`. It is not
+a round. The runner allows it only for a change that used all three rounds and whose last round left
+something serious, and only once for that change, ever. The pull request, its repository, the target
+branch (main) and the head the last round reviewed come from the runner's own record of the change,
+never from the brief: a brief naming another repository, another change or another reviewed head is
+refused. The runner fetches both heads from GitHub itself, into a folder only it can write, with no
+git config of anyone's honoured, and diffs the reviewed head to the cut head there. Cain's statement of
+what was cut goes to the seat labelled as a claim, and one with a line that looks like a diff line is
+refused. One seat answers: OpenAI, or Gemini when OpenAI is down, never a Claude stand-in. It answers
+three questions: does the cut remove each serious risk, does it add one, does what is left pass its
+tests. Its verdict goes under reviews/ in the record like any review's, with its line ("Cut checked:
+OpenAI, pass." or fail). A pass lets the link show the Ship card for exactly the cut head, naming the
+cut in one line, with the last round's Reviewed line and the cut check's. A fail keeps the change held:
+no second cut and no second check. The privacy check and the usage guard run over it as over any review.
+
 ### What the reviewers judge by, and what they read (since 0.21.0)
 
 Your severity test is in the seats' prompt word for word, in full rounds and fix-only rounds, for every

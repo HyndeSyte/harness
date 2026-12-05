@@ -872,6 +872,9 @@ export function githubLine(f: Facts, checks: string): string {
 export const REVIEW_READ = "The reviewers read Cain's summary of the change, not the code.";
 // Under it, when the review was of an earlier head and this one only adds main to it (0.19.6, merge.ts onlyMain).
 export const REVIEW_EARLIER = "The review was of an earlier head of this change, and this head only adds main to it.";
+// Cain 0.26.0: on the Ship card of a held change's cut head whose one cut check passed (review/cut.ts), above the last
+// round's Reviewed line and the cut check's own line: the cut named in one line.
+export const CUT_NAMED = "After the last review round, the parts its serious finding was about were cut from this change, and one outside check of the cut passed.";
 const ONLY_MAIN_MS = 60_000;              // how long a Ship card waits for git's reading of a head that only adds main
 // The head of a pull request's newest review (by finished_at) that names it and a head; null when
 // there is none, or two finished at that same time name different heads.
@@ -2545,6 +2548,7 @@ export class Link {
     if (!own) throw new Refusal("a Ship card needs a line saying what he'll notice");
     let rev: Reviewed | null = null;
     let earlier: string | undefined;
+    let cutLines: string[] | null = null;
     if (review !== null) {
       const list = this.published();
       if (!list) throw new Refusal("reviews can't be read right now: try again in a minute, or leave --review out");
@@ -2553,9 +2557,18 @@ export class Link {
       if (!rev.head) throw new Refusal(`review ${review} wasn't submitted for this pull request's head: submit it with pr and head`);
       if (rev.pr !== null && rev.pr.toLowerCase() !== pr.toLowerCase())
         throw new Refusal(`review ${review} was of another head or pull request: get a review of this head as it is now`);
+      // 0.26.0: a cut check (review/cut.ts) stands only for exactly the cut head it checked, of that very pull request,
+      // and only when it passed. A failed one leaves the change held: no second cut and no second check.
+      if (rev.cut) {
+        if (rev.pr === null || rev.pr.toLowerCase() !== pr.toLowerCase() || rev.head !== head)
+          throw new Refusal(`cut check ${review} was of another head or pull request: a cut check stands only for exactly the cut head it checked`);
+        if (!rev.cut.pass)
+          throw new Refusal(`cut check ${review} didn't pass, so the change stays held by his review rule: no Ship card, no second cut and no second check. Tell him in one line that it's held and why`);
+        cutLines = [CUT_NAMED, `${rev.cut.last} ${REVIEW_READ}`, rev.line];
+      }
       // 0.19.6: a review of an earlier head of this same pull request stands for this head only when this head adds
       // nothing but merges of main to it (merge.ts onlyMain): read with git, the landing reads it again.
-      if (rev.head !== head) {
+      if (!rev.cut && rev.head !== head) {
         if (rev.pr === null || !this.d.onlyMain)
           throw new Refusal(`review ${review} was of another head or pull request: get a review of this head as it is now`);
         // Round 1: only the pull request's newest reviewed head, as the review service recorded it against
@@ -2638,7 +2651,7 @@ export class Link {
       const said = merged ? (inMain ? IN_MAIN : MERGED_UNREAD)
         : !checks ? CHECKS_UNREAD : checks.some((c) => c.state === "running") ? CHECKS_RUNNING : CHECKS_PASSED;
       const github = this.ownWords("ship facts", "link", f ? githubLine(f, said) : factsLine(null));
-      return { text: shipCard(shipQuestion(f), own, [github, rev ? `${rev.line} ${REVIEW_READ}` : NO_REVIEW, ...(earlier ? [REVIEW_EARLIER] : [])]), own, ...(earlier ? { reviewed: earlier } : {}) };
+      return { text: shipCard(shipQuestion(f), own, [github, ...(cutLines ?? [rev ? `${rev.line} ${REVIEW_READ}` : NO_REVIEW]), ...(earlier ? [REVIEW_EARLIER] : [])]), own, ...(earlier ? { reviewed: earlier } : {}) };
     } catch (e) {
       if (e instanceof Refusal) throw e;
       this.log(`couldn't build a Ship card's new lines, so it goes as it was: ${reason(e)}`);

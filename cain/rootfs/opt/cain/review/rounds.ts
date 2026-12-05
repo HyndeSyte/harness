@@ -33,7 +33,8 @@ export const DEFAULT_ROUND_CAP = 3;
 export const ROUNDS_FORMAT = 1;
 
 export type RoundState = "started" | "answered" | "lost";
-export type RoundRec = { id: string; at: string; kind: RoundKind; state?: RoundState; blocked?: boolean; done?: boolean; serious?: number };
+// head (Cain 0.26.0): the pull request head the round reviewed, as its brief named it (the cut check's reviewed head).
+export type RoundRec = { id: string; at: string; kind: RoundKind; state?: RoundState; blocked?: boolean; done?: boolean; serious?: number; head?: string };
 export type DecisionRec = {
   id: string;                        // the decision's own id: "<key>#<round>", what the link files the tap under
   key: string; round: number; serious: number;
@@ -41,7 +42,10 @@ export type DecisionRec = {
   state: "owed" | "posted"; at: string; message?: string; tries?: number;
   lost?: boolean;                    // the cap's last round never produced a result (round 2)
 };
-export type ChangeRec = { rounds: RoundRec[]; links?: string[]; pr?: string; topic?: string; decision?: DecisionRec; past?: DecisionRec[] };
+// cut (Cain 0.26.0): the change's one cut check (cut.ts), kept before it is queued; there is never a second.
+export type CutRec = { id: string; at: string; reviewed: string; head: string; owner: string; repo: string; base: string; seat: string;
+  state?: "pass" | "fail" | "incomplete" };
+export type ChangeRec = { rounds: RoundRec[]; links?: string[]; pr?: string; topic?: string; decision?: DecisionRec; past?: DecisionRec[]; cut?: CutRec };
 export type Rounds = { format: number; changes: Record<string, ChangeRec> };
 
 export const emptyRounds = (): Rounds => ({ format: ROUNDS_FORMAT, changes: {} });
@@ -132,7 +136,7 @@ export function addRound(r: Rounds, b: Brief, a: Extract<Admit, { ok: true }>, a
   if (a.links.length) c.links = [...new Set([...(c.links ?? []), ...a.links])];
   if (b.pr) c.pr = b.pr;
   c.topic = b.topic;
-  c.rounds.push({ id: b.id, at, kind: a.kind, state: "started" });
+  c.rounds.push({ id: b.id, at, kind: a.kind, state: "started", ...(b.head ? { head: b.head } : {}) });
 }
 
 export function roundById(r: Rounds, key: string, id: string): RoundRec | null {
