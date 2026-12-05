@@ -923,7 +923,31 @@ back anything, it has no Supervisor access, and no switch.
   dialog or a turn at work until the 25-minute cap ran out is never started fresh: it is told as before.
   When the fresh start brings him back you hear nothing, neither the stop nor "Cain is answering again";
   the fourth such quiet heal within a day brings one short line from his bot ("Cain froze and was
-  restarted 4 times today"), kept and tried again on each pass until his bot takes it. A stop raised by an earlier version, which kept no record of whether you
+  restarted 4 times today"), never lost: kept on its queue marked in flight while it is sent and taken off
+  only once his bot took it (a send whose outcome was lost goes out once more as the alarm below, so a
+  repeat is possible, a loss is not), tried again on the
+  next pass when his bot doesn't take it, and after 3 failed sends told once as the alarm "Cain was
+  restarted quietly" with every count still owed. That alarm is kept with its own ref and its counts before
+  its first send and told again with the same ref on every pass until his bot or Home Assistant took it
+  (notice.sh answers 0 only then, and 5 while it is kept but reached neither); one that reached neither is
+  never replaced: a later alarm's counts are folded into it, so each count is told once when a channel
+  comes back. A count waits behind an older one, never replaces it,
+  is reworded the day after ("In the 24 hours up to yesterday at 9:15 PM, ...") and dropped once its day
+  has passed (0.25.3). A pass that sees him answer just as the run script takes the fresh mark reads the
+  take again under the probe's fresh lock, which the take's own last check also holds, and keeps the
+  fresh start tracked (that lock is the kernel's, let go when its holder ends, and never removed); fresh-take
+  reads his screen, his transcript and the mark's age again once it holds the lock. A take with no
+  fresh-done after 7 minutes 13 seconds (the run script's worst case of 2 minutes 13 seconds, plus one probe
+  interval) counts as abandoned and adds no quiet heal to the day's count. Its no-start deadline runs from
+  the taken marker, 14 minutes 43 seconds (a full probe interval and half another past the expiry), so a
+  pass lands after the expiry: his answer to a check asked after the take, read by then, brings the stop
+  down quietly, and it is read again just before the "Cain is frozen" (couldn't start him fresh) tell. With
+  no such answer by the deadline, that tell comes. The fresh lock is flock(2), found first in the C library
+  the probe's own process has loaded, then by the usual names; any non-zero answer counts as held and is
+  tried again for up to 3 seconds. If flock can't be loaded at all, the probe logs it at each pass and
+  raises one alarm, "Cain's quiet fresh starts are off", once a process, and frozen sessions are told as
+  before. The image build runs `bun /opt/cain/probe/main.ts lock-selftest` and fails if the lock can't be
+  taken, seen held and let go. A stop raised by an earlier version, which kept no record of whether you
   were told, counts as told, so its "Cain is answering again" still comes. A usage
   limit is told on the pass that sees Claude Code's own limit line on his screen (its own line under
   a turn, or its limit menu), or its own error entry in his active session's transcript ("Cain hit
