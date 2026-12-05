@@ -149,7 +149,8 @@ export interface State {
   dryFail?: { key: string; at: number; n: number }; setup?: { why: string; since: number };
   last?: { commit: string; owner: string; added: string; left: number; at: number; up: number; prints?: string[]; waiting?: string };
   // Cain 0.27.0: what waits on his tap, as last read (its key), the live number for it, and his DM's id.
-  live?: { key: string; n: number; dm?: string };
+  // Round 2 of review, point 2: gen, the highest saveGen of the link's records used; a copy below it is never used.
+  live?: { key: string; n: number; dm?: string; gen?: number };
   // Since when the link's records have been unusable (neither copy usable) once a live list was started.
   linkBad?: { since: number };
   wait?: { key: string; at: number }; dry: Record<string, { owner: string; pass: boolean; left: number; vocab?: number; prints?: string[]; at: number }>;
@@ -370,29 +371,36 @@ export function makeFeed(e: Env) {
     ...(reset ? ["--history-reset"] : []), ...(waitingPinned ? ["--waiting", join(run, "waiting.json")] : [])];
 
   // What waits on his tap (Cain 0.27.0): the link's open asks and cards with buttons, from its own records,
-  // read only (feed/core.ts waitingOf, each copy checked strictly and whole by linkState). Before any DM was
-  // seen there is nothing to send, and the snapshot stays version 4. Once a live list was started, records
-  // that can't be used (neither copy usable) give `bad`: nothing new goes up for the live list, so the site
-  // keeps whatever it last showed (its own age bar says how old), and no rows are kept or republished here.
-  // The full texts never leave root: each is filtered here (filterText) and only the excerpt that passed,
-  // or null for the generic line, goes in the file the uploader reads; `held` lists the rest for root's own
-  // report.
-  function waiting(now: number, d: Digests): { key: string; file: string | null; bad?: true; held: string[] } {
+  // read only (feed/core.ts waitingOf, each copy checked strictly and whole by linkRead). A usable read with no
+  // DM in it (and none seen before) has nothing to send, and the snapshot stays version 4. Round 2 of review,
+  // point 1: records that can't be used (neither copy usable) give `bad` whatever was read before, an upgrade
+  // or a fresh start included: nothing new goes up, so the site keeps whatever it last showed (its own age bar
+  // says how old), and no rows are kept or republished here. Point 2: the highest saveGen used is kept in
+  // st.live.gen, and a read whose only usable copy is below it is `bad` too (behind), so an older copy never
+  // brings back rows the page already moved past. `older` says the other copy was set aside though it looked
+  // newer. The full texts never leave root: each is filtered here (filterText) and only the excerpt that
+  // passed, or null for the generic line, goes in the file the uploader reads; `held` lists the rest for root's
+  // own report.
+  function waiting(now: number, d: Digests): { key: string; file: string | null; bad?: string; older?: string; held: string[] } {
     const rd = (f: string) => { const b = readNoFollow(f, 8 << 20); return typeof b === "string" ? null : b.toString("utf8"); };
-    const s = C.linkState(rd(e.link), rd(`${e.link}.2`));
-    if (s === null && st.live) return { key: st.live.key, file: null, bad: true, held: [] };
-    const w = C.waitingOf(s, now, st.live?.dm);
+    const r = C.linkRead(rd(e.link), rd(`${e.link}.2`));
+    const hold = (why: string) => ({ key: st.live?.key ?? "none", file: null, bad: why, held: [] });
+    if (r.state === null) return hold(`${C.LINK_UNREADABLE} (${r.why})`);
+    if (st.live?.gen !== undefined && r.gen < st.live.gen) return hold(`${C.LINK_UNREADABLE}: ${C.LINK_BEHIND} (save ${r.gen}, ${st.live.gen} used${r.older ? `; ${r.older}` : ""})`);
+    const older = r.older ? `the link's newer copy was set aside (${r.older}), so its other copy (save ${r.gen}) was used` : undefined;
+    const w = C.waitingOf(r.state, now, st.live?.dm);
     const key = C.waitingKey(w);
-    if (!w) return { key, file: null, held: [] };
-    if (st.live?.key !== key || st.live.dm !== w.dm) st.live = { key, n: C.nextLive(st.live?.n, now), dm: w.dm };
+    if (!w) return { key, file: null, held: [], ...(older ? { older } : {}) };
+    if (st.live?.key !== key || st.live.dm !== w.dm) st.live = { key, n: C.nextLive(st.live?.n, now), dm: w.dm, gen: st.live?.gen };
+    st.live.gen = Math.max(st.live.gen ?? 0, r.gen);
     const check = filterText(d);
     const held: string[] = [];
-    const rows = w.rows.map((r) => {
-      const t = check(r.text, r.title);
-      if (t.held) held.push(`message ${r.message}: ${t.why ?? "held"}: ${r.text === null ? "(no text)" : JSON.stringify(r.text.replace(/\s+/g, " ").trim().slice(0, 600))}`);
-      return { message: r.message, text: t.held ? null : t.text, posted: r.posted, item: r.item };
+    const rows = w.rows.map((x) => {
+      const t = check(x.text, x.title);
+      if (t.held) held.push(`message ${x.message}: ${t.why ?? "held"}: ${x.text === null ? "(no text)" : JSON.stringify(x.text.replace(/\s+/g, " ").trim().slice(0, 600))}`);
+      return { message: x.message, text: t.held ? null : t.text, posted: x.posted, item: x.item };
     });
-    return { key, file: JSON.stringify({ live: st.live.n, dm: w.dm, rows }), held };
+    return { key, file: JSON.stringify({ live: st.live.n, dm: w.dm, rows }), held, ...(older ? { older } : {}) };
   }
   // The exporter's rules for live text, on the policy root pinned for this run and the exporter run's own
   // environment (liveFilter).
@@ -467,18 +475,22 @@ export function makeFeed(e: Env) {
       return C.touches(out.split("\0"));
     };
     const live = waiting(now, d2);
-    // The link's records unusable once a live list was started: nothing goes up (the site keeps what it last
-    // showed), status.txt says so from the first such tick, and the alarm comes once it has lasted LINK_GRACE.
-    // A usable read clears that alarm; whatever changed meanwhile is due by the usual rules.
+    // The link's records unusable (or behind one already used): nothing goes up (the site keeps what it last
+    // showed), status.txt says so from the first such tick, naming the first failing record and field (round 2
+    // of review, point 4), and the alarm comes once it has lasted LINK_GRACE. Point 5: the held tick still
+    // beats, and its status is written as every tick's is. A usable read clears that alarm; whatever changed
+    // meanwhile is due by the usual rules.
     if (live.bad) {
+      beat();
       st.linkBad = { since: st.linkBad?.since ?? now };
-      said.push(C.LINK_UNREADABLE);
-      if (now - st.linkBad.since >= C.LINK_GRACE) raise("surface-off", C.LINK_UNREADABLE);
+      said.push(live.bad);
+      if (now - st.linkBad.since >= C.LINK_GRACE) raise("surface-off", live.bad);
       return "held: the link's records can't be read";
     }
+    if (live.older) said.push(live.older);
     if (st.linkBad) {
       st.linkBad = undefined;
-      if (st.raised["surface-off"] === C.LINK_UNREADABLE) clear("surface-off");
+      if (st.raised["surface-off"]?.startsWith(C.LINK_UNREADABLE)) clear("surface-off");
     }
     // Cain 0.27.0: an ask posted, answered or expired, or a card's buttons coming off, is a change too.
     const due = !last || gone || last.owner !== d2.owner || last.added !== d2.addedHash || last.waiting !== live.key || (last.commit !== tip && diff());
@@ -488,13 +500,14 @@ export function makeFeed(e: Env) {
     // dry run once again, for the owner to turn on.
     const stale = !!flag && flag.pass && flag.owner === d2.owner && !flag.prints;
     const enabledOk = !!flag && flag.pass && flag.owner === d2.owner && !!flag.prints;
-    const k = [d2.owner, d2.addedHash, enabled];
+    // Round 2 of review, point 6: a change in the live rows is a change for the waits too, so it retries at once.
+    const k = [d2.owner, d2.addedHash, enabled, live.key];
     if (st.wait && now - st.wait.at < C.DAY && (st.wait.key === k.join() || st.wait.key === [tip, ...k].join())) return "waiting after a refusal";
     // Only a dry run with row digests holds here: one from before them (0.23.0 and earlier) is run again below,
     // and counting it would block that rerun for good.
     if (!enabledOk && Object.values(st.dry).some((x) => x.pass && !!x.prints && x.owner === d2.owner && x.at > (st.last?.at ?? 0))) return "uploads are off until the owner enables the dry run";
     // Point 4: a failed dry run runs again on the next relevant change, or after its backoff.
-    const dk = [tip, d2.owner, d2.addedHash].join();
+    const dk = [tip, d2.owner, d2.addedHash, live.key].join();
     if (!enabledOk && st.dryFail?.key === dk && now - st.dryFail.at < C.dryBackoff(st.dryFail.n)) return "the dry run failed; it runs again later";
     beat();
     try {
@@ -548,6 +561,9 @@ export function makeFeed(e: Env) {
       const refused = C.refusalOf(r?.err ?? "");
       raise("surface-off", refused ? `${refused} (exit ${r?.code ?? "none"})` : `the upload failed (exit ${r?.code ?? "none"}), ${c.counts.rowsIn} rows in, ${c.counts.up} up`);
       st.wait = { key: k.join(), at: now };
+      // Round 2 of review, point 8: a failed put may still have reached the Worker, so what the site shows is
+      // unknown: the next tick's rows are due whatever they are, the last uploaded set included.
+      if (st.last) st.last.waiting = "unknown";
       return "the upload failed";
     }
     st.last = { commit: tip, owner: d2.owner, added: d2.addedHash, left: C.leftOf(c.counts), up: c.counts.up, prints: c.prints, at: now, waiting: live.key };

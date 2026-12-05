@@ -229,7 +229,13 @@ The filter runs as root: the uploader is handed only the words that passed, neve
 The filter is the exporter's own, on the same policy files and environment the exporter runs with.
 If the link's records can't be read, or a record in them is incomplete, nothing new goes up: your site keeps
 what it last showed (the top of the page says when it was last updated), the feed's status says so at once, and after 10 minutes it
-tells you (Your site stopped updating) until they can be read again. Held texts are listed in `left-out.txt`.
+tells you (Your site stopped updating) until they can be read again. This holds from the first read, before
+any question went up too: a plain upload goes only once a readable copy shows there is no conversation yet. The
+status and that message name the first record that failed and which of its fields. The link keeps two copies;
+when the newer one fails and the older is used, the status says so, and an older copy than one already used is
+never used (it would bring back a question you answered): that waits, the same way, until the link saves again.
+If the link's records were ever lost whole and it started counting its saves afresh, that wait lasts until it
+has saved as many times again; the message says how far behind it is. Held texts are listed in `left-out.txt`.
 Things on your list marked for you follow, as things to do.
 (surface/README.md, Needs you, live.)
 

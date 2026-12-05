@@ -136,6 +136,10 @@ function rig() {
   writeFileSync(join(policy, "exporter.json"), '{"owner_names": ["Robin"], "names": []}\n');
   const opts = join(R, "options.json");
   writeFileSync(opts, JSON.stringify({ github_token: "gh-x", surface_access_client_id: "id-x", surface_access_client_secret: "secret-x", surface_publisher_token: "token-x", surface_access_expires: "2099-01-01" }), { mode: 0o600 });
+  // The link's records as a fresh link saves them (usable, no DM yet): round 2 of review, point 1, holds every
+  // upload while neither copy is usable, so the rig starts with one, as the live link always has.
+  mkdirSync(join(R, "link"));
+  writeFileSync(join(R, "link", "state.json"), JSON.stringify({ next: 1, cards: {}, messages: {}, saveGen: 1 }));
   const calls = join(R, "calls"), ctl = join(R, "ctl.json"), notices = join(R, "notices");
   writeFileSync(join(R, "notice"), `#!/bin/sh\necho "$*" >> ${notices}\n`, { mode: 0o755 });
   // The stand-in exporter: keygen like the real one, a check that prints the control's counts and an
@@ -1158,7 +1162,8 @@ describe("0.27.0: what waits on his tap", () => {
     const good = JSON.stringify(state({ [id(1)]: ask({ posted: t0, expires: t0 + 30 * C.DAY }) }));
     writeFileSync(link, good);
     expect(await r.tick()).toBe("uploaded");
-    const told = () => r.notices().filter((n) => n === `tell surface-off ${C.LINK_UNREADABLE}`).length;
+    // Round 2 of review, point 4: the alarm names why after the fixed words; one per episode and cause.
+    const told = () => r.notices().filter((n) => n.startsWith(`tell surface-off ${C.LINK_UNREADABLE}`)).length;
     const status = () => readFileSync(join(r.e.feed, "status.txt"), "utf8");
     const feedFiles = () => readdirSync(r.e.feed).sort();
     const before = feedFiles();
@@ -1245,5 +1250,309 @@ describe("0.27.0: what waits on his tap", () => {
     r.commit("state/surface.md", "| Id |\n|--|\n| P1 |\n");
     expect(await r.tick()).toBe("uploaded");
     expect(C.touches(["state/surface.md"])).toBe(true);
+  });
+  // --- Round 2 of review (the round 1 verdicts on pull request 177) ------------------------------------------------
+  const T0 = Date.parse("2026-12-01T00:00:00Z");
+  const open1 = (o: Record<string, unknown> = {}) => ask({ posted: T0, expires: T0 + 30 * C.DAY, ...o });
+  const statusOf = (r: Awaited<ReturnType<typeof enabled>>) => readFileSync(join(r.e.feed, "status.txt"), "utf8");
+  const feedState = (r: Awaited<ReturnType<typeof enabled>>) => JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8"));
+  const toldOff = (r: Awaited<ReturnType<typeof enabled>>) => r.notices().filter((n) => n.startsWith(`tell surface-off ${C.LINK_UNREADABLE}`));
+  const copies = (r: Awaited<ReturnType<typeof enabled>>, a: unknown, b: unknown) => {
+    for (const [f, v] of [[r.e.link, a], [`${r.e.link}.2`, b]] as const) {
+      if (v === null) rmSync(f, { force: true });
+      else writeFileSync(f, typeof v === "string" ? v : JSON.stringify(v));
+    }
+  };
+
+  test("point 1: the first tick after upgrading, neither link copy usable and an upload due, uploads nothing, says so and alarms after 10 minutes", async () => {
+    const r = await enabled();
+    // As 0.26.0 left the feed's state: no live list, no live key on the last upload.
+    const s = feedState(r);
+    delete s.live; delete s.last.waiting;
+    writeFileSync(join(r.e.feed, "state.json"), JSON.stringify(s));
+    copies(r, "{", null);
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P4 |\n");
+    const calls = r.calls().length;
+    expect(await r.tick()).toBe("held: the link's records can't be read");
+    // Nothing ran at all: no dry run, no put, no version 4 in its place.
+    expect(r.calls().length).toBe(calls);
+    expect(statusOf(r)).toContain(`${C.LINK_UNREADABLE} (state.json: not JSON; state.json.2: missing or unreadable)`);
+    expect(toldOff(r)).toEqual([]);
+    r.advance(C.LINK_GRACE);
+    expect(await r.tick()).toBe("held: the link's records can't be read");
+    expect(toldOff(r).length).toBe(1);
+    expect(r.calls().length).toBe(calls);
+    // Only a usable read that shows no DM lets the version 4 go.
+    copies(r, { next: 1, cards: {}, messages: {}, saveGen: 2 }, null);
+    expect(await r.tick()).toBe("uploaded");
+    expect(r.puts().at(-1).a).not.toContain("--waiting");
+    expect(r.notices().at(-1)).toBe("clear surface");
+  });
+
+  test("point 2: an older copy never brings back rows the page moved past; the older copy used is said in status", async () => {
+    const r = await enabled();
+    copies(r, state({ [id(1)]: open1() }, { saveGen: 6 }), state({ [id(1)]: open1() }, { saveGen: 6 }));
+    expect(await r.tick()).toBe("uploaded");
+    const n1 = handed(r).live;
+    // He answers: the link saves 7 in both copies.
+    const answered = state({ [id(1)]: open1({ outcome: "answered" }) }, { saveGen: 7 });
+    copies(r, answered, answered);
+    expect(await r.tick()).toBe("uploaded");
+    expect(handed(r).rows).toEqual([]);
+    expect(feedState(r).live.gen).toBe(7);
+    const n2 = handed(r).live;
+    expect(n2).toBeGreaterThan(n1);
+    // The newer copy (8) fails the check and the only usable one is from before his answer (6): held, never the
+    // question again under a higher live number.
+    const puts = r.puts().length;
+    copies(r, state({ [id(1)]: open1() }, { saveGen: 6 }), state({ [id(1)]: open1(), [id(2)]: {} }, { saveGen: 8 }));
+    expect(await r.tick()).toBe("held: the link's records can't be read");
+    expect(statusOf(r)).toContain(`${C.LINK_UNREADABLE}: ${C.LINK_BEHIND} (save 6, 7 used; state.json.2: message ${id(2)}: digest)`);
+    expect(r.puts().length).toBe(puts);
+    expect(existsSync(pinFile(r))).toBe(false);
+    r.advance(C.LINK_GRACE);
+    expect(await r.tick()).toBe("held: the link's records can't be read");
+    expect(toldOff(r).length).toBe(1);
+    expect(toldOff(r)[0]).toContain(C.LINK_BEHIND);
+    expect(feedState(r).live.n).toBe(n2);
+    // The other copy catches up to the mark (7): used, and status says the newer one was set aside.
+    copies(r, answered, state({ [id(1)]: open1(), [id(2)]: {} }, { saveGen: 8 }));
+    expect(await r.tick()).toBe("up to date");
+    expect(statusOf(r)).toContain(`the link's newer copy was set aside (state.json.2: message ${id(2)}: digest), so its other copy (save 7) was used`);
+    expect(r.notices().at(-1)).toBe("clear surfaceoff");
+    // Both copies past the mark: nothing said.
+    const later = state({ [id(1)]: open1({ outcome: "answered" }) }, { saveGen: 9 });
+    copies(r, later, later);
+    expect(await r.tick()).toBe("up to date");
+    expect(statusOf(r)).not.toContain("set aside");
+    expect(feedState(r).live.gen).toBe(9);
+    // The rule, pure: the chosen copy's generation and why the other was set aside.
+    expect(C.linkRead(JSON.stringify(answered), "{")).toMatchObject({ gen: 7, older: "state.json.2: not JSON" });
+    expect(C.linkRead(JSON.stringify(later), JSON.stringify(answered))).toMatchObject({ gen: 9, older: null });
+    expect(C.linkRead(JSON.stringify(answered), null)).toMatchObject({ gen: 7, older: null });
+    expect(C.linkRead(JSON.stringify(later), JSON.stringify(state({ [id(2)]: {} }, { saveGen: 3 })))).toMatchObject({ gen: 9, older: null });
+  });
+
+  test("point 3: posted must be a time the snapshot can write; a newer copy with a bad date loses to an older valid one, under the mark rule", async () => {
+    for (const bad of [8.64e15 + 1, 253402300800000, 9e15]) {
+      expect(C.messageProblem(id(1), ask({ posted: bad }))).toBe("posted");
+      expect(C.messageOk(id(1), ask({ posted: bad }))).toBe(false);
+    }
+    expect(C.messageOk(id(1), ask({ posted: 253402300799999 }))).toBe(true);
+    expect(C.messageOk(id(1), ask({ posted: NOW }))).toBe(true);
+    const hi = state({ [id(1)]: open1({ posted: 9e15 }) }, { saveGen: 7 }), lo = state({ [id(1)]: open1() }, { saveGen: 6 });
+    expect(C.linkRead(JSON.stringify(lo), JSON.stringify(hi))).toMatchObject({ gen: 6, older: `state.json.2: message ${id(1)}: posted` });
+    const r = await enabled();
+    // The mark at 6: the older valid copy is used, its row goes up with a real time, and status says so.
+    copies(r, lo, lo);
+    expect(await r.tick()).toBe("uploaded");
+    copies(r, lo, hi);
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P5 |\n");
+    expect(await r.tick()).toBe("uploaded");
+    expect(handed(r).rows.map((x: { posted: number }) => new Date(x.posted).toISOString())).toEqual([new Date(T0).toISOString()]);
+    expect(statusOf(r)).toContain("so its other copy (save 6) was used");
+    // The mark at 7: the same pair is held.
+    const seven = state({ [id(1)]: open1() }, { saveGen: 7 });
+    copies(r, seven, seven);
+    expect(await r.tick()).toBe("up to date");
+    expect(feedState(r).live.gen).toBe(7);
+    copies(r, lo, hi);
+    expect(await r.tick()).toBe("held: the link's records can't be read");
+    expect(statusOf(r)).toContain(`${C.LINK_BEHIND} (save 6, 7 used; state.json.2: message ${id(1)}: posted)`);
+  });
+
+  test("point 4: one bad record names itself, its id and field, in status and in the alarm", async () => {
+    expect(C.messageProblem(id(1), ask({ q: { q: 7 } }))).toBe("q.q");
+    expect(C.messageProblem(id(1), {})).toBe("digest");
+    expect(C.messageProblem("nope", ask())).toBe("its id");
+    expect(C.linkProblem(state({ [id(1)]: ask(), [id(2)]: ask({ expires: "soon" }) }))).toBe(`message ${id(2)}: expires`);
+    expect(C.linkProblem(state({ nope: ask() }))).toBe('message "nope": its id');
+    expect(C.linkProblem(state({}, { messages: undefined }))).toBe("no messages");
+    expect(C.linkProblem(state({}, { dm: "x" }))).toBe("dm");
+    const r = await enabled();
+    copies(r, state({ [id(1)]: open1(), [id(3)]: open1({ item: 8 }) }), null);
+    expect(await r.tick()).toBe("held: the link's records can't be read");
+    const why = `${C.LINK_UNREADABLE} (state.json: message ${id(3)}: item; state.json.2: missing or unreadable)`;
+    expect(statusOf(r)).toContain(why);
+    r.advance(C.LINK_GRACE);
+    await r.tick();
+    expect(toldOff(r)).toEqual([`tell surface-off ${why}`]);
+  });
+
+  test("point 4: every kind of record the link writes, made by the link's own code, passes the check", async () => {
+    const { rig: linkRig, BOT } = await import("./link-rig.ts");
+    const { STOP, ROTATION_PREFIX } = await import("../rootfs/opt/cain/link/core.ts");
+    const r = linkRig();
+    (r.link as any).d.armDrill = () => ({ ok: true });
+    await r.link.ask({ text: "Is the packet filed?", options: ["Filed", "Not filed"], item: "none", question: "Q1" });
+    await r.link.morning("## Sat\nNothing needs you today.");
+    expect((await r.link.rotationCard("a1b2c3d4e5f6")).status).toBe("posted");
+    expect((await r.link.drillCard("verdict-fail", "0.19.1")).status).toBe("posted");
+    expect((await r.link.drillPage("refused", "refused:0123456789abcdef", { armed: "0.19.1" })).status).toBe("posted");
+    expect((await r.link.drillPage("damaged", "damaged:0123456789abcdef")).status).toBe("posted");
+    expect((await r.link.retryCard("ship-46-cain-01234567", "claim")).status).toBe("posted");
+    // A tap on a message the link has no record of: its legacy record.
+    const stray = r.snowflake(r.t.now - C.HOUR);
+    r.posted[stray] = { id: stray, content: "an old card", author: { id: BOT }, components: [{ type: 1, components: [{ type: 2, style: 1, label: "Done", custom_id: `${ROTATION_PREFIX}a1b2c3d4e5f6` }] }] };
+    await r.tap(structuredClone(r.msg(stray)), `${ROTATION_PREFIX}a1b2c3d4e5f6`);
+    // Cain's plain reply carries the moving Stop; his tap on it posts the link's Stop card (Turn back on).
+    const reply = r.snowflake();
+    r.posted[reply] = { id: reply, content: "Moved swim to 4:30.", author: { id: BOT }, components: [] };
+    await r.link.sent({ tool: "reply", ids: [reply], question: false });
+    const plainSeen = r.state().messages[reply]?.kind;
+    // The calendar specialist doesn't take the tap, so the link posts its own Stop card.
+    r.harnessDown.down = true;
+    await r.tap(structuredClone(r.msg(reply)), STOP);
+    await r.link.whenStopPlaced();
+    const s = r.state();
+    const kinds = new Set(Object.values(s.messages).map((m) => `${m.kind}:${(m.question ?? "").split(":")[0]}`));
+    expect(plainSeen).toBe("plain");
+    for (const k of ["ask:Q1", "morning:morning", "notice:rotation", "notice:drill", "notice:drill-page", "notice:retry", "legacy:", "card:stop"])
+      expect([k, kinds.has(k)]).toEqual([k, true]);
+    for (const [mid, m] of Object.entries(s.messages)) expect([mid, m.kind, C.messageProblem(mid, m)]).toEqual([mid, m.kind, null]);
+    // The whole copy as the link keeps it, with a DM id of Discord's own shape.
+    expect(C.linkProblem({ ...s, dm: DM })).toBeNull();
+    // What is open among them: the ask, the rotation, drill, drill page with Clear and retry cards, never the
+    // morning message, plain replies, the legacy record or the Stop card.
+    const w = C.waitingOf({ ...s, dm: DM }, r.t.now)!;
+    const q = (m: string) => s.messages[m].question;
+    expect(w.rows.map((x) => q(x.message)!.split(":")[0]).sort()).toEqual(["Q1", "drill", "drill-page", "retry", "rotation"]);
+  });
+
+  test("point 5: a held tick still beats and writes its status", async () => {
+    const r = await enabled();
+    copies(r, null, null);
+    const st = join(r.e.feed, "status.txt");
+    const { utimesSync } = await import("node:fs");
+    utimesSync(st, new Date(1000), new Date(1000));
+    writeFileSync(st, "surface feed: old\n");
+    utimesSync(st, new Date(1000), new Date(1000));
+    const before = Date.now() - 1000;
+    expect(await r.tick()).toBe("held: the link's records can't be read");
+    expect(statSync(st).mtimeMs).toBeGreaterThan(before);
+    expect(statusOf(r)).toStartWith("surface feed: held: the link's records can't be read");
+    // The hold beats itself too, not only the status write after it.
+    expect(readFileSync(join(OPT, "feed", "main.ts"), "utf8")).toMatch(/if \(live\.bad\) \{\n\s+beat\(\);/);
+  });
+
+  test("point 6: a change in the live rows retries at once, after a failed dry run and after a failed upload", async () => {
+    const r = rig();
+    expect(await r.tick()).toBe("the key list doesn't list the feed's key alone");
+    r.keys(`${r.entry()}\n${r.oldId}:b2xk:retired\n`);
+    r.worker.active = new Set([r.entry().split(":")[0]]);
+    r.ctl({ check: 1 });
+    expect(await r.tick()).toBe("dry run sent");
+    expect(await r.tick()).toBe("the dry run failed; it runs again later");
+    copies(r as never, state({ [id(1)]: open1() }), null);
+    expect(await r.tick()).toBe("dry run sent");
+    r.ctl({});
+    const e = await enabled();
+    copies(e, state({ [id(1)]: open1() }), null);
+    e.ctl({ put: 3 });
+    expect(await e.tick()).toBe("the upload failed");
+    e.ctl({});
+    expect(await e.tick()).toBe("waiting after a refusal");
+    copies(e, state({ [id(1)]: open1({ outcome: "answered" }) }), null);
+    expect(await e.tick()).toBe("uploaded");
+    expect(handed(e).rows).toEqual([]);
+  });
+
+  test("point 7: root's filter and the exporter run with the same environment, the put host included, and hold the same texts", async () => {
+    const { exporterEnv } = await import("../rootfs/opt/cain/feed/side.ts");
+    const PUT_HOST = C.PUT_HOST;
+    const tokens = { id: "id-x", secret: "secret-x", token: "token-x" };
+    const plain = exporterEnv(undefined, "/h"), put = exporterEnv(tokens, "/h");
+    expect(plain.SURFACE_PUT_HOST).toBe(PUT_HOST);
+    const { SURFACE_ACCESS_CLIENT_ID, SURFACE_ACCESS_CLIENT_SECRET, SURFACE_PUBLISHER_TOKEN, ...rest } = put;
+    expect([SURFACE_ACCESS_CLIENT_ID, SURFACE_ACCESS_CLIENT_SECRET, SURFACE_PUBLISHER_TOKEN]).toEqual(["id-x", "secret-x", "token-x"]);
+    expect(rest).toEqual(plain);
+    // Each run with its own real environment: root's filter (feed/main.ts filterText) and the real exporter run
+    // through side.ts with the tokens, as the put runs it.
+    const r = rig();
+    r.e.surface = join(OPT, "surface");
+    r.e.exporter = join(OPT, "surface", "export", "index.ts");
+    const src = join(import.meta.dir, "..", "..", "surface", "export", "fixtures");
+    writeFileSync(join(r.e.policy, "private-terms.txt"), readFileSync(join(src, "private-terms.txt")));
+    writeFileSync(join(r.e.policy, "exporter.json"), readFileSync(join(src, "exporter.json")));
+    r.commit("state/PENDING.md", readFileSync(join(src, "synthetic", "state", "PENDING.md"), "utf8"));
+    const feed = makeFeed({ ...r.e, now: () => Date.now() });
+    await feed.tick();
+    const tip = sh(join(r.R, "work"), "rev-parse", "HEAD");
+    const d = feed.digests()!;
+    feed.pin(tip, d);
+    const texts = ["Is the packet filed?", "Is the packet filed for Juniper?", "Pay $40 for the shed?", "Robin, is the packet filed?", "Tidy the shed this weekend?"];
+    const msg = (n: number) => String(200000000000000000n + BigInt(n));
+    const root = feed.filterText(d);
+    const rootHeld = texts.map((t, i) => (root(t).held ? msg(i + 1) : null)).filter(Boolean).sort();
+    feed.pinWaiting(JSON.stringify({ live: 1, dm: DM, rows: texts.map((t, i) => ({ message: msg(i + 1), text: t, posted: T0 + i, item: null })) }));
+    const run = join(r.e.feed, "run"), report = join(r.e.feed, "key", "tokened-report.txt");
+    const p = Bun.spawnSync([process.execPath, join(OPT, "feed", "side.ts"), "export"], {
+      stdin: Buffer.from(JSON.stringify({ tokens, args: ["--record", join(run, "record"), "--private-terms", join(run, "policy", "private-terms.txt"),
+        "--added-terms", join(run, "policy", "added-terms.txt"), "--config", join(run, "policy", "exporter.json"), "--key", join(r.e.feed, "key", "surface.key"),
+        "--unattended", "--waiting", join(run, "waiting.json"), "--dry-run", "--report", report] })),
+      env: { ...process.env, SURFACE_KEY_DIR: join(r.e.feed, "key"), SURFACE_HOME: join(r.e.feed, "uploader"), SURFACE_EXPORTER: r.e.exporter }, stdout: "pipe", stderr: "pipe" });
+    expect(JSON.parse(p.stdout.toString().trim().split("\n").pop()!).code).toBe(0);
+    const exporterHeld = readFileSync(report, "utf8").split("\n").map((l) => /^message (\d+): /.exec(l)?.[1]).filter(Boolean).sort();
+    expect(exporterHeld).toEqual(rootHeld);
+    expect(rootHeld).toEqual([msg(2), msg(3), msg(4)]);
+  }, 30_000);
+
+  test("point 8: an upload fails and the rows return to an earlier set: a higher live number, version 5, no waiting.json", async () => {
+    const r = await enabled();
+    copies(r, state({ [id(1)]: open1() }), null);
+    expect(await r.tick()).toBe("uploaded");
+    const n1 = handed(r).live;
+    copies(r, state({ [id(1)]: open1(), [id(2)]: open1({ posted: T0 + 1 }) }), null);
+    r.ctl({ put: 3 });
+    expect(await r.tick()).toBe("the upload failed");
+    const n2 = handed(r).live;
+    expect(n2).toBeGreaterThan(n1);
+    expect(existsSync(pinFile(r))).toBe(false);
+    r.ctl({});
+    // Back to the first set: retried at once (point 6), under a number above both, never n1 again.
+    copies(r, state({ [id(1)]: open1() }), null);
+    expect(await r.tick()).toBe("uploaded");
+    expect(r.puts().at(-1).a).toContain("--waiting");
+    expect(handed(r).live).toBeGreaterThan(n2);
+    expect(handed(r).rows.map((x: { message: string }) => x.message)).toEqual([id(1)]);
+    expect(feedState(r).live.n).toBe(handed(r).live);
+    expect(existsSync(pinFile(r))).toBe(false);
+  });
+
+  test("point 8: the link's copy loses its dm after a live list started: still version 5 under the DM seen, same live number", async () => {
+    const r = await enabled();
+    copies(r, state({ [id(1)]: open1() }), null);
+    expect(await r.tick()).toBe("uploaded");
+    const n1 = handed(r).live;
+    copies(r, state({ [id(1)]: open1() }, { dm: undefined }), null);
+    expect(await r.tick()).toBe("up to date");
+    expect(feedState(r).live).toMatchObject({ n: n1, dm: DM });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P6 |\n");
+    expect(await r.tick()).toBe("uploaded");
+    expect(r.puts().at(-1).a).toContain("--waiting");
+    expect(handed(r)).toMatchObject({ live: n1, dm: DM });
+    expect(existsSync(pinFile(r))).toBe(false);
+  });
+
+  test("point 8: tick() throws after the rows were pinned: no waiting.json, and the next upload carries the same live number as version 5", async () => {
+    const r = await enabled();
+    copies(r, state({ [id(1)]: open1() }), null);
+    // left-out.txt as a folder with something in it: its write, after the pin and the check, throws.
+    rmSync(join(r.e.feed, "left-out.txt"), { force: true });
+    mkdirSync(join(r.e.feed, "left-out.txt"));
+    writeFileSync(join(r.e.feed, "left-out.txt", "x"), "");
+    const puts = r.puts().length;
+    expect(await r.tick()).toStartWith("stopped: ");
+    expect(r.puts().length).toBe(puts);
+    const check = r.calls().map((l) => JSON.parse(l)).filter((x) => x.a.includes("--dry-run")).at(-1);
+    expect(check.a).toContain("--waiting");
+    const n = JSON.parse(check.w).live;
+    expect(feedState(r).live.n).toBe(n);
+    expect(existsSync(pinFile(r))).toBe(false);
+    rmSync(join(r.e.feed, "left-out.txt"), { recursive: true });
+    expect(await r.tick()).toBe("uploaded");
+    expect(r.puts().at(-1).a).toContain("--waiting");
+    expect(handed(r).live).toBe(n);
+    expect(existsSync(pinFile(r))).toBe(false);
   });
 });

@@ -19,11 +19,13 @@ export const KEY_DIR = process.env.SURFACE_KEY_DIR ?? "/data/surface-feed/key";
 export const UP_HOME = process.env.SURFACE_HOME ?? "/data/surface-feed/uploader";
 export interface Tokens { id: string; secret: string; token: string }
 // The exporter's whole environment, as the uploader runs it: nothing else of the uploader's own reaches it.
-// Root's live-text filter (feed/main.ts liveFilter) makes its policy from this same environment (without the
-// tokens, which no rule reads), so both hold the same texts.
+// Root's live-text filter (feed/main.ts liveFilter) makes its policy from this same environment, without the
+// tokens (no rule reads them, and root never hands them to a filter). Round 2 of review, point 7: the put host
+// is in it with or without tokens, so the dry run, the put and root's filter all run with the same variables
+// but the three secrets.
 export function exporterEnv(tokens?: Tokens, home = UP_HOME): Record<string, string> {
-  const env: Record<string, string> = { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: home, TMPDIR: home, LANG: "C.UTF-8" };
-  if (tokens) Object.assign(env, { SURFACE_PUT_HOST: PUT_HOST, SURFACE_ACCESS_CLIENT_ID: tokens.id, SURFACE_ACCESS_CLIENT_SECRET: tokens.secret, SURFACE_PUBLISHER_TOKEN: tokens.token });
+  const env: Record<string, string> = { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: home, TMPDIR: home, LANG: "C.UTF-8", SURFACE_PUT_HOST: PUT_HOST };
+  if (tokens) Object.assign(env, { SURFACE_ACCESS_CLIENT_ID: tokens.id, SURFACE_ACCESS_CLIENT_SECRET: tokens.secret, SURFACE_PUBLISHER_TOKEN: tokens.token });
   return env;
 }
 
