@@ -5,7 +5,7 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { snapshotId } from "../shared/snapshot";
-import { lastUploadFile, main, ROW_PRINTS, type IO } from "./index";
+import { EXIT_DRY_REFUSED, lastUploadFile, main, ROW_PRINTS, type IO } from "./index";
 import { policyDigest, rowPrint } from "./lib";
 import { gitIn, gitRecordFrom } from "./fixtures/temp-record";
 
@@ -53,7 +53,7 @@ async function setup(extraRow = "", extraLines: string[] = []) {
     const m = /--approved (\S+) --approve ([0-9a-f]{64})/.exec(r.err)!;
     return run([...base, "--put", "https://surface.example.com/snapshot", "--approved", m[1], "--approve", m[2], ...more], io);
   };
-  return { check, put, report, policy, keyDir };
+  return { check, put, report, policy, keyDir, base };
 }
 
 // Version 4: the plain lines skip the word lists, so "word", "by the vocabulary" and "by the allow list"
@@ -86,6 +86,23 @@ test("a policy change after the check sends nothing; with no last upload here a 
   const h = worker(true);
   expect((await t.put(c2, { fetch: h.f })).code).toBe(2);
   expect(h.puts.length).toBe(0);
+});
+
+// Cain 0.26.1 (review round 2): the check's own refusal (the bytes can't be uploaded: here, no key to sign with) is
+// exit 5 and only that, after its counts line; a usage error stays 2 and a crash stays 1 (the handler's), so the feed
+// can tell the record refused from the machine failing.
+test("unattended: the check's own refusal is exit 5, after its counts; nothing else is", async () => {
+  const t = await setup();
+  expect((await t.check()).code).toBe(0);
+  // No key to sign with: the check runs, counts, and refuses these bytes.
+  const k = t.base.indexOf("--key"), noKey = [...t.base.slice(0, k), ...t.base.slice(k + 2)];
+  const r = await run([...noKey, "--dry-run", "--report", t.report]);
+  expect(r.code).toBe(EXIT_DRY_REFUSED);
+  expect(EXIT_DRY_REFUSED).toBe(5);
+  expect(r.err).toMatch(/^unattended: \d+ in, /m);
+  expect(r.err).not.toContain("--approve ");
+  // A usage error is still 2, never the refusal.
+  expect((await run(["--record", "x", "--unattended", "--dry-run"])).code).toBe(2);
 });
 
 test("unattended takes no --first-upload, and needs the terms and config", async () => {

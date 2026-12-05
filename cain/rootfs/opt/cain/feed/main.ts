@@ -161,6 +161,11 @@ export function makeFeed(e: Env) {
   let rot: C.Rotation = {};
   const load = () => {
     st = readJson(p("state.json"), { firstStart: e.now(), dry: {}, raised: {} });
+    // Cain 0.26.1, review round 2: a surface-off key saved by an older version, normalised so the upgrade sends no
+    // duplicate notice. An upload failure's head is this version's key as it is; a check failure's head had no
+    // outcome, so it is marked and the next check failure at that exit code adopts it silently (raise, below).
+    const old = C.legacyOff(st.raised?.["surface-off"]);
+    if (old) st.raised["surface-off"] = old.check ? `${old.head}: legacy` : old.head;
     rot = readJson(p("rotation.json"), {});
   };
   const said: string[] = [];
@@ -177,7 +182,15 @@ export function makeFeed(e: Env) {
   // `same` is what is compared (Cain 0.26.1): a notice whose counts drift while its cause stands (hourly retries
   // through one site outage) passes its cause alone, so one outage is one notice.
   const raise = (kind: string, cause: string, same = cause) => {
-    if (st.raised[kind] === same) return;
+    const had = st.raised[kind];
+    if (had === same) return;
+    // A legacy check key (normalised at load) stands for the failure it told, once: adopted, not told again. That is a
+    // check failure at the same exit code, or a refusal where the legacy one was exit 1 (older exporters refused with 1).
+    if (had?.endsWith(": legacy")) {
+      const head = had.slice(0, -": legacy".length);
+      if (same.startsWith(`${head}: `) || (head === "the check failed (exit 1)" && same.startsWith(`the check failed (exit ${C.EXIT_REFUSED}): refused at `)))
+        return void (st.raised[kind] = same);
+    }
     const r = notice("tell", kind, cause);
     if (r === 0 || r === 1) st.raised[kind] = same;
     log(`raised ${kind}: ${cause}`);
@@ -441,12 +454,13 @@ export function makeFeed(e: Env) {
       return "dry run sent";
     }
     if (c.code !== 0 || !c.counts || !c.approval || !c.prints) {
-      raise("surface-off", `the check failed (exit ${c.code})${c.counts ? `, ${c.counts.rowsIn} rows in, ${c.counts.up} up` : ""}`, `the check failed (exit ${c.code})`);
-      // Cain 0.26.1: only an explicit refusal (the exporter ran and answered no: exit 1, its counts and its report)
-      // waits for the next change of the record (its tip in the key; Cain 0.25.4). A crash, a timeout, or a missing or
-      // unreadable result is the machine, not the record: it retries on the short backoff, with a fresh check (and a
-      // fresh approval) each time.
-      const refused = c.code === 1 && !!c.counts && c.text.length > 0;
+      // Cain 0.26.1, review round 2: classified before the notice. Only the exporter's own refusal (its dedicated exit
+      // code, EXIT_REFUSED) waits for the next change of the record (its tip in the key; Cain 0.25.4): the same record
+      // is refused the same way. Anything else (exit 1 from a crash, even after its counts; no result; exit 0 with no
+      // approval) is the machine, not the record: it retries on the short backoff, with a fresh check each time.
+      const refused = c.code === C.EXIT_REFUSED;
+      const n = C.checkNotice(c.code, c.counts, refused, tip);
+      raise("surface-off", n.cause, n.same);
       if (refused) st.wait = { key: [tip, ...k].join(), at: now, kind: "change" };
       else retry();
       return "the check failed";

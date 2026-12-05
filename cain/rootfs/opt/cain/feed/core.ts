@@ -116,6 +116,27 @@ export const nextLook = (now: number, ok: boolean) => now + (ok ? MIN : 5 * MIN)
 export const dryBackoff = (n: number) => Math.min(HOUR * 2 ** Math.max(0, n - 1), DAY);
 // Cain 0.26.1: a failed run copy or upload (the network, the site) retries after 5, 10, 20, 40 minutes, then hourly.
 export const retryBackoff = (n: number) => Math.min(5 * MIN * 2 ** Math.max(0, n - 1), HOUR);
+// Cain 0.26.1, review round 2: the exporter's own refusal of the check (surface/export EXIT_DRY_REFUSED), and only
+// that, waits for the record's next change; any other failed check (exit 1 from a crash, no result, no approval at
+// exit 0) is the machine and retries.
+export const EXIT_REFUSED = 5;
+// A failed check's surface-off notice: its text says what happens next, and its dedup key (what raise compares)
+// carries that outcome, and for a refusal the record's tip, never the counts. So a refusal after retries is told, a
+// refusal of a new record is told, and hourly retries through one outage stay one notice.
+export function checkNotice(code: number, counts: Counts | null, refused: boolean, tip: string) {
+  const head = `the check failed (exit ${code})`;
+  return {
+    cause: `${head}${counts ? `, ${counts.rowsIn} rows in, ${counts.up} up` : ""}; ${refused ? "it waits for the next change to your list" : "it retries soon"}`,
+    same: refused ? `${head}: refused at ${tip}` : `${head}: retrying`,
+  };
+}
+// A surface-off key saved by an older version (0.26.0 and before: the whole cause, counts and all; round 1 of 0.26.1:
+// the check's or upload's head alone), in the form this version compares, or undefined when it isn't one. A legacy
+// check failure didn't record its outcome: the first new key after the upgrade takes its place without a notice.
+export function legacyOff(v: string | undefined): { head: string; check: boolean } | undefined {
+  const m = /^(the (check|upload) failed \(exit [^)]*\))(, \d+ rows in, \d+ up)?$/.exec(v ?? "");
+  return m ? { head: m[1], check: m[2] === "check" } : undefined;
+}
 
 // The rotation's state, kept in rotation.json (answers, times; never a token).
 export interface Probe { at: number; answer: Answer; verdict: string }

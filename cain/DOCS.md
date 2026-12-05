@@ -241,8 +241,9 @@ like rows kept only by the large word list: a word you add to your allow list ch
 already needs a new dry run of yours, and after that only many new rows hold. A dry run you turned on before
 0.24.0 has no row digests: the App runs it once again and its line says so; turn that one on. A
 filter changed meanwhile sends nothing. A failed check runs again at the next change of the record or the
-filter, and not before, when it is a refusal (the exporter answered no, with its counts and report: the same record
-fails the same way); a check that crashed, timed out or left no result, a failed upload, or a failed run copy, is tried
+filter, and not before, when it is a refusal (the exporter's own answer no, its exit 5: the same record fails the same
+way); any other failed check (one that crashed, even after its counts, timed out, left no result or gave no approval),
+a failed upload, or a failed run copy, is tried
 again after 5, 10, 20, 40 minutes and then hourly (0.26.1: before, these could wait a day, and a wait saved by an
 older version no longer holds); a failed dry run runs again on the next change, or after 1, 2, 4 hours and on (at most a
 day). A rewritten record history means one full upload, logged, checked and sent alike. Unattended, a row
@@ -272,7 +273,8 @@ variables that script reads.
 
 **Alarms** come through the App's own channel (Discord and your phone), once each, each kind on its own so
 none replaces another: "Your site stopped updating" (a failed check or upload, a broken run copy, an added
-terms file it can't read), "Your site's feed can't take its lock" (an alarm of its own, told once per cause),
+terms file it can't read; a failed check says whether it retries soon or waits for the next change to your list, and
+is told again when that changes or a new record is refused), "Your site's feed can't take its lock" (an alarm of its own, told once per cause),
 "Your site's feed stopped running" (its
 status over 15 minutes old, or missing 15 minutes after the App started; it clears once the status is written
 again), "Your site's record isn't fresh" (no fetch for a day; it clears once the App's copy

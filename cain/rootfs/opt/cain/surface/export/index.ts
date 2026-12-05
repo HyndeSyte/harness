@@ -87,6 +87,10 @@ export const EXIT_UNKNOWN = 3;
 // Tenth round (follow-up 8): an outcome the read-back settled as not this snapshot: the store answered,
 // and what it holds is another snapshot (or none). Distinct from 3, where even the read-back failed.
 export const EXIT_UNRESOLVED = 4;
+// Cain 0.26.1 (review round 2): the unattended check's own refusal, these bytes can't be uploaded, and only that.
+// The feed waits for the record's next change on this code alone; a crash (exit 1 from the handler below), a usage or
+// report error (2) or anything else is the machine, not the record, and it retries.
+export const EXIT_DRY_REFUSED = 5;
 
 const USAGE = `usage:
   bun run surface/export --record <record checkout> --private-terms <file> --out <file> --key <private key PEM>
@@ -714,7 +718,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
       const up = s.items.length + built.themed;
       const left = s.excluded_rows + s.skipped_rows + s.unwritten_rows;
       console.error(`unattended: ${up + left} in, ${term} term, ${word} word, ${left - term - word} other, ${up} up, ${built.vocabOnly} by the vocabulary, ${built.allowSaved} by the allow list.`);
-      return approval ? 0 : 1;
+      return approval ? 0 : EXIT_DRY_REFUSED;
     }
     return 0;
   }

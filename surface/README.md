@@ -100,7 +100,8 @@ refused; the report holds only those rows' words; one stderr line gives the coun
 term, <w> word, <o> other, <u> up, <v> by the vocabulary.` (in = the rest summed; v = the rows up that pass only
 because of `vocabulary.txt`); since Cain 0.24.0 the report ends with one line of 16-digit digests of the rows up only
 through `vocabulary.txt` or the allow list (`rowPrint`, of each row's table line; never its text), so the feed can
-tell rows it has seen from new ones; and the check fails unless the bytes can be uploaded. `--added-terms <file>` takes
+tell rows it has seen from new ones; and the check fails unless the bytes can be uploaded, with exit 5 (`EXIT_DRY_REFUSED`,
+Cain 0.26.1) and only then: the feed waits for the record's next change on that code alone and retries any other. `--added-terms <file>` takes
 the terms Cain's App adds for its assistant in a file of their own, parsed only as plain private terms (letters,
 spaces, ' and -, one a line; any other line or a file over 64 KB refuses), committed and in the policy digest
 like the terms file, so they can only add to the owner's filter, never change how his file is read. The put then takes the check's `--approved` and `--approve`, as
