@@ -1079,7 +1079,9 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
    leave it, or leave its holder a note). If it doesn't apply, you're also told directly.
 
 Rules the keeper enforces: requests write only under areas/, state/, archive/, rules/,
-projects/ and reviews/; any decisions.md is only ever added to (a new decision supersedes an
+projects/ and reviews/; a line of state/surface.md you add or edit must fit his site (Title at most 60
+characters; Status and Done one sentence each, at most 160, never empty; Waits at most 160), or it's refused
+with the reason, since one line the site can't take stops every upload; any decisions.md is only ever added to (a new decision supersedes an
 old one and names it); notes under areas/<area>/notes/ start with front matter holding
 at least `id` and `sources`; no file over 200 KB; nothing is removed except the losing
 side of a recorded merge. Before creating a note, look for an existing one by title

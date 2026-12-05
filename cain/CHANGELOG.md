@@ -1,10 +1,15 @@
 # Changelog
 
-## 0.25.5
+## 0.25.6
 
 - A restart no longer tells you Cain's sign-in has expired while it still works. In the last 3 days before a sign-in needs renewing, Claude Code shows "Your login expires in N days, run /login to renew" when it starts; the App read that note as a sign-in screen and sent you the "sign-in has expired" alarm. It now reads only Claude Code's real sign-in errors, never that note, Cain's own words or the lines it types into his session.
 - Each start of Cain's session now puts one line in the App's log about his sign-in: the folder it is kept in, whether he can read it, when its access runs out, and when its renewal runs out. Only those times are read from it; your sign-in itself is never shown, logged or copied.
 - Each start also makes sure Cain's own Claude folder belongs to him, so a sign-in can always be saved there, and says so in the log when it had to fix it.
+
+## 0.25.5
+
+- Your site no longer stops updating for a day after one line on it was too long. The line is now refused when Cain writes it, with the reason, so it never reaches the upload, and if an upload check fails for any other reason it is tried again as soon as the list changes, not a day later.
+- Your site no longer shows "No new update for an hour" with a Retry button when your list simply hasn't changed. The top of the page still says when it was last updated; keeping the updates flowing is Cain's job, not yours. (The site itself takes this at its next deploy.)
 
 ## 0.25.4
 
