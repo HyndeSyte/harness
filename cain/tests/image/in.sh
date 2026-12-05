@@ -696,5 +696,68 @@ surface-feed)
   ! as_cain ls $D/surface-feed/run/record >/dev/null 2>&1 || fail "cain listed the run copy"
   note "the feed's files, users and options are as the design says; the uploader's check passed on root's pinned copy"
   ;;
-*) fail "usage: in.sh points|template|switch [point]|final|alarm|plant-connector|unplant-connector|unlist-connectors|journal-there|legacy-here|record-write|build-hook|ship-card|surface-feed" ;;
+signin-restart)
+  # His sign-in kept across a restart (Cain 0.25.5). His session started exactly as the run script
+  # starts it (its own start_session: as-cain, tmux, session.sh), with a stand-in for Claude Code that
+  # keeps a sign-in as Claude Code does (stub-claude), signed in the way the Cain page's box signs him
+  # in (keys typed into his session as his user), then restarted: the run script's own screen watch
+  # (its login_needed words) must not see a sign-in asked for. Then the folder made root's, as a sign-in
+  # that wasn't kept leaves it: lock.sh data (every start) makes it his again before his session starts.
+  app_start
+  install -m 0755 /t/stub-claude /usr/local/bin/claude   # this throwaway container's only
+  RUNF=/etc/services.d/cain/run
+  OPT=/opt/cain; SOCK_TMUX=/run/cain/tmux/cain.sock; mode=own
+  eval "$(sed -n '/^start_session() {/,/^}/p' "$RUNF")"
+  declare -F start_session >/dev/null || fail "the run script's start_session wasn't found"
+  CRED="$(sed -n 's/^  CRED=\(\/data\/cain\/[^ ]*\)$/\1/p' "$RUNF")"
+  login_re="$(sed -n "s/.*tail -n 12 | grep -Eqi '\([^']*\)'; then state=login_needed.*/\1/p" "$RUNF")"
+  [ -n "$CRED" ] && [ -n "$login_re" ] || fail "the run script's sign-in file or its login_needed words weren't found"
+  screen() { timeout 10 "$OPT/as-cain" tmux -u -S "$SOCK_TMUX" capture-pane -p -J -t cain -S -400 2>/dev/null; }
+  # As the run script reads it: the screen in a variable (its blank lines at the end dropped), its last 30 lines, of those the last 12.
+  login_needed() { local s; s="$(screen)"; printf '%s\n' "$s" | tail -n 30 | tail -n 12 | grep -Eqi "$login_re"; }
+  says() { screen | grep -qF "$1"; }
+  type_in() { timeout 10 "$OPT/as-cain" tmux -u -S "$SOCK_TMUX" send-keys -t cain -l "$1" && sleep 0.3 \
+    && timeout 10 "$OPT/as-cain" tmux -u -S "$SOCK_TMUX" send-keys -t cain Enter; }
+  # No sign-in yet: the screen watch sees one asked for, and his session's config folder is the one
+  # whose sign-in file the run script checks.
+  start_session || fail "his session didn't start"
+  waitfor 20 "no sign-in yet, and the screen watch didn't see one asked for: $(screen | tail -n 5 | tr '\n' ' ')" login_needed
+  says "[stand-in] config folder $(dirname "$CRED")" || fail "his session's config folder isn't $(dirname "$CRED"): $(screen | head -n 3 | tr '\n' ' ')"
+  type_in /login || fail "couldn't type into his session"
+  waitfor 20 "the sign-in wasn't saved: $(screen | tail -n 3 | tr '\n' ' ')" says "Login successful"
+  ! says "kept in memory only" || fail "the sign-in was kept in memory only"
+  [ "$(modes "$CRED")" = "cain:cain 600" ] || fail "the saved sign-in is $(modes "$CRED"), not cain:cain 600"
+  # The restart: lock.sh data, then his session again. It starts signed in.
+  "$OPT/c1/lock.sh" data >/dev/null 2>&1 || fail "lock.sh data, at the restart"
+  start_session || fail "his session didn't start again"
+  waitfor 20 "the restart didn't start signed in: $(screen | tail -n 5 | tr '\n' ' ')" says "signed in from the saved sign-in"
+  ! login_needed || fail "the restart asked for a sign-in although one was saved"
+  # The folder no longer his (root's, 0700): without the start's step, a restart asks again and a
+  # sign-in isn't kept (the test can see the failure it guards against).
+  chown root:root /data/cain/.claude && chmod 0700 /data/cain/.claude || fail "couldn't make the folder root's"
+  start_session || fail "his session didn't start (folder root's)"
+  waitfor 20 "with the folder root's, the stand-in didn't ask for a sign-in (the test can't see the failure)" login_needed
+  type_in /login; waitfor 20 "no answer to /login (folder root's)" says "kept in memory only"
+  # The start's step: lock.sh data makes it his again, says so, and the restart starts signed in.
+  said="$("$OPT/c1/lock.sh" data 2>&1)" || fail "lock.sh data, folder root's"
+  printf '%s\n' "$said" | grep -q "his Claude folder: /data/cain/.claude was root:root 0700: made his own" || fail "lock.sh data didn't say it made his folder his: $said"
+  [ "$(modes /data/cain/.claude)" = "cain:cain 700" ] || fail "his Claude folder is $(modes /data/cain/.claude) after lock.sh data"
+  [ "$(modes "$CRED")" = "cain:cain 600" ] || fail "the saved sign-in is $(modes "$CRED") after lock.sh data"
+  start_session || fail "his session didn't start (folder his again)"
+  waitfor 20 "the restart after the folder was made his didn't start signed in: $(screen | tail -n 5 | tr '\n' ' ')" says "signed in from the saved sign-in"
+  ! login_needed || fail "the restart asked for a sign-in although one was saved"
+  before="$(stat -c %Y.%i "$CRED")"; sleep 1.1
+  type_in /login; waitfor 20 "a new sign-in wasn't saved" says "Login successful"
+  ! says "kept in memory only" || fail "a new sign-in was kept in memory only after the folder was made his"
+  [ "$(stat -c %Y.%i "$CRED")" != "$before" ] || fail "a new sign-in didn't change the saved one"
+  # A link or a second name of his never lends him a file of root's.
+  timeout 10 "$OPT/as-cain" tmux -u -S "$SOCK_TMUX" kill-session -t cain 2>/dev/null || true
+  printf 'root-only\n' > /data/link-target-test && chmod 0600 /data/link-target-test
+  rm -f "$CRED" && ln -s /data/link-target-test "$CRED" && chown -h cain:cain "$CRED"
+  "$OPT/c1/lock.sh" data >/dev/null 2>&1 || fail "lock.sh data, sign-in file a link"
+  [ "$(modes /data/link-target-test)" = "root:root 600" ] || fail "a link in his folder lent him a file of root's"
+  rm -f /data/link-target-test "$CRED"
+  note "a sign-in typed into his session as the Cain page types it was saved where the run script reads it, and a restart started signed in, also after his folder had been root's"
+  ;;
+*) fail "usage: in.sh points|template|switch [point]|final|alarm|plant-connector|unplant-connector|unlist-connectors|journal-there|legacy-here|record-write|build-hook|ship-card|surface-feed|signin-restart" ;;
 esac

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.25.5
+
+- A restart no longer asks you to sign Cain in again. A sign-in you make on the Cain page is now kept: each start makes sure Cain's own Claude folder, where the sign-in is saved, belongs to him, so it can be saved there and read back at the next start.
+- When a start had to fix that folder, the App's log says so in one line. Your sign-in itself is never read or copied.
+
 ## 0.25.4
 
 - Your site now shows what the outside reviewers cost: each morning Cain writes this month's spend for each one against its cap, and where it's headed by month end, on the weekly spending item. When one is headed past its cap, he cuts his own redundant review rounds first (never the review a Ship card needs) and names each cut there; if it's still headed past, you get one question a month: raise the cap, or let it pause.

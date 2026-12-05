@@ -573,6 +573,15 @@ and each open change's round count.
 The sign-in, token and allowlist live in this add-on's private storage (`/data`),
 which is included in Home Assistant backups.
 
+Your Claude sign-in is kept across restarts (since 0.25.5). Cain's session keeps it in his own
+Claude Code folder, `/data/cain/.claude`, and Claude Code can't save a sign-in in a folder that
+isn't his: it says nothing, keeps the sign-in in memory, and the next start asks again. So every
+start now makes that folder his own (and the sign-in file in it his, mode 0600) before his session
+starts, and says so in the App's log when it had to ("his Claude folder: ... made his own"). The
+file itself is never read. A sign-in on the Cain page goes into that same folder, the one the App
+checks. If a restart still asks you to sign in, that log line (or its absence) is the first thing
+to look at.
+
 ## Cain's own user (since 0.12.0)
 
 Cain's Claude Code session runs as its own user, `cain`, not as root. The App's keys, the
