@@ -10,6 +10,10 @@
 - The Ship card for a cut shows only once every required test on that exact version is there and passed. A missing test holds it, and a failed one is said as failed.
 - If you answer the held change's decision, or grant it more rounds, after the cut check was started, the check no longer leads to a Ship card: the decision is yours.
 
+## 0.25.4
+
+- Your site now shows what the outside reviewers cost: each morning Cain writes this month's spend for each one against its cap, and where it's headed by month end, on the weekly spending item. When one is headed past its cap, he cuts his own redundant review rounds first (never the review a Ship card needs) and names each cut there; if it's still headed past, you get one question a month: raise the cap, or let it pause.
+
 ## 0.25.3
 
 - If Cain answers again at the very moment the App starts his session fresh, the fresh start is now followed through and counted, instead of being lost.
