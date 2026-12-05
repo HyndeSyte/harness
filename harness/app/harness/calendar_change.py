@@ -7105,15 +7105,21 @@ class CalendarChange:
         bound = getattr(self, "_runs_bound", None)
         picked, kept = [], 0
         for f in sorted(found, key=self._order):
-            if f.repeats or f.invited or not isinstance(f.start, datetime) or f.title not in _RUN_TITLES:
+            if f.repeats or f.invited or not isinstance(f.start, datetime):
                 continue
             f.block = self._block_key(f)
             if not f.block:
                 continue                                   # not one of Harness's own: never taken off this way
+            # A run by its record, never by its words on Gmail ("School pickup" since Harness 0.26.3).
+            row = self.ledger.db.execute("SELECT title FROM family_gmail WHERE event_id=?",
+                                         ((f.raw or {}).get("id"),)).fetchone()
+            run = row["title"] if row is not None else f.title   # no record (yet): its old words, as before
+            if run not in _RUN_TITLES:
+                continue
             day = f.start.astimezone(zone).date()
             if not first <= day <= last or f.start <= now:
                 continue
-            if (run_kind(f.title), day.weekday()) in keep or (run_kind(f.title), None) in keep:
+            if (run_kind(run), day.weekday()) in keep or (run_kind(run), None) in keep:
                 kept += 1
                 continue
             if bound is not None and (f.raw or {}).get("id") not in bound:

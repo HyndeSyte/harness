@@ -95,7 +95,8 @@ MAX_WINDOW = 14 * 24 * 60               # nothing is longer than two weeks
 SHORT_EVENT = 20 * 60                   # partner_away runs days only when the event itself does
 SHORT_AWAY_MAX = 24 * 60
 
-# Fixed titles. Each carries "busy", so family_copy.py never copies one back to Family.
+# Fixed titles, what each block is. Gmail shows the event's own words (family_gmail.shown_title); a
+# block is known by its id, never its words, so family_copy.py never copies one back to Family.
 TITLE = {"supervision": "Busy (watching kids)", "presence": "Busy (family)",
          "hard_unavailable": "Busy (family)", "livestock_coverage": "Busy for travel (farm)",
          "drive_there": "Busy (drive there)", "drive_back": "Busy (drive back)"}

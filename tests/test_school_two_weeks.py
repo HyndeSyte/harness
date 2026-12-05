@@ -23,12 +23,16 @@ def changes(rig):
     return [c for c in rig.google.calls if c[0] != "GET"]
 
 
+RUN = {"School drop-off": DROP_TITLE, "School pickup": PICK_TITLE}
+
+
 def runs_on(rig):
     """Each run block on Gmail, by its title and local day."""
     out = []
     for v in rig.google.live().values():
         start = datetime.fromisoformat(v["start"]["dateTime"]).astimezone(NY)
-        out.append((v["summary"], start.date().isoformat(), start.strftime("%H:%M")))
+        # By what each run is (its record), as Gmail now names them "School drop-off" and "School pickup".
+        out.append((RUN[v["summary"]], start.date().isoformat(), start.strftime("%H:%M")))
     return sorted(out)
 
 
@@ -166,7 +170,7 @@ def test_another_block_gets_no_receipt_either(live_school):
     live.judge.script = [judged(ob("supervision", sitting, sitting + timedelta(hours=1)), cites=[eid])]
     go(live)
     go(live)
-    assert live.google.titles() == ["Busy (watching kids)"]
+    assert live.google.titles() == ["Watching kids (Kid sitting)"]
     assert receipts(live) == []
 
 

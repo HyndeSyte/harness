@@ -3,7 +3,8 @@
 One scenario of recorded reads of his Gmail calendar's secret feed (full reads, one cut short, a
 "this and following" split, a single cancellation, five appointments gone at once), with a Family
 event he goes to, through the real sync loop. What it records: every write to Google (method,
-title, start, end), read by read, and how many map lookups were made.
+what the block is, start, end), read by read, and how many map lookups were made. What a block is
+comes from its record, not its words on Gmail (those are the Family event's own since 0.24.8).
 
 Run on main's code it is what the installed release writes for Family. Run on this head with the
 drive dry run on, it must be exactly the same: his own appointments' drives are only logged.
@@ -39,10 +40,10 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 FIXTURE = HERE / "family_replay_main.json"
 # The installed release. The repository has no release tags yet, so its commit is hard-coded: the last
-# commit on main that changed harness/ (its config.yaml says 0.26.0). Once the tag exists it's used.
-RELEASE = "Harness 0.26.1"
-RELEASE_TAG = "harness-0.26.1"
-RELEASE_COMMIT = "5064e3530c45855e031e80d3ed5596ea147b6723"
+# commit on main that changed harness/ (its config.yaml says 0.26.2). Once the tag exists it's used.
+RELEASE = "Harness 0.26.2"
+RELEASE_TAG = "harness-0.26.2"
+RELEASE_COMMIT = "70d0ddea97df2695b73af9099dd695f35c7ff57c"
 OUT_ENV = "FAMILY_REPLAY_OUT"
 FEED_URL = "https://calendar.google.com/calendar/ical/parent%40gmail.com/private-0123456789abcdef/basic.ics"
 
@@ -95,10 +96,17 @@ def scenario(rig, monkeypatch, *, dry: bool = True) -> dict:
             event = rig.google.events.get(key, {})
             kind = ((event.get("extendedProperties") or {}).get("private") or {}).get("harness_kind", "")
             seen.append([method, event.get("summary"), (event.get("start") or {}).get("dateTime"),
-                         (event.get("end") or {}).get("dateTime"), kind])
+                         (event.get("end") or {}).get("dateTime"), kind, key])
         return answer
 
     rig.google.request = request
+
+    def what(w) -> str:
+        """What a write was for: the block's title as its record keeps it, the same on every release (since
+        Harness 0.24.8 Gmail shows a Family event's own words instead, tests/test_gmail_copy_titles.py). The
+        test event, which has no record, by its title on Google."""
+        row = rig.ledger.db.execute("SELECT title FROM family_gmail WHERE event_id=?", (w[5],)).fetchone()
+        return row["title"] if row is not None else w[1]
 
     def fetch(events, cut, etag):
         body = "\r\n".join(["BEGIN:VCALENDAR", "VERSION:2.0", "X-WR-CALNAME:" + GMAIL, *events, *padding,
@@ -141,7 +149,7 @@ def scenario(rig, monkeypatch, *, dry: bool = True) -> dict:
         if r.get("advance"):
             rig.clock.advance(hours=r["advance"])
         fetch(r["events"], r.get("cut", False), f'"v{n}"')
-        out.append([w[:4] for w in seen if w[4] != "own_drive"])
+        out.append([[w[0], what(w), *w[2:4]] for w in seen if w[4] != "own_drive"])
         own.extend(w[:4] for w in seen if w[4] == "own_drive")
         seen.clear()
     if counted is None:

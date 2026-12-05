@@ -22,6 +22,9 @@ from test_family_copy import GMAIL, occ, when
 from test_family_gmail import Feeds, g  # noqa: F401
 from test_meaning_live import CLINIC, POINTS, blocks, drives, goes, live, M  # noqa: F401
 
+# Written for the block words before 0.24.8 (conftest.old_block_words).
+pytestmark = pytest.mark.usefixtures("old_block_words")
+
 
 def his_feed_shows_gmail(rig, feed="a"):
     """His Gmail feed as Google gives it now: every event on the calendar, each "<id>@google.com"."""
