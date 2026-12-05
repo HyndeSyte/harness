@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.26.1
+
+- Your site never waits a day to try again. If an update is refused, it's tried again with the next change to your list; if the site or the network is down, it's tried again within minutes, then hourly. The day-long wait the App saved this morning no longer holds once this is installed, so your site catches up right away.
+- Only a real refusal of your list waits for its next change. A check that crashed or timed out is tried again within minutes, then hourly, like a failed upload, even if your list doesn't change.
+- A long outage of your site sends you one notice, not a new one each hour as the row counts move.
+
 ## 0.26.0
 
 - A change held after its last review round, with a serious finding left, can now ship once the parts that finding is about are cut and one outside check of the cut passes. Before, it stayed held for good.

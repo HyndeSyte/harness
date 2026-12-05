@@ -267,19 +267,40 @@ describe("the feed's loop", () => {
     expect(await r.tick()).toBe("uploaded");
     expect(r.puts().length).toBe(2);
   });
-  test("a failed upload raises surface-off with counts only and waits a day; a force push is one full upload", async () => {
+  test("no wait is a day: the backoff tops out at an hour, and a wait saved by an older version never holds", async () => {
+    expect([1, 2, 3, 4, 5, 9].map(C.retryBackoff)).toEqual([5, 10, 20, 40, 60, 60].map((m) => m * C.MIN));
+    const r = await enabled();
+    r.ctl({ put: 3 });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P11 |\n");
+    expect(await r.tick()).toBe("the upload failed");
+    // As 0.25.5 and earlier saved it (Dec 5, 11:45): no kind, the key without the tip, meant to hold a day.
+    const f = join(r.e.feed, "state.json"), st = JSON.parse(readFileSync(f, "utf8"));
+    st.wait = { key: st.wait.key, at: st.wait.at };
+    writeFileSync(f, JSON.stringify(st));
+    r.ctl({});
+    expect(await r.tick()).toBe("uploaded");
+  });
+  test("a failed upload raises surface-off with counts only and retries in minutes, backing off; a force push is one full upload", async () => {
     const r = await enabled();
     r.ctl({ put: 3, words: "zorblat" });
     r.commit("state/PENDING.md", "| ID |\n|--|\n| P4 |\n");
     expect(await r.tick()).toBe("the upload failed");
     const off = r.notices().find((n) => n.startsWith("tell surface-off"))!;
     expect(off).toBe("tell surface-off the upload failed (exit 3), 10 rows in, 8 up");
+    // A new commit doesn't hammer a site that is down: it waits out the backoff (5 minutes, then 10).
     r.commit("state/PENDING.md", "| ID |\n|--|\n| P5 |\n");
-    expect(await r.tick()).toBe("waiting after a refusal");
+    expect(await r.tick()).toBe("the last try failed; it retries soon");
+    r.advance(3 * C.MIN);
+    expect(await r.tick()).toBe("the upload failed");
+    r.advance(4 * C.MIN);
+    expect(await r.tick()).toBe("the last try failed; it retries soon");
+    expect(r.notices().filter((n) => n.startsWith("tell surface-off")).length).toBe(1);
     r.ctl({});
-    r.advance(C.DAY);
+    r.advance(4 * C.MIN);
     expect(await r.tick()).toBe("uploaded");
     expect(r.notices().at(-1)).toBe("clear surface");
+    // A good upload clears the wait, so the next failure's backoff starts again at 5 minutes.
+    expect(JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8")).wait).toBeUndefined();
     const w = join(r.R, "work");
     sh(w, "reset", "-q", "--hard", "HEAD~1");
     writeFileSync(join(w, "state", "PENDING.md"), "| ID |\n|--|\n| P6 |\n");
@@ -291,6 +312,67 @@ describe("the feed's loop", () => {
     const checks = r.calls().map((l) => JSON.parse(l)).filter((x) => x.a.includes("--dry-run"));
     expect(checks.at(-1).a).toContain("--history-reset");
     expect(checks.at(-2).a).not.toContain("--history-reset");
+  });
+  // Cain 0.26.1, review round 1.
+  const stateOf = (r: { e: Env }) => JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8"));
+  const setState = (r: { e: Env }, f: (st: Record<string, any>) => void) => { const st = stateOf(r); f(st); writeFileSync(join(r.e.feed, "state.json"), JSON.stringify(st)); };
+  test("a check that crashed or timed out retries on the backoff and uploads with no record or policy change", async () => {
+    const r = await enabled();
+    r.ctl({ check: 99 });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P12 |\n");
+    expect(await r.tick()).toBe("the check failed");
+    expect(stateOf(r).wait.kind).toBe("retry");
+    expect(await r.tick()).toBe("the last try failed; it retries soon");
+    r.advance(4 * C.MIN);
+    expect(await r.tick()).toBe("the check failed");
+    expect(stateOf(r).wait.n).toBe(2);
+    r.ctl({});
+    r.advance(9 * C.MIN);
+    expect(await r.tick()).toBe("uploaded");
+    // Each try ran a fresh check, so the put carries an approval from the check just before it.
+    const calls = r.calls().map((l) => JSON.parse(l)), last = calls.at(-1), before = calls.at(-2);
+    expect(last.a).toContain("--put");
+    expect(before.a).toContain("--dry-run");
+    expect(r.notices().filter((n) => n.startsWith("tell surface-off"))).toEqual(["tell surface-off the check failed (exit 99), 10 rows in, 8 up"]);
+  });
+  test("a refusal still waits more than a day later on the same record, and a new commit checks again", async () => {
+    const r = await enabled();
+    r.ctl({ check: 1 });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P13 |\n");
+    expect(await r.tick()).toBe("the check failed");
+    expect(stateOf(r).wait.kind).toBe("change");
+    r.advance(C.DAY + C.HOUR);
+    expect(await r.tick()).toBe("waiting after a refusal");
+    r.ctl({});
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P14 |\n");
+    expect(await r.tick()).toBe("uploaded");
+  });
+  test("a wait saved by 0.25.4 or 0.25.5 (the tip in its key, no kind) doesn't hold after install", async () => {
+    const r = await enabled();
+    r.ctl({ check: 1 });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P15 |\n");
+    expect(await r.tick()).toBe("the check failed");
+    setState(r, (st) => { st.wait = { key: st.wait.key, at: st.wait.at }; });
+    r.ctl({});
+    expect(await r.tick()).toBe("uploaded");
+  });
+  test("one site outage is one surface-off notice, however its row counts drift between hourly tries", async () => {
+    const r = await enabled();
+    r.ctl({ put: 3 });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P16 |\n");
+    expect(await r.tick()).toBe("the upload failed");
+    for (let i = 1; i <= 6; i++) {
+      r.ctl({ put: 3, counts: [10 + i, 1, 1, 0, 8 + i] });
+      r.commit("state/PENDING.md", `| ID |\n|--|\n| P16 |\n| P${20 + i} |\n`);
+      r.advance(C.HOUR);
+      expect(await r.tick()).toBe("the upload failed");
+    }
+    expect(r.notices().filter((n) => n.startsWith("tell surface-off"))).toEqual(["tell surface-off the upload failed (exit 3), 10 rows in, 8 up"]);
+    // Another cause is another notice.
+    r.ctl({ check: 99 });
+    r.advance(C.HOUR);
+    expect(await r.tick()).toBe("the check failed");
+    expect(r.notices().filter((n) => n.startsWith("tell surface-off")).length).toBe(2);
   });
   test("Phase B again each day; a failure after uploads started stops them at once; a 200 to a probe alarms", async () => {
     const r = await enabled();

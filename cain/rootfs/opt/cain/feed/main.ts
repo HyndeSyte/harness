@@ -144,7 +144,7 @@ export interface State {
   firstStart: number; keyMade?: boolean; addedMade?: boolean; oldTried?: number; nextLook?: number; fetchedAt?: number; force?: string;
   dryFail?: { key: string; at: number; n: number }; setup?: { why: string; since: number };
   last?: { commit: string; owner: string; added: string; left: number; at: number; up: number; prints?: string[] };
-  wait?: { key: string; at: number }; dry: Record<string, { owner: string; pass: boolean; left: number; vocab?: number; prints?: string[]; at: number }>;
+  wait?: { key: string; at: number; kind?: "change" | "retry"; n?: number }; dry: Record<string, { owner: string; pass: boolean; left: number; vocab?: number; prints?: string[]; at: number }>;
   raised: Record<string, string>; started?: boolean; ready?: boolean; asked?: number;
 }
 
@@ -174,10 +174,12 @@ export function makeFeed(e: Env) {
 
   // Alarms through root's notice.sh (design section 4): once per episode. Each kind has its own group
   // there (round 1, point 3), so dedup per kind never hides one another replaced.
-  const raise = (kind: string, cause: string) => {
-    if (st.raised[kind] === cause) return;
+  // `same` is what is compared (Cain 0.26.1): a notice whose counts drift while its cause stands (hourly retries
+  // through one site outage) passes its cause alone, so one outage is one notice.
+  const raise = (kind: string, cause: string, same = cause) => {
+    if (st.raised[kind] === same) return;
     const r = notice("tell", kind, cause);
-    if (r === 0 || r === 1) st.raised[kind] = cause;
+    if (r === 0 || r === 1) st.raised[kind] = same;
     log(`raised ${kind}: ${cause}`);
   };
   const clear = (kind: string) => {
@@ -416,7 +418,13 @@ export function makeFeed(e: Env) {
     const stale = !!flag && flag.pass && flag.owner === d2.owner && !flag.prints;
     const enabledOk = !!flag && flag.pass && flag.owner === d2.owner && !!flag.prints;
     const k = [d2.owner, d2.addedHash, enabled];
-    if (st.wait && now - st.wait.at < C.DAY && (st.wait.key === k.join() || st.wait.key === [tip, ...k].join())) return "waiting after a refusal";
+    // Cain 0.26.1: no wait is a day. A refused check waits only for the record to change (the same record is refused
+    // the same way); a failed run copy or upload retries after a short doubling backoff. A wait saved by an older
+    // version (no kind) never holds, so the first tick after install checks again.
+    const w = st.wait;
+    if (w?.kind === "change" && w.key === [tip, ...k].join()) return "waiting after a refusal";
+    if (w?.kind === "retry" && w.key === k.join() && now - w.at < C.retryBackoff(w.n ?? 1)) return "the last try failed; it retries soon";
+    const retry = () => { st.wait = { key: k.join(), at: now, kind: "retry", n: w?.kind === "retry" && w.key === k.join() ? (w.n ?? 1) + 1 : 1 }; };
     // Only a dry run with row digests holds here: one from before them (0.23.0 and earlier) is run again below,
     // and counting it would block that rerun for good.
     if (!enabledOk && Object.values(st.dry).some((x) => x.pass && !!x.prints && x.owner === d2.owner && x.at > (st.last?.at ?? 0))) return "uploads are off until the owner enables the dry run";
@@ -424,7 +432,7 @@ export function makeFeed(e: Env) {
     const dk = [tip, d2.owner, d2.addedHash].join();
     if (!enabledOk && st.dryFail?.key === dk && now - st.dryFail.at < C.dryBackoff(st.dryFail.n)) return "the dry run failed; it runs again later";
     beat();
-    try { pin(tip, d2); } catch (x) { raise("surface-off", (x as Error).message); st.wait = { key: k.join(), at: now }; return "the run copy failed"; }
+    try { pin(tip, d2); } catch (x) { raise("surface-off", (x as Error).message); retry(); return "the run copy failed"; }
     const c = check(gone);
     if (!enabledOk) {
       if (dryLine(c, d2.owner, now, stale)) st.dryFail = undefined;
@@ -433,10 +441,14 @@ export function makeFeed(e: Env) {
       return "dry run sent";
     }
     if (c.code !== 0 || !c.counts || !c.approval || !c.prints) {
-      raise("surface-off", `the check failed (exit ${c.code})${c.counts ? `, ${c.counts.rowsIn} rows in, ${c.counts.up} up` : ""}`);
-      // Cain 0.25.4: a failed check runs again at the next change of the record (its tip in the key), not a day
-      // later: on Dec 5 one site line too long for the site stopped every upload for a day after it was fixed.
-      st.wait = { key: [tip, ...k].join(), at: now };
+      raise("surface-off", `the check failed (exit ${c.code})${c.counts ? `, ${c.counts.rowsIn} rows in, ${c.counts.up} up` : ""}`, `the check failed (exit ${c.code})`);
+      // Cain 0.26.1: only an explicit refusal (the exporter ran and answered no: exit 1, its counts and its report)
+      // waits for the next change of the record (its tip in the key; Cain 0.25.4). A crash, a timeout, or a missing or
+      // unreadable result is the machine, not the record: it retries on the short backoff, with a fresh check (and a
+      // fresh approval) each time.
+      const refused = c.code === 1 && !!c.counts && c.text.length > 0;
+      if (refused) st.wait = { key: [tip, ...k].join(), at: now, kind: "change" };
+      else retry();
       return "the check failed";
     }
     const B = flag.at > (last?.at ?? 0) ? flag.left : last!.left;
@@ -446,7 +458,7 @@ export function makeFeed(e: Env) {
     const ref = (flag.at > (last?.at ?? 0) ? flag.prints! : last?.prints ?? flag.prints!).length;
     const gt = C.gate(c.counts, B, c.prints, known, ref);
     if (gt !== "ok") {
-      st.wait = { key: [tip, ...k].join(), at: now };
+      st.wait = { key: [tip, ...k].join(), at: now, kind: "change" };
       // The hold is always raised with its cause (raise sends nothing for the same cause), so a hold after a good
       // upload cleared the alarm is never silent; at most one dry run ask a day because of the word-list gate.
       raise(gt === "empty" ? "surface-empty" : "surface-dropped", gt === "vocab" ? `${C.newRows(c.prints, known)} new rows up only through a word list, ${ref} before`
@@ -464,8 +476,8 @@ export function makeFeed(e: Env) {
     writeAtomic(p("left-out.txt"), c.text.toString("utf8"));
     const r = (beat(), side<{ code: number }>(e.asSurface, "export", { args: [...base(gone), "--put", `https://${C.PUT_HOST}/snapshot`, "--approved", c.approval[0], "--approve", c.approval[1]], tokens: o.tokens }, e));
     if (r?.code !== 0) {
-      raise("surface-off", `the upload failed (exit ${r?.code ?? "none"}), ${c.counts.rowsIn} rows in, ${c.counts.up} up`);
-      st.wait = { key: k.join(), at: now };
+      raise("surface-off", `the upload failed (exit ${r?.code ?? "none"}), ${c.counts.rowsIn} rows in, ${c.counts.up} up`, `the upload failed (exit ${r?.code ?? "none"})`);
+      retry();
       return "the upload failed";
     }
     st.last = { commit: tip, owner: d2.owner, added: d2.addedHash, left: C.leftOf(c.counts), up: c.counts.up, prints: c.prints, at: now };
