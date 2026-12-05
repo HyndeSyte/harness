@@ -1301,6 +1301,12 @@ def _which(why: Unclear, op: str) -> Unclear:
 COPY_LEFT = "copy_left"
 ENDED_COPY_NOT_BACK = ("Only your Gmail event was put back: the Family copy changed since it was taken off, so I left "
                        "Family as it is.")
+# The change whose confirmed delete moved an ended copy's record to "asked_off", by the copy's key: its Undo restores
+# the copy only while this still names it (_ended_moved_on).
+ENDED_BY = "calendar_change_ended_by:"
+ENDED_ROW_KEPT = ("I took the Family copy off, but its record changed while I did, so I left that record as it is "
+                  "and Undo won't put the copy back.")
+ENDED_ROW_KEPT_UNDO = "I put the Family copy back, but its record changed while I did, so I left that record as it is."
 
 
 class Stopped(Exception):
@@ -4611,11 +4617,12 @@ class CalendarChange:
             for si, step in enumerate(part.steps):
                 rec = plan["parts"][pi]["steps"][si]
                 outcome, entry, stopped = self._run_step(p["id"], plan, rec, step)
+                # 0.26.3: what a step noted for the receipt is kept in the plan's notes, and said once.
+                notes = notes + [n for n in plan.get("notes", []) if n not in notes]
                 if outcome == "left":
                     # 0.26.3: an ended copy that changed since the plan: left on Family, the Gmail removal stands.
                     kept = plan["parts"][pi]
                     part.will, part.done, part.expect = kept["will"], kept["done"], kept["expect"]
-                    notes = notes + [stopped.words] if stopped.words not in notes else notes
                     stopped = None
                     continue
                 if outcome == "landed":
@@ -5393,10 +5400,10 @@ class CalendarChange:
             rec["back"] = iso(self.ledger.now())     # read back as asked: when (the smoke run's evidence)
             self._note_verified(plan, rec)
         with self.ledger.tx() as db:     # a crash after this still knows what to read or undo
+            if applied and self._keep_rows(db, full.get("rows", []), pid):
+                self._note(plan, ENDED_ROW_KEPT)
             self._save_plan(pid, plan, db)
             self._note_removed(db, step.removed)
-            if applied:
-                self._keep_rows(db, step.rows)
             if stopped is None:
                 undo = json.loads(db.execute("SELECT undo_json FROM calendar_changes WHERE proposal_id=?",
                                              (pid,)).fetchone()[0] or "[]")
@@ -5416,6 +5423,11 @@ class CalendarChange:
                     part[k] = part[k][:-len(" (Gmail and Family)")] + " (Gmail)"
             part["expect"] = [e for e in part.get("expect") or []
                               if not (e.get("calendar") == "family" and e.get("series") == found.get("series"))]
+        self._note(plan, words)
+
+    @staticmethod
+    def _note(plan: dict, words: str) -> None:
+        """0.26.3: a sentence for the receipt, kept once in the plan's notes."""
         if words not in plan.setdefault("notes", []):
             plan["notes"].append(words)
 
@@ -5587,33 +5599,52 @@ class CalendarChange:
     # -- this add-on's own records of a copy or block it changed for him -----------------------
     _ROW_TABLES = ("family_copies", "family_gmail")
 
-    def _keep_rows(self, db, rows: list[dict]) -> None:
+    def _keep_rows(self, db, rows: list[dict], pid: str = "") -> list[dict]:
         """Kept true in the same transaction as the write's record, so the copy's or block's own
-        sync sees this add-on's work, not someone's edit, and doesn't put it back."""
+        sync sees this add-on's work, not someone's edit, and doesn't put it back. 0.26.3: an ended copy's
+        record that this moved is marked on the row itself, which is the step's own Undo entry, and by
+        ENDED_BY, as moved by this change; one that had moved meanwhile is returned, so the receipt says so."""
         now = iso(self.ledger.now())
+        stuck = []
         for r in rows:
             if r["table"] not in self._ROW_TABLES:
                 continue
             cols = ", ".join(f"{k}=?" for k in r["set"])
-            db.execute(f"UPDATE {r['table']} SET {cols}, updated_at=? WHERE key=? AND state=?",
-                       (*r["set"].values(), now, r["key"], r["was"].get("state", "live")))
+            cur = db.execute(f"UPDATE {r['table']} SET {cols}, updated_at=? WHERE key=? AND state=?",
+                             (*r["set"].values(), now, r["key"], r["was"].get("state", "live")))
+            if r.get("ended"):
+                if cur.rowcount == 1:
+                    r["ended"].update(set=True, by=pid)
+                    self.ledger.set_meta(ENDED_BY + r["key"], pid, db)
+                else:
+                    r["ended"].update(set=False)
+                    stuck.append(r)
             if r.get("hold"):
                 family_copy.hold(self.ledger, r["key"], *r["hold"], db=db)
+        return stuck
 
-    def _undo_rows(self, db, rows: list[dict]) -> None:
-        """As they were before the change, if nothing has moved them on since."""
+    def _undo_rows(self, db, rows: list[dict]) -> list[dict]:
+        """As they were before the change, if nothing has moved them on since. 0.26.3: an ended copy's record
+        that had moved meanwhile is returned, so Undo says so."""
         now = iso(self.ledger.now())
+        stuck = []
         for r in rows:
             if r["table"] not in self._ROW_TABLES:
                 continue
             cols = ", ".join(f"{k}=?" for k in r["was"])
             states = r.get("undo_from") or [r["set"].get("state", "live")]
-            db.execute(f"UPDATE {r['table']} SET {cols}, updated_at=? WHERE key=? AND state IN "
-                       f"({','.join('?' * len(states))})", (*r["was"].values(), now, r["key"], *states))
+            cur = db.execute(f"UPDATE {r['table']} SET {cols}, updated_at=? WHERE key=? AND state IN "
+                             f"({','.join('?' * len(states))})", (*r["was"].values(), now, r["key"], *states))
+            if r.get("ended") and r["ended"].get("set"):
+                if cur.rowcount == 1:
+                    db.execute("DELETE FROM meta WHERE key=?", (ENDED_BY + r["key"],))
+                else:
+                    stuck.append(r)
             if r.get("hold"):                    # a read from before the undo shows the change
                 family_copy.hold(self.ledger, r["key"], r["set"]["start"], r["set"]["end"], db=db)
             if r.get("gone"):                    # a read from before the undo shows it gone
                 family_copy.hold(self.ledger, r["key"], gone=True, db=db)
+        return stuck
 
     def _finish(self, p, results: list, undo: list[dict], notes: list[str], after_all: bool = False) -> None:
         """One receipt: what was done, and what wasn't, each by name with why. Never "Nothing
@@ -6463,8 +6494,10 @@ class CalendarChange:
         """What's on those days: first what the named calendar shows, with Harness's copies on
         Family counted as the Gmail events they copy and Harness's blocks on Gmail counted on
         either; then the rest of the other calendar, looked at only if nothing first fits.
-        0.26.3: `ended`, for a removal named on Gmail only: a copy of an event already over goes with it too."""
+        0.26.3: `ended`, for a removal named on Gmail only, on today alone: a copy of an event that ended earlier
+        today goes with it too."""
         found, unreadable, unread = [], 0, []
+        ended = ended and days == [self.ledger.now().astimezone(ZoneInfo(self.tz)).date()]
         for calendar in (named, "family" if named == "gmail" else "gmail"):
             if calendar != named and not self._readable(calendar):
                 continue
@@ -6488,8 +6521,9 @@ class CalendarChange:
         """(Gmail events, Family events). A copy Harness keeps of a Gmail event is part of it,
         so "PT" isn't two events. A copy whose Gmail event isn't there stays on its own, marked.
         0.26.3: with `ended` (a removal named on Gmail), a copy Harness made of an event already over (its
-        record "done") is part of its Gmail event too, only when that event is in this very read. Never his
-        own events on Family, and a copy whose Gmail event isn't in the read stays on its own as before."""
+        record "done") is part of its Gmail event too, only when that event is in this very read and, by its times
+        in that read, ended earlier today (_over_today). Never his own events on Family, and a copy whose Gmail
+        event isn't in the read, or is still to come by its times now, stays on its own as before."""
         sources: dict[str, Found] = {}
         gmail = [f for f in found if f.calendar == "gmail"]
         for g in gmail:
@@ -6508,8 +6542,15 @@ class CalendarChange:
                 continue
             f.copy_of = row["key"]
             if not row["hand"] and row["state"] == "done":
-                f.ended = {"key": row["key"], "uid": row["uid"], "href": row["href"]}
-            source = sources.get(row["key"]) if row["state"] == "live" or (ended and f.ended) else None
+                f.ended = {"key": row["key"], "uid": row["uid"], "href": row["href"],
+                           "etag": getattr(f.raw, "etag", "") or ""}
+            source = sources.get(row["key"])
+            if row["state"] != "live" and not (ended and f.ended and source is not None and self._over_today(source)):
+                source = None
+            elif row["state"] != "live":
+                # 0.26.3: the day and end it was linked by, checked again just before its step runs (_ended_still).
+                f.ended.update(day=source.end.astimezone(ZoneInfo(self.tz)).date().isoformat(),
+                               end=iso(source.end))
             if source is None:
                 family.append(f)               # its Gmail event isn't there: never changed alone
             elif row["hand"]:
@@ -6517,6 +6558,15 @@ class CalendarChange:
             else:
                 source.copies.append(f)
         return gmail, family
+
+    def _over_today(self, g: Found) -> bool:
+        """0.26.3: a timed Gmail event that, by its times in this read, ended earlier today in his zone."""
+        end = g.end
+        if not isinstance(end, datetime) or end.tzinfo is None:
+            return False
+        now = self.ledger.now()
+        zone = ZoneInfo(self.tz)
+        return end <= now and end.astimezone(zone).date() == now.astimezone(zone).date()
 
     def _copy_key(self, g: Found) -> str:
         """The key family_copy.py gives the copy of this Gmail event: how the feed names it."""
@@ -8098,7 +8148,7 @@ class CalendarChange:
             if ics_edit.people(read.body):
                 raise ics_edit.Cant("it has invitees, and changing it could message them")
             if ended:
-                self._ended_still(ended, f.title)
+                self._ended_still(ended, f.title, read)
             return self._family_delete(read, f.title)
         spec = {"fn": "family_remove_one", "found": [_found_json(f)]}
         if ended:
@@ -8106,9 +8156,25 @@ class CalendarChange:
         return Step(f"Family: {_safe(f.title)} on {_day_words(f.first)} removed.", run,
                     [("family", f.series, "", f.title, f.first)], what="Family", spec=spec)
 
-    def _ended_still(self, ended: dict, title: str) -> None:
-        """0.26.3: just before an ended copy's delete, in one ledger transaction: its record is still "done", made
-        by Harness, and the same copy (uid and href) the plan saw. Otherwise Family is left as it is."""
+    def _ended_still(self, ended: dict, title: str, read: "FamilyRead | None" = None) -> None:
+        """0.26.3: just before an ended copy's delete. It is still today, the day it was planned for, and its
+        Gmail event's end then has passed (an approved card tapped later); the event fetched at the planned href
+        is the planned copy (its UID) at the version the plan saw, which the delete then sends as If-Match; and,
+        in one ledger transaction, its record is still "done", made by Harness, and the same copy (uid and href).
+        Otherwise Family is left as it is."""
+        now = self.ledger.now()
+        try:
+            over = (now.astimezone(ZoneInfo(self.tz)).date().isoformat() == ended.get("day")
+                    and _when(ended.get("end") or "") <= now)
+        except (ValueError, TypeError):
+            over = False
+        if not over:
+            raise Stopped(COPY_LEFT, words=f"I left the Family copy, {_safe(title)}, as it is, because its day isn't "
+                                           "today any more, so only your Gmail calendar changed.")
+        if read is not None and (caldav._uids(read.body) != {ended.get("uid")}
+                                 or not _etag_same(read.etag, ended.get("etag"))):
+            raise Stopped(COPY_LEFT, words=f"I left the Family copy, {_safe(title)}, as it is, because it changed "
+                                           "since I planned this, so only your Gmail calendar changed.")
         with self.ledger.tx() as db:
             row = db.execute("SELECT state, uid, href, hand FROM family_copies WHERE key=?",
                              (ended.get("key", ""),)).fetchone()
@@ -8175,12 +8241,13 @@ class CalendarChange:
     def _ended_copy_remove(self, f: Found) -> Step:
         """0.26.3: Harness's copy of a Gmail event already over (its record "done"), taken off with that event only
         while it is still that copy (_ended_still). Once the delete is confirmed its record moves from "done" to
-        "asked_off", and only from "done"; Undo returns it to "done" only from "asked_off" (_ended_moved_on)."""
+        "asked_off", and only from "done", marked as this change's (_keep_rows); Undo returns it to "done" only from
+        that very "asked_off" (_ended_moved_on)."""
         step = self._family_remove_one(f, f.ended)
         step.what, step.removed = "the Family copy", []
         step.rows = [{"table": "family_copies", "key": f.ended["key"], "set": {"state": "asked_off"},
                       "was": {"state": "done"}, "undo_from": ["asked_off"],
-                      "ended": {"uid": f.ended["uid"], "href": f.ended["href"]}}]
+                      "ended": {"uid": f.ended["uid"], "href": caldav.href_path(f.ended["href"] or "")}}]
         return step
 
     def _family_add(self, c: dict, key: str) -> Step:
@@ -8605,7 +8672,8 @@ class CalendarChange:
         with self.ledger.tx() as db:
             if not rec.get("applied"):
                 self._note_removed(db, rec.get("removed", []))
-                self._keep_rows(db, rec.get("rows", []))
+                if self._keep_rows(db, entry.get("rows", []), pid):
+                    self._note(plan, ENDED_ROW_KEPT)
                 rec["applied"] = True
             db.execute("UPDATE calendar_changes SET undo_json=? WHERE proposal_id=?",
                        (json.dumps(self._undo_entries(plan)), pid))
@@ -9147,6 +9215,9 @@ class CalendarChange:
             return
         left = list(steps)
         passed: list[dict] = []              # 0.26.3: an ended copy left off, its record moved on (_ended_moved_on)
+        # 0.26.3: an ended copy an earlier pass of this Undo left off (before a restart): kept on the steps left.
+        family_left = any(st.get("family_left") for st in steps)
+        kept_rows = False                    # 0.26.3: an ended copy put back whose record had moved meanwhile
         latest: dict[str, str] = {}          # an event undone a step ago has a new version
         self._rcw_seen = set()               # twelfth round: an undo sent without If-Match says so too
         self._undoing = (row["proposal_id"], left)
@@ -9154,11 +9225,15 @@ class CalendarChange:
             for step, group in reversed(list(zip(steps, groups))):
                 if group in skip:
                     continue                 # round 1: edited since: left as it is, and named below
-                if self._ended_moved_on(step):
+                if self._ended_moved_on(step, row["proposal_id"]):
                     # 0.26.3: an ended copy whose record isn't this change's "asked_off" any more: left off
-                    # Family, and only the rest goes back.
+                    # Family, and only the rest goes back. The steps left carry it, so a pass after a restart
+                    # still says only Gmail was put back.
                     left.remove(step)
                     passed.append(step)
+                    family_left = True
+                    for st in left:
+                        st["family_left"] = True
                     with self.ledger.tx() as db:
                         db.execute("UPDATE calendar_changes SET undo_json=?, updated_at=? WHERE proposal_id=?",
                                    (json.dumps(left), iso(self.ledger.now()), row["proposal_id"]))
@@ -9187,7 +9262,7 @@ class CalendarChange:
                     for calendar, uid, instance in step.get("removed", []):
                         db.execute("DELETE FROM calendar_removed WHERE calendar=? AND uid=? AND instance=?",
                                    (calendar, uid, instance))
-                    self._undo_rows(db, step.get("rows", []))
+                    kept_rows = bool(self._undo_rows(db, step.get("rows", []))) or kept_rows
         finally:
             self._undoing = None
         if problem is None:
@@ -9222,7 +9297,7 @@ class CalendarChange:
                         db.execute("UPDATE calendar_changes SET undo_state='undone', settle_json=?, updated_at=?"
                                    " WHERE proposal_id=?", (json.dumps(plan) if plan else "", iso(self.ledger.now()),
                                                             row["proposal_id"]))
-                        self._say(db, self.chat_id, row["job_id"], words + (" " + ENDED_COPY_NOT_BACK if passed else "")
+                        self._say(db, self.chat_id, row["job_id"], words + self._ended_undo_words(family_left, kept_rows)
                                   + self._rcw_words())
                 if failed:
                     self._reopen(row, words + " Undo tries the dates not put back again." + self._rcw_words())
@@ -9245,10 +9320,10 @@ class CalendarChange:
                 self._carry_versions(db, row, latest)
                 if words != "<b>Undone.</b> It's back the way it was.":
                     self.ledger.set_meta(PROBLEM, "Calendar change: an undo didn't read back", db)
-                elif passed:
+                elif family_left:
                     words = "<b>Undone on Gmail only.</b>"     # 0.26.3: an ended copy left off Family
                 self._say(db, self.chat_id, row["job_id"], words + self._runs_rule_words(steps)
-                          + (" " + ENDED_COPY_NOT_BACK if passed else "") + self._rcw_words())
+                          + self._ended_undo_words(family_left, kept_rows) + self._rcw_words())
             return
         if problem == "unknown":
             self._undo_not_yet(row)
@@ -9265,16 +9340,26 @@ class CalendarChange:
         self._reopen(row, f"<b>Not fully undone:</b> {_safe(WORDS.get(problem, 'the calendar refused it'))}. "
                           "Undo tries what's left again.")
 
-    def _ended_moved_on(self, step: dict) -> bool:
-        """0.26.3: an ended copy's restore goes ahead only while its record is still the "asked_off" this change
-        left, for the same copy (its uid), read in one transaction; anything else is left as it is."""
+    @staticmethod
+    def _ended_undo_words(family_left: bool, kept_rows: bool) -> str:
+        return (" " + ENDED_COPY_NOT_BACK if family_left else "") + (" " + ENDED_ROW_KEPT_UNDO if kept_rows else "")
+
+    def _ended_moved_on(self, step: dict, pid: str) -> bool:
+        """0.26.3: an ended copy's restore goes ahead only for this very removal: this step's confirmed delete
+        set its record to "asked_off" (marked on the step's own Undo entry and by ENDED_BY), and the record is
+        still that "asked_off", for the same copy (its uid, and its href as caldav.href_path reads both), read in
+        one transaction. Anything else is left as it is."""
         mine = [r for r in step.get("rows") or [] if r.get("ended")]
         if not mine:
             return False
         with self.ledger.tx() as db:
             for r in mine:
-                row = db.execute("SELECT state, uid FROM family_copies WHERE key=?", (r["key"],)).fetchone()
-                if row is None or row["state"] != "asked_off" or row["uid"] != r["ended"].get("uid"):
+                e = r["ended"]
+                row = db.execute("SELECT state, uid, href FROM family_copies WHERE key=?", (r["key"],)).fetchone()
+                by = db.execute("SELECT value FROM meta WHERE key=?", (ENDED_BY + r["key"],)).fetchone()
+                if row is None or not e.get("set") or not pid or e.get("by") != pid or by is None \
+                        or by[0] != pid or row["state"] != "asked_off" or row["uid"] != e.get("uid") \
+                        or caldav.href_path(row["href"] or "") != caldav.href_path(e.get("href") or ""):
                     return True
         return False
 
