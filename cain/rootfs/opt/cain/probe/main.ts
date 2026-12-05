@@ -288,7 +288,7 @@ export interface PassDeps {
 // Stop changes none of it: his session runs and answers through a Stop. Only the App's own stopped
 // mode (mode none: the App stopped his session on purpose and has told him) silences the alarm and
 // the ping.
-export function runPass(d: PassDeps): Promise<Pass> { return withFaultsAsync(d.faults, () => passOnce(d)); }
+export async function runPass(d: PassDeps): Promise<Pass> { return withFaultsAsync(d.faults, () => passOnce(d)); }
 async function passOnce(d: PassDeps): Promise<Pass> {
   const { p, now } = d;
   // Both folders looked at first: a refused folder ends the pass here, so nothing is pinged.
