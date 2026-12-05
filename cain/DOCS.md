@@ -241,8 +241,9 @@ like rows kept only by the large word list: a word you add to your allow list ch
 already needs a new dry run of yours, and after that only many new rows hold. A dry run you turned on before
 0.24.0 has no row digests: the App runs it once again and its line says so; turn that one on. A
 filter changed meanwhile sends nothing. A failed check runs again at the next change of the record or the
-filter, and not before (the same record fails the same way); a failed upload, or a failed run copy, is tried
-again after 5, 10, 20, 40 minutes and then hourly (0.26.1: before, both could wait a day, and a wait saved by an
+filter, and not before, when it is a refusal (the exporter answered no, with its counts and report: the same record
+fails the same way); a check that crashed, timed out or left no result, a failed upload, or a failed run copy, is tried
+again after 5, 10, 20, 40 minutes and then hourly (0.26.1: before, these could wait a day, and a wait saved by an
 older version no longer holds); a failed dry run runs again on the next change, or after 1, 2, 4 hours and on (at most a
 day). A rewritten record history means one full upload, logged, checked and sent alike. Unattended, a row
 with a word off the lists or a name-like word ("will") is left out, unless that word is on your allow list
