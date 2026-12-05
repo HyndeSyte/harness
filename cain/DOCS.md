@@ -200,6 +200,19 @@ anywhere else, a changed file type, a criss-cross or very long history, or any g
 nothing in the repository (a `.gitattributes` merge driver, say) can change git's answer. Its checks
 must still pass on the new version itself.
 
+Old pull requests close by themselves (0.25.4). A daily sweep in the repository
+(`.github/workflows/stale-prs.yml`) closes Cain's own build pull requests (a `claude/` branch, opened
+by the build account) that sit idle 10 days, or idle 2 days and seen with merge conflicts by the sweep
+on two runs a day apart. Each is read again just before it closes, and anything it can't confirm stays
+open. It leaves the branch, adds a comment and the label `stale-swept`, and its run lists them; Cain's
+morning check-in reads that label and updates the record. It never closes Dependabot's or one opened by
+hand, one labelled `keep-open`, or one with a Ship card up: the App puts the label `ship-pending` on a
+pull request while its Ship card is up and takes it off when the card is answered, expires or is
+replaced. For that, set the App option `pr_label_token`: a fine-grained GitHub token for
+HyndeSyte/harness only, with Pull requests read and write. Without it the card still goes, and the
+sweep closes nothing until the repository has that label. If GitHub refuses the label, the card still
+goes, Cain is told, and the App tries again every minute.
+
 Both keys are kept by the App and left out of Home Assistant's backups. Cain's tools
 are barred from them, and once his session runs as its own user (the next step) he
 can't reach them at all. Once a day the App checks that GitHub still knows its deploy

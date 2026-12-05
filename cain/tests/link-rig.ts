@@ -38,7 +38,7 @@ export function keeperHolds(holds: Record<string, { holder: string; branches?: s
 
 export function rig(opts: { paired?: string; now?: number; pending?: string | null; holds?: string | null; noKey?: boolean;
     noDeployKey?: boolean; facts?: boolean; keyCheck?: boolean; factsMs?: number; onlyMain?: boolean; gateWatch?: (pr: string) => string[] | { unknown: string } | { owed: string };
-    gateHead?: (pr: string, ms: number) => Promise<string | { unknown: string }> } = {}) {
+    gateHead?: (pr: string, ms: number) => Promise<string | { unknown: string }>; prLabel?: (pr: string, on: boolean) => Promise<boolean> } = {}) {
   let state: State = emptyState();
   // GitHub, as the link's landings see it (merge.ts is tested on its own).
   const github = {
@@ -183,6 +183,7 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
       : github.runs); } : undefined,
     gateWatch: opts.gateWatch ?? ((pr: string) => (github.watched[pr] ? [github.watched[pr]] : [])),
     ...(opts.gateHead ? { gateHead: opts.gateHead } : {}),
+    ...(opts.prLabel ? { prLabel: opts.prLabel } : {}),
     factsMs: opts.factsMs ?? 50,
     ...(opts.onlyMain ? { onlyMain: async (pr: string, reviewed: string, head: string) => { github.asked.push(`only main ${reviewed} ${head}`); return copy(github.onlyMain); } } : {}),
     reviewed: () => (reviews.list ? copy(reviews.list) : null),

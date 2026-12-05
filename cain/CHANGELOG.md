@@ -2,8 +2,8 @@
 
 ## 0.25.4
 
-- Your site now shows what the outside reviewers cost: each morning Cain writes this month's spend for each one against its cap, and where it's headed by month end, on the weekly spending item. When one is headed past its cap, he cuts his own review use first and says what he did there; if it's still headed past, you get one question: raise the cap, or let it pause.
-- Old pull requests no longer pile up open: a daily sweep closes one that has sat with conflicts for 2 days, or untouched for 10, and leaves its branch so it can be picked up again.
+- Your site now shows what the outside reviewers cost: each morning Cain writes this month's spend for each one against its cap, and where it's headed by month end, on the weekly spending item. When one is headed past its cap, he cuts his own redundant review rounds first (never the review a Ship card needs) and names each cut there; if it's still headed past, you get one question a month: raise the cap, or let it pause.
+- Old pull requests no longer pile up open: a daily sweep closes one of Cain's build pull requests that has sat untouched for 10 days, or idle 2 days with conflicts it saw on two days running, and leaves its branch so it can be picked up again. It never closes one waiting on your Ship tap (the App labels it ship-pending while the card is up; set the new pr_label_token option for that, and until then the sweep closes nothing), one labelled keep-open, or anything Dependabot or you opened. Each one it closes is labelled stale-swept, and Cain's morning updates the record and tells you if one had a card or question up.
 
 ## 0.25.3
 

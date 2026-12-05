@@ -427,6 +427,10 @@ export interface State {
   // The review runner's decision cards waiting while their item is held by another holder (0.16.0,
   // round 2), by decision id: one each, tried again at each sweep until the hold clears.
   decisions?: Record<string, Partial<DecisionRec> & { since: number }>;
+  // 0.25.4: pull requests the link put ship-pending on, with when (taken off again once no Ship card for
+  // it is up or landing); and the ones it couldn't label, with when Cain was told (once each).
+  shipLabels?: Record<string, number>;
+  shipLabelFailed?: Record<string, number>;
 }
 // last: the newest part of what he sent; asks: its last line asks something. Seeded ids
 // have neither, so they never hold the moving Stop.
@@ -745,6 +749,10 @@ export interface Deps {
   // 0.19.6: whether head only adds main to the earlier head its review was of (merge.ts onlyMain); null: can't be read.
   onlyMain?: (pr: string, reviewed: string, head: string) => Promise<OnlyMain | null>;
   landed?: (ship: { pr: string; head: string }) => Promise<boolean | null>;   // that head in main now; null: can't tell
+  // 0.25.4: the ship-pending label on a pull request (on) or off it, for the repository's daily stale sweep
+  // (.github/scripts/stale_prs.py never closes one that has it): true once done (off: also when it wasn't there),
+  // false or a throw when GitHub refused or didn't answer (tried again at the next sweep). Absent: no token.
+  prLabel?: (pr: string, on: boolean) => Promise<boolean>;
   facts?: (pr: string, head?: string) => Promise<Facts | null>;    // what GitHub says the pull request changes (its Apps' versions read at head)
   checkRuns?: (pr: string, head: string) => Promise<HeadChecks | "missing" | null>;
   gateWatch?: (pr: string) => string[] | { unknown: string } | { owed: string };     // every unsuperseded head a ship_gate watch of this pull request accepted, the gate state unknown, or (twenty-eighth round) an acceptance with a supersede owed (shipgate.ts gateState)
@@ -2522,7 +2530,79 @@ export class Link {
     const replaced = this.markReplaced(s, String(msg.id));
     this.d.save(s);
     await this.stripAll(replaced);
+    // 0.25.4: ship-pending on its pull request, so the stale sweep leaves it open. Not awaited: the card is
+    // out whatever GitHub does, and a label that didn't go on is tried again at each sweep.
+    void this.syncShipLabels();
     return { status: "posted", message: String(msg.id), ...(w.fixed.length ? { said: `Posted. ${fixedSaid(w.fixed)}` } : {}) };
+  }
+
+  // -- the ship-pending label (0.25.4) ----------------------------------------------
+  // The repository's daily stale sweep closes idle build pull requests, but never one labelled ship-pending.
+  // The link keeps that label in step with its own cards: on a pull request while a Ship card for it is up
+  // (buttons on, not answered, expired or replaced) or its tap is landing, off once none is (shipped,
+  // declined, expired, replaced, or its buttons came off). Read from the link's state, not from the moments
+  // a card settles, so every way one settles is covered and a call GitHub refused is tried again at the next
+  // sweep. A label that can't go on never holds the card back; Cain hears once per pull request.
+  private labelling: Promise<void> | null = null;
+  private labelAgain = false;
+  shipLabelWanted(now = this.d.now()): Set<string> {
+    const want = new Set<string>();
+    for (const m of Object.values(this.d.load().messages))
+      if (m.kind === "ship" && m.ship && (live(m, now) || m.shipping?.state === "landing")) want.add(m.ship.pr);
+    return want;
+  }
+  async syncShipLabels(): Promise<void> {
+    if (this.labelling) { this.labelAgain = true; return this.labelling; }
+    this.labelling = (async () => {
+      try {
+        do { this.labelAgain = false; await this.labelOnce(); } while (this.labelAgain);
+      } finally { this.labelling = null; }
+    })();
+    return this.labelling;
+  }
+  private async labelOnce(): Promise<void> {
+    const want = this.shipLabelWanted();
+    const had = this.d.load().shipLabels ?? {};
+    // No token (pr_label_token unset): nothing to do, and nothing said; the sweep closes nothing until the
+    // repository has the ship-pending label (DOCS.md, Ship).
+    if (!this.d.prLabel) return;
+    const set = async (pr: string, on: boolean): Promise<boolean> => {
+      if (!this.d.prLabel) return false;
+      try { return (await this.d.prLabel(pr, on)) === true; }
+      catch (e) { this.log(`couldn't ${on ? "put ship-pending on" : "take ship-pending off"} ${pr}: ${String(e).slice(0, 80)}`); return false; }
+    };
+    for (const pr of want) {
+      if (had[pr] !== undefined) continue;
+      const ok = await set(pr, true);
+      const s = this.d.load();
+      if (ok) {
+        (s.shipLabels ??= {})[pr] = this.d.now();
+        if (s.shipLabelFailed) delete s.shipLabelFailed[pr];
+        this.d.save(s);
+        this.log(`ship-pending put on ${pr}`);
+      } else if (!s.shipLabelFailed?.[pr]) {
+        (s.shipLabelFailed ??= {})[pr] = this.d.now();
+        this.d.save(s);
+        this.d.relay(`The Ship card for ${pr} is up, but the link couldn't put the ship-pending label on its pull request `
+          + "(GitHub refused or didn't answer; it tries again each minute). "
+          + "The card is fine. Until the label is on, the repository's daily stale sweep can't see the card, and it closes only pull requests "
+          + "idle 2 days or more. Nothing to tell him unless it lasts a day.");
+      }
+    }
+    for (const pr of Object.keys(had)) {
+      if (want.has(pr)) continue;
+      if (!(await set(pr, false))) continue;
+      const s = this.d.load();
+      if (s.shipLabels) delete s.shipLabels[pr];
+      this.d.save(s);
+      this.log(`ship-pending taken off ${pr}`);
+    }
+    const s = this.d.load();
+    if (s.shipLabelFailed) {
+      let changed = false;
+      for (const pr of Object.keys(s.shipLabelFailed)) if (!want.has(pr)) { delete s.shipLabelFailed[pr]; changed = true; }
+      if (changed) this.d.save(s);
+    }
   }
 
   // The Ship card's words, built by the link (0.11.0):
@@ -4030,6 +4110,7 @@ export class Link {
       await this.showDue();
       await this.decide();
       await this.stripDue();
+      await this.syncShipLabels();
       await this.releaseHeld();
       await this.inStopQueue(() => this.placeStop());   // last: moves are the lowest priority
     } finally { this.sweeping = false; }

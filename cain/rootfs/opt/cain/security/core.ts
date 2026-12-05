@@ -174,6 +174,7 @@ export function spendLines(o: { ledger: Ledger; days: DayLedger; caps: Caps; tod
 export const KEYS: Record<string, string> = {
   github_token: "the record keeper's GitHub token",
   pc_jobs_token: "the PC job queue's GitHub token",
+  pr_label_token: "the link's GitHub token for the ship-pending label",
   discord_bot_token: "the Discord bot token",
   gemini_api_key: "the Gemini API key",
   perplexity_api_key: "the Perplexity API key",

@@ -1,8 +1,11 @@
-# Daily sweep of open pull requests nobody is moving (Cain 0.25.4). The record, not GitHub, is where
-# work is tracked: a pull request left open after its change was held, replaced or abandoned is only a
-# pile for Dane to notice. Closed here: one idle 2 days with merge conflicts (it can't ship as it is),
-# or idle 10 days. Its branch is kept, so a retry starts from it, and a comment says why. A pull request
-# labelled keep-open is never closed.
+# Daily sweep of open pull requests nobody is moving (Cain 0.25.4; .github/scripts/stale_prs.py says
+# exactly what closes). Only Cain's own build pull requests (head branch claude/, opened by the build
+# account), never one labelled ship-pending (a Ship card for it is up: Cain's link keeps that label) or
+# keep-open, and nothing at all until the repository has the ship-pending label. Closed: idle 10 days, or
+# idle 2 days and seen conflicting by this sweep on two runs a day apart. Each is read again right before
+# it closes; one that can't be confirmed is skipped, and one that fails doesn't stop the rest. Its branch
+# is kept, a comment says why, the label stale-swept marks it for Cain's morning, and the run's summary
+# lists them.
 name: stale-prs
 
 on:
@@ -17,36 +20,22 @@ on:
 
 permissions:
   contents: read
+  issues: write
   pull-requests: write
 
 jobs:
   sweep:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    env:
-      GH_TOKEN: ${{ github.token }}
-      REPO: ${{ github.repository }}
-      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
+    timeout-minutes: 15
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
       - name: Close idle pull requests
-        run: |
-          set -euo pipefail
-          now=$(date -u +%s)
-          gh pr list --repo "$REPO" --state open --limit 200 \
-            --json number,updatedAt,labels \
-            --jq '.[] | select([.labels[].name] | index("keep-open") | not) | "\(.number) \(.updatedAt)"' |
-          while read -r n updated; do
-            idle=$(( (now - $(date -u -d "$updated" +%s)) / 86400 ))
-            [ "$idle" -ge 2 ] || continue
-            mergeable=$(gh pr view "$n" --repo "$REPO" --json mergeable --jq .mergeable)
-            why=""
-            if [ "$mergeable" = CONFLICTING ]; then
-              why="it has had merge conflicts and no changes for $idle days, so it can't ship as it is"
-            elif [ "$idle" -ge 10 ]; then
-              why="nothing has changed on it for $idle days"
-            fi
-            [ -n "$why" ] || continue
-            echo "#$n: $why"
-            [ "$DRY_RUN" = true ] && continue
-            gh pr close "$n" --repo "$REPO" --comment "Closed by the daily stale sweep: $why. The branch is kept, so this work can be picked up again from it; the record is where it's tracked. Label a pull request keep-open to keep it out of the sweep."
-          done
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BUILD_AUTHOR: HyndeSyte
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
+        run: python3 .github/scripts/stale_prs.py
