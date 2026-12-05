@@ -355,6 +355,11 @@ export const FRESH_WAIT_S = PASS_EVERY_S;
 // then on an answer to an ask made after the take counts as his session back, and clears quietly.
 export const TAKE_WORST_S = 30 + 30 + 10 + 3 * (10 + 1) + 30;
 export const TAKEN_EXPIRE_S = TAKE_WORST_S + PASS_EVERY_S;
+// The no-start deadline of a mark taken and not shown ended (round 3, 2), measured from the taken marker's
+// time: a full probe interval past TAKEN_EXPIRE_S, plus half a pass of slack for jitter, so at least one pass
+// lands between the expiry and the tell. A pass there that reads an answer to an ask made after the take
+// brings the stop down quietly; with none, the tell comes at this deadline. 7 min 13 s + 5 min + 2 min 30 s.
+export const TAKEN_NOSTART_S = TAKEN_EXPIRE_S + PASS_EVERY_S + SLACK_S;
 // Quiet heals that brought him back are counted over a day; the HEALS_TELL_N-th within it is told once.
 export const HEALS_DAY_S = 24 * 3600;
 export const HEALS_TELL_N = 4;
@@ -364,8 +369,9 @@ export const HEALS_TELL_N = 4;
 export const SAYS_MAX = 3;
 export const SAY_TRIES = 3;
 // id: the line's stable delivery id (sayId); flight: when its send began, kept until notice.sh reports it
-// delivered (round 2, B); alarms: how many grouped alarms carried it (each raise a fingerprint of its own).
-export interface Said { n: number; at: number; tries?: number; id?: string; flight?: number; alarms?: number }
+// delivered (round 2, B); batch: the ref of the grouped alarm that carries it, kept before its first send and
+// told again unchanged until notice.sh reports it delivered (round 3, 1).
+export interface Said { n: number; at: number; tries?: number; id?: string; flight?: number; batch?: string }
 export const sayId = (e: { n: number; at: number }): string => `${e.at}-${e.n}`;
 const dayIn = (s: number, tz: string) => new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(s * 1000));
 const clockIn = (s: number, tz: string) => new Date(s * 1000).toLocaleTimeString("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" });
@@ -439,13 +445,16 @@ function across(st: Stuck): Stuck {
 //      taken marker again under the fresh lock and keeps the stop pending when one stands for it. A take
 //      with no fresh-done TAKEN_EXPIRE_S on holds nothing: an answer to an ask after it clears quietly.
 //   6. Each step has one deadline, FRESH_WAIT_S + SLACK_S: not taken, not ended, or no replacement run is
-//      told as frozen-nostart, after fresh-done and the run record are read again.
+//      told as frozen-nostart, after fresh-done, the run record and his answer are read again. A mark taken
+//      and not shown ended has TAKEN_NOSTART_S from the taken marker instead (round 3, 2), so a pass lands
+//      after the take expires, and an answer to an ask after the take clears quietly there.
 //   7. A freeze within FRESH_GAP_S of a confirmed fresh start is told at once: frozen-again when that one
 //      brought him back, frozen-tried otherwise.
 //   8. The HEALS_TELL_N-th quiet heal within a day is told once in one line from his bot, queued behind
 //      any line still owed, dropped once its day has passed, kept marked in flight while it is sent and
 //      taken off only once delivered, and after SAY_TRIES failed sends (or a send whose outcome was lost)
-//      told once as one grouped alarm with a fingerprint of its own.
+//      told as one grouped alarm whose ref and lines are kept before its first send and told again unchanged
+//      until notice.sh reports it delivered (round 3, 1).
 // tell: notice.sh tells the owner (state kept only on its exit 0); fresh: the App asks the run script to
 // start this run of his session fresh, nobody told (cause: for the tell when that can't be asked); clear
 // with told: notice.sh takes the told stop down; clear without: back quietly. The day's heals lines are
@@ -509,8 +518,10 @@ export function stopJudge(st: Stuck, f: StopFacts): {
         if (f.now - s.ended >= late)
           return { st: { ...s, told: true }, tell: { kind: "frozen-nostart", cause: `his session was ended ${mins(f.now - s.ended)} minutes ago and no new one started` } };
       } else if (s.taken !== undefined) {
-        // Taken, and the run not shown ended within one probe interval of the take.
-        if (f.now - s.taken >= late)
+        // Taken, and the run not shown ended by TAKEN_NOSTART_S after the take (round 3, 2: from the taken
+        // marker's time, a pass's room after the take expires; an answer to an ask after the take, read by
+        // then, cleared quietly above).
+        if (f.now - s.taken >= TAKEN_NOSTART_S)
           return { st: { ...s, told: true }, tell: { kind: "frozen-nostart", cause: `taken ${mins(f.now - s.taken)} minutes ago and his session not seen ended` } };
       } else {
         // Back by himself before the take (an answer seen by root's broker, or his transcript moved, since

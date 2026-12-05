@@ -59,7 +59,14 @@
 # tries, or a send's outcome was lost, so it is told once this way, every count still owed in one alarm; for
 # information, never cleared, Home Assistant once a raise). Each raise carries its own fingerprint (tell's
 # third argument, kept as its ref), so a new raise is delivered afresh even when its words match the last
-# one's (round 2, C); the very same raise told again sends nothing new and exits 4.
+# one's (round 2, C). Round 3: tell exits 0 only once his bot or Home Assistant took that raise (now or on an
+# earlier try), and 5 when it is kept but reached neither yet (the tick tries again; so does the caller, with
+# the same ref). A raise told again with its ref after it was delivered exits 0 and sends nothing. A record not
+# yet delivered is never replaced: a new raise's counts are folded into it, and its ref kept beside the first,
+# so either raise told again answers for the one record.
+# Since 0.25.3 (round 3), "freshlock" (kind "fresh-lock": the probe can't load flock for its fresh lock, so
+# frozen sessions are told as before instead of started fresh quietly; raised once by the probe, for
+# information, never cleared, his bot and Home Assistant once).
 # Since 0.21.0, the site feed (feed/main.ts), one group per kind so no feed alarm replaces another (round 1):
 # "surfaceoff", "surfacedrop", "surfaceempty" and "surfacerot" (kinds "surface-off", "surface-dropped",
 # "surface-empty", "surface-rotation"; cleared together at its next good upload, "clear surface"),
@@ -79,8 +86,8 @@
 # alarm is raised again by its caller or the next tick.
 #   notice.sh tell <alarm> [cause] [ref]
 #                                    raise it; raised already, only its repeats and retries run (ref: a
-#                                    raise's own fingerprint, heals-unsaid only; that very raise told
-#                                    again exits 4 when nothing new was sent)
+#                                    raise's own ref, heals-unsaid only, which then exits 0 only once
+#                                    delivered and 5 while kept but not yet through)
 #   notice.sh clear running          Cain runs again: the stop and session groups clear
 #   notice.sh clear switched         Cain runs as his own user: those and the switch group clear
 #   notice.sh clear screen           his prompt is back (unstick.sh): the screen group clears
@@ -113,7 +120,8 @@
 #                                    once his bot took it, 1 otherwise (its caller keeps it and tries again)
 #   notice.sh text <alarm> [cause]   an alarm's title and text, one line each (tests, docs)
 # Exits 0 when done, 1 when something stays to be kept or sent (said on stderr), 2 on a wrong
-# use, 4 when a heals-unsaid raise was already raised and nothing was sent, 75 when it couldn't have the lock.
+# use, 5 when a heals-unsaid raise is kept but reached neither his bot nor Home Assistant yet, 75 when it
+# couldn't have the lock.
 set -uo pipefail
 umask 077
 OPT="${NOTICE_OPT:-/opt/cain}"
@@ -127,7 +135,7 @@ OPTIONS="${NOTICE_OPTIONS:-$D/options.json}"
 URL="${NOTICE_URL:-http://homeassistant:8123}"
 DAY="${NOTICE_DAY_S:-86400}"
 FEED_STALE_S=900   # feed/core.ts FEED_STALE_S: above its longest step (6 minutes) and the minute between ticks
-GROUPS_ALL="stop session switch screen deliver phone probe restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surfaceoff surfacedrop surfaceempty surfacerot surfacelock surfacestale surfacesetup surfaceready surfacedry surfacewd stuck heals"
+GROUPS_ALL="stop session switch screen deliver phone probe restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surfaceoff surfacedrop surfaceempty surfacerot surfacelock surfacestale surfacesetup surfaceready surfacedry surfacewd stuck heals freshlock"
 export TZ="${CHECKIN_TZ:-America/New_York}"
 
 # What every alarm says (Cain 0.15.0): the real cause and the step the App takes itself, never a step
@@ -162,6 +170,7 @@ group_of() {
     review-holds) echo holds ;;
     usage-limit|frozen|frozen-unhealed|frozen-again|frozen-tried|frozen-nostart) echo stuck ;;
     heals-unsaid) echo heals ;;
+    fresh-lock) echo freshlock ;;
     surface-off) echo surfaceoff ;;
     surface-dropped) echo surfacedrop ;;
     surface-empty) echo surfaceempty ;;
@@ -278,6 +287,8 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
       M="Cain's session didn't answer the App's liveness check in time, and the App could not start it fresh${c}. The App keeps asking him, and says so once he answers again. $WAYBACK $DETAILS" ;;
     heals-unsaid) T="Cain was restarted quietly"
       M="Cain froze and the App started him fresh without telling you, and each fresh start brought him back${c}. The short line saying so couldn't reach you from his bot after several tries, so it comes this way, once. Nothing for you to do. $DETAILS" ;;
+    fresh-lock) T="Cain's quiet fresh starts are off"
+      M="The App can't use the lock its quiet fresh starts of Cain's session need${c}. Until that is fixed, when his session freezes you are told as before instead of the App starting it fresh quietly. Cain files it for a fix. $DETAILS" ;;
     review-holds) T="Cain's usage-guard holds hit their limit"
       M="Cain's usage guard hold route hit its limit${c}. Every held build is still refused; past the limit a hold isn't logged until the next minute, and a full log is rotated keeping one previous file. The App clears this after an hour without another. Cain files it for a fix. $DETAILS" ;;
     surface-off) T="Your site stopped updating"
@@ -353,7 +364,7 @@ load() {   # load <group>
   case "$sent" in ''|*[!0-9]*) sent=0 ;; esac
   case "$told" in ''|*[!0-9]*) told=0 ;; esac
   [[ "$fp" =~ ^[0-9a-f]{16}$ ]] || fp=""
-  [[ "$ref" =~ ^[0-9a-f]{1,32}$ ]] || ref=""
+  [[ "$ref" =~ ^[0-9a-f]{1,32}(,[0-9a-f]{1,32})*$ ]] || ref=""
   [ "$shown" = 1 ] || shown=0
   [ "$(group_of "$kind" 2>/dev/null)" = "$G" ] && alarm "$kind" "$cause"
 }
@@ -393,7 +404,6 @@ discord_send() {
 }
 
 deliver() {   # a group's raised alarm: Discord once, Home Assistant daily or when its hook changed
-  SAID=""
   alarm "$kind" "$cause" || return 1
   local now h said="" missed=""
   if [ "$discord" != 1 ]; then
@@ -403,13 +413,12 @@ deliver() {   # a group's raised alarm: Discord once, Home Assistant daily or wh
   if h="$(hook)"; then
     # The switch-off alarm goes once (Cain 0.15.0), and so does the session stop signal (one signal per
     # stop) and each site feed alarm (0.21.0): again only when the hook changes.
-    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|usage-limit|frozen|frozen-*|surface-*|heals-unsaid) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
+    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|usage-limit|frozen|frozen-*|surface-*|heals-unsaid|fresh-lock) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
       if ha_send on "$T" "$M"; then sent="$now"; fp="$(hash16 "$h")"; shown=1; said="${said:+$said and }Home Assistant"
       else missed="${missed:+$missed and }Home Assistant"; fi
     fi
   else missed="${missed:+$missed and }Home Assistant (no notice_hook set)"; fi
   save || return 1
-  SAID="$said"
   [ -z "$said" ] || echo "[cain] alarm '$kind' sent to $said"
   [ -z "$missed" ] || echo "[cain] alarm '$kind' not yet through to $missed: tried again in 10 minutes" >&2
   return 0
@@ -433,16 +442,14 @@ tell() {   # tell <kind> [cause] [ref]
   local g c r=""
   g="$(group_of "$1")" || { echo "notice: no alarm called '$1'" >&2; return 2; }
   c="$(plain "${2:-}")"
-  # A raise's own fingerprint (heals-unsaid only): a new one is a new raise, whatever its words.
-  if [ "$1" = heals-unsaid ]; then r="$(printf '%s' "${3:-}" | tr -cd '0-9a-f' | cut -c1-32)"; fi
+  # A raise's own ref (heals-unsaid only): a new one is a new raise, whatever its words (round 3, 1).
+  if [ "$1" = heals-unsaid ]; then
+    r="$(printf '%s' "${3:-}" | tr -cd '0-9a-f' | cut -c1-32)"
+    [ -n "$r" ] || { echo "notice: heals-unsaid needs its ref" >&2; return 2; }
+    tell_heals "$g" "$c" "$r"; return
+  fi
   if load "$g" && [ "$clear" != 1 ]; then
-    if [ "$kind" = "$1" ] && [ "$cause" = "$c" ] && [ "$ref" = "$r" ]; then
-      if [ "$1" = heals-unsaid ]; then
-        deliver || return
-        [ -n "$SAID" ] && return 0
-        echo "[cain] alarm '$1' was raised already: nothing new sent" >&2
-        return 4
-      fi
+    if [ "$kind" = "$1" ] && [ "$cause" = "$c" ]; then
       # The tamper alarm, told again (the probe does so daily while it lasts): his bot hears it again
       # once a day has passed since it last did, as Home Assistant does.
       if [ "$1" = tampered ] && [ "$discord" = 1 ] && [ $(( $(date +%s) - told )) -ge "$DAY" ]; then discord=0; fi
@@ -455,8 +462,38 @@ tell() {   # tell <kind> [cause] [ref]
   fi
   # A new alarm for the group: delivered afresh, but what Home Assistant shows for the group is
   # kept (shown), so a notification of the alarm it replaces still comes down when it clears.
-  G="$g"; kind="$1"; cause="$c"; sent=0; fp=""; discord=0; clear=0; told=0; ref="$r"
+  G="$g"; kind="$1"; cause="$c"; sent=0; fp=""; discord=0; clear=0; told=0; ref=""
   deliver
+}
+# The day's quiet heals as one alarm (round 3, 1). Delivered: his bot or Home Assistant took it.
+heals_through() { [ "$discord" = 1 ] || [ "$sent" != 0 ]; }
+tell_heals() {   # tell_heals <group> <cause> <ref>: 0 once delivered, 5 kept but not yet through
+  local g="$1" c="$2" r="$3" part
+  if load "$g" && [ "$clear" != 1 ] && [ "$kind" = heals-unsaid ]; then
+    if heals_through; then
+      # That very raise, told again after delivery: acknowledged, nothing sent. A new ref is a new raise.
+      case ",$ref," in *",$r,"*) echo "[cain] alarm 'heals-unsaid' was delivered already"; return 0 ;; esac
+    else
+      # Owed: never replaced. A new raise's counts are folded into it (each count once) and its ref kept.
+      case ",$ref," in
+        *",$r,"*) ;;
+        *) while IFS= read -r part; do
+             [ -n "$part" ] || continue
+             case "; $cause;" in *"; $part;"*) ;; *) cause="${cause:+$cause; }$part" ;; esac
+           done < <(printf '%s\n' "$c" | sed 's/; /\n/g')
+           ref="${ref:+$ref,}$r" ;;
+      esac
+      deliver || return
+      heals_through && return 0
+      echo "[cain] alarm 'heals-unsaid' kept, not yet through to his bot or Home Assistant: tried again" >&2
+      return 5
+    fi
+  fi
+  G="$g"; kind=heals-unsaid; cause="$c"; sent=0; fp=""; discord=0; clear=0; told=0; ref="$r"
+  deliver || return
+  heals_through && return 0
+  echo "[cain] alarm 'heals-unsaid' kept, not yet through to his bot or Home Assistant: tried again" >&2
+  return 5
 }
 clear_groups() {   # clear_groups running|switched|screen|delivered|phone
   local groups g rc=0
