@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.6
+
+- Your site never waits a day to try again. If an update is refused, it's tried again with the next change to your list; if the site or the network is down, it's tried again within minutes, then hourly. The day-long wait the App saved this morning no longer holds once this is installed, so your site catches up right away.
+
 ## 0.25.5
 
 - Your site no longer stops updating for a day after one line on it was too long. The line is now refused when Cain writes it, with the reason, so it never reaches the upload, and if an upload check fails for any other reason it is tried again as soon as the list changes, not a day later.

@@ -114,6 +114,8 @@ export const touches = (names: string[]) => names.some((n) => WATCHED.some((r) =
 export const nextLook = (now: number, ok: boolean) => now + (ok ? MIN : 5 * MIN);
 // A failed dry run is tried again on the next relevant change, or after 1, 2, 4 ... hours (at most a day).
 export const dryBackoff = (n: number) => Math.min(HOUR * 2 ** Math.max(0, n - 1), DAY);
+// Cain 0.25.6: a failed run copy or upload (the network, the site) retries after 5, 10, 20, 40 minutes, then hourly.
+export const retryBackoff = (n: number) => Math.min(5 * MIN * 2 ** Math.max(0, n - 1), HOUR);
 
 // The rotation's state, kept in rotation.json (answers, times; never a token).
 export interface Probe { at: number; answer: Answer; verdict: string }

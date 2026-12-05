@@ -267,17 +267,36 @@ describe("the feed's loop", () => {
     expect(await r.tick()).toBe("uploaded");
     expect(r.puts().length).toBe(2);
   });
-  test("a failed upload raises surface-off with counts only and waits a day; a force push is one full upload", async () => {
+  test("no wait is a day: the backoff tops out at an hour, and a wait saved by an older version never holds", async () => {
+    expect([1, 2, 3, 4, 5, 9].map(C.retryBackoff)).toEqual([5, 10, 20, 40, 60, 60].map((m) => m * C.MIN));
+    const r = await enabled();
+    r.ctl({ put: 3 });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P11 |\n");
+    expect(await r.tick()).toBe("the upload failed");
+    // As 0.25.5 and earlier saved it (Dec 5, 11:45): no kind, the key without the tip, meant to hold a day.
+    const f = join(r.e.feed, "state.json"), st = JSON.parse(readFileSync(f, "utf8"));
+    st.wait = { key: st.wait.key, at: st.wait.at };
+    writeFileSync(f, JSON.stringify(st));
+    r.ctl({});
+    expect(await r.tick()).toBe("uploaded");
+  });
+  test("a failed upload raises surface-off with counts only and retries in minutes, backing off; a force push is one full upload", async () => {
     const r = await enabled();
     r.ctl({ put: 3, words: "zorblat" });
     r.commit("state/PENDING.md", "| ID |\n|--|\n| P4 |\n");
     expect(await r.tick()).toBe("the upload failed");
     const off = r.notices().find((n) => n.startsWith("tell surface-off"))!;
     expect(off).toBe("tell surface-off the upload failed (exit 3), 10 rows in, 8 up");
+    // A new commit doesn't hammer a site that is down: it waits out the backoff (5 minutes, then 10).
     r.commit("state/PENDING.md", "| ID |\n|--|\n| P5 |\n");
-    expect(await r.tick()).toBe("waiting after a refusal");
+    expect(await r.tick()).toBe("the upload failed; it retries soon");
+    r.advance(3 * C.MIN);
+    expect(await r.tick()).toBe("the upload failed");
+    r.advance(4 * C.MIN);
+    expect(await r.tick()).toBe("the upload failed; it retries soon");
+    expect(r.notices().filter((n) => n.startsWith("tell surface-off")).length).toBe(1);
     r.ctl({});
-    r.advance(C.DAY);
+    r.advance(4 * C.MIN);
     expect(await r.tick()).toBe("uploaded");
     expect(r.notices().at(-1)).toBe("clear surface");
     const w = join(r.R, "work");
