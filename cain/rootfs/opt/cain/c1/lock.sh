@@ -86,6 +86,19 @@ pc-jobs pc-jobs-queue pc-jobs-outcomes pc-jobs-reuse-used.jsonl.told.json"
   own() { [ -e "$1" ] || return 0; chown "$2" "$1" && chmod "$3" "$1" || die "$1"; }
   own "$D/options.json" root:root 0600
   own "$D/cain" cain:cain 0700
+  # His Claude Code folder (/data/cain/.claude, where his session keeps its sign-in) and its sign-in
+  # file, his own again before his session starts (Cain 0.26.1, c1/claude-home.ts): Claude Code can't
+  # keep a sign-in in a folder that isn't his, and says nothing of it, so a restart would ask for one.
+  # Never fatal and never a hang: bounded at 20 seconds, as the run script bounds signin-facts.ts, his
+  # session still starts, and the line says what was wrong (124 is timeout's own exit for running out).
+  if [ -d "$D/cain" ] && [ ! -L "$D/cain" ]; then
+    rc=0; timeout -k 2 "${CLAUDE_HOME_TIMEOUT_S:-20}" bun "$OPT/c1/claude-home.ts" "$D/cain" || rc=$?
+    case "$rc" in
+      0) ;;
+      124|137) echo "[c1] lock: his Claude folder's check ran past ${CLAUDE_HOME_TIMEOUT_S:-20} seconds and was stopped, so a sign-in may not be kept; his session starts anyway" >&2 ;;
+      *) echo "[c1] lock: his Claude folder couldn't be checked, so a sign-in may not be kept" >&2 ;;
+    esac
+  fi
   own "$D/work" cain:cain 0700
   own "$D/link" root:root 0700
   own "$D/codex" root:root 0700
