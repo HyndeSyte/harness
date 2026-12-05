@@ -919,6 +919,11 @@ def test_a_copy_planned_live_and_tapped_once_its_event_is_over_still_moves_on(m)
     with m.ledger.tx() as db:
         m.cc._keep_rows(db, rows)
     assert m.row("family_copies", m.copy_key)["state"] == "asked_off"
+    # Round 2: Undo's target is the state the transition actually replaced, read in its own transaction.
+    assert rows[0]["was"]["state"] == "done"
+    with m.ledger.tx() as db:
+        m.cc._undo_rows(db, rows)
+    assert m.row("family_copies", m.copy_key)["state"] == "done"
 
 
 def test_an_orphan_copy_of_an_event_already_over_can_be_taken_off_family(m):
@@ -974,3 +979,143 @@ def test_a_family_event_made_by_hand_is_never_linked_or_taken_off_with_gmail(m):
     through(m, out)
     assert hand_path in m.icloud.events
     assert m.row("family_copies", m.copy_key)["state"] == "done"
+
+
+# -- 0.26.3, round 2 of its review ----------------------------------------------------------------
+
+def orphaned(m):
+    over(m)
+    del m.gmail.events[PT_ID]                        # taken off Gmail before this fix: the copy stayed
+
+
+def copy_found(m, named="family"):
+    return next(f for f in m.cc._pool(named, [date(2026, 11, 11)])[0] if f.copy_of == m.copy_key)
+
+
+def flip_after_plan(m, state):
+    """The copy's record moves on between the run's plan and its write (its sync, say)."""
+    real = m.cc._plan_all
+
+    def plan_all(*a, **kw):
+        out = real(*a, **kw)
+        if kw.get("run"):
+            with m.ledger.tx() as db:
+                db.execute("UPDATE family_copies SET state=? WHERE key=?", (state, m.copy_key))
+        return out
+    m.cc._plan_all = plan_all
+
+
+def test_an_orphan_removal_isnt_applied_once_its_copy_is_live_again(m):
+    orphaned(m)
+    f = copy_found(m)
+    assert f.orphan
+    step = m.cc._copy_remove(f)
+    assert step.rows[0]["from"] == ["done"] and step.rows[0]["was"]["state"] == "done"
+    flip_after_plan(m, "live")                       # after the run's plan, before its write
+    out = m.tells("take the Family copy of PT off", ask(change("family", "remove", COPY_TITLE)))
+    if out["status"] not in ("executed", "failed"):
+        m.tap("Approve")
+    assert m.copy_path in m.icloud.events                          # no CalDAV delete
+    assert m.row("family_copies", m.copy_key)["state"] == "live"   # the record as it was moved to
+    receipt = m.seen()[-1]
+    assert "wasn't applied" in receipt and "copy changed" in receipt and not receipt.startswith("Done")
+
+
+def test_undo_returns_a_copy_planned_done_to_done_and_a_moved_on_record_is_left_alone(m):
+    over(m)
+    copy = next(f for f in m.cc._pool("gmail", [date(2026, 11, 11)])[0] if f.calendar == "gmail" and f.copies).copies[0]
+    rows = m.cc._copy_remove(copy).rows
+    assert rows[0]["was"]["state"] == "done" and rows[0]["from"] == ["done"]
+    with m.ledger.tx() as db:
+        m.cc._keep_rows(db, rows)
+    assert m.row("family_copies", m.copy_key)["state"] == "asked_off"
+    with m.ledger.tx() as db:
+        m.cc._undo_rows(db, rows)
+    assert m.row("family_copies", m.copy_key)["state"] == "done"
+    # Planned "done", and "live" by the time it's kept: no row changes, and Undo writes no false state.
+    rows = m.cc._copy_remove(copy).rows
+    with m.ledger.tx() as db:
+        db.execute("UPDATE family_copies SET state='live' WHERE key=?", (m.copy_key,))
+        m.cc._keep_rows(db, rows)
+    assert m.row("family_copies", m.copy_key)["state"] == "live" and rows[0].get("skipped")
+    with m.ledger.tx() as db:
+        m.cc._undo_rows(db, rows)
+    assert m.row("family_copies", m.copy_key)["state"] == "live"
+
+
+def test_an_unreadable_gmail_event_that_day_keeps_a_finished_copy_refused(m):
+    orphaned(m)
+    m.gmail.events["bad1"] = {"id": "bad1", "iCalUID": "bad1@google.com", "status": "confirmed",
+                              "summary": "Dentist", "start": {"dateTime": at(9).isoformat()}, "end": {}}
+    out = m.tells("take the Family copy of PT off", ask(change("family", "remove", COPY_TITLE)))
+    said = " ".join(m.seen()) + out.get("said", "")
+    assert "couldn't read your Gmail calendar well enough" in said and "no longer on your Gmail" not in said
+    assert m.copy_path in m.icloud.events and m.row("family_copies", m.copy_key)["state"] == "done"
+
+
+def test_a_copy_whose_gmail_event_moved_to_another_day_is_not_called_gone(m):
+    over(m)
+    e = m.gmail.events[PT_ID]                        # the same event, same uid, two days on
+    e["start"] = {"dateTime": at(12, day=13).isoformat(), "timeZone": TZ}
+    e["end"] = {"dateTime": at(13, day=13).isoformat(), "timeZone": TZ}
+    f = copy_found(m)
+    assert f.moved and not f.orphan
+    out = m.tells("take the Family copy of PT off", ask(change("family", "remove", COPY_TITLE)))
+    said = " ".join(m.seen()) + out.get("said", "")
+    assert "no longer on your Gmail" not in said and "gone" not in said and "(Family)" in said
+    through(m, out)
+    assert m.copy_path not in m.icloud.events
+    assert m.gmail_times(PT_ID) == ("12:00", "13:00") and m.gmail.events[PT_ID].get("status") != "cancelled"
+    # Its record stays "done", so the copy sync makes the moved event its own copy.
+    assert m.row("family_copies", m.copy_key)["state"] == "done"
+    receipt = m.seen()[-1]
+    assert receipt.startswith("Done") and "(Family)" in receipt and "Gmail" not in receipt
+
+
+def test_an_orphan_removal_is_refused_when_the_wider_gmail_read_fails(m):
+    orphaned(m)
+    real = m.gmail.events_between
+    m.gmail.events_between = lambda address, start, end, fresh=False: (
+        None if end - start > timedelta(days=3) else real(address, start, end, fresh))
+    out = m.tells("take the Family copy of PT off", ask(change("family", "remove", COPY_TITLE)))
+    said = " ".join(m.seen()) + out.get("said", "")
+    assert "couldn't read your Gmail calendar well enough" in said
+    assert m.copy_path in m.icloud.events and m.row("family_copies", m.copy_key)["state"] == "done"
+
+
+def test_an_orphan_removal_is_refused_when_gmail_cant_be_read_at_all(m):
+    orphaned(m)
+    m.gmail.events_between = lambda address, start, end, fresh=False: None   # Gmail goes in "unread"
+    f = copy_found(m)
+    assert f.past and not f.orphan and not f.moved
+    out = m.tells("take the Family copy of PT off", ask(change("family", "remove", COPY_TITLE)))
+    said = " ".join(m.seen()) + out.get("said", "")
+    assert "couldn't read your Gmail calendar" in said and "no longer on your Gmail" not in said
+    assert m.copy_path in m.icloud.events and m.row("family_copies", m.copy_key)["state"] == "done"
+
+
+def test_a_gmail_named_removal_with_only_the_finished_copy_left_names_family_only(m):
+    orphaned(m)
+    out = m.tells("take PT off Gmail", ask(change("gmail", "remove", "PT")))
+    card = m.seen()[-1]
+    assert "(Family)" in card and "Gmail and" not in card and "(Gmail)" not in card
+    through(m, out)
+    assert m.copy_path not in m.icloud.events
+    assert m.row("family_copies", m.copy_key)["state"] == "asked_off"
+    receipt = m.seen()[-1]
+    assert receipt.startswith("Done") and "(Family)" in receipt and "Gmail" not in receipt
+
+
+def test_a_copy_removal_refuses_a_record_missing_or_moved_on(m):
+    from harness.calendar_change import Refuse
+    orphaned(m)
+    f = copy_found(m)
+    for state in ("cancelled", "asked_off", "hands_off"):
+        with m.ledger.tx() as db:
+            db.execute("UPDATE family_copies SET state=? WHERE key=?", (state, m.copy_key))
+        with pytest.raises(Refuse):
+            m.cc._copy_remove(f)
+    with m.ledger.tx() as db:
+        db.execute("DELETE FROM family_copies WHERE key=?", (m.copy_key,))
+    with pytest.raises(Refuse):
+        m.cc._copy_remove(f)

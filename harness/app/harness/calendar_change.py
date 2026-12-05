@@ -1393,6 +1393,9 @@ class Found:
     # Gmail event a clean read of that day didn't find, so the copy is all that's left of it.
     past: bool = False
     orphan: bool = False
+    # Round 2: an orphan only on proven absence (_source_where): a clean read of Gmail across the copy's whole
+    # window that doesn't find its event by its identity. Found on another day instead (moved, same uid): moved.
+    moved: bool = False
 
 
 @dataclass
@@ -5335,6 +5338,13 @@ class CalendarChange:
         """One step: "landed" and its undo entry; "unsure" (written, or maybe written, and not
         confirmed: a read settles it); or "failed", with nothing written. `guard`: a retry's
         version, the one nothing landed on, which the fresh read must find before it writes."""
+        changed = self._rows_moved_on(step.rows)
+        if changed:
+            # Round 2: a copy's record no longer in a state the step was planned from: nothing is sent.
+            stopped = Stopped("copy_changed", words=changed)
+            rec.update(status="failed", entry=None, kind=stopped.kind, words=stopped.words)
+            self._save_plan(pid, plan)
+            return "failed", None, stopped
         self._recording = (pid, plan, rec, guard)
         try:
             entry = step.run()
@@ -5372,9 +5382,9 @@ class CalendarChange:
             rec["back"] = iso(self.ledger.now())     # read back as asked: when (the smoke run's evidence)
             self._note_verified(plan, rec)
         with self.ledger.tx() as db:     # a crash after this still knows what to read or undo
-            self._save_plan(pid, plan, db)
             self._note_removed(db, step.removed)
-            self._keep_rows(db, step.rows)
+            self._keep_rows(db, step.rows)       # first: it records the state it replaced, for Undo
+            self._save_plan(pid, plan, db)
             if stopped is None:
                 undo = json.loads(db.execute("SELECT undo_json FROM calendar_changes WHERE proposal_id=?",
                                              (pid,)).fetchone()[0] or "[]")
@@ -5550,17 +5560,41 @@ class CalendarChange:
     # -- this add-on's own records of a copy or block it changed for him -----------------------
     _ROW_TABLES = ("family_copies", "family_gmail")
 
+    def _rows_moved_on(self, rows: list[dict]) -> str:
+        """Round 2: a step planned from a copy's record in certain states ("from") is sent only while the
+        record is still in one of them. Why not, in his words, or ""."""
+        for r in rows:
+            if r.get("table") not in self._ROW_TABLES or not r.get("from"):
+                continue
+            row = self.ledger.db.execute(f"SELECT state FROM {r['table']} WHERE key=?", (r["key"],)).fetchone()
+            if row is None or row["state"] not in r["from"]:
+                return "the Family copy changed before it could be taken off, so it wasn't applied"
+        return ""
+
     def _keep_rows(self, db, rows: list[dict]) -> None:
         """Kept true in the same transaction as the write's record, so the copy's or block's own
-        sync sees this add-on's work, not someone's edit, and doesn't put it back."""
+        sync sees this add-on's work, not someone's edit, and doesn't put it back. Round 2: with
+        "from", the state it replaces is read in this same transaction and kept as Undo's target, and
+        a transition that changes no row (moved on since) is marked, so Undo never writes a false one."""
         now = iso(self.ledger.now())
         for r in rows:
             if r["table"] not in self._ROW_TABLES:
                 continue
             cols = ", ".join(f"{k}=?" for k in r["set"])
             states = r.get("from") or [r["was"].get("state", "live")]
-            db.execute(f"UPDATE {r['table']} SET {cols}, updated_at=? WHERE key=? AND state IN "
-                       f"({','.join('?' * len(states))})", (*r["set"].values(), now, r["key"], *states))
+            before = None
+            if r.get("from"):
+                before = db.execute(f"SELECT state FROM {r['table']} WHERE key=?", (r["key"],)).fetchone()
+            cur = db.execute(f"UPDATE {r['table']} SET {cols}, updated_at=? WHERE key=? AND state IN "
+                             f"({','.join('?' * len(states))})", (*r["set"].values(), now, r["key"], *states))
+            if r.get("from"):
+                if cur.rowcount == 1 and before is not None:
+                    r["was"]["state"] = before["state"]
+                    r.pop("skipped", None)
+                else:
+                    r["skipped"] = True          # nothing of ours to undo on this record
+                    log.warning("calendar change: a copy's record moved on before its transition; left as it is")
+                    continue
             if r.get("hold"):
                 family_copy.hold(self.ledger, r["key"], *r["hold"], db=db)
 
@@ -5568,7 +5602,7 @@ class CalendarChange:
         """As they were before the change, if nothing has moved them on since."""
         now = iso(self.ledger.now())
         for r in rows:
-            if r["table"] not in self._ROW_TABLES:
+            if r["table"] not in self._ROW_TABLES or r.get("skipped"):
                 continue
             cols = ", ".join(f"{k}=?" for k in r["was"])
             states = r.get("undo_from") or [r["set"].get("state", "live")]
@@ -6473,13 +6507,50 @@ class CalendarChange:
             f.past = not row["hand"] and row["state"] == "done"
             source = sources.get(row["key"]) if row["state"] == "live" or f.past else None
             if source is None:
-                f.orphan = f.past and gmail_read
+                if f.past and gmail_read:
+                    where = self._source_where(row["key"], f.first)
+                    f.orphan, f.moved = where == "gone", where == "moved"
                 family.append(f)               # its Gmail event isn't there: never changed alone
             elif row["hand"]:
                 source.taken.append(f)         # his own, which its sync keeps true: it follows
             else:
                 source.copies.append(f)
         return gmail, family
+
+    def _source_where(self, key: str, day: date) -> str:
+        """Round 2: where a finished copy's Gmail event is, by its identity (the copy's key, uid and instance),
+        read across the copy sync's whole window around both its day and today: "moved" (found, on another
+        day), "gone" (a clean read without it, every event in it readable), or "unknown" (anything less)."""
+        today = self._today()
+        zone = ZoneInfo(self.tz)
+        start = datetime.combine(min(day, today) - timedelta(days=family_copy.AHEAD_DAYS), datetime.min.time(), zone)
+        end = datetime.combine(max(day, today) + timedelta(days=family_copy.AHEAD_DAYS + 1), datetime.min.time(), zone)
+        try:
+            address = self._gmail_address()
+            events = self.google.events_between(address, start, end)
+        except Refuse:
+            return "unknown"
+        if events is None:
+            return "unknown"
+        unreadable = False
+        for e in events:
+            if not isinstance(e, dict):
+                unreadable = True
+                continue
+            if e.get("status") == "cancelled":
+                continue
+            try:
+                if self._gmail_when(e.get("start")) is None or self._gmail_when(e.get("end")) is None:
+                    raise ValueError("no time")
+                if not e.get("iCalUID"):
+                    continue                     # no identity to key a copy on: never a copy's source
+                occ = google_cal._occurrence(e, address, "")
+            except (KeyError, ValueError, TypeError, AttributeError):
+                unreadable = True
+                continue
+            if occ is not None and family_copy._key(occ) == key:
+                return "moved"
+        return "unknown" if unreadable else "gone"
 
     def _copy_key(self, g: Found) -> str:
         """The key family_copy.py gives the copy of this Gmail event: how the feed names it."""
@@ -6563,12 +6634,21 @@ class CalendarChange:
         if f.copy_of and f.calendar == "family":
             # 0.26.3: a copy of an event already over whose Gmail event is gone (an orphan) is taken off when
             # he asks: nothing else ever would. Anything else about it is still left alone.
-            if f.orphan and op == "remove":
+            if (f.orphan or f.moved) and op == "remove":
                 return
             if f.orphan:
                 raise Refuse(f"{f.title} on {_day_words(f.first)} is Harness's copy of a Gmail event that's "
                              "no longer on your Gmail calendar, so I left it. Ask me to remove it from Family "
                              "if it shouldn't be there")
+            if f.moved:
+                raise Refuse(f"{f.title} on {_day_words(f.first)} is Harness's copy of a Gmail event that has "
+                             "since moved to another day, so I left it. Ask me to remove it from Family if it "
+                             "shouldn't be there")
+            if f.past:
+                # Round 2: its Gmail event isn't that day, and a read couldn't prove it's gone: never guessed.
+                raise Refuse(f"{f.title} on {_day_words(f.first)} is Harness's copy of a Gmail event, and I "
+                             "couldn't read your Gmail calendar well enough to tell whether that event is still "
+                             "there, so I left it")
             raise Refuse(f"{f.title} on {_day_words(f.first)} is Harness's copy of a Gmail event I "
                          "can't find that day, so I left it. Change the event on Gmail, and the copy follows")
 
@@ -7066,8 +7146,8 @@ class CalendarChange:
                 continue
             if f.calendar == "gmail":
                 steps = [self._gmail_remove(f)] + [self._copy_remove(x) for x in f.copies]
-            elif f.orphan:
-                steps = [self._copy_remove(f)]          # 0.26.3: the copy left of a Gmail event that's gone
+            elif f.orphan or f.moved:
+                steps = [self._copy_remove(f)]          # 0.26.3: the copy left of a Gmail event that's gone or moved
             else:
                 steps = [self._family_remove_one(f)]
             will, done = self._remove_words(self._name(asked, f), [f], [f.first], self._where(f, bool(f.copies)))
@@ -8123,9 +8203,21 @@ class CalendarChange:
         step = self._family_remove_one(f)
         step.what, step.removed = "the Family copy", []
         row = self.ledger.db.execute("SELECT state FROM family_copies WHERE key=?", (f.copy_of,)).fetchone()
-        state = row["state"] if row is not None and row["state"] in ("live", "done") else "live"
+        state = row["state"] if row is not None else ""
+        # Round 2: never a prior state it doesn't have. A record missing or moved on refuses the step.
+        if state not in ("live", "done") or (f.moved and state != "done"):
+            raise Refuse(f"Harness's copy of {_safe(f.title)} on Family changed just now, so I left it. "
+                         "Ask me again if it should still come off")
+        if f.moved:
+            # Round 2: its Gmail event moved to another day (same uid), so the record stays as it is ("done"):
+            # the copy sync makes the moved event its own copy. Only the old frozen copy comes off.
+            step.rows = [{"table": "family_copies", "key": f.copy_of, "set": {"state": "done"},
+                          "was": {"state": "done"}, "from": ["done"], "undo_from": ["done"]}]
+            return step
+        # Round 2: planned "live" may apply from "live" or "done" (it ended before the tap); planned "done"
+        # (an ended copy or an orphan) only from "done". Undo's target is what the transition replaced.
         step.rows = [{"table": "family_copies", "key": f.copy_of, "set": {"state": "asked_off"},
-                      "was": {"state": state, "missing": 0}, "from": ["live", "done"],
+                      "was": {"state": state, "missing": 0}, "from": ["live", "done"] if state == "live" else ["done"],
                       "undo_from": ["asked_off", "cancelled"], "gone": True}]
         return step
 

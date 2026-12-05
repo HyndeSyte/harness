@@ -5,6 +5,8 @@
 - **The Family copy goes with an event that's already over.** Ask Harness to take off a Gmail event from earlier today and its copy on Family comes off too, and the receipt says "(Gmail and Family)".
 - **A copy left behind can be taken off.** If a Gmail event already over was removed before this fix and its Family copy stayed, ask to take that copy off Family and it goes, instead of being told to change it on Gmail.
 - Undo puts both back. Copies of events still to come, copies of past events when their Gmail event moves, and your own events on Family work as before.
+- A leftover copy is only called gone from Gmail when a full read of Gmail proves it. If Gmail can't be read, or one of its events can't, the copy is left and you're told why. If the event moved to another day, only the old copy comes off, and its new copy follows as usual.
+- If the copy changes in the moment before it's taken off, it's left as it is and the receipt says so. Undo puts the copy's record back exactly as it was.
 
 ## 0.26.2
 
