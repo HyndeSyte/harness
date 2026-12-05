@@ -346,9 +346,50 @@ export const FRESH_GAP_S = 3600;
 // step is FRESH_WAIT_S + SLACK_S late: the mark not taken, the taken run not ended (fresh-done), or no
 // replacement run recorded after that end.
 export const FRESH_WAIT_S = PASS_EVERY_S;
+// A take abandoned (Cain 0.25.3, follow-up 2): the run script answers end and ends the run, and confirms it
+// with fresh-done, within TAKE_WORST_S of the taken marker at worst: the rest of fresh-take (its own 30
+// second timeout), end_his_session's own timeouts (session-asked 30, kill-session 10, then three rounds of a
+// 10 second kill and a 1 second sleep), then fresh-done's 30 seconds. Round 2, F: the bound is that worst
+// case plus one probe interval, so a pass never reads a take that is still being carried out as abandoned.
+// A take older than this with no fresh-done and no replacement run no longer holds the stop pending: from
+// then on an answer to an ask made after the take counts as his session back, and clears quietly.
+export const TAKE_WORST_S = 30 + 30 + 10 + 3 * (10 + 1) + 30;
+export const TAKEN_EXPIRE_S = TAKE_WORST_S + PASS_EVERY_S;
+// The no-start deadline of a mark taken and not shown ended (round 3, 2), measured from the taken marker's
+// time: a full probe interval past TAKEN_EXPIRE_S, plus half a pass of slack for jitter, so at least one pass
+// lands between the expiry and the tell. A pass there that reads an answer to an ask made after the take
+// brings the stop down quietly; with none, the tell comes at this deadline. 7 min 13 s + 5 min + 2 min 30 s.
+export const TAKEN_NOSTART_S = TAKEN_EXPIRE_S + PASS_EVERY_S + SLACK_S;
 // Quiet heals that brought him back are counted over a day; the HEALS_TELL_N-th within it is told once.
 export const HEALS_DAY_S = 24 * 3600;
 export const HEALS_TELL_N = 4;
+// The day's heals line (follow-up 3): queued, never overwritten (at most SAYS_MAX kept), said once, and
+// dropped once the day it counts has passed. After SAY_TRIES failed sends, one grouped alarm takes every
+// line still owed (notice.sh heals-unsaid).
+export const SAYS_MAX = 3;
+export const SAY_TRIES = 3;
+// id: the line's stable delivery id (sayId); flight: when its send began, kept until notice.sh reports it
+// delivered (round 2, B); batch: the ref of the grouped alarm that carries it, kept before its first send and
+// told again unchanged until notice.sh reports it delivered (round 3, 1).
+export interface Said { n: number; at: number; tries?: number; id?: string; flight?: number; batch?: string }
+export const sayId = (e: { n: number; at: number }): string => `${e.at}-${e.n}`;
+const dayIn = (s: number, tz: string) => new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(s * 1000));
+const clockIn = (s: number, tz: string) => new Date(s * 1000).toLocaleTimeString("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" });
+// When the count was made, as people say it: "today at 9:15 PM" or "yesterday at 9:15 PM". A time ahead of
+// now (a clock set back) is read as now (round 2, G).
+export function healsWhen(at: number, now: number, tz: string): string {
+  const t = Math.min(at, now);
+  return `${dayIn(t, tz) === dayIn(now, tz) ? "today" : "yesterday"} at ${clockIn(t, tz)}`;
+}
+// The line his bot says for a count made at `at`, as of now: null once the day it counts has passed; on
+// the day it was made, as before ("today"); the day after, reworded to the day it counts. A count dated
+// ahead of now is clamped to now, never dropped (round 2, G).
+export function healsLine(e: Said, now: number, tz: string): string | null {
+  const at = Math.min(e.at, now);
+  if (now - at >= HEALS_DAY_S) return null;
+  if (dayIn(at, tz) === dayIn(now, tz)) return `Cain froze and was restarted ${e.n} times today. Each fresh start brought him back.`;
+  return `In the 24 hours up to ${healsWhen(at, now, tz)}, Cain froze and was restarted ${e.n} times. Each fresh start brought him back.`;
+}
 // raised: the stop and its time. told: the owner was told of it (only then is the clear told); false
 // marks a quiet frozen raise, and a raised record with no told field (from before 0.25.2) counts as told,
 // so its clear still goes out. fresh: when the App asked for a fresh start for it, freshRun and
@@ -357,13 +398,14 @@ export const HEALS_TELL_N = 4;
 // replacement run started, as root's run record has it (only that confirms the fresh start). freshAt:
 // the last confirmed fresh start, kept across clears (FRESH_GAP_S); freshOk: that one brought him back.
 // heals: the confirmed fresh starts that brought him back within HEALS_DAY_S; healsTold: when their count
-// was due; sayOwed: that count's line, kept until notice.sh says it was delivered. up: a frozen raise
+// was due; says: each count owed to him, oldest first, with when it was made and its failed sends (sayOwed:
+// 0.25.2's single line, read once as a count made at healsTold; probe/main.ts readStuck). up: a frozen raise
 // already named usage-limit; sig: a limit line already told (or seen at the clear), not told again while
 // it stays in sight.
 export interface Stuck {
   raised?: StopKind; at?: number; told?: boolean;
   fresh?: number; freshRun?: string; freshPass?: string; taken?: number; ended?: number; restarted?: number;
-  freshAt?: number; freshOk?: true; heals?: number[]; healsTold?: number; sayOwed?: string;
+  freshAt?: number; freshOk?: true; heals?: number[]; healsTold?: number; says?: Said[]; sayOwed?: string;
   up?: true; sig?: string;
 }
 export const stopTold = (st: Stuck): boolean => st.raised !== undefined && st.told !== false;
@@ -386,12 +428,37 @@ const mins = (s: number) => Math.floor(s / 60);
 function across(st: Stuck): Stuck {
   return { ...(st.freshAt !== undefined ? { freshAt: st.freshAt } : {}), ...(st.freshOk ? { freshOk: true as const } : {}),
     ...(st.heals?.length ? { heals: st.heals } : {}), ...(st.healsTold !== undefined ? { healsTold: st.healsTold } : {}),
-    ...(st.sayOwed ? { sayOwed: st.sayOwed } : {}) };
+    ...(st.says?.length ? { says: st.says } : {}) };
 }
+// The quiet heal's rules, numbered (the pull request names each one's test):
+//   1. A frozen session nothing excuses is started fresh with nobody told: a fresh mark names the run and
+//      the pass that asked, and the stop's state is kept before the mark (none kept: told as before).
+//   2. A session excused (a draft, a dialog, a turn at work) until the cap ran out is never started fresh.
+//   3. fresh-take uses only a mark that still holds (this run, the App's own way, under FRESH_WAIT_S old,
+//      still asked for, no answer or transcript change since, his screen read again with nothing that
+//      excuses him), and checks the request and the answer again under the fresh lock before it publishes
+//      the taken marker; any other mark is removed and nothing is ended.
+//   4. Only the replacement run's own recorded start confirms the fresh start; the bound and the hour run
+//      from it.
+//   5. While a take is pending (taken, no replacement run yet) no answer clears, and only an answer to an
+//      ask made after the end (after the replacement start, once one did) heals. A quiet clear reads the
+//      taken marker again under the fresh lock and keeps the stop pending when one stands for it. A take
+//      with no fresh-done TAKEN_EXPIRE_S on holds nothing: an answer to an ask after it clears quietly.
+//   6. Each step has one deadline, FRESH_WAIT_S + SLACK_S: not taken, not ended, or no replacement run is
+//      told as frozen-nostart, after fresh-done, the run record and his answer are read again. A mark taken
+//      and not shown ended has TAKEN_NOSTART_S from the taken marker instead (round 3, 2), so a pass lands
+//      after the take expires, and an answer to an ask after the take clears quietly there.
+//   7. A freeze within FRESH_GAP_S of a confirmed fresh start is told at once: frozen-again when that one
+//      brought him back, frozen-tried otherwise.
+//   8. The HEALS_TELL_N-th quiet heal within a day is told once in one line from his bot, queued behind
+//      any line still owed, dropped once its day has passed, kept marked in flight while it is sent and
+//      taken off only once delivered, and after SAY_TRIES failed sends (or a send whose outcome was lost)
+//      told as one grouped alarm whose ref and lines are kept before its first send and told again unchanged
+//      until notice.sh reports it delivered (round 3, 1).
 // tell: notice.sh tells the owner (state kept only on its exit 0); fresh: the App asks the run script to
 // start this run of his session fresh, nobody told (cause: for the tell when that can't be asked); clear
-// with told: notice.sh takes the told stop down; clear without: back quietly. The day's heals line is
-// kept in st.sayOwed, and probe/main.ts says it until notice.sh delivers it.
+// with told: notice.sh takes the told stop down; clear without: back quietly. The day's heals lines are
+// kept in st.says, and probe/main.ts says each until notice.sh delivers it.
 export function stopJudge(st: Stuck, f: StopFacts): {
   st: Stuck; tell?: { kind: StopTell; cause: string }; fresh?: { run: string; pass: string; cause: string }; clear?: true; told?: true;
 } {
@@ -412,20 +479,27 @@ export function stopJudge(st: Stuck, f: StopFacts): {
       }
     }
     // Taken, and no replacement run yet: the old run may still answer before it ends, so nothing clears.
-    const pending = quiet && s.restarted === undefined && (s.taken !== undefined || s.ended !== undefined);
+    // A take with no fresh-done and no replacement run TAKEN_EXPIRE_S after it was abandoned (fresh-take
+    // killed before it printed end, or the run script never ended the run; follow-up 2): it holds nothing.
+    const abandoned = quiet && s.restarted === undefined && s.ended === undefined && s.taken !== undefined && f.now - s.taken >= TAKEN_EXPIRE_S;
+    const pending = quiet && s.restarted === undefined && !abandoned && (s.taken !== undefined || s.ended !== undefined);
     // Only an answer to an ask made after the raise, and once a fresh start ended the old run, after
-    // that end (after the replacement run started, once one did): root's own fact. An answer from the
-    // old run between the take and its end never counts.
-    const from = s.at === undefined ? undefined : Math.max(s.at, s.restarted ?? s.ended ?? 0);
+    // that end (after the replacement run started, once one did; after the take, once it was abandoned):
+    // root's own fact. An answer from the old run between the take and its end never counts.
+    const from = s.at === undefined ? undefined : Math.max(s.at, s.restarted ?? s.ended ?? s.taken ?? 0);
     if (!pending && h.asked !== undefined && from !== undefined && h.asked > from && h.answered !== undefined && h.answered >= h.asked) {
       const keep: Stuck = { ...across(s), ...(sig ? { sig } : {}) };
       if (told) return { st: keep, clear: true, told: true };
-      if (s.restarted === undefined) return { st: keep, clear: true };          // back by himself, before any fresh start
+      // Back by himself before any fresh start, or after a take that was abandoned (round 2, E): no fresh
+      // start happened, so nothing is counted and freshOk isn't set; only a confirmed restart heals.
+      const restarted = s.restarted;
+      if (restarted === undefined) return { st: keep, clear: true };
       // Healed quietly: counted, and the HEALS_TELL_N-th within a day told once.
-      const heals = [...(s.heals ?? []).filter((t) => f.now - t < HEALS_DAY_S), s.restarted];
+      const heals = [...(s.heals ?? []).filter((t) => f.now - t < HEALS_DAY_S), restarted];
       const out: Stuck = { ...keep, freshOk: true, heals };
+      // Queued behind any line still owed, never in its place (follow-up 3).
       if (heals.length >= HEALS_TELL_N && !(s.healsTold !== undefined && f.now - s.healsTold < HEALS_DAY_S))
-        return { st: { ...out, healsTold: f.now, sayOwed: `Cain froze and was restarted ${heals.length} times today. Each fresh start brought him back.` }, clear: true };
+        return { st: { ...out, healsTold: f.now, says: [...(s.says ?? []), { n: heals.length, at: f.now }].slice(-SAYS_MAX) }, clear: true };
       return { st: out, clear: true };
     }
     // Frozen, then the limit seen: named once more as what it is (and told, whether or not frozen was).
@@ -444,8 +518,10 @@ export function stopJudge(st: Stuck, f: StopFacts): {
         if (f.now - s.ended >= late)
           return { st: { ...s, told: true }, tell: { kind: "frozen-nostart", cause: `his session was ended ${mins(f.now - s.ended)} minutes ago and no new one started` } };
       } else if (s.taken !== undefined) {
-        // Taken, and the run not shown ended within one probe interval of the take.
-        if (f.now - s.taken >= late)
+        // Taken, and the run not shown ended by TAKEN_NOSTART_S after the take (round 3, 2: from the taken
+        // marker's time, a pass's room after the take expires; an answer to an ask after the take, read by
+        // then, cleared quietly above).
+        if (f.now - s.taken >= TAKEN_NOSTART_S)
           return { st: { ...s, told: true }, tell: { kind: "frozen-nostart", cause: `taken ${mins(f.now - s.taken)} minutes ago and his session not seen ended` } };
       } else {
         // Back by himself before the take (an answer seen by root's broker, or his transcript moved, since

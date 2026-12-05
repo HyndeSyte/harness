@@ -1,12 +1,20 @@
 # Changelog
 
-## 0.25.3
+## 0.25.4
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.25.3
+
+- If Cain answers again at the very moment the App starts his session fresh, the fresh start is now followed through and counted, instead of being lost.
+- If a fresh start of his session gets stuck part way and he answers a liveness check asked after it, within about 15 minutes of that stuck start, the stop now comes down quietly instead of telling you the App couldn't start him fresh. With no such answer by then, you are told as before.
+- The line counting a day's quiet restarts is never lost and normally comes once. If his bot can't take it after three tries, or a send is cut off before the App knows how it went, it reaches you once as an alarm instead (after a cut-off send you may rarely get both), and each such alarm reaches you, even one worded like an earlier day's. An alarm that reaches neither his bot nor your phone is kept and sent again until one of them takes it, and a later count joins it instead of replacing it. A line whose day has passed is dropped. A newer count waits behind an older one instead of replacing it.
+- If the App can't use the lock its quiet fresh starts need, you get one alarm saying so ("Cain's quiet fresh starts are off"), and a frozen session is told as before instead of started fresh quietly.
+- A record of a stop left behind once can no longer hide later ones, so a stop that cleared stays cleared.
 
 ## 0.25.2
 
