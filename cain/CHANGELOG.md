@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.25.6
+## 0.26.1
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,16 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.26.0
+
+- A change held after its last review round, with a serious finding left, can now ship once the parts that finding is about are cut and one outside check of the cut passes. Before, it stayed held for good.
+- The check reads the whole cut itself (the code taken out since the last round), never only Cain's account of it, and asks whether the cut removes each serious risk and adds none. If it can't see all of the cut, it can't pass. The tests on that exact version must also have passed on GitHub before its Ship card shows.
+- It runs once per change, ever, and only after the last round. OpenAI answers it, or Gemini when OpenAI is down, never Claude.
+- If it passes, the Ship card for that exact version says the parts were cut, with the last round's review line and the check's own line. If it fails, the change stays held, with no second try.
+- The check reads only the cut itself and the last round's serious findings. Cain's own note of what he cut stays on the Pi and never reaches it.
+- The Ship card for a cut shows only once every required test on that exact version is there and passed. A missing test holds it, and a failed one is said as failed.
+- If you answer the held change's decision, or grant it more rounds, after the cut check was started, the check no longer leads to a Ship card: the decision is yours.
 
 ## 0.25.5
 

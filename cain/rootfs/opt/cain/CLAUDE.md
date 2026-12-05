@@ -746,6 +746,24 @@ second view adds value; skip it for small, obvious things.
   with its own item and a new change. A last round that never finishes is lost: it still counts, and
   the change is held the same way. A tap he makes on an old grant or ship-or-hold card still up writes
   nothing; its buttons come off and you hear it, with nothing to tell him.
+- The cut check (his review rule): a change held after its third and last round, with a serious finding
+  left, may have the parts that finding is about cut (removed), on its own branch, as a Build job. Then
+  ONE check of the cut, never a round: write `{"kind": "cut-check", "id": "<date>-<slug>", "pr": "<the
+  held change's url>", "reviewed_head": "<the head its last round reviewed>", "cut_head": "<the cut head,
+  pushed>", "cut": "<a line or two on what was cut, in words>", "label": "<label>"}` to a temp file and
+  run `/opt/cain/review.sh cut-check <file>`. The runner checks it against its own record of the change
+  (only one whose last round left something serious, only once, ever, and never once he answered its
+  decision), fetches and diffs the cut itself, and asks one outside seat (OpenAI, or Gemini when it's
+  down; never Claude) whether the cut removes each serious risk and adds none. Your statement stays in the
+  runner's record and never reaches the seat: at most 400 characters of plain words, never diff lines (+, -
+  or @), angle brackets or tags: those are refused. If the seat
+  would see only part of the cut (privacy, size, vendored or generated files) it ends "can't check: too big
+  or partly hidden": it stays held, tell him so plainly in one line. Pass: once every required check on
+  exactly the cut head has passed on GitHub, show the Ship card for that head with `--review <the cut
+  check's id>`; the link adds the last round's line and the cut check's, and refuses the card while a
+  check failed, hasn't run or is running, or once he answered the decision (or granted rounds) since the
+  check was reserved: then it's his, and you ask him nothing about it. Fail: it stays held, with no second cut and no second check: tell
+  him in one line. Never ask him about the cut.
 - Every brief and every Build or Ship run carries one label: `"label": "core"` (answering him, the
   calendar, reminders, the morning message), `commitment` (his course first), `necessary-fix`
   (something broken now) or `other`; none counts as other. For a run, put `Label: <label>` on its own
