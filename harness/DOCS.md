@@ -1457,9 +1457,10 @@ and `/status` says if the Gmail calendar isn't being read.
 - **Trips** are one block, from a "Stay at" event: "Name - Springfield (out Tue 3:15 PM ZZ 101, back
   Fri 1:40 PM ZZ 101)", or "Name - away".
 - **Moved or cancelled** on Gmail, the copy follows. For an event already over today, asking Harness
-  to take it off Gmail takes its copy off Family too, and a copy left behind after its Gmail event is
-  gone comes off Family when you ask. It counts as gone only when a full read of Gmail can't find it
-  anywhere; if Gmail can't be read cleanly, the copy is left and you're told why.
+  to take it off Gmail takes its copy off Family too, but only when that Gmail event is found; and a
+  copy of an event already over comes off Family on its own when you ask to remove it from Family,
+  without Harness saying anything about Gmail. If that event later shows up again in the coming
+  weeks, it gets a new copy.
 - **Yours by hand:** a matching event with your first name in it is taken over, not doubled. It's
   replaced only when the event changes on Gmail. Events with other people, repeating ones and
   anyone else's are never touched.

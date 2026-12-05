@@ -53,6 +53,10 @@ GIVE_UP_READS = 12             # six hours of a copy being there but not listed
 CONFIRM_AFTER = timedelta(minutes=2)   # the second look before a removal, not the next usual read
 
 
+# 0.26.3, round 3: a copy's record claimed by a change he asked for (calendar_change.py), between its check and its
+# write. The sync never touches a claimed record: it isn't live, isn't "asked_off", and is never copied again.
+CLAIMED = "taking_off"
+
 HOLD = "family_copy_hold:"     # meta, per copy: a read showing these old times is from before his change
 HOLD_FOR = timedelta(hours=3)
 
@@ -629,12 +633,15 @@ class FamilyCopy:
         now = self.ledger.now()
         stopped = self._stopped_words()
         live = self._live()
-        claimed = {caldav.href_path(r["href"]) for r in live if r["hand"]} | {r["uid"] for r in live}
+        taking = self.ledger.db.execute("SELECT * FROM family_copies WHERE state=?", (CLAIMED,)).fetchall()
+        claimed = {caldav.href_path(r["href"]) for r in live + taking if r["hand"]} | {r["uid"] for r in live + taking}
         free = [i for i in family if caldav.href_path(i.href) not in claimed
                 and i.occ.uid not in claimed and i.href not in self.deleted]
         for key, want in sorted(wants.items(), key=lambda kv: _text(kv[1].start)):
             row = self.ledger.db.execute("SELECT state, start FROM family_copies WHERE key=?",
                                          (key,)).fetchone()
+            if row is not None and row["state"] == CLAIMED:
+                continue                       # a change he asked for is taking it off: never touched here
             again = row is not None and row["state"] == "done" and row["start"] != _text(want.start)
             if want.word in stopped or want.quiet or (
                     row is not None and not again and row["state"] not in ("cancelled", "lost")):

@@ -2,11 +2,10 @@
 
 ## 0.26.3
 
-- **The Family copy goes with an event that's already over.** Ask Harness to take off a Gmail event from earlier today and its copy on Family comes off too, and the receipt says "(Gmail and Family)".
-- **A copy left behind can be taken off.** If a Gmail event already over was removed before this fix and its Family copy stayed, ask to take that copy off Family and it goes, instead of being told to change it on Gmail.
-- Undo puts both back. Copies of events still to come, copies of past events when their Gmail event moves, and your own events on Family work as before.
-- A leftover copy is only called gone from Gmail when a full read of Gmail proves it. If Gmail can't be read, or one of its events can't, the copy is left and you're told why. If the event moved to another day, only the old copy comes off, and its new copy follows as usual.
-- If the copy changes in the moment before it's taken off, it's left as it is and the receipt says so. Undo puts the copy's record back exactly as it was.
+- **The Family copy goes with an event that's already over.** Ask Harness to take off a Gmail event from earlier today and its copy on Family comes off too, and the receipt says "(Gmail and Family)". If that Gmail event isn't found, nothing is touched on Family either, and you're told so.
+- **A copy of an event already over can be taken off Family.** Ask to remove it from Family and only that copy goes; the card and the receipt say "(the Family copy)" and nothing about Gmail. If that event comes back into the coming weeks on Gmail, it gets a new copy as usual.
+- Undo puts things back, except an old copy next to a new one Harness has made since: then Undo says so and changes nothing. Copies of events still to come, copies of past events when their Gmail event moves, and your own events on Family work as before.
+- A copy being taken off is held for that change until it's done, so the copy keeping can't change it halfway. If the removal doesn't go through, the copy stays as it was, and a removal tried again never counts its own first try as a change.
 
 ## 0.26.2
 
