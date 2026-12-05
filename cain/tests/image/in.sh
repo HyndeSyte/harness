@@ -790,7 +790,7 @@ return \"\$signin\"; }"
     rm -rf "$sopt" "$sdata"
   done
   # A broken sign-in rule in the image: no answer in time is logged and is no sign-in.
-  rdir="$(mktemp -d)"; printf '#!/bin/bash\ntrap "" TERM; sleep 30\n' > "$rdir/signin-screen.sh"; chmod 0755 "$rdir/signin-screen.sh"
+  rdir="$(mktemp -d)"; printf '#!/bin/bash\ntrap "" TERM; exec sleep 30\n' > "$rdir/signin-screen.sh"; chmod 0755 "$rdir/signin-screen.sh"
   rc=0; said="$(OPT="$rdir" SIGNIN_TIMEOUT_S=1 signin_state "  Not logged in · Run /login" 2>&1)" || rc=$?
   [ "$rc" = 2 ] || fail "a hung sign-in rule answered $rc, not 2"
   printf '%s\n' "$said" | grep -qF "gave no answer within 1 seconds (exit 137)" || fail "a hung sign-in rule's line: $said"

@@ -29,7 +29,7 @@ const stub = (body: string) => {
   writeFileSync(f, `#!/bin/bash\ncat >/dev/null\n${body}\n`, { mode: 0o755 });
   return f;
 };
-const BROKEN: [string, string][] = [["exit 2", "exit 2"], ["a hang", "trap '' TERM; sleep 30"]];
+const BROKEN: [string, string][] = [["exit 2", "exit 2"], ["a hang", "trap '' TERM; exec sleep 30"]];
 
 // One rule, one table (Cain 0.26.1): the same screens through the script itself, through the probe's
 // screenOf, and through the run script's own login_needed line.
@@ -110,7 +110,7 @@ describe("the sign-in rule: Claude Code 2.1.317's real screens, one table for th
       }
     }
     expect(signinScreen(real, stub("exit 2"))).toBe("error: signin-screen.sh: exit 2");
-    expect(signinScreen(real, stub("trap '' TERM; sleep 30"), 500)).toMatch(/^error: signin-screen\.sh: no answer within 0\.5 seconds/);
+    expect(signinScreen(real, stub("trap '' TERM; exec sleep 30"), 500)).toMatch(/^error: signin-screen\.sh: no answer within 0\.5 seconds/);
     expect(signinScreen(real, "/nonexistent/signin-screen.sh")).toBe("error: signin-screen.sh: exit 127");
     // An error in the under-way check is an error too, never a sign-in.
     const second = stub('[ "$1" = under-way ] && exit 3; exit 1');
@@ -154,7 +154,7 @@ describe("the sign-in rule: Claude Code 2.1.317's real screens, one table for th
     const two = pass(stub("exit 2"));
     expect(two).toMatchObject({ code: 0, out: "state=ready\n" });
     expect(two.logs).toEqual(["LOG The sign-in rule (signin-screen.sh) failed (exit 2): no sign-in alarm from it this pass; read again next pass"]);
-    for (const [body, rc] of [["sleep 30", "124"], ["trap '' TERM; sleep 30", "137"], ["exit 143", "143"]]) {
+    for (const [body, rc] of [["exec sleep 30", "124"], ["trap '' TERM; exec sleep 30", "137"], ["exit 143", "143"]]) {
       const r = pass(stub(body), "1");
       expect([body, r.code, r.out]).toEqual([body, 0, "state=ready\n"]);
       expect([body, r.logs]).toEqual([body, [`LOG The sign-in rule (signin-screen.sh) gave no answer within 1 seconds (exit ${rc}): no sign-in alarm from it this pass; read again next pass`]]);
