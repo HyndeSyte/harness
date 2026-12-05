@@ -7,7 +7,7 @@
 - Things on your list marked for you still show, below the live questions, as things to do rather than taps. An item that also has a live question shows once, as the question.
 - A question whose words your site's filter would keep at home shows only as "A question waits in Discord", with its link and nothing else.
 - An edit to the plain lines on your list now updates your site too.
-- If the App can't read what waits in Discord for a while, your list still updates on your site, with the questions as they last were, and you're told after 10 minutes.
+- If the App can't read what waits in Discord, your site simply keeps what it last showed (its age bar says how old) and nothing new goes up until it can; you're told after 10 minutes.
 - After installing, deploy the site from main as usual, before you turn on the new dry run line.
 
 ## 0.25.4

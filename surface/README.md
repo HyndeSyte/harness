@@ -317,35 +317,44 @@ the owner's tap in Discord now: the open asks and open cards with buttons that C
   message whose buttons are up, with no outcome (answered, expired, replaced) and its own expiry not passed.
   Cain's asks and Ship cards give the question as posted; the calendar specialist's cards their whole text
   (the title is its first line); the link's own tap cards (the keeper's rotation, drill and retry cards) no
-  text. Stop, Turn back on, the morning message and his plain replies are never rows. Round 2 of review:
-  the privacy filter below runs in the feed itself, as root (`feed/main.ts` `filterText`, the exporter's own
-  `waitingText` on the policy root pinned), on each full text (a text over 4000 characters, too long to
+  text. Stop, Turn back on, the morning message and his plain replies are never rows. The privacy filter
+  below runs in the feed itself, as root (`feed/main.ts` `liveFilter`, the exporter's own `waitingText`), on
+  a policy made exactly as the exporter run makes it: the pinned private terms, config and added terms (the
+  same bytes the run copy hands the exporter as `--private-terms`, `--config` and `--added-terms`), the
+  config checked the same way (`configProblem`), and the exporter run's own environment (`side.ts`
+  `exporterEnv`, the one function that also builds the environment the uploader runs the exporter in). A
+  test runs both on the same raw texts and pinned policy and checks they hold the same ones. It runs on each
+  full text (a text over 4000 characters, too long to
   check whole, counts as none). The uploader is handed only each row's excerpt that passed, or no text (the
   generic line), with its message, time and item: never a full text, nor a word past the excerpt. That input
   (`run/waiting.json`) lasts one tick: it is removed before each tick and after it, whatever the tick ended
   in, which also removes any left by an earlier build. The exporter runs the filter again on what it is
   handed. An edit anywhere in a text makes an upload due.
-- **Records that can't be read never empty the list** (rounds 1 and 2 of review). Each copy of the link's
-  records is validated whole (`usableLink`) before their generations are compared (`linkState`): a
-  `messages` object whose every record passes `messageOk` (its key a Discord id; `kind`, `buttons`,
-  `outcome`, `expires`, `gone`, `question`, `q.q`, `card`, `item` and `posted` each absent, null included,
-  or of the link's own type), `cards` an object or absent (the link's fresh state may have none), `dm`
-  absent, null or a Discord id, and `saveGen` absent or a count. A copy with one malformed record is
-  unusable whole, and the other copy is used. An empty list goes up only from a usable copy with no open
-  rows. When neither copy is usable and live rows were sent before, the feed says so in `status.txt` at
-  once and keeps uploading record changes with the last good rows (root's own filtered copy,
-  `waiting-last.json`, under the same `live`), so the site keeps its last questions; with none kept, it
-  skips the tick. After 10 minutes (`LINK_GRACE`) it raises `surface-off` ("the link's records can't be
-  read"), and uploads meanwhile leave that alarm up. Once a read works again an upload is owed (`healPending`,
-  on disk, so it survives a failed try and a restart), and only its success clears the alarm.
+- **The link's records, checked strictly.** Each copy of the link's records is checked whole (`usableLink`)
+  before their generations are compared (`linkState`). A message record counts only when every field that
+  decides whether it is open is present and of the shape the link writes (`messageOk`): its key a Discord
+  id, `digest` a string, `until` a time, `kind` one of the link's kinds, `buttons` true or false, `outcome`
+  absent or one of answered, expired, replaced, and `gone` absent or true or false (null is refused where
+  the link never writes one). A record that could still be open (an ask, Ship card, card or notice with its
+  buttons up, no outcome, not gone) also needs its `item` and `question`, `posted` (a positive time),
+  `expires` (a time, or null for none), and for an ask or Ship card its question text (`q.q`), for a card its
+  card number (the link's Stop card excepted). One empty or incomplete record makes its whole copy unusable,
+  and the other copy is used. `cards` is an object or absent, `dm` absent, null or a Discord id, `saveGen`
+  absent or a count. An empty list goes up only from a usable copy with no open rows.
+- **No outage fallback.** When neither copy is usable once live rows were sent, nothing new goes up for the
+  live list: the feed holds the upload (`held: the link's records can't be read`), so the site keeps
+  whatever it last showed, and its own age bar says how old that is. The feed keeps no copy of the rows and
+  republishes nothing. `status.txt` says so from the first such tick, and after 10 minutes (`LINK_GRACE`)
+  it raises `surface-off` ("the link's records can't be read"). The first usable read clears that alarm,
+  and whatever changed meanwhile goes up by the usual rules.
 - **What is sent per row**: `text` (at most 160 characters), `link`
   (`https://discord.com/channels/@me/<his DM's id>/<the message's id>`, nothing else), `posted` (its age)
   and `item`: the record code of one of the snapshot's own items, or null (a code no item has is never
   sent). And `live`, a number that grows whenever the rows change, and `waiting_more`: past 50 open rows
   (`WAITING_MAX`) the newest 50 are sent and the rest only counted, never a refusal of the input; the site
-  shows the count with a link to his DM. Nothing else leaves the Pi. Round 2 of review: `waiting_more` is
-  optional in the signed shape: a version 5 signed without it (as an exporter from before the count signed
-  it) still verifies in the Worker, the exporter's `--verify` and the app, and reads as 0.
+  shows the count with a link to his DM. Nothing else leaves the Pi. `waiting_more` is optional in the
+  signed shape: a version 5 signed without it still verifies in the Worker, the exporter's `--verify` and the
+  app, and reads as 0; present, it must be a count (`waitingMoreOf`), so a signed null is refused.
 - **The privacy filter** (`waitingText`, `liveTextProblem`). It runs on the full text first, before any
   title is taken or anything cut, and live text gets the same strictness as an unattended row: the private
   marker, the private terms and every stem (the generic money and health stems included), money amounts,

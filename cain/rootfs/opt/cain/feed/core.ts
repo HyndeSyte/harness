@@ -157,7 +157,7 @@ export function rotationAlarm(s: Setup, now: number): string | null {
 // passed; one Discord no longer has (gone) is left out. Stop, Turn back on, the morning message and his plain
 // replies wait on nothing and are never rows.
 // Round 1 of review: the privacy rules run on the full text before any title is taken or anything cut.
-// Round 2: they run here, in root's feed (feed/main.ts filterText, the exporter's own rules), never in the
+// Round 2: they run here, in root's feed (feed/main.ts liveFilter, the exporter's own rules), never in the
 // uploader: what the uploader is handed (filtered) is only each row's excerpt that passed, or null (the
 // generic line), with its metadata. A text too long to check whole (past TEXT_MAX) is null.
 export interface WaitRow { message: string; text: string | null; posted: number; item: string | null; title?: "first-line" }
@@ -236,7 +236,7 @@ export function waitingOf(state: unknown, now: number, dmSeen?: string): Waiting
   rows.sort((a, b) => b.posted - a.posted || (a.message < b.message ? -1 : 1));
   return { dm, rows };
 }
-// The link's state as it reads it: each copy validated whole (usableLink) first, then, of the usable ones
+// The link's state as it reads it: each copy checked strictly and whole (usableLink) first, then, of the usable ones
 // (the second written first), the one with the higher saveGen. Texts in, so this stays pure; null when
 // neither copy is usable (missing, unparsable, or the wrong shape), which never stands for "no rows".
 export function linkState(a: string | null, b: string | null): unknown {
@@ -246,8 +246,8 @@ export function linkState(a: string | null, b: string | null): unknown {
   if (!y) return x;
   return (y.saveGen ?? 0) > (x.saveGen ?? 0) ? y : x;
 }
-// Round 1 of review: how long the link's records may stay unusable before the feed raises it (meanwhile the
-// site keeps its last rows and the feed skips its ticks).
+// How long the link's records may stay unusable before the feed raises it (meanwhile nothing goes up, so the
+// site keeps what it last showed; no rows are kept or republished).
 export const LINK_GRACE = 10 * MIN;
 export const LINK_UNREADABLE = "the link's records can't be read, so your site keeps the questions it last showed";
 // What makes an upload due: a digest of the rows (message, the full text, item, title; never posted, which
