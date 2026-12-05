@@ -8216,8 +8216,10 @@ class CalendarChange:
 
     def _gmail_fenced(self, ended: dict) -> bool:
         """0.26.3, review round 2: the Gmail removal this ended copy's step follows, in the same part and before
-        it, landed (by its answer or by a read) with the version planning saw as its If-Match, so the calendar
-        refused it had the event changed since (a reschedule included). Anything it can't establish is False."""
+        it, landed with the version planning saw as its If-Match, so the calendar refused it had the event changed
+        since (a reschedule included). Review round 3 cut: only by the delete's own success answer. A read that
+        finds the event gone after a lost answer doesn't prove this delete did it (a lost 412, then a reschedule
+        and someone else's delete), so the copy is left. Anything it can't establish is False."""
         rec = self._recording
         planned = ended.get("gmail_etag") or ""
         if rec is None or not planned or _weak(planned):
@@ -8230,7 +8232,7 @@ class CalendarChange:
                 continue
             gmail = [r for r in steps[:at] if (r.get("entry") or {}).get("cal") == "gmail"
                      or (r.get("spec") or {}).get("fn") == "gmail_remove"]
-            return len(gmail) == 1 and gmail[0].get("status") == "landed" \
+            return len(gmail) == 1 and gmail[0].get("status") == "landed" and not gmail[0].get("by_read") \
                 and (gmail[0].get("entry") or {}).get("fenced_by") == planned
         return False
 
@@ -8720,6 +8722,7 @@ class CalendarChange:
             entry["changed_since"] = True      # nineteenth round: no version because it changed, not an old record
         rec["status"] = "landed"
         rec["back"] = iso(self.ledger.now())
+        rec["by_read"] = True              # 0.26.3 cut: a read says it is gone, not that this If-Match delete did it
         self._note_verified(plan, rec)
         with self.ledger.tx() as db:
             if not rec.get("applied"):

@@ -717,7 +717,7 @@ def test_r2_fix3_a_gmail_removal_sent_without_the_planned_version_leaves_family(
     assert m.seen()[-1].count(LEFT) == 1
 
 
-def test_r2_fix3_on_the_retry_path_a_confirmed_fenced_gmail_removal_lets_family_go(m):
+def test_r3_cut_on_the_retry_path_a_gmail_removal_confirmed_only_by_a_read_leaves_family(m):
     over(m)
     real = m.gmail.drop
 
@@ -729,8 +729,28 @@ def test_r2_fix3_on_the_retry_path_a_confirmed_fenced_gmail_removal_lets_family_
     m.gmail.drop = real
     assert m.copy_path in m.icloud.events
     later(m)
-    assert gmail_gone(m) and m.copy_path not in m.icloud.events and state(m) == "asked_off"
-    assert "(Gmail and Family)" in m.seen()[-1]
+    assert gmail_gone(m) and m.copy_path in m.icloud.events and state(m) == "done"
+    receipt = m.seen()[-1]
+    assert receipt.count(LEFT) == 1 and "removed as I planned it" in receipt
+    assert "(Gmail and Family)" not in receipt
+
+
+def test_r3_cut_a_refused_delete_whose_answer_is_lost_then_someone_elses_delete_leaves_family(m):
+    """Round 3's finding: the If-Match delete is refused (412) and that answer is lost; the event is then
+    rescheduled and deleted by someone else. A read finds it gone, and the Family copy must stay."""
+    over(m)
+
+    def refused_and_lost(address, uid, etag):
+        m.gmail.log.append(("drop", uid))
+        m.gmail.events[uid]["status"] = "cancelled"          # someone else's delete, after a reschedule
+        return caldav.Outcome("unknown")
+    real = m.gmail.drop
+    m.gmail.drop = refused_and_lost
+    through(m, m.tells("PT today was cancelled, take it off", ask(REMOVE_PT)))
+    m.gmail.drop = real
+    later(m)
+    assert gmail_gone(m) and m.copy_path in m.icloud.events and state(m) == "done"
+    assert "(Gmail and Family)" not in m.seen()[-1]
 
 
 def test_r2_fix4_unsure_delete_confirmed_by_a_read_then_undo_restores_the_copy(m):
