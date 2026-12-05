@@ -502,6 +502,22 @@ class TransactionAborted(BaseException):
     reopen_failed = False
 
 
+# 0.26.3: every write of a copy's record, by any writer (the copier, a calendar change, its Undo, an older version
+# opening this file), takes the next number of one counter the ledger keeps, by trigger. The number never goes back
+# and is never handed out twice, so a row read at revision N is that very row while it still reads N, whatever the
+# clock says. Added with IF NOT EXISTS, so an older version opening the file keeps the counter moving.
+FAMILY_COPY_REVS = (
+    "CREATE TABLE IF NOT EXISTS row_revs(name TEXT PRIMARY KEY, n INTEGER NOT NULL)",
+    "INSERT OR IGNORE INTO row_revs(name, n) VALUES('family_copies', 0)",
+    "CREATE TRIGGER IF NOT EXISTS family_copies_rev_insert AFTER INSERT ON family_copies BEGIN"
+    " UPDATE row_revs SET n=n+1 WHERE name='family_copies';"
+    " UPDATE family_copies SET rev=(SELECT n FROM row_revs WHERE name='family_copies') WHERE key=NEW.key; END",
+    "CREATE TRIGGER IF NOT EXISTS family_copies_rev_update AFTER UPDATE ON family_copies WHEN NEW.rev IS OLD.rev"
+    " BEGIN UPDATE row_revs SET n=n+1 WHERE name='family_copies';"
+    " UPDATE family_copies SET rev=(SELECT n FROM row_revs WHERE name='family_copies') WHERE key=NEW.key; END",
+)
+
+
 class Ledger:
     def __init__(self, path: str, clock: Callable[[], datetime] = utcnow):
         self.path = path
@@ -567,7 +583,10 @@ class Ledger:
             # family_add.py): each write recorded before it's sent, and how the reads are going.
             "meaning_receipts": (("reads", "INTEGER NOT NULL DEFAULT 0"),),
             "family_adds": (("reads", "INTEGER NOT NULL DEFAULT 0"), ("settle_json", "TEXT NOT NULL DEFAULT ''")),
-            "calendar_changes": (("settle_json", "TEXT NOT NULL DEFAULT ''"),)}
+            "calendar_changes": (("settle_json", "TEXT NOT NULL DEFAULT ''"),),
+            # 0.26.3: a copy's record revision (FAMILY_COPY_REVS), the write identity an ended copy's removal
+            # and its Undo compare, never a clock reading.
+            "family_copies": (("rev", "INTEGER NOT NULL DEFAULT 0"),)}
         with self.tx() as db:              # all or nothing: a stop halfway leaves the file as it was
             unread = "reads" not in {r[1] for r in db.execute("PRAGMA table_info(meaning_receipts)")}
             unseen = "seen" not in {r[1] for r in db.execute("PRAGMA table_info(family_gmail)")}
@@ -585,6 +604,8 @@ class Ledger:
                 # and kept by versions that retired blocks gone missing, so each counts as found
                 # there, and Google later having nothing for it is his removal, never a write again.
                 db.execute("UPDATE family_gmail SET seen=1")
+            for sql in FAMILY_COPY_REVS:
+                db.execute(sql)
 
     def _rules_need_a_tap(self) -> None:
         """Once, on the first open by 0.5.1 or later: rules stored before his tap existed
