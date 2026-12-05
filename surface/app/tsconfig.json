@@ -11,6 +11,7 @@
     "node_modules",
     "__tests__/fixtures/make.ts",
     "__tests__/fixtures/make-v5.ts",
+    "__tests__/fixtures/make-v5-no-more.ts",
     "scripts/check-dist.test.ts"
   ]
 }

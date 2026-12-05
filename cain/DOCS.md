@@ -225,9 +225,10 @@ expiry or buttons coming off take a row away at the next upload. A question whos
 shows only as "A question waits in Discord" with its link: the filter reads the whole text first, and any word
 off the word lists, a name or a money or health word holds it too. Only the question's words and the link leave
 the Pi. Past 50 open questions the newest 50 show, with how many more wait and a link to your conversation.
-If the link's records can't be read, your site keeps the questions it last showed, the App uploads nothing
-meanwhile, and after 10 minutes it tells you (Your site stopped updating) until they can be read again. Held
-texts are listed in `left-out.txt`. Things on your list marked for you follow, as things to do.
+The filter runs as root: the uploader is handed only the words that passed, never a question's whole text.
+If the link's records can't be read, your site keeps the questions it last showed, changes to your list still
+go up with them, the feed's status says so at once, and after 10 minutes it tells you (Your site stopped
+updating) until they can be read again and an upload has gone through. Held texts are listed in `left-out.txt`. Things on your list marked for you follow, as things to do.
 (surface/README.md, Needs you, live.)
 
 **What it keeps.** `/data/surface-feed` is root's (0711): `status.txt` (one line Cain may read: counts, the

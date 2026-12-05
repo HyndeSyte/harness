@@ -2,6 +2,7 @@
 // network. feed/main.ts (root) runs them; cain/tests/surface-feed.test.ts tests them.
 
 import { createHash } from "node:crypto";
+import { REFUSED_409, REFUSED_DOWNGRADE } from "../surface/shared/v5.ts";
 export const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 // The key listed active on main when this was built; its private half was in Cain's folder.
 export const OLD_KEY_ID = "6cb795b5feece885";
@@ -155,9 +156,10 @@ export function rotationAlarm(s: Setup, now: number): string | null {
 // when the link says so (buttons), it has no outcome (answered, expired, replaced) and its own expiry hasn't
 // passed; one Discord no longer has (gone) is left out. Stop, Turn back on, the morning message and his plain
 // replies wait on nothing and are never rows.
-// Round 1 of review: the full text goes to the exporter, never an excerpt: its privacy rules run on the
-// whole text before any title is taken or anything cut (export/lib.ts waitingText). A text too long for
-// them to check whole (past TEXT_MAX) goes as null, which the exporter sends as the generic line.
+// Round 1 of review: the privacy rules run on the full text before any title is taken or anything cut.
+// Round 2: they run here, in root's feed (feed/main.ts filterText, the exporter's own rules), never in the
+// uploader: what the uploader is handed (filtered) is only each row's excerpt that passed, or null (the
+// generic line), with its metadata. A text too long to check whole (past TEXT_MAX) is null.
 export interface WaitRow { message: string; text: string | null; posted: number; item: string | null; title?: "first-line" }
 export interface Waiting { dm: string; rows: WaitRow[] }
 export const TEXT_MAX = 4000; // the exporter's MATCH_SPAN
@@ -166,21 +168,40 @@ const SNOWFLAKE = /^[1-9]\d{14,21}$/;
 const snowTime = (id: string) => Number((BigInt(id) >> 22n) + 1420070400000n);
 const full = (t: unknown) => (typeof t === "string" && t.trim() && t.length <= TEXT_MAX ? t : null);
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
-// A copy of the link's records the feed can use: an object with cards and messages objects (the link's own
-// test, link/publish.ts stateFile), a dm (when it has one) that is a Discord id, and a saveGen (when it has
-// one) that is a count. Anything else is unusable, never read as an empty list.
-export function usableLink(v: unknown): v is { dm?: string; saveGen?: number; cards: Record<string, unknown>; messages: Record<string, unknown> } {
-  if (!isObj(v) || !isObj(v.cards) || !isObj(v.messages)) return false;
-  if (v.dm !== undefined && !(typeof v.dm === "string" && SNOWFLAKE.test(v.dm))) return false;
-  return v.saveGen === undefined || (typeof v.saveGen === "number" && Number.isSafeInteger(v.saveGen) && v.saveGen >= 0);
+// Absent: missing or null (JSON keeps a null the link wrote).
+const absent = (v: unknown) => v === undefined || v === null;
+const num = (v: unknown) => typeof v === "number" && Number.isFinite(v);
+// Round 2 of review: one message record of the link's (link/core.ts Shown), checked in the fields that decide
+// whether it is an open row and where its link goes: its id a Discord id, and kind, buttons, outcome, expires,
+// gone, question, its question text, card, item and posted each absent or of the link's own type.
+export function messageOk(id: string, m: unknown): boolean {
+  if (!SNOWFLAKE.test(id) || !isObj(m)) return false;
+  for (const [k, t] of [["kind", "string"], ["buttons", "boolean"], ["outcome", "string"], ["gone", "boolean"], ["question", "string"], ["item", "string"]] as const)
+    if (!absent(m[k]) && typeof m[k] !== t) return false;
+  if (!absent(m.expires) && !num(m.expires)) return false;
+  if (!absent(m.posted) && !num(m.posted)) return false;
+  if (!absent(m.card) && !(typeof m.card === "number" && Number.isSafeInteger(m.card))) return false;
+  return absent(m.q) || (isObj(m.q) && (absent(m.q.q) || typeof m.q.q === "string"));
+}
+// A copy of the link's records the feed can use: an object with a messages object whose every record passes
+// messageOk, cards an object or absent (round 2: the link's fresh state may have none: no cards), a dm
+// absent (null too) or a Discord id, and a saveGen absent or a count. Anything else is unusable, never read
+// as an empty list, and a copy with one malformed record is unusable whole (its other copy is then used).
+export interface LinkCopy { dm?: string | null; saveGen?: number; cards?: Record<string, unknown> | null; messages: Record<string, unknown> }
+export function usableLink(v: unknown): v is LinkCopy {
+  if (!isObj(v) || !isObj(v.messages)) return false;
+  if (!absent(v.cards) && !isObj(v.cards)) return false;
+  if (!absent(v.dm) && !(typeof v.dm === "string" && SNOWFLAKE.test(v.dm))) return false;
+  if (!(v.saveGen === undefined || (typeof v.saveGen === "number" && Number.isSafeInteger(v.saveGen) && v.saveGen >= 0))) return false;
+  return Object.entries(v.messages).every(([id, m]) => messageOk(id, m));
 }
 // The open rows of a usable copy (usableLink), with the DM to link them under: the copy's own, else the one
 // last seen (`dmSeen`). Null only when no DM is known yet (nothing to send; the snapshot stays version 4).
 export function waitingOf(state: unknown, now: number, dmSeen?: string): Waiting | null {
   if (!usableLink(state)) return null;
-  const dm = state.dm ?? dmSeen;
+  const dm = typeof state.dm === "string" ? state.dm : dmSeen;
   if (!dm || !SNOWFLAKE.test(dm)) return null;
-  const cards = state.cards as Record<string, { text?: unknown }>;
+  const cards = (isObj(state.cards) ? state.cards : {}) as Record<string, { text?: unknown }>;
   const rows: WaitRow[] = [];
   for (const [id, raw] of Object.entries(state.messages)) {
     if (!SNOWFLAKE.test(id) || !isObj(raw)) continue;
@@ -223,9 +244,12 @@ export const waitingKey = (w: Waiting | null) =>
 export const nextLive = (last: number | undefined, now: number) => Math.max((last ?? 0) + 1, Math.floor(now / 1000));
 // Round 1 of review: an upload the Worker refused (409), named in the alarm: a version 4 at a version 5's own
 // revision (a rollback), or another conflict at the stored snapshot's revision. Null for any other failure.
+// Round 2: read from the exporter's fixed lines on stderr (shared/v5.ts REFUSED_DOWNGRADE, REFUSED_409),
+// which side.ts hands back whole (its last 8000 characters).
+export const REFUSED_NAMED = "the Worker refused it: an older snapshot version can't replace the version 5 one at the same record revision";
 export function refusalOf(err: string): string | null {
-  if (!/: 409\b/.test(err)) return null;
-  return /older snapshot version/.test(err)
-    ? "the Worker refused it: an older snapshot version can't replace the version 5 one at the same record revision"
-    : "the Worker refused it as a conflict at the stored snapshot's record revision";
+  const lines = err.split("\n").map((l) => l.trim());
+  if (lines.includes(REFUSED_DOWNGRADE)) return REFUSED_NAMED;
+  const other = lines.find((l) => l.startsWith(REFUSED_409));
+  return other !== undefined ? `the Worker refused it as a conflict: ${other.slice(REFUSED_409.length)}` : null;
 }

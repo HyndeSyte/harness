@@ -9,6 +9,8 @@ import { join } from "node:path";
 import { dlopen, FFIType, read } from "bun:ffi";
 import * as C from "./core.ts";
 import { keyIdOf, probe, readNoFollow, type Tokens } from "./side.ts";
+// Round 2 of review: the exporter's own privacy rules for live text, run here as root (filterText).
+import { makePolicy, waitingText, type ExporterConfig } from "../surface/export/lib.ts";
 
 export interface Env {
   feed: string; policy: string; options: string; surface: string; exporter: string; side: string; askpass: string; remote: string;
@@ -150,6 +152,9 @@ export interface State {
   live?: { key: string; n: number; dm?: string };
   // Round 1 of review: since when the link's records have been unusable (both copies), while live rows stand.
   linkBad?: { since: number };
+  // Round 2 of review: the records came back after their alarm: an upload is due, across failed tries and
+  // restarts, until one succeeds and clears it.
+  healPending?: boolean;
   wait?: { key: string; at: number }; dry: Record<string, { owner: string; pass: boolean; left: number; vocab?: number; prints?: string[]; at: number }>;
   raised: Record<string, string>; started?: boolean; ready?: boolean; asked?: number;
 }
@@ -355,19 +360,47 @@ export function makeFeed(e: Env) {
   // What waits on his tap (Cain 0.26.0): the link's open asks and cards with buttons, from its own records,
   // read only (feed/core.ts waitingOf, each copy validated whole by linkState). Before any DM was seen there
   // is nothing to send, and the snapshot stays version 4. Round 1 of review: records that can't be used
-  // (both copies missing, unparsable or the wrong shape) never empty the list: once live rows were sent,
-  // `bad` makes the tick stop with the site keeping its last rows, and an empty list goes up only from a
-  // usable copy with no open rows.
-  function waiting(now: number): { key: string; file: string | null; bad?: true } {
+  // (both copies missing, unparsable or the wrong shape) never empty the list. Round 2: `bad` then hands
+  // back the last good rows (waiting-last.json, root's, filtered, under the same live number), so record
+  // changes still go up with the site's questions as they last were; with none kept, the tick stops.
+  // Round 2: the full texts never leave root: each is filtered here (filterText) and only the excerpt that
+  // passed, or null for the generic line, goes in the file the uploader reads; `held` lists the rest for
+  // root's own report.
+  const lastFile = p("waiting-last.json");
+  function waiting(now: number, d: Digests): { key: string; file: string | null; bad?: true; held: string[] } {
     const rd = (f: string) => { const b = readNoFollow(f, 8 << 20); return typeof b === "string" ? null : b.toString("utf8"); };
     const s = C.linkState(rd(e.link), rd(`${e.link}.2`));
-    if (s === null && st.live) return { key: st.last?.waiting ?? st.live.key, file: null, bad: true };
+    if (s === null && st.live) {
+      const kept = readNoFollow(lastFile, 1 << 20);
+      return { key: st.live.key, file: typeof kept === "string" ? null : kept.toString("utf8"), bad: true, held: [] };
+    }
     const w = C.waitingOf(s, now, st.live?.dm);
     const key = C.waitingKey(w);
-    if (!w) return { key, file: null };
+    if (!w) return { key, file: null, held: [] };
     if (st.live?.key !== key || st.live.dm !== w.dm) st.live = { key, n: C.nextLive(st.live?.n, now), dm: w.dm };
-    return { key, file: JSON.stringify({ live: st.live.n, dm: w.dm, rows: w.rows }) };
+    const check = filterText(d);
+    const held: string[] = [];
+    const rows = w.rows.map((r) => {
+      const t = check(r.text, r.title);
+      if (t.held) held.push(`message ${r.message}: ${t.why ?? "held"}: ${r.text === null ? "(no text)" : JSON.stringify(r.text.replace(/\s+/g, " ").trim().slice(0, 600))}`);
+      return { message: r.message, text: t.held ? null : t.text, posted: r.posted, item: r.item };
+    });
+    const file = JSON.stringify({ live: st.live.n, dm: w.dm, rows });
+    writeAtomic(lastFile, file);
+    return { key, file, held };
   }
+  // Round 2 of review: the exporter's rules for live text (export/lib.ts waitingText), on the policy root
+  // pinned for this run (its terms, added terms and config, as the exporter reads them, with no environment).
+  // A policy that can't be made holds every text (null: the generic line).
+  function filterText(d: Digests): (text: string | null, title?: "first-line") => { text: string; held: boolean; why?: string } {
+    try {
+      const policy = makePolicy(d.terms.toString("utf8"), JSON.parse(d.config.toString("utf8")) as ExporterConfig, {}, d.added.toString("utf8"));
+      return (text, title) => waitingText(text, policy, title);
+    } catch { return () => ({ text: "", held: true, why: "the filter couldn't be made from the policy" }); }
+  }
+  // Round 2 of review: the uploader's input of live rows lasts one tick: removed before the tick and after it,
+  // whatever it ended in (an upload, a failure, a skip), so no copy outlives the run that read it.
+  const unpinWaiting = () => { waitingPinned = false; rmSync(join(run, "waiting.json"), { force: true }); };
   // The check (the dry run): counts, the approval of the exact bytes, and the report root keeps. Point 5:
   // the same reset flag as the put that follows, so the bytes approved are the bytes put.
   function check(reset = false) {
@@ -433,19 +466,23 @@ export function makeFeed(e: Env) {
       if (out === null) return (log("the diff since the last upload failed: counted as a change"), true);
       return C.touches(out.split("\0"));
     };
-    const live = waiting(now);
-    // Round 1 of review: the link's records unusable: skip this tick (the site keeps its last rows), and
-    // raise it once that has lasted LINK_GRACE, until a read works again.
+    const live = waiting(now, d2);
+    // Round 1 of review: the link's records unusable: raise it once that has lasted LINK_GRACE, until a read
+    // works again. Round 2: said in status.txt from the first such tick, and record changes still go up with
+    // the last good rows (only with none kept is the tick skipped).
     if (live.bad) {
       st.linkBad = { since: st.linkBad?.since ?? now };
+      said.push(C.LINK_UNREADABLE);
       if (now - st.linkBad.since >= C.LINK_GRACE) raise("surface-off", C.LINK_UNREADABLE);
-      return "held: the link's records can't be read";
+      if (live.file === null) return "held: the link's records can't be read";
+    } else if (st.linkBad) {
+      // Reads work again. Round 2 of review: once its alarm went (or was due), an upload is due, kept on disk
+      // until one succeeds, which alone clears it.
+      if (st.raised["surface-off"] === C.LINK_UNREADABLE || now - st.linkBad.since >= C.LINK_GRACE) st.healPending = true;
+      st.linkBad = undefined;
     }
-    // Reads work again: when the alarm went, an upload is due so its good end clears it.
-    const healed = !!st.linkBad && st.raised["surface-off"] === C.LINK_UNREADABLE;
-    st.linkBad = undefined;
     // Cain 0.26.0: an ask posted, answered or expired, or a card's buttons coming off, is a change too.
-    const due = healed || !last || gone || last.owner !== d2.owner || last.added !== d2.addedHash || last.waiting !== live.key || (last.commit !== tip && diff());
+    const due = (!live.bad && !!st.healPending) || !last || gone || last.owner !== d2.owner || last.added !== d2.addedHash || last.waiting !== live.key || (last.commit !== tip && diff());
     if (!due) return "up to date";
     const flag = st.dry[enabled];
     // Cain 0.24.0: an approval from before row digests (0.21.0: none, or no vocabulary count either) runs the
@@ -463,12 +500,13 @@ export function makeFeed(e: Env) {
     beat();
     try {
       pin(tip, d2);
-      waitingPinned = false;
-      // Round 1 of review: nothing to pin leaves no waiting.json behind.
+      unpinWaiting();
+      // Round 1 of review: nothing to pin leaves no waiting.json behind. Round 2: filtered rows only.
       if (live.file !== null) { writeAtomic(join(run, "waiting.json"), live.file, 0o640, SG); waitingPinned = true; }
-      else rmSync(join(run, "waiting.json"), { force: true });
     } catch (x) { raise("surface-off", (x as Error).message); st.wait = { key: k.join(), at: now }; return "the run copy failed"; }
     const c = check(gone);
+    // Round 2 of review: the texts root held, with their rule, in root's own report (never the uploader's).
+    if (live.held.length) c.text = Buffer.concat([c.text, Buffer.from(`\nlive texts held by the feed (each sent only as the generic line, with its link):\n${live.held.join("\n")}\n`)]);
     if (!enabledOk) {
       if (dryLine(c, d2.owner, now, stale)) st.dryFail = undefined;
       else st.dryFail = { key: dk, at: now, n: st.dryFail?.key === dk ? st.dryFail.n + 1 : 1 };
@@ -514,7 +552,9 @@ export function makeFeed(e: Env) {
     st.last = { commit: tip, owner: d2.owner, added: d2.addedHash, left: C.leftOf(c.counts), up: c.counts.up, prints: c.prints, at: now, waiting: live.key };
     st.started = true;
     st.wait = undefined;
-    clearAll();
+    // Round 2 of review: while the link's records still can't be read (the last good rows went up), the
+    // alarms stay; once they read again, this good upload clears them and the heal it was due for.
+    if (!live.bad) { st.healPending = undefined; clearAll(); }
     log(`uploaded: ${c.counts.rowsIn} rows in, ${C.leftOf(c.counts)} left out, ${c.counts.up} up`);
     return "uploaded";
   }
@@ -547,8 +587,9 @@ export function makeFeed(e: Env) {
       try {
         load();
         said.length = 0;
-        try { why = await tick(); } catch (x) { why = `stopped: ${(x as Error).message}`; raise("surface-off", why); }
+        try { unpinWaiting(); why = await tick(); } catch (x) { why = `stopped: ${(x as Error).message}`; raise("surface-off", why); }
         finally {
+          try { unpinWaiting(); } catch (x) { said.push(`the live rows' input couldn't be removed: ${(x as Error).message}`); }
           const t = (ms?: number) => (ms ? new Date(ms).toISOString().slice(0, 16).replace("T", " ") : "never");
           const entry = existsSync(p("key", "surface.pub.entry")) ? readFileSync(p("key", "surface.pub.entry"), "utf8").trim() : "none yet";
           writeAtomic(p("status.txt"), `surface feed: ${why}${said.length ? ` (${said.join("; ")})` : ""}; key-list line ${entry}; old material: ${rot.a?.verdict === "pass" ? "checked live" : "not checked"}; ` +

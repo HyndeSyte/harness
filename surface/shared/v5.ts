@@ -25,6 +25,14 @@ export const SIGNED_FIELDS_V5 = [...SIGNED_FIELDS_V4, "waiting", "waiting_more",
 export const WAITING_MAX = 50; // rows at most: past it the newest 50 are sent and the rest counted in waiting_more
 export const WAITING_GENERIC = "A question waits in Discord";
 export const WAITING_TEXT_MAX = LINE_MAX;
+// The Worker's refusal of an older snapshot version at the stored version 5 snapshot's own record revision
+// (worker.ts order), word for word in its 409 body. Round 2 of review: here, so the exporter can name it.
+export const DOWNGRADE =
+  "an older snapshot version at the stored version 5 snapshot's record revision: a rollback uploads under a new revision (commit a record change; after a rewritten history, the exporter's --history-reset)";
+// The fixed lines the exporter prints on stderr for a 409 refusal (index.ts upload), which the Cain App's
+// feed reads to name the refusal in its alarm: DOWNGRADE's own, and any other's with the Worker's words.
+export const REFUSED_DOWNGRADE = "upload: refused 409 DOWNGRADE";
+export const REFUSED_409 = "upload: refused 409: ";
 
 export interface Waiting {
   text: string;

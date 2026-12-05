@@ -193,10 +193,17 @@ export interface WellFormed {
   version: number;
   [k: string]: unknown;
 }
+// The signed fields a received snapshot must carry exactly (signedFieldsOf), with one allowance (round 2
+// of review): a version 5 signed without waiting_more (an exporter from before the count) still has its
+// shape, since the signed bytes leave out a missing field (canonical); a reader then takes it as 0.
+export function v5Fields(s: Record<string, unknown>): readonly string[] | null {
+  const fields = signedFieldsOf(s.version);
+  return fields && s.version === SNAPSHOT_VERSION_5 && !Object.hasOwn(s, "waiting_more") ? fields.filter((k) => k !== "waiting_more") : fields;
+}
 export function wellFormed(s: unknown): s is WellFormed {
   if (!isPlainObject(s)) return false;
   if (!knownEnvelope(s)) return false;
-  const fields = signedFieldsOf(s.version);
+  const fields = v5Fields(s);
   if (!fields || !hasExactly(s, [...fields, "sig"])) return false;
   if (typeof s.sig !== "string" || typeof s.key_id !== "string" || !/^[0-9a-f]{16}$/.test(s.key_id)) return false;
   if (!isIsoTime(s.made_at)) return false;
@@ -206,9 +213,9 @@ export function wellFormed(s: unknown): s is WellFormed {
   if (!Array.isArray(s.items) || !s.items.every((t) => itemProblem(t) === null)) return false;
   if (themesProblem(s.themes) !== null || !isCount(s.unwritten_rows)) return false;
   if (s.version !== SNAPSHOT_VERSION_5) return true;
-  if (!isCount(s.live) || !isCount(s.waiting_more)) return false;
+  if (!isCount(s.live) || !isCount(s.waiting_more ?? 0)) return false;
   // Rows past WAITING_MAX are only counted, so a count comes only with a full list.
-  if ((s.waiting_more as number) > 0 && !(Array.isArray(s.waiting) && s.waiting.length === WAITING_MAX)) return false;
+  if (((s.waiting_more ?? 0) as number) > 0 && !(Array.isArray(s.waiting) && s.waiting.length === WAITING_MAX)) return false;
   return waitingProblem(s.waiting, (s.items as { id: string }[]).map((t) => t.id)) === null;
 }
 

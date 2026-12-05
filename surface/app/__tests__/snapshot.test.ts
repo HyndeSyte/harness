@@ -231,3 +231,21 @@ describe("version 5: the exporter's own signed snapshot", () => {
     expect([r.board.waitingMore, r.board.dmLink]).toEqual([0, "https://discord.com/channels/@me/100000000000000001"]);
   });
 });
+
+// Round 2 of review, fix 4: fixtures/v5-no-more.json is a version 5 signed with no waiting_more at all
+// (fixtures/make-v5-no-more.ts). The count is optional in the signed shape and reads as 0.
+describe("version 5 signed without waiting_more", () => {
+  const v5n = JSON.parse(readFileSync(join(__dirname, "fixtures/v5-no-more.json"), "utf8"));
+  const v5npub = readFileSync(join(__dirname, "fixtures/v5-no-more.pub"), "utf8").trim();
+  test("verifies, and its board counts no more rows", () => {
+    expect("waiting_more" in v5n).toBe(false);
+    const r = check(v5n, v5npub);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.board.waitingMore).toBe(0);
+    expect(r.board.waiting!.map((w) => w.text)).toEqual(["Is the shed layout right?"]);
+  });
+  test("a count added after signing no longer verifies", () => {
+    expect(check({ ...v5n, waiting_more: 0 }, v5npub).ok).toBe(false);
+  });
+});

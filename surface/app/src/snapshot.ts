@@ -16,6 +16,7 @@ import {
   parseKeyEntries,
   PURPOSE_SNAPSHOT,
   signedFieldsOf,
+  v5Fields,
   waitingProblem,
 } from "../../shared/canonical";
 import {
@@ -92,11 +93,13 @@ const hasExactly = (o: Record<string, unknown>, fields: readonly string[]) => {
 // Version 5 is version 4 plus its waiting rows and live (shared/v5.ts), checked the same way.
 export function wellFormedV4(s: unknown): s is SignedV4 & { sig: string } {
   if (!isPlainObject(s) || !supported(s)) return false;
-  const fields = signedFieldsOf(s.version) ?? SIGNED_FIELDS_V4;
+  // Round 2 of review: waiting_more may be absent from a version 5 (signed without it); it reads as 0.
+  const fields = v5Fields(s) ?? SIGNED_FIELDS_V4;
   if (!hasExactly(s, [...fields, "sig"])) return false;
   if (s.version === SNAPSHOT_VERSION_5) {
-    if (!isCount(s.live) || !isCount(s.waiting_more) || !Array.isArray(s.items)) return false;
-    if (s.waiting_more > 0 && !(Array.isArray(s.waiting) && s.waiting.length === WAITING_MAX)) return false;
+    const more = s.waiting_more ?? 0;
+    if (!isCount(s.live) || !isCount(more) || !Array.isArray(s.items)) return false;
+    if (more > 0 && !(Array.isArray(s.waiting) && s.waiting.length === WAITING_MAX)) return false;
     if (waitingProblem(s.waiting, s.items.map((i) => (isPlainObject(i) ? String(i.id) : ""))) !== null) return false;
   }
   if (typeof s.sig !== "string" || typeof s.key_id !== "string" || !/^[0-9a-f]{16}$/.test(s.key_id)) return false;

@@ -13,6 +13,7 @@
 
 import { fromBase64, isIsoTime, isRevision, type Revision } from "../../shared/canonical";
 import { keyList, snapshotId, verifyVerdict, type Snapshot } from "../../shared/snapshot";
+import { DOWNGRADE } from "../../shared/v5";
 
 // --- the store: one Durable Object --------------------------------------------------------------
 
@@ -134,9 +135,9 @@ function order(held: Stored, candidate: Stored): { result: "older" | "conflict";
 function versionOf(x: Stored): unknown {
   return (x.snapshot as { version?: unknown }).version;
 }
-// Round 1 of review: an older version at the stored version 5 snapshot's own revision.
-export const DOWNGRADE =
-  "an older snapshot version at the stored version 5 snapshot's record revision: a rollback uploads under a new revision (commit a record change; after a rewritten history, the exporter's --history-reset)";
+// Round 1 of review: an older version at the stored version 5 snapshot's own revision (shared/v5.ts, so
+// the exporter names this very refusal: round 2 of review).
+export { DOWNGRADE };
 // A stored snapshot's `live` (version 5), or null when it carries none.
 function liveOf(x: Stored): number | null {
   const v = (x.snapshot as { version?: unknown; live?: unknown }).version === 5 ? (x.snapshot as { live?: unknown }).live : undefined;

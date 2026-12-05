@@ -143,7 +143,7 @@ function rig() {
 import { generateKeyPairSync, createHash } from "node:crypto";
 const a = process.argv.slice(2), at = (f) => a[a.indexOf(f) + 1];
 const c = existsSync(${JSON.stringify(ctl)}) ? JSON.parse(readFileSync(${JSON.stringify(ctl)}, "utf8")) : {};
-appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ a, tokened: !!process.env.SURFACE_PUBLISHER_TOKEN, home: process.env.HOME, tmp: process.env.TMPDIR }) + "\\n");
+appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ a, tokened: !!process.env.SURFACE_PUBLISHER_TOKEN, home: process.env.HOME, tmp: process.env.TMPDIR, w: a.includes("--waiting") ? readFileSync(at("--waiting"), "utf8") : null }) + "\\n");
 if (a.includes("--keygen")) {
   const k = generateKeyPairSync("ed25519"), raw = k.publicKey.export({ format: "der", type: "spki" }).subarray(-32);
   writeFileSync(at("--keygen") + "/surface.key", k.privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
@@ -155,6 +155,12 @@ if (a.includes("--keygen")) {
   console.error("unattended: " + n[0] + " in, " + n[1] + " term, " + n[2] + " word, " + n[3] + " other, " + n[4] + " up, " + (n[5] ?? 0) + " by the vocabulary, " + (n[6] ?? 0) + " by the allow list.");
   console.error("--approved " + at("--report") + ".signed.json --approve " + "a".repeat(64));
   process.exit(c.check ?? 0);
+} else if (c.put409) {
+  // The real exporter's upload against a Worker stand-in answering 409 with the given error (round 2, fix 6).
+  const { upload } = await import(${JSON.stringify(join(OPT, "surface", "export", "index.ts"))});
+  await upload("https://ingest.example.com/snapshot", "{}", "d".repeat(64), { env: {}, sleep: async () => {},
+    fetch: async () => Response.json({ error: c.put409, id: "e".repeat(64) }, { status: 409 }) });
+  process.exit(1);
 } else { if (c.putErr) console.error(c.putErr); process.exit(c.put ?? 0); }
 `);
   let now = Date.parse("2026-12-01T00:00:00Z");
@@ -921,7 +927,56 @@ describe("0.26.0: what waits on his tap", () => {
     expect(C.nextLive(NOW / 1000, NOW)).toBe(NOW / 1000 + 1);
   });
 
-  test("an ask posted, answered or expired uploads with no record commit, the rows pinned for the exporter", async () => {
+  test("round 2 (fix 2): each message record is validated before the generations are compared; a malformed copy loses to a valid backup", () => {
+    const good = state({ [id(1)]: ask() }, { saveGen: 3 });
+    for (const bad of [{ buttons: "yes" }, { outcome: 1 }, { expires: "soon" }, { posted: "now" }, { card: "4" }, { q: "text" }, { q: { q: 7 } }, { item: 8 }, { kind: 2 }, { gone: "no" }]) {
+      const newer = JSON.stringify(state({ [id(1)]: ask(), [id(2)]: ask(bad) }, { saveGen: 9 }));
+      expect(C.usableLink(JSON.parse(newer))).toBe(false);
+      // The second copy (written first) or the first: the valid one is used either way.
+      expect((C.waitingOf(C.linkState(newer, JSON.stringify(good)), NOW) as C.Waiting).rows.length).toBe(1);
+      expect((C.waitingOf(C.linkState(JSON.stringify(good), newer), NOW) as C.Waiting).rows.length).toBe(1);
+      expect(C.linkState(newer, newer)).toBeNull();
+    }
+    // A message keyed by something that isn't a Discord id, or a record that isn't an object.
+    expect(C.usableLink(state({ nope: ask() }))).toBe(false);
+    expect(C.usableLink(state({ [id(1)]: [] }))).toBe(false);
+    // The link's own shapes: no cards is no cards, a null dm is no dm, null fields are absent.
+    expect(C.usableLink({ messages: {} })).toBe(true);
+    expect(C.usableLink({ messages: {}, cards: null, dm: null })).toBe(true);
+    expect(C.waitingOf({ dm: null, messages: { [id(1)]: ask({ outcome: null, gone: null }) } }, NOW, DM)!.rows.length).toBe(1);
+    expect(C.waitingOf({ messages: { [id(1)]: { kind: "card", card: 4, buttons: true } } }, NOW, DM)!.rows).toEqual([
+      { message: id(1), text: null, posted: Number((BigInt(id(1)) >> 22n) + 1420070400000n), item: null, title: "first-line" }]);
+  });
+
+  test("round 2 (fix 2): the link's own freshly made and reset records, from its own code, pass the check", async () => {
+    const { stateFile } = await import("../rootfs/opt/cain/link/publish.ts");
+    const { rig: linkRig } = await import("./link-rig.ts");
+    const d = mkdtempSync(join(tmpdir(), "feed-linkstate-"));
+    // Fresh: no copies yet, so the link starts from its empty state and saves it in both copies.
+    const store = stateFile(join(d, "state.json"));
+    store.save(store.load());
+    for (const f of ["state.json", "state.json.2"]) expect(C.usableLink(JSON.parse(readFileSync(join(d, f), "utf8")))).toBe(true);
+    const fresh = C.linkState(readFileSync(join(d, "state.json"), "utf8"), readFileSync(join(d, "state.json.2"), "utf8"));
+    expect(C.waitingOf(fresh, NOW)).toBeNull();                       // no DM known yet: nothing to send
+    expect(C.waitingOf(fresh, NOW, DM)).toEqual({ dm: DM, rows: [] });  // a usable copy with no open rows
+    // Reset: an ask posted by the link, then its identity forgotten (a new bot token), saved as the link saves.
+    const r = linkRig();
+    await r.link.ask({ text: "Is the packet filed?", options: ["Filed", "Not filed"], item: "none", question: "Q1" });
+    r.link.forget();
+    const after = r.state();
+    expect(after.dm).toBeUndefined();
+    store.save(after);
+    const reset = C.linkState(readFileSync(join(d, "state.json"), "utf8"), readFileSync(join(d, "state.json.2"), "utf8"));
+    expect(reset).not.toBeNull();
+    const w = C.waitingOf(reset, r.t.now, DM)!;
+    expect(w.rows.map((x) => x.text)).toEqual(["Is the packet filed?"]);
+  });
+
+  // What the uploader was handed on the last put (the stand-in exporter logs the --waiting file it read).
+  const handed = (r: Awaited<ReturnType<typeof enabled>>) => { const w = r.puts().at(-1).w; return w === null ? null : JSON.parse(w); };
+  const pinFile = (r: Awaited<ReturnType<typeof enabled>>) => join(r.e.feed, "run", "waiting.json");
+
+  test("an ask posted, answered or expired uploads with no record commit, the rows handed to the exporter for that run only", async () => {
     const r = await enabled();
     const link = r.e.link;
     mkdirSync(join(link, ".."), { recursive: true });
@@ -930,76 +985,182 @@ describe("0.26.0: what waits on his tap", () => {
     write(state({ [id(1)]: ask({ posted: t0, expires: t0 + 30 * C.DAY }) }));
     expect(await r.tick()).toBe("uploaded");
     const put = r.puts().at(-1).a;
-    const file = put[put.indexOf("--waiting") + 1];
-    expect(file).toBe(join(r.e.feed, "run", "waiting.json"));
-    const pinned = JSON.parse(readFileSync(file, "utf8"));
+    expect(put[put.indexOf("--waiting") + 1]).toBe(pinFile(r));
+    const pinned = handed(r);
     expect(pinned.dm).toBe(DM);
     expect(pinned.rows).toEqual([{ message: id(1), text: "Is the packet filed?", posted: t0, item: "P8" }]);
+    // Round 2 (fix 1): the input lasts the run that read it.
+    expect(existsSync(pinFile(r))).toBe(false);
     const live = pinned.live;
     expect(await r.tick()).toBe("up to date");
     // Answered: its row leaves at the next upload, under a higher live number.
     write(state({ [id(1)]: ask({ posted: t0, expires: t0 + 30 * C.DAY, outcome: "answered" }) }));
     expect(await r.tick()).toBe("uploaded");
-    const after = JSON.parse(readFileSync(file, "utf8"));
-    expect(after.rows).toEqual([]);
-    expect(after.live).toBeGreaterThan(live);
+    expect(handed(r).rows).toEqual([]);
+    expect(handed(r).live).toBeGreaterThan(live);
     // Expired by its own time: due again with nothing else changed.
     write(state({ [id(2)]: ask({ posted: t0, expires: Date.parse("2026-12-01T00:30:00Z") }) }));
     expect(await r.tick()).toBe("uploaded");
     r.advance(C.HOUR);
     expect(await r.tick()).toBe("uploaded");
-    expect(JSON.parse(readFileSync(file, "utf8")).rows).toEqual([]);
+    expect(handed(r).rows).toEqual([]);
     expect(await r.tick()).toBe("up to date");
   });
 
-  test("round 1 (fix 4): records that can't be used keep the last rows: no upload, the tick skipped, the error after 10 minutes until reads recover", async () => {
+  test("round 2 (fix 1): the full text stays with root: the uploader gets only an excerpt that passed, or no text; root's report names what it held", async () => {
+    const r = await enabled();
+    mkdirSync(join(r.e.link, ".."), { recursive: true });
+    const t0 = Date.parse("2026-12-01T00:00:00Z");
+    const tail = "Then Juniper at the very end.";
+    const long = "Is the packet filed? " + "Is the packet filed? ".repeat(30) + tail;
+    writeFileSync(r.e.link, JSON.stringify(state({
+      [id(1)]: ask({ posted: t0 + 3, expires: t0 + 30 * C.DAY, q: { q: "Is the packet filed for Juniper?" } }),
+      [id(2)]: ask({ posted: t0 + 2, expires: t0 + 30 * C.DAY, q: { q: long } }),
+      [id(3)]: ask({ posted: t0 + 1, expires: t0 + 30 * C.DAY, q: { q: "Is the packet filed?" } }),
+    })));
+    expect(await r.tick()).toBe("uploaded");
+    const w = r.puts().at(-1).w as string;
+    // A private term anywhere in the text: no text at all; a long text: never a word past what the site shows.
+    expect(w).not.toContain("Juniper");
+    expect(w).not.toContain("very end");
+    expect(JSON.parse(w).rows.map((x: { text: string | null }) => x.text)).toEqual([null, null, "Is the packet filed?"]);
+    // Root's own report (0600, root's) says which it held and why.
+    const report = readFileSync(join(r.e.feed, "left-out.txt"), "utf8");
+    expect(report).toContain(`message ${id(1)}: a number, an amount, an account shape, a stem or a private term: "Is the packet filed for Juniper?"`);
+    expect(report).toContain(`message ${id(2)}:`);
+    expect(statSync(join(r.e.feed, "left-out.txt")).mode & 0o777).toBe(0o600);
+    // A clean long text goes as its cut excerpt, with nothing past it.
+    const clean = "Is the packet filed? ".repeat(40).trim();
+    writeFileSync(r.e.link, JSON.stringify(state({ [id(4)]: ask({ posted: t0, expires: t0 + 30 * C.DAY, q: { q: clean } }) })));
+    expect(await r.tick()).toBe("uploaded");
+    const ex = handed(r).rows[0].text as string;
+    expect(ex.endsWith("...")).toBe(true);
+    expect(clean.startsWith(ex.slice(0, -3))).toBe(true);
+    expect(ex.length).toBeLessThan(clean.length);
+    expect(existsSync(pinFile(r))).toBe(false);
+  });
+
+  test("round 2 (fix 1): an older raw pin is removed at the next tick, and none is left after a skipped or failed tick", async () => {
+    const r = await enabled();
+    mkdirSync(join(r.e.link, ".."), { recursive: true });
+    const t0 = Date.parse("2026-12-01T00:00:00Z");
+    writeFileSync(r.e.link, JSON.stringify(state({ [id(1)]: ask({ posted: t0, expires: t0 + 30 * C.DAY }) })));
+    expect(await r.tick()).toBe("uploaded");
+    // As an earlier build left it: the raw text, readable by the uploader.
+    writeFileSync(pinFile(r), JSON.stringify({ live: 1, dm: DM, rows: [{ message: id(1), text: "Juniper's raw words", posted: t0, item: null }] }));
+    expect(await r.tick()).toBe("up to date");
+    expect(existsSync(pinFile(r))).toBe(false);
+    // A skipped tick: the link's records gone with nothing kept to send.
+    writeFileSync(pinFile(r), "{}");
+    rmSync(join(r.e.feed, "waiting-last.json"));
+    rmSync(r.e.link);
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P7 |\n");
+    expect(await r.tick()).toBe("held: the link's records can't be read");
+    expect(existsSync(pinFile(r))).toBe(false);
+    // A failed upload.
+    writeFileSync(r.e.link, JSON.stringify(state({ [id(2)]: ask({ posted: t0, expires: t0 + 30 * C.DAY }) })));
+    r.ctl({ put: 3 });
+    expect(await r.tick()).toBe("the upload failed");
+    expect(handed(r).rows.length).toBe(1);
+    expect(existsSync(pinFile(r))).toBe(false);
+  });
+
+  test("round 2 (fix 5): records that can't be used: record changes still go up with the last good rows, said in status at once; the error after 10 minutes until reads recover", async () => {
     const r = await enabled();
     const link = r.e.link;
     mkdirSync(join(link, ".."), { recursive: true });
     const t0 = Date.parse("2026-12-01T00:00:00Z");
     writeFileSync(link, JSON.stringify(state({ [id(1)]: ask({ posted: t0, expires: t0 + 30 * C.DAY }) })));
     expect(await r.tick()).toBe("uploaded");
+    const good = handed(r);
     const told = () => r.notices().filter((n) => n === `tell surface-off ${C.LINK_UNREADABLE}`).length;
+    const status = () => readFileSync(join(r.e.feed, "status.txt"), "utf8");
+    const clears = () => r.notices().filter((n) => n === "clear surface").length;
     const cases: [string, () => void][] = [
       ["both copies missing", () => { rmSync(link, { force: true }); rmSync(`${link}.2`, { force: true }); }],
       ["both unparsable", () => { writeFileSync(link, "{"); writeFileSync(`${link}.2`, "not json"); }],
       ["messages absent", () => { writeFileSync(link, JSON.stringify(state({}, { messages: undefined }))); rmSync(`${link}.2`, { force: true }); }],
+      ["a malformed record", () => { writeFileSync(link, JSON.stringify(state({ [id(1)]: ask({ buttons: "yes" }) }))); rmSync(`${link}.2`, { force: true }); }],
     ];
     for (const [, make] of cases) {
-      const puts = r.puts().length;
+      const cleared = clears();
       make();
-      // A record commit is due too: still nothing goes up while the link's records can't be read.
-      r.commit("state/PENDING.md", `| ID |\n|--|\n| P${Math.random()} |\n`);
-      expect(await r.tick()).toBe("held: the link's records can't be read");
+      // Nothing changed but the records: nothing goes up, and status says why at once.
+      expect(await r.tick()).toBe("up to date");
+      expect(status()).toContain(C.LINK_UNREADABLE);
       expect(told()).toBe(0);
+      // A record change goes up, with the last good rows under the same live number.
+      r.commit("state/PENDING.md", `| ID |\n|--|\n| P${Math.random()} |\n`);
+      expect(await r.tick()).toBe("uploaded");
+      expect(handed(r)).toEqual(good);
+      expect(clears()).toBe(cleared);
       r.advance(C.LINK_GRACE);
-      expect(await r.tick()).toBe("held: the link's records can't be read");
+      expect(await r.tick()).toBe("up to date");
       expect(told()).toBe(1);
-      expect(await r.tick()).toBe("held: the link's records can't be read");
+      expect(await r.tick()).toBe("up to date");
       expect(told()).toBe(1);
-      expect(r.puts().length).toBe(puts);
-      // No empty list was pinned for the exporter either: the last rows stand.
-      expect(JSON.parse(readFileSync(join(r.e.feed, "run", "waiting.json"), "utf8")).rows.length).toBe(1);
-      // Reads recover: the alarm is cleared by the next good upload.
+      // An upload while they still can't be read keeps the alarm.
+      r.commit("state/PENDING.md", `| ID |\n|--|\n| P${Math.random()} |\n`);
+      expect(await r.tick()).toBe("uploaded");
+      expect(clears()).toBe(cleared);
+      // Reads recover: the next good upload, due for that alone, clears it.
       writeFileSync(link, JSON.stringify(state({ [id(1)]: ask({ posted: t0, expires: t0 + 30 * C.DAY }) })));
       expect(await r.tick()).toBe("uploaded");
       expect(r.notices().at(-1)).toBe("clear surface");
-      expect(JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8")).linkBad).toBeUndefined();
+      expect(status()).not.toContain(C.LINK_UNREADABLE);
+      const st = JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8"));
+      expect([st.linkBad, st.healPending]).toEqual([undefined, undefined]);
       writeFileSync(join(r.R, "notices"), "");
     }
     // A usable copy with no open rows is the only way to an empty list.
     writeFileSync(link, JSON.stringify(state({})));
     expect(await r.tick()).toBe("uploaded");
-    expect(JSON.parse(readFileSync(join(r.e.feed, "run", "waiting.json"), "utf8")).rows).toEqual([]);
+    expect(handed(r).rows).toEqual([]);
   });
 
-  test("round 1 (fix 3): a refusal by the Worker is named in the alarm", async () => {
+  test("round 2 (fix 3): the upload owed after recovery survives a failed try and a restart, and only its success clears the alarm", async () => {
     const r = await enabled();
-    r.ctl({ put: 1, putErr: "PUT https://x/snapshot: 409 an older snapshot version at the stored version 5 snapshot's record revision: a rollback uploads under a new revision" });
+    const link = r.e.link;
+    mkdirSync(join(link, ".."), { recursive: true });
+    const t0 = Date.parse("2026-12-01T00:00:00Z");
+    const good = JSON.stringify(state({ [id(1)]: ask({ posted: t0, expires: t0 + 30 * C.DAY }) }));
+    writeFileSync(link, good);
+    expect(await r.tick()).toBe("uploaded");
+    rmSync(link);
+    expect(await r.tick()).toBe("up to date");
+    r.advance(C.LINK_GRACE);
+    expect(await r.tick()).toBe("up to date");
+    expect(r.notices().at(-1)).toBe(`tell surface-off ${C.LINK_UNREADABLE}`);
+    // Recovered with the very same rows: nothing else is due, the heal alone is.
+    const cleared = r.notices().filter((n) => n === "clear surface").length;
+    writeFileSync(link, good);
+    r.ctl({ put: 3 });
+    expect(await r.tick()).toBe("the upload failed");
+    const st = () => JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8"));
+    expect(st().healPending).toBe(true);
+    // A restart (each tick here is a fresh feed, its state read from disk) and the wait after a refusal.
+    expect(await r.tick()).toBe("waiting after a refusal");
+    r.ctl({});
+    r.advance(C.DAY);
+    expect(await r.tick()).toBe("uploaded");
+    expect(r.notices().filter((n) => n === "clear surface").length).toBe(cleared + 1);
+    expect(r.notices().at(-1)).toBe("clear surface");
+    expect(st().healPending).toBeUndefined();
+    expect(await r.tick()).toBe("up to date");
+  });
+
+  test("round 2 (fix 6): the Worker's 409 DOWNGRADE reaches the alarm by name, through the real exporter's stderr and side.ts", async () => {
+    const r = await enabled();
+    r.ctl({ put409: (await import("../rootfs/opt/cain/surface/shared/v5.ts")).DOWNGRADE });
     r.commit("state/PENDING.md", "| ID |\n|--|\n| P2 |\n");
     expect(await r.tick()).toBe("the upload failed");
-    expect(r.notices().at(-1)).toMatch(/^tell surface-off the Worker refused it: an older snapshot version can't replace the version 5 one/);
-    expect(C.refusalOf("PUT x: 409 the same record revision as the stored snapshot")).toMatch(/conflict at the stored snapshot's record revision/);
+    expect(r.notices().at(-1)).toBe(`tell surface-off ${C.REFUSED_NAMED} (exit 1)`);
+    r.ctl({ put409: "another commit at the stored snapshot's record revision" });
+    r.advance(C.DAY);
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P3 |\n");
+    expect(await r.tick()).toBe("the upload failed");
+    expect(r.notices().at(-1)).toBe("tell surface-off the Worker refused it as a conflict: another commit at the stored snapshot's record revision (exit 1)");
+    expect(C.refusalOf("PUT x: push failed: status 409\nPUT x: 409 something")).toBeNull();
     expect(C.refusalOf("PUT x: push failed: no answer")).toBeNull();
   });
 

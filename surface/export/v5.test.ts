@@ -8,10 +8,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { canonical, READ_VERSIONS, SCHEMA_V5, wellFormed } from "../shared/canonical";
 import { keyList, snapshotId, verifySnapshot } from "../shared/snapshot";
-import { SIGNED_FIELDS_V5, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX } from "../shared/v5";
+import { DOWNGRADE as V5_DOWNGRADE, REFUSED_409, REFUSED_DOWNGRADE, SIGNED_FIELDS_V5, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX } from "../shared/v5";
 import { compareAndWrite, DOWNGRADE, type Stored } from "../worker/src/worker";
 import { buildSnapshot, checkSigned, liveExcerpt, makeKeyPair, makePolicy, parseWaiting, privateKey, signSnapshot, waitingText, type WaitingInput } from "./lib";
-import { main, reportText } from "./index";
+import { main, reportText, upload } from "./index";
 
 const FIX = join(import.meta.dir, "fixtures");
 const PLAIN = join(FIX, "plain");
@@ -266,5 +266,67 @@ describe("version 5: the Worker's order at one record revision", () => {
     const other = store();
     expect((await compareAndWrite(other.state, v4, [v4.key_id])).result).toBe("stored");
     expect((await compareAndWrite(other.state, await stored(3, "Is it filed?", "c".repeat(64)), [v4.key_id])).result).toBe("conflict");
+  });
+});
+
+// Round 2 of review, fix 4: waiting_more is optional in the signed shape. A version 5 signed without it (as an
+// exporter from before the count signed it) still verifies everywhere the shared check runs (the Worker, the
+// exporter's --verify, the app), and reads as 0. The fixture is the app's (make-v5-no-more.ts).
+describe("round 2, fix 4: a version 5 signed without waiting_more", () => {
+  const APPFIX = join(import.meta.dir, "..", "app", "__tests__", "fixtures");
+  const snap = JSON.parse(readFileSync(join(APPFIX, "v5-no-more.json"), "utf8"));
+  const pub = readFileSync(join(APPFIX, "v5-no-more.pub"), "utf8").trim();
+  test("is well formed and verifies; a count added after signing, or a bad one, does not", async () => {
+    expect(Object.hasOwn(snap, "waiting_more")).toBe(false);
+    expect(wellFormed(snap)).toBe(true);
+    const keys = await keyList(pub + "\n");
+    expect(await verifySnapshot(snap, keys)).toBe(true);
+    expect(await verifySnapshot({ ...snap, waiting_more: 0 }, keys)).toBe(false);
+    expect(wellFormed({ ...snap, waiting_more: -1 })).toBe(false);
+    expect(wellFormed({ ...snap, waiting_more: 3 })).toBe(false);
+  });
+  test("the exporter's --verify takes it", async () => {
+    const d = mkdtempSync(join(tmpdir(), "v5-no-more-"));
+    writeFileSync(join(d, "s.json"), JSON.stringify(snap));
+    const out: string[] = [];
+    const log = console.log;
+    console.log = (m: string) => out.push(m);
+    try {
+      expect(await main(["--verify", join(d, "s.json"), "--pub", pub])).toBe(0);
+    } finally {
+      console.log = log;
+    }
+    expect(out).toEqual(["verified"]);
+  });
+});
+
+// Round 2 of review, fix 6: a 409 from the Worker is printed in a fixed form the Cain App's feed reads: its
+// DOWNGRADE refusal by name, any other with the Worker's own words.
+describe("round 2, fix 6: the Worker's 409 in a fixed form", () => {
+  const run = async (error: string) => {
+    const err: string[] = [];
+    const e = console.error, l = console.log;
+    console.error = (m: string) => void err.push(String(m));
+    console.log = () => {};
+    try {
+      await upload("https://ingest.example.com/snapshot", "{}", "d".repeat(64), {
+        env: { SURFACE_ACCESS_CLIENT_ID: "id-example", SURFACE_ACCESS_CLIENT_SECRET: "secret-example", SURFACE_PUBLISHER_TOKEN: "publisher-example" },
+        sleep: async () => {},
+        fetch: async () => Response.json({ error, id: "e".repeat(64) }, { status: 409 }),
+      });
+    } finally {
+      console.error = e;
+      console.log = l;
+    }
+    return err;
+  };
+  test("the Worker's DOWNGRADE body is named; another conflict carries the Worker's words", async () => {
+    expect(V5_DOWNGRADE).toBe(DOWNGRADE); // the Worker's own words, from one place
+    const down = await run(DOWNGRADE);
+    expect(down).toContain(REFUSED_DOWNGRADE);
+    expect(down.filter((x) => x.startsWith(REFUSED_409))).toEqual([]);
+    const other = await run("another commit at the stored snapshot's record revision");
+    expect(other).toContain(`${REFUSED_409}another commit at the stored snapshot's record revision`);
+    expect(other).not.toContain(REFUSED_DOWNGRADE);
   });
 });
