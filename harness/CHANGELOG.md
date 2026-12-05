@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.26.3
+
+- **The Family copy goes with an event that's already over.** Ask Harness to take off a Gmail event from earlier today and its copy on Family comes off too, and the receipt says "(Gmail and Family)".
+- **A copy left behind can be taken off.** If a Gmail event already over was removed before this fix and its Family copy stayed, ask to take that copy off Family and it goes, instead of being told to change it on Gmail.
+- Undo puts both back. Copies of events still to come, copies of past events when their Gmail event moves, and your own events on Family work as before.
+
 ## 0.26.2
 
 - **A day you name settles which event you mean.** "PT today is cancelled" now takes off today's PT, even when a PT with a near-identical name was on your calendar last week. For a removal, an event already past never makes it a question.

@@ -878,3 +878,99 @@ def test_a_note_rerun_keeps_its_place_in_the_ledger(m):
 def test_the_model_leaves_which_event_questions_to_the_code():
     from harness import prompts
     assert "Never use it to ask which event he means" in prompts.PROPOSAL_CHANGE
+
+
+# -- 0.26.3: a copy of an event already over goes with it, and an orphan copy can be taken off ----
+
+EVENING = datetime(2026, 11, 11, 22, 44, tzinfo=timezone.utc)      # 5:44 PM there, PT (12 to 1) is over
+
+
+def over(m):
+    """The evening: PT is over, and the copy's own sync has frozen its copy ("done")."""
+    m.clock.t = EVENING
+    follow(m, copier(m))
+    assert m.row("family_copies", m.copy_key)["state"] == "done"
+
+
+def through(m, out):
+    if out["status"] != "executed":
+        m.tap("Approve")
+
+
+def test_a_gmail_event_already_over_takes_its_family_copy_with_it(m):
+    over(m)
+    out = m.tells("PT today was cancelled, take it off", ask(change("gmail", "remove", "PT")))
+    assert "(Gmail and Family)" in m.seen()[-1]
+    through(m, out)
+    assert PT_ID not in m.gmail.events or m.gmail.events[PT_ID].get("status") == "cancelled"
+    assert m.copy_path not in m.icloud.events
+    assert m.row("family_copies", m.copy_key)["state"] == "asked_off"
+    receipt = m.seen()[-1]
+    assert receipt.startswith("Done") and "(Gmail and Family)" in receipt
+    m.tap("Undo")                                    # both back, the copy's record as it was: done
+    assert m.copy_path in m.icloud.events and m.row("family_copies", m.copy_key)["state"] == "done"
+
+
+def test_a_copy_planned_live_and_tapped_once_its_event_is_over_still_moves_on(m):
+    rows = m.cc._copy_remove(next(f for f in m.cc._pool("gmail", [date(2026, 11, 11)])[0]
+                                  if f.calendar == "gmail" and f.copies).copies[0]).rows
+    assert rows[0]["was"]["state"] == "live"
+    over(m)
+    with m.ledger.tx() as db:
+        m.cc._keep_rows(db, rows)
+    assert m.row("family_copies", m.copy_key)["state"] == "asked_off"
+
+
+def test_an_orphan_copy_of_an_event_already_over_can_be_taken_off_family(m):
+    over(m)
+    del m.gmail.events[PT_ID]                        # taken off Gmail before this fix: the copy stayed
+    out = m.tells("take the Family copy of PT off", ask(change("family", "remove", COPY_TITLE)))
+    assert "Change the event on Gmail" not in " ".join(m.seen()) + out.get("said", "")
+    through(m, out)
+    assert m.copy_path not in m.icloud.events
+    assert m.row("family_copies", m.copy_key)["state"] == "asked_off"
+    assert "(Family)" in m.seen()[-1] and m.seen()[-1].startswith("Done")
+
+
+def test_an_orphan_copy_is_never_moved_and_the_refusal_doesnt_send_him_to_gmail(m):
+    over(m)
+    del m.gmail.events[PT_ID]
+    out = m.tells("move the Family PT to 3", ask(change("family", "move", COPY_TITLE,
+                                                        start="2026-11-11T15:00:00-05:00",
+                                                        end="2026-11-11T16:00:00-05:00")))
+    said = " ".join(m.seen()) + out.get("said", "")
+    assert "Change the event on Gmail" not in said and "no longer on your Gmail calendar" in said
+    assert m.copy_times() == ("12:00", "13:00") and m.row("family_copies", m.copy_key)["state"] == "done"
+
+
+def test_a_copy_of_an_event_already_over_stays_put_when_its_gmail_event_moves(m):
+    over(m)
+    out = m.tells("PT today was really 2 to 3", ask(change("gmail", "move", "PT", start="2026-11-11T14:00:00-05:00",
+                                                          end="2026-11-11T15:00:00-05:00")))
+    through(m, out)
+    assert m.gmail_times(PT_ID) == ("14:00", "15:00")
+    assert m.copy_times() == ("12:00", "13:00") and m.row("family_copies", m.copy_key)["state"] == "done"
+
+
+def test_a_family_event_made_by_hand_is_never_linked_or_taken_off_with_gmail(m):
+    over(m)
+    # The copy Harness made is gone; his own Family event, once followed, is what's there.
+    del m.icloud.events[m.copy_path]
+    with m.ledger.tx() as db:
+        db.execute("DELETE FROM family_copies WHERE key=?", (m.copy_key,))
+    hand_path = FAMILY_PATH + "his-own-pt.ics"
+    m.icloud.seed(hand_path, caldav.build_copy_ics("his-own-pt", COPY_TITLE, at(12), at(13), m.clock()))
+    with m.ledger.tx() as db:
+        db.execute("INSERT INTO family_copies(key, uid, href, hand, seen, word, title, start, end, state,"
+                   " missing, created_at, updated_at) VALUES(?,?,?,1,'','PT',?,?,?,'done',0,?,?)",
+                   (m.copy_key, "his-own-pt", hand_path, COPY_TITLE, at(12).isoformat(), at(13).isoformat(),
+                    iso(m.clock()), iso(m.clock())))
+    gmail, family = m.cc._fold(m.cc._read("gmail", [date(2026, 11, 11)])[0]
+                               + m.cc._read("family", [date(2026, 11, 11)])[0], True)
+    hand = next(f for f in family if f.title == COPY_TITLE)
+    assert not hand.copy_of and not hand.past and not hand.orphan
+    assert all(not g.copies for g in gmail)
+    out = m.tells("PT today was cancelled, take it off", ask(change("gmail", "remove", PT_TITLE)))
+    through(m, out)
+    assert hand_path in m.icloud.events
+    assert m.row("family_copies", m.copy_key)["state"] == "done"

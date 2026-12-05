@@ -54,7 +54,7 @@ import queue
 import re
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
@@ -1389,6 +1389,10 @@ class Found:
     taken: list = field(default_factory=list)    # on Gmail: his own Family events it keeps true
     copy_of: str = ""                  # on Family: a copy's key (family_copy.py), if it is one
     block: str = ""                    # on Gmail: a block this add-on made (family_gmail.py): its key
+    # 0.26.3: on Family, a copy whose event is over (its record "done", frozen for its sync); and one whose
+    # Gmail event a clean read of that day didn't find, so the copy is all that's left of it.
+    past: bool = False
+    orphan: bool = False
 
 
 @dataclass
@@ -5554,8 +5558,9 @@ class CalendarChange:
             if r["table"] not in self._ROW_TABLES:
                 continue
             cols = ", ".join(f"{k}=?" for k in r["set"])
-            db.execute(f"UPDATE {r['table']} SET {cols}, updated_at=? WHERE key=? AND state=?",
-                       (*r["set"].values(), now, r["key"], r["was"].get("state", "live")))
+            states = r.get("from") or [r["was"].get("state", "live")]
+            db.execute(f"UPDATE {r['table']} SET {cols}, updated_at=? WHERE key=? AND state IN "
+                       f"({','.join('?' * len(states))})", (*r["set"].values(), now, r["key"], *states))
             if r.get("hold"):
                 family_copy.hold(self.ledger, r["key"], *r["hold"], db=db)
 
@@ -6434,16 +6439,20 @@ class CalendarChange:
                 continue
             found += more
             unreadable += bad
-        gmail, family = self._fold(found)
+        gmail_read = self._readable("gmail") and "your Gmail calendar" not in unread
+        gmail, family = self._fold(found, gmail_read)
         if named == "gmail":
             return gmail + [f for f in family if f.copy_of], [f for f in family if not f.copy_of], \
                 unreadable, unread
         mine = [g for g in gmail if g.copies or g.taken or g.block]
         return family + mine, [g for g in gmail if g not in mine], unreadable, unread
 
-    def _fold(self, found: list[Found]) -> tuple[list[Found], list[Found]]:
+    def _fold(self, found: list[Found], gmail_read: bool = False) -> tuple[list[Found], list[Found]]:
         """(Gmail events, Family events). A copy Harness keeps of a Gmail event is part of it,
-        so "PT" isn't two events. A copy whose Gmail event isn't there stays on its own, marked."""
+        so "PT" isn't two events. A copy whose Gmail event isn't there stays on its own, marked.
+        0.26.3: a copy of an event already over (its record "done") is part of it too, so a removal
+        takes both off; only copies Harness made, never his own events on Family. With a clean read
+        of Gmail that day, a "done" copy whose Gmail event isn't there is an orphan (_guard)."""
         sources: dict[str, Found] = {}
         gmail = [f for f in found if f.calendar == "gmail"]
         for g in gmail:
@@ -6461,8 +6470,10 @@ class CalendarChange:
                 family.append(f)
                 continue
             f.copy_of = row["key"]
-            source = sources.get(row["key"]) if row["state"] == "live" else None
+            f.past = not row["hand"] and row["state"] == "done"
+            source = sources.get(row["key"]) if row["state"] == "live" or f.past else None
             if source is None:
+                f.orphan = f.past and gmail_read
                 family.append(f)               # its Gmail event isn't there: never changed alone
             elif row["hand"]:
                 source.taken.append(f)         # his own, which its sync keeps true: it follows
@@ -6546,10 +6557,18 @@ class CalendarChange:
             raise self._several(asked or hits[0].title, [day], hits)
         return hits
 
-    def _guard(self, f: Found) -> None:
+    def _guard(self, f: Found, op: str = "") -> None:
         if f.invited:
             raise Refuse(f"{f.title} has invitees, and changing it could message them")
         if f.copy_of and f.calendar == "family":
+            # 0.26.3: a copy of an event already over whose Gmail event is gone (an orphan) is taken off when
+            # he asks: nothing else ever would. Anything else about it is still left alone.
+            if f.orphan and op == "remove":
+                return
+            if f.orphan:
+                raise Refuse(f"{f.title} on {_day_words(f.first)} is Harness's copy of a Gmail event that's "
+                             "no longer on your Gmail calendar, so I left it. Ask me to remove it from Family "
+                             "if it shouldn't be there")
             raise Refuse(f"{f.title} on {_day_words(f.first)} is Harness's copy of a Gmail event I "
                          "can't find that day, so I left it. Change the event on Gmail, and the copy follows")
 
@@ -6874,6 +6893,8 @@ class CalendarChange:
             raise self._missing(c["title"], days, first + rest, unreadable, unread)
         hit = hits[0]
         self._guard(hit)
+        # 0.26.3: a copy of an event already over stays where it was: its sync makes a new copy for the moved event.
+        hit = replace(hit, copies=[x for x in hit.copies if not x.past])
         if hit.repeats and hit.first != days[0]:
             raise Refuse(f"that day of {hit.title} starts on {_day_words(hit.first)}. Name that day")
         start, end, _ = self._new_times(c)
@@ -7023,7 +7044,7 @@ class CalendarChange:
             if not hits:
                 absent.append(day)
             for f in hits:
-                self._guard(f)
+                self._guard(f, "remove")
                 covered = [f.first + timedelta(days=i) for i in range((f.last - f.first).days + 1)]
                 if not set(covered) <= set(days):
                     raise Refuse(f"{f.title} runs {_day_words(f.first)} to {_day_words(f.last)}, so "
@@ -7045,6 +7066,8 @@ class CalendarChange:
                 continue
             if f.calendar == "gmail":
                 steps = [self._gmail_remove(f)] + [self._copy_remove(x) for x in f.copies]
+            elif f.orphan:
+                steps = [self._copy_remove(f)]          # 0.26.3: the copy left of a Gmail event that's gone
             else:
                 steps = [self._family_remove_one(f)]
             will, done = self._remove_words(self._name(asked, f), [f], [f.first], self._where(f, bool(f.copies)))
@@ -8094,12 +8117,16 @@ class CalendarChange:
         return step
 
     def _copy_remove(self, f: Found) -> Step:
-        """The copy goes with its Gmail event, and isn't put back while that's off."""
+        """The copy goes with its Gmail event, and isn't put back while that's off. 0.26.3: its record
+        as it really is: a copy of an event already over ("done") moves on too, and Undo puts it back
+        as it was. One planned while live and tapped once the event is over still moves on (from)."""
         step = self._family_remove_one(f)
         step.what, step.removed = "the Family copy", []
+        row = self.ledger.db.execute("SELECT state FROM family_copies WHERE key=?", (f.copy_of,)).fetchone()
+        state = row["state"] if row is not None and row["state"] in ("live", "done") else "live"
         step.rows = [{"table": "family_copies", "key": f.copy_of, "set": {"state": "asked_off"},
-                      "was": {"state": "live", "missing": 0}, "undo_from": ["asked_off", "cancelled"],
-                      "gone": True}]
+                      "was": {"state": state, "missing": 0}, "from": ["live", "done"],
+                      "undo_from": ["asked_off", "cancelled"], "gone": True}]
         return step
 
     def _family_add(self, c: dict, key: str) -> Step:
