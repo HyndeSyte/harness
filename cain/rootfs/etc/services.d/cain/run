@@ -457,6 +457,12 @@ start_his_session() {
   esac
   rm -f /run/cain/claude.rc 2>/dev/null || true
   [ "$mode" != own ] || timeout 10 "$OPT/as-cain" rm -f /run/cain/tmux/claude.rc 2>/dev/null || true
+  # His sign-in as his session will find it (Cain 0.25.5, c1/signin-facts.ts, read as him): the config
+  # folder, whether its sign-in file is readable, and when its access and its renewal run out. One line,
+  # times only: no token or other content of the file is ever printed.
+  if [ "$mode" = own ]; then
+    bashio::log.info "$(timeout 20 "$OPT/as-cain" bun "$OPT/c1/signin-facts.ts" 2>&1 | head -n 1 | tr -d '\000-\037' | cut -c1-300)"
+  fi
   if ! start_session; then bashio::log.error "tmux could not start"; return 1; fi
   sleep 3
   if ! session_up; then
@@ -650,7 +656,8 @@ printf '%s' '<!doctype html><meta name=viewport content="width=device-width"><p>
     # which never fails; || for an unforeseen one, since this loop runs under errexit).
     at=$(printf '%s\n' "$screen" | "$OPT/prompt-state.sh" 2>/dev/null) || at=other
     state=unknown
-    if printf '%s\n' "$last" | tail -n 12 | grep -Eqi 'run /login|token has expired|authentication_error|invalid api key|not logged in'; then state=login_needed
+    # Claude Code's own sign-in words, not his words, a typed line or its renewal notice (signin-screen.sh, Cain 0.25.5).
+    if printf '%s\n' "$last" | tail -n 12 | "$OPT/signin-screen.sh"; then state=login_needed
     elif printf '%s' "$last" | grep -Eqi 'paste.*code'; then state=waiting_for_code
     elif printf '%s' "$last" | grep -Eqi 'do you trust|trust the files'; then state=trust_prompt
     elif printf '%s' "$last" | grep -Eqi 'select login|login method|choose the text style|dark mode'; then state=first_run_menu

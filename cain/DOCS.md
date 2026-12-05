@@ -573,14 +573,39 @@ and each open change's round count.
 The sign-in, token and allowlist live in this add-on's private storage (`/data`),
 which is included in Home Assistant backups.
 
-Your Claude sign-in is kept across restarts (since 0.25.5). Cain's session keeps it in his own
-Claude Code folder, `/data/cain/.claude`, and Claude Code can't save a sign-in in a folder that
-isn't his: it says nothing, keeps the sign-in in memory, and the next start asks again. So every
-start now makes that folder his own (and the sign-in file in it his, mode 0600) before his session
-starts, and says so in the App's log when it had to ("his Claude folder: ... made his own"). The
-file itself is never read. A sign-in on the Cain page goes into that same folder, the one the App
-checks. If a restart still asks you to sign in, that log line (or its absence) is the first thing
-to look at.
+### Your Claude sign-in across restarts (since 0.25.5)
+
+Cain's session keeps his sign-in in his own Claude Code folder, `/data/cain/.claude`
+(`.credentials.json` there): his session runs with `HOME=/data/cain` and nothing sets
+`CLAUDE_CONFIG_DIR`, a token or a key helper. A sign-in on the Cain page is typed into that same
+session, as his user, so it is saved in that same file.
+
+What the App reads as "his sign-in has expired" (the `login_needed` screen, which sends you the
+alarm, and the hourly check's sign-in screen) is only Claude Code's own sign-in errors on his
+screen: "Please run /login", "Not logged in", "Invalid API key", "OAuth token has expired",
+`authentication_error` (`signin-screen.sh`). It never counts:
+
+- Claude Code's start-up note "Your login expires in N days · run /login to renew". Claude Code
+  (2.1.317, the version in this App) shows it at each start in the last 3 days before the sign-in's
+  renewal runs out, while the sign-in still works. Before 0.25.5 a restart in those days read as a
+  sign-in screen: that is the likeliest cause of the "sign-in has expired" alarms after the
+  restarts on Dec 5, when the saved sign-in was valid and his sign-ins changed nothing.
+- Cain's own words (a line starting with `●`) and typed lines (`❯` or `>`: his input box and the
+  lines the App types in).
+
+Each start of his session logs one line about his sign-in, read as him, for example:
+
+    [cain] his sign-in at this start: config folder /data/cain/.claude (HOME/.claude, CLAUDE_CONFIG_DIR unset); sign-in file readable as cain; access expires Dec 5, 7:03 PM (in 3h 52m); renewal runs out Dec 7, 11:03 AM (in 44h 0m) (Claude Code shows its "run /login to renew" notice at each start now)
+
+Only the two times are read from the file (`claudeAiOauth.expiresAt` and
+`claudeAiOauth.refreshTokenExpiresAt`), never a token. Access running out is normal: Claude Code
+renews it by itself. When the renewal runs out, a real sign-in on the Cain page is needed; the
+line says when, and from 3 days before it Claude Code's note shows at each start.
+
+Every start also makes that folder his own (and the sign-in file in it his, mode 0600) before his
+session starts, and says so in the log when it had to ("his Claude folder: ... made his own"):
+Claude Code can't save a sign-in in a folder that isn't his, and says nothing of it. That step
+never reads the file.
 
 ## Cain's own user (since 0.12.0)
 

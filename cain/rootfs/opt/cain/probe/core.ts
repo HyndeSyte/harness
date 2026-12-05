@@ -94,10 +94,19 @@ export const LAYER_WORDS: Record<Layer, string> = {
 // sign-in and API-error screens by their words in the last lines).
 export type Screen = "ready" | "working" | "signin" | "api" | "other";
 const SIGNIN = /run \/login|token has expired|authentication_error|invalid api key|not logged in|paste.*code|oauth\/authorize/i;
+// Lines with those words that ask for no sign-in (signin-screen.sh, Cain 0.25.5): Claude Code's start-up
+// notice "Your login expires in N days · run /login to renew" (its sign-in still works), his own words
+// ("●"), and typed lines ("❯" or ">": his input box, and the App's relayed lines once in).
+const NOT_SIGNIN = /your login expires in/i;
+const SPOKEN = /^(●|❯|>)/;
+export const signinLine = (l: string): boolean => {
+  const t = l.replace(/^[\s│|]+/, "");
+  return SIGNIN.test(t) && !NOT_SIGNIN.test(t) && !SPOKEN.test(t);
+};
 const API = /api error|overloaded_error|internal server error|request timed out|connection error|api_error|rate_limit_error|\b(500|502|503|529)\b.*(error|status)|retrying in \d+/i;
 export function screenOf(capture: string, promptState: string): Screen {
   const last = capture.split("\n").filter((l) => l.trim()).slice(-12);
-  if (last.some((l) => SIGNIN.test(l))) return "signin";
+  if (last.some(signinLine)) return "signin";
   if (last.some((l) => /esc to interrupt/i.test(l))) {
     // A turn at work that is only retrying the model's API is the API not answering.
     return last.some((l) => API.test(l)) ? "api" : "working";

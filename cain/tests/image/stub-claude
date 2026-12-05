@@ -11,6 +11,9 @@ f="$dir/.credentials.json"
 echo "[stand-in] config folder $dir"
 if [ -r "$f" ] && grep -q '"accessToken"' "$f" 2>/dev/null; then
   echo "[stand-in] signed in from the saved sign-in"
+  # Claude Code 2.1.317's start-up notice while the sign-in's renewal limit is within 3 days (its
+  # sign-in still works): the run script's screen watch must not read it as a sign-in asked for.
+  echo "  ⚠ Your login expires in 2 days · run /login to renew"
 else
   echo "Not logged in · Please run /login"
 fi
@@ -19,7 +22,7 @@ while IFS= read -r line; do
     /login)
       t=""
       if mkdir -p "$dir" 2>/dev/null && t="$(mktemp "$dir/.credentials.json.tmp.XXXXXX" 2>/dev/null)" \
-         && printf '{"claudeAiOauth":{"accessToken":"stand-in","refreshToken":"stand-in"}}\n' > "$t" \
+         && printf '{"claudeAiOauth":{"accessToken":"stand-in-token","refreshToken":"stand-in-token","expiresAt":%s000}}\n' "$(( $(date +%s) + 28800 ))" > "$t" \
          && chmod 0600 "$t" && mv -f "$t" "$f"; then
         echo "Login successful"
       else

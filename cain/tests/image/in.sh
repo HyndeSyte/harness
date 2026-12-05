@@ -710,16 +710,20 @@ signin-restart)
   eval "$(sed -n '/^start_session() {/,/^}/p' "$RUNF")"
   declare -F start_session >/dev/null || fail "the run script's start_session wasn't found"
   CRED="$(sed -n 's/^  CRED=\(\/data\/cain\/[^ ]*\)$/\1/p' "$RUNF")"
-  login_re="$(sed -n "s/.*tail -n 12 | grep -Eqi '\([^']*\)'; then state=login_needed.*/\1/p" "$RUNF")"
-  [ -n "$CRED" ] && [ -n "$login_re" ] || fail "the run script's sign-in file or its login_needed words weren't found"
+  grep -qF "tail -n 12 | \"\$OPT/signin-screen.sh\"; then state=login_needed" "$RUNF" || fail "the run script's login_needed isn't signin-screen.sh"
+  [ -n "$CRED" ] || fail "the run script's sign-in file wasn't found"
   screen() { timeout 10 "$OPT/as-cain" tmux -u -S "$SOCK_TMUX" capture-pane -p -J -t cain -S -400 2>/dev/null; }
   # As the run script reads it: the screen in a variable (its blank lines at the end dropped), its last 30 lines, of those the last 12.
-  login_needed() { local s; s="$(screen)"; printf '%s\n' "$s" | tail -n 30 | tail -n 12 | grep -Eqi "$login_re"; }
+  login_needed() { local s; s="$(screen)"; printf '%s\n' "$s" | tail -n 30 | tail -n 12 | "$OPT/signin-screen.sh"; }
+  # The start's log line, as the run script runs it (as him): his folder, the file readable, no token.
+  facts() { timeout 20 "$OPT/as-cain" bun "$OPT/c1/signin-facts.ts" 2>&1 | head -n 1; }
   says() { screen | grep -qF "$1"; }
   type_in() { timeout 10 "$OPT/as-cain" tmux -u -S "$SOCK_TMUX" send-keys -t cain -l "$1" && sleep 0.3 \
     && timeout 10 "$OPT/as-cain" tmux -u -S "$SOCK_TMUX" send-keys -t cain Enter; }
   # No sign-in yet: the screen watch sees one asked for, and his session's config folder is the one
   # whose sign-in file the run script checks.
+  said="$(facts)"; printf '%s\n' "$said" | grep -qF "config folder $(dirname "$CRED") (HOME/.claude, CLAUDE_CONFIG_DIR unset); no sign-in file there" \
+    || fail "the start's line before any sign-in: $said"
   start_session || fail "his session didn't start"
   waitfor 20 "no sign-in yet, and the screen watch didn't see one asked for: $(screen | tail -n 5 | tr '\n' ' ')" login_needed
   says "[stand-in] config folder $(dirname "$CRED")" || fail "his session's config folder isn't $(dirname "$CRED"): $(screen | head -n 3 | tr '\n' ' ')"
@@ -727,11 +731,15 @@ signin-restart)
   waitfor 20 "the sign-in wasn't saved: $(screen | tail -n 3 | tr '\n' ' ')" says "Login successful"
   ! says "kept in memory only" || fail "the sign-in was kept in memory only"
   [ "$(modes "$CRED")" = "cain:cain 600" ] || fail "the saved sign-in is $(modes "$CRED"), not cain:cain 600"
-  # The restart: lock.sh data, then his session again. It starts signed in.
+  said="$(facts)"; printf '%s\n' "$said" | grep -qF "sign-in file readable as cain; access expires" || fail "the start's line after a sign-in: $said"
+  ! printf '%s\n' "$said" | grep -q "stand-in-token" || fail "the start's line printed the token"
+  # The restart: lock.sh data, then his session again. It starts signed in, and its screen shows
+  # Claude Code's renewal notice (the stand-in's, as 2.1.317 words it): not a sign-in asked for.
   "$OPT/c1/lock.sh" data >/dev/null 2>&1 || fail "lock.sh data, at the restart"
   start_session || fail "his session didn't start again"
   waitfor 20 "the restart didn't start signed in: $(screen | tail -n 5 | tr '\n' ' ')" says "signed in from the saved sign-in"
-  ! login_needed || fail "the restart asked for a sign-in although one was saved"
+  says "run /login to renew" || fail "the stand-in didn't show the renewal notice"
+  ! login_needed || fail "the restart asked for a sign-in although one was saved (the renewal notice read as one)"
   # The folder no longer his (root's, 0700): without the start's step, a restart asks again and a
   # sign-in isn't kept (the test can see the failure it guards against).
   chown root:root /data/cain/.claude && chmod 0700 /data/cain/.claude || fail "couldn't make the folder root's"

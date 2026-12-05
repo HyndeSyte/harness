@@ -88,7 +88,7 @@ pc-jobs pc-jobs-queue pc-jobs-outcomes pc-jobs-reuse-used.jsonl.told.json"
   own "$D/cain" cain:cain 0700
   # His Claude Code folder (/data/cain/.claude, where his session keeps its sign-in) and its sign-in
   # file, his own again before his session starts (Cain 0.25.5, c1/claude-home.ts): Claude Code can't
-  # keep a sign-in in a folder that isn't his, and says nothing of it, so every restart asked for one.
+  # keep a sign-in in a folder that isn't his, and says nothing of it, so a restart would ask for one.
   # Never fatal: his session still starts, and the line says what was wrong.
   if [ -d "$D/cain" ] && [ ! -L "$D/cain" ]; then
     bun "$OPT/c1/claude-home.ts" "$D/cain" || echo "[c1] lock: his Claude folder couldn't be checked, so a sign-in may not be kept" >&2
