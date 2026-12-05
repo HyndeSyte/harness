@@ -710,11 +710,15 @@ signin-restart)
   eval "$(sed -n '/^start_session() {/,/^}/p' "$RUNF")"
   declare -F start_session >/dev/null || fail "the run script's start_session wasn't found"
   CRED="$(sed -n 's/^  CRED=\(\/data\/cain\/[^ ]*\)$/\1/p' "$RUNF")"
-  # The run script's own sign-in rule function (signin_state), as its screen watch calls it each pass.
-  bashio::log.error() { printf '[signin_state] %s\n' "$1" >&2; }
-  eval "$(sed -n '/^signin_state() {/,/^}/p' "$RUNF")"
-  declare -F signin_state >/dev/null || fail "the run script's signin_state wasn't found"
-  grep -qF 'signin=0; signin_state "$last" || signin=$?' "$RUNF" || fail "the run script's login_needed isn't signin_state"
+  # The run script's own sign-in rule lines, as its screen watch runs them each pass (its last 30 lines in
+  # $last), taken from the script: 0 a sign-in asked for, 1 none, 2 a broken rule (logged).
+  bashio::log.error() { printf '[signin rule] %s\n' "$1" >&2; }
+  rule="$(sed -n '/^    signin=0; printf .%s\\n. "\$last" | timeout /,/^    esac$/p' "$RUNF")"
+  printf '%s\n' "$rule" | grep -qF '"$OPT/signin-screen.sh" || signin=$?' || fail "the run script's sign-in rule lines weren't found: $rule"
+  eval "signin_state() { local last=\"\$1\" signin
+$rule
+return \"\$signin\"; }"
+  declare -F signin_state >/dev/null || fail "the run script's sign-in rule couldn't be run"
   [ -n "$CRED" ] || fail "the run script's sign-in file wasn't found"
   screen() { timeout 10 "$OPT/as-cain" tmux -u -S "$SOCK_TMUX" capture-pane -p -J -t cain -S -400 2>/dev/null; }
   # As the run script reads it: the screen in a variable (its blank lines at the end dropped), its last 30 lines (signin-screen.sh reads the last 12 not blank).

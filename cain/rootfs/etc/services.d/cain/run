@@ -641,21 +641,6 @@ if [ "$mode" != none ] && [ -z "$held" ]; then checkins; fi
 # The sign-in page and the yes/no status page, for the panel: root's, served by nginx only.
 printf '%s' '<!doctype html><meta name=viewport content="width=device-width"><p>No sign-in link on screen yet. Type /login in the Cain page, then reload this.</p>' > /run/cain-web/www/signin.html \
   || bashio::log.error "Couldn't write the sign-in page"
-# Claude Code asking for a sign-in, never its renewal note, his own words or a typed line: the one rule,
-# signin-screen.sh, which the probe runs too (Cain 0.26.1); it reads the last 12 lines that aren't blank.
-# Returns 0 yes, 1 no, 2 for a broken rule (any other answer, or none within its bound: 124, 137 or 143
-# from timeout): logged once, the pass it happens, with no sign-in alarm from anything else, and the
-# next pass reads the screen again.
-signin_state() {   # signin_state <the screen's last lines>
-  local rc=0
-  printf '%s\n' "$1" | timeout -k 2 "${SIGNIN_TIMEOUT_S:-10}" "$OPT/signin-screen.sh" || rc=$?
-  case "$rc" in
-    0|1) return "$rc" ;;
-    124|137|143) bashio::log.error "The sign-in rule (signin-screen.sh) gave no answer within ${SIGNIN_TIMEOUT_S:-10} seconds (exit $rc): no sign-in alarm from it this pass; read again next pass" ;;
-    *) bashio::log.error "The sign-in rule (signin-screen.sh) failed (exit $rc): no sign-in alarm from it this pass; read again next pass" ;;
-  esac
-  return 2
-}
 (
   while true; do
     screen=$($TMUX_CMD -u capture-pane -p -J -t cain -S -400 2>/dev/null || true)
@@ -671,8 +656,16 @@ signin_state() {   # signin_state <the screen's last lines>
     # which never fails; || for an unforeseen one, since this loop runs under errexit).
     at=$(printf '%s\n' "$screen" | "$OPT/prompt-state.sh" 2>/dev/null) || at=other
     state=unknown
-    # The sign-in rule, once a pass (signin_state above); a broken rule (2) is not a sign-in.
-    signin=0; signin_state "$last" || signin=$?
+    # Claude Code asking for a sign-in, never its renewal note, his own words or a typed line: the one rule,
+    # signin-screen.sh, which the probe runs too (Cain 0.26.1); it reads the last 12 lines that aren't blank.
+    # 0 yes, 1 no. Any other answer, or none within its bound (124, 137 or 143 from timeout), is a broken
+    # rule: logged once, this pass, as 2, with no sign-in alarm from anything else; the next pass reads again.
+    signin=0; printf '%s\n' "$last" | timeout -k 2 "${SIGNIN_TIMEOUT_S:-10}" "$OPT/signin-screen.sh" || signin=$?
+    case "$signin" in
+      0|1) ;;
+      124|137|143) bashio::log.error "The sign-in rule (signin-screen.sh) gave no answer within ${SIGNIN_TIMEOUT_S:-10} seconds (exit $signin): no sign-in alarm from it this pass; read again next pass"; signin=2 ;;
+      *) bashio::log.error "The sign-in rule (signin-screen.sh) failed (exit $signin): no sign-in alarm from it this pass; read again next pass"; signin=2 ;;
+    esac
     if [ "$signin" = 0 ]; then state=login_needed
     elif printf '%s' "$last" | grep -Eqi 'paste.*code'; then state=waiting_for_code
     elif printf '%s' "$last" | grep -Eqi 'do you trust|trust the files'; then state=trust_prompt

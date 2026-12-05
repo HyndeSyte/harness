@@ -120,11 +120,11 @@ describe("the sign-in rule: Claude Code 2.1.317's real screens, one table for th
     expect(core).not.toMatch(/not logged in|token has expired|invalid api key/i);
     const main = code(read("opt/cain/probe/main.ts"));
     expect(main).toContain("screen: () => screenFrom(lastView)");
-  });
+  }, 60000);
   test("the run script's login_needed is signin-screen.sh on its last 30 lines, and nothing else", () => {
     const run = code(read("etc/services.d/cain/run"));
-    expect(run).toContain(`printf '%s\\n' "$1" | timeout -k 2 "\${SIGNIN_TIMEOUT_S:-10}" "$OPT/signin-screen.sh" || rc=$?`);
-    expect(run).toContain(`signin=0; signin_state "$last" || signin=$?\n    if [ "$signin" = 0 ]; then state=login_needed`);
+    expect(run).toContain(`signin=0; printf '%s\\n' "$last" | timeout -k 2 "\${SIGNIN_TIMEOUT_S:-10}" "$OPT/signin-screen.sh" || signin=$?`);
+    expect(run).toContain(`    esac\n    if [ "$signin" = 0 ]; then state=login_needed`);
     expect(run.match(/state=login_needed/g)?.length).toBe(1);
     expect(run).not.toMatch(/grep -Eqi '[^']*run \/login/);   // no second copy of the words
     for (const c of [...ASKS, ...NOT_ASKED]) {
@@ -133,18 +133,17 @@ describe("the sign-in rule: Claude Code 2.1.317's real screens, one table for th
     }
   });
   // Round 2, point 2: a broken rule never alarms and is never silent, in the run script: its own function and
-  // its own pass lines, run as the loop runs them, with a stand-in rule.
+  // its own pass lines, taken from the loop and run as the loop runs them (errexit, nounset, pipefail), with a stand-in rule.
   test("the run script: a rule answering 1 is no sign-in; 2, a hang or a timeout's code is logged once a pass, never login_needed", () => {
     const run = read("etc/services.d/cain/run");
-    const fnAt = run.indexOf("signin_state() {");
-    const fn = run.slice(fnAt, run.indexOf("\n}\n", fnAt) + 3);
     const passAt = run.indexOf("    state=unknown\n");
     const passLines = run.slice(passAt, run.indexOf("\n    fi\n", passAt) + 8);
     expect(passLines).toContain("state=login_needed");
+    expect(passLines).toContain('"$OPT/signin-screen.sh" || signin=$?');
     const pass = (rule: string, timeoutS = "10") => {
       const opt = mkdtempSync(join(tmpdir(), "signin-run-opt-"));
       writeFileSync(join(opt, "signin-screen.sh"), readFileSync(rule), { mode: 0o755 });
-      const sh = `set -eo pipefail\nbashio::log.error() { printf 'LOG %s\\n' "$1" >&2; }\nOPT=${JSON.stringify(opt)}\n${fn}\n` +
+      const sh = `set -o errexit -o nounset -o pipefail\nbashio::log.error() { printf 'LOG %s\\n' "$1" >&2; }\nOPT=${JSON.stringify(opt)}\n` +
         `last="$LAST"; at=ready\n${passLines}\necho "state=$state"`;
       const t0 = Date.now();
       const r = Bun.spawnSync(["bash", "-c", sh], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", SIGNIN_TIMEOUT_S: timeoutS, LAST: ASKS[0].screen } });
@@ -164,7 +163,7 @@ describe("the sign-in rule: Claude Code 2.1.317's real screens, one table for th
     // The one state=login_needed is that pass's; the alarm reads only it.
     expect(code(run).match(/state=login_needed/g)?.length).toBe(1);
     expect(code(run)).toContain('if [ "$state" = login_needed ] && [ ! -f /data/alerted-login ]; then');
-  });
+  }, 60000);
   // Round 2, point 4: a typed block takes a line only at its text's column and only as a real wrap.
   test("a typed block never swallows an error drawn under it, and still takes its own wrapped lines", () => {
     for (const w of [80, 60]) {

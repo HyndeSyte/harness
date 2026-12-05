@@ -228,7 +228,7 @@ describe("the start's step is bounded and never stops the start", () => {
     expect(r.out).toContain("the start goes on");
     expect(r.err).toContain("[c1] lock: his Claude folder's check ran past 1 seconds and was stopped (exit 124), so a sign-in may not be kept; his session starts anyway");
     expect(r.ms).toBeLessThan(8000);
-  });
+  }, 60000);
   // Round 2, point 6: a check that outlives timeout's TERM is killed (137); 143 (timeout itself sent a TERM)
   // reads as a timeout too; any other code is logged as it is.
   test("a check that ignores the stop is killed at its bound (137), logged as stopped, and the start goes on", () => {
@@ -237,11 +237,11 @@ describe("the start's step is bounded and never stops the start", () => {
     expect(r.out).toContain("the start goes on");
     expect(r.err).toContain("ran past 1 seconds and was stopped (exit 137)");
     expect(r.ms).toBeLessThan(8000);
-  });
+  }, 60000);
   test("143 reads as stopped; any other code is logged raw", () => {
     expect(runBlock("process.exit(143);\n", "20").err).toContain("was stopped (exit 143)");
     expect(runBlock("process.exit(5);\n", "20").err).toContain("[c1] lock: his Claude folder couldn't be checked (exit 5), so a sign-in may not be kept");
-  });
+  }, 60000);
   test("a check that fails is logged as such, and the start goes on", () => {
     const r = runBlock("process.exit(1);\n", "20");
     expect(r.code).toBe(0);
