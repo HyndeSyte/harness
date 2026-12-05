@@ -193,7 +193,8 @@ describe.skipIf(!linux)("the start's step keeps his Claude folder and sign-in fi
   test("the start runs it as a step that never stops him, bounded at 20 seconds, and says what it changed", () => {
     const lock = code(read("opt/cain/c1/lock.sh"));
     expect(lock).toContain(`rc=0; timeout -k 2 "\${CLAUDE_HOME_TIMEOUT_S:-20}" bun "$OPT/c1/claude-home.ts" "$D/cain" || rc=$?`);
-    expect(lock).toContain(`*) echo "[c1] lock: his Claude folder couldn't be checked, so a sign-in may not be kept" >&2 ;;`);
+    expect(lock).toContain(`124|137|143) echo "[c1] lock: his Claude folder's check ran past \${CLAUDE_HOME_TIMEOUT_S:-20} seconds and was stopped (exit $rc)`);
+    expect(lock).toContain(`*) echo "[c1] lock: his Claude folder couldn't be checked (exit $rc), so a sign-in may not be kept" >&2 ;;`);
     const main = read("opt/cain/c1/claude-home.ts");
     expect(main).toContain("console.error(`[c1] his Claude folder: ${l}`)");
   });
@@ -225,13 +226,26 @@ describe("the start's step is bounded and never stops the start", () => {
     const r = runBlock("await new Promise(() => setInterval(() => {}, 1000));\n", "1");
     expect(r.code).toBe(0);
     expect(r.out).toContain("the start goes on");
-    expect(r.err).toContain("[c1] lock: his Claude folder's check ran past 1 seconds and was stopped, so a sign-in may not be kept; his session starts anyway");
+    expect(r.err).toContain("[c1] lock: his Claude folder's check ran past 1 seconds and was stopped (exit 124), so a sign-in may not be kept; his session starts anyway");
     expect(r.ms).toBeLessThan(8000);
+  });
+  // Round 2, point 6: a check that outlives timeout's TERM is killed (137); 143 (timeout itself sent a TERM)
+  // reads as a timeout too; any other code is logged as it is.
+  test("a check that ignores the stop is killed at its bound (137), logged as stopped, and the start goes on", () => {
+    const r = runBlock('process.on("SIGTERM", () => {});\nawait new Promise(() => setInterval(() => {}, 1000));\n', "1");
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("the start goes on");
+    expect(r.err).toContain("ran past 1 seconds and was stopped (exit 137)");
+    expect(r.ms).toBeLessThan(8000);
+  });
+  test("143 reads as stopped; any other code is logged raw", () => {
+    expect(runBlock("process.exit(143);\n", "20").err).toContain("was stopped (exit 143)");
+    expect(runBlock("process.exit(5);\n", "20").err).toContain("[c1] lock: his Claude folder couldn't be checked (exit 5), so a sign-in may not be kept");
   });
   test("a check that fails is logged as such, and the start goes on", () => {
     const r = runBlock("process.exit(1);\n", "20");
     expect(r.code).toBe(0);
     expect(r.out).toContain("the start goes on");
-    expect(r.err).toContain("[c1] lock: his Claude folder couldn't be checked, so a sign-in may not be kept");
+    expect(r.err).toContain("[c1] lock: his Claude folder couldn't be checked (exit 1), so a sign-in may not be kept");
   });
 });

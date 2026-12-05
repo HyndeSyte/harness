@@ -630,14 +630,22 @@ screen are read joined to the line they carry on from. It never counts:
   0.26.1 a restart in those days could read as a sign-in screen: that is the likeliest cause of the
   "sign-in has expired" alarms after the restarts on Dec 5 (one at 4:27 PM, two minutes after the
   0.26.0 install, while his session answered normally).
-- Cain's own words: a `●` line counts only when it opens with one of Claude Code's error texts
-  ("API Error", "Please run /login", "Login expired", "OAuth token", "Not logged in", "Invalid API
-  key", "Failed to authenticate", "Authentication required").
+- Cain's own words: a `●` line counts only as one of the three complete forms above, read whole (the
+  401 one with its authentication error text, the other two as the whole line), so his words that
+  begin "Please run /login", "Login expired", "Not logged in" or "Invalid API key" never count.
 - Typed lines (`❯` or `>`: his input box and the lines the App types in); Claude Code draws no error
-  that way.
+  that way. A typed line takes a line under it only when that line starts at the typed text's column
+  and is a real wrap (the typed line above was too full for its first word), so an error drawn right
+  under a short typed line is still read.
 
-The probe's own check for a sign-in under way (Claude Code's paste-code box or its sign-in link) stays
-apart from that rule, in the probe.
+If the rule itself breaks (`signin-screen.sh` answers anything but yes or no, or gives no answer within
+10 seconds), neither the screen watch nor the probe raises a sign-in alarm from anything else: each
+logs it once a pass ("The sign-in rule ... failed (exit N)" or "... gave no answer ..."; the probe's
+"the sign-in rule couldn't read his screen") and reads the screen again next pass.
+
+The probe's own check for a sign-in under way (Claude Code's paste-code box or its sign-in link) is
+`signin-screen.sh under-way`: it reads only Claude Code's own lines, never a `●` or typed block, so
+Cain's words about pasting a code don't count.
 
 Each start of his session logs one line about his sign-in, read as him, for example:
 
@@ -657,7 +665,8 @@ Every start also makes that folder exactly cain:cain 0700, and the sign-in file 
 his session starts, and says so in the log when it had to ("his Claude folder: ... made his own"):
 Claude Code can't save a sign-in in a folder that isn't his, and says nothing of it. That step never
 reads the file, follows no link and changes nothing outside his Claude folder. It is bounded at 20
-seconds: past that it is stopped, the log says so, and his session starts anyway.
+seconds: past that it is stopped (timeout's exit 124, 137 when it had to be killed, or 143), the log
+says so with the exit code, and his session starts anyway.
 
 ## Cain's own user (since 0.12.0)
 

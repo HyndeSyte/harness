@@ -52,6 +52,22 @@ const note = (days: number, w: number) => {
   return wrap(t, w - 2).map((l, i) => (i ? "  " : "⚠ ") + l);
 };
 
+// A typed line with the footer's error drawn directly under it, no rule line between (Cain 0.26.1, round 2):
+// the footer starts at the typed text's column, so only the wrap test keeps it out of the typed block.
+const typedFooter = (w: number) => [
+  " ▐▛███▛█   Claude Code v2.1.317", "▝▜██████▀  Opus 5.5 · Claude Max", " ▝▝   ▝▝   /data/work", "",
+  `${pad(w - 20)}◐ medium · /effort`, rule(w), "❯ hello", "  Not logged in · Run /login",
+].join("\n") + "\n";
+// His own words that begin with an error's opening words, in ordinary sentences, at a pane width.
+const HIS_OPENINGS = [
+  "Please run /login on the Cain page if the problem returns, and I'll pick up where we left off.",
+  "Please run /login · API Error: 401 is what the calendar App showed this morning, not me.",
+  "Login expired for the calendar App's Google account, so I've asked it to sign in again.",
+  "Login expired · Please run /login is the notice the review seat showed, and it is fixed now.",
+  "Not logged in to the review seat yet, so the OpenAI review waits until you sign it in.",
+  "Invalid API key was the answer from the Gemini seat, so I've paused it until the key is replaced.",
+];
+
 export type Case = { name: string; screen: string };
 
 // Claude Code asking for a sign-in: each must alarm.
@@ -66,6 +82,8 @@ export const ASKS: Case[] = [
   { name: "the footer's not logged in, plain, under the input box", screen: footer(80, ["  Not logged in · Run /login"]) },
   { name: "a sign-in error under the renewal note", screen: fresh(80, note(2, 80)).replace("❯ \n", `❯ hi\n${elbow("Not logged in · Please run /login", 80)}\n`) },
   { name: "a ● error just after his own words", screen: `● Done, the card is up.\n\n❯ next\n${said("Login expired · Please run /login", 60)}\n` },
+  { name: "the footer's not logged in directly under a typed line, no rule between, 80 columns", screen: typedFooter(80) },
+  { name: "the footer's not logged in directly under a typed line, no rule between, 60 columns", screen: typedFooter(60) },
 ];
 
 // Not a sign-in asked for: none may alarm.
@@ -90,4 +108,12 @@ export const NOT_ASKED: Case[] = [
   { name: "a typed line, the older prompt mark", screen: "> [App] Relayed by the add-on: the review seat said invalid api key\n" },
   { name: "a typed line wrapped", screen: "❯ [App] Relayed by the add-on: the calendar App says its\n  token has expired, run /login there\n" },
   { name: "an empty input box", screen: `${rule(40)}\n❯ \n${rule(40)}\n` },
+  // His own words that begin like an error, at 80 and 60 columns (round 2): a "●" line counts only as one of
+  // Claude Code's complete error forms.
+  ...HIS_OPENINGS.flatMap((t) => [80, 60].map((w) => ({ name: `his own words beginning "${t.split(/ (is|was|to|for|on) /)[0]}", ${w} columns`, screen: `❯ hi\n${said(t, w)}\n` }))),
+  // His own words about pasting a code or a sign-in link (round 2): the probe's check of a sign-in under way
+  // reads only Claude Code's own lines.
+  { name: "his own words about pasting a code", screen: `${said("Paste the code it gives you into the box on the Cain page, then I'll check the sign-in worked.", 80)}\n` },
+  { name: "his own words with a sign-in link", screen: `${said("Open https://claude.ai/oauth/authorize?x=1 in your browser to sign the review seat in.", 80)}\n` },
+  { name: "a typed line about pasting a code", screen: "❯ [App] Relayed by the add-on: Dane pasted the code into the box\n" },
 ];

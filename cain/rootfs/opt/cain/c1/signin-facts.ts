@@ -38,12 +38,23 @@ export function when(ms: number, now: number, tz: string): string {
 // A time field of the sign-in, only when it is a plain number of milliseconds.
 const ms = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
 
+// The open's flags, checked at load: each must be a number above 0, or the open would quietly follow a
+// link or wait on a pipe. Where the runtime doesn't give one, Linux's own value for the App's two machines:
+// O_NONBLOCK 0o4000 and O_NOCTTY 0o400 on both, O_NOFOLLOW 0o400000 on amd64 and 0o100000 on arm64 (the Pi).
+const LINUX = { O_NOFOLLOW: process.arch === "arm64" ? 0o100000 : 0o400000, O_NONBLOCK: 0o4000, O_NOCTTY: 0o400 } as const;
+const flag = (k: keyof typeof LINUX): number => {
+  const v = (C as Record<string, unknown>)[k];
+  return typeof v === "number" && Number.isInteger(v) && v > 0 ? v : LINUX[k];
+};
+export const OPEN_FLAGS = { O_NOFOLLOW: flag("O_NOFOLLOW"), O_NONBLOCK: flag("O_NONBLOCK"), O_NOCTTY: flag("O_NOCTTY") };
+for (const [k, v] of Object.entries(OPEN_FLAGS)) if (!(typeof v === "number" && v > 0)) throw new Error(`signin-facts: ${k} isn't a flag`);
+
 // The sign-in file, read safely: one open with O_NOFOLLOW (and O_NONBLOCK, so a pipe can't hold the start),
 // the open descriptor checked to be a plain file, and the read capped at `max` bytes as it goes.
 export type Got = { ok: true; raw: Buffer } | { ok: false; why: "missing" | "denied" | "link" | "not a plain file" | "too big" | "unreadable" };
 export function readSignin(f: string, max = MAX_BYTES): Got {
   let fd: number;
-  try { fd = openSync(f, C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK | C.O_NOCTTY); }
+  try { fd = openSync(f, C.O_RDONLY | OPEN_FLAGS.O_NOFOLLOW | OPEN_FLAGS.O_NONBLOCK | OPEN_FLAGS.O_NOCTTY); }
   catch (e: any) {
     const code = e?.code;
     return { ok: false, why: code === "ENOENT" ? "missing" : code === "ELOOP" ? "link" : code === "EACCES" || code === "EPERM" ? "denied" : "unreadable" };

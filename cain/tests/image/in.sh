@@ -710,11 +710,16 @@ signin-restart)
   eval "$(sed -n '/^start_session() {/,/^}/p' "$RUNF")"
   declare -F start_session >/dev/null || fail "the run script's start_session wasn't found"
   CRED="$(sed -n 's/^  CRED=\(\/data\/cain\/[^ ]*\)$/\1/p' "$RUNF")"
-  grep -qF "printf '%s\\n' \"\$last\" | \"\$OPT/signin-screen.sh\"; then state=login_needed" "$RUNF" || fail "the run script's login_needed isn't signin-screen.sh"
+  # The run script's own sign-in rule function (signin_state), as its screen watch calls it each pass.
+  bashio::log.error() { printf '[signin_state] %s\n' "$1" >&2; }
+  eval "$(sed -n '/^signin_state() {/,/^}/p' "$RUNF")"
+  declare -F signin_state >/dev/null || fail "the run script's signin_state wasn't found"
+  grep -qF 'signin=0; signin_state "$last" || signin=$?' "$RUNF" || fail "the run script's login_needed isn't signin_state"
   [ -n "$CRED" ] || fail "the run script's sign-in file wasn't found"
   screen() { timeout 10 "$OPT/as-cain" tmux -u -S "$SOCK_TMUX" capture-pane -p -J -t cain -S -400 2>/dev/null; }
   # As the run script reads it: the screen in a variable (its blank lines at the end dropped), its last 30 lines (signin-screen.sh reads the last 12 not blank).
-  login_needed() { local s; s="$(screen)"; printf '%s\n' "$s" | tail -n 30 | "$OPT/signin-screen.sh"; }
+  login_needed() { local s rc=0; s="$(screen)"; signin_state "$(printf '%s\n' "$s" | tail -n 30)" || rc=$?
+    [ "$rc" != 2 ] || fail "the sign-in rule broke on his screen"; return "$rc"; }
   # The start's log line, as the run script runs it (as him): his folder, the file readable, no token.
   facts() { timeout 20 "$OPT/as-cain" bun "$OPT/c1/signin-facts.ts" 2>&1 | head -n 1; }
   says() { screen | grep -qF "$1"; }
@@ -765,6 +770,27 @@ signin-restart)
   "$OPT/c1/lock.sh" data >/dev/null 2>&1 || fail "lock.sh data, sign-in file a link"
   [ "$(modes /data/link-target-test)" = "root:root 600" ] || fail "a link in his folder lent him a file of root's"
   rm -f /data/link-target-test "$CRED"
+  # The start's bounded step with this image's own timeout and bun (Cain 0.26.1, round 2): lock.sh's own
+  # lines, with a stand-in check that never ends (stopped: 124) and one that ignores the stop (killed: 137).
+  timeout --version 2>/dev/null | head -n 1 | grep -q coreutils || fail "the image's timeout isn't coreutils': $(timeout --version 2>&1 | head -n 1)"
+  block="$(sed -n '/^  if \[ -d "\$D\/cain" \] && \[ ! -L "\$D\/cain" \]; then$/,/^  fi$/p' "$OPT/c1/lock.sh")"
+  printf '%s\n' "$block" | grep -q 'timeout -k 2' || fail "lock.sh's bounded step wasn't found"
+  for want in "124:await new Promise(() => setInterval(() => {}, 1000));" "137:process.on(\"SIGTERM\", () => {}); await new Promise(() => setInterval(() => {}, 1000));"; do
+    sopt="$(mktemp -d)"; sdata="$(mktemp -d)"; mkdir -p "$sopt/c1" "$sdata/cain"
+    printf '%s\n' "${want#*:}" > "$sopt/c1/claude-home.ts"
+    t0=$(date +%s)
+    said="$(OPT="$sopt" D="$sdata" CLAUDE_HOME_TIMEOUT_S=1 bash -c "$block"$'\necho the start goes on' 2>&1)" || fail "the bounded step stopped the start: $said"
+    [ $(( $(date +%s) - t0 )) -lt 10 ] || fail "the bounded step took $(( $(date +%s) - t0 ))s"
+    printf '%s\n' "$said" | grep -qF "ran past 1 seconds and was stopped (exit ${want%%:*})" || fail "the bounded step's line (want exit ${want%%:*}): $said"
+    printf '%s\n' "$said" | grep -qF "the start goes on" || fail "the start didn't go on: $said"
+    rm -rf "$sopt" "$sdata"
+  done
+  # A broken sign-in rule in the image: no answer in time is logged and is no sign-in.
+  rdir="$(mktemp -d)"; printf '#!/bin/bash\ntrap "" TERM; sleep 30\n' > "$rdir/signin-screen.sh"; chmod 0755 "$rdir/signin-screen.sh"
+  rc=0; said="$(OPT="$rdir" SIGNIN_TIMEOUT_S=1 signin_state "  Not logged in · Run /login" 2>&1)" || rc=$?
+  [ "$rc" = 2 ] || fail "a hung sign-in rule answered $rc, not 2"
+  printf '%s\n' "$said" | grep -qF "gave no answer within 1 seconds (exit 137)" || fail "a hung sign-in rule's line: $said"
+  rm -rf "$rdir"
   note "a sign-in typed into his session as the Cain page types it was saved where the run script reads it, and a restart started signed in, also after his folder had been root's"
   ;;
 *) fail "usage: in.sh points|template|switch [point]|final|alarm|plant-connector|unplant-connector|unlist-connectors|journal-there|legacy-here|record-write|build-hook|ship-card|surface-feed|signin-restart" ;;
