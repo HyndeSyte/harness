@@ -1,7 +1,7 @@
 # Privacy inventory
 
 What personal data each part of this repository holds, where, for how long, why, and what removes
-it. Written from the code as of Cain 0.26.1 and Harness 0.26.2 (December 2026). "No expiry found" means no code was found
+it. Written from the code as of Cain 0.27.1 and Harness 0.26.2 (December 2026). "No expiry found" means no code was found
 that deletes or ages the item out. "Unknown" means the code doesn't settle it; nothing here is a guess.
 
 Kinds of personal data: calendar event titles, places (names, street addresses, map points), people's
@@ -43,7 +43,7 @@ session's transcript.
 
 ### Logs
 
-Cain's App log is stdout, kept by the Supervisor (retention unknown). Since 0.26.1 it carries ids,
+Cain's App log is stdout, kept by the Supervisor (retention unknown). Since 0.27.1 it carries ids,
 kinds, counts and times, never an event title, a place, a person's name or a message's words. The
 Discord plugin's stderr lines are logged by length and error code only (`opt/cain/logsafe.ts`), the
 surface feed (since 0.21.0) logs counts and fixed reasons, and
@@ -56,17 +56,17 @@ drives those paths with invented names and titles and fails if any reaches the l
 |---|---|---|---|
 | Everything said in his session: his messages, mail and calendar reads, tool results | Claude Code transcripts under `/data/cain/.claude/projects` | Claude Code's own cleanup; the App doesn't set `cleanupPeriodDays`, so Claude Code's default applies (30 days at the time of writing) | Cain's working memory; the link reads them for the gate replay and his replies |
 | Excerpts (up to 60 characters) of messages the gate flagged | `/data/gate/report.jsonl` and `.1` | At most 30 days (`GATE_KEEP_DAYS`, `gate/log.ts`, swept hourly by the link), and about 1 MB a file | Audit of the message gate |
-| Gate replay report: hit excerpts | `/data/gate/replay.json` | Deleted 30 days after its last write (since 0.26.1) | Cain files it in the record |
-| Status of Cain's record requests: summary and reason | `/data/record-outcomes/*.json` | 30 days (`OUTCOME_KEEP_DAYS`, `record/main.ts`, since 0.26.1) | `record.sh status` |
+| Gate replay report: hit excerpts | `/data/gate/replay.json` | Deleted 30 days after its last write (since 0.27.1) | Cain files it in the record |
+| Status of Cain's record requests: summary and reason | `/data/record-outcomes/*.json` | 30 days (`OUTCOME_KEEP_DAYS`, `record/main.ts`, since 0.27.1) | `record.sh status` |
 | Requests waiting for the record keeper | `/data/record-queue` | Removed once applied | One writer for the record |
 | Copy of the owner's record repository | `/data/record` | Mirrors the repository (its own retention is the repository's) | Cain reads it |
 | Relayed lines for Cain: taps, page notes in his words, card lines | `/data/relay.queue` (and `.work`) | Each line leaves once it is typed into his session | How the App speaks to him |
-| Relayed lines that couldn't be read | `/data/relay.bad`, `/data/relay.bad.named` | `.bad` is named at the next check-in; `.named` keeps the newest 500 and is deleted once nothing was added for 30 days (since 0.26.1) | Nothing relayed is lost silently |
+| Relayed lines that couldn't be read | `/data/relay.bad`, `/data/relay.bad.named` | `.bad` is named at the next check-in; `.named` keeps the newest 500 and is deleted once nothing was added for 30 days (since 0.27.1) | Nothing relayed is lost silently |
 | Long lines typed as files | `/data/work/from-app` | 7 days (`checkin.sh`) | Typing limit |
 | Check-in marks | `/data/checkins` | 7 days | One check-in per slot |
 | Files sent to him in Discord | the plugin's inbox under `/data/discord` | 7 days, and oldest first past 200 MB (`discord/upkeep.ts`) | `download_attachment` |
 | Discord ids: owner, DM channel, bot | `/data/discord/access.json`, `/data/link/state.json` | No expiry found | Only his DM is answered |
-| Cards and messages the link posted | `/data/link/state.json` (digests of text, not the text), `/data/trust/cards.json` (cards view) | Remembered messages until their `until`; finished cards leave the view after 2 days (`link/core.ts` `CARDS_KEEP_MS`) | Buttons, taps, Stop |
+| Cards and messages the link posted: digests of message text, and the words of Cain's open questions and their options, the calendar specialist's cards and asks held back until an earlier one closes | `/data/link/state.json` and its second copy `state.json.2` (root's), `/data/trust/cards.json` (cards view) | Remembered messages until their `until`; a held ask leaves once it is asked; finished cards leave the view after 2 days (`link/core.ts` `CARDS_KEEP_MS`) | Buttons, taps, Stop, and since Cain 0.27.0 the site's live Needs you |
 | The calendar specialist's signed operations and the link's answers | `/data/link/requests.json` | 8 days (`link/auth.ts` `KEEP_MS`) | Each operation handled once |
 | Landings, Ship gate records | `/data/link/landings.jsonl`, `/data/work/ship-gate-*` | No expiry found (no personal text: pull request numbers and shas) | Shipping |
 | Review briefs (topic, question, body; since Cain 0.22.0 a pull request's code diff too, filtered by the same private-terms check) | `/data/review-queue` | No expiry found. Each brief passed the private-terms check before it was kept | Outside reviews |
@@ -79,6 +79,7 @@ drives those paths with invented names and titles and fails if any reaches the l
 | Store price reads | `/data/work/link-hosts.txt` and the store list | No expiry found (hosts, no personal text) | Store prices |
 | Copy of the record for the surface feed (since Cain 0.21.0): the open list, notes and holds | `/data/surface-feed/mirror` and `/data/surface-feed/run/record` (root's) | Mirrors the record repository; the run copy is made again for each upload | Fills his site after each change |
 | Private terms for the surface feed's filter, and terms Cain proposes | `/data/surface-policy`, `/data/surface-feed/run/policy`, `/data/cain/surface/pending-terms.txt` | Kept on purpose (terms are only ever added); pending terms leave once taken | Keeps names and private words off his site |
+| The feed's list of what it left out: words of rows held by the filter, including held Discord questions since Cain 0.27.0 | `/data/surface-feed/left-out.txt` (root's alone) | Overwritten at each upload; no expiry found | Shows the owner what stayed off his site |
 | The feed's dry-run report of left-out words | `/data/surface-feed/key/report.txt` | Deleted right after each check reads it | The check before an upload |
 | Errors from his session's start | `/data/session.log` | No expiry found. Holds Claude Code's stderr; whether it can carry personal text is unknown | Why a session ended |
 | Cloud job markers | `/data/jobs/<session>` (`build | <title>`) | Deleted when Cain settles the job | 15-minute job check |
@@ -141,7 +142,10 @@ names, and one-time codes (valid 24 hours) in plain text by design.
 An exporter reads Cain's record (`state/PENDING.md`, holds, notes) and sends a signed snapshot to a
 Cloudflare Worker, shown by a phone app. People's names are replaced ("you", "someone"), rows marked
 `#private` are never exported, and a gate blocks name-like words (`surface/README.md`). Only the latest
-snapshot is kept, in a Durable Object, until replaced or deleted by the owner. On the exporting machine:
+snapshot is kept, in a Durable Object, until replaced or deleted by the owner. Since Cain 0.27.0 the
+snapshot also carries what waits on the owner's tap in Discord: each open question's words (only when the
+filter passes them whole, else a generic line), when it was asked and a link to the message; a row leaves
+at the next upload after an answer or expiry. On the exporting machine:
 the name and term lists, the dry run report of private words (0600), the signed bytes and upload state,
 with no expiry found; the signing key. The app stores nothing. Logs carry statuses and alarm lines
 only. Cloudflare Access sign-in logs (his email): retention unknown.
