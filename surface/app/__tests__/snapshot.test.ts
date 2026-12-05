@@ -94,9 +94,9 @@ describe("version 4: shape and signature", () => {
     expect(verify({ ...clone(), key_id: id2 }, list)).toBe(false);
   });
 
-  test("version 3, 1 or 5, another app or another purpose is unsupported, before the signature is read", () => {
+  test("version 3, 1 or 6, another app or another purpose is unsupported, before the signature is read", () => {
     expect(check(v3, v3pub)).toEqual({ ok: false, reason: "unsupported" });
-    for (const over of [{ version: 1 }, { version: 3 }, { version: 5 }, { app: "other" }, { purpose: "command" }]) {
+    for (const over of [{ version: 1 }, { version: 3 }, { version: 6 }, { app: "other" }, { purpose: "command" }]) {
       expect(check({ ...clone(), ...over }, pub)).toEqual({ ok: false, reason: "unsupported" });
     }
   });
@@ -186,5 +186,18 @@ describe("one canonical form, across runtimes", () => {
     const v = JSON.parse(JSON.stringify(vector));
     v.threads[0].step = v.threads[0].step.replace("𝄞", "𝄢");
     expect(ed.verify(fromBase64(v.sig), signedBytesOf(v), raw32)).toBe(false);
+  });
+});
+
+// Cain 0.26.0: version 5, what waits on his tap in Discord.
+describe("version 5: the waiting rows", () => {
+  const DM = "100000000000000001";
+  const row = (n: number, posted: string, item: string | null = null) => ({ text: `Question ${n}?`, link: `https://discord.com/channels/@me/${DM}/${String(200000000000000000n + BigInt(n))}`, posted, item });
+  test("toBoard keeps rows that fit, and drops an item code no item has", () => {
+    const b = toBoard({ made_at: "2026-12-03T12:00:00.000Z", items: [], themes: [], waiting: [row(1, "2026-12-03T10:00:00.000Z", "P9"), { text: "x", link: "https://evil.example/x", posted: "2026-12-03T10:00:00.000Z", item: null }] });
+    expect(b.waiting).toEqual([row(1, "2026-12-03T10:00:00.000Z", null)]);
+  });
+  test("a version 4 board has none", () => {
+    expect(toBoard({ made_at: "2026-12-03T12:00:00.000Z", items: [], themes: [] }).waiting).toEqual([]);
   });
 });

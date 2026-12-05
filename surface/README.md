@@ -306,6 +306,41 @@ field names only, never a cell's text, reads no private terms (the config, when 
 names and the added stems), and exits 0 with nothing to fix, 1 with findings, 2 when the
 record can't be read.
 
+### Needs you, live (snapshot version 5, Cain 0.26.0)
+
+Needs you used to come only from the hand-kept lines (rows of `state/surface.md` whose Move is `you`), so
+it drifted, and nothing on the site could act. Version 5 (`shared/v5.ts`) is version 4 plus what waits on
+the owner's tap in Discord now: the open asks and open cards with buttons that Cain's link tracks.
+
+- **Where the rows come from.** The Cain App's feed (root) reads the link's own records
+  (`/data/link/state.json` and its second copy, the newer save; read only) each minute
+  (`feed/core.ts` `waitingOf`): every message whose buttons are up, with no outcome (answered, expired,
+  replaced) and its own expiry not passed. Cain's asks and Ship cards give the question as posted; the
+  calendar specialist's cards their first line; the link's own tap cards (the keeper's rotation, drill
+  and retry cards) no text. Stop, Turn back on, the morning message and his plain replies are never rows.
+  It pins them with the run copy (`run/waiting.json`) and hands them to the exporter with `--waiting`.
+- **What is sent per row**: `text` (at most 160 characters), `link`
+  (`https://discord.com/channels/@me/<his DM's id>/<the message's id>`, nothing else), `posted` (its age)
+  and `item`: the record code of one of the snapshot's own items, or null (a code no item has is never
+  sent). And `live`, a number that grows whenever the rows change. Nothing else leaves the Pi.
+- **The privacy filter.** Each text passes the same gates as a plain line's cells: the private marker,
+  the private terms and added terms, the owner's own stems, money amounts, account shapes, long numbers
+  and configured names (`waitingText`). A text that fails any of them, or isn't one line in the normal
+  form, is sent as `A question waits in Discord`, with its link and nothing else. The signer's run-time
+  gate (`checkSignedV5`) checks every row again: the closed shape (`waitingProblem`: the fields, a line, a
+  link to one message in his DM, a time, an item of this snapshot's or null, no message twice, newest
+  first) and the same privacy gates on the text.
+- **When it uploads.** An ask posted, answered or expired, or a card's buttons coming off, changes the
+  rows, and the feed uploads at its next tick (each minute), with no record commit. The Worker keeps one
+  snapshot per record revision; between two version 5 snapshots of the same revision and policy the
+  higher `live` replaces the lower and the lower is "older" (`worker.ts` `order`). Another policy at the
+  same revision is still a conflict. Since 0.26.0 an edit to `state/surface.md` also makes an upload due.
+- **The app.** Needs you shows the live rows first, each with its question, "In Discord · asked today"
+  and one button, Open in Discord, which opens that message (nothing on the site acts on it), then the
+  hand-kept `you` items, each marked "To do". An item that also has a live row shows once, as the row.
+  The count in the state line and on Needs you is both together.
+- **Without `--waiting`** the exporter builds version 4 as before; the Worker and the app read 3, 4 and 5.
+
 ### Privacy: it fails closed
 
 - **Version 4: the plain cells skip the rewrite and the topic gate, never a gate on what the text says**
@@ -728,6 +763,14 @@ sent as written; every malformed version 4 shape refused by `wellFormed`, signed
 the command line (`--out`, the dry run and the unattended line); and the lines check, as functions and as a
 command. The Worker accepts and serves version 4 and still 3, and refuses a malformed 4 (`worker/worker.test.ts`
 and under workerd).
+
+**Needs you, live** (`export/v5.test.ts`, `app/__tests__/screens.test.tsx`, `app/__tests__/snapshot.test.ts`,
+`cain/tests/surface-feed.test.ts`): an open ask appears with its question, its age and its link; answered and
+expired ones leave; a text the filter would hold shows only the generic line; a hand-kept row and a live ask
+for the same item show once; the run-time gate refuses a held text, a bad link, another item's code or rows out
+of order; a malformed waiting file is refused whole; version 5's schema pinned; the Worker's order at one
+revision (a higher live replaces, a lower is older, another policy conflicts); and the feed's reading of the
+link's records and its upload with no record commit.
 
 **The roadmap** (`export/roadmap.test.ts`, `app/__tests__/roadmap.test.tsx`): each rule of the phase
 and its order, every fixture row's phase, threads in the open table's order, a private or skipped row

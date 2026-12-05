@@ -851,3 +851,101 @@ describe("0.24.0 follow-ups", () => {
     expect(main).not.toMatch(/\bclear\("surface[a-z]+"/);
   });
 });
+
+// Cain 0.26.0: the site's Needs you from what waits on his tap in Discord, read from the link's own records.
+describe("0.26.0: what waits on his tap", () => {
+  const DM = "100000000000000001";
+  const id = (n: number) => String(200000000000000000n + BigInt(n));
+  const NOW = Date.parse("2026-12-01T12:00:00Z");
+  const state = (messages: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ dm: DM, next: 1, cards: { "4": { text: "Move the dentist to Friday?\nFrom your message." } }, messages, ...extra });
+  const ask = (o: Record<string, unknown> = {}) => ({ kind: "ask", buttons: true, posted: NOW - C.HOUR, expires: NOW + C.HOUR, item: "P8", question: "Q2", q: { q: "Is the packet filed?", options: ["Filed"], used: false }, ...o });
+
+  test("an open ask is a row with its question, its item and its time; answered, expired, replaced, gone or button-less ones are not", () => {
+    const w = C.waitingOf(state({
+      [id(1)]: ask(),
+      [id(2)]: ask({ outcome: "answered" }),
+      [id(3)]: ask({ expires: NOW - 1 }),
+      [id(4)]: ask({ outcome: "replaced" }),
+      [id(5)]: ask({ gone: true }),
+      [id(6)]: ask({ buttons: false, off: NOW - 5 }),
+      [id(7)]: ask({ kind: "ship", item: "none", q: { q: "Ship Cain 0.26.0? Needs you shows what waits." } , posted: NOW - 2 * C.HOUR }),
+    }), NOW);
+    expect(w).toEqual({ dm: DM, rows: [
+      { message: id(1), text: "Is the packet filed?", posted: NOW - C.HOUR, item: "P8" },
+      { message: id(7), text: "Ship Cain 0.26.0? Needs you shows what waits.", posted: NOW - 2 * C.HOUR, item: null },
+    ] });
+  });
+
+  test("a specialist's card shows its first line; the link's own tap cards show no text; Stop, the morning message and plain replies are never rows", () => {
+    const w = C.waitingOf(state({
+      [id(1)]: { kind: "card", card: 4, buttons: true, expires: null, item: "none", question: "", posted: NOW - 3 },
+      [id(2)]: { kind: "notice", question: "rotation:abc", buttons: true, expires: null, posted: NOW - 2 },
+      [id(3)]: { kind: "card", item: "none", question: "stop", buttons: true, toggle: "STOP" },
+      [id(4)]: { kind: "notice", question: "notice", buttons: true, labels: ["Stop"] },
+      [id(5)]: { kind: "morning", question: "morning", buttons: true },
+      [id(6)]: { kind: "plain", question: "plain", buttons: true },
+      [id(7)]: { kind: "notice", question: "connector", buttons: false },
+    }), NOW)!;
+    expect(w.rows).toEqual([
+      { message: id(2), text: null, posted: NOW - 2, item: null },
+      { message: id(1), text: "Move the dentist to Friday?", posted: NOW - 3, item: null },
+    ]);
+  });
+
+  test("no DM or records that can't be read are no rows; of the link's two copies the newer save wins", () => {
+    expect(C.waitingOf(state({}, { dm: undefined }), NOW)).toBeNull();
+    expect(C.waitingOf(null, NOW)).toBeNull();
+    const a = JSON.stringify(state({ [id(1)]: ask() }, { saveGen: 3 })), b = JSON.stringify(state({}, { saveGen: 4 }));
+    expect((C.waitingOf(C.linkState(a, b), NOW) as C.Waiting).rows).toEqual([]);
+    expect((C.waitingOf(C.linkState(a, "{"), NOW) as C.Waiting).rows.length).toBe(1);
+    expect(C.linkState(null, null)).toBeNull();
+    expect(C.nextLive(undefined, NOW)).toBe(NOW / 1000);
+    expect(C.nextLive(NOW / 1000, NOW)).toBe(NOW / 1000 + 1);
+  });
+
+  test("an ask posted, answered or expired uploads with no record commit, the rows pinned for the exporter", async () => {
+    const r = await enabled();
+    const link = r.e.link;
+    mkdirSync(join(link, ".."), { recursive: true });
+    const write = (s: unknown) => writeFileSync(link, JSON.stringify(s));
+    const t0 = Date.parse("2026-12-01T00:00:00Z");
+    write(state({ [id(1)]: ask({ posted: t0, expires: t0 + 30 * C.DAY }) }));
+    expect(await r.tick()).toBe("uploaded");
+    const put = r.puts().at(-1).a;
+    const file = put[put.indexOf("--waiting") + 1];
+    expect(file).toBe(join(r.e.feed, "run", "waiting.json"));
+    const pinned = JSON.parse(readFileSync(file, "utf8"));
+    expect(pinned.dm).toBe(DM);
+    expect(pinned.rows).toEqual([{ message: id(1), text: "Is the packet filed?", posted: t0, item: "P8" }]);
+    const live = pinned.live;
+    expect(await r.tick()).toBe("up to date");
+    // Answered: its row leaves at the next upload, under a higher live number.
+    write(state({ [id(1)]: ask({ posted: t0, expires: t0 + 30 * C.DAY, outcome: "answered" }) }));
+    expect(await r.tick()).toBe("uploaded");
+    const after = JSON.parse(readFileSync(file, "utf8"));
+    expect(after.rows).toEqual([]);
+    expect(after.live).toBeGreaterThan(live);
+    // Expired by its own time: due again with nothing else changed.
+    write(state({ [id(2)]: ask({ posted: t0, expires: Date.parse("2026-12-01T00:30:00Z") }) }));
+    expect(await r.tick()).toBe("uploaded");
+    r.advance(C.HOUR);
+    expect(await r.tick()).toBe("uploaded");
+    expect(JSON.parse(readFileSync(file, "utf8")).rows).toEqual([]);
+    expect(await r.tick()).toBe("up to date");
+    // The link's records gone: no rows under the DM last seen, still version 5.
+    rmSync(link);
+    expect(await r.tick()).toBe("up to date");
+  });
+
+  test("before the link's records name his DM nothing is pinned and the snapshot stays version 4", async () => {
+    const r = await enabled();
+    expect(r.puts().at(-1).a).not.toContain("--waiting");
+  });
+
+  test("an edit to the hand-kept lines (state/surface.md) uploads too", async () => {
+    const r = await enabled();
+    r.commit("state/surface.md", "| Id |\n|--|\n| P1 |\n");
+    expect(await r.tick()).toBe("uploaded");
+    expect(C.touches(["state/surface.md"])).toBe(true);
+  });
+});
