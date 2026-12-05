@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.25.3
+## 0.25.4
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,14 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.25.3
+
+- If Cain answers again at the very moment the App starts his session fresh, the fresh start is now followed through and counted, instead of being lost.
+- If a fresh start of his session gets stuck part way and he answers a liveness check asked after it, within about 15 minutes of that stuck start, the stop now comes down quietly instead of telling you the App couldn't start him fresh. With no such answer by then, you are told as before.
+- The line counting a day's quiet restarts is never lost and normally comes once. If his bot can't take it after three tries, or a send is cut off before the App knows how it went, it reaches you once as an alarm instead (after a cut-off send you may rarely get both), and each such alarm reaches you, even one worded like an earlier day's. An alarm that reaches neither his bot nor your phone is kept and sent again until one of them takes it, and a later count joins it instead of replacing it. A line whose day has passed is dropped. A newer count waits behind an older one instead of replacing it.
+- If the App can't use the lock its quiet fresh starts need, you get one alarm saying so ("Cain's quiet fresh starts are off"), and a frozen session is told as before instead of started fresh quietly.
+- A record of a stop left behind once can no longer hide later ones, so a stop that cleared stays cleared.
 
 ## 0.25.2
 
