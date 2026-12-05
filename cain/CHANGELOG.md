@@ -1,12 +1,16 @@
 # Changelog
 
-## 0.25.4
+## 0.25.5
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.25.4
+
+- Your site now shows what the outside reviewers cost: each morning Cain writes this month's spend for each one against its cap, and where it's headed by month end, on the weekly spending item. When one is headed past its cap, he cuts his own redundant review rounds first (never the review a Ship card needs) and names each cut there; if it's still headed past, you get one question a month: raise the cap, or let it pause.
 
 ## 0.25.3
 
