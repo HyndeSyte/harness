@@ -60,8 +60,11 @@ export const needsYou = (b: Board) => {
   const live = asked(b);
   return b.items.filter((i) => i.move === "you" && !live.has(i.id));
 };
-// How many things need him: the live asks and the things to do.
-export const needCount = (b: Board) => liveAsks(b).length + needsYou(b).length;
+// Rows past the ones sent (round 1 of review: waiting_more), shown as one line with a link to his DM.
+export const moreAsks = (b: Board) => (b.dmLink ? (b.waitingMore ?? 0) : 0);
+export const moreLine = (n: number) => `${cap(things(n))} more ${n === 1 ? "waits" : "wait"} on your tap in Discord.`;
+// How many things need him: the live asks (those past the rows sent too) and the things to do.
+export const needCount = (b: Board) => liveAsks(b).length + moreAsks(b) + needsYou(b).length;
 // What Cain will bring him next: his own items Cain is working on now, outside Dry dock (Cain's own work).
 export const nextFromCain = (b: Board) => b.items.filter((i) => i.move === "cain" && i.area !== "dock").slice(0, NEXT_ON_HOME);
 // Everything that doesn't need him, in the order shown.

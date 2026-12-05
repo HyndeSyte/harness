@@ -690,7 +690,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
       `Dry run: ${s.items.length} items (${built.stale} stale), ${built.themed} counted by theme, ${s.excluded_rows} rows left out, ${s.skipped_rows} skipped, ${s.unwritten_rows} with no line in state/surface.md yet. Nothing written.`,
     );
     console.error(`Dry run, items per area: ${areaLine(built)}.`);
-    if (s.version === 5) console.error(`Dry run: ${s.waiting.length} waiting on his tap in Discord, ${built.waitingHeld ?? 0} shown only as "a question waits".`);
+    if (s.version === 5) console.error(`Dry run: ${s.waiting.length} waiting on his tap in Discord, ${built.waitingHeld ?? 0} shown only as "a question waits", ${s.waiting_more} more counted only.`);
     if (gateRefusal) console.error(`Dry run: the gate would refuse to sign: ${gateRefusal}.`);
     // The approval: the signed-bytes file and the SHA-256 of exactly those canonical signed bytes, only
     // when they can be uploaded (a key, a record revision, the gate passes, nothing fails --strict,
@@ -941,7 +941,7 @@ export function suggestion(l: LeftoverAt, capitalised: boolean): string {
 // The dry run's private report: the warning line, the approval flags, then every strict failure with
 // its place, field and word and a suggested line, then the name-like words.
 export const ROW_PRINTS = "row digests (rows up only through the large word list or the allow list): ";
-export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" | "unknowns" | "nameLike">, approval: string | null = null, bytesFile: string | null = null, prints: string[] | null = null): string {
+export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" | "unknowns" | "nameLike" | "waitingHeldRows">, approval: string | null = null, bytesFile: string | null = null, prints: string[] | null = null): string {
   const lines = [PRIVATE_REPORT, ""];
   lines.push(
     approval
@@ -960,6 +960,13 @@ export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" |
   for (const l of b.unknowns) lines.push(`${l.where}: ${l.field}: ${l.word}`, `  suggest: ${suggestion(l, false)}`);
   lines.push("", "lower-case words that are also names (name-words.txt [common]; not a failure):");
   for (const l of b.nameLike) lines.push(`${l.where}: ${l.field}: ${l.word}`);
+  // Version 5 (round 1 of review): each live text the filter held, as left-out rows are listed here: its
+  // Discord message, the rule, and the text on one line (sent only as "A question waits in Discord").
+  if (b.waitingHeldRows?.length) {
+    lines.push("", "live texts held (each shown on the site only as the generic line, with its link):");
+    for (const h of b.waitingHeldRows)
+      lines.push(`message ${h.message}: ${h.why}: ${h.text === null ? "(no text)" : JSON.stringify(h.text.replace(/\s+/g, " ").trim().slice(0, 600))}`);
+  }
   // Unattended (Cain 0.24.0): the digests of the rows up only through the large word list or the allow list.
   if (prints) lines.push("", `${ROW_PRINTS}${prints.join(" ")}`);
   return lines.join("\n") + "\n";

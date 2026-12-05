@@ -1734,6 +1734,7 @@ export interface ExportWaiting extends Waiting {
 export interface ExportSignedV5 extends Omit<ExportSignedV4, "version"> {
   version: typeof SNAPSHOT_VERSION_5;
   waiting: ExportWaiting[];
+  waiting_more: number;
   live: number;
 }
 export interface ExportThemeCount extends ThemeCount {
@@ -1898,23 +1899,30 @@ export interface BuiltV4 {
   // The open rows' sightings after this run (seeRow), to keep as the exporter's state; null when the
   // run was given none to read.
   seen: RowSeen | null;
-  // Version 5: waiting rows whose text the filter held (sent as WAITING_GENERIC with their link only).
+  // Version 5: waiting rows whose text the filter held (sent as WAITING_GENERIC with their link only), and
+  // each one's message, rule and text, for the private report alone.
   waitingHeld?: number;
+  waitingHeldRows?: { message: string; why: string; text: string | null }[];
 }
 
 // --- version 5: what waits on his tap in Discord (shared/v5.ts) ---------------------------------
 
 // What the Cain App's feed hands the exporter (--waiting <file>), read from the link's own records on the
 // Pi: his DM's id, a number that grows whenever the rows change (`live`), and per open ask or card with
-// buttons its message id, the text he was shown (or null when the link keeps none), when it was posted
-// (ms) and the record code it is about (or null). Nothing else is read from it.
+// buttons its message id, the full text he was shown (or null when the link keeps none), when it was posted
+// (ms), the record code it is about (or null) and, for a card, `title: "first-line"` (its title is the
+// first line of the text; an ask's is the whole text). Nothing else is read from it.
+export interface WaitingRowIn { message: string; text: string | null; posted: number; item: string | null; title?: "first-line" }
 export interface WaitingInput {
   live: number;
   dm: string;
-  rows: { message: string; text: string | null; posted: number; item: string | null }[];
+  rows: WaitingRowIn[];
 }
 
-// The file's text, checked: a malformed file is refused whole (exit 2 in index.ts), never half read.
+// The file's text, checked: a malformed file is refused whole (exit 2 in index.ts), never half read. Its
+// size never refuses it (round 1 of review): any number of rows is read (past WAITING_MAX the newest are
+// sent and the rest counted), and a text too long to check whole (past MATCH_SPAN) is read as null, so its
+// row says only WAITING_GENERIC.
 export function parseWaiting(text: string): WaitingInput {
   let v: unknown;
   try {
@@ -1926,48 +1934,95 @@ export function parseWaiting(text: string): WaitingInput {
   const live = v.live, dm = v.dm, rows = v.rows;
   if (typeof live !== "number" || !Number.isSafeInteger(live) || live < 0) throw new Error("the waiting file's live is not a count");
   if (!isSnowflake(dm)) throw new Error("the waiting file's dm is not a Discord id");
-  if (!Array.isArray(rows) || rows.length > 500) throw new Error("the waiting file's rows are not a list of at most 500");
+  if (!Array.isArray(rows)) throw new Error("the waiting file's rows are not a list");
   const out: WaitingInput["rows"] = [];
   for (const r of rows) {
     if (!isPlainObject(r)) throw new Error("a waiting row is not an object");
-    const { message, text: t, posted, item } = r;
+    const { message, text: t, posted, item, title } = r;
     if (!isSnowflake(message)) throw new Error("a waiting row's message is not a Discord id");
-    if (t !== null && (typeof t !== "string" || t.length > 4000)) throw new Error("a waiting row's text is not null or a short string");
+    if (t !== null && typeof t !== "string") throw new Error("a waiting row's text is not null or a string");
     if (typeof posted !== "number" || !Number.isSafeInteger(posted) || posted <= 0) throw new Error("a waiting row's posted is not a time");
     if (item !== null && typeof item !== "string") throw new Error("a waiting row's item is not null or a string");
-    out.push({ message, text: t as string | null, posted, item: item as string | null });
+    if (title !== undefined && title !== "first-line") throw new Error("a waiting row's title is not first-line");
+    const full = typeof t === "string" && !oversize(t) ? t : null;
+    out.push({ message, text: full, posted, item: item as string | null, ...(title ? { title } : {}) });
   }
   return { live, dm, rows: out };
 }
 
-// The text as a row sends it: the text he was shown, collapsed to one line in the normal form, when it is
-// a line of at most WAITING_TEXT_MAX characters that passes the same gates as a plain line's cells (the
-// private marker, the private terms, the owner's added stems, money amounts, account shapes, long numbers
-// and configured names: isPlainExcluded and namesConfigured, the rules the rows already follow). Anything
-// else, a text the link keeps none of included, is WAITING_GENERIC: the row then carries only its link.
-export function waitingText(text: string | null, policy: Policy): { text: string; held: boolean } {
-  const held = { text: WAITING_GENERIC, held: true };
-  if (text === null) return held;
-  const t = normalise(text.replace(/\s+/g, " ").trim()).replace(/\s+/g, " ").trim();
-  if (!isLine(t, WAITING_TEXT_MAX) || normalise(t) !== t) return held;
-  if (PRIVATE_TAG.test(t) || PRIVATE_TAG.test(text)) return held;
-  if (isPlainExcluded(policy, t, text) || namesConfigured(policy, t)) return held;
+// Why a live text (the full text or the excerpt sent) must stay home, or null. Round 1 of review: the same
+// strictness as the unattended rows, whatever made the text, since no one reads it first:
+// - the private marker (as written and in its normal form);
+// - isExcluded: the private terms, every stem (the generic ones included: a money or health word),
+//   money amounts, account shapes and long numbers; a text too long to check whole fails;
+// - a configured name (owner_names and names);
+// - a capitalised word off the allow list (the proper-noun gate: a name no list holds);
+// - a lower-case or uncased word off the common, name or vocabulary lists (wordCheck's unknown words);
+// - a name-like word (name-words.txt [common]) off the allow list.
+export function liveTextProblem(text: string, policy: Policy): string | null {
+  const n = normalise(text);
+  if (PRIVATE_TAG.test(text) || PRIVATE_TAG.test(n)) return "the private marker";
+  if (isExcluded(policy, text)) return "a number, an amount, an account shape, a stem or a private term";
+  if (namesConfigured(policy, n)) return "a configured name";
+  if (properNounGate(n, policy.allowWords).words.length) return "a capitalised word off the lists";
+  const w = wordCheck(n, policy.vocabulary);
+  if (w.unknown.length) return "a word off the lists";
+  if (w.nameLike.some((x) => !OUTPUT_WORDS.includes(fold(x)) && !policy.allowWords.has(fold(x)))) return "a name-like word";
+  return null;
+}
+
+// The excerpt a row sends: a card's first line or an ask's whole text, collapsed to one line in the normal
+// form, cut at a word to at most WAITING_TEXT_MAX characters with "..." when longer.
+export function liveExcerpt(text: string, title?: "first-line"): string {
+  const src = title === "first-line" ? (text.split("\n").map((l) => l.trim()).find((l) => l) ?? "") : text;
+  const t = normalise(src.replace(/\s+/g, " ").trim()).replace(/\s+/g, " ").trim();
+  if ([...t].length <= WAITING_TEXT_MAX) return t;
+  const cut = cutCodePoints(t, WAITING_TEXT_MAX - 3);
+  const sp = cut.lastIndexOf(" ");
+  return (sp > 0 ? cut.slice(0, sp) : cut).replace(/[\s,;:.-]+$/, "") + "...";
+}
+
+// The text as a row sends it (round 1 of review): the privacy rules run on the full text first, before
+// any title is taken or anything is cut; then the excerpt is taken and checked again, with its form (one
+// line, the normal form). A text held at either step, or none (the link keeps none, or it was too long to
+// check), is WAITING_GENERIC: the row then carries only its link. `why` names the rule, for the private
+// report only.
+export function waitingText(text: string | null, policy: Policy, title?: "first-line"): { text: string; held: boolean; why?: string } {
+  const held = (why: string) => ({ text: WAITING_GENERIC, held: true, why });
+  if (text === null) return held("no text to check");
+  const full = liveTextProblem(text, policy);
+  if (full) return held(full);
+  const t = liveExcerpt(text, title);
+  if (!isLine(t, WAITING_TEXT_MAX) || normalise(t) !== t) return held("not one line in the normal form");
+  const ex = liveTextProblem(t, policy);
+  if (ex) return held(`the excerpt: ${ex}`);
   return { text: t, held: false };
 }
 
-// The rows, newest first, one per message, at most WAITING_MAX (the newest). `item` is kept only when it
-// names one of this snapshot's own items, as that item's id; the item then shows once, as this row.
-export function waitingRows(input: WaitingInput, policy: Policy, items: readonly Item[]): { rows: ExportWaiting[]; held: number } {
+// The rows, newest first, one per message: the newest WAITING_MAX are sent, and how many more wait is
+// counted (`more`, signed as waiting_more), never a refusal. `item` is kept only when it names one of
+// this snapshot's own items, as that item's id; the item then shows once, as this row. `heldRows` lists
+// each held row's message, rule and text, for the private report only (left-out.txt on the Pi).
+export function waitingRows(
+  input: WaitingInput,
+  policy: Policy,
+  items: readonly Item[],
+): { rows: ExportWaiting[]; held: number; more: number; heldRows: { message: string; why: string; text: string | null }[] } {
   const ids = new Map(items.map((i) => [i.id.toUpperCase(), i.id]));
   const seen = new Set<string>();
   const sorted = [...input.rows].sort((a, b) => b.posted - a.posted || (a.message < b.message ? -1 : 1));
   const rows: ExportWaiting[] = [];
-  let held = 0;
+  const heldRows: { message: string; why: string; text: string | null }[] = [];
+  let more = 0;
   for (const r of sorted) {
-    if (seen.has(r.message) || rows.length >= WAITING_MAX) continue;
+    if (seen.has(r.message)) continue;
     seen.add(r.message);
-    const t = waitingText(r.text, policy);
-    if (t.held) held++;
+    if (rows.length >= WAITING_MAX) {
+      more++;
+      continue;
+    }
+    const t = waitingText(r.text, policy, r.title);
+    if (t.held) heldRows.push({ message: r.message, why: t.why ?? "held", text: r.text });
     rows.push({
       text: mark(t.text),
       link: mark(discordLink(input.dm, r.message)),
@@ -1975,7 +2030,7 @@ export function waitingRows(input: WaitingInput, policy: Policy, items: readonly
       item: r.item ? (ids.get(r.item.trim().toUpperCase()) ?? null) : null,
     });
   }
-  return { rows, held };
+  return { rows, held: heldRows.length, more, heldRows };
 }
 
 // The version 4 snapshot from the record: the open table (state/PENDING.md), the holds, the notes and
@@ -2064,8 +2119,9 @@ export function buildSnapshot(
   // Version 5 (Cain 0.26.0): with the link's open asks and cards handed in, what waits on his tap.
   const w = waitingIn ? waitingRows(waitingIn, policy, items) : null;
   return {
-    snapshot: w && waitingIn ? { ...v4, version: SNAPSHOT_VERSION_5, waiting: w.rows, live: waitingIn.live } : v4,
+    snapshot: w && waitingIn ? { ...v4, version: SNAPSHOT_VERSION_5, waiting: w.rows, waiting_more: w.more, live: waitingIn.live } : v4,
     waitingHeld: w?.held ?? 0,
+    waitingHeldRows: w?.heldRows ?? [],
     warnings,
     leftovers: [],
     unknowns: [],
@@ -2233,7 +2289,7 @@ export function checkSigned(value: unknown, policy: Policy): void {
 // gate run on it unchanged), and the waiting rows and live.
 function v4Part(src: Record<string, unknown>): Record<string, unknown> {
   const o: Record<string, unknown> = {};
-  for (const k of Object.getOwnPropertyNames(src)) if (k !== "waiting" && k !== "live") o[k] = dataValue(src, k, `snapshot.${k}`);
+  for (const k of Object.getOwnPropertyNames(src)) if (k !== "waiting" && k !== "waiting_more" && k !== "live") o[k] = dataValue(src, k, `snapshot.${k}`);
   o.version = SNAPSHOT_VERSION_4;
   return o;
 }
@@ -2246,6 +2302,8 @@ export function plainSignedCopyV5(s: unknown, keyIdHex: string): SignedV5 {
   const base = plainSignedCopyV4(v4Part(src), keyIdHex);
   const live = dataValue(src, "live", "snapshot.live");
   if (typeof live !== "number" || !Number.isSafeInteger(live) || live < 0) throw new Error("snapshot.live: not a count");
+  const more = dataValue(src, "waiting_more", "snapshot.waiting_more");
+  if (typeof more !== "number" || !Number.isSafeInteger(more) || more < 0) throw new Error("snapshot.waiting_more: not a count");
   const waiting = threadItems(dataValue(src, "waiting", "snapshot.waiting"), "snapshot.waiting").map((raw, i) => {
     const path = `snapshot.waiting[${i}]`;
     const o = closed(raw, WAITING_FIELDS, path);
@@ -2260,31 +2318,32 @@ export function plainSignedCopyV5(s: unknown, keyIdHex: string): SignedV5 {
     return Object.freeze({ text: str("text"), link: str("link"), posted: str("posted"), item });
   });
   Object.freeze(waiting);
-  const out: SignedV5 = { ...base, version: SNAPSHOT_VERSION_5, waiting, live };
+  const out: SignedV5 = { ...base, version: SNAPSHOT_VERSION_5, waiting, waiting_more: more, live };
   return Object.freeze(out);
 }
 
 // The run-time gate for version 5: version 4's gate on the rest (checkSignedV4), then the waiting rows'
 // closed shape (waitingProblem: fields, a line, a link to one message in his DM, a time, an item of this
-// snapshot's or null, no message twice, newest first) and the privacy gates again on each row's text
-// itself, whatever made it: the private marker, isPlainExcluded and namesConfigured. Throws, naming the
-// path only, never the value.
+// snapshot's or null, no message twice, newest first), waiting_more and live counts, and the privacy rules
+// again on each row's text itself (liveTextProblem). Throws, naming the path and the rule, never the value.
 export function checkSignedV5(value: unknown, policy: Policy): void {
   const s = closed(value, SIGNED_FIELDS_V5, "snapshot");
   if (s.version !== SNAPSHOT_VERSION_5) throw new Error("snapshot.version: not the version this exporter signs");
   checkSignedV4(v4Part(s), policy);
   everyStringNormal(s.waiting, "snapshot.waiting");
   if (typeof s.live !== "number" || !Number.isSafeInteger(s.live) || s.live < 0) throw new Error("snapshot.live: not a count");
+  if (typeof s.waiting_more !== "number" || !Number.isSafeInteger(s.waiting_more) || s.waiting_more < 0) throw new Error("snapshot.waiting_more: not a count");
+  if (s.waiting_more > 0 && !(Array.isArray(s.waiting) && s.waiting.length === WAITING_MAX)) throw new Error("snapshot.waiting_more: a count past a list that isn't full");
   const ids = threadItems(s.items, "snapshot.items").map((t) => String((t as { id: unknown }).id));
   const wp = waitingProblem(s.waiting, ids);
   if (wp) throw new Error(`snapshot.waiting${wp.startsWith("[") ? "" : ": "}${wp}`);
+  // Round 1 of review: the same rules as the exporter's (liveTextProblem: the unattended vocabulary rule,
+  // every stem, the proper-noun gate, configured names, the private marker), whatever built the snapshot.
   threadItems(s.waiting, "snapshot.waiting").forEach((raw, i) => {
     const text = (raw as { text: string }).text;
     if (text === WAITING_GENERIC) return;
-    const path = `snapshot.waiting[${i}]`;
-    if (PRIVATE_TAG.test(text)) throw new Error(`${path}: the private marker`);
-    if (isPlainExcluded(policy, text)) throw new Error(`${path}: a number, an amount, an account shape, an added stem or a private term`);
-    if (namesConfigured(policy, text)) throw new Error(`${path}: a configured name`);
+    const p = liveTextProblem(text, policy);
+    if (p) throw new Error(`snapshot.waiting[${i}]: ${p}`);
   });
 }
 
@@ -2328,6 +2387,7 @@ export function withKeyId(s: ExportSigned | ExportSignedV4 | ExportSignedV5, key
       skipped_rows: v.skipped_rows,
       unwritten_rows: v.unwritten_rows,
       waiting: v.waiting,
+      waiting_more: v.waiting_more,
       live: v.live,
     };
   }

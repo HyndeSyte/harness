@@ -58,8 +58,9 @@ export interface Stored {
 // - when both carry a revision, the revision decides: a lower seq is "older", the same seq with
 //   another commit is "conflict", a higher seq is written, and the same commit with other bytes is
 //   "conflict" too (ninth round: one snapshot per revision; different bytes there mean the export
-//   policy changed), except (Cain 0.26.0) between two version 5 snapshots of the same policy: a higher
-//   `live` (what waits on his tap changed) is written, a lower one is "older";
+//   policy changed), except (Cain 0.26.0) at the same policy: a version 5 replaces a version 3 or 4 there
+//   and a version 3 or 4 never replaces a version 5 ("conflict", DOWNGRADE); between two version 5
+//   snapshots a higher `live` (what waits on his tap changed) is written, a lower one is "older";
 // - otherwise (the held snapshot has none) an older made_at is "older", and anything else is written
 //   (an equal made_at too).
 export type WriteResult =
@@ -109,10 +110,17 @@ function order(held: Stored, candidate: Stored): { result: "older" | "conflict";
     if (c.commit !== h.commit) return { result: "conflict", why: "another commit at the stored snapshot's record revision" };
     // Cain 0.26.0 (snapshot version 5): what waits on his tap in Discord changes without a record commit.
     // At the same revision and policy, between two snapshots that both carry `live`, the higher replaces
-    // the lower and the lower is older; an equal live with other bytes is a conflict as before.
-    const hl = liveOf(held), cl = liveOf(candidate);
-    if (c.policy === h.policy && hl !== null && cl !== null && hl !== cl)
-      return cl > hl ? null : { result: "older", why: "older live rows at the stored snapshot's record revision" };
+    // the lower and the lower is older; an equal live with other bytes is a conflict as before. Round 1 of
+    // review: a version 5 replaces a version 3 or 4 at the same revision and policy (the upgrade), and a
+    // version 3 or 4 never replaces a version 5 there (a rollback is a new revision: --history-reset).
+    if (c.policy === h.policy) {
+      const hv = versionOf(held), cv = versionOf(candidate);
+      if (cv === 5 && (hv === 3 || hv === 4)) return null;
+      if (hv === 5 && cv !== 5) return { result: "conflict", why: DOWNGRADE };
+      const hl = liveOf(held), cl = liveOf(candidate);
+      if (hl !== null && cl !== null && hl !== cl)
+        return cl > hl ? null : { result: "older", why: "older live rows at the stored snapshot's record revision" };
+    }
     // Ninth round: the same revision is one export. Different bytes under it (the identity already
     // differs: the same identity was "same" above) means something but the record shaped them. Tenth
     // round: the policy digest says which: another policy, or the same policy at another time.
@@ -122,6 +130,13 @@ function order(held: Stored, candidate: Stored): { result: "older" | "conflict";
   return null;
 }
 
+// A stored snapshot's version, as signed.
+function versionOf(x: Stored): unknown {
+  return (x.snapshot as { version?: unknown }).version;
+}
+// Round 1 of review: an older version at the stored version 5 snapshot's own revision.
+export const DOWNGRADE =
+  "an older snapshot version at the stored version 5 snapshot's record revision: a rollback uploads under a new revision (commit a record change; after a rewritten history, the exporter's --history-reset)";
 // A stored snapshot's `live` (version 5), or null when it carries none.
 function liveOf(x: Stored): number | null {
   const v = (x.snapshot as { version?: unknown; live?: unknown }).version === 5 ? (x.snapshot as { live?: unknown }).live : undefined;

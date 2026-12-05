@@ -1,6 +1,7 @@
 // The surface feed's rules (Cain 0.21.0, DOCS.md "The surface feed"): pure functions, no files, no
 // network. feed/main.ts (root) runs them; cain/tests/surface-feed.test.ts tests them.
 
+import { createHash } from "node:crypto";
 export const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 // The key listed active on main when this was built; its private half was in Cain's folder.
 export const OLD_KEY_ID = "6cb795b5feece885";
@@ -149,57 +150,82 @@ export function rotationAlarm(s: Setup, now: number): string | null {
 // The link's own records (/data/link/state.json and its second copy, root's; link/core.ts State), read
 // only. Every message the link tracks whose buttons are up and that waits on his tap: Cain's asks and Ship
 // cards (kind ask, ship: the question as posted, q.q), the specialist's cards (kind card with its card:
-// the first line of that card's text), and the link's own cards that ask a tap (rotation, drill, retry,
-// a drill page's Clear: no text kept, so the site shows the generic line). Its buttons are up when the
-// link says so (buttons), it has no outcome (answered, expired, replaced) and its own expiry hasn't passed;
-// one Discord no longer has (gone) is left out. Stop, Turn back on, the morning message and his plain
-// replies wait on nothing and are never rows. A missing or unreadable record is no rows.
-export interface WaitRow { message: string; text: string | null; posted: number; item: string | null }
+// that card's whole text, its title the first line), and the link's own cards that ask a tap (rotation,
+// drill, retry, a drill page's Clear: no text kept, so the site shows the generic line). Its buttons are up
+// when the link says so (buttons), it has no outcome (answered, expired, replaced) and its own expiry hasn't
+// passed; one Discord no longer has (gone) is left out. Stop, Turn back on, the morning message and his plain
+// replies wait on nothing and are never rows.
+// Round 1 of review: the full text goes to the exporter, never an excerpt: its privacy rules run on the
+// whole text before any title is taken or anything cut (export/lib.ts waitingText). A text too long for
+// them to check whole (past TEXT_MAX) goes as null, which the exporter sends as the generic line.
+export interface WaitRow { message: string; text: string | null; posted: number; item: string | null; title?: "first-line" }
 export interface Waiting { dm: string; rows: WaitRow[] }
+export const TEXT_MAX = 4000; // the exporter's MATCH_SPAN
 const ASKS_TAP = /^(?:rotation|drill|drill-page|retry):/;
 const SNOWFLAKE = /^[1-9]\d{14,21}$/;
 const snowTime = (id: string) => Number((BigInt(id) >> 22n) + 1420070400000n);
-const firstLine = (t: unknown) => (typeof t === "string" ? t.split("\n").map((l) => l.trim()).find((l) => l) ?? null : null);
-const excerpt = (t: string | null, n = 150) => {
-  if (t === null) return null;
-  const x = t.replace(/\s+/g, " ").trim();
-  return !x ? null : x.length <= n ? x : x.slice(0, n - 3) + "...";
-};
-export function waitingOf(state: unknown, now: number): Waiting | null {
-  if (!state || typeof state !== "object") return null;
-  const s = state as { dm?: unknown; messages?: unknown; cards?: unknown };
-  if (typeof s.dm !== "string" || !SNOWFLAKE.test(s.dm) || !s.messages || typeof s.messages !== "object") return null;
-  const cards = (s.cards && typeof s.cards === "object" ? s.cards : {}) as Record<string, { text?: unknown }>;
+const full = (t: unknown) => (typeof t === "string" && t.trim() && t.length <= TEXT_MAX ? t : null);
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+// A copy of the link's records the feed can use: an object with cards and messages objects (the link's own
+// test, link/publish.ts stateFile), a dm (when it has one) that is a Discord id, and a saveGen (when it has
+// one) that is a count. Anything else is unusable, never read as an empty list.
+export function usableLink(v: unknown): v is { dm?: string; saveGen?: number; cards: Record<string, unknown>; messages: Record<string, unknown> } {
+  if (!isObj(v) || !isObj(v.cards) || !isObj(v.messages)) return false;
+  if (v.dm !== undefined && !(typeof v.dm === "string" && SNOWFLAKE.test(v.dm))) return false;
+  return v.saveGen === undefined || (typeof v.saveGen === "number" && Number.isSafeInteger(v.saveGen) && v.saveGen >= 0);
+}
+// The open rows of a usable copy (usableLink), with the DM to link them under: the copy's own, else the one
+// last seen (`dmSeen`). Null only when no DM is known yet (nothing to send; the snapshot stays version 4).
+export function waitingOf(state: unknown, now: number, dmSeen?: string): Waiting | null {
+  if (!usableLink(state)) return null;
+  const dm = state.dm ?? dmSeen;
+  if (!dm || !SNOWFLAKE.test(dm)) return null;
+  const cards = state.cards as Record<string, { text?: unknown }>;
   const rows: WaitRow[] = [];
-  for (const [id, raw] of Object.entries(s.messages as Record<string, unknown>)) {
-    if (!SNOWFLAKE.test(id) || !raw || typeof raw !== "object") continue;
+  for (const [id, raw] of Object.entries(state.messages)) {
+    if (!SNOWFLAKE.test(id) || !isObj(raw)) continue;
     const m = raw as { kind?: unknown; buttons?: unknown; outcome?: unknown; expires?: unknown; gone?: unknown; question?: unknown;
       q?: { q?: unknown }; card?: unknown; item?: unknown; posted?: unknown };
     if (m.buttons !== true || m.outcome || m.gone === true) continue;
     if (typeof m.expires === "number" && m.expires <= now) continue;
-    let text: string | null;
-    if (m.kind === "ask" || m.kind === "ship") text = typeof m.q?.q === "string" ? m.q.q : null;
-    else if (m.kind === "card" && typeof m.card === "number" && m.question !== "stop") text = firstLine(cards[String(m.card)]?.text);
+    let text: string | null, title: "first-line" | undefined;
+    if (m.kind === "ask" || m.kind === "ship") text = full(isObj(m.q) ? m.q.q : undefined);
+    else if (m.kind === "card" && typeof m.card === "number" && m.question !== "stop") { text = full(cards[String(m.card)]?.text); title = "first-line"; }
     else if (m.kind === "notice" && typeof m.question === "string" && ASKS_TAP.test(m.question)) text = null;
     else continue;
     const item = typeof m.item === "string" && /^[A-Za-z]{1,3}\d+$/.test(m.item) ? m.item.toUpperCase() : null;
     const posted = typeof m.posted === "number" && Number.isSafeInteger(m.posted) && m.posted > 0 ? m.posted : snowTime(id);
-    rows.push({ message: id, text: excerpt(text), posted, item });
+    rows.push({ message: id, text, posted, item, ...(title ? { title } : {}) });
   }
   rows.sort((a, b) => b.posted - a.posted || (a.message < b.message ? -1 : 1));
-  return { dm: s.dm, rows };
+  return { dm, rows };
 }
-// The link's state as it reads it: of its two copies (the second written first), the one with the higher
-// saveGen. Texts in, so this stays pure; null for a copy that is missing or doesn't parse.
+// The link's state as it reads it: each copy validated whole (usableLink) first, then, of the usable ones
+// (the second written first), the one with the higher saveGen. Texts in, so this stays pure; null when
+// neither copy is usable (missing, unparsable, or the wrong shape), which never stands for "no rows".
 export function linkState(a: string | null, b: string | null): unknown {
-  const parse = (t: string | null) => { try { const v = t === null ? null : JSON.parse(t); return v && typeof v === "object" ? v : null; } catch { return null; } };
+  const parse = (t: string | null) => { try { const v = t === null ? null : JSON.parse(t); return usableLink(v) ? v : null; } catch { return null; } };
   const x = parse(a), y = parse(b);
   if (!x) return y;
   if (!y) return x;
-  return Number(y.saveGen ?? 0) > Number(x.saveGen ?? 0) ? y : x;
+  return (y.saveGen ?? 0) > (x.saveGen ?? 0) ? y : x;
 }
-// What makes an upload due: the rows' digest (message, text, item; never posted, which doesn't change).
-export const waitingKey = (w: Waiting | null) => (w ? JSON.stringify([w.dm, w.rows.map((r) => [r.message, r.text, r.item])]) : "none");
+// Round 1 of review: how long the link's records may stay unusable before the feed raises it (meanwhile the
+// site keeps its last rows and the feed skips its ticks).
+export const LINK_GRACE = 10 * MIN;
+export const LINK_UNREADABLE = "the link's records can't be read, so your site keeps the questions it last showed";
+// What makes an upload due: a digest of the rows (message, the full text, item, title; never posted, which
+// doesn't change), so an edit anywhere in a text counts, not only in what the site shows.
+export const waitingKey = (w: Waiting | null) =>
+  w ? createHash("sha256").update(JSON.stringify([w.dm, w.rows.map((r) => [r.message, r.text, r.item, r.title ?? null])])).digest("hex") : "none";
 // The live number the snapshot carries (shared/v5.ts): seconds since the epoch when the rows last changed,
 // and always above the last one used, so the Worker takes the newer rows at the same record revision.
 export const nextLive = (last: number | undefined, now: number) => Math.max((last ?? 0) + 1, Math.floor(now / 1000));
+// Round 1 of review: an upload the Worker refused (409), named in the alarm: a version 4 at a version 5's own
+// revision (a rollback), or another conflict at the stored snapshot's revision. Null for any other failure.
+export function refusalOf(err: string): string | null {
+  if (!/: 409\b/.test(err)) return null;
+  return /older snapshot version/.test(err)
+    ? "the Worker refused it: an older snapshot version can't replace the version 5 one at the same record revision"
+    : "the Worker refused it as a conflict at the stored snapshot's record revision";
+}

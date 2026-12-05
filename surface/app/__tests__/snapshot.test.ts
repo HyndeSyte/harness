@@ -219,6 +219,15 @@ describe("version 5: the exporter's own signed snapshot", () => {
     extra.waiting[0].more = 1;
     const live = JSON.parse(JSON.stringify(v5));
     delete live.live;
-    for (const bad of [text, extra, live]) expect(check(bad, v5pub).ok).toBe(false);
+    const more = JSON.parse(JSON.stringify(v5));
+    delete more.waiting_more;
+    const counted = JSON.parse(JSON.stringify(v5));
+    counted.waiting_more = 4;
+    for (const bad of [text, extra, live, more, counted]) expect(check(bad, v5pub).ok).toBe(false);
+  });
+  test("round 1, fix 5: its signed overflow count reads into the board with his DM's link", () => {
+    const r = check(v5, v5pub);
+    if (!r.ok) throw new Error("not ok");
+    expect([r.board.waitingMore, r.board.dmLink]).toEqual([0, "https://discord.com/channels/@me/100000000000000001"]);
   });
 });

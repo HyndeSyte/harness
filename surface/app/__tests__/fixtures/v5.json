@@ -2,7 +2,7 @@
   "version": 5,
   "app": "harness-surface",
   "purpose": "in-motion-snapshot",
-  "key_id": "c3b1d0fdb57813c3",
+  "key_id": "5ce6fbce63485aac",
   "made_at": "2026-12-03T12:00:00.000Z",
   "revision": null,
   "items": [
@@ -134,6 +134,7 @@
       "item": null
     }
   ],
+  "waiting_more": 0,
   "live": 3,
-  "sig": "8++Cw3DLuVAiEh9XQKWAxdv4eXqs2G1dNTMXof4Kc1eRGwuCL/D6BGyyWgncMPfXIPZH+uDM38MxO1s0ZeImCw=="
+  "sig": "6+5vOePpsblhtFq5OLpjYWapbAJMOVXMlVzrAMfJwk1Ubfhs1pvUfrFqL/sgUexyWPv62h+G/JzkADgwV+hSDQ=="
 }

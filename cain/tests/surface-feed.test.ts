@@ -155,7 +155,7 @@ if (a.includes("--keygen")) {
   console.error("unattended: " + n[0] + " in, " + n[1] + " term, " + n[2] + " word, " + n[3] + " other, " + n[4] + " up, " + (n[5] ?? 0) + " by the vocabulary, " + (n[6] ?? 0) + " by the allow list.");
   console.error("--approved " + at("--report") + ".signed.json --approve " + "a".repeat(64));
   process.exit(c.check ?? 0);
-} else process.exit(c.put ?? 0);
+} else { if (c.putErr) console.error(c.putErr); process.exit(c.put ?? 0); }
 `);
   let now = Date.parse("2026-12-01T00:00:00Z");
   const worker_ = { active: new Set([oldId]) };
@@ -886,19 +886,37 @@ describe("0.26.0: what waits on his tap", () => {
       [id(6)]: { kind: "plain", question: "plain", buttons: true },
       [id(7)]: { kind: "notice", question: "connector", buttons: false },
     }), NOW)!;
+    // Round 1 of review: the card's whole text goes to the exporter, its title (the first line) taken there
+    // only after the privacy rules ran on all of it.
     expect(w.rows).toEqual([
       { message: id(2), text: null, posted: NOW - 2, item: null },
-      { message: id(1), text: "Move the dentist to Friday?", posted: NOW - 3, item: null },
+      { message: id(1), text: "Move the dentist to Friday?\nFrom your message.", posted: NOW - 3, item: null, title: "first-line" },
     ]);
   });
 
-  test("no DM or records that can't be read are no rows; of the link's two copies the newer save wins", () => {
+  test("round 1 (fix 1): the full text goes out, and an edit outside what the site shows still makes an upload due", () => {
+    const long = "Is the packet filed? " + "More words here. ".repeat(20) + "Then a private word at the end.";
+    const w = C.waitingOf(state({ [id(1)]: ask({ q: { q: long } }) }), NOW)!;
+    expect(w.rows[0].text).toBe(long);
+    const w2 = C.waitingOf(state({ [id(1)]: ask({ q: { q: long.replace("at the end", "at the very end") } }) }), NOW)!;
+    expect(C.waitingKey(w2)).not.toBe(C.waitingKey(w));
+    // Too long to check whole: null, which the exporter sends as the generic line.
+    expect(C.waitingOf(state({ [id(1)]: ask({ q: { q: "x ".repeat(C.TEXT_MAX) } }) }), NOW)!.rows[0].text).toBeNull();
+  });
+
+  test("round 1 (fix 4): each copy is validated whole before the generations are compared; none usable is null, never no rows", () => {
     expect(C.waitingOf(state({}, { dm: undefined }), NOW)).toBeNull();
+    expect(C.waitingOf(state({ [id(1)]: ask() }, { dm: undefined }), NOW, DM)!.rows.length).toBe(1);
     expect(C.waitingOf(null, NOW)).toBeNull();
     const a = JSON.stringify(state({ [id(1)]: ask() }, { saveGen: 3 })), b = JSON.stringify(state({}, { saveGen: 4 }));
     expect((C.waitingOf(C.linkState(a, b), NOW) as C.Waiting).rows).toEqual([]);
     expect((C.waitingOf(C.linkState(a, "{"), NOW) as C.Waiting).rows.length).toBe(1);
+    // A newer copy of the wrong shape (no messages, a messages list, a bad dm or saveGen) never wins.
+    for (const bad of [{ messages: undefined }, { messages: [] }, { dm: "nope" }, { saveGen: "9" }])
+      expect((C.waitingOf(C.linkState(a, JSON.stringify(state({}, { saveGen: 9, ...bad }))), NOW) as C.Waiting).rows.length).toBe(1);
     expect(C.linkState(null, null)).toBeNull();
+    expect(C.linkState("{", "not json")).toBeNull();
+    expect(C.linkState(JSON.stringify(state({}, { messages: undefined })), JSON.stringify({ dm: DM }))).toBeNull();
     expect(C.nextLive(undefined, NOW)).toBe(NOW / 1000);
     expect(C.nextLive(NOW / 1000, NOW)).toBe(NOW / 1000 + 1);
   });
@@ -932,14 +950,68 @@ describe("0.26.0: what waits on his tap", () => {
     expect(await r.tick()).toBe("uploaded");
     expect(JSON.parse(readFileSync(file, "utf8")).rows).toEqual([]);
     expect(await r.tick()).toBe("up to date");
-    // The link's records gone: no rows under the DM last seen, still version 5.
-    rmSync(link);
-    expect(await r.tick()).toBe("up to date");
   });
 
-  test("before the link's records name his DM nothing is pinned and the snapshot stays version 4", async () => {
+  test("round 1 (fix 4): records that can't be used keep the last rows: no upload, the tick skipped, the error after 10 minutes until reads recover", async () => {
+    const r = await enabled();
+    const link = r.e.link;
+    mkdirSync(join(link, ".."), { recursive: true });
+    const t0 = Date.parse("2026-12-01T00:00:00Z");
+    writeFileSync(link, JSON.stringify(state({ [id(1)]: ask({ posted: t0, expires: t0 + 30 * C.DAY }) })));
+    expect(await r.tick()).toBe("uploaded");
+    const told = () => r.notices().filter((n) => n === `tell surface-off ${C.LINK_UNREADABLE}`).length;
+    const cases: [string, () => void][] = [
+      ["both copies missing", () => { rmSync(link, { force: true }); rmSync(`${link}.2`, { force: true }); }],
+      ["both unparsable", () => { writeFileSync(link, "{"); writeFileSync(`${link}.2`, "not json"); }],
+      ["messages absent", () => { writeFileSync(link, JSON.stringify(state({}, { messages: undefined }))); rmSync(`${link}.2`, { force: true }); }],
+    ];
+    for (const [, make] of cases) {
+      const puts = r.puts().length;
+      make();
+      // A record commit is due too: still nothing goes up while the link's records can't be read.
+      r.commit("state/PENDING.md", `| ID |\n|--|\n| P${Math.random()} |\n`);
+      expect(await r.tick()).toBe("held: the link's records can't be read");
+      expect(told()).toBe(0);
+      r.advance(C.LINK_GRACE);
+      expect(await r.tick()).toBe("held: the link's records can't be read");
+      expect(told()).toBe(1);
+      expect(await r.tick()).toBe("held: the link's records can't be read");
+      expect(told()).toBe(1);
+      expect(r.puts().length).toBe(puts);
+      // No empty list was pinned for the exporter either: the last rows stand.
+      expect(JSON.parse(readFileSync(join(r.e.feed, "run", "waiting.json"), "utf8")).rows.length).toBe(1);
+      // Reads recover: the alarm is cleared by the next good upload.
+      writeFileSync(link, JSON.stringify(state({ [id(1)]: ask({ posted: t0, expires: t0 + 30 * C.DAY }) })));
+      expect(await r.tick()).toBe("uploaded");
+      expect(r.notices().at(-1)).toBe("clear surface");
+      expect(JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8")).linkBad).toBeUndefined();
+      writeFileSync(join(r.R, "notices"), "");
+    }
+    // A usable copy with no open rows is the only way to an empty list.
+    writeFileSync(link, JSON.stringify(state({})));
+    expect(await r.tick()).toBe("uploaded");
+    expect(JSON.parse(readFileSync(join(r.e.feed, "run", "waiting.json"), "utf8")).rows).toEqual([]);
+  });
+
+  test("round 1 (fix 3): a refusal by the Worker is named in the alarm", async () => {
+    const r = await enabled();
+    r.ctl({ put: 1, putErr: "PUT https://x/snapshot: 409 an older snapshot version at the stored version 5 snapshot's record revision: a rollback uploads under a new revision" });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P2 |\n");
+    expect(await r.tick()).toBe("the upload failed");
+    expect(r.notices().at(-1)).toMatch(/^tell surface-off the Worker refused it: an older snapshot version can't replace the version 5 one/);
+    expect(C.refusalOf("PUT x: 409 the same record revision as the stored snapshot")).toMatch(/conflict at the stored snapshot's record revision/);
+    expect(C.refusalOf("PUT x: push failed: no answer")).toBeNull();
+  });
+
+  test("before the link's records name his DM nothing is pinned and the snapshot stays version 4; no waiting.json is left behind (fix 6)", async () => {
     const r = await enabled();
     expect(r.puts().at(-1).a).not.toContain("--waiting");
+    expect(existsSync(join(r.e.feed, "run", "waiting.json"))).toBe(false);
+    // One left from before (pinned earlier) is removed at the next pin with nothing to send.
+    writeFileSync(join(r.e.feed, "run", "waiting.json"), "{}");
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P3 |\n");
+    expect(await r.tick()).toBe("uploaded");
+    expect(existsSync(join(r.e.feed, "run", "waiting.json"))).toBe(false);
   });
 
   test("an edit to the hand-kept lines (state/surface.md) uploads too", async () => {

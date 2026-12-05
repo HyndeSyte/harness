@@ -206,7 +206,10 @@ export function wellFormed(s: unknown): s is WellFormed {
   if (!Array.isArray(s.items) || !s.items.every((t) => itemProblem(t) === null)) return false;
   if (themesProblem(s.themes) !== null || !isCount(s.unwritten_rows)) return false;
   if (s.version !== SNAPSHOT_VERSION_5) return true;
-  return isCount(s.live) && waitingProblem(s.waiting, (s.items as { id: string }[]).map((t) => t.id)) === null;
+  if (!isCount(s.live) || !isCount(s.waiting_more)) return false;
+  // Rows past WAITING_MAX are only counted, so a count comes only with a full list.
+  if ((s.waiting_more as number) > 0 && !(Array.isArray(s.waiting) && s.waiting.length === WAITING_MAX)) return false;
+  return waitingProblem(s.waiting, (s.items as { id: string }[]).map((t) => t.id)) === null;
 }
 
 // --- the key lists ------------------------------------------------------------------------------

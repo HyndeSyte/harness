@@ -155,6 +155,18 @@ describe("Home", () => {
     expect(text("sub")).toBe("One thing waiting on you.");
   });
 
+  test("round 1, fix 5: past the 50 rows sent, the count waiting in Discord shows with a link to the conversation", () => {
+    const open = jest.spyOn(window, "open").mockImplementation(() => null);
+    const rows = Array.from({ length: 50 }, (_, i) => wait(i + 1, `Question ${i + 1}?`, i + 1));
+    set({ ...toBoard({ ...makeFixture(now), waiting: rows, waiting_more: 7 }), asks: FIXTURE_ASKS });
+    show(<NeedsYou />);
+    expect(text("wait-more")).toBe("Seven things more wait on your tap in Discord.Open in Discord");
+    fireEvent.click(screen.getByTestId("wait-more-open"));
+    expect(open.mock.calls[0][0]).toBe(`https://discord.com/channels/@me/${DM}`);
+    expect(text("sub")).toMatch(/^58 things waiting on you\.$/);
+    open.mockRestore();
+  });
+
   test("the In motion row says what is still being written up, in neutral words", () => {
     set(fixture({ unwritten_rows: 3 }));
     show(<Home />);

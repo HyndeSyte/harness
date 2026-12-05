@@ -3,7 +3,7 @@
 import type { ReactNode } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import type { Area } from "../../../shared/v4";
-import { MOVE_LABEL, areaName, tile, tileLabel, toDoLine, waitLine } from "../model";
+import { MOVE_LABEL, areaName, moreLine, tile, tileLabel, toDoLine, waitLine } from "../model";
 import type { Ask, Board, Item, Move, Waiting } from "../snapshot";
 import { RADIUS, useTheme, type Theme } from "../theme";
 import { Icon } from "./Icon";
@@ -203,6 +203,30 @@ export function WaitCard({ wait, now, open = (u) => Linking.openURL(u) }: { wait
           label={`Open in Discord: ${wait.text}`}
           hint="Opens the message in Discord, where you tap your answer"
           testID={`wait-${id}-open`}
+          style={[styles.btn, { backgroundColor: theme.accent }]}
+        >
+          <T variant="subheadStrong" color={theme.onAccent}>
+            Open in Discord
+          </T>
+        </Press>
+      </View>
+    </View>
+  );
+}
+
+// More waiting than the site was sent (round 1 of review): how many, and one button that opens his DM in
+// Discord, where they are.
+export function MoreCard({ count, link, open = (u) => Linking.openURL(u) }: { count: number; link: string; open?: (url: string) => Promise<unknown> }) {
+  const theme = useTheme();
+  return (
+    <View role="group" aria-label={moreLine(count)} testID="wait-more" style={[styles.card, shadow(theme), { backgroundColor: theme.card, borderColor: theme.accent + "61" }]}>
+      <T variant="headline">{moreLine(count)}</T>
+      <View style={styles.acts}>
+        <Press
+          onPress={() => void open(link).catch(() => undefined)}
+          label={`Open in Discord: ${moreLine(count)}`}
+          hint="Opens your conversation in Discord"
+          testID="wait-more-open"
           style={[styles.btn, { backgroundColor: theme.accent }]}
         >
           <T variant="subheadStrong" color={theme.onAccent}>

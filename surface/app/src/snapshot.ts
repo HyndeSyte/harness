@@ -32,7 +32,7 @@ import {
   type SignedV4,
   type ThemeCount,
 } from "../../shared/v4";
-import { isDiscordLink, SNAPSHOT_VERSION_5, type Waiting } from "../../shared/v5";
+import { dmLinkOf, isDiscordLink, SNAPSHOT_VERSION_5, WAITING_MAX, type Waiting } from "../../shared/v5";
 
 ed.hashes.sha512 = sha512;
 
@@ -54,6 +54,10 @@ export interface Board {
   // Version 5 (Cain 0.26.0): what waits on his tap in Discord now, newest first, each with a link to its
   // message. Version 4 carries none.
   waiting?: Waiting[];
+  // Round 1 of review: how many more wait past the rows sent (waiting_more), and a link to his DM in Discord
+  // where they are, from the rows' own links (null without one).
+  waitingMore?: number;
+  dmLink?: string | null;
 }
 
 export interface Ask {
@@ -91,7 +95,8 @@ export function wellFormedV4(s: unknown): s is SignedV4 & { sig: string } {
   const fields = signedFieldsOf(s.version) ?? SIGNED_FIELDS_V4;
   if (!hasExactly(s, [...fields, "sig"])) return false;
   if (s.version === SNAPSHOT_VERSION_5) {
-    if (!isCount(s.live) || !Array.isArray(s.items)) return false;
+    if (!isCount(s.live) || !isCount(s.waiting_more) || !Array.isArray(s.items)) return false;
+    if (s.waiting_more > 0 && !(Array.isArray(s.waiting) && s.waiting.length === WAITING_MAX)) return false;
     if (waitingProblem(s.waiting, s.items.map((i) => (isPlainObject(i) ? String(i.id) : ""))) !== null) return false;
   }
   if (typeof s.sig !== "string" || typeof s.key_id !== "string" || !/^[0-9a-f]{16}$/.test(s.key_id)) return false;
@@ -139,6 +144,7 @@ export function toBoard(raw: {
   skipped_rows?: unknown;
   unwritten_rows?: unknown;
   waiting?: unknown;
+  waiting_more?: unknown;
 }): Board {
   const items: Item[] = [];
   let dropped = 0;
@@ -183,6 +189,8 @@ export function toBoard(raw: {
   }
   return {
     waiting,
+    waitingMore: isCount(raw.waiting_more) ? raw.waiting_more : 0,
+    dmLink: waiting.length ? dmLinkOf(waiting[0].link) : null,
     madeAt: raw.made_at,
     items: sortItems(items),
     themes,

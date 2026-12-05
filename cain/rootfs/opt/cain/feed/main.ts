@@ -148,6 +148,8 @@ export interface State {
   last?: { commit: string; owner: string; added: string; left: number; at: number; up: number; prints?: string[]; waiting?: string };
   // Cain 0.26.0: what waits on his tap, as last read (its key), the live number for it, and his DM's id.
   live?: { key: string; n: number; dm?: string };
+  // Round 1 of review: since when the link's records have been unusable (both copies), while live rows stand.
+  linkBad?: { since: number };
   wait?: { key: string; at: number }; dry: Record<string, { owner: string; pass: boolean; left: number; vocab?: number; prints?: string[]; at: number }>;
   raised: Record<string, string>; started?: boolean; ready?: boolean; asked?: number;
 }
@@ -351,11 +353,16 @@ export function makeFeed(e: Env) {
     ...(reset ? ["--history-reset"] : []), ...(waitingPinned ? ["--waiting", join(run, "waiting.json")] : [])];
 
   // What waits on his tap (Cain 0.26.0): the link's open asks and cards with buttons, from its own records,
-  // read only (feed/core.ts waitingOf). A record that can't be read is no rows under the DM last seen; before
-  // any DM was seen there is nothing to send, and the snapshot stays version 4.
-  function waiting(now: number): { key: string; file: string | null } {
+  // read only (feed/core.ts waitingOf, each copy validated whole by linkState). Before any DM was seen there
+  // is nothing to send, and the snapshot stays version 4. Round 1 of review: records that can't be used
+  // (both copies missing, unparsable or the wrong shape) never empty the list: once live rows were sent,
+  // `bad` makes the tick stop with the site keeping its last rows, and an empty list goes up only from a
+  // usable copy with no open rows.
+  function waiting(now: number): { key: string; file: string | null; bad?: true } {
     const rd = (f: string) => { const b = readNoFollow(f, 8 << 20); return typeof b === "string" ? null : b.toString("utf8"); };
-    const w = C.waitingOf(C.linkState(rd(e.link), rd(`${e.link}.2`)), now) ?? (st.live?.dm ? { dm: st.live.dm, rows: [] } : null);
+    const s = C.linkState(rd(e.link), rd(`${e.link}.2`));
+    if (s === null && st.live) return { key: st.last?.waiting ?? st.live.key, file: null, bad: true };
+    const w = C.waitingOf(s, now, st.live?.dm);
     const key = C.waitingKey(w);
     if (!w) return { key, file: null };
     if (st.live?.key !== key || st.live.dm !== w.dm) st.live = { key, n: C.nextLive(st.live?.n, now), dm: w.dm };
@@ -427,8 +434,18 @@ export function makeFeed(e: Env) {
       return C.touches(out.split("\0"));
     };
     const live = waiting(now);
+    // Round 1 of review: the link's records unusable: skip this tick (the site keeps its last rows), and
+    // raise it once that has lasted LINK_GRACE, until a read works again.
+    if (live.bad) {
+      st.linkBad = { since: st.linkBad?.since ?? now };
+      if (now - st.linkBad.since >= C.LINK_GRACE) raise("surface-off", C.LINK_UNREADABLE);
+      return "held: the link's records can't be read";
+    }
+    // Reads work again: when the alarm went, an upload is due so its good end clears it.
+    const healed = !!st.linkBad && st.raised["surface-off"] === C.LINK_UNREADABLE;
+    st.linkBad = undefined;
     // Cain 0.26.0: an ask posted, answered or expired, or a card's buttons coming off, is a change too.
-    const due = !last || gone || last.owner !== d2.owner || last.added !== d2.addedHash || last.waiting !== live.key || (last.commit !== tip && diff());
+    const due = healed || !last || gone || last.owner !== d2.owner || last.added !== d2.addedHash || last.waiting !== live.key || (last.commit !== tip && diff());
     if (!due) return "up to date";
     const flag = st.dry[enabled];
     // Cain 0.24.0: an approval from before row digests (0.21.0: none, or no vocabulary count either) runs the
@@ -447,7 +464,9 @@ export function makeFeed(e: Env) {
     try {
       pin(tip, d2);
       waitingPinned = false;
+      // Round 1 of review: nothing to pin leaves no waiting.json behind.
       if (live.file !== null) { writeAtomic(join(run, "waiting.json"), live.file, 0o640, SG); waitingPinned = true; }
+      else rmSync(join(run, "waiting.json"), { force: true });
     } catch (x) { raise("surface-off", (x as Error).message); st.wait = { key: k.join(), at: now }; return "the run copy failed"; }
     const c = check(gone);
     if (!enabledOk) {
@@ -484,9 +503,11 @@ export function makeFeed(e: Env) {
     if ((await rotation(o, entry, old, e.now())) !== null) return "the rotation isn't proven";
     if (gone) log(`the last uploaded commit ${last!.commit.slice(0, 12)} is gone (a force push): one full upload`);
     writeAtomic(p("left-out.txt"), c.text.toString("utf8"));
-    const r = (beat(), side<{ code: number }>(e.asSurface, "export", { args: [...base(gone), "--put", `https://${C.PUT_HOST}/snapshot`, "--approved", c.approval[0], "--approve", c.approval[1]], tokens: o.tokens }, e));
+    const r = (beat(), side<{ code: number; err?: string }>(e.asSurface, "export", { args: [...base(gone), "--put", `https://${C.PUT_HOST}/snapshot`, "--approved", c.approval[0], "--approve", c.approval[1]], tokens: o.tokens }, e));
     if (r?.code !== 0) {
-      raise("surface-off", `the upload failed (exit ${r?.code ?? "none"}), ${c.counts.rowsIn} rows in, ${c.counts.up} up`);
+      // Round 1 of review: a refusal by the Worker (a conflict at the stored revision) is named.
+      const refused = C.refusalOf(r?.err ?? "");
+      raise("surface-off", refused ? `${refused} (exit ${r?.code ?? "none"})` : `the upload failed (exit ${r?.code ?? "none"}), ${c.counts.rowsIn} rows in, ${c.counts.up} up`);
       st.wait = { key: k.join(), at: now };
       return "the upload failed";
     }

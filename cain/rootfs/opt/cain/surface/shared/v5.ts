@@ -13,13 +13,16 @@
 // - item: the record code of the snapshot's own item the ask is about, or null. Only a code already in
 //   the snapshot's items is ever sent, so it adds nothing; the app shows such an item once, as this row.
 // - live: a number that grows each time the rows change at the same record revision. The Worker keeps one
-//   snapshot per revision; a higher live at the same revision and policy replaces it (worker.ts order).
+//   snapshot per revision; a higher live at the same revision and policy replaces it (worker.ts order),
+//   and a version 5 replaces a version 3 or 4 at the same revision and policy (never the reverse).
+// - waiting_more: how many more rows wait past WAITING_MAX (round 1 of review: the newest WAITING_MAX are
+//   sent and the rest only counted; the site says so with a link to his DM). Never a reason to refuse.
 import { LINE_MAX, SIGNED_FIELDS_V4, type SignedV4 } from "./v4";
 
 export const SNAPSHOT_VERSION_5 = 5;
 export const WAITING_FIELDS = ["text", "link", "posted", "item"] as const;
-export const SIGNED_FIELDS_V5 = [...SIGNED_FIELDS_V4, "waiting", "live"] as const;
-export const WAITING_MAX = 50; // rows at most; more is refused, never cut
+export const SIGNED_FIELDS_V5 = [...SIGNED_FIELDS_V4, "waiting", "waiting_more", "live"] as const;
+export const WAITING_MAX = 50; // rows at most: past it the newest 50 are sent and the rest counted in waiting_more
 export const WAITING_GENERIC = "A question waits in Discord";
 export const WAITING_TEXT_MAX = LINE_MAX;
 
@@ -35,10 +38,16 @@ export const isSnowflake = (v: unknown): v is string => typeof v === "string" &&
 const LINK = /^https:\/\/discord\.com\/channels\/@me\/([1-9]\d{14,21})\/([1-9]\d{14,21})$/;
 export const isDiscordLink = (v: unknown): v is string => typeof v === "string" && LINK.test(v);
 export const discordLink = (dm: string, message: string) => `https://discord.com/channels/@me/${dm}/${message}`;
+// The DM conversation itself (the site's "and more in Discord" link), from any row's link.
+export const dmLinkOf = (link: string): string | null => {
+  const m = LINK.exec(link);
+  return m ? `https://discord.com/channels/@me/${m[1]}` : null;
+};
 
 export interface SignedV5 extends Omit<SignedV4, "version"> {
   version: typeof SNAPSHOT_VERSION_5;
   waiting: Waiting[]; // newest posted first
+  waiting_more: number; // rows past WAITING_MAX, counted only
   live: number;
 }
 export interface SnapshotV5 extends SignedV5 {
