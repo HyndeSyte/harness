@@ -194,7 +194,12 @@ function shownReach(lines: string[], shown: (string | null)[], terms: RegExp[], 
 }
 
 // what (Cain 0.26.0): how the diff was made, for its first line (the cut check's is two-dot, reviewed head to cut head).
-export function diffBody(diff: string, termsText: string | null, room = DIFF_ROOM, what = "git diff base...head"): string {
+// whole (Cain 0.26.0, the cut check, review round 1): nothing may be left out. Any file or line the part would leave out
+// (privacy, vendored or generated, a binary file whose content git doesn't show, or room) throws PartialDiff instead,
+// naming what, so a check that saw only part of the cut can never pass.
+export class PartialDiff extends Error {}
+export const BINARY = /^Binary files .* differ$|^GIT binary patch$/m;
+export function diffBody(diff: string, termsText: string | null, room = DIFF_ROOM, what = "git diff base...head", o: { whole?: boolean } = {}): string {
   const loaded = loadTerms(termsText).terms;
   if (!loaded) throw new Error("no usable private-terms list, so the diff can't be checked");
   const terms = loaded.entries.map((e) => e.re);
@@ -229,6 +234,14 @@ export function diffBody(diff: string, termsText: string | null, room = DIFF_ROO
     if (parts.length) dropped.push(`${parts.join(" and ")} of ${path}`);
     kept.push({ path, text: lines.join("\n"), kind: kindOf(f.path), i });
   });
+  if (o.whole) {
+    const binary = files.filter((f) => !hidden.includes(f.path) && BINARY.test(f.text)).map((f) => placeholders(f.path));
+    const parts = [...(hidden.length ? [`${hidden.length} file${hidden.length === 1 ? "" : "s"} the privacy check blocks by name`] : []),
+      ...(dropped.length ? [`by the privacy check, ${dropped.join("; ")}`] : []),
+      ...(skipped.length ? [`as vendored or generated, ${named(skipped)}`] : []),
+      ...(binary.length ? [`as a file type git shows no content of, ${binary.join(", ")}`] : [])];
+    if (parts.length) throw new PartialDiff(`the cut diff would leave out ${parts.join("; ")}`);
+  }
   if (!kept.length) throw new Error("the diff has no file to review: only vendored or generated files, or none");
   const head = (out: typeof kept) => [
     `The diff (${what}): ${files.length} file${files.length === 1 ? "" : "s"}.`,
@@ -249,9 +262,11 @@ export function diffBody(diff: string, termsText: string | null, room = DIFF_ROO
       if (!shown.some((f) => f.kind === "code" && HUNK.test(f.text + "\n"))) throw new Error("the diff part keeps no code hunk, so it shows no code to review");
       // Round 2: the part as it reads with git's markers off is checked too.
       const c = [clean(text), clean(text.replace(/^[+\- \\]/gm, ""))].find((r) => !r.ok) ?? { ok: true as const };
+      if (!c.ok && o.whole) throw new PartialDiff(`the cut diff still fails the privacy check (${c.why.join("; ")}), so part of it would be hidden`);
       if (!c.ok) throw new Error(`the diff part still fails the privacy check (${c.why.join("; ")}): write the brief by hand or split the change`);
       return text;
     }
+    if (o.whole) throw new PartialDiff(`the cut diff is ${text.length} characters, over the ${room} there is room for`);
     const next = order.find((f) => !out.includes(f));
     if (!next) throw new Error(`nothing of the diff fits in ${room} characters`);
     out.push(next);

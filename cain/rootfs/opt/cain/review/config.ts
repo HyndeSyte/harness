@@ -51,5 +51,7 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
     otherStartsFile: capPaths(env).otherStarts,
     // Cain 0.26.0: where the runner (root) fetches and diffs a cut (review/cut.ts), a folder only it writes.
     cutDir: env.REVIEW_CUT_DIR || "/data/review-cut",
+    // Review round 1: the owner's taps at the review cap, which refuse a cut check once he has answered (cut.ts).
+    decisionsFile: capPaths(env).decisions,
   };
 }

@@ -115,7 +115,9 @@ switch (cmd) {
     if (!g.ok) fail(`blocked: privacy (${g.why.join("; ")}). Nothing was sent.`, 3);
     const rounds = readRounds(cfg.roundsFile!);
     if (!rounds) fail("blocked: the review rounds file can't be read, so no held change can be found. Nothing was queued; log it as a Build item.", 3);
-    const a = admitCut(rounds!, b, roundCap(), (id, key) => { const r = loadReview(cfg.queueDir, id); return r && r.change === key && r.brief?.head ? r.brief.head : null; });
+    // His taps at the cap are root's (the runner checks them); grants are read here as the runner reads them.
+    const a = admitCut(rounds!, b, roundCap(), cfg.grantsFile ? readGrants(cfg.grantsFile) : null, undefined,
+      (id, key) => { const r = loadReview(cfg.queueDir, id); return r && r.change === key && r.brief?.head ? r.brief.head : null; });
     if (!a.ok) fail(a.why, 3);
     const label = labelOf(b.label)!;
     const what = `cut check ${b.id} (${(a as any).key})`;

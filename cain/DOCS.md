@@ -361,15 +361,24 @@ a round. The runner allows it only for a change that used all three rounds and w
 something serious, and only once for that change, ever. The pull request, its repository, the target
 branch (main) and the head the last round reviewed come from the runner's own record of the change,
 never from the brief: a brief naming another repository, another change or another reviewed head is
-refused. The runner fetches both heads from GitHub itself, into a folder only it can write, with no
-git config of anyone's honoured, and diffs the reviewed head to the cut head there. Cain's statement of
-what was cut goes to the seat labelled as a claim, and one with a line that looks like a diff line is
-refused. One seat answers: OpenAI, or Gemini when OpenAI is down, never a Claude stand-in. It answers
-three questions: does the cut remove each serious risk, does it add one, does what is left pass its
-tests. Its verdict goes under reviews/ in the record like any review's, with its line ("Cut checked:
-OpenAI, pass." or fail). A pass lets the link show the Ship card for exactly the cut head, naming the
-cut in one line, with the last round's Reviewed line and the cut check's. A fail keeps the change held:
-no second cut and no second check. The privacy check and the usage guard run over it as over any review.
+refused. The cap is counted as for rounds (your grants included), the decision must be of the change's
+counted final round, and once you have answered that decision (a tap on its card, or a grant) a cut check
+is refused. The runner fetches both heads from GitHub itself, into a folder only it can write, with no
+git config of anyone's honoured, and diffs the reviewed head to the cut head there. The seat sees the
+whole diff and the last round's serious findings in full, or nothing: if anything would be left out
+(privacy, size, vendored or generated files, a file type git shows no content of), the check ends
+"can't check: too big or partly hidden", the change stays held, and Cain tells you so plainly. Cain's
+statement of what was cut goes after the diff, labelled his unverified claim: at most 400 characters, and
+one with a diff-like line, an angle bracket or tag-like text, or a verdict word is refused. One seat
+answers: OpenAI, or Gemini when OpenAI is down, never a Claude stand-in. It answers two questions: does
+the cut remove each serious risk, and does it add one. Tests are not its to judge: the link shows the cut
+head's Ship card only once every required check on exactly that head has passed on GitHub. Its verdict
+goes under reviews/ in the record like any review's, with its line ("Cut checked: OpenAI, pass." or
+fail), and it never stands as a review of any other head. A pass lets the link show the Ship card for
+exactly the cut head, naming the cut in one line, with the last round's Reviewed line and the cut
+check's. A fail keeps the change held: no second cut and no second check. The check is reserved and
+queued as one step: a restart between the two resumes the same check, never a second. The privacy check
+and the usage guard run over it as over any review.
 
 ### What the reviewers judge by, and what they read (since 0.21.0)
 

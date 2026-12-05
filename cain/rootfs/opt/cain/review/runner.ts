@@ -16,10 +16,12 @@ import {
 } from "./core.ts";
 import type { SeatFn } from "./seats/common.ts";
 import { codexCredentialGone, failureOnFile, type AuthStreak, type CredentialFailure } from "./seats/openai.ts";
-import { DEFAULT_ROUND_CAP, addRound, admit, countedRounds, decisionOf, readRounds, writeRounds, type DecisionRec, type Rounds } from "./rounds.ts";
-import { effectiveCap, readGrants, type Grants } from "./grants.ts";
+import { DEFAULT_ROUND_CAP, addRound, admit, countedRounds, decisionOf, readRounds, writeRounds, type CutRec, type DecisionRec, type Rounds } from "./rounds.ts";
+import { effectiveCap, emptyGrants, readGrants, type Grants } from "./grants.ts";
 import { DEFAULT_RESERVE_PERCENT, SETTINGS_FORMAT, guard, labelOf } from "../guard.ts";
-import { CUT_BASE, admitCut, checkCutBrief, cutBody, cutDiffPart, fetchCutDiff, isCutBrief, type CutBrief } from "./cut.ts";
+import { CANT_CHECK, CUT_BASE, CUT_EARLIER_MAX, admitCut, checkCutBrief, cutBody, cutDiffPart, fetchCutDiff, isCutBrief, type Answers, type CutBrief } from "./cut.ts";
+import { PartialDiff } from "./diff.ts";
+import { readDecided } from "../link/cap.ts";
 import { recordStart } from "../other-cap.ts";
 import type { PlanReading } from "../plan-usage.ts";
 
@@ -50,6 +52,9 @@ export type RunnerConfig = {
   // only) where that fetch goes instead of GitHub.
   cutDir?: string;
   cutRemote?: (owner: string, repo: string) => string;
+  // Cain 0.26.0 review round 1: the owner's taps at the review cap (the link's decisions file, link/cap.ts), so a cut
+  // check is refused once he has answered the decision.
+  decisionsFile?: string;
 };
 
 // Cain 0.21.0: the Gemini seat's output budget for a fix-only round, which carries every earlier finding and ran
@@ -76,6 +81,7 @@ export type RunnerDeps = {
   now?: () => Date; rand?: () => number; log?: (m: string) => void;
   stopped?: () => boolean;                         // Dane's Stop (../stop.ts): nothing is sent while it holds
   plan?: () => PlanReading;                        // the plan-usage reading (../plan-usage.ts), for the guard
+  cutCrash?: () => void;                           // tests only: throws between a cut check's reservation and its queue file
 };
 
 export type SpendRow = { usd: number; runs: number; findings: number; searches: number };
@@ -263,7 +269,7 @@ export class Runner {
         if (!c.brief) { this.relay(`A cut check's brief in the inbox (${name.slice(0, 80)}) wasn't taken: not a cut check's brief: ${c.error}. Nothing to tell him.`); continue; }
         if (existsReview(this.cfg.queueDir, c.brief.id)) { this.relay(`Cut check ${c.brief.id} wasn't taken: a review with that id already exists; use a new id. Nothing to tell him.`); continue; }
         const why = this.admitCutCheck(c.brief);
-        if (why) this.relay(`Cut check ${c.brief.id} wasn't taken: ${why} Nothing to tell him.`);
+        if (why) this.relay(why.startsWith(CANT_CHECK) ? `Cut check ${c.brief.id}: ${why}` : `Cut check ${c.brief.id} wasn't taken: ${why} Nothing to tell him.`);
         continue;
       }
       const p = parseBrief(got.text);
@@ -341,8 +347,15 @@ export class Runner {
     if (!this.unavailable("gemini") && h.gemini?.ok !== false) return "gemini";
     return null;
   }
-  // A cut check's brief into the queue, or why it isn't (null: queued). Every refusal before the cut is kept counts
-  // for nothing, so a fetch that failed can be tried again; once kept, there is never a second.
+  // The owner's grants for the cut check's cap: none configured counts as none (tests); a file that can't be read is null.
+  private cutGrants(): Grants | null { return this.cfg.grantsFile ? readGrants(this.cfg.grantsFile) : emptyGrants(); }
+  // His taps at the review cap (the link's decisions file, root's): none configured counts as none; unreadable is null.
+  private cutAnswers(): Answers | null { return this.cfg.decisionsFile ? readDecided(this.cfg.decisionsFile) : {}; }
+
+  // A cut check's brief into the queue, or why it isn't (null: queued). Every refusal before the cut is reserved counts
+  // for nothing, so a fetch that failed can be tried again; once reserved, there is never a second. A cut whose seat
+  // could see only part of it (diff.ts PartialDiff, or the last round's serious findings not fitting whole) is reserved
+  // and ends there: can't check, the change stays held.
   admitCutCheck(given: CutBrief): string | null {
     const c = checkCutBrief(given);
     if (!c.brief) return `not a cut check's brief: ${c.error}. Nothing was queued.`;
@@ -352,30 +365,21 @@ export class Runner {
     if (this.capOff) return `the review cap's files aren't right (${this.capOff}), so no held change can be read: it's logged for a Build item. Nothing was queued.`;
     const rounds = readRounds(file);
     if (!rounds) return "the review rounds file can't be read, so no held change can be found: it's logged for a Build item. Nothing was queued.";
-    const a = admitCut(rounds, b, this.roundCap, (id, key) => this.roundHead(id, key));
+    const a = admitCut(rounds, b, this.roundCap, this.cutGrants(), this.cutAnswers(), (id, key) => this.roundHead(id, key));
     if (!a.ok) return a.why;
-    const last = loadReview(this.cfg.queueDir, a.last_id);
-    const lastLine = last && last.change === a.key ? sayLine(last) : null;
-    if (!last || !lastLine) return `refused: ${a.key}'s last round has no Reviewed line on record, so no Ship card could carry it. Nothing was queued.`;
     const seat = this.cutSeat();
     if (!seat) return "neither OpenAI nor Gemini can answer now, and a cut check is never Claude's: submit it again once one is back (review.sh health). Nothing was queued.";
-    const terms = this.terms();
-    // The statement first, on its own, so a private term in it is refused before anything is fetched.
-    const probe = privacyCheck({ id: b.id, topic: "Cut check", question: "Cut check", body: b.cut, needs_facts: false, consequential: false }, terms);
-    if (!probe.ok) return `blocked: privacy (${probe.why.join("; ")}). Nothing was fetched or sent.`;
-    const got = fetchCutDiff({ dir: this.cfg.cutDir ?? "/data/review-cut", owner: a.owner, repo: a.repo, reviewed: a.reviewed, head: b.cut_head, remote: this.cfg.cutRemote });
-    if (!got.ok) return `${got.why}. Nothing was queued; submit it again once that's fixed.`;
-    let part: string;
-    try { part = cutDiffPart(got.diff, terms); }
-    catch (e) { return `no cut diff to check: ${String((e as Error)?.message ?? e).slice(0, 200)}. Nothing was queued.`; }
-    const brief: Brief = { id: b.id, topic: `Cut check of a held change (${a.key})`,
-      question: "Does the cut remove each serious risk, does it add a serious one, and does what is left pass its tests?",
-      body: cutBody(b.cut, part), needs_facts: false, consequential: false, seats: [seat], pr: a.pr, head: b.cut_head,
-      ...(b.label ? { label: b.label } : {}) };
-    const checked = checkBrief(brief);
-    if (!checked.brief) return `the cut check's brief came out wrong (${checked.error}). Nothing was queued.`;
-    const g = privacyCheck(checked.brief, terms);
-    if (!g.ok) return `blocked: privacy (${g.why.join("; ")}). Nothing was sent.`;
+    const rec: CutRec = { id: b.id, at: this.now().toISOString(), reviewed: a.reviewed, head: b.cut_head, owner: a.owner, repo: a.repo, base: CUT_BASE, seat,
+      claim: b.cut, last_id: a.last_id, pr: a.pr, ...(b.label ? { label: b.label } : {}) };
+    const built = this.buildCut(a.key, rec);
+    if ("partial" in built) {
+      rec.state = "unchecked";
+      rounds.changes[a.key].cut = rec;
+      writeRounds(file, rounds);
+      this.log(`cut check ${b.id} for ${a.key} ended: ${CANT_CHECK} (${built.partial})`);
+      return `${CANT_CHECK} (${built.partial}). That ends the one cut check of ${a.key}: it never passes on a partial view, so the change stays held by his review rule, with no second cut and no second check. Tell him in one line that it's held, plainly: the cut was too big or partly hidden to check.`;
+    }
+    if ("why" in built) return built.why;
     const label = labelOf(b.label)!;
     const what = `cut check ${b.id} (${a.key})`;
     if (this.cfg.settingsFile && this.cfg.guardLog && this.cfg.spendFile) {
@@ -387,18 +391,92 @@ export class Runner {
         if (!u.ok) this.log(`couldn't record a ${label} cut check start: ${u.why}`);
       }
     }
-    const r = newReview(checked.brief, this.now());
-    r.seats = [seatRun(seat, "reviewer")];
-    r.cut = { key: a.key, pr: a.pr, reviewed: a.reviewed, head: b.cut_head, last: lastLine, last_id: a.last_id, owner: a.owner, repo: a.repo, base: CUT_BASE };
-    r.earlier = last.seats.filter((s) => s.state === "done").flatMap((s) => (s.findings ?? []).filter((f) => readMark(f).severity === "serious")
-      .map((f) => `${seatName(s)}: ${oneLine(readMark(f).problem, 400)}`)).slice(0, 30);
-    // Kept before it is queued: a stop between the two leaves the change with its one check spent (fails safe).
-    rounds.changes[a.key].cut = { id: b.id, at: this.now().toISOString(), reviewed: a.reviewed, head: b.cut_head, owner: a.owner, repo: a.repo, base: CUT_BASE, seat };
+    // Reserved with all it needs to build the same check again (its id, heads, claim and label): a stop before the
+    // queue file is written is resumed under that id and head at the next tick (resumeCuts), never a second check.
+    rounds.changes[a.key].cut = rec;
     writeRounds(file, rounds);
-    saveReview(this.cfg.queueDir, r);
+    if (this.deps.cutCrash) this.deps.cutCrash();         // tests only: a stop between the reservation and the queue
+    saveReview(this.cfg.queueDir, built.review);
     this.log(`cut check ${b.id} for ${a.key} queued (${LABEL[seat]})`);
     return null;
   }
+
+  // The job for a reserved cut check, built from its reservation alone (so the same check can be rebuilt after a
+  // stop): the last round's line and serious findings from the runner's queue, the diff fetched and made here.
+  // partial: the seat would see only part of the cut (it ends, never passes); why: not built now (nothing spent).
+  private buildCut(key: string, c: CutRec): { review: Review } | { partial: string } | { why: string } {
+    const last = c.last_id ? loadReview(this.cfg.queueDir, c.last_id) : null;
+    const lastLine = last && last.change === key ? sayLine(last) : null;
+    if (!last || !lastLine) return { why: `refused: ${key}'s last round has no Reviewed line on record, so no Ship card could carry it. Nothing was queued.` };
+    const terms = this.terms();
+    const claim = c.claim ?? "";
+    // The statement first, on its own, so a private term in it is refused before anything is fetched.
+    const probe = privacyCheck({ id: c.id, topic: "Cut check", question: "Cut check", body: claim, needs_facts: false, consequential: false }, terms);
+    if (!probe.ok) return { why: `blocked: privacy (${probe.why.join("; ")}). Nothing was fetched or sent.` };
+    // The last round's serious findings, whole: each in full, never shortened, and all of them, or the check can't run.
+    const earlier = last.seats.filter((s) => s.state === "done").flatMap((s) => (s.findings ?? []).filter((f) => readMark(f).severity === "serious")
+      .map((f) => `${seatName(s)}: ${oneLine(readMark(f).problem, Number.MAX_SAFE_INTEGER)}`));
+    if (earlier.join("\n").length > CUT_EARLIER_MAX) return { partial: `the last round's serious findings don't fit whole (${earlier.join("\n").length} characters, over ${CUT_EARLIER_MAX})` };
+    const e = earlierCheck(earlier, terms);
+    if (!e.ok) return { partial: `the privacy check would hide part of the last round's serious findings (${e.why.join("; ")})` };
+    const got = fetchCutDiff({ dir: this.cfg.cutDir ?? "/data/review-cut", owner: c.owner, repo: c.repo, reviewed: c.reviewed, head: c.head, remote: this.cfg.cutRemote });
+    if (!got.ok) return { why: `${got.why}. Nothing was queued; submit it again once that's fixed.` };
+    let part: string;
+    try { part = cutDiffPart(got.diff, terms); }
+    catch (err) {
+      if (err instanceof PartialDiff) return { partial: err.message };
+      return { why: `no cut diff to check: ${String((err as Error)?.message ?? err).slice(0, 200)}. Nothing was queued.` };
+    }
+    const pr = c.pr ?? `https://github.com/${c.owner}/${c.repo}/pull/${key.replace(/^pr-/, "")}`;
+    const brief: Brief = { id: c.id, topic: `Cut check of a held change (${key})`,
+      question: "Does the cut remove each serious risk, and does it add a serious one?",
+      body: cutBody(claim, part), needs_facts: false, consequential: false, seats: [c.seat as SeatName], pr, head: c.head,
+      ...(c.label ? { label: c.label as Brief["label"] } : {}) };
+    const checked = checkBrief(brief);
+    if (!checked.brief) return { why: `the cut check's brief came out wrong (${checked.error}). Nothing was queued.` };
+    const g = privacyCheck(checked.brief, terms);
+    if (!g.ok) return { partial: `the privacy check would hide part of what the seat reads (${g.why.join("; ")})` };
+    const r = newReview(checked.brief, this.now());
+    r.seats = [seatRun(c.seat as SeatName, "reviewer")];
+    r.cut = { key, pr, reviewed: c.reviewed, head: c.head, last: lastLine, last_id: c.last_id!, owner: c.owner, repo: c.repo, base: c.base };
+    r.earlier = earlier;
+    return { review: r };
+  }
+
+  // A cut check reserved but never queued (the runner stopped between the two): built again under its own id and head,
+  // from its reservation, and queued; never a second check. One whose seat would see only part of the cut ends there.
+  // One that can't be built just now (GitHub not answering) is tried again at the next tick.
+  resumeCuts(): void {
+    const file = this.cfg.roundsFile;
+    if (!file || this.capOff) return;
+    const rounds = readRounds(file);
+    if (!rounds) return;
+    for (const [key, ch] of Object.entries(rounds.changes)) {
+      const c = ch.cut;
+      if (!c || c.state || existsReview(this.cfg.queueDir, c.id)) continue;
+      if (!c.last_id || c.claim === undefined) {             // reserved before 0.26.0's round 1: can't be rebuilt
+        c.state = "incomplete";
+        writeRounds(file, rounds);
+        this.relay(`Cut check ${c.id} of ${key} was reserved but never queued, and can't be rebuilt, so it didn't pass: the change stays held, with no second check. Tell him in one line that it's held.`);
+        continue;
+      }
+      const built = this.buildCut(key, c);
+      if ("partial" in built) {
+        c.state = "unchecked";
+        writeRounds(file, rounds);
+        this.relay(`Cut check ${c.id} of ${key} ended: ${CANT_CHECK} (${built.partial}). The change stays held by his review rule, with no second cut and no second check. Tell him in one line that it's held, plainly: the cut was too big or partly hidden to check.`);
+        continue;
+      }
+      if ("why" in built) {
+        if (!this.cutWaiting.has(c.id)) { this.cutWaiting.add(c.id); this.log(`cut check ${c.id} for ${key} waits to be queued again: ${built.why}`); }
+        continue;
+      }
+      this.cutWaiting.delete(c.id);
+      saveReview(this.cfg.queueDir, built.review);
+      this.log(`cut check ${c.id} for ${key} resumed and queued under its own id and head`);
+    }
+  }
+  private cutWaiting = new Set<string>();
   // A finished cut check's outcome, kept once on the change's record.
   private settleCut(r: Review): void {
     const file = this.cfg.roundsFile;
@@ -503,7 +581,7 @@ export class Runner {
     this.relayHeld();
   }
   async tick(): Promise<void> {
-    try { this.recoverLost(); this.ingest(); await this.reviews(); }
+    try { this.recoverLost(); this.resumeCuts(); this.ingest(); await this.reviews(); }
     finally {
       if (this.publishOwed) this.publishReviewed();
     }

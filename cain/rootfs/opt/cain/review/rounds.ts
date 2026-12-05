@@ -42,9 +42,13 @@ export type DecisionRec = {
   state: "owed" | "posted"; at: string; message?: string; tries?: number;
   lost?: boolean;                    // the cap's last round never produced a result (round 2)
 };
-// cut (Cain 0.26.0): the change's one cut check (cut.ts), kept before it is queued; there is never a second.
+// cut (Cain 0.26.0): the change's one cut check (cut.ts), reserved before it is queued; there is never a second. Review
+// round 1: the reservation holds all the job is built from (the claim, the last round's id, the pull request, the label),
+// so a stop before the queue file is written resumes the same check (runner resumeCuts). unchecked: the seat would have
+// seen only part of the cut, so it ended "can't check" and the change stays held.
 export type CutRec = { id: string; at: string; reviewed: string; head: string; owner: string; repo: string; base: string; seat: string;
-  state?: "pass" | "fail" | "incomplete" };
+  claim?: string; last_id?: string; pr?: string; label?: string;
+  state?: "pass" | "fail" | "incomplete" | "unchecked" };
 export type ChangeRec = { rounds: RoundRec[]; links?: string[]; pr?: string; topic?: string; decision?: DecisionRec; past?: DecisionRec[]; cut?: CutRec };
 export type Rounds = { format: number; changes: Record<string, ChangeRec> };
 

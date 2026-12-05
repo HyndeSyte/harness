@@ -877,9 +877,10 @@ export const REVIEW_EARLIER = "The review was of an earlier head of this change,
 export const CUT_NAMED = "After the last review round, the parts its serious finding was about were cut from this change, and one outside check of the cut passed.";
 const ONLY_MAIN_MS = 60_000;              // how long a Ship card waits for git's reading of a head that only adds main
 // The head of a pull request's newest review (by finished_at) that names it and a head; null when
-// there is none, or two finished at that same time name different heads.
+// there is none, or two finished at that same time name different heads. A cut check (0.26.0, passed or failed) is
+// never a review here: it stands only for its own cut head (review round 1).
 export function newestReviewedHead(list: Reviewed[], pr: string): string | null {
-  const mine = list.filter((x) => x.line && x.head && x.pr !== null && x.pr.toLowerCase() === pr.toLowerCase());
+  const mine = list.filter((x) => !x.cut && x.line && x.head && x.pr !== null && x.pr.toLowerCase() === pr.toLowerCase());
   const at = Math.max(...mine.map((x) => Date.parse(x.finished_at)).filter(Number.isFinite));
   const heads = new Set(mine.filter((x) => Date.parse(x.finished_at) === at).map((x) => x.head));
   return heads.size === 1 ? [...heads][0] : null;
@@ -2648,12 +2649,20 @@ export class Link {
       // main to it, so the card waits for it to pass (the landing checks it again).
       if (checks?.some((c) => c.name === WINDOWS_CHECK && c.state === "running"))
         throw new Refusal(`CI is still running ${WINDOWS_CHECK} on it: show the card once it has passed`);
+      // 0.26.0, review round 1: a cut check's pass counts only once every required check on exactly the cut head has
+      // passed, read here from GitHub (never from the brief or the seat): unread or still running refuses its card too.
+      if (cutLines && (merged || !checks || checks.some((c) => c.state !== "passed")))
+        throw new Refusal(merged ? `cut check ${review} stands only for an unmerged cut head whose checks passed: this head is merged already`
+          : !checks ? `the checks on the cut head can't be read from GitHub just now, and a cut check counts only once they have all passed: show the card again in a minute`
+          : `CI is still running on the cut head, and a cut check counts only once every required check on it has passed: show the card once they have`);
       const said = merged ? (inMain ? IN_MAIN : MERGED_UNREAD)
         : !checks ? CHECKS_UNREAD : checks.some((c) => c.state === "running") ? CHECKS_RUNNING : CHECKS_PASSED;
       const github = this.ownWords("ship facts", "link", f ? githubLine(f, said) : factsLine(null));
       return { text: shipCard(shipQuestion(f), own, [github, ...(cutLines ?? [rev ? `${rev.line} ${REVIEW_READ}` : NO_REVIEW]), ...(earlier ? [REVIEW_EARLIER] : [])]), own, ...(earlier ? { reviewed: earlier } : {}) };
     } catch (e) {
       if (e instanceof Refusal) throw e;
+      // A held change's cut head never goes out on the plain card: without its lines and its checks it would be held.
+      if (cutLines) throw new Refusal(`the cut head's Ship card couldn't be built (${reason(e)}): show it again in a minute`);
       this.log(`couldn't build a Ship card's new lines, so it goes as it was: ${reason(e)}`);
       let line: string;
       try { line = factsLine(f); } catch { line = factsLine(null); }
