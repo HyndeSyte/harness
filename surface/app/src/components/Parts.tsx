@@ -1,10 +1,10 @@
 // The pieces every screen is built from: section headers (always present), the quiet one-line empty
 // state, the move chip, item rows, the Needs you card and the area tiles.
 import type { ReactNode } from "react";
-import { StyleSheet, View } from "react-native";
+import { Linking, StyleSheet, View } from "react-native";
 import type { Area } from "../../../shared/v4";
-import { MOVE_LABEL, areaName, askLine, tile, tileLabel } from "../model";
-import type { Ask, Board, Item, Move } from "../snapshot";
+import { MOVE_LABEL, areaName, moreLine, tile, tileLabel, toDoLine, waitLine } from "../model";
+import type { Ask, Board, Item, Move, Waiting } from "../snapshot";
 import { RADIUS, useTheme, type Theme } from "../theme";
 import { Icon } from "./Icon";
 import { Press } from "./Press";
@@ -148,8 +148,8 @@ export function NeedCard({
       style={[styles.card, shadow(theme), { backgroundColor: theme.card, borderColor: theme.accent + "61" }]}
     >
       <Press onPress={() => onOpen(item)} label={sentences(heading, question, item.status)} hint="Opens where it stands" testID={`need-${item.id}-open`} style={styles.cardBody}>
-        <T variant="footnote" color={theme.muted}>
-          {askLine(item, now)}
+        <T variant="footnote" color={theme.muted} testID={`need-${item.id}-line`}>
+          {toDoLine(item, now)}
         </T>
         <T variant="headline">{heading}</T>
         {question ? (
@@ -174,6 +174,64 @@ export function NeedCard({
         </Press>
         <Press onPress={() => onTalk(item)} label={`Ask Cain about ${item.title}`} testID={`need-${item.id}-ask`} style={[styles.btn, { backgroundColor: theme.soft }]}>
           <T variant="subheadStrong">Ask Cain</T>
+        </Press>
+      </View>
+    </View>
+  );
+}
+
+// What waits on his tap in Discord now (Cain 0.26.0): the question as he was shown it, how long ago it was
+// asked, and one button that opens that very message in Discord, where he taps his answer. Nothing on the
+// site acts on it.
+export function WaitCard({ wait, now, open = (u) => Linking.openURL(u) }: { wait: Waiting; now: Date; open?: (url: string) => Promise<unknown> }) {
+  const theme = useTheme();
+  const id = wait.link.split("/").pop();
+  return (
+    <View
+      role="group"
+      aria-label={`Waiting on your tap: ${wait.text}`}
+      testID={`wait-${id}`}
+      style={[styles.card, shadow(theme), { backgroundColor: theme.card, borderColor: theme.accent + "61" }]}
+    >
+      <T variant="footnote" color={theme.muted} testID={`wait-${id}-line`}>
+        {waitLine(wait.posted, now)}
+      </T>
+      <T variant="headline">{wait.text}</T>
+      <View style={styles.acts}>
+        <Press
+          onPress={() => void open(wait.link).catch(() => undefined)}
+          label={`Open in Discord: ${wait.text}`}
+          hint="Opens the message in Discord, where you tap your answer"
+          testID={`wait-${id}-open`}
+          style={[styles.btn, { backgroundColor: theme.accent }]}
+        >
+          <T variant="subheadStrong" color={theme.onAccent}>
+            Open in Discord
+          </T>
+        </Press>
+      </View>
+    </View>
+  );
+}
+
+// More waiting than the site was sent (round 1 of review): how many, and one button that opens his DM in
+// Discord, where they are.
+export function MoreCard({ count, link, open = (u) => Linking.openURL(u) }: { count: number; link: string; open?: (url: string) => Promise<unknown> }) {
+  const theme = useTheme();
+  return (
+    <View role="group" aria-label={moreLine(count)} testID="wait-more" style={[styles.card, shadow(theme), { backgroundColor: theme.card, borderColor: theme.accent + "61" }]}>
+      <T variant="headline">{moreLine(count)}</T>
+      <View style={styles.acts}>
+        <Press
+          onPress={() => void open(link).catch(() => undefined)}
+          label={`Open in Discord: ${moreLine(count)}`}
+          hint="Opens your conversation in Discord"
+          testID="wait-more-open"
+          style={[styles.btn, { backgroundColor: theme.accent }]}
+        >
+          <T variant="subheadStrong" color={theme.onAccent}>
+            Open in Discord
+          </T>
         </Press>
       </View>
     </View>

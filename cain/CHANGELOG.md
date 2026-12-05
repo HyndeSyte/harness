@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.26.0
+
+- Your site's Needs you now starts with what is actually waiting on your tap in Discord: each open question or card with buttons, in the words you saw there, how long ago it was asked, and an Open in Discord button that takes you to that very message.
+- When you answer a question, it expires or its buttons come off, it leaves your site at the next upload, usually within a minute or two.
+- Things on your list marked for you still show, below the live questions, as things to do rather than taps. An item that also has a live question shows once, as the question.
+- A question whose words your site's filter would keep at home shows only as "A question waits in Discord", with its link and nothing else.
+- An edit to the plain lines on your list now updates your site too.
+- If the App can't read what waits in Discord for a while, your list still updates on your site, with the questions as they last were, and you're told after 10 minutes.
+- After installing, deploy the site from main as usual, before you turn on the new dry run line.
+
 ## 0.25.4
 
 - Your site now shows what the outside reviewers cost: each morning Cain writes this month's spend for each one against its cap, and where it's headed by month end, on the weekly spending item. When one is headed past its cap, he cuts his own redundant review rounds first (never the review a Ship card needs) and names each cut there; if it's still headed past, you get one question a month: raise the cap, or let it pause.

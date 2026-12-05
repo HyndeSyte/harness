@@ -4,6 +4,7 @@
 // import is ./v4, the version 4 contract, itself plain constants.
 
 import { AREAS, ITEM_FIELDS, LINE_MAX, MOVES, SIGNED_FIELDS_V4, SNAPSHOT_VERSION_4, THEME_FIELDS, THEMES, TITLE_MAX } from "./v4";
+import { isDiscordLink, SIGNED_FIELDS_V5, SNAPSHOT_VERSION_5, WAITING_FIELDS, WAITING_MAX, WAITING_TEXT_MAX } from "./v5";
 
 // Sorted keys at every level, no whitespace. JSON.stringify writes strings and numbers.
 export function canonical(value: unknown): string {
@@ -26,9 +27,12 @@ export function canonical(value: unknown): string {
 // the Worker and the app read 3 and 4, so the live site keeps drawing the version 3 snapshot it holds
 // until the first version 4 upload replaces it. Version 2 (threads with no phase) is no longer read:
 // nothing holds one.
+// Version 5 (shared/v5.ts, Cain 0.26.0) is version 4 plus what waits on his tap in Discord; the exporter
+// builds it only when handed those rows (the Cain App's feed), so SNAPSHOT_VERSION stays the version
+// built without them. Version 5 has its own schema below (SCHEMA_V5).
 export const SNAPSHOT_VERSION = SNAPSHOT_VERSION_4;
-// Every version a reader (the Worker, the app) takes: this one and the one before it.
-export const READ_VERSIONS: readonly number[] = [3, SNAPSHOT_VERSION_4];
+// Every version a reader (the Worker, the app) takes: version 3, the one before 4, and 5.
+export const READ_VERSIONS: readonly number[] = [3, SNAPSHOT_VERSION_4, SNAPSHOT_VERSION_5];
 // Fixed identifiers inside the signed bytes: which app the bytes are for and what they are for. A
 // later command envelope gets its own purpose (and its own key), so a snapshot's signature can never
 // be replayed as a command, nor a command's as a snapshot.
@@ -45,7 +49,7 @@ export const SIGNED_FIELDS_V3 = ["version", "app", "purpose", "key_id", "made_at
 // The signed fields of a version, or null for one no reader takes. The version is itself signed, so the
 // same values under another version are other bytes.
 export function signedFieldsOf(version: unknown): readonly string[] | null {
-  return version === SNAPSHOT_VERSION_4 ? SIGNED_FIELDS_V4 : version === 3 ? SIGNED_FIELDS_V3 : null;
+  return version === SNAPSHOT_VERSION_5 ? SIGNED_FIELDS_V5 : version === SNAPSHOT_VERSION_4 ? SIGNED_FIELDS_V4 : version === 3 ? SIGNED_FIELDS_V3 : null;
 }
 // A version 3 thread's fields, every one of them signed. `phase` is one fixed word: "in motion",
 // "next" or "later" (surface/README.md, The roadmap).
@@ -57,6 +61,8 @@ export const REVISION_FIELDS = ["seq", "commit", "policy"] as const;
 // What the version the exporter signs stands for: its signed fields, an item's and a theme count's
 // fields, and a revision's fields.
 export const SCHEMA = { version: SNAPSHOT_VERSION, signed: SIGNED_FIELDS_V4, item: ITEM_FIELDS, theme: THEME_FIELDS, revision: REVISION_FIELDS } as const;
+// Version 5's: version 4's with a waiting row's fields.
+export const SCHEMA_V5 = { version: SNAPSHOT_VERSION_5, signed: SIGNED_FIELDS_V5, item: ITEM_FIELDS, theme: THEME_FIELDS, revision: REVISION_FIELDS, waiting: WAITING_FIELDS } as const;
 
 // The version and the two identifiers, checked before a signature is: an unknown version is
 // refused whatever it carries, since its signed fields may not be these.
@@ -142,6 +148,26 @@ export function itemProblem(t: unknown): string | null {
   return null;
 }
 
+// Version 5's waiting rows' problem, or null (shared/v5.ts): at most WAITING_MAX rows, each exactly
+// WAITING_FIELDS: a line of text, a link to one Discord message in his DM, a time, and null or the record
+// code of one of the snapshot's own items (itemIds); no message twice; newest posted first.
+export function waitingProblem(v: unknown, itemIds: readonly string[]): string | null {
+  if (!Array.isArray(v) || v.length > WAITING_MAX) return `not a list of at most ${WAITING_MAX} rows`;
+  const links = new Set<string>();
+  for (let i = 0; i < v.length; i++) {
+    const w = v[i];
+    if (!isPlainObject(w) || !hasExactly(w, WAITING_FIELDS)) return `[${i}]: not exactly a waiting row's fields`;
+    if (!isLine(w.text, WAITING_TEXT_MAX)) return `[${i}].text: not a line of at most ${WAITING_TEXT_MAX} characters`;
+    if (!isDiscordLink(w.link)) return `[${i}].link: not a link to a message in his Discord DM`;
+    if (links.has(w.link)) return `[${i}].link: a message given twice`;
+    links.add(w.link);
+    if (!isIsoTime(w.posted)) return `[${i}].posted: not a time`;
+    if (w.item !== null && !(typeof w.item === "string" && itemIds.includes(w.item))) return `[${i}].item: not null or one of the snapshot's items`;
+    if (i > 0 && Date.parse(w.posted) > Date.parse((v[i - 1] as { posted: string }).posted)) return `[${i}]: not newest first`;
+  }
+  return null;
+}
+
 // Version 4's theme counts' problem, or null: exactly one per theme, in THEMES order, each exactly
 // THEME_FIELDS with count >= paused >= 0.
 export function themesProblem(v: unknown): string | null {
@@ -167,10 +193,23 @@ export interface WellFormed {
   version: number;
   [k: string]: unknown;
 }
+// The signed fields a received snapshot must carry exactly (signedFieldsOf), with one allowance (round 2
+// of review): a version 5 signed without waiting_more (an exporter from before the count) still has its
+// shape, since the signed bytes leave out a missing field (canonical); a reader then takes it as 0.
+export function v5Fields(s: Record<string, unknown>): readonly string[] | null {
+  const fields = signedFieldsOf(s.version);
+  return fields && s.version === SNAPSHOT_VERSION_5 && !Object.hasOwn(s, "waiting_more") ? fields.filter((k) => k !== "waiting_more") : fields;
+}
+// waiting_more as a reader takes it: 0 when the field is absent, its count when present and a count, and
+// null (malformed: the snapshot is refused) for anything else present, a signed null included.
+export function waitingMoreOf(s: Record<string, unknown>): number | null {
+  if (!Object.hasOwn(s, "waiting_more")) return 0;
+  return isCount(s.waiting_more) ? s.waiting_more : null;
+}
 export function wellFormed(s: unknown): s is WellFormed {
   if (!isPlainObject(s)) return false;
   if (!knownEnvelope(s)) return false;
-  const fields = signedFieldsOf(s.version);
+  const fields = v5Fields(s);
   if (!fields || !hasExactly(s, [...fields, "sig"])) return false;
   if (typeof s.sig !== "string" || typeof s.key_id !== "string" || !/^[0-9a-f]{16}$/.test(s.key_id)) return false;
   if (!isIsoTime(s.made_at)) return false;
@@ -178,7 +217,13 @@ export function wellFormed(s: unknown): s is WellFormed {
   if (!isCount(s.excluded_rows) || !isCount(s.skipped_rows)) return false;
   if (s.version === 3) return Array.isArray(s.threads) && s.threads.every((t) => isPlainObject(t) && hasExactly(t, THREAD_FIELDS));
   if (!Array.isArray(s.items) || !s.items.every((t) => itemProblem(t) === null)) return false;
-  return themesProblem(s.themes) === null && isCount(s.unwritten_rows);
+  if (themesProblem(s.themes) !== null || !isCount(s.unwritten_rows)) return false;
+  if (s.version !== SNAPSHOT_VERSION_5) return true;
+  const more = waitingMoreOf(s);
+  if (!isCount(s.live) || more === null) return false;
+  // Rows past WAITING_MAX are only counted, so a count comes only with a full list.
+  if (more > 0 && !(Array.isArray(s.waiting) && s.waiting.length === WAITING_MAX)) return false;
+  return waitingProblem(s.waiting, (s.items as { id: string }[]).map((t) => t.id)) === null;
 }
 
 // --- the key lists ------------------------------------------------------------------------------

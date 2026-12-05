@@ -8,10 +8,13 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { dlopen, FFIType, read } from "bun:ffi";
 import * as C from "./core.ts";
-import { keyIdOf, probe, readNoFollow, type Tokens } from "./side.ts";
+import { exporterEnv, keyIdOf, probe, readNoFollow, type Tokens } from "./side.ts";
+// The exporter's own privacy rules for live text, run here as root (liveFilter).
+import { configProblem, makePolicy, waitingText, type ExporterConfig } from "../surface/export/lib.ts";
 
 export interface Env {
   feed: string; policy: string; options: string; surface: string; exporter: string; side: string; askpass: string; remote: string;
+  link: string; // the link's own records (Cain 0.26.0): read only, for what waits on his tap
   oldKey: { path: string; id: string }; pending: string; probeNew?: (t: Tokens) => Promise<C.Answer>;
   asSurface: string[]; asCain: string[]; notice: string[]; rootUid: number; surfaceIds: [number, number];
   gitExtra: string[]; now: () => number; fetch: typeof fetch;
@@ -21,6 +24,7 @@ export const defaults = (): Env => ({
   feed: "/data/surface-feed", policy: "/data/surface-policy", options: "/data/options.json", surface: "/opt/cain/surface",
   exporter: "/opt/cain/surface/export/index.ts", oldKey: { path: C.OLD_KEY_PATH, id: C.OLD_KEY_ID }, pending: "/data/cain/surface/pending-terms.txt",
   side: "/opt/cain/feed/side.ts", askpass: "/opt/cain/feed/askpass", remote: "https://github.com/HyndeSyte/org.git",
+  link: "/data/link/state.json",
   asSurface: ["/opt/cain/as-surface"], asCain: ["/opt/cain/as-cain"], notice: ["/opt/cain/notice.sh"], rootUid: 0,
   surfaceIds: [id("surface", "-u"), id("surface", "-g")], gitExtra: [], now: Date.now, fetch,
 });
@@ -143,7 +147,11 @@ export function readOptions(e: Env): Options {
 export interface State {
   firstStart: number; keyMade?: boolean; addedMade?: boolean; oldTried?: number; nextLook?: number; fetchedAt?: number; force?: string;
   dryFail?: { key: string; at: number; n: number }; setup?: { why: string; since: number };
-  last?: { commit: string; owner: string; added: string; left: number; at: number; up: number; prints?: string[] };
+  last?: { commit: string; owner: string; added: string; left: number; at: number; up: number; prints?: string[]; waiting?: string };
+  // Cain 0.26.0: what waits on his tap, as last read (its key), the live number for it, and his DM's id.
+  live?: { key: string; n: number; dm?: string };
+  // Since when the link's records have been unusable (neither copy usable) once a live list was started.
+  linkBad?: { since: number };
   wait?: { key: string; at: number }; dry: Record<string, { owner: string; pass: boolean; left: number; vocab?: number; prints?: string[]; at: number }>;
   raised: Record<string, string>; started?: boolean; ready?: boolean; asked?: number;
 }
@@ -151,6 +159,21 @@ export interface State {
 // The lock failure told, per feed folder, kept in memory too (Cain 0.24.0): a lock-told file that can't be
 // written doesn't repeat the alarm every tick.
 const lockTold = new Map<string, string>();
+
+// Root's filter for live text (Cain 0.26.0): the exporter's own rules (export/lib.ts waitingText) on a policy
+// made exactly as the exporter run makes it: the pinned private terms, config and added terms (the bytes the
+// run copy carries: --private-terms, --config, --added-terms) and the exporter run's environment (side.ts
+// exporterEnv), the config checked the same way (configProblem). A policy that can't be made holds every text
+// (the generic line). The exporter runs the same rules again on what it is handed.
+export function liveFilter(d: { terms: Buffer; config: Buffer; added: Buffer }, env: Record<string, string | undefined>):
+  (text: string | null, title?: "first-line") => { text: string; held: boolean; why?: string } {
+  try {
+    const config = JSON.parse(d.config.toString("utf8")) as unknown;
+    if (configProblem(config, env)) throw new Error("config");
+    const policy = makePolicy(d.terms.toString("utf8"), config as ExporterConfig, env, d.added.toString("utf8"));
+    return (text, title) => waitingText(text, policy, title);
+  } catch { return () => ({ text: "", held: true, why: "the filter couldn't be made from the policy" }); }
+}
 
 export function makeFeed(e: Env) {
   const F = e.feed, [SU, SG] = e.surfaceIds;
@@ -340,9 +363,44 @@ export function makeFeed(e: Env) {
     own(join(rec, ".git", "FETCH_HEAD"), SU, SG); chmodSync(join(rec, ".git", "FETCH_HEAD"), 0o600);
   }
 
+  // Cain 0.26.0: the pinned rows of what waits on his tap (run/waiting.json), when there are any to send.
+  let waitingPinned = false;
   const base = (reset = false) => ["--record", join(run, "record"), "--private-terms", join(run, "policy", "private-terms.txt"),
     "--added-terms", join(run, "policy", "added-terms.txt"), "--config", join(run, "policy", "exporter.json"), "--key", keyFile, "--unattended",
-    ...(reset ? ["--history-reset"] : [])];
+    ...(reset ? ["--history-reset"] : []), ...(waitingPinned ? ["--waiting", join(run, "waiting.json")] : [])];
+
+  // What waits on his tap (Cain 0.26.0): the link's open asks and cards with buttons, from its own records,
+  // read only (feed/core.ts waitingOf, each copy checked strictly and whole by linkState). Before any DM was
+  // seen there is nothing to send, and the snapshot stays version 4. Once a live list was started, records
+  // that can't be used (neither copy usable) give `bad`: nothing new goes up for the live list, so the site
+  // keeps whatever it last showed (its own age bar says how old), and no rows are kept or republished here.
+  // The full texts never leave root: each is filtered here (filterText) and only the excerpt that passed,
+  // or null for the generic line, goes in the file the uploader reads; `held` lists the rest for root's own
+  // report.
+  function waiting(now: number, d: Digests): { key: string; file: string | null; bad?: true; held: string[] } {
+    const rd = (f: string) => { const b = readNoFollow(f, 8 << 20); return typeof b === "string" ? null : b.toString("utf8"); };
+    const s = C.linkState(rd(e.link), rd(`${e.link}.2`));
+    if (s === null && st.live) return { key: st.live.key, file: null, bad: true, held: [] };
+    const w = C.waitingOf(s, now, st.live?.dm);
+    const key = C.waitingKey(w);
+    if (!w) return { key, file: null, held: [] };
+    if (st.live?.key !== key || st.live.dm !== w.dm) st.live = { key, n: C.nextLive(st.live?.n, now), dm: w.dm };
+    const check = filterText(d);
+    const held: string[] = [];
+    const rows = w.rows.map((r) => {
+      const t = check(r.text, r.title);
+      if (t.held) held.push(`message ${r.message}: ${t.why ?? "held"}: ${r.text === null ? "(no text)" : JSON.stringify(r.text.replace(/\s+/g, " ").trim().slice(0, 600))}`);
+      return { message: r.message, text: t.held ? null : t.text, posted: r.posted, item: r.item };
+    });
+    return { key, file: JSON.stringify({ live: st.live.n, dm: w.dm, rows }), held };
+  }
+  // The exporter's rules for live text, on the policy root pinned for this run and the exporter run's own
+  // environment (liveFilter).
+  const filterText = (d: Digests) => liveFilter(d, exporterEnv(undefined, join(e.feed, "uploader")));
+  // The uploader's input of live rows lasts one tick: removed before the tick and after it, whatever it
+  // ended in (an upload, a failure, a skip), so no copy outlives the run that read it.
+  const unpinWaiting = () => { waitingPinned = false; rmSync(join(run, "waiting.json"), { force: true }); };
+  const pinWaiting = (file: string) => { writeAtomic(join(run, "waiting.json"), file, 0o640, SG); waitingPinned = true; };
   // The check (the dry run): counts, the approval of the exact bytes, and the report root keeps. Point 5:
   // the same reset flag as the put that follows, so the bytes approved are the bytes put.
   function check(reset = false) {
@@ -408,7 +466,22 @@ export function makeFeed(e: Env) {
       if (out === null) return (log("the diff since the last upload failed: counted as a change"), true);
       return C.touches(out.split("\0"));
     };
-    const due = !last || gone || last.owner !== d2.owner || last.added !== d2.addedHash || (last.commit !== tip && diff());
+    const live = waiting(now, d2);
+    // The link's records unusable once a live list was started: nothing goes up (the site keeps what it last
+    // showed), status.txt says so from the first such tick, and the alarm comes once it has lasted LINK_GRACE.
+    // A usable read clears that alarm; whatever changed meanwhile is due by the usual rules.
+    if (live.bad) {
+      st.linkBad = { since: st.linkBad?.since ?? now };
+      said.push(C.LINK_UNREADABLE);
+      if (now - st.linkBad.since >= C.LINK_GRACE) raise("surface-off", C.LINK_UNREADABLE);
+      return "held: the link's records can't be read";
+    }
+    if (st.linkBad) {
+      st.linkBad = undefined;
+      if (st.raised["surface-off"] === C.LINK_UNREADABLE) clear("surface-off");
+    }
+    // Cain 0.26.0: an ask posted, answered or expired, or a card's buttons coming off, is a change too.
+    const due = !last || gone || last.owner !== d2.owner || last.added !== d2.addedHash || last.waiting !== live.key || (last.commit !== tip && diff());
     if (!due) return "up to date";
     const flag = st.dry[enabled];
     // Cain 0.24.0: an approval from before row digests (0.21.0: none, or no vocabulary count either) runs the
@@ -424,8 +497,15 @@ export function makeFeed(e: Env) {
     const dk = [tip, d2.owner, d2.addedHash].join();
     if (!enabledOk && st.dryFail?.key === dk && now - st.dryFail.at < C.dryBackoff(st.dryFail.n)) return "the dry run failed; it runs again later";
     beat();
-    try { pin(tip, d2); } catch (x) { raise("surface-off", (x as Error).message); st.wait = { key: k.join(), at: now }; return "the run copy failed"; }
+    try {
+      pin(tip, d2);
+      unpinWaiting();
+      // Nothing to pin leaves no waiting.json behind; what is pinned is filtered rows only.
+      if (live.file !== null) pinWaiting(live.file);
+    } catch (x) { raise("surface-off", (x as Error).message); st.wait = { key: k.join(), at: now }; return "the run copy failed"; }
     const c = check(gone);
+    // Round 2 of review: the texts root held, with their rule, in root's own report (never the uploader's).
+    if (live.held.length) c.text = Buffer.concat([c.text, Buffer.from(`\nlive texts held by the feed (each sent only as the generic line, with its link):\n${live.held.join("\n")}\n`)]);
     if (!enabledOk) {
       if (dryLine(c, d2.owner, now, stale)) st.dryFail = undefined;
       else st.dryFail = { key: dk, at: now, n: st.dryFail?.key === dk ? st.dryFail.n + 1 : 1 };
@@ -460,13 +540,15 @@ export function makeFeed(e: Env) {
     if ((await rotation(o, entry, old, e.now())) !== null) return "the rotation isn't proven";
     if (gone) log(`the last uploaded commit ${last!.commit.slice(0, 12)} is gone (a force push): one full upload`);
     writeAtomic(p("left-out.txt"), c.text.toString("utf8"));
-    const r = (beat(), side<{ code: number }>(e.asSurface, "export", { args: [...base(gone), "--put", `https://${C.PUT_HOST}/snapshot`, "--approved", c.approval[0], "--approve", c.approval[1]], tokens: o.tokens }, e));
+    const r = (beat(), side<{ code: number; err?: string }>(e.asSurface, "export", { args: [...base(gone), "--put", `https://${C.PUT_HOST}/snapshot`, "--approved", c.approval[0], "--approve", c.approval[1]], tokens: o.tokens }, e));
     if (r?.code !== 0) {
-      raise("surface-off", `the upload failed (exit ${r?.code ?? "none"}), ${c.counts.rowsIn} rows in, ${c.counts.up} up`);
+      // Round 1 of review: a refusal by the Worker (a conflict at the stored revision) is named.
+      const refused = C.refusalOf(r?.err ?? "");
+      raise("surface-off", refused ? `${refused} (exit ${r?.code ?? "none"})` : `the upload failed (exit ${r?.code ?? "none"}), ${c.counts.rowsIn} rows in, ${c.counts.up} up`);
       st.wait = { key: k.join(), at: now };
       return "the upload failed";
     }
-    st.last = { commit: tip, owner: d2.owner, added: d2.addedHash, left: C.leftOf(c.counts), up: c.counts.up, prints: c.prints, at: now };
+    st.last = { commit: tip, owner: d2.owner, added: d2.addedHash, left: C.leftOf(c.counts), up: c.counts.up, prints: c.prints, at: now, waiting: live.key };
     st.started = true;
     st.wait = undefined;
     clearAll();
@@ -502,8 +584,9 @@ export function makeFeed(e: Env) {
       try {
         load();
         said.length = 0;
-        try { why = await tick(); } catch (x) { why = `stopped: ${(x as Error).message}`; raise("surface-off", why); }
+        try { unpinWaiting(); why = await tick(); } catch (x) { why = `stopped: ${(x as Error).message}`; raise("surface-off", why); }
         finally {
+          try { unpinWaiting(); } catch (x) { said.push(`the live rows' input couldn't be removed: ${(x as Error).message}`); }
           const t = (ms?: number) => (ms ? new Date(ms).toISOString().slice(0, 16).replace("T", " ") : "never");
           const entry = existsSync(p("key", "surface.pub.entry")) ? readFileSync(p("key", "surface.pub.entry"), "utf8").trim() : "none yet";
           writeAtomic(p("status.txt"), `surface feed: ${why}${said.length ? ` (${said.join("; ")})` : ""}; key-list line ${entry}; old material: ${rot.a?.verdict === "pass" ? "checked live" : "not checked"}; ` +
@@ -513,7 +596,7 @@ export function makeFeed(e: Env) {
       } finally { closeSync(fd); }
       return why;
     },
-    state: () => st, rotation: () => rot, pin, check, digests,
+    state: () => st, rotation: () => rot, pin, check, digests, pinWaiting, filterText,
   };
 }
 
