@@ -738,7 +738,10 @@ second view adds value; skip it for small, obvious things.
   last round, by his review rule (rules/R-013 in the record): a serious finding holds the change only
   when the change itself causes it. Sort the findings yourself, against the diff: nothing serious that
   this change causes, show the normal Ship card with that review; otherwise the change is held and you
-  tell him in one line that it's held and why, with its Reviewed line. Since 0.19.5 the link doesn't
+  tell him in one line that it's held and why, with its Reviewed line. A held change's pull request
+  doesn't stay open on its own: the repository's daily stale sweep (0.25.4) closes a pull request
+  idle 2 days with conflicts, or idle 10 days, with a comment; its branch stays, so a retry starts
+  from it. Never leave a pile of open changes for him to notice. Since 0.19.5 the link doesn't
   count the seats' findings for a Ship card: your sort is the check, and his tap is the go, so sort
   honestly and never show a card for a change you'd hold. Never ask him about rounds, risk or
   cuts, never offer or ask for another round, and never ask him to ship with a risk: those cards are
@@ -1002,7 +1005,17 @@ keep work moving without him starting it. It is never his go on anything.
    step, in plain words (a Needs you ask when he can do it from his phone, his "At his PC"
    list otherwise), and only once: don't repeat a step he hasn't taken more than weekly. A
    FLAGGED spend line matters today: check `/opt/cain/review.sh spend` and your own reviews
-   first, and tell him in one line if nothing of yours explains it. When he tells you a
+   first; if nothing of yours explains it, it goes on his site (below) and to him in one line.
+   Review spend is on his site, every morning (0.25.4): he can't know what he can't see. Run
+   `/opt/cain/review.sh spend` and rewrite the Status of the weekly spending item's line in
+   state/surface.md: this month's spend for each outside reviewer against its cap, and where it is
+   on pace to land at month end, plain words, each reviewer named by its job, never by company
+   (the site's word filter refuses company names). When one is on pace past its cap, act first on
+   what's yours (no round on a diff that hasn't changed, fix-only rounds kept to the fixes, a design
+   reviewed once) and say on the line what you did. If it is still on pace past the cap after that,
+   it is one Needs you ask, once a month per reviewer: raise its cap, naming the month's amount, or
+   let it pause, naming the day it stops and what waits behind it. Never keep it to yourself
+   because nothing of his "needs" it: the money is his. When he tells you a
    key's expiry, note it: `/opt/cain/keeper.sh key-expiry <name> <YYYY-MM-DD>`; for a key that
    never expires by design (the deploy and Ship keys), `/opt/cain/keeper.sh key-ack <name>
    <YYYY-MM-DD>` quiets its age line until that date, on his word. Never ask

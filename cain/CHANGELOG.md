@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.25.4
+
+- Your site now shows what the outside reviewers cost: each morning Cain writes this month's spend for each one against its cap, and where it's headed by month end, on the weekly spending item. When one is headed past its cap, he cuts his own review use first and says what he did there; if it's still headed past, you get one question: raise the cap, or let it pause.
+- Old pull requests no longer pile up open: a daily sweep closes one that has sat with conflicts for 2 days, or untouched for 10, and leaves its branch so it can be picked up again.
+
 ## 0.25.3
 
 - If Cain answers again at the very moment the App starts his session fresh, the fresh start is now followed through and counted, instead of being lost.
