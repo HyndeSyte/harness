@@ -434,7 +434,9 @@ export function makeFeed(e: Env) {
     }
     if (c.code !== 0 || !c.counts || !c.approval || !c.prints) {
       raise("surface-off", `the check failed (exit ${c.code})${c.counts ? `, ${c.counts.rowsIn} rows in, ${c.counts.up} up` : ""}`);
-      st.wait = { key: k.join(), at: now };
+      // Cain 0.25.4: a failed check runs again at the next change of the record (its tip in the key), not a day
+      // later: on Dec 5 one site line too long for the site stopped every upload for a day after it was fixed.
+      st.wait = { key: [tip, ...k].join(), at: now };
       return "the check failed";
     }
     const B = flag.at > (last?.at ?? 0) ? flag.left : last!.left;

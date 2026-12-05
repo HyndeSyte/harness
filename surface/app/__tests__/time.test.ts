@@ -1,4 +1,4 @@
-import { ageInWords, calendarDays, daysAgo, isStale, longDate, madeWhen, STALE_AFTER, staleLine, updatedLabel } from "../src/time";
+import { ageInWords, calendarDays, daysAgo, isStale, longDate, madeWhen, STALE_AFTER, updatedLabel } from "../src/time";
 
 const now = new Date("2026-12-03T14:02:00Z");
 const ago = (ms: number) => new Date(now.getTime() - ms).toISOString();
@@ -42,34 +42,31 @@ describe("updated, and stale after 30 minutes", () => {
   });
 });
 
-// Every age bucket, said two ways: the bar ("Updated ...") and the stale notice ("No new update ...").
+// Every age bucket, as the bar says it ("Updated ...").
 // now is Thursday Dec 3, 2:02 PM (UTC in tests).
 describe("how old the newest update is, in every bucket", () => {
   test.each([
-    ["31 minutes", ago(31 * M), "Updated 31 minutes ago", "No new update for 31 minutes."],
-    ["59 minutes", ago(59 * M), "Updated 59 minutes ago", "No new update for 59 minutes."],
-    ["one hour", ago(1 * H), "Updated an hour ago", "No new update for an hour."],
-    ["3 hours", ago(3 * H), "Updated 3 hours ago", "No new update for 3 hours."],
-    ["23 hours, across midnight", ago(23 * H), "Updated 23 hours ago", "No new update for 23 hours."],
-    ["25 hours: yesterday", "2026-12-02T13:02:00Z", "Updated yesterday at 1:02 PM", "No new update since yesterday at 1:02 PM."],
-    ["47 hours, still yesterday's date", "2026-12-02T00:10:00Z", "Updated yesterday at 12:10 AM", "No new update since yesterday at 12:10 AM."],
-    ["30 hours but two calendar days back", "2026-12-01T08:00:00Z", "Updated Tuesday", "No new update since Tuesday."],
-    ["two calendar days", "2026-12-01T14:02:00Z", "Updated Tuesday", "No new update since Tuesday."],
-    ["six days", "2026-11-27T09:00:00Z", "Updated Friday", "No new update since Friday."],
-    ["a week or more", "2026-11-20T09:00:00Z", "Updated Nov 20", "No new update since Nov 20."],
-    ["last year", "2025-11-20T09:00:00Z", "Updated Nov 20, 2025", "No new update since Nov 20, 2025."],
-  ])("%s", (_name, at, bar, line) => {
+    ["31 minutes", ago(31 * M), "Updated 31 minutes ago"],
+    ["59 minutes", ago(59 * M), "Updated 59 minutes ago"],
+    ["one hour", ago(1 * H), "Updated an hour ago"],
+    ["3 hours", ago(3 * H), "Updated 3 hours ago"],
+    ["23 hours, across midnight", ago(23 * H), "Updated 23 hours ago"],
+    ["25 hours: yesterday", "2026-12-02T13:02:00Z", "Updated yesterday at 1:02 PM"],
+    ["47 hours, still yesterday's date", "2026-12-02T00:10:00Z", "Updated yesterday at 12:10 AM"],
+    ["30 hours but two calendar days back", "2026-12-01T08:00:00Z", "Updated Tuesday"],
+    ["two calendar days", "2026-12-01T14:02:00Z", "Updated Tuesday"],
+    ["six days", "2026-11-27T09:00:00Z", "Updated Friday"],
+    ["a week or more", "2026-11-20T09:00:00Z", "Updated Nov 20"],
+    ["last year", "2025-11-20T09:00:00Z", "Updated Nov 20, 2025"],
+  ])("%s", (_name, at, bar) => {
     expect(updatedLabel(at, now)).toBe(bar);
-    expect(staleLine(at, now)).toBe(line);
   });
 
-  test("never 'for yesterday', and two calendar days back is never 'yesterday'", () => {
+  test("two calendar days back is never 'yesterday'", () => {
     for (let h = 24; h <= 72; h++) {
       const at = ago(h * H);
-      expect(staleLine(at, now)).not.toMatch(/for yesterday/);
       if (calendarDays(at, now) >= 2) {
         expect(updatedLabel(at, now)).not.toMatch(/yesterday/);
-        expect(staleLine(at, now)).not.toMatch(/yesterday/);
       }
     }
   });

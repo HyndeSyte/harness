@@ -121,15 +121,16 @@ describe("the calm notice", () => {
     expect(notice("ready", null, at, now)).toBeNull();
     expect(notice("loading", null, null, now)).toBeNull();
   });
-  test("stale, offline, a failed refresh: plain words and one Retry", () => {
-    expect(notice("stale", null, "2026-12-03T11:00:00.000Z", now)).toEqual({ text: "No new update for 3 hours.", action: "retry" });
+  test("an old snapshot says nothing: a quiet list isn't a fault (Dec 5)", () => {
+    expect(notice("stale", null, "2026-12-03T11:00:00.000Z", now)).toBeNull();
+    expect(notice("stale", null, "2026-12-01T20:00:00.000Z", now)).toBeNull();
+  });
+  test("offline, a failed refresh: plain words and one Retry", () => {
     expect(notice("offline", "offline", at, now)).toEqual({ text: "You're offline. Showing what came in at 2:02 PM.", action: "retry" });
     expect(notice("problem", "unreadable", at, now)).toEqual({ text: "Couldn't get the newest update. Showing what came in at 2:02 PM.", action: "retry" });
     expect(notice("failed", "offline", null, now)).toEqual({ text: "You're offline, so there's nothing to show yet.", action: "retry" });
   });
   test("a day or more old: said by calendar day, never 'for yesterday'", () => {
-    expect(notice("stale", null, "2026-12-02T08:00:00.000Z", now)?.text).toBe("No new update since yesterday at 8:00 AM.");
-    expect(notice("stale", null, "2026-12-01T20:00:00.000Z", now)?.text).toBe("No new update since Tuesday.");
     expect(notice("offline", "offline", "2026-12-02T08:00:00.000Z", now)?.text).toBe("You're offline. Showing what came in yesterday at 8:00 AM.");
     expect(notice("problem", "unreadable", "2026-12-01T20:00:00.000Z", now)?.text).toBe("Couldn't get the newest update. Showing what came in on Tuesday.");
   });
