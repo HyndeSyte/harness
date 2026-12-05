@@ -3,6 +3,7 @@
 ## 0.25.4
 
 - Your site no longer stops updating for a day after one line on it was too long. The line is now refused when Cain writes it, with the reason, so it never reaches the upload, and if an upload check fails for any other reason it is tried again as soon as the list changes, not a day later.
+- Your site no longer shows "No new update for an hour" with a Retry button when your list simply hasn't changed. The top of the page still says when it was last updated; keeping the updates flowing is Cain's job, not yours. (The site itself takes this at its next deploy.)
 
 ## 0.25.3
 
