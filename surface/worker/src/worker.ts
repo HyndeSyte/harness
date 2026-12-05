@@ -59,7 +59,7 @@ export interface Stored {
 // - when both carry a revision, the revision decides: a lower seq is "older", the same seq with
 //   another commit is "conflict", a higher seq is written, and the same commit with other bytes is
 //   "conflict" too (ninth round: one snapshot per revision; different bytes there mean the export
-//   policy changed), except (Cain 0.26.0) at the same policy: a version 5 replaces a version 3 or 4 there
+//   policy changed), except (Cain 0.27.0) at the same policy: a version 5 replaces a version 3 or 4 there
 //   and a version 3 or 4 never replaces a version 5 ("conflict", DOWNGRADE); between two version 5
 //   snapshots a higher `live` (what waits on his tap changed) is written, a lower one is "older";
 // - otherwise (the held snapshot has none) an older made_at is "older", and anything else is written
@@ -109,7 +109,7 @@ function order(held: Stored, candidate: Stored): { result: "older" | "conflict";
     if (c.seq < h.seq) return { result: "older", why: "an older record revision than the stored snapshot" };
     if (c.seq > h.seq) return null;
     if (c.commit !== h.commit) return { result: "conflict", why: "another commit at the stored snapshot's record revision" };
-    // Cain 0.26.0 (snapshot version 5): what waits on his tap in Discord changes without a record commit.
+    // Cain 0.27.0 (snapshot version 5): what waits on his tap in Discord changes without a record commit.
     // At the same revision and policy, between two snapshots that both carry `live`, the higher replaces
     // the lower and the lower is older; an equal live with other bytes is a conflict as before. Round 1 of
     // review: a version 5 replaces a version 3 or 4 at the same revision and policy (the upgrade), and a

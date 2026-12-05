@@ -27,7 +27,7 @@ export function canonical(value: unknown): string {
 // the Worker and the app read 3 and 4, so the live site keeps drawing the version 3 snapshot it holds
 // until the first version 4 upload replaces it. Version 2 (threads with no phase) is no longer read:
 // nothing holds one.
-// Version 5 (shared/v5.ts, Cain 0.26.0) is version 4 plus what waits on his tap in Discord; the exporter
+// Version 5 (shared/v5.ts, Cain 0.27.0) is version 4 plus what waits on his tap in Discord; the exporter
 // builds it only when handed those rows (the Cain App's feed), so SNAPSHOT_VERSION stays the version
 // built without them. Version 5 has its own schema below (SCHEMA_V5).
 export const SNAPSHOT_VERSION = SNAPSHOT_VERSION_4;

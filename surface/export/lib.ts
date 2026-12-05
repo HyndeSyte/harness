@@ -2116,7 +2116,7 @@ export function buildSnapshot(
     skipped_rows: skipped,
     unwritten_rows: unwritten,
   };
-  // Version 5 (Cain 0.26.0): with the link's open asks and cards handed in, what waits on his tap.
+  // Version 5 (Cain 0.27.0): with the link's open asks and cards handed in, what waits on his tap.
   const w = waitingIn ? waitingRows(waitingIn, policy, items) : null;
   return {
     snapshot: w && waitingIn ? { ...v4, version: SNAPSHOT_VERSION_5, waiting: w.rows, waiting_more: w.more, live: waitingIn.live } : v4,

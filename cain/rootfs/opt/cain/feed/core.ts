@@ -17,7 +17,7 @@ export const SIGNATURE = "signature does not verify under an active key";
 export const STEP_MS = 6 * MIN, CHILD_MS = 60_000, FEED_STALE_S = 900;
 // A blocked prerequisite (the key list, the record, the owner's files) alarms after this long.
 export const SETUP_GRACE = DAY;
-// Cain 0.26.0: state/surface.md too (the hand-kept lines the exporter reads), so an edit to a line uploads.
+// Cain 0.27.0: state/surface.md too (the hand-kept lines the exporter reads), so an edit to a line uploads.
 export const WATCHED = [/^state\/PENDING\.md$/, /^state\/holds\.json$/, /^state\/notes\//, /^state\/surface\.md$/];
 
 // The Worker's answer to a probe. "worker" only with the Worker's own JSON body; "access" only with no
@@ -146,7 +146,7 @@ export function rotationAlarm(s: Setup, now: number): string | null {
   return null;
 }
 
-// --- what waits on his tap in Discord (Cain 0.26.0; the site's Needs you) --------------------------------
+// --- what waits on his tap in Discord (Cain 0.27.0; the site's Needs you) --------------------------------
 
 // The link's own records (/data/link/state.json and its second copy, root's; link/core.ts State), read
 // only. Every message the link tracks whose buttons are up and that waits on his tap: Cain's asks and Ship

@@ -306,7 +306,7 @@ field names only, never a cell's text, reads no private terms (the config, when 
 names and the added stems), and exits 0 with nothing to fix, 1 with findings, 2 when the
 record can't be read.
 
-### Needs you, live (snapshot version 5, Cain 0.26.0)
+### Needs you, live (snapshot version 5, Cain 0.27.0)
 
 Needs you used to come only from the hand-kept lines (rows of `state/surface.md` whose Move is `you`), so
 it drifted, and nothing on the site could act. Version 5 (`shared/v5.ts`) is version 4 plus what waits on
@@ -376,7 +376,7 @@ the owner's tap in Discord now: the open asks and open cards with buttons that C
   the refusal in its alarm), and between two version 5 snapshots the higher `live` replaces the
   lower and the lower is "older". Another policy at the same revision is still a conflict. A rollback to an
   exporter that builds version 4 uploads under a new revision: commit a record change (after a rewritten
-  history, the feed's `--history-reset` run). Since 0.26.0 an edit to `state/surface.md` also makes an
+  history, the feed's `--history-reset` run). Since 0.27.0 an edit to `state/surface.md` also makes an
   upload due.
 - **The app.** Needs you shows the live rows first, each with its question, "In Discord · asked today"
   and one button, Open in Discord, which opens that message (nothing on the site acts on it), then a line

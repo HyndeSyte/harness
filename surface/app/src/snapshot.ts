@@ -53,7 +53,7 @@ export interface Board {
   // A question and a one-tap reply for a Needs you card, by item id. Version 4 carries none, so only the
   // dev fixture fills it today; a card without one asks with its title.
   asks?: Record<string, Ask>;
-  // Version 5 (Cain 0.26.0): what waits on his tap in Discord now, newest first, each with a link to its
+  // Version 5 (Cain 0.27.0): what waits on his tap in Discord now, newest first, each with a link to its
   // message. Version 4 carries none.
   waiting?: Waiting[];
   // Round 1 of review: how many more wait past the rows sent (waiting_more), and a link to his DM in Discord

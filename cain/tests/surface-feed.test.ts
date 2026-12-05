@@ -921,8 +921,8 @@ describe("0.24.0 follow-ups", () => {
   });
 });
 
-// Cain 0.26.0: the site's Needs you from what waits on his tap in Discord, read from the link's own records.
-describe("0.26.0: what waits on his tap", () => {
+// Cain 0.27.0: the site's Needs you from what waits on his tap in Discord, read from the link's own records.
+describe("0.27.0: what waits on his tap", () => {
   const DM = "100000000000000001";
   const id = (n: number) => String(200000000000000000n + BigInt(n));
   const NOW = Date.parse("2026-12-01T12:00:00Z");
@@ -939,11 +939,11 @@ describe("0.26.0: what waits on his tap", () => {
       [id(4)]: ask({ outcome: "replaced" }),
       [id(5)]: ask({ gone: true }),
       [id(6)]: ask({ buttons: false, off: NOW - 5 }),
-      [id(7)]: ask({ kind: "ship", item: "none", q: { q: "Ship Cain 0.26.0? Needs you shows what waits." } , posted: NOW - 2 * C.HOUR }),
+      [id(7)]: ask({ kind: "ship", item: "none", q: { q: "Ship Cain 0.27.0? Needs you shows what waits." } , posted: NOW - 2 * C.HOUR }),
     }), NOW);
     expect(w).toEqual({ dm: DM, rows: [
       { message: id(1), text: "Is the packet filed?", posted: NOW - C.HOUR, item: "P8" },
-      { message: id(7), text: "Ship Cain 0.26.0? Needs you shows what waits.", posted: NOW - 2 * C.HOUR, item: null },
+      { message: id(7), text: "Ship Cain 0.27.0? Needs you shows what waits.", posted: NOW - 2 * C.HOUR, item: null },
     ] });
   });
 

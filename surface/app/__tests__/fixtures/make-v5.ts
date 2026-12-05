@@ -1,4 +1,4 @@
-// Remakes v5.json and v5.pub here (Cain 0.26.0): the plain fixture record exported as snapshot version 5,
+// Remakes v5.json and v5.pub here (Cain 0.27.0): the plain fixture record exported as snapshot version 5,
 // with one waiting row, signed by the exporter itself with a throwaway key whose private half is never
 // written down. The app's tests verify it with its own Ed25519 code.
 // Run from the repo root: bun run surface/app/__tests__/fixtures/make-v5.ts

@@ -180,7 +180,7 @@ export function NeedCard({
   );
 }
 
-// What waits on his tap in Discord now (Cain 0.26.0): the question as he was shown it, how long ago it was
+// What waits on his tap in Discord now (Cain 0.27.0): the question as he was shown it, how long ago it was
 // asked, and one button that opens that very message in Discord, where he taps his answer. Nothing on the
 // site acts on it.
 export function WaitCard({ wait, now, open = (u) => Linking.openURL(u) }: { wait: Waiting; now: Date; open?: (url: string) => Promise<unknown> }) {

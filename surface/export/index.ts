@@ -482,7 +482,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   // The assistant's added terms (Cain 0.21.0): their own file, plain terms only (lib.ts parseAddedTerms).
   const addedFile = flagValue(args, "--added-terms");
   const configFile = arg(args, "--config");
-  // Cain 0.26.0: the link's open asks and cards, as the feed hands them in (lib.ts parseWaiting): read once,
+  // Cain 0.27.0: the link's open asks and cards, as the feed hands them in (lib.ts parseWaiting): read once,
   // refused whole when malformed; with it the snapshot is version 5.
   const waitingFile = flagValue(args, "--waiting");
   const putUrl = arg(args, "--put");

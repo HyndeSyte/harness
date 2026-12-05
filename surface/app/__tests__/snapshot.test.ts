@@ -189,7 +189,7 @@ describe("one canonical form, across runtimes", () => {
   });
 });
 
-// Cain 0.26.0: version 5, what waits on his tap in Discord.
+// Cain 0.27.0: version 5, what waits on his tap in Discord.
 describe("version 5: the waiting rows", () => {
   const DM = "100000000000000001";
   const row = (n: number, posted: string, item: string | null = null) => ({ text: `Question ${n}?`, link: `https://discord.com/channels/@me/${DM}/${String(200000000000000000n + BigInt(n))}`, posted, item });

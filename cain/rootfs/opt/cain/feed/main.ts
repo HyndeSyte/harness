@@ -14,7 +14,7 @@ import { configProblem, makePolicy, waitingText, type ExporterConfig } from "../
 
 export interface Env {
   feed: string; policy: string; options: string; surface: string; exporter: string; side: string; askpass: string; remote: string;
-  link: string; // the link's own records (Cain 0.26.0): read only, for what waits on his tap
+  link: string; // the link's own records (Cain 0.27.0): read only, for what waits on his tap
   oldKey: { path: string; id: string }; pending: string; probeNew?: (t: Tokens) => Promise<C.Answer>;
   asSurface: string[]; asCain: string[]; notice: string[]; rootUid: number; surfaceIds: [number, number];
   gitExtra: string[]; now: () => number; fetch: typeof fetch;
@@ -148,7 +148,7 @@ export interface State {
   firstStart: number; keyMade?: boolean; addedMade?: boolean; oldTried?: number; nextLook?: number; fetchedAt?: number; force?: string;
   dryFail?: { key: string; at: number; n: number }; setup?: { why: string; since: number };
   last?: { commit: string; owner: string; added: string; left: number; at: number; up: number; prints?: string[]; waiting?: string };
-  // Cain 0.26.0: what waits on his tap, as last read (its key), the live number for it, and his DM's id.
+  // Cain 0.27.0: what waits on his tap, as last read (its key), the live number for it, and his DM's id.
   live?: { key: string; n: number; dm?: string };
   // Since when the link's records have been unusable (neither copy usable) once a live list was started.
   linkBad?: { since: number };
@@ -160,7 +160,7 @@ export interface State {
 // written doesn't repeat the alarm every tick.
 const lockTold = new Map<string, string>();
 
-// Root's filter for live text (Cain 0.26.0): the exporter's own rules (export/lib.ts waitingText) on a policy
+// Root's filter for live text (Cain 0.27.0): the exporter's own rules (export/lib.ts waitingText) on a policy
 // made exactly as the exporter run makes it: the pinned private terms, config and added terms (the bytes the
 // run copy carries: --private-terms, --config, --added-terms) and the exporter run's environment (side.ts
 // exporterEnv), the config checked the same way (configProblem). A policy that can't be made holds every text
@@ -363,13 +363,13 @@ export function makeFeed(e: Env) {
     own(join(rec, ".git", "FETCH_HEAD"), SU, SG); chmodSync(join(rec, ".git", "FETCH_HEAD"), 0o600);
   }
 
-  // Cain 0.26.0: the pinned rows of what waits on his tap (run/waiting.json), when there are any to send.
+  // Cain 0.27.0: the pinned rows of what waits on his tap (run/waiting.json), when there are any to send.
   let waitingPinned = false;
   const base = (reset = false) => ["--record", join(run, "record"), "--private-terms", join(run, "policy", "private-terms.txt"),
     "--added-terms", join(run, "policy", "added-terms.txt"), "--config", join(run, "policy", "exporter.json"), "--key", keyFile, "--unattended",
     ...(reset ? ["--history-reset"] : []), ...(waitingPinned ? ["--waiting", join(run, "waiting.json")] : [])];
 
-  // What waits on his tap (Cain 0.26.0): the link's open asks and cards with buttons, from its own records,
+  // What waits on his tap (Cain 0.27.0): the link's open asks and cards with buttons, from its own records,
   // read only (feed/core.ts waitingOf, each copy checked strictly and whole by linkState). Before any DM was
   // seen there is nothing to send, and the snapshot stays version 4. Once a live list was started, records
   // that can't be used (neither copy usable) give `bad`: nothing new goes up for the live list, so the site
@@ -480,7 +480,7 @@ export function makeFeed(e: Env) {
       st.linkBad = undefined;
       if (st.raised["surface-off"] === C.LINK_UNREADABLE) clear("surface-off");
     }
-    // Cain 0.26.0: an ask posted, answered or expired, or a card's buttons coming off, is a change too.
+    // Cain 0.27.0: an ask posted, answered or expired, or a card's buttons coming off, is a change too.
     const due = !last || gone || last.owner !== d2.owner || last.added !== d2.addedHash || last.waiting !== live.key || (last.commit !== tip && diff());
     if (!due) return "up to date";
     const flag = st.dry[enabled];

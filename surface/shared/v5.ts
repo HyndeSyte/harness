@@ -1,4 +1,4 @@
-// Snapshot version 5 (Cain 0.26.0): version 4 plus what waits on the owner's tap in Discord, live.
+// Snapshot version 5 (Cain 0.27.0): version 4 plus what waits on the owner's tap in Discord, live.
 //
 // Needs you used to come only from hand-kept lines (state/surface.md rows whose Move is "you"), so it
 // drifted and nothing on the site could act. Version 5 adds the open asks and open cards with buttons

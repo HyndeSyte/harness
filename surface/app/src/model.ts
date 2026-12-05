@@ -51,7 +51,7 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 // "one thing", "two things", "13 things".
 export const things = (n: number) => `${word(n)} thing${n === 1 ? "" : "s"}`;
 
-// Needs you (Cain 0.26.0): first what waits on his tap in Discord now (live, from the link: liveAsks), then
+// Needs you (Cain 0.27.0): first what waits on his tap in Discord now (live, from the link: liveAsks), then
 // the hand-kept lines whose Move is "you", things to do rather than taps (needsYou). An item that also has a
 // live ask shows once, as the ask.
 export const liveAsks = (b: Board) => b.waiting ?? [];
@@ -175,7 +175,7 @@ export function askLine(item: Item, now: Date): string {
   return item.asked ? `${areaName(item.area)} · you asked ${daysAgo(item.asked, now, true)}` : `${areaName(item.area)} · moved ${daysAgo(item.last_moved, now)}`;
 }
 
-// A live ask's small line (Cain 0.26.0): "In Discord · asked today".
+// A live ask's small line (Cain 0.27.0): "In Discord · asked today".
 export const waitLine = (posted: string, now: Date) => `In Discord · asked ${daysAgo(posted, now)}`;
 // A hand-kept Needs you card's small line: a thing to do, not a tap.
 export const toDoLine = (item: Item, now: Date) => `To do · ${askLine(item, now)}`;

@@ -109,7 +109,7 @@ describe("Home", () => {
     expect(mockRouter.push).toHaveBeenCalledWith("/needs-you");
   });
 
-  // Cain 0.26.0 (snapshot version 5): what waits on his tap in Discord, live, above the things to do.
+  // Cain 0.27.0 (snapshot version 5): what waits on his tap in Discord, live, above the things to do.
   const DM = "100000000000000001";
   const wait = (n: number, text: string, hoursAgo: number, item: string | null = null) => ({
     text,
