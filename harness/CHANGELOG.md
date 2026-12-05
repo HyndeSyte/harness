@@ -3,7 +3,7 @@
 ## 0.26.3
 
 - **An event that already ended comes off Family too.** When you ask to take off a Gmail event that ended earlier today, the card and the receipt now say "(Gmail and Family)", and the copy Harness made on Family goes with it. This only happens when Harness can see that Gmail event in the same read; otherwise it works as before.
-- **A copy that changed is left alone.** If Harness's copy on Family changed between planning and taking it off, Family isn't touched: the Gmail event still comes off, and the receipt says the Family copy was left because it changed.
+- **A copy that changed is left alone.** If Harness's copy on Family changed between planning and taking it off, Family isn't touched: the Gmail event still comes off, and the receipt says the Family copy was left because it changed. Family is also left when the Gmail event changed since planning.
 - **Undo puts both back.** Undo returns the Gmail event and the Family copy. If the copy changed since it was taken off, Undo puts back only the Gmail event and says so.
 - **Asking for only the Family copy of an ended event is still refused**, now in plain words: the copy follows its Gmail event, so remove the Gmail event, or delete the copy by hand in the calendar app.
 - Events you made yourself on Family, copies of events still to come, and the copying itself work exactly as before.

@@ -269,8 +269,7 @@ def test_a_gmail_answer_lost_then_the_record_moved_on_leaves_family_on_the_retry
 
 
 # -- review round 1 ------------------------------------------------------------------------------------------------
-from harness.calendar_change import (ENDED_BY, ENDED_COPY_NOT_BACK, ENDED_ROW_KEPT,  # noqa: E402
-                                     ENDED_ROW_KEPT_UNDO)
+from harness.calendar_change import ENDED_COPY_NOT_BACK, ENDED_ROW_KEPT, ENDED_ROW_KEPT_UNDO  # noqa: E402
 
 LEFT = "I left the Family copy"
 
@@ -416,8 +415,10 @@ def test_fix3_the_undo_entry_says_this_removal_set_the_record(m):
     row = m.ledger.db.execute("SELECT proposal_id, undo_json FROM calendar_changes ORDER BY rowid DESC").fetchone()
     mine = [r for st in json.loads(row["undo_json"]) for r in st.get("rows") or [] if r.get("ended")]
     assert len(mine) == 1
-    assert mine[0]["ended"] == {"uid": m.copy_uid, "href": caldav.href_path(""), "set": True, "by": row["proposal_id"]}
-    assert m.ledger.get_meta(ENDED_BY + m.copy_key) == row["proposal_id"]
+    now = m.row("family_copies", m.copy_key)
+    e = mine[0]["ended"]
+    assert e["set"] is True and e["uid"] == m.copy_uid and e["href"] == now["href"]
+    assert e["wrote"] == now["updated_at"] and e["at"] < e["wrote"]       # the row as planned, and as it wrote it
 
 
 def test_fix3_a_later_removal_of_the_same_copy_then_the_older_undo_leaves_family(m):
@@ -425,17 +426,20 @@ def test_fix3_a_later_removal_of_the_same_copy_then_the_older_undo_leaves_family
     through(m, m.tells("PT today was cancelled, take it off", ask(REMOVE_PT)))
     older = undo_card(m)
     # The copy came back and a later change removed it again: its confirmed delete moves the record as _keep_rows
-    # does, marked as that later change's.
+    # does, from the row as that later change planned it.
+    m.clock.advance(minutes=1)
     with m.ledger.tx() as db:
-        db.execute("UPDATE family_copies SET state='done' WHERE key=?", (m.copy_key,))
+        db.execute("UPDATE family_copies SET state='done', updated_at=? WHERE key=?", (iso(m.clock()), m.copy_key))
+        r = m.row("family_copies", m.copy_key)
         m.cc._keep_rows(db, [{"table": "family_copies", "key": m.copy_key, "set": {"state": "asked_off"},
                               "was": {"state": "done"}, "undo_from": ["asked_off"],
-                              "ended": {"uid": m.copy_uid, "href": ""}}], "a-later-change")
+                              "ended": {"uid": m.copy_uid, "href": r["href"], "at": r["updated_at"]}}],
+                        "a-later-change")
     assert state(m) == "asked_off"
     tap_card(m, older, "Undo")
     assert not gmail_gone(m)
     assert m.copy_path not in m.icloud.events                # Family not restored for the older change
-    assert state(m) == "asked_off" and m.ledger.get_meta(ENDED_BY + m.copy_key) == "a-later-change"
+    assert state(m) == "asked_off"
     assert ENDED_COPY_NOT_BACK in m.seen()[-1]
 
 
@@ -534,7 +538,7 @@ def test_fix6a_a_read_finding_the_unsure_delete_did_not_land_reverts_nothing(m):
     m.client.remove_at = real_remove
     assert m.copy_path in m.icloud.events
     assert dict(m.row("family_copies", m.copy_key)) == before            # the record never moved
-    assert reverted == [] and m.ledger.get_meta(ENDED_BY + m.copy_key) is None
+    assert reverted == []
     # As for any part that went only partway: the Gmail half is put back, and he hears it.
     assert not gmail_gone(m) and "Not done" in m.seen()[-1]
 
@@ -576,3 +580,235 @@ def test_fix7_the_copy_left_sentence_is_said_exactly_once(m):
 
 
 
+
+
+# -- review round 2: the row itself is the proof --------------------------------------------------------------------
+import json  # noqa: E402
+
+import pytest  # noqa: E402
+
+
+def undo_entry(m):
+    row = m.ledger.db.execute("SELECT undo_json FROM calendar_changes ORDER BY rowid DESC").fetchone()
+    return [r for st in json.loads(row["undo_json"]) for r in st.get("rows") or [] if r.get("ended")]
+
+
+def plan_notes(m):
+    row = m.ledger.db.execute("SELECT settle_json FROM calendar_changes ORDER BY rowid DESC").fetchone()
+    return json.loads(row[0] or "{}").get("notes", [])
+
+
+@pytest.mark.parametrize("col,value", [("uid", "hx-a-new-copy"), ("href", FAMILY_PATH + "elsewhere.ics"),
+                                       ("updated_at", "2026-11-11T22:44:30+00:00")])
+def test_r2_fix1_the_row_changed_while_state_stays_done_before_the_commit_stamps_nothing(m, col, value):
+    over(m)
+    real = m.cc._family_delete
+
+    def delete(*a, **kw):                                     # past the pre-delete check, before the record moves
+        out = real(*a, **kw)
+        with m.ledger.tx() as db:
+            db.execute(f"UPDATE family_copies SET {col}=? WHERE key=?", (value, m.copy_key))
+        return out
+    m.cc._family_delete = delete
+    through(m, m.tells("PT today was cancelled, take it off", ask(REMOVE_PT)))
+    m.cc._family_delete = real
+    row = m.row("family_copies", m.copy_key)
+    assert row["state"] == "done" and row[col] == value                 # nothing stamped
+    assert m.seen()[-1].count(ENDED_ROW_KEPT) == 1
+    assert [r["ended"]["set"] for r in undo_entry(m)] == [False]
+    m.tap("Undo")
+    assert not gmail_gone(m) and m.copy_path not in m.icloud.events and state(m) == "done"
+    assert ENDED_COPY_NOT_BACK in m.seen()[-1]
+
+
+def test_r2_fix1_the_move_is_one_conditional_update_of_the_planned_row(m):
+    over(m)
+    planned = dict(m.row("family_copies", m.copy_key))
+    through(m, m.tells("PT today was cancelled, take it off", ask(REMOVE_PT)))
+    row = m.row("family_copies", m.copy_key)
+    (e,) = [r["ended"] for r in undo_entry(m)]
+    assert e["at"] == planned["updated_at"] and e["wrote"] == row["updated_at"] != planned["updated_at"]
+    assert e["uid"] == planned["uid"] and e["href"] == planned["href"] and row["state"] == "asked_off"
+
+
+def test_r2_fix2_hand_set_after_the_removal_then_undo_puts_back_gmail_only(m):
+    over(m)
+    through(m, m.tells("PT today was cancelled, take it off", ask(REMOVE_PT)))
+    with m.ledger.tx() as db:                                 # only the hand flag: state, uid, href all as written
+        db.execute("UPDATE family_copies SET hand=1 WHERE key=?", (m.copy_key,))
+    m.tap("Undo")
+    assert not gmail_gone(m) and m.copy_path not in m.icloud.events
+    row = m.row("family_copies", m.copy_key)
+    assert row["state"] == "asked_off" and row["hand"] == 1
+    words = m.seen()[-1]
+    assert "Gmail only" in words and ENDED_COPY_NOT_BACK in words
+
+
+def test_r2_fix2_a_later_non_ended_removal_then_the_older_undo_leaves_family(m):
+    over(m)
+    through(m, m.tells("PT today was cancelled, take it off", ask(REMOVE_PT)))
+    older = undo_card(m)
+    # The copy came back live, and a later removal of the live copy (_copy_remove's rows) took it to asked_off again.
+    with m.ledger.tx() as db:
+        db.execute("UPDATE family_copies SET state='live', updated_at=? WHERE key=?", (iso(m.clock()), m.copy_key))
+        m.cc._keep_rows(db, [{"table": "family_copies", "key": m.copy_key, "set": {"state": "asked_off"},
+                              "was": {"state": "live"}}], "a-later-change")
+    assert state(m) == "asked_off"
+    tap_card(m, older, "Undo")
+    assert not gmail_gone(m) and m.copy_path not in m.icloud.events and state(m) == "asked_off"
+    assert ENDED_COPY_NOT_BACK in m.seen()[-1]
+
+
+def test_r2_fix2_the_restore_moves_the_record_back_only_from_the_row_it_wrote(m):
+    over(m)
+    through(m, m.tells("PT today was cancelled, take it off", ask(REMOVE_PT)))
+    real = m.cc._undo_step
+
+    def step(st, latest):
+        out = real(st, latest)
+        if st["cal"] == "family":                             # a write after the check, state still asked_off
+            with m.ledger.tx() as db:
+                db.execute("UPDATE family_copies SET updated_at='2026-11-11T23:00:00+00:00' WHERE key=?",
+                           (m.copy_key,))
+        return out
+    m.cc._undo_step = step
+    m.tap("Undo")
+    assert m.copy_path in m.icloud.events and state(m) == "asked_off"
+    assert m.seen()[-1].count(ENDED_ROW_KEPT_UNDO) == 1
+
+
+def reschedule_before_gmail_read(m, **change):
+    """The Gmail event is edited after the run planned the change, before its removal reads it again."""
+    real = m.cc._plan_all
+
+    def plan_all(*a, **kw):
+        out = real(*a, **kw)
+        if kw.get("run"):
+            m.gmail.events[PT_ID] = {**m.gmail.events[PT_ID], **change}     # a new version, as Google keeps it
+        return out
+    m.cc._plan_all = plan_all
+
+
+def test_r2_fix3_a_reschedule_after_planning_is_refused_by_the_card_fence_and_family_is_untouched(m):
+    over(m)
+    reschedule_before_gmail_read(m, etag='"7"', end={"dateTime": at(13, 30).isoformat(), "timeZone": TZ})
+    m.tells("PT today was cancelled, take it off", ask(REMOVE_PT))
+    assert not gmail_gone(m)                                         # nothing sent to Gmail at the old version
+    assert m.copy_path in m.icloud.events and state(m) == "done"     # so Family untouched
+
+
+def test_r2_fix3_a_reschedule_with_no_card_fence_still_leaves_family(m):
+    over(m)
+    m.cc._card_etag = lambda calendar, ident, fresh="", same=None, shared=False: fresh   # no card's compare
+    reschedule_before_gmail_read(m, etag='"7"', end={"dateTime": at(13, 30).isoformat(), "timeZone": TZ})
+    through(m, m.tells("PT today was cancelled, take it off", ask(REMOVE_PT)))
+    assert gmail_gone(m)                                             # removed at the new version, not the planned one
+    assert m.copy_path in m.icloud.events and state(m) == "done"     # so Family untouched
+    receipt = m.seen()[-1]
+    assert receipt.count(LEFT) == 1 and "removed as I planned it" in receipt
+    assert "(Gmail and Family)" not in receipt
+
+
+def test_r2_fix3_a_gmail_removal_sent_without_the_planned_version_leaves_family(m):
+    over(m)
+    m.cc._gmail_guard = lambda e: None                       # sent with no If-Match: nothing establishes the version
+    through(m, m.tells("PT today was cancelled, take it off", ask(REMOVE_PT)))
+    assert gmail_gone(m) and m.copy_path in m.icloud.events and state(m) == "done"
+    assert m.seen()[-1].count(LEFT) == 1
+
+
+def test_r2_fix3_on_the_retry_path_a_confirmed_fenced_gmail_removal_lets_family_go(m):
+    over(m)
+    real = m.gmail.drop
+
+    def lost(address, uid, etag):
+        real(address, uid, etag)
+        return caldav.Outcome("unknown")
+    m.gmail.drop = lost
+    through(m, m.tells("PT today was cancelled, take it off", ask(REMOVE_PT)))
+    m.gmail.drop = real
+    assert m.copy_path in m.icloud.events
+    later(m)
+    assert gmail_gone(m) and m.copy_path not in m.icloud.events and state(m) == "asked_off"
+    assert "(Gmail and Family)" in m.seen()[-1]
+
+
+def test_r2_fix4_unsure_delete_confirmed_by_a_read_then_undo_restores_the_copy(m):
+    over(m)
+    real_remove = m.client.remove_at
+
+    def lost(*a, **kw):
+        real_remove(*a, **kw)
+        return caldav.Outcome("unknown")
+    m.client.remove_at = lost
+    through(m, m.tells("PT today was cancelled, take it off", ask(REMOVE_PT)))
+    m.client.remove_at = real_remove
+    assert state(m) == "done"
+    later(m)
+    assert state(m) == "asked_off"
+    (e,) = [r["ended"] for r in undo_entry(m)]
+    assert e["set"] is True and e["wrote"] == m.row("family_copies", m.copy_key)["updated_at"]
+    m.tap("Undo")
+    assert not gmail_gone(m) and m.copy_path in m.icloud.events and state(m) == "done"
+    assert m.seen()[-1].startswith("Undone.")
+
+
+def test_r2_fix5_ended_sentences_said_once_after_a_restart_retry(m):
+    over(m)
+    real = m.gmail.drop
+
+    def lost(address, uid, etag):
+        real(address, uid, etag)
+        return caldav.Outcome("unknown")
+    m.gmail.drop = lost
+    through(m, m.tells("PT today was cancelled, take it off", ask(REMOVE_PT)))
+    m.gmail.drop = real
+    with m.ledger.tx() as db:
+        db.execute("UPDATE family_copies SET state='live' WHERE key=?", (m.copy_key,))
+    m.cc.reconcile_after_restart()
+    later(m)
+    later(m)
+    receipt = m.seen()[-1]
+    assert receipt.startswith("Done") and receipt.count(LEFT) == 1
+    assert sum(LEFT in x for x in " ".join(m.seen()).split("\n")) == 1
+    assert sum(LEFT in n for n in plan_notes(m)) == 1
+
+
+def test_r2_fix5_the_receipt_reads_each_note_once(m):
+    over(m)
+    from harness.calendar_change import CalendarChange
+    real = CalendarChange._note
+
+    def twice(plan, words):                                   # a note kept twice still reaches the receipt once
+        real(plan, words)
+        plan["notes"].append(words)
+    m.cc._note = twice
+    flip_during_gmail_removal(m, "live")
+    through(m, m.tells("PT today was cancelled, take it off", ask(REMOVE_PT)))
+    assert m.seen()[-1].count(LEFT) == 1
+
+
+def test_r2_fix6_the_undo_record_changed_sentence_survives_a_restart(m):
+    over(m)
+    through(m, m.tells("PT today was cancelled, take it off", ask(REMOVE_PT)))
+    real = m.cc._undo_step
+
+    def step(st, latest):
+        if st["cal"] == "gmail":
+            raise RuntimeError("the power went")              # after the Family restore, before Gmail's
+        out = real(st, latest)
+        with m.ledger.tx() as db:
+            db.execute("UPDATE family_copies SET state='cancelled' WHERE key=?", (m.copy_key,))
+        return out
+    m.cc._undo_step = step
+    try:
+        m.tap("Undo")
+    except RuntimeError:
+        pass
+    assert m.copy_path in m.icloud.events and gmail_gone(m)
+    m.cc._undo_step = real
+    m.cc.reconcile_after_restart()
+    later(m)
+    assert not gmail_gone(m)
+    words = m.seen()[-1]
+    assert words.count(ENDED_ROW_KEPT_UNDO) == 1 and state(m) == "cancelled"

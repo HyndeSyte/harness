@@ -1301,9 +1301,6 @@ def _which(why: Unclear, op: str) -> Unclear:
 COPY_LEFT = "copy_left"
 ENDED_COPY_NOT_BACK = ("Only your Gmail event was put back: the Family copy changed since it was taken off, so I left "
                        "Family as it is.")
-# The change whose confirmed delete moved an ended copy's record to "asked_off", by the copy's key: its Undo restores
-# the copy only while this still names it (_ended_moved_on).
-ENDED_BY = "calendar_change_ended_by:"
 ENDED_ROW_KEPT = ("I took the Family copy off, but its record changed while I did, so I left that record as it is "
                   "and Undo won't put the copy back.")
 ENDED_ROW_KEPT_UNDO = "I put the Family copy back, but its record changed while I did, so I left that record as it is."
@@ -4603,7 +4600,7 @@ class CalendarChange:
             return
         # Every write it will make, recorded before the first: a restart from here on is read, step
         # by step, never guessed at and never run twice (_fail_orphans, _settle).
-        plan = {"notes": notes, "since": None, "read_at": None, "passes": 0, "told": False,
+        plan = {"notes": list(notes), "since": None, "read_at": None, "passes": 0, "told": False,
                 "retried": False, "parts": [self._part_record(part) for part in parts]}
         smoke = self._smoke_tag(p)
         if smoke:
@@ -5602,23 +5599,23 @@ class CalendarChange:
     def _keep_rows(self, db, rows: list[dict], pid: str = "") -> list[dict]:
         """Kept true in the same transaction as the write's record, so the copy's or block's own
         sync sees this add-on's work, not someone's edit, and doesn't put it back. 0.26.3: an ended copy's
-        record that this moved is marked on the row itself, which is the step's own Undo entry, and by
-        ENDED_BY, as moved by this change; one that had moved meanwhile is returned, so the receipt says so."""
+        record moves only as the plan saw it (_ended_row_move); the updated_at it wrote is kept on the row itself,
+        which is the step's own Undo entry; one that had moved meanwhile is returned, so the receipt says so."""
         now = iso(self.ledger.now())
         stuck = []
         for r in rows:
             if r["table"] not in self._ROW_TABLES:
                 continue
-            cols = ", ".join(f"{k}=?" for k in r["set"])
-            cur = db.execute(f"UPDATE {r['table']} SET {cols}, updated_at=? WHERE key=? AND state=?",
-                             (*r["set"].values(), now, r["key"], r["was"].get("state", "live")))
             if r.get("ended"):
-                if cur.rowcount == 1:
-                    r["ended"].update(set=True, by=pid)
-                    self.ledger.set_meta(ENDED_BY + r["key"], pid, db)
-                else:
-                    r["ended"].update(set=False)
+                e = r["ended"]
+                wrote = self._ended_row_move(db, r["key"], e, "done", e.get("at"), "asked_off")
+                e.update(set=bool(wrote), wrote=wrote)
+                if not wrote:
                     stuck.append(r)
+                continue
+            cols = ", ".join(f"{k}=?" for k in r["set"])
+            db.execute(f"UPDATE {r['table']} SET {cols}, updated_at=? WHERE key=? AND state=?",
+                       (*r["set"].values(), now, r["key"], r["was"].get("state", "live")))
             if r.get("hold"):
                 family_copy.hold(self.ledger, r["key"], *r["hold"], db=db)
         return stuck
@@ -5631,20 +5628,51 @@ class CalendarChange:
         for r in rows:
             if r["table"] not in self._ROW_TABLES:
                 continue
+            if r.get("ended"):
+                # 0.26.3: back to "done" only from the very row this removal wrote (_ended_row_move).
+                e = r["ended"]
+                if e.get("set") and not self._ended_row_move(db, r["key"], e, "asked_off", e.get("wrote"), "done"):
+                    stuck.append(r)
+                continue
             cols = ", ".join(f"{k}=?" for k in r["was"])
             states = r.get("undo_from") or [r["set"].get("state", "live")]
-            cur = db.execute(f"UPDATE {r['table']} SET {cols}, updated_at=? WHERE key=? AND state IN "
-                             f"({','.join('?' * len(states))})", (*r["was"].values(), now, r["key"], *states))
-            if r.get("ended") and r["ended"].get("set"):
-                if cur.rowcount == 1:
-                    db.execute("DELETE FROM meta WHERE key=?", (ENDED_BY + r["key"],))
-                else:
-                    stuck.append(r)
+            db.execute(f"UPDATE {r['table']} SET {cols}, updated_at=? WHERE key=? AND state IN "
+                       f"({','.join('?' * len(states))})", (*r["was"].values(), now, r["key"], *states))
             if r.get("hold"):                    # a read from before the undo shows the change
                 family_copy.hold(self.ledger, r["key"], r["set"]["start"], r["set"]["end"], db=db)
             if r.get("gone"):                    # a read from before the undo shows it gone
                 family_copy.hold(self.ledger, r["key"], gone=True, db=db)
         return stuck
+
+    @staticmethod
+    def _ended_row(db, key: str, e: dict, state: str, at: str | None):
+        """0.26.3: an ended copy's record, only while it is exactly the row snapshot `e` names: in `state`, made by
+        Harness (hand 0), the same copy (uid, and href as caldav.href_path reads both) and last written at `at`
+        (its updated_at). None otherwise."""
+        row = db.execute("SELECT state, uid, href, hand, updated_at FROM family_copies WHERE key=?",
+                         (key,)).fetchone()
+        if row is None or not at or row["state"] != state or row["hand"] or row["uid"] != e.get("uid") \
+                or row["updated_at"] != at \
+                or caldav.href_path(row["href"] or "") != caldav.href_path(e.get("href") or ""):
+            return None
+        return row
+
+    def _ended_row_move(self, db, key: str, e: dict, state: str, at: str | None, to: str) -> str:
+        """0.26.3: an ended copy's record moved from `state` to `to` by one conditional UPDATE, inside the caller's
+        transaction, that requires the row exactly as snapshot `e` and `at` name it (_ended_row). The updated_at it
+        wrote ("" when nothing changed): always after `at`, so any later write of the row reads as one."""
+        row = self._ended_row(db, key, e, state, at)
+        if row is None:
+            return ""
+        now = self.ledger.now()
+        try:
+            now = max(now, datetime.fromisoformat(at) + timedelta(microseconds=1))
+        except (TypeError, ValueError):
+            pass
+        stamp = iso(now)
+        cur = db.execute("UPDATE family_copies SET state=?, updated_at=? WHERE key=? AND state=? AND hand=0 AND uid=?"
+                         " AND href=? AND updated_at=?", (to, stamp, key, state, row["uid"], row["href"], at))
+        return stamp if cur.rowcount == 1 else ""
 
     def _finish(self, p, results: list, undo: list[dict], notes: list[str], after_all: bool = False) -> None:
         """One receipt: what was done, and what wasn't, each by name with why. Never "Nothing
@@ -5802,7 +5830,7 @@ class CalendarChange:
                 else:
                     lines.append(f"Not done: {part.will}, because {why}.")
             lines = self._fold_failed(lines, marks, [part for part, _, _, _ in results])
-            lines += [_safe(x) for x in notes]
+            lines += [_safe(x) for x in dict.fromkeys(notes)]     # 0.26.3: each said once
             read_as = self._read_as(p)
             # 0.24.7: a set's receipt names its dates already, so no line on how one word of his was read.
             if read_as and done and len(set(self.set_keys([part for part, _, _, _ in results]))) == len(results):
@@ -6531,7 +6559,7 @@ class CalendarChange:
             key = self._copy_key(g)
             if key:
                 sources.setdefault(key, g)
-        rows = self.ledger.db.execute("SELECT key, uid, href, hand, state FROM family_copies").fetchall()
+        rows = self.ledger.db.execute("SELECT key, uid, href, hand, state, updated_at FROM family_copies").fetchall()
         made = {r["uid"]: r for r in rows if not r["hand"]}
         taken = {caldav.href_path(r["href"]): r for r in rows if r["hand"] and r["href"] and r["state"] == "live"}
         family = []
@@ -6543,14 +6571,14 @@ class CalendarChange:
             f.copy_of = row["key"]
             if not row["hand"] and row["state"] == "done":
                 f.ended = {"key": row["key"], "uid": row["uid"], "href": row["href"],
-                           "etag": getattr(f.raw, "etag", "") or ""}
+                           "etag": getattr(f.raw, "etag", "") or "", "at": row["updated_at"]}
             source = sources.get(row["key"])
             if row["state"] != "live" and not (ended and f.ended and source is not None and self._over_today(source)):
                 source = None
             elif row["state"] != "live":
                 # 0.26.3: the day and end it was linked by, checked again just before its step runs (_ended_still).
                 f.ended.update(day=source.end.astimezone(ZoneInfo(self.tz)).date().isoformat(),
-                               end=iso(source.end))
+                               end=iso(source.end), gmail_etag=(source.raw or {}).get("etag") or "")
             if source is None:
                 family.append(f)               # its Gmail event isn't there: never changed alone
             elif row["hand"]:
@@ -8160,7 +8188,8 @@ class CalendarChange:
         """0.26.3: just before an ended copy's delete. It is still today, the day it was planned for, and its
         Gmail event's end then has passed (an approved card tapped later); the event fetched at the planned href
         is the planned copy (its UID) at the version the plan saw, which the delete then sends as If-Match; and,
-        in one ledger transaction, its record is still "done", made by Harness, and the same copy (uid and href).
+        in one ledger transaction, its record is still exactly as the plan saw it (_ended_row). Review round 2: and
+        its Gmail event's removal, in the same part, landed with the planned version as its If-Match (_gmail_fenced).
         Otherwise Family is left as it is."""
         now = self.ledger.now()
         try:
@@ -8171,17 +8200,39 @@ class CalendarChange:
         if not over:
             raise Stopped(COPY_LEFT, words=f"I left the Family copy, {_safe(title)}, as it is, because its day isn't "
                                            "today any more, so only your Gmail calendar changed.")
+        if not self._gmail_fenced(ended):
+            raise Stopped(COPY_LEFT, words=f"I left the Family copy, {_safe(title)}, as it is, because I couldn't "
+                                           "confirm your Gmail event was removed as I planned it, so only your Gmail "
+                                           "calendar changed.")
         if read is not None and (caldav._uids(read.body) != {ended.get("uid")}
                                  or not _etag_same(read.etag, ended.get("etag"))):
             raise Stopped(COPY_LEFT, words=f"I left the Family copy, {_safe(title)}, as it is, because it changed "
                                            "since I planned this, so only your Gmail calendar changed.")
         with self.ledger.tx() as db:
-            row = db.execute("SELECT state, uid, href, hand FROM family_copies WHERE key=?",
-                             (ended.get("key", ""),)).fetchone()
-        if row is None or row["state"] != "done" or row["hand"] or row["uid"] != ended.get("uid") \
-                or caldav.href_path(row["href"] or "") != caldav.href_path(ended.get("href") or ""):
+            row = self._ended_row(db, ended.get("key", ""), ended, "done", ended.get("at"))
+        if row is None:
             raise Stopped(COPY_LEFT, words=f"I left the Family copy, {_safe(title)}, as it is, because it changed "
                                            "since I planned this, so only your Gmail calendar changed.")
+
+    def _gmail_fenced(self, ended: dict) -> bool:
+        """0.26.3, review round 2: the Gmail removal this ended copy's step follows, in the same part and before
+        it, landed (by its answer or by a read) with the version planning saw as its If-Match, so the calendar
+        refused it had the event changed since (a reschedule included). Anything it can't establish is False."""
+        rec = self._recording
+        planned = ended.get("gmail_etag") or ""
+        if rec is None or not planned or _weak(planned):
+            return False
+        _, plan, mine, _ = rec
+        for part in plan.get("parts", []):
+            steps = part.get("steps") or []
+            at = next((i for i, r in enumerate(steps) if r is mine), None)
+            if at is None:
+                continue
+            gmail = [r for r in steps[:at] if (r.get("entry") or {}).get("cal") == "gmail"
+                     or (r.get("spec") or {}).get("fn") == "gmail_remove"]
+            return len(gmail) == 1 and gmail[0].get("status") == "landed" \
+                and (gmail[0].get("entry") or {}).get("fenced_by") == planned
+        return False
 
     def _family_end(self, f: Found, day: date) -> Step:
         href = f.raw.href
@@ -8247,7 +8298,7 @@ class CalendarChange:
         step.what, step.removed = "the Family copy", []
         step.rows = [{"table": "family_copies", "key": f.ended["key"], "set": {"state": "asked_off"},
                       "was": {"state": "done"}, "undo_from": ["asked_off"],
-                      "ended": {"uid": f.ended["uid"], "href": caldav.href_path(f.ended["href"] or "")}}]
+                      "ended": {"uid": f.ended["uid"], "href": f.ended["href"], "at": f.ended.get("at", "")}}]
         return step
 
     def _family_add(self, c: dict, key: str) -> Step:
@@ -8439,6 +8490,7 @@ class CalendarChange:
         if e.get("recurringEventId"):
             entry["series"] = e["recurringEventId"]
         guard = self._gmail_guard(e)               # stale since the card: nothing is sent (eighth round)
+        entry["fenced_by"] = guard or ""           # 0.26.3: the If-Match sent, which an ended copy's step reads
         self._attempt(entry)
         out = self._bounded("gmail", self.google.drop, address, e["id"], guard)
         self._sent("gmail", "removal", guard, out)
@@ -9217,7 +9269,8 @@ class CalendarChange:
         passed: list[dict] = []              # 0.26.3: an ended copy left off, its record moved on (_ended_moved_on)
         # 0.26.3: an ended copy an earlier pass of this Undo left off (before a restart): kept on the steps left.
         family_left = any(st.get("family_left") for st in steps)
-        kept_rows = False                    # 0.26.3: an ended copy put back whose record had moved meanwhile
+        # 0.26.3: an ended copy put back whose record had moved meanwhile; kept on the steps left like family_left.
+        kept_rows = any(st.get("rows_kept") for st in steps)
         latest: dict[str, str] = {}          # an event undone a step ago has a new version
         self._rcw_seen = set()               # twelfth round: an undo sent without If-Match says so too
         self._undoing = (row["proposal_id"], left)
@@ -9257,12 +9310,15 @@ class CalendarChange:
                 left.remove(step)
                 self.touched = True
                 with self.ledger.tx() as db:
-                    db.execute("UPDATE calendar_changes SET undo_json=?, updated_at=? WHERE proposal_id=?",
-                               (json.dumps(left), iso(self.ledger.now()), row["proposal_id"]))
                     for calendar, uid, instance in step.get("removed", []):
                         db.execute("DELETE FROM calendar_removed WHERE calendar=? AND uid=? AND instance=?",
                                    (calendar, uid, instance))
-                    kept_rows = bool(self._undo_rows(db, step.get("rows", []))) or kept_rows
+                    if self._undo_rows(db, step.get("rows", [])):
+                        kept_rows = True
+                        for st in left:
+                            st["rows_kept"] = True
+                    db.execute("UPDATE calendar_changes SET undo_json=?, updated_at=? WHERE proposal_id=?",
+                               (json.dumps(left), iso(self.ledger.now()), row["proposal_id"]))
         finally:
             self._undoing = None
         if problem is None:
@@ -9345,23 +9401,18 @@ class CalendarChange:
         return (" " + ENDED_COPY_NOT_BACK if family_left else "") + (" " + ENDED_ROW_KEPT_UNDO if kept_rows else "")
 
     def _ended_moved_on(self, step: dict, pid: str) -> bool:
-        """0.26.3: an ended copy's restore goes ahead only for this very removal: this step's confirmed delete
-        set its record to "asked_off" (marked on the step's own Undo entry and by ENDED_BY), and the record is
-        still that "asked_off", for the same copy (its uid, and its href as caldav.href_path reads both), read in
-        one transaction. Anything else is left as it is."""
+        """0.26.3: an ended copy's restore goes ahead only for this very removal: its confirmed delete moved the
+        record (marked "set" on the step's own Undo entry, with the updated_at it wrote), and, read in one
+        transaction, the record is still exactly the row that removal wrote: "asked_off", made by Harness, the
+        same uid and href, and that updated_at (_ended_row). Anything else (another removal, a hand flag, a new
+        copy, any later write) is left as it is."""
         mine = [r for r in step.get("rows") or [] if r.get("ended")]
         if not mine:
             return False
         with self.ledger.tx() as db:
-            for r in mine:
-                e = r["ended"]
-                row = db.execute("SELECT state, uid, href FROM family_copies WHERE key=?", (r["key"],)).fetchone()
-                by = db.execute("SELECT value FROM meta WHERE key=?", (ENDED_BY + r["key"],)).fetchone()
-                if row is None or not e.get("set") or not pid or e.get("by") != pid or by is None \
-                        or by[0] != pid or row["state"] != "asked_off" or row["uid"] != e.get("uid") \
-                        or caldav.href_path(row["href"] or "") != caldav.href_path(e.get("href") or ""):
-                    return True
-        return False
+            return any(not r["ended"].get("set")
+                       or self._ended_row(db, r["key"], r["ended"], "asked_off", r["ended"].get("wrote")) is None
+                       for r in mine)
 
     def _runs_rule_words(self, steps: list) -> str:
         """0.26.1: an Undo that put back a school-runs rule that can't be read says so, as the status page does
