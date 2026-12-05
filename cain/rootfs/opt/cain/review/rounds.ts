@@ -48,7 +48,7 @@ export type DecisionRec = {
 // seen only part of the cut, so it ended "can't check" and the change stays held.
 export type CutRec = { id: string; at: string; reviewed: string; head: string; owner: string; repo: string; base: string; seat: string;
   claim?: string; last_id?: string; pr?: string; label?: string;
-  state?: "pass" | "fail" | "incomplete" | "unchecked" };
+  state?: "pass" | "fail" | "incomplete" | "unchecked" | "answered" };   // answered (review round 2): he answered its decision before it was queued
 export type ChangeRec = { rounds: RoundRec[]; links?: string[]; pr?: string; topic?: string; decision?: DecisionRec; past?: DecisionRec[]; cut?: CutRec };
 export type Rounds = { format: number; changes: Record<string, ChangeRec> };
 

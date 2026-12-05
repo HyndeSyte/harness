@@ -6,6 +6,10 @@
 - The check reads the whole cut itself (the code taken out since the last round), never only Cain's account of it, and asks whether the cut removes each serious risk and adds none. If it can't see all of the cut, it can't pass. The tests on that exact version must also have passed on GitHub before its Ship card shows.
 - It runs once per change, ever, and only after the last round. OpenAI answers it, or Gemini when OpenAI is down, never Claude.
 - If it passes, the Ship card for that exact version says the parts were cut, with the last round's review line and the check's own line. If it fails, the change stays held, with no second try.
+- The check reads only the cut itself and the last round's serious findings. Cain's own note of what he cut stays on the Pi and never reaches it.
+- The Ship card for a cut shows only once every required test on that exact version is there and passed. A missing test holds it, and a failed one is said as failed.
+- If you answer the held change's decision, or grant it more rounds, after the cut check was started, the check no longer leads to a Ship card: the decision is yours.
+
 ## 0.25.3
 
 - If Cain answers again at the very moment the App starts his session fresh, the fresh start is now followed through and counted, instead of being lost.

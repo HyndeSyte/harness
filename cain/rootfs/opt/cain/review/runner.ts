@@ -19,7 +19,7 @@ import { codexCredentialGone, failureOnFile, type AuthStreak, type CredentialFai
 import { DEFAULT_ROUND_CAP, addRound, admit, countedRounds, decisionOf, readRounds, writeRounds, type CutRec, type DecisionRec, type Rounds } from "./rounds.ts";
 import { effectiveCap, emptyGrants, readGrants, type Grants } from "./grants.ts";
 import { DEFAULT_RESERVE_PERCENT, SETTINGS_FORMAT, guard, labelOf } from "../guard.ts";
-import { CANT_CHECK, CUT_BASE, CUT_EARLIER_MAX, admitCut, checkCutBrief, cutBody, cutDiffPart, fetchCutDiff, isCutBrief, type Answers, type CutBrief } from "./cut.ts";
+import { CANT_CHECK, CUT_BASE, CUT_EARLIER_MAX, admitCut, answeredSince, checkCutBrief, cutBody, cutDiffPart, fetchCutDiff, isCutBrief, type Answers, type CutBrief } from "./cut.ts";
 import { PartialDiff } from "./diff.ts";
 import { readDecided } from "../link/cap.ts";
 import { recordStart } from "../other-cap.ts";
@@ -56,6 +56,9 @@ export type RunnerConfig = {
   // check is refused once he has answered the decision.
   decisionsFile?: string;
 };
+
+// Cain 0.26.0 review round 2: how long a resumed cut check held by the usage guard waits before it asks the guard again.
+export const CUT_GUARD_RETRY_MS = 30 * 60_000;
 
 // Cain 0.21.0: the Gemini seat's output budget for a fix-only round, which carries every earlier finding and ran
 // out of room at 8,192. Its estimate is checked against the same per-review limit before the call.
@@ -380,17 +383,8 @@ export class Runner {
       return `${CANT_CHECK} (${built.partial}). That ends the one cut check of ${a.key}: it never passes on a partial view, so the change stays held by his review rule, with no second cut and no second check. Tell him in one line that it's held, plainly: the cut was too big or partly hidden to check.`;
     }
     if ("why" in built) return built.why;
-    const label = labelOf(b.label)!;
-    const what = `cut check ${b.id} (${a.key})`;
-    if (this.cfg.settingsFile && this.cfg.guardLog && this.cfg.spendFile) {
-      const gv = guard(label, what, { settingsFile: this.cfg.settingsFile, spendFile: this.cfg.spendFile,
-        logFile: this.cfg.guardLog, tz: this.cfg.tz, now: this.now(), plan: this.deps.plan });
-      if (!gv.ok) return `held by the usage guard: it's labelled ${label}, and ${gv.why}. Core, commitment and necessary-fix work still run; this is on the guard's log (review.sh guard). Nothing was queued.`;
-      if (this.cfg.otherStartsFile) {
-        const u = recordStart(this.cfg.otherStartsFile, "review", label, what, { now: () => this.now().getTime() });
-        if (!u.ok) this.log(`couldn't record a ${label} cut check start: ${u.why}`);
-      }
-    }
+    const held = this.cutGuard(b.id, a.key, b.label);
+    if (held) return `${held} Nothing was queued.`;
     // Reserved with all it needs to build the same check again (its id, heads, claim and label): a stop before the
     // queue file is written is resumed under that id and head at the next tick (resumeCuts), never a second check.
     rounds.changes[a.key].cut = rec;
@@ -398,6 +392,23 @@ export class Runner {
     if (this.deps.cutCrash) this.deps.cutCrash();         // tests only: a stop between the reservation and the queue
     saveReview(this.cfg.queueDir, built.review);
     this.log(`cut check ${b.id} for ${a.key} queued (${LABEL[seat]})`);
+    return null;
+  }
+
+  // The usage guard and the start count for a cut check, as for any review: null when it may go, else why it's held.
+  // The one step admission and a resumed cut (review round 2) both take before the queue file is written.
+  private cutGuard(id: string, key: string, labelIn: string | undefined): string | null {
+    const label = labelOf(labelIn)!;
+    const what = `cut check ${id} (${key})`;
+    if (this.cfg.settingsFile && this.cfg.guardLog && this.cfg.spendFile) {
+      const gv = guard(label, what, { settingsFile: this.cfg.settingsFile, spendFile: this.cfg.spendFile,
+        logFile: this.cfg.guardLog, tz: this.cfg.tz, now: this.now(), plan: this.deps.plan });
+      if (!gv.ok) return `held by the usage guard: it's labelled ${label}, and ${gv.why}. Core, commitment and necessary-fix work still run; this is on the guard's log (review.sh guard).`;
+      if (this.cfg.otherStartsFile) {
+        const u = recordStart(this.cfg.otherStartsFile, "review", label, what, { now: () => this.now().getTime() });
+        if (!u.ok) this.log(`couldn't record a ${label} cut check start: ${u.why}`);
+      }
+    }
     return null;
   }
 
@@ -430,7 +441,7 @@ export class Runner {
     const pr = c.pr ?? `https://github.com/${c.owner}/${c.repo}/pull/${key.replace(/^pr-/, "")}`;
     const brief: Brief = { id: c.id, topic: `Cut check of a held change (${key})`,
       question: "Does the cut remove each serious risk, and does it add a serious one?",
-      body: cutBody(claim, part), needs_facts: false, consequential: false, seats: [c.seat as SeatName], pr, head: c.head,
+      body: cutBody(part), needs_facts: false, consequential: false, seats: [c.seat as SeatName], pr, head: c.head,
       ...(c.label ? { label: c.label as Brief["label"] } : {}) };
     const checked = checkBrief(brief);
     if (!checked.brief) return { why: `the cut check's brief came out wrong (${checked.error}). Nothing was queued.` };
@@ -467,16 +478,36 @@ export class Runner {
         this.relay(`Cut check ${c.id} of ${key} ended: ${CANT_CHECK} (${built.partial}). The change stays held by his review rule, with no second cut and no second check. Tell him in one line that it's held, plainly: the cut was too big or partly hidden to check.`);
         continue;
       }
-      if ("why" in built) {
-        if (!this.cutWaiting.has(c.id)) { this.cutWaiting.add(c.id); this.log(`cut check ${c.id} for ${key} waits to be queued again: ${built.why}`); }
+      const wait = (why: string) => {
+        if (!this.cutWaiting.has(c.id)) { this.cutWaiting.add(c.id); this.log(`cut check ${c.id} for ${key} waits to be queued again: ${why}`); }
+      };
+      if ("why" in built) { wait(built.why); continue; }
+      // Review round 2: his answer is checked again, as at admission: a tap on the decision, or a grant since it,
+      // makes it his, and the reserved check ends without a pass. Answers or grants that can't be read: it waits.
+      const d = decisionOf(rounds, key);
+      const grants = this.cutGrants(), answers = this.cutAnswers();
+      if (!grants || !answers) { wait("the owner's grants or answers at the review cap can't be read"); continue; }
+      if (!d || answeredSince(rounds, key, d, grants, answers, Date.parse(d.at))) {
+        c.state = "answered";
+        writeRounds(file, rounds);
+        this.cutWaiting.delete(c.id);
+        this.relay(`Cut check ${c.id} of ${key} was reserved but never queued, and the owner has answered its decision at the review cap since, so it is his, not a cut check's: it didn't run and didn't pass, with no second check. Nothing to ask him.`);
         continue;
       }
+      // The same usage guard and start count as admission; after a hold it is asked again only every half hour, so
+      // the guard's log gets one line per try, not one per tick.
+      const heldAt = this.cutGuardHeld.get(c.id);
+      if (heldAt !== undefined && this.now().getTime() - heldAt < CUT_GUARD_RETRY_MS) continue;
+      const held = this.cutGuard(c.id, key, c.label);
+      if (held) { this.cutGuardHeld.set(c.id, this.now().getTime()); wait(held); continue; }
+      this.cutGuardHeld.delete(c.id);
       this.cutWaiting.delete(c.id);
       saveReview(this.cfg.queueDir, built.review);
       this.log(`cut check ${c.id} for ${key} resumed and queued under its own id and head`);
     }
   }
   private cutWaiting = new Set<string>();
+  private cutGuardHeld = new Map<string, number>();
   // A finished cut check's outcome, kept once on the change's record.
   private settleCut(r: Review): void {
     const file = this.cfg.roundsFile;

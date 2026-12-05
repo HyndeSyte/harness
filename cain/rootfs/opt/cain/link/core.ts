@@ -88,7 +88,8 @@ import { AT, check as gateCheck, type Context, fixedWhat, type Hit, hostsOnly, i
 import { keyOfRef, safeId } from "../review/core";
 import { effectiveCap, GRANT_MAX, grantedRounds, grantsFor, GrantUnsaved, lastRound, type GrantRec, type Grants } from "../review/grants";
 import { freshReviewed, type Reviewed } from "../reviewed";
-import { DECISION_OPTIONS, RISK, armedFor, decisionSummary, decisionText, DecisionsUnsaved, fallbackText, namesRoundPastCap, type CapState } from "./cap";
+import { DECISION_OPTIONS, RISK, armedFor, decisionSummary, decisionText, DecisionsUnsaved, fallbackText, namesRoundPastCap, type CapState, type Decided } from "./cap";
+import { answeredSince } from "../review/cut";
 import { holdLine, labelOf, logLine, type Label, type Verdict } from "../guard";
 import { countedRounds, decisionOf, type DecisionRec, type Rounds } from "../review/rounds";
 import { claimFor, type Claim, SHIP_REPOS } from "../ship-token";
@@ -763,6 +764,9 @@ export interface Deps {
   decided?: (id: string, choice: string, at: number) => { choice: string; at: number; existed: boolean } | void;
   roundCap?: () => number;
   rounds?: () => Rounds | null;
+  // 0.26.0 review round 2: his taps at the review cap as kept (cap.ts readDecided; null: can't be read), read before a
+  // passed cut check's Ship card.
+  answers?: () => Decided | null;
   // 0.18.0: the owner's grants of extra rounds (null: can't be read), and his grant tap kept durably
   // (../review/grants.ts recordGrant; throws when it couldn't be kept: the card stays up).
   grants?: () => Grants | null;
@@ -875,6 +879,27 @@ export const REVIEW_EARLIER = "The review was of an earlier head of this change,
 // Cain 0.26.0: on the Ship card of a held change's cut head whose one cut check passed (review/cut.ts), above the last
 // round's Reviewed line and the cut check's own line: the cut named in one line.
 export const CUT_NAMED = "After the last review round, the parts its serious finding was about were cut from this change, and one outside check of the cut passed.";
+// Cain 0.26.0, review round 2: whether a cut head's checks let its cut card go (null), or why not. Every required check
+// for main (merge.ts CHECKS, the plain card's own set, and pcjobs-windows when the head has it) must be present on
+// exactly the cut head and passed. An empty list, one missing a required check, or one that can't be read refuses it;
+// a failed check is named as failed, never as still running.
+export function cutChecksRefusal(review: string, head: string, runs: HeadChecks | "missing" | null, merged: boolean): string | null {
+  if (merged) return `cut check ${review} stands only for an unmerged cut head whose checks passed: this head is merged already`;
+  if (!runs || runs === "missing" || !Array.isArray(runs.runs))
+    return "the checks on the cut head can't be read from GitHub just now, and a cut check counts only once every required check on it has passed: show the card again in a minute";
+  // A run that names another commit isn't the cut head's.
+  const own = runs.runs.filter((r) => r && (r.head_sha === undefined || String(r.head_sha).toLowerCase() === head.toLowerCase()));
+  const states = judgeChecks(own, runs.windows === true);
+  const failed = states.filter((c) => c.state === "failed");
+  if (failed.length)
+    return `the checks on the cut head failed (${failed.map((c) => `${c.name}: ${c.conclusion}`).join(", ")}), so the cut check can't count and the change stays held by his review rule: no Ship card for this head. Tell him in one line that it's held and why`;
+  const missing = states.filter((c) => c.state === "missing");
+  if (!states.length || missing.length)
+    return `the cut head doesn't have every required check (${missing.map((c) => c.name).join(", ") || "none listed"} not run on it), and a cut check counts only once every required check on exactly the cut head has passed: show the card once they have`;
+  if (states.some((c) => c.state !== "passed"))
+    return "CI is still running on the cut head, and a cut check counts only once every required check on it has passed: show the card once they have";
+  return null;
+}
 const ONLY_MAIN_MS = 60_000;              // how long a Ship card waits for git's reading of a head that only adds main
 // The head of a pull request's newest review (by finished_at) that names it and a head; null when
 // there is none, or two finished at that same time name different heads. A cut check (0.26.0, passed or failed) is
@@ -2544,6 +2569,27 @@ export class Link {
   // this head is in main already: the landing asks nothing of its checks, so neither does the
   // card. Anything else going wrong while the new lines are built gives the card as it was
   // before: "Ship it?", his line and the line from GitHub as it was. Never no card.
+  // 0.26.0 review round 2: why a passed cut check can't yield a Ship card because he answered its decision at the review
+  // cap (a tap on its card, or a grant or a tap on a grant card for the group dated at or after the cut's reservation),
+  // or null. The rounds, his grants and his answers are read now; any that can't be read refuses the card.
+  private cutAnswered(review: string): string | null {
+    let rounds: Rounds | null = null, grants: Grants | null = null, answers: Decided | null = null;
+    try { rounds = this.d.rounds?.() ?? null; } catch { rounds = null; }
+    try { grants = this.d.grants?.() ?? null; } catch { grants = null; }
+    try { answers = this.d.answers?.() ?? null; } catch { answers = null; }
+    if (!rounds || !grants || !answers)
+      return `the review records or his answers at the review cap can't be read, so whether he answered the held change's decision since cut check ${review} can't be told: show the card again once they can`;
+    const key = Object.keys(rounds.changes).find((k) => rounds!.changes[k]?.cut?.id === review);
+    const cut = key ? rounds.changes[key].cut! : null;
+    const d = key ? decisionOf(rounds, key) : null;
+    const since = cut ? Date.parse(cut.at) : NaN;
+    if (!key || !d || !Number.isFinite(since))
+      return `cut check ${review} isn't on the review record as a held change's one cut check, so it can't stand for a Ship card`;
+    if (answeredSince(rounds, key, d, grants, answers, since))
+      return `he answered the held change's decision at the review cap after cut check ${review} was reserved, so it is his, not the cut check's: no Ship card on it. Nothing to ask him`;
+    return null;
+  }
+
   private async shipText(pr: string, head: string, review: string | null, words: string, risk = false): Promise<{ text: string; own: string; reviewed?: string }> {
     const own = words.trim();
     if (!own) throw new Refusal("a Ship card needs a line saying what he'll notice");
@@ -2565,6 +2611,8 @@ export class Link {
           throw new Refusal(`cut check ${review} was of another head or pull request: a cut check stands only for exactly the cut head it checked`);
         if (!rev.cut.pass)
           throw new Refusal(`cut check ${review} didn't pass, so the change stays held by his review rule: no Ship card, no second cut and no second check. Tell him in one line that it's held and why`);
+        const answered = this.cutAnswered(review);
+        if (answered) throw new Refusal(answered);
         cutLines = [CUT_NAMED, `${rev.cut.last} ${REVIEW_READ}`, rev.line];
       }
       // 0.19.6: a review of an earlier head of this same pull request stands for this head only when this head adds
@@ -2641,6 +2689,9 @@ export class Link {
     try {
       if (!merged && runs === "missing") throw new Refusal("GitHub doesn't have that commit: show the card for its head as it is now");
       const checks = !merged && runs && runs !== "missing" && Array.isArray(runs.runs) ? judgeChecks(runs.runs, runs.windows === true) : null;
+      // 0.26.0, review round 2: a cut check's pass counts only once every required check is on exactly the cut head and
+      // passed, read here from GitHub (never from the brief or the seat), before anything else is judged.
+      if (cutLines) { const why = cutChecksRefusal(review!, head, runs, merged); if (why) throw new Refusal(why); }
       const failed = checks?.find((c) => c.state === "failed");
       if (failed) throw new Refusal(`its ${failed.name} check didn't pass (${failed.conclusion}): fix it through Build first, then show a new Ship card`);
       const notRun = checks?.find((c) => c.state === "missing");
@@ -2649,12 +2700,6 @@ export class Link {
       // main to it, so the card waits for it to pass (the landing checks it again).
       if (checks?.some((c) => c.name === WINDOWS_CHECK && c.state === "running"))
         throw new Refusal(`CI is still running ${WINDOWS_CHECK} on it: show the card once it has passed`);
-      // 0.26.0, review round 1: a cut check's pass counts only once every required check on exactly the cut head has
-      // passed, read here from GitHub (never from the brief or the seat): unread or still running refuses its card too.
-      if (cutLines && (merged || !checks || checks.some((c) => c.state !== "passed")))
-        throw new Refusal(merged ? `cut check ${review} stands only for an unmerged cut head whose checks passed: this head is merged already`
-          : !checks ? `the checks on the cut head can't be read from GitHub just now, and a cut check counts only once they have all passed: show the card again in a minute`
-          : `CI is still running on the cut head, and a cut check counts only once every required check on it has passed: show the card once they have`);
       const said = merged ? (inMain ? IN_MAIN : MERGED_UNREAD)
         : !checks ? CHECKS_UNREAD : checks.some((c) => c.state === "running") ? CHECKS_RUNNING : CHECKS_PASSED;
       const github = this.ownWords("ship facts", "link", f ? githubLine(f, said) : factsLine(null));

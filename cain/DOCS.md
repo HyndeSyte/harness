@@ -368,17 +368,23 @@ git config of anyone's honoured, and diffs the reviewed head to the cut head the
 whole diff and the last round's serious findings in full, or nothing: if anything would be left out
 (privacy, size, vendored or generated files, a file type git shows no content of), the check ends
 "can't check: too big or partly hidden", the change stays held, and Cain tells you so plainly. Cain's
-statement of what was cut goes after the diff, labelled his unverified claim: at most 400 characters, and
-one with a diff-like line, an angle bracket or tag-like text, or a verdict word is refused. One seat
+statement of what was cut is kept in the runner's record only and never reaches the seat: at most 400
+characters, and one with a diff-like line or an angle bracket or tag-like text is refused. One seat
 answers: OpenAI, or Gemini when OpenAI is down, never a Claude stand-in. It answers two questions: does
 the cut remove each serious risk, and does it add one. Tests are not its to judge: the link shows the cut
-head's Ship card only once every required check on exactly that head has passed on GitHub. Its verdict
+head's Ship card only once every required check for main (pytest, bun and pr) is on exactly that head and
+passed on GitHub: an empty list, a missing check or one that can't be read refuses it, and a failed one is
+named as failed. Your answer is checked again after admission: a reserved check resumed after a restart is
+dropped once you have answered its decision (or granted rounds) since, and a passed check's Ship card is
+refused once you have answered that decision, or granted rounds for the change, since the check was
+reserved. Its verdict
 goes under reviews/ in the record like any review's, with its line ("Cut checked: OpenAI, pass." or
 fail), and it never stands as a review of any other head. A pass lets the link show the Ship card for
 exactly the cut head, naming the cut in one line, with the last round's Reviewed line and the cut
 check's. A fail keeps the change held: no second cut and no second check. The check is reserved and
-queued as one step: a restart between the two resumes the same check, never a second. The privacy check
-and the usage guard run over it as over any review.
+queued as one step: a restart between the two resumes the same check, never a second, with the usage
+guard and its start count taken again. The privacy check and the usage guard run over it as over any
+review.
 
 ### What the reviewers judge by, and what they read (since 0.21.0)
 
