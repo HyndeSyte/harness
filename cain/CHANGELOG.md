@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.4
+
+- Your site no longer stops updating for a day after one line on it was too long. The line is now refused when Cain writes it, with the reason, so it never reaches the upload, and if an upload check fails for any other reason it is tried again as soon as the list changes, not a day later.
+
 ## 0.25.3
 
 - If Cain answers again at the very moment the App starts his session fresh, the fresh start is now followed through and counted, instead of being lost.
