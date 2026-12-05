@@ -7,8 +7,13 @@
 - Things on your list marked for you still show, below the live questions, as things to do rather than taps. An item that also has a live question shows once, as the question.
 - A question whose words your site's filter would keep at home shows only as "A question waits in Discord", with its link and nothing else.
 - An edit to the plain lines on your list now updates your site too.
-- If the App can't read what waits in Discord, your site simply keeps what it last showed (its age bar says how old) and nothing new goes up until it can; you're told after 10 minutes.
+- If the App can't read what waits in Discord, your site simply keeps what it last showed (the top of the page says when it was last updated) and nothing new goes up until it can; you're told after 10 minutes.
 - After installing, deploy the site from main as usual, before you turn on the new dry run line.
+
+## 0.25.5
+
+- Your site no longer stops updating for a day after one line on it was too long. The line is now refused when Cain writes it, with the reason, so it never reaches the upload, and if an upload check fails for any other reason it is tried again as soon as the list changes, not a day later.
+- Your site no longer shows "No new update for an hour" with a Retry button when your list simply hasn't changed. The top of the page still says when it was last updated; keeping the updates flowing is Cain's job, not yours. (The site itself takes this at its next deploy.)
 
 ## 0.25.4
 

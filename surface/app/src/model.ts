@@ -4,7 +4,7 @@
 import type { Area, Move, Theme } from "../../shared/v4";
 import type { Board, Item, Reason } from "./snapshot";
 import { WIDE_AT } from "./theme";
-import { daysAgo, madeWhen, staleLine, word } from "./time";
+import { daysAgo, madeWhen, word } from "./time";
 
 // The nine areas, in the fixed order of the tiles. Their places never move.
 export const AREA_LIST: { id: Area; name: string }[] = [
@@ -199,9 +199,11 @@ export function notice(
   switch (condition) {
     case "loading":
     case "ready":
-      return null;
+    // Dec 5: no notice for an old snapshot. A new one comes only when his list changes, so a quiet hour read
+    // as "No new update" with Retry, as if something were wrong and his tap could fix it. The bar's
+    // "Updated 3 hours ago" says the age; an upload that stops is the assistant's to fix, not his.
     case "stale":
-      return { text: staleLine(madeAt!, now), action: "retry" };
+      return null;
     case "offline":
       return { text: madeAt ? `You're offline.${shown}` : "You're offline, so there's nothing to show yet.", action: "retry" };
     case "problem":

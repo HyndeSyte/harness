@@ -256,6 +256,24 @@ describe("the feed's loop", () => {
     expect(await r.tick()).toBe("dry run sent");
     expect(r.puts().length).toBe(2);
   });
+  test("a failed check is run again at the next record change, not a day later, and tells once", async () => {
+    const r = await enabled();
+    r.ctl({ check: 1 });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P8 |\n");
+    expect(await r.tick()).toBe("the check failed");
+    // Nothing changed: no new check.
+    r.advance(2 * C.MIN);
+    expect(await r.tick()).toBe("waiting after a refusal");
+    // Still failing after a change: checked again, and the same alarm isn't sent twice.
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P9 |\n");
+    expect(await r.tick()).toBe("the check failed");
+    expect(r.notices().filter((n) => n.startsWith("tell surface-off")).length).toBe(1);
+    // The line fixed: the next change uploads at once, well inside the day.
+    r.ctl({});
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P10 |\n");
+    expect(await r.tick()).toBe("uploaded");
+    expect(r.puts().length).toBe(2);
+  });
   test("a failed upload raises surface-off with counts only and waits a day; a force push is one full upload", async () => {
     const r = await enabled();
     r.ctl({ put: 3, words: "zorblat" });

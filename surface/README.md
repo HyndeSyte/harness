@@ -343,7 +343,7 @@ the owner's tap in Discord now: the open asks and open cards with buttons that C
   absent or a count. An empty list goes up only from a usable copy with no open rows.
 - **No outage fallback.** When neither copy is usable once live rows were sent, nothing new goes up for the
   live list: the feed holds the upload (`held: the link's records can't be read`), so the site keeps
-  whatever it last showed, and its own age bar says how old that is. The feed keeps no copy of the rows and
+  whatever it last showed, and the top of the page says when it was last updated. The feed keeps no copy of the rows and
   republishes nothing. `status.txt` says so from the first such tick, and after 10 minutes (`LINK_GRACE`)
   it raises `surface-off` ("the link's records can't be read"). The first usable read clears that alarm,
   and whatever changed meanwhile goes up by the usual rules.
