@@ -4,13 +4,13 @@
 // frozen one is started fresh first, quietly (0.25.2), and told only if that didn't bring him back. It
 // clears only when he answers a liveness check asked after the raise, out loud only if it was told.
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  ANSWER_S, ASK_EVERY_S, FRESH_GAP_S, FRESH_WAIT_S, HOLD_MAX_S, LIMIT_PATTERNS, SLACK_S, limitInTranscript, limitOnScreen, localTime, PASS_EVERY_S, stopExcused, stopJudge, STOP_BOUND_S, toolLive,
+  ANSWER_S, ASK_EVERY_S, FRESH_GAP_S, FRESH_WAIT_S, HEALS_DAY_S, healsLine, HOLD_MAX_S, LIMIT_PATTERNS, SAY_TRIES, TAKE_WORST_S, TAKEN_EXPIRE_S, TAKEN_NOSTART_S, SLACK_S, limitInTranscript, limitOnScreen, localTime, PASS_EVERY_S, stopExcused, stopJudge, STOP_BOUND_S, toolLive,
 } from "../rootfs/opt/cain/probe/core";
-import { freshDone, freshTake, markAsked, paths, readStuck, runPass, transcriptTail, TX_ENTRIES, TX_MS, type PassDeps } from "../rootfs/opt/cain/probe/main";
+import { type Faults, flockCheck, flockLoad, freshDone, freshLockTry, freshTake, markAsked, ownLibcs, paths, readStuck, runPass, transcriptTail, TX_ENTRIES, TX_MS, withFreshLock, type PassDeps } from "../rootfs/opt/cain/probe/main";
 
 const TZ = "America/New_York";
 const T = localTime(2026, 11, 20, 10, 0, TZ);
@@ -39,6 +39,10 @@ function world() {
     // takes: what each take said; runs: how many runs started (the first included).
     runner: true, takes: [] as string[], runs: 1, nextRun: 0, between: undefined as undefined | (() => void),
     fails: 0, say: undefined as undefined | ((line: string) => number),
+    // Round 3: notice.sh itself (a real run of it) in place of the fake, and a ping the test settles.
+    real: undefined as undefined | ((...a: string[]) => number), ping: undefined as undefined | (() => Promise<boolean>),
+    // A removal or a write made to fail, handed in through the pass's and the take's own dependencies.
+    faults: {} as Faults,
     // One 5 minute pass at w.now: a live session answers an ask left for it (the broker's mark).
     async pass(at = w.now) {
       w.now = at;
@@ -48,8 +52,9 @@ function world() {
         p, now: at, tz: TZ, mode: w.mode, plugin: () => true, tmux: () => w.tmux, screen: () => w.capture ? w.view.screen as any : "other",
         view: () => w.capture ? { capture: w.view.capture, prompt: w.view.prompt } : null,
         transcript: () => w.transcript ? { sig: w.transcript, tail: w.transcript } : null,
-        between: w.between, ping: async () => true, notice: (...a) => {
+        between: w.between, faults: w.faults, ping: w.ping ?? (async () => true), notice: (...a) => {
           notices.push(a);
+          if (w.real) return w.real(...a);
           if (a[0] === "say" && w.say) return w.say(a[1]);
           if (!(a[0] === "tell" || a[0] === "say" || (a[0] === "clear" && a[1] === "stuck"))) return 0;
           if (w.fails > 0) { w.fails--; return 1; }                 // fails, then goes through
@@ -76,7 +81,7 @@ function world() {
     },
     // What fresh-take reads again right before it answers: his screen and his transcript, as the pass does.
     io: () => ({ view: () => w.capture ? { capture: w.view.capture, prompt: w.view.prompt } : null,
-      transcript: () => w.transcript ? { sig: w.transcript, tail: w.transcript } : null }),
+      transcript: () => w.transcript ? { sig: w.transcript, tail: w.transcript } : null, faults: w.faults }),
     tells: () => notices.filter((n) => n[0] === "tell" && (n[1] === "usage-limit" || n[1].startsWith("frozen"))),
     clears: () => notices.filter((n) => n[0] === "clear" && n[1] === "stuck"),
     // The stop's state as the probe reads it: the fallback when stuck.json couldn't be written (round 2, 8).
@@ -90,6 +95,13 @@ function world() {
   return w;
 }
 
+// The fresh lock is free: taken and let go at once (the kernel lock, round 2, D; its file stays).
+function lockFree(w: ReturnType<typeof world>): boolean {
+  const fd = freshLockTry(w.p);
+  if (fd === null) return false;
+  closeSync(fd);
+  return true;
+}
 // Passes every 5 minutes from `from` until `until` (inclusive), with an optional change before each.
 async function run(w: ReturnType<typeof world>, from: number, until: number, each?: (t: number) => void) {
   for (let t = from; t <= until; t += PASS_EVERY_S) { each?.(t); await w.pass(t); }
@@ -651,13 +663,15 @@ describe("a frozen session is healed first, and he hears only if that fails (0.2
     expect(told! - (at + 15)).toBeLessThanOrEqual(FRESH_WAIT_S + SLACK_S + PASS_EVERY_S);
     expect(w.tells()).toEqual([["tell", "frozen-nostart", "his session was ended 9 minutes ago and no new one started"]]);
   });
-  test("taken, and the run never shown ended: told one probe interval after the take (round 2, 6)", async () => {
+  test("taken, and the run never shown ended: told at the no-start deadline from the take (round 2, 6; round 3, 2)", async () => {
     const w = world();
     w.runner = false;
     const at = await frozen(w);
     expect(freshTake(w.p, at + 10, E, "own", w.io())).toBe(`end ${w.stuck().freshPass}`);
-    await run(w, at + PASS_EVERY_S, at + 3 * PASS_EVERY_S);
-    expect(w.tells()).toEqual([["tell", "frozen-nostart", "taken 9 minutes ago and his session not seen ended"]]);
+    await run(w, at + PASS_EVERY_S, at + 2 * PASS_EVERY_S);
+    expect(w.tells()).toEqual([]);                                     // inside the window after the take expires
+    await run(w, at + 3 * PASS_EVERY_S, at + 4 * PASS_EVERY_S);
+    expect(w.tells()).toEqual([["tell", "frozen-nostart", "taken 14 minutes ago and his session not seen ended"]]);
   });
   test("the old run answers between the take and its end, the replacement never does: no clear, and told at the bound (round 2, 2 and 6)", async () => {
     const w = world();
@@ -955,13 +969,13 @@ describe("a frozen session is healed first, and he hears only if that fails (0.2
         await w.pass(t);
         if (said === null && w.notices.some((n) => n[0] === "say")) {
           said = t;
-          expect(w.stuck().sayOwed).toBe("Cain froze and was restarted 4 times today. Each fresh start brought him back.");
+          expect(w.stuck().says).toMatchObject([{ n: 4, tries: 1 }]);          // kept, its failed send counted (0.25.3)
           expect(logs).toContain("[cain] probe: the day's quiet heals weren't delivered to his bot: tried again at the next pass");
         }
       }
       expect(w.notices.filter((n) => n[0] === "say").length).toBe(2);   // failed once, then delivered
       expect(readFileSync(join(dir, "bot"), "utf8")).toBe("Cain froze and was restarted 4 times today. Each fresh start brought him back.\n");
-      expect(w.stuck().sayOwed).toBeUndefined();
+      expect(w.stuck().says).toBeUndefined();
       expect(w.stuck().heals.length).toBe(4);
       expect(w.tells()).toEqual([]);
     } finally { console.log = orig; }
@@ -976,6 +990,466 @@ describe("a frozen session is healed first, and he hears only if that fails (0.2
     expect(run.slice(run.lastIndexOf("\n", from - 50), from)).toContain("if [ -e /run/cain/probe/fresh ]; then");
     expect(paths({}).fresh).toBe("/run/cain/probe/fresh");
     expect(paths({}).freshDone).toBe("/run/cain/probe/fresh-done");
+  });
+});
+
+describe("the quiet heal's follow-ups (0.25.3)", () => {
+  const E = "e".repeat(16);
+  async function frozen(w: ReturnType<typeof world>) {
+    await w.pass(T);
+    w.answers = false;
+    return (await toldAt(w, T + 300, T + 3600))!;
+  }
+  const says = (w: ReturnType<typeof world>) => w.notices.filter((n) => n[0] === "say");
+  const owe = (w: ReturnType<typeof world>, st: object) => { mkdirSync(w.p.dir, { recursive: true, mode: 0o700 }); writeFileSync(w.p.stuck, JSON.stringify(st)); };
+
+  // -- follow-up 1: the quiet clear and the take, one at a time --------------------------------------
+  test("a take lands between the quiet clear's two reads: the stop stays pending, its marker stands, and the restart is tracked and counted (follow-up 1)", async () => {
+    const w = world();
+    w.runner = false;
+    const at = await frozen(w);
+    const pass = w.stuck().freshPass!;
+    writeFileSync(w.p.answered, `${at + 12}\n`);                    // back by himself, as the pass first reads it
+    w.between = () => writeFileSync(w.p.freshTaken, `${E} ${pass} ${at + 14}\n`);   // fresh-take publishes meanwhile
+    await w.pass(at + 15);
+    w.between = undefined;
+    expect(w.clears()).toEqual([]);
+    expect(w.stuck()).toMatchObject({ raised: "frozen", told: false, taken: at + 14 });
+    expect(readFileSync(w.p.freshTaken, "utf8")).toBe(`${E} ${pass} ${at + 14}\n`);   // not dropped
+    expect(lockFree(w)).toBe(true);
+    // The run script ends that run as the take said; the replacement answers: healed, tracked and counted.
+    markAsked(w.p, E);
+    freshDone(w.p, at + 20, E, pass);
+    rmSync(w.p.asked);
+    w.session("a".repeat(16), at + 25);
+    w.answers = true;
+    await run(w, at + 300, at + 1500);
+    expect(w.tells()).toEqual([]);
+    expect(w.clears()).toEqual([]);
+    expect(w.stuck()).toEqual({ freshAt: at + 25, freshOk: true, heals: [at + 25] });
+  });
+  test("with no take meanwhile, the quiet clear goes as before, and lets go of the lock (follow-up 1)", async () => {
+    const w = world();
+    w.runner = false;
+    const at = await frozen(w);
+    writeFileSync(w.p.answered, `${at + 12}\n`);
+    let reread = 0;
+    w.between = () => { reread++; };
+    await w.pass(at + 15);
+    expect(reread).toBe(1);
+    expect(w.raised()).toBe(false);
+    expect(w.clears()).toEqual([]);
+    expect(w.fresh()).toBeNull();
+    expect(lockFree(w)).toBe(true);
+  });
+  test("fresh-take reads the request and his answer again under the lock before it publishes: what landed after its screen read ends nothing (follow-up 1)", async () => {
+    const cases: [string, (w: ReturnType<typeof world>, at: number) => void, string][] = [
+      ["answered", (w, at) => writeFileSync(w.p.answered, `${at + 8}\n`), "set aside: he answered since"],
+      ["cleared quietly", (w) => writeFileSync(w.p.stuck, JSON.stringify({})), "set aside: no quiet stop asks for it now"],
+      ["transcript moved", (w, at) => writeFileSync(w.p.hourly, JSON.stringify({ ...JSON.parse(readFileSync(w.p.hourly, "utf8")), grew: at + 8 })), "set aside: his transcript moved since"],
+      ["a newer mark", (w, at) => writeFileSync(w.p.fresh, `${E} ${"b".repeat(16)} ${at + 8} none\n`), "declined: the mark changed meanwhile"],
+    ];
+    for (const [what, land, said] of cases) {
+      const w = world();
+      w.runner = false;
+      const at = await frozen(w);
+      const out = freshTake(w.p, at + 10, E, "own", { ...w.io(), between: () => land(w, at) });
+      expect([what, out]).toEqual([what, said]);
+      expect([what, existsSync(w.p.freshTaken)]).toEqual([what, false]);
+      expect([what, lockFree(w)]).toEqual([what, true]);
+    }
+  });
+  test("fresh-take waits while the lock is held, and takes it once its holder lets go (follow-up 1)", async () => {
+    const w = world();
+    w.runner = false;
+    const at = await frozen(w);
+    const pass = w.stuck().freshPass!;
+    const held = freshLockTry(w.p)!;
+    expect(held).not.toBeNull();
+    expect(freshTake(w.p, at + 10, E, "own", w.io())).toBe("wait: the fresh lock is held");
+    expect(w.fresh()).not.toBeNull();                               // kept for the next look
+    expect(existsSync(w.p.freshTaken)).toBe(false);
+    closeSync(held);
+    expect(freshTake(w.p, at + 20, E, "own", w.io())).toBe(`end ${pass}`);
+    expect(lockFree(w)).toBe(true);
+  });
+
+  // -- follow-up 2: a take abandoned ----------------------------------------------------------------
+  test("the judge: a take with no fresh-done expires after TAKEN_EXPIRE_S, and only an answer to an ask after it clears, quietly (follow-up 2)", () => {
+    const at = T;
+    const st = { raised: "frozen" as const, at, told: false, fresh: at, freshRun: E, freshPass: "a".repeat(16), taken: at + 10 };
+    const f = { limit: null, excused: false, judge: true };
+    const after = { asked: at + 60, answered: at + 70 };
+    expect(stopJudge(st, { ...f, h: after, now: at + 10 + TAKEN_EXPIRE_S - 1 }).clear).toBeUndefined();   // still pending
+    const j = stopJudge(st, { ...f, h: after, now: at + 10 + TAKEN_EXPIRE_S });
+    expect(j.clear).toBe(true);
+    expect(j.told).toBeUndefined();
+    expect(j.tell).toBeUndefined();
+    expect(j.st.raised).toBeUndefined();
+    expect(j.st.heals).toBeUndefined();                              // nothing was restarted: no heal counted
+    expect(stopJudge(st, { ...f, h: { asked: at + 5, answered: at + 70 }, now: at + 600 }).clear).toBeUndefined();   // asked before the take
+    expect(stopJudge({ ...st, ended: at + 15 }, { ...f, h: after, now: at + 300 }).clear).toBeUndefined();          // fresh-done: not abandoned
+    expect(TAKEN_EXPIRE_S).toBeLessThan(FRESH_WAIT_S + SLACK_S);    // it expires before the no-start tell
+  });
+  test("a take whose run is never ended: his next answer clears quietly, with no false no-start tell (follow-up 2)", async () => {
+    const w = world();
+    w.runner = false;
+    const at = await frozen(w);
+    expect(freshTake(w.p, at + 10, E, "own", w.io())).toBe(`end ${w.stuck().freshPass}`);   // killed before it printed end
+    w.answers = true;
+    await run(w, at + PASS_EVERY_S, at + 3600);
+    expect(w.tells()).toEqual([]);
+    expect(w.clears()).toEqual([]);
+    expect(w.raised()).toBe(false);
+    expect(existsSync(w.p.freshTaken)).toBe(false);
+    expect(w.stuck().freshAt).toBeUndefined();                       // no fresh start happened
+  });
+  test("an abandoned take with no answer is still told that he couldn't be started fresh, at the no-start deadline (follow-up 2; round 3, 2)", async () => {
+    const w = world();
+    w.runner = false;
+    const at = await frozen(w);
+    freshTake(w.p, at + 10, E, "own", w.io());
+    await run(w, at + PASS_EVERY_S, at + 2 * PASS_EVERY_S);
+    expect(w.tells()).toEqual([]);                                     // inside the window after the take expires
+    await run(w, at + 3 * PASS_EVERY_S, at + 4 * PASS_EVERY_S);
+    expect(w.tells()).toEqual([["tell", "frozen-nostart", "taken 14 minutes ago and his session not seen ended"]]);
+  });
+  test("the run script confirms with fresh-done right after it ends the run for end (follow-up 2)", () => {
+    const run = readFileSync(join(ROOT, "rootfs/etc/services.d/cain/run"), "utf8");
+    expect(run).toMatch(/end_his_session \|\| fail_closed\n\s+timeout 30 bun "\$OPT\/probe\/main\.ts" fresh-done "\$\{run_id:-\}" "\$fresh_pass"/);
+    expect(run).toContain('""|"wait: "*|"declined: "*) ;;');
+  });
+
+  // -- follow-up 3: the day's heals line --------------------------------------------------------------
+  test("the line, on its day, the day after, and once its day has passed (follow-up 3)", () => {
+    const at = localTime(2026, 11, 20, 21, 15, TZ);
+    expect(healsLine({ n: 4, at }, at + 60, TZ)).toBe("Cain froze and was restarted 4 times today. Each fresh start brought him back.");
+    expect(healsLine({ n: 4, at }, localTime(2026, 11, 21, 8, 0, TZ), TZ))
+      .toBe("In the 24 hours up to yesterday at 9:15 PM, Cain froze and was restarted 4 times. Each fresh start brought him back.");
+    expect(healsLine({ n: 4, at }, at + HEALS_DAY_S - 1, TZ)).not.toBeNull();
+    expect(healsLine({ n: 4, at }, at + HEALS_DAY_S, TZ)).toBeNull();
+  });
+  test("a line whose day passed before it reached him is dropped, never said (follow-up 3)", async () => {
+    const w = world();
+    owe(w, { says: [{ n: 4, at: T - HEALS_DAY_S }] });
+    await run(w, T, T + 1800);
+    expect(says(w)).toEqual([]);
+    expect(w.stuck().says).toBeUndefined();
+  });
+  test("a newer day's count queues behind a line still owed, never in its place (follow-up 3)", () => {
+    const at = T;
+    const old = { n: 4, at: at - HEALS_DAY_S + 600 };
+    const st = { raised: "frozen" as const, at, told: false, fresh: at, freshRun: E, freshPass: "a".repeat(16), taken: at + 10, ended: at + 15,
+      restarted: at + 25, freshAt: at + 25, heals: [at - 3000, at - 2000, at - 1000], healsTold: at - HEALS_DAY_S - 10, says: [old] };
+    const j = stopJudge(st, { limit: null, excused: false, judge: true, h: { asked: at + 300, answered: at + 330 }, now: at + 600 });
+    expect(j.clear).toBe(true);
+    expect(j.st.says).toEqual([old, { n: 4, at: at + 600 }]);
+  });
+  test("the line is taken off before it is said: a state write that fails after delivery never says it twice (follow-up 3)", async () => {
+    const w = world();
+    owe(w, { says: [{ n: 4, at: T - 60 }] });
+    const broken = (f: string) => { if (f === w.p.stuck || f === w.p.stuckTold) throw new Error("disk"); };
+    w.say = () => { w.faults.write = broken; return 0; };
+    try { await w.pass(T); } finally { w.faults.write = undefined; }
+    await run(w, T + 300, T + 3600);
+    expect(says(w).length).toBe(1);
+    expect(w.stuck().says).toBeUndefined();
+  });
+  test("a write that fails before the send: nothing said that pass, and said once at the next (follow-up 3)", async () => {
+    const w = world();
+    owe(w, { says: [{ n: 4, at: T - 60 }] });
+    w.faults.write = (f: string) => { if (f === w.p.stuck || f === w.p.stuckTold) throw new Error("disk"); };
+    try { await w.pass(T); } finally { w.faults.write = undefined; }
+    expect(says(w)).toEqual([]);
+    await run(w, T + 300, T + 3600);
+    expect(says(w)).toEqual([["say", "Cain froze and was restarted 4 times today. Each fresh start brought him back."]]);
+  });
+  test(`after ${SAY_TRIES} failed sends, every line still owed goes as one grouped alarm, once (follow-up 3)`, async () => {
+    const w = world();
+    owe(w, { says: [{ n: 4, at: T - 7200 }, { n: 5, at: T - 60 }] });
+    w.say = () => 1;
+    await run(w, T, T + 3 * 3600);
+    expect(says(w).length).toBe(SAY_TRIES);
+    const alarms = w.notices.filter((n) => n[0] === "tell" && n[1] === "heals-unsaid");
+    expect(alarms.map((a) => a.slice(0, 3))).toEqual([["tell", "heals-unsaid", "4 times in the 24 hours up to today at 8:00 AM; 5 times in the 24 hours up to today at 9:59 AM"]]);
+    expect(alarms[0][3]).toMatch(/^[0-9a-f]{16}$/);                  // the raise's own fingerprint (round 2, C)
+    expect(w.stuck().says).toBeUndefined();
+    const NOTICE_TEXT = Bun.spawnSync(["bash", NOTICE, "text", "heals-unsaid", alarms[0][2]], { stdout: "pipe" }).stdout.toString();
+    expect(NOTICE_TEXT).toContain("each fresh start brought him back (4 times in the 24 hours up to today at 8:00 AM; 5 times");
+  });
+  test("a line kept by 0.25.2 (sayOwed) is read as a count made when it came due, and said once (follow-up 3)", async () => {
+    const w = world();
+    owe(w, { healsTold: T - 600, sayOwed: "Cain froze and was restarted 4 times today. Each fresh start brought him back." });
+    await run(w, T, T + 1800);
+    expect(says(w)).toEqual([["say", "Cain froze and was restarted 4 times today. Each fresh start brought him back."]]);
+    expect(JSON.parse(readFileSync(w.p.stuck, "utf8")).sayOwed).toBeUndefined();
+  });
+
+  // -- follow-up 4: the fallback never shadows stuck.json -------------------------------------------
+  test("a fallback whose removal failed never hides a later stuck.json: the clear is told once and stays (follow-up 4)", async () => {
+    const w = world();
+    mkdirSync(w.p.dir, { recursive: true, mode: 0o700 });
+    mkdirSync(w.p.stuck);                                             // stuck.json can't be written: the fallback keeps it
+    await w.pass(T);
+    w.answers = false;
+    await run(w, T + 300, T + 3600);
+    expect(w.tells()).toEqual([["tell", "frozen", "asked 10 minutes ago"]]);
+    expect(existsSync(w.p.stuckTold)).toBe(true);
+    rmSync(w.p.stuck, { recursive: true });                           // writable again
+    w.faults.rm = (f: string) => { if (f === w.p.stuckTold) throw new Error("busy"); };
+    try {
+      w.answers = true;
+      await run(w, T + 3600 + 300, T + 5 * 3600);
+    } finally { w.faults.rm = undefined; }
+    expect(existsSync(w.p.stuckTold)).toBe(true);                    // its removal failed every time
+    expect(w.clears()).toEqual([["clear", "stuck"]]);
+    expect(w.raised()).toBe(false);
+    expect(w.tells().length).toBe(1);
+  });
+  test("readStuck: the newer of the two files, by the sequence both carry; equal or unnumbered, the fallback (follow-up 4)", () => {
+    const w = world();
+    mkdirSync(w.p.dir, { recursive: true, mode: 0o700 });
+    mkdirSync(w.p.run, { recursive: true, mode: 0o700 });
+    writeFileSync(w.p.stuck, JSON.stringify({ heals: [1], kept: 5 }));
+    writeFileSync(w.p.stuckTold, JSON.stringify({ raised: "frozen", at: 1, kept: 4 }));
+    expect(readStuck(w.p)).toEqual({ heals: [1] });
+    writeFileSync(w.p.stuckTold, JSON.stringify({ raised: "frozen", at: 1, kept: 6 }));
+    expect(readStuck(w.p)).toEqual({ raised: "frozen", at: 1 });
+    writeFileSync(w.p.stuck, JSON.stringify({ heals: [1] }));
+    writeFileSync(w.p.stuckTold, JSON.stringify({ raised: "frozen", at: 1 }));
+    expect(readStuck(w.p)).toEqual({ raised: "frozen", at: 1 });
+  });
+
+  // -- point 5: the run script's comment reads whole --------------------------------------------------
+  test("the run script's fresh-mark comment reads whole, even with any line naming the owner taken out", () => {
+    const run = readFileSync(join(ROOT, "rootfs/etc/services.d/cain/run"), "utf8");
+    const to = run.indexOf("  if [ -e /run/cain/probe/fresh ]; then");
+    const from = run.lastIndexOf("  # His session didn't answer the liveness check and nothing moved", to);
+    const lines = run.slice(from, to).split("\n").filter((l) => l.trim());
+    expect(lines.every((l) => l.startsWith("  # "))).toBe(true);
+    expect(lines.filter((l) => /Dane/.test(l))).toEqual([]);
+    const said = lines.map((l) => l.slice(4)).join(" ");
+    expect(said).toContain("the probe's 30 minutes and its hour both run from that recorded start.");
+    expect(said).toMatch(/when one was already made within the hour before this freeze\.$/);
+  });
+});
+
+describe("the quiet heal's follow-ups, round 2 (0.25.3)", () => {
+  const E = "e".repeat(16);
+  async function frozen(w: ReturnType<typeof world>) {
+    await w.pass(T);
+    w.answers = false;
+    return (await toldAt(w, T + 300, T + 3600))!;
+  }
+  const says = (w: ReturnType<typeof world>) => w.notices.filter((n) => n[0] === "say");
+  const alarms = (w: ReturnType<typeof world>) => w.notices.filter((n) => n[0] === "tell" && n[1] === "heals-unsaid");
+  const owe = (w: ReturnType<typeof world>, st: object) => { mkdirSync(w.p.dir, { recursive: true, mode: 0o700 }); writeFileSync(w.p.stuck, JSON.stringify(st)); };
+  const LINE = "Cain froze and was restarted 4 times today. Each fresh start brought him back.";
+
+  // -- A: fresh-take reads his live screen, his transcript and the request's age again under the lock -----
+  test("a draft, a dialog, a turn or a transcript change that starts while fresh-take waits for the lock ends nothing (round 2, A)", async () => {
+    const DIALOG = `Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel\n`;
+    const cases: [string, (w: ReturnType<typeof world>) => void, string][] = [
+      ["draft", (w) => { w.view = { capture: READY, prompt: "draft\nhalf a sentence", screen: "other" }; }, "set aside: an unsent draft on his screen"],
+      ["dialog", (w) => { w.view = { capture: DIALOG, prompt: "dialog", screen: "other" }; }, "set aside: a dialog on his screen"],
+      ["turn", (w) => { w.view = { capture: working(30), prompt: "other", screen: "working" }; }, "set aside: a turn at work on his screen"],
+      ["transcript", (w) => { w.transcript = `${w.transcript}${REAL_ENTRY(9)}\n`; }, "set aside: his transcript moved since"],
+      ["no screen", (w) => { w.capture = false; }, "set aside: his screen couldn't be read"],
+    ];
+    for (const [what, land, said] of cases) {
+      const w = world();
+      w.runner = false;
+      w.transcript = toolCall(T + 600) + "\n";                       // a tool call from before the freeze: a working screen is a turn
+      const at = await frozen(w);
+      const out = freshTake(w.p, at + 10, E, "own", { ...w.io(), between: () => land(w) });
+      expect([what, out]).toEqual([what, said]);
+      expect([what, existsSync(w.p.freshTaken)]).toEqual([what, false]);
+      expect([what, w.fresh()]).toEqual([what, null]);
+      expect([what, lockFree(w)]).toEqual([what, true]);
+    }
+  });
+  test("a mark that went past its age while fresh-take waited for the lock ends nothing (round 2, A)", async () => {
+    const w = world();
+    w.runner = false;
+    const at = await frozen(w);
+    const out = freshTake(w.p, at + FRESH_WAIT_S, E, "own", { ...w.io(), between: () => Bun.sleepSync(1100) });
+    expect(out).toBe("set aside: stale by the time the lock was had");
+    expect(existsSync(w.p.freshTaken)).toBe(false);
+  });
+
+  // -- B: a line is kept in flight, never taken out before its send ------------------------------------
+  test("the line stays in the state, marked in flight with its delivery id, while it is sent (round 2, B)", async () => {
+    const w = world();
+    owe(w, { says: [{ n: 4, at: T - 60 }] });
+    let during: any[] | undefined;
+    w.say = () => { during = w.stuck().says; return 0; };
+    await w.pass(T);
+    expect(during).toEqual([{ n: 4, at: T - 60, id: `${T - 60}-4`, flight: T }]);
+    expect(w.stuck().says).toBeUndefined();                          // delivered: taken out only now
+  });
+  test("a send that fails while the state can't be written loses nothing: the line goes out once as the alarm (round 2, B)", async () => {
+    const w = world();
+    owe(w, { says: [{ n: 4, at: T - 60 }] });
+    const broken = (f: string) => { if (f === w.p.stuck || f === w.p.stuckTold) throw new Error("disk"); };
+    w.say = () => { w.faults.write = broken; return 1; };            // not delivered, and the put-back fails
+    try { await w.pass(T); } finally { w.faults.write = undefined; w.say = undefined; }
+    expect(w.stuck().says).toMatchObject([{ n: 4, flight: T }]);    // still there, in flight
+    await run(w, T + 300, T + 3600);
+    expect(says(w).length).toBe(1);
+    expect(alarms(w).map((a) => a.slice(0, 3))).toEqual([["tell", "heals-unsaid", "4 times in the 24 hours up to today at 9:59 AM"]]);
+    expect(w.stuck().says).toBeUndefined();
+  });
+  test("a line found in flight from an earlier pass (its send's outcome lost) goes once through the grouped alarm, never said again (round 2, B)", async () => {
+    const w = world();
+    owe(w, { says: [{ n: 4, at: T - 600, id: `${T - 600}-4`, flight: T - 300 }, { n: 5, at: T - 60 }] });
+    await run(w, T, T + 3600);
+    expect(says(w)).toEqual([]);
+    expect(alarms(w).length).toBe(1);
+    expect(alarms(w)[0][2]).toBe("4 times in the 24 hours up to today at 9:50 AM; 5 times in the 24 hours up to today at 9:59 AM");
+    expect(w.stuck().says).toBeUndefined();
+  });
+
+  // -- C: only notice.sh's delivered code counts, and each raise is a new one ---------------------------
+  test("the grouped alarm counts as delivered only on notice.sh's 0: an exit 1 or 5 keeps every line, told again with the same ref (round 2, C; round 3, 1)", async () => {
+    for (const code of [1, 5]) {
+      const w = world();
+      owe(w, { says: [{ n: 4, at: T - 60, tries: SAY_TRIES }] });
+      const orig = w.code;
+      w.code = code;
+      await w.pass(T);
+      expect([code, w.stuck().says?.length]).toEqual([code, 1]);    // not delivered: kept
+      w.code = orig;
+      await w.pass(T + 300);
+      const a = alarms(w);
+      expect([code, a.length]).toEqual([code, 2]);
+      expect(a[0][3]).toBe(a[1][3]);                                  // the same raise, retried (round 3, 1)
+      expect([code, w.stuck().says]).toEqual([code, undefined]);
+    }
+  });
+  function rig() {
+    const dir = mkdtempSync(join(tmpdir(), "heals-notice-"));
+    mkdirSync(join(dir, "opt"));
+    writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\nprintf '%s\\n' "$1" >> "${dir}/bot"\n`, { mode: 0o755 });
+    writeFileSync(join(dir, "options.json"), JSON.stringify({ notice_hook: "h".repeat(40) }));
+    const posts: any[] = [];
+    const server = Bun.serve({ port: 0, async fetch(req) { posts.push(await req.json()); return new Response("ok"); } });
+    const env = { ...process.env, NOTICE_OPT: join(dir, "opt"), NOTICE_DATA: dir, NOTICE_OPTIONS: join(dir, "options.json"),
+      NOTICE_URL: `http://127.0.0.1:${server.port}`, NOTICE_PROBED: join(dir, "probed"), NOTICE_BOOT: String(Math.floor(Date.now() / 1000)) };
+    const call = async (...a: string[]) => { const pr = Bun.spawn(["bash", NOTICE, ...a], { env, stdout: "pipe", stderr: "pipe" }); return await pr.exited; };
+    const bot = () => existsSync(join(dir, "bot")) ? readFileSync(join(dir, "bot"), "utf8").trim().split("\n") : [];
+    return { server, call, bot, on: () => posts.filter((x) => x.state === "on" && x.alarm === "heals-unsaid") };
+  }
+  test("two heals-unsaid alarms on different days, worded the same, both reach the owner; the same raise told again after delivery sends nothing and exits 0 (round 2, C; round 3, 1)", async () => {
+    const { server, call, bot, on } = rig();
+    try {
+      const words = "4 times in the 24 hours up to today at 8:00 AM";
+      expect(await call("tell", "heals-unsaid", words, "a".repeat(16))).toBe(0);     // one day
+      expect(await call("tell", "heals-unsaid", words, "a".repeat(16))).toBe(0);     // the same raise again: delivered already, nothing new
+      expect(bot().length).toBe(1);
+      expect(on().length).toBe(1);
+      expect(await call("tell", "heals-unsaid", words, "b".repeat(16))).toBe(0);     // another day, the same words
+      expect(bot().length).toBe(2);
+      expect(on().length).toBe(2);
+      expect(await call("tell", "frozen", "asked 10 minutes ago", "c".repeat(16))).toBe(0);   // other alarms take no fingerprint
+      expect(await call("tell", "frozen", "asked 10 minutes ago", "d".repeat(16))).toBe(0);
+      expect(bot().length).toBe(3);
+    } finally { server.stop(true); }
+  });
+
+  // -- D: a kernel lock, never removed, never taken over ----------------------------------------------
+  test("a held lock whose file looks old is never taken over or removed: fresh-take waits (round 2, D)", async () => {
+    const w = world();
+    w.runner = false;
+    const at = await frozen(w);
+    const held = freshLockTry(w.p)!;
+    const old = Date.now() / 1000 - 3600;
+    utimesSync(w.p.freshLock, old, old);                             // what the exclusive-create lock read as stale
+    try {
+      expect(freshTake(w.p, at + 10, E, "own", w.io())).toBe("wait: the fresh lock is held");
+      expect(existsSync(w.p.freshLock)).toBe(true);
+      expect(existsSync(w.p.freshTaken)).toBe(false);
+      expect(freshLockTry(w.p)).toBeNull();                          // still the holder's
+    } finally { closeSync(held); }
+    expect(freshTake(w.p, at + 20, E, "own", w.io())).toBe(`end ${w.stuck().freshPass}`);
+    expect(existsSync(w.p.freshLock)).toBe(true);                    // let go, never unlinked
+    expect(lockFree(w)).toBe(true);
+  });
+  test("a holder that ends without letting go holds nothing: the kernel lets go with it (round 2, D)", () => {
+    const w = world();
+    mkdirSync(w.p.run, { recursive: true, mode: 0o700 });
+    const script = join(w.dir, "holder.ts");
+    writeFileSync(script, `import { freshLockTry, paths } from ${JSON.stringify(join(ROOT, "rootfs/opt/cain/probe/main.ts"))};
+const fd = freshLockTry(paths({ PROBE_DIR: ${JSON.stringify(w.p.dir)}, PROBE_RUN: ${JSON.stringify(w.p.run)} }));
+console.log(fd === null ? "busy" : "held");
+process.exit(0);
+`);
+    const held = freshLockTry(w.p)!;
+    expect(Bun.spawnSync(["bun", script]).stdout.toString().trim()).toBe("busy");   // another process sees it held
+    closeSync(held);
+    expect(Bun.spawnSync(["bun", script]).stdout.toString().trim()).toBe("held");   // took it, then exited holding it
+    expect(lockFree(w)).toBe(true);
+  });
+
+  // -- E: an abandoned take's clear counts nothing ----------------------------------------------------
+  test("an abandoned take's clear adds no heal and sets no freshOk (round 2, E)", () => {
+    const at = T;
+    const st = { raised: "frozen" as const, at, told: false, fresh: at, freshRun: E, freshPass: "a".repeat(16), taken: at + 10,
+      heals: [at - 5000], freshAt: at - 5000 };
+    const j = stopJudge(st, { limit: null, excused: false, judge: true, h: { asked: at + 500, answered: at + 520 }, now: at + 10 + TAKEN_EXPIRE_S });
+    expect(j.clear).toBe(true);
+    expect(j.st).toEqual({ heals: [at - 5000], freshAt: at - 5000 });   // nothing added: no null heal, no freshOk
+  });
+
+  // -- F: the bound covers the run script's worst case, plus one probe interval -------------------------
+  test("a take still being carried out at the run script's worst case is not read as abandoned (round 2, F)", () => {
+    const at = T;
+    const st = { raised: "frozen" as const, at, told: false, fresh: at, freshRun: E, freshPass: "a".repeat(16), taken: at + 10 };
+    // His old run answers an ask after the take, before the run script ends it: nothing clears yet.
+    const j = stopJudge(st, { limit: null, excused: false, judge: true, h: { asked: at + 100, answered: at + 120 }, now: at + 10 + 300 });
+    expect(j.clear).toBeUndefined();
+    expect(TAKEN_EXPIRE_S).toBe(TAKE_WORST_S + PASS_EVERY_S);
+    expect(TAKEN_EXPIRE_S).toBeLessThan(FRESH_WAIT_S + SLACK_S);
+    // TAKE_WORST_S is the sum of the run script's own timeouts from the taken marker on.
+    const run = readFileSync(join(ROOT, "rootfs/etc/services.d/cain/run"), "utf8");
+    expect(run).toContain('fresh_for="$(timeout 30 bun "$OPT/probe/main.ts" fresh-take');
+    expect(run).toContain('timeout 30 bun "$OPT/probe/main.ts" fresh-done');
+    const end = run.slice(run.indexOf("end_his_session() {"), run.indexOf("fail_closed() {"));
+    expect(end).toContain('timeout 30 bun "${OPT:-/opt/cain}/probe/main.ts" session-asked');
+    expect(end).toContain("timeout 10 $TMUX_CMD -u kill-session");
+    expect(end).toContain("for i in 1 2 3; do");
+    expect(end).toContain("timeout 10 setpriv");
+    expect(TAKE_WORST_S).toBe(30 + 30 + 10 + 3 * (10 + 1) + 30);
+  });
+
+  // -- G: 0.25.2's line migrated, a future count clamped ----------------------------------------------
+  test("a 0.25.2 line with no healsTold is migrated with the time now, and one that can't be read is dropped with a log line (round 2, G)", () => {
+    const w = world();
+    owe(w, { sayOwed: LINE });
+    expect(readStuck(w.p, T)).toEqual({ says: [{ n: 4, at: T }] });
+    owe(w, { sayOwed: "something else" });
+    const logs: string[] = [];
+    const orig = console.log;
+    console.log = (m: string) => { logs.push(m); };
+    try { expect(readStuck(w.p, T)).toEqual({}); } finally { console.log = orig; }
+    expect(logs).toContain("[cain] probe: a line of the day's quiet heals kept by an earlier version couldn't be read: dropped");
+  });
+  test("a count dated ahead of now is said as today's, never dropped (round 2, G)", async () => {
+    expect(healsLine({ n: 4, at: T + 120 }, T, TZ)).toBe(LINE);
+    const w = world();
+    owe(w, { says: [{ n: 4, at: T + 600 }] });
+    await w.pass(T);
+    expect(says(w)).toEqual([["say", LINE]]);
+  });
+
+  // -- H: no module-level fault hook ------------------------------------------------------------------
+  test("faults come only through a pass's or a take's dependencies, and last only for that call (round 2, H)", async () => {
+    const M = await import("../rootfs/opt/cain/probe/main");
+    expect("faults" in M).toBe(false);
+    const w = world();
+    w.faults.write = (f: string) => { if (f === w.p.alive) throw new Error("disk"); };
+    await expect(w.pass(T)).rejects.toThrow("disk");                 // inside the pass, it applies
+    M.writeWhole(w.p.alive, "1\n");                                   // outside it, nothing is made to fail
+    expect(readFileSync(w.p.alive, "utf8")).toBe("1\n");
   });
 });
 
@@ -1045,5 +1519,225 @@ describe("delivery: his bot and the phone, both at the raise, once a stop", () =
     expect(text("frozen-again").split("\n")[0]).toBe("Cain froze again");
     expect(text("frozen-again")).toContain("froze again within the hour after a fresh start had brought him back");
     expect(text("frozen-nostart")).toContain("could not start it fresh");
+  });
+});
+
+describe("the quiet heal's follow-ups, round 3 (0.25.3)", () => {
+  const E = "e".repeat(16);
+  const alarms = (w: ReturnType<typeof world>) => w.notices.filter((n) => n[0] === "tell" && n[1] === "heals-unsaid");
+  const owe = (w: ReturnType<typeof world>, st: object) => { mkdirSync(w.p.dir, { recursive: true, mode: 0o700 }); writeFileSync(w.p.stuck, JSON.stringify(st)); };
+  // notice.sh with his bot and Home Assistant each up or down: a "down" flag file makes each refuse.
+  function rig() {
+    const dir = mkdtempSync(join(tmpdir(), "heals-down-"));
+    mkdirSync(join(dir, "opt"));
+    writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\n[ -e "${dir}/bot-down" ] && exit 1\nprintf '%s\\n' "$1" >> "${dir}/bot"\n`, { mode: 0o755 });
+    writeFileSync(join(dir, "options.json"), JSON.stringify({ notice_hook: "h".repeat(40) }));
+    const posts: any[] = [];
+    const server = Bun.serve({ port: 0, async fetch(req) {
+      const body = await req.json();
+      if (existsSync(join(dir, "ha-down"))) return new Response("down", { status: 500 });
+      posts.push(body); return new Response("ok");
+    } });
+    const env = { ...process.env, NOTICE_OPT: join(dir, "opt"), NOTICE_DATA: dir, NOTICE_OPTIONS: join(dir, "options.json"),
+      NOTICE_URL: `http://127.0.0.1:${server.port}`, NOTICE_PROBED: join(dir, "probed"), NOTICE_BOOT: String(Math.floor(Date.now() / 1000)) };
+    const call = async (...a: string[]) => { const pr = Bun.spawn(["bash", NOTICE, ...a], { env, stdout: "pipe", stderr: "pipe" }); return await pr.exited; };
+    const callSync = (...a: string[]) => Bun.spawnSync(["bash", NOTICE, ...a], { env, stdout: "pipe", stderr: "pipe" }).exitCode;
+    const bot = () => existsSync(join(dir, "bot")) ? readFileSync(join(dir, "bot"), "utf8").trim().split("\n") : [];
+    const down = (what: "bot" | "ha", on: boolean) => { if (on) writeFileSync(join(dir, `${what}-down`), ""); else rmSync(join(dir, `${what}-down`), { force: true }); };
+    return { dir, server, call, callSync, bot, down, on: () => posts.filter((x) => x.state === "on" && x.alarm === "heals-unsaid") };
+  }
+
+  // -- 1: a heals-unsaid raise that reached no one is never replaced ----------------------------------
+  test("both channels down across two raises: both counts survive, and are delivered once when a channel returns (round 3, 1)", async () => {
+    const { server, call, bot, down, on } = rig();
+    try {
+      down("bot", true); down("ha", true);
+      const one = "4 times in the 24 hours up to yesterday at 8:00 AM", two = "5 times in the 24 hours up to today at 9:00 AM";
+      expect(await call("tell", "heals-unsaid", one, "a".repeat(16))).toBe(5);       // kept, not yet sent
+      expect(await call("tell", "heals-unsaid", two, "b".repeat(16))).toBe(5);       // a new raise: folded in, never replacing
+      expect(await call("tell", "heals-unsaid", one, "a".repeat(16))).toBe(5);       // a retry while still down
+      expect([bot().length, on().length]).toEqual([0, 0]);
+      down("bot", false);                                                              // his bot comes back
+      expect(await call("tell", "heals-unsaid", one, "a".repeat(16))).toBe(0);       // delivered now
+      expect(await call("tell", "heals-unsaid", two, "b".repeat(16))).toBe(0);       // the folded raise: acknowledged, nothing sent
+      expect(await call("tick")).toBe(0);
+      expect(bot().length).toBe(1);
+      expect(bot()[0]).toContain(one);
+      expect(bot()[0]).toContain(two);
+      down("ha", false);
+      expect(await call("tick")).toBe(0);                                             // Home Assistant gets it once, both counts in it
+      expect(on().length).toBe(1);
+      expect(on()[0].message).toContain(one);
+      expect(on()[0].message).toContain(two);
+      expect(await call("tick")).toBe(0);
+      expect([bot().length, on().length]).toEqual([1, 1]);
+    } finally { server.stop(true); }
+  });
+  test("the probe keeps a batch's ref and lines before its first send and tells the very same ref until notice.sh delivers it (round 3, 1)", async () => {
+    const { dir, server, callSync, bot, down } = rig();
+    try {
+      // His bot only (a synchronous call here can't be answered by this process's own Home Assistant stand-in).
+      writeFileSync(join(dir, "options.json"), "{}");
+      const w = world();
+      w.real = (...a: string[]) => (a[0] === "tell" && a[1] === "heals-unsaid") ? callSync(...a) : 0;
+      down("bot", true);
+      owe(w, { says: [{ n: 4, at: T - 600, tries: SAY_TRIES }] });
+      let kept: any;
+      const orig = w.real;
+      w.real = (...a: string[]) => { if (a[1] === "heals-unsaid") kept = w.stuck().says; return orig(...a); };
+      await w.pass(T);
+      w.real = orig;
+      expect(kept).toMatchObject([{ n: 4, flight: T, batch: alarms(w)[0][3] }]);        // kept with its ref before the send
+      await run(w, T + 300, T + 900);
+      expect(w.stuck().says?.length).toBe(1);                                            // not through: kept
+      const refs = new Set(alarms(w).map((a) => a[3]));
+      expect(refs.size).toBe(1);                                                          // one ref on every retry
+      down("bot", false);
+      await run(w, T + 1200, T + 1800);
+      expect(bot().length).toBe(1);                                                       // delivered once
+      expect(bot()[0]).toContain("4 times in the 24 hours up to today at 9:50 AM");
+      expect(w.stuck().says).toBeUndefined();
+    } finally { server.stop(true); }
+  });
+
+  // -- 2: an abandoned take has a pass's room before the no-start tell ---------------------------------
+  const taken = (at: number) => ({ raised: "frozen" as const, at, told: false, fresh: at, freshRun: E, freshPass: "a".repeat(16), taken: at + 10 });
+  test("the no-start deadline of a taken mark runs from the taken marker, a full probe interval past its expiry (round 3, 2)", () => {
+    expect(TAKEN_NOSTART_S).toBeGreaterThanOrEqual(TAKEN_EXPIRE_S + PASS_EVERY_S);
+    const at = T, st = taken(at);
+    const f = { limit: null, excused: false, judge: true };
+    // A pass inside the window, a full interval after the expiry, with an answer to an ask made after the take: down quietly.
+    const inside = at + 10 + TAKEN_EXPIRE_S + PASS_EVERY_S;
+    expect(inside).toBeLessThan(at + 10 + TAKEN_NOSTART_S);
+    const j = stopJudge(st, { ...f, h: { asked: at + 300, answered: at + 330 }, now: inside });
+    expect(j.clear).toBe(true);
+    expect(j.tell).toBeUndefined();
+    // The same pass with no answer: nothing told yet (before round 3 it was told at 7.5 minutes from the take).
+    expect(stopJudge(st, { ...f, h: { asked: at + 300 }, now: inside }).tell).toBeUndefined();
+    // An answer to an ask made before the take never counts.
+    expect(stopJudge(st, { ...f, h: { asked: at + 5, answered: at + 330 }, now: inside }).clear).toBeUndefined();
+    // No answer: told at the deadline.
+    expect(stopJudge(st, { ...f, h: { asked: at + 300 }, now: at + 10 + TAKEN_NOSTART_S - 1 }).tell).toBeUndefined();
+    expect(stopJudge(st, { ...f, h: { asked: at + 300 }, now: at + 10 + TAKEN_NOSTART_S }).tell?.kind).toBe("frozen-nostart");
+  });
+  async function abandoned(w: ReturnType<typeof world>) {
+    w.runner = false;
+    await w.pass(T);
+    w.answers = false;
+    const at = (await toldAt(w, T + 300, T + 3600))!;
+    const out = freshTake(w.p, at + 10, E, "own", w.io());              // taken, then the run script never ends the run
+    expect(out.startsWith("end ")).toBe(true);
+    return at;
+  }
+  test("passes after an abandoned take: his answer to an ask after the take, read inside the window, brings it down quietly (round 3, 2)", async () => {
+    const w = world();
+    const at = await abandoned(w);
+    w.answers = true;                                                   // the old run, never ended, answers the next ask
+    await run(w, at + 300, at + 10 + TAKEN_NOSTART_S + 2 * PASS_EVERY_S);
+    expect(w.tells()).toEqual([]);
+    expect(w.raised()).toBe(false);
+    expect(w.stuck().heals).toBeUndefined();                            // no fresh start happened: nothing counted
+  });
+  test("passes after an abandoned take with no answer: told once it reaches the deadline, not before (round 3, 2)", async () => {
+    const w = world();
+    const at = await abandoned(w);
+    const when = await (async () => { for (let t = at + 300; t <= at + 3600; t += PASS_EVERY_S) { await w.pass(t); if (w.tells().length) return t; } return null; })();
+    expect(w.tells().map((n) => n[1])).toEqual(["frozen-nostart"]);
+    expect(when! - (at + 10)).toBeGreaterThanOrEqual(TAKEN_NOSTART_S);
+    expect(when! - (at + 10)).toBeLessThan(TAKEN_NOSTART_S + PASS_EVERY_S);
+  });
+  test("an answer that lands just before the no-start tell is read again, and clears quietly instead (round 3, 2)", async () => {
+    const w = world();
+    const at = await abandoned(w);
+    // The pass at the deadline: an ask after the take is open, and his answer lands between the two reads.
+    const due = at + 10 + TAKEN_NOSTART_S;
+    await run(w, at + 300, due - PASS_EVERY_S);
+    expect(w.tells()).toEqual([]);
+    const h = JSON.parse(readFileSync(w.p.hourly, "utf8"));
+    expect(h.asked).toBeGreaterThan(at + 10);
+    expect(h.answered).toBeUndefined();
+    w.between = () => writeFileSync(w.p.answered, `${due - 5}\n`);
+    await w.pass(due);
+    expect(w.tells()).toEqual([]);
+    expect(w.raised()).toBe(false);
+  });
+
+  // -- 3: flock from the process's own libc, any non-zero held, one alarm when it can't load -------------
+  test("flock is found in the C library the process itself has mapped, before the list of names (round 3, 3)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "maps-"));
+    const maps = join(dir, "maps");
+    writeFileSync(maps, [
+      "7f0000000000-7f0000001000 r-xp 00000000 08:01 123 /lib/ld-musl-aarch64.so.1",
+      "7f0000002000-7f0000003000 r--p 00000000 08:01 124 /usr/lib/aarch64-linux-gnu/libc.so.6",
+      "7f0000004000-7f0000005000 r--p 00000000 08:01 125 /usr/lib/aarch64-linux-gnu/libcrypto.so.3",
+      "7f0000006000-7f0000007000 rw-p 00000000 00:00 0 [heap]",
+    ].join("\n"));
+    expect(ownLibcs(maps)).toEqual(["/lib/ld-musl-aarch64.so.1", "/usr/lib/aarch64-linux-gnu/libc.so.6"]);
+    expect(ownLibcs().length).toBeGreaterThan(0);                       // this process's own
+    expect(flockLoad()).not.toBeNull();
+    expect(flockLoad(["no-such-libc.so"])).not.toBeNull();             // loaded once, kept
+  });
+  test("flock that can't be loaded is logged and raises one alarm, once (round 3, 3)", () => {
+    const told: string[][] = [];
+    const logs: string[] = [];
+    const orig = console.log;
+    console.log = (m: string) => { logs.push(m); };
+    try {
+      expect(flockCheck((...a) => { told.push(a); return 0; }, () => null)).toBe(false);
+      expect(flockCheck((...a) => { told.push(a); return 0; }, () => null)).toBe(false);
+    } finally { console.log = orig; }
+    expect(told.map((a) => a.slice(0, 2))).toEqual([["tell", "fresh-lock"]]);
+    expect(logs.filter((l) => l.includes("flock can't be loaded")).length).toBe(2);
+    const t = Bun.spawnSync(["bash", NOTICE, "text", "fresh-lock", told[0][2]], { stdout: "pipe" }).stdout.toString();
+    expect(t.split("\n")[0]).toBe("Cain's quiet fresh starts are off");
+    expect(t).toContain("told as before");
+  });
+  test("a lock held by another process is waited for, whatever flock answers, and had once it is let go (round 3, 3)", () => {
+    const w = world();
+    mkdirSync(w.p.run, { recursive: true, mode: 0o700 });
+    const script = join(w.dir, "holder.ts");
+    writeFileSync(script, `import { closeSync } from "node:fs";
+import { freshLockTry, paths } from ${JSON.stringify(join(ROOT, "rootfs/opt/cain/probe/main.ts"))};
+const fd = freshLockTry(paths({ PROBE_DIR: ${JSON.stringify(w.p.dir)}, PROBE_RUN: ${JSON.stringify(w.p.run)} }))!;
+console.log("held");
+await Bun.sleep(800);
+closeSync(fd);
+`);
+    const child = Bun.spawn(["bun", script], { stdout: "pipe" });
+    for (let i = 0; i < 200 && lockFree(w); i++) Bun.sleepSync(20);  // until the child holds it
+    const t0 = Date.now();
+    expect(withFreshLock(w.p, () => "mine")).toBe("mine");
+    expect(Date.now() - t0).toBeGreaterThan(100);                      // it waited, then had it
+    child.kill();
+  });
+  test("the image build takes, sees held and lets go of the lock (lock-selftest, in the Dockerfile's check step) (round 3, 3)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "selftest-"));
+    const r = Bun.spawnSync(["bun", join(ROOT, "rootfs/opt/cain/probe/main.ts"), "lock-selftest", join(dir, "lock")], { stdout: "pipe" });
+    expect(r.stdout.toString().trim()).toBe("the fresh lock is taken, held and let go");
+    expect(r.exitCode).toBe(0);
+    const docker = readFileSync(join(ROOT, "Dockerfile"), "utf8");
+    const check = docker.slice(docker.indexOf("RUN find / -xdev -type f -perm /6000"));
+    expect(check).toContain('bun /opt/cain/probe/main.ts lock-selftest "$lockdir"');
+  });
+
+  // -- 4: the fault hook is the call's own, through an await ------------------------------------------
+  test("two overlapping passes, one with a fault hook and one without: each keeps its own across the await (round 3, 4)", async () => {
+    const a = world(), b = world();
+    for (const w of [a, b]) { await w.pass(T); mkdirSync(w.p.dir, { recursive: true, mode: 0o700 }); writeFileSync(w.p.alarmed, `${T} probe\n`); }
+    let goA!: (v: boolean) => void, goB!: (v: boolean) => void;
+    a.ping = () => new Promise((r) => { goA = r; });
+    b.ping = () => new Promise((r) => { goB = r; });
+    b.faults.rm = (f: string) => { if (f.endsWith("alarmed")) throw new Error("b's hook"); };   // would hit A's too, if shared
+
+    const pa = a.pass(T + 300);                                          // A waits at its ping, no hook
+    await Bun.sleep(10);
+    const pb = b.pass(T + 300).then(() => "done", (e) => String(e));     // B starts meanwhile, with its hook
+    await Bun.sleep(10);
+    goA(true);
+    await pa;                                                            // A finishes while B is still at its await
+    expect(existsSync(a.p.alarmed)).toBe(false);                         // A's removal ran without B's hook
+    goB(true);
+    expect(await pb).toContain("b's hook");                              // B's own hook still applies after A ended
+    expect(existsSync(b.p.alarmed)).toBe(true);
   });
 });
