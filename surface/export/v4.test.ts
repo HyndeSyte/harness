@@ -59,7 +59,7 @@ const one = (rows: string[], lines?: string[]) => buildSnapshot(record(rows, lin
 describe("version 4 from the record", () => {
   test("the version and the readers' versions", () => {
     expect(SNAPSHOT_VERSION).toBe(4);
-    expect(READ_VERSIONS).toEqual([3, 4]);
+    expect(READ_VERSIONS).toEqual([3, 4, 5]);
     // One version 4 constant (shared/v4.ts): canonical's version, the builder's and the dispatch's.
     expect(SNAPSHOT_VERSION).toBe(SNAPSHOT_VERSION_4);
     expect(snap.version).toBe(SNAPSHOT_VERSION_4);
