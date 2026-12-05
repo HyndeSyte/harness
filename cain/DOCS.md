@@ -213,9 +213,23 @@ mix-up before a change can reach a Ship card.
 ## The surface feed (since 0.21.0)
 
 Your site fills itself: after each change to your open list (`state/PENDING.md`, `state/holds.json`,
-`state/notes/`), and after each change to the filter, the App uploads a fresh signed snapshot, with no
+`state/notes/`, and since 0.26.0 `state/surface.md`), after each change to what waits on your tap in Discord,
+and after each change to the filter, the App uploads a fresh signed snapshot, with no
 approval per upload. Root does it (`/opt/cain/feed/main.ts`), uploading as a user of its own (`surface`),
 never as Cain; Cain can't read the signing key, the tokens, the filter or the rows left out.
+
+**Needs you, live (since 0.26.0).** Your site's Needs you starts with what waits on your tap in Discord now:
+each open question or card with buttons, in the words you saw, how long ago it was asked, and Open in Discord,
+which opens that message. Root reads them from the link's own records (read only) each minute; an answer, an
+expiry or buttons coming off take a row away at the next upload. A question whose words your filter would hold
+shows only as "A question waits in Discord" with its link: the filter reads the whole text first, and any word
+off the word lists, a name or a money or health word holds it too. Only the question's words and the link leave
+the Pi. Past 50 open questions the newest 50 show, with how many more wait and a link to your conversation.
+The filter runs as root: the uploader is handed only the words that passed, never a question's whole text.
+If the link's records can't be read, your site keeps the questions it last showed, changes to your list still
+go up with them, the feed's status says so at once, and after 10 minutes it tells you (Your site stopped
+updating) until they can be read again and an upload has gone through. Held texts are listed in `left-out.txt`. Things on your list marked for you follow, as things to do.
+(surface/README.md, Needs you, live.)
 
 **What it keeps.** `/data/surface-feed` is root's (0711): `status.txt` (one line Cain may read: counts, the
 key-list line, the rotation, the last upload), `state.json`, `rotation.json` (each probe's real answer and

@@ -15,6 +15,9 @@ import {
   isRevision,
   parseKeyEntries,
   PURPOSE_SNAPSHOT,
+  signedFieldsOf,
+  v5Fields,
+  waitingProblem,
 } from "../../shared/canonical";
 import {
   AREAS,
@@ -30,10 +33,11 @@ import {
   type SignedV4,
   type ThemeCount,
 } from "../../shared/v4";
+import { dmLinkOf, isDiscordLink, SNAPSHOT_VERSION_5, WAITING_MAX, type Waiting } from "../../shared/v5";
 
 ed.hashes.sha512 = sha512;
 
-export type { Area, Item, Move, ThemeCount };
+export type { Area, Item, Move, ThemeCount, Waiting };
 
 // What the screens draw: the items in the order they are shown, every theme's counts, and the counts of
 // rows not shown.
@@ -48,6 +52,13 @@ export interface Board {
   // A question and a one-tap reply for a Needs you card, by item id. Version 4 carries none, so only the
   // dev fixture fills it today; a card without one asks with its title.
   asks?: Record<string, Ask>;
+  // Version 5 (Cain 0.26.0): what waits on his tap in Discord now, newest first, each with a link to its
+  // message. Version 4 carries none.
+  waiting?: Waiting[];
+  // Round 1 of review: how many more wait past the rows sent (waiting_more), and a link to his DM in Discord
+  // where they are, from the rows' own links (null without one).
+  waitingMore?: number;
+  dmLink?: string | null;
 }
 
 export interface Ask {
@@ -68,7 +79,7 @@ export type Loaded = { ok: true; board: Board } | { ok: false; reason: Reason };
 export function supported(raw: unknown): boolean {
   if (!raw || typeof raw !== "object") return false;
   const s = raw as Record<string, unknown>;
-  return s.version === SNAPSHOT_VERSION_4 && s.app === APP_ID && s.purpose === PURPOSE_SNAPSHOT;
+  return (s.version === SNAPSHOT_VERSION_4 || s.version === SNAPSHOT_VERSION_5) && s.app === APP_ID && s.purpose === PURPOSE_SNAPSHOT;
 }
 
 const hasExactly = (o: Record<string, unknown>, fields: readonly string[]) => {
@@ -79,8 +90,18 @@ const hasExactly = (o: Record<string, unknown>, fields: readonly string[]) => {
 // A received version 4 snapshot's shape before its signature: exactly the signed fields and sig, a known
 // envelope, a 16-hex key id, an exact ISO made_at, a revision or null, items and themes each with exactly
 // their fields, and three counts.
+// Version 5 is version 4 plus its waiting rows and live (shared/v5.ts), checked the same way.
 export function wellFormedV4(s: unknown): s is SignedV4 & { sig: string } {
-  if (!isPlainObject(s) || !hasExactly(s, [...SIGNED_FIELDS_V4, "sig"]) || !supported(s)) return false;
+  if (!isPlainObject(s) || !supported(s)) return false;
+  // Round 2 of review: waiting_more may be absent from a version 5 (signed without it); it reads as 0.
+  const fields = v5Fields(s) ?? SIGNED_FIELDS_V4;
+  if (!hasExactly(s, [...fields, "sig"])) return false;
+  if (s.version === SNAPSHOT_VERSION_5) {
+    const more = s.waiting_more ?? 0;
+    if (!isCount(s.live) || !isCount(more) || !Array.isArray(s.items)) return false;
+    if (more > 0 && !(Array.isArray(s.waiting) && s.waiting.length === WAITING_MAX)) return false;
+    if (waitingProblem(s.waiting, s.items.map((i) => (isPlainObject(i) ? String(i.id) : ""))) !== null) return false;
+  }
   if (typeof s.sig !== "string" || typeof s.key_id !== "string" || !/^[0-9a-f]{16}$/.test(s.key_id)) return false;
   if (!isIsoTime(s.made_at) || (s.revision !== null && !isRevision(s.revision))) return false;
   if (!Array.isArray(s.items) || !s.items.every((i) => isPlainObject(i) && hasExactly(i, ITEM_FIELDS))) return false;
@@ -91,7 +112,7 @@ export function wellFormedV4(s: unknown): s is SignedV4 & { sig: string } {
 // What the signature covers: exactly the version 4 signed fields as received.
 export function signedBytesV4(s: object): Uint8Array {
   const picked: Record<string, unknown> = {};
-  for (const k of SIGNED_FIELDS_V4) picked[k] = Reflect.get(s, k);
+  for (const k of signedFieldsOf(Reflect.get(s, "version")) ?? SIGNED_FIELDS_V4) picked[k] = Reflect.get(s, k);
   return new TextEncoder().encode(canonical(picked));
 }
 
@@ -125,6 +146,8 @@ export function toBoard(raw: {
   excluded_rows?: unknown;
   skipped_rows?: unknown;
   unwritten_rows?: unknown;
+  waiting?: unknown;
+  waiting_more?: unknown;
 }): Board {
   const items: Item[] = [];
   let dropped = 0;
@@ -159,7 +182,18 @@ export function toBoard(raw: {
     return { theme, count, paused };
   });
   const n = (v: unknown) => (isCount(v) ? v : 0);
+  // Only rows that fit, each a text, a link to his Discord DM and a time; an item code no item has is dropped.
+  const ids = new Set(items.map((i) => i.id));
+  const waiting: Waiting[] = [];
+  for (const w of Array.isArray(raw.waiting) ? raw.waiting : []) {
+    const r = (w && typeof w === "object" ? w : {}) as Record<string, unknown>;
+    if (!str(r.text) || !r.text.trim() || !isDiscordLink(r.link) || !isTime(r.posted)) continue;
+    waiting.push({ text: r.text, link: r.link, posted: r.posted, item: str(r.item) && ids.has(r.item) ? r.item : null });
+  }
   return {
+    waiting,
+    waitingMore: isCount(raw.waiting_more) ? raw.waiting_more : 0,
+    dmLink: waiting.length ? dmLinkOf(waiting[0].link) : null,
     madeAt: raw.made_at,
     items: sortItems(items),
     themes,

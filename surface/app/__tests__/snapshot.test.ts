@@ -94,9 +94,9 @@ describe("version 4: shape and signature", () => {
     expect(verify({ ...clone(), key_id: id2 }, list)).toBe(false);
   });
 
-  test("version 3, 1 or 5, another app or another purpose is unsupported, before the signature is read", () => {
+  test("version 3, 1 or 6, another app or another purpose is unsupported, before the signature is read", () => {
     expect(check(v3, v3pub)).toEqual({ ok: false, reason: "unsupported" });
-    for (const over of [{ version: 1 }, { version: 3 }, { version: 5 }, { app: "other" }, { purpose: "command" }]) {
+    for (const over of [{ version: 1 }, { version: 3 }, { version: 6 }, { app: "other" }, { purpose: "command" }]) {
       expect(check({ ...clone(), ...over }, pub)).toEqual({ ok: false, reason: "unsupported" });
     }
   });
@@ -186,5 +186,66 @@ describe("one canonical form, across runtimes", () => {
     const v = JSON.parse(JSON.stringify(vector));
     v.threads[0].step = v.threads[0].step.replace("𝄞", "𝄢");
     expect(ed.verify(fromBase64(v.sig), signedBytesOf(v), raw32)).toBe(false);
+  });
+});
+
+// Cain 0.26.0: version 5, what waits on his tap in Discord.
+describe("version 5: the waiting rows", () => {
+  const DM = "100000000000000001";
+  const row = (n: number, posted: string, item: string | null = null) => ({ text: `Question ${n}?`, link: `https://discord.com/channels/@me/${DM}/${String(200000000000000000n + BigInt(n))}`, posted, item });
+  test("toBoard keeps rows that fit, and drops an item code no item has", () => {
+    const b = toBoard({ made_at: "2026-12-03T12:00:00.000Z", items: [], themes: [], waiting: [row(1, "2026-12-03T10:00:00.000Z", "P9"), { text: "x", link: "https://evil.example/x", posted: "2026-12-03T10:00:00.000Z", item: null }] });
+    expect(b.waiting).toEqual([row(1, "2026-12-03T10:00:00.000Z", null)]);
+  });
+  test("a version 4 board has none", () => {
+    expect(toBoard({ made_at: "2026-12-03T12:00:00.000Z", items: [], themes: [] }).waiting).toEqual([]);
+  });
+});
+
+// fixtures/v5.json: signed by the exporter itself (fixtures/make-v5.ts), one row held by the filter.
+describe("version 5: the exporter's own signed snapshot", () => {
+  const v5 = JSON.parse(readFileSync(join(__dirname, "fixtures/v5.json"), "utf8"));
+  const v5pub = readFileSync(join(__dirname, "fixtures/v5.pub"), "utf8").trim();
+  test("verifies here, and its board carries the rows, a held one as the generic line", () => {
+    const r = check(v5, v5pub);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.board.waiting!.map((w) => [w.text, w.item])).toEqual([["Is the shed layout right?", "P204"], ["A question waits in Discord", null]]);
+  });
+  test("a changed row, an extra field or a dropped live no longer verifies", () => {
+    const text = JSON.parse(JSON.stringify(v5));
+    text.waiting[0].text = "Something else?";
+    const extra = JSON.parse(JSON.stringify(v5));
+    extra.waiting[0].more = 1;
+    const live = JSON.parse(JSON.stringify(v5));
+    delete live.live;
+    const more = JSON.parse(JSON.stringify(v5));
+    delete more.waiting_more;
+    const counted = JSON.parse(JSON.stringify(v5));
+    counted.waiting_more = 4;
+    for (const bad of [text, extra, live, more, counted]) expect(check(bad, v5pub).ok).toBe(false);
+  });
+  test("round 1, fix 5: its signed overflow count reads into the board with his DM's link", () => {
+    const r = check(v5, v5pub);
+    if (!r.ok) throw new Error("not ok");
+    expect([r.board.waitingMore, r.board.dmLink]).toEqual([0, "https://discord.com/channels/@me/100000000000000001"]);
+  });
+});
+
+// Round 2 of review, fix 4: fixtures/v5-no-more.json is a version 5 signed with no waiting_more at all
+// (fixtures/make-v5-no-more.ts). The count is optional in the signed shape and reads as 0.
+describe("version 5 signed without waiting_more", () => {
+  const v5n = JSON.parse(readFileSync(join(__dirname, "fixtures/v5-no-more.json"), "utf8"));
+  const v5npub = readFileSync(join(__dirname, "fixtures/v5-no-more.pub"), "utf8").trim();
+  test("verifies, and its board counts no more rows", () => {
+    expect("waiting_more" in v5n).toBe(false);
+    const r = check(v5n, v5npub);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.board.waitingMore).toBe(0);
+    expect(r.board.waiting!.map((w) => w.text)).toEqual(["Is the shed layout right?"]);
+  });
+  test("a count added after signing no longer verifies", () => {
+    expect(check({ ...v5n, waiting_more: 0 }, v5npub).ok).toBe(false);
   });
 });

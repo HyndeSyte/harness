@@ -1,12 +1,12 @@
 import { useRouter } from "expo-router";
 import { useContext } from "react";
 import { StyleSheet, View, useWindowDimensions } from "react-native";
-import { Empty, ItemRow, LinkRow, List, NeedCard, Section, Tile } from "../components/Parts";
+import { Empty, ItemRow, LinkRow, List, NeedCard, Section, Tile, WaitCard } from "../components/Parts";
 import { Screen } from "../components/Screen";
 import { FontScale } from "../components/Text";
 import { useBoard } from "../data";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { AREA_LIST, CARDS_ON_HOME, SPLIT_GAP, homeLayout, motionSummary, needsYou, nextFromCain, stateLine } from "../model";
+import { AREA_LIST, CARDS_ON_HOME, SPLIT_GAP, homeLayout, liveAsks, motionSummary, needCount, needsYou, nextFromCain, stateLine } from "../model";
 import { useSheet } from "../sheet";
 import { contentWidth } from "../theme";
 import { longDate } from "../time";
@@ -25,22 +25,29 @@ export default function Home() {
   return (
     <Screen state={state} home heading={stateLine} sub={() => longDate(state.now)} testID="home">
       {(board) => {
+        // Live asks first (what waits on his tap in Discord), then the things to do; one count for both.
+        const live = liveAsks(board);
         const asks = needsYou(board);
+        const total = needCount(board);
+        const liveShown = live.slice(0, cardsShown);
         const next = nextFromCain(board);
         const motion = motionSummary(board);
         const needs = (
           <>
-            <Section title="Needs you" need={asks.length > 0} testID="sec-needs" />
-            {asks.length ? (
+            <Section title="Needs you" need={total > 0} testID="sec-needs" />
+            {total ? (
               <View style={styles.cards}>
-                {asks.slice(0, cardsShown).map((i) => (
+                {liveShown.map((w) => (
+                  <WaitCard key={w.link} wait={w} now={state.now} />
+                ))}
+                {asks.slice(0, cardsShown - liveShown.length).map((i) => (
                   <NeedCard key={i.id} item={i} ask={board.asks?.[i.id]} now={state.now} onOpen={openItem} onTalk={openTalk} />
                 ))}
-                {asks.length > cardsShown ? (
+                {total > cardsShown ? (
                   <LinkRow
-                    title={`Show all ${asks.length}`}
-                    line={`${asks.length - cardsShown} more need you.`}
-                    label={`Show all ${asks.length} that need you`}
+                    title={`Show all ${total}`}
+                    line={`${total - cardsShown} more need you.`}
+                    label={`Show all ${total} that need you`}
                     onPress={() => router.push("/needs-you")}
                     testID="show-all"
                   />
