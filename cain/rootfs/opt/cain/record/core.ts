@@ -9,6 +9,7 @@
 // take, pass and release. Anyone may file a note on any item (state/notes/<item>.md,
 // also the keeper's own), so his words always reach its holder.
 import { createHash } from "node:crypto";
+import { SURFACE_FILE, lineProblem, surfaceLines } from "../surface/export/lib.ts";
 
 export type RowField = "Item" | "Who" | "Next step" | "Waits for" | "Done when";
 
@@ -85,6 +86,33 @@ const NOTE = /^areas\/[^/]+\/notes\/.+\.md$/;
 // A limit that keeps a record file readable in one go: 200 KB, raised Dec 1 2026
 // because 60 KB forced daily trims of the open list by hand.
 export const MAX_BYTES = 200_000;
+
+// Cain 0.25.4: a line of state/surface.md that the site's exporter would skip (a Status over 160
+// characters, an empty Done, a Move not in the list) is refused here, where it is written, by the
+// exporter's own rule. On Dec 5 one such line made the exporter's check fail, and every upload to his
+// site stopped. Only lines this change adds or edits are checked, so an older bad line never blocks
+// an unrelated write.
+export function siteLinesOk(before: string | null, after: string, now: number): string | null {
+  let lines;
+  try {
+    lines = surfaceLines(after);
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
+  }
+  if (!lines) return null;
+  let had: Set<string>;
+  try {
+    had = new Set((before ? surfaceLines(before) ?? [] : []).map((l) => l.raw));
+  } catch {
+    had = new Set();
+  }
+  for (const l of lines) {
+    if (had.has(l.raw)) continue;
+    const why = lineProblem(l, now);
+    if (why) return `the line for ${l.id || "a row with no Id"} can't go on his site: ${why}`;
+  }
+  return null;
+}
 
 // Who may send what. Only Cain's local queue may speak for cain (main.ts checks
 // where a request came from); a laptop session is laptop:<its Claude Code session id>.
@@ -672,6 +700,10 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
     if (p === PENDING_PATH) {
       const why = rowsOk(before, writes.get(p)!);
       if (why) return refused(why);
+    }
+    if (p === SURFACE_FILE && writes.get(p)) {
+      const why = siteLinesOk(before, writes.get(p)!, ctx.at.getTime());
+      if (why) return rejected(`${p}: ${why}`);
     }
     const w = writes.get(p);
     if (w && Buffer.byteLength(w) > MAX_BYTES) return rejected(`${p}: over ${MAX_BYTES / 1000} KB; split it into topics`);

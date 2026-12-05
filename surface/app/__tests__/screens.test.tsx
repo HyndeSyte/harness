@@ -127,13 +127,12 @@ describe("loading, stale, offline and failing, calmly", () => {
     expect(screen.queryByTestId("notice")).toBeNull();
   });
 
-  test("stale: the bar says how old, plainly, and one Retry", () => {
+  test("stale: the bar says how old, plainly, and nothing else (no notice, no Retry)", () => {
     set(toBoard(makeFixture(new Date("2026-12-03T11:00:00.000Z"))), "stale");
     show(<Home />);
     expect(text("updated")).toBe("Updated 3 hours ago");
-    expect(text("notice-text")).toBe("No new update for 3 hours.");
-    fireEvent.click(screen.getByTestId("retry"));
-    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("notice")).toBeNull();
+    expect(screen.queryByTestId("retry")).toBeNull();
     expect(screen.getByTestId("sec-needs")).toBeTruthy();
   });
 
