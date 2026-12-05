@@ -201,3 +201,24 @@ describe("version 5: the waiting rows", () => {
     expect(toBoard({ made_at: "2026-12-03T12:00:00.000Z", items: [], themes: [] }).waiting).toEqual([]);
   });
 });
+
+// fixtures/v5.json: signed by the exporter itself (fixtures/make-v5.ts), one row held by the filter.
+describe("version 5: the exporter's own signed snapshot", () => {
+  const v5 = JSON.parse(readFileSync(join(__dirname, "fixtures/v5.json"), "utf8"));
+  const v5pub = readFileSync(join(__dirname, "fixtures/v5.pub"), "utf8").trim();
+  test("verifies here, and its board carries the rows, a held one as the generic line", () => {
+    const r = check(v5, v5pub);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.board.waiting!.map((w) => [w.text, w.item])).toEqual([["Is the shed layout right?", "P204"], ["A question waits in Discord", null]]);
+  });
+  test("a changed row, an extra field or a dropped live no longer verifies", () => {
+    const text = JSON.parse(JSON.stringify(v5));
+    text.waiting[0].text = "Something else?";
+    const extra = JSON.parse(JSON.stringify(v5));
+    extra.waiting[0].more = 1;
+    const live = JSON.parse(JSON.stringify(v5));
+    delete live.live;
+    for (const bad of [text, extra, live]) expect(check(bad, v5pub).ok).toBe(false);
+  });
+});
