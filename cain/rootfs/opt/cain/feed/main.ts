@@ -416,7 +416,7 @@ export function makeFeed(e: Env) {
     const stale = !!flag && flag.pass && flag.owner === d2.owner && !flag.prints;
     const enabledOk = !!flag && flag.pass && flag.owner === d2.owner && !!flag.prints;
     const k = [d2.owner, d2.addedHash, enabled];
-    // Cain 0.25.6: no wait is a day. A refused check waits only for the record to change (the same record is refused
+    // Cain 0.26.1: no wait is a day. A refused check waits only for the record to change (the same record is refused
     // the same way); a failed run copy or upload retries after a short doubling backoff. A wait saved by an older
     // version (no kind) never holds, so the first tick after install checks again.
     const w = st.wait;

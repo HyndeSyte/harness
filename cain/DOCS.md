@@ -242,7 +242,7 @@ already needs a new dry run of yours, and after that only many new rows hold. A 
 0.24.0 has no row digests: the App runs it once again and its line says so; turn that one on. A
 filter changed meanwhile sends nothing. A failed check runs again at the next change of the record or the
 filter, and not before (the same record fails the same way); a failed upload, or a failed run copy, is tried
-again after 5, 10, 20, 40 minutes and then hourly (0.25.6: before, both could wait a day, and a wait saved by an
+again after 5, 10, 20, 40 minutes and then hourly (0.26.1: before, both could wait a day, and a wait saved by an
 older version no longer holds); a failed dry run runs again on the next change, or after 1, 2, 4 hours and on (at most a
 day). A rewritten record history means one full upload, logged, checked and sent alike. Unattended, a row
 with a word off the lists or a name-like word ("will") is left out, unless that word is on your allow list
@@ -354,6 +354,39 @@ it `supersedes`, and the count carries over, so a new id or a new pull request d
 again. The first round reads the whole change; every later round is fix-only: the seats get only the
 fixes and the earlier findings, and mark each finding serious or follow-up by your test (below). A
 fourth round is refused, with the count and the rule.
+
+### The cut check (since 0.26.0)
+
+After a change's third and last round, if a serious finding is left, Cain may cut (remove) the parts
+that finding is about, then ask for ONE check of the cut with `review.sh cut-check <brief>`. It is not
+a round. The runner allows it only for a change that used all three rounds and whose last round left
+something serious, and only once for that change, ever. The pull request, its repository, the target
+branch (main) and the head the last round reviewed come from the runner's own record of the change,
+never from the brief: a brief naming another repository, another change or another reviewed head is
+refused. The cap is counted as for rounds (your grants included), the decision must be of the change's
+counted final round, and once you have answered that decision (a tap on its card, or a grant) a cut check
+is refused. The runner fetches both heads from GitHub itself, into a folder only it can write, with no
+git config of anyone's honoured, and diffs the reviewed head to the cut head there. The seat sees the
+whole diff and the last round's serious findings in full, or nothing: if anything would be left out
+(privacy, size, vendored or generated files, a file type git shows no content of), the check ends
+"can't check: too big or partly hidden", the change stays held, and Cain tells you so plainly. Cain's
+statement of what was cut is kept in the runner's record only and never reaches the seat: at most 400
+characters, and one with a diff-like line or an angle bracket or tag-like text is refused. One seat
+answers: OpenAI, or Gemini when OpenAI is down, never a Claude stand-in. It answers two questions: does
+the cut remove each serious risk, and does it add one. Tests are not its to judge: the link shows the cut
+head's Ship card only once every required check for main (pytest, bun and pr) is on exactly that head and
+passed on GitHub: an empty list, a missing check or one that can't be read refuses it, and a failed one is
+named as failed. Your answer is checked again after admission: a reserved check resumed after a restart is
+dropped once you have answered its decision (or granted rounds) since, and a passed check's Ship card is
+refused once you have answered that decision, or granted rounds for the change, since the check was
+reserved. Its verdict
+goes under reviews/ in the record like any review's, with its line ("Cut checked: OpenAI, pass." or
+fail), and it never stands as a review of any other head. A pass lets the link show the Ship card for
+exactly the cut head, naming the cut in one line, with the last round's Reviewed line and the cut
+check's. A fail keeps the change held: no second cut and no second check. The check is reserved and
+queued as one step: a restart between the two resumes the same check, never a second, with the usage
+guard and its start count taken again. The privacy check and the usage guard run over it as over any
+review.
 
 ### What the reviewers judge by, and what they read (since 0.21.0)
 
