@@ -222,8 +222,13 @@ never as Cain; Cain can't read the signing key, the tokens, the filter or the ro
 each open question or card with buttons, in the words you saw, how long ago it was asked, and Open in Discord,
 which opens that message. Root reads them from the link's own records (read only) each minute; an answer, an
 expiry or buttons coming off take a row away at the next upload. A question whose words your filter would hold
-shows only as "A question waits in Discord" with its link. Only the question's words and the link leave the
-Pi. Things on your list marked for you follow, as things to do. (surface/README.md, Needs you, live.)
+shows only as "A question waits in Discord" with its link: the filter reads the whole text first, and any word
+off the word lists, a name or a money or health word holds it too. Only the question's words and the link leave
+the Pi. Past 50 open questions the newest 50 show, with how many more wait and a link to your conversation.
+If the link's records can't be read, your site keeps the questions it last showed, the App uploads nothing
+meanwhile, and after 10 minutes it tells you (Your site stopped updating) until they can be read again. Held
+texts are listed in `left-out.txt`. Things on your list marked for you follow, as things to do.
+(surface/README.md, Needs you, live.)
 
 **What it keeps.** `/data/surface-feed` is root's (0711): `status.txt` (one line Cain may read: counts, the
 key-list line, the rotation, the last upload), `state.json`, `rotation.json` (each probe's real answer and

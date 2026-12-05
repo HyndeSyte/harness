@@ -313,32 +313,53 @@ it drifted, and nothing on the site could act. Version 5 (`shared/v5.ts`) is ver
 the owner's tap in Discord now: the open asks and open cards with buttons that Cain's link tracks.
 
 - **Where the rows come from.** The Cain App's feed (root) reads the link's own records
-  (`/data/link/state.json` and its second copy, the newer save; read only) each minute
-  (`feed/core.ts` `waitingOf`): every message whose buttons are up, with no outcome (answered, expired,
-  replaced) and its own expiry not passed. Cain's asks and Ship cards give the question as posted; the
-  calendar specialist's cards their first line; the link's own tap cards (the keeper's rotation, drill
-  and retry cards) no text. Stop, Turn back on, the morning message and his plain replies are never rows.
-  It pins them with the run copy (`run/waiting.json`) and hands them to the exporter with `--waiting`.
+  (`/data/link/state.json` and its second copy; read only) each minute (`feed/core.ts` `waitingOf`): every
+  message whose buttons are up, with no outcome (answered, expired, replaced) and its own expiry not passed.
+  Cain's asks and Ship cards give the question as posted; the calendar specialist's cards their whole text
+  (the title is its first line); the link's own tap cards (the keeper's rotation, drill and retry cards) no
+  text. Stop, Turn back on, the morning message and his plain replies are never rows. It pins them with the
+  run copy (`run/waiting.json`, removed when there is nothing to pin) and hands them to the exporter with
+  `--waiting`. The feed hands over each full text, never an excerpt (a text over 4000 characters, too long
+  to check whole, goes as none), and an edit anywhere in a text makes an upload due.
+- **Records that can't be read never empty the list** (round 1 of review). Each copy of the link's records
+  is validated whole (`usableLink`: an object with `cards` and `messages` objects, a Discord id as `dm`, a
+  count as `saveGen`) before their generations are compared (`linkState`). An empty list goes up only from
+  a usable copy with no open rows. When neither copy is usable (missing, unparsable or the wrong shape) and
+  live rows were sent before, the feed skips its tick (nothing uploads, so the site keeps its last rows) and,
+  after 10 minutes (`LINK_GRACE`), raises `surface-off` ("the link's records can't be read") until a read
+  works again; the next good upload clears it.
 - **What is sent per row**: `text` (at most 160 characters), `link`
   (`https://discord.com/channels/@me/<his DM's id>/<the message's id>`, nothing else), `posted` (its age)
   and `item`: the record code of one of the snapshot's own items, or null (a code no item has is never
-  sent). And `live`, a number that grows whenever the rows change. Nothing else leaves the Pi.
-- **The privacy filter.** Each text passes the same gates as a plain line's cells: the private marker,
-  the private terms and added terms, the owner's own stems, money amounts, account shapes, long numbers
-  and configured names (`waitingText`). A text that fails any of them, or isn't one line in the normal
-  form, is sent as `A question waits in Discord`, with its link and nothing else. The signer's run-time
-  gate (`checkSignedV5`) checks every row again: the closed shape (`waitingProblem`: the fields, a line, a
-  link to one message in his DM, a time, an item of this snapshot's or null, no message twice, newest
-  first) and the same privacy gates on the text.
+  sent). And `live`, a number that grows whenever the rows change, and `waiting_more`: past 50 open rows
+  (`WAITING_MAX`) the newest 50 are sent and the rest only counted, never a refusal of the input; the site
+  shows the count with a link to his DM. Nothing else leaves the Pi.
+- **The privacy filter** (`waitingText`, `liveTextProblem`). It runs on the full text first, before any
+  title is taken or anything cut, and live text gets the same strictness as an unattended row: the private
+  marker, the private terms and every stem (the generic money and health stems included), money amounts,
+  account shapes, long numbers, configured names, a capitalised word off the allow list (the proper-noun
+  gate) and a lower-case word off the common, name and vocabulary lists, or a name-like word off the allow
+  list. A text that fails any of them, or none at all, is sent as `A question waits in Discord`, with its
+  link and nothing else. Then the excerpt (cut at a word, with "...") is checked again, and its form (one
+  line, the normal form). Each held text is listed in the private report (the feed's root-only
+  `left-out.txt`) with its message and rule. The signer's run-time gate (`checkSignedV5`) checks every row
+  again, whatever built the snapshot: the closed shape (`waitingProblem`: the fields, a line, a link to one
+  message in his DM, a time, an item of this snapshot's or null, no message twice, newest first), the
+  overflow count (only with a full list) and `liveTextProblem` on each text.
 - **When it uploads.** An ask posted, answered or expired, or a card's buttons coming off, changes the
   rows, and the feed uploads at its next tick (each minute), with no record commit. The Worker keeps one
-  snapshot per record revision; between two version 5 snapshots of the same revision and policy the
-  higher `live` replaces the lower and the lower is "older" (`worker.ts` `order`). Another policy at the
-  same revision is still a conflict. Since 0.26.0 an edit to `state/surface.md` also makes an upload due.
+  snapshot per record revision; at the same revision and policy (`worker.ts` `order`) a version 5 replaces a
+  version 3 or 4 (the upgrade), a version 3 or 4 never replaces a version 5 (`conflict`, `DOWNGRADE`; the
+  feed names that refusal in its alarm), and between two version 5 snapshots the higher `live` replaces the
+  lower and the lower is "older". Another policy at the same revision is still a conflict. A rollback to an
+  exporter that builds version 4 uploads under a new revision: commit a record change (after a rewritten
+  history, the feed's `--history-reset` run). Since 0.26.0 an edit to `state/surface.md` also makes an
+  upload due.
 - **The app.** Needs you shows the live rows first, each with its question, "In Discord · asked today"
-  and one button, Open in Discord, which opens that message (nothing on the site acts on it), then the
-  hand-kept `you` items, each marked "To do". An item that also has a live row shows once, as the row.
-  The count in the state line and on Needs you is both together.
+  and one button, Open in Discord, which opens that message (nothing on the site acts on it), then a line
+  with how many more wait past the rows sent and Open in Discord for the conversation, then the hand-kept
+  `you` items, each marked "To do". An item that also has a live row shows once, as the row. The count in
+  the state line and on Needs you is all of them together.
 - **Without `--waiting`** the exporter builds version 4 as before; the Worker and the app read 3, 4 and 5.
 
 ### Privacy: it fails closed
@@ -770,7 +791,13 @@ expired ones leave; a text the filter would hold shows only the generic line; a 
 for the same item show once; the run-time gate refuses a held text, a bad link, another item's code or rows out
 of order; a malformed waiting file is refused whole; version 5's schema pinned; the Worker's order at one
 revision (a higher live replaces, a lower is older, another policy conflicts); and the feed's reading of the
-link's records and its upload with no record commit.
+link's records and its upload with no record commit. Round 1 of review: a private word past the title or
+the excerpt holds the row; an off-list word, an unconfigured person's name and a health word each give the
+generic row and are refused by the signing gate; version 4 held then version 5 at the same revision is
+stored, and version 4 after it is a conflict; both copies missing, unparsable or without messages keep the
+last rows with no upload and raise the error after 10 minutes; 600 rows send the newest 50 and a signed
+count the app shows with a link; held texts go to the private report; no waiting.json is left with nothing
+pinned; a Worker refusal is named in the feed's alarm.
 
 **The roadmap** (`export/roadmap.test.ts`, `app/__tests__/roadmap.test.tsx`): each rule of the phase
 and its order, every fixture row's phase, threads in the open table's order, a private or skipped row
