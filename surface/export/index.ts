@@ -690,7 +690,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
       `Dry run: ${s.items.length} items (${built.stale} stale), ${built.themed} counted by theme, ${s.excluded_rows} rows left out, ${s.skipped_rows} skipped, ${s.unwritten_rows} with no line in state/surface.md yet. Nothing written.`,
     );
     console.error(`Dry run, items per area: ${areaLine(built)}.`);
-    if (waiting) console.error(`Dry run: ${(s as unknown as { waiting: unknown[] }).waiting.length} waiting on his tap in Discord, ${built.waitingHeld ?? 0} shown only as "a question waits".`);
+    if (s.version === 5) console.error(`Dry run: ${s.waiting.length} waiting on his tap in Discord, ${built.waitingHeld ?? 0} shown only as "a question waits".`);
     if (gateRefusal) console.error(`Dry run: the gate would refuse to sign: ${gateRefusal}.`);
     // The approval: the signed-bytes file and the SHA-256 of exactly those canonical signed bytes, only
     // when they can be uploaded (a key, a record revision, the gate passes, nothing fails --strict,

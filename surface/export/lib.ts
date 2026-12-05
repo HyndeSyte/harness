@@ -24,7 +24,7 @@ import {
   toBase64,
   waitingProblem,
 } from "../shared/canonical";
-import { discordLink, isSnowflake, SIGNED_FIELDS_V5, SNAPSHOT_VERSION_5, WAITING_FIELDS, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX, type Waiting } from "../shared/v5";
+import { discordLink, isSnowflake, SIGNED_FIELDS_V5, SNAPSHOT_VERSION_5, WAITING_FIELDS, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX, type SignedV5, type SnapshotV5, type Waiting } from "../shared/v5";
 import { PHASES, STATES, WHO, type Phase, type Signed, type Snapshot, type State, type Thread, type Who } from "../shared/snapshot";
 import {
   AREAS,
@@ -1725,6 +1725,17 @@ export interface ExportItem extends Item {
   since: GatedText;
   last_moved: GatedText;
 }
+export interface ExportWaiting extends Waiting {
+  text: GatedText;
+  link: GatedText;
+  posted: GatedText;
+  item: string | null;
+}
+export interface ExportSignedV5 extends Omit<ExportSignedV4, "version"> {
+  version: typeof SNAPSHOT_VERSION_5;
+  waiting: ExportWaiting[];
+  live: number;
+}
 export interface ExportThemeCount extends ThemeCount {
   theme: Theme & GatedText;
 }
@@ -1865,7 +1876,7 @@ export function itemOrder(a: Item, b: Item): number {
 }
 
 export interface BuiltV4 {
-  snapshot: ExportSignedV4;
+  snapshot: ExportSignedV4 | ExportSignedV5;
   // One line per malformed or oversized row: path and row number, never the row's text.
   warnings: string[];
   // Version 3's word reports: always empty here (the plain lines skip the word lists), kept so the
@@ -1946,11 +1957,11 @@ export function waitingText(text: string | null, policy: Policy): { text: string
 
 // The rows, newest first, one per message, at most WAITING_MAX (the newest). `item` is kept only when it
 // names one of this snapshot's own items, as that item's id; the item then shows once, as this row.
-export function waitingRows(input: WaitingInput, policy: Policy, items: readonly Item[]): { rows: Waiting[]; held: number } {
+export function waitingRows(input: WaitingInput, policy: Policy, items: readonly Item[]): { rows: ExportWaiting[]; held: number } {
   const ids = new Map(items.map((i) => [i.id.toUpperCase(), i.id]));
   const seen = new Set<string>();
   const sorted = [...input.rows].sort((a, b) => b.posted - a.posted || (a.message < b.message ? -1 : 1));
-  const rows: Waiting[] = [];
+  const rows: ExportWaiting[] = [];
   let held = 0;
   for (const r of sorted) {
     if (seen.has(r.message) || rows.length >= WAITING_MAX) continue;
@@ -2053,7 +2064,7 @@ export function buildSnapshot(
   // Version 5 (Cain 0.26.0): with the link's open asks and cards handed in, what waits on his tap.
   const w = waitingIn ? waitingRows(waitingIn, policy, items) : null;
   return {
-    snapshot: w ? ({ ...v4, version: SNAPSHOT_VERSION_5, waiting: w.rows, live: waitingIn!.live } as unknown as ExportSignedV4) : v4,
+    snapshot: w && waitingIn ? { ...v4, version: SNAPSHOT_VERSION_5, waiting: w.rows, live: waitingIn.live } : v4,
     waitingHeld: w?.held ?? 0,
     warnings,
     leftovers: [],
@@ -2207,7 +2218,7 @@ export function checkSignedV4(value: unknown, policy: Policy): void {
 // The plain copy and the run-time gate of the snapshot's own version: version 4 (what main builds), or
 // version 3 (the earlier pipeline, still signed for its tests until it goes). Any other version is
 // refused by the version 3 path's own check.
-export function plainSignedCopy(s: unknown, keyIdHex: string): Signed | SignedV4 {
+export function plainSignedCopy(s: unknown, keyIdHex: string): Signed | SignedV4 | SignedV5 {
   const version = isPlainObject(s) ? Object.getOwnPropertyDescriptor(s, "version")?.value : undefined;
   if (version === SNAPSHOT_VERSION_5) return plainSignedCopyV5(s, keyIdHex);
   return version === SNAPSHOT_VERSION_4 ? plainSignedCopyV4(s, keyIdHex) : plainSignedCopyV3(s, keyIdHex);
@@ -2229,7 +2240,7 @@ function v4Part(src: Record<string, unknown>): Record<string, unknown> {
 
 // The copy signing uses for version 5: version 4's copy of the rest (plainSignedCopyV4), then each waiting
 // row's four strings (or null item) and live, each read once from a plain data field.
-export function plainSignedCopyV5(s: unknown, keyIdHex: string): SignedV4 {
+export function plainSignedCopyV5(s: unknown, keyIdHex: string): SignedV5 {
   const src = closed(s, SIGNED_FIELDS_V5.filter((k) => k !== "key_id"), "snapshot");
   if (dataValue(src, "version", "snapshot.version") !== SNAPSHOT_VERSION_5) throw new Error("snapshot.version: not the version this exporter signs");
   const base = plainSignedCopyV4(v4Part(src), keyIdHex);
@@ -2249,7 +2260,8 @@ export function plainSignedCopyV5(s: unknown, keyIdHex: string): SignedV4 {
     return Object.freeze({ text: str("text"), link: str("link"), posted: str("posted"), item });
   });
   Object.freeze(waiting);
-  return Object.freeze({ ...base, version: SNAPSHOT_VERSION_5, waiting, live }) as unknown as SignedV4;
+  const out: SignedV5 = { ...base, version: SNAPSHOT_VERSION_5, waiting, live };
+  return Object.freeze(out);
 }
 
 // The run-time gate for version 5: version 4's gate on the rest (checkSignedV4), then the waiting rows'
@@ -2298,10 +2310,11 @@ export function keyId(raw: Uint8Array): string {
 // The signed object: the pipeline's fields with the key id, in the signed fields' order.
 export function withKeyId(s: ExportSigned, keyIdHex: string): Signed;
 export function withKeyId(s: ExportSignedV4, keyIdHex: string): SignedV4;
-export function withKeyId(s: ExportSigned | ExportSignedV4, keyIdHex: string): Signed | SignedV4;
-export function withKeyId(s: ExportSigned | ExportSignedV4, keyIdHex: string): Signed | SignedV4 {
-  if ((s.version as number) === SNAPSHOT_VERSION_5) {
-    const v = s as unknown as ExportSignedV4 & { waiting: Waiting[]; live: number };
+export function withKeyId(s: ExportSignedV5, keyIdHex: string): SignedV5;
+export function withKeyId(s: ExportSigned | ExportSignedV4 | ExportSignedV5, keyIdHex: string): Signed | SignedV4 | SignedV5;
+export function withKeyId(s: ExportSigned | ExportSignedV4 | ExportSignedV5, keyIdHex: string): Signed | SignedV4 | SignedV5 {
+  if (s.version === SNAPSHOT_VERSION_5) {
+    const v = s;
     return {
       version: v.version,
       app: v.app,
@@ -2316,7 +2329,7 @@ export function withKeyId(s: ExportSigned | ExportSignedV4, keyIdHex: string): S
       unwritten_rows: v.unwritten_rows,
       waiting: v.waiting,
       live: v.live,
-    } as unknown as SignedV4;
+    };
   }
   if (s.version === SNAPSHOT_VERSION_4) {
     const v = s as ExportSignedV4;
@@ -2351,7 +2364,7 @@ export function withKeyId(s: ExportSigned | ExportSignedV4, keyIdHex: string): S
 // The snapshot's identity (the same as shared/snapshot.ts snapshotId): the SHA-256 of its signed
 // bytes, in hex. It is also the approval digest: the dry run prints it, and --put signs only bytes
 // with this digest (--approve).
-export function snapshotIdOf(s: Signed | SignedV4): string {
+export function snapshotIdOf(s: Signed | SignedV4 | SignedV5): string {
   return createHash("sha256").update(signedBytes(s)).digest("hex");
 }
 
@@ -2368,7 +2381,7 @@ export function keyIdOfPrivate(key: KeyObject): string {
 // The object signing would sign, checked without signing: the plain copy (plainSignedCopy) with the key
 // id, through the run-time gate (checkSigned). The dry run calls it to report the gate's verdict and
 // to compute the approval digest; --put calls it, compares the digest, and signs this same object.
-export function gateForSigning(s: unknown, keyIdHex: string, policy: Policy): Signed | SignedV4 {
+export function gateForSigning(s: unknown, keyIdHex: string, policy: Policy): Signed | SignedV4 | SignedV5 {
   const copy = plainSignedCopy(s, keyIdHex);
   checkSigned(copy, policy);
   return copy;
@@ -2376,7 +2389,7 @@ export function gateForSigning(s: unknown, keyIdHex: string, policy: Policy): Si
 
 // Signs an object gateForSigning returned: the gate runs again on it (it is frozen, so it is the same
 // object checked), and its key id must be this key's. The signature covers exactly its signed bytes.
-export function signGated(gated: Signed | SignedV4, key: KeyObject, policy: Policy): Snapshot | SnapshotV4 {
+export function signGated(gated: Signed | SignedV4 | SignedV5, key: KeyObject, policy: Policy): Snapshot | SnapshotV4 | SnapshotV5 {
   if (!Object.isFrozen(gated)) throw new Error("snapshot: not an object the gate returned");
   if (gated.key_id !== keyIdOfPrivate(key)) throw new Error("snapshot.key_id: not this key's id");
   checkSigned(gated, policy);
@@ -2388,7 +2401,7 @@ export function signGated(gated: Signed | SignedV4, key: KeyObject, policy: Poli
 // Signs only what passes the run-time gate, and only a plain copy built from validated values, never
 // the caller's object: the input's shape is checked before the key id is added, the array's index
 // descriptors before any value is read, and the copy is what checkSigned walks and what is signed.
-export function signSnapshot(s: ExportSigned | ExportSignedV4, key: KeyObject, policy: Policy): Snapshot | SnapshotV4 {
+export function signSnapshot(s: ExportSigned | ExportSignedV4 | ExportSignedV5, key: KeyObject, policy: Policy): Snapshot | SnapshotV4 | SnapshotV5 {
   return signGated(gateForSigning(s, keyIdOfPrivate(key), policy), key, policy);
 }
 

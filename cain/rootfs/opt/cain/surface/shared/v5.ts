@@ -14,7 +14,7 @@
 //   the snapshot's items is ever sent, so it adds nothing; the app shows such an item once, as this row.
 // - live: a number that grows each time the rows change at the same record revision. The Worker keeps one
 //   snapshot per revision; a higher live at the same revision and policy replaces it (worker.ts order).
-import { LINE_MAX, SIGNED_FIELDS_V4 } from "./v4";
+import { LINE_MAX, SIGNED_FIELDS_V4, type SignedV4 } from "./v4";
 
 export const SNAPSHOT_VERSION_5 = 5;
 export const WAITING_FIELDS = ["text", "link", "posted", "item"] as const;
@@ -35,3 +35,12 @@ export const isSnowflake = (v: unknown): v is string => typeof v === "string" &&
 const LINK = /^https:\/\/discord\.com\/channels\/@me\/([1-9]\d{14,21})\/([1-9]\d{14,21})$/;
 export const isDiscordLink = (v: unknown): v is string => typeof v === "string" && LINK.test(v);
 export const discordLink = (dm: string, message: string) => `https://discord.com/channels/@me/${dm}/${message}`;
+
+export interface SignedV5 extends Omit<SignedV4, "version"> {
+  version: typeof SNAPSHOT_VERSION_5;
+  waiting: Waiting[]; // newest posted first
+  live: number;
+}
+export interface SnapshotV5 extends SignedV5 {
+  sig: string;
+}
