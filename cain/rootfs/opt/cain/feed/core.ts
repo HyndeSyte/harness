@@ -15,7 +15,8 @@ export const SIGNATURE = "signature does not verify under an active key";
 export const STEP_MS = 6 * MIN, CHILD_MS = 60_000, FEED_STALE_S = 900;
 // A blocked prerequisite (the key list, the record, the owner's files) alarms after this long.
 export const SETUP_GRACE = DAY;
-export const WATCHED = [/^state\/PENDING\.md$/, /^state\/holds\.json$/, /^state\/notes\//];
+// Cain 0.26.0: state/surface.md too (the hand-kept lines the exporter reads), so an edit to a line uploads.
+export const WATCHED = [/^state\/PENDING\.md$/, /^state\/holds\.json$/, /^state\/notes\//, /^state\/surface\.md$/];
 
 // The Worker's answer to a probe. "worker" only with the Worker's own JSON body; "access" only with no
 // JSON body at all and a refusal Access gives (a redirect, 401 or 403); anything else is unknown.
@@ -142,3 +143,63 @@ export function rotationAlarm(s: Setup, now: number): string | null {
   if (s.optsOk && now >= exp - 30 * DAY) return "the Access service token expires within 30 days";
   return null;
 }
+
+// --- what waits on his tap in Discord (Cain 0.26.0; the site's Needs you) --------------------------------
+
+// The link's own records (/data/link/state.json and its second copy, root's; link/core.ts State), read
+// only. Every message the link tracks whose buttons are up and that waits on his tap: Cain's asks and Ship
+// cards (kind ask, ship: the question as posted, q.q), the specialist's cards (kind card with its card:
+// the first line of that card's text), and the link's own cards that ask a tap (rotation, drill, retry,
+// a drill page's Clear: no text kept, so the site shows the generic line). Its buttons are up when the
+// link says so (buttons), it has no outcome (answered, expired, replaced) and its own expiry hasn't passed;
+// one Discord no longer has (gone) is left out. Stop, Turn back on, the morning message and his plain
+// replies wait on nothing and are never rows. A missing or unreadable record is no rows.
+export interface WaitRow { message: string; text: string | null; posted: number; item: string | null }
+export interface Waiting { dm: string; rows: WaitRow[] }
+const ASKS_TAP = /^(?:rotation|drill|drill-page|retry):/;
+const SNOWFLAKE = /^[1-9]\d{14,21}$/;
+const snowTime = (id: string) => Number((BigInt(id) >> 22n) + 1420070400000n);
+const firstLine = (t: unknown) => (typeof t === "string" ? t.split("\n").map((l) => l.trim()).find((l) => l) ?? null : null);
+const excerpt = (t: string | null, n = 150) => {
+  if (t === null) return null;
+  const x = t.replace(/\s+/g, " ").trim();
+  return !x ? null : x.length <= n ? x : x.slice(0, n - 3) + "...";
+};
+export function waitingOf(state: unknown, now: number): Waiting | null {
+  if (!state || typeof state !== "object") return null;
+  const s = state as { dm?: unknown; messages?: unknown; cards?: unknown };
+  if (typeof s.dm !== "string" || !SNOWFLAKE.test(s.dm) || !s.messages || typeof s.messages !== "object") return null;
+  const cards = (s.cards && typeof s.cards === "object" ? s.cards : {}) as Record<string, { text?: unknown }>;
+  const rows: WaitRow[] = [];
+  for (const [id, raw] of Object.entries(s.messages as Record<string, unknown>)) {
+    if (!SNOWFLAKE.test(id) || !raw || typeof raw !== "object") continue;
+    const m = raw as { kind?: unknown; buttons?: unknown; outcome?: unknown; expires?: unknown; gone?: unknown; question?: unknown;
+      q?: { q?: unknown }; card?: unknown; item?: unknown; posted?: unknown };
+    if (m.buttons !== true || m.outcome || m.gone === true) continue;
+    if (typeof m.expires === "number" && m.expires <= now) continue;
+    let text: string | null;
+    if (m.kind === "ask" || m.kind === "ship") text = typeof m.q?.q === "string" ? m.q.q : null;
+    else if (m.kind === "card" && typeof m.card === "number" && m.question !== "stop") text = firstLine(cards[String(m.card)]?.text);
+    else if (m.kind === "notice" && typeof m.question === "string" && ASKS_TAP.test(m.question)) text = null;
+    else continue;
+    const item = typeof m.item === "string" && /^[A-Za-z]{1,3}\d+$/.test(m.item) ? m.item.toUpperCase() : null;
+    const posted = typeof m.posted === "number" && Number.isSafeInteger(m.posted) && m.posted > 0 ? m.posted : snowTime(id);
+    rows.push({ message: id, text: excerpt(text), posted, item });
+  }
+  rows.sort((a, b) => b.posted - a.posted || (a.message < b.message ? -1 : 1));
+  return { dm: s.dm, rows };
+}
+// The link's state as it reads it: of its two copies (the second written first), the one with the higher
+// saveGen. Texts in, so this stays pure; null for a copy that is missing or doesn't parse.
+export function linkState(a: string | null, b: string | null): unknown {
+  const parse = (t: string | null) => { try { const v = t === null ? null : JSON.parse(t); return v && typeof v === "object" ? v : null; } catch { return null; } };
+  const x = parse(a), y = parse(b);
+  if (!x) return y;
+  if (!y) return x;
+  return Number(y.saveGen ?? 0) > Number(x.saveGen ?? 0) ? y : x;
+}
+// What makes an upload due: the rows' digest (message, text, item; never posted, which doesn't change).
+export const waitingKey = (w: Waiting | null) => (w ? JSON.stringify([w.dm, w.rows.map((r) => [r.message, r.text, r.item])]) : "none");
+// The live number the snapshot carries (shared/v5.ts): seconds since the epoch when the rows last changed,
+// and always above the last one used, so the Worker takes the newer rows at the same record revision.
+export const nextLive = (last: number | undefined, now: number) => Math.max((last ?? 0) + 1, Math.floor(now / 1000));

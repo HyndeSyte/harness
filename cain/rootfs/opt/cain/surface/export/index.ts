@@ -38,6 +38,8 @@ import {
   makePolicy,
   NAME_WORDS,
   parseRowSeen,
+  parseWaiting,
+  type WaitingInput,
   privateKey,
   rawPublicKey,
   recordRevision,
@@ -105,6 +107,7 @@ const USAGE = `usage:
       file, ~/${DEFAULT_REPORT}; without --report, counts only)
   bun run surface/export ... --unattended (with --dry-run --key --report, or --put --approved --approve)
       [--added-terms <file>] [--history-reset]   (Cain's App's feed: rows with a word off the lists left out; README, Unattended)
+      [--waiting <file>]   (Cain's App's feed: what waits on his tap in Discord; builds version 5; README, Needs you)
   bun run surface/export --verify <file> --pub <public key: PEM, raw base64 or a key list>
   bun run surface/export --key-match --key <private key PEM> --pub <file or key list>
   bun run surface/export --keygen <dir>`;
@@ -475,6 +478,9 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   // The assistant's added terms (Cain 0.21.0): their own file, plain terms only (lib.ts parseAddedTerms).
   const addedFile = flagValue(args, "--added-terms");
   const configFile = arg(args, "--config");
+  // Cain 0.26.0: the link's open asks and cards, as the feed hands them in (lib.ts parseWaiting): read once,
+  // refused whole when malformed; with it the snapshot is version 5.
+  const waitingFile = flagValue(args, "--waiting");
   const putUrl = arg(args, "--put");
   const dryRun = args.includes("--dry-run");
   const reportFlag = flagValue(args, "--report");
@@ -580,6 +586,15 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     console.error(`${e instanceof Error ? e.message : String(e)}; nothing written.`);
     return 2;
   }
+  let waiting: WaitingInput | null = null;
+  if (waitingFile !== undefined) {
+    try {
+      if (!waitingFile) throw new Error("--waiting needs a file");
+      waiting = parseWaiting(readFileSync(waitingFile, "utf8"));
+    } catch (e) {
+      return (console.error(`${e instanceof Error && /waiting/.test(e.message) ? e.message : "the waiting file could not be read"}; nothing written.`), 2);
+    }
+  }
   let signingKey;
   if (key) {
     try {
@@ -621,7 +636,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     try {
       seenText = key ? readFileSync(rowSeenFile(key), "utf8") : undefined;
     } catch {}
-    built = buildSnapshot(record, policy, madeAt ? new Date(madeAt) : new Date(), rev.revision, source, key ? parseRowSeen(seenText) : null);
+    built = buildSnapshot(record, policy, madeAt ? new Date(madeAt) : new Date(), rev.revision, source, key ? parseRowSeen(seenText) : null, waiting);
   } catch (e) {
     // Never the record's text: only our own message about its shape, or that it couldn't be read.
     const msg = e instanceof Error ? e.message : String(e);
@@ -675,6 +690,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
       `Dry run: ${s.items.length} items (${built.stale} stale), ${built.themed} counted by theme, ${s.excluded_rows} rows left out, ${s.skipped_rows} skipped, ${s.unwritten_rows} with no line in state/surface.md yet. Nothing written.`,
     );
     console.error(`Dry run, items per area: ${areaLine(built)}.`);
+    if (waiting) console.error(`Dry run: ${(s as unknown as { waiting: unknown[] }).waiting.length} waiting on his tap in Discord, ${built.waitingHeld ?? 0} shown only as "a question waits".`);
     if (gateRefusal) console.error(`Dry run: the gate would refuse to sign: ${gateRefusal}.`);
     // The approval: the signed-bytes file and the SHA-256 of exactly those canonical signed bytes, only
     // when they can be uploaded (a key, a record revision, the gate passes, nothing fails --strict,

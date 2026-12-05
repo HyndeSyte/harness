@@ -22,7 +22,9 @@ import {
   themesProblem,
   THREAD_FIELDS,
   toBase64,
+  waitingProblem,
 } from "../shared/canonical";
+import { discordLink, isSnowflake, SIGNED_FIELDS_V5, SNAPSHOT_VERSION_5, WAITING_FIELDS, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX, type Waiting } from "../shared/v5";
 import { PHASES, STATES, WHO, type Phase, type Signed, type Snapshot, type State, type Thread, type Who } from "../shared/snapshot";
 import {
   AREAS,
@@ -1885,6 +1887,84 @@ export interface BuiltV4 {
   // The open rows' sightings after this run (seeRow), to keep as the exporter's state; null when the
   // run was given none to read.
   seen: RowSeen | null;
+  // Version 5: waiting rows whose text the filter held (sent as WAITING_GENERIC with their link only).
+  waitingHeld?: number;
+}
+
+// --- version 5: what waits on his tap in Discord (shared/v5.ts) ---------------------------------
+
+// What the Cain App's feed hands the exporter (--waiting <file>), read from the link's own records on the
+// Pi: his DM's id, a number that grows whenever the rows change (`live`), and per open ask or card with
+// buttons its message id, the text he was shown (or null when the link keeps none), when it was posted
+// (ms) and the record code it is about (or null). Nothing else is read from it.
+export interface WaitingInput {
+  live: number;
+  dm: string;
+  rows: { message: string; text: string | null; posted: number; item: string | null }[];
+}
+
+// The file's text, checked: a malformed file is refused whole (exit 2 in index.ts), never half read.
+export function parseWaiting(text: string): WaitingInput {
+  let v: unknown;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    throw new Error("the waiting file is not JSON");
+  }
+  if (!isPlainObject(v)) throw new Error("the waiting file is not an object");
+  const live = v.live, dm = v.dm, rows = v.rows;
+  if (typeof live !== "number" || !Number.isSafeInteger(live) || live < 0) throw new Error("the waiting file's live is not a count");
+  if (!isSnowflake(dm)) throw new Error("the waiting file's dm is not a Discord id");
+  if (!Array.isArray(rows) || rows.length > 500) throw new Error("the waiting file's rows are not a list of at most 500");
+  const out: WaitingInput["rows"] = [];
+  for (const r of rows) {
+    if (!isPlainObject(r)) throw new Error("a waiting row is not an object");
+    const { message, text: t, posted, item } = r;
+    if (!isSnowflake(message)) throw new Error("a waiting row's message is not a Discord id");
+    if (t !== null && (typeof t !== "string" || t.length > 4000)) throw new Error("a waiting row's text is not null or a short string");
+    if (typeof posted !== "number" || !Number.isSafeInteger(posted) || posted <= 0) throw new Error("a waiting row's posted is not a time");
+    if (item !== null && typeof item !== "string") throw new Error("a waiting row's item is not null or a string");
+    out.push({ message, text: t as string | null, posted, item: item as string | null });
+  }
+  return { live, dm, rows: out };
+}
+
+// The text as a row sends it: the text he was shown, collapsed to one line in the normal form, when it is
+// a line of at most WAITING_TEXT_MAX characters that passes the same gates as a plain line's cells (the
+// private marker, the private terms, the owner's added stems, money amounts, account shapes, long numbers
+// and configured names: isPlainExcluded and namesConfigured, the rules the rows already follow). Anything
+// else, a text the link keeps none of included, is WAITING_GENERIC: the row then carries only its link.
+export function waitingText(text: string | null, policy: Policy): { text: string; held: boolean } {
+  const held = { text: WAITING_GENERIC, held: true };
+  if (text === null) return held;
+  const t = normalise(text.replace(/\s+/g, " ").trim()).replace(/\s+/g, " ").trim();
+  if (!isLine(t, WAITING_TEXT_MAX) || normalise(t) !== t) return held;
+  if (PRIVATE_TAG.test(t) || PRIVATE_TAG.test(text)) return held;
+  if (isPlainExcluded(policy, t, text) || namesConfigured(policy, t)) return held;
+  return { text: t, held: false };
+}
+
+// The rows, newest first, one per message, at most WAITING_MAX (the newest). `item` is kept only when it
+// names one of this snapshot's own items, as that item's id; the item then shows once, as this row.
+export function waitingRows(input: WaitingInput, policy: Policy, items: readonly Item[]): { rows: Waiting[]; held: number } {
+  const ids = new Map(items.map((i) => [i.id.toUpperCase(), i.id]));
+  const seen = new Set<string>();
+  const sorted = [...input.rows].sort((a, b) => b.posted - a.posted || (a.message < b.message ? -1 : 1));
+  const rows: Waiting[] = [];
+  let held = 0;
+  for (const r of sorted) {
+    if (seen.has(r.message) || rows.length >= WAITING_MAX) continue;
+    seen.add(r.message);
+    const t = waitingText(r.text, policy);
+    if (t.held) held++;
+    rows.push({
+      text: mark(t.text),
+      link: mark(discordLink(input.dm, r.message)),
+      posted: gateTime(r.posted),
+      item: r.item ? (ids.get(r.item.trim().toUpperCase()) ?? null) : null,
+    });
+  }
+  return { rows, held };
 }
 
 // The version 4 snapshot from the record: the open table (state/PENDING.md), the holds, the notes and
@@ -1898,6 +1978,7 @@ export function buildSnapshot(
   revision: Revision | null = null,
   source: RecordSource = diskSource(record),
   seen: RowSeen | null = null,
+  waitingIn: WaitingInput | null = null,
 ): BuiltV4 {
   const path = join(record, "state", "PENDING.md");
   const pending = source.read("state/PENDING.md");
@@ -1957,19 +2038,23 @@ export function buildSnapshot(
     }
   }
   items.sort(itemOrder);
+  const v4: ExportSignedV4 = {
+    version: SNAPSHOT_VERSION_4,
+    app: gateFixed(APP_ID),
+    purpose: gateFixed(PURPOSE_SNAPSHOT),
+    made_at: gateTime(madeAt),
+    revision: revision ? gateRevision(revision.seq, revision.commit, revision.policy) : null,
+    items,
+    themes: THEMES.map((t) => ({ theme: gateFixed(t), ...counts.get(t)! })),
+    excluded_rows: excluded,
+    skipped_rows: skipped,
+    unwritten_rows: unwritten,
+  };
+  // Version 5 (Cain 0.26.0): with the link's open asks and cards handed in, what waits on his tap.
+  const w = waitingIn ? waitingRows(waitingIn, policy, items) : null;
   return {
-    snapshot: {
-      version: SNAPSHOT_VERSION_4,
-      app: gateFixed(APP_ID),
-      purpose: gateFixed(PURPOSE_SNAPSHOT),
-      made_at: gateTime(madeAt),
-      revision: revision ? gateRevision(revision.seq, revision.commit, revision.policy) : null,
-      items,
-      themes: THEMES.map((t) => ({ theme: gateFixed(t), ...counts.get(t)! })),
-      excluded_rows: excluded,
-      skipped_rows: skipped,
-      unwritten_rows: unwritten,
-    },
+    snapshot: w ? ({ ...v4, version: SNAPSHOT_VERSION_5, waiting: w.rows, live: waitingIn!.live } as unknown as ExportSignedV4) : v4,
+    waitingHeld: w?.held ?? 0,
     warnings,
     leftovers: [],
     unknowns: [],
@@ -2124,11 +2209,71 @@ export function checkSignedV4(value: unknown, policy: Policy): void {
 // refused by the version 3 path's own check.
 export function plainSignedCopy(s: unknown, keyIdHex: string): Signed | SignedV4 {
   const version = isPlainObject(s) ? Object.getOwnPropertyDescriptor(s, "version")?.value : undefined;
+  if (version === SNAPSHOT_VERSION_5) return plainSignedCopyV5(s, keyIdHex);
   return version === SNAPSHOT_VERSION_4 ? plainSignedCopyV4(s, keyIdHex) : plainSignedCopyV3(s, keyIdHex);
 }
 export function checkSigned(value: unknown, policy: Policy): void {
   const version = isPlainObject(value) ? Object.getOwnPropertyDescriptor(value, "version")?.value : undefined;
+  if (version === SNAPSHOT_VERSION_5) return checkSignedV5(value, policy);
   return version === SNAPSHOT_VERSION_4 ? checkSignedV4(value, policy) : checkSignedV3(value, policy);
+}
+
+// Version 5's fields apart from version 4's: the version 4 part, read as version 4 (its own copy and
+// gate run on it unchanged), and the waiting rows and live.
+function v4Part(src: Record<string, unknown>): Record<string, unknown> {
+  const o: Record<string, unknown> = {};
+  for (const k of Object.getOwnPropertyNames(src)) if (k !== "waiting" && k !== "live") o[k] = dataValue(src, k, `snapshot.${k}`);
+  o.version = SNAPSHOT_VERSION_4;
+  return o;
+}
+
+// The copy signing uses for version 5: version 4's copy of the rest (plainSignedCopyV4), then each waiting
+// row's four strings (or null item) and live, each read once from a plain data field.
+export function plainSignedCopyV5(s: unknown, keyIdHex: string): SignedV4 {
+  const src = closed(s, SIGNED_FIELDS_V5.filter((k) => k !== "key_id"), "snapshot");
+  if (dataValue(src, "version", "snapshot.version") !== SNAPSHOT_VERSION_5) throw new Error("snapshot.version: not the version this exporter signs");
+  const base = plainSignedCopyV4(v4Part(src), keyIdHex);
+  const live = dataValue(src, "live", "snapshot.live");
+  if (typeof live !== "number" || !Number.isSafeInteger(live) || live < 0) throw new Error("snapshot.live: not a count");
+  const waiting = threadItems(dataValue(src, "waiting", "snapshot.waiting"), "snapshot.waiting").map((raw, i) => {
+    const path = `snapshot.waiting[${i}]`;
+    const o = closed(raw, WAITING_FIELDS, path);
+    const v = (k: string) => primitive(dataValue(o, k, `${path}.${k}`), `${path}.${k}`);
+    const str = (k: string) => {
+      const x = v(k);
+      if (typeof x !== "string") throw new Error(`${path}.${k}: not a string`);
+      return x;
+    };
+    const item = v("item");
+    if (item !== null && typeof item !== "string") throw new Error(`${path}.item: not null or a string`);
+    return Object.freeze({ text: str("text"), link: str("link"), posted: str("posted"), item });
+  });
+  Object.freeze(waiting);
+  return Object.freeze({ ...base, version: SNAPSHOT_VERSION_5, waiting, live }) as unknown as SignedV4;
+}
+
+// The run-time gate for version 5: version 4's gate on the rest (checkSignedV4), then the waiting rows'
+// closed shape (waitingProblem: fields, a line, a link to one message in his DM, a time, an item of this
+// snapshot's or null, no message twice, newest first) and the privacy gates again on each row's text
+// itself, whatever made it: the private marker, isPlainExcluded and namesConfigured. Throws, naming the
+// path only, never the value.
+export function checkSignedV5(value: unknown, policy: Policy): void {
+  const s = closed(value, SIGNED_FIELDS_V5, "snapshot");
+  if (s.version !== SNAPSHOT_VERSION_5) throw new Error("snapshot.version: not the version this exporter signs");
+  checkSignedV4(v4Part(s), policy);
+  everyStringNormal(s.waiting, "snapshot.waiting");
+  if (typeof s.live !== "number" || !Number.isSafeInteger(s.live) || s.live < 0) throw new Error("snapshot.live: not a count");
+  const ids = threadItems(s.items, "snapshot.items").map((t) => String((t as { id: unknown }).id));
+  const wp = waitingProblem(s.waiting, ids);
+  if (wp) throw new Error(`snapshot.waiting${wp.startsWith("[") ? "" : ": "}${wp}`);
+  threadItems(s.waiting, "snapshot.waiting").forEach((raw, i) => {
+    const text = (raw as { text: string }).text;
+    if (text === WAITING_GENERIC) return;
+    const path = `snapshot.waiting[${i}]`;
+    if (PRIVATE_TAG.test(text)) throw new Error(`${path}: the private marker`);
+    if (isPlainExcluded(policy, text)) throw new Error(`${path}: a number, an amount, an account shape, an added stem or a private term`);
+    if (namesConfigured(policy, text)) throw new Error(`${path}: a configured name`);
+  });
 }
 
 // --- keys and signatures ------------------------------------------------------------------
@@ -2155,6 +2300,24 @@ export function withKeyId(s: ExportSigned, keyIdHex: string): Signed;
 export function withKeyId(s: ExportSignedV4, keyIdHex: string): SignedV4;
 export function withKeyId(s: ExportSigned | ExportSignedV4, keyIdHex: string): Signed | SignedV4;
 export function withKeyId(s: ExportSigned | ExportSignedV4, keyIdHex: string): Signed | SignedV4 {
+  if ((s.version as number) === SNAPSHOT_VERSION_5) {
+    const v = s as unknown as ExportSignedV4 & { waiting: Waiting[]; live: number };
+    return {
+      version: v.version,
+      app: v.app,
+      purpose: v.purpose,
+      key_id: keyIdHex,
+      made_at: v.made_at,
+      revision: v.revision,
+      items: v.items,
+      themes: v.themes,
+      excluded_rows: v.excluded_rows,
+      skipped_rows: v.skipped_rows,
+      unwritten_rows: v.unwritten_rows,
+      waiting: v.waiting,
+      live: v.live,
+    } as unknown as SignedV4;
+  }
   if (s.version === SNAPSHOT_VERSION_4) {
     const v = s as ExportSignedV4;
     return {

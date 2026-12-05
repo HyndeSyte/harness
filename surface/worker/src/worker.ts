@@ -58,7 +58,8 @@ export interface Stored {
 // - when both carry a revision, the revision decides: a lower seq is "older", the same seq with
 //   another commit is "conflict", a higher seq is written, and the same commit with other bytes is
 //   "conflict" too (ninth round: one snapshot per revision; different bytes there mean the export
-//   policy changed);
+//   policy changed), except (Cain 0.26.0) between two version 5 snapshots of the same policy: a higher
+//   `live` (what waits on his tap changed) is written, a lower one is "older";
 // - otherwise (the held snapshot has none) an older made_at is "older", and anything else is written
 //   (an equal made_at too).
 export type WriteResult =
@@ -106,6 +107,12 @@ function order(held: Stored, candidate: Stored): { result: "older" | "conflict";
     if (c.seq < h.seq) return { result: "older", why: "an older record revision than the stored snapshot" };
     if (c.seq > h.seq) return null;
     if (c.commit !== h.commit) return { result: "conflict", why: "another commit at the stored snapshot's record revision" };
+    // Cain 0.26.0 (snapshot version 5): what waits on his tap in Discord changes without a record commit.
+    // At the same revision and policy, between two snapshots that both carry `live`, the higher replaces
+    // the lower and the lower is older; an equal live with other bytes is a conflict as before.
+    const hl = liveOf(held), cl = liveOf(candidate);
+    if (c.policy === h.policy && hl !== null && cl !== null && hl !== cl)
+      return cl > hl ? null : { result: "older", why: "older live rows at the stored snapshot's record revision" };
     // Ninth round: the same revision is one export. Different bytes under it (the identity already
     // differs: the same identity was "same" above) means something but the record shaped them. Tenth
     // round: the policy digest says which: another policy, or the same policy at another time.
@@ -113,6 +120,12 @@ function order(held: Stored, candidate: Stored): { result: "older" | "conflict";
   }
   if (Date.parse(held.made_at) > Date.parse(candidate.made_at)) return { result: "older", why: "older than the stored snapshot" };
   return null;
+}
+
+// A stored snapshot's `live` (version 5), or null when it carries none.
+function liveOf(x: Stored): number | null {
+  const v = (x.snapshot as { version?: unknown; live?: unknown }).version === 5 ? (x.snapshot as { live?: unknown }).live : undefined;
+  return typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null;
 }
 
 const STORE_KEY = "latest";

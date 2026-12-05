@@ -1,0 +1,37 @@
+// Snapshot version 5 (Cain 0.26.0): version 4 plus what waits on the owner's tap in Discord, live.
+//
+// Needs you used to come only from hand-kept lines (state/surface.md rows whose Move is "you"), so it
+// drifted and nothing on the site could act. Version 5 adds the open asks and open cards with buttons
+// the Cain App's link tracks: each one a row with the question or card title he was shown in Discord,
+// when it was posted, and a link that opens that very message. The exporter builds version 5 only when
+// it is handed those rows (--waiting, the Cain App's feed); without them it builds version 4 as before.
+//
+// - text: the question as shown in Discord, at most LINE_MAX characters; a text the privacy filter would
+//   hold is never sent: the row then says WAITING_GENERIC, with its link, and nothing else.
+// - link: https://discord.com/channels/@me/<his DM's id>/<the message's id>, nothing else.
+// - posted: the ISO time the message went to him (its age).
+// - item: the record code of the snapshot's own item the ask is about, or null. Only a code already in
+//   the snapshot's items is ever sent, so it adds nothing; the app shows such an item once, as this row.
+// - live: a number that grows each time the rows change at the same record revision. The Worker keeps one
+//   snapshot per revision; a higher live at the same revision and policy replaces it (worker.ts order).
+import { LINE_MAX, SIGNED_FIELDS_V4 } from "./v4";
+
+export const SNAPSHOT_VERSION_5 = 5;
+export const WAITING_FIELDS = ["text", "link", "posted", "item"] as const;
+export const SIGNED_FIELDS_V5 = [...SIGNED_FIELDS_V4, "waiting", "live"] as const;
+export const WAITING_MAX = 50; // rows at most; more is refused, never cut
+export const WAITING_GENERIC = "A question waits in Discord";
+export const WAITING_TEXT_MAX = LINE_MAX;
+
+export interface Waiting {
+  text: string;
+  link: string;
+  posted: string;
+  item: string | null;
+}
+
+// A Discord id (a snowflake): digits only, 15 to 22 of them.
+export const isSnowflake = (v: unknown): v is string => typeof v === "string" && /^[1-9]\d{14,21}$/.test(v);
+const LINK = /^https:\/\/discord\.com\/channels\/@me\/([1-9]\d{14,21})\/([1-9]\d{14,21})$/;
+export const isDiscordLink = (v: unknown): v is string => typeof v === "string" && LINK.test(v);
+export const discordLink = (dm: string, message: string) => `https://discord.com/channels/@me/${dm}/${message}`;

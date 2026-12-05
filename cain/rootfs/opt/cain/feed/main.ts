@@ -12,6 +12,7 @@ import { keyIdOf, probe, readNoFollow, type Tokens } from "./side.ts";
 
 export interface Env {
   feed: string; policy: string; options: string; surface: string; exporter: string; side: string; askpass: string; remote: string;
+  link: string; // the link's own records (Cain 0.26.0): read only, for what waits on his tap
   oldKey: { path: string; id: string }; pending: string; probeNew?: (t: Tokens) => Promise<C.Answer>;
   asSurface: string[]; asCain: string[]; notice: string[]; rootUid: number; surfaceIds: [number, number];
   gitExtra: string[]; now: () => number; fetch: typeof fetch;
@@ -21,6 +22,7 @@ export const defaults = (): Env => ({
   feed: "/data/surface-feed", policy: "/data/surface-policy", options: "/data/options.json", surface: "/opt/cain/surface",
   exporter: "/opt/cain/surface/export/index.ts", oldKey: { path: C.OLD_KEY_PATH, id: C.OLD_KEY_ID }, pending: "/data/cain/surface/pending-terms.txt",
   side: "/opt/cain/feed/side.ts", askpass: "/opt/cain/feed/askpass", remote: "https://github.com/HyndeSyte/org.git",
+  link: "/data/link/state.json",
   asSurface: ["/opt/cain/as-surface"], asCain: ["/opt/cain/as-cain"], notice: ["/opt/cain/notice.sh"], rootUid: 0,
   surfaceIds: [id("surface", "-u"), id("surface", "-g")], gitExtra: [], now: Date.now, fetch,
 });
@@ -143,7 +145,9 @@ export function readOptions(e: Env): Options {
 export interface State {
   firstStart: number; keyMade?: boolean; addedMade?: boolean; oldTried?: number; nextLook?: number; fetchedAt?: number; force?: string;
   dryFail?: { key: string; at: number; n: number }; setup?: { why: string; since: number };
-  last?: { commit: string; owner: string; added: string; left: number; at: number; up: number; prints?: string[] };
+  last?: { commit: string; owner: string; added: string; left: number; at: number; up: number; prints?: string[]; waiting?: string };
+  // Cain 0.26.0: what waits on his tap, as last read (its key), the live number for it, and his DM's id.
+  live?: { key: string; n: number; dm?: string };
   wait?: { key: string; at: number }; dry: Record<string, { owner: string; pass: boolean; left: number; vocab?: number; prints?: string[]; at: number }>;
   raised: Record<string, string>; started?: boolean; ready?: boolean; asked?: number;
 }
@@ -340,9 +344,23 @@ export function makeFeed(e: Env) {
     own(join(rec, ".git", "FETCH_HEAD"), SU, SG); chmodSync(join(rec, ".git", "FETCH_HEAD"), 0o600);
   }
 
+  // Cain 0.26.0: the pinned rows of what waits on his tap (run/waiting.json), when there are any to send.
+  let waitingPinned = false;
   const base = (reset = false) => ["--record", join(run, "record"), "--private-terms", join(run, "policy", "private-terms.txt"),
     "--added-terms", join(run, "policy", "added-terms.txt"), "--config", join(run, "policy", "exporter.json"), "--key", keyFile, "--unattended",
-    ...(reset ? ["--history-reset"] : [])];
+    ...(reset ? ["--history-reset"] : []), ...(waitingPinned ? ["--waiting", join(run, "waiting.json")] : [])];
+
+  // What waits on his tap (Cain 0.26.0): the link's open asks and cards with buttons, from its own records,
+  // read only (feed/core.ts waitingOf). A record that can't be read is no rows under the DM last seen; before
+  // any DM was seen there is nothing to send, and the snapshot stays version 4.
+  function waiting(now: number): { key: string; file: string | null } {
+    const rd = (f: string) => { const b = readNoFollow(f, 8 << 20); return typeof b === "string" ? null : b.toString("utf8"); };
+    const w = C.waitingOf(C.linkState(rd(e.link), rd(`${e.link}.2`)), now) ?? (st.live?.dm ? { dm: st.live.dm, rows: [] } : null);
+    const key = C.waitingKey(w);
+    if (!w) return { key, file: null };
+    if (st.live?.key !== key || st.live.dm !== w.dm) st.live = { key, n: C.nextLive(st.live?.n, now), dm: w.dm };
+    return { key, file: JSON.stringify({ live: st.live.n, dm: w.dm, rows: w.rows }) };
+  }
   // The check (the dry run): counts, the approval of the exact bytes, and the report root keeps. Point 5:
   // the same reset flag as the put that follows, so the bytes approved are the bytes put.
   function check(reset = false) {
@@ -408,7 +426,9 @@ export function makeFeed(e: Env) {
       if (out === null) return (log("the diff since the last upload failed: counted as a change"), true);
       return C.touches(out.split("\0"));
     };
-    const due = !last || gone || last.owner !== d2.owner || last.added !== d2.addedHash || (last.commit !== tip && diff());
+    const live = waiting(now);
+    // Cain 0.26.0: an ask posted, answered or expired, or a card's buttons coming off, is a change too.
+    const due = !last || gone || last.owner !== d2.owner || last.added !== d2.addedHash || last.waiting !== live.key || (last.commit !== tip && diff());
     if (!due) return "up to date";
     const flag = st.dry[enabled];
     // Cain 0.24.0: an approval from before row digests (0.21.0: none, or no vocabulary count either) runs the
@@ -424,7 +444,11 @@ export function makeFeed(e: Env) {
     const dk = [tip, d2.owner, d2.addedHash].join();
     if (!enabledOk && st.dryFail?.key === dk && now - st.dryFail.at < C.dryBackoff(st.dryFail.n)) return "the dry run failed; it runs again later";
     beat();
-    try { pin(tip, d2); } catch (x) { raise("surface-off", (x as Error).message); st.wait = { key: k.join(), at: now }; return "the run copy failed"; }
+    try {
+      pin(tip, d2);
+      waitingPinned = false;
+      if (live.file !== null) { writeAtomic(join(run, "waiting.json"), live.file, 0o640, SG); waitingPinned = true; }
+    } catch (x) { raise("surface-off", (x as Error).message); st.wait = { key: k.join(), at: now }; return "the run copy failed"; }
     const c = check(gone);
     if (!enabledOk) {
       if (dryLine(c, d2.owner, now, stale)) st.dryFail = undefined;
@@ -466,7 +490,7 @@ export function makeFeed(e: Env) {
       st.wait = { key: k.join(), at: now };
       return "the upload failed";
     }
-    st.last = { commit: tip, owner: d2.owner, added: d2.addedHash, left: C.leftOf(c.counts), up: c.counts.up, prints: c.prints, at: now };
+    st.last = { commit: tip, owner: d2.owner, added: d2.addedHash, left: C.leftOf(c.counts), up: c.counts.up, prints: c.prints, at: now, waiting: live.key };
     st.started = true;
     st.wait = undefined;
     clearAll();
