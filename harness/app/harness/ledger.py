@@ -505,17 +505,23 @@ class TransactionAborted(BaseException):
 # 0.26.3: every write of a copy's record, by any writer (the copier, a calendar change, its Undo, an older version
 # opening this file), takes the next number of one counter the ledger keeps, by trigger. The number never goes back
 # and is never handed out twice, so a row read at revision N is that very row while it still reads N, whatever the
-# clock says. Added with IF NOT EXISTS, so an older version opening the file keeps the counter moving.
+# clock says. Added with IF NOT EXISTS, so an older version opening the file keeps the counter moving. Round 2: the
+# update trigger fires on every update, one that writes rev itself included (SQLite's recursive triggers are off, so
+# its own UPDATE doesn't fire it again); an INSERT OR REPLACE is an insert, so it takes a new number too.
+FAMILY_COPY_TRIGGERS = ("family_copies_rev_insert", "family_copies_rev_update")
 FAMILY_COPY_REVS = (
     "CREATE TABLE IF NOT EXISTS row_revs(name TEXT PRIMARY KEY, n INTEGER NOT NULL)",
     "INSERT OR IGNORE INTO row_revs(name, n) VALUES('family_copies', 0)",
     "CREATE TRIGGER IF NOT EXISTS family_copies_rev_insert AFTER INSERT ON family_copies BEGIN"
     " UPDATE row_revs SET n=n+1 WHERE name='family_copies';"
     " UPDATE family_copies SET rev=(SELECT n FROM row_revs WHERE name='family_copies') WHERE key=NEW.key; END",
-    "CREATE TRIGGER IF NOT EXISTS family_copies_rev_update AFTER UPDATE ON family_copies WHEN NEW.rev IS OLD.rev"
+    "CREATE TRIGGER IF NOT EXISTS family_copies_rev_update AFTER UPDATE ON family_copies"
     " BEGIN UPDATE row_revs SET n=n+1 WHERE name='family_copies';"
     " UPDATE family_copies SET rev=(SELECT n FROM row_revs WHERE name='family_copies') WHERE key=NEW.key; END",
 )
+COPY_REVS_PROBLEM = ("Harness's records are missing the counter that tells one write of a Family copy's record from "
+                     "the next, so an event that already ended keeps its Family copy when you take it off Gmail "
+                     "(restore a backup, or tell Cain).")
 
 
 class Ledger:
@@ -606,6 +612,27 @@ class Ledger:
                 db.execute("UPDATE family_gmail SET seen=1")
             for sql in FAMILY_COPY_REVS:
                 db.execute(sql)
+        self.copy_revs_problem = self._copy_revs_check()
+
+    def _copy_revs_check(self) -> str:
+        """0.26.3, round 2: both revision triggers (FAMILY_COPY_REVS) are there, firing on every write, and the
+        counter's row with them. "" when they are; otherwise the problem, said in /status and the digest
+        (controller.startup), and an ended event's copy never goes with it (calendar_change._pool)."""
+        try:
+            have = {r[0]: r[1] or "" for r in self.db.execute(
+                "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND tbl_name='family_copies'")}
+            counter = self.db.execute("SELECT n FROM row_revs WHERE name='family_copies'").fetchone()
+            recursive = self.db.execute("PRAGMA recursive_triggers").fetchone()[0]
+        except sqlite3.Error:
+            return COPY_REVS_PROBLEM
+        if counter is None or recursive or any(name not in have or " WHEN " in have[name].upper()
+                                               for name in FAMILY_COPY_TRIGGERS):
+            return COPY_REVS_PROBLEM
+        return ""
+
+    @property
+    def copy_revs_ok(self) -> bool:
+        return not getattr(self, "copy_revs_problem", COPY_REVS_PROBLEM)
 
     def _rules_need_a_tap(self) -> None:
         """Once, on the first open by 0.5.1 or later: rules stored before his tap existed

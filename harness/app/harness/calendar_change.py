@@ -1309,6 +1309,20 @@ def _ended_row_kept(title: str) -> str:
     """ENDED_ROW_KEPT for one copy, by name, so two copies each get their own line."""
     return ENDED_ROW_KEPT.replace("the Family copy", f"the Family copy, {_safe(title)},") if title else ENDED_ROW_KEPT
 ENDED_ROW_KEPT_UNDO = "I put the Family copy back, but its record changed while I did, so I left that record as it is."
+ENDED_COPY_WAITS = ("<b>Not fully undone:</b> the Family copy waits for your Gmail event to be back first, so I "
+                    "left it off for now. Undo tries what's left again.")
+
+
+def _left_unanswered(title: str) -> str:
+    """0.26.3, round 2: the copy left because Gmail never gave its own success answer to my removal (it answered
+    gone, or refused it and a read showed it as asked, or only a read found the event gone)."""
+    return (f"I left the Family copy, {_safe(title)}, on Family: your Gmail event is gone, but Gmail never answered "
+            "that my removal is what took it off, so I can't be sure it did.")
+
+
+def _left_family(title: str, why: str) -> str:
+    """0.26.3, round 2: the copy left for something on Family's side; Gmail's removal stands either way."""
+    return f"I left the Family copy, {_safe(title)}, as it is, because {why}, so only your Gmail calendar changed."
 
 
 class Stopped(Exception):
@@ -1920,6 +1934,10 @@ class CalendarChange:
             shown = self._print_of(x, raw)
             if shown is not None:
                 b["print"] = shown
+            if x.ended and x.calendar == "family" and x is not f:
+                # 0.26.3, round 2: an ended copy is checked by its own step just before its delete (_ended_read),
+                # so a change to it since the card leaves it there and never stops the Gmail removal he approved.
+                b["ended"] = True
             out.append(b)
         return out
 
@@ -2208,8 +2226,9 @@ class CalendarChange:
         key = lambda b: (b["calendar"], b["series"], b["instance"])   # noqa: E731
         skip = getattr(self, "_skipping", set()) or set()
         # Eighteenth round: a part a Go ahead leaves out (read settled just now) isn't expected in the run.
-        was = {key(b) for b in kept.get("bound", []) if b.get("change") is None or b.get("change") not in skip}
-        now = {key(b) for part in parts for b in part.bound}
+        was = {key(b) for b in kept.get("bound", []) if (b.get("change") is None or b.get("change") not in skip)
+               and not b.get("ended")}
+        now = {key(b) for part in parts for b in part.bound if not b.get("ended")}
         if was != now:
             return "the event to take off isn't the one that card named any more."
         # The card said it was already there and now it isn't: a write he didn't see offered. The
@@ -2217,6 +2236,16 @@ class CalendarChange:
         if kept.get("already", 0) > sum(1 for part in parts if part.already):
             return "what's on the calendar in that slot changed since the card."
         return ""
+
+    def _ended_missing(self, proposal_id: str, parts: list[Part]) -> list[str]:
+        """0.26.3, round 2: an ended copy the card named that the run's read no longer finds with its Gmail event
+        (deleted, or no longer that copy, since the card): the Gmail removal goes ahead and the receipt names the
+        copy, left as it is."""
+        key = lambda b: (b["calendar"], b["series"], b["instance"])   # noqa: E731
+        now = {key(b) for part in parts for b in part.bound}
+        return [_left_family(b.get("title", ""), "it changed on Family since your card")
+                for b in (self.bound_of(proposal_id) or {}).get("bound", [])
+                if b.get("ended") and key(b) not in now]
 
     def _moved_since_card(self, proposal_id: str, parts: list[Part]) -> list[str]:
         """Review round 2 of #115: on a card for several dates, each date the run's read finds changed since the
@@ -2228,8 +2257,8 @@ class CalendarChange:
         if kept is None:
             return []
         key = lambda b: (b["calendar"], b["series"], b["instance"], b.get("id"))   # noqa: E731
-        was = {key(b): b for b in kept.get("bound", []) if b.get("etag") or b.get("print")}
-        now = {key(b): b for part in parts for b in part.bound}
+        was = {key(b): b for b in kept.get("bound", []) if (b.get("etag") or b.get("print")) and not b.get("ended")}
+        now = {key(b): b for part in parts for b in part.bound if not b.get("ended")}
         if len({(k[0], k[2]) for k in now}) < 2:
             return []
         out = []
@@ -4586,6 +4615,7 @@ class CalendarChange:
         if drift:
             self._refused(p, "changed", f"Nothing changed: {drift}")
             return
+        notes = notes + self._ended_missing(p["id"], parts)
         moved = self._moved_since_card(p["id"], parts)
         if moved:
             # Review round 2 of #115: a card for several dates binds every one of them. A date edited, cancelled or
@@ -5366,7 +5396,11 @@ class CalendarChange:
                 # done, with nothing of ours on the calendar for Undo to put back.
                 self._recording = None
                 rec.update(status="landed", entry=None, kind="as_asked", words="")
-                self._save_plan(pid, plan)
+                with self.ledger.tx() as db:
+                    key = ((rec.get("spec") or {}).get("ended") or {}).get("key")
+                    if key:
+                        family_copy.clear_inflight(self.ledger, key, db)   # 0.26.3, round 2: nothing of ours moved
+                    self._save_plan(pid, plan, db)
                 return "landed", None, None
             entry, stopped = s.undo or (rec["entry"] if rec["status"] == "trying" else None), s
             if entry is None and guard is not None and s.kind in ("changed", "gone"):
@@ -5379,13 +5413,30 @@ class CalendarChange:
             stopped = None
         finally:
             self._recording = None
+        ended = (rec.get("spec") or {}).get("ended") or {}
+        if ended and stopped is not None and stopped.kind != COPY_LEFT and (entry is None
+                                                                            or stopped.kind not in unsure_if):
+            # 0.26.3, round 2: an ended copy's delete turned down, for whatever reason, is left as well: nothing
+            # on Family's side ever fails the part, so the Gmail removal he approved is never put back for it.
+            title = ((rec.get("spec") or {}).get("found") or [{}])[0].get("title", "")
+            if stopped.kind in ("stale", "changed"):
+                why = "it changed on Family since your card"
+            else:
+                why = (f"I couldn't take it off ({_safe(stopped.words or WORDS.get(stopped.kind) or '')})"
+                       if stopped.words or WORDS.get(stopped.kind) else "I couldn't take it off")
+            stopped = Stopped(COPY_LEFT, words=_left_family(title, why))
         if stopped is not None and stopped.kind == COPY_LEFT:
             # 0.26.3: nothing was sent to Family; the step is left, not failed, so what landed before it stands.
             rec.update(status="left", entry=None, kind=COPY_LEFT, words=stopped.words)
             self._left_copy(plan, rec, stopped.words)
-            self._save_plan(pid, plan)
+            with self.ledger.tx() as db:
+                if ended.get("key"):
+                    family_copy.clear_inflight(self.ledger, ended["key"], db)
+                self._save_plan(pid, plan, db)
             return "left", None, stopped
         if stopped is not None and (entry is None or stopped.kind not in unsure_if):
+            if stopped.kind == "gone" and (rec.get("spec") or {}).get("fn") == "gmail_remove":
+                self._unanswered_copies(plan, rec)   # 0.26.3, round 2: the ended copy it leaves, by name
             # Turned down: a server's "no" to a write means it never landed (caldav.py,
             # google_cal.py), and a step stopped before its write never sent one.
             rec.update(status="failed", entry=None, kind=stopped.kind, words=stopped.words)
@@ -5412,6 +5463,19 @@ class CalendarChange:
                 db.execute("UPDATE calendar_changes SET undo_json=? WHERE proposal_id=?",
                            (json.dumps(undo + [full]), pid))
         return ("landed", full, None) if stopped is None else ("unsure", full, stopped)
+
+    def _unanswered_copies(self, plan: dict, rec: dict) -> None:
+        """0.26.3, round 2: a Gmail removal Gmail answered as gone (404 or 410) is never its success, so each ended
+        copy planned to go with it stays on Family, and the receipt names it and says why."""
+        for part in plan.get("parts", []):
+            steps = part.get("steps") or []
+            if not any(r is rec for r in steps):
+                continue
+            for r in steps:
+                e = (r.get("spec") or {}).get("ended") or {}
+                if e and r.get("status") == "pending":
+                    title = ((r.get("spec") or {}).get("found") or [{}])[0].get("title", "")
+                    self._note(plan, f"left:{e.get('key')}", _left_unanswered(title))
 
     def _left_copy(self, plan: dict, rec: dict, words: str) -> None:
         """0.26.3: an ended copy left on Family (_ended_still): its part says Gmail only, no read back looks for
@@ -5626,6 +5690,7 @@ class CalendarChange:
                 e = r["ended"]
                 wrote = self._ended_row_move(db, r["key"], e, "done", e.get("rev"), "asked_off")
                 e.update(set=wrote is not None, wrote=wrote)
+                family_copy.clear_inflight(self.ledger, r["key"], db)   # round 2: held until this move
                 if not wrote:
                     stuck.append(r)
                 continue
@@ -6538,7 +6603,7 @@ class CalendarChange:
         0.26.3: `ended`, for a removal named on Gmail only, on today alone: a copy of an event that ended earlier
         today goes with it too."""
         found, unreadable, unread = [], 0, []
-        ended = ended and days == [self.ledger.now().astimezone(ZoneInfo(self.tz)).date()]
+        ended = ended and self.ledger.copy_revs_ok and days == [self.ledger.now().astimezone(ZoneInfo(self.tz)).date()]
         for calendar in (named, "family" if named == "gmail" else "gmail"):
             if calendar != named and not self._readable(calendar):
                 continue
@@ -6604,7 +6669,10 @@ class CalendarChange:
 
     def _over_today(self, g: Found) -> bool:
         """0.26.3: a Gmail event that, by its times in this read, ended before now, and ended today (after this
-        day began in his zone), timed or all day (_ended_at)."""
+        day began in his zone). Round 2: timed events only. An all-day event's end is midnight, so one that ended
+        today covered a day before today, which a removal read for today never reads: its copy is left."""
+        if not isinstance(g.end, datetime):
+            return False                   # round 2: an all-day event is never linked as ended (its copy is left)
         end = self._ended_at(g)
         if end is None:
             return False
@@ -8210,11 +8278,15 @@ class CalendarChange:
 
     def _family_remove_one(self, f: Found, ended: dict | None = None) -> Step:
         def run() -> dict:
+            if ended:
+                # 0.26.3, round 2: Gmail's answer and the record first, then the copy's identity and version, and
+                # only then its invitees: whatever Family shows, the copy is left (COPY_LEFT), never a failure that
+                # puts back the Gmail event he approved removing (_ended_read).
+                self._ended_still(ended, f.title)
+                return self._family_delete(self._ended_read(ended, f), f.title)
             read = self._family_fetch(f.raw.href)
             if ics_edit.people(read.body):
                 raise ics_edit.Cant("it has invitees, and changing it could message them")
-            if ended:
-                self._ended_still(ended, f.title, read)
             return self._family_delete(read, f.title)
         spec = {"fn": "family_remove_one", "found": [_found_json(f)]}
         if ended:
@@ -8222,13 +8294,13 @@ class CalendarChange:
         return Step(f"Family: {_safe(f.title)} on {_day_words(f.first)} removed.", run,
                     [("family", f.series, "", f.title, f.first)], what="Family", spec=spec)
 
-    def _ended_still(self, ended: dict, title: str, read: "FamilyRead | None" = None) -> None:
-        """0.26.3: just before an ended copy's delete. It is still today, the day it was planned for, and its
-        Gmail event's end then has passed (an approved card tapped later); the event fetched at the planned href
-        is the planned copy (its UID) at the version the plan saw, which the delete then sends as If-Match; and,
-        in one ledger transaction, its record is still exactly as the plan saw it (_ended_row). Review round 2: and
-        its Gmail event's removal, in the same part, landed with the planned version as its If-Match (_gmail_fenced).
-        Otherwise Family is left as it is."""
+    def _ended_still(self, ended: dict, title: str) -> None:
+        """0.26.3: just before an ended copy's delete, before Family is read. It is still today, the day it was
+        planned for, and its Gmail event's end then has passed (an approved card tapped later); its Gmail event's
+        removal, in the same part, landed on Gmail's own success answer to the planned version as its If-Match
+        (_gmail_fenced); and, in one ledger transaction, its record is still exactly as the plan saw it
+        (_ended_row), marked there as held by this change so no copier write lands before its move (round 2,
+        family_copy.mark_inflight). Otherwise Family is left as it is."""
         now = self.ledger.now()
         try:
             over = (now.astimezone(ZoneInfo(self.tz)).date().isoformat() == ended.get("day")
@@ -8236,26 +8308,37 @@ class CalendarChange:
         except (ValueError, TypeError):
             over = False
         if not over:
-            raise Stopped(COPY_LEFT, words=f"I left the Family copy, {_safe(title)}, as it is, because its day isn't "
-                                           "today any more, so only your Gmail calendar changed.")
+            raise Stopped(COPY_LEFT, words=_left_family(title, "its day isn't today any more"))
         fence = self._gmail_fenced(ended)
         if fence == "read":
-            raise Stopped(COPY_LEFT, words=f"I left the Family copy, {_safe(title)}, on Family: your Gmail event is "
-                                           "gone, but Gmail's answer to my removal never came back, so I can't be sure "
-                                           "my removal is what took it off.")
+            raise Stopped(COPY_LEFT, words=_left_unanswered(title))
         if fence != "answer":
-            raise Stopped(COPY_LEFT, words=f"I left the Family copy, {_safe(title)}, as it is, because I couldn't "
-                                           "confirm your Gmail event was removed as I planned it, so only your Gmail "
-                                           "calendar changed.")
-        if read is not None and (caldav._uids(read.body) != {ended.get("uid")}
-                                 or not _etag_same(read.etag, ended.get("etag"))):
-            raise Stopped(COPY_LEFT, words=f"I left the Family copy, {_safe(title)}, as it is, because it changed "
-                                           "since I planned this, so only your Gmail calendar changed.")
+            raise Stopped(COPY_LEFT, words=_left_family(title, "I couldn't confirm your Gmail event was removed as I "
+                                                               "planned it"))
+        if not self.ledger.copy_revs_ok:
+            raise Stopped(COPY_LEFT, words=_left_family(title, "my records can't tell one write of it from the next"))
+        pid = self._recording[0] if self._recording is not None else ""
         with self.ledger.tx() as db:
             row = self._ended_row(db, ended.get("key", ""), ended, "done", ended.get("rev"))
+            if row is not None:
+                family_copy.mark_inflight(self.ledger, ended["key"], pid, db)
         if row is None:
-            raise Stopped(COPY_LEFT, words=f"I left the Family copy, {_safe(title)}, as it is, because it changed "
-                                           "since I planned this, so only your Gmail calendar changed.")
+            raise Stopped(COPY_LEFT, words=_left_family(title, "it changed since I planned this"))
+
+    def _ended_read(self, ended: dict, f: Found) -> "FamilyRead":
+        """0.26.3, round 2: the ended copy as Family has it now, at the planned href: gone, unreadable, another
+        event (its UID), another version (its ETag) or, only after those, one with invitees, each leaves it."""
+        try:
+            read = self._family_fetch(f.raw.href)
+        except Stopped as s:
+            raise Stopped(COPY_LEFT, words=_left_family(f.title, "it isn't on Family any more" if s.kind == "gone"
+                                                        else "I couldn't read it on Family")) from None
+        if caldav._uids(read.body) != {ended.get("uid")} or not _etag_same(read.etag, ended.get("etag")):
+            raise Stopped(COPY_LEFT, words=_left_family(f.title, "it changed since I planned this"))
+        if ics_edit.people(read.body):
+            raise Stopped(COPY_LEFT, words=_left_family(f.title, "it has invitees, and changing it could message "
+                                                                 "them"))
+        return read
 
     def _gmail_fenced(self, ended: dict) -> str:
         """0.26.3, review round 2: the Gmail removal this ended copy's step follows, in the same part and before
@@ -8277,12 +8360,16 @@ class CalendarChange:
                 continue
             gmail = [r for r in steps[:at] if (r.get("entry") or {}).get("cal") == "gmail"
                      or (r.get("spec") or {}).get("fn") == "gmail_remove"]
-            if len(gmail) != 1 or gmail[0].get("status") != "landed" \
-                    or (gmail[0].get("entry") or {}).get("fenced_by") != planned:
+            if len(gmail) != 1 or gmail[0].get("status") != "landed":
                 return ""
-            if (gmail[0].get("entry") or {}).get("answered"):
+            entry = gmail[0].get("entry") or {}
+            if entry.get("answered") is True and entry.get("fenced_by") == planned:
                 return "answer"
-            return "read" if gmail[0].get("by_read") else ""
+            # Round 2: landed, but not on Gmail's own success answer: as asked (no entry), found gone only by a
+            # read, or any other answer. The event is gone; this removal isn't shown to be what took it off.
+            if not entry or entry.get("fenced_by") == planned:
+                return "read"
+            return ""
         return ""
 
     def _family_end(self, f: Found, day: date) -> Step:
@@ -8560,7 +8647,10 @@ class CalendarChange:
         if out.kind == "changed":
             self._fenced("gmail", e["id"], {"kind": "gone"}, e.get("summary", ""), sent=guard or "")
         self._gmail_send(out, entry)
-        entry["answered"] = True                   # 0.26.3: Gmail's own success answer to this If-Match delete
+        if out.kind == "ok" and isinstance(out.status, int) and 200 <= out.status < 300:
+            # 0.26.3: Gmail's own success answer to this If-Match delete, and nothing else (round 2): an answer of
+            # gone, as asked, stale or anything without its 2xx code never counts.
+            entry["answered"] = True
         if not self.google.really_gone(address, e["id"]):
             raise Stopped("unknown", undo=entry)
         return entry
@@ -8771,8 +8861,11 @@ class CalendarChange:
         was changed since and leaves it."""
         entry = rec["entry"]
         entry["removed"] = [list(x[:3]) for x in rec.get("removed", [])]
-        if rec.get("rows"):
-            entry["rows"] = rec["rows"]
+        rows = rec.get("rows") or entry.get("rows") or []
+        if rows:
+            # 0.26.3, round 2: one list, the step's own rows, on its record and on its Undo entry alike, so the
+            # rows _keep_rows moves (and marks "set", with the revision it wrote) are the ones both keep.
+            rec["rows"] = entry["rows"] = rows
         if self._reads_as_written(entry, read):
             if read.get("etag"):
                 entry["etag"] = read["etag"]
@@ -9391,6 +9484,11 @@ class CalendarChange:
                                (json.dumps(left), iso(self.ledger.now()), row["proposal_id"]))
         finally:
             self._undoing = None
+        if problem is None and held:
+            # 0.26.3, round 2: an ended copy still waiting for its Gmail event (_gmail_not_back) is never undone:
+            # the Undo is offered again, and the copy goes back only after the Gmail event.
+            self._reopen(row, ENDED_COPY_WAITS + self._ended_undo_words(family_left, kept_rows) + self._rcw_words())
+            return
         if problem is None:
             plan = _plan(row)
             plan.pop("undo", None)
