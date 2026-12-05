@@ -93,7 +93,7 @@ export async function beatLoop(raw: string | undefined, o: { fetch: Fetch; file:
 // the bot token from its file, the link's keys from theirs.
 export function seenNow(env: Record<string, string | undefined>, p: Paths): Record<string, string | null> {
   const seen: Record<string, string | null> = {};
-  for (const name of ["github_token", "pc_jobs_token", "pr_label_token", "gemini_api_key", "perplexity_api_key", "anthropic_api_key"]) {
+  for (const name of ["github_token", "pc_jobs_token", "gemini_api_key", "perplexity_api_key", "anthropic_api_key"]) {
     const v = env[`KEY_SHA_${name}`];
     if (v !== undefined) seen[name] = /^[0-9a-f]{64}$/.test(v) ? v : null;
   }

@@ -222,22 +222,6 @@ async function githubApi(path: string): Promise<{ status: number; body: any }> {
     headers: { accept: "application/vnd.github+json", "user-agent": "cain-link", "x-github-api-version": "2022-11-28" } });
   return { status: r.status, body: await r.json().catch(() => null) };
 }
-// 0.25.4: the ship-pending label (core.ts syncShipLabels), with the App's pr_label_token option (a fine-grained token
-// for HyndeSyte/harness only, Pull requests read and write), handed in by the run script and never logged. The label
-// keeps a pull request with a Ship card up out of the repository's daily stale sweep. Empty: no label (the sweep then closes nothing).
-const LABEL_TOKEN = (process.env.LINK_LABEL_TOKEN ?? "").trim();
-delete process.env.LINK_LABEL_TOKEN;
-async function prLabel(pr: string, on: boolean): Promise<boolean> {
-  const m = PULL.exec(pr);
-  if (!m || !/^[A-Za-z0-9_]{20,255}$/.test(LABEL_TOKEN)) return false;
-  const base = `https://api.github.com/repos/${m[1]}/${m[2]}/issues/${m[3]}/labels`;
-  const r = await fetch(on ? base : `${base}/ship-pending`, { method: on ? "POST" : "DELETE", redirect: "error",
-    signal: AbortSignal.timeout(15000), headers: { accept: "application/vnd.github+json", "user-agent": "cain-link",
-      "x-github-api-version": "2022-11-28", authorization: `Bearer ${LABEL_TOKEN}`, ...(on ? { "content-type": "application/json" } : {}) },
-    ...(on ? { body: JSON.stringify({ labels: ["ship-pending"] }) } : {}) });
-  await r.arrayBuffer().catch(() => null);
-  return r.ok || (!on && r.status === 404);
-}
 const SSH = sshArgs(DEPLOY_KEY, KNOWN_HOSTS);
 const gitRun = makeGit({ repoDir: REPO_DIR, ssh: SSH.join(" "), home: DIR, timeoutBin: timeoutBin() });
 // Cain 0.20.2: the main each landing went onto, kept here (root's, 0600 in the 0700 folder) before main is changed.
@@ -295,7 +279,6 @@ const link = new Link({
   // 0.19.6: a review of an earlier head stands for a head that only adds main to it, read with git over the deploy key
   // (merge.ts onlyMainAt); without the key nothing could land, so no such card either.
   onlyMain: deployKey ? async (pr, reviewed, head) => { const p = pullOf(pr); return p ? onlyMainAt(github, p.repo, reviewed, head) : null; } : undefined,
-  prLabel: LABEL_TOKEN ? prLabel : undefined,
   landed: deployKey ? async ({ pr, head }) => { const p = pullOf(pr); return p ? inMain(github, p.repo, head) : null; } : undefined,
   facts: async (pr, head) => { const p = pullOf(pr); return p ? facts(github, p.repo, p.pr, head) : null; },
   // A Ship card reads the head's checks as the landing does (merge.ts headChecks, pcjobs-windows

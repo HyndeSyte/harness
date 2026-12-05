@@ -528,9 +528,7 @@ if [ "$mode" != none ] && [ -z "$held" ] && session_up; then with_session; fi
   KEEPER_TOKEN="$(bashio::config 'keeper_token' 2>/dev/null || true)"; [ "$KEEPER_TOKEN" = "null" ] && KEEPER_TOKEN=""
   # Keeper 0.1.15: the link's wait for Keeper's acceptance, outside the hook (keeper_accept_min, 1 to 15, default 5)
   KEEPER_ACCEPT_MIN="$(bashio::config 'keeper_accept_min' 2>/dev/null || true)"; [ "$KEEPER_ACCEPT_MIN" = "null" ] && KEEPER_ACCEPT_MIN=""
-  # 0.25.4: the ship-pending label's token (pr_label_token), for the link's labels only (link/main.ts prLabel)
-  LINK_LABEL_TOKEN="$(bashio::config 'pr_label_token' 2>/dev/null || true)"; [ "$LINK_LABEL_TOKEN" = "null" ] && LINK_LABEL_TOKEN=""
-  export KEEPER_URL KEEPER_TOKEN KEEPER_ACCEPT_MIN LINK_LABEL_TOKEN
+  export KEEPER_URL KEEPER_TOKEN KEEPER_ACCEPT_MIN
   while true; do bun "$OPT/link/main.ts" 2>&1; sleep 5; done
 ) &
 # The record keeper (record/main.ts): the one writer of Cain's record. Its key comes from the
@@ -591,7 +589,7 @@ if [ "$mode" != none ] && [ -z "$held" ] && session_up; then with_session; fi
   # No xtrace in this subshell (third round): a trace would print the URL and the keys it hashes.
   { set +x; } 2>/dev/null
   opt() { v="$(bashio::config "$1" 2>/dev/null || true)"; [ "$v" = "null" ] && v=""; printf '%s' "$v"; }
-  for k in github_token pc_jobs_token pr_label_token gemini_api_key perplexity_api_key anthropic_api_key; do
+  for k in github_token pc_jobs_token gemini_api_key perplexity_api_key anthropic_api_key; do
     v="$(opt "$k")"
     if [ -n "$v" ]; then export "KEY_SHA_$k=$(printf '%s' "$v" | sha256sum | cut -d' ' -f1)"; else export "KEY_SHA_$k="; fi
   done
