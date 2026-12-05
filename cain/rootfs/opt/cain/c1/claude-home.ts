@@ -1,4 +1,4 @@
-// His Claude Code folder, his own at every start (Cain 0.25.5). Claude Code keeps his sign-in in
+// His Claude Code folder, his own at every start (Cain 0.26.1). Claude Code keeps his sign-in in
 // <its config folder>/.credentials.json, its config folder being $CLAUDE_CONFIG_DIR or, unset as it is
 // for his session (as-cain, session.sh), $HOME/.claude: /data/cain/.claude. It reads that file and
 // writes it whole through a new file beside it renamed over it, with its lock folders beside it too,
@@ -25,16 +25,18 @@ export const SIGNIN_FILE = ".credentials.json";  // and its sign-in file in it
 const oct = (m: number) => (m & 0o7777).toString(8).padStart(4, "0");
 const who = (uid: number, gid: number) => `${uid === CAIN_UID ? "cain" : uid === 0 ? "root" : `uid ${uid}`}:${gid === CAIN_GID ? "cain" : gid === 0 ? "root" : `gid ${gid}`}`;
 
-// What keeps him from his folder or file: someone else owns it, he can't use it fully, or others may write it.
-const folderWrong = (uid: number, mode: number) => uid !== CAIN_UID || (mode & 0o700) !== 0o700 || (mode & 0o022) !== 0;
-const fileWrong = (uid: number, mode: number) => uid !== CAIN_UID || (mode & 0o600) !== 0o600 || (mode & 0o077) !== 0;
+// What the folder and the file must be, exactly as DOCS.md says: cain:cain, the folder 0700 and the file
+// 0600, every mode bit counted (a group or others bit, a setuid, setgid or sticky bit is put right too).
+export const FOLDER_MODE = 0o700, FILE_MODE = 0o600;
+const wrong = (uid: number, gid: number, mode: number, want: number) => uid !== CAIN_UID || gid !== CAIN_GID || (mode & 0o7777) !== want;
 
 export type Ops = {
+  fstat: (fd: number) => { uid: number; gid: number; mode: number; nlink: number; isFile(): boolean };
   fchown: (fd: number, uid: number, gid: number) => void;
   fchmod: (fd: number, mode: number) => void;
   fdPath: (fd: number, name: string) => string;   // a name inside an open folder, reached through it
 };
-const real: Ops = { fchown: fchownSync, fchmod: fchmodSync, fdPath: (fd, name) => `/proc/self/fd/${fd}/${name}` };
+const real: Ops = { fstat: fstatSync, fchown: fchownSync, fchmod: fchmodSync, fdPath: (fd, name) => `/proc/self/fd/${fd}/${name}` };
 
 // The lines said, one per change or refusal; throws only when the folder can't be made or looked at.
 export function keepClaudeHome(home: string, ops: Ops = real): string[] {
@@ -49,8 +51,8 @@ export function keepClaudeHome(home: string, ops: Ops = real): string[] {
     throw e;
   }
   try {
-    const d = fstatSync(dfd);
-    if (folderWrong(d.uid, d.mode)) {
+    const d = ops.fstat(dfd);
+    if (wrong(d.uid, d.gid, d.mode, FOLDER_MODE)) {
       ops.fchown(dfd, CAIN_UID, CAIN_GID); ops.fchmod(dfd, 0o700);
       if (!said.length) said.push(`${dir} was ${who(d.uid, d.gid)} ${oct(d.mode)}: made his own (cain, 0700), so his sign-in is kept`);
     }
@@ -62,9 +64,9 @@ export function keepClaudeHome(home: string, ops: Ops = real): string[] {
     }
     if (ffd !== null) {
       try {
-        const f = fstatSync(ffd);
+        const f = ops.fstat(ffd);
         if (!f.isFile() || f.nlink !== 1) said.push(`${join(dir, SIGNIN_FILE)} isn't a plain file with one name: left as it is`);
-        else if (fileWrong(f.uid, f.mode)) {
+        else if (wrong(f.uid, f.gid, f.mode, FILE_MODE)) {
           ops.fchown(ffd, CAIN_UID, CAIN_GID); ops.fchmod(ffd, 0o600);
           said.push(`${join(dir, SIGNIN_FILE)} was ${who(f.uid, f.gid)} ${oct(f.mode)}: made his own (cain, 0600)`);
         }

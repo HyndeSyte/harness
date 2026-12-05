@@ -1,0 +1,93 @@
+// The one table of screens for the sign-in rule (Cain 0.26.1): signin-screen.sh, which the run script's
+// login_needed and the probe's screenOf both run, is tested against it, through each of them.
+//
+// Every text here is Claude Code 2.1.317's own (the version in this App), read from its build, drawn the way
+// that build draws it:
+//   - its sign-in errors: on a "⎿" row ("  ⎿  " then the text, wrapping under the text), as a "●" line (the
+//     API error text component: the same dot as his words, its text wrapping 2 columns in), or plain (the
+//     footer's "Not logged in · Run /login" under the input box);
+//   - its renewal note, "Your login expires in N days · run /login to renew", shown while the sign-in still
+//     works and its renewal runs out within 3 days: among the start-up notes as a 2 column "⚠" icon and the
+//     text wrapping under itself (52 columns, so one line at 80 and 60, wrapped on a phone-sized pane), and in
+//     the last day also in the footer beside the mode line, where it wraps at 80 and at 60 columns.
+// His own words are "●" lines too, wrapping 2 columns in; typed lines start with "❯".
+
+const rule = (w: number) => "─".repeat(w);
+const pad = (n: number) => " ".repeat(n);
+// A new session's screen, as 2.1.317 lays it out, with what the start-up notes hold.
+const fresh = (w: number, notes: string[]) => [
+  "",
+  " ▐▛███▛█   Claude Code v2.1.317",
+  "▝▜██████▀  Opus 5.5 · Claude Max",
+  " ▝▝   ▝▝   /data/work",
+  "",
+  ...notes,
+  "",
+  ...Array(20).fill(""),
+  `${pad(w - 20)}◐ medium · /effort`,
+  rule(w), "❯ ", rule(w),
+  "  ⏵⏵ auto mode on (shift+tab to cycle)",
+].join("\n") + "\n";
+// The same screen with the last day's note in the footer instead of the mode line alone.
+const footer = (w: number, lines: string[]) => [
+  " ▐▛███▛█   Claude Code v2.1.317", "▝▜██████▀  Opus 5.5 · Claude Max", " ▝▝   ▝▝   /data/work", "",
+  `${pad(w - 20)}◐ medium · /effort`, rule(w), "❯ ", rule(w), ...lines,
+].join("\n") + "\n";
+
+const AUTH_401 = 'Please run /login · API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired. Please obtain a new token or refresh your existing token."},"request_id":"req_made_up"}';
+// Word-wrapped as Ink wraps a text column: words kept whole, each line at most `w` columns.
+const wrap = (text: string, w: number): string[] => {
+  const out: string[] = []; let cur = "";
+  for (const word of text.split(" ")) {
+    if (cur && (cur + " " + word).length > w) { out.push(cur); cur = word; } else cur = cur ? `${cur} ${word}` : word;
+  }
+  if (cur) out.push(cur);
+  return out.flatMap((l) => (l.length > w ? l.match(new RegExp(`.{1,${w}}`, "g"))! : [l]));
+};
+// A "●" line of the API error component at a pane width: the dot's 2 columns, its text column width - 10.
+const said = (text: string, w: number) => wrap(text, w - 10).map((l, i) => (i ? "  " : "● ") + l).join("\n");
+const elbow = (text: string, w: number) => wrap(text, w - 5).map((l, i) => (i ? pad(5) : "  ⎿  ") + l).join("\n");
+const note = (days: number, w: number) => {
+  const t = `Your login expires in ${days} ${days === 1 ? "day" : "days"} · run /login to renew`;
+  return wrap(t, w - 2).map((l, i) => (i ? "  " : "⚠ ") + l);
+};
+
+export type Case = { name: string; screen: string };
+
+// Claude Code asking for a sign-in: each must alarm.
+export const ASKS: Case[] = [
+  { name: "not logged in, on a ⎿ row under his typed line", screen: `❯ hello\n${elbow("Not logged in · Please run /login", 80)}\n` },
+  { name: "oauth token revoked, ⎿ row", screen: `${elbow("OAuth token revoked · Please run /login", 80)}\n` },
+  { name: "invalid api key, ⎿ row", screen: `${elbow("Invalid API key · Fix external API key", 80)}\n` },
+  { name: "the 401 authentication error, ● line, 80 columns", screen: `❯ hello\n${said(AUTH_401, 80)}\n` },
+  { name: "the 401 authentication error, ● line, 60 columns", screen: `❯ hello\n${said(AUTH_401, 60)}\n` },
+  { name: "login expired, ● line", screen: `${said("Login expired · Please run /login", 80)}\n` },
+  { name: "invalid api key, ● line", screen: `${said("API Error: 401 Invalid API key · Please run /login", 80)}\n` },
+  { name: "the footer's not logged in, plain, under the input box", screen: footer(80, ["  Not logged in · Run /login"]) },
+  { name: "a sign-in error under the renewal note", screen: fresh(80, note(2, 80)).replace("❯ \n", `❯ hi\n${elbow("Not logged in · Please run /login", 80)}\n`) },
+  { name: "a ● error just after his own words", screen: `● Done, the card is up.\n\n❯ next\n${said("Login expired · Please run /login", 60)}\n` },
+];
+
+// Not a sign-in asked for: none may alarm.
+export const NOT_ASKED: Case[] = [
+  { name: "the start-up renewal note, 80 columns", screen: fresh(80, note(2, 80)) },
+  { name: "the start-up renewal note, 60 columns", screen: fresh(60, note(2, 60)) },
+  { name: "the start-up renewal note, indented, 60 columns", screen: fresh(60, note(3, 60).map((l) => "  " + l)) },
+  { name: "the start-up renewal note wrapped, 40 columns", screen: fresh(40, note(2, 40)) },
+  { name: "the start-up renewal note wrapped, 30 columns", screen: fresh(30, note(2, 30)) },
+  { name: "the last day's footer note wrapped, 80 columns", screen: footer(80, [
+    "  ⏵⏵ auto mode on (shift+tab to cycle)        Your login expires in 1 day ·",
+    `${pad(46)}run /login to renew`]) },
+  { name: "the last day's footer note wrapped, 60 columns", screen: footer(60, [
+    "  ⏵⏵ auto mode on (shift+tab to cycle)  Your login expires",
+    `${pad(40)}in 1 day · run`,
+    `${pad(40)}/login to renew`]) },
+  { name: "the note's tail alone at the top of the window", screen: `  run /login to renew\n${footer(80, ["  ⏵⏵ auto mode on (shift+tab to cycle)"])}` },
+  { name: "his own words naming the errors, wrapped", screen: `${said("If that happens again you would run /login on the Cain page; the review seat answered authentication_error, so its key needs replacing.", 60)}\n` },
+  { name: "his own words about an expired token", screen: "● Dane was told the sign-in token has expired, and that's fixed now.\n" },
+  { name: "a model API error that isn't a sign-in", screen: `${said("API Error: 529 overloaded_error", 80)}\n` },
+  { name: "a typed line from the App", screen: "❯ [App] Relayed by the add-on: Dane was told the sign-in token has expired\n" },
+  { name: "a typed line, the older prompt mark", screen: "> [App] Relayed by the add-on: the review seat said invalid api key\n" },
+  { name: "a typed line wrapped", screen: "❯ [App] Relayed by the add-on: the calendar App says its\n  token has expired, run /login there\n" },
+  { name: "an empty input box", screen: `${rule(40)}\n❯ \n${rule(40)}\n` },
+];

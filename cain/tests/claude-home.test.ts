@@ -1,4 +1,4 @@
-// His sign-in kept across restarts (Cain 0.25.5). Claude Code keeps his sign-in in its config folder,
+// His sign-in kept across restarts (Cain 0.26.1). Claude Code keeps his sign-in in its config folder,
 // $CLAUDE_CONFIG_DIR or else $HOME/.claude, and can't keep one in a folder that isn't his (c1/claude-home.ts).
 //   - the sign-in path and his session agree on that folder: his session (as-cain, session.sh), the Cain
 //     page's terminal his sign-in is typed into (terminal-attach.sh), the run script's own check of his
@@ -9,10 +9,10 @@
 // The restart itself, his real session started as the run script starts it, signed in and started
 // again, is the image test's (cain/tests/image/in.sh signin-restart).
 import { describe, expect, test } from "bun:test";
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, fstatSync, linkSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CAIN_GID, CAIN_UID, CLAUDE_DIR, SIGNIN_FILE, keepClaudeHome, type Ops } from "../rootfs/opt/cain/c1/claude-home.ts";
+import { CAIN_GID, CAIN_UID, CLAUDE_DIR, FILE_MODE, FOLDER_MODE, SIGNIN_FILE, keepClaudeHome, type Ops } from "../rootfs/opt/cain/c1/claude-home.ts";
 import { FILES } from "../rootfs/opt/cain/capfiles.ts";
 
 const R = join(import.meta.dir, "../rootfs");
@@ -73,6 +73,7 @@ describe.skipIf(!linux)("the start's step keeps his Claude folder and sign-in fi
     const home = mkdtempSync(join(tmpdir(), "claude-home-"));
     const chowned: { fd: number; uid: number; gid: number }[] = [];
     const ops: Ops = {
+      fstat: (fd) => fstatSync(fd),
       fchown: (fd, uid, gid) => { chowned.push({ fd, uid, gid }); },
       fchmod: (fd, mode) => { require("node:fs").fchmodSync(fd, mode); },
       fdPath: (fd, name) => `/proc/self/fd/${fd}/${name}`,
@@ -107,6 +108,61 @@ describe.skipIf(!linux)("the start's step keeps his Claude folder and sign-in fi
     expect(said).toEqual([`${r.dir} was missing: made his own (cain, 0700)`]);
   });
 
+  // Ownership as the open descriptors show it, his where the tests can't make it his (they don't run as root):
+  // the owner and group read back from fstat are set here; the modes are the real ones.
+  const as = (r: ReturnType<typeof rig>, owner: { uid: number; gid: number }) => {
+    const ops: Ops = { ...r.ops, fstat: (fd) => { const s = fstatSync(fd); return { uid: owner.uid, gid: owner.gid, mode: s.mode, nlink: s.nlink, isFile: () => s.isFile() }; } };
+    return ops;
+  };
+  const CAIN = { uid: CAIN_UID, gid: CAIN_GID };
+  test("the docs' promise, exactly: a folder 0700 and a file 0600, cain:cain", () => {
+    expect([FOLDER_MODE, FILE_MODE]).toEqual([0o700, 0o600]);
+  });
+  test("a cain-owned folder at 0755 is put right, to 0700 (regression: it was left as it was)", () => {
+    const r = rig();
+    mkdirSync(r.dir); chmodSync(r.dir, 0o755);
+    const said = keepClaudeHome(r.home, as(r, CAIN));
+    expect(mode(r.dir)).toBe(0o700);
+    expect(r.chowned.map((c) => [c.uid, c.gid])).toEqual([[CAIN_UID, CAIN_GID]]);
+    expect(said).toEqual([`${r.dir} was cain:cain 0755: made his own (cain, 0700), so his sign-in is kept`]);
+  });
+  test("a group that isn't his, or a setgid or sticky bit, is put right too", () => {
+    for (const [owner, m, word] of [[{ uid: CAIN_UID, gid: 0 }, 0o700, "cain:root 0700"], [CAIN, 0o2700, "cain:cain 2700"], [CAIN, 0o1700, "cain:cain 1700"]] as const) {
+      const r = rig();
+      mkdirSync(r.dir); chmodSync(r.dir, m);
+      const said = keepClaudeHome(r.home, as(r, owner));
+      expect([word, mode(r.dir), r.chowned.length]).toEqual([word, 0o700, 1]);
+      expect(said[0]).toBe(`${r.dir} was ${word}: made his own (cain, 0700), so his sign-in is kept`);
+    }
+  });
+  test("a cain-owned sign-in file at 0644, or in another group, is put right, to 0600; the file is never read", () => {
+    for (const [owner, m, word] of [[CAIN, 0o644, "cain:cain 0644"], [{ uid: CAIN_UID, gid: 0 }, 0o600, "cain:root 0600"], [CAIN, 0o640, "cain:cain 0640"]] as const) {
+      const r = rig();
+      mkdirSync(r.dir); chmodSync(r.dir, 0o700);
+      writeFileSync(r.cred, SIGNIN); chmodSync(r.cred, m);
+      // The folder is right (cain:cain 0700); only the file reads back as `owner`.
+      let n = 0;
+      const ops: Ops = { ...r.ops, fstat: (fd) => { const s = fstatSync(fd); const o = n++ === 0 ? CAIN : owner; return { uid: o.uid, gid: o.gid, mode: s.mode, nlink: s.nlink, isFile: () => s.isFile() }; } };
+      const said = keepClaudeHome(r.home, ops);
+      expect([word, mode(r.dir), mode(r.cred)]).toEqual([word, 0o700, 0o600]);
+      expect(said).toEqual([`${r.cred} was ${word}: made his own (cain, 0600)`]);
+      expect(readFileSync(r.cred, "utf8")).toBe(SIGNIN);
+    }
+  });
+  test("a folder and file already right are left alone, and nothing is said", () => {
+    const r = rig();
+    mkdirSync(r.dir); chmodSync(r.dir, 0o700);
+    writeFileSync(r.cred, SIGNIN); chmodSync(r.cred, 0o600);
+    expect(keepClaudeHome(r.home, as(r, CAIN))).toEqual([]);
+    expect(r.chowned).toEqual([]);
+  });
+  test("nothing outside his Claude folder is touched: his home keeps its mode", () => {
+    const r = rig();
+    chmodSync(r.home, 0o751);
+    mkdirSync(r.dir); chmodSync(r.dir, 0o755);
+    keepClaudeHome(r.home, as(r, CAIN));
+    expect(mode(r.home)).toBe(0o751);
+  });
   test("a folder that's a link is left as it is: nothing it points to is changed", () => {
     const r = rig();
     const elsewhere = mkdtempSync(join(tmpdir(), "claude-home-elsewhere-"));
@@ -134,10 +190,48 @@ describe.skipIf(!linux)("the start's step keeps his Claude folder and sign-in fi
     }
   });
 
-  test("the start runs it as a step that never stops him, and says what it changed", () => {
+  test("the start runs it as a step that never stops him, bounded at 20 seconds, and says what it changed", () => {
     const lock = code(read("opt/cain/c1/lock.sh"));
-    expect(lock).toContain(`bun "$OPT/c1/claude-home.ts" "$D/cain" || echo "[c1] lock: his Claude folder couldn't be checked, so a sign-in may not be kept" >&2`);
+    expect(lock).toContain(`rc=0; timeout -k 2 "\${CLAUDE_HOME_TIMEOUT_S:-20}" bun "$OPT/c1/claude-home.ts" "$D/cain" || rc=$?`);
+    expect(lock).toContain(`*) echo "[c1] lock: his Claude folder couldn't be checked, so a sign-in may not be kept" >&2 ;;`);
     const main = read("opt/cain/c1/claude-home.ts");
     expect(main).toContain("console.error(`[c1] his Claude folder: ${l}`)");
+  });
+});
+
+// No hang at start (Cain 0.26.1): the step in lock.sh data, run as lock.sh runs it (its own lines, taken
+// from the script), with a stand-in for claude-home.ts that never ends, and one that fails.
+describe("the start's step is bounded and never stops the start", () => {
+  const lock = read("opt/cain/c1/lock.sh");
+  const block = (() => {
+    const a = lock.indexOf('  if [ -d "$D/cain" ] && [ ! -L "$D/cain" ]; then');
+    const b = lock.indexOf("\n  fi\n", a);
+    return lock.slice(a, b + 5);
+  })();
+  const runBlock = (stub: string, timeoutS: string) => {
+    const opt = mkdtempSync(join(tmpdir(), "claude-home-opt-")), data = mkdtempSync(join(tmpdir(), "claude-home-data-"));
+    mkdirSync(join(opt, "c1")); mkdirSync(join(data, "cain"));
+    writeFileSync(join(opt, "c1", "claude-home.ts"), stub);
+    const t0 = Date.now();
+    const r = Bun.spawnSync(["bash", "-c", `set -uo pipefail\nOPT=${JSON.stringify(opt)}; D=${JSON.stringify(data)}\n${block}\necho "the start goes on"`],
+      { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", CLAUDE_HOME_TIMEOUT_S: timeoutS } });
+    return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString(), ms: Date.now() - t0 };
+  };
+  test("the block is there, in data", () => {
+    expect(block).toContain("timeout -k 2");
+    expect(block.trimEnd().endsWith("fi")).toBe(true);
+  });
+  test("a check that never ends is stopped at its bound, logged, and the start goes on", () => {
+    const r = runBlock("await new Promise(() => setInterval(() => {}, 1000));\n", "1");
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("the start goes on");
+    expect(r.err).toContain("[c1] lock: his Claude folder's check ran past 1 seconds and was stopped, so a sign-in may not be kept; his session starts anyway");
+    expect(r.ms).toBeLessThan(8000);
+  });
+  test("a check that fails is logged as such, and the start goes on", () => {
+    const r = runBlock("process.exit(1);\n", "20");
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("the start goes on");
+    expect(r.err).toContain("[c1] lock: his Claude folder couldn't be checked, so a sign-in may not be kept");
   });
 });

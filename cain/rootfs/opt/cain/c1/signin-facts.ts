@@ -1,5 +1,5 @@
 // His sign-in as his session will find it, one line for the App's log at each start of his session
-// (Cain 0.25.5). The run script runs it as him (as-cain, the environment his session starts from), so
+// (Cain 0.26.1). The run script runs it as him (as-cain, the environment his session starts from), so
 // "readable" means readable by cain. Claude Code's config folder is $CLAUDE_CONFIG_DIR, or $HOME/.claude
 // when that is unset (as it is for his session: as-cain and session.sh set neither), and his sign-in is
 // .credentials.json there. The line gives the folder, whether that file is readable, and two times read
@@ -7,12 +7,15 @@
 // the file has one, when the renewal itself runs out (claudeAiOauth.refreshTokenExpiresAt: past that a
 // real sign-in is needed, and from 3 days before it Claude Code shows "Your login expires in N days ·
 // run /login to renew" at each start). Nothing else of the file is ever printed: no token, no account.
+// The file is opened once, without following a link (his folder is his to change), checked through that
+// open descriptor to be a plain file, and read from it at most MAX_BYTES; anything else (a link, a folder,
+// a pipe, too big, unreadable) gets a fixed line, and the start goes on.
 //   bun signin-facts.ts     prints the line; always exits 0
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, constants as C, fstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 
 export const SIGNIN_FILE = ".credentials.json";
-const MAX_BYTES = 1 << 20;
+export const MAX_BYTES = 1 << 20;
 
 export function configDir(env: Record<string, string | undefined>): { dir: string; why: string } {
   if (env.CLAUDE_CONFIG_DIR) return { dir: env.CLAUDE_CONFIG_DIR, why: "CLAUDE_CONFIG_DIR set" };
@@ -35,23 +38,49 @@ export function when(ms: number, now: number, tz: string): string {
 // A time field of the sign-in, only when it is a plain number of milliseconds.
 const ms = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
 
+// The sign-in file, read safely: one open with O_NOFOLLOW (and O_NONBLOCK, so a pipe can't hold the start),
+// the open descriptor checked to be a plain file, and the read capped at `max` bytes as it goes.
+export type Got = { ok: true; raw: Buffer } | { ok: false; why: "missing" | "denied" | "link" | "not a plain file" | "too big" | "unreadable" };
+export function readSignin(f: string, max = MAX_BYTES): Got {
+  let fd: number;
+  try { fd = openSync(f, C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK | C.O_NOCTTY); }
+  catch (e: any) {
+    const code = e?.code;
+    return { ok: false, why: code === "ENOENT" ? "missing" : code === "ELOOP" ? "link" : code === "EACCES" || code === "EPERM" ? "denied" : "unreadable" };
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) return { ok: false, why: "not a plain file" };
+    if (st.size > max) return { ok: false, why: "too big" };
+    const buf = Buffer.alloc(max + 1);
+    let n = 0;
+    while (n < buf.length) { const r = readSync(fd, buf, n, buf.length - n, null); if (r <= 0) break; n += r; }
+    if (n > max) return { ok: false, why: "too big" };
+    return { ok: true, raw: buf.subarray(0, n) };
+  } catch { return { ok: false, why: "unreadable" }; }
+  finally { try { closeSync(fd); } catch { /* closed */ } }
+}
+
+// The fixed line for each sign-in file that can't be read as one: never anything of the file in it.
+export const NOT_READ: Record<Exclude<Got, { ok: true }>["why"], string> = {
+  missing: "no sign-in file there, so his session will ask for a sign-in",
+  denied: "the sign-in file there is not readable as cain, so his session will ask for a sign-in",
+  link: "the sign-in file there is a link, not read",
+  "not a plain file": "the sign-in file there is not a plain file, not read",
+  "too big": "the sign-in file there is too big to be a sign-in, not read",
+  unreadable: "the sign-in file there couldn't be read",
+};
+
 export function signinFacts(env: Record<string, string | undefined>, now = Date.now(),
-                            read: (f: string) => Buffer = (f) => readFileSync(f)): string {
+                            read: (f: string) => Got = (f) => readSignin(f)): string {
   const tz = env.TZ || "America/New_York";
   const { dir, why } = configDir(env);
   const f = join(dir, SIGNIN_FILE);
   const head = `his sign-in at this start: config folder ${dir} (${why})`;
-  let raw: Buffer;
-  try {
-    if (statSync(f).size > MAX_BYTES) return `${head}; the sign-in file there is too big to be a sign-in, not read`;
-    raw = read(f);
-  } catch (e: any) {
-    const code = String(e?.code ?? "unknown").replace(/[^A-Z0-9_]/gi, "").slice(0, 20);
-    if (code === "ENOENT") return `${head}; no sign-in file there, so his session will ask for a sign-in`;
-    return `${head}; the sign-in file there is not readable as cain (${code}), so his session will ask for a sign-in`;
-  }
+  const got = read(f);
+  if (!got.ok) return `${head}; ${NOT_READ[got.why] ?? NOT_READ.unreadable}`;
   let o: any;
-  try { o = JSON.parse(raw.toString("utf8"))?.claudeAiOauth; } catch { o = undefined; }
+  try { o = JSON.parse(got.raw.toString("utf8"))?.claudeAiOauth; } catch { o = undefined; }
   if (!o || typeof o !== "object") return `${head}; the sign-in file there is readable as cain, but holds no Claude sign-in Claude Code can read`;
   const access = ms(o.expiresAt), renew = ms(o.refreshTokenExpiresAt);
   const parts = [`${head}; sign-in file readable as cain`];
@@ -62,8 +91,11 @@ export function signinFacts(env: Record<string, string | undefined>, now = Date.
   return parts.join("; ");
 }
 
+// The line for anything that went wrong outside those (a fixed line: no error text, which could carry the file).
+export const FAILED = "his sign-in at this start: couldn't be looked at";
+
 if (import.meta.main) {
   let line: string;
-  try { line = signinFacts(process.env); } catch (e) { line = `his sign-in at this start: couldn't be looked at (${String((e as any)?.code ?? "error").slice(0, 20)})`; }
+  try { line = signinFacts(process.env); } catch { line = FAILED; }
   console.log(`[cain] ${line}`);
 }

@@ -697,7 +697,7 @@ surface-feed)
   note "the feed's files, users and options are as the design says; the uploader's check passed on root's pinned copy"
   ;;
 signin-restart)
-  # His sign-in kept across a restart (Cain 0.25.5). His session started exactly as the run script
+  # His sign-in kept across a restart (Cain 0.26.1). His session started exactly as the run script
   # starts it (its own start_session: as-cain, tmux, session.sh), with a stand-in for Claude Code that
   # keeps a sign-in as Claude Code does (stub-claude), signed in the way the Cain page's box signs him
   # in (keys typed into his session as his user), then restarted: the run script's own screen watch
@@ -710,11 +710,11 @@ signin-restart)
   eval "$(sed -n '/^start_session() {/,/^}/p' "$RUNF")"
   declare -F start_session >/dev/null || fail "the run script's start_session wasn't found"
   CRED="$(sed -n 's/^  CRED=\(\/data\/cain\/[^ ]*\)$/\1/p' "$RUNF")"
-  grep -qF "tail -n 12 | \"\$OPT/signin-screen.sh\"; then state=login_needed" "$RUNF" || fail "the run script's login_needed isn't signin-screen.sh"
+  grep -qF "printf '%s\\n' \"\$last\" | \"\$OPT/signin-screen.sh\"; then state=login_needed" "$RUNF" || fail "the run script's login_needed isn't signin-screen.sh"
   [ -n "$CRED" ] || fail "the run script's sign-in file wasn't found"
   screen() { timeout 10 "$OPT/as-cain" tmux -u -S "$SOCK_TMUX" capture-pane -p -J -t cain -S -400 2>/dev/null; }
-  # As the run script reads it: the screen in a variable (its blank lines at the end dropped), its last 30 lines, of those the last 12.
-  login_needed() { local s; s="$(screen)"; printf '%s\n' "$s" | tail -n 30 | tail -n 12 | "$OPT/signin-screen.sh"; }
+  # As the run script reads it: the screen in a variable (its blank lines at the end dropped), its last 30 lines (signin-screen.sh reads the last 12 not blank).
+  login_needed() { local s; s="$(screen)"; printf '%s\n' "$s" | tail -n 30 | "$OPT/signin-screen.sh"; }
   # The start's log line, as the run script runs it (as him): his folder, the file readable, no token.
   facts() { timeout 20 "$OPT/as-cain" bun "$OPT/c1/signin-facts.ts" 2>&1 | head -n 1; }
   says() { screen | grep -qF "$1"; }

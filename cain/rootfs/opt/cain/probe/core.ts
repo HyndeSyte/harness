@@ -35,6 +35,7 @@
 // counts as an install, Cain 0.15.0); outside that day an alarm gives the count, the window and what root saw only.
 // The owner's Stop (stop.json) stops jobs, cards and merges, not his session, so none of this reads it.
 // Only the App's own stopped mode (the mode file says none) silences the liveness alarms and pings.
+import { join } from "node:path";   // signin-screen.sh, beside the probe's folder (the one script it runs, signinScreen)
 
 export const PASS_EVERY_S = 300;
 export const SLACK_S = PASS_EVERY_S / 2;         // each deadline compared with half a pass of slack (pass jitter)
@@ -93,20 +94,29 @@ export const LAYER_WORDS: Record<Layer, string> = {
 // What his screen shows, read from a capture of his pane (prompt-state.sh for his prompt, and the
 // sign-in and API-error screens by their words in the last lines).
 export type Screen = "ready" | "working" | "signin" | "api" | "other";
-const SIGNIN = /run \/login|token has expired|authentication_error|invalid api key|not logged in|paste.*code|oauth\/authorize/i;
-// Lines with those words that ask for no sign-in (signin-screen.sh, Cain 0.25.5): Claude Code's start-up
-// notice "Your login expires in N days · run /login to renew" (its sign-in still works), his own words
-// ("●"), and typed lines ("❯" or ">": his input box, and the App's relayed lines once in).
-const NOT_SIGNIN = /your login expires in/i;
-const SPOKEN = /^(●|❯|>)/;
-export const signinLine = (l: string): boolean => {
-  const t = l.replace(/^[\s│|]+/, "");
-  return SIGNIN.test(t) && !NOT_SIGNIN.test(t) && !SPOKEN.test(t);
-};
+// A sign-in under way (Claude Code's sign-in link or its paste-code box): the probe's own check, kept apart
+// from the sign-in rule below because it is a sign-in Dane started, not one Claude Code asks for.
+export const SIGNIN_UNDER_WAY = /paste.*code|oauth\/authorize/i;
+// Whether the screen shows Claude Code asking for a sign-in: one rule, signin-screen.sh (Cain 0.26.1), the
+// same script the run script's login_needed runs, handed the capture on stdin (it reads its last 12 lines
+// that aren't blank). Exit 0 yes, 1 no; anything else (the script couldn't run) counts as yes when the
+// sign-in words are there at all, so a broken script can't hide a sign-in.
+export const SIGNIN_SCRIPT = join(import.meta.dir, "../signin-screen.sh");
+const SIGNIN_WORDS = /run \/login|token has expired|authentication_error|invalid api key|not logged in/i;
+export function signinScreen(capture: string, script = SIGNIN_SCRIPT): boolean {
+  let code: number | null = null;
+  try {
+    code = Bun.spawnSync(["bash", script], { stdin: new TextEncoder().encode(capture), stdout: "ignore", stderr: "ignore",
+      timeout: 10000, env: { PATH: process.env.PATH ?? "/usr/bin:/bin", LC_ALL: "C.UTF-8" } }).exitCode;
+  } catch { code = null; }
+  if (code === 0) return true;
+  if (code === 1) return false;
+  return SIGNIN_WORDS.test(capture.split("\n").filter((l) => l.trim()).slice(-12).join("\n"));
+}
 const API = /api error|overloaded_error|internal server error|request timed out|connection error|api_error|rate_limit_error|\b(500|502|503|529)\b.*(error|status)|retrying in \d+/i;
-export function screenOf(capture: string, promptState: string): Screen {
+export function screenOf(capture: string, promptState: string, signin: (capture: string) => boolean = signinScreen): Screen {
   const last = capture.split("\n").filter((l) => l.trim()).slice(-12);
-  if (last.some(signinLine)) return "signin";
+  if (last.some((l) => SIGNIN_UNDER_WAY.test(l)) || signin(capture)) return "signin";
   if (last.some((l) => /esc to interrupt/i.test(l))) {
     // A turn at work that is only retrying the model's API is the API not answering.
     return last.some((l) => API.test(l)) ? "api" : "working";

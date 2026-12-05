@@ -607,25 +607,37 @@ and each open change's round count.
 The sign-in, token and allowlist live in this add-on's private storage (`/data`),
 which is included in Home Assistant backups.
 
-### Your Claude sign-in across restarts (since 0.25.5)
+### Your Claude sign-in across restarts (since 0.26.1)
 
 Cain's session keeps his sign-in in his own Claude Code folder, `/data/cain/.claude`
 (`.credentials.json` there): his session runs with `HOME=/data/cain` and nothing sets
 `CLAUDE_CONFIG_DIR`, a token or a key helper. A sign-in on the Cain page is typed into that same
 session, as his user, so it is saved in that same file.
 
-What the App reads as "his sign-in has expired" (the `login_needed` screen, which sends you the
-alarm, and the hourly check's sign-in screen) is only Claude Code's own sign-in errors on his
-screen: "Please run /login", "Not logged in", "Invalid API key", "OAuth token has expired",
-`authentication_error` (`signin-screen.sh`). It never counts:
+What the App reads as "his sign-in has expired" is one rule, `signin-screen.sh`, which both the
+`login_needed` screen (which sends you the alarm) and the probe's sign-in screen run on the last 12
+lines of his screen that aren't blank. It counts Claude Code's own sign-in errors, in the words and
+drawings of Claude Code 2.1.317 (the version in this App): "Not logged in · Please run /login",
+"OAuth token revoked · Please run /login" and "Invalid API key" on a `⎿` row; "Please run /login ·
+API Error: 401 ... authentication_error ...", "Login expired · Please run /login" and "API Error:
+401 Invalid API key · Please run /login" on a `●` line (Claude Code draws these with the same dot as
+Cain's own words); and the footer's plain "Not logged in · Run /login". Lines wrapped on a narrow
+screen are read joined to the line they carry on from. It never counts:
 
-- Claude Code's start-up note "Your login expires in N days · run /login to renew". Claude Code
-  (2.1.317, the version in this App) shows it at each start in the last 3 days before the sign-in's
-  renewal runs out, while the sign-in still works. Before 0.25.5 a restart in those days read as a
-  sign-in screen: that is the likeliest cause of the "sign-in has expired" alarms after the
-  restarts on Dec 5, when the saved sign-in was valid and his sign-ins changed nothing.
-- Cain's own words (a line starting with `●`) and typed lines (`❯` or `>`: his input box and the
-  lines the App types in).
+- Claude Code's renewal note "Your login expires in N days · run /login to renew", whole or wrapped
+  over lines. Claude Code shows it among the start-up notes in the last 3 days before the sign-in's
+  renewal runs out, and in the last day in the footer too, while the sign-in still works. Before
+  0.26.1 a restart in those days could read as a sign-in screen: that is the likeliest cause of the
+  "sign-in has expired" alarms after the restarts on Dec 5 (one at 4:27 PM, two minutes after the
+  0.26.0 install, while his session answered normally).
+- Cain's own words: a `●` line counts only when it opens with one of Claude Code's error texts
+  ("API Error", "Please run /login", "Login expired", "OAuth token", "Not logged in", "Invalid API
+  key", "Failed to authenticate", "Authentication required").
+- Typed lines (`❯` or `>`: his input box and the lines the App types in); Claude Code draws no error
+  that way.
+
+The probe's own check for a sign-in under way (Claude Code's paste-code box or its sign-in link) stays
+apart from that rule, in the probe.
 
 Each start of his session logs one line about his sign-in, read as him, for example:
 
@@ -636,10 +648,16 @@ Only the two times are read from the file (`claudeAiOauth.expiresAt` and
 renews it by itself. When the renewal runs out, a real sign-in on the Cain page is needed; the
 line says when, and from 3 days before it Claude Code's note shows at each start.
 
-Every start also makes that folder his own (and the sign-in file in it his, mode 0600) before his
-session starts, and says so in the log when it had to ("his Claude folder: ... made his own"):
-Claude Code can't save a sign-in in a folder that isn't his, and says nothing of it. That step
-never reads the file.
+The sign-in file is opened once, without following a link, checked to be a plain file and read at
+most 1 MB; a link, a folder, a pipe, a file too big or one that can't be read gets a fixed line saying
+so, and the start goes on.
+
+Every start also makes that folder exactly cain:cain 0700, and the sign-in file in it exactly cain:cain
+0600 (owner, group and every mode bit checked, so a folder of his left at 0755 is put right too), before
+his session starts, and says so in the log when it had to ("his Claude folder: ... made his own"):
+Claude Code can't save a sign-in in a folder that isn't his, and says nothing of it. That step never
+reads the file, follows no link and changes nothing outside his Claude folder. It is bounded at 20
+seconds: past that it is stopped, the log says so, and his session starts anyway.
 
 ## Cain's own user (since 0.12.0)
 
