@@ -10,6 +10,11 @@
 - The Ship card for a cut shows only once every required test on that exact version is there and passed. A missing test holds it, and a failed one is said as failed.
 - If you answer the held change's decision, or grant it more rounds, after the cut check was started, the check no longer leads to a Ship card: the decision is yours.
 
+## 0.25.5
+
+- Your site no longer stops updating for a day after one line on it was too long. The line is now refused when Cain writes it, with the reason, so it never reaches the upload, and if an upload check fails for any other reason it is tried again as soon as the list changes, not a day later.
+- Your site no longer shows "No new update for an hour" with a Retry button when your list simply hasn't changed. The top of the page still says when it was last updated; keeping the updates flowing is Cain's job, not yours. (The site itself takes this at its next deploy.)
+
 ## 0.25.4
 
 - Your site now shows what the outside reviewers cost: each morning Cain writes this month's spend for each one against its cap, and where it's headed by month end, on the weekly spending item. When one is headed past its cap, he cuts his own redundant review rounds first (never the review a Ship card needs) and names each cut there; if it's still headed past, you get one question a month: raise the cap, or let it pause.
