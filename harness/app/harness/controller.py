@@ -3440,10 +3440,15 @@ class Controller:
             h.finish("none", "No calendar digest is waiting. Today's was already posted, "
                              "or it isn't 7:00 AM yet.")
             return
-        # Review round 1 of pull request 185: Cain's copy, whose waiting lines name no event (daily.deliver). A digest
-        # kept by an earlier version has none, and its waiting lines named no event either.
+        # Review round 1 of pull request 185: Cain's copy, whose waiting lines name no event (daily.deliver). Review
+        # round 2: only that copy, never the titled one (last_digest_text). When none is kept (a digest kept by an
+        # earlier version, or one made with no title-free copy), Cain gets no digest, and the held one goes to Dane
+        # on its own (_release_digest).
         cain = self.ledger.get_meta("last_digest_cain_text")
-        h.finish("ok", render.plain(cain if cain is not None else (self.ledger.get_meta("last_digest_text") or "")))
+        if cain is None:
+            h.finish("none", "No calendar digest is kept for Cain. Today's goes to Dane on its own.")
+            return
+        h.finish("ok", render.plain(cain))
 
     def _waiting(self, h) -> None:
         """Cain's keeper.sh waiting (0.27.0): every request waiting on his tap, with its id, the change, calendar,

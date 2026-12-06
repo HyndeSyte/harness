@@ -411,7 +411,7 @@ OUTBOX_DONE = ("sent", "dead", "dropped")
 # Review round 1 of pull request 185: the App's run time (migrate.UPTIME, summed from the monotonic clock, never the
 # wall clock) as the ledger held it when a request's newest proposal was made, and when one of its cards was last
 # minted, queued, posted or bound (stamp_run_time). waiting.expire takes its age evidence from these alone.
-RUN_TIME = "ledger_uptime_s"            # migrate.UPTIME, named here so the ledger needs nothing of migrate
+RUN_TIME = "ledger_uptime_s"            # the one run-time key: migrate.UPTIME is this name, imported from here
 RUN_TIME_STAMP = "waiting_run_time:"    # + the job id: {"proposal": run time, "card": run time}
 
 def utcnow() -> datetime:
@@ -922,13 +922,15 @@ class Ledger:
         v = self.get_meta(key)
         return datetime.fromisoformat(v) if v else None
 
-    def run_time_kept(self, db=None) -> float:
-        """The run time the ledger holds now (migrate.uptime's value), 0.0 when none or unreadable."""
+    def run_time_kept(self, db=None) -> float | None:
+        """The run time the ledger holds now (migrate.uptime's value); None when none is kept or it doesn't read
+        (review round 2 of pull request 185: never taken as 0.0)."""
         row = (db or self.db).execute("SELECT value FROM meta WHERE key=?", (RUN_TIME,)).fetchone()
         try:
-            return max(0.0, float(row[0])) if row and row[0] is not None else 0.0
+            v = float(row[0]) if row and row[0] is not None else None
         except (TypeError, ValueError):
-            return 0.0
+            return None
+        return v if v is not None and v >= 0 and v == v and v != float("inf") else None
 
     def stamp_run_time(self, job_ids, what: str, db=None) -> None:
         """Review round 1 of pull request 185: the run time now, as `what` ("proposal" or "card") of each job, for
@@ -936,6 +938,8 @@ class Ledger:
         heartbeat, which expire allows for), so it never reads later than the event it stamps."""
         conn = db or self.db
         now = self.run_time_kept(conn)
+        if now is None:                  # review round 2: no run time read, so no stamp (never 0.0)
+            return
         for job_id in {j for j in job_ids if j}:
             key = f"{RUN_TIME_STAMP}{job_id}"
             row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()

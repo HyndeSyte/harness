@@ -44,7 +44,10 @@ RECITAL_FOUND = {"calendar": "gmail", "op": "remove", "title": "Piano recital", 
 
 def offer(ledger, changes, *, bound=(), card=True, bind=True, ttl_s=5 * 24 * 3600, effect=effects.CALENDAR_CHANGE,
           params=None, mid=1439000000000000777):
-    """A request of his on a card: its job proposed, its proposal, and (card) its Approve bound to a posted message."""
+    """A request of his on a card: its job proposed, its proposal, and (card) its Approve bound to a posted message.
+    The App keeps a run time, as a running one does (review round 2: with none kept, no run-time stamp is written)."""
+    if ledger.get_meta(migrate.UPTIME) is None:
+        ledger.set_meta(migrate.UPTIME, "0.0")
     with ledger.tx() as db:
         job = ledger.made_job(4242, "please do it", kind="message", db=db)
         pid = approvals.create_proposal(ledger, job_id=job, effect_type=effect,
@@ -911,3 +914,177 @@ def test_pr185_9_a_changes_field_that_isnt_a_list_is_one_cant_tell_item(ledger, 
     assert len(lines(ledger)) == 3
     run(ledger, hours=2)
     assert expire(ledger, bad)[0] == "refused" and ledger.job(bad)["state"] == "proposed"
+
+
+# -- review round 2 of pull request 185 ----------------------------------------------------------------------------
+
+
+def _cain_digest(ledger):
+    from types import SimpleNamespace
+    from harness.controller import Controller
+    h = Handover(kind="digest")
+    Controller._cain_digest(SimpleNamespace(ledger=ledger, config=CONFIG), h)
+    return h.result
+
+
+def test_pr185_r2_1_the_digest_route_never_serves_titled_text_when_no_assistant_copy_is_stored(ledger, clock):
+    """Point 1: a titled owner digest with no title-free copy (cain_text None), over an earlier copy kept for Cain:
+    nothing is stored for Cain, and /digest gives him no digest, never the titled text."""
+    clock.t = datetime(2026, 10, 21, 11, 12, tzinfo=timezone.utc)
+    title = "Zebra brunch at Quillfield"
+    offer(ledger, [change("family", "add", title, start="2026-10-27T15:00:00-04:00", end="2026-10-27T16:00:00-04:00")])
+    ledger.set_meta("last_digest_cain_text", "an earlier day's copy")
+    d = replace(digest(ledger), cain_text=None)
+    assert title in d.text
+    daily.deliver(ledger, CONFIG, d, hold=True)
+    assert ledger.get_meta("last_digest_cain_text") is None
+    assert title in ledger.get_meta("last_digest_text")                          # the owner's copy is kept
+    got = _cain_digest(ledger)
+    assert got["status"] == "none" and title not in json.dumps(got) and "Zebra" not in json.dumps(got)
+
+
+def test_pr185_r2_1_the_stored_assistant_copy_never_equals_a_titled_owner_text(ledger, clock):
+    """Point 1: across a gathered digest (its own title-free copy) and one with none, what is stored for Cain is never
+    the titled d.text and carries no title; /digest serves exactly the stored copy."""
+    title = "Zebra brunch at Quillfield"
+    offer(ledger, [change("family", "add", title, start="2026-10-27T15:00:00-04:00", end="2026-10-27T16:00:00-04:00")])
+    d = digest(ledger)
+    for case in (d, replace(d, cain_text=None)):
+        assert title in case.text
+        daily.deliver(ledger, CONFIG, case, hold=True)
+        stored = ledger.get_meta("last_digest_cain_text")
+        assert stored != case.text and (stored is None or title not in stored)
+        got = _cain_digest(ledger)
+        assert title not in json.dumps(got)
+        if stored is not None:
+            assert got["status"] == "ok" and "Add on Family, Tue Oct 27 at 3:00 PM" in got["said"]
+
+
+def test_pr185_r2_2_a_listing_taken_before_a_card_was_issued_stays_invalid_after_it_is_posted_and_runs_out(
+        ledger, clock):
+    """Point 2: listed with no card; then a card is issued, posted and runs out, so the request is clearable again
+    with the same proposals in the same states. The old listing's revision is refused; a fresh one clears it."""
+    job, pid = offer(ledger, [ADD_DENTIST], card=False)
+    run(ledger, hours=2)
+    shown = waiting.listing(ledger, TZ, screen=NOSCREEN)[0]
+    assert shown["why"] == "no card"
+    with ledger.tx() as db:
+        nonce = approvals.mint(ledger, proposal_id=pid, owner_user_id=4242, ttl_s=3600, db=db)
+        ledger.enqueue(chat_id=4242, kind="card", text="Change your calendar?", job_id=job, db=db,
+                       binds=[{"type": "approval", "nonce": nonce}])
+    posted(ledger, nonce, 1439000000000000901)
+    clock.advance(hours=2)
+    run(ledger, hours=3)
+    now = waiting.listing(ledger, TZ, screen=NOSCREEN)[0]
+    assert now["why"] == "card expired" and now["revision"] != shown["revision"]
+    before = _state(ledger)
+    status, said = waiting.expire(ledger, TZ, job, screen=NOSCREEN, revision=shown["revision"])
+    assert status == "refused" and "changed since the listing" in said and _state(ledger) == before
+    assert waiting.expire(ledger, TZ, job, screen=NOSCREEN, revision=now["revision"])[0] == "ok"
+
+
+def test_pr185_r2_2_the_revision_covers_each_piece_of_evidence_behind_the_status(ledger, clock):
+    """Point 2: the revision moves with each approval's message id, consumed state and expiry, each card send's
+    state, and the held mark, not only with the proposals."""
+    job, pid = offer(ledger, [MOVE_PT], bound=[PT_FOUND], bind=False)
+    seen = [waiting.revision_of(ledger.db, job)]
+    nonce = ledger.db.execute("SELECT nonce FROM approvals").fetchone()[0]
+    steps = [
+        "UPDATE outbox SET state='sent' WHERE kind='card'",
+        f"UPDATE approvals SET message_id=1439000000000000902 WHERE nonce='{nonce}'",
+        f"UPDATE approvals SET expires_at='2026-10-21T14:00:00+00:00' WHERE nonce='{nonce}'",
+        f"UPDATE approvals SET consumed_at='2026-10-21T13:30:00+00:00' WHERE nonce='{nonce}'",
+    ]
+    for sql in steps:
+        ledger.db.execute(sql)
+        seen.append(waiting.revision_of(ledger.db, job))
+    ledger.set_meta(f"calendar_change_held:{pid}", json.dumps({"job": job, "providers": ["gmail"]}))
+    seen.append(waiting.revision_of(ledger.db, job))
+    assert len(set(seen)) == len(seen)
+
+
+def test_pr185_r2_3_duplicate_change_indices_across_calendars_show_the_change_as_asked(ledger, clock):
+    """Point 3: two bound events carry the same change index, one on the change's calendar and one on another: no
+    single match, so the line says the change as asked, never either event."""
+    two = [{"calendar": "family", "op": "remove", "title": "Swim copy", "start": "2026-10-24T07:00:00-04:00",
+            "change": 0},
+           {"calendar": "gmail", "op": "remove", "title": "Swim practice", "start": "2026-10-24T09:00:00-04:00",
+            "change": 0}]
+    offer(ledger, [change("gmail", "remove", "swim", dates="2026-10-24")], bound=two)
+    got = lines(ledger)[0]
+    assert got.startswith("Remove “swim” on Gmail, Sat Oct 24, asked ")
+    assert "Swim practice" not in got and "Swim copy" not in got
+
+
+def test_pr185_r2_3_a_sole_match_on_the_wrong_calendar_shows_the_change_as_asked(ledger, clock):
+    """Point 3: the only bound event with the change's index is on another calendar: not used."""
+    wrong = [{"calendar": "family", "op": "remove", "title": "Swim copy", "start": "2026-10-24T07:00:00-04:00",
+              "change": 0}]
+    offer(ledger, [change("gmail", "remove", "swim", dates="2026-10-24")], bound=wrong)
+    got = lines(ledger)[0]
+    assert got.startswith("Remove “swim” on Gmail, Sat Oct 24, asked ") and "Swim copy" not in got
+
+
+def test_pr185_r2_4_one_run_time_key_and_no_stamp_without_a_run_time(ledger):
+    """Point 4: the ledger and migrate use one run-time key; with no run time kept, or one that doesn't read, no
+    stamp is written (never 0.0); with one, it is stamped."""
+    from harness import ledger as ledger_mod
+    assert migrate.UPTIME is ledger_mod.RUN_TIME
+    key = f"{ledger_mod.RUN_TIME_STAMP}job-1"
+    ledger.db.execute("DELETE FROM meta WHERE key=?", (migrate.UPTIME,))
+    ledger.stamp_run_time(["job-1"], "card")
+    assert ledger.get_meta(key) is None and ledger.run_time_kept() is None
+    ledger.set_meta(migrate.UPTIME, "not a number")
+    ledger.stamp_run_time(["job-1"], "card")
+    assert ledger.get_meta(key) is None and ledger.run_time_kept() is None
+    ledger.set_meta(migrate.UPTIME, "12.5")
+    ledger.stamp_run_time(["job-1"], "card")
+    assert json.loads(ledger.get_meta(key)) == {"card": 12.5}
+
+
+def test_pr185_r2_5_a_real_card_from_calendar_change_joins_each_line_to_its_own_event(ledger, tmp_path, clock):
+    """Point 5: one card with two changes, built by calendar_change itself (the same removal on two days of a Family
+    series, asked later day first): _plan_all writes each change's own integer index on its bound event, and each
+    waiting line names that change's own day as the card read it."""
+    from test_calendar_change import CRig, PASTED, PATH, SERIES
+    from test_calendar_change import change as cc_change
+    rig = CRig(ledger, tmp_path, clock)
+    rig.icloud.seed(PATH, SERIES)
+    rig.tell(cc_change(calendar="family", op="remove", title="School Day", dates="2026-11-25"),
+             cc_change(calendar="family", op="remove", title="School Day", dates="2026-11-23"), words=PASTED)
+    (key, raw), = ledger.db.execute("SELECT key, value FROM meta WHERE key LIKE 'calendar_change_bound:%'")
+    pid = key.split(":", 1)[1]
+    params = json.loads(ledger.db.execute("SELECT params_json FROM proposals WHERE id=?", (pid,)).fetchone()[0])
+    bound = json.loads(raw)["bound"]
+    assert [c["dates"] for c in params["changes"]] == ["2026-11-25", "2026-11-23"]
+    assert len(bound) == 2 and all(type(b["change"]) is int for b in bound)
+    for b in bound:
+        assert b["start"].startswith(params["changes"][b["change"]]["dates"])        # each on its own change
+    (item, line), = waiting.for_digest(ledger, CONFIG)
+    assert item.proposal_id == pid and item.reason == waiting.CARD_UP
+    assert [p.when for p in item.parts] == ["Wed Nov 25 at 8:30 AM", "Mon Nov 23 at 8:30 AM"]
+    assert line.startswith("Remove “🏫 School Day” on Family, Wed Nov 25 at 8:30 AM; "
+                           "Remove “🏫 School Day” on Family, Mon Nov 23 at 8:30 AM, asked ")
+
+
+@pytest.mark.parametrize("mid", [None, 1439000000000000903])
+def test_pr185_r2_6_expire_is_refused_when_one_card_row_binds_another_requests_approval(ledger, clock, mid):
+    """Point 6: one outbox card row binds an approval of each of two requests, whatever its message id (none, or
+    one no approval is bound to): expiring either is refused and nothing is written."""
+    one, p1 = offer(ledger, [MOVE_PT], bound=[PT_FOUND], card=False)
+    two, p2 = offer(ledger, [DROP_RECITAL], bound=[RECITAL_FOUND], card=False)
+    with ledger.tx() as db:
+        n1 = approvals.mint(ledger, proposal_id=p1, owner_user_id=4242, ttl_s=3600, db=db)
+        n2 = approvals.mint(ledger, proposal_id=p2, owner_user_id=4242, ttl_s=3600, db=db)
+        ledger.enqueue(chat_id=4242, kind="card", text="Change your calendar?", job_id=one, db=db,
+                       binds=[{"type": "approval", "nonce": n1}, {"type": "approval", "nonce": n2}])
+    ledger.db.execute("UPDATE outbox SET state='sent', message_id=? WHERE kind='card'", (mid,))
+    clock.advance(hours=2)
+    run(ledger, hours=3)
+    assert {it.reason for it in waiting.items(ledger, TZ, screen=NOSCREEN)} <= set(waiting.CLEARABLE)
+    before = _state(ledger)
+    for job in (one, two):
+        status, said = expire(ledger, job)
+        assert status == "refused" and "another request's card" in said
+        assert (str(mid) in said) if mid else ("Discord message" not in said)
+    assert _state(ledger) == before

@@ -327,7 +327,12 @@ def deliver(ledger: Ledger, config: Config, d: digest.Digest, *, hold: bool = Fa
         # read there and checked against the real calendar.
         ledger.set_meta("last_digest_text", d.text, db)
         # Review round 1 of pull request 185: what the /digest handover gives Cain, its waiting lines with no title.
-        ledger.set_meta("last_digest_cain_text", d.cain_text if d.cain_text is not None else d.text, db)
+        # Review round 2: never the titled text. A digest with no title-free copy leaves Cain none (an earlier one
+        # removed), so /digest gives him no digest and the owner's goes to Dane on its own.
+        if d.cain_text is not None:
+            ledger.set_meta("last_digest_cain_text", d.cain_text, db)
+        else:
+            db.execute("DELETE FROM meta WHERE key='last_digest_cain_text'")
         ledger.set_meta("last_digest_sent", "yes" if allowed else "no", db)
         ledger.event("digest", {"state": d.state, "sent": allowed, **d.facts}, db=db)
         if allowed and hold:

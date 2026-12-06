@@ -65,7 +65,8 @@ request whose records can't be read is one "can't tell" line. No job number, car
 time. A title that hits the work filter shows as "(work item, title not kept)". Cain never sees a
 title at all: the copy of the digest he folds into his morning message has the listing's words, and
 only the digest that comes to you straight from Harness (posted on its own) and the App's page keep
-titles.
+titles. When no title-free copy was kept, Cain gets no digest that morning and the one with titles
+is posted to you on its own.
 
 Nothing expires them by itself: one whose card expired, or that never got a card, is listed every
 morning as "nothing changed" until Cain clears it on purpose.
@@ -76,8 +77,10 @@ like `/digest`):
 - `/opt/cain/keeper.sh waiting` lists every request waiting on your tap as JSON: its id, the
   change (add, move or remove), its day and time, the calendar (Gmail or Family), why it waits, its
   card's Discord message id (when a card was posted), when you asked (in words and as a time for
-  Cain), a line of those same words, and its revision (12 hex digits, a hash of the request's
-  proposals and their states). No event title, not even a screened one.
+  Cain), a line of those same words, and its revision (12 hex digits, a hash of what its status was
+  read from: its proposals and their states, each approval's state, expiry and card message, each
+  card send's state, and any hold, all read with the listing at once). No event title, not even a
+  screened one.
 - `/opt/cain/keeper.sh waiting expire <id> <revision>` marks that whole request expired, with a
   receipt naming Cain: the route takes only an explicit expire action with exactly one request id
   and the revision the listing showed, and is refused if the request changed since. Only one whose
@@ -90,7 +93,8 @@ like `/digest`):
   card until it has run an hour since its newest change, and one with no such record (from before
   0.27.0) until it has run that long from the first refusal. So no forward jump of the clock, of
   any size, and no card still waiting for its message, can clear a live card. It is also refused
-  when another request has an approval on the same card message. It lists one line per change but
+  when another request has an approval on the same card message, or a card send of it also carries
+  another request's buttons. It lists one line per change but
   clears the whole request, and its receipt says so and names every change it expired (change,
   calendar, day and time, no title). Clearing uses up the buttons
   of every card the request had (a posted one has its buttons taken off), drops any send of its

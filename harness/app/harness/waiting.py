@@ -57,6 +57,14 @@ Review round 1 of pull request 185:
   request was cleared.
 - A request whose records don't read (a changes field that isn't a list, say) is one can't-tell item, never a
   failure of the whole listing or digest.
+
+Review round 2 of pull request 185:
+- /digest serves only Cain's title-free copy; with none kept it gives no digest (daily.deliver never stores the
+  titled text for him).
+- The revision covers the evidence behind the status shown (revision_of), and the listing reads its items and their
+  revisions in one transaction; expire recomputes it in its own and refuses on any difference.
+- A bound event is used for a line only when it is the one record with the change's index, on the change's calendar.
+- Expire is also refused when a card send binding this request's approvals binds another request's too.
 """
 from __future__ import annotations
 
@@ -159,13 +167,12 @@ def _bound(db, pid: str) -> list[dict]:
 
 def _found(bound: list, index: int, cal: str) -> dict | None:
     """The card's read of the event one change targets, joined by the change's own index (the "change" the read
-    kept on each bound event, calendar_change._plan_all), never by order. With more than one for that change, the
-    one on the change's own calendar; none, or still more than one: None, and the line says the change as asked."""
+    kept on each bound event, calendar_change._plan_all), never by order. Review round 2 of pull request 185: only
+    when exactly one bound event has that index and it is on the change's own calendar; none, more than one, or one
+    on another calendar: None, and the line says the change as asked."""
     mine = [b for b in bound if isinstance(b.get("change"), int) and not isinstance(b.get("change"), bool)
             and b["change"] == index]
-    if len(mine) > 1:
-        mine = [b for b in mine if b.get("calendar") == cal]
-    return mine[0] if len(mine) == 1 else None
+    return mine[0] if len(mine) == 1 and mine[0].get("calendar") == cal else None
 
 
 def _parts(db, p, local: ZoneInfo, today: date, screen) -> tuple:
@@ -455,11 +462,30 @@ def for_digests(ledger: Ledger, config) -> list[tuple[Item, str, str]]:
 
 
 def revision_of(db, job_id: str) -> str:
-    """Review round 1 of pull request 185: the request as the listing showed it, a short hash of its proposals' ids
-    and states. keeper.sh waiting prints it and keeper.sh waiting expire hands it back; expire refuses if it changed."""
-    rows = db.execute("SELECT id, state FROM proposals WHERE job_id=? ORDER BY id", (job_id,)).fetchall()
-    text = "\n".join(f"{r['id']}:{r['state']}" for r in rows)
-    return hashlib.sha256(f"{job_id}\n{text}".encode()).hexdigest()[:12]
+    """Review round 1 of pull request 185: the request as the listing showed it, a short hash. keeper.sh waiting
+    prints it and keeper.sh waiting expire hands it back; expire recomputes it in its own transaction and refuses on
+    any difference. Review round 2: it covers the evidence behind the status shown, not only the proposals: each
+    proposal's id, state and expiry; each approval's nonce, consumed state, expiry and message id; each card send of
+    the request (its own, or one binding its approvals) with its state and message id; and its held marks. Read
+    through `db`, the same transaction the listing or expire reads the rest through."""
+    seen: list = [job_id]
+    props = db.execute("SELECT id, state, expires_at FROM proposals WHERE job_id=? ORDER BY id", (job_id,)).fetchall()
+    pids = tuple(r["id"] for r in props)
+    seen += [["proposal", r["id"], r["state"], r["expires_at"]] for r in props]
+    nonces: set = set()
+    if pids:
+        marks = ",".join("?" * len(pids))
+        for a in db.execute(f"SELECT nonce, proposal_id, consumed_at, outcome, expires_at, message_id FROM approvals"
+                            f" WHERE proposal_id IN ({marks}) ORDER BY nonce", pids).fetchall():
+            nonces.add(a["nonce"])
+            seen.append(["approval", *(a[k] for k in ("nonce", "proposal_id", "consumed_at", "outcome", "expires_at",
+                                                      "message_id"))])
+        seen += [["held", p, _meta(db, CALENDAR_HELD + p)] for p in pids]
+    for r in db.execute("SELECT id, job_id, state, message_id, binds_json FROM outbox WHERE kind='card'"
+                        " ORDER BY id").fetchall():
+        if r["job_id"] == job_id or _binds(r) & nonces:
+            seen.append(["send", r["id"], r["state"], r["message_id"], r["binds_json"]])
+    return hashlib.sha256(json.dumps(seen, default=str).encode()).hexdigest()[:12]
 
 
 def cain_digest_line(item: Item, tz: str) -> str:
@@ -469,10 +495,20 @@ def cain_digest_line(item: Item, tz: str) -> str:
 
 def listing(ledger: Ledger, tz: str, *, screen) -> list[dict]:
     """Every proposed request, for Cain (keeper.sh waiting): its id, the change, the calendar, the day and time, why
-    it waits, its card's Discord message id when one was posted, and when it was asked. No event title at all."""
+    it waits, its card's Discord message id when one was posted, and when it was asked. No event title at all.
+    Review round 2 of pull request 185: the items and each one's revision come from one read, a single transaction,
+    so the revision names exactly the records the status shown was read from. Nothing is written."""
+    with ledger.tx() as db:
+        return _listing(ledger, tz, screen, db)
+
+
+def _listing(ledger: Ledger, tz: str, screen, db) -> list[dict]:
     out = []
     today = ledger.now().astimezone(ZoneInfo(tz)).date()
-    for it in items(ledger, tz, screen=screen):
+    revisions: dict = {}
+    for it in items(ledger, tz, screen=screen, db=db):
+        if it.job_id not in revisions:
+            revisions[it.job_id] = revision_of(db, it.job_id)
         local = it.asked.astimezone(ZoneInfo(tz))
         out.append({
             "id": it.job_id,
@@ -484,7 +520,7 @@ def listing(ledger: Ledger, tz: str, *, screen) -> list[dict]:
             "asked": f"{render.date_words(local.date(), today)} at {render.clock_words(local, suffix=True)}",
             "asked_at": iso(it.asked),
             "line": render.plain(cain_line(it, tz)),
-            "revision": revision_of(ledger.db, it.job_id),
+            "revision": revisions[it.job_id],
         })
     return out
 
@@ -568,17 +604,39 @@ def _span(s: float) -> str:
     return f"{max(1, s // 60)} minutes"
 
 
-def _shared_message(db, job_id: str, pids: tuple) -> int | None:
-    """Review round 1 of pull request 185: a posted card of this request whose message another request also has
-    an approval on (its id), so taking its buttons off would touch that one too. None when there is none."""
+def _shared_message(db, job_id: str, pids: tuple) -> tuple[bool, int | None]:
+    """Review round 1 of pull request 185: whether a card of this request is also another request's, so taking its
+    buttons off (or dropping its send) would touch that one too, and that card's Discord message id when it has one.
+    Shared when another request has an approval on the same posted message, or (review round 2) when any outbox card
+    row binding one of this request's approvals also binds an approval of another request, whatever its message id
+    (posted or not, with one or none)."""
     if not pids:
-        return None
+        return False, None
     marks = ",".join("?" * len(pids))
     row = db.execute(f"SELECT a.message_id FROM approvals a JOIN approvals o ON o.message_id=a.message_id"
                      f" JOIN proposals op ON op.id=o.proposal_id"
                      f" WHERE a.proposal_id IN ({marks}) AND a.message_id IS NOT NULL AND op.job_id<>?"
                      f" LIMIT 1", (*pids, job_id)).fetchone()
-    return int(row["message_id"]) if row is not None else None
+    if row is not None:
+        return True, int(row["message_id"])
+    mine = {r["nonce"] for r in db.execute(f"SELECT nonce FROM approvals WHERE proposal_id IN ({marks})", pids)}
+    if not mine:
+        return False, None
+    for r in db.execute("SELECT message_id, binds_json FROM outbox WHERE kind='card' ORDER BY id").fetchall():
+        bound = _binds(r)
+        others = bound - mine
+        if not (bound & mine) or not others:
+            continue
+        omarks = ",".join("?" * len(others))
+        other = db.execute(f"SELECT 1 FROM approvals a JOIN proposals p ON p.id=a.proposal_id"
+                           f" WHERE a.nonce IN ({omarks}) AND p.job_id<>? LIMIT 1",
+                           (*sorted(others), job_id)).fetchone()
+        if other is not None:
+            try:
+                return True, int(r["message_id"]) if r["message_id"] else None
+            except (TypeError, ValueError):
+                return True, None
+    return False, None
 
 
 def expire(ledger: Ledger, tz: str, job_id: str, *, screen, revision: str, by: str = "cain") -> tuple[str, str]:
@@ -633,9 +691,10 @@ def expire(ledger: Ledger, tz: str, job_id: str, *, screen, revision: str, by: s
             late = "Harness's run time couldn't be read"
         if late is not None:
             return "refused", f"Not expired: {late}. The request itself is unchanged."
-        shared = _shared_message(db, job_id, pids)
-        if shared is not None:
-            return "refused", (f"Not expired: its card (Discord message {shared}) is also another request's card, so "
+        shared, shared_mid = _shared_message(db, job_id, pids)
+        if shared:
+            on = f" (Discord message {shared_mid})" if shared_mid else ""
+            return "refused", (f"Not expired: its card{on} is also another request's card, so "
                                "its buttons can't be taken off for this one alone. Nothing changed.")
         # The receipt names every proposal this actually expires (each still proposed), as change, calendar and time.
         local = ZoneInfo(tz)
