@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.27.2
+
+- Restart alarms that fire in the same moment now reach you as one message instead of one each.
+
 ## 0.27.1
 
 - Your site never waits a day to try again. If an update is refused, it's tried again with the next change to your list or your filter; if the site or the network is down, it's tried again within minutes, then hourly. A day-long wait saved by an earlier version no longer holds once this is installed, so your site catches up right away.
