@@ -671,10 +671,11 @@ export function makeFeed(e: Env) {
     st.last = { commit: tip, owner: d2.owner, added: d2.addedHash, left: C.leftOf(c.counts), up: c.counts.up, prints: c.prints, at: now, waiting: live.key };
     st.started = true;
     st.wait = undefined;
-    clearAll();
-    // Cain 0.27.5: the link takes the open filter cards off, and the one he turned on says when the site updated.
-    if (st.card && st.card.state !== "done") st.card = { ...st.card, id: enabled, state: "retire", at: 0, n: 0, uploaded: now };
+    // Cain 0.27.5: the dry run's alarm comes down (it is answered), the link takes the open filter cards off, and the one he
+    // turned on says when the site updated.
     clear("surface-dryrun");
+    clearAll();
+    if (st.card && st.card.state !== "done") st.card = { ...st.card, id: enabled, state: "retire", at: 0, n: 0, uploaded: now };
     log(`uploaded: ${c.counts.rowsIn} rows in, ${C.leftOf(c.counts)} left out, ${c.counts.up} up`);
     return "uploaded";
   }
