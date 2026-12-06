@@ -177,7 +177,7 @@ export function rotationAlarm(s: Setup, now: number): string | null {
 // drill, retry, a drill page's Clear: no text kept, so the site shows the generic line). Its buttons are up
 // when the link says so (buttons), it has no outcome (answered, expired, replaced) and its own expiry hasn't
 // passed; one Discord no longer has (gone) is left out. Stop, Turn back on, the morning message and his plain
-// replies wait on nothing and are never rows.
+// replies wait on nothing and are never rows, nor is a specialist's card that offers no choice (asksChoice).
 // Round 1 of review: the privacy rules run on the full text before any title is taken or anything cut.
 // Round 2: they run here, in root's feed (feed/main.ts liveFilter, the exporter's own rules), never in the
 // uploader: what the uploader is handed (filtered) is only each row's excerpt that passed, or null (the
@@ -186,6 +186,16 @@ export interface WaitRow { message: string; text: string | null; posted: number;
 export interface Waiting { dm: string; rows: WaitRow[] }
 export const TEXT_MAX = 4000; // the exporter's MATCH_SPAN
 const ASKS_TAP = /^(?:rotation|drill|drill-page|retry):/;
+// Cain 0.27.5: a specialist's card waits on him only when one of its buttons is up and asks him to choose.
+// A receipt (something already done, with Undo, or a correction if it went wrong: Not mine, Wrong time, Not
+// this time), an alert with only Stop or Turn back on (the toggle row every card carries), and a card whose
+// choice is stored ("Stored: ...", the answered card) wait on nothing. Judged from the labels the link keeps
+// (link/core.ts Shown.labels); a record without readable labels still counts, so nothing real is dropped.
+const NO_CHOICE = new Set(["Stop", "Turn back on", "Undo", "Undo both", "Undo these", "Not mine", "Wrong time", "Not this time", "Just this once"]);
+export function asksChoice(labels: unknown): boolean {
+  if (!Array.isArray(labels) || labels.length === 0 || !labels.every((l) => typeof l === "string")) return true;
+  return labels.some((l: string) => !NO_CHOICE.has(l.trim()) && !/^Stored:\s/.test(l.trim()));
+}
 const SNOWFLAKE = /^[1-9]\d{14,21}$/;
 const snowTime = (id: string) => Number((BigInt(id) >> 22n) + 1420070400000n);
 const full = (t: unknown) => (typeof t === "string" && t.trim() && t.length <= TEXT_MAX ? t : null);
@@ -259,12 +269,14 @@ export function waitingOf(state: unknown, now: number, dmSeen?: string): Waiting
   for (const [id, raw] of Object.entries(state.messages)) {
     if (!SNOWFLAKE.test(id) || !isObj(raw)) continue;
     const m = raw as { kind?: unknown; buttons?: unknown; outcome?: unknown; expires?: unknown; gone?: unknown; question?: unknown;
-      q?: { q?: unknown }; card?: unknown; item?: unknown; posted?: unknown };
+      q?: { q?: unknown }; card?: unknown; item?: unknown; posted?: unknown; labels?: unknown };
     if (m.buttons !== true || m.outcome || m.gone === true) continue;
     if (typeof m.expires === "number" && m.expires <= now) continue;
     let text: string | null, title: "first-line" | undefined;
     if (m.kind === "ask" || m.kind === "ship") text = full(isObj(m.q) ? m.q.q : undefined);
-    else if (m.kind === "card" && typeof m.card === "number" && m.question !== "stop") { text = full(cards[String(m.card)]?.text); title = "first-line"; }
+    else if (m.kind === "card" && typeof m.card === "number" && m.question !== "stop") {
+      if (!asksChoice(m.labels)) continue;
+      text = full(cards[String(m.card)]?.text); title = "first-line"; }
     else if (m.kind === "notice" && typeof m.question === "string" && ASKS_TAP.test(m.question)) text = null;
     else continue;
     const item = typeof m.item === "string" && /^[A-Za-z]{1,3}\d+$/.test(m.item) ? m.item.toUpperCase() : null;

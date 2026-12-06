@@ -1247,6 +1247,31 @@ describe("0.27.0: what waits on his tap", () => {
     ]);
   });
 
+  test("0.27.5: a specialist's card is a row only when a button asks him to choose; receipts, Stop-only alerts and stored choices are not", () => {
+    const card = (n: number, labels: unknown) => rec({ kind: "card", card: 4, buttons: true, expires: null, item: "none", question: "", posted: NOW - n, ...(labels === undefined ? {} : { labels }) });
+    const w = C.waitingOf(state({
+      [id(1)]: card(1, ["Approve", "Decline", "Stop"]),
+      [id(2)]: card(2, ["Undo", "Stop"]),
+      [id(3)]: card(3, ["Undo these", "Stop"]),
+      [id(4)]: card(4, ["Not mine", "Wrong time", "Not this time", "Stop"]),
+      [id(5)]: card(5, ["Stop"]),
+      [id(6)]: card(6, ["Turn back on"]),
+      [id(7)]: card(7, ["Stored: Both runs every school day", "Stop"]),
+      [id(8)]: card(8, undefined),               // a record from before labels were kept: still counts
+      [id(9)]: card(9, "Undo"),                  // labels unreadable: still counts
+      [id(10)]: card(10, ["Use new", "Keep old", "Stop"]),
+    }), NOW)!;
+    expect(w.rows.map((r) => r.message)).toEqual([id(1), id(8), id(9), id(10)]);
+    expect(C.asksChoice(["Undo both"])).toBe(false);
+    expect(C.asksChoice([])).toBe(true);
+    expect(C.asksChoice(["Yes", "No", "Stop"])).toBe(true);
+  });
+
+  test("0.27.5: an ask or Ship card stays a row whatever its buttons say", () => {
+    const w = C.waitingOf(state({ [id(1)]: ask({ labels: ["Stop"] }), [id(2)]: ask({ kind: "ship", labels: ["Undo"], posted: NOW - 2 * C.HOUR }) }), NOW)!;
+    expect(w.rows.map((r) => r.message)).toEqual([id(1), id(2)]);
+  });
+
   test("round 1 (fix 1): the full text goes out, and an edit outside what the site shows still makes an upload due", () => {
     const long = "Is the packet filed? " + "More words here. ".repeat(20) + "Then a private word at the end.";
     const w = C.waitingOf(state({ [id(1)]: ask({ q: { q: long } }) }), NOW)!;
