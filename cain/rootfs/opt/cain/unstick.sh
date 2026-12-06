@@ -148,7 +148,7 @@ odd_screen() {
     f="draft-$now.txt"
     if ! put_his "$f" "$lines"; then say "a draft left in his box couldn't be saved ($FROM_APP): left as it is"; return 0; fi
     for i in 1 2 3; do
-      timeout -k 2 "$TMUX_S" $TM -u send-keys -t cain $(printf 'C-u %.0s' $(seq 20)) 2>/dev/null
+      PANE_TMUX_S="$TMUX_S" send_keys $(printf 'C-u %.0s' $(seq 20))
       sleep "${UNSTICK_PAUSE_S:-1}"
       if [ "$(screen_now | "$PS" 2>/dev/null)" = ready ]; then
         drop odd
@@ -222,7 +222,7 @@ if [ -z "$esc" ]; then
   elif [ "$(printf '%s\n' "$recent" | wc -l)" -ge "$ESCS_N" ]; then
     tell_dane "$ESCS_N questions closed with Esc within an hour: something keeps asking on his screen"
   fi
-  if timeout -k 2 "$TMUX_S" $TM -u send-keys -t cain Escape 2>/dev/null; then
+  if PANE_TMUX_S="$TMUX_S" send_keys Escape; then
     say "A question has waited $waited minutes on Cain's screen, where no one answers it: pressed Esc"
     tell_cain "A question waited $waited minutes on your screen, where no one answers it, so the App pressed Esc to close it. Ask him things in Discord, never on your screen. If it stopped something you were doing, pick it up again. Nothing to tell him."
   else
