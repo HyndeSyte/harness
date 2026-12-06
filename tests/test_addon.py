@@ -1314,8 +1314,8 @@ def test_the_apps_alarms_reach_the_owner_from_root_by_his_bot_and_home_assistant
     # running again nor his move clears, only his prompt back (clear screen).
     call("tell", "waiting")
     assert field("screen", "kind") == "waiting" and (posted()["group"], posted()["alarm"]) == ("screen", "waiting")
-    assert read("discord")[-1].endswith("| Cain isn't answering: a question is waiting on his screen, where no one answers it, "
-                                        "and Esc didn't clear it. The App starts his session fresh by itself. The Cain App's log has the details.")
+    assert read("discord")[-1].endswith("| **Cain isn't answering** A question is waiting on his screen, where no one answers it, "
+                                        "and Esc didn't clear it. The App starts his session fresh by itself.")
     call("clear", "running")
     call("clear", "switched")
     assert field("screen", "kind") == "waiting"
