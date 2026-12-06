@@ -696,5 +696,88 @@ surface-feed)
   ! as_cain ls $D/surface-feed/run/record >/dev/null 2>&1 || fail "cain listed the run copy"
   note "the feed's files, users and options are as the design says; the uploader's check passed on root's pinned copy"
   ;;
-*) fail "usage: in.sh points|template|switch [point]|final|alarm|plant-connector|unplant-connector|unlist-connectors|journal-there|legacy-here|record-write|build-hook|ship-card|surface-feed" ;;
+signin-restart)
+  # His sign-in kept across a restart (Cain 0.27.2). His session started exactly as the run script
+  # starts it (its own start_session: as-cain, tmux, session.sh), with a stand-in for Claude Code that
+  # keeps a sign-in as Claude Code does (stub-claude), signed in the way the Cain page's box signs him
+  # in (keys typed into his session as his user), then restarted: it must start signed in, not asking
+  # for a sign-in. Then the folder made root's, as a sign-in that wasn't kept leaves it: lock.sh data
+  # (every start) makes it his again before his session starts.
+  app_start
+  install -m 0755 /t/stub-claude /usr/local/bin/claude   # this throwaway container's only
+  RUNF=/etc/services.d/cain/run
+  OPT=/opt/cain; SOCK_TMUX=/run/cain/tmux/cain.sock; mode=own
+  eval "$(sed -n '/^start_session() {/,/^}/p' "$RUNF")"
+  declare -F start_session >/dev/null || fail "the run script's start_session wasn't found"
+  CRED="$(sed -n 's/^  CRED=\(\/data\/cain\/[^ ]*\)$/\1/p' "$RUNF")"
+  [ -n "$CRED" ] || fail "the run script's sign-in file wasn't found"
+  screen() { timeout 10 "$OPT/as-cain" tmux -u -S "$SOCK_TMUX" capture-pane -p -J -t cain -S -400 2>/dev/null; }
+  # A sign-in asked for: the stand-in's (Claude Code's) "Not logged in" on his screen now.
+  login_needed() { screen | grep -qF "Not logged in · Please run /login"; }
+  # The start's log line, as the run script runs it (as him): his folder, the file readable, no token.
+  facts() { timeout 20 "$OPT/as-cain" bun "$OPT/c1/signin-facts.ts" 2>&1 | head -n 1; }
+  says() { screen | grep -qF "$1"; }
+  type_in() { timeout 10 "$OPT/as-cain" tmux -u -S "$SOCK_TMUX" send-keys -t cain -l "$1" && sleep 0.3 \
+    && timeout 10 "$OPT/as-cain" tmux -u -S "$SOCK_TMUX" send-keys -t cain Enter; }
+  # No sign-in yet: his session asks for one, and his session's config folder is the one
+  # whose sign-in file the run script checks.
+  said="$(facts)"; printf '%s\n' "$said" | grep -qF "config folder $(dirname "$CRED") (HOME/.claude, CLAUDE_CONFIG_DIR unset); no sign-in file there" \
+    || fail "the start's line before any sign-in: $said"
+  start_session || fail "his session didn't start"
+  waitfor 20 "no sign-in yet, and his session didn't ask for one: $(screen | tail -n 5 | tr '\n' ' ')" login_needed
+  says "[stand-in] config folder $(dirname "$CRED")" || fail "his session's config folder isn't $(dirname "$CRED"): $(screen | head -n 3 | tr '\n' ' ')"
+  type_in /login || fail "couldn't type into his session"
+  waitfor 20 "the sign-in wasn't saved: $(screen | tail -n 3 | tr '\n' ' ')" says "Login successful"
+  ! says "kept in memory only" || fail "the sign-in was kept in memory only"
+  [ "$(modes "$CRED")" = "cain:cain 600" ] || fail "the saved sign-in is $(modes "$CRED"), not cain:cain 600"
+  said="$(facts)"; printf '%s\n' "$said" | grep -qF "sign-in file readable as cain; access expires" || fail "the start's line after a sign-in: $said"
+  ! printf '%s\n' "$said" | grep -q "stand-in-token" || fail "the start's line printed the token"
+  # The restart: lock.sh data, then his session again. It starts signed in.
+  "$OPT/c1/lock.sh" data >/dev/null 2>&1 || fail "lock.sh data, at the restart"
+  start_session || fail "his session didn't start again"
+  waitfor 20 "the restart didn't start signed in: $(screen | tail -n 5 | tr '\n' ' ')" says "signed in from the saved sign-in"
+  ! login_needed || fail "the restart asked for a sign-in although one was saved"
+  # The folder no longer his (root's, 0700): without the start's step, a restart asks again and a
+  # sign-in isn't kept (the test can see the failure it guards against).
+  chown root:root /data/cain/.claude && chmod 0700 /data/cain/.claude || fail "couldn't make the folder root's"
+  start_session || fail "his session didn't start (folder root's)"
+  waitfor 20 "with the folder root's, the stand-in didn't ask for a sign-in (the test can't see the failure)" login_needed
+  type_in /login; waitfor 20 "no answer to /login (folder root's)" says "kept in memory only"
+  # The start's step: lock.sh data makes it his again, says so, and the restart starts signed in.
+  said="$("$OPT/c1/lock.sh" data 2>&1)" || fail "lock.sh data, folder root's"
+  printf '%s\n' "$said" | grep -q "his Claude folder: /data/cain/.claude was root:root 0700: made his own" || fail "lock.sh data didn't say it made his folder his: $said"
+  [ "$(modes /data/cain/.claude)" = "cain:cain 700" ] || fail "his Claude folder is $(modes /data/cain/.claude) after lock.sh data"
+  [ "$(modes "$CRED")" = "cain:cain 600" ] || fail "the saved sign-in is $(modes "$CRED") after lock.sh data"
+  start_session || fail "his session didn't start (folder his again)"
+  waitfor 20 "the restart after the folder was made his didn't start signed in: $(screen | tail -n 5 | tr '\n' ' ')" says "signed in from the saved sign-in"
+  ! login_needed || fail "the restart asked for a sign-in although one was saved"
+  before="$(stat -c %Y.%i "$CRED")"; sleep 1.1
+  type_in /login; waitfor 20 "a new sign-in wasn't saved" says "Login successful"
+  ! says "kept in memory only" || fail "a new sign-in was kept in memory only after the folder was made his"
+  [ "$(stat -c %Y.%i "$CRED")" != "$before" ] || fail "a new sign-in didn't change the saved one"
+  # A link or a second name of his never lends him a file of root's.
+  timeout 10 "$OPT/as-cain" tmux -u -S "$SOCK_TMUX" kill-session -t cain 2>/dev/null || true
+  printf 'root-only\n' > /data/link-target-test && chmod 0600 /data/link-target-test
+  rm -f "$CRED" && ln -s /data/link-target-test "$CRED" && chown -h cain:cain "$CRED"
+  "$OPT/c1/lock.sh" data >/dev/null 2>&1 || fail "lock.sh data, sign-in file a link"
+  [ "$(modes /data/link-target-test)" = "root:root 600" ] || fail "a link in his folder lent him a file of root's"
+  rm -f /data/link-target-test "$CRED"
+  # The start's bounded step with this image's own timeout and bun (Cain 0.27.2): lock.sh's own
+  # lines, with a stand-in check that never ends (stopped: 124) and one that ignores the stop (killed: 137).
+  timeout --version 2>/dev/null | head -n 1 | grep -q coreutils || fail "the image's timeout isn't coreutils': $(timeout --version 2>&1 | head -n 1)"
+  block="$(sed -n '/^  if \[ -d "\$D\/cain" \] && \[ ! -L "\$D\/cain" \]; then$/,/^  fi$/p' "$OPT/c1/lock.sh")"
+  printf '%s\n' "$block" | grep -q 'timeout -k 2' || fail "lock.sh's bounded step wasn't found"
+  for want in "124:await new Promise(() => setInterval(() => {}, 1000));" "137:process.on(\"SIGTERM\", () => {}); await new Promise(() => setInterval(() => {}, 1000));"; do
+    sopt="$(mktemp -d)"; sdata="$(mktemp -d)"; mkdir -p "$sopt/c1" "$sdata/cain"
+    printf '%s\n' "${want#*:}" > "$sopt/c1/claude-home.ts"
+    t0=$(date +%s)
+    said="$(OPT="$sopt" D="$sdata" CLAUDE_HOME_TIMEOUT_S=1 bash -c "$block"$'\necho the start goes on' 2>&1)" || fail "the bounded step stopped the start: $said"
+    [ $(( $(date +%s) - t0 )) -lt 10 ] || fail "the bounded step took $(( $(date +%s) - t0 ))s"
+    printf '%s\n' "$said" | grep -qF "ran past 1 seconds and was stopped (exit ${want%%:*})" || fail "the bounded step's line (want exit ${want%%:*}): $said"
+    printf '%s\n' "$said" | grep -qF "the start goes on" || fail "the start didn't go on: $said"
+    rm -rf "$sopt" "$sdata"
+  done
+  note "a sign-in typed into his session as the Cain page types it was saved where the run script reads it, and a restart started signed in, also after his folder had been root's"
+  ;;
+*) fail "usage: in.sh points|template|switch [point]|final|alarm|plant-connector|unplant-connector|unlist-connectors|journal-there|legacy-here|record-write|build-hook|ship-card|surface-feed|signin-restart" ;;
 esac

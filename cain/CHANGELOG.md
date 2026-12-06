@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.27.2
+
+- A restart starts with Cain's sign-in his own. Each start makes sure Cain's own Claude folder belongs to him, with exactly the right permissions, so a sign-in can always be saved there and a restart finds it, and says so in the log when it had to fix it. That step can't hold up a start: after 20 seconds it is stopped, the log says so with its exit code, and Cain starts anyway.
+- Each start of Cain's session puts one line in the App's log about his sign-in: the folder it is kept in, whether he can read it, when its access runs out, and when its renewal runs out. Only those times are read from it; your sign-in itself is never shown, logged or copied, and a sign-in file that is a link, a folder or too big is not read at all. That step can't hold up a start either: after 20 seconds it is stopped, a failure is logged as a fixed line with its exit code, and Cain starts anyway.
+
 ## 0.27.1
 
 - Your site never waits a day to try again. If an update is refused, it's tried again with the next change to your list or your filter; if the site or the network is down, it's tried again within minutes, then hourly. A day-long wait saved by an earlier version no longer holds once this is installed, so your site catches up right away.
