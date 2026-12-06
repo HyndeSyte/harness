@@ -1627,7 +1627,7 @@ describe("0.27.0: what waits on his tap", () => {
     e.ctl({ put: 3 });
     expect(await e.tick()).toBe("the upload failed");
     e.ctl({});
-    expect(await e.tick()).toBe("waiting after a refusal");
+    expect(await e.tick()).toBe("the last try failed; it retries soon");
     copies(e, state({ [id(1)]: open1({ outcome: "answered" }) }), null);
     expect(await e.tick()).toBe("uploaded");
     expect(handed(e).rows).toEqual([]);
