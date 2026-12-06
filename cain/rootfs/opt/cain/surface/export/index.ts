@@ -23,6 +23,7 @@ import { createHash } from "node:crypto";
 import { isIsoTime, isRevision, signedBytes } from "../shared/canonical";
 import { keyList, verifyVerdict, type KeyEntry } from "../shared/snapshot";
 import { DOWNGRADE, REFUSED_409, REFUSED_DOWNGRADE } from "../shared/v5";
+import { ROW_OUT } from "../shared/v4";
 import {
   buildSnapshot,
   configProblem,
@@ -32,6 +33,7 @@ import {
   treeSource,
   fold,
   gateForSigning,
+  heldBack,
   keyId,
   keyIdOfPrivate,
   leftoverPlace,
@@ -113,7 +115,9 @@ const USAGE = `usage:
       [--report [<file>]]   (the private word list, mode 0600, outside any git work tree; without a
       file, ~/${DEFAULT_REPORT}; without --report, counts only)
   bun run surface/export ... --unattended (with --dry-run --key --report, or --put --approved --approve)
-      [--added-terms <file>] [--history-reset] [--keep-row-state]   (Cain's App's feed: rows with a word off the lists left out; README, Unattended)
+      [--added-terms <file>] [--history-reset]   (Cain's App's feed: rows with a word off the lists left out; README, Unattended)
+      [--keep-row-state --made-at <time>]   (with --dry-run: the feed's replay, which reads the row sightings
+      but never writes them, at a time it pins; README, Unattended)
       [--waiting <file>]   (Cain's App's feed: what waits on his tap in Discord; builds version 5; README, Needs you)
   bun run surface/export --verify <file> --pub <public key: PEM, raw base64 or a key list>
   bun run surface/export --key-match --key <private key PEM> --pub <file or key list>
@@ -505,8 +509,14 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   // (--approved and --approve, as attended); with no last upload recorded here only into an empty store,
   // and --history-reset (the feed saw the last uploaded commit gone) skips the ancestry check once.
   const unattended = args.includes("--unattended");
-  if (unattended && (!configFile || !termsFile || firstUpload || args.includes("--made-at") || (!dryRun && !args.includes("--put"))))
-    return (console.error("--unattended goes with --dry-run or --put, needs --config and --private-terms, and takes no --first-upload or --made-at; nothing sent."), 2);
+  // --keep-row-state (Cain 0.27.4): the feed's replay, an unattended dry run that reads the row sightings beside
+  // the key but never writes them; only it takes --made-at unattended, so the two exporters the feed compares run
+  // at one time.
+  const keepRowState = args.includes("--keep-row-state");
+  if (keepRowState && !(unattended && dryRun))
+    return (console.error("--keep-row-state goes only with --unattended --dry-run; nothing written."), 2);
+  if (unattended && (!configFile || !termsFile || firstUpload || (args.includes("--made-at") && !keepRowState) || (!dryRun && !args.includes("--put"))))
+    return (console.error("--unattended goes with --dry-run or --put, needs --config and --private-terms, and takes no --first-upload, nor --made-at but with --keep-row-state; nothing sent."), 2);
   const fresh = firstUpload || (unattended && !!key && !existsSync(lastUploadFile(key)));
   if (firstUpload && !args.includes("--put")) return (console.error("--first-upload goes only with --put; nothing written.\n" + USAGE), 2);
   // With --first-upload, the one snapshot the store may hold instead of nothing, named by its identity
@@ -656,9 +666,9 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     console.error(`${own}; nothing written.`);
     return 1;
   }
-  // --keep-row-state (Cain 0.25.2): the feed's replay of an older commit reads the sightings but never
-  // writes them, so the next run at the tip sees each row's Who and Waits for as before.
-  if (key && built.seen && !args.includes("--keep-row-state")) {
+  // --keep-row-state (Cain 0.27.4): the feed's replay reads the sightings but never writes them, so the next
+  // run sees each row's Who and Waits for as before.
+  if (key && built.seen && !keepRowState) {
     try {
       renameOver(writeTemp(rowSeenFile(key), rowSeenText(built.seen), 0o600), rowSeenFile(key));
     } catch {
@@ -717,7 +727,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
       const bytesFile = signedBytesFile(report);
       try {
         const words = unattended ? { ...built, leftovers: built.dropped.leftovers, unknowns: built.dropped.unknowns, nameLike: built.dropped.nameLike } : built;
-        writePrivate(report, reportText(words, approval, signedText ? bytesFile : null, unattended ? built.prints : null, unattended ? built.outIds : null));
+        writePrivate(report, reportText(words, approval, signedText ? bytesFile : null, unattended ? built.prints : null, unattended ? heldBack(built, gated && "items" in gated ? gated : s) : null));
         if (signedText) writePrivate(bytesFile, signedText);
       } catch {
         console.error(`${report}: the private report could not be written; nothing written.`);
@@ -957,7 +967,8 @@ export function suggestion(l: LeftoverAt, capitalised: boolean): string {
 // The dry run's private report: the warning line, the approval flags, then every strict failure with
 // its place, field and word and a suggested line, then the name-like words.
 export const ROW_PRINTS = "row digests (rows up only through the large word list or the allow list): ";
-export const ROW_OUT = "rows not up, by id: ";
+// Unattended (Cain 0.27.4): the open rows not up, by id (shared/v4.ts ROW_OUT and OUT_ID, the pattern the feed parses).
+export { ROW_OUT };
 export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" | "unknowns" | "nameLike" | "waitingHeldRows">, approval: string | null = null, bytesFile: string | null = null, prints: string[] | null = null, out: string[] | null = null): string {
   const lines = [PRIVATE_REPORT, ""];
   lines.push(
@@ -986,8 +997,8 @@ export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" |
   }
   // Unattended (Cain 0.24.0): the digests of the rows up only through the large word list or the allow list.
   if (prints) lines.push("", `${ROW_PRINTS}${prints.join(" ")}`);
-  // Unattended (Cain 0.25.2): the open rows not up, by id, so the feed can carry an approval across a new
-  // exporter that holds back the very same rows.
+  // Unattended (Cain 0.27.4): the open rows not up, by id, from the final result (heldBack), which Cain's feed
+  // compares between the approved exporter and a new one before it carries an approval.
   if (out) lines.push(`${ROW_OUT}${out.join(" ")}`);
   return lines.join("\n") + "\n";
 }

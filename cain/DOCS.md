@@ -241,7 +241,8 @@ Things on your list marked for you follow, as things to do.
 
 **What it keeps.** `/data/surface-feed` is root's (0711): `status.txt` (one line Cain may read: counts, the
 key-list line, the rotation, the last upload), `state.json`, `rotation.json` (each probe's real answer and
-time), `dry-run/`, `left-out.txt` (the words of rows left out: root's alone), `enabled`, `old/` (the old key,
+time), `dry-run/`, `left-out.txt` (the words of rows left out: root's alone), `enabled` (and its lock, `enabled.lock`), `exporters/` (0.27.4: a copy of
+the exporter that made the last upload, for the approval carry), `old/` (the old key,
 read once as Cain), `mirror` (root's own clone of the record from GitHub, read with `github_token`, never
 pushed), `key/` (the fresh key, the uploader's alone) and `uploader/` (the uploader's own HOME and TMPDIR,
 0700). `/data/surface-policy` holds your
@@ -261,7 +262,7 @@ least as many as before), so a new task or two in plain English goes up with no 
 a new dry run line for you to turn on, at most one a day. Rows kept only by your allow list are counted exactly
 like rows kept only by the large word list: a word you add to your allow list changes your filter, so it
 already needs a new dry run of yours, and after that only many new rows hold. A dry run you turned on before
-0.24.0 has no row digests: the App runs it once again and its line says so; turn that one on. Since 0.27.4 a new exporter alone (an update of Cain that changes only how the site is built, your filter and added terms as they were) asks nothing when it can be shown to hold back the same rows: the App runs it once on the last upload's own commit and filter, reading but never writing the exporter's row sightings (`--keep-row-state`), and when that dry run passes, holds back exactly the rows that upload held back (by id, from the private report's list of rows not up) and puts up as many, your approval carries to it and the next upload goes through the usual gate. Anything else, or an upload from before 0.27.4, sends the dry run line as before. A
+0.24.0 has no row digests: the App runs it once again and its line says so; turn that one on. Since 0.27.4 your approval carries to a new exporter only when the exporter you approved and the new one, run on exactly the same inputs, would put up the same thing. The App keeps a copy of the exporter that made each upload (`exporters/`, beside its state). When an update of Cain changes only the exporter's code (your two files, the added terms and the exporter's own word lists, the large vocabulary included, all as they were: a change to any of them is never code alone), and the dry run you turned on is still on, it runs both as dry runs on what the next upload would use (the newest commit, your filter, what waits on your tap and a read-only copy of the row sightings), each in its own folders, at one time (`--keep-row-state --made-at`). Your approval carries only if all three match: the bytes each would put up (without their made-at time, signature and the digest of the exporter's own code), every count (rows in, term, word, other, up, vocabulary, allow list), and the rows each holds back, by id. Then the carried approval is recorded with the two exporters' code digests (`carriedFrom`) and logged, with no message to you, and the next upload goes through the usual gate. It never writes your approval when you turned it off or removed it, and writes it only under the same lock as your command to turn one on, and only while the one it replaces is still the one on. The replay writes nothing live: the row sightings are checked before and after (moved means no carry), and its folders are removed when it ends. A mismatch, a refusal or a missing copy is the one try for that exporter; a crash, a time-out or a git error is tried again, up to 3 times. Anything else, or an upload from before 0.27.4, sends the dry run line as before. A
 filter changed meanwhile sends nothing. A failed check runs again at the next change of the record or the
 filter, and not before, when it is a refusal (the exporter's own answer no, its exit 5, given only when the bytes themselves are refused: the same record fails the same
 way); any other failed check (one that crashed, even after its counts, timed out, left no result or gave no approval),
@@ -293,7 +294,8 @@ variables that script reads.
 6. The App then proves the rotation (the new key works, the old one is refused) and sends the dry run line,
    "Your site is paused for a new filter", with the counts and the filter's id. To turn that filter on, at the Pi
    (0.27.2: the command is here, not in the message, which is read on a phone):
-   `echo <id> | sudo docker exec -i $(sudo docker ps --format '{{.Names}}' | grep 0fcc2575_cain) sh -c 'cat > /data/surface-feed/enabled'`.
+   `sudo docker exec $(sudo docker ps --format '{{.Names}}' | grep 0fcc2575_cain) bun /opt/cain/feed/main.ts enable <id>`
+   (0.27.4: it writes `/data/surface-feed/enabled` under the lock the approval carry takes; `enable off` turns it off).
 
 **Alarms** come through the App's own channel (Discord and your phone), once each, each kind on its own so
 none replaces another: "Your site stopped updating" (a failed check or upload, a broken run copy, an added

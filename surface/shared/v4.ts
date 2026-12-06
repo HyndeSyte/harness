@@ -32,6 +32,12 @@ export type Area = (typeof AREAS)[number];
 export type Move = (typeof MOVES)[number];
 export type Theme = (typeof THEMES)[number];
 
+// Unattended (Cain 0.27.4): the line of the exporter's private report that lists the open rows not up, and the
+// one pattern of an id on it, shared by the exporter (export/lib.ts heldBack) and Cain's feed, which parses it
+// (cain feed/core.ts outOf): a record code in upper case, or "line:<n>" for a row with no valid id or an id on
+// more than one open row.
+export const ROW_OUT = "rows not up, by id: ";
+export const OUT_ID = /^(?:[A-Z]{1,3}\d+|line:\d+)$/;
 export const TITLE_MAX = 60;
 export const LINE_MAX = 160;
 

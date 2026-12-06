@@ -61,7 +61,7 @@ describe("what his bot says for an alarm (Cain 0.27.2)", () => {
     expect(d.body).toBe("Of 189 rows, 169 would go up and 20 stay home (8 for a private term, 12 for an unknown or name-like word). It stays paused until this filter (8de57a24930ed48a) is turned on.");
     expect(dm("surface-dryrun", "8de57a24930ed48a 189 08 12 169 0 0").body).toContain("20 stay home");   // a leading zero is still a number
     expect(dm("surface-dryrun", "8de57a24930ed48a 189 8 12 169 3 1").body).toContain("3 pass only because of the large word list and 1 only through your allow list");
-    expect(readFileSync(join(import.meta.dir, "..", "DOCS.md"), "utf8")).toContain("cat > /data/surface-feed/enabled");
+    expect(readFileSync(join(import.meta.dir, "..", "DOCS.md"), "utf8")).toContain("bun /opt/cain/feed/main.ts enable <id>");
   });
   test("raised for real: a quiet alarm reaches his bot silently and Home Assistant not at all; a pushing one reaches both", () => {
     const d = mkdtempSync(join(tmpdir(), "alarm-format-"));

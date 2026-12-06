@@ -31,6 +31,7 @@ import {
   ITEM_FIELDS,
   LINE_MAX,
   MOVES,
+  OUT_ID,
   SIGNED_FIELDS_V4,
   SNAPSHOT_VERSION_4,
   THEME_FIELDS,
@@ -1893,10 +1894,11 @@ export interface BuiltV4 {
   vocabOnly: number;
   allowSaved: number;
   prints: string[];
-  // Unattended (Cain 0.25.2): each open row not up (left out, skipped or with no line yet), by its id in
-  // upper case, or "line:N" for one with no valid id or an id on more than one row; sorted. Only the private
-  // report holds them, so the feed can tell a new exporter holds back the very rows the last upload did.
-  outIds: string[];
+  // Unattended (Cain 0.27.4): every open row by its id in upper case (OUT_ID), or "line:N" for one with no
+  // valid id or an id on more than one row, in the table's order; and the rows counted in a theme. The rows
+  // held back are taken from these and the final result (heldBack), never counted here.
+  rowIds: string[];
+  themedIds: string[];
   // Rows counted in a theme, and items whose line is older than the row's last move.
   themed: number;
   stale: number;
@@ -2071,7 +2073,8 @@ export function buildSnapshot(
   let stale = 0;
   const leftOut = { term: 0, word: 0 };
   const nextSeen: RowSeen = {};
-  const outIds: string[] = [];
+  const rowIds: string[] = [];
+  const themedIds: string[] = [];
   // An id on more than one open row (in any case) can't be joined to one line: before the join and
   // before any theme count, every copy is skipped, with a warning naming the file and the rows' numbers.
   const open = openTable(pending).rows.map(toOpenRow);
@@ -2082,11 +2085,12 @@ export function buildSnapshot(
     const copies = okId ? rowsOfId.get(row.id.toUpperCase())! : [];
     if (copies.length > 1) {
       skipped++;
-      outIds.push(`line:${row.line}`);
+      rowIds.push(`line:${row.line}`);
       warnings.push(`${path}:${row.line}: row skipped, its id is on more than one open row (rows ${copies.join(", ")})`);
       continue;
     }
-    const outId = okId ? row.id.toUpperCase() : `line:${row.line}`;
+    const outId = okId && OUT_ID.test(row.id.toUpperCase()) ? row.id.toUpperCase() : `line:${row.line}`;
+    rowIds.push(outId);
     const sighting = okId && seen ? seeRow(seen[row.id.toUpperCase()], row, madeAt) : undefined;
     if (sighting) nextSeen[row.id.toUpperCase()] = sighting;
     const out = itemOf(row, okId ? holds[row.id] : undefined, okId ? noteTimes(source, row.id) : [], okId ? byId.get(row.id.toUpperCase()) : undefined, policy, madeAt, changedAt(sighting));
@@ -2100,22 +2104,18 @@ export function buildSnapshot(
       c.count++;
       if (out.parked) c.paused++;
       themed++;
-    } else if (out.kind === "unwritten") {
-      unwritten++;
-      outIds.push(outId);
-    } else if (out.kind === "excluded") {
+      themedIds.push(outId);
+    } else if (out.kind === "unwritten") unwritten++;
+    else if (out.kind === "excluded") {
       excluded++;
-      outIds.push(outId);
       if (out.term) leftOut.term++;
       if (out.warning) warnings.push(`${where}: row left out, ${out.warning}`);
     } else {
       skipped++;
-      outIds.push(outId);
       warnings.push(`${where}: row skipped, ${out.reason}`);
     }
   }
   items.sort(itemOrder);
-  outIds.sort();
   const v4: ExportSignedV4 = {
     version: SNAPSHOT_VERSION_4,
     app: gateFixed(APP_ID),
@@ -2144,11 +2144,20 @@ export function buildSnapshot(
     vocabOnly: 0,
     allowSaved: 0,
     prints: [],
-    outIds,
+    rowIds,
+    themedIds,
     themed,
     stale,
     seen: seen ? nextSeen : null,
   };
+}
+
+// Unattended (Cain 0.27.4): the open rows held back, from the final result: every open row (rowIds) but those
+// whose item is in `final` (the snapshot as the gate passed it, after every drop) and those counted in a theme.
+// Sorted; each matches OUT_ID. Cain's feed compares these between two exporters before it carries an approval.
+export function heldBack(b: Pick<BuiltV4, "rowIds" | "themedIds">, final: { items: readonly { id: unknown }[] }): string[] {
+  const up = new Set([...final.items.map((i) => String(i.id).toUpperCase()), ...b.themedIds]);
+  return b.rowIds.filter((x) => !up.has(x) && OUT_ID.test(x)).sort();
 }
 
 // The copy signing uses for version 4, as plainSignedCopyV3 does for version 3: a fresh, frozen plain

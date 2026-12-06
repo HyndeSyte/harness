@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { snapshotId } from "../shared/snapshot";
 import { EXIT_DRY_REFUSED, lastUploadFile, main, ROW_OUT, ROW_PRINTS, ROW_SEEN, type IO } from "./index";
-import { policyDigest, rowPrint } from "./lib";
+import { heldBack, policyDigest, rowPrint } from "./lib";
+import { OUT_ID } from "../shared/v4";
 import { gitIn, gitRecordFrom } from "./fixtures/temp-record";
 
 const FIX = join(import.meta.dir, "fixtures");
@@ -194,8 +195,8 @@ test("unattended: the report's row digests line is there and empty: no row is up
   expect(rowPrint(row)).not.toBe(rowPrint(row.replace("S1", "S9")));
 });
 
-// Cain 0.25.2: the report lists the open rows not up, by id, for the feed's approval carry; and the feed's
-// replay of an older commit (--keep-row-state) reads the row sightings but never writes them.
+// Cain 0.27.4: the report lists the open rows not up, by id, for the feed's approval carry; and the feed's
+// replay (--keep-row-state) reads the row sightings but never writes them.
 test("unattended: the report lists the rows not up by id; --keep-row-state writes no row sightings", async () => {
   const t = await setup("| S3 | A zorblat row. | Cain | Fix the zorblat. | | Done. | 2026-11-18 |");
   const seen = join(t.keyDir, ROW_SEEN);
@@ -209,4 +210,25 @@ test("unattended: the report lists the rows not up by id; --keep-row-state write
   const before = readFileSync(seen, "utf8");
   expect((await t.check(["--keep-row-state"])).code).toBe(0);
   expect(readFileSync(seen, "utf8")).toBe(before);
+});
+
+// Cain 0.27.4: the replay pins its time (--made-at only with --keep-row-state), and the rows held back come from
+// the final result: a row whose item a later gate drops counts as held back, a theme row never does.
+test("unattended: the replay's --made-at pins made_at; --made-at and --keep-row-state go nowhere else", async () => {
+  const t = await setup();
+  const at = "2026-12-01T10:00:00.000Z";
+  const r = await t.check(["--keep-row-state", "--made-at", at]);
+  expect(r.code).toBe(0);
+  expect(JSON.parse(readFileSync(`${t.report}.signed.json`, "utf8")).made_at).toBe(at);
+  expect((await t.check(["--made-at", at])).code).toBe(2);
+  expect((await run([...t.base, "--keep-row-state", "--put", "https://surface.example.com/snapshot"])).code).toBe(2);
+});
+
+test("unattended: heldBack takes the rows held back from the final result, by the one shared id pattern", () => {
+  const b = { rowIds: ["S1", "S2", "S3", "line:9"], themedIds: ["S3"] };
+  expect(heldBack(b, { items: [{ id: "S1" }, { id: "S2" }] })).toEqual(["line:9"]);
+  // S2's item dropped after the build (a later word gate): held back.
+  expect(heldBack(b, { items: [{ id: "S1" }] })).toEqual(["S2", "line:9"]);
+  expect(["S2", "line:9"].every((x) => OUT_ID.test(x))).toBe(true);
+  expect(["s2", "S2 ", "line:", "LINE:9"].some((x) => OUT_ID.test(x))).toBe(false);
 });
