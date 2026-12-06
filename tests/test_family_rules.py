@@ -58,7 +58,7 @@ def test_a_kids_rule_gets_a_watching_kids_block(g):
     said(g, ("Pat dentist", "kids"))
     seed(g, "Pat dentist \U0001f9b7", when(g))
     go(g)
-    assert g.google.titles() == ["Busy (watching kids)"]
+    assert g.google.titles() == ["Watching kids (Pat dentist \U0001f9b7)"]     # the event's own words (0.24.8)
 
 
 def test_a_rule_he_said_beats_the_setting(g):
@@ -75,7 +75,7 @@ def test_a_school_rule_gives_both_runs(g):
     seed(g, "Sam & Ivy School Day", when(g, hour=8, minute=30), hours=6)
     g.feeds.window.occurrences.append(occ("Far away", start=when(g, days=20)))   # Gmail was read
     go(g)
-    assert g.google.titles() == sorted([DROP_TITLE, PICK_TITLE])
+    assert g.google.titles() == ["School drop-off", "School pickup"]
 
 
 def test_his_own_event_gets_a_block_unless_gmail_has_him_busy(g):
@@ -88,7 +88,7 @@ def test_his_own_event_gets_a_block_unless_gmail_has_him_busy(g):
     g.feeds.window.occurrences.append(occ("Doctor", start=start - timedelta(minutes=15), hours=2))
     go(g)
     blocks = list(g.google.live().values())
-    assert [b["summary"] for b in blocks] == ["Busy (family)"]
+    assert [b["summary"] for b in blocks] == ["Lee - Doctor"]          # the event's own words (0.24.8)
     assert datetime.fromisoformat(blocks[0]["start"]["dateTime"]) == later
 
 

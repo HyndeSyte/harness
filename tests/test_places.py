@@ -21,6 +21,9 @@ from test_family_gmail import g  # noqa: F401
 from test_meaning_live import (CLINIC, M, PARK, ROOT, Feeds, Shadow, answer_ex, blocks, day, drives,  # noqa: F401
                                go, goes, judged, labels, live, lv, ob)
 
+# Written for the block words before 0.24.8 (conftest.old_block_words).
+pytestmark = pytest.mark.usefixtures("old_block_words")
+
 RINK = "HMLC"
 FUNKYS = "Funky's Skate Center"
 FUNKYS_AT = "Funky's Skate Center, 100 Miller Circle, Harrisonburg, VA 22801"   # what the block carries

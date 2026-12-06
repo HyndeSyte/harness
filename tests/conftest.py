@@ -247,3 +247,14 @@ def migration_dry_run_recorded(request, monkeypatch):
         return
     from harness import migrate
     monkeypatch.setattr(migrate, "dry_run_missing", lambda ledger, build: "")
+
+
+@pytest.fixture
+def old_block_words(monkeypatch):
+    """Harness 0.24.8 names his Gmail blocks for their Family event ("Swim lesson", "Drive to Swim lesson").
+    The modules that use this were written for the words before it ("Busy (family)", "Busy (drive there)")
+    and pin how blocks follow, move, come off and get their drives, event by event: they run with those
+    words, so each keeps checking exactly that. What Gmail says now, and every path that compares a
+    block with what was written under the new words, is tested in test_gmail_copy_titles.py."""
+    from harness import family_gmail
+    monkeypatch.setattr(family_gmail, "shown_title", lambda title, name: title)

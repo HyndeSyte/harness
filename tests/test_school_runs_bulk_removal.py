@@ -159,6 +159,24 @@ def test_a_block_whose_removal_does_not_read_back_is_not_confirmed_and_the_rest_
                    if uid != stuck and not (k[0].weekday() == 4 and k[1] == "pick"))
 
 
+def test_runs_under_their_new_names_are_found_by_their_record(m):
+    """Harness 0.26.4 names the runs on Gmail "School drop-off" and "School pickup": a run is known by its record,
+    never by its words, so the rule still finds every one."""
+    ids = _plant(m, 10)
+    new = {DROP_TITLE: "School drop-off", PICK_TITLE: "School pickup"}
+    for uid in ids.values():
+        m.gmail.events[uid]["summary"] = new[m.gmail.events[uid]["summary"]]
+    with m.ledger.tx() as db:
+        db.execute("UPDATE family_gmail SET shown=CASE title WHEN ? THEN 'School drop-off' ELSE 'School pickup' END",
+                   (DROP_TITLE,))
+    fridays = {k: v for k, v in ids.items() if k[0].weekday() == 4 and k[1] == "pick"}
+    m.tells(HIS, ask(CLEAR))
+    assert f"Take off {len(ids) - len(fridays)} school-run blocks" in m.seen()[-1]
+    m.tap("Approve")
+    assert not any(_live(m, uid) for k, uid in ids.items() if k not in fridays)
+    assert all(_live(m, uid) for uid in fridays.values())
+
+
 def test_only_harness_blocks_go_and_a_block_written_after_the_card_stays(m):
     ids = _plant(m, 4)
     # His own event titled like a run, not made by Harness: never taken off by the rule.
