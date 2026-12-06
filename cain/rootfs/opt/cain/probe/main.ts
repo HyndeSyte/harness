@@ -836,7 +836,7 @@ const flagOf = (p: Paths, k: string) => `${p.alarmed}-${k}`;
 // -- one message per moment (Cain 0.27.2) -----------------------------------------------------------------
 // The restart alarms one probe call raises (one container start, one start of his session, or one pass's
 // start count) go to notice.sh together ("tells"), so his bot sends them as one message, each alarm's own
-// text in it, plainly joined, instead of one message each (Dec 3: one install, four messages at once).
+// text in it, plainly joined, instead of one message each (one install's start once sent four messages at once).
 // Nothing else changes: the same counts, windows and limits decide which alarm is raised, each keeps its own
 // group, cause and Home Assistant push, and each flag is written only for an alarm notice.sh says it took
 // (its "took <alarm>" line), as with one tell each. A raise held in a moment counts as raised for the

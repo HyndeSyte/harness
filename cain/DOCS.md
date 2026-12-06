@@ -1110,28 +1110,33 @@ back anything, it has no Supervisor access, and no switch.
   characters, never splitting an alarm). Each alarm's own text goes in, two alarms of one group included,
   and each keeps its own group, cause and Home Assistant push. The probe keeps an alarm's flag only for each
   alarm `tells` says it took (its `took <alarm>` line). A joined message his bot didn't take is tried again
-  at once alarm by alarm. Each send that went through is saved at once, and a group is marked sent only once
+  at once alarm by alarm, unless the send ran out of time (Discord may have posted it): then its alarms wait for
+  the next tick, each alone, rather than a second copy at once. A quiet alarm his bot still hasn't taken after
+  that goes to Home Assistant in the same call, as a quiet alarm on its own does. Each send that went through is saved at once, and a group is marked sent only once
   every text it held went through; one still not through keeps its own alarm, sent alone by the next tick.
-  On Dec 3 one install's start sent four messages at once.
+  One install's start once sent four messages at once.
 - **What his bot says** (0.27.2, the format): each alarm reaches his DM as its title in bold, then a line or
   two (`notice.sh dm <alarm> [cause]` shows it). The stock sentences (that the App's log has the details,
   who can ask for a stop, the documentation's way back, that nothing rolls back by itself) stay in Home
   Assistant's text and here, and a title isn't said twice. Alarms the App heals by itself with nothing
-  waiting on him are quiet: the restart counts (restarts, self-loop, unseen-loop, boots, asked-loop,
-  start-loop and the update lines), the App restarting itself, the fresh lock, a long turn, the review
-  cap's holds, and the site feed's passing troubles (dropped, empty, lock, stopped). A
+  waiting on him are quiet: the stops the Supervisor asked for (asked-loop and update-asked),
+  the App restarting itself, the fresh lock, a long turn, the review cap's holds, and the site feed's passing
+  troubles (dropped, empty, lock, stopped). The restart counts that can mean Cain keeps crashing push, on his
+  bot and in Home Assistant (review round 1): restarts, self-loop, unseen-loop, boots, start-loop and their
+  update lines (update-exits, update-unseen, update-boots, update-starts). A
   quiet alarm goes to his DM as Discord's silent message (no push) and not to Home Assistant's push, unless his bot
   missed it: then Home Assistant pushes it as any alarm;
   a restart count says only its count (the update lines keep their sentence). The review cap's paused answers
   and a feed that hasn't read the record for a day push: each waits on a fix. Discord's markdown marks in a
-  cause are shown as they are. The quiet heals' own alarm (heals-unsaid) still pushes: Home
+  cause are shown as they are (`_ * ~` and backtick, `|`, and a `>` that starts a line), and a cause or log
+  line is cut at 400 characters, so one alarm always fits in one Discord message. The quiet heals' own alarm (heals-unsaid) still pushes: Home
   Assistant is its way round a bot that didn't take the count. Everything else pushes as before: Cain stopped
   or not answering, a sign-in, the Watchdog switch, his site stopped or paused for a new filter, its keys,
   and the safety checks. Clears are quiet too, and so is a moment's packed message when every alarm in it is quiet (one that needs him makes it push). The keeper's lines (a rollback, a give-up) push; the probe's count of quiet heals is quiet. The site's
   dry run says its counts in plain words and the filter's id, with no command (the command is under Your
   site, step 6). The run script no longer sends a sign-in DM of its own: the probe's sign-in alarm is the
   one, and notice.sh itself sets the mark watch.sh reads as "he was told" once that alarm reached his bot or Home
-  Assistant, so watch.sh's sign-in alarm stays the fallback when the probe isn't running. On Dec 5 one install sent eight DMs, four of them restart counts and two for one sign-in.
+  Assistant, so watch.sh's sign-in alarm stays the fallback when the probe isn't running. One install once sent eight DMs, four of them restart counts and two for one sign-in.
 - **Every start together**: each kind of start above is counted in its own windows, so a loop that
   mixes kinds (5 asked restarts and 3 unseen ends in an hour) or paces one kind under its own limits
   would stay under each of them. One combined window counts them all, whatever the kind: each

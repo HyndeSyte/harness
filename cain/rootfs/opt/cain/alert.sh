@@ -23,5 +23,11 @@ channel=$(curl -fsS -m 20 "${auth[@]}" -d "$(jq -nc --arg r "$owner" '{recipient
 [ -n "$channel" ] || { echo "alert: could not open the DM" >&2; exit 1; }
 # Flags: 4 hides link previews; 4096 (Cain 0.27.2) is Discord's silent message, in his DM with no push.
 flags=4; [ "${2:-}" = quiet ] && flags=4100
+# (0.27.2, round 1, 3) A send that ran out of time exits 28, curl's own code: Discord may have posted it, so
+# notice.sh doesn't send that text again at once. Any other failure exits 1.
+rc=0
 curl -fsS -m 20 -o /dev/null "${auth[@]}" -d "$(jq -nc --arg c "$1" --argjson f "$flags" '{content: $c, flags: $f}')" \
-  "$api/channels/$channel/messages" || { echo "alert: send failed" >&2; exit 1; }
+  "$api/channels/$channel/messages" || rc=$?
+[ "$rc" = 0 ] && exit 0
+if [ "$rc" = 28 ]; then echo "alert: send timed out, it may have gone" >&2; exit 28; fi
+echo "alert: send failed" >&2; exit 1
