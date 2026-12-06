@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.27.0
+
+- Your site's Needs you now starts with what is actually waiting on your tap in Discord: each open question or card with buttons, in the words you saw there, how long ago it was asked, and an Open in Discord button that takes you to that very message.
+- When you answer a question, it expires or its buttons come off, it leaves your site at the next upload, usually within a minute or two.
+- Things on your list marked for you still show, below the live questions, as things to do rather than taps. An item that also has a live question shows once, as the question.
+- A question whose words your site's filter would keep at home shows only as "A question waits in Discord", with its link and nothing else.
+- An edit to the plain lines on your list now updates your site too.
+- If the App can't read what waits in Discord, your site simply keeps what it last showed (the top of the page says when it was last updated) and nothing new goes up until it can; you're told after 10 minutes, with the record and field that couldn't be read. That holds right after installing too.
+- A question you answered never comes back on your site from an older copy of Discord's records: the site waits for the newer copy instead.
+- A change to what waits on your tap goes up at once, even right after a failed upload or a failed dry run.
+- After installing, deploy the site from main as usual, before you turn on the new dry run line.
+
 ## 0.26.0
 
 - A change held after its last review round, with a serious finding left, can now ship once the parts that finding is about are cut and one outside check of the cut passes. Before, it stayed held for good.

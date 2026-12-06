@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as C from "../rootfs/opt/cain/feed/core.ts";
 import { keyIdOf, probe, probeBody, readNoFollow } from "../rootfs/opt/cain/feed/side.ts";
-import { makeFeed, readOptions, resetLockLib, spawnAs, takeLock, treeHash, type Env } from "../rootfs/opt/cain/feed/main.ts";
+import { liveFilter, makeFeed, readOptions, resetLockLib, spawnAs, takeLock, treeHash, type Env } from "../rootfs/opt/cain/feed/main.ts";
 import { UP_HOME } from "../rootfs/opt/cain/feed/side.ts";
 import { signedBytes, wellFormed } from "../rootfs/opt/cain/surface/shared/canonical.ts";
 
@@ -102,7 +102,7 @@ describe("the rules", () => {
     const src = join(import.meta.dir, "..", "..", "surface");
     const pairs = [["export/index.ts", "export/index.ts"], ["export/lib.ts", "export/lib.ts"], ["export/vocabulary.txt", "export/vocabulary.txt"],
       ["export/name-words.txt", "export/name-words.txt"], ["export/common-words.txt", "export/common-words.txt"], ["shared/canonical.ts", "shared/canonical.ts"],
-      ["shared/snapshot.ts", "shared/snapshot.ts"], ["shared/v4.ts", "shared/v4.ts"], ["public-keys.txt", "public-keys.txt"]];
+      ["shared/snapshot.ts", "shared/snapshot.ts"], ["shared/v4.ts", "shared/v4.ts"], ["shared/v5.ts", "shared/v5.ts"], ["public-keys.txt", "public-keys.txt"]];
     for (const [a, b] of pairs) expect(readFileSync(join(OPT, "surface", b), "utf8")).toBe(readFileSync(join(src, a), "utf8"));
   });
   test("cain can't start the uploader: as-surface is root's alone", () => {
@@ -132,9 +132,14 @@ function rig() {
   const policy = join(R, "policy");
   mkdirSync(policy);
   writeFileSync(join(policy, "private-terms.txt"), "Juniper\n");
-  writeFileSync(join(policy, "exporter.json"), "{}\n");
+  // A config the real exporter takes (it names the owner and carries names), so root's live filter can be made.
+  writeFileSync(join(policy, "exporter.json"), '{"owner_names": ["Robin"], "names": []}\n');
   const opts = join(R, "options.json");
   writeFileSync(opts, JSON.stringify({ github_token: "gh-x", surface_access_client_id: "id-x", surface_access_client_secret: "secret-x", surface_publisher_token: "token-x", surface_access_expires: "2099-01-01" }), { mode: 0o600 });
+  // The link's records as a fresh link saves them (usable, no DM yet): round 2 of review, point 1, holds every
+  // upload while neither copy is usable, so the rig starts with one, as the live link always has.
+  mkdirSync(join(R, "link"));
+  writeFileSync(join(R, "link", "state.json"), JSON.stringify({ next: 1, cards: {}, messages: {}, saveGen: 1 }));
   const calls = join(R, "calls"), ctl = join(R, "ctl.json"), notices = join(R, "notices");
   writeFileSync(join(R, "notice"), `#!/bin/sh\necho "$*" >> ${notices}\n`, { mode: 0o755 });
   // The stand-in exporter: keygen like the real one, a check that prints the control's counts and an
@@ -143,7 +148,7 @@ function rig() {
 import { generateKeyPairSync, createHash } from "node:crypto";
 const a = process.argv.slice(2), at = (f) => a[a.indexOf(f) + 1];
 const c = existsSync(${JSON.stringify(ctl)}) ? JSON.parse(readFileSync(${JSON.stringify(ctl)}, "utf8")) : {};
-appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ a, tokened: !!process.env.SURFACE_PUBLISHER_TOKEN, home: process.env.HOME, tmp: process.env.TMPDIR }) + "\\n");
+appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ a, tokened: !!process.env.SURFACE_PUBLISHER_TOKEN, home: process.env.HOME, tmp: process.env.TMPDIR, w: a.includes("--waiting") ? readFileSync(at("--waiting"), "utf8") : null }) + "\\n");
 if (a.includes("--keygen")) {
   const k = generateKeyPairSync("ed25519"), raw = k.publicKey.export({ format: "der", type: "spki" }).subarray(-32);
   writeFileSync(at("--keygen") + "/surface.key", k.privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
@@ -155,14 +160,20 @@ if (a.includes("--keygen")) {
   console.error("unattended: " + n[0] + " in, " + n[1] + " term, " + n[2] + " word, " + n[3] + " other, " + n[4] + " up, " + (n[5] ?? 0) + " by the vocabulary, " + (n[6] ?? 0) + " by the allow list.");
   console.error("--approved " + at("--report") + ".signed.json --approve " + "a".repeat(64));
   process.exit(c.check ?? 0);
-} else process.exit(c.put ?? 0);
+} else if (c.put409) {
+  // The real exporter's upload against a Worker stand-in answering 409 with the given error (round 2, fix 6).
+  const { upload } = await import(${JSON.stringify(join(OPT, "surface", "export", "index.ts"))});
+  await upload("https://ingest.example.com/snapshot", "{}", "d".repeat(64), { env: {}, sleep: async () => {},
+    fetch: async () => Response.json({ error: c.put409, id: "e".repeat(64) }, { status: 409 }) });
+  process.exit(1);
+} else { if (c.putErr) console.error(c.putErr); process.exit(c.put ?? 0); }
 `);
   let now = Date.parse("2026-12-01T00:00:00Z");
   const worker_ = { active: new Set([oldId]) };
   const answer = (kid: string) => (worker_.active.has(kid) ? worker(400, C.TOO_OLD + "; export again") : worker(403, C.SIGNATURE));
   const e: Env = {
     feed: join(R, "feed"), policy, options: opts, surface, exporter: join(R, "exporter.ts"), side: join(OPT, "feed", "side.ts"), askpass: join(OPT, "feed", "askpass"),
-    remote, oldKey: { path: join(cain, "key", "surface.key"), id: oldId }, pending: join(cain, "pending-terms.txt"), asSurface: [], asCain: [],
+    remote, link: join(R, "link", "state.json"), oldKey: { path: join(cain, "key", "surface.key"), id: oldId }, pending: join(cain, "pending-terms.txt"), asSurface: [], asCain: [],
     notice: [join(R, "notice")], rootUid: process.getuid!(), surfaceIds: [process.getuid!(), process.getgid!()], gitExtra: ["-c", "protocol.file.allow=always"],
     now: () => now, fetch: (async (_u: string, init: RequestInit) => answer(JSON.parse(String(init.body)).key_id)) as never,
     probeNew: async () => { const k = readFileSync(join(R, "feed", "key", "surface.pub.entry"), "utf8").split(":")[0]; return C.answerOf((await answer(k)).status, await answer(k).text()); },
@@ -354,6 +365,50 @@ test("the real exporter accepts the run copy and the policy the feed pins (a che
   // report's digests line is there and empty.
   expect(c.prints).toEqual([]);
   expect(c.approval![1]).toMatch(/^[0-9a-f]{64}$/);
+}, 30_000);
+
+test("root's live filter and the real exporter hold the same texts for the pinned policy, files, environment and flags", async () => {
+  const r = rig();
+  r.e.surface = join(OPT, "surface");
+  r.e.exporter = join(OPT, "surface", "export", "index.ts");
+  const src = join(import.meta.dir, "..", "..", "surface", "export", "fixtures");
+  writeFileSync(join(r.e.policy, "private-terms.txt"), readFileSync(join(src, "private-terms.txt")));
+  writeFileSync(join(r.e.policy, "exporter.json"), readFileSync(join(src, "exporter.json")));
+  writeFileSync(join(r.e.policy, "added-terms.txt"), "Pemberton\n");
+  r.commit("state/PENDING.md", readFileSync(join(src, "synthetic", "state", "PENDING.md"), "utf8"));
+  r.commit("state/surface.md", readFileSync(join(src, "synthetic", "state", "surface.md"), "utf8"));
+  const feed = makeFeed({ ...r.e, now: () => Date.now() });
+  await feed.tick();
+  const tip = sh(join(r.R, "work"), "rev-parse", "HEAD");
+  const d = feed.digests()!;
+  feed.pin(tip, d);
+  const texts: [string | null, "first-line" | undefined][] = [
+    ["Is the packet filed?", undefined], ["Tidy the shed this weekend?", undefined], ["Is the packet filed for Juniper?", undefined],
+    ["Call Morgan Vale about the shed?", undefined], ["Pay $40 for the shed?", undefined], ["Ask Zebulon about the shed?", undefined],
+    ["Ask the lawyer about the shed?", undefined], ["Is the packet with Pemberton?", undefined], ["Robin, is the packet filed?", undefined],
+    ["Tidy the shed this weekend?\nFrom your message.", "first-line"], ["Tidy the shed?\nJuniper asked.", "first-line"], [null, undefined],
+  ];
+  const DM = "100000000000000001", msg = (n: number) => String(200000000000000000n + BigInt(n));
+  const at = Date.parse("2026-12-01T00:00:00Z");
+  // Root's verdicts, from the policy it pinned and the exporter run's own environment.
+  const root = feed.filterText(d);
+  const rootHeld = texts.map(([t, title], i) => (root(t, title).held ? msg(i + 1) : null)).filter(Boolean).sort();
+  // The exporter's, run as the feed runs it (side.ts, its environment, the same flags), handed the raw texts.
+  feed.pinWaiting(JSON.stringify({ live: 1, dm: DM, rows: texts.map(([t, title], i) => ({ message: msg(i + 1), text: t, posted: at + i, item: null, ...(title ? { title } : {}) })) }));
+  const c = feed.check();
+  const report = c.text.toString("utf8");
+  const exporterHeld = report.split("\n").map((l) => /^message (\d+): /.exec(l)?.[1]).filter(Boolean).sort();
+  expect(report).toContain("live texts held");
+  expect(exporterHeld).toEqual(rootHeld);
+  // Both hold every text but the three clean ones, and pass those.
+  expect(rootHeld.length).toBe(texts.length - 3);
+  for (const i of [0, 1, 9]) expect(rootHeld).not.toContain(msg(i + 1));
+  // The environment is part of the policy: a stem given only there is held by a filter made with it.
+  const withEnv = liveFilter(d, { SURFACE_EXCLUDE_STEMS: "shed" }), plain = liveFilter(d, {});
+  expect([withEnv("Tidy the shed this weekend?").held, plain("Tidy the shed this weekend?").held]).toEqual([true, false]);
+  expect(withEnv("Is the packet filed?").held).toBe(false);
+  // A config the exporter would refuse holds every text.
+  expect(liveFilter({ ...d, config: Buffer.from("{}") }, {})("Is the packet filed?").held).toBe(true);
 }, 30_000);
 
 test("notice.sh: a feed alarm is sent once, marked only when his bot took it, and a stale status raises surface-stopped", () => {
@@ -867,5 +922,637 @@ describe("0.24.0 follow-ups", () => {
     expect(sh).toMatch(new RegExp(`GROUPS_ALL="[^"]*\\b${Object.values(C.GROUPS).join("\\b[^\"]*\\b")}\\b`));
     expect(main).not.toMatch(/notice\("clear", "surface[a-z]+"/);
     expect(main).not.toMatch(/\bclear\("surface[a-z]+"/);
+  });
+});
+
+// Cain 0.27.0: the site's Needs you from what waits on his tap in Discord, read from the link's own records.
+describe("0.27.0: what waits on his tap", () => {
+  const DM = "100000000000000001";
+  const id = (n: number) => String(200000000000000000n + BigInt(n));
+  const NOW = Date.parse("2026-12-01T12:00:00Z");
+  const state = (messages: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ dm: DM, next: 1, cards: { "4": { text: "Move the dentist to Friday?\nFrom your message." } }, messages, ...extra });
+  // A message record as the link writes one (link/core.ts Shown): digest and until always, then its own fields.
+  const rec = (o: Record<string, unknown>) => ({ digest: "d", until: NOW + C.DAY, ...o });
+  const ask = (o: Record<string, unknown> = {}) => ({ digest: "d", until: NOW + C.DAY, kind: "ask", buttons: true, posted: NOW - C.HOUR, expires: NOW + C.HOUR, item: "P8", question: "Q2", q: { q: "Is the packet filed?", options: ["Filed"], used: false }, ...o });
+
+  test("an open ask is a row with its question, its item and its time; answered, expired, replaced, gone or button-less ones are not", () => {
+    const w = C.waitingOf(state({
+      [id(1)]: ask(),
+      [id(2)]: ask({ outcome: "answered" }),
+      [id(3)]: ask({ expires: NOW - 1 }),
+      [id(4)]: ask({ outcome: "replaced" }),
+      [id(5)]: ask({ gone: true }),
+      [id(6)]: ask({ buttons: false, off: NOW - 5 }),
+      [id(7)]: ask({ kind: "ship", item: "none", q: { q: "Ship Cain 0.27.0? Needs you shows what waits." } , posted: NOW - 2 * C.HOUR }),
+    }), NOW);
+    expect(w).toEqual({ dm: DM, rows: [
+      { message: id(1), text: "Is the packet filed?", posted: NOW - C.HOUR, item: "P8" },
+      { message: id(7), text: "Ship Cain 0.27.0? Needs you shows what waits.", posted: NOW - 2 * C.HOUR, item: null },
+    ] });
+  });
+
+  test("a specialist's card shows its first line; the link's own tap cards show no text; Stop, the morning message and plain replies are never rows", () => {
+    const w = C.waitingOf(state({
+      [id(1)]: rec({ kind: "card", card: 4, buttons: true, expires: null, item: "none", question: "", posted: NOW - 3 }),
+      [id(2)]: rec({ kind: "notice", item: "none", question: "rotation:abc", buttons: true, expires: null, posted: NOW - 2 }),
+      [id(3)]: rec({ kind: "card", item: "none", question: "stop", buttons: true, toggle: "STOP", posted: NOW - 9, expires: null }),
+      [id(4)]: rec({ kind: "notice", item: "none", question: "notice", buttons: true, labels: ["Stop"], posted: NOW - 9, expires: null }),
+      [id(5)]: rec({ kind: "morning", question: "morning", buttons: true }),
+      [id(6)]: rec({ kind: "plain", question: "plain", buttons: true }),
+      [id(7)]: rec({ kind: "notice", question: "connector", buttons: false }),
+    }), NOW)!;
+    // Round 1 of review: the card's whole text goes to the exporter, its title (the first line) taken there
+    // only after the privacy rules ran on all of it.
+    expect(w.rows).toEqual([
+      { message: id(2), text: null, posted: NOW - 2, item: null },
+      { message: id(1), text: "Move the dentist to Friday?\nFrom your message.", posted: NOW - 3, item: null, title: "first-line" },
+    ]);
+  });
+
+  test("round 1 (fix 1): the full text goes out, and an edit outside what the site shows still makes an upload due", () => {
+    const long = "Is the packet filed? " + "More words here. ".repeat(20) + "Then a private word at the end.";
+    const w = C.waitingOf(state({ [id(1)]: ask({ q: { q: long } }) }), NOW)!;
+    expect(w.rows[0].text).toBe(long);
+    const w2 = C.waitingOf(state({ [id(1)]: ask({ q: { q: long.replace("at the end", "at the very end") } }) }), NOW)!;
+    expect(C.waitingKey(w2)).not.toBe(C.waitingKey(w));
+    // Too long to check whole: null, which the exporter sends as the generic line.
+    expect(C.waitingOf(state({ [id(1)]: ask({ q: { q: "x ".repeat(C.TEXT_MAX) } }) }), NOW)!.rows[0].text).toBeNull();
+  });
+
+  test("round 1 (fix 4): each copy is validated whole before the generations are compared; none usable is null, never no rows", () => {
+    expect(C.waitingOf(state({}, { dm: undefined }), NOW)).toBeNull();
+    expect(C.waitingOf(state({ [id(1)]: ask() }, { dm: undefined }), NOW, DM)!.rows.length).toBe(1);
+    expect(C.waitingOf(null, NOW)).toBeNull();
+    const a = JSON.stringify(state({ [id(1)]: ask() }, { saveGen: 3 })), b = JSON.stringify(state({}, { saveGen: 4 }));
+    expect((C.waitingOf(C.linkState(a, b), NOW) as C.Waiting).rows).toEqual([]);
+    expect((C.waitingOf(C.linkState(a, "{"), NOW) as C.Waiting).rows.length).toBe(1);
+    // A newer copy of the wrong shape (no messages, a messages list, a bad dm or saveGen) never wins.
+    for (const bad of [{ messages: undefined }, { messages: [] }, { dm: "nope" }, { saveGen: "9" }])
+      expect((C.waitingOf(C.linkState(a, JSON.stringify(state({}, { saveGen: 9, ...bad }))), NOW) as C.Waiting).rows.length).toBe(1);
+    expect(C.linkState(null, null)).toBeNull();
+    expect(C.linkState("{", "not json")).toBeNull();
+    expect(C.linkState(JSON.stringify(state({}, { messages: undefined })), JSON.stringify({ dm: DM }))).toBeNull();
+    expect(C.nextLive(undefined, NOW)).toBe(NOW / 1000);
+    expect(C.nextLive(NOW / 1000, NOW)).toBe(NOW / 1000 + 1);
+  });
+
+  test("strict record check: a record counts only with every field that decides whether it is open, present and of the link's own shape", () => {
+    const good = state({ [id(1)]: ask() }, { saveGen: 3 });
+    expect(C.usableLink(good)).toBe(true);
+    const drop = (k: string) => { const a: Record<string, unknown> = ask(); delete a[k]; return a; };
+    const bads: [string, unknown][] = [
+      ["an empty record", {}],
+      ...["digest", "until", "kind", "buttons", "item", "question", "posted", "expires", "q"].map((k): [string, unknown] => [`no ${k}`, drop(k)]),
+      ["buttons not true or false", ask({ buttons: "yes" })], ["an outcome the link never writes", ask({ outcome: "done" })],
+      ["a null outcome", ask({ outcome: null })], ["a null gone", ask({ gone: null })], ["gone not true or false", ask({ gone: "no" })],
+      ["expires a word", ask({ expires: "soon" })], ["posted a word", ask({ posted: "now" })], ["posted zero", ask({ posted: 0 })],
+      ["a kind the link never writes", ask({ kind: "poll" })], ["a numeric kind", ask({ kind: 2 })], ["q a string", ask({ q: "text" })],
+      ["q.q a number", ask({ q: { q: 7 } })], ["q.q missing", ask({ q: {} })], ["item a number", ask({ item: 8 })],
+      ["a card with no card number", rec({ kind: "card", buttons: true, item: "none", question: "", posted: NOW, expires: null })],
+      ["a card number as a string", rec({ kind: "card", card: "4", buttons: true, item: "none", question: "", posted: NOW, expires: null })],
+      ["a notice with buttons up and no posted", rec({ kind: "notice", question: "retry:x", item: "none", buttons: true, expires: null })],
+      ["a morning message with no buttons field", rec({ kind: "morning", question: "morning" })],
+    ];
+    for (const [why, bad] of bads) {
+      const newer = JSON.stringify(state({ [id(1)]: ask(), [id(2)]: bad }, { saveGen: 9 }));
+      expect([why, C.usableLink(JSON.parse(newer))]).toEqual([why, false]);
+      // A newer copy with one such record loses to an older valid one, whichever copy it is in.
+      expect((C.waitingOf(C.linkState(newer, JSON.stringify(good)), NOW) as C.Waiting).rows.map((r) => r.message)).toEqual([id(1)]);
+      expect((C.waitingOf(C.linkState(JSON.stringify(good), newer), NOW) as C.Waiting).rows.map((r) => r.message)).toEqual([id(1)]);
+      // With no usable copy there is no list at all, never an empty one.
+      expect(C.linkState(newer, newer)).toBeNull();
+      expect(C.linkState(newer, null)).toBeNull();
+    }
+    // A record already closed needs nothing more: an answered or button-less ask, a gone one, the link's legacy records.
+    for (const closed of [{ ...drop("q"), outcome: "answered" }, { ...drop("posted"), buttons: false }, { ...drop("expires"), gone: true },
+      rec({ kind: "legacy", item: "none", buttons: true, outcome: "expired" })])
+      expect(C.usableLink(state({ [id(1)]: ask(), [id(2)]: closed }))).toBe(true);
+    // A message keyed by something that isn't a Discord id, or a record that isn't an object.
+    expect(C.usableLink(state({ nope: ask() }))).toBe(false);
+    expect(C.usableLink(state({ [id(1)]: [] }))).toBe(false);
+    // The link's own copy shapes: no cards is no cards, a null dm is no dm.
+    expect(C.usableLink({ messages: {} })).toBe(true);
+    expect(C.usableLink({ messages: {}, cards: null, dm: null })).toBe(true);
+    // A card whose card text the link no longer keeps is still open: it shows the generic line.
+    expect(C.waitingOf({ messages: { [id(1)]: rec({ kind: "card", card: 9, buttons: true, item: "none", question: "", posted: NOW - 1, expires: null }) } }, NOW, DM)!.rows).toEqual([
+      { message: id(1), text: null, posted: NOW - 1, item: null, title: "first-line" }]);
+  });
+
+  test("round 2 (fix 2): the link's own freshly made and reset records, from its own code, pass the check", async () => {
+    const { stateFile } = await import("../rootfs/opt/cain/link/publish.ts");
+    const { rig: linkRig } = await import("./link-rig.ts");
+    const d = mkdtempSync(join(tmpdir(), "feed-linkstate-"));
+    // Fresh: no copies yet, so the link starts from its empty state and saves it in both copies.
+    const store = stateFile(join(d, "state.json"));
+    store.save(store.load());
+    for (const f of ["state.json", "state.json.2"]) expect(C.usableLink(JSON.parse(readFileSync(join(d, f), "utf8")))).toBe(true);
+    const fresh = C.linkState(readFileSync(join(d, "state.json"), "utf8"), readFileSync(join(d, "state.json.2"), "utf8"));
+    expect(C.waitingOf(fresh, NOW)).toBeNull();                       // no DM known yet: nothing to send
+    expect(C.waitingOf(fresh, NOW, DM)).toEqual({ dm: DM, rows: [] });  // a usable copy with no open rows
+    // Reset: an ask posted by the link, then its identity forgotten (a new bot token), saved as the link saves.
+    const r = linkRig();
+    await r.link.ask({ text: "Is the packet filed?", options: ["Filed", "Not filed"], item: "none", question: "Q1" });
+    r.link.forget();
+    const after = r.state();
+    expect(after.dm).toBeUndefined();
+    store.save(after);
+    const reset = C.linkState(readFileSync(join(d, "state.json"), "utf8"), readFileSync(join(d, "state.json.2"), "utf8"));
+    expect(reset).not.toBeNull();
+    const w = C.waitingOf(reset, r.t.now, DM)!;
+    expect(w.rows.map((x) => x.text)).toEqual(["Is the packet filed?"]);
+  });
+
+  // What the uploader was handed on the last put (the stand-in exporter logs the --waiting file it read).
+  const handed = (r: Awaited<ReturnType<typeof enabled>>) => { const w = r.puts().at(-1).w; return w === null ? null : JSON.parse(w); };
+  const pinFile = (r: Awaited<ReturnType<typeof enabled>>) => join(r.e.feed, "run", "waiting.json");
+
+  test("an ask posted, answered or expired uploads with no record commit, the rows handed to the exporter for that run only", async () => {
+    const r = await enabled();
+    const link = r.e.link;
+    mkdirSync(join(link, ".."), { recursive: true });
+    const write = (s: unknown) => writeFileSync(link, JSON.stringify(s));
+    const t0 = Date.parse("2026-12-01T00:00:00Z");
+    write(state({ [id(1)]: ask({ posted: t0, expires: t0 + 30 * C.DAY }) }));
+    expect(await r.tick()).toBe("uploaded");
+    const put = r.puts().at(-1).a;
+    expect(put[put.indexOf("--waiting") + 1]).toBe(pinFile(r));
+    const pinned = handed(r);
+    expect(pinned.dm).toBe(DM);
+    expect(pinned.rows).toEqual([{ message: id(1), text: "Is the packet filed?", posted: t0, item: "P8" }]);
+    // Round 2 (fix 1): the input lasts the run that read it.
+    expect(existsSync(pinFile(r))).toBe(false);
+    const live = pinned.live;
+    expect(await r.tick()).toBe("up to date");
+    // Answered: its row leaves at the next upload, under a higher live number.
+    write(state({ [id(1)]: ask({ posted: t0, expires: t0 + 30 * C.DAY, outcome: "answered" }) }));
+    expect(await r.tick()).toBe("uploaded");
+    expect(handed(r).rows).toEqual([]);
+    expect(handed(r).live).toBeGreaterThan(live);
+    // Expired by its own time: due again with nothing else changed.
+    write(state({ [id(2)]: ask({ posted: t0, expires: Date.parse("2026-12-01T00:30:00Z") }) }));
+    expect(await r.tick()).toBe("uploaded");
+    r.advance(C.HOUR);
+    expect(await r.tick()).toBe("uploaded");
+    expect(handed(r).rows).toEqual([]);
+    expect(await r.tick()).toBe("up to date");
+  });
+
+  test("round 2 (fix 1): the full text stays with root: the uploader gets only an excerpt that passed, or no text; root's report names what it held", async () => {
+    const r = await enabled();
+    mkdirSync(join(r.e.link, ".."), { recursive: true });
+    const t0 = Date.parse("2026-12-01T00:00:00Z");
+    const tail = "Then Juniper at the very end.";
+    const long = "Is the packet filed? " + "Is the packet filed? ".repeat(30) + tail;
+    writeFileSync(r.e.link, JSON.stringify(state({
+      [id(1)]: ask({ posted: t0 + 3, expires: t0 + 30 * C.DAY, q: { q: "Is the packet filed for Juniper?" } }),
+      [id(2)]: ask({ posted: t0 + 2, expires: t0 + 30 * C.DAY, q: { q: long } }),
+      [id(3)]: ask({ posted: t0 + 1, expires: t0 + 30 * C.DAY, q: { q: "Is the packet filed?" } }),
+    })));
+    expect(await r.tick()).toBe("uploaded");
+    const w = r.puts().at(-1).w as string;
+    // A private term anywhere in the text: no text at all; a long text: never a word past what the site shows.
+    expect(w).not.toContain("Juniper");
+    expect(w).not.toContain("very end");
+    expect(JSON.parse(w).rows.map((x: { text: string | null }) => x.text)).toEqual([null, null, "Is the packet filed?"]);
+    // Root's own report (0600, root's) says which it held and why.
+    const report = readFileSync(join(r.e.feed, "left-out.txt"), "utf8");
+    expect(report).toContain(`message ${id(1)}: a number, an amount, an account shape, a stem or a private term: "Is the packet filed for Juniper?"`);
+    expect(report).toContain(`message ${id(2)}:`);
+    expect(statSync(join(r.e.feed, "left-out.txt")).mode & 0o777).toBe(0o600);
+    // A clean long text goes as its cut excerpt, with nothing past it.
+    const clean = "Is the packet filed? ".repeat(40).trim();
+    writeFileSync(r.e.link, JSON.stringify(state({ [id(4)]: ask({ posted: t0, expires: t0 + 30 * C.DAY, q: { q: clean } }) })));
+    expect(await r.tick()).toBe("uploaded");
+    const ex = handed(r).rows[0].text as string;
+    expect(ex.endsWith("...")).toBe(true);
+    expect(clean.startsWith(ex.slice(0, -3))).toBe(true);
+    expect(ex.length).toBeLessThan(clean.length);
+    expect(existsSync(pinFile(r))).toBe(false);
+  });
+
+  test("round 2 (fix 1): an older raw pin is removed at the next tick, and none is left after a skipped or failed tick", async () => {
+    const r = await enabled();
+    mkdirSync(join(r.e.link, ".."), { recursive: true });
+    const t0 = Date.parse("2026-12-01T00:00:00Z");
+    writeFileSync(r.e.link, JSON.stringify(state({ [id(1)]: ask({ posted: t0, expires: t0 + 30 * C.DAY }) })));
+    expect(await r.tick()).toBe("uploaded");
+    // As an earlier build left it: the raw text, readable by the uploader.
+    writeFileSync(pinFile(r), JSON.stringify({ live: 1, dm: DM, rows: [{ message: id(1), text: "Juniper's raw words", posted: t0, item: null }] }));
+    expect(await r.tick()).toBe("up to date");
+    expect(existsSync(pinFile(r))).toBe(false);
+    // A held tick: the link's records gone.
+    writeFileSync(pinFile(r), "{}");
+    rmSync(r.e.link);
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P7 |\n");
+    expect(await r.tick()).toBe("held: the link's records can't be read");
+    expect(existsSync(pinFile(r))).toBe(false);
+    // A failed upload.
+    writeFileSync(r.e.link, JSON.stringify(state({ [id(2)]: ask({ posted: t0, expires: t0 + 30 * C.DAY }) })));
+    r.ctl({ put: 3 });
+    expect(await r.tick()).toBe("the upload failed");
+    expect(handed(r).rows.length).toBe(1);
+    expect(existsSync(pinFile(r))).toBe(false);
+  });
+
+  test("no outage fallback: records that can't be used upload nothing, keep no rows, say so in status at once and alarm after 10 minutes", async () => {
+    const r = await enabled();
+    const link = r.e.link;
+    mkdirSync(join(link, ".."), { recursive: true });
+    const t0 = Date.parse("2026-12-01T00:00:00Z");
+    const good = JSON.stringify(state({ [id(1)]: ask({ posted: t0, expires: t0 + 30 * C.DAY }) }));
+    writeFileSync(link, good);
+    expect(await r.tick()).toBe("uploaded");
+    // Round 2 of review, point 4: the alarm names why after the fixed words; one per episode and cause.
+    const told = () => r.notices().filter((n) => n.startsWith(`tell surface-off ${C.LINK_UNREADABLE}`)).length;
+    const status = () => readFileSync(join(r.e.feed, "status.txt"), "utf8");
+    const feedFiles = () => readdirSync(r.e.feed).sort();
+    const before = feedFiles();
+    const cases: [string, () => void][] = [
+      ["both copies missing", () => { rmSync(link, { force: true }); rmSync(`${link}.2`, { force: true }); }],
+      ["both unparsable", () => { writeFileSync(link, "{"); writeFileSync(`${link}.2`, "not json"); }],
+      ["messages absent", () => { writeFileSync(link, JSON.stringify(state({}, { messages: undefined }))); rmSync(`${link}.2`, { force: true }); }],
+      ["an empty record", () => { writeFileSync(link, JSON.stringify(state({ [id(1)]: ask({ posted: t0, expires: t0 + 30 * C.DAY }), [id(2)]: {} }))); rmSync(`${link}.2`, { force: true }); }],
+      ["an incomplete record", () => { writeFileSync(link, JSON.stringify(state({ [id(1)]: { kind: "ask", buttons: true } }))); rmSync(`${link}.2`, { force: true }); }],
+    ];
+    for (const [why, make] of cases) {
+      const puts = r.puts().length;
+      make();
+      // Held at once, said in status at once, the alarm not yet.
+      expect([why, await r.tick()]).toEqual([why, "held: the link's records can't be read"]);
+      expect(status()).toContain(C.LINK_UNREADABLE);
+      expect(told()).toBe(0);
+      // A record change doesn't go up either: nothing new for the live list, and no cached rows republished.
+      r.commit("state/PENDING.md", `| ID |\n|--|\n| P${Math.random()} |\n`);
+      expect(await r.tick()).toBe("held: the link's records can't be read");
+      expect(r.puts().length).toBe(puts);
+      expect(existsSync(pinFile(r))).toBe(false);
+      r.advance(C.LINK_GRACE);
+      expect(await r.tick()).toBe("held: the link's records can't be read");
+      expect(told()).toBe(1);
+      expect(await r.tick()).toBe("held: the link's records can't be read");
+      expect(told()).toBe(1);
+      expect(r.puts().length).toBe(puts);
+      // Reads recover: the alarm clears and the record change held meanwhile goes up, by the usual rules.
+      writeFileSync(link, good);
+      expect(await r.tick()).toBe("uploaded");
+      expect(r.notices()).toContain("clear surfaceoff");
+      expect(status()).not.toContain(C.LINK_UNREADABLE);
+      expect(JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8")).linkBad).toBeUndefined();
+      expect(handed(r).rows.map((x: { message: string }) => x.message)).toEqual([id(1)]);
+      writeFileSync(join(r.R, "notices"), "");
+    }
+    // Recovery with nothing changed meanwhile: the alarm clears, and nothing is due.
+    rmSync(link);
+    expect(await r.tick()).toBe("held: the link's records can't be read");
+    r.advance(C.LINK_GRACE);
+    expect(await r.tick()).toBe("held: the link's records can't be read");
+    expect(told()).toBe(1);
+    writeFileSync(link, good);
+    expect(await r.tick()).toBe("up to date");
+    expect(r.notices().at(-1)).toBe("clear surfaceoff");
+    // The feed keeps no copy of the rows anywhere of its own: no last-rows file, nothing new beside its state.
+    expect(feedFiles()).toEqual(before);
+    expect(existsSync(join(r.e.feed, "waiting-last.json"))).toBe(false);
+    // A usable copy with no open rows is the only way to an empty list.
+    writeFileSync(link, JSON.stringify(state({})));
+    expect(await r.tick()).toBe("uploaded");
+    expect(handed(r).rows).toEqual([]);
+  });
+
+  test("round 2 (fix 6): the Worker's 409 DOWNGRADE reaches the alarm by name, through the real exporter's stderr and side.ts", async () => {
+    const r = await enabled();
+    r.ctl({ put409: (await import("../rootfs/opt/cain/surface/shared/v5.ts")).DOWNGRADE });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P2 |\n");
+    expect(await r.tick()).toBe("the upload failed");
+    expect(r.notices().at(-1)).toBe(`tell surface-off ${C.REFUSED_NAMED} (exit 1)`);
+    r.ctl({ put409: "another commit at the stored snapshot's record revision" });
+    r.advance(C.DAY);
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P3 |\n");
+    expect(await r.tick()).toBe("the upload failed");
+    expect(r.notices().at(-1)).toBe("tell surface-off the Worker refused it as a conflict: another commit at the stored snapshot's record revision (exit 1)");
+    expect(C.refusalOf("PUT x: push failed: status 409\nPUT x: 409 something")).toBeNull();
+    expect(C.refusalOf("PUT x: push failed: no answer")).toBeNull();
+  });
+
+  test("before the link's records name his DM nothing is pinned and the snapshot stays version 4; no waiting.json is left behind (fix 6)", async () => {
+    const r = await enabled();
+    expect(r.puts().at(-1).a).not.toContain("--waiting");
+    expect(existsSync(join(r.e.feed, "run", "waiting.json"))).toBe(false);
+    // One left from before (pinned earlier) is removed at the next pin with nothing to send.
+    writeFileSync(join(r.e.feed, "run", "waiting.json"), "{}");
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P3 |\n");
+    expect(await r.tick()).toBe("uploaded");
+    expect(existsSync(join(r.e.feed, "run", "waiting.json"))).toBe(false);
+  });
+
+  test("an edit to the hand-kept lines (state/surface.md) uploads too", async () => {
+    const r = await enabled();
+    r.commit("state/surface.md", "| Id |\n|--|\n| P1 |\n");
+    expect(await r.tick()).toBe("uploaded");
+    expect(C.touches(["state/surface.md"])).toBe(true);
+  });
+  // --- Round 2 of review (the round 1 verdicts on pull request 177) ------------------------------------------------
+  const T0 = Date.parse("2026-12-01T00:00:00Z");
+  const open1 = (o: Record<string, unknown> = {}) => ask({ posted: T0, expires: T0 + 30 * C.DAY, ...o });
+  const statusOf = (r: Awaited<ReturnType<typeof enabled>>) => readFileSync(join(r.e.feed, "status.txt"), "utf8");
+  const feedState = (r: Awaited<ReturnType<typeof enabled>>) => JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8"));
+  const toldOff = (r: Awaited<ReturnType<typeof enabled>>) => r.notices().filter((n) => n.startsWith(`tell surface-off ${C.LINK_UNREADABLE}`));
+  const copies = (r: Awaited<ReturnType<typeof enabled>>, a: unknown, b: unknown) => {
+    for (const [f, v] of [[r.e.link, a], [`${r.e.link}.2`, b]] as const) {
+      if (v === null) rmSync(f, { force: true });
+      else writeFileSync(f, typeof v === "string" ? v : JSON.stringify(v));
+    }
+  };
+
+  test("point 1: the first tick after upgrading, neither link copy usable and an upload due, uploads nothing, says so and alarms after 10 minutes", async () => {
+    const r = await enabled();
+    // As 0.26.0 left the feed's state: no live list, no live key on the last upload.
+    const s = feedState(r);
+    delete s.live; delete s.last.waiting;
+    writeFileSync(join(r.e.feed, "state.json"), JSON.stringify(s));
+    copies(r, "{", null);
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P4 |\n");
+    const calls = r.calls().length;
+    expect(await r.tick()).toBe("held: the link's records can't be read");
+    // Nothing ran at all: no dry run, no put, no version 4 in its place.
+    expect(r.calls().length).toBe(calls);
+    expect(statusOf(r)).toContain(`${C.LINK_UNREADABLE} (state.json: not JSON; state.json.2: missing or unreadable)`);
+    expect(toldOff(r)).toEqual([]);
+    r.advance(C.LINK_GRACE);
+    expect(await r.tick()).toBe("held: the link's records can't be read");
+    expect(toldOff(r).length).toBe(1);
+    expect(r.calls().length).toBe(calls);
+    // Only a usable read that shows no DM lets the version 4 go.
+    copies(r, { next: 1, cards: {}, messages: {}, saveGen: 2 }, null);
+    expect(await r.tick()).toBe("uploaded");
+    expect(r.puts().at(-1).a).not.toContain("--waiting");
+    expect(r.notices().at(-1)).toBe("clear surface");
+  });
+
+  test("point 2: an older copy never brings back rows the page moved past; the older copy used is said in status", async () => {
+    const r = await enabled();
+    copies(r, state({ [id(1)]: open1() }, { saveGen: 6 }), state({ [id(1)]: open1() }, { saveGen: 6 }));
+    expect(await r.tick()).toBe("uploaded");
+    const n1 = handed(r).live;
+    // He answers: the link saves 7 in both copies.
+    const answered = state({ [id(1)]: open1({ outcome: "answered" }) }, { saveGen: 7 });
+    copies(r, answered, answered);
+    expect(await r.tick()).toBe("uploaded");
+    expect(handed(r).rows).toEqual([]);
+    expect(feedState(r).live.gen).toBe(7);
+    const n2 = handed(r).live;
+    expect(n2).toBeGreaterThan(n1);
+    // The newer copy (8) fails the check and the only usable one is from before his answer (6): held, never the
+    // question again under a higher live number.
+    const puts = r.puts().length;
+    copies(r, state({ [id(1)]: open1() }, { saveGen: 6 }), state({ [id(1)]: open1(), [id(2)]: {} }, { saveGen: 8 }));
+    expect(await r.tick()).toBe("held: the link's records can't be read");
+    expect(statusOf(r)).toContain(`${C.LINK_UNREADABLE}: ${C.LINK_BEHIND} (save 6, 7 used; state.json.2: message ${id(2)}: digest)`);
+    expect(r.puts().length).toBe(puts);
+    expect(existsSync(pinFile(r))).toBe(false);
+    r.advance(C.LINK_GRACE);
+    expect(await r.tick()).toBe("held: the link's records can't be read");
+    expect(toldOff(r).length).toBe(1);
+    expect(toldOff(r)[0]).toContain(C.LINK_BEHIND);
+    expect(feedState(r).live.n).toBe(n2);
+    // The other copy catches up to the mark (7): used, and status says the newer one was set aside.
+    copies(r, answered, state({ [id(1)]: open1(), [id(2)]: {} }, { saveGen: 8 }));
+    expect(await r.tick()).toBe("up to date");
+    expect(statusOf(r)).toContain(`the link's newer copy was set aside (state.json.2: message ${id(2)}: digest), so its other copy (save 7) was used`);
+    expect(r.notices().at(-1)).toBe("clear surfaceoff");
+    // Both copies past the mark: nothing said.
+    const later = state({ [id(1)]: open1({ outcome: "answered" }) }, { saveGen: 9 });
+    copies(r, later, later);
+    expect(await r.tick()).toBe("up to date");
+    expect(statusOf(r)).not.toContain("set aside");
+    expect(feedState(r).live.gen).toBe(9);
+    // The rule, pure: the chosen copy's generation and why the other was set aside.
+    expect(C.linkRead(JSON.stringify(answered), "{")).toMatchObject({ gen: 7, older: "state.json.2: not JSON" });
+    expect(C.linkRead(JSON.stringify(later), JSON.stringify(answered))).toMatchObject({ gen: 9, older: null });
+    expect(C.linkRead(JSON.stringify(answered), null)).toMatchObject({ gen: 7, older: null });
+    expect(C.linkRead(JSON.stringify(later), JSON.stringify(state({ [id(2)]: {} }, { saveGen: 3 })))).toMatchObject({ gen: 9, older: null });
+  });
+
+  test("point 3: posted must be a time the snapshot can write; a newer copy with a bad date loses to an older valid one, under the mark rule", async () => {
+    for (const bad of [8.64e15 + 1, 253402300800000, 9e15]) {
+      expect(C.messageProblem(id(1), ask({ posted: bad }))).toBe("posted");
+      expect(C.messageOk(id(1), ask({ posted: bad }))).toBe(false);
+    }
+    expect(C.messageOk(id(1), ask({ posted: 253402300799999 }))).toBe(true);
+    expect(C.messageOk(id(1), ask({ posted: NOW }))).toBe(true);
+    const hi = state({ [id(1)]: open1({ posted: 9e15 }) }, { saveGen: 7 }), lo = state({ [id(1)]: open1() }, { saveGen: 6 });
+    expect(C.linkRead(JSON.stringify(lo), JSON.stringify(hi))).toMatchObject({ gen: 6, older: `state.json.2: message ${id(1)}: posted` });
+    const r = await enabled();
+    // The mark at 6: the older valid copy is used, its row goes up with a real time, and status says so.
+    copies(r, lo, lo);
+    expect(await r.tick()).toBe("uploaded");
+    copies(r, lo, hi);
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P5 |\n");
+    expect(await r.tick()).toBe("uploaded");
+    expect(handed(r).rows.map((x: { posted: number }) => new Date(x.posted).toISOString())).toEqual([new Date(T0).toISOString()]);
+    expect(statusOf(r)).toContain("so its other copy (save 6) was used");
+    // The mark at 7: the same pair is held.
+    const seven = state({ [id(1)]: open1() }, { saveGen: 7 });
+    copies(r, seven, seven);
+    expect(await r.tick()).toBe("up to date");
+    expect(feedState(r).live.gen).toBe(7);
+    copies(r, lo, hi);
+    expect(await r.tick()).toBe("held: the link's records can't be read");
+    expect(statusOf(r)).toContain(`${C.LINK_BEHIND} (save 6, 7 used; state.json.2: message ${id(1)}: posted)`);
+  });
+
+  test("point 4: one bad record names itself, its id and field, in status and in the alarm", async () => {
+    expect(C.messageProblem(id(1), ask({ q: { q: 7 } }))).toBe("q.q");
+    expect(C.messageProblem(id(1), {})).toBe("digest");
+    expect(C.messageProblem("nope", ask())).toBe("its id");
+    expect(C.linkProblem(state({ [id(1)]: ask(), [id(2)]: ask({ expires: "soon" }) }))).toBe(`message ${id(2)}: expires`);
+    expect(C.linkProblem(state({ nope: ask() }))).toBe('message "nope": its id');
+    expect(C.linkProblem(state({}, { messages: undefined }))).toBe("no messages");
+    expect(C.linkProblem(state({}, { dm: "x" }))).toBe("dm");
+    const r = await enabled();
+    copies(r, state({ [id(1)]: open1(), [id(3)]: open1({ item: 8 }) }), null);
+    expect(await r.tick()).toBe("held: the link's records can't be read");
+    const why = `${C.LINK_UNREADABLE} (state.json: message ${id(3)}: item; state.json.2: missing or unreadable)`;
+    expect(statusOf(r)).toContain(why);
+    r.advance(C.LINK_GRACE);
+    await r.tick();
+    expect(toldOff(r)).toEqual([`tell surface-off ${why}`]);
+  });
+
+  test("point 4: every kind of record the link writes, made by the link's own code, passes the check", async () => {
+    const { rig: linkRig, BOT } = await import("./link-rig.ts");
+    const { STOP, ROTATION_PREFIX } = await import("../rootfs/opt/cain/link/core.ts");
+    const r = linkRig();
+    (r.link as any).d.armDrill = () => ({ ok: true });
+    await r.link.ask({ text: "Is the packet filed?", options: ["Filed", "Not filed"], item: "none", question: "Q1" });
+    await r.link.morning("## Sat\nNothing needs you today.");
+    expect((await r.link.rotationCard("a1b2c3d4e5f6")).status).toBe("posted");
+    expect((await r.link.drillCard("verdict-fail", "0.19.1")).status).toBe("posted");
+    expect((await r.link.drillPage("refused", "refused:0123456789abcdef", { armed: "0.19.1" })).status).toBe("posted");
+    expect((await r.link.drillPage("damaged", "damaged:0123456789abcdef")).status).toBe("posted");
+    expect((await r.link.retryCard("ship-46-cain-01234567", "claim")).status).toBe("posted");
+    // A tap on a message the link has no record of: its legacy record.
+    const stray = r.snowflake(r.t.now - C.HOUR);
+    r.posted[stray] = { id: stray, content: "an old card", author: { id: BOT }, components: [{ type: 1, components: [{ type: 2, style: 1, label: "Done", custom_id: `${ROTATION_PREFIX}a1b2c3d4e5f6` }] }] };
+    await r.tap(structuredClone(r.msg(stray)), `${ROTATION_PREFIX}a1b2c3d4e5f6`);
+    // Cain's plain reply carries the moving Stop; his tap on it posts the link's Stop card (Turn back on).
+    const reply = r.snowflake();
+    r.posted[reply] = { id: reply, content: "Moved swim to 4:30.", author: { id: BOT }, components: [] };
+    await r.link.sent({ tool: "reply", ids: [reply], question: false });
+    const plainSeen = r.state().messages[reply]?.kind;
+    // The calendar specialist doesn't take the tap, so the link posts its own Stop card.
+    r.harnessDown.down = true;
+    await r.tap(structuredClone(r.msg(reply)), STOP);
+    await r.link.whenStopPlaced();
+    const s = r.state();
+    const kinds = new Set(Object.values(s.messages).map((m) => `${m.kind}:${(m.question ?? "").split(":")[0]}`));
+    expect(plainSeen).toBe("plain");
+    for (const k of ["ask:Q1", "morning:morning", "notice:rotation", "notice:drill", "notice:drill-page", "notice:retry", "legacy:", "card:stop"])
+      expect([k, kinds.has(k)]).toEqual([k, true]);
+    for (const [mid, m] of Object.entries(s.messages)) expect([mid, m.kind, C.messageProblem(mid, m)]).toEqual([mid, m.kind, null]);
+    // The whole copy as the link keeps it, with a DM id of Discord's own shape.
+    expect(C.linkProblem({ ...s, dm: DM })).toBeNull();
+    // What is open among them: the ask, the rotation, drill, drill page with Clear and retry cards, never the
+    // morning message, plain replies, the legacy record or the Stop card.
+    const w = C.waitingOf({ ...s, dm: DM }, r.t.now)!;
+    const q = (m: string) => s.messages[m].question;
+    expect(w.rows.map((x) => q(x.message)!.split(":")[0]).sort()).toEqual(["Q1", "drill", "drill-page", "retry", "rotation"]);
+  });
+
+  test("point 5: a held tick still beats and writes its status", async () => {
+    const r = await enabled();
+    copies(r, null, null);
+    const st = join(r.e.feed, "status.txt");
+    const { utimesSync } = await import("node:fs");
+    utimesSync(st, new Date(1000), new Date(1000));
+    writeFileSync(st, "surface feed: old\n");
+    utimesSync(st, new Date(1000), new Date(1000));
+    const before = Date.now() - 1000;
+    expect(await r.tick()).toBe("held: the link's records can't be read");
+    expect(statSync(st).mtimeMs).toBeGreaterThan(before);
+    expect(statusOf(r)).toStartWith("surface feed: held: the link's records can't be read");
+    // The hold beats itself too, not only the status write after it.
+    expect(readFileSync(join(OPT, "feed", "main.ts"), "utf8")).toMatch(/if \(live\.bad\) \{\n\s+beat\(\);/);
+  });
+
+  test("point 6: a change in the live rows retries at once, after a failed dry run and after a failed upload", async () => {
+    const r = rig();
+    expect(await r.tick()).toBe("the key list doesn't list the feed's key alone");
+    r.keys(`${r.entry()}\n${r.oldId}:b2xk:retired\n`);
+    r.worker.active = new Set([r.entry().split(":")[0]]);
+    r.ctl({ check: 1 });
+    expect(await r.tick()).toBe("dry run sent");
+    expect(await r.tick()).toBe("the dry run failed; it runs again later");
+    copies(r as never, state({ [id(1)]: open1() }), null);
+    expect(await r.tick()).toBe("dry run sent");
+    r.ctl({});
+    const e = await enabled();
+    copies(e, state({ [id(1)]: open1() }), null);
+    e.ctl({ put: 3 });
+    expect(await e.tick()).toBe("the upload failed");
+    e.ctl({});
+    expect(await e.tick()).toBe("waiting after a refusal");
+    copies(e, state({ [id(1)]: open1({ outcome: "answered" }) }), null);
+    expect(await e.tick()).toBe("uploaded");
+    expect(handed(e).rows).toEqual([]);
+  });
+
+  test("point 7: root's filter and the exporter run with the same environment, the put host included, and hold the same texts", async () => {
+    const { exporterEnv } = await import("../rootfs/opt/cain/feed/side.ts");
+    const PUT_HOST = C.PUT_HOST;
+    const tokens = { id: "id-x", secret: "secret-x", token: "token-x" };
+    const plain = exporterEnv(undefined, "/h"), put = exporterEnv(tokens, "/h");
+    expect(plain.SURFACE_PUT_HOST).toBe(PUT_HOST);
+    const { SURFACE_ACCESS_CLIENT_ID, SURFACE_ACCESS_CLIENT_SECRET, SURFACE_PUBLISHER_TOKEN, ...rest } = put;
+    expect([SURFACE_ACCESS_CLIENT_ID, SURFACE_ACCESS_CLIENT_SECRET, SURFACE_PUBLISHER_TOKEN]).toEqual(["id-x", "secret-x", "token-x"]);
+    expect(rest).toEqual(plain);
+    // Each run with its own real environment: root's filter (feed/main.ts filterText) and the real exporter run
+    // through side.ts with the tokens, as the put runs it.
+    const r = rig();
+    r.e.surface = join(OPT, "surface");
+    r.e.exporter = join(OPT, "surface", "export", "index.ts");
+    const src = join(import.meta.dir, "..", "..", "surface", "export", "fixtures");
+    writeFileSync(join(r.e.policy, "private-terms.txt"), readFileSync(join(src, "private-terms.txt")));
+    writeFileSync(join(r.e.policy, "exporter.json"), readFileSync(join(src, "exporter.json")));
+    r.commit("state/PENDING.md", readFileSync(join(src, "synthetic", "state", "PENDING.md"), "utf8"));
+    const feed = makeFeed({ ...r.e, now: () => Date.now() });
+    await feed.tick();
+    const tip = sh(join(r.R, "work"), "rev-parse", "HEAD");
+    const d = feed.digests()!;
+    feed.pin(tip, d);
+    const texts = ["Is the packet filed?", "Is the packet filed for Juniper?", "Pay $40 for the shed?", "Robin, is the packet filed?", "Tidy the shed this weekend?"];
+    const msg = (n: number) => String(200000000000000000n + BigInt(n));
+    const root = feed.filterText(d);
+    const rootHeld = texts.map((t, i) => (root(t).held ? msg(i + 1) : null)).filter(Boolean).sort();
+    feed.pinWaiting(JSON.stringify({ live: 1, dm: DM, rows: texts.map((t, i) => ({ message: msg(i + 1), text: t, posted: T0 + i, item: null })) }));
+    const run = join(r.e.feed, "run"), report = join(r.e.feed, "key", "tokened-report.txt");
+    const p = Bun.spawnSync([process.execPath, join(OPT, "feed", "side.ts"), "export"], {
+      stdin: Buffer.from(JSON.stringify({ tokens, args: ["--record", join(run, "record"), "--private-terms", join(run, "policy", "private-terms.txt"),
+        "--added-terms", join(run, "policy", "added-terms.txt"), "--config", join(run, "policy", "exporter.json"), "--key", join(r.e.feed, "key", "surface.key"),
+        "--unattended", "--waiting", join(run, "waiting.json"), "--dry-run", "--report", report] })),
+      env: { ...process.env, SURFACE_KEY_DIR: join(r.e.feed, "key"), SURFACE_HOME: join(r.e.feed, "uploader"), SURFACE_EXPORTER: r.e.exporter }, stdout: "pipe", stderr: "pipe" });
+    expect(JSON.parse(p.stdout.toString().trim().split("\n").pop()!).code).toBe(0);
+    const exporterHeld = readFileSync(report, "utf8").split("\n").map((l) => /^message (\d+): /.exec(l)?.[1]).filter(Boolean).sort();
+    expect(exporterHeld).toEqual(rootHeld);
+    expect(rootHeld).toEqual([msg(2), msg(3), msg(4)]);
+  }, 30_000);
+
+  test("point 8: an upload fails and the rows return to an earlier set: a higher live number, version 5, no waiting.json", async () => {
+    const r = await enabled();
+    copies(r, state({ [id(1)]: open1() }), null);
+    expect(await r.tick()).toBe("uploaded");
+    const n1 = handed(r).live;
+    copies(r, state({ [id(1)]: open1(), [id(2)]: open1({ posted: T0 + 1 }) }), null);
+    r.ctl({ put: 3 });
+    expect(await r.tick()).toBe("the upload failed");
+    const n2 = handed(r).live;
+    expect(n2).toBeGreaterThan(n1);
+    expect(existsSync(pinFile(r))).toBe(false);
+    r.ctl({});
+    // Back to the first set: retried at once (point 6), under a number above both, never n1 again.
+    copies(r, state({ [id(1)]: open1() }), null);
+    expect(await r.tick()).toBe("uploaded");
+    expect(r.puts().at(-1).a).toContain("--waiting");
+    expect(handed(r).live).toBeGreaterThan(n2);
+    expect(handed(r).rows.map((x: { message: string }) => x.message)).toEqual([id(1)]);
+    expect(feedState(r).live.n).toBe(handed(r).live);
+    expect(existsSync(pinFile(r))).toBe(false);
+  });
+
+  test("point 8: the link's copy loses its dm after a live list started: still version 5 under the DM seen, same live number", async () => {
+    const r = await enabled();
+    copies(r, state({ [id(1)]: open1() }), null);
+    expect(await r.tick()).toBe("uploaded");
+    const n1 = handed(r).live;
+    copies(r, state({ [id(1)]: open1() }, { dm: undefined }), null);
+    expect(await r.tick()).toBe("up to date");
+    expect(feedState(r).live).toMatchObject({ n: n1, dm: DM });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P6 |\n");
+    expect(await r.tick()).toBe("uploaded");
+    expect(r.puts().at(-1).a).toContain("--waiting");
+    expect(handed(r)).toMatchObject({ live: n1, dm: DM });
+    expect(existsSync(pinFile(r))).toBe(false);
+  });
+
+  test("point 8: tick() throws after the rows were pinned: no waiting.json, and the next upload carries the same live number as version 5", async () => {
+    const r = await enabled();
+    copies(r, state({ [id(1)]: open1() }), null);
+    // left-out.txt as a folder with something in it: its write, after the pin and the check, throws.
+    rmSync(join(r.e.feed, "left-out.txt"), { force: true });
+    mkdirSync(join(r.e.feed, "left-out.txt"));
+    writeFileSync(join(r.e.feed, "left-out.txt", "x"), "");
+    const puts = r.puts().length;
+    expect(await r.tick()).toStartWith("stopped: ");
+    expect(r.puts().length).toBe(puts);
+    const check = r.calls().map((l) => JSON.parse(l)).filter((x) => x.a.includes("--dry-run")).at(-1);
+    expect(check.a).toContain("--waiting");
+    const n = JSON.parse(check.w).live;
+    expect(feedState(r).live.n).toBe(n);
+    expect(existsSync(pinFile(r))).toBe(false);
+    rmSync(join(r.e.feed, "left-out.txt"), { recursive: true });
+    expect(await r.tick()).toBe("uploaded");
+    expect(r.puts().at(-1).a).toContain("--waiting");
+    expect(handed(r).live).toBe(n);
+    expect(existsSync(pinFile(r))).toBe(false);
   });
 });
