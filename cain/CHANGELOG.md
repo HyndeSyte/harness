@@ -1,11 +1,15 @@
 # Changelog
 
-## 0.27.4
+## 0.27.5
 
 - Your site keeps filling itself after an update of Cain that only changes how the site is built. The App keeps a copy of the exporter you approved, runs it and the new one side by side on the very next upload's inputs, and carries your approval only if both would put up exactly the same thing, hold back the same items and count every kind of item the same. Anything else asks you as before.
 - A change to your filter, the added terms or the exporter's word lists always asks you. So does an approval you turned off.
 - Turning a dry run on now uses `bun /opt/cain/feed/main.ts enable <id>` at the Pi (DOCS), so it and the App never write it at once.
 - Installing this version asks you once more, since the App has no copy yet of the exporter your last upload used. Later updates can carry your approval.
+
+## 0.27.4
+
+- Cain can now ask the calendar App for every calendar change still waiting on your tap: the kind of change, which calendar, its day and time, why it waits, and the card it is on. He never sees the event's title. He can clear an old one whose card ran out or never went out, one at a time and only when he names it as he last listed it. Nothing is ever changed on a calendar by this, and one whose card is up with buttons, on its way to you, held until the post-install check, shared with another request, or not yet past its card's lifetime by how long the calendar App has run (an hour for one with no card) is never cleared.
 
 ## 0.27.3
 
