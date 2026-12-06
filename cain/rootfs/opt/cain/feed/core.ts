@@ -104,35 +104,13 @@ export function outOf(report: string): string[] | null {
   const ids = line.slice(ROW_OUT.length).split(" ").filter(Boolean);
   return ids.every((x) => OUT_ID.test(x)) ? [...ids].sort() : null;
 }
-// Carrying an approval across a new exporter (Cain 0.27.4). The owner's dry run approves his filter and the
-// exporter's code together. An approval carries to a new exporter only when the approved exporter (the copy the
-// feed kept of the one that made the last upload) and the new one, run on exactly the same pinned live inputs,
-// would publish the same output: the same canonical bytes once the fields that differ by run or by code alone are
-// taken out (comparable), the same counts, every category, and the same rows held back.
-// The signed bytes with made_at (pinned alike anyway), the signature and the revision's policy digest (a digest of
-// the exporter's own code trees, so it differs for any new code) taken out, every key sorted. Null when it isn't a
-// JSON object.
-export function comparable(text: string): string | null {
-  let v: unknown;
-  try { v = JSON.parse(text); } catch { return null; }
-  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
-  const o = { ...(v as Record<string, unknown>) };
-  delete o.made_at;
-  delete o.sig;
-  if (o.revision && typeof o.revision === "object" && !Array.isArray(o.revision)) {
-    const r = { ...(o.revision as Record<string, unknown>) };
-    delete r.policy;
-    o.revision = r;
-  }
-  const sorted = (x: unknown): unknown => Array.isArray(x) ? x.map(sorted)
-    : x && typeof x === "object" ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, sorted((x as Record<string, unknown>)[k])])) : x;
-  return JSON.stringify(sorted(o));
-}
-// One exporter's replay: its exit code, its counts, the rows it held back (from its report) and its comparable bytes.
+// Shadow mode (Cain 0.27.4, round 2 of review; DOCS, The surface feed). The owner's approval stays bound to the
+// exporter he approved (its code digest). While a new exporter runs with his filter unchanged, each upload runs
+// both on one pinned candidate and goes up only when their payloads are the same bytes (the canonical signed bytes,
+// with only the signature to come), their whole counts the same and the same rows held back.
+// One exporter's run: its exit code, its counts, the rows it held back (from its report) and its payload's bytes.
 export interface Run { code: number; counts: Counts | null; out: string[] | null; bytes: string | null }
-// Whether the approval carries. "same" carries; "differ", "refused" (an exporter's own refusal, its exit 5) and
-// "none" (nothing to compare: the approved exporter's copy missing, or his approval changed meanwhile) are
-// definitive and spend the one try for that code; "failed" (a crash, a time-out, a git error, no result) is tried again.
+// "same" may go up; anything else holds that upload and asks him as before.
 export type Verdict = { kind: "same" } | { kind: "differ" | "refused" | "none" | "failed"; why: string };
 const ran = (r: Run) => r.code === 0 && !!r.counts && !!r.out && r.bytes !== null;
 export function compareRuns(approved: Run, next: Run): Verdict {
@@ -142,18 +120,9 @@ export function compareRuns(approved: Run, next: Run): Verdict {
     return { kind: "failed", why: `the ${!ran(approved) ? "approved" : "new"} exporter's run failed (exit ${!ran(approved) ? approved.code : next.code})` };
   const diff: string[] = [];
   if (approved.bytes !== next.bytes) diff.push("the bytes");
-  const keys: (keyof Counts)[] = ["rowsIn", "term", "word", "other", "up", "vocab", "allow"];
-  if (keys.some((k) => approved.counts![k] !== next.counts![k])) diff.push("the counts");
+  if (JSON.stringify(approved.counts) !== JSON.stringify(next.counts)) diff.push("the counts");
   if (approved.out!.join(" ") !== next.out!.join(" ")) diff.push("the rows held back");
   return diff.length ? { kind: "differ", why: `the new exporter's output differs: ${diff.join(", ")}` } : { kind: "same" };
-}
-// The carry's tries for one new exporter's code: spent on a definitive outcome, or after CARRY_TRIES failed runs.
-export const CARRY_TRIES = 3;
-export interface CarryTry { code: string; n: number; spent?: boolean }
-export const carrySpent = (t: CarryTry | undefined, code: string) => !!t && t.code === code && (!!t.spent || t.n >= CARRY_TRIES);
-export function carryAfter(t: CarryTry | undefined, code: string, v: Verdict): CarryTry {
-  const n = (t?.code === code ? t.n : 0) + 1;
-  return v.kind === "failed" ? { code, n, ...(n >= CARRY_TRIES ? { spent: true } : {}) } : { code, n, spent: true };
 }
 export function gate(c: Counts, base: number, prints: string[], known: string[], ref: number): "ok" | "jump" | "vocab" | "empty" {
   if (c.rowsIn === 0 || c.up === 0) return "empty";

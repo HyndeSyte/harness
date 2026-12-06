@@ -116,8 +116,12 @@ const USAGE = `usage:
       file, ~/${DEFAULT_REPORT}; without --report, counts only)
   bun run surface/export ... --unattended (with --dry-run --key --report, or --put --approved --approve)
       [--added-terms <file>] [--history-reset]   (Cain's App's feed: rows with a word off the lists left out; README, Unattended)
-      [--keep-row-state --made-at <time>]   (with --dry-run: the feed's replay, which reads the row sightings
-      but never writes them, at a time it pins; README, Unattended)
+      [--keep-row-state --made-at <time> [--policy-trees <export tree>,<shared tree>]]   (with --dry-run: the
+      feed's shadow run, which reads the row sightings but never writes them (the next ones go beside the
+      report), at a time it pins, its policy digest naming the given code trees; README, Unattended)
+  bun run surface/export --unattended --send-approved --put <url> --approved <signed-bytes file> --approve <digest>
+      --record <dir> --key <file> --private-terms <file> --config <file> [--added-terms <file>]
+      (Cain's App's feed, shadow mode: signs and sends exactly the compared bytes, never building them again)
       [--waiting <file>]   (Cain's App's feed: what waits on his tap in Discord; builds version 5; README, Needs you)
   bun run surface/export --verify <file> --pub <public key: PEM, raw base64 or a key list>
   bun run surface/export --key-match --key <private key PEM> --pub <file or key list>
@@ -485,6 +489,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     return verdict === "ok" ? 0 : 1;
   }
   if (args.includes("--key-match")) return keyMatch(args);
+  if (args.includes("--send-approved")) return sendApproved(args, io);
   const record = arg(args, "--record");
   const out = arg(args, "--out");
   const key = arg(args, "--key");
@@ -515,6 +520,12 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   const keepRowState = args.includes("--keep-row-state");
   if (keepRowState && !(unattended && dryRun))
     return (console.error("--keep-row-state goes only with --unattended --dry-run; nothing written."), 2);
+  // --policy-trees (Cain 0.27.4, shadow mode): the tree ids of the code the revision's policy digest names, for the
+  // export and shared folders in that order (lib.ts policyDigest), only with --keep-row-state.
+  const treesFlag = flagValue(args, "--policy-trees");
+  const codeTrees = treesFlag === undefined ? undefined : treesFlag.split(",");
+  if (codeTrees && (!keepRowState || codeTrees.length !== 2 || !codeTrees.every((t) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(t))))
+    return (console.error("--policy-trees <export tree>,<shared tree> goes only with --keep-row-state; nothing written."), 2);
   if (unattended && (!configFile || !termsFile || firstUpload || (args.includes("--made-at") && !keepRowState) || (!dryRun && !args.includes("--put"))))
     return (console.error("--unattended goes with --dry-run or --put, needs --config and --private-terms, and takes no --first-upload, nor --made-at but with --keep-row-state; nothing sent."), 2);
   const fresh = firstUpload || (unattended && !!key && !existsSync(lastUploadFile(key)));
@@ -629,7 +640,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   let fetched: string | null = null;
   if (putUrl || dryRun) fetched = fetchUpstream(record);
   if (fetched && putUrl) return (console.error(`--put: ${fetched}; upload: preflight rejection, nothing sent.`), EXIT_PREFLIGHT);
-  const inputs = { config: configFile, terms: termsFile, configText, termsText, added: addedFile, addedText, env: io.env };
+  const inputs = { config: configFile, terms: termsFile, configText, termsText, added: addedFile, addedText, env: io.env, codeTrees };
   const rev = fetched ? { revision: null, why: fetched } : recordRevision(record, inputs);
   io.afterRevision?.();
   if (!rev.revision && putUrl) {
@@ -729,6 +740,9 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
         const words = unattended ? { ...built, leftovers: built.dropped.leftovers, unknowns: built.dropped.unknowns, nameLike: built.dropped.nameLike } : built;
         writePrivate(report, reportText(words, approval, signedText ? bytesFile : null, unattended ? built.prints : null, unattended ? heldBack(built, gated && "items" in gated ? gated : s) : null));
         if (signedText) writePrivate(bytesFile, signedText);
+        // Shadow mode (Cain 0.27.4): the row sightings this run would leave, beside the report, never over the
+        // live ones; Cain's feed writes them to the live key folder itself, only after the compared bytes went up.
+        if (keepRowState && key && built.seen) writePrivate(rowSeenNextFile(report), rowSeenText(built.seen));
       } catch {
         console.error(`${report}: the private report could not be written; nothing written.`);
         return 2;
@@ -823,6 +837,83 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   if (out) {
     writeWhole(out, body);
     console.log(`Wrote ${s.items.length} items to ${out} (${s.excluded_rows} left out, ${s.skipped_rows} skipped, ${s.unwritten_rows} with no line yet).`);
+  }
+  return 0;
+}
+
+// Shadow mode (Cain 0.27.4; README, Unattended): Cain's feed compared the payload the approved exporter and this
+// one built on the same pinned inputs, byte for byte, and sends exactly that payload. Nothing is built again:
+// the approved file is checked (its digest, its age), passed through the run-time gate on the pinned policy, which
+// must give back exactly its bytes, and only then signed and sent, with the same preflight, ancestry check and
+// read-back as --put. Never a first upload from this machine. The row sightings are the feed's to write.
+async function sendApproved(args: string[], io: IO): Promise<number> {
+  const putUrl = arg(args, "--put"), key = arg(args, "--key"), record = arg(args, "--record");
+  const approve = flagValue(args, "--approve"), approvedFile = flagValue(args, "--approved");
+  const termsFile = arg(args, "--private-terms"), configFile = arg(args, "--config"), addedFile = flagValue(args, "--added-terms");
+  const allowed = new Set(["--send-approved", "--unattended", "--put", "--key", "--record", "--approve", "--approved", "--private-terms", "--config", "--added-terms"]);
+  const stray = args.filter((a) => a.startsWith("--") && !allowed.has(a));
+  if (!args.includes("--unattended") || !putUrl || putUrl.startsWith("--") || !key || !record || !termsFile || !configFile || stray.length)
+    return (console.error(`--send-approved goes with --unattended --put --approved --approve --record --key --private-terms --config [--added-terms] and nothing else${stray.length ? ` (not ${stray.join(" ")})` : ""}; upload: preflight rejection, nothing sent.`), EXIT_PREFLIGHT);
+  const bad = putUrlProblem(putUrl, io.env);
+  if (bad) return (console.error(`${bad}; upload: preflight rejection, nothing sent.`), EXIT_PREFLIGHT);
+  const missing = PUT_ENV.filter((k) => !(io.env[k] ?? "").trim());
+  if (missing.length) return (console.error(`--put needs ${missing.join(", ")} in the environment; upload: preflight rejection, nothing sent.`), EXIT_PREFLIGHT);
+  if (!approve || !/^[0-9a-f]{64}$/.test(approve) || !approvedFile)
+    return (console.error("--send-approved needs --approved <signed-bytes file> and --approve <its SHA-256>; upload: preflight rejection, nothing sent."), EXIT_PREFLIGHT);
+  const a = approvedBytes(approvedFile, approve, (io.now ?? Date.now)());
+  if (typeof a === "string") return (console.error(`--send-approved: ${a}; upload: preflight rejection, nothing sent.`), EXIT_PREFLIGHT);
+  let signingKey;
+  try {
+    signingKey = privateKey(readFileSync(key, "utf8"));
+  } catch {
+    return (console.error(`${key}: not a readable Ed25519 private key; upload: preflight rejection, nothing sent.`), EXIT_PREFLIGHT);
+  }
+  let policy;
+  try {
+    const config = JSON.parse(readFileSync(configFile, "utf8"));
+    const problem = configProblem(config, io.env);
+    if (problem) throw new Error(problem);
+    policy = makePolicy(readFileSync(termsFile, "utf8"), config as ExporterConfig, io.env, addedFile ? readFileSync(addedFile, "utf8") : undefined);
+  } catch (e) {
+    return (console.error(`--send-approved: the policy could not be made (${e instanceof Error ? e.message : String(e)}); upload: preflight rejection, nothing sent.`), EXIT_PREFLIGHT);
+  }
+  // The gate on the parsed payload (its key id apart) must give back exactly the approved bytes: the payload is
+  // signed as it is, never rebuilt.
+  const kid = keyIdOfPrivate(signingKey);
+  let gated: ReturnType<typeof gateForSigning>;
+  try {
+    const parsed = JSON.parse(a.text) as Record<string, unknown>;
+    if (parsed.key_id !== kid) throw new Error("the payload names another key");
+    const { key_id: _, ...rest } = parsed;
+    gated = gateForSigning(rest, kid, policy);
+    if (new TextDecoder().decode(signedBytes(gated)) !== a.text) throw new Error("the payload is not in canonical form");
+  } catch (e) {
+    return (console.error(`--send-approved: the gate refused the payload (${e instanceof Error ? e.message : String(e)}); upload: preflight rejection, nothing sent.`), EXIT_PREFLIGHT);
+  }
+  const revision = gated.revision;
+  if (!revision) return (console.error("--send-approved: the payload carries no record revision; upload: preflight rejection, nothing sent."), EXIT_PREFLIGHT);
+  const last = lastUploadProblem(lastUploadFile(key), record, revision.commit, false);
+  if (last) return (console.error(`--send-approved: ${last}; upload: preflight rejection, nothing sent.`), EXIT_PREFLIGHT);
+  const identity = snapshotIdOf(gated);
+  if (identity !== approve) return (console.error("--send-approved: the payload's identity is not the --approve digest; upload: preflight rejection, nothing sent."), EXIT_PREFLIGHT);
+  let snapshot;
+  try {
+    snapshot = signGated(gated, signingKey, policy);
+  } catch (e) {
+    return (console.error(`the gate refused to sign: ${e instanceof Error ? e.message : String(e)}; nothing sent.`), 1);
+  }
+  const body = JSON.stringify(snapshot, null, 2) + "\n";
+  const own: KeyEntry = { id: kid, raw: rawPublicKey(publicPem(signingKey)), retired: false };
+  const pre = await uploadPreflight(body, own);
+  if (pre) return (console.error(`--send-approved: ${pre}; upload: preflight rejection, nothing sent.`), EXIT_PREFLIGHT);
+  const result = await upload(putUrl, body, identity, io, fileFailures(join(dirname(resolve(key)), PUSH_FAILURES)));
+  if (result.kind === "rejected") return EXIT_REJECTED;
+  if (result.kind === "unresolved") return EXIT_UNRESOLVED;
+  if (result.kind !== "stored") return EXIT_UNKNOWN;
+  try {
+    writeLastUpload(lastUploadFile(key), { commit: revision.commit, seq: revision.seq, id: identity });
+  } catch {
+    console.error(`note: ${lastUploadFile(key)} could not be written; the next --put will refuse until it can be.`);
   }
   return 0;
 }
@@ -945,6 +1036,8 @@ export function insideGitWorkTree(path: string): boolean {
 // The file beside the dry run's private report that holds the exact canonical signed bytes (as text)
 // whose SHA-256 is the approval digest.
 export const signedBytesFile = (report: string) => `${report}.signed.json`;
+// Shadow mode (Cain 0.27.4): where a --keep-row-state run writes the row sightings it would leave.
+export const rowSeenNextFile = (report: string) => `${report}.row-seen.json`;
 
 // "dock 5, farm 2, home 1": the exported items per area, by name.
 export function areaLine(b: Pick<BuiltV4, "areas">): string {

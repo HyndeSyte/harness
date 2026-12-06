@@ -64,7 +64,7 @@ RUN git config --system --add safe.directory /data/record
 # The surface feed (0.21.0): the uploader (`surface`) is started only by root (as-surface, 0700). Its
 # exporter is the copy cain/tools/vendor-surface.sh makes, committed here in a work tree of its own (the
 # exporter signs only with its code committed), root's and read only. The uploader reads the run copies
-# root pins (feed/main.ts), so git must accept those repositories root owns; since 0.27.4 also the approval carry's
+# root pins (feed/main.ts), so git must accept those repositories root owns; since 0.27.4 also shadow mode's
 # two replay folders (the same inputs pinned twice, and the approved exporter's copy committed in its own work tree).
 RUN chmod 0700 /opt/cain/as-surface && chmod 0755 /opt/cain/feed/askpass \
     && git -C /opt/cain/surface init -q -b main && git -C /opt/cain/surface add -A \

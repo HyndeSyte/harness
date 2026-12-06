@@ -2,10 +2,12 @@
 
 ## 0.27.4
 
-- Your site keeps filling itself after an update of Cain that only changes how the site is built. The App keeps a copy of the exporter you approved, runs it and the new one side by side on the very next upload's inputs, and carries your approval only if both would put up exactly the same thing, hold back the same items and count every kind of item the same. Anything else asks you as before.
+- Your site keeps filling itself after an update of Cain that only changes how the site is built, without the App ever approving anything for you. Your approval stays with the exporter you approved. Each upload runs it and the new one side by side on the same inputs, and goes up only if both build exactly the same bytes, hold back the same items and count every kind of item the same; then exactly those bytes are sent.
+- Any difference holds that upload and asks you as before, at most once a day. Turning on the new exporter's dry run ends this.
+- The status line says when an upload went out this way. There is no message to you.
 - A change to your filter, the added terms or the exporter's word lists always asks you. So does an approval you turned off.
-- Turning a dry run on now uses `bun /opt/cain/feed/main.ts enable <id>` at the Pi (DOCS), so it and the App never write it at once.
-- Installing this version asks you once more, since the App has no copy yet of the exporter your last upload used. Later updates can carry your approval.
+- Turning a dry run on now uses `bun /opt/cain/feed/main.ts enable <id>` at the Pi (DOCS).
+- Installing this version asks you once more, since the App has no copy yet of the exporter your last upload used.
 
 ## 0.27.3
 

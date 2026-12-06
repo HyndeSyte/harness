@@ -4,13 +4,15 @@
 // the probes against the real Worker in surface/worker/workerd/suite.workerd.ts. Invented values only.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { appendFileSync, chmodSync, cpSync, renameSync, rmSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { generateKeyPairSync, verify } from "node:crypto";
+import { createHash, generateKeyPairSync, verify } from "node:crypto";
+const sha256 = (t: string) => createHash("sha256").update(t).digest("hex");
 import { closeSync as closeFd } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as C from "../rootfs/opt/cain/feed/core.ts";
 import { keyIdOf, probe, probeBody, readNoFollow } from "../rootfs/opt/cain/feed/side.ts";
-import { enable, liveFilter, makeFeed, readOptions, resetLockLib, spawnAs, takeLock, treeHash, type Env } from "../rootfs/opt/cain/feed/main.ts";
+import { enable, filterFilesHash, liveFilter, makeFeed, readOptions, resetLockLib, spawnAs, takeLock, treeHash, type Env } from "../rootfs/opt/cain/feed/main.ts";
+import { FILTER_FILES } from "../rootfs/opt/cain/surface/export/lib.ts";
 import { UP_HOME } from "../rootfs/opt/cain/feed/side.ts";
 import { signedBytes, wellFormed } from "../rootfs/opt/cain/surface/shared/canonical.ts";
 import { EXIT_DRY_REFUSED, ROW_OUT as EXPORTER_ROW_OUT } from "../rootfs/opt/cain/surface/export/index.ts";
@@ -128,8 +130,8 @@ function rig() {
   const commit = (f: string, text: string) => { mkdirSync(join(work, f, ".."), { recursive: true }); writeFileSync(join(work, f), text); sh(work, "add", "-A"); sh(work, "commit", "-qm", f); sh(work, "push", "-q", "origin", "HEAD:main"); };
   commit("state/PENDING.md", "| ID |\n|--|\n| P1 |\n");
   for (const d of ["export", "shared"]) { mkdirSync(join(surface, d), { recursive: true }); writeFileSync(join(surface, d, "x.ts"), d); }
-  // A bundled word list (Cain 0.27.4: part of the filter digest, never the code's alone).
-  writeFileSync(join(surface, "export", "vocabulary.txt"), "alpha\n");
+  // The exporter's filter inputs, as its manifest lists them (Cain 0.27.4: the filter digest, never the code's alone).
+  for (const f of FILTER_FILES) { mkdirSync(join(surface, f, ".."), { recursive: true }); writeFileSync(join(surface, f), "alpha\n"); }
   const old = pem(), oldId = keyIdOf(old);
   const keys = (text: string) => { writeFileSync(join(surface, "public-keys.txt"), text); sh(surface, "add", "-A"); sh(surface, "commit", "-qm", "k"); };
   sh(R, "init", "-q", surface);
@@ -147,25 +149,30 @@ function rig() {
   // upload while neither copy is usable, so the rig starts with one, as the live link always has.
   mkdirSync(join(R, "link"));
   writeFileSync(join(R, "link", "state.json"), JSON.stringify({ next: 1, cards: {}, messages: {}, saveGen: 1 }));
-  const calls = join(R, "calls"), ctl = join(R, "ctl.json"), notices = join(R, "notices");
+  const calls = join(R, "calls"), ctl = join(R, "ctl.json"), notices = join(R, "notices"), built = join(R, "built");
   // The notice stand-in logs every try; it exits with the code in notice-code when one is set (a refusal, a gate hold).
   const noticeCode = join(R, "notice-code");
   writeFileSync(join(R, "notice"), `#!/bin/sh\necho "$*" >> ${notices}\n[ -f ${noticeCode} ] && exit "$(cat ${noticeCode})"\nexit 0\n`, { mode: 0o755 });
-  // The stand-in exporter, in the stand-in code tree like the image's (Cain 0.27.4: the approval carry keeps a copy
-  // of it): keygen like the real one, a check that prints the control's counts and an approval, writes its signed
-  // bytes and runs its side effect, a put that only logs itself (it is the network). Its own behavior.json, beside it,
-  // is part of its code: it changes what this exporter (and its kept copy) puts out.
+  // The stand-in exporter, in the stand-in code tree like the image's (Cain 0.27.4: shadow mode keeps a copy of it):
+  // keygen like the real one, a check that prints the control's counts and an approval, writes its signed bytes (and
+  // in a shadow run its next sightings beside its report) and runs its side effect, a put that only logs itself (it
+  // is the network). Its own behavior.ts, beside it, is part of its code: it changes what this exporter (and its kept
+  // copy) puts out. Each payload it builds is logged in `built`.
   writeFileSync(join(surface, "export", "index.ts"), `import { appendFileSync, readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
 import { generateKeyPairSync, createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 const a = process.argv.slice(2), at = (f) => a[a.indexOf(f) + 1], here = import.meta.dir;
 const c0 = existsSync(${JSON.stringify(ctl)}) ? JSON.parse(readFileSync(${JSON.stringify(ctl)}, "utf8")) : {};
-const c = { ...c0, ...(existsSync(join(here, "behavior.json")) ? JSON.parse(readFileSync(join(here, "behavior.json"), "utf8")) : {}) };
+const c = { ...c0, ...(existsSync(join(here, "behavior.ts")) ? JSON.parse(readFileSync(join(here, "behavior.ts"), "utf8")) : {}) };
 const head = a.includes("--record") ? execFileSync("git", ["-C", at("--record"), "rev-parse", "HEAD"]).toString().trim() : "";
-appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ a, head, here, tokened: !!process.env.SURFACE_PUBLISHER_TOKEN, home: process.env.HOME, tmp: process.env.TMPDIR, w: a.includes("--waiting") ? readFileSync(at("--waiting"), "utf8") : null }) + "\\n");
-// A replay that hangs: it sleeps and then writes nothing (its time limit kills the run before).
-if (c.replaySleep && a.includes("--keep-row-state")) { Bun.sleepSync(c.replaySleep); process.exit(1); }
+appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ a, head, here, tokened: !!process.env.SURFACE_PUBLISHER_TOKEN, home: process.env.HOME, tmp: process.env.TMPDIR, w: a.includes("--waiting") ? readFileSync(at("--waiting"), "utf8") : null,
+  sent: a.includes("--send-approved") ? readFileSync(at("--approved"), "utf8") : null, envKeys: Object.keys(process.env).sort() }) + "\\n");
+const shadowRun = a.includes("--keep-row-state");
+// A shadow run that hangs: it sleeps and then writes nothing (its time limit kills the run before).
+if (c.replaySleep && shadowRun) { Bun.sleepSync(c.replaySleep); process.exit(1); }
+// A shadow run that writes into the live key folder (the feed must refuse it).
+if (c.touchKey && shadowRun) appendFileSync(c.touchKey, "x");
 if (a.includes("--keygen")) {
   const k = generateKeyPairSync("ed25519"), raw = k.publicKey.export({ format: "der", type: "spki" }).subarray(-32);
   writeFileSync(at("--keygen") + "/surface.key", k.privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
@@ -174,9 +181,13 @@ if (a.includes("--keygen")) {
   writeFileSync(at("--report"), "PRIVATE words: " + (c.words ?? "none") + "\\n" + (c.prints === null ? "" : ${JSON.stringify(C.ROW_PRINTS)} + (c.prints ?? []).join(" ") + "\\n") + (c.out === null ? "" : ${JSON.stringify(C.ROW_OUT)} + (c.out ?? ["P8", "P9"]).join(" ") + "\\n"));
   // The signed bytes, as the real one writes them beside the report: its revision's policy digest is of its own
   // code, as the real exporter's is.
-  const code = createHash("sha256").update(readdirSync(here).sort().map((f) => f + readFileSync(join(here, f), "utf8")).join("\\0")).digest("hex");
-  writeFileSync(at("--report") + ".signed.json", JSON.stringify(c.bytes ?? { version: 4, made_at: a.includes("--made-at") ? at("--made-at") : new Date().toISOString(),
-    revision: { seq: 1, commit: head, policy: code }, items: c.items ?? [{ id: "P1", title: "A row" }] }));
+  const code = createHash("sha256").update(readdirSync(here, { withFileTypes: true }).filter((f) => f.isFile()).map((f) => f.name).sort().map((f) => f + readFileSync(join(here, f), "utf8")).join("\\0")).digest("hex");
+  // A shadow run names the code trees it is given (--policy-trees), as the real one does.
+  const bytes = JSON.stringify(c.bytes ?? { version: 4, made_at: a.includes("--made-at") ? at("--made-at") : new Date().toISOString(),
+    revision: { seq: 1, commit: head, policy: a.includes("--policy-trees") ? at("--policy-trees") : code }, items: c.items ?? [{ id: "P1", title: "A row" }] });
+  writeFileSync(at("--report") + ".signed.json", bytes);
+  appendFileSync(${JSON.stringify(built)}, JSON.stringify({ here, bytes }) + "\\n");
+  if (shadowRun) writeFileSync(at("--report") + ".row-seen.json", c.seenNext ?? '{"next":"' + here + '"}\\n');
   if (c.touch) writeFileSync(c.touch, "Juniper\\nChanged\\n");
   const n = c.counts ?? [10, 1, 1, 0, 8];
   if (!c.noCounts) console.error("unattended: " + n[0] + " in, " + n[1] + " term, " + n[2] + " word, " + n[3] + " other, " + n[4] + " up, " + (n[5] ?? 0) + " by the vocabulary, " + (n[6] ?? 0) + " by the allow list.");
@@ -204,6 +215,7 @@ if (a.includes("--keygen")) {
   const tick = async () => { now += 2 * C.MIN; return makeFeed(e).tick(); };
   const puts = () => lines(calls).map((l) => JSON.parse(l)).filter((x) => x.a.includes("--put"));
   return { R, e, commit, keys, oldId, cain, ctl: (o: object) => writeFileSync(ctl, JSON.stringify(o)), tick, puts, calls: () => lines(calls), notices: () => lines(notices),
+    built: () => lines(built).map((l) => JSON.parse(l) as { here: string; bytes: string }),
     noticeExit: (n: number | null) => (n === null ? rmSync(noticeCode, { force: true }) : writeFileSync(noticeCode, String(n))),
     worker: worker_, advance: (ms: number) => (now += ms), entry: () => readFileSync(join(R, "feed", "key", "surface.pub.entry"), "utf8").trim() };
 }
@@ -1222,71 +1234,62 @@ describe("0.24.0 follow-ups", () => {
   });
 });
 
-// Cain 0.27.4: the owner's approval carries to a new exporter only when the approved exporter (the kept copy of
-// the one that made the last upload) and the new one, run on exactly the same pinned live inputs, would publish the
-// same output: the same canonical bytes, the same counts, every category, and the same rows held back.
-describe("0.27.4: the approval carry", () => {
+// Cain 0.27.4, round 2 of review: shadow mode. The owner's approval stays bound to the exporter he approved; while a
+// new one runs with his filter unchanged, each upload runs both on one pinned candidate and goes up only when the two
+// payloads are byte for byte the same, with the same counts and rows held back; then exactly those bytes are sent.
+describe("0.27.4: shadow mode", () => {
   type R = Awaited<ReturnType<typeof enabled>>;
   const rows = (n: number) => "| ID |\n|--|\n" + Array.from({ length: n }, (_, i) => `| P${i + 1} |\n`).join("");
   // A new exporter that puts out what the old one did (its code alone changed), or one whose output is `b`.
   const newCode = (r: R, text = "export, a new version") => writeFileSync(join(r.e.surface, "export", "x.ts"), text);
-  const behave = (r: R, b: object) => writeFileSync(join(r.e.surface, "export", "behavior.json"), JSON.stringify(b));
+  const behave = (r: R, b: object) => writeFileSync(join(r.e.surface, "export", "behavior.ts"), JSON.stringify(b));
   const asks = (r: R) => r.notices().filter((n) => n.startsWith("tell surface-dryrun")).length;
   const state = (r: R) => JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8"));
-  const enabledId = (r: R) => readFileSync(join(r.e.feed, "enabled"), "utf8").trim();
-  const replays = (r: R, from: number) => r.calls().slice(from).map((l) => JSON.parse(l)).filter((x) => x.a.includes("--keep-row-state"));
+  const enabledText = (r: R) => readFileSync(join(r.e.feed, "enabled"), "utf8");
+  const shadowRuns = (r: R, from: number) => r.calls().slice(from).map((l) => JSON.parse(l)).filter((x) => x.a.includes("--keep-row-state"));
   const flag = (x: { a: string[] }, f: string) => x.a[x.a.indexOf(f) + 1];
   const tipOf = (r: R) => sh(join(r.R, "work"), "rev-parse", "HEAD");
   const noReplayLeft = (r: R) => ["replay-approved", "replay-new"].every((n) => !existsSync(join(r.e.feed, "run", n)));
+  const status = (r: R) => readFileSync(join(r.e.feed, "status.txt"), "utf8");
 
-  test("the rules: the shared id pattern, the comparable bytes, the comparison and the tries", () => {
+  test("the rules: the shared id pattern, and the comparison: exact bytes, the whole counts, the rows held back", () => {
     expect(C.outOf(`x\n${C.ROW_OUT}P9 line:12 P10\n`)).toEqual(["P10", "P9", "line:12"]);
     expect(C.outOf(`${C.ROW_OUT}\n`)).toEqual([]);
     expect(C.outOf("no such line\n")).toBeNull();
     expect(C.outOf(`${C.ROW_OUT}P9 some words\n`)).toBeNull();
     expect(C.outOf(`${C.ROW_OUT}p9\n`)).toBeNull();
-    // Only made_at, the signature and the revision's code digest are taken out; every other byte counts, key order not.
-    const b = { version: 4, made_at: "2026-12-01T00:00:00.000Z", sig: "s", revision: { seq: 3, commit: "c", policy: "p1" }, items: [{ id: "P1", title: "t" }] };
-    expect(C.comparable(JSON.stringify(b))).toBe(C.comparable(JSON.stringify({ ...b, made_at: "2027-01-01T00:00:00.000Z", sig: "z", revision: { policy: "p2", commit: "c", seq: 3 } })));
-    expect(C.comparable(JSON.stringify(b))).not.toBe(C.comparable(JSON.stringify({ ...b, items: [{ id: "P1", title: "t", extra: 1 }] })));
-    expect(C.comparable(JSON.stringify(b))).not.toBe(C.comparable(JSON.stringify({ ...b, revision: { ...b.revision, seq: 4 } })));
-    expect(C.comparable("not json")).toBeNull();
     const counts = { rowsIn: 10, term: 1, word: 1, other: 0, up: 8, vocab: 0, allow: 0 };
-    const run = { code: 0, counts, out: ["P8", "P9"], bytes: "{}" };
+    const bytes = JSON.stringify({ version: 4, made_at: "2026-12-01T00:00:00.000Z", revision: { seq: 3, commit: "c", policy: "p" }, items: [] });
+    const run = { code: 0, counts, out: ["P8", "P9"], bytes };
     expect(C.compareRuns(run, { ...run })).toEqual({ kind: "same" });
+    // Every byte counts: the policy digest, made_at, key order.
+    expect(C.compareRuns(run, { ...run, bytes: bytes.replace('"p"', '"q"') })).toEqual({ kind: "differ", why: "the new exporter's output differs: the bytes" });
+    expect(C.compareRuns(run, { ...run, bytes: bytes.replace("00:00:00", "00:00:01") }).kind).toBe("differ");
+    expect(C.compareRuns(run, { ...run, bytes: JSON.stringify({ items: [], ...JSON.parse(bytes) }) }).kind).toBe("differ");
     expect(C.compareRuns(run, { ...run, counts: { ...counts, word: 0, other: 1 } })).toEqual({ kind: "differ", why: "the new exporter's output differs: the counts" });
-    expect(C.compareRuns(run, { ...run, counts: { ...counts, vocab: 1 } }).kind).toBe("differ");
+    expect(C.compareRuns(run, { ...run, counts: { ...counts, allow: 1 } }).kind).toBe("differ");
     expect(C.compareRuns(run, { ...run, out: ["P7", "P9"] })).toEqual({ kind: "differ", why: "the new exporter's output differs: the rows held back" });
-    expect(C.compareRuns(run, { ...run, bytes: "{\"a\":1}" })).toEqual({ kind: "differ", why: "the new exporter's output differs: the bytes" });
     expect(C.compareRuns(run, { ...run, code: C.EXIT_REFUSED }).kind).toBe("refused");
     expect(C.compareRuns({ ...run, code: 99, counts: null }, run).kind).toBe("failed");
     expect(C.compareRuns(run, { ...run, bytes: null }).kind).toBe("failed");
-    // A definitive outcome spends the code's try; a failure only after CARRY_TRIES of them.
-    let t = C.carryAfter(undefined, "n", { kind: "failed", why: "x" });
-    expect([t, C.carrySpent(t, "n")]).toEqual([{ code: "n", n: 1 }, false]);
-    t = C.carryAfter(C.carryAfter(t, "n", { kind: "failed", why: "x" }), "n", { kind: "failed", why: "x" });
-    expect([t, C.carrySpent(t, "n")]).toEqual([{ code: "n", n: 3, spent: true }, true]);
-    expect(C.carrySpent(C.carryAfter(undefined, "n", { kind: "differ", why: "x" }), "n")).toBe(true);
-    expect(C.carrySpent(C.carryAfter(undefined, "n", { kind: "differ", why: "x" }), "m")).toBe(false);
   });
 
   test("the feed's list line is the exporter's", () => {
     expect(C.ROW_OUT).toBe(EXPORTER_ROW_OUT);
   });
 
-  test("an identical exporter with a new code digest carries: both exporters on the tip and the live inputs, each in its own folders, no ask, the sightings untouched, nothing left behind", async () => {
+  test("shadow upload: both exporters on one pinned candidate, each in disposable folders with no publish token; exactly the compared bytes go up; his approval is never written", async () => {
     const r = await enabled();
-    const s0 = state(r), oldId = enabledId(r);
-    expect(s0.last.code).toMatch(/^[0-9a-f]{64}$/);
-    expect(s0.last.filter).toMatch(/^[0-9a-f]{16}$/);
-    expect(readdirSync(join(r.e.feed, "exporters"))).toEqual([s0.last.code]);
+    const s0 = state(r), en0 = enabledText(r), approvedCode = s0.last.code;
+    expect(approvedCode).toMatch(/^[0-9a-f]{64}$/);
+    expect(readdirSync(join(r.e.feed, "exporters"))).toEqual([approvedCode]);
     const seen = join(r.e.feed, "key", "surface.row-seen.json");
     writeFileSync(seen, '{"rows":{}}\n');
-    const n = asks(r), puts = r.puts().length, from = r.calls().length;
+    const n = asks(r), puts = r.puts().length, from = r.calls().length, b0 = r.built().length;
     newCode(r);
     r.commit("state/PENDING.md", rows(2));
-    expect(await r.tick()).toBe("approval carried");
-    const [old, now, ...more] = replays(r, from);
+    expect(await r.tick()).toBe("uploaded in shadow mode");
+    const [old, now, ...more] = shadowRuns(r, from);
     expect(more).toEqual([]);
     expect(old.here).toBe(join(r.e.feed, "run", "replay-approved", "exporter", "export"));
     expect(now.here).toBe(join(r.e.surface, "export"));
@@ -1296,163 +1299,197 @@ describe("0.27.4: the approval carry", () => {
       expect(x.a).not.toContain("--history-reset");
       expect(flag(x, "--record")).toBe(join(r.e.feed, "run", dir, "record"));
       expect(flag(x, "--key")).toBe(join(r.e.feed, "run", dir, "out", "surface.key"));
+      // A disposable HOME, and no publish token or other secret in the run's environment.
+      expect(x.home).toBe(join(r.e.feed, "run", dir, "home"));
+      expect(x.tokened).toBe(false);
+      expect(x.envKeys.filter((k: string) => k.startsWith("SURFACE_ACCESS") || k === "SURFACE_PUBLISHER_TOKEN")).toEqual([]);
     }
     expect(flag(old, "--made-at")).toBe(flag(now, "--made-at"));
-    expect(readFileSync(seen, "utf8")).toBe('{"rows":{}}\n');
+    expect(flag(old, "--policy-trees")).toBe(flag(now, "--policy-trees"));
+    // The two payloads built, the same bytes; the put sends exactly them, signed, with no rebuild.
+    const [ba, bn, ...bmore] = r.built().slice(b0);
+    expect(bmore).toEqual([]);
+    expect(ba.bytes).toBe(bn.bytes);
+    const put = r.puts().at(-1);
+    expect(r.puts().length).toBe(puts + 1);
+    expect(put.a).toContain("--send-approved");
+    expect(put.a).not.toContain("--dry-run");
+    expect(put.tokened).toBe(true);
+    expect(put.sent).toBe(bn.bytes);
+    expect(flag(put, "--approve")).toBe(sha256(bn.bytes));
+    expect(flag(put, "--key")).toBe(join(r.e.feed, "key", "surface.key"));
+    // His approval is unchanged; the upload is recorded under the approved exporter, with both digests.
+    expect(enabledText(r)).toBe(en0);
+    const code = treeHash(r.e.surface)!;
+    expect(state(r).last).toMatchObject({ code: approvedCode, shadow: { approved: approvedCode, running: code } });
+    expect(readdirSync(join(r.e.feed, "exporters"))).toEqual([approvedCode]);
+    expect(status(r)).toContain(`uploaded in shadow mode: approved exporter ${approvedCode.slice(0, 16)}, running ${code.slice(0, 16)}`);
+    // Only after the put: the new run's next sightings, written by the feed.
+    expect(readFileSync(seen, "utf8")).toBe(`{"next":"${join(r.e.surface, "export")}"}\n`);
     expect(noReplayLeft(r)).toBe(true);
     expect(asks(r)).toBe(n);
-    expect(r.puts().length).toBe(puts);
-    expect(readFileSync(join(r.e.feed, "status.txt"), "utf8")).toContain("the approval carried to the new exporter");
-    const id = enabledId(r), code = treeHash(r.e.surface)!;
-    expect(id).not.toBe(oldId);
-    expect(state(r).dry[id]).toMatchObject({ pass: true, left: s0.dry[oldId].left, at: s0.dry[oldId].at, carriedFrom: { old: s0.last.code, new: code } });
-    expect(readFileSync(join(r.e.feed, "dry-run", `${id}.txt`), "utf8")).toContain(`carried from the approved dry run ${oldId}`);
-    expect(await r.tick()).toBe("uploaded");
-    expect(r.puts().at(-1).a).not.toContain("--keep-row-state");
-    expect(asks(r)).toBe(n);
-    expect(state(r).last.code).toBe(code);
-    expect(readdirSync(join(r.e.feed, "exporters"))).toEqual([code]);
-    // The next new exporter carries again, from the copy of this one.
-    const from2 = r.calls().length;
-    newCode(r, "export, a third version");
-    r.commit("state/PENDING.md", rows(3));
-    expect(await r.tick()).toBe("approval carried");
-    expect(replays(r, from2)[0].here).toBe(join(r.e.feed, "run", "replay-approved", "exporter", "export"));
   });
 
-  for (const [what, b, why] of [
-    ["a new exporter that adds a field to an up row", { items: [{ id: "P1", title: "A row", extra: 1 }] }, "the bytes"],
-    ["a changed count category with equal totals", { counts: [10, 1, 0, 1, 8] }, "the counts"],
-    ["other rows held back with equal totals", { out: ["P7", "P9"] }, "the rows held back"],
+  test("a later tick with a changed tip, or a changed waiting list, compares again", async () => {
+    const r = await enabled();
+    newCode(r);
+    r.commit("state/PENDING.md", rows(2));
+    expect(await r.tick()).toBe("uploaded in shadow mode");
+    let from = r.calls().length;
+    expect(await r.tick()).toBe("up to date");
+    expect(shadowRuns(r, from)).toEqual([]);
+    r.commit("state/PENDING.md", rows(3));
+    expect(await r.tick()).toBe("uploaded in shadow mode");
+    expect(shadowRuns(r, from).length).toBe(2);
+    expect(shadowRuns(r, from).every((x) => x.head === tipOf(r))).toBe(true);
+    const T = Date.parse("2026-12-01T00:00:00Z"), msg = "200000000000000001";
+    writeFileSync(r.e.link, JSON.stringify({ dm: "100000000000000001", next: 1, cards: {}, saveGen: 2, messages: {
+      [msg]: { digest: "d", until: T + 9 * C.DAY, kind: "ask", buttons: true, posted: T - C.HOUR, expires: null, item: "P1", question: "Q1", q: { q: "Is the packet filed?" } } } }));
+    from = r.calls().length;
+    expect(await r.tick()).toBe("uploaded in shadow mode");
+    const [old, now] = shadowRuns(r, from);
+    expect(old.w).not.toBeNull();
+    expect(old.w).toBe(now.w);
+    expect(JSON.parse(old.w).rows.map((x: { message: string }) => x.message)).toEqual([msg]);
+    expect(r.puts().at(-1).a).toContain("--send-approved");
+  });
+
+  for (const [what, b] of [
+    ["a new exporter that adds a field to an up row", { items: [{ id: "P1", title: "A row", extra: 1 }] }],
+    ["a changed count category with equal totals", { counts: [10, 1, 0, 1, 8] }],
+    ["other rows held back with equal totals", { out: ["P7", "P9"] }],
   ] as const)
-    test(`${what}: no carry, he is asked as before, and the try is spent`, async () => {
+    test(`a difference (${what}) holds the upload and asks, at most once a day; enabled is never written`, async () => {
       const r = await enabled();
-      const n = asks(r), puts = r.puts().length, oldId = enabledId(r);
-      // The new exporter's report differs from the approved one's, so its dry run is a new line for him.
+      const n = asks(r), puts = r.puts().length, en0 = enabledText(r);
+      // The new exporter's dry run reads differently from the approved one's, so its ask is a new line for him.
       r.ctl({ words: "new" });
       behave(r, b);
       r.commit("state/PENDING.md", rows(2));
       const from = r.calls().length;
-      expect(await r.tick()).toBe("dry run sent");
-      expect(replays(r, from).length).toBe(2);
-      expect(r.notices().filter((x) => x.startsWith("tell surface-dryrun")).length).toBe(n + 1);
-      expect(enabledId(r)).toBe(oldId);
-      expect(state(r).carryTry).toEqual({ code: treeHash(r.e.surface), n: 1, spent: true });
-      const from2 = r.calls().length;
+      expect(await r.tick()).toBe("held: shadow mode; dry run sent");
+      expect(shadowRuns(r, from).length).toBe(2);
+      expect(asks(r)).toBe(n + 1);
+      expect(status(r)).toContain("shadow mode held the upload: the new exporter's output differs");
+      // The same inputs aren't compared again; a new tip is, and a difference again the same day asks nothing more.
+      let f2 = r.calls().length;
+      expect(await r.tick()).toBe("waiting after a refusal");
+      expect(shadowRuns(r, f2)).toEqual([]);
       r.commit("state/PENDING.md", rows(3));
-      expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
-      expect(replays(r, from2)).toEqual([]);
+      f2 = r.calls().length;
+      expect(await r.tick()).toBe("held: shadow mode; asked already today");
+      expect(shadowRuns(r, f2).length).toBe(2);
+      expect(asks(r)).toBe(n + 1);
+      r.advance(C.DAY);
+      r.ctl({ words: "newer" });
+      r.commit("state/PENDING.md", rows(4));
+      expect(await r.tick()).toBe("held: shadow mode; dry run sent");
+      expect(asks(r)).toBe(n + 2);
       expect(r.puts().length).toBe(puts);
+      expect(enabledText(r)).toBe(en0);
       expect(noReplayLeft(r)).toBe(true);
-      void why;
     });
 
-  test("a vocabulary change is never code alone: no replay, he is asked", async () => {
+  test("a shadow run that changes a file of the live key folder is refused: held and asked, nothing sent", async () => {
     const r = await enabled();
-    const n = asks(r), from = r.calls().length;
-    r.ctl({ words: "new" });
-    writeFileSync(join(r.e.surface, "export", "vocabulary.txt"), "alpha\nbeta\n");
+    const puts = r.puts().length, n = asks(r);
+    r.ctl({ words: "new", touchKey: join(r.e.feed, "key", "surface.push-failures.json") });
+    newCode(r);
     r.commit("state/PENDING.md", rows(2));
-    expect(await r.tick()).toBe("dry run sent");
-    expect(replays(r, from)).toEqual([]);
+    expect(await r.tick()).toBe("held: shadow mode; dry run sent");
+    expect(status(r)).toContain("a file of the live key folder changed during the runs");
+    expect(r.puts().length).toBe(puts);
     expect(asks(r)).toBe(n + 1);
-    expect(state(r).last.filter).not.toBe((makeFeed(r.e).digests() as { filter: string }).filter);
   });
 
-  test("an approval the owner turned off: no carry, and enabled is never written", async () => {
+  test("a shadow run that times out, or a missing kept copy, holds and asks", async () => {
     const r = await enabled();
-    expect(enable(r.e, "off")).toBe(0);
-    expect(readFileSync(join(r.e.feed, "enabled"), "utf8")).toBe("");
-    const from = r.calls().length;
-    newCode(r);
-    r.commit("state/PENDING.md", rows(2));
-    expect(await r.tick()).toBe("dry run sent");
-    expect(replays(r, from)).toEqual([]);
-    expect(readFileSync(join(r.e.feed, "enabled"), "utf8")).toBe("");
-    // Missing altogether: the same.
-    const s = await enabled();
-    rmSync(join(s.e.feed, "enabled"));
-    const from2 = s.calls().length;
-    newCode(s);
-    s.commit("state/PENDING.md", rows(2));
-    expect(await s.tick()).toBe("dry run sent");
-    expect(replays(s, from2)).toEqual([]);
-    expect(existsSync(join(s.e.feed, "enabled"))).toBe(false);
-  });
-
-  test("the carry writes enabled only under the owner's lock: held, it waits and tries again, then carries", async () => {
-    const r = await enabled();
-    const oldId = enabledId(r);
-    const fd = takeLock(join(r.e.feed, "enabled.lock"))!;
-    newCode(r);
-    r.commit("state/PENDING.md", rows(2));
-    try {
-      expect(await r.tick()).toBe("the approval carry didn't finish; it retries soon");
-    } finally { closeFd(fd); }
-    expect(enabledId(r)).toBe(oldId);
-    expect(state(r).carryTry).toEqual({ code: treeHash(r.e.surface), n: 1 });
-    r.advance(10 * C.MIN);
-    expect(await r.tick()).toBe("approval carried");
-    expect(enabledId(r)).not.toBe(oldId);
-  });
-
-  test("a waiting list changed since the last upload is still compared on the live inputs", async () => {
-    const r = await enabled();
-    const T = Date.parse("2026-12-01T00:00:00Z");
-    const msg = "200000000000000001";
-    writeFileSync(r.e.link, JSON.stringify({ dm: "100000000000000001", next: 1, cards: {}, saveGen: 2, messages: {
-      [msg]: { digest: "d", until: T + 9 * C.DAY, kind: "ask", buttons: true, posted: T - C.HOUR, expires: null, item: "P1", question: "Q1", q: { q: "Is the packet filed?" } } } }));
-    expect(state(r).last.waiting).toBe("none");
-    const from = r.calls().length;
-    newCode(r);
-    expect(await r.tick()).toBe("approval carried");
-    const [old, now] = replays(r, from);
-    expect(old.w).not.toBeNull();
-    expect(old.w).toBe(now.w);
-    expect(JSON.parse(old.w).rows.map((x: { message: string }) => x.message)).toEqual([msg]);
-    expect(await r.tick()).toBe("uploaded");
-    expect(r.puts().at(-1).w).toBe(old.w);
-  });
-
-  test("a replay that times out is not the try: tried again, up to three times, then he is asked", async () => {
-    const r = await enabled();
-    const oldId = enabledId(r), n = asks(r);
     r.e.replayMs = 1_000;
     r.ctl({ replaySleep: 3_000 });
     newCode(r);
     r.commit("state/PENDING.md", rows(2));
-    expect(await r.tick()).toBe("the approval carry didn't finish; it retries soon");
-    expect(state(r).carryTry).toEqual({ code: treeHash(r.e.surface), n: 1 });
-    expect(enabledId(r)).toBe(oldId);
+    const puts = r.puts().length;
+    expect(await r.tick()).toBe("held: shadow mode; dry run sent");
+    expect(status(r)).toContain("exporter's run failed");
     expect(noReplayLeft(r)).toBe(true);
-    // Back: the second try carries.
-    r.ctl({});
-    r.advance(10 * C.MIN);
-    expect(await r.tick()).toBe("approval carried");
-    expect(asks(r)).toBe(n);
-    // Three failures in a row spend the try, and only then is he asked.
     const s = await enabled();
-    s.e.replayMs = 1_000;
-    s.ctl({ replaySleep: 3_000, words: "new" });
+    rmSync(join(s.e.feed, "exporters"), { recursive: true });
     newCode(s);
     s.commit("state/PENDING.md", rows(2));
-    for (const k of [1, 2]) {
-      expect(await s.tick()).toBe("the approval carry didn't finish; it retries soon");
-      expect(state(s).carryTry.n).toBe(k);
-      s.advance(C.HOUR);
-    }
-    expect(await s.tick()).toBe("dry run sent");
-    expect(state(s).carryTry).toEqual({ code: treeHash(s.e.surface), n: 3, spent: true });
+    expect(await s.tick()).toBe("held: shadow mode; dry run sent");
+    expect(status(s)).toContain("the approved exporter's copy is missing");
+    expect(r.puts().length).toBe(puts);
   }, 60_000);
 
-  test("a changed filter, a force push, or an upload from before 0.27.4 never replays: he is asked", async () => {
+  test("the owner approving the new exporter himself ends shadow mode", async () => {
+    const r = await enabled();
+    newCode(r);
+    r.commit("state/PENDING.md", rows(2));
+    expect(await r.tick()).toBe("uploaded in shadow mode");
+    // A difference brings the ask for the new exporter's dry run; he turns it on.
+    r.ctl({ words: "new" });
+    behave(r, { items: [{ id: "P1", title: "A row", extra: 1 }] });
+    r.commit("state/PENDING.md", rows(3));
+    expect(await r.tick()).toBe("held: shadow mode; dry run sent");
+    const id = r.notices().filter((x) => x.startsWith("tell surface-dryrun")).at(-1)!.split(" ")[2];
+    expect(enable(r.e, id)).toBe(0);
+    const from = r.calls().length;
+    expect(await r.tick()).toBe("uploaded");
+    expect(shadowRuns(r, from)).toEqual([]);
+    expect(r.puts().at(-1).a).not.toContain("--send-approved");
+    const code = treeHash(r.e.surface)!;
+    expect(state(r).last.code).toBe(code);
+    expect(state(r).last.shadow).toBeUndefined();
+    expect(readdirSync(join(r.e.feed, "exporters"))).toEqual([code]);
+    r.commit("state/PENDING.md", rows(4));
+    const f2 = r.calls().length;
+    expect(await r.tick()).toBe("uploaded");
+    expect(shadowRuns(r, f2)).toEqual([]);
+  });
+
+  test("an approval the owner turned off: no shadow mode, and enabled is never written", async () => {
+    const r = await enabled();
+    expect(enable(r.e, "off")).toBe(0);
+    const from = r.calls().length;
+    newCode(r);
+    r.commit("state/PENDING.md", rows(2));
+    expect(await r.tick()).toBe("dry run sent");
+    expect(shadowRuns(r, from)).toEqual([]);
+    expect(enabledText(r)).toBe("");
+  });
+
+  test("the filter digest is the exporter's manifest: a listed file's change is never code alone, and a data file not listed fails the digest", async () => {
+    const r = await enabled();
+    const n = asks(r), from = r.calls().length;
+    r.ctl({ words: "new" });
+    writeFileSync(join(r.e.surface, "export", "names", "surnames.txt"), "alpha\nbeta\n");
+    r.commit("state/PENDING.md", rows(2));
+    expect(await r.tick()).toBe("dry run sent");
+    expect(shadowRuns(r, from)).toEqual([]);
+    expect(asks(r)).toBe(n + 1);
+    expect(state(r).last.filter).not.toBe((makeFeed(r.e).digests() as { filter: string }).filter);
+    // A list in another file type, not on the manifest, under export/ or shared/: no digest at all.
+    const base = filterFilesHash(r.e.surface);
+    expect(base).toMatch(/^[0-9a-f]{64}$/);
+    for (const extra of [join("export", "allow.json"), join("shared", "names.csv")]) {
+      writeFileSync(join(r.e.surface, extra), "[]");
+      expect(filterFilesHash(r.e.surface)).toBeNull();
+      expect(makeFeed(r.e).digests()).toEqual({ why: "the exporter's code or filter inputs can't be read" });
+      rmSync(join(r.e.surface, extra));
+    }
+    rmSync(join(r.e.surface, FILTER_FILES[0]));
+    expect(filterFilesHash(r.e.surface)).toBeNull();
+    expect(FILTER_FILES).toContain("export/vocabulary.txt");
+  });
+
+  test("a changed filter, a force push, or an upload from before 0.27.4 never runs shadow mode: he is asked", async () => {
     const r = await enabled();
     let from = r.calls().length;
     newCode(r);
     writeFileSync(join(r.e.policy, "private-terms.txt"), "Juniper\nCedar\n");
     r.commit("state/PENDING.md", rows(2));
     expect(await r.tick()).toBe("dry run sent");
-    expect(replays(r, from)).toEqual([]);
+    expect(shadowRuns(r, from)).toEqual([]);
 
     const s = await enabled();
     const st = state(s);
@@ -1462,9 +1499,8 @@ describe("0.27.4: the approval carry", () => {
     newCode(s);
     s.commit("state/PENDING.md", rows(2));
     expect(await s.tick()).toBe("dry run sent");
-    expect(replays(s, from)).toEqual([]);
+    expect(shadowRuns(s, from)).toEqual([]);
 
-    // Only the code changed, but the last uploaded commit is gone from main: one full upload, asked for.
     const t = await enabled();
     const work = join(t.R, "work");
     sh(work, "checkout", "-q", "--orphan", "fresh");
@@ -1478,11 +1514,11 @@ describe("0.27.4: the approval carry", () => {
     newCode(t);
     t.advance(10 * C.MIN);
     expect(await t.tick()).toBe("dry run sent");
-    expect(replays(t, from)).toEqual([]);
+    expect(shadowRuns(t, from)).toEqual([]);
   });
 
   // The real exporter, twice: a copy of the image's exporter as the approved one and that copy changed as the new
-  // one, replayed by the feed on the same pinned record, filter and sightings.
+  // one, run by the feed on the same pinned record, filter and sightings.
   async function real() {
     const r = rig();
     const surf = join(r.R, "real-surface");
@@ -1504,17 +1540,15 @@ describe("0.27.4: the approval carry", () => {
     const lib = join(surf, "export", "lib.ts"), text = readFileSync(lib, "utf8");
     const gate = "  if (isPlainExcluded(policy, ...plain) || namesConfigured(policy, ...plain)) return { kind: \"excluded\", term: true };";
     expect(text).toContain(gate);
-    // A version of the exporter: lib.ts as given, committed (the exporter signs only with its code committed).
     const version = (t: string) => {
       if (readFileSync(lib, "utf8") !== t) { writeFileSync(lib, t); sh(surf, "commit", "-qam", "version"); }
       return feed.digests() as Exclude<ReturnType<typeof feed.digests>, { why: string }>;
     };
-    // One that drops the row `id` through the word gate, whatever its words.
     const dropping = (id: string) => text.replace(gate, `  if (row.id === "${id}") return { kind: "excluded", term: true };\n${gate}`);
     return { r, feed, text, version, dropping, tip: () => tipOf(r) };
   }
 
-  test("the real exporter: two rows swap through the word gate with equal totals, so the approval doesn't carry", async () => {
+  test("the real exporter: two rows swap through the word gate with equal totals, so the upload is held", async () => {
     const { r, feed, version, dropping, tip } = await real();
     const seen = join(r.e.feed, "key", "surface.row-seen.json");
     const approved = version(dropping("S2"));
@@ -1523,25 +1557,50 @@ describe("0.27.4: the approval carry", () => {
     expect(next.filter).toBe(approved.filter);
     expect(next.code).not.toBe(approved.code);
     const before = existsSync(seen) ? readFileSync(seen, "utf8") : null;
-    const v = feed.replay(approved.code, next, tip(), null);
+    const v = feed.shadow(approved.code, next, tip(), null);
     expect(v.kind).toBe("differ");
-    // Equal totals: the counts agree; the rows held back and the bytes don't.
     expect((v as { why: string }).why).toBe("the new exporter's output differs: the bytes, the rows held back");
     expect(existsSync(seen) ? readFileSync(seen, "utf8") : null).toBe(before);
-    expect(noReplayLeft(r)).toBe(true);
   }, 60_000);
 
-  test("the real exporter: a new code digest with the same output (a comment) carries", async () => {
+  test("the real exporter: a new code digest with the same output (a comment) builds the very same payload, naming the approved code", async () => {
     const { r, feed, text, version, tip } = await real();
     const approved = version(text);
     feed.keep(approved.code);
     const next = version(text + "\n// A comment: the same exporter under a new code digest.\n");
     expect(next.code).not.toBe(approved.code);
-    expect(feed.replay(approved.code, next, tip(), null)).toEqual({ kind: "same" });
-    // The kept copy missing: nothing to compare, he is asked as before.
+    const v = feed.shadow(approved.code, next, tip(), null);
+    expect(v.kind).toBe("same");
+    const same = v as { send: string; digest: string; run: { bytes: string } };
+    expect(readFileSync(same.send, "utf8")).toBe(same.run.bytes);
+    expect(same.digest).toBe(sha256(same.run.bytes));
     rmSync(join(r.e.feed, "exporters"), { recursive: true });
-    expect(feed.replay(approved.code, next, tip(), null)).toEqual({ kind: "none", why: "the approved exporter's copy is missing" });
-    expect(noReplayLeft(r)).toBe(true);
+    expect(feed.shadow(approved.code, next, tip(), null)).toEqual({ kind: "none", why: "the approved exporter's copy is missing" });
+  }, 60_000);
+
+  test("the kept copy holds everything the exporter resolves at run time: it runs from a fresh folder", async () => {
+    const { r, feed, text, version } = await real();
+    const approved = version(text);
+    feed.keep(approved.code);
+    const keptDir = join(r.e.feed, "exporters", approved.code);
+    expect(existsSync(join(keptDir, "public-keys.txt"))).toBe(true);
+    expect(existsSync(join(keptDir, ".git"))).toBe(false);
+    const fresh = mkdtempSync(join(tmpdir(), "feed-kept-"));
+    cpSync(keptDir, fresh, { recursive: true });
+    sh(fresh, "init", "-q");
+    sh(fresh, "add", "-A");
+    sh(fresh, "commit", "-qm", "kept");
+    const pinned = join(r.e.feed, "run");
+    feed.pin(tipOf(r), feed.digests() as Exclude<ReturnType<typeof feed.digests>, { why: string }>);
+    const keyDir = mkdtempSync(join(tmpdir(), "feed-kept-key-"));
+    cpSync(join(r.e.feed, "key", "surface.key"), join(keyDir, "surface.key"));
+    const report = join(mkdtempSync(join(tmpdir(), "feed-kept-rep-")), "report.txt");
+    const p = Bun.spawnSync([process.execPath, join(fresh, "export", "index.ts"), "--record", join(pinned, "record"), "--private-terms", join(pinned, "policy", "private-terms.txt"),
+      "--added-terms", join(pinned, "policy", "added-terms.txt"), "--config", join(pinned, "policy", "exporter.json"), "--key", join(keyDir, "surface.key"), "--unattended",
+      "--dry-run", "--report", report, "--keep-row-state", "--made-at", new Date().toISOString()], { cwd: fresh, env: { PATH: process.env.PATH!, HOME: keyDir, SURFACE_PUT_HOST: "surface.example.com" }, stdout: "pipe", stderr: "pipe" });
+    expect(p.stderr.toString()).toMatch(/--approved \S+ --approve [0-9a-f]{64}/);
+    expect(p.exitCode).toBe(0);
+    expect(existsSync(`${report}.signed.json`)).toBe(true);
   }, 60_000);
 });
 
