@@ -1267,9 +1267,19 @@ describe("0.27.0: what waits on his tap", () => {
       [id(14)]: card(14, ["Undo", "Try again", "Stop"], "receipt"),      // a receipt with a choice on it: a row
       [id(15)]: card(15, ["  UNDO ", "stop"], "weird"),                    // a role it can't read: the label rule, folded
     }), NOW)!;
-    expect(w.rows.map((r) => r.message)).toEqual([id(1), id(4), id(8), id(9), id(10), id(11), id(12), id(14)]);
+    // Round 2 of review: no "Undo all <n>" and no case-folding in the fallback for a record with no role (13, 15).
+    expect(w.rows.map((r) => r.message)).toEqual([id(1), id(4), id(8), id(9), id(10), id(11), id(12), id(13), id(14), id(15)]);
     expect(C.asksChoice(["Undo both"])).toBe(false);
-    expect(C.asksChoice([" undo BOTH "])).toBe(false);
+    expect(C.asksChoice([" undo BOTH "])).toBe(true);
+    expect(C.asksChoice(["Undo all 3", "Stop"], "receipt")).toBe(false);
+    expect(C.asksChoice(["Undo all 3", "Stop"])).toBe(true);
+    // A record the new link wrote (roled) with no readable role counts, even on receipt labels.
+    expect(C.asksChoice(["Undo", "Stop"], undefined, true)).toBe(true);
+    expect(C.asksChoice(["Undo", "Stop"], "receipt", true)).toBe(false);
+    // Answered needs its used-up "Stored:" button.
+    expect(C.asksChoice(["Use new", "Stop"], "answered")).toBe(true);
+    expect(C.asksChoice(["Stop"], "answered")).toBe(true);
+    expect(C.asksChoice(["Stored: None", "Undo"], "answered")).toBe(true);
     expect(C.asksChoice([])).toBe(true);
     expect(C.asksChoice(["Yes", "No", "Stop"])).toBe(true);
     expect(C.asksChoice(["Undo"], "question")).toBe(true);

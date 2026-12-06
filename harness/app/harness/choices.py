@@ -16,6 +16,7 @@ family_add.py's checks, and only after the tap is consumed.
 """
 from __future__ import annotations
 
+import json
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -47,28 +48,41 @@ RECEIPT_KINDS = frozenset({"calendar_change_undo", "rule_undo", "drive_undo", "f
 # answered (only a used-up button showing the choice he stored, the school-runs card) and notice (no buttons of its
 # own; the Stop row alone).
 ROLES = ("approval", "question", "receipt", "answered", "notice")
+STORED = "Stored: "
 
 
-def card_role(db, buttons) -> str:
+def _shows_choice(target) -> bool:
+    """A used-up button minted to show a stored choice (school_rule._show): its target names what it shows."""
+    try:
+        got = json.loads(target or "")
+    except ValueError:
+        return False
+    return isinstance(got, dict) and bool(got.get("shown"))
+
+
+def card_role(db, buttons, *, edit: bool = False) -> str:
     """What a card is, from the buttons it is posted or edited with ([[(label, data), ...], ...], data before the
     link's "k:"), read from what each button does: its approval, or the kind and state of its choice in the ledger.
-    A button the ledger can't place counts as a question, so a card is never taken for a receipt by mistake."""
-    datas = [str(b[1]) for row in (buttons or []) for b in row if len(b) > 1]
-    if not datas:
+    A button the ledger can't place counts as a question, so a card is never taken for a receipt by mistake.
+
+    Round 2 of review: answered only on the edit (`edit`) that installs the used-up "Stored: ..." button minted from
+    the saved choice; a fresh post or a retry whose nonce was used up is still a question."""
+    pairs = [(str(b[0]), str(b[1])) for row in (buttons or []) for b in row if len(b) > 1]
+    if not pairs:
         return "notice"
     seen = set()
-    for data in datas:
+    for label, data in pairs:
         nonce = parse(data)
         if nonce is None:
             prefix = data.split(":", 1)[0]
             seen.add("approval" if prefix in ("a", "d") else "question")
             continue
-        row = db.execute("SELECT kind, consumed_at FROM choices WHERE nonce=?", (nonce,)).fetchone()
+        row = db.execute("SELECT kind, target, consumed_at FROM choices WHERE nonce=?", (nonce,)).fetchone()
         if row is None:
             seen.add("question")
         elif row["kind"] in RECEIPT_KINDS:
             seen.add("receipt")
-        elif row["consumed_at"]:
+        elif edit and row["consumed_at"] and label.startswith(STORED) and _shows_choice(row["target"]):
             seen.add("answered")
         else:
             seen.add("question")

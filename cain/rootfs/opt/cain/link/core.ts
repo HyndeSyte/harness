@@ -357,11 +357,15 @@ export type CardRole = typeof CARD_ROLES[number];
 export function cardRole(v: unknown): CardRole | undefined {
   return typeof v === "string" && (CARD_ROLES as readonly string[]).includes(v) ? v as CardRole : undefined;
 }
-// The role a message keeps: the card's, only while the buttons posted are the ones the specialist named it for.
-// Otherwise none, and Needs you counts the card.
-function roleOf(card: Card | undefined, components: any[] | undefined): CardRole | undefined {
+// The role a message keeps: the card's, only while the buttons posted are exactly the ones the specialist named it
+// for, each label with its custom id in order (round 2 of review), the toggle row (Stop, Turn back on) aside, since
+// it follows where things stand. Otherwise none, and Needs you counts the card.
+const ownButtons = (components: any[] | undefined) => JSON.stringify((components ?? []).flatMap((r: any) =>
+  (r?.components ?? []).map((c: any) => [String(c?.label ?? "").trim(), String(c?.custom_id ?? c?.url ?? "")]))
+  .filter(([, id]: string[]) => id !== STOP && id !== RESUME));
+export function roleOf(card: Card | undefined, components: any[] | undefined): CardRole | undefined {
   if (!card?.role) return undefined;
-  return JSON.stringify(labelsOf(card.rows)) === JSON.stringify(labelsOf(components)) ? card.role : undefined;
+  return ownButtons(card.rows) === ownButtons(components) ? card.role : undefined;
 }
 // A card's post that began and never heard back: when (at), its buttons then (rows, as a
 // digest), who made it (the link by itself, or Cain's show) and the item it went under.
@@ -372,6 +376,7 @@ export interface Shown {
   digest: string; until: number; card?: number;
   labels?: string[];                 // its buttons' labels as last posted or edited, kept once they come off (0.9.0)
   role?: CardRole;                   // 0.27.5: a specialist's card: what it is, for those labels (rewritten or cleared with them)
+  roled?: boolean;                   // 0.27.5, round 2: posted or edited by a link that keeps roles; none kept then counts
   off?: number;                      // when its buttons came off (0.9.0)
   asks?: boolean;                    // a notice whose last line asks something: never holds the moving Stop (0.10.0)
   gone?: boolean;                    // Discord no longer has it (a 404 putting Stop on it): never holds it again
@@ -1584,7 +1589,7 @@ export class Link {
     const label = byItself && found && mark && !mark.byItself ? mark : meta;
     this.remember(s2, msg, { card: id, kind: "card", item: label.item, question: label.question,
       posted: found ? snowflakeTime(String(msg.id)) : this.d.now(), expires: latest?.expires ?? before.expires ?? null,
-      buttons: (msg.components ?? []).length > 0, labels: labelsOf(msg.components), role: roleOf(latest, msg.components),
+      buttons: (msg.components ?? []).length > 0, labels: labelsOf(msg.components), role: roleOf(latest, msg.components), roled: true,
       ...(byItself && fromLink ? { byItself: true } : {}) });
     const replaced = this.markReplaced(s2, String(msg.id));
     this.d.save(s2);
@@ -1666,7 +1671,7 @@ export class Link {
     if (c2) { c2.rows = comps; if (kind) c2.role = kind; else delete c2.role; }
     // Its labels follow the edit, and its role with them (0.27.5); a card whose buttons all came off keeps the last ones.
     if (msg?.id) {
-      this.remember(s2, msg, { card: id, buttons: comps.length > 0,
+      this.remember(s2, msg, { card: id, buttons: comps.length > 0, roled: true,
         ...(comps.length ? { labels: labelsOf(comps) } : { off: this.d.now() }) });
       if (comps.length) {
         const r = s2.messages[String(msg.id)];
@@ -2960,7 +2965,7 @@ export class Link {
       delete c.posting;
       this.remember(s, { id: msgId, content: m.content, components: m.components }, { card: Number(k), kind: "card",
         item: mark.item, question: mark.question, posted: snowflakeTime(msgId), expires: c.expires ?? null,
-        buttons: (m.components ?? []).length > 0, labels: labelsOf(m.components), role: roleOf(c, m.components), ...(mark.byItself ? { byItself: true } : {}) });
+        buttons: (m.components ?? []).length > 0, labels: labelsOf(m.components), role: roleOf(c, m.components), roled: true, ...(mark.byItself ? { byItself: true } : {}) });
       this.markReplaced(s, msgId);                     // the sweep takes off what it replaced
       this.d.save(s);
       this.log(`a tap showed card ${k} is up after all; recorded`);
