@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.27.3
+## 0.27.4
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,15 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.27.3
+
+- Restart alarms that fire in the same moment now reach you as one message instead of one each.
+- Alarms are short now: a bold title, then a line or two about what it means, without the stock sentences about logs and who asked.
+- Alarms about things the App fixes by itself arrive silently in your DM, with no buzz on your phone and no Home Assistant push: restarts that Home Assistant or the Supervisor asked for, the App restarting itself, a long turn, the review cap's holds and passing site feed troubles. If your bot can't take one, Home Assistant pushes it instead.
+- Alarms that can mean Cain keeps crashing (his session exiting early or ending on its own, the App container starting again and again, too many starts) still buzz, and so does anything that needs you or means Cain can't answer. A message holding any of them buzzes.
+- One sign-in problem is one alarm, not two.
+- The site's "paused for a new filter" message gives its counts in plain words and no longer carries a command for the Pi.
 
 ## 0.27.2
 

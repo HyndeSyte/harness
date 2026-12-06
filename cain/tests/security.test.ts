@@ -364,7 +364,10 @@ describe("link previews off on everything the link posts", () => {
   });
 
   test("the App's own alert (when Claude can't run) posts with the flag too", () => {
-    expect(readFileSync(join(CAIN, "alert.sh"), "utf8")).toContain("{content: $c, flags: 4}");
+    // Cain 0.27.2: 4 always, and 4100 (4 with Discord's silent bit) for a quiet one; never without 4.
+    const a = readFileSync(join(CAIN, "alert.sh"), "utf8");
+    expect(a).toContain("flags=4; [ \"${2:-}\" = quiet ] && flags=4100");
+    expect(a).toContain("{content: $c, flags: $f}");
   });
 });
 
