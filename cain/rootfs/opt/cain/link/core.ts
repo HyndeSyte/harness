@@ -408,6 +408,25 @@ export interface Card {
   req?: string;                      // the specialist's signed request that made it (C1): one request, one card
   announce?: string;                 // Cain's line about it, kept until it went (C1 re-check F1)
   after?: number;                    // 0.20.3: the specialist's card it goes under (his words): posted as a reply to it
+  role?: CardRole;                   // 0.27.5: what the specialist says the card is, for its rows as they are now (cardRole)
+}
+// 0.27.5: what a specialist's card is, as the specialist reads it from what its buttons do (harness choices.card_role):
+// an approval, a question, a receipt (only Undo), answered (only the used-up button showing his stored choice) or a
+// notice (no buttons of its own). Kept per message beside its labels; Needs you on his site reads it (feed/core.ts).
+export const CARD_ROLES = ["approval", "question", "receipt", "answered", "notice"] as const;
+export type CardRole = typeof CARD_ROLES[number];
+export function cardRole(v: unknown): CardRole | undefined {
+  return typeof v === "string" && (CARD_ROLES as readonly string[]).includes(v) ? v as CardRole : undefined;
+}
+// The role a message keeps: the card's, only while the buttons posted are exactly the ones the specialist named it
+// for, each label with its custom id in order (round 2 of review), the toggle row (Stop, Turn back on) aside, since
+// it follows where things stand. Otherwise none, and Needs you counts the card.
+const ownButtons = (components: any[] | undefined) => JSON.stringify((components ?? []).flatMap((r: any) =>
+  (r?.components ?? []).map((c: any) => [String(c?.label ?? "").trim(), String(c?.custom_id ?? c?.url ?? "")]))
+  .filter(([, id]: string[]) => id !== STOP && id !== RESUME));
+export function roleOf(card: Card | undefined, components: any[] | undefined): CardRole | undefined {
+  if (!card?.role) return undefined;
+  return ownButtons(card.rows) === ownButtons(components) ? card.role : undefined;
 }
 // A card's post that began and never heard back: when (at), its buttons then (rows, as a
 // digest), who made it (the link by itself, or Cain's show) and the item it went under.
@@ -417,6 +436,8 @@ export type Kind = "ask" | "ship" | "card" | "morning" | "legacy" | "notice" | "
 export interface Shown {
   digest: string; until: number; card?: number;
   labels?: string[];                 // its buttons' labels as last posted or edited, kept once they come off (0.9.0)
+  role?: CardRole;                   // 0.27.5: a specialist's card: what it is, for those labels (rewritten or cleared with them)
+  roled?: boolean;                   // 0.27.5, round 2: posted or edited by a link that keeps roles; none kept then counts
   off?: number;                      // when its buttons came off (0.9.0)
   asks?: boolean;                    // a notice whose last line asks something: never holds the moving Stop (0.10.0)
   gone?: boolean;                    // Discord no longer has it (a 404 putting Stop on it): never holds it again
@@ -1438,7 +1459,7 @@ export class Link {
   }
 
   // -- cards from specialists -------------------------------------------------
-  async addCard(c: { text: string; rows?: any[]; kind?: string; expires?: unknown; after?: unknown; req?: string }): Promise<number> {
+  async addCard(c: { text: string; rows?: any[]; kind?: string; expires?: unknown; after?: unknown; req?: string; role?: unknown }): Promise<number> {
     // A request already made a card (the link stopped before it could answer, or failed): that
     // card, never a second one. A notice that goes out at once and isn't out yet goes now: its
     // post is once only, by its posting mark and a look in his DM first (C1 re-check R2, R3).
@@ -1500,7 +1521,8 @@ export class Link {
       const flag = flagged ? ` The message gate flags its words: ${flagged}. It goes out as it is; if it matters, set it right in one line of your own after it.` : "";
       announce = `The calendar specialist has a card for Dane (card ${id}): "${excerpt(text, 120)}". ${buttonsLine(labelsOf(comps))}${flag} ${ask} Run /opt/cain/keeper.sh show ${id} --item <its PENDING id, or none> (add --reply-to <his message id> when it answers a message of his). The item is only its label: the card goes out whoever holds the item, open or closed.`;
     }
-    s.cards[String(id)] = { text, rows: comps, kind, created: now, shown: null, expires, due, ...(c.req ? { req: c.req } : {}), ...(announce ? { announce } : {}), ...(after !== undefined ? { after } : {}) };
+    const role = cardRole(c.role);
+    s.cards[String(id)] = { text, rows: comps, kind, created: now, shown: null, expires, due, ...(c.req ? { req: c.req } : {}), ...(announce ? { announce } : {}), ...(after !== undefined ? { after } : {}), ...(role ? { role } : {}) };
     for (const [k, v] of Object.entries(s.cards)) if (v.created + REMEMBER_MS <= now) delete s.cards[k];
     this.d.save(s);
     if (DIRECT_KINDS.has(kind)) await this.deliverDirect(id, kind);
@@ -1644,7 +1666,7 @@ export class Link {
     const label = byItself && found && mark && !mark.byItself ? mark : meta;
     this.remember(s2, msg, { card: id, kind: "card", item: label.item, question: label.question,
       posted: found ? snowflakeTime(String(msg.id)) : this.d.now(), expires: latest?.expires ?? before.expires ?? null,
-      buttons: (msg.components ?? []).length > 0, labels: labelsOf(msg.components),
+      buttons: (msg.components ?? []).length > 0, labels: labelsOf(msg.components), role: roleOf(latest, msg.components), roled: true,
       ...(byItself && fromLink ? { byItself: true } : {}) });
     const replaced = this.markReplaced(s2, String(msg.id));
     this.d.save(s2);
@@ -1698,10 +1720,13 @@ export class Link {
     return { filed: true, gaveWay: out.includes(messageId), replaced: out.filter((x) => x !== messageId).length };
   }
 
-  async editButtons(id: number, comps: any[]): Promise<void> {
+  // 0.27.5: role, what the specialist says the card is with these buttons; none clears what was kept, so an edit
+  // never leaves an old receipt's kind on a card that now asks something (Needs you then counts it).
+  async editButtons(id: number, comps: any[], role?: unknown): Promise<void> {
     const s = this.d.load();
     const card = s.cards[String(id)];
     if (!card) return;
+    const kind = cardRole(role);
     const rec = card.shown ? s.messages[card.shown] : undefined;
     if (rec?.outcome && comps.length) { this.log(`card ${id} is ${rec.outcome}; its buttons stay off`); return; }
     if (!card.shown) {
@@ -1709,6 +1734,7 @@ export class Link {
       // for Cain like any card without buttons.
       // A card from before 0.7.2 (no due time at all) never gets one.
       card.rows = comps;
+      if (kind) card.role = kind; else delete card.role;
       if (!comps.length) { if (card.due !== undefined) card.due = null; }
       else if (card.due === null && !DIRECT_KINDS.has(card.kind)) card.due = this.d.now() + SHOW_WAIT_MS;
       this.d.save(s);
@@ -1718,10 +1744,18 @@ export class Link {
     const msg = await this.rest("PATCH", `/channels/${dm}/messages/${card.shown}`,
       { components: comps, allowed_mentions: { parse: [] } });
     const s2 = this.d.load();
-    if (s2.cards[String(id)]) s2.cards[String(id)].rows = comps;
-    // Its labels follow the edit; a card whose buttons all came off keeps the last ones.
-    if (msg?.id) this.remember(s2, msg, { card: id, buttons: comps.length > 0,
-      ...(comps.length ? { labels: labelsOf(comps) } : { off: this.d.now() }) });
+    const c2 = s2.cards[String(id)];
+    if (c2) { c2.rows = comps; if (kind) c2.role = kind; else delete c2.role; }
+    // Its labels follow the edit, and its role with them (0.27.5); a card whose buttons all came off keeps the last ones.
+    if (msg?.id) {
+      this.remember(s2, msg, { card: id, buttons: comps.length > 0, roled: true,
+        ...(comps.length ? { labels: labelsOf(comps) } : { off: this.d.now() }) });
+      if (comps.length) {
+        const r = s2.messages[String(msg.id)];
+        const now = roleOf(c2, msg.components ?? comps);
+        if (now) r.role = now; else delete r.role;
+      }
+    }
     this.d.save(s2);
   }
 
@@ -3253,7 +3287,7 @@ export class Link {
       delete c.posting;
       this.remember(s, { id: msgId, content: m.content, components: m.components }, { card: Number(k), kind: "card",
         item: mark.item, question: mark.question, posted: snowflakeTime(msgId), expires: c.expires ?? null,
-        buttons: (m.components ?? []).length > 0, labels: labelsOf(m.components), ...(mark.byItself ? { byItself: true } : {}) });
+        buttons: (m.components ?? []).length > 0, labels: labelsOf(m.components), role: roleOf(c, m.components), roled: true, ...(mark.byItself ? { byItself: true } : {}) });
       this.markReplaced(s, msgId);                     // the sweep takes off what it replaced
       this.d.save(s);
       this.log(`a tap showed card ${k} is up after all; recorded`);

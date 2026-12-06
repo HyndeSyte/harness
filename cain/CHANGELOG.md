@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.27.5
+## 0.27.6
 
 - When your site pauses for a new filter run, a card now comes to your Discord DM: "Your site is paused: turn the new filter run on?", with the counts in plain words and two buttons, Turn on and Keep off. No command at the Pi any more.
 - Turn on starts your site updating within a few minutes, and the card then says when it updated. Keep off leaves your site as it was until the filter changes, and the reminder about it stops.
@@ -13,6 +13,12 @@
 - If the App is busy at the moment you tap, your tap waits about a second and a half before you're told nothing changed and to tap again, and the App no longer holds things up while it talks to Discord, so that is rare. The same reply if it can't read the waiting run.
 - Each run takes one answer. Once it's turned on, Keep off on it says it was already turned on, and the other way round. A card whose run you already answered at the Pi shows that answer instead of saying the run is gone.
 - If the card can't reach Discord for over an hour, an alarm tells you. At the Pi, the command in the App's documentation, run without a generation, shows the waiting run's counts and the exact command that turns on that run.
+
+## 0.27.5
+
+- Needs you on your site lists only what asks you to choose. A calendar card that tells you something was already done, with only Undo on it, an alert whose only button is Stop, and a card whose choice is already stored no longer count. Cain's own questions and Ship cards, and calendar cards with a real choice such as Approve or Decline, still do.
+- It goes by what the calendar App says each card is, not by the words on its buttons, so a real question is never hidden because its buttons happen to say Undo, and a "Stored:" button hides a card only when the calendar App says your choice was saved. When a card's buttons change, what it is changes with them, and Cain keeps what a card is only for the exact buttons it was said for. A card posted or changed after this update without being told what it is always counts; only a card from before this update falls back on its buttons, and only when they are exactly Undo, Undo both, Undo these or Stop. A stored choice hides a card only while its used-up "Stored:" button is showing.
+- Only the Needs you list sees fewer rows: its count of more waiting, the check run's count, and when an upload is due (a receipt coming or going no longer makes one due). Cain's morning message, the calendar digest's waiting lines and Cain's list of waiting calendar changes are unchanged.
 
 ## 0.27.4
 

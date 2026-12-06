@@ -1254,6 +1254,51 @@ describe("0.27.0: what waits on his tap", () => {
     ]);
   });
 
+  test("0.27.5: a specialist's card is a row unless it is a receipt or notice with only Undo or the toggle row, or answered", () => {
+    const card = (n: number, labels: unknown, role?: string) => rec({ kind: "card", card: 4, buttons: true, expires: null, item: "none", question: "", posted: NOW - n,
+      ...(labels === undefined ? {} : { labels }), ...(role === undefined ? {} : { role }) });
+    const w = C.waitingOf(state({
+      [id(1)]: card(1, ["Approve", "Decline", "Stop"], "approval"),
+      [id(2)]: card(2, ["Undo", "Stop"], "receipt"),
+      [id(3)]: card(3, ["Undo these", "Stop"], "receipt"),
+      [id(4)]: card(4, ["Undo", "Undo", "Stop"], "question"),      // a real question that reuses Undo: still a row
+      [id(5)]: card(5, ["Stop"], "notice"),
+      [id(6)]: card(6, ["Turn back on"]),
+      [id(7)]: card(7, ["Stored: Both runs every school day", "Stop"], "answered"),
+      [id(8)]: card(8, undefined),               // a record from before labels were kept: still counts
+      [id(9)]: card(9, "Undo"),                  // labels unreadable: still counts
+      [id(10)]: card(10, ["Use new", "Keep old", "Stop"]),
+      [id(11)]: card(11, ["Stored: Both runs every school day", "Stop"]),   // no role: the prefix alone never drops it
+      [id(12)]: card(12, ["Not mine", "Wrong time", "Not this time", "Stop"]),   // no role, labels not proven receipt-only
+      [id(13)]: card(13, ["Undo all 3", "Stop"]),                          // no role, a proven receipt label
+      [id(14)]: card(14, ["Undo", "Try again", "Stop"], "receipt"),      // a receipt with a choice on it: a row
+      [id(15)]: card(15, ["  UNDO ", "stop"], "weird"),                    // a role it can't read: the label rule, folded
+    }), NOW)!;
+    // Round 2 of review: no "Undo all <n>" and no case-folding in the fallback for a record with no role (13, 15).
+    expect(w.rows.map((r) => r.message)).toEqual([id(1), id(4), id(8), id(9), id(10), id(11), id(12), id(13), id(14), id(15)]);
+    expect(C.asksChoice(["Undo both"])).toBe(false);
+    expect(C.asksChoice([" undo BOTH "])).toBe(true);
+    expect(C.asksChoice(["Undo all 3", "Stop"], "receipt")).toBe(false);
+    expect(C.asksChoice(["Undo all 3", "Stop"])).toBe(true);
+    // A record the new link wrote (roled) with no readable role counts, even on receipt labels.
+    expect(C.asksChoice(["Undo", "Stop"], undefined, true)).toBe(true);
+    expect(C.asksChoice(["Undo", "Stop"], "receipt", true)).toBe(false);
+    // Answered needs its used-up "Stored:" button.
+    expect(C.asksChoice(["Use new", "Stop"], "answered")).toBe(true);
+    expect(C.asksChoice(["Stop"], "answered")).toBe(true);
+    expect(C.asksChoice(["Stored: None", "Undo"], "answered")).toBe(true);
+    expect(C.asksChoice([])).toBe(true);
+    expect(C.asksChoice(["Yes", "No", "Stop"])).toBe(true);
+    expect(C.asksChoice(["Undo"], "question")).toBe(true);
+    expect(C.asksChoice(["Stored: None"])).toBe(true);
+    expect(C.asksChoice(["Stored: None"], "answered")).toBe(false);
+  });
+
+  test("0.27.5: an ask or Ship card stays a row whatever its buttons say", () => {
+    const w = C.waitingOf(state({ [id(1)]: ask({ labels: ["Stop"] }), [id(2)]: ask({ kind: "ship", labels: ["Undo"], posted: NOW - 2 * C.HOUR }) }), NOW)!;
+    expect(w.rows.map((r) => r.message)).toEqual([id(1), id(2)]);
+  });
+
   test("round 1 (fix 1): the full text goes out, and an edit outside what the site shows still makes an upload due", () => {
     const long = "Is the packet filed? " + "More words here. ".repeat(20) + "Then a private word at the end.";
     const w = C.waitingOf(state({ [id(1)]: ask({ q: { q: long } }) }), NOW)!;
