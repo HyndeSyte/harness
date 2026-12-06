@@ -87,7 +87,7 @@ pc-jobs pc-jobs-queue pc-jobs-outcomes pc-jobs-reuse-used.jsonl.told.json"
   own "$D/options.json" root:root 0600
   own "$D/cain" cain:cain 0700
   # His Claude Code folder (/data/cain/.claude, where his session keeps its sign-in) and its sign-in
-  # file, his own again before his session starts (Cain 0.27.1, c1/claude-home.ts): Claude Code can't
+  # file, his own again before his session starts (Cain 0.27.2, c1/claude-home.ts): Claude Code can't
   # keep a sign-in in a folder that isn't his, and says nothing of it, so a restart would ask for one.
   # Never fatal and never a hang: bounded at 20 seconds, as the run script bounds signin-facts.ts, his
   # session still starts, and the line says what was wrong. The image's timeout is coreutils' (Debian):

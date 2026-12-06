@@ -633,7 +633,7 @@ and each open change's round count.
 The sign-in, token and allowlist live in this add-on's private storage (`/data`),
 which is included in Home Assistant backups.
 
-### Your Claude sign-in across restarts (since 0.27.1)
+### Your Claude sign-in across restarts (since 0.27.2)
 
 Cain's session keeps his sign-in in his own Claude Code folder, `/data/cain/.claude`
 (`.credentials.json` there): his session runs with `HOME=/data/cain` and nothing sets
@@ -647,14 +647,15 @@ drawings of Claude Code 2.1.317 (the version in this App): "Not logged in · Ple
 "OAuth token revoked · Please run /login" and "Invalid API key" on a `⎿` row; "Login expired ·
 Please run /login" and "API Error: 401 Invalid API key · Please run /login" on a `●` line (Claude Code draws these with the same dot as
 Cain's own words), and there too the ordinary expired sign-in's error, "Please run /login · API Error:
-401 {...}", whose JSON names `authentication_error` and ends the line; and the footer's plain "Not logged
-in · Run /login", under the input box or drawn directly under a short typed line. Lines wrapped on a
+401 {...}", whose JSON is valid, gives its own error type as `authentication_error` and ends the line; and
+the footer's plain "Not logged in · Run /login", under the input box, drawn directly under a typed line, or
+alone on the screen. Lines wrapped on a
 narrow screen are read joined to the line they carry on from. It never counts:
 
 - Claude Code's renewal note "Your login expires in N days · run /login to renew", whole or wrapped
   over lines. Claude Code shows it among the start-up notes in the last 3 days before the sign-in's
   renewal runs out, and in the last day in the footer too, while the sign-in still works. Before
-  0.27.1 a restart in those days could read as a sign-in screen: that is the likeliest cause of the
+  0.27.2 a restart in those days could read as a sign-in screen: that is the likeliest cause of the
   "sign-in has expired" alarms after the restarts on Dec 5 (one at 4:27 PM, two minutes after the
   0.26.0 install, while his session answered normally).
 - Cain's own words: a `●` line counts only as one of the three complete forms above, read as the
@@ -662,7 +663,9 @@ narrow screen are read joined to the line they carry on from. It never counts:
 - Typed lines (`❯` or `>`: his input box and the lines the App types in); Claude Code draws no error
   that way. A typed message keeps every indented line under it, whatever that line starts with, up to
   where Claude Code's input ends: its input rule or box line, its `⎿` answer row, or the screen's last
-  line when it sits where the footer is drawn (2 columns in, under a line too short for it to be a wrap).
+  line when it sits where the footer is drawn (2 columns in, under a line too short for it to be a wrap,
+  measured against the pane's width as tmux reports it, or with no line above it). There only the
+  footer's exact words count, never an error pasted as the message's last line.
 - Lines at the top of the window that carry on something whose start (its dot or typed mark) has
   scrolled off: with no origin they are never read as an alarm or as a sign-in under way.
 

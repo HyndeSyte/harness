@@ -1,4 +1,4 @@
-// The one table of screens for the sign-in rule (Cain 0.27.1): signin-screen.sh, which the run script's
+// The one table of screens for the sign-in rule (Cain 0.27.2): signin-screen.sh, which the run script's
 // login_needed and the probe's screenOf both run, is tested against it, through each of them.
 //
 // Every text here is Claude Code 2.1.317's own (the version in this App), read from its build, drawn the way
@@ -35,6 +35,17 @@ const footer = (w: number, lines: string[]) => [
 ].join("\n") + "\n";
 
 const AUTH_401 = 'Please run /login · API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired. Please obtain a new token or refresh your existing token."},"request_id":"req_made_up"}';
+// The word in an unrelated field under another error type, and brace-balanced payloads that aren't valid JSON.
+const AUTH_401_OTHER = 'Please run /login · API Error: 401 {"type":"error","error":{"type":"permission_error","example":"authentication_error","message":"x"},"request_id":"req_made_up"}';
+const AUTH_401_INVALID = [
+  'Please run /login · API Error: 401 {"type":"error","error":{"type":"authentication_error" "message":"x"}}',
+  'Please run /login · API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"x",}}',
+  'Please run /login · API Error: 401 {"type":"error","error":{"type":"authentication_error","message":x}}',
+  "Please run /login · API Error: 401 {'type':'error','error':{\"type\":\"authentication_error\"}}",
+];
+// Sign-in error lines pasted as a typed message's last line.
+const PASTED_ERRORS = ["Invalid API key · Fix external API key", "Not logged in · Please run /login", "OAuth token revoked · Please run /login",
+  "OAuth token has expired", "authentication_error"];
 // Word-wrapped as Ink wraps a text column: words kept whole, each line at most `w` columns.
 const wrap = (text: string, w: number): string[] => {
   const out: string[] = []; let cur = "";
@@ -68,7 +79,17 @@ const box = (w: number) => `${rule(w)}\n❯ \n${rule(w)}\n  ⏵⏵ auto mode on 
 // The words a continuation row carries in the no-origin screens (point 3).
 export const NO_ORIGIN_WORDS = ["run /login", "invalid API key", "paste the code"];
 
-export type Case = { name: string; screen: string };
+// A typed row of exactly n columns, from ordinary words.
+const row = (n: number): string => {
+  let t = "❯ [App] Dane wrote: please check";
+  while (n - t.length > 10) t += " the";
+  const last: Record<number, string> = { 6: "before", 7: "morning", 8: "tomorrow", 9: "afternoon" };
+  return `${t} ${last[n - t.length - 1]}`;
+};
+export const FOOTER = "  Not logged in · Run /login";
+
+// cols: the pane's width as the caller reads it from tmux (#{pane_width}), handed to the rule as SIGNIN_COLS.
+export type Case = { name: string; screen: string; cols?: number };
 
 // Claude Code asking for a sign-in: each must alarm.
 export const ASKS: Case[] = [
@@ -80,7 +101,7 @@ export const ASKS: Case[] = [
   { name: "the footer's not logged in, plain, under the input box", screen: footer(80, ["  Not logged in · Run /login"]) },
   { name: "a sign-in error under the renewal note", screen: fresh(80, note(2, 80)).replace("❯ \n", `❯ hi\n${elbow("Not logged in · Please run /login", 80)}\n`) },
   { name: "a ● error just after his own words", screen: `● Done, the card is up.\n\n❯ next\n${said("Login expired · Please run /login", 60)}\n` },
-  // Review round 1 of 0.27.1, point 1: the expired sign-in's own 401 on a "●" line, whole and wrapped.
+  // Review round 1 of 0.27.2, point 1: the expired sign-in's own 401 on a "●" line, whole and wrapped.
   ...[80, 60].flatMap((w) => [
     { name: `the expired sign-in's 401, ● line, whole, ${w} columns`, screen: `❯ hi\n● ${AUTH_401}\n${box(w)}` },
     { name: `the expired sign-in's 401, ● line wrapped, ${w} columns`, screen: `❯ hi\n${said(AUTH_401, w)}\n${box(w)}` },
@@ -89,6 +110,13 @@ export const ASKS: Case[] = [
   { name: "the footer's not logged in, plain, directly under a short typed line", screen: "❯ hi\n  Not logged in · Run /login\n" },
   { name: "the footer's not logged in, plain, directly under the empty prompt", screen: `${rule(60)}\n❯ \n  Not logged in · Run /login\n` },
   { name: "not logged in, ⎿ row under his typed line, then the input box", screen: `❯ hello\n${elbow("Not logged in · Please run /login", 80)}\n\n${box(80)}` },
+  // Review round 2 of 0.27.2, point 1: the footer directly under a long typed line, the widest line in the
+  // window, measured against the pane's width.
+  ...[80, 60].map((w) => ({ name: `the footer's not logged in, plain, under a long typed line with nothing wider, ${w} columns`,
+    screen: `${row(w - 6)}\n${FOOTER}\n`, cols: w })),
+  // Point 3: the exact footer with nothing above it in the window.
+  { name: "the footer's not logged in, plain, the window's only line", screen: `${FOOTER}\n` },
+  { name: "the footer's not logged in, plain, the window's only line, with the pane's width", screen: `${FOOTER}\n`, cols: 80 },
 ];
 
 // Not a sign-in asked for: none may alarm.
@@ -129,7 +157,7 @@ export const NOT_ASKED: Case[] = [
   // His reply quoting the 401 diagnostic, then more words: a "●" line counts only as a whole-line form.
   ...[80, 60].map((w) => ({ name: `his reply quoting the 401 diagnostic then prose, ${w} columns`,
     screen: `❯ hi\n${said(`${AUTH_401} is what the calendar App logged, so I've asked it to sign in again.`, w)}\n` })),
-  // Review round 1 of 0.27.1, point 1: the 401 followed by any prose, or quoted inside a sentence.
+  // Review round 1 of 0.27.2, point 1: the 401 followed by any prose, or quoted inside a sentence.
   ...[80, 60].flatMap((w) => [
     { name: `the 401 followed by prose, ${w} columns`, screen: `❯ hi\n${said(`${AUTH_401} Thanks.`, w)}\n${box(w)}` },
     { name: `the 401 followed by a brace and prose, ${w} columns`, screen: `❯ hi\n${said(`${AUTH_401} } then more`, w)}\n${box(w)}` },
@@ -147,6 +175,21 @@ export const NOT_ASKED: Case[] = [
       `  ${words}\n  and then this\n${box(80)}` },
     { name: `a long paste whose typed mark scrolled off, "${words}" near the window's top`, screen: `❯ [App] Dane wrote: look\n${Array(12).fill("  some line of the paste").join("\n")}\n` +
       `  ${words}\n${Array(5).fill("  another line of the paste").join("\n")}\n${box(80)}` },
+  ]),
+  // Review round 2 of 0.27.2, point 1: the typed line's own wrap at the footer's position (the next word
+  // didn't fit in the pane's width) stays typed.
+  ...[80, 60].map((w) => ({ name: `a typed line's own wrap at the footer's position, ${w} columns`, screen: `${row(w)}\n${FOOTER}\n`, cols: w })),
+  // Point 2: at the footer's position only the exact footer counts, never a pasted error line.
+  ...[" ", "  "].flatMap((ind) => ["⚠ Invalid API key", ...PASTED_ERRORS].map((l) => ({
+    name: `a short typed line then a final pasted "${l}" line, indented ${ind.length}`, screen: `❯ it said\n${ind}${l}\n`, cols: 80 }))),
+  // Point 3: a clipped pasted continuation alone in the window that isn't the exact footer.
+  ...["Not logged in · Run /login on the Cain page", "run /login", "Not logged in", "Invalid API key · Fix external API key"].map((l) => ({
+    name: `a clipped pasted continuation "${l}", the window's only line`, screen: `  ${l}\n`, cols: 80 })),
+  // Point 4: the 401 counts only with its own error type authentication_error, in valid JSON.
+  ...[80, 60].flatMap((w) => [
+    { name: `the 401 with the word in an unrelated field under another error type, whole, ${w} columns`, screen: `❯ hi\n● ${AUTH_401_OTHER}\n${box(w)}`, cols: w },
+    { name: `the 401 with the word in an unrelated field under another error type, wrapped, ${w} columns`, screen: `❯ hi\n${said(AUTH_401_OTHER, w)}\n${box(w)}`, cols: w },
+    ...AUTH_401_INVALID.map((j, i) => ({ name: `the 401 with brace-balanced invalid JSON ${i + 1}, wrapped, ${w} columns`, screen: `❯ hi\n${said(j, w)}\n${box(w)}`, cols: w })),
   ]),
   // Point 4: a pasted row that starts with a mark stays in its typed block.
   ...[" ", "  "].flatMap((ind) => [

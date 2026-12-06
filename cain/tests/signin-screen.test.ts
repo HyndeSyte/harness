@@ -8,21 +8,23 @@
 //   - Nothing the start hands his session moves his sign-in elsewhere (no token, key or provider
 //     variable, no apiKeyHelper or forceLoginMethod in his managed settings).
 import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { constants as FS } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SIGNIN_BROKEN, SIGNIN_SCRIPT, screenOf, signinScreen } from "../rootfs/opt/cain/probe/core.ts";
+import { SIGNIN_BROKEN, SIGNIN_SCRIPT, screenOf, signinAt, signinScreen } from "../rootfs/opt/cain/probe/core.ts";
 import { screenFrom } from "../rootfs/opt/cain/probe/main.ts";
-import { ASKS, NOT_ASKED, NO_ORIGIN_WORDS } from "./signin-screens.ts";
+import { ASKS, FOOTER, NOT_ASKED, NO_ORIGIN_WORDS } from "./signin-screens.ts";
 import { FAILED, MAX_BYTES, NOT_READ, OPEN_FLAGS, configDir, readSignin, signinFacts, when } from "../rootfs/opt/cain/c1/signin-facts.ts";
 
 const R = join(import.meta.dir, "../rootfs");
 const read = (p: string) => readFileSync(join(R, p), "utf8");
 const code = (s: string) => s.split("\n").filter((l) => !/^\s*(#|\/\/)/.test(l)).join("\n");
 const SCRIPT = join(R, "opt/cain/signin-screen.sh");
-const asks = (screen: string, lc = "C.UTF-8", args: string[] = []) =>
-  Bun.spawnSync(["bash", SCRIPT, ...args], { stdin: Buffer.from(screen), env: { PATH: process.env.PATH ?? "/usr/bin:/bin", LC_ALL: lc } }).exitCode === 0;
+// cols: the pane's width, handed to the rule as SIGNIN_COLS as both callers hand it.
+const asks = (screen: string, lc = "C.UTF-8", args: string[] = [], cols?: number | string) =>
+  Bun.spawnSync(["bash", SCRIPT, ...args], { stdin: Buffer.from(screen),
+    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", LC_ALL: lc, ...(cols === undefined ? {} : { SIGNIN_COLS: String(cols) }) } }).exitCode === 0;
 // A stand-in for signin-screen.sh that answers with `body` (an exit code, or a hang).
 const stub = (body: string) => {
   const f = join(mkdtempSync(join(tmpdir(), "signin-rule-")), "signin-screen.sh");
@@ -35,10 +37,10 @@ const BROKEN: [string, string][] = [["exit 2", "exit 2"], ["a hang", "trap '' TE
 // screenOf, and through the run script's own login_needed line.
 describe("the sign-in rule: Claude Code 2.1.317's real screens, one table for the run script and the probe", () => {
   test("signin-screen.sh: each real sign-in error alarms, in its real drawing, in any locale", () => {
-    for (const c of ASKS) for (const lc of ["C.UTF-8", "C"]) expect([c.name, lc, asks(c.screen, lc)]).toEqual([c.name, lc, true]);
+    for (const c of ASKS) for (const lc of ["C.UTF-8", "C"]) expect([c.name, lc, asks(c.screen, lc, [], c.cols)]).toEqual([c.name, lc, true]);
   });
   test("signin-screen.sh: the renewal note (whole or wrapped at 80, 60 and narrower), his words and typed lines don't", () => {
-    for (const c of NOT_ASKED) for (const lc of ["C.UTF-8", "C"]) expect([c.name, lc, asks(c.screen, lc)]).toEqual([c.name, lc, false]);
+    for (const c of NOT_ASKED) for (const lc of ["C.UTF-8", "C"]) expect([c.name, lc, asks(c.screen, lc, [], c.cols)]).toEqual([c.name, lc, false]);
   });
   test("the table has the wrapped note at 80 and at 60 columns, and each error's real prefix", () => {
     const names = [...ASKS, ...NOT_ASKED].map((c) => c.name).join("\n");
@@ -50,9 +52,11 @@ describe("the sign-in rule: Claude Code 2.1.317's real screens, one table for th
     }
   });
   test("the probe's screenOf runs that same script on the capture", () => {
-    for (const c of ASKS) expect([c.name, screenOf(c.screen, "other")]).toEqual([c.name, "signin"]);
-    for (const c of NOT_ASKED) expect([c.name, screenOf(c.screen, "ready") === "signin"]).toEqual([c.name, false]);
-    for (const c of [...ASKS, ...NOT_ASKED]) expect([c.name, signinScreen(c.screen)]).toEqual([c.name, ASKS.includes(c) ? "signin" : "none"]);
+    for (const c of ASKS) expect([c.name, screenOf(c.screen, "other", undefined, undefined, c.cols)]).toEqual([c.name, "signin"]);
+    for (const c of NOT_ASKED) expect([c.name, screenOf(c.screen, "ready", undefined, undefined, c.cols) === "signin"]).toEqual([c.name, false]);
+    for (const c of [...ASKS, ...NOT_ASKED]) expect([c.name, signinScreen(c.screen, SIGNIN_SCRIPT, 10000, c.cols)]).toEqual([c.name, ASKS.includes(c) ? "signin" : "none"]);
+    // Through the probe's pass reading too (main.ts screenFrom), the width read with the capture.
+    for (const c of [...ASKS, ...NOT_ASKED]) expect([c.name, screenFrom({ capture: c.screen, prompt: "ready", cols: c.cols }) === "signin"]).toEqual([c.name, ASKS.includes(c)]);
     expect(SIGNIN_SCRIPT).toBe(SCRIPT);
     const core = code(read("opt/cain/probe/core.ts"));
     expect(core).not.toMatch(/your login expires in/i);   // no second copy of the rule
@@ -73,8 +77,8 @@ describe("the sign-in rule: Claude Code 2.1.317's real screens, one table for th
     }
     expect(asks("● Please run /login · API Error: 401\n")).toBe(false);
   });
-  // Review round 1 of 0.27.1: each fix's screens are in the table (so both callers run them, above), and hold here too.
-  test("round 1 of 0.27.1: the 401 alarms whole and wrapped, never with more after it or quoted", () => {
+  // Review round 1 of 0.27.2: each fix's screens are in the table (so both callers run them, above), and hold here too.
+  test("round 1 of 0.27.2: the 401 alarms whole and wrapped, never with more after it or quoted", () => {
     for (const w of [80, 60]) for (const n of [`the expired sign-in's 401, ● line, whole, ${w} columns`, `the expired sign-in's 401, ● line wrapped, ${w} columns`]) {
       const c = ASKS.find((c) => c.name === n);
       expect([n, c !== undefined && asks(c.screen) && screenOf(c.screen, "other") === "signin"]).toEqual([n, true]);
@@ -91,17 +95,22 @@ describe("the sign-in rule: Claude Code 2.1.317's real screens, one table for th
     for (const bad of [`● ${ok} more`, `● ${ok}}`, `● ${ok.replace("authentication_error", "permission_error")}`, `● ${ok.slice(0, -1)}`,
                        `● Please run /login · API Error: 401 x {"error":{"type":"authentication_error"}}`, `● Note: ${ok}`]) expect([bad, asks(`${bad}\n`)]).toEqual([bad, false]);
   });
-  test("round 1 of 0.27.1: a typed block ends where Claude Code's input ends, never at a row's first character", () => {
+  test("round 1 of 0.27.2: a typed block ends where Claude Code's input ends, never at a row's first character", () => {
     expect(asks("❯ hi\n  Not logged in · Run /login\n")).toBe(true);
     expect(asks("❯ it said\n  Not logged in · Run /login\n  is that bad?\n")).toBe(false);
     // A typed line long enough that the row under it is its own wrap stays typed at the window's end.
     expect(asks("❯ [App] Relayed by the add-on: the calendar App says its\n  token has expired, run /login there\n")).toBe(false);
-    // Any first character, a mark included, stays in the typed block.
+    // Any first character, a mark included, stays in the typed block: under a long line, and under a short
+    // one with a rule after it. No fixture line is empty.
     for (const first of ["⚠ Invalid API key", "● Login expired · Please run /login", "⏵ not logged in", "* invalid api key", "} run /login"]) {
-      expect([first, asks(`❯ [App] Dane wrote: look\n  ${first}\n  ok?\n`)]).toEqual([first, false]);
+      const screens = [`❯ [App] Dane wrote: look\n  ${first}\n  ok?\n`, `❯ x\n  ${first}\n${"─".repeat(40)}\n`];
+      for (const sc of screens) {
+        expect([first, sc.replace(/\n$/, "").split("\n").every((l) => l.trim() !== "")]).toEqual([first, true]);
+        expect([first, sc, asks(sc), asks(sc, "C.UTF-8", [], 80)]).toEqual([first, sc, false, false]);
+      }
     }
   });
-  test("round 1 of 0.27.1: no origin, no alarm, and no sign-in under way", () => {
+  test("round 1 of 0.27.2: no origin, no alarm, and no sign-in under way", () => {
     for (const words of NO_ORIGIN_WORDS) {
       const cs = NOT_ASKED.filter((c) => c.name.includes(`"${words}"`) && /scrolled off/.test(c.name));
       expect([words, cs.length]).toEqual([words, 3]);
@@ -159,15 +168,70 @@ describe("the sign-in rule: Claude Code 2.1.317's real screens, one table for th
     const main = code(read("opt/cain/probe/main.ts"));
     expect(main).toContain("screen: () => screenFrom(lastView)");
   }, 60000);
+  // Review round 2 of 0.27.2: each fix's screens are in the table (so both callers run them, above), and hold here too.
+  test("round 2 of 0.27.2: the footer is measured against the pane's width; without a number, the widest line", () => {
+    for (const w of [80, 60]) {
+      const c = ASKS.find((c) => c.name === `the footer's not logged in, plain, under a long typed line with nothing wider, ${w} columns`)!;
+      const lines = c.screen.trimEnd().split("\n");
+      // The typed line is the widest in the window: measured from the window alone the footer read as its wrap.
+      expect([w, lines.length, lines[1], lines[0].length > lines[1].length, lines[0].length <= w]).toEqual([w, 2, FOOTER, true, true]);
+      expect([w, asks(c.screen, "C.UTF-8", [], w), asks(c.screen), asks(c.screen, "C.UTF-8", [], ""), asks(c.screen, "C.UTF-8", [], "wide"), asks(c.screen, "C.UTF-8", [], "0")])
+        .toEqual([w, true, false, false, false, false]);
+      const wrap = NOT_ASKED.find((c) => c.name === `a typed line's own wrap at the footer's position, ${w} columns`)!;
+      expect([w, wrap.screen.split("\n")[0].length, wrap.screen.split("\n")[1]]).toEqual([w, w, FOOTER]);
+    }
+    // The probe hands the rule the width it read with the capture.
+    const seen = stub('[ "$SIGNIN_COLS" = 61 ] && [ -z "$1" ] && exit 0; exit 1');
+    expect(signinScreen("x\n", seen, 10000, 61)).toBe("signin");
+    expect(signinScreen("x\n", seen)).toBe("none");
+    expect(screenOf("x\n", "ready", (c, cols) => signinScreen(c, seen, 10000, cols), undefined, 61)).toBe("signin");
+    expect(screenFrom({ capture: "x\n", prompt: "ready", cols: 61 }, (c, cols) => signinScreen(c, seen, 10000, cols))).toBe("signin");
+    expect(signinAt(ASKS.find((c) => c.cols === 80)!.screen, 80)).toBe("signin");
+    const main = code(read("opt/cain/probe/main.ts"));
+    expect(main).toContain(`-u display -p -t cain '#{pane_width}'`);
+    expect(main).toContain("screenOf(v.capture, v.prompt, signin, (why) => say(SIGNIN_BROKEN(why)), v.cols)");
+    expect(main).toContain("screenOf(v.capture, v.prompt, undefined, undefined, v.cols)");
+  });
+  test("round 2 of 0.27.2: at the footer's position only the exact footer counts, with or without a line above it", () => {
+    expect(asks(`${FOOTER}\n`)).toBe(true);
+    expect(asks(`  Not  logged in ·  Run /login\n`)).toBe(true);   // spaces as drawn
+    for (const sc of ["❯ it said\n  ⚠ Invalid API key\n", "❯ it said\n ⚠ Invalid API key\n", "❯ it said\n  Invalid API key · Fix external API key\n",
+                      "  Not logged in · Run /login there\n", "  not logged in · run /login\n", "❯ hi\n  Run /login\n"]) {
+      expect([sc, asks(sc), asks(sc, "C.UTF-8", [], 80)]).toEqual([sc, false, false]);
+    }
+    for (const sc of ["❯ hi\n  Not logged in · Run /login\n", `  some line of the paste\n${FOOTER}\n`]) expect([sc, asks(sc, "C.UTF-8", [], 80)]).toEqual([sc, true]);
+  });
+  test("round 2 of 0.27.2: the 401 counts only with its own error type authentication_error, in valid JSON", () => {
+    const pre = "● Please run /login · API Error: 401 ";
+    for (const ok of ['{"type":"error","error":{"type":"authentication_error","message":"x"}}',
+                      '{"error":{"message":"a \\"quoted\\" \\u00e9 }","type":"authentication_error"},"type":"error","n":[1,-2.5e3,true,null,{}]}']) {
+      expect([ok, asks(`${pre}${ok}\n`)]).toEqual([ok, true]);
+    }
+    for (const bad of ['{"type":"error","error":{"type":"permission_error","example":"authentication_error"}}',
+                       '{"type":"error","error":{"type":"permission_error"},"example":{"error":{"type":"authentication_error"}}}',
+                       '{"x":{"error":{"type":"authentication_error"}}}', '{"error/type":"authentication_error"}',
+                       '{"error":{"type":"authentication_error"},"error":{"type":"permission_error"}}',
+                       '{"error":{"type":"authentication_error"} "x":1}', '{"error":{"type":"authentication_error",}}',
+                       '{"error":{"type":"authentication_error","n":01}}', '{"error":{"type":"authentication_error","s":"\\q"}}',
+                       '{"error":{"type":"authentication_error","s":"\\u12"}}', '{"error":{"type":authentication_error}}',
+                       '{"error":{"type":"authentication_error"}}}', '{"error":{"type":"authentication_error"}']) {
+      expect([bad, asks(`${pre}${bad}\n`)]).toEqual([bad, false]);
+    }
+    // The real error, whole and wrapped, still alarms (in the table above too).
+    for (const c of ASKS.filter((c) => /expired sign-in's 401/.test(c.name))) expect([c.name, asks(c.screen)]).toEqual([c.name, true]);
+    expect(NOT_ASKED.filter((c) => /the 401 with/.test(c.name)).length).toBe(12);
+  });
   test("the run script's login_needed is signin-screen.sh on its last 30 lines, and nothing else", () => {
     const run = code(read("etc/services.d/cain/run"));
-    expect(run).toContain(`signin=0; printf '%s\\n' "$last" | timeout -k 2 "\${SIGNIN_TIMEOUT_S:-10}" "$OPT/signin-screen.sh" || signin=$?`);
+    expect(run).toContain(`signin=0; printf '%s\\n' "$last" | SIGNIN_COLS="$cols" timeout -k 2 "\${SIGNIN_TIMEOUT_S:-10}" "$OPT/signin-screen.sh" || signin=$?`);
+    // The pane's width, read in the same loop just after the capture.
+    expect(run).toContain(`    screen=$($TMUX_CMD -u capture-pane -p -J -t cain -S -400 2>/dev/null || true)\n    cols=$($TMUX_CMD -u display -p -t cain '#{pane_width}' 2>/dev/null | tr -cd '0-9' | head -c 5 || true)\n`);
     expect(run).toContain(`    esac\n    if [ "$signin" = 0 ]; then state=login_needed`);
     expect(run.match(/state=login_needed/g)?.length).toBe(1);
     expect(run).not.toMatch(/grep -Eqi '[^']*run \/login/);   // no second copy of the words
     for (const c of [...ASKS, ...NOT_ASKED]) {
       const last = c.screen.replace(/\n+$/, "").split("\n").slice(-30).join("\n") + "\n";
-      expect([c.name, asks(last)]).toEqual([c.name, ASKS.includes(c)]);
+      expect([c.name, asks(last, "C.UTF-8", [], c.cols)]).toEqual([c.name, ASKS.includes(c)]);
     }
   });
   // Round 2, point 2: a broken rule never alarms and is never silent, in the run script: its own function and
@@ -178,16 +242,20 @@ describe("the sign-in rule: Claude Code 2.1.317's real screens, one table for th
     const passLines = run.slice(passAt, run.indexOf("\n    fi\n", passAt) + 8);
     expect(passLines).toContain("state=login_needed");
     expect(passLines).toContain('"$OPT/signin-screen.sh" || signin=$?');
-    const pass = (rule: string, timeoutS = "10") => {
+    const pass = (rule: string, timeoutS = "10", screen = ASKS[0].screen, cols = "") => {
       const opt = mkdtempSync(join(tmpdir(), "signin-run-opt-"));
       writeFileSync(join(opt, "signin-screen.sh"), readFileSync(rule), { mode: 0o755 });
       const sh = `set -o errexit -o nounset -o pipefail\nbashio::log.error() { printf 'LOG %s\\n' "$1" >&2; }\nOPT=${JSON.stringify(opt)}\n` +
-        `last="$LAST"; at=ready\n${passLines}\necho "state=$state"`;
+        `last="$LAST"; cols="$COLS"; at=ready\n${passLines}\necho "state=$state"`;
       const t0 = Date.now();
-      const r = Bun.spawnSync(["bash", "-c", sh], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", SIGNIN_TIMEOUT_S: timeoutS, LAST: ASKS[0].screen } });
+      const r = Bun.spawnSync(["bash", "-c", sh], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", SIGNIN_TIMEOUT_S: timeoutS, LAST: screen, COLS: cols } });
       return { code: r.exitCode, out: r.stdout.toString(), logs: r.stderr.toString().split("\n").filter((l) => l.startsWith("LOG ")), ms: Date.now() - t0 };
     };
     expect(pass(SCRIPT)).toMatchObject({ code: 0, out: "state=login_needed\n", logs: [] });
+    // The pane's width reaches the rule (review round 2 of 0.27.2, point 1), and with it the footer under a long typed line alarms.
+    expect(pass(stub('[ "$SIGNIN_COLS" = 80 ] && exit 0; exit 1'), "10", ASKS[0].screen, "80")).toMatchObject({ code: 0, out: "state=login_needed\n", logs: [] });
+    for (const c of ASKS.filter((c) => c.cols !== undefined)) expect([c.name, pass(SCRIPT, "10", c.screen, String(c.cols)).out]).toEqual([c.name, "state=login_needed\n"]);
+    for (const c of NOT_ASKED.filter((c) => c.cols !== undefined)) expect([c.name, pass(SCRIPT, "10", c.screen, String(c.cols)).out]).toEqual([c.name, "state=ready\n"]);
     expect(pass(stub("exit 1"))).toMatchObject({ code: 0, out: "state=ready\n", logs: [] });
     const two = pass(stub("exit 2"));
     expect(two).toMatchObject({ code: 0, out: "state=ready\n" });
@@ -323,27 +391,29 @@ describe("the start's log line about his sign-in", () => {
   test("the run script logs it as him, before each start of his session, the new way only", () => {
     const run = code(read("etc/services.d/cain/run"));
     const start = run.slice(run.indexOf("start_his_session() {"), run.indexOf("\n}", run.indexOf("start_his_session() {")));
-    const at = start.indexOf(`timeout -k 2 "\${SIGNIN_FACTS_TIMEOUT_S:-20}" "$OPT/as-cain" bun "$OPT/c1/signin-facts.ts" >"$facts_out" 2>&1 </dev/null || facts_rc=$?`);
+    const at = start.indexOf(`timeout -k 2 "\${SIGNIN_FACTS_TIMEOUT_S:-20}" "$OPT/as-cain" bun "$OPT/c1/signin-facts.ts" >"$facts_out" 2>/dev/null </dev/null || facts_rc=$?`);
     expect(at).toBeGreaterThan(0);
     expect(at).toBeLessThan(start.indexOf("if ! start_session; then"));
     expect(start.slice(start.lastIndexOf("\n", start.lastIndexOf('if [ "$mode" = own ]; then', at)), at)).toContain('if [ "$mode" = own ]; then');
   });
 });
 
-// Review round 1 of 0.27.1, point 5: the sign-in facts step, its own lines from the run script, run as the start
+// Review round 1 of 0.27.2, point 5: the sign-in facts step, its own lines from the run script, run as the start
 // runs them (errexit, nounset, pipefail) with a stand-in as-cain: bounded, its exit status kept, a fixed line on
 // any failure (none of its output), and the start goes on.
 describe("the start's sign-in facts step", () => {
   const run = read("etc/services.d/cain/run");
   const from = run.indexOf('  if [ "$mode" = own ]; then\n    # Its output goes to a file');
   const block = run.slice(from, run.indexOf("\n  fi\n", from) + 5);
+  let tmp = "";
   const step = (asCain: string, timeoutS = "20") => {
     const opt = mkdtempSync(join(tmpdir(), "signin-facts-step-"));
+    tmp = mkdtempSync(join(tmpdir(), "signin-facts-tmp-"));   // where mktemp makes the step's file
     writeFileSync(join(opt, "as-cain"), `#!/bin/bash\n${asCain}\n`, { mode: 0o755 });
     const sh = `set -o errexit -o nounset -o pipefail\nbashio::log.info() { printf 'INFO %s\\n' "$1"; }\nbashio::log.warning() { printf 'WARN %s\\n' "$1"; }\n` +
       `OPT=${JSON.stringify(opt)}; mode=own\n${block}\necho "the start goes on"`;
     const t0 = Date.now();
-    const r = Bun.spawnSync(["bash", "-c", sh], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", SIGNIN_FACTS_TIMEOUT_S: timeoutS } });
+    const r = Bun.spawnSync(["bash", "-c", sh], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", SIGNIN_FACTS_TIMEOUT_S: timeoutS, TMPDIR: tmp } });
     return { code: r.exitCode, out: r.stdout.toString(), ms: Date.now() - t0 };
   };
   const failed = (rc: string) => `WARN [cain] his sign-in at this start: the sign-in facts step failed (exit ${rc}); his session starts anyway\nthe start goes on\n`;
@@ -371,7 +441,22 @@ describe("the start's sign-in facts step", () => {
       const r = step(body, "1");
       expect([body, r.code, r.out]).toEqual([body, 0, failed(rc)]);
       expect(r.ms).toBeLessThan(8000);
+      expect([body, readdirSync(tmp)]).toEqual([body, []]);   // no named file left, even while a process still holds it
     }
+  }, 30000);
+  // Review round 2 of 0.27.2, point 5: the file is gone once its line is read, and stderr never stands in for the line.
+  test("its file is removed as soon as it is read, on every outcome, and stderr is never logged", () => {
+    for (const body of ["echo '[cain] his sign-in at this start: fine'", "echo 'secretwords'; exit 3", "trap '' TERM; sleep 30 & echo '[cain] fine'"]) {
+      step(body);
+      expect([body, readdirSync(tmp)]).toEqual([body, []]);
+    }
+    const warned = step("echo 'a warning from bun' >&2; echo '[cain] his sign-in at this start: fine'");
+    expect(warned.out).toBe("INFO [cain] his sign-in at this start: fine\nthe start goes on\n");
+    const only = step("echo 'a warning from bun' >&2");
+    expect(only.out).toBe("INFO \nthe start goes on\n");
+    expect(only.out).not.toContain("warning");
+    const at = block.indexOf('facts_line="$(head -c 4096 "$facts_out"');
+    expect([at > 0, block.indexOf('rm -f "$facts_out"') > at, block.indexOf('rm -f "$facts_out"') < block.indexOf('if [ "$facts_rc" = 0 ]; then')]).toEqual([true, true, true]);
   }, 30000);
 });
 

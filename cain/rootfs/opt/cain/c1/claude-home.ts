@@ -1,4 +1,4 @@
-// His Claude Code folder, his own at every start (Cain 0.27.1). Claude Code keeps his sign-in in
+// His Claude Code folder, his own at every start (Cain 0.27.2). Claude Code keeps his sign-in in
 // <its config folder>/.credentials.json, its config folder being $CLAUDE_CONFIG_DIR or, unset as it is
 // for his session (as-cain, session.sh), $HOME/.claude: /data/cain/.claude. It reads that file and
 // writes it whole through a new file beside it renamed over it, with its lock folders beside it too,

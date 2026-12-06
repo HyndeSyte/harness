@@ -713,16 +713,19 @@ signin-restart)
   # The run script's own sign-in rule lines, as its screen watch runs them each pass (its last 30 lines in
   # $last), taken from the script: 0 a sign-in asked for, 1 none, 2 a broken rule (logged).
   bashio::log.error() { printf '[signin rule] %s\n' "$1" >&2; }
-  rule="$(sed -n '/^    signin=0; printf .%s\\n. "\$last" | timeout /,/^    esac$/p' "$RUNF")"
+  rule="$(sed -n '/^    signin=0; printf .%s\\n. "\$last" | SIGNIN_COLS="\$cols" timeout /,/^    esac$/p' "$RUNF")"
   printf '%s\n' "$rule" | grep -qF '"$OPT/signin-screen.sh" || signin=$?' || fail "the run script's sign-in rule lines weren't found: $rule"
-  eval "signin_state() { local last=\"\$1\" signin
+  eval "signin_state() { local last=\"\$1\" cols=\"\${2:-}\" signin
 $rule
 return \"\$signin\"; }"
   declare -F signin_state >/dev/null || fail "the run script's sign-in rule couldn't be run"
   [ -n "$CRED" ] || fail "the run script's sign-in file wasn't found"
   screen() { timeout 10 "$OPT/as-cain" tmux -u -S "$SOCK_TMUX" capture-pane -p -J -t cain -S -400 2>/dev/null; }
+  # The pane's width, as the run script reads it for the rule (Cain 0.27.2).
+  width() { timeout 10 "$OPT/as-cain" tmux -u -S "$SOCK_TMUX" display -p -t cain '#{pane_width}' 2>/dev/null | tr -cd '0-9' | head -c 5 || true; }
   # As the run script reads it: the screen in a variable (its blank lines at the end dropped), its last 30 lines (signin-screen.sh reads the last 12 not blank).
-  login_needed() { local s rc=0; s="$(screen)"; signin_state "$(printf '%s\n' "$s" | tail -n 30)" || rc=$?
+  login_needed() { local s w rc=0; s="$(screen)"; w="$(width)"; [ -n "$w" ] || fail "the pane's width couldn't be read"
+    signin_state "$(printf '%s\n' "$s" | tail -n 30)" "$w" || rc=$?
     [ "$rc" != 2 ] || fail "the sign-in rule broke on his screen"; return "$rc"; }
   # The start's log line, as the run script runs it (as him): his folder, the file readable, no token.
   facts() { timeout 20 "$OPT/as-cain" bun "$OPT/c1/signin-facts.ts" 2>&1 | head -n 1; }
