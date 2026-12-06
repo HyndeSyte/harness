@@ -43,6 +43,27 @@ describe("requests", () => {
     expect(r([{ op: "put", path: "areas/farm/open.md", content: "x".repeat(210_000), base: "new" }])).toMatchObject({ state: "rejected" });
   });
 
+  test("a site line the exporter would skip is refused where it is written; older lines don't block", () => {
+    const head = "| Id | Area | Theme | Title | Status | Waits | Done | Move | Asked | Written |\n|--|--|--|--|--|--|--|--|--|--|\n";
+    const row = (id: string, status: string) => `| ${id} | dock | checks | Review spend | ${status} | | A weekly check runs. | cain |  | 2026-12-05T16:00:00.000Z |\n`;
+    const long = "x ".repeat(90).trim();
+    const t = fakeTree({ "state/surface.md": head + row("P1", long) });
+    const put = (content: string) => plan({ id: "r1abcd", from: "cain", kind: "change", summary: "s",
+      ops: [{ op: "put", path: "state/surface.md", content, base: blobSha(head + row("P1", long)) }] }, t, at);
+    // The Dec 5 line: a Status over 160 characters, named with its row and the exporter's own reason.
+    const bad = put(head + row("P1", long) + row("P25", long));
+    expect(bad).toMatchObject({ state: "rejected" });
+    expect(JSON.stringify(bad)).toContain("P25");
+    expect(JSON.stringify(bad)).toContain("Status is empty or longer than 160 characters");
+    // An older bad line (P1) is left alone; a good new line goes.
+    expect(put(head + row("P1", long) + row("P25", "Spend so far is under every cap.")).state).toBe("ok");
+    // Fixing the old line goes too.
+    expect(put(head + row("P1", "Short now.")).state).toBe("ok");
+    // An append is checked the same way.
+    const app = plan({ id: "r1abcd", from: "cain", kind: "change", summary: "s", ops: [{ op: "append", path: "state/surface.md", text: row("P26", long).trim() }] }, t, at);
+    expect(app).toMatchObject({ state: "rejected" });
+  });
+
   test("a removal is only allowed as the losing side of a recorded merge", () => {
     const loser = note("soil-2");
     const t = fakeTree({ "areas/farm/notes/soil-2.md": loser, "areas/farm/notes/soil.md": note("soil") });

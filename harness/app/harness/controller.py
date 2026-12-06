@@ -337,6 +337,8 @@ class Controller:
         hiccup at boot is a note in the digest, never a crash."""
         if not self.ledger.integrity_ok():
             self.notes["ledger"] = "the ledger failed its integrity check; restore a backup"
+        if getattr(self.ledger, "copy_revs_problem", ""):
+            self.notes["copy_revs"] = self.ledger.copy_revs_problem     # 0.26.3: the ended-copy path stays off
         integrity.check(self.ledger, self.base_config)
         self._family_note()
         for name, engine in self.engines.items():

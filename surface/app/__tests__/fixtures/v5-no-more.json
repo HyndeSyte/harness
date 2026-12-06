@@ -1,0 +1,133 @@
+{
+  "version": 5,
+  "app": "harness-surface",
+  "purpose": "in-motion-snapshot",
+  "key_id": "82ae4a0fb7f4a541",
+  "made_at": "2026-12-03T12:00:00.000Z",
+  "revision": null,
+  "items": [
+    {
+      "id": "P204",
+      "area": "home",
+      "title": "Tidy the shed",
+      "status": "The shelf layout is drafted.",
+      "waits": "Your OK on the layout",
+      "done": "Shelves are up.",
+      "move": "you",
+      "asked": null,
+      "since": "2026-12-02T00:00:00.000Z",
+      "last_moved": "2026-12-02T00:00:00.000Z",
+      "fresh": false
+    },
+    {
+      "id": "P205",
+      "area": "dock",
+      "title": "Status tile on Home",
+      "status": "The tile is going in.",
+      "waits": null,
+      "done": "The tile shows on Home.",
+      "move": "cain",
+      "asked": "2026-11-20T00:00:00.000Z",
+      "since": "2026-11-21T00:00:00.000Z",
+      "last_moved": "2026-11-30T09:00:00.000Z",
+      "fresh": true
+    },
+    {
+      "id": "P211",
+      "area": "money",
+      "title": "The October visit",
+      "status": "Ready to send.",
+      "waits": null,
+      "done": "Done.",
+      "move": "cain",
+      "asked": null,
+      "since": "2026-11-23T00:00:00.000Z",
+      "last_moved": "2026-11-23T00:00:00.000Z",
+      "fresh": true
+    },
+    {
+      "id": "P206",
+      "area": "farm",
+      "title": "Seed for the north field",
+      "status": "Comparing the two suppliers.",
+      "waits": null,
+      "done": "Seed is ordered.",
+      "move": "queued",
+      "asked": null,
+      "since": "2026-11-28T00:00:00.000Z",
+      "last_moved": "2026-12-02T09:00:00.000Z",
+      "fresh": false
+    },
+    {
+      "id": "P209",
+      "area": "family",
+      "title": "School play costumes",
+      "status": "A note is ready to send.",
+      "waits": null,
+      "done": "Costumes are sorted.",
+      "move": "parked",
+      "asked": null,
+      "since": "2026-11-23T00:00:00.000Z",
+      "last_moved": "2026-11-23T00:00:00.000Z",
+      "fresh": true
+    },
+    {
+      "id": "P201",
+      "area": "home",
+      "title": "Pick a gate latch",
+      "status": "Two latches are in the cart; either fits the gate.",
+      "waits": "Your pick",
+      "done": "A latch is on order.",
+      "move": "parked",
+      "asked": null,
+      "since": "2026-11-20T00:00:00.000Z",
+      "last_moved": "2026-11-20T00:00:00.000Z",
+      "fresh": true
+    }
+  ],
+  "themes": [
+    {
+      "theme": "installs",
+      "count": 2,
+      "paused": 1
+    },
+    {
+      "theme": "checks",
+      "count": 1,
+      "paused": 0
+    },
+    {
+      "theme": "calendars",
+      "count": 0,
+      "paused": 0
+    },
+    {
+      "theme": "discord",
+      "count": 0,
+      "paused": 0
+    },
+    {
+      "theme": "app",
+      "count": 0,
+      "paused": 0
+    },
+    {
+      "theme": "other",
+      "count": 0,
+      "paused": 0
+    }
+  ],
+  "excluded_rows": 2,
+  "skipped_rows": 1,
+  "unwritten_rows": 1,
+  "waiting": [
+    {
+      "text": "Is the shed layout right?",
+      "link": "https://discord.com/channels/@me/100000000000000001/200000000000000001",
+      "posted": "2026-12-03T09:00:00.000Z",
+      "item": "P204"
+    }
+  ],
+  "live": 4,
+  "sig": "WjPsRGeD3O0WfjjqYlzZPO/6xIwhkTnAm4j3Zwaj5Q3T3c6yRT7bUsjVxnGf52lKQ2YSknq3L1kek06VrzLqAQ=="
+}

@@ -106,12 +106,15 @@ RUN set -eu; seed=/opt/cain/plugin-seed; pin=/opt/cain/discord/pin.json; \
 # (c1/lock.sh): a container Home Assistant recreates keeps only /data, and the old way of
 # starting, before the first cutover, must run without them.
 
-# No setuid or setgid program can raise him (his session also runs with no_new_privs).
+# No setuid or setgid program can raise him (his session also runs with no_new_privs). The fresh lock of the
+# liveness check (Cain 0.25.3) is checked here too: flock loads from this image's C library, and the lock is
+# taken, seen held by a second try and let go, in a temporary folder of its own, or the image isn't built.
 RUN find / -xdev -type f -perm /6000 -exec chmod ug-s {} + \
-    && test -z "$(find / -xdev -type f -perm /6000 -print -quit)"
+    && test -z "$(find / -xdev -type f -perm /6000 -print -quit)" \
+    && lockdir="$(mktemp -d)" && bun /opt/cain/probe/main.ts lock-selftest "$lockdir" && rm -rf "$lockdir"
 
 LABEL \
     io.hass.type="addon" \
-    io.hass.version="0.25.2" \
+    io.hass.version="0.27.2" 
     org.opencontainers.image.title="Cain" \
     org.opencontainers.image.description="Claude Code answering a private Discord bot"

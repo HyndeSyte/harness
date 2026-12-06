@@ -147,6 +147,7 @@ class FakeGmail:
         if self.answer == "ok":
             self.events[uid]["status"] = "cancelled"
             self._bump(uid)
+            return caldav.Outcome("ok", 204)          # Google's own success answer to a delete
         return self._out()
 
     def insert(self, address, event):

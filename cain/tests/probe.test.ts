@@ -187,7 +187,9 @@ describe("the probe's alarms and its outside heartbeat", () => {
     world(dir, T + 600, false);
     expect((await runPass({ ...d, now: T + 600 })).failed).toEqual(["answer"]);
     expect(pings.length).toBe(1);
-    expect(notices).toEqual([["tell", "frozen", "asked 10 minutes ago"]]);
+    // Frozen with no run of his session on file to start fresh (0.25.2 round 1): told at once, as such.
+    expect(notices).toEqual([["tell", "frozen-nostart", "asked 10 minutes ago, and there was no run of his session to start fresh"]]);
+    expect(JSON.parse(readFileSync(p.stuck, "utf8"))).toMatchObject({ raised: "frozen", told: true });
   });
   test("only the App's own stopped mode (mode none) silences the alarm and the ask", async () => {
     const dir = tmp(); world(dir);
@@ -548,7 +550,7 @@ describe("stops that are asked", () => {
       const p = at(`c${i}`);                                              // each a new container
       if (i === 3) recordInstall(p, "0.14.0", t);                         // one of them an update
       const sid = `${i}`.padStart(16, "a");                               // each start of the run script its own id
-      // The update's own start, right after the version change, is maintenance (Cain 0.25.2); the others asked.
+      // The update's own start, right after the version change, is maintenance (Cain 0.27.2); the others asked.
       expect(recordBoot(p, t, n, sid)).toBe(i === 0 ? "boot" : i === 3 ? "maintenance" : "asked");
       const r = sessionStart(p, t + 5, null, n, "");
       expect(r.kind).toBe("boot");                                        // the first start in a container
@@ -643,7 +645,7 @@ describe("starts of the App's container, kept in /data", () => {
     expect(bootKind({ now: T + 601, stopAsked: false, install: i, bootsText: "" })).toBe("boot");
     expect(bootKind({ now: T + 601, stopAsked: true, install: i, bootsText: "" })).toBe("asked");
   });
-  test("Cain 0.25.2: an asked stop during the Supervisor's backup, or the update's own, starts as maintenance", () => {
+  test("Cain 0.27.2: an asked stop during the Supervisor's backup, or the update's own, starts as maintenance", () => {
     const i: Install = { id: "x", version: "0.14.0", previous: "0.13.5", at: T };
     // The update's own: the start right after the version change, its asked stop directly before it.
     expect(bootKind({ now: T, stopAsked: true, install: i, bootsText: "", stopAt: T - 20 })).toBe("maintenance");
@@ -743,7 +745,8 @@ describe("the marks folder", () => {
     // Nothing else hands any of it to him: no chown, chmod or other install of it in lock.sh or the image.
     for (const l of lock.split("\n").filter((x) => /probe/.test(x) && !x.trimStart().startsWith("#")))
       expect(l).toMatch(/install -d -m 0700 -o root -g root|own "\$D\/probe" root:root 0700/);
-    expect(src("Dockerfile")).not.toMatch(/probe/);
+    // The one mention allowed: the image build's self-test of the fresh lock, in a temporary folder of its own.
+    expect(src("Dockerfile").replace('bun /opt/cain/probe/main.ts lock-selftest "$lockdir"', "")).not.toMatch(/probe/);
     // What writes there writes root's files: the probe through writeWhole (0600), the broker's marks 0600.
     expect(src("rootfs/opt/cain/discord/broker-main.ts")).toContain('mode: 0o600, flag: "wx"');
     expect(src("rootfs/opt/cain/link/main.ts")).toContain("{ mode: 0o600 }");
@@ -1670,7 +1673,7 @@ describe("one window over every start, asked restarts over a day, alarm texts th
   });
 });
 
-describe("restart alarms and the Supervisor's own work (Cain 0.25.2)", () => {
+describe("restart alarms and the Supervisor's own work (Cain 0.27.2)", () => {
   type At = (r?: string) => ReturnType<typeof paths>;
   // The Supervisor's /info, faked: its state, or a failure.
   const info = (state: string, status = 200) => (async () => new Response(JSON.stringify({ result: "ok", data: { state } }), { status })) as unknown as typeof fetch;
