@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.27.3
+
+- Restart alarms that fire in the same moment now reach you as one message instead of one each.
+- Alarms are short now: a bold title, then a line or two about what it means, without the stock sentences about logs and who asked.
+- Alarms about things the App fixes by itself arrive silently in your DM, with no buzz on your phone and no Home Assistant push: restarts that Home Assistant or the Supervisor asked for, the App restarting itself, a long turn, the review cap's holds and passing site feed troubles. If your bot can't take one, Home Assistant pushes it instead.
+- Alarms that can mean Cain keeps crashing (his session exiting early or ending on its own, the App container starting again and again, too many starts) still buzz, and so does anything that needs you or means Cain can't answer. A message holding any of them buzzes.
+- One sign-in problem is one alarm, not two.
+- The site's "paused for a new filter" message gives its counts in plain words and no longer carries a command for the Pi.
+
+## 0.27.2
+
+- A restart starts with Cain's sign-in his own. Each start makes sure Cain's own Claude folder belongs to him, with exactly the right permissions, so a sign-in can always be saved there and a restart finds it, and says so in the log when it had to fix it. That step can't hold up a start: after 20 seconds it is stopped, the log says so with its exit code, and Cain starts anyway. It only ever hands Cain what is his or the App's own; anything else it finds there is left as it is and named in the log.
+- Each start of Cain's session puts one line in the App's log about his sign-in: the folder it is kept in, whether he can read it, when its access runs out, and when its renewal runs out. Only those times are read from it; your sign-in itself is never shown, logged or copied, and a sign-in file that is a link, a folder or too big is not read at all. That step can't hold up a start either: after 20 seconds it is stopped, a failure, or an empty answer, is logged as a fixed line with its exit code, and Cain starts anyway.
+
 ## 0.27.1
 
 - Your site never waits a day to try again. If an update is refused, it's tried again with the next change to your list or your filter; if the site or the network is down, it's tried again within minutes, then hourly. A day-long wait saved by an earlier version no longer holds once this is installed, so your site catches up right away.
