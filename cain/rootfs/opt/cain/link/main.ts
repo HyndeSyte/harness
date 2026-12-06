@@ -83,6 +83,7 @@ import { attestFlow, rotationNeeded } from "./rotation";
 import { armFlag, drillDeps, drillKeyFrom, linkDrillStore, storeMarkPub } from "./drill";
 import { type EnrollmentStore, keyFingerprint, noteArmedEnrollment, parseEnrollment, type PassDeps, registerInstalls, shipPass, acceptWaitMs, reconcilePasses, KEEPER_WATCHES } from "./ship-pass";
 import { linkRoutes, rootFetch } from "./http";
+import { feedSwitch } from "./feed-switch";
 import { GrantUnsaved, readGrants, recordGrant } from "../review/grants";
 import { appendCapped, asideOf, capState, DECISIONS_FILE, GRANTS_FILE, GUARD_LOG, holdLogged, keeperArmedText, KEEPER_SLUGS, type KeeperReply, readDecided, recordDecision, roundCapNow, ROUNDS_FILE, SETTINGS_FILE, sweepTemps } from "./cap";
 import { readRounds } from "../review/rounds";
@@ -254,6 +255,7 @@ const drillStore = linkDrillStore(process.env, TRUST_DIR, DIR, Date.now);   // K
 const DRILL_MARK_PUB = process.env.CAIN_DRILL_MARK_PUB ?? `${TRUST_DIR}/keeper-drill-mark.pub`;
 const drillKey = shipPriv ? drillKeyFrom(shipPriv) : null;
 if (drillKey) { try { storeMarkPub(drillKey.pub, DRILL_MARK_PUB); } catch (e) { console.log(`[cain] link: couldn't keep the drill key's public half: ${String(e).slice(0, 80)}`); } }
+const siteSwitch = feedSwitch();
 const link = new Link({
   rest, load, save, now: Date.now, paired, toHarness,
   // A Ship tap's line carries its token (about 230 characters), so lines run to 1000.
@@ -331,6 +333,9 @@ const link = new Link({
   armDrill: shipPriv ? (mode, version) => armFlag(drillStore, mode, version, Date.now(), (data) => edSign(null, data, shipPriv)) : undefined,
   // Keeper 0.1.15 item 8: his Clear tap on a refused-drill page
   clearDrill: () => { try { const was = drillStore.clearRefused(); if (was) console.log("[cain] link: the owner cleared the refused drill intent: installs go as usual again"); return was; } catch { return false; } },
+  // Cain 0.27.5: the site filter's switch, committed only on his tap on the filter card, under the feed folder's lock (feed-switch.ts)
+  feedPending: () => siteSwitch.pending(),
+  feedCommit: (which, gen) => siteSwitch.commit(which, gen),
   report: (r) => { void appendGate({ at: Date.now(), ...r }, GATE_LOG, GATE_LOG_MAX, (line) => console.log(`[cain] link: ${line}`)); },
   transcripts: (since) => readTranscripts(TRANSCRIPTS, since),
   writeReplay: (r) => writeReplayReport(r),
@@ -376,6 +381,8 @@ async function askKeeper(): Promise<void> {
 void askKeeper();
 setInterval(() => { void askKeeper(); }, 60_000);
 // Keeper 0.1.15 item 21: keeper cards held by the quiet hours go at 07:00
+// Cain 0.27.5 (review round 1, point 6): a filter card whose answer is kept but whose edit Discord didn't take, edited again
+setInterval(() => { void link.feedDryConfirmOwed().catch((e) => console.log(`[cain] link: couldn't update an answered filter card: ${String(e).slice(0, 80)}`)); }, 60_000);
 setInterval(() => { void link.quietFlush().catch((e) => console.log(`[cain] link: couldn't send the cards held by the quiet hours: ${String(e).slice(0, 80)}`)); }, 60_000);
 
 // -- the gateway's health, for the Harness page ------------------------------------

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.27.6
+
+- When your site pauses for a new filter run, a card now comes to your Discord DM: "Your site is paused: turn the new filter run on?", with the counts in plain words and two buttons, Turn on and Keep off. No command at the Pi any more.
+- Turn on starts your site updating within a few minutes, and the card then says when it updated. Keep off leaves your site as it was until the filter changes, and the reminder about it stops.
+- Only your own tap in your DM counts, on the newest card. An older card, an edited one or one already answered does nothing. While everything is stopped, Turn on waits and the card stays up.
+- If the filter changes between your tap and the upload, nothing goes up: a fresh card follows.
+- A filter run already waiting when you install this gets its card right away.
+- The phone alarm about the pause no longer shows the filter's id.
+- Each card is for one filter run only. An answer on an old card, or an old Keep off, never counts for a newer run, even one with the same counts; a new run always gets its own card.
+- Your tap is answered at once and kept before anything changes, and every outcome comes back to you as a private reply. If Discord or the App stumbles in between, the card and the reply catch up within a minute.
+- If the App is busy at the moment you tap, your tap waits about a second and a half before you're told nothing changed and to tap again, and the App no longer holds things up while it talks to Discord, so that is rare. The same reply if it can't read the waiting run.
+- Each run takes one answer. Once it's turned on, Keep off on it says it was already turned on, and the other way round. A card whose run you already answered at the Pi shows that answer instead of saying the run is gone.
+- If the card can't reach Discord for over an hour, an alarm tells you. At the Pi, the command in the App's documentation, run without a generation, shows the waiting run's counts and the exact command that turns on that run.
+
 ## 0.27.5
 
 - Needs you on your site lists only what asks you to choose. A calendar card that tells you something was already done, with only Undo on it, an alert whose only button is Stop, and a card whose choice is already stored no longer count. Cain's own questions and Ship cards, and calendar cards with a real choice such as Approve or Decline, still do.

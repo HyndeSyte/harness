@@ -106,6 +106,8 @@ export const GROUPS: Record<string, string> = {
   "surface-off": "surfaceoff", "surface-dropped": "surfacedrop", "surface-empty": "surfaceempty", "surface-rotation": "surfacerot",
   "surface-lock": "surfacelock", "surface-stale": "surfacestale", "surface-setup": "surfacesetup", "surface-ready": "surfaceready",
   "surface-dryrun": "surfacedry", "surface-stopped": "surfacewd",
+  // Cain 0.27.5 (review round 1, point 3): the filter run's card couldn't be posted after the 40-minute step; cleared once it is.
+  "surface-card": "surfacecard",
 };
 export const FAILURES = ["surface-off", "surface-dropped", "surface-empty", "surface-rotation", "surface-lock"];
 // At most one dry run ask a day because of the word-list gate.
@@ -185,7 +187,8 @@ export function rotationAlarm(s: Setup, now: number): string | null {
 export interface WaitRow { message: string; text: string | null; posted: number; item: string | null; title?: "first-line" }
 export interface Waiting { dm: string; rows: WaitRow[] }
 export const TEXT_MAX = 4000; // the exporter's MATCH_SPAN
-const ASKS_TAP = /^(?:rotation|drill|drill-page|retry):/;
+// Cain 0.27.6: the site filter's card (feed-dry) waits on his tap too.
+const ASKS_TAP = /^(?:rotation|drill|drill-page|retry|feed-dry):/;
 // Cain 0.27.5: a specialist's card waits on him only when it asks him to choose. Round 1 of review: decided from what
 // the card is, never its wording alone. The specialist says what each card is when it posts or edits it (harness
 // choices.card_role, read from what its buttons do: an Approve, a choice still open, an Undo, a used-up button), and
