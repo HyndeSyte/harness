@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.27.1
+## 0.27.2
 
 - **Blocks on your Gmail from Family say what they are.** A Family event's block on Gmail now carries that event's own title and its place, so you don't have to open Family to know what it is. Watching the kids reads like "Watching kids (Swim lesson)", and the school runs read "School drop-off" and "School pickup".
 - **Drives are named for their event,** like "Drive to Swim lesson" and "Drive back from Swim lesson".
@@ -12,6 +12,10 @@
 - **Everything else stays private, as before:** appointments and dates from your mail, drives around your own Gmail appointments, and every block from a private or confidential Family event, its place included. A school run or drive that is held over or kept as it is stays private too.
 - **Blocks already there are switched where they are,** once each, never removed and added again. One you made private or public yourself stays as you set it.
 - **Taking off school runs by a rule still finds every one** under their new names.
+
+## 0.27.1
+
+- **Each card now tells Cain's App what kind of card it is**: a change to approve, a question, a receipt with Undo, a choice already stored, or a notice. Harness works it out from what each button does, not from its words, and says it again whenever a card's buttons change. A choice counts as stored only when its card is changed to show the "Stored:" button for the choice you saved. If working out the kind ever fails, the card or the change to its buttons still goes out exactly as before, just without a kind, and Cain then counts it. Nothing you see on a card changes. Cain's App uses it so the Needs you list on your site shows only the cards that ask you to choose.
 
 ## 0.27.0
 
