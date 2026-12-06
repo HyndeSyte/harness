@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.27.0
+
+- **Each waiting line in the morning digest says what it is.** Instead of "a change you asked for at 7:12 AM Mon, waiting for your tap", it names the change (add, move or remove), the event as your calendar has it, its day and time, the calendar (Gmail or Family) and when you asked, for example: Move "PT - Example Clinic" on Gmail, Fri Oct 23 at 11:00 AM, to Fri Oct 23 at 11:30 AM, asked 7:12 AM Wed: card up, waiting for your tap. The change it names is the one on the card it speaks of; a request with two different changes still waiting gets a line for each.
+- **It says why it still waits:** card up (a card with buttons is there for your tap), card on its way, held until the post-install check, card expired, or no card. Never a job number, card id or machine time. The order and the "(waiting 5d)" age are as before.
+- **Old ones say so until cleared.** One whose card expired, or that never got a card, stays in the digest as "card expired, nothing changed" (or "no card, nothing changed") every morning until Cain clears it on purpose. Nothing is ever cleared by a timer or by the digest itself.
+- **Cain can list and clear them.** He can now see every request waiting on your tap, with the card it is on, and clear an old one at a time, only one whose card expired or never went out. He can't clear one whose card is up with buttons, on its way to you, or held until the post-install check: those stay yours. Nor while Harness's clock can't be trusted. Clearing marks it expired with a receipt, takes the old card's buttons off, and never writes to a calendar.
+- **A title from work shows as "(work item, title not kept)"** in the digest and in what Cain sees.
+
 ## 0.26.3
 
 - **A timed event that already ended comes off Family too.** When you ask to take off a Gmail event that ended earlier today, the card and the receipt say "(Gmail and Family)", and the copy Harness made on Family goes with it. "Ended" means its end time has passed in the event's own time zone. All-day events aren't included: their copy stays, as before. This only happens when Harness can see that Gmail event in the same read; otherwise it works as before.

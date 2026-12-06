@@ -26,7 +26,8 @@ message), /morning-posted (Cain's link says that message is out), /press
 /meanings (what Dane told Cain kinds of Family events mean, from his record:
 short rows, checked strictly here before anything is queued; meaning_live.py), and
 /places (his place book, where the places named on Family are; checked the same way;
-places.py). GET /health is for Cain's half of the mutual watch (watch.py): it
+places.py), and /waiting (every request waiting on his tap, what it is and why it waits, for Cain;
+on an explicit expire action with one id, marks that one expired, only one whose card ran out or never went out; waiting.py). GET /health is for Cain's half of the mutual watch (watch.py): it
 answers "ok" while the controller loop is turning, and "stuck" when it hasn't
 for STUCK_S, so a hung loop counts as down. The clock starts at the loop's first
 turn ("starting" until then), and the loop beats between its phases.
@@ -70,7 +71,7 @@ UNRECORDED_TAP = "Not taken: Harness couldn't write your tap down, so nothing ch
 # Fifteenth round: the no-ledger degraded start refuses taps at once, through the link's answer route.
 DEGRADED_TAP = ("Not taken: Harness started without its records, so it takes nothing until it starts normally. "
                 "Nothing changed.")
-ROUTES = ("/handover", "/digest", "/press", "/morning-posted", "/meanings", "/places", "/fastpath")
+ROUTES = ("/handover", "/digest", "/press", "/morning-posted", "/meanings", "/places", "/fastpath", "/waiting")
 BIG = ("/meanings", "/places")
 STUCK_S = 10 * 60
 
@@ -85,6 +86,24 @@ def _run_id(value) -> str:
     """A smoke run's id (calendar_change.smoke_start: hex), or nothing."""
     text = str(value or "").strip().lower()
     return text if text and len(text) <= 32 and all(c in "0123456789abcdef" for c in text) else ""
+
+
+def _job_ref(value) -> str:
+    """/waiting expire's request id (a job id: a uuid, as the listing gives it), or nothing."""
+    text = str(value or "").strip().lower()
+    return text if re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", text) else ""
+
+
+def waiting_body(body: dict) -> tuple[str, str] | None:
+    """/waiting's body, strictly (0.27.0, review round 1): {} lists; exactly {"state": "expire", "expire": <one
+    request id>} expires that one. Anything else (another key, another action, no id, a list of ids, an id that isn't
+    one) is None, refused before it reaches the controller."""
+    if not body:
+        return "", ""
+    if set(body) != {"state", "expire"} or body.get("state") != "expire" or not isinstance(body.get("expire"), str):
+        return None
+    ref = _job_ref(body["expire"])
+    return ("expire", ref) if ref and ref == body["expire"] else None
 
 
 def _calendar(value) -> str:
@@ -159,6 +178,7 @@ class Handover:
     script: dict = field(default_factory=dict)   # /fastpath smoke-step: the step's script (tenth round)
     candidate: str = ""                  # /fastpath migrate-check: the incoming build's tree or image (tenth round)
     restore: str = ""                    # /fastpath migrate-restore: "<schema> <build>" of a backup (twelfth round)
+    expire: str = ""                     # /waiting: the one waiting request to mark expired (0.27.0); none lists them
     done: threading.Event = field(default_factory=threading.Event)
     result: dict = field(default_factory=dict)
     arrived: float = field(default_factory=time.monotonic)
@@ -1075,6 +1095,10 @@ def _handler(inbox: Inbox, wait_s: float):
                 if checked is None:
                     return self._reply(400, {"status": "refused", "said": why})
                 rows = checked
+            elif self.path == "/waiting" and waiting_body(body) is None:
+                return self._reply(400, {"status": "refused", "said": (
+                    "waiting takes nothing, or exactly {\"state\": \"expire\", \"expire\": <one request id>}. "
+                    "Nothing changed.")})
             h = Handover(kind=self.path.strip("/"), rows=rows,
                          suggestion=str(body.get("suggestion") or "")[:MAX_SUGGESTION].strip(),
                          paired=str(body.get("paired") or "").strip(),
@@ -1090,6 +1114,7 @@ def _handler(inbox: Inbox, wait_s: float):
                          script=_script(body.get("script")),
                          candidate=_ledger_path(body.get("candidate")),
                          restore=_restore_key(body.get("restore")),
+                         expire=_job_ref(body.get("expire")),
                          press={k: str(body.get(k, "")) for k in
                                 ("id", "token", "app", "custom_id", "message_id")})
             if h.kind == "press":

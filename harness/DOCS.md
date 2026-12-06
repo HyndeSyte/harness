@@ -42,6 +42,42 @@ until you turn it on: adding an event to the iCloud Family calendar.
   calendar.
 - Runs a daily canary through Claude and GPT and reports if either fails.
 
+### What waits on your tap (0.27.0)
+
+Each calendar change waiting on you is one line in the digest, in the order it always had: the
+change (add, move or remove), the event as your calendar has it (the card's own read of it, or
+the title you asked for when it hadn't read one), its day and time, the calendar (Gmail or
+Family), when you asked, and why it waits, then its age:
+
+    Move "PT - Example Clinic" on Gmail, Fri Oct 23 at 11:00 AM, to Fri Oct 23 at 11:30 AM, asked 7:12 AM Wed: card up, waiting for your tap (waiting 2d)
+
+Why it waits is one of, taken in this order over every card the request has had: *card up* (a
+card with buttons is there), *card on its way* (a card not posted yet, or one being
+sent again), *held until the post-install check*, *card expired, nothing changed*, or *no card,
+nothing changed*. A fresh card wins over an older one that ran out. The change named is always the
+one on the card the line speaks of; a request with two different changes still waiting has a
+line for each, each with its own card and reason. No job number, card id or
+machine time. A title that hits the work filter shows as "(work item, title not kept)", here and
+everywhere Cain sees it.
+
+Nothing expires them by itself: one whose card expired, or that never got a card, is listed every
+morning as "nothing changed" until Cain clears it on purpose.
+
+Cain reaches the same list through `keeper.sh` (the handover service's `/waiting` route, keyed
+like `/digest`):
+
+- `/opt/cain/keeper.sh waiting` lists every request waiting on your tap as JSON: its id, the
+  change, the event, its day and time, the calendar, why it waits, its card's Discord message id
+  (when a card was posted), and when you asked (in words and as a time for Cain).
+- `/opt/cain/keeper.sh waiting expire <id>` marks that one request expired, with a receipt naming
+  Cain: the route takes only an explicit expire action with exactly one request id. Only one whose
+  card expired or never went out: it is refused for a card up with buttons, a card on its way,
+  one held until the post-install check, and one Harness can't tell, and while Harness's clock
+  can't be trusted (behind the newest time its records hold, or not set). It lists one line per
+  change but clears the whole request. Clearing uses up the buttons
+  of every card the request had (a posted one has its buttons taken off), drops any send of its
+  cards not finished, and marks it expired, all at once. No calendar write.
+
 Apart from adding an event to the Family calendar (below), it can't send email, book,
 buy, delete or schedule anything. Effects arrive one at a time in later stages, each
 with a card you approve by tapping.
