@@ -1,7 +1,7 @@
 # Privacy inventory
 
 What personal data each part of this repository holds, where, for how long, why, and what removes
-it. Written from the code as of Cain 0.27.1 and Harness 0.26.2 (December 2026). "No expiry found" means no code was found
+it. Written from the code as of Cain 0.27.1 and Harness 0.26.3 (December 2026). "No expiry found" means no code was found
 that deletes or ages the item out. "Unknown" means the code doesn't settle it; nothing here is a guess.
 
 Kinds of personal data: calendar event titles, places (names, street addresses, map points), people's
@@ -19,7 +19,7 @@ This change leaves `harness/` alone (another change holds that code). Each line,
 
 | File and line | Log line | What it carries |
 |---|---|---|
-| `calendar_change.py:6188` | `read back of %s (%s): %s` | The first 40 characters of the title of every event on the days read back after a change or undo, twice per change |
+| `calendar_change.py:6403` | `read back of %s (%s): %s` | The first 40 characters of the title of every event on the days read back after a change or undo, twice per change |
 | `mail_dates.py:999` | `mail date: %s %s (from %s), already found` | The day, the mail date's title (up to 60 characters taken from the mail) and the mail's subject |
 | `mail_dates.py:1002` | `mail date: %s %s (from %s)` | The same |
 | `mail_dates.py:1063` | `mail date waiting: %s %s` | The day and the mail date's title |
@@ -29,12 +29,12 @@ This change leaves `harness/` alone (another change holds that code). Each line,
 | `family_gmail.py:2537` | `family to gmail: no drive blocks for %s on %s (%s)` | The title of his own Gmail appointment or of a Family event |
 
 Lighter ones that name an appointment's kind (PT, Dentist, Doctor, Vet and the like) with a date:
-`family_copy.py:699`, `family_copy.py:757`, `family_copy.py:776`. One variant of `family_gmail.py:2732`
+`family_copy.py:734`, `family_copy.py:792`, `family_copy.py:811`. One variant of `family_gmail.py:2732`
 names the Google service account's address (`family_gmail.py:2720`).
 
 Unknown: these log raw exception text, which is scrubbed of secrets but not of titles, and whether a
 title can reach them wasn't proved: `__main__.py:217`, `__main__.py:271`, `__main__.py:369`,
-`controller.py:306`, `controller.py:674`, `controller.py:3115`, `callbacks.py:180`, `callbacks.py:186`, `outbox.py:1038`.
+`controller.py:306`, `controller.py:676`, `controller.py:3117`, `callbacks.py:180`, `callbacks.py:186`, `outbox.py:1038`.
 
 The Ship run reads the Harness App's log (RELEASING.md, Ship step 5), so these lines can reach a cloud
 session's transcript.
@@ -105,7 +105,7 @@ findings above). Its store is `/data/harness.sqlite` (schema `ledger.py:35-380`)
 | His Discord messages | `job_text.text` (`ledger.py:117-120`) | No expiry found | Every request ends in a receipt |
 | Card and message text (titles, times, places) | `outbound.text`, `outbox.text` (`ledger.py:68-93`) | No expiry found; an unsent card is marked dead after 7 days, text kept | Delivery and retry |
 | The last digest (today's titles) | meta `last_digest_text` | Overwritten daily | Status page |
-| Proposed changes: titles, locations, times | `proposals.params_json`, `calendar_changes.undo_json` | No expiry found | Approval, Undo, read back |
+| Proposed changes: titles, locations, times | `proposals.params_json`, `calendar_changes.undo_json`, and since Harness 0.26.3 `calendar_changes.settle_json` (the plan of a change's writes; its steps can carry the event entries written) | No expiry found | Approval, Undo, read back |
 | Snapshot of each card's event: title, location, attendee addresses and replies, organizer | meta `calendar_change_bound:<id>` | No expiry found | Refuse a stale write |
 | Removed events' titles | `calendar_removed.title` | Deleted on undo or restore; otherwise no expiry found | Undo |
 | Family copies (his first name and a kind word) | `family_copies` | No expiry found; holds 3 hours | Family copies in step |
