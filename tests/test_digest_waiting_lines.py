@@ -16,10 +16,10 @@ from pathlib import Path
 
 import pytest
 
-from harness import approvals, daily, effects, waiting
+from harness import approvals, daily, effects, migrate, waiting
 from harness.config import Config
 from harness.handover import Handover, _job_ref, waiting_body
-from harness.ledger import OUTBOX_DONE, OUTBOX_OPEN, iso
+from harness.ledger import OUTBOX_DONE, OUTBOX_OPEN, Ledger, iso
 
 TZ = "America/New_York"
 CONFIG = Config(owner_user_id=4242, stage="S1", proactive_from=date(2026, 10, 1), family_entity="")
@@ -495,3 +495,72 @@ def test_the_http_route_refuses_a_bad_body_before_anything_is_queued():
         assert post(port, {"state": "expire", "expire": job})[0] == 200
     finally:
         srv.shutdown()
+
+
+# -- review round 2 ------------------------------------------------------------------------------------------------
+
+
+def test_each_line_names_the_change_of_the_proposal_whose_card_it_shows(ledger, clock):
+    """Two open proposals of one request with different changes, the older with a live posted card: each is its own
+    line and listing row, and the card's message id sits beside the older one's change, never the newest's."""
+    clock.t = datetime(2026, 10, 21, 11, 12, tzinfo=timezone.utc)
+    job, old_pid = offer(ledger, [MOVE_PT], bound=[PT_FOUND])                  # card 777, live for 5 days
+    with ledger.tx() as db:                                                    # a newer change of it, no card
+        new_pid = approvals.create_proposal(ledger, job_id=job, effect_type=effects.CALENDAR_CHANGE,
+                                            params={"changes": [ADD_DENTIST]}, policy_version="p1",
+                                            ttl_s=3 * 24 * 3600, db=db)
+    got = waiting.items(ledger, TZ, screen=NOSCREEN)
+    assert [(it.proposal_id, it.reason, it.message_id) for it in got] == [
+        (new_pid, waiting.NO_CARD, None), (old_pid, waiting.CARD_UP, 1439000000000000777)]
+    assert lines(ledger) == [
+        "Add “Dentist” on Family, Tue Oct 27 at 3:00 PM, asked 7:12 AM Wed: no card, nothing changed",
+        "Move “PT - Example Clinic” on Gmail, Fri Oct 23 at 11:00 AM, to Fri Oct 23 at 11:30 AM, asked 7:12 AM Wed: "
+        "card up, waiting for your tap"]
+    rows = waiting.listing(ledger, TZ, screen=NOSCREEN)
+    assert [r["id"] for r in rows] == [job, job]
+    card = [r for r in rows if r["card_message"] == "1439000000000000777"]
+    assert len(card) == 1 and card[0]["change"] == "move" and card[0]["event"] == "PT - Example Clinic"
+    assert card[0]["why"] == "card up" and "Dentist" not in card[0]["line"]
+    assert [r for r in rows if r is not card[0]][0]["card_message"] is None
+    # Expire acts on the request as a whole: refused while any card of it is up.
+    status, said = waiting.expire(ledger, TZ, job, screen=NOSCREEN)
+    assert status == "refused" and "1439000000000000777" in said and ledger.job(job)["state"] == "proposed"
+
+
+def test_an_outbox_state_not_known_here_is_a_card_on_its_way(ledger, clock):
+    """Unfinished is anything but the outbox's finished states (OUTBOX_DONE): a made-up state is never clearable."""
+    job = _ran_out_unposted(ledger, clock)
+    ledger.db.execute("UPDATE outbox SET state='parked_by_a_later_version' WHERE kind='card'")
+    assert "parked_by_a_later_version" not in OUTBOX_OPEN + OUTBOX_DONE
+    assert waiting.items(ledger, TZ, screen=NOSCREEN)[0].reason == waiting.CARD_SENDING
+    before = _state(ledger)
+    assert waiting.expire(ledger, TZ, job, screen=NOSCREEN)[0] == "refused"
+    assert _state(ledger) == before and ledger.job(job)["state"] == "proposed"
+
+
+def test_expire_is_refused_while_the_clock_cant_be_trusted(ledger, clock):
+    """A forward clock jump while a posted card is live: the records stamped while the clock was ahead hold expire
+    off once it comes back, with a plain reason, until the clock is taken as right."""
+    t0 = clock.t
+    job, _ = offer(ledger, [MOVE_PT], bound=[PT_FOUND], ttl_s=5 * 24 * 3600)    # card 777, live for 5 days
+    clock.advance(days=6)                                                         # the jump: the card reads run out
+    assert waiting.items(ledger, TZ, screen=NOSCREEN)[0].reason == waiting.CARD_EXPIRED
+    ledger.event("tick", {"n": 1})                                                # a record stamped while ahead
+    clock.t = t0 + timedelta(hours=1)                                             # the clock comes back
+    before = _state(ledger)
+    status, said = waiting.expire(ledger, TZ, job, screen=NOSCREEN)
+    assert status == "refused" and "clock can't be trusted" in said and "Nothing changed" in said
+    assert _state(ledger) == before and ledger.job(job)["state"] == "proposed"
+    migrate.accept_clock(ledger, "test")                                         # once taken as right: card up again
+    status, said = waiting.expire(ledger, TZ, job, screen=NOSCREEN)
+    assert status == "refused" and "still up with buttons" in said and ledger.job(job)["state"] == "proposed"
+
+
+def test_expiring_a_card_expired_request_queues_its_unbutton_with_its_job_id(ledger, clock):
+    assert "job_id" in inspect.signature(Ledger.enqueue).parameters
+    job, _ = offer(ledger, [MOVE_PT], bound=[PT_FOUND], ttl_s=3600)
+    clock.advance(hours=2)
+    assert waiting.items(ledger, TZ, screen=NOSCREEN)[0].reason == waiting.CARD_EXPIRED
+    assert waiting.expire(ledger, TZ, job, screen=NOSCREEN)[0] == "ok"
+    rows = ledger.db.execute("SELECT * FROM outbox WHERE kind='unbutton'").fetchall()
+    assert [(r["job_id"], r["text"], r["chat_id"]) for r in rows] == [(job, "1439000000000000777", 4242)]

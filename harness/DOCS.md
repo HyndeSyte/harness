@@ -54,7 +54,9 @@ Family), when you asked, and why it waits, then its age:
 Why it waits is one of, taken in this order over every card the request has had: *card up* (a
 card with buttons is there), *card on its way* (a card not posted yet, or one being
 sent again), *held until the post-install check*, *card expired, nothing changed*, or *no card,
-nothing changed*. A fresh card wins over an older one that ran out. No job number, card id or
+nothing changed*. A fresh card wins over an older one that ran out. The change named is always the
+one on the card the line speaks of; a request with two different changes still waiting has a
+line for each, each with its own card and reason. No job number, card id or
 machine time. A title that hits the work filter shows as "(work item, title not kept)", here and
 everywhere Cain sees it.
 
@@ -70,7 +72,9 @@ like `/digest`):
 - `/opt/cain/keeper.sh waiting expire <id>` marks that one request expired, with a receipt naming
   Cain: the route takes only an explicit expire action with exactly one request id. Only one whose
   card expired or never went out: it is refused for a card up with buttons, a card on its way,
-  one held until the post-install check, and one Harness can't tell. Clearing uses up the buttons
+  one held until the post-install check, and one Harness can't tell, and while Harness's clock
+  can't be trusted (behind the newest time its records hold, or not set). It lists one line per
+  change but clears the whole request. Clearing uses up the buttons
   of every card the request had (a posted one has its buttons taken off), drops any send of its
   cards not finished, and marks it expired, all at once. No calendar write.
 
