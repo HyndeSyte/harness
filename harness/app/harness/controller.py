@@ -3440,7 +3440,10 @@ class Controller:
             h.finish("none", "No calendar digest is waiting. Today's was already posted, "
                              "or it isn't 7:00 AM yet.")
             return
-        h.finish("ok", render.plain(self.ledger.get_meta("last_digest_text") or ""))
+        # Review round 1 of pull request 185: Cain's copy, whose waiting lines name no event (daily.deliver). A digest
+        # kept by an earlier version has none, and its waiting lines named no event either.
+        cain = self.ledger.get_meta("last_digest_cain_text")
+        h.finish("ok", render.plain(cain if cain is not None else (self.ledger.get_meta("last_digest_text") or "")))
 
     def _waiting(self, h) -> None:
         """Cain's keeper.sh waiting (0.27.0): every request waiting on his tap, with its id, the change, calendar,
@@ -3453,15 +3456,15 @@ class Controller:
             return
         tz, screen = self.config.timezone, waiting.screen_for(self.config)
         if h.state == "expire":
-            if not h.expire:
-                h.finish("refused", "Name one request: keeper.sh waiting expire <id>, with an id from keeper.sh "
+            if not h.expire or not h.revision:
+                h.finish("refused", "Name one request: keeper.sh waiting expire <id> <revision>, both from keeper.sh "
                                     "waiting. Nothing changed.")
                 return
-            status, said = waiting.expire(self.ledger, tz, h.expire, screen=screen, by="cain")
+            status, said = waiting.expire(self.ledger, tz, h.expire, screen=screen, revision=h.revision, by="cain")
             h.finish(status, said)
             return
-        if h.state or h.expire:
-            h.finish("refused", "keeper.sh waiting takes nothing, or expire <id>. Nothing changed.")
+        if h.state or h.expire or h.revision:
+            h.finish("refused", "keeper.sh waiting takes nothing, or expire <id> <revision>. Nothing changed.")
             return
         rows = waiting.listing(self.ledger, tz, screen=screen)
         h.finish("ok", f"{len(rows)} request(s) waiting on his tap." if rows else "Nothing is waiting on his tap.",

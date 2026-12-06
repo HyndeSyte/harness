@@ -143,17 +143,23 @@ describe("keeper.sh against a fake link", () => {
       return { code: await p.exited, out };
     };
     const id = "0f1e2d3c-4b5a-4697-8877-665544332211";
+    const rev = "0123456789ab";
     try {
       expect(await keeper("waiting")).toMatchObject({ code: 0 });
-      expect(await keeper("waiting", "expire", id)).toMatchObject({ code: 0 });
+      expect(await keeper("waiting", "expire", id, rev)).toMatchObject({ code: 0 });
       expect(seen).toEqual([
         { path: "/waiting", keyed: true, body: {} },
-        { path: "/waiting", keyed: true, body: { state: "expire", expire: id } },
+        { path: "/waiting", keyed: true, body: { state: "expire", expire: id, revision: rev } },
       ]);
-      // Nothing goes out for an id that isn't one, a missing id, two ids, or another word.
+      // Nothing goes out for an id that isn't one, a missing id or revision, a revision that isn't one, two ids,
+      // or another word (review round 1 of pull request 185: the revision binds it to the listing).
       expect(await keeper("waiting", "expire")).toMatchObject({ code: 2 });
-      expect(await keeper("waiting", "expire", "P31")).toMatchObject({ code: 2 });
+      expect(await keeper("waiting", "expire", id)).toMatchObject({ code: 2 });
+      expect(await keeper("waiting", "expire", "P31", rev)).toMatchObject({ code: 2 });
+      expect(await keeper("waiting", "expire", id, "XYZ")).toMatchObject({ code: 2 });
+      expect(await keeper("waiting", "expire", id, rev + "0")).toMatchObject({ code: 2 });
       expect(await keeper("waiting", "expire", id, id)).toMatchObject({ code: 2 });
+      expect(await keeper("waiting", "expire", id, rev, rev)).toMatchObject({ code: 2 });
       expect(await keeper("waiting", "clear")).toMatchObject({ code: 2 });
       expect(seen.length).toBe(2);
     } finally { server.stop(true); }

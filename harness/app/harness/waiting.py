@@ -37,13 +37,30 @@ The second change (supersedes pull request 184):
 - What goes to Cain (the listing, its lines, expire's replies and its receipt) carries no event title at all: only the
   change, the calendar, the day and time, why it waits, when he asked and the card's message id. His own digest keeps
   its titles (work screen as before).
-- Expire is refused while any posted card of the request has its buttons running out within 24 hours of now, before
-  or after, so a clock jumped ahead by less than a day can't make a live card clearable.
-- In the multi-item path, an unfinished card send bound only to a proposal of the job that is no longer open counts
-  for the newest change, so that line reads card on its way.
+- (Replaced in review round 1 of pull request 185 by run-time evidence, below: a 24 hour wall-clock margin.)
+- (Replaced in review round 1 of pull request 185, below.)
+
+Review round 1 of pull request 185:
+- The digest Cain folds into his morning message is a title-free copy (cain_digest_line, the listing's fields); only
+  the copy that goes straight to him without Cain (the digest posted on its own, the add-on page) keeps titles.
+- Expire's age evidence is the ledger's own run time (migrate.heartbeat, summed from the monotonic clock), never the
+  wall clock: the run time kept when the request's newest proposal was made and when a card of it was last minted,
+  queued, posted or bound (Ledger.stamp_run_time). A request that had any approval or card send is refused until
+  the run time since then exceeds its cards' lifetime; one with no card until an hour of run time has passed since
+  its newest proposal; and any request whose evidence is missing (from before this round). clock_stall still refuses.
+- Each move, removal or series end is joined to the card's read of its event by the change's own index (the "change"
+  the read kept on each bound event); when none or more than one match, the line says only the change as asked.
+- With more than one open change, an unfinished card send bound only to a proposal no longer open, and a still
+  proposed proposal's run-out posted card, each get their own item on that proposal's own change, never an open one.
+- Expire is bound to the revision the listing showed (revision_of: a short hash of the request's proposal ids and
+  states), refused if any other request has an approval on the same card's message, and its receipt says the whole
+  request was cleared.
+- A request whose records don't read (a changes field that isn't a list, say) is one can't-tell item, never a
+  failure of the whole listing or digest.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from dataclasses import dataclass
@@ -51,7 +68,7 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from . import effects, ingress_filter, migrate, render
-from .ledger import OUTBOX_DONE, Ledger, iso
+from .ledger import OUTBOX_DONE, RUN_TIME_STAMP, Ledger, iso
 
 log = logging.getLogger("harness.waiting")
 
@@ -86,7 +103,8 @@ VERBS = {"add": "add", "add_series": "add", "move": "move", "remove": "remove",
          "remove_runs": "remove", "end_series": "remove", "rule": "rule"}
 CALENDARS = {"gmail": "Gmail", "family": "Family"}
 WORK_TITLE = "(work item, title not kept)"
-RECENT = timedelta(hours=24)            # expire refuses a card whose buttons run out this close to now, either side
+NO_CARD_RUN_S = 3600                    # expire refuses a request with no card younger than this, in run time
+NOTE_CARD_S = migrate.CARD_TTL_S        # the longest a card bound to no approval of the request keeps its buttons
 
 
 @dataclass(frozen=True)
@@ -139,6 +157,17 @@ def _bound(db, pid: str) -> list[dict]:
     return [b for b in bound or [] if isinstance(b, dict)]
 
 
+def _found(bound: list, index: int, cal: str) -> dict | None:
+    """The card's read of the event one change targets, joined by the change's own index (the "change" the read
+    kept on each bound event, calendar_change._plan_all), never by order. With more than one for that change, the
+    one on the change's own calendar; none, or still more than one: None, and the line says the change as asked."""
+    mine = [b for b in bound if isinstance(b.get("change"), int) and not isinstance(b.get("change"), bool)
+            and b["change"] == index]
+    if len(mine) > 1:
+        mine = [b for b in mine if b.get("calendar") == cal]
+    return mine[0] if len(mine) == 1 else None
+
+
 def _parts(db, p, local: ZoneInfo, today: date, screen) -> tuple:
     try:
         params = json.loads(p["params_json"])
@@ -147,24 +176,21 @@ def _parts(db, p, local: ZoneInfo, today: date, screen) -> tuple:
     if not isinstance(params, dict):
         params = {}
     if p["effect_type"] == effects.FAMILY_ADD:
-        changes = [{"op": "add", "calendar": "family", "title": params.get("title", ""),
-                    "start": params.get("start", "")}]
+        changes = [(0, {"op": "add", "calendar": "family", "title": params.get("title", ""),
+                        "start": params.get("start", "")})]
     else:
-        changes = [c for c in params.get("changes") or [] if isinstance(c, dict)]
+        listed = params.get("changes")
+        if listed is not None and not isinstance(listed, list):
+            # Review round 1 of pull request 185: said as can't tell (classify), never a guess or a failed listing.
+            raise ValueError("its changes aren't a list")
+        changes = [(i, c) for i, c in enumerate(listed or []) if isinstance(c, dict)]
     bound = _bound(db, p["id"])
-    used: set[int] = set()
     out = []
-    for c in changes:
+    for index, c in changes:
         op = str(c.get("op") or "")
         cal = str(c.get("calendar") or "")
         asked_title = str(c.get("title") or "")
-        found = None
-        if op in ("move", "remove", "end_series"):
-            # The card's read of the event it changes, in order: the first one on that calendar not yet named.
-            i = next((i for i, b in enumerate(bound) if i not in used and b.get("calendar") == cal), None)
-            if i is not None:
-                used.add(i)
-                found = bound[i]
+        found = _found(bound, index, cal) if op in ("move", "remove", "end_series") else None
         title = " ".join(str((found or {}).get("title") or asked_title).split())
         # Work content stops at the door here too (daily._screened): a hit is kept as a slot, not as words.
         title = WORK_TITLE if screen(title) else (render.defang(render.no_dashes(title))[:60] or "(no title)")
@@ -229,11 +255,10 @@ def card_sends(db, job_id: str, nonces, *, own_rows: bool = True, job_nonces=Non
 
 
 def _reason(db, job_id: str, props: list, now: datetime, *, own_rows: bool = True,
-            job_nonces=None, extra_nonces=()) -> tuple[str, int | None, str | None]:
+            job_nonces=None) -> tuple[str, int | None, str | None]:
     """Why these proposals of a request still wait (the order in the module's doc), its card's Discord message id
-    when one was posted, and the proposal that supplied that card and reason (None when none did: no card, a note
-    card of the job's own, or a send counted through `extra_nonces`, the nonces of the job's proposals no longer
-    open, which the newest change takes)."""
+    when one was posted, and the proposal that supplied that card and reason (None when none did: no card, or a note
+    card of the job's own)."""
     if not props:
         return UNKNOWN, None, None
     by_id = {p["id"]: p for p in props}
@@ -246,7 +271,7 @@ def _reason(db, job_id: str, props: list, now: datetime, *, own_rows: bool = Tru
         return CARD_UP, int(up[0]["message_id"]), up[0]["proposal_id"]
     if live:
         return CARD_SENDING, None, live[0]["proposal_id"]
-    sends = card_sends(db, job_id, [a["nonce"] for a in approvals] + list(extra_nonces), own_rows=own_rows,
+    sends = card_sends(db, job_id, [a["nonce"] for a in approvals], own_rows=own_rows,
                        job_nonces=job_nonces)
     if sends:
         nonce_of = {a["nonce"]: a["proposal_id"] for a in approvals}
@@ -282,13 +307,25 @@ def classify(ledger: Ledger, job, tz: str, *, screen, db=None) -> list[Item]:
     each change is its own item, with its own card and reason; otherwise it is one item, its reason taken over
     every proposal of the request (an older posted card that ran out never hides a fresh one)."""
     db = db if db is not None else ledger.db
+    asked, since = datetime.fromisoformat(job["created_at"]), datetime.fromisoformat(job["updated_at"])
+    try:
+        return _classify(ledger, job, tz, screen, db, asked, since)
+    except (ValueError, TypeError, KeyError, AttributeError) as e:
+        # Review round 1 of pull request 185: a request whose records don't read is one can't-tell item (expire
+        # refuses it), never a failure of the whole listing or digest.
+        log.warning("waiting: can't tell what request %s is (%s)", render.short(job["id"]), type(e).__name__)
+        ids = tuple(r["id"] for r in db.execute("SELECT id FROM proposals WHERE job_id=? ORDER BY created_at DESC,"
+                                                " rowid DESC", (job["id"],)).fetchall())
+        return [Item(job["id"], ids, None, (), UNKNOWN, None, asked, since)]
+
+
+def _classify(ledger: Ledger, job, tz: str, screen, db, asked: datetime, since: datetime) -> list[Item]:
     now = ledger.now()
     local = ZoneInfo(tz)
     today = now.astimezone(local).date()
     props, reason, mid, pid = _read(db, job, now)
     by_id = {p["id"]: p for p in props}
     ids = tuple(p["id"] for p in props)
-    asked, since = datetime.fromisoformat(job["created_at"]), datetime.fromisoformat(job["updated_at"])
     cache: dict = {}
 
     def parts_of(p) -> tuple:
@@ -316,14 +353,22 @@ def classify(ledger: Ledger, job, tz: str, *, screen, db=None) -> list[Item]:
             return UNKNOWN, None, None
 
     if len(groups) > 1:
-        all_nonces, stray = nonces()
+        all_nonces, _ = nonces()
         out = []
         for n, (parts, group) in enumerate(groups.items()):
-            # A note card of the job's own (binding no proposal), and an unfinished send bound only to a proposal of
-            # the job no longer open, are the newest change's.
-            g_reason, g_mid, g_pid = group_reason(group, own_rows=n == 0, job_nonces=all_nonces,
-                                                  extra_nonces=stray if n == 0 else ())
+            # A note card of the job's own (binding no proposal) is the newest change's.
+            g_reason, g_mid, g_pid = group_reason(group, own_rows=n == 0, job_nonces=all_nonces)
             out.append(Item(job["id"], ids, g_pid or group[0]["id"], parts, g_reason, g_mid, asked, since))
+        # Review round 1 of pull request 185: a proposal no longer open whose card send isn't finished, or one still
+        # proposed whose posted card ran out (or held), is its own item on its own change, as the one-change split
+        # does, never credited to an open change. Each still blocks expire.
+        open_ids = {p["id"] for g in groups.values() for p in g}
+        for p in props:
+            if p["id"] in open_ids:
+                continue
+            c_reason, c_mid, _ = group_reason([p], own_rows=False, job_nonces=all_nonces)
+            if c_reason in (CARD_SENDING, UNKNOWN) or (c_reason in (CARD_EXPIRED, HELD) and p["state"] == "proposed"):
+                out.append(Item(job["id"], ids, p["id"], parts_of(p), c_reason, c_mid, asked, since))
         return out
     group = next(iter(groups.values()), None)
     source = by_id.get(pid) if pid else None
@@ -397,9 +442,29 @@ def screen_for(config):
 
 def for_digest(ledger: Ledger, config) -> list[tuple[Item, str]]:
     """The waiting lines for the digest, every proposed request each morning until it is settled. No write: a
-    digest never expires anything (review round 1)."""
+    digest never expires anything (review round 1). These carry titles: only for what goes straight to him."""
     return [(it, digest_line(it, config.timezone))
             for it in items(ledger, config.timezone, screen=screen_for(config))]
+
+
+def for_digests(ledger: Ledger, config) -> list[tuple[Item, str, str]]:
+    """Review round 1 of pull request 185: each waiting item with its two lines, the owner's (titled, screened) and
+    Cain's (no title, cain_digest_line), from one read."""
+    return [(it, digest_line(it, config.timezone), cain_digest_line(it, config.timezone))
+            for it in items(ledger, config.timezone, screen=screen_for(config))]
+
+
+def revision_of(db, job_id: str) -> str:
+    """Review round 1 of pull request 185: the request as the listing showed it, a short hash of its proposals' ids
+    and states. keeper.sh waiting prints it and keeper.sh waiting expire hands it back; expire refuses if it changed."""
+    rows = db.execute("SELECT id, state FROM proposals WHERE job_id=? ORDER BY id", (job_id,)).fetchall()
+    text = "\n".join(f"{r['id']}:{r['state']}" for r in rows)
+    return hashlib.sha256(f"{job_id}\n{text}".encode()).hexdigest()[:12]
+
+
+def cain_digest_line(item: Item, tz: str) -> str:
+    """The waiting line in the digest Cain folds into his morning message: the listing's line, no title at all."""
+    return cain_line(item, tz)
 
 
 def listing(ledger: Ledger, tz: str, *, screen) -> list[dict]:
@@ -419,6 +484,7 @@ def listing(ledger: Ledger, tz: str, *, screen) -> list[dict]:
             "asked": f"{render.date_words(local.date(), today)} at {render.clock_words(local, suffix=True)}",
             "asked_at": iso(it.asked),
             "line": render.plain(cain_line(it, tz)),
+            "revision": revision_of(ledger.db, it.job_id),
         })
     return out
 
@@ -431,36 +497,107 @@ REFUSED = {
 }
 
 
-def _recent_card(db, props: list, now: datetime) -> int | None:
-    """A posted card of these proposals whose buttons run out (the earlier of its approval's and its proposal's
-    expiry) within RECENT of now, before or after: its message id (0 when it has none to say). None when there is
-    none. A time that doesn't read counts as recent."""
-    if not props:
-        return None
-    by_id = {p["id"]: p for p in props}
-    marks = ",".join("?" * len(props))
-    for a in db.execute(f"SELECT * FROM approvals WHERE proposal_id IN ({marks}) AND message_id IS NOT NULL"
-                        " ORDER BY created_at DESC, rowid DESC", tuple(by_id)).fetchall():
-        try:
-            ends = min(datetime.fromisoformat(a["expires_at"]),
-                       datetime.fromisoformat(by_id[a["proposal_id"]]["expires_at"]))
-        except (ValueError, TypeError):
-            return int(a["message_id"] or 0)
-        if abs(ends - now) < RECENT:
-            return int(a["message_id"] or 0)
+def _stamps(db, job_id: str) -> dict:
+    row = db.execute("SELECT value FROM meta WHERE key=?", (f"{RUN_TIME_STAMP}{job_id}",)).fetchone()
+    try:
+        kept = json.loads(row["value"]) if row and row["value"] else {}
+    except (ValueError, TypeError):
+        kept = {}
+    return kept if isinstance(kept, dict) else {}
+
+
+def _stamp(kept: dict, what: str) -> float | None:
+    v = kept.get(what)
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else None
+
+
+def _run_time_refusal(ledger: Ledger, db, job_id: str, pids: tuple) -> str | None:
+    """Review round 1 of pull request 185: why the run time doesn't yet show this request's cards ran out, or None.
+    The run time (migrate.heartbeat, summed from the monotonic clock) only ever runs slower than real time, so a
+    forward jump of the wall clock, of any size, never makes a live card read as gone here. Evidence missing (a
+    request from before this round, say) refuses, and the run time kept now is noted for it, a point at or after
+    every approval and send it had, so it can be cleared once the App has run that long."""
+    now_rt = migrate.heartbeat(ledger, write=False)
+    kept = _stamps(db, job_id)
+    marks = ",".join("?" * len(pids))
+    approvals = db.execute(f"SELECT nonce, created_at, expires_at FROM approvals WHERE proposal_id IN ({marks})",
+                           pids).fetchall() if pids else []
+    nonces = {a["nonce"] for a in approvals}
+    sends = [r for r in db.execute("SELECT job_id, binds_json FROM outbox WHERE kind='card'").fetchall()
+             if r["job_id"] == job_id or _binds(r) & nonces]
+    missing = []
+    if approvals or sends:
+        lifetime = 0.0
+        for a in approvals:
+            try:
+                lifetime = max(lifetime, (datetime.fromisoformat(a["expires_at"])
+                                          - datetime.fromisoformat(a["created_at"])).total_seconds())
+            except (ValueError, TypeError):
+                return "its card's lifetime doesn't read"
+        if any(not (_binds(r) & nonces) for r in sends):
+            lifetime = max(lifetime, float(NOTE_CARD_S))
+        card = _stamp(kept, "card")
+        if card is None:
+            missing.append("card")
+        elif now_rt - card <= lifetime + migrate.HEARTBEAT_S:
+            left = lifetime + migrate.HEARTBEAT_S - (now_rt - card)
+            return (f"Harness has run for {_span(now_rt - card)} since its newest card was made or sent, less than "
+                    f"that card's lifetime ({_span(lifetime)}), so it may still be live; it can be cleared after "
+                    f"about {_span(left)} more of Harness running")
+    proposal = _stamp(kept, "proposal")
+    if proposal is None:
+        missing.append("proposal")
+    elif now_rt - proposal < NO_CARD_RUN_S + migrate.HEARTBEAT_S:
+        return ("its newest change was asked for less than an hour of Harness running ago, and its card may still "
+                "be on the way; it can be cleared once Harness has run an hour since")
+    if missing:
+        for what in missing:
+            ledger.stamp_run_time([job_id], what, db)
+        return ("Harness has no record of how long it has run since its newest change or card (a request from "
+                "before this was kept), so whether its card ran out can't be told; it counts from now, and it can be "
+                "cleared once Harness has run longer than its card's lifetime")
     return None
 
 
-def expire(ledger: Ledger, tz: str, job_id: str, *, screen, by: str = "cain") -> tuple[str, str]:
+def _span(s: float) -> str:
+    s = max(0, int(s))
+    if s >= 2 * 86400:
+        return f"{s // 86400} days"
+    if s >= 2 * 3600:
+        return f"{s // 3600} hours"
+    return f"{max(1, s // 60)} minutes"
+
+
+def _shared_message(db, job_id: str, pids: tuple) -> int | None:
+    """Review round 1 of pull request 185: a posted card of this request whose message another request also has
+    an approval on (its id), so taking its buttons off would touch that one too. None when there is none."""
+    if not pids:
+        return None
+    marks = ",".join("?" * len(pids))
+    row = db.execute(f"SELECT a.message_id FROM approvals a JOIN approvals o ON o.message_id=a.message_id"
+                     f" JOIN proposals op ON op.id=o.proposal_id"
+                     f" WHERE a.proposal_id IN ({marks}) AND a.message_id IS NOT NULL AND op.job_id<>?"
+                     f" LIMIT 1", (*pids, job_id)).fetchone()
+    return int(row["message_id"]) if row is not None else None
+
+
+def expire(ledger: Ledger, tz: str, job_id: str, *, screen, revision: str, by: str = "cain") -> tuple[str, str]:
     """Marks one proposed request expired, on purpose (Cain's keeper.sh waiting expire): only one whose card
     expired or that never got a card. In one transaction, every read through its own handle: the approvals of every
     proposal of that job consumed and their posted cards unbuttoned, every proposal of it still open expired, its
     unfinished card sends dropped, its held marks cleared, and the job expired with a receipt. Nothing else is
-    written, and never a calendar. Refused while the clock can't be trusted (review round 2)."""
+    written, and never a calendar. Refused while the clock can't be trusted (review round 2). Review round 1 of pull
+    request 185: refused unless `revision` is the request's as the listing showed it (revision_of), until the run
+    time shows its cards ran out (_run_time_refusal), and while another request has an approval on one of its
+    cards' messages."""
     with ledger.tx() as db:
         job = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         if job is None or job["state"] != "proposed":
             return "refused", "Not expired: no request waiting on his tap has that id. Nothing changed."
+        if not revision or revision != revision_of(db, job_id):
+            return "refused", ("Not expired: the request changed since the listing it was named from (or no listing "
+                               "was named); list again with keeper.sh waiting and name it with its new revision. "
+                               "Nothing changed.")
         # Review round 2: never while the clock can't be trusted (migrate.clock_stall: earlier than the newest time the
         # records hold, or not set yet). A clock that jumped ahead makes a live card read as run out; once it comes
         # back, the records stamped while it was ahead hold expire off until the clock is taken as right.
@@ -486,14 +623,20 @@ def expire(ledger: Ledger, tz: str, job_id: str, *, screen, by: str = "cain") ->
             mid_words = f" (Discord message {mid})" if mid else ""
             why = REFUSED.get(reason, REFUSED[UNKNOWN]).format(mid=mid_words)
             return "refused", f"Not expired: {why}. Nothing changed."
-        # A forward clock jump of under a day can't clear a live card: a posted card whose buttons run out within 24
-        # hours of now, either side, holds expire off.
-        recent = _recent_card(db, props, ledger.now())
-        if recent is not None:
-            mid_words = f" (Discord message {recent})" if recent else ""
-            return "refused", (f"Not expired: its card{mid_words} ran out less than a day ago by Harness's clock, and a "
-                               "clock that jumped ahead can make a live card read as run out; it can be cleared once "
-                               "a day has passed. Nothing changed.")
+        # Review round 1 of pull request 185: the age evidence is the run time, never the wall clock, so no forward
+        # jump of any size, and no approval still waiting for its message id, can clear a live card.
+        pids = tuple(p["id"] for p in props)
+        try:
+            late = _run_time_refusal(ledger, db, job_id, pids)
+        except Exception as e:                          # noqa: BLE001: no evidence read, so refused
+            log.warning("waiting expire: couldn't read the run time (%s)", type(e).__name__)
+            late = "Harness's run time couldn't be read"
+        if late is not None:
+            return "refused", f"Not expired: {late}. The request itself is unchanged."
+        shared = _shared_message(db, job_id, pids)
+        if shared is not None:
+            return "refused", (f"Not expired: its card (Discord message {shared}) is also another request's card, so "
+                               "its buttons can't be taken off for this one alone. Nothing changed.")
         # The receipt names every proposal this actually expires (each still proposed), as change, calendar and time.
         local = ZoneInfo(tz)
         today = ledger.now().astimezone(local).date()
@@ -521,8 +664,9 @@ def expire(ledger: Ledger, tz: str, job_id: str, *, screen, by: str = "cain") ->
             db.execute("UPDATE outbox SET state='dropped', last_error=? WHERE id=?",
                        ("its request was marked expired", r["id"]))
         ledger.transition(job_id, "expired", db=db, receipt=json.dumps(
-            {"reason": "expired", "outcome": reason, "by": by, "calendar_write": False, "what": what}, sort_keys=True))
+            {"reason": "expired", "outcome": reason, "by": by, "calendar_write": False, "what": what,
+             "whole_request": True, "changes": len(expiring), "revision": revision}, sort_keys=True))
         ledger.event("waiting_expired", {"job": job_id, "why": reason, "by": by}, db=db)
     log.info("waiting request %s marked expired by %s (%s)", render.short(job_id), by, reason)
-    return "ok", (f"Marked expired ({WHY[reason]}), with a receipt: {render.plain(what)}. "
-                  "Nothing was written to a calendar.")
+    return "ok", (f"Marked the whole request expired ({WHY[reason]}), every change of it, with a receipt: "
+                  f"{render.plain(what)}. Nothing was written to a calendar.")

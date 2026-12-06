@@ -94,16 +94,24 @@ def _job_ref(value) -> str:
     return text if re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", text) else ""
 
 
-def waiting_body(body: dict) -> tuple[str, str] | None:
+def _revision(value) -> str:
+    """/waiting expire's revision (waiting.revision_of: 12 hex digits, as the listing gives it), or nothing."""
+    text = str(value or "")
+    return text if re.fullmatch(r"[0-9a-f]{12}", text) else ""
+
+
+def waiting_body(body: dict) -> tuple[str, str, str] | None:
     """/waiting's body, strictly (0.27.0, review round 1): {} lists; exactly {"state": "expire", "expire": <one
-    request id>} expires that one. Anything else (another key, another action, no id, a list of ids, an id that isn't
-    one) is None, refused before it reaches the controller."""
+    request id>, "revision": <its revision from the listing>} expires that one (review round 1 of pull request 185:
+    the revision binds it to what the listing showed). Anything else (another key, another action, no id or
+    revision, a list of ids, an id or revision that isn't one) is None, refused before it reaches the controller."""
     if not body:
-        return "", ""
-    if set(body) != {"state", "expire"} or body.get("state") != "expire" or not isinstance(body.get("expire"), str):
+        return "", "", ""
+    if (set(body) != {"state", "expire", "revision"} or body.get("state") != "expire"
+            or not isinstance(body.get("expire"), str) or not isinstance(body.get("revision"), str)):
         return None
-    ref = _job_ref(body["expire"])
-    return ("expire", ref) if ref and ref == body["expire"] else None
+    ref, rev = _job_ref(body["expire"]), _revision(body["revision"])
+    return ("expire", ref, rev) if ref and ref == body["expire"] and rev else None
 
 
 def _calendar(value) -> str:
@@ -179,6 +187,7 @@ class Handover:
     candidate: str = ""                  # /fastpath migrate-check: the incoming build's tree or image (tenth round)
     restore: str = ""                    # /fastpath migrate-restore: "<schema> <build>" of a backup (twelfth round)
     expire: str = ""                     # /waiting: the one waiting request to mark expired (0.27.0); none lists them
+    revision: str = ""                   # /waiting expire: that request's revision as the listing showed it (PR 185)
     done: threading.Event = field(default_factory=threading.Event)
     result: dict = field(default_factory=dict)
     arrived: float = field(default_factory=time.monotonic)
@@ -1097,7 +1106,8 @@ def _handler(inbox: Inbox, wait_s: float):
                 rows = checked
             elif self.path == "/waiting" and waiting_body(body) is None:
                 return self._reply(400, {"status": "refused", "said": (
-                    "waiting takes nothing, or exactly {\"state\": \"expire\", \"expire\": <one request id>}. "
+                    "waiting takes nothing, or exactly {\"state\": \"expire\", \"expire\": <one request id>, "
+                    "\"revision\": <its revision>}. "
                     "Nothing changed.")})
             h = Handover(kind=self.path.strip("/"), rows=rows,
                          suggestion=str(body.get("suggestion") or "")[:MAX_SUGGESTION].strip(),
@@ -1115,6 +1125,7 @@ def _handler(inbox: Inbox, wait_s: float):
                          candidate=_ledger_path(body.get("candidate")),
                          restore=_restore_key(body.get("restore")),
                          expire=_job_ref(body.get("expire")),
+                         revision=_revision(body.get("revision")) if self.path == "/waiting" else "",
                          press={k: str(body.get(k, "")) for k in
                                 ("id", "token", "app", "custom_id", "message_id")})
             if h.kind == "press":

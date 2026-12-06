@@ -57,9 +57,15 @@ sent again), *held until the post-install check*, *card expired, nothing changed
 nothing changed*. A fresh card wins over an older one that ran out. The change named is always the
 one on the card the line speaks of; a request with two different changes still waiting has a
 line for each, each with its own card and reason, and a change still waiting whose request also has
-an older card that ran out gets its own line beside that card's. No job number, card id or
-machine time. A title that hits the work filter shows as "(work item, title not kept)". Cain never
-sees a title at all.
+an older card that ran out gets its own line beside that card's. A card on its way for a change
+that is no longer open, or an older card that ran out, has its own line under its own change, never
+under a change still waiting. A move or removal names the event the card's read found for that very
+change (joined by the change, never by order); when that isn't clear it says the change as asked. A
+request whose records can't be read is one "can't tell" line. No job number, card id or machine
+time. A title that hits the work filter shows as "(work item, title not kept)". Cain never sees a
+title at all: the copy of the digest he folds into his morning message has the listing's words, and
+only the digest that comes to you straight from Harness (posted on its own) and the App's page keep
+titles.
 
 Nothing expires them by itself: one whose card expired, or that never got a card, is listed every
 morning as "nothing changed" until Cain clears it on purpose.
@@ -70,16 +76,23 @@ like `/digest`):
 - `/opt/cain/keeper.sh waiting` lists every request waiting on your tap as JSON: its id, the
   change (add, move or remove), its day and time, the calendar (Gmail or Family), why it waits, its
   card's Discord message id (when a card was posted), when you asked (in words and as a time for
-  Cain), and a line of those same words. No event title, not even a screened one.
-- `/opt/cain/keeper.sh waiting expire <id>` marks that one request expired, with a receipt naming
-  Cain: the route takes only an explicit expire action with exactly one request id. Only one whose
+  Cain), a line of those same words, and its revision (12 hex digits, a hash of the request's
+  proposals and their states). No event title, not even a screened one.
+- `/opt/cain/keeper.sh waiting expire <id> <revision>` marks that whole request expired, with a
+  receipt naming Cain: the route takes only an explicit expire action with exactly one request id
+  and the revision the listing showed, and is refused if the request changed since. Only one whose
   card expired or never went out: it is refused for a card up with buttons, a card on its way,
   one held until the post-install check, and one Harness can't tell, and while Harness's clock
-  can't be trusted (behind the newest time its records hold, or not set). It is also refused while
-  any posted card of the request ran out, or runs out, within 24 hours of Harness's clock: so a
-  clock that jumped ahead by less than a day can't clear a card that is still live. It lists one
-  line per change but clears the whole request, and its receipt names every change it expired
-  (change, calendar, day and time, no title). Clearing uses up the buttons
+  can't be trusted (behind the newest time its records hold, or not set). Its age comes from
+  Harness's own run time (summed from the monotonic clock, never the wall clock), kept when the
+  request's newest change was made and each time a card of it was made, queued or posted: one that
+  had a card is refused until Harness has run longer than that card's lifetime since, one with no
+  card until it has run an hour since its newest change, and one with no such record (from before
+  0.27.0) until it has run that long from the first refusal. So no forward jump of the clock, of
+  any size, and no card still waiting for its message, can clear a live card. It is also refused
+  when another request has an approval on the same card message. It lists one line per change but
+  clears the whole request, and its receipt says so and names every change it expired (change,
+  calendar, day and time, no title). Clearing uses up the buttons
   of every card the request had (a posted one has its buttons taken off), drops any send of its
   cards not finished, and marks it expired, all at once. No calendar write.
 
