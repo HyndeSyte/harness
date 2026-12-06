@@ -191,7 +191,7 @@ const ASKS_TAP = /^(?:rotation|drill|drill-page|retry):/;
 // this time), an alert with only Stop or Turn back on (the toggle row every card carries), and a card whose
 // choice is stored ("Stored: ...", the answered card) wait on nothing. Judged from the labels the link keeps
 // (link/core.ts Shown.labels); a record without readable labels still counts, so nothing real is dropped.
-const NO_CHOICE = new Set(["Stop", "Turn back on", "Undo", "Undo both", "Undo these", "Not mine", "Wrong time", "Not this time", "Just this once"]);
+const NO_CHOICE = new Set(["Stop", "Turn back on", "Undo", "Undo both", "Undo these", "Not mine", "Wrong time", "Not this time"]);
 export function asksChoice(labels: unknown): boolean {
   if (!Array.isArray(labels) || labels.length === 0 || !labels.every((l) => typeof l === "string")) return true;
   return labels.some((l: string) => !NO_CHOICE.has(l.trim()) && !/^Stored:\s/.test(l.trim()));
