@@ -422,18 +422,19 @@ discord_send() {
 # can ask for a stop, the documentation's way back, that nothing rolls back) stay in Home Assistant's text
 # and the documentation, not in his DM, and the title isn't said twice.
 # Quiet alarms are the ones the App heals by itself with nothing waiting on him: restart counts, the App
-# restarting itself, quiet heals, and the site feed's passing troubles. Each goes to his DM without a push
-# (Discord's silent message) and not to Home Assistant's push at all, and says its count or cause, not the
-# whole rule. Every other alarm (Cain stopped or not answering, a sign-in, the Watchdog switch, the site
+# restarting itself, and the site feed's passing troubles. Each goes to his DM without a push (Discord's
+# silent message) and not to Home Assistant's push at all; a restart count says only its count, not the
+# whole rule. (The quiet heals' own alarm, heals-unsaid, isn't quiet: Home Assistant is its way round a bot
+# that didn't take the count.) Every other alarm (Cain stopped or not answering, a sign-in, the Watchdog switch, the site
 # stopped or waiting on him, a safety check) pushes as before. Clears and the keeper's lines are quiet too.
-QUIET_KINDS=" restarts self-loop unseen-loop boots asked-loop start-loop update-exits update-unseen update-boots update-asked update-starts restart switch-restart self-restart heals-unsaid fresh-lock turn-long review-decisions review-holds surface-ready surface-dropped surface-empty surface-lock surface-stale surface-stopped "
+QUIET_KINDS=" restarts self-loop unseen-loop boots asked-loop start-loop update-exits update-unseen update-boots update-asked update-starts restart switch-restart self-restart fresh-lock turn-long review-decisions review-holds surface-dropped surface-empty surface-lock surface-stale surface-stopped "
 quiet() { case "$QUIET_KINDS" in *" $1 "*) return 0 ;; esac; return 1; }
 cap1() { local x="$1"; printf '%s' "${x^}"; }
 dm_text() {   # dm_text <kind> <title> <text> <cause>
   local t="$2" b="$3" s
   for s in "$DETAILS" "$ASKED_WHO" "$WAYBACK" "$SELFRESTART" "Nothing rolls back by itself."; do b="${b//"$s"/}"; done
   case "$b" in "$t: "*) b="$(cap1 "${b#"$t: "}")" ;; esac
-  if quiet "$1" && [ -n "$4" ]; then b="$(cap1 "$4")."; fi
+  case "$RESTART_KINDS" in *" $1 "*) [ -z "$4" ] || b="$(cap1 "$4")." ;; esac
   b="$(printf '%s' "$b" | sed 's/  */ /g; s/^ //; s/ $//')"
   printf '**%s**\n%s' "$t" "$b"
 }

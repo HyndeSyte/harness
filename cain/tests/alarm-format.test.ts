@@ -24,7 +24,7 @@ describe("what his bot says for an alarm (Cain 0.27.2)", () => {
     for (const k of kinds) {
       const { title, body } = dm(k);
       expect([k, /^\*\*[^*\n]+\*\*$/.test(title)]).toEqual([k, true]);
-      expect([k, body.length > 0, body.length <= 520]).toEqual([k, true, true]);
+      expect([k, body.length > 0, body.length <= 600]).toEqual([k, true, true]);
       for (const stock of ["The Cain App's log has the details.", "The stops were requested:", "the way back is in the App's documentation", "Nothing rolls back by itself."])
         expect([k, body.includes(stock)]).toEqual([k, false]);
       expect([k, /\bsudo\b|docker|\becho\b.*\|/.test(body)]).toEqual([k, false]);

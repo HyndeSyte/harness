@@ -154,7 +154,8 @@ describe("one message per moment: notice.sh tells", () => {
       NOTICE_OPTIONS: join(dir, "none.json"), NOTICE_PROBED: join(dir, "probed"), NOTICE_BOOT: String(Math.floor(Date.now() / 1000)) };
     const run = (...a: string[]) => Bun.spawnSync(["bash", NOTICE, ...a], { env });
     const sent = () => (existsSync(join(dir, "bot")) ? readFileSync(join(dir, "bot"), "utf8").split("\n\x1e\n").filter(Boolean) : []);
-    const text = (kind: string, cause: string) => Bun.spawnSync(["bash", NOTICE, "text", kind, cause]).stdout.toString().split("\n")[1];
+    // What his bot says for an alarm (Cain 0.27.2, the format): notice.sh dm, without its last line (quiet or push).
+    const text = (kind: string, cause: string) => Bun.spawnSync(["bash", NOTICE, "dm", kind, cause]).stdout.toString().replace(/\n$/, "").split("\n").slice(0, -1).join("\n");
     const state = (g: string) => readFileSync(join(dir, "c1", "notice.d", g), "utf8");
     const fix = () => writeFileSync(join(dir, "opt", "alert.sh"), OK(dir), { mode: 0o755 });
     return { dir, run, sent, text, state, fix };

@@ -1131,10 +1131,11 @@ back anything, it has no Supervisor access, and no switch.
   who can ask for a stop, the documentation's way back, that nothing rolls back by itself) stay in Home
   Assistant's text and here, and a title isn't said twice. Alarms the App heals by itself with nothing
   waiting on him are quiet: the restart counts (restarts, self-loop, unseen-loop, boots, asked-loop,
-  start-loop and the update lines), the App restarting itself, quiet heals and the fresh lock, a long turn,
-  the review cap's answers and holds, and the site feed's passing troubles (dropped, empty, lock, stale,
-  stopped, ready). A quiet alarm goes to his DM as Discord's silent message (no push) and not to Home
-  Assistant's push at all, and says only its count or cause. Everything else pushes as before: Cain stopped
+  start-loop and the update lines), the App restarting itself, the fresh lock, a long turn, the review
+  cap's answers and holds, and the site feed's passing troubles (dropped, empty, lock, stale, stopped). A
+  quiet alarm goes to his DM as Discord's silent message (no push) and not to Home Assistant's push at all;
+  a restart count says only its count. The quiet heals' own alarm (heals-unsaid) still pushes: Home
+  Assistant is its way round a bot that didn't take the count. Everything else pushes as before: Cain stopped
   or not answering, a sign-in, the Watchdog switch, his site stopped or paused for a new filter, its keys,
   and the safety checks. Clears, the packed restart messages and the keeper's lines are quiet too. The site's
   dry run says its counts in plain words and the filter's id, with no command (the command is under Your
