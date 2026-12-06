@@ -100,6 +100,18 @@
 #                                        table in areas/family/calendar-meanings.md (rows of
 #                                        | kind words | kids/me/school/drive/none | YYYY-MM-DD |)
 #                                        or a JSON list of {kind, meaning, said_on}
+#   keeper.sh waiting                    every calendar request waiting on Dane's tap: its id, the change,
+#                                        calendar, day and time, why it waits (card up, card on its way,
+#                                        held until the post-install check, card expired, no card), its
+#                                        card's Discord message id if any, when he asked, and its
+#                                        revision (12 hex digits). No titles
+#   keeper.sh waiting expire <id> <rev>  mark that whole request expired, with a receipt (its id and
+#                                        revision from the listing; refused if it changed since). No
+#                                        calendar write. Only one whose card expired or that never got
+#                                        a card: refused for card up, card on its way, held, or one
+#                                        Harness can't tell, until Harness's run time shows its card ran
+#                                        out (an hour for one with no card), and while another request
+#                                        shares its card. Nothing else ever expires them
 #   keeper.sh places <file>              send Dane's place book: the table in
 #                                        areas/home/places.md (rows of
 #                                        | place name | street address, "lat, lon" or skip | YYYY-MM-DD |)
@@ -215,7 +227,7 @@ if [ "$cmd" = store-host ]; then exec bun "${CAIN_STORE_DIR:-/opt/cain/store}/re
 # Needs no key and no link: the gate's list of cited hosts is a file of Cain's own.
 if [ "$cmd" = link-host ]; then exec bun "${CAIN_GATE_DIR:-/opt/cain/gate}/hosts.ts" add "$@"; fi
 case "$cmd" in
-  handover|digest|meanings|places) url="$harness/$cmd"; ctx=harness-handover-v1 ;;
+  handover|digest|meanings|places|waiting) url="$harness/$cmd"; ctx=harness-handover-v1 ;;
   fastpath) url="$harness/fastpath"; ctx=harness-handover-v1 ;;
   show|ask|ship|answered|replied|morning|stopped|check|reply|replay|connector|review-grant|drill-arm) url="$link/$cmd"; ctx=harness-relay-v1 ;;
   card) url="$link/look"; ctx=harness-relay-v1 ;;   # the link's /card is the specialist's
@@ -252,6 +264,15 @@ if [ "$cmd" = fastpath ]; then
     migrate-restore) { [ $# -eq 3 ] && [[ "${2:-}" =~ ^[0-9]{1,4}$ ]] && [[ "${3:-}" =~ ^[0-9A-Za-z._-]{4,64}$ ]]; } \
           || { echo '{"status":"error","said":"fastpath migrate-restore takes the backup'"'"'s schema version and build: fastpath migrate-restore <schema> <build>"}'; exit 2; } ;;
     *) echo '{"status":"error","said":"fastpath takes smoke-start, smoke-step <run id> <step> [script], on <run id>, off, gate-open <gmail|family>, migrate-check [path] [--candidate <path>], migrate-override, migrate-restore <schema> <build> or migrate-clock"}'; exit 2 ;;
+  esac
+fi
+if [ "$cmd" = waiting ]; then
+  case "${1:-}" in
+    '') [ $# -eq 0 ] || { echo '{"status":"error","said":"waiting takes nothing, or expire <id> <revision>"}'; exit 2; } ;;
+    expire) { [ $# -eq 3 ] && [[ "${2:-}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
+              && [[ "${3:-}" =~ ^[0-9a-f]{12}$ ]]; } \
+          || { echo '{"status":"error","said":"waiting expire takes one request id and its revision, both from keeper.sh waiting"}'; exit 2; } ;;
+    *) echo '{"status":"error","said":"waiting takes nothing, or expire <id> <revision>"}'; exit 2 ;;
   esac
 fi
 if { [ "$cmd" = meanings ] || [ "$cmd" = places ]; } && [ ! -r "${1:-}" ]; then
@@ -330,6 +351,7 @@ case "$cmd" in
               '{suggestion: $s, paired: $p} + (if $m == "" then {} else {message: $m} end)
                + (if $k == "" then {} else {smoke_run: $k} end)') ;;
   digest)   body='{}' ;;
+  waiting)  if [ "${1:-}" = expire ]; then body=$(jq -nc --arg j "$2" --arg r "$3" '{state: "expire", expire: $j, revision: $r}'); else body='{}'; fi ;;
   fastpath) case "$1" in
               on) body=$(jq -nc --arg r "$2" '{state: "on", run: $r}') ;;
               smoke-step) body=$(jq -nc --arg r "$2" --arg t "$3" --arg c "${4:-}" --arg k "${5:-}" --arg d "${6:-}" \

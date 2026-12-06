@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.27.4
+## 0.27.5
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,10 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.27.4
+
+- Cain can now ask the calendar App for every calendar change still waiting on your tap: the kind of change, which calendar, its day and time, why it waits, and the card it is on. He never sees the event's title. He can clear an old one whose card ran out or never went out, one at a time and only when he names it as he last listed it. Nothing is ever changed on a calendar by this, and one whose card is up with buttons, on its way to you, held until the post-install check, shared with another request, or not yet past its card's lifetime by how long the calendar App has run (an hour for one with no card) is never cleared.
 
 ## 0.27.3
 

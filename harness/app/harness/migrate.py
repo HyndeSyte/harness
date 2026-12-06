@@ -35,7 +35,7 @@ from datetime import datetime
 
 from . import approvals, choices, effects, provenance, render
 from .scrub import scrub as scrubbed   # twenty-sixth round: exception text, scrubbed
-from .ledger import Ledger, iso
+from .ledger import RUN_TIME, Ledger, iso
 
 log = logging.getLogger("harness.migrate")
 
@@ -59,7 +59,7 @@ RAN_A_DAY_S = 24 * 3600            # how long the ledger runs on a migration bef
 CANDIDATE_TIMEOUT_S = 120
 CARD_TTL_S = 7 * 24 * 3600
 # Twelfth round: time rules don't trust the wall clock alone.
-UPTIME = "ledger_uptime_s"         # the App's run time, summed from monotonic heartbeats (heartbeat)
+UPTIME = RUN_TIME                  # the App's run time (ledger.RUN_TIME, the one key), summed from monotonic heartbeats (heartbeat)
 HEARTBEAT_S = 60                   # how often the run time is written to the ledger
 CLOCK_FLOOR = (2026, 1, 1)         # a clock earlier than this day (UTC) hasn't been set: no time sync yet
 REMINDED = "migration_waiting_reminded"     # the day the waiting reminder last went, in his zone

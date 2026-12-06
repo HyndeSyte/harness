@@ -886,6 +886,8 @@ class Outbox:
             db.execute("UPDATE outbox SET state='sent', sent_at=?, message_id=?,"
                        " attempts=attempts+1, last_error=NULL WHERE id=?",
                        (iso(now), mid, row["id"]))
+            if row["kind"] == "card":         # its post time, as run time: waiting.expire's age evidence (pull request 185)
+                self.ledger.stamp_card_run_time(job_id=row["job_id"], binds=binds, db=db)
             # A late answer (its lease taken back meanwhile) still counts as evidence the line reached him.
             self._notice(row, "delivered", db, attempt=attempt)
             try:
