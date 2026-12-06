@@ -248,7 +248,8 @@ describe("0.27.6, point 2: an edit keeps its role only when Discord's answer hol
     expect(r.state().cards[String(card)].role).toBeUndefined();
     expect(r.state().messages[id]).toMatchObject({ roled: true, labels: ["Undo", "Stop"] });
     expect(rows(r)).toEqual([id]);
-    expect(r.logs.some((l) => l.includes("doesn't hold the buttons asked for"))).toBe(true);
+    await r.link.sweep();                                    // round 3: the mismatch is told once, at the sweep
+    expect(r.logs.some((l) => l.includes("without the buttons asked for"))).toBe(true);
   });
 
   test("a toggle row that came back different, or no buttons in the answer, clears it too; the same answer keeps it", async () => {
@@ -332,9 +333,11 @@ describe("0.27.6, point 8: the link takes a retired kind's buttons off by itself
     if (kind === "grant") {
       m.grant = { key: "pr-46", rounds: 1, pr: null, reason: "The rollback keeper", used: 3, cap: 3, head: null, decision: null };
       m.q.options = ["Grant 1 more round", "No"];
+      m.labels = ["Grant 1 more round", "No"];          // round 3: its kept labels are the marker, with the field
     } else {
       m.decision = { id: "pr-46#3", key: "pr-46", pr: null };
       m.q.options = [HOLD, RISK];
+      m.labels = [HOLD, RISK];
     }
     r.setState(s);
     return res.message as string;
@@ -370,6 +373,7 @@ describe("0.27.6, point 8: buttons that won't come off", () => {
     const res: any = await r.link.ask({ text: "More rounds for the rollback keeper?", options: ["One", "Two"], item: "none" });
     const s = r.state();
     (s.messages[res.message] as any).grant = { key: "pr-46", rounds: 1, pr: null, reason: "x", used: 3, cap: 3, head: null, decision: null };
+    s.messages[res.message].labels = ["Grant 1 more round", "No"];
     r.setState(s);
     r.failing.add("PATCH");
     await r.link.sweep();

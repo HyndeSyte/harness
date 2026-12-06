@@ -367,20 +367,44 @@ const ownButtons = (components: any[] | undefined) => JSON.stringify((components
 // only when Discord's answer holds exactly the pairs the link asked for (editButtons).
 export const buttonPairs = (components: any[] | undefined) => JSON.stringify((components ?? []).flatMap((r: any) =>
   (r?.components ?? []).map((c: any) => [String(c?.label ?? "").trim(), String(c?.custom_id ?? c?.url ?? "")])));
+// 0.27.6, round 3: components only when they read as rows of buttons (an array of objects, each with an array of
+// objects); anything else (a string, a row without its array, a null button) is undefined, never compared.
+export function readableRows(v: unknown): any[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  for (const r of v) {
+    if (!r || typeof r !== "object" || !Array.isArray((r as any).components)) return undefined;
+    for (const c of (r as any).components) if (!c || typeof c !== "object") return undefined;
+  }
+  return v;
+}
 export function roleOf(card: Card | undefined, components: any[] | undefined): CardRole | undefined {
   if (!card?.role) return undefined;
   return ownButtons(card.rows) === ownButtons(components) ? card.role : undefined;
 }
 // 0.27.6: a specialist card's record from before roles (posted and last edited before 0.27.5): a receipt only when
-// the link's own record of the buttons it last put on that message, each label with its custom id, is a card the
-// specialist named a receipt (its card record, still shown on this message, with labels matching the record's).
-// Otherwise it keeps no role and is marked looked over (roled), so Needs you counts it whatever its labels say.
+// its card record carries the specialist's receipt role, that card record is still shown on this message, and the
+// message's kept labels are exactly the labels of that record's rows (round 3: no comparison of the rows with
+// themselves). Otherwise it keeps no role and is marked looked over (roled), so Needs you counts it.
 export function judgeLegacy(s: State, id: string, m: Shown): void {
-  const c = m.card !== undefined ? s.cards[String(m.card)] : undefined;
-  const rows = c && c.shown === id && Array.isArray(c.rows) && c.rows.length ? c.rows : undefined;
-  const receipt = rows && JSON.stringify(labelsOf(rows)) === JSON.stringify(m.labels ?? null) && roleOf(c, rows) === "receipt";
+  const c = m.card !== undefined ? s.cards?.[String(m.card)] : undefined;
+  const rows = c && c.shown === id ? readableRows(c.rows) : undefined;
+  const receipt = !!rows?.length && c?.role === "receipt"
+    && JSON.stringify(labelsOf(rows)) === JSON.stringify(m.labels ?? null);
   if (receipt) m.role = "receipt"; else delete m.role;
   m.roled = true;
+}
+// 0.27.6, round 3: a record is a retired kind (a grant card, or the review cap's ship-or-hold card) only by a positive
+// marker: an ask with its grant or decision field whose kept labels are exactly that card's options (the grant card's
+// Grant n more rounds and No, for its own n; or Hold it and Ship it with that risk). Anything else is not.
+export function retiredKind(m: Shown): "grant" | "decision" | undefined {
+  if (m.kind !== "ask" || !Array.isArray(m.labels)) return undefined;
+  const same = (want: readonly string[]) => m.labels!.length === want.length && want.every((w, i) => m.labels![i] === w);
+  if (m.grant && !m.decision) {
+    const n = m.grant.rounds;
+    return Number.isInteger(n) && n > 0 && same([grantLabel(n), GRANT_NO]) ? "grant" : undefined;
+  }
+  if (m.decision && !m.grant) return same(DECISION_OPTIONS) ? "decision" : undefined;
+  return undefined;
 }
 // A card's post that began and never heard back: when (at), its buttons then (rows, as a
 // digest), who made it (the link by itself, or Cain's show) and the item it went under.
@@ -394,6 +418,7 @@ export interface Shown {
   roled?: boolean;                   // 0.27.5, round 2: posted or edited by a link that keeps roles; none kept then counts
                                      // 0.27.6: or a record from before roles the link looked over (judgeLegacy)
   retired?: number;                  // 0.27.6: when the link took a retired kind's buttons off by itself (retireOld)
+  stripRefused?: number;             // 0.27.6, round 3: when Discord refused for good to take a retired card's buttons off (strip)
   off?: number;                      // when its buttons came off (0.9.0)
   asks?: boolean;                    // a notice whose last line asks something: never holds the moving Stop (0.10.0)
   gone?: boolean;                    // Discord no longer has it (a 404 putting Stop on it): never holds it again
@@ -1040,6 +1065,7 @@ export class Link {
   private chain: Promise<unknown> = Promise.resolve();
   private keyLocks = new Map<string, Promise<void>>();   // one operation at a time for each grant change key (underKey)
   private sweeping = false;
+  private roleMismatches = 0;          // 0.27.6, round 3: card button edits whose answer lacked the buttons asked for, logged at the sweep
   private headChecked = new Map<string, number>();
   private going = new Map<number, Promise<Put>>();   // cards being put up now (putUp)
   private cainWaits = new Set<number>();             // cards Cain's show waits on now: a lapse found meanwhile is his to hear
@@ -1689,16 +1715,20 @@ export class Link {
     // 0.27.6: the role is kept only when Discord's answer holds exactly the buttons asked for, each label with its
     // custom id in order, the toggle row included. An answer with other buttons, or none to compare, clears it on the
     // card and the message, so the card counts as a choice in Needs you until the specialist names it again.
-    const same = Array.isArray(msg?.components) && buttonPairs(msg.components) === buttonPairs(comps);
+    // Round 3: the answer's rows are checked to be rows of buttons first; an unreadable answer is a mismatch, and
+    // mismatches are counted for one log line at the next sweep (roleMismatches), not one line an edit.
+    const got = readableRows(msg?.components);
+    let same = false;
+    try { same = !!got && buttonPairs(got) === buttonPairs(comps); } catch { same = false; }
     if (c2) { c2.rows = comps; if (kind && same) c2.role = kind; else delete c2.role; }
-    if (kind && !same) this.log(`card ${id}: Discord's answer to the edit doesn't hold the buttons asked for; its role is cleared`);
+    if (kind && !same) this.roleMismatches++;
     // Its labels follow the edit, and its role with them (0.27.5); a card whose buttons all came off keeps the last ones.
     if (msg?.id) {
-      this.remember(s2, msg, { card: id, buttons: comps.length > 0, roled: true,
+      this.remember(s2, got ? msg : { ...msg, components: comps }, { card: id, buttons: comps.length > 0, roled: true,
         ...(comps.length ? { labels: labelsOf(comps) } : { off: this.d.now() }) });
       if (comps.length) {
         const r = s2.messages[String(msg.id)];
-        const now = same ? roleOf(c2, msg.components) : undefined;
+        const now = same ? roleOf(c2, got) : undefined;
         if (now) r.role = now; else delete r.role;
       }
     } else {
@@ -4149,8 +4179,14 @@ export class Link {
         try { await this.migrate(); } catch (e) { this.log(`couldn't look over the cards already posted yet: ${String(e).slice(0, 80)}`); }
       }
       this.backfillLabels();
-      this.legacyRoles();
-      this.retireOld();
+      // 0.27.6, round 3: each on its own, like migrate: one that fails logs and the sweep carries on.
+      try { this.legacyRoles(); } catch (e) { this.log(`couldn't look over the card records from before roles: ${String(e).slice(0, 80)}`); }
+      try { this.retireOld(); } catch (e) { this.log(`couldn't look for retired grant or ship-or-hold cards: ${String(e).slice(0, 80)}`); }
+      if (this.roleMismatches) {
+        const n = this.roleMismatches;
+        this.roleMismatches = 0;
+        this.log(`${n} card button edit${n === 1 ? "" : "s"} since the last sweep came back from Discord without the buttons asked for (or unreadable); their roles were cleared`);
+      }
       await this.sendOwedToggle();
       await this.retryLandings();
       await this.retryDecisions();
@@ -4165,32 +4201,47 @@ export class Link {
   }
 
   // 0.27.6: a specialist card's record from before roles (no roled mark) is looked over once: it stays a row in Needs
-  // you unless the link's own record of its buttons' callbacks shows it is a receipt (judgeLegacy). So the feed's
-  // fallback on labels alone never decides a live card.
+  // you unless its card record says it is a receipt shown on that message with those labels (judgeLegacy). A record
+  // with no card id isn't looked over: the feed still falls back on its exact labels.
+  // Round 3: a record that can't be looked over is marked to count (no role), logged, and the others go on.
   private legacyRoles(): void {
     const s = this.d.load();
-    let n = 0;
-    for (const [id, m] of Object.entries(s.messages)) {
-      if (m.kind !== "card" || m.roled || m.card === undefined || m.question === "stop") continue;
-      judgeLegacy(s, id, m);
-      n++;
+    let n = 0, bad = 0;
+    for (const [id, m] of Object.entries(s.messages ?? {})) {
+      try {
+        if (!m || m.kind !== "card" || m.roled || m.card === undefined || m.question === "stop") continue;
+        judgeLegacy(s, id, m);
+        n++;
+      } catch (e) {
+        bad++;
+        try { delete m.role; m.roled = true; } catch { /* left for the next sweep */ }
+        this.log(`couldn't look over card record ${id.slice(0, 24)}; it counts in Needs you: ${String(e).slice(0, 80)}`);
+      }
     }
-    if (!n) return;
+    if (!n && !bad) return;
     this.d.save(s);
-    this.log(`looked over ${n} card record${n === 1 ? "" : "s"} from before roles`);
+    if (n) this.log(`looked over ${n} card record${n === 1 ? "" : "s"} from before roles`);
   }
 
   // 0.27.6: grant cards and the review cap's ship-or-hold card are retired (0.19.1), and a tap on one writes nothing
   // (retiredTap). One still up is taken off by the link itself, once, at the first sweep after it starts and at any
   // sweep that finds one: recorded as expired with the retired line and when (retired), so Needs you drops it at once,
   // and stripDue takes its buttons off with that line, trying again at later sweeps until Discord takes the edit.
+  // Round 3: only a record that is a retired kind by a positive marker (retiredKind) is taken; one Discord no longer
+  // has (gone) is skipped, and one record that can't be read never stops the others.
   private retireOld(): void {
     const s = this.d.load();
     const ids: string[] = [];
-    for (const [id, m] of Object.entries(s.messages)) {
-      if (!(m.grant || m.decision) || !m.buttons || m.outcome) continue;
-      m.outcome = "expired"; m.why = m.grant ? RETIRED_GRANT : RETIRED_DECISION; m.retired = this.d.now();
-      ids.push(id);
+    for (const [id, m] of Object.entries(s.messages ?? {})) {
+      try {
+        if (!m || m.gone || !m.buttons || m.outcome) continue;
+        const kind = retiredKind(m);
+        if (!kind) continue;
+        m.outcome = "expired"; m.why = kind === "grant" ? RETIRED_GRANT : RETIRED_DECISION; m.retired = this.d.now();
+        ids.push(id);
+      } catch (e) {
+        this.log(`couldn't look at message record ${id.slice(0, 24)} for a retired card: ${String(e).slice(0, 80)}`);
+      }
     }
     if (!ids.length) return;
     this.d.save(s);
@@ -4396,14 +4447,26 @@ export class Link {
     const m = this.d.load().messages[id];
     if (!m || !m.buttons) return "done";
     const line = outcomeLine(m);
-    const gone = () => {
+    // 0.27.6, round 3: a retired card (retireOld) whose message Discord no longer has (404), or whose edit it refuses
+    // for good (any other 4xx but 401 or a rate limit), is marked and never tried again, with one log line: gone for a
+    // 404, stripRefused for a refusal. Either way stripDue stops picking it (buttons false); a tap on one still writes
+    // nothing (retiredTap), and it left Needs you when it was retired.
+    const gone = (refused?: string) => {
       const s = this.d.load();
       const r = s.messages[id];
-      if (r) { r.buttons = false; r.off = this.d.now(); if (r.q) r.q.used = true; this.d.save(s); }
+      if (r) {
+        r.buttons = false; r.off = this.d.now(); if (r.q) r.q.used = true;
+        if (r.retired) { if (refused) r.stripRefused = this.d.now(); else r.gone = true; }
+        this.d.save(s);
+      }
+      if (m.retired) this.log(refused
+        ? `Discord refuses to take a retired card's buttons off (${refused.slice(0, 60)}); the link stops trying`
+        : "a retired card's message is gone from Discord; the link stops trying to take its buttons off");
       return "done" as const;
     };
     const failed = (e: unknown) => {
       if (/discord 404/.test(String(e))) return gone();
+      if (m.retired && /discord 4\d\d/.test(String(e)) && !/discord 4(?:01|29)/.test(String(e))) return gone(String(e));
       this.log(`couldn't take a card's buttons off: ${String(e).slice(0, 80)}`);
       return /discord 429/.test(String(e)) ? "limited" as const : "failed" as const;
     };
