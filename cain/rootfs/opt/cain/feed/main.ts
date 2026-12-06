@@ -155,6 +155,9 @@ export interface State {
   linkBad?: { since: number };
   wait?: { key: string; at: number; kind?: "change" | "retry"; n?: number }; dry: Record<string, { owner: string; pass: boolean; left: number; vocab?: number; prints?: string[]; at: number }>;
   raised: Record<string, string>; started?: boolean; ready?: boolean; asked?: number;
+  // Review round 1 of 0.27.1: a notice notice.sh didn't take (a refusal, a gate hold, its lock), per kind, tried again
+  // on the retry backoff while uploads stay held, apart from the upload wait.
+  owed?: Record<string, { cause: string; same: string; at: number; n: number }>;
 }
 
 // The lock failure told, per feed folder, kept in memory too (Cain 0.24.0): a lock-told file that can't be
@@ -200,20 +203,28 @@ export function makeFeed(e: Env) {
   // there (round 1, point 3), so dedup per kind never hides one another replaced.
   // `same` is what is compared (Cain 0.27.1): a notice whose counts drift while its cause stands (hourly retries
   // through one site outage) passes its cause alone, so one outage is one notice.
+  // Review round 1 of 0.27.1: a notice not taken is owed, apart from the upload wait, and tried again on the retry
+  // backoff (retryOwed) while uploads stay held; a later notice of the same kind replaces it, and one taken or
+  // already told ends it.
   const raise = (kind: string, cause: string, same = cause) => {
-    if (st.raised[kind] === same) return;
+    if (st.raised[kind] === same) { if (st.owed) delete st.owed[kind]; return; }
     const r = notice("tell", kind, cause);
-    if (r === 0 || r === 1) st.raised[kind] = same;
+    if (r === 0 || r === 1) { st.raised[kind] = same; if (st.owed) delete st.owed[kind]; }
+    else { const o = st.owed?.[kind]; st.owed = { ...st.owed, [kind]: { cause, same, at: e.now(), n: o?.same === same ? o.n + 1 : 1 } }; }
     log(`raised ${kind}: ${cause}`);
   };
+  const retryOwed = () => {
+    for (const [k, o] of Object.entries(st.owed ?? {})) if (e.now() - o.at >= C.retryBackoff(o.n)) raise(k, o.cause, o.same);
+  };
   const clear = (kind: string) => {
+    if (st.owed) delete st.owed[kind];
     if (kind in st.raised && notice("clear", C.GROUPS[kind]) === 0) delete st.raised[kind];
   };
   // A good upload clears the failure groups, always (round 2, point 8: one raised outside st.raised too, the
   // lock failure's); surface-stale and surface-setup clear on their own evidence.
   const clearAll = () => {
     if (notice("clear", "surface") !== 0) return;
-    for (const k of C.FAILURES) delete st.raised[k];
+    for (const k of C.FAILURES) { delete st.raised[k]; if (st.owed) delete st.owed[k]; }
     lockTold.delete(F);
     rmSync(p("lock-told"), { force: true });
   };
@@ -492,6 +503,7 @@ export function makeFeed(e: Env) {
     if (live.older) said.push(live.older);
     if (st.linkBad) {
       st.linkBad = undefined;
+      if (st.owed?.["surface-off"]?.cause.startsWith(C.LINK_UNREADABLE)) delete st.owed["surface-off"];
       if (st.raised["surface-off"]?.startsWith(C.LINK_UNREADABLE)) clear("surface-off");
     }
     // Cain 0.27.0: an ask posted, answered or expired, or a card's buttons coming off, is a change too.
@@ -508,8 +520,9 @@ export function makeFeed(e: Env) {
     // the same way); a failed run copy or upload retries after a short doubling backoff. A wait saved by an older
     // version (no kind) never holds, so the first tick after install checks again.
     const w = st.wait;
-    if (w?.kind === "change" && w.key === [tip, ...k].join()) return "waiting after a refusal";
-    if (w?.kind === "retry" && w.key === k.join() && now - w.at < C.retryBackoff(w.n ?? 1)) return "the last try failed; it retries soon";
+    // Review round 1 of 0.27.1: a held tick still tries an owed notice again, on its own backoff, uploading nothing.
+    if (w?.kind === "change" && w.key === [tip, ...k].join()) return (retryOwed(), "waiting after a refusal");
+    if (w?.kind === "retry" && w.key === k.join() && now - w.at < C.retryBackoff(w.n ?? 1)) return (retryOwed(), "the last try failed; it retries soon");
     const retry = () => { st.wait = { key: k.join(), at: now, kind: "retry", n: w?.kind === "retry" && w.key === k.join() ? (w.n ?? 1) + 1 : 1 }; };
     // Only a dry run with row digests holds here: one from before them (0.23.0 and earlier) is run again below,
     // and counting it would block that rerun for good.
@@ -523,7 +536,7 @@ export function makeFeed(e: Env) {
       unpinWaiting();
       // Nothing to pin leaves no waiting.json behind; what is pinned is filtered rows only.
       if (live.file !== null) pinWaiting(live.file);
-    } catch (x) { raise("surface-off", (x as Error).message); retry(); return "the run copy failed"; }
+    } catch (x) { raise("surface-off", `${(x as Error).message}; ${C.SOON}`, C.RETRYING); retry(); return "the run copy failed"; }
     const c = check(gone);
     // Round 2 of review: the texts root held, with their rule, in root's own report (never the uploader's).
     if (live.held.length) c.text = Buffer.concat([c.text, Buffer.from(`\nlive texts held by the feed (each sent only as the generic line, with its link):\n${live.held.join("\n")}\n`)]);
@@ -539,7 +552,7 @@ export function makeFeed(e: Env) {
       // is refused the same way. Anything else (exit 1 from a crash, even after its counts; no result; exit 0 with no
       // approval) is the machine, not the record: it retries on the short backoff, with a fresh check each time.
       const refused = c.code === C.EXIT_REFUSED;
-      const n = C.checkNotice(c.code, c.counts, refused, [tip, ...k].join());
+      const n = C.checkNotice(c.code, c.counts, refused);
       raise("surface-off", n.cause, n.same);
       if (refused) st.wait = { key: [tip, ...k].join(), at: now, kind: "change" };
       else retry();
@@ -572,8 +585,9 @@ export function makeFeed(e: Env) {
     if (r?.code !== 0) {
       // Round 1 of review: a refusal by the Worker (a conflict at the stored revision) is named.
       const refused = C.refusalOf(r?.err ?? "");
-      if (refused) raise("surface-off", `${refused} (exit ${r?.code ?? "none"})`);
-      else raise("surface-off", `the upload failed (exit ${r?.code ?? "none"}), ${c.counts.rowsIn} rows in, ${c.counts.up} up`, `the upload failed (exit ${r?.code ?? "none"})`);
+      // Review round 1 of 0.27.1: every failed upload shares the machine's key with a failed check or run copy.
+      if (refused) raise("surface-off", `${refused} (exit ${r?.code ?? "none"}); ${C.SOON}`);
+      else raise("surface-off", `the upload failed (exit ${r?.code ?? "none"}), ${c.counts.rowsIn} rows in, ${c.counts.up} up; ${C.SOON}`, C.RETRYING);
       retry();
       // Round 2 of review, point 8: a failed put may still have reached the Worker, so what the site shows is
       // unknown: the next tick's rows are due whatever they are, the last uploaded set included.

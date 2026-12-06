@@ -90,9 +90,11 @@ export const EXIT_UNKNOWN = 3;
 // Tenth round (follow-up 8): an outcome the read-back settled as not this snapshot: the store answered,
 // and what it holds is another snapshot (or none). Distinct from 3, where even the read-back failed.
 export const EXIT_UNRESOLVED = 4;
-// Cain 0.27.1: the unattended check's own refusal, these bytes can't be uploaded, and only that.
-// The feed waits for the record's next change on this code alone; a crash (exit 1 from the handler below), a usage or
-// report error (2) or anything else is the machine, not the record, and it retries.
+// Cain 0.27.1: the unattended check's own refusal, these bytes can't be uploaded, and only that: rows the policy
+// blocks (a row warning, a word --strict refuses) or the gate's refusal (an oversize line among them). The feed waits for
+// the record's next change on this code alone. No approval for any other reason (no signing key, no report, no record
+// revision, an input that changed while it was read) is exit 1, and a crash (exit 1 from the handler below), a usage,
+// config, key or report error (2) or anything else is the machine, not the record: the feed retries those.
 export const EXIT_DRY_REFUSED = 5;
 
 const USAGE = `usage:
@@ -738,7 +740,11 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
       const up = s.items.length + built.themed;
       const left = s.excluded_rows + s.skipped_rows + s.unwritten_rows;
       console.error(`unattended: ${up + left} in, ${term} term, ${word} word, ${left - term - word} other, ${up} up, ${built.vocabOnly} by the vocabulary, ${built.allowSaved} by the allow list.`);
-      return approval ? 0 : EXIT_DRY_REFUSED;
+      // Review round 1 of 0.27.1: 5 only when these bytes themselves are refused and nothing of the machine stands in
+      // the way of an approval; with a key, a report and a revision missing, fixing them is what lets it through.
+      const bytesRefused = !gated || !!problems.warnings.length || !!problems.leftovers.length || !!problems.unknown.length;
+      const machineOk = !!signingKey && !!report && !!rev.revision && !still;
+      return approval ? 0 : bytesRefused && machineOk ? EXIT_DRY_REFUSED : 1;
     }
     return 0;
   }

@@ -263,7 +263,7 @@ like rows kept only by the large word list: a word you add to your allow list ch
 already needs a new dry run of yours, and after that only many new rows hold. A dry run you turned on before
 0.24.0 has no row digests: the App runs it once again and its line says so; turn that one on. A
 filter changed meanwhile sends nothing. A failed check runs again at the next change of the record or the
-filter, and not before, when it is a refusal (the exporter's own answer no, its exit 5: the same record fails the same
+filter, and not before, when it is a refusal (the exporter's own answer no, its exit 5, given only when the bytes themselves are refused: the same record fails the same
 way); any other failed check (one that crashed, even after its counts, timed out, left no result or gave no approval),
 a failed upload, or a failed run copy, is tried
 again after 5, 10, 20, 40 minutes and then hourly (0.27.1: before, these could wait a day, and a wait saved by an
@@ -296,7 +296,7 @@ variables that script reads.
 **Alarms** come through the App's own channel (Discord and your phone), once each, each kind on its own so
 none replaces another: "Your site stopped updating" (a failed check or upload, a broken run copy, an added
 terms file it can't read; a failed check says whether it retries soon or waits for the next change to your list, and
-is told again when that changes, or a new record or a changed filter is refused; right after installing 0.27.1 one more notice may come for an outage already told), "Your site's feed can't take its lock" (an alarm of its own, told once per cause),
+is told again only when that changes: one notice per refusal, and one per outage however its failures alternate; a notice that couldn't be sent is tried again after 5, 10, 20, 40 minutes, then hourly; right after installing 0.27.1 one more notice may come for an outage already told), "Your site's feed can't take its lock" (an alarm of its own, told once per cause),
 "Your site's feed stopped running" (its
 status over 15 minutes old, or missing 15 minutes after the App started; it clears once the status is written
 again), "Your site's record isn't fresh" (no fetch for a day; it clears once the App's copy

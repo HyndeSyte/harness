@@ -125,15 +125,18 @@ export const retryBackoff = (n: number) => Math.min(5 * MIN * 2 ** Math.max(0, n
 // exit 0) is the machine and retries.
 export const EXIT_REFUSED = 5;
 // A failed check's surface-off notice: its text says what happens next, and its dedup key (what raise compares)
-// carries that outcome, and for a refusal the very parts of its wait key (the record's tip and the policy key: owner,
-// added terms, enabled dry run, live rows), never the counts. So a refusal after retries is told, a refusal of a new
-// record or of a changed filter is told, and hourly retries through one outage stay one notice. A key saved by an older
-// version is not adopted (Cain 0.27.1): it doesn't match, so at most one more notice goes out after the install.
-export function checkNotice(code: number, counts: Counts | null, refused: boolean, waitKey: string) {
-  const head = `the check failed (exit ${code})`;
+// is the outcome alone (review round 1 of 0.27.1): REFUSED for the exporter's refusal, RETRYING for every failure of
+// the machine (a crashed or timed-out check, one with no approval, a failed run copy, a failed upload), never a tip,
+// a policy key, an exit code or counts. So one refusal episode is one notice however many commits or live-row
+// changes it stands through, one outage of alternating failures is one notice, and a change of outcome (retrying to
+// refused, or back) is told again. A key saved by an older version is not adopted: at most one more notice after the
+// install.
+export const REFUSED = "refused", RETRYING = "retrying";
+export const SOON = "it retries soon";
+export function checkNotice(code: number, counts: Counts | null, refused: boolean) {
   return {
-    cause: `${head}${counts ? `, ${counts.rowsIn} rows in, ${counts.up} up` : ""}; ${refused ? "it waits for the next change to your list" : "it retries soon"}`,
-    same: refused ? `${head}: refused at ${waitKey}` : `${head}: retrying`,
+    cause: `the check failed (exit ${code})${counts ? `, ${counts.rowsIn} rows in, ${counts.up} up` : ""}; ${refused ? "it waits for the next change to your list" : SOON}`,
+    same: refused ? REFUSED : RETRYING,
   };
 }
 
