@@ -290,8 +290,10 @@ variables that script reads.
 5. "Your site's old key is checked" reaches your phone: Cain starts the Build that adds the status's key-list
    line and retires the old key. After its Ship, from that main: the key list pipe and `wrangler pages deploy`
    (surface/README.md, Deploy by hand), then the live check.
-6. The App then proves the rotation (the new key works, the old one is refused) and sends the dry run line;
-   run the command it carries.
+6. The App then proves the rotation (the new key works, the old one is refused) and sends the dry run line,
+   "Your site is paused for a new filter", with the counts and the filter's id. To turn that filter on, at the Pi
+   (0.27.2: the command is here, not in the message, which is read on a phone):
+   `echo <id> | sudo docker exec -i $(sudo docker ps --format '{{.Names}}' | grep 0fcc2575_cain) sh -c 'cat > /data/surface-feed/enabled'`.
 
 **Alarms** come through the App's own channel (Discord and your phone), once each, each kind on its own so
 none replaces another: "Your site stopped updating" (a failed check or upload, a broken run copy, an added
@@ -632,6 +634,45 @@ and each open change's round count.
 
 The sign-in, token and allowlist live in this add-on's private storage (`/data`),
 which is included in Home Assistant backups.
+
+### Your Claude sign-in across restarts (since 0.27.2)
+
+Cain's session keeps his sign-in in his own Claude Code folder, `/data/cain/.claude`
+(`.credentials.json` there): his session runs with `HOME=/data/cain` and nothing sets
+`CLAUDE_CONFIG_DIR`, a token or a key helper. A sign-in on the Cain page is typed into that same
+session, as his user, so it is saved in that same file.
+
+Each start of his session logs one line about his sign-in, read as him, beginning
+`[cain] his sign-in at this start:`. It gives the config folder (`/data/cain/.claude`, with
+"HOME/.claude, CLAUDE_CONFIG_DIR unset"), whether the sign-in file there is readable as cain, the
+time its access runs out and the time its renewal runs out, each in his time zone with how far off
+it is, and, from 3 days before the renewal runs out, that Claude Code shows its "run /login to
+renew" notice at each start now.
+
+Only the two times are read from the file (`claudeAiOauth.expiresAt` and
+`claudeAiOauth.refreshTokenExpiresAt`), never a token. Access running out is normal: Claude Code
+renews it by itself. When the renewal runs out, a real sign-in on the Cain page is needed; the
+line says when, and from 3 days before it Claude Code's note shows at each start. That step is
+bounded at 20 seconds; if it fails or runs past that, the log says so in a fixed line with its exit
+code ("the sign-in facts step failed (exit N)") and his session starts anyway. The same fixed line is
+logged when the step exits 0 but gives an empty line (its exit given as "empty"), and when the step
+couldn't look at the sign-in at all (it then exits 3).
+
+The sign-in file is opened once, without following a link, checked to be a plain file and read at
+most 1 MB; a link, a folder, a pipe, a file too big or one that can't be read gets a fixed line saying
+so, and the start goes on.
+
+Every start also makes that folder exactly cain:cain 0700, and the sign-in file in it exactly cain:cain
+0600 (owner, group and every mode bit checked, so a folder of his left at 0755 is put right too), before
+his session starts, and says so in the log when it had to ("his Claude folder: ... made his own"):
+Claude Code can't save a sign-in in a folder that isn't his, and says nothing of it. That step never
+reads the file, follows no link and changes nothing outside his Claude folder. It hands him only a
+folder or file that he or root owns now; one another user owns is left as it is, and the log says so
+("... belongs to ..., neither his nor root's: left as it is"). It checks the open flags it needs before
+it opens or makes anything; if the runtime lacks one, it changes nothing, says so in a fixed line and
+exits 3. It is bounded at 20
+seconds: past that it is stopped (timeout's exit 124, 137 when it had to be killed, or 143), the log
+says so with the exit code, and his session starts anyway.
 
 ## Cain's own user (since 0.12.0)
 
@@ -1102,6 +1143,39 @@ back anything, it has no Supervisor access, and no switch.
   that looked unhealthy), to check the Supervisor log for who asked and why, and that if the watchdog
   asked, the App looked unhealthy to it, and that is what to fix, not the watchdog. Nothing rolls
   back by itself. Within a day of an update it carries the update line too, with the same words.
+- **One message per moment** (0.27.2): the restart alarms one probe call raises (a container start, a start
+  of his session, or a pass's start count) go to `notice.sh tells` together, and his bot sends their texts as
+  one message, in the order raised, joined by a blank line (in more than one only past Discord's 2000
+  characters, never splitting an alarm). Each alarm's own text goes in, two alarms of one group included,
+  and each keeps its own group, cause and Home Assistant push. The probe keeps an alarm's flag only for each
+  alarm `tells` says it took (its `took <alarm>` line). A joined message his bot didn't take is tried again
+  at once alarm by alarm, unless the send ran out of time (Discord may have posted it): then its alarms wait for
+  the next tick, each alone, rather than a second copy at once. A quiet alarm his bot still hasn't taken after
+  that goes to Home Assistant in the same call, as a quiet alarm on its own does. Each send that went through is saved at once, and a group is marked sent only once
+  every text it held went through; one still not through keeps its own alarm, sent alone by the next tick.
+  One install's start once sent four messages at once.
+- **What his bot says** (0.27.2, the format): each alarm reaches his DM as its title in bold, then a line or
+  two (`notice.sh dm <alarm> [cause]` shows it). The stock sentences (that the App's log has the details,
+  who can ask for a stop, the documentation's way back, that nothing rolls back by itself) stay in Home
+  Assistant's text and here, and a title isn't said twice. Alarms the App heals by itself with nothing
+  waiting on him are quiet: the stops the Supervisor asked for (asked-loop and update-asked),
+  the App restarting itself, the fresh lock, a long turn, the review cap's holds, and the site feed's passing
+  troubles (dropped, empty, lock, stopped). The restart counts that can mean Cain keeps crashing push, on his
+  bot and in Home Assistant (review round 1): restarts, self-loop, unseen-loop, boots, start-loop and their
+  update lines (update-exits, update-unseen, update-boots, update-starts). A
+  quiet alarm goes to his DM as Discord's silent message (no push) and not to Home Assistant's push, unless his bot
+  missed it: then Home Assistant pushes it as any alarm;
+  a restart count says only its count (the update lines keep their sentence). The review cap's paused answers
+  and a feed that hasn't read the record for a day push: each waits on a fix. Discord's markdown marks in a
+  cause are shown as they are (`_ * ~` and backtick, `|`, and a `>` that starts a line), and a cause or log
+  line is cut at 400 characters, so one alarm always fits in one Discord message. The quiet heals' own alarm (heals-unsaid) still pushes: Home
+  Assistant is its way round a bot that didn't take the count. Everything else pushes as before: Cain stopped
+  or not answering, a sign-in, the Watchdog switch, his site stopped or paused for a new filter, its keys,
+  and the safety checks. Clears are quiet too, and so is a moment's packed message when every alarm in it is quiet (one that needs him makes it push). The keeper's lines (a rollback, a give-up) push; the probe's count of quiet heals is quiet. The site's
+  dry run says its counts in plain words and the filter's id, with no command (the command is under Your
+  site, step 6). The run script no longer sends a sign-in DM of its own: the probe's sign-in alarm is the
+  one, and notice.sh itself sets the mark watch.sh reads as "he was told" once that alarm reached his bot or Home
+  Assistant, so watch.sh's sign-in alarm stays the fallback when the probe isn't running. One install once sent eight DMs, four of them restart counts and two for one sign-in.
 - **Every start together**: each kind of start above is counted in its own windows, so a loop that
   mixes kinds (5 asked restarts and 3 unseen ends in an hour) or paces one kind under its own limits
   would stay under each of them. One combined window counts them all, whatever the kind: each
