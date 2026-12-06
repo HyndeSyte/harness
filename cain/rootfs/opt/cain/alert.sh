@@ -1,6 +1,7 @@
 #!/bin/bash
 # Send the owner a Discord DM from Cain's bot, without Claude: used when Claude
-# itself can't run (its sign-in expired). Text is the first argument.
+# itself can't run (its sign-in expired). Text is the first argument; a second argument "quiet" (Cain
+# 0.27.2) sends it without a push to his phone.
 # The token never reaches the log or a command line.
 set -u
 # Where the token and the allowlist are: the run script says (C1 moved them to root's places).
@@ -20,5 +21,7 @@ auth=(-H "@$hdr")
 channel=$(curl -fsS -m 20 "${auth[@]}" -d "$(jq -nc --arg r "$owner" '{recipient_id: $r}')" \
   "$api/users/@me/channels" | jq -r '.id // empty') || true
 [ -n "$channel" ] || { echo "alert: could not open the DM" >&2; exit 1; }
-curl -fsS -m 20 -o /dev/null "${auth[@]}" -d "$(jq -nc --arg c "$1" '{content: $c, flags: 4}')" \
+# Flags: 4 hides link previews; 4096 (Cain 0.27.2) is Discord's silent message, in his DM with no push.
+flags=4; [ "${2:-}" = quiet ] && flags=4100
+curl -fsS -m 20 -o /dev/null "${auth[@]}" -d "$(jq -nc --arg c "$1" --argjson f "$flags" '{content: $c, flags: $f}')" \
   "$api/channels/$channel/messages" || { echo "alert: send failed" >&2; exit 1; }

@@ -5,6 +5,10 @@
 - Restart alarms no longer fire for a normal install or backup. The stops and starts Home Assistant makes for a backup of the App, or to install an update, are now counted as maintenance, not as restarts.
 - A real loop of restarts, asked for or crashing, still alarms as before.
 - Restart alarms raised at the same moment now reach you as one message instead of one each.
+- Alarms are short now: a bold title, then a line or two about what it means, without the stock sentences about logs and who asked.
+- Alarms about things the App fixes by itself, like restart counts, arrive silently in your DM, with no buzz on your phone and no Home Assistant push. Anything that needs you, or means Cain can't answer, still buzzes.
+- One sign-in problem is one alarm, not two.
+- The site's "paused for a new filter" message gives its counts in plain words and no longer carries a command for the Pi.
 
 ## 0.27.1
 
