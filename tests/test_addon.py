@@ -1178,7 +1178,7 @@ def test_the_apps_alarms_reach_the_owner_from_root_by_his_bot_and_home_assistant
     for d in (opt, data, stub, bindir):
         d.mkdir()
     (opt / "alert.sh").write_text('#!/bin/bash\n[ -f "$STUB/discord-up" ] || exit 1\n'
-                                  'printf "%s | %s | %s\\n" "$TOKEN_FILE" "$ACCESS_FILE" "$1" >> "$STUB/discord"\n')
+                                  'printf "%s | %s | %s\\n" "$TOKEN_FILE" "$ACCESS_FILE" "${1//$\'\\n\'/ }" >> "$STUB/discord"\n')
     # Home Assistant's side: curl, which reads its address from stdin; what it was given is kept.
     (bindir / "curl").write_text('#!/bin/bash\n[ -f "$STUB/ha-up" ] || exit 7\ncat > "$STUB/curl-stdin"\n'
                                  'printf "%s\\n" "$@" > "$STUB/curl-args"\nfor a in "$@"; do last="$a"; done\n'
@@ -1264,9 +1264,9 @@ def test_the_apps_alarms_reach_the_owner_from_root_by_his_bot_and_home_assistant
     (data / "link/discord.env").write_text("DISCORD_BOT_TOKEN=x\n")
     call("tick")
     assert len(read("discord")) == 1 and read("discord")[0].startswith(f"{data.as_posix()}/link/discord.env | ")
-    assert read("discord")[0].endswith("isn't a breach. The App tries the check again every 10 minutes, and he comes back by himself once it finishes. "
-                                       "The App keeps his link and the calendar App's cards running meanwhile, and the way back is in the App's "
-                                       "documentation, under If Cain stops. The Cain App's log has the details.")
+    # Cain 0.27.2, the format: a bold title, then the body without the stock sentences (flattened to one line here).
+    assert read("discord")[0].endswith("| **Cain is paused** The safety check of his own user couldn't finish, so his session is held. This isn't a breach. "
+                                       "The App tries the check again every 10 minutes, and he comes back by himself once it finishes.")
     n = len(read("ha"))
     call("tick"); call("tell", "held")
     assert len(read("discord")) == 1 and len(read("ha")) == n            # raised already: nothing new
@@ -1278,9 +1278,8 @@ def test_the_apps_alarms_reach_the_owner_from_root_by_his_bot_and_home_assistant
     call("tell", "breach")
     assert (field("stop", "kind"), field("session", "kind"), field("switch", "kind")) == ("breach", "session", "switch-failed")
     assert field("switch", "cause") == "the smoke test failed" and "(the smoke test failed)" in read("discord")[-3]
-    assert read("discord")[-1].endswith("| Cain is stopped: a safety check of his own user failed after his update, so he won't run on this version. "
-                                        "A fixed update brings him back by itself. The App keeps his link and the calendar App's cards running meanwhile, "
-                                        "and the way back is in the App's documentation, under If Cain stops. The Cain App's log has the details.")
+    assert read("discord")[-1].endswith("| **Cain is stopped** A safety check of his own user failed after his update, so he won't run on this version. "
+                                        "A fixed update brings him back by itself.")
     # A lesser alarm doesn't replace a greater one in its group: the App stopping itself after a breach.
     call("tell", "exited")
     assert field("stop", "kind") == "breach"
@@ -1315,8 +1314,8 @@ def test_the_apps_alarms_reach_the_owner_from_root_by_his_bot_and_home_assistant
     # running again nor his move clears, only his prompt back (clear screen).
     call("tell", "waiting")
     assert field("screen", "kind") == "waiting" and (posted()["group"], posted()["alarm"]) == ("screen", "waiting")
-    assert read("discord")[-1].endswith("| Cain isn't answering: a question is waiting on his screen, where no one answers it, "
-                                        "and Esc didn't clear it. The App starts his session fresh by itself. The Cain App's log has the details.")
+    assert read("discord")[-1].endswith("| **Cain isn't answering** A question is waiting on his screen, where no one answers it, "
+                                        "and Esc didn't clear it. The App starts his session fresh by itself.")
     call("clear", "running")
     call("clear", "switched")
     assert field("screen", "kind") == "waiting"
@@ -1518,8 +1517,10 @@ def test_cain_status_gives_facts_not_the_screen():
 
 def test_cain_tells_the_owner_once_when_its_signin_expires():
     run = (CAIN / "rootfs/etc/services.d/cain/run").read_text()
-    assert 'state" = login_needed ] && [ ! -f /data/alerted-login ]' in run
-    assert "touch /data/alerted-login" in run and "rm -f /data/alerted-login" in run
+    # Cain 0.27.2: the probe's sign-in alarm tells him, and notice.sh marks him told once it is delivered
+    # (cain/tests/alarm-format.test.ts runs it); the run script only takes the mark down once he is signed in.
+    assert "rm -f /data/alerted-login" in run and "touch /data/alerted-login" not in run
+    assert 'touch "$ALERTED"' in (CAIN / "rootfs/opt/cain/notice.sh").read_text()
     alert = (CAIN / "rootfs/opt/cain/alert.sh").read_text()
     code = "\n".join(l for l in alert.splitlines() if not l.strip().startswith("#"))
     # The token is only written to a private header file, then dropped.
@@ -2536,7 +2537,7 @@ def test_the_alarm_channel_is_read_back_without_dane(tmp_path):
     for d in (opt, data, stub, bindir, data / "work", data / "link"):
         d.mkdir()
     (data / "link/discord.env").write_text("DISCORD_BOT_TOKEN=x\n")
-    (opt / "alert.sh").write_text('#!/bin/bash\nprintf "%s\\n" "$1" >> "$STUB/discord"\n')
+    (opt / "alert.sh").write_text('#!/bin/bash\nprintf "%s\\n" "${1//$\'\\n\'/ }" >> "$STUB/discord"\n')
     (bindir / "curl").write_text('#!/bin/bash\ncat > /dev/null\nfor a in "$@"; do last="$a"; done\n'
                                  'printf "%s\\n" "$last" >> "$STUB/ha"\n')
     for f in (opt / "alert.sh", bindir / "curl"):

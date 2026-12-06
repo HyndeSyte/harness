@@ -760,7 +760,7 @@ describe("a frozen session is healed first, and he hears only if that fails (0.2
       expect([k, says().length]).toEqual([k, k >= 4 ? 1 : 0]);
       t = at + FRESH_GAP_S + 300;
     }
-    expect(says()).toEqual([["say", "Cain froze and was restarted 4 times today. Each fresh start brought him back."]]);
+    expect(says()).toEqual([["say", "Cain froze and was restarted 4 times today. Each fresh start brought him back.", "quiet"]]);
     expect(w.tells()).toEqual([]);
   });
   test("a second freeze within the hour of a fresh start is told at once, worded apart, and its clear is told (round 1, 8)", async () => {
@@ -943,7 +943,7 @@ describe("a frozen session is healed first, and he hears only if that fails (0.2
     const dir = mkdtempSync(join(tmpdir(), "stuck-say-"));
     mkdirSync(join(dir, "opt"));
     // alert.sh: the first send fails, every later one is delivered.
-    writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\nif [ ! -e "${dir}/failed" ]; then : > "${dir}/failed"; exit 1; fi\nprintf '%s\\n' "$1" >> "${dir}/bot"\n`, { mode: 0o755 });
+    writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\nif [ ! -e "${dir}/failed" ]; then : > "${dir}/failed"; exit 1; fi\nprintf '%s\\n' "\${1//$'\\n'/ }" >> "${dir}/bot"\n`, { mode: 0o755 });
     const env = { ...process.env, NOTICE_OPT: join(dir, "opt"), NOTICE_DATA: dir, NOTICE_OPTIONS: join(dir, "options.json") };
     const real = (line: string) => Bun.spawnSync(["bash", NOTICE, "say", line], { env }).exitCode;
     // notice.sh say: exit 0 only on delivery.
@@ -1162,7 +1162,7 @@ describe("the quiet heal's follow-ups (0.25.3)", () => {
     try { await w.pass(T); } finally { w.faults.write = undefined; }
     expect(says(w)).toEqual([]);
     await run(w, T + 300, T + 3600);
-    expect(says(w)).toEqual([["say", "Cain froze and was restarted 4 times today. Each fresh start brought him back."]]);
+    expect(says(w)).toEqual([["say", "Cain froze and was restarted 4 times today. Each fresh start brought him back.", "quiet"]]);
   });
   test(`after ${SAY_TRIES} failed sends, every line still owed goes as one grouped alarm, once (follow-up 3)`, async () => {
     const w = world();
@@ -1181,7 +1181,7 @@ describe("the quiet heal's follow-ups (0.25.3)", () => {
     const w = world();
     owe(w, { healsTold: T - 600, sayOwed: "Cain froze and was restarted 4 times today. Each fresh start brought him back." });
     await run(w, T, T + 1800);
-    expect(says(w)).toEqual([["say", "Cain froze and was restarted 4 times today. Each fresh start brought him back."]]);
+    expect(says(w)).toEqual([["say", "Cain froze and was restarted 4 times today. Each fresh start brought him back.", "quiet"]]);
     expect(JSON.parse(readFileSync(w.p.stuck, "utf8")).sayOwed).toBeUndefined();
   });
 
@@ -1329,7 +1329,7 @@ describe("the quiet heal's follow-ups, round 2 (0.25.3)", () => {
   function rig() {
     const dir = mkdtempSync(join(tmpdir(), "heals-notice-"));
     mkdirSync(join(dir, "opt"));
-    writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\nprintf '%s\\n' "$1" >> "${dir}/bot"\n`, { mode: 0o755 });
+    writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\nprintf '%s\\n' "\${1//$'\\n'/ }" >> "${dir}/bot"\n`, { mode: 0o755 });
     writeFileSync(join(dir, "options.json"), JSON.stringify({ notice_hook: "h".repeat(40) }));
     const posts: any[] = [];
     const server = Bun.serve({ port: 0, async fetch(req) { posts.push(await req.json()); return new Response("ok"); } });
@@ -1438,7 +1438,7 @@ process.exit(0);
     const w = world();
     owe(w, { says: [{ n: 4, at: T + 600 }] });
     await w.pass(T);
-    expect(says(w)).toEqual([["say", LINE]]);
+    expect(says(w)).toEqual([["say", LINE, "quiet"]]);
   });
 
   // -- H: no module-level fault hook ------------------------------------------------------------------
@@ -1457,7 +1457,7 @@ describe("delivery: his bot and the phone, both at the raise, once a stop", () =
   function rig() {
     const dir = mkdtempSync(join(tmpdir(), "stuck-notice-"));
     mkdirSync(join(dir, "opt"));
-    writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\nprintf '%s\\n' "$1" >> "${dir}/bot"\n`, { mode: 0o755 });
+    writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\nprintf '%s\\n' "\${1//$'\\n'/ }" >> "${dir}/bot"\n`, { mode: 0o755 });
     const hook = "h".repeat(40);
     writeFileSync(join(dir, "options.json"), JSON.stringify({ notice_hook: hook }));
     const posts: any[] = [];
@@ -1475,7 +1475,8 @@ describe("delivery: his bot and the phone, both at the raise, once a stop", () =
       expect(await call("tell", "usage-limit", "seen on his screen")).toBe(0);
       expect(posts.map((x) => [x.path, x.body.state, x.body.group, x.body.alarm])).toEqual([[`/api/webhook/${hook}`, "on", "stuck", "usage-limit"]]);
       expect(posts[0].body.title).toBe("Cain hit his Claude usage limit");
-      expect(bot()).toEqual([posts[0].body.message]);
+      // Cain 0.27.2, the format: his bot says the title in bold and the text without the stock sentence (one line here).
+      expect(bot()).toEqual([`**Cain hit his Claude usage limit** ${posts[0].body.message.replace(" The Cain App's log has the details.", "")}`]);
       await Bun.sleep(1100);                                            // past the (shortened) day
       expect(await call("tell", "usage-limit", "seen on his screen")).toBe(0);
       expect(await call("tick")).toBeLessThanOrEqual(1);
@@ -1530,7 +1531,7 @@ describe("the quiet heal's follow-ups, round 3 (0.25.3)", () => {
   function rig() {
     const dir = mkdtempSync(join(tmpdir(), "heals-down-"));
     mkdirSync(join(dir, "opt"));
-    writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\n[ -e "${dir}/bot-down" ] && exit 1\nprintf '%s\\n' "$1" >> "${dir}/bot"\n`, { mode: 0o755 });
+    writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\n[ -e "${dir}/bot-down" ] && exit 1\nprintf '%s\\n' "\${1//$'\\n'/ }" >> "${dir}/bot"\n`, { mode: 0o755 });
     writeFileSync(join(dir, "options.json"), JSON.stringify({ notice_hook: "h".repeat(40) }));
     const posts: any[] = [];
     const server = Bun.serve({ port: 0, async fetch(req) {
