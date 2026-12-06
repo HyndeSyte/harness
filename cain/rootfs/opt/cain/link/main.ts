@@ -84,7 +84,7 @@ import { armFlag, drillDeps, drillKeyFrom, linkDrillStore, storeMarkPub } from "
 import { type EnrollmentStore, keyFingerprint, noteArmedEnrollment, parseEnrollment, type PassDeps, registerInstalls, shipPass, acceptWaitMs, reconcilePasses, KEEPER_WATCHES } from "./ship-pass";
 import { linkRoutes, rootFetch } from "./http";
 import { GrantUnsaved, readGrants, recordGrant } from "../review/grants";
-import { appendCapped, asideOf, capState, DECISIONS_FILE, GRANTS_FILE, GUARD_LOG, holdLogged, keeperArmedText, KEEPER_SLUGS, type KeeperReply, recordDecision, roundCapNow, ROUNDS_FILE, SETTINGS_FILE, sweepTemps } from "./cap";
+import { appendCapped, asideOf, capState, DECISIONS_FILE, GRANTS_FILE, GUARD_LOG, holdLogged, keeperArmedText, KEEPER_SLUGS, type KeeperReply, readDecided, recordDecision, roundCapNow, ROUNDS_FILE, SETTINGS_FILE, sweepTemps } from "./cap";
 import { readRounds } from "../review/rounds";
 import { capPaths, clearAlarm, raiseAlarm, selfCheck } from "../capfiles";
 import { countStarts, recordStart } from "../other-cap";
@@ -304,6 +304,8 @@ const link = new Link({
   decided: (id, choice, at) => recordDecision(DECIDED, id, choice, at, { onCorrupt: asideAlarm }),
   roundCap: () => roundCapNow(),
   rounds: () => readRounds(ROUNDS_FILE),
+  // 0.26.0 review round 2: his taps at the cap as kept, read before a passed cut check's Ship card.
+  answers: () => capOff ? null : readDecided(DECIDED),
   // 0.18.0: the owner's grants of extra review rounds (/data/review-grants.json, root:cain 0640), written
   // here only, on his tap on Cain's grant card, durably, made root:cain 0640 at every write and recreation.
   grants: () => readGrants(GRANTS_FILE),

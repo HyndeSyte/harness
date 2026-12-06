@@ -109,6 +109,64 @@ describe("Home", () => {
     expect(mockRouter.push).toHaveBeenCalledWith("/needs-you");
   });
 
+  // Cain 0.27.0 (snapshot version 5): what waits on his tap in Discord, live, above the things to do.
+  const DM = "100000000000000001";
+  const wait = (n: number, text: string, hoursAgo: number, item: string | null = null) => ({
+    text,
+    link: `https://discord.com/channels/@me/${DM}/${String(200000000000000000n + BigInt(n))}`,
+    posted: new Date(now.getTime() - hoursAgo * 3_600_000).toISOString(),
+    item,
+  });
+  const withWaiting = (waiting: ReturnType<typeof wait>[]): Board => ({ ...toBoard({ ...makeFixture(now), waiting }), asks: FIXTURE_ASKS });
+
+  test("an open ask shows first, with its question, its age and Open in Discord, which opens that very message", () => {
+    const open = jest.spyOn(window, "open").mockImplementation(() => null);
+    set(withWaiting([wait(1, "Is the business-license packet filed?", 2)]));
+    show(<Home />);
+    expect(text("heading")).toBe("A few things need you. Cain has the rest.");
+    const id = "200000000000000001";
+    expect(text(`wait-${id}-line`)).toBe("In Discord · asked today");
+    expect(text(`wait-${id}`)).toContain("Is the business-license packet filed?");
+    expect(screen.getByTestId(`wait-${id}`).compareDocumentPosition(screen.getByTestId("need-F1")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(text("need-F1-line")).toMatch(/^To do · /);
+    fireEvent.click(screen.getByTestId(`wait-${id}-open`));
+    expect(open.mock.calls[0][0]).toBe(`https://discord.com/channels/@me/${DM}/${id}`);
+    open.mockRestore();
+  });
+
+  test("answered and expired asks leave: the next snapshot without them shows only the things to do", () => {
+    set(withWaiting([]));
+    show(<Home />);
+    expect(screen.queryAllByTestId(/^wait-/).length).toBe(0);
+    expect(text("heading")).toBe("One thing needs you. Cain has the rest.");
+  });
+
+  test("a held text shows only the generic line, with its link", () => {
+    set(withWaiting([wait(2, "A question waits in Discord", 30)]));
+    show(<NeedsYou />);
+    expect(text("wait-200000000000000002")).toBe("In Discord · asked yesterdayA question waits in DiscordOpen in Discord");
+  });
+
+  test("a hand-kept row and a live ask for the same item show once, as the ask", () => {
+    set(withWaiting([wait(3, "Find a sight-in slot this week?", 1, "F1")]));
+    show(<NeedsYou />);
+    expect(screen.queryByTestId("need-F1")).toBeNull();
+    expect(screen.getAllByTestId(/^wait-\d+$/).length).toBe(1);
+    expect(text("sub")).toBe("One thing waiting on you.");
+  });
+
+  test("round 1, fix 5: past the 50 rows sent, the count waiting in Discord shows with a link to the conversation", () => {
+    const open = jest.spyOn(window, "open").mockImplementation(() => null);
+    const rows = Array.from({ length: 50 }, (_, i) => wait(i + 1, `Question ${i + 1}?`, i + 1));
+    set({ ...toBoard({ ...makeFixture(now), waiting: rows, waiting_more: 7 }), asks: FIXTURE_ASKS });
+    show(<NeedsYou />);
+    expect(text("wait-more")).toBe("Seven things more wait on your tap in Discord.Open in Discord");
+    fireEvent.click(screen.getByTestId("wait-more-open"));
+    expect(open.mock.calls[0][0]).toBe(`https://discord.com/channels/@me/${DM}`);
+    expect(text("sub")).toMatch(/^58 things waiting on you\.$/);
+    open.mockRestore();
+  });
+
   test("the In motion row says what is still being written up, in neutral words", () => {
     set(fixture({ unwritten_rows: 3 }));
     show(<Home />);
@@ -127,13 +185,12 @@ describe("loading, stale, offline and failing, calmly", () => {
     expect(screen.queryByTestId("notice")).toBeNull();
   });
 
-  test("stale: the bar says how old, plainly, and one Retry", () => {
+  test("stale: the bar says how old, plainly, and nothing else (no notice, no Retry)", () => {
     set(toBoard(makeFixture(new Date("2026-12-03T11:00:00.000Z"))), "stale");
     show(<Home />);
     expect(text("updated")).toBe("Updated 3 hours ago");
-    expect(text("notice-text")).toBe("No new update for 3 hours.");
-    fireEvent.click(screen.getByTestId("retry"));
-    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("notice")).toBeNull();
+    expect(screen.queryByTestId("retry")).toBeNull();
     expect(screen.getByTestId("sec-needs")).toBeTruthy();
   });
 

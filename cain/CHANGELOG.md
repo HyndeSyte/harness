@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.27.0
+
+- Your site's Needs you now starts with what is actually waiting on your tap in Discord: each open question or card with buttons, in the words you saw there, how long ago it was asked, and an Open in Discord button that takes you to that very message.
+- When you answer a question, it expires or its buttons come off, it leaves your site at the next upload, usually within a minute or two.
+- Things on your list marked for you still show, below the live questions, as things to do rather than taps. An item that also has a live question shows once, as the question.
+- A question whose words your site's filter would keep at home shows only as "A question waits in Discord", with its link and nothing else.
+- An edit to the plain lines on your list now updates your site too.
+- If the App can't read what waits in Discord, your site simply keeps what it last showed (the top of the page says when it was last updated) and nothing new goes up until it can; you're told after 10 minutes, with the record and field that couldn't be read. That holds right after installing too.
+- A question you answered never comes back on your site from an older copy of Discord's records: the site waits for the newer copy instead.
+- A change to what waits on your tap goes up at once, even right after a failed upload or a failed dry run.
+- After installing, deploy the site from main as usual, before you turn on the new dry run line.
+
+## 0.26.0
+
+- A change held after its last review round, with a serious finding left, can now ship once the parts that finding is about are cut and one outside check of the cut passes. Before, it stayed held for good.
+- The check reads the whole cut itself (the code taken out since the last round), never only Cain's account of it, and asks whether the cut removes each serious risk and adds none. If it can't see all of the cut, it can't pass. The tests on that exact version must also have passed on GitHub before its Ship card shows.
+- It runs once per change, ever, and only after the last round. OpenAI answers it, or Gemini when OpenAI is down, never Claude.
+- If it passes, the Ship card for that exact version says the parts were cut, with the last round's review line and the check's own line. If it fails, the change stays held, with no second try.
+- The check reads only the cut itself and the last round's serious findings. Cain's own note of what he cut stays on the Pi and never reaches it.
+- The Ship card for a cut shows only once every required test on that exact version is there and passed. A missing test holds it, and a failed one is said as failed.
+- If you answer the held change's decision, or grant it more rounds, after the cut check was started, the check no longer leads to a Ship card: the decision is yours.
+
+## 0.25.5
+
+- Your site no longer stops updating for a day after one line on it was too long. The line is now refused when Cain writes it, with the reason, so it never reaches the upload, and if an upload check fails for any other reason it is tried again as soon as the list changes, not a day later.
+- Your site no longer shows "No new update for an hour" with a Retry button when your list simply hasn't changed. The top of the page still says when it was last updated; keeping the updates flowing is Cain's job, not yours. (The site itself takes this at its next deploy.)
+
 ## 0.25.4
 
 - Your site now shows what the outside reviewers cost: each morning Cain writes this month's spend for each one against its cap, and where it's headed by month end, on the weekly spending item. When one is headed past its cap, he cuts his own redundant review rounds first (never the review a Ship card needs) and names each cut there; if it's still headed past, you get one question a month: raise the cap, or let it pause.
