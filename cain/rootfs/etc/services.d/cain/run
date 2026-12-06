@@ -457,6 +457,32 @@ start_his_session() {
   esac
   rm -f /run/cain/claude.rc 2>/dev/null || true
   [ "$mode" != own ] || timeout 10 "$OPT/as-cain" rm -f /run/cain/tmux/claude.rc 2>/dev/null || true
+  # His sign-in as his session will find it (Cain 0.27.2, c1/signin-facts.ts, read as him): the config
+  # folder, whether its sign-in file is readable, and when its access and its renewal run out. One line,
+  # times only: no token or other content of the file is ever printed. Bounded (timeout -k 2 20, the
+  # bound overridable only for tests: 124 when
+  # stopped, 137 when killed, 143 when timeout was sent a TERM); its exit status is kept, any failure
+  # gets a fixed line (none of its output), and the start goes on. A step that exits 0 with an empty
+  # line (nothing left once control characters are stripped) gets that fixed line too, its exit given
+  # as "empty"; signin-facts.ts exits 3 when it prints its own fixed failure line.
+  if [ "$mode" = own ]; then
+    # Its output goes to a file, not a pipe: a process the step left behind (timeout -k kills only its
+    # own child) can't hold the start waiting for the pipe to close. The file is removed as soon as its
+    # line is read, so nothing left behind writes to a named file; stderr goes nowhere, so a warning can
+    # never stand in for the line.
+    facts_rc=0; facts_line=""; facts_out=$(mktemp) || facts_out=""
+    if [ -n "$facts_out" ]; then
+      timeout -k 2 "${SIGNIN_FACTS_TIMEOUT_S:-20}" "$OPT/as-cain" bun "$OPT/c1/signin-facts.ts" >"$facts_out" 2>/dev/null </dev/null || facts_rc=$?
+      [ "$facts_rc" != 0 ] || facts_line="$(head -c 4096 "$facts_out" | head -n 1 | tr -d '\000-\037' | cut -c1-300)" || true
+      rm -f "$facts_out" 2>/dev/null || true
+      [ "$facts_rc" != 0 ] || [ -n "$facts_line" ] || facts_rc=empty
+    else facts_rc=mktemp; fi
+    if [ "$facts_rc" = 0 ]; then
+      bashio::log.info "$facts_line"
+    else
+      bashio::log.warning "[cain] his sign-in at this start: the sign-in facts step failed (exit $facts_rc); his session starts anyway"
+    fi
+  fi
   if ! start_session; then bashio::log.error "tmux could not start"; return 1; fi
   sleep 3
   if ! session_up; then
