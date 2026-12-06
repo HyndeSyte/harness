@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.27.5
+## 0.27.6
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,12 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.27.5
+
+- Needs you on your site lists only what asks you to choose. A calendar card that tells you something was already done, with only Undo on it, an alert whose only button is Stop, and a card whose choice is already stored no longer count. Cain's own questions and Ship cards, and calendar cards with a real choice such as Approve or Decline, still do.
+- It goes by what the calendar App says each card is, not by the words on its buttons, so a real question is never hidden because its buttons happen to say Undo, and a "Stored:" button hides a card only when the calendar App says your choice was saved. When a card's buttons change, what it is changes with them, and Cain keeps what a card is only for the exact buttons it was said for. A card posted or changed after this update without being told what it is always counts; only a card from before this update falls back on its buttons, and only when they are exactly Undo, Undo both, Undo these or Stop. A stored choice hides a card only while its used-up "Stored:" button is showing.
+- Only the Needs you list sees fewer rows: its count of more waiting, the check run's count, and when an upload is due (a receipt coming or going no longer makes one due). Cain's morning message, the calendar digest's waiting lines and Cain's list of waiting calendar changes are unchanged.
 
 ## 0.27.4
 

@@ -151,7 +151,7 @@ class CainLink:
         return data
 
     def card(self, text: str, rows: list, kind: str, *, expires: str | None = None,
-             op: str | None = None, after: int | None = None) -> int:
+             op: str | None = None, after: int | None = None, role: str | None = None) -> int:
         """A card for Cain to show. `expires` (ISO time): when its buttons lapse, so the link takes
         them off then instead of leaving dead buttons for days (Cain 0.7.0; older links ignore it).
         `op`: the operation it is (its outbox row), so every retry is the same request to the link."""
@@ -160,13 +160,17 @@ class CainLink:
             body["expires"] = expires
         if after is not None:
             body["after"] = int(after)      # posted as a reply to that card's message (Cain 0.20.3)
+        if role:
+            body["role"] = role             # what the card is, kept per message by the link (Cain 0.27.5)
         out = self._call("POST", "/card", body, op=op, deadline=SEND_DEADLINE_S)
         if not isinstance(out.get("id"), int):
             raise LinkError(0, "no card id")
         return out["id"]
 
-    def buttons(self, card: int, rows: list) -> None:
-        self._call("POST", "/buttons", {"card": card, "rows": rows})
+    def buttons(self, card: int, rows: list, role: str | None = None) -> None:
+        """Its buttons edited in place. `role`: what the card is now (choices.card_role); the link keeps it, or with
+        none clears what it kept, so an edit never leaves an old kind on a card (Cain 0.27.5)."""
+        self._call("POST", "/buttons", {"card": card, "rows": rows, **({"role": role} if role else {})})
 
     def answer(self, callback: str, text: str) -> None:
         self._call("POST", "/answer", {"callback": callback, "text": text})

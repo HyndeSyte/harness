@@ -141,11 +141,11 @@ def he_sees_no_broken_rule(request, monkeypatch):
 
     real_bot = fakes.FakeBot.send_message
 
-    def bot_send(self, chat_id, text, buttons=None, *, html=True, kind=None, expires=None, op=None):
+    def bot_send(self, chat_id, text, buttons=None, *, html=True, kind=None, expires=None, op=None, role=None):
         shown = discord_chat.to_markdown(text) if html else escape(text)
         toggle = TOGGLE if buttons or kind in discord_chat.TOGGLE_KINDS else ()
         found.extend(rule_problems("message", shown, [*labels_of(buttons), *toggle]))
-        return real_bot(self, chat_id, text, buttons, html=html, kind=kind, expires=expires, op=op)
+        return real_bot(self, chat_id, text, buttons, html=html, kind=kind, expires=expires, op=op, role=role)
 
     real_card = discord_chat.LinkChat.send_message
 
