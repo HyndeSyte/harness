@@ -1856,3 +1856,155 @@ describe("0.27.0: what waits on his tap", () => {
     expect(existsSync(pinFile(r))).toBe(false);
   });
 });
+
+// Cain 0.27.4: the site filter's card. The link's root socket is a stand-in that keeps each request and, like the link, records
+// the card in its own records (a feedDry message), so the feed sees it there.
+describe("0.27.4: the filter card", () => {
+  const stOf = (r: { e: Env }) => JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8"));
+  function withLink(r: { e: Env }) {
+    const calls: [string, any][] = [];
+    const s = { up: true, seq: 1 };
+    const linkFile = r.e.link;
+    r.e.toLink = async (path, body: any) => {
+      calls.push([path, JSON.parse(JSON.stringify(body))]);
+      if (!s.up) return null;
+      if (body.counts) {
+        const st = JSON.parse(readFileSync(linkFile, "utf8"));
+        st.messages[String(1300000000000000000 + s.seq++)] = { digest: "d", until: Date.parse("2027-01-01T00:00:00Z"), kind: "notice", buttons: true, item: "none",
+          question: `feed-dry:${body.id}`, posted: Date.parse("2026-12-01T00:00:00Z"), expires: null, feedDry: { id: body.id } };
+        st.saveGen = (st.saveGen ?? 0) + 1;
+        writeFileSync(linkFile, JSON.stringify(st));
+      }
+      return { status: 200, body: { status: body.counts ? "posted" : "done" } };
+    };
+    const posts = () => calls.filter(([, b]) => b.counts);
+    return { calls, s, posts };
+  }
+  const idOf = (r: { e: Env }, f: string) => readFileSync(join(r.e.feed, f), "utf8").trim();
+
+  test("a dry run posts one card, built from its counts, and names its run in pending (root's 0600)", async () => {
+    const r = await rotated();
+    const l = withLink(r);
+    expect(await r.tick()).toBe("dry run sent");
+    const id = r.notices().find((n) => n.startsWith("tell surface-dryrun"))!.split(" ")[2];
+    expect(l.posts()).toEqual([["/feed-dry", { id, counts: { rowsIn: 10, term: 1, word: 1, other: 0, up: 8, vocab: 0, allow: 0 } }]]);
+    expect(idOf(r, "pending")).toBe(id);
+    expect(statSync(join(r.e.feed, "pending")).mode & 0o777).toBe(0o600);
+    expect(stOf(r).card).toMatchObject({ id, state: "posted" });
+    for (let i = 0; i < 3; i++) expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
+    expect(l.posts().length).toBe(1);
+    // The phone alarm went as before, with no command in it
+    expect(r.notices().filter((n) => n.startsWith("tell surface-dryrun")).length).toBe(1);
+  });
+
+  test("Turn on after the filter changed uploads nothing: a new dry run and a new card follow", async () => {
+    const r = await rotated();
+    const l = withLink(r);
+    expect(await r.tick()).toBe("dry run sent");
+    const a = idOf(r, "pending");
+    // His tap writes the run's id, and the filter changes before the next tick.
+    writeFileSync(join(r.e.feed, "enabled"), `${a}\n`);
+    appendFileSync(join(r.e.policy, "private-terms.txt"), "Changed\n");
+    r.ctl({ words: "after the change" });
+    expect(await r.tick()).toBe("dry run sent");
+    expect(r.puts().length).toBe(0);
+    const b = idOf(r, "pending");
+    expect(b).not.toBe(a);
+    expect(l.posts().map(([, x]) => x.id)).toEqual([a, b]);
+    expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
+    expect(r.puts().length).toBe(0);
+  });
+
+  test("the link down: the card stays owed and is tried again on the backoff; the phone alarm still goes", async () => {
+    const r = await rotated();
+    const l = withLink(r);
+    l.s.up = false;
+    expect(await r.tick()).toBe("dry run sent");
+    expect(r.notices().filter((n) => n.startsWith("tell surface-dryrun")).length).toBe(1);
+    expect(stOf(r).card).toMatchObject({ state: "owed", n: 1 });
+    expect(readFileSync(join(r.e.feed, "status.txt"), "utf8")).toContain("the link didn't take the filter card (no answer)");
+    await r.tick();                                          // 2 minutes later: within the 5 minute backoff
+    expect(l.calls.length).toBe(1);
+    r.advance(5 * C.MIN);
+    await r.tick();
+    expect(l.calls.length).toBe(2);
+    expect(stOf(r).card.n).toBe(2);
+    l.s.up = true;
+    r.advance(10 * C.MIN);
+    await r.tick();
+    expect(stOf(r).card.state).toBe("posted");
+    expect(l.posts().length).toBe(3);
+  });
+
+  test("after the upload the feed asks the link to retire the card, once", async () => {
+    const r = await rotated();
+    const l = withLink(r);
+    expect(await r.tick()).toBe("dry run sent");
+    const id = idOf(r, "pending");
+    writeFileSync(join(r.e.feed, "enabled"), `${id}\n`);
+    expect(await r.tick()).toBe("uploaded");
+    const retire = l.calls.filter(([, b]) => b.uploaded);
+    expect(retire.length).toBe(1);
+    expect(retire[0][1]).toEqual({ id, uploaded: expect.any(Number) });
+    expect(stOf(r).card.state).toBe("done");
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P2 |\n");
+    expect(await r.tick()).toBe("uploaded");
+    expect(l.calls.filter(([, b]) => b.uploaded).length).toBe(1);
+  });
+
+  test("his Keep off (declined) takes the dry run's alarm down; nothing goes up", async () => {
+    const r = await rotated();
+    withLink(r);
+    expect(await r.tick()).toBe("dry run sent");
+    writeFileSync(join(r.e.feed, "declined"), `${idOf(r, "pending")}\n`);
+    expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
+    expect(r.notices()).toContain("clear surfacedry");
+    expect(stOf(r).card.state).toBe("declined");
+    expect(r.puts().length).toBe(0);
+  });
+
+  test("the link's records lost: the card is posted again while pending names it", async () => {
+    const r = await rotated();
+    const l = withLink(r);
+    expect(await r.tick()).toBe("dry run sent");
+    writeFileSync(r.e.link, JSON.stringify({ next: 1, cards: {}, messages: {}, saveGen: 1 }));
+    await r.tick();
+    expect(l.posts().length).toBe(2);
+    await r.tick();
+    expect(l.posts().length).toBe(2);
+  });
+
+  test("a dry run waiting from before 0.27.4 gets its card after installing, from its line, with no new dry run", async () => {
+    const r = await rotated();
+    expect(await r.tick()).toBe("dry run sent");             // no link reached: as an older version left it, then
+    const st = stOf(r);
+    const id = st.raised["surface-dryrun"].split(" ")[0];
+    delete st.card;
+    writeFileSync(join(r.e.feed, "state.json"), JSON.stringify(st));
+    rmSync(join(r.e.feed, "pending"));
+    const checks = r.calls().filter((c) => JSON.parse(c).a.includes("--dry-run")).length;
+    const l = withLink(r);
+    expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
+    expect(l.posts()).toEqual([["/feed-dry", { id, counts: { rowsIn: 10, term: 1, word: 1, other: 0, up: 8, vocab: 0, allow: 0 } }]]);
+    expect(idOf(r, "pending")).toBe(id);
+    expect(r.calls().filter((c) => JSON.parse(c).a.includes("--dry-run")).length).toBe(checks);
+  });
+
+  test("a failed dry run brings no card", async () => {
+    const r = await rotated();
+    const l = withLink(r);
+    r.ctl({ check: 1 });
+    expect(await r.tick()).toBe("dry run sent");
+    expect(r.notices().at(-1)).toBe("tell surface-dryrun failed exit 1");
+    expect(l.calls).toEqual([]);
+    expect(existsSync(join(r.e.feed, "pending"))).toBe(false);
+  });
+
+  test("the alarm's text carries no command and no id", () => {
+    const line = "0123456789abcdef 10 1 1 8 2 3";
+    for (const a of [line, `${line} again`, "failed exit 1"]) {
+      const t = Bun.spawnSync(["bash", join(OPT, "notice.sh"), "text", "surface-dryrun", a]).stdout.toString();
+      expect(t).not.toMatch(/docker|sudo|echo |\/data\/|0123456789abcdef/);
+    }
+  });
+});

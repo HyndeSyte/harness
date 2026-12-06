@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.27.4
+
+- When your site pauses for a new filter run, a card now comes to your Discord DM: "Your site is paused: turn the new filter run on?", with the counts in plain words and two buttons, Turn on and Keep off. No command at the Pi any more.
+- Turn on starts your site updating within a few minutes, and the card then says when it updated. Keep off leaves your site as it was until the filter changes, and the reminder about it stops.
+- Only your own tap in your DM counts, on the newest card. An older card, an edited one or one already answered does nothing. While everything is stopped, Turn on waits and the card stays up.
+- If the filter changes between your tap and the upload, nothing goes up: a fresh card follows.
+- A filter run already waiting when you install this gets its card right away.
+- The phone alarm about the pause no longer shows the filter's id.
+
 ## 0.27.3
 
 - Restart alarms that fire in the same moment now reach you as one message instead of one each.

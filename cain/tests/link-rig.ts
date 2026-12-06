@@ -65,6 +65,8 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
   const reviews = { list: [] as Reviewed[] | null };
   const landWaiting: (() => void)[] = [];
   const stop = { stopped: false, at: null as number | null, broken: false };
+  // The site filter's switch (Cain 0.27.4, link/feed-switch.ts): the run pending names, and what his taps wrote.
+  const feed = { pending: null as string | null, enabled: [] as string[], declined: [] as string[], fail: false };
   const harnessDown = { down: false };                // the calendar specialist doesn't take taps
   const relayFail = { n: 0 };                         // Cain's next n lines fail to queue (a disk error)
   const t = { now: opts.now ?? NOV11_8AM };
@@ -187,6 +189,9 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
     ...(opts.onlyMain ? { onlyMain: async (pr: string, reviewed: string, head: string) => { github.asked.push(`only main ${reviewed} ${head}`); return copy(github.onlyMain); } } : {}),
     reviewed: () => (reviews.list ? copy(reviews.list) : null),
     keyKnown: opts.keyCheck ? async () => { github.keyAsked++; return github.key; } : undefined,
+    feedPending: () => feed.pending,
+    feedEnable: (id: string) => (feed.fail ? { ok: false, why: "disk full" } : (feed.enabled.push(id), { ok: true, why: "" })),
+    feedDecline: (id: string) => (feed.fail ? { ok: false, why: "disk full" } : (feed.declined.push(id), { ok: true, why: "" })),
     report: (x: any) => { reports.push(copy(x)); },
     transcripts: () => sent,
     writeReplay: (x: any) => { replays.push(copy(x)); return "/data/work/gate-replay.json"; },
@@ -208,7 +213,7 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
   const r = {
     get link() { return link; },
     calls, relayed, harness, posted, logs, files, pulls, failing, refusing, limited, lose, hang, gate, beyond, t, tap, his, snowflake, stop, harnessDown, github, relayFail,
-    reports, replays, sent, discord, limitN, spy, reviews, refuseFlag,
+    reports, replays, sent, discord, limitN, spy, reviews, refuseFlag, feed,
     release: () => { gate.posts = false; gate.history = false; gate.identity = false; for (const ok of waiting.splice(0)) ok(); },
     go: () => { github.hold = false; for (const ok of landWaiting.splice(0)) ok(); },
     reads: () => calls.filter((c) => c.method === "GET" && c.path.startsWith(`/channels/${DM}/messages?`)).length,

@@ -16,3 +16,13 @@ test("the restart and switch-restart texts end at \"Nothing for you to do.\" and
     for (const f of FORBIDDEN) { expect(msg).not.toContain(f); expect(title).not.toContain(f); }
   }
 });
+
+// Cain 0.27.4: the site's dry run alarm names no command and no id: the card in Discord turns it on.
+test("the site's dry run texts carry no command and no id", () => {
+  for (const cause of ["0123456789abcdef 10 1 1 8 2 3", "0123456789abcdef 10 1 1 8 0 0 again", "failed exit 1", "failed no counts"]) {
+    const p = Bun.spawnSync(["bash", NOTICE, "text", "surface-dryrun", cause]);
+    expect(p.exitCode).toBe(0);
+    const out = p.stdout.toString();
+    expect(out).not.toMatch(/docker|sudo|echo |cat |\/data\/|enabled|0123456789abcdef/);
+  }
+});

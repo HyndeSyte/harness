@@ -111,6 +111,7 @@
 #   notice.sh clear surfacestale     the feed's copy of the record is GitHub's again
 #   notice.sh clear surfacesetup     the feed's blocked prerequisite is met
 #   notice.sh clear surfacewd        the feed writes its status again (tick does this itself)
+#   notice.sh clear surfacedry       (0.27.4) he kept the filter run off on its card, or the site uploaded: the dry run's alarm comes down
 #   notice.sh tells <alarm> <cause> [<alarm> <cause> ...]
 #                                    (0.27.2) the restart alarms of one moment (the probe's one start or pass):
 #                                    each raised as tell does, its group, state and Home Assistant push its own,
@@ -325,11 +326,11 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
       if [[ "${2:-}" =~ ^([0-9a-f]{16})\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)(\ again)?$ ]]; then local r=("${BASH_REMATCH[@]}") a=""
         [ -n "${r[8]}" ] && a=" This is your filter run again: the dry run you turned on was made before the App kept row digests, so turn this one on to keep uploading."
 
-        # (0.27.2, the format) Counts in plain words and no shell command: a DM is read on his phone. How to
-        # turn a dry run on is in the documentation (Your site, step 6), keyed by the id said here.
+        # (0.27.2, the format) Counts in plain words and no shell command: a DM is read on his phone. (0.27.4) No id
+        # either: the link posts the run's card in Discord, with Turn on and Keep off, and that tap is the way.
         local x=""
         [ "${r[6]}" = 0 ] && [ "${r[7]}" = 0 ] || x=" Of those going up, ${r[6]} pass only because of the large word list and ${r[7]} only through your allow list."
-        M="Your site is paused for a new filter: of ${r[2]} rows, ${r[5]} would go up and $(( 10#${r[3]} + 10#${r[4]} )) stay home (${r[3]} for a private term, ${r[4]} for an unknown or name-like word).${x} It stays paused until this filter (${r[1]}) is turned on.${a}"
+        M="Your site is paused for a new filter: of ${r[2]} rows, ${r[5]} would go up and $(( 10#${r[3]} + 10#${r[4]} )) stay home (${r[3]} for a private term, ${r[4]} for an unknown or name-like word).${x} It stays paused until you turn it on from its card in Discord.${a}"
       else M="Site dry run ${2:-failed}. Nothing is uploaded; the App runs it again when its filter changes."; fi ;;
     *) return 1 ;;
   esac
@@ -360,6 +361,7 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     surfacestale) CT="Your site's record is fresh again"; CM="Cain's App read your record from GitHub again." ;;
     surfacewd) CT="Your site's feed is running again"; CM="Cain's App's site feed is running again." ;;
     surfacesetup) CT="Your site's feed setup is in place"; CM="What Cain's App was waiting on for your site is in place now." ;;
+    surfacedry) CT="Your site's new filter run is answered"; CM="You answered the new filter run on its card in Discord." ;;
     *) CT="Cain is back"; CM="Cain is running again." ;; esac
 }
 # A cause, as it may go to him: one line, plain, short.
@@ -664,14 +666,15 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
     self) groups="self" ;; boots) groups="boots" ;; asked) groups="asked" ;; all) groups="all" ;; update) groups="update" ;; unseen) groups="unseen" ;;
     turn) groups="turn" ;; tampered) groups="tamper" ;; watchdog) groups="watchdog" ;; selfrestart) groups="selfrestart" ;; panel) groups="panel" ;;
     review) groups="review" ;; decisions) groups="decisions" ;; holds) groups="holds" ;; stuck) groups="stuck" ;;
-    surface) groups="surfaceoff surfacedrop surfaceempty surfacerot surfacelock" ;; surfacestale|surfacesetup|surfacewd) groups="$1" ;;
-    *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions, holds, stuck, surface, surfacestale, surfacesetup or surfacewd" >&2; return 2 ;; esac
+    surface) groups="surfaceoff surfacedrop surfaceempty surfacerot surfacelock" ;; surfacestale|surfacesetup|surfacewd|surfacedry) groups="$1" ;;
+    *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions, holds, stuck, surface, surfacestale, surfacesetup, surfacewd or surfacedry" >&2; return 2 ;; esac
   for g in $groups; do
     load "$g" || continue
     if [ "$clear" != 1 ]; then
       clear=1; cleared_text "$G"
       save || { rc=1; continue; }
-      if [ "$discord" = 1 ]; then discord_send "$CM" quiet || echo "[cain] alarm '$kind' cleared, but his bot couldn't say so" >&2; fi
+      # (0.27.4) the filter run's alarm clears on his own tap on its card, which already says what happened: no line in Discord
+      if [ "$discord" = 1 ] && [ "$G" != surfacedry ]; then discord_send "$CM" quiet || echo "[cain] alarm '$kind' cleared, but his bot couldn't say so" >&2; fi
     fi
     finish_clear || rc=1
   done

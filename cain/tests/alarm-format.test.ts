@@ -55,13 +55,13 @@ describe("what his bot says for an alarm (Cain 0.27.2)", () => {
       "needs-signin", "signin", "self-off", "frozen", "usage-limit", "breach", "exited", "session", "surface-off", "surface-dryrun", "surface-rotation", "tampered", "review-files", "review-decisions", "surface-stale", "heals-unsaid", "surface-ready"])
       expect([k, dm(k).mode]).toEqual([k, "push"]);
   });
-  test("the site's dry run: counts in plain words and the filter's id, no command", () => {
+  test("the site's dry run: counts in plain words, no id and no command (0.27.4: the card in Discord turns it on)", () => {
     const d = dm("surface-dryrun", "8de57a24930ed48a 189 8 12 169 0 0");
     expect(d.title).toBe("**Your site is paused for a new filter**");
-    expect(d.body).toBe("Of 189 rows, 169 would go up and 20 stay home (8 for a private term, 12 for an unknown or name-like word). It stays paused until this filter (8de57a24930ed48a) is turned on.");
+    expect(d.body).toBe("Of 189 rows, 169 would go up and 20 stay home (8 for a private term, 12 for an unknown or name-like word). It stays paused until you turn it on from its card in Discord.");
     expect(dm("surface-dryrun", "8de57a24930ed48a 189 08 12 169 0 0").body).toContain("20 stay home");   // a leading zero is still a number
     expect(dm("surface-dryrun", "8de57a24930ed48a 189 8 12 169 3 1").body).toContain("3 pass only because of the large word list and 1 only through your allow list");
-    expect(readFileSync(join(import.meta.dir, "..", "DOCS.md"), "utf8")).toContain("cat > /data/surface-feed/enabled");
+    expect(readFileSync(join(import.meta.dir, "..", "DOCS.md"), "utf8")).toContain("cat /data/surface-feed/pending > /data/surface-feed/enabled");
   });
   test("raised for real: a quiet alarm reaches his bot silently and Home Assistant not at all; a pushing one reaches both", () => {
     const d = mkdtempSync(join(tmpdir(), "alarm-format-"));

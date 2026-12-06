@@ -18,6 +18,20 @@ export interface Env {
   oldKey: { path: string; id: string }; pending: string; probeNew?: (t: Tokens) => Promise<C.Answer>;
   asSurface: string[]; asCain: string[]; notice: string[]; rootUid: number; surfaceIds: [number, number];
   gitExtra: string[]; now: () => number; fetch: typeof fetch;
+  // Cain 0.27.4: a POST to the link's root socket (/run/cain/link.sock): its status and JSON answer, or null when it didn't answer.
+  // Absent: the link is never reached (its card stays owed).
+  toLink?: (path: string, body: unknown) => Promise<{ status: number; body: any } | null>;
+}
+// The link's root socket: only root opens it (link/main.ts). The feed is root, so its card requests go there (/feed-dry).
+export const LINK_SOCK = process.env.CAIN_LINK_SOCK ?? "/run/cain/link.sock";
+export async function linkPost(path: string, body: unknown, sock = LINK_SOCK, ms = 15_000): Promise<{ status: number; body: any } | null> {
+  try {
+    const r = await fetch(`http://link${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+      unix: sock, signal: AbortSignal.timeout(ms) } as RequestInit);
+    let b: any = null;
+    try { b = await r.json(); } catch { /* not JSON */ }
+    return { status: r.status, body: b };
+  } catch { return null; }
 }
 const id = (n: string, f: string) => Number(Bun.spawnSync(["id", f, n]).stdout.toString().trim() || -1);
 export const defaults = (): Env => ({
@@ -26,7 +40,7 @@ export const defaults = (): Env => ({
   side: "/opt/cain/feed/side.ts", askpass: "/opt/cain/feed/askpass", remote: "https://github.com/HyndeSyte/org.git",
   link: "/data/link/state.json",
   asSurface: ["/opt/cain/as-surface"], asCain: ["/opt/cain/as-cain"], notice: ["/opt/cain/notice.sh"], rootUid: 0,
-  surfaceIds: [id("surface", "-u"), id("surface", "-g")], gitExtra: [], now: Date.now, fetch,
+  surfaceIds: [id("surface", "-u"), id("surface", "-g")], gitExtra: [], now: Date.now, fetch, toLink: (path, body) => linkPost(path, body),
 });
 
 const log = (m: string) => console.log(`[surface] ${m}`);
@@ -158,6 +172,18 @@ export interface State {
   // Review round 1 of 0.27.1: a notice notice.sh didn't take (a refusal, a gate hold, its lock), per kind, tried again
   // on the retry backoff while uploads stay held, apart from the upload wait.
   owed?: Record<string, { cause: string; same: string; at: number; n: number }>;
+  // Cain 0.27.4: the site filter's card (link/core.ts feedDryCard) for the newest passing dry run: owed until the link took it,
+  // posted, declined (his Keep off), retire (an upload went: the link takes the open cards off), done. Retried on the retry backoff.
+  card?: FeedCard;
+}
+export interface FeedCard { id: string; counts: C.Counts; why?: "again" | "vocab"; state: "owed" | "posted" | "declined" | "retire" | "done"; at: number; n: number; uploaded?: number }
+// A dry run's line as raised before 0.27.4 (`<id> <in> <term> <word and other> <up> <vocab> <allow>[ again]`), for its card.
+export function cardFromLine(line: string | undefined): Pick<FeedCard, "id" | "counts" | "why"> | null {
+  const m = /^([0-9a-f]{16}) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+)( again)?$/.exec(line ?? "");
+  if (!m) return null;
+  const [rowsIn, term, word, up, vocab, allow] = m.slice(2, 8).map((x) => parseInt(x, 10));
+  if (rowsIn !== term + word + up || vocab > up || allow > up) return null;
+  return { id: m[1], counts: { rowsIn, term, word, other: 0, up, vocab, allow }, ...(m[8] ? { why: "again" as const } : {}) };
 }
 
 // The lock failure told, per feed folder, kept in memory too (Cain 0.24.0): a lock-told file that can't be
@@ -434,14 +460,19 @@ export function makeFeed(e: Env) {
     // vocabulary is another dry run, for the owner to turn on again.
     return { code: r?.code ?? 99, counts, approval, prints: C.printsOf(text.toString("utf8")), id: sha(Buffer.concat([Buffer.from(`${JSON.stringify(counts)}\0`), text])).slice(0, 16), text, err: r?.err ?? "" };
   }
-  // `again`: the same filter run again because the approved dry run predates row digests (Cain 0.24.0).
-  function dryLine(c: ReturnType<typeof check>, owner: string, now: number, again = false) {
+  // `again`: the same filter run again because the approved dry run predates row digests (Cain 0.24.0); `vocab`: held for many new
+  // rows up only through a word list. Cain 0.27.4: a passing run is named in pending (root's 0600) and its card is owed to the link.
+  function dryLine(c: ReturnType<typeof check>, owner: string, now: number, again = false, vocab = false) {
     const pass = c.code === 0 && !!c.counts && !!c.approval && !!c.prints && c.counts.rowsIn > 0 && c.counts.up > 0;
     st.dry[c.id] = { owner, pass, left: c.counts ? C.leftOf(c.counts) : 0, vocab: c.counts?.vocab ?? 0, prints: c.prints ?? undefined, at: now };
     writeAtomic(p("dry-run", `${c.id}.txt`), c.text.toString("utf8"));
     const n = c.counts;
     raise("surface-dryrun", pass && n ? `${c.id} ${n.rowsIn} ${n.term} ${n.word + n.other} ${n.up} ${n.vocab} ${n.allow}${again ? " again" : ""}`
       : `failed ${c.code !== 0 ? `exit ${c.code}` : !n ? "no counts" : !c.prints && c.approval ? "no row digests" : "nothing to upload"}`);
+    if (pass && n) {
+      writeAtomic(p("pending"), `${c.id}\n`);
+      st.card = { id: c.id, counts: n, ...(again ? { why: "again" as const } : vocab ? { why: "vocab" as const } : {}), state: "owed", at: 0, n: 0 };
+    }
     return pass;
   }
   // Point 4: a blocked prerequisite alarms once it has stood its grace, and clears once it is gone. Round 2,
@@ -454,6 +485,49 @@ export function makeFeed(e: Env) {
     return why;
   };
   const unblock = () => { if (st.setup) { st.setup = undefined; clear("surface-setup"); } };
+
+  // The filter card's step (Cain 0.27.4), at the end of every tick, under the lock: a run raised before this version gets its card
+  // (from pending or its raised line, no new dry run); his Keep off (declined, written by the link) clears the dry run's alarm; an
+  // owed card or retirement is sent on the retry backoff (the alarm itself went through notice.sh as before); and a card the link's
+  // records no longer have (records lost) is owed again, while pending still names it.
+  async function cardStep(now: number): Promise<void> {
+    const idOf = (f: string) => { const b = readNoFollow(p(f), 64); const t = typeof b === "string" ? "" : b.toString("utf8").trim(); return /^[0-9a-f]{16}$/.test(t) ? t : ""; };
+    if (!st.card) {
+      const raised = st.raised["surface-dryrun"] ?? st.owed?.["surface-dryrun"]?.cause;
+      const was = cardFromLine(raised);
+      const flag = was ? st.dry[was.id] : undefined;
+      if (was && flag?.pass && flag.at > (st.last?.at ?? 0) && idOf("enabled") !== was.id && (!idOf("pending") || idOf("pending") === was.id)) {
+        if (!idOf("pending")) writeAtomic(p("pending"), `${was.id}\n`);
+        st.card = { ...was, state: "owed", at: 0, n: 0 };
+        log("the dry run waiting from before 0.27.4 gets its card");
+      }
+    }
+    const k = st.card;
+    if (!k || k.state === "done") return;
+    if ((k.state === "owed" || k.state === "posted") && idOf("declined") === k.id) {
+      clear("surface-dryrun");
+      k.state = "declined";
+      log("the owner kept the new filter run off: its alarm is cleared");
+      return;
+    }
+    if (k.state === "posted") {
+      const rd = (f: string) => { const b = readNoFollow(f, 8 << 20); return typeof b === "string" ? null : b.toString("utf8"); };
+      const r = C.linkRead(rd(e.link), rd(`${e.link}.2`));
+      if (r.state && idOf("pending") === k.id && !Object.values(r.state.messages).some((m) => (m as { feedDry?: { id?: unknown } })?.feedDry?.id === k.id)) {
+        k.state = "owed"; k.at = 0; k.n = 0;
+        log("the link no longer has the filter card: it is owed again");
+      } else return;
+    }
+    if (k.state !== "owed" && k.state !== "retire") return;
+    if (k.at && now - k.at < C.retryBackoff(k.n)) return;
+    beat();
+    const body = k.state === "retire" ? { id: k.id, uploaded: k.uploaded ?? now } : { id: k.id, counts: k.counts, ...(k.why ? { why: k.why } : {}) };
+    const r = e.toLink ? await e.toLink("/feed-dry", body) : null;
+    const ok = !!r && r.status === 200 && ["posted", "open", "done"].includes(String(r.body?.status));
+    if (ok) { k.state = k.state === "retire" ? "done" : "posted"; k.at = now; k.n = 0; log(k.state === "done" ? "the link retired the filter cards" : "the link has the filter card"); return; }
+    k.at = now; k.n += 1;
+    said.push(`the link didn't take the filter card${r ? ` (${r.status}${r.body?.said ? `: ${String(r.body.said).slice(0, 120)}` : ""})` : " (no answer)"}; it is tried again soon`);
+  }
 
   async function tick(): Promise<string> {
     const now = e.now();
@@ -571,7 +645,7 @@ export function makeFeed(e: Env) {
       raise(gt === "empty" ? "surface-empty" : "surface-dropped", gt === "vocab" ? `${C.newRows(c.prints, known)} new rows up only through a word list, ${ref} before`
         : `${C.leftOf(c.counts)} rows left out, ${c.counts.up} up`);
       if (gt === "vocab" && now - (st.asked ?? 0) < C.ASK_GAP) return "held: many new rows up only through a word list; asked already today";
-      if (gt !== "empty") dryLine(c, d2.owner, now);
+      if (gt !== "empty") dryLine(c, d2.owner, now, false, gt === "vocab");
       if (gt === "vocab") st.asked = now;
       return gt === "jump" ? "held: rows left out jumped" : gt === "vocab" ? "held: many new rows up only through a word list" : "held: the list is empty";
     }
@@ -598,6 +672,9 @@ export function makeFeed(e: Env) {
     st.started = true;
     st.wait = undefined;
     clearAll();
+    // Cain 0.27.4: the link takes the open filter cards off, and the one he turned on says when the site updated.
+    if (st.card && st.card.state !== "done") st.card = { ...st.card, id: enabled, state: "retire", at: 0, n: 0, uploaded: now };
+    clear("surface-dryrun");
     log(`uploaded: ${c.counts.rowsIn} rows in, ${C.leftOf(c.counts)} left out, ${c.counts.up} up`);
     return "uploaded";
   }
@@ -632,6 +709,7 @@ export function makeFeed(e: Env) {
         said.length = 0;
         try { unpinWaiting(); why = await tick(); } catch (x) { why = `stopped: ${(x as Error).message}`; raise("surface-off", why); }
         finally {
+          try { await cardStep(e.now()); } catch (x) { said.push(`the filter card's step failed: ${(x as Error).message}`); }
           try { unpinWaiting(); } catch (x) { said.push(`the live rows' input couldn't be removed: ${(x as Error).message}`); }
           const t = (ms?: number) => (ms ? new Date(ms).toISOString().slice(0, 16).replace("T", " ") : "never");
           const entry = existsSync(p("key", "surface.pub.entry")) ? readFileSync(p("key", "surface.pub.entry"), "utf8").trim() : "none yet";
