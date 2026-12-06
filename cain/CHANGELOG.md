@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.27.2
+
+- Restart alarms that fire in the same moment now reach you as one message instead of one each.
+- Alarms are short now: a bold title, then a line or two about what it means, without the stock sentences about logs and who asked.
+- Alarms about things the App fixes by itself, like restart counts, arrive silently in your DM, with no buzz on your phone and no Home Assistant push. Anything that needs you, or means Cain can't answer, still buzzes.
+- One sign-in problem is one alarm, not two.
+- The site's "paused for a new filter" message gives its counts in plain words and no longer carries a command for the Pi.
+
 ## 0.27.1
 
 - Your site never waits a day to try again. If an update is refused, it's tried again with the next change to your list or your filter; if the site or the network is down, it's tried again within minutes, then hourly. A day-long wait saved by an earlier version no longer holds once this is installed, so your site catches up right away.

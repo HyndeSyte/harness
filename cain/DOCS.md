@@ -290,8 +290,10 @@ variables that script reads.
 5. "Your site's old key is checked" reaches your phone: Cain starts the Build that adds the status's key-list
    line and retires the old key. After its Ship, from that main: the key list pipe and `wrangler pages deploy`
    (surface/README.md, Deploy by hand), then the live check.
-6. The App then proves the rotation (the new key works, the old one is refused) and sends the dry run line;
-   run the command it carries.
+6. The App then proves the rotation (the new key works, the old one is refused) and sends the dry run line,
+   "Your site is paused for a new filter", with the counts and the filter's id. To turn that filter on, at the Pi
+   (0.27.2: the command is here, not in the message, which is read on a phone):
+   `echo <id> | sudo docker exec -i $(sudo docker ps --format '{{.Names}}' | grep 0fcc2575_cain) sh -c 'cat > /data/surface-feed/enabled'`.
 
 **Alarms** come through the App's own channel (Discord and your phone), once each, each kind on its own so
 none replaces another: "Your site stopped updating" (a failed check or upload, a broken run copy, an added
@@ -1102,6 +1104,34 @@ back anything, it has no Supervisor access, and no switch.
   that looked unhealthy), to check the Supervisor log for who asked and why, and that if the watchdog
   asked, the App looked unhealthy to it, and that is what to fix, not the watchdog. Nothing rolls
   back by itself. Within a day of an update it carries the update line too, with the same words.
+- **One message per moment** (0.27.2): the restart alarms one probe call raises (a container start, a start
+  of his session, or a pass's start count) go to `notice.sh tells` together, and his bot sends their texts as
+  one message, in the order raised, joined by a blank line (in more than one only past Discord's 2000
+  characters, never splitting an alarm). Each alarm's own text goes in, two alarms of one group included,
+  and each keeps its own group, cause and Home Assistant push. The probe keeps an alarm's flag only for each
+  alarm `tells` says it took (its `took <alarm>` line). A joined message his bot didn't take is tried again
+  at once alarm by alarm. Each send that went through is saved at once, and a group is marked sent only once
+  every text it held went through; one still not through keeps its own alarm, sent alone by the next tick.
+  On Dec 3 one install's start sent four messages at once.
+- **What his bot says** (0.27.2, the format): each alarm reaches his DM as its title in bold, then a line or
+  two (`notice.sh dm <alarm> [cause]` shows it). The stock sentences (that the App's log has the details,
+  who can ask for a stop, the documentation's way back, that nothing rolls back by itself) stay in Home
+  Assistant's text and here, and a title isn't said twice. Alarms the App heals by itself with nothing
+  waiting on him are quiet: the restart counts (restarts, self-loop, unseen-loop, boots, asked-loop,
+  start-loop and the update lines), the App restarting itself, the fresh lock, a long turn, the review
+  cap's holds, and the site feed's passing troubles (dropped, empty, lock, stopped). A
+  quiet alarm goes to his DM as Discord's silent message (no push) and not to Home Assistant's push, unless his bot
+  missed it: then Home Assistant pushes it as any alarm;
+  a restart count says only its count (the update lines keep their sentence). The review cap's paused answers
+  and a feed that hasn't read the record for a day push: each waits on a fix. Discord's markdown marks in a
+  cause are shown as they are. The quiet heals' own alarm (heals-unsaid) still pushes: Home
+  Assistant is its way round a bot that didn't take the count. Everything else pushes as before: Cain stopped
+  or not answering, a sign-in, the Watchdog switch, his site stopped or paused for a new filter, its keys,
+  and the safety checks. Clears are quiet too, and so is a moment's packed message when every alarm in it is quiet (one that needs him makes it push). The keeper's lines (a rollback, a give-up) push; the probe's count of quiet heals is quiet. The site's
+  dry run says its counts in plain words and the filter's id, with no command (the command is under Your
+  site, step 6). The run script no longer sends a sign-in DM of its own: the probe's sign-in alarm is the
+  one, and notice.sh itself sets the mark watch.sh reads as "he was told" once that alarm reached his bot or Home
+  Assistant, so watch.sh's sign-in alarm stays the fallback when the probe isn't running. On Dec 5 one install sent eight DMs, four of them restart counts and two for one sign-in.
 - **Every start together**: each kind of start above is counted in its own windows, so a loop that
   mixes kinds (5 asked restarts and 3 unseen ends in an hour) or paces one kind under its own limits
   would stay under each of them. One combined window counts them all, whatever the kind: each
