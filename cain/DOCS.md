@@ -296,7 +296,7 @@ variables that script reads.
 **Alarms** come through the App's own channel (Discord and your phone), once each, each kind on its own so
 none replaces another: "Your site stopped updating" (a failed check or upload, a broken run copy, an added
 terms file it can't read; a failed check says whether it retries soon or waits for the next change to your list, and
-is told again when that changes or a new record is refused), "Your site's feed can't take its lock" (an alarm of its own, told once per cause),
+is told again when that changes, or a new record or a changed filter is refused; right after installing 0.27.1 one more notice may come for an outage already told), "Your site's feed can't take its lock" (an alarm of its own, told once per cause),
 "Your site's feed stopped running" (its
 status over 15 minutes old, or missing 15 minutes after the App started; it clears once the status is written
 again), "Your site's record isn't fresh" (no fetch for a day; it clears once the App's copy

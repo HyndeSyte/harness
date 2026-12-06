@@ -2,10 +2,11 @@
 
 ## 0.27.1
 
-- Your site never waits a day to try again. If an update is refused, it's tried again with the next change to your list; if the site or the network is down, it's tried again within minutes, then hourly. The day-long wait the App saved this morning no longer holds once this is installed, so your site catches up right away.
+- Your site never waits a day to try again. If an update is refused, it's tried again with the next change to your list or your filter; if the site or the network is down, it's tried again within minutes, then hourly. A day-long wait saved by an earlier version no longer holds once this is installed, so your site catches up right away.
 - Only a real refusal of your list waits for its next change, and only when the exporter itself says it refused. A check that crashed, timed out or gave no approval is tried again within minutes, then hourly, like a failed upload, even if your list doesn't change.
-- The notice that your site stopped updating says which it is: it retries soon, or it waits for the next change to your list. A refusal after a failed try is told, and so is a refusal of a new version of your list.
-- A long outage of your site sends you one notice, not a new one each hour as the row counts move, and installing this sends no second notice for an outage you were already told about.
+- The notice that your site stopped updating says which it is: it retries soon, or it waits for the next change to your list. A refusal after a failed try is told, and so is a refusal of a new version of your list or of a changed filter.
+- A long outage of your site sends you one notice, not a new one each hour as the row counts move.
+- Right after installing this, you may get one more notice for an outage you were already told about, since the App no longer reads the older version's saved notices as its own.
 
 ## 0.27.0
 
