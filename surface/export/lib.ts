@@ -31,6 +31,7 @@ import {
   ITEM_FIELDS,
   LINE_MAX,
   MOVES,
+  OUT_ID,
   SIGNED_FIELDS_V4,
   SNAPSHOT_VERSION_4,
   THEME_FIELDS,
@@ -1893,6 +1894,13 @@ export interface BuiltV4 {
   vocabOnly: number;
   allowSaved: number;
   prints: string[];
+  // Unattended (Cain 0.27.4): every open row in the table's order, by its real id in upper case (`id`, null for
+  // one with no valid id or an id on more than one row) and as the report lists it (`out`: that id when it
+  // matches OUT_ID, else "line:N"); and the rows counted in a theme, as listed. The rows held back are taken from
+  // these and the final result (heldBack), never counted here. Round 2 of review: an up row is matched by its
+  // real id, so one whose id fails OUT_ID is never listed as not up.
+  rowIds: { id: string | null; out: string }[];
+  themedIds: string[];
   // Rows counted in a theme, and items whose line is older than the row's last move.
   themed: number;
   stale: number;
@@ -2067,6 +2075,8 @@ export function buildSnapshot(
   let stale = 0;
   const leftOut = { term: 0, word: 0 };
   const nextSeen: RowSeen = {};
+  const rowIds: { id: string | null; out: string }[] = [];
+  const themedIds: string[] = [];
   // An id on more than one open row (in any case) can't be joined to one line: before the join and
   // before any theme count, every copy is skipped, with a warning naming the file and the rows' numbers.
   const open = openTable(pending).rows.map(toOpenRow);
@@ -2077,9 +2087,12 @@ export function buildSnapshot(
     const copies = okId ? rowsOfId.get(row.id.toUpperCase())! : [];
     if (copies.length > 1) {
       skipped++;
+      rowIds.push({ id: null, out: `line:${row.line}` });
       warnings.push(`${path}:${row.line}: row skipped, its id is on more than one open row (rows ${copies.join(", ")})`);
       continue;
     }
+    const outId = okId && OUT_ID.test(row.id.toUpperCase()) ? row.id.toUpperCase() : `line:${row.line}`;
+    rowIds.push({ id: okId ? row.id.toUpperCase() : null, out: outId });
     const sighting = okId && seen ? seeRow(seen[row.id.toUpperCase()], row, madeAt) : undefined;
     if (sighting) nextSeen[row.id.toUpperCase()] = sighting;
     const out = itemOf(row, okId ? holds[row.id] : undefined, okId ? noteTimes(source, row.id) : [], okId ? byId.get(row.id.toUpperCase()) : undefined, policy, madeAt, changedAt(sighting));
@@ -2093,6 +2106,7 @@ export function buildSnapshot(
       c.count++;
       if (out.parked) c.paused++;
       themed++;
+      themedIds.push(outId);
     } else if (out.kind === "unwritten") unwritten++;
     else if (out.kind === "excluded") {
       excluded++;
@@ -2132,10 +2146,22 @@ export function buildSnapshot(
     vocabOnly: 0,
     allowSaved: 0,
     prints: [],
+    rowIds,
+    themedIds,
     themed,
     stale,
     seen: seen ? nextSeen : null,
   };
+}
+
+// Unattended (Cain 0.27.4): the open rows held back, from the final result: every open row (rowIds) but those
+// whose item is in `final` (the snapshot as the gate passed it, after every drop), matched by the row's real id,
+// and those counted in a theme. Sorted; each matches OUT_ID. Cain's feed compares these between the approved
+// exporter and a new one before a shadow upload.
+export function heldBack(b: Pick<BuiltV4, "rowIds" | "themedIds">, final: { items: readonly { id: unknown }[] }): string[] {
+  const up = new Set(final.items.map((i) => String(i.id).toUpperCase()));
+  const themed = new Set(b.themedIds);
+  return b.rowIds.filter((r) => !(r.id !== null && up.has(r.id)) && !themed.has(r.out) && OUT_ID.test(r.out)).map((r) => r.out).sort();
 }
 
 // The copy signing uses for version 4, as plainSignedCopyV3 does for version 3: a fresh, frozen plain
@@ -2523,11 +2549,26 @@ export interface ExportInputs {
   added?: string;
   addedText?: string;
   env?: Record<string, string | undefined>;
+  // Cain 0.27.4, shadow mode (index.ts --policy-trees): the tree ids of the exporter code the policy digest
+  // names, one per EXPORTER_DIRS folder, in place of this copy's own. Cain's feed passes the approved
+  // exporter's to both runs it compares, so the payload the two must match byte for byte names the approved code.
+  codeTrees?: readonly string[];
 }
 export const POLICY_ENV = ["SURFACE_OWNER_NAMES", "SURFACE_NAMES", "SURFACE_EXCLUDE_STEMS"] as const;
 // The exporter's own folders, whose committed state shapes the output: the code, the word lists, the
 // name lists, the canonical form.
 export const EXPORTER_DIRS: readonly string[] = [import.meta.dir, join(import.meta.dir, "..", "shared")];
+// Cain 0.27.4: the exporter's filter inputs, every data file under export/ and shared/ that decides what is
+// left out (the vocabulary, the common and name words, the name lists), relative to the folder holding both.
+// Cain's feed hashes exactly these for its filter digest, and refuses a data file there that isn't listed (any
+// file but the code's own .ts), so a list added in any file type is never taken for a change of code alone.
+export const FILTER_FILES: readonly string[] = [
+  "export/common-words.txt",
+  "export/name-words.txt",
+  "export/vocabulary.txt",
+  "export/names/given-names.txt",
+  "export/names/surnames.txt",
+];
 // What in them never shapes the output: the tests and their fixtures.
 export const EXPORTER_SKIP: readonly string[] = ["**/*.test.ts", "fixtures/**"];
 
@@ -2708,7 +2749,10 @@ const sha256hex = (b: Buffer | string) => createHash("sha256").update(b).digest(
 // be read.
 export function policyDigest(inputs: ExportInputs, dirs: readonly string[] = EXPORTER_DIRS): string | null {
   const code: string[] = [];
-  for (const d of dirs) {
+  if (inputs.codeTrees) {
+    if (inputs.codeTrees.length !== dirs.length || !inputs.codeTrees.every((t) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(t))) return null;
+    code.push(...inputs.codeTrees);
+  } else for (const d of dirs) {
     try {
       code.push(gitOut(realpathSync(d), ["rev-parse", "HEAD:./"]));
     } catch {

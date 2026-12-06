@@ -3,7 +3,10 @@
 // sleeps. When his session stops on a usage limit, the owner's phone and chat hear it within 30 minutes; a
 // frozen one is started fresh first, quietly (0.25.2), and told only if that didn't bring him back. It
 // clears only when he answers a liveness check asked after the raise, out loud only if it was told.
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
+// Several of these run many passes of the real scripts: about 5 seconds each on a busy runner, past bun's default
+// (one timed out at 5.7 seconds in CI on Dec 6, nothing else wrong; another at 5.4 seconds locally).
+setDefaultTimeout(30_000);
 import { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

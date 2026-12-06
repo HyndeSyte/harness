@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 import { REFUSED_409, REFUSED_DOWNGRADE } from "../surface/shared/v5.ts";
 import { isIsoTime } from "../surface/shared/canonical.ts";
+import { OUT_ID, ROW_OUT } from "../surface/shared/v4.ts";
 export const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 // The key listed active on main when this was built; its private half was in Cain's folder.
 export const OLD_KEY_ID = "6cb795b5feece885";
@@ -93,6 +94,35 @@ export function printsOf(report: string): string[] | null {
 export function newRows(prints: string[], known: string[]): number {
   const k = new Set(known);
   return new Set(prints.filter((x) => !k.has(x))).size;
+}
+// The open rows not up, from the same report (Cain 0.27.4): the line and the id pattern are the exporter's own
+// (surface/shared/v4.ts ROW_OUT and OUT_ID). Null when the report has no such line or a token isn't one.
+export { ROW_OUT };
+export function outOf(report: string): string[] | null {
+  const line = report.split("\n").find((l) => l.startsWith(ROW_OUT));
+  if (line === undefined) return null;
+  const ids = line.slice(ROW_OUT.length).split(" ").filter(Boolean);
+  return ids.every((x) => OUT_ID.test(x)) ? [...ids].sort() : null;
+}
+// Shadow mode (Cain 0.27.4, round 2 of review; DOCS, The surface feed). The owner's approval stays bound to the
+// exporter he approved (its code digest). While a new exporter runs with his filter unchanged, each upload runs
+// both on one pinned candidate and goes up only when their payloads are the same bytes (the canonical signed bytes,
+// with only the signature to come), their whole counts the same and the same rows held back.
+// One exporter's run: its exit code, its counts, the rows it held back (from its report) and its payload's bytes.
+export interface Run { code: number; counts: Counts | null; out: string[] | null; bytes: string | null }
+// "same" may go up; anything else holds that upload and asks him as before.
+export type Verdict = { kind: "same" } | { kind: "differ" | "refused" | "none" | "failed"; why: string };
+const ran = (r: Run) => r.code === 0 && !!r.counts && !!r.out && r.bytes !== null;
+export function compareRuns(approved: Run, next: Run): Verdict {
+  if (approved.code === EXIT_REFUSED || next.code === EXIT_REFUSED)
+    return { kind: "refused", why: `the ${approved.code === EXIT_REFUSED ? "approved" : "new"} exporter refused the bytes` };
+  if (!ran(approved) || !ran(next))
+    return { kind: "failed", why: `the ${!ran(approved) ? "approved" : "new"} exporter's run failed (exit ${!ran(approved) ? approved.code : next.code})` };
+  const diff: string[] = [];
+  if (approved.bytes !== next.bytes) diff.push("the bytes");
+  if (JSON.stringify(approved.counts) !== JSON.stringify(next.counts)) diff.push("the counts");
+  if (approved.out!.join(" ") !== next.out!.join(" ")) diff.push("the rows held back");
+  return diff.length ? { kind: "differ", why: `the new exporter's output differs: ${diff.join(", ")}` } : { kind: "same" };
 }
 export function gate(c: Counts, base: number, prints: string[], known: string[], ref: number): "ok" | "jump" | "vocab" | "empty" {
   if (c.rowsIn === 0 || c.up === 0) return "empty";

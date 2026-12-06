@@ -3,14 +3,16 @@
 // minute. Root keeps its own clone of the record, proves the key rotation against the live Worker before
 // the first upload, checks, gates, and only then puts the very bytes it checked, as the uploader. It
 // writes nothing under the assistant's tree, and reads there only as the assistant (side.ts read).
-import { chmodSync, chownSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, closeSync, constants, cpSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import { dlopen, FFIType, read } from "bun:ffi";
 import * as C from "./core.ts";
 import { exporterEnv, keyIdOf, probe, readNoFollow, type Tokens } from "./side.ts";
 // The exporter's own privacy rules for live text, run here as root (liveFilter).
-import { configProblem, makePolicy, waitingText, type ExporterConfig } from "../surface/export/lib.ts";
+import { configProblem, FILTER_FILES, makePolicy, waitingText, type ExporterConfig } from "../surface/export/lib.ts";
+// The files the exporter keeps beside its key, and where a shadow run puts its signed bytes and next sightings.
+import { LAST_UPLOAD, ROW_SEEN, rowSeenNextFile, signedBytesFile } from "../surface/export/index.ts";
 
 export interface Env {
   feed: string; policy: string; options: string; surface: string; exporter: string; side: string; askpass: string; remote: string;
@@ -18,6 +20,7 @@ export interface Env {
   oldKey: { path: string; id: string }; pending: string; probeNew?: (t: Tokens) => Promise<C.Answer>;
   asSurface: string[]; asCain: string[]; notice: string[]; rootUid: number; surfaceIds: [number, number];
   gitExtra: string[]; now: () => number; fetch: typeof fetch;
+  replayMs?: number; // each exporter run of shadow mode (Cain 0.27.4); C.STEP_MS when unset
 }
 const id = (n: string, f: string) => Number(Bun.spawnSync(["id", f, n]).stdout.toString().trim() || -1);
 export const defaults = (): Env => ({
@@ -97,9 +100,11 @@ export function noticeEnv(from: Record<string, string | undefined> = process.env
 
 // Runs side.ts as another user with JSON on stdin (the tokens never in an argument or environment of root's
 // children but the uploader's own exporter). Returns its last stdout line, parsed.
-function side<T>(who: string[], cmd: string, input: unknown, e: Env): T | null {
-  const p = spawnAs([...who, process.execPath, e.side, cmd], { stdin: Buffer.from(JSON.stringify(input ?? {})), timeout: C.STEP_MS,
-    env: childEnv({ SURFACE_KEY_DIR: join(e.feed, "key"), SURFACE_HOME: join(e.feed, "uploader"), SURFACE_EXPORTER: e.exporter }) });
+// Cain 0.27.4: `o` runs another exporter (the kept approved one), with another time limit, or (shadow mode) with a
+// disposable key folder and HOME of its own.
+function side<T>(who: string[], cmd: string, input: unknown, e: Env, o: { exporter?: string; timeout?: number; keyDir?: string; home?: string } = {}): T | null {
+  const p = spawnAs([...who, process.execPath, e.side, cmd], { stdin: Buffer.from(JSON.stringify(input ?? {})), timeout: o.timeout ?? C.STEP_MS,
+    env: childEnv({ SURFACE_KEY_DIR: o.keyDir ?? join(e.feed, "key"), SURFACE_HOME: o.home ?? join(e.feed, "uploader"), SURFACE_EXPORTER: o.exporter ?? e.exporter }) });
   try { return JSON.parse(p.stdout.toString().trim().split("\n").pop() ?? "") as T; } catch { return null; }
 }
 
@@ -117,6 +122,30 @@ export function treeHash(root: string, dirs = ["export", "shared"]): string | nu
     return true;
   };
   try { return dirs.every((d) => walk(d)) ? h.digest("hex") : null; } catch { return null; }
+}
+// Cain 0.27.4, round 2 of review: the exporter's filter inputs, as its own manifest lists them (export/lib.ts
+// FILTER_FILES: the vocabulary, the common and name words, the name lists), hashed file by file, for the filter
+// digest. Null (the digest fails) on a listed file missing, a link, a read error, or any data file under export/ or
+// shared/ the manifest doesn't list: every file there is the code's own .ts or on the manifest.
+export function filterFilesHash(root: string, manifest: readonly string[] = FILTER_FILES): string | null {
+  const listed = new Set(manifest);
+  const walk = (rel: string): boolean => {
+    const st = lstatSync(join(root, rel));
+    if (st.isSymbolicLink()) return false;
+    if (st.isDirectory()) return readdirSync(join(root, rel)).sort().every((n) => walk(`${rel}/${n}`));
+    return st.isFile() && (rel.endsWith(".ts") || listed.has(rel));
+  };
+  try {
+    if (!["export", "shared"].every((d) => walk(d))) return null;
+    const h = createHash("sha256");
+    for (const rel of manifest) {
+      const st = lstatSync(join(root, rel));
+      if (!st.isFile()) return null;
+      const b = readFileSync(join(root, rel));
+      h.update(`${rel}\0${b.length}\0`).update(b);
+    }
+    return h.digest("hex");
+  } catch { return null; }
 }
 
 // Root's git (design section 3): no system or global config, an empty home, no hooks or fsmonitor, https
@@ -147,13 +176,20 @@ export function readOptions(e: Env): Options {
 export interface State {
   firstStart: number; keyMade?: boolean; addedMade?: boolean; oldTried?: number; nextLook?: number; fetchedAt?: number; force?: string;
   dryFail?: { key: string; at: number; n: number }; setup?: { why: string; since: number };
-  last?: { commit: string; owner: string; added: string; left: number; at: number; up: number; prints?: string[]; waiting?: string };
+  // Cain 0.27.4: `code`, the digest of the exporter the owner approved for this upload (its copy kept in exporters/),
+  // `filter`, the digest of everything that filters (his two files, the added terms and the exporter's filter
+  // inputs), and `shadow`, on an upload made in shadow mode: the approved exporter's code digest and the running one's.
+  last?: { commit: string; owner: string; added: string; left: number; at: number; up: number; prints?: string[]; waiting?: string; code?: string; filter?: string;
+    shadow?: { approved: string; running: string } };
+  // Cain 0.27.4: the last dry run ask sent because shadow mode held an upload (at most one a day).
+  shadowAsked?: number;
   // Cain 0.27.0: what waits on his tap, as last read (its key), the live number for it, and his DM's id.
   // Round 2 of review, point 2: gen, the highest saveGen of the link's records used; a copy below it is never used.
   live?: { key: string; n: number; dm?: string; gen?: number };
   // Since when the link's records have been unusable (neither copy usable) once a live list was started.
   linkBad?: { since: number };
-  wait?: { key: string; at: number; kind?: "change" | "retry"; n?: number }; dry: Record<string, { owner: string; pass: boolean; left: number; vocab?: number; prints?: string[]; at: number }>;
+  wait?: { key: string; at: number; kind?: "change" | "retry"; n?: number };
+  dry: Record<string, { owner: string; pass: boolean; left: number; vocab?: number; prints?: string[]; at: number }>;
   raised: Record<string, string>; started?: boolean; ready?: boolean; asked?: number;
   // Review round 1 of 0.27.1: a notice notice.sh didn't take (a refusal, a gate hold, its lock), per kind, tried again
   // on the retry backoff while uploads stay held, apart from the upload wait.
@@ -327,15 +363,21 @@ export function makeFeed(e: Env) {
   // The owner digest (section 5): his two files and the exporter's code, hashed file by file; the added
   // terms apart (they can only add to the filter: the exporter takes them as plain terms, --added-terms).
   // A reason instead when one can't be read; `added` marks the added terms file (it holds uploads at once).
-  type Digests = { terms: Buffer; config: Buffer; added: Buffer; owner: string; addedHash: string };
+  // Cain 0.27.4, shadow mode: `code`, the exporter's code alone (treeHash), and `filter`, everything that filters:
+  // his two files, the added terms and the exporter's filter inputs (filterFilesHash, by its manifest), so a change
+  // to any of them is never a change of code alone.
+  // The owner digest of an exporter's code with his two files: what his approval of a dry run is bound to.
+  const ownerOf = (code: string, terms: Buffer, config: Buffer) => sha(`${code}\0${sha(terms)}\0${sha(config)}`).slice(0, 16);
+  type Digests = { terms: Buffer; config: Buffer; added: Buffer; owner: string; addedHash: string; code: string; filter: string };
   function digests(): Digests | { why: string; added?: boolean } {
     const rd = (f: string, max: number) => readNoFollow(join(e.policy, f), max);
     const terms = rd("private-terms.txt", 1 << 20), config = rd("exporter.json", 1 << 20), added = rd("added-terms.txt", C.ADDED_MAX);
     if (typeof added === "string") return { why: `the added terms file is ${added}`, added: true };
     if (typeof terms === "string" || typeof config === "string") return { why: "the owner's filter files aren't there" };
-    const code = treeHash(e.surface);
-    if (!code) return { why: "the exporter's code can't be read" };
-    return { terms, config, added, owner: sha(`${code}\0${sha(terms)}\0${sha(config)}`).slice(0, 16), addedHash: sha(added).slice(0, 16) };
+    const code = treeHash(e.surface), words = filterFilesHash(e.surface);
+    if (!code || !words) return { why: "the exporter's code or filter inputs can't be read" };
+    return { terms, config, added, owner: ownerOf(code, terms, config), addedHash: sha(added).slice(0, 16), code,
+      filter: sha(`${sha(terms)}\0${sha(config)}\0${sha(added)}\0${words}`).slice(0, 16) };
   }
 
   // The assistant's proposals (section 7, point 14): read as him, validated, only ever added. Point 1: the
@@ -354,10 +396,11 @@ export function makeFeed(e: Env) {
   }
 
   // Point 1 and 2: the commit and the effective policy bytes pinned in the run folder, read by the uploader.
-  function pin(commit: string, d: Digests) {
-    const rec = join(run, "record"), pol = join(run, "policy");
+  // Cain 0.27.4: `root`, another run folder (shadow mode pins the same inputs twice, each run in its own).
+  function pin(commit: string, d: Digests, root = run) {
+    const rec = join(root, "record"), pol = join(root, "policy");
     for (const x of [rec, pol]) rmSync(x, { recursive: true, force: true });
-    if (g(run, ["clone", "-q", "--no-local", "--no-checkout", "--no-tags", "--template=", "--", mirror, rec], "", ["-c", "protocol.file.allow=always"]) === null)
+    if (g(root, ["clone", "-q", "--no-local", "--no-checkout", "--no-tags", "--template=", "--", mirror, rec], "", ["-c", "protocol.file.allow=always"]) === null)
       throw new Error("the run copy couldn't be made");
     const gr = (a: string[]) => { if (g(rec, a) === null) throw new Error(`git ${a[0]} failed in the run copy`); };
     for (const ref of ["refs/heads/pinned", "refs/heads/main", "refs/remotes/pin/pinned"]) gr(["update-ref", ref, commit]);
@@ -444,6 +487,102 @@ export function makeFeed(e: Env) {
       : `failed ${c.code !== 0 ? `exit ${c.code}` : !n ? "no counts" : !c.prints && c.approval ? "no row digests" : "nothing to upload"}`);
     return pass;
   }
+  // Cain 0.27.4, shadow mode (round 2 of review; DOCS, The surface feed). The owner's approval stays bound to the
+  // exporter he approved. While a new one runs and his filter is unchanged, each upload runs the approved exporter
+  // (the copy kept of it, by its code digest: exporters/<code>, root's, outside any git work tree) and the new one on
+  // one pinned candidate, and goes up only when both build the very same payload; then exactly those bytes are signed
+  // and sent. Never a write of his approval.
+  const kept = (code: string) => p("exporters", code);
+  // Everything the exporter resolves at run time: the whole vendored tree but its git folder.
+  function keep(code: string) {
+    try {
+      dir(p("exporters"), 0o700);
+      if (!(existsSync(kept(code)) && treeHash(kept(code)) === code)) {
+        const tmp = `${kept(code)}.tmp`;
+        rmSync(tmp, { recursive: true, force: true });
+        mkdirSync(tmp, { mode: 0o700 });
+        for (const x of readdirSync(e.surface)) if (x !== ".git") cpSync(join(e.surface, x), join(tmp, x), { recursive: true, verbatimSymlinks: true });
+        if (treeHash(tmp) !== code) { rmSync(tmp, { recursive: true, force: true }); return void log("the exporter changed while it was kept: no copy kept for this upload"); }
+        rmSync(kept(code), { recursive: true, force: true });
+        renameSync(tmp, kept(code));
+      }
+      for (const n of readdirSync(p("exporters"))) if (n !== code) rmSync(p("exporters", n), { recursive: true, force: true });
+    } catch (x) { log(`the exporter's copy couldn't be kept: ${(x as Error).message}`); }
+  }
+  // The two runs' folders under run/: removed at the start of every tick and at its end, whatever it ended in.
+  const REPLAY = ["replay-approved", "replay-new"];
+  const unreplay = () => { for (const n of REPLAY) rmSync(join(run, n), { recursive: true, force: true }); };
+  // Every file of the live key folder (the key, the last upload, the sightings, the push count), names and bytes,
+  // hashed: checked before and after the two runs, which must leave it as it was.
+  const keyDirHash = (): string => {
+    const h = createHash("sha256");
+    const walk = (rel: string) => {
+      const at = join(p("key"), rel), st = lstatSync(at);
+      if (st.isDirectory()) { h.update(`d\0${rel}\0`); for (const n of readdirSync(at).sort()) walk(rel ? `${rel}/${n}` : n); }
+      else if (st.isFile()) { const b = readFileSync(at); h.update(`f\0${rel}\0${b.length}\0`).update(b); }
+      else h.update(`o\0${rel}\0${st.mode}\0`);
+    };
+    try { walk(""); return h.digest("hex"); } catch (x) { return `unreadable: ${(x as Error).message}`; }
+  };
+  // One exporter's run, in its own folder: its own copy of the record at `commit`, of the filter and of the waiting
+  // list, and in out/ (its SURFACE_KEY_DIR) read-only copies of the key and the files beside it, with a HOME of its
+  // own and no publish token. It reads the sightings and writes the next ones beside its report only.
+  type ShadowRun = C.Run & { prints: string[] | null; text: Buffer; err: string; seen: string | null };
+  function runOne(root: string, exporter: string, commit: string, d: Digests, waitingFile: string | null, madeAt: string, trees: string[]): ShadowRun {
+    pin(commit, d, root);
+    const out = join(root, "out"), home = join(root, "home");
+    dir(out, 0o700, SU, SG); dir(home, 0o700, SU, SG);
+    for (const f of ["surface.key", LAST_UPLOAD, ROW_SEEN]) {
+      if (!existsSync(p("key", f))) continue;
+      writeFileSync(join(out, f), readFileSync(p("key", f)), { mode: 0o400, flag: "wx" });
+      own(join(out, f), SU, SG);
+      chmodSync(join(out, f), 0o400);
+    }
+    if (waitingFile !== null) writeAtomic(join(root, "waiting.json"), waitingFile, 0o440, SG);
+    const report = join(out, "report.txt");
+    const args = ["--record", join(root, "record"), "--private-terms", join(root, "policy", "private-terms.txt"), "--added-terms", join(root, "policy", "added-terms.txt"),
+      "--config", join(root, "policy", "exporter.json"), "--key", join(out, "surface.key"), "--unattended", ...(waitingFile !== null ? ["--waiting", join(root, "waiting.json")] : []),
+      "--dry-run", "--report", report, "--keep-row-state", "--made-at", madeAt, "--policy-trees", trees.join(",")];
+    const r = (beat(), side<{ code: number; err: string }>(e.asSurface, "export", { args }, e, { exporter, timeout: e.replayMs ?? C.STEP_MS, keyDir: out, home }));
+    const text = existsSync(report) ? readFileSync(report) : Buffer.from("");
+    const bytes = existsSync(signedBytesFile(report)) ? readFileSync(signedBytesFile(report), "utf8") : null;
+    return { code: r?.code ?? 99, counts: r ? C.countsOf(r.err) : null, out: C.outOf(text.toString("utf8")), bytes, prints: C.printsOf(text.toString("utf8")),
+      text, err: r?.err ?? "", seen: existsSync(rowSeenNextFile(report)) ? rowSeenNextFile(report) : null };
+  }
+  // The approved exporter (kept as `code`) and the new one on one pinned candidate: the tip, the effective filter,
+  // the waiting list, read-only copies of the files beside the key, and one made_at. Both name the approved code's
+  // trees in the payload's policy digest (--policy-trees), so the payload they must match is the approved one's.
+  // "same" hands back the new run, with its payload copied by root (send.json) and that copy's digest.
+  type Shadow = { kind: "same"; run: ShadowRun; send: string; digest: string } | Exclude<C.Verdict, { kind: "same" }>;
+  function shadow(code: string, d: Digests, commit: string, waitingFile: string | null): Shadow {
+    const rel = relative(e.surface, e.exporter);
+    if (!rel || rel.startsWith("..") || isAbsolute(rel)) return { kind: "none", why: "the exporter isn't in its own code tree" };
+    if (!existsSync(kept(code)) || treeHash(kept(code)) !== code) return { kind: "none", why: "the approved exporter's copy is missing" };
+    unreplay();
+    const before = keyDirHash(), madeAt = new Date(e.now()).toISOString();
+    try {
+      const [ra, rn] = REPLAY.map((n) => join(run, n));
+      for (const x of [ra, rn]) dir(x, 0o750, 0, SG);
+      // The approved exporter's copy in a git work tree of its own, committed: the exporter signs only with its
+      // code committed (as the image's own copy is).
+      const ex = join(ra, "exporter");
+      cpSync(kept(code), ex, { recursive: true, verbatimSymlinks: true });
+      const gx = (a: string[]) => { const o = g(ex, a); if (o === null) throw new Error("the approved exporter's copy couldn't be committed"); return o; };
+      gx(["init", "-q", "--template="]); gx(["add", "-A"]);
+      gx(["-c", "user.name=feed", "-c", "user.email=feed@localhost", "-c", "commit.gpgsign=false", "commit", "-qm", "the approved exporter"]);
+      if (treeHash(ex) !== code) return { kind: "none", why: "the approved exporter's copy changed" };
+      const trees = [gx(["rev-parse", "HEAD:export"]), gx(["rev-parse", "HEAD:shared"])];
+      treeMode(ex, SG, 0o750, 0o640);
+      const a = runOne(ra, join(ex, rel), commit, d, waitingFile, madeAt, trees);
+      const b = runOne(rn, e.exporter, commit, d, waitingFile, madeAt, trees);
+      if (keyDirHash() !== before) return { kind: "failed", why: "a file of the live key folder changed during the runs" };
+      const v = C.compareRuns(a, b);
+      if (v.kind !== "same") return v;
+      const send = join(rn, "send.json");
+      writeAtomic(send, b.bytes!, 0o440, SG);
+      return { kind: "same", run: b, send, digest: sha(b.bytes!) };
+    } catch (x) { return { kind: "failed", why: (x as Error).message }; }
+  }
   // Point 4: a blocked prerequisite alarms once it has stood its grace, and clears once it is gone. Round 2,
   // point 3: `since` stands from the first blocked tick until a tick passes every prerequisite; only `why`
   // changes, and the alarm goes once for the episode.
@@ -524,12 +663,18 @@ export function makeFeed(e: Env) {
     if (w?.kind === "change" && w.key === [tip, ...k].join()) return (retryOwed(), "waiting after a refusal");
     if (w?.kind === "retry" && w.key === k.join() && now - w.at < C.retryBackoff(w.n ?? 1)) return (retryOwed(), "the last try failed; it retries soon");
     const retry = () => { st.wait = { key: k.join(), at: now, kind: "retry", n: w?.kind === "retry" && w.key === k.join() ? (w.n ?? 1) + 1 : 1 }; };
+    // Cain 0.27.4, shadow mode: his approval is for the exporter that made the last upload (its code with his two
+    // files as they are now), and only the code changed since: the filter digest (his files, the added terms, the
+    // exporter's filter inputs) is the same, and the record's history wasn't rewritten.
+    const approved = enabled ? st.dry[enabled] : undefined;
+    const shadowMode = !enabledOk && !gone && !!last?.code && last.code !== d2.code && last.filter === d2.filter && !!approved?.pass && !!approved.prints
+      && approved.owner === ownerOf(last.code, d2.terms, d2.config);
     // Only a dry run with row digests holds here: one from before them (0.23.0 and earlier) is run again below,
-    // and counting it would block that rerun for good.
-    if (!enabledOk && Object.values(st.dry).some((x) => x.pass && !!x.prints && x.owner === d2.owner && x.at > (st.last?.at ?? 0))) return "uploads are off until the owner enables the dry run";
+    // and counting it would block that rerun for good. Shadow mode compares every upload instead.
+    if (!enabledOk && !shadowMode && Object.values(st.dry).some((x) => x.pass && !!x.prints && x.owner === d2.owner && x.at > (st.last?.at ?? 0))) return "uploads are off until the owner enables the dry run";
     // Point 4: a failed dry run runs again on the next relevant change, or after its backoff.
     const dk = [tip, d2.owner, d2.addedHash, live.key].join();
-    if (!enabledOk && st.dryFail?.key === dk && now - st.dryFail.at < C.dryBackoff(st.dryFail.n)) return "the dry run failed; it runs again later";
+    if (!enabledOk && !shadowMode && st.dryFail?.key === dk && now - st.dryFail.at < C.dryBackoff(st.dryFail.n)) return "the dry run failed; it runs again later";
     beat();
     try {
       pin(tip, d2);
@@ -537,10 +682,32 @@ export function makeFeed(e: Env) {
       // Nothing to pin leaves no waiting.json behind; what is pinned is filtered rows only.
       if (live.file !== null) pinWaiting(live.file);
     } catch (x) { raise("surface-off", `${(x as Error).message}; ${C.SOON}`, C.RETRYING); retry(); return "the run copy failed"; }
-    const c = check(gone);
+    // Cain 0.27.4, shadow mode: both exporters on one pinned candidate. Any difference, a missing kept copy or a
+    // failed run holds this upload and sends the dry run ask as before (at most one a day); a later change of the
+    // tip, the waiting list or his approval compares again. No message to him when it goes up.
+    let sh: Extract<Shadow, { kind: "same" }> | null = null;
+    if (shadowMode) {
+      const v = shadow(last!.code!, d2, tip, live.file);
+      const both = `approved exporter ${last!.code!.slice(0, 16)}, running ${d2.code.slice(0, 16)}`;
+      if (v.kind !== "same") {
+        log(`shadow mode held the upload (${both}): ${v.why}`);
+        said.push(`shadow mode held the upload: ${v.why}`);
+        st.wait = { key: [tip, ...k].join(), at: now, kind: "change" };
+        if (now - (st.shadowAsked ?? 0) < C.ASK_GAP) return "held: shadow mode; asked already today";
+        unreplay();
+        const ask = check(false);
+        if (live.held.length) ask.text = Buffer.concat([ask.text, Buffer.from(`\nlive texts held by the feed (each sent only as the generic line, with its link):\n${live.held.join("\n")}\n`)]);
+        dryLine(ask, d2.owner, now);
+        st.shadowAsked = now;
+        return "held: shadow mode; dry run sent";
+      }
+      sh = v;
+    }
+    const c = sh ? { code: sh.run.code, counts: sh.run.counts, approval: [sh.send, sh.digest], prints: sh.run.prints, text: sh.run.text, err: sh.run.err,
+      id: sha(Buffer.concat([Buffer.from(`${JSON.stringify(sh.run.counts)}\0`), sh.run.text])).slice(0, 16) } : check(gone);
     // Round 2 of review: the texts root held, with their rule, in root's own report (never the uploader's).
     if (live.held.length) c.text = Buffer.concat([c.text, Buffer.from(`\nlive texts held by the feed (each sent only as the generic line, with its link):\n${live.held.join("\n")}\n`)]);
-    if (!enabledOk) {
+    if (!enabledOk && !sh) {
       if (dryLine(c, d2.owner, now, stale)) st.dryFail = undefined;
       else st.dryFail = { key: dk, at: now, n: st.dryFail?.key === dk ? st.dryFail.n + 1 : 1 };
       if (stale) said.push("the approved dry run predates row digests: it ran again");
@@ -581,7 +748,12 @@ export function makeFeed(e: Env) {
     if ((await rotation(o, entry, old, e.now())) !== null) return "the rotation isn't proven";
     if (gone) log(`the last uploaded commit ${last!.commit.slice(0, 12)} is gone (a force push): one full upload`);
     writeAtomic(p("left-out.txt"), c.text.toString("utf8"));
-    const r = (beat(), side<{ code: number; err?: string }>(e.asSurface, "export", { args: [...base(gone), "--put", `https://${C.PUT_HOST}/snapshot`, "--approved", c.approval[0], "--approve", c.approval[1]], tokens: o.tokens }, e));
+    // Shadow mode: exactly the compared payload, signed and sent with no rebuild (--send-approved), on the new run's
+    // pinned record and filter, with the live key.
+    const rn = join(run, REPLAY[1]);
+    const putArgs = sh ? ["--record", join(rn, "record"), "--private-terms", join(rn, "policy", "private-terms.txt"), "--added-terms", join(rn, "policy", "added-terms.txt"),
+      "--config", join(rn, "policy", "exporter.json"), "--key", keyFile, "--unattended", "--send-approved"] : base(gone);
+    const r = (beat(), side<{ code: number; err?: string }>(e.asSurface, "export", { args: [...putArgs, "--put", `https://${C.PUT_HOST}/snapshot`, "--approved", c.approval[0], "--approve", c.approval[1]], tokens: o.tokens }, e));
     if (r?.code !== 0) {
       // Round 1 of review: a refusal by the Worker (a conflict at the stored revision) is named.
       const refused = C.refusalOf(r?.err ?? "");
@@ -594,12 +766,26 @@ export function makeFeed(e: Env) {
       if (st.last) st.last.waiting = "unknown";
       return "the upload failed";
     }
-    st.last = { commit: tip, owner: d2.owner, added: d2.addedHash, left: C.leftOf(c.counts), up: c.counts.up, prints: c.prints, at: now, waiting: live.key };
+    // In shadow mode his approval stays with the approved exporter: `code` is still its digest, and only the feed
+    // writes the next row sightings (the new run's) to the live key folder, now that the payload went up.
+    st.last = { commit: tip, owner: d2.owner, added: d2.addedHash, left: C.leftOf(c.counts), up: c.counts.up, prints: c.prints, at: now, waiting: live.key,
+      code: sh ? last!.code : d2.code, filter: d2.filter, ...(sh ? { shadow: { approved: last!.code!, running: d2.code } } : {}) };
+    if (sh) {
+      if (sh.run.seen) {
+        const seen = p("key", ROW_SEEN);
+        rmSync(seen + ".tmp", { force: true });
+        writeFileSync(seen + ".tmp", readFileSync(sh.run.seen), { mode: 0o600, flag: "wx" });
+        own(seen + ".tmp", SU, SG);
+        chmodSync(seen + ".tmp", 0o600);
+        renameSync(seen + ".tmp", seen);
+      }
+      said.push(`uploaded in shadow mode: approved exporter ${last!.code!.slice(0, 16)}, running ${d2.code.slice(0, 16)}`);
+    } else keep(d2.code);
     st.started = true;
     st.wait = undefined;
     clearAll();
-    log(`uploaded: ${c.counts.rowsIn} rows in, ${C.leftOf(c.counts)} left out, ${c.counts.up} up`);
-    return "uploaded";
+    log(`uploaded${sh ? ` in shadow mode (approved exporter ${last!.code}, running ${d2.code})` : ""}: ${c.counts.rowsIn} rows in, ${C.leftOf(c.counts)} left out, ${c.counts.up} up`);
+    return sh ? "uploaded in shadow mode" : "uploaded";
   }
 
   return {
@@ -630,9 +816,10 @@ export function makeFeed(e: Env) {
       try {
         load();
         said.length = 0;
-        try { unpinWaiting(); why = await tick(); } catch (x) { why = `stopped: ${(x as Error).message}`; raise("surface-off", why); }
+        try { unpinWaiting(); unreplay(); why = await tick(); } catch (x) { why = `stopped: ${(x as Error).message}`; raise("surface-off", why); }
         finally {
           try { unpinWaiting(); } catch (x) { said.push(`the live rows' input couldn't be removed: ${(x as Error).message}`); }
+          try { unreplay(); } catch (x) { said.push(`shadow mode's folders couldn't be removed: ${(x as Error).message}`); }
           const t = (ms?: number) => (ms ? new Date(ms).toISOString().slice(0, 16).replace("T", " ") : "never");
           const entry = existsSync(p("key", "surface.pub.entry")) ? readFileSync(p("key", "surface.pub.entry"), "utf8").trim() : "none yet";
           writeAtomic(p("status.txt"), `surface feed: ${why}${said.length ? ` (${said.join("; ")})` : ""}; key-list line ${entry}; old material: ${rot.a?.verdict === "pass" ? "checked live" : "not checked"}; ` +
@@ -642,12 +829,40 @@ export function makeFeed(e: Env) {
       } finally { closeSync(fd); }
       return why;
     },
-    state: () => st, rotation: () => rot, pin, check, digests, pinWaiting, filterText,
+    state: () => st, rotation: () => rot, pin, check, digests, pinWaiting, filterText, keep, shadow,
   };
+}
+
+// The owner's command to turn a dry run on, or off (Cain 0.27.4; DOCS, The surface feed): run as root,
+// `bun /opt/cain/feed/main.ts enable <id>` or `... enable off`. It writes `enabled` under the approval's own lock
+// (enableUnder). Only he writes it: the feed never does.
+export function enableUnder<T>(e: Pick<Env, "feed">, f: (enabled: string) => T, waitMs = 5_000): T | null {
+  let fd: number | null = null;
+  const until = Date.now() + waitMs;
+  try {
+    for (;;) {
+      fd = takeLock(join(e.feed, "enabled.lock"));
+      if (fd !== null || Date.now() >= until) break;
+      Bun.sleepSync(100);
+    }
+  } catch { return null; }
+  if (fd === null) return null;
+  try {
+    const en = readNoFollow(join(e.feed, "enabled"), 64);
+    return f(typeof en === "string" ? "" : en.toString().trim());
+  } finally { closeSync(fd); }
+}
+export function enable(e: Pick<Env, "feed">, id: string): number {
+  if (id !== "off" && !/^[0-9a-f]{16}$/.test(id)) return (console.error("usage: main.ts enable <the dry run's id> | off"), 2);
+  const done = enableUnder(e, () => { writeAtomic(join(e.feed, "enabled"), id === "off" ? "" : `${id}\n`); return true; }, 60_000);
+  if (!done) return (console.error("the approval's lock is held; nothing written. Try again."), 1);
+  console.log(id === "off" ? "the dry run is turned off" : `dry run ${id} is turned on`);
+  return 0;
 }
 
 if (import.meta.main) {
   const e = defaults();
+  if (process.argv[2] === "enable") process.exit(enable(e, process.argv[3] ?? ""));
   for (;;) {
     const feed = makeFeed(e);
     await feed.tick();

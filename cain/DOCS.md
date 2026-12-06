@@ -241,7 +241,8 @@ Things on your list marked for you follow, as things to do.
 
 **What it keeps.** `/data/surface-feed` is root's (0711): `status.txt` (one line Cain may read: counts, the
 key-list line, the rotation, the last upload), `state.json`, `rotation.json` (each probe's real answer and
-time), `dry-run/`, `left-out.txt` (the words of rows left out: root's alone), `enabled`, `old/` (the old key,
+time), `dry-run/`, `left-out.txt` (the words of rows left out: root's alone), `enabled` (and its lock, `enabled.lock`), `exporters/` (0.27.4: a copy of
+the exporter you approved, for shadow mode), `old/` (the old key,
 read once as Cain), `mirror` (root's own clone of the record from GitHub, read with `github_token`, never
 pushed), `key/` (the fresh key, the uploader's alone) and `uploader/` (the uploader's own HOME and TMPDIR,
 0700). `/data/surface-policy` holds your
@@ -261,7 +262,7 @@ least as many as before), so a new task or two in plain English goes up with no 
 a new dry run line for you to turn on, at most one a day. Rows kept only by your allow list are counted exactly
 like rows kept only by the large word list: a word you add to your allow list changes your filter, so it
 already needs a new dry run of yours, and after that only many new rows hold. A dry run you turned on before
-0.24.0 has no row digests: the App runs it once again and its line says so; turn that one on. A
+0.24.0 has no row digests: the App runs it once again and its line says so; turn that one on. Shadow mode (0.27.4): your approval stays bound to the exporter you approved, and the App never writes an approval for you. It keeps a copy of the exporter you approved (`exporters/`, beside its state: the whole exporter folder but its git folder, everything it reads when it runs). When an update of Cain changes only the exporter's code (your two files, the added terms and the exporter's filter inputs all as they were; those inputs are the files the exporter's own manifest lists, `FILTER_FILES` in its `lib.ts`: the vocabulary, the common and name words and the name lists, and any other data file under its `export/` or `shared/` folders fails the filter's digest, so the feed holds), the dry run you turned on is still on and the record's history wasn't rewritten, every upload runs in shadow mode until you approve the new exporter yourself. The App pins one candidate (the newest commit, your filter, what waits on your tap, read-only copies of the key and the files beside it, the row sightings among them, and one made-at time) and runs both exporters' own builders on it, each in its own folders with its own key folder and HOME and no publish token. Both name the approved exporter's code in the payload's policy digest (`--policy-trees`), so the payload is the one the exporter you approved builds. The upload goes only if the two payloads are byte for byte the same (the exact bytes that are signed), every count is the same and the same rows are held back, by id; then exactly that payload is signed and sent (`--send-approved`), never built again. Only then does the App write the row sightings (the new run's) to the live key folder, and the upload records the last upload as any does. Every file of the live key folder is hashed before and after the two runs, and a change refuses. The status line and the log say an upload went out in shadow mode, with both exporters' code digests; there is no message to you. Any difference, a missing copy, a refusal or a failed or timed-out run holds that upload and sends the dry run line as before, at most one a day; a later change of the commit, what waits on your tap or your approval compares again. Turning on a dry run of the new exporter ends shadow mode: it is then the exporter you approved. A change of your filter or the exporter's filter inputs, an approval you turned off, a rewritten history, or an upload from before 0.27.4 sends the dry run line as before. The two runs' folders are removed at the start and the end of every tick. A
 filter changed meanwhile sends nothing. A failed check runs again at the next change of the record or the
 filter, and not before, when it is a refusal (the exporter's own answer no, its exit 5, given only when the bytes themselves are refused: the same record fails the same
 way); any other failed check (one that crashed, even after its counts, timed out, left no result or gave no approval),
@@ -293,7 +294,8 @@ variables that script reads.
 6. The App then proves the rotation (the new key works, the old one is refused) and sends the dry run line,
    "Your site is paused for a new filter", with the counts and the filter's id. To turn that filter on, at the Pi
    (0.27.2: the command is here, not in the message, which is read on a phone):
-   `echo <id> | sudo docker exec -i $(sudo docker ps --format '{{.Names}}' | grep 0fcc2575_cain) sh -c 'cat > /data/surface-feed/enabled'`.
+   `sudo docker exec $(sudo docker ps --format '{{.Names}}' | grep 0fcc2575_cain) bun /opt/cain/feed/main.ts enable <id>`
+   (0.27.4: it writes `/data/surface-feed/enabled` under its own lock; only you write it; `enable off` turns it off).
 
 **Alarms** come through the App's own channel (Discord and your phone), once each, each kind on its own so
 none replaces another: "Your site stopped updating" (a failed check or upload, a broken run copy, an added
