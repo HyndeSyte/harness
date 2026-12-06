@@ -1,12 +1,20 @@
 # Changelog
 
-## 0.27.1
+## 0.27.2
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.27.1
+
+- Your site never waits a day to try again. If an update is refused, it's tried again with the next change to your list or your filter; if the site or the network is down, it's tried again within minutes, then hourly. A day-long wait saved by an earlier version no longer holds once this is installed, so your site catches up right away.
+- Only a real refusal of your list waits for its next change, and only when the exporter itself says it refused. A check that crashed, timed out, couldn't sign or gave no approval is tried again within minutes, then hourly, like a failed upload, even if your list doesn't change.
+- The notice that your site stopped updating says which it is: it retries soon, or it waits for the next change to your list. A change from one to the other is told; one refusal is one notice, however often your list or filter changes while it stands.
+- A long outage of your site sends you one notice, not a new one each hour as the row counts move or the failure changes. A notice that couldn't be sent is tried again within minutes, then hourly, while uploads wait.
+- Right after installing this, you may get one more notice for an outage you were already told about, since the App no longer reads the older version's saved notices as its own.
 
 ## 0.27.0
 
