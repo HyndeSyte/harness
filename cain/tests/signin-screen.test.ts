@@ -323,7 +323,7 @@ describe("the start's log line about his sign-in", () => {
   test("the run script logs it as him, before each start of his session, the new way only", () => {
     const run = code(read("etc/services.d/cain/run"));
     const start = run.slice(run.indexOf("start_his_session() {"), run.indexOf("\n}", run.indexOf("start_his_session() {")));
-    const at = start.indexOf(`facts=$(timeout -k 2 "\${SIGNIN_FACTS_TIMEOUT_S:-20}" "$OPT/as-cain" bun "$OPT/c1/signin-facts.ts" 2>&1 | head -c 4096; exit "\${PIPESTATUS[0]}") || facts_rc=$?`);
+    const at = start.indexOf(`timeout -k 2 "\${SIGNIN_FACTS_TIMEOUT_S:-20}" "$OPT/as-cain" bun "$OPT/c1/signin-facts.ts" >"$facts_out" 2>&1 </dev/null || facts_rc=$?`);
     expect(at).toBeGreaterThan(0);
     expect(at).toBeLessThan(start.indexOf("if ! start_session; then"));
     expect(start.slice(start.lastIndexOf("\n", start.lastIndexOf('if [ "$mode" = own ]; then', at)), at)).toContain('if [ "$mode" = own ]; then');
@@ -335,7 +335,7 @@ describe("the start's log line about his sign-in", () => {
 // any failure (none of its output), and the start goes on.
 describe("the start's sign-in facts step", () => {
   const run = read("etc/services.d/cain/run");
-  const from = run.indexOf('  if [ "$mode" = own ]; then\n    facts_rc=0\n');
+  const from = run.indexOf('  if [ "$mode" = own ]; then\n    # Its output goes to a file');
   const block = run.slice(from, run.indexOf("\n  fi\n", from) + 5);
   const step = (asCain: string, timeoutS = "20") => {
     const opt = mkdtempSync(join(tmpdir(), "signin-facts-step-"));
@@ -360,8 +360,14 @@ describe("the start's sign-in facts step", () => {
     expect([r.code, r.out]).toEqual([0, failed("3")]);
     expect(r.out).not.toContain("secretwords");
   });
+  test("a long answer is cut, and its file is removed", () => {
+    const r = step("printf 'x%.0s' $(seq 1 5000); echo");
+    expect(r.out).toBe(`INFO ${"x".repeat(300)}\nthe start goes on\n`);
+    expect(block).toContain('rm -f "$facts_out"');
+  });
   test("no answer in time: stopped (124) or killed (137), logged, and the start goes on promptly", () => {
-    for (const [body, rc] of [["exec sleep 30", "124"], ["trap '' TERM; sleep 30", "137"]]) {
+    // The last: a process left behind holding the step's output open (timeout -k kills only its own child).
+    for (const [body, rc] of [["exec sleep 30", "124"], ["trap '' TERM; sleep 30", "137"], ["trap '' TERM; sleep 30 & sleep 30", "137"]]) {
       const r = step(body, "1");
       expect([body, r.code, r.out]).toEqual([body, 0, failed(rc)]);
       expect(r.ms).toBeLessThan(8000);

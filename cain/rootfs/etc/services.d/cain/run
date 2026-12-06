@@ -464,13 +464,18 @@ start_his_session() {
   # stopped, 137 when killed, 143 when timeout was sent a TERM); its exit status is kept, any failure
   # gets a fixed line (none of its output), and the start goes on.
   if [ "$mode" = own ]; then
-    facts_rc=0
-    facts=$(timeout -k 2 "${SIGNIN_FACTS_TIMEOUT_S:-20}" "$OPT/as-cain" bun "$OPT/c1/signin-facts.ts" 2>&1 | head -c 4096; exit "${PIPESTATUS[0]}") || facts_rc=$?
+    # Its output goes to a file, not a pipe: a process the step left behind (timeout -k kills only its
+    # own child) can't hold the start waiting for the pipe to close.
+    facts_rc=0; facts_out=$(mktemp) || facts_out=""
+    if [ -n "$facts_out" ]; then
+      timeout -k 2 "${SIGNIN_FACTS_TIMEOUT_S:-20}" "$OPT/as-cain" bun "$OPT/c1/signin-facts.ts" >"$facts_out" 2>&1 </dev/null || facts_rc=$?
+    else facts_rc=mktemp; fi
     if [ "$facts_rc" = 0 ]; then
-      bashio::log.info "$(printf '%s\n' "$facts" | head -n 1 | tr -d '\000-\037' | cut -c1-300)"
+      bashio::log.info "$(head -c 4096 "$facts_out" | head -n 1 | tr -d '\000-\037' | cut -c1-300)"
     else
       bashio::log.warning "[cain] his sign-in at this start: the sign-in facts step failed (exit $facts_rc); his session starts anyway"
     fi
+    [ -z "$facts_out" ] || rm -f "$facts_out" 2>/dev/null || true
   fi
   if ! start_session; then bashio::log.error "tmux could not start"; return 1; fi
   sleep 3
