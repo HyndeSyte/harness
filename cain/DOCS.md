@@ -213,9 +213,31 @@ mix-up before a change can reach a Ship card.
 ## The surface feed (since 0.21.0)
 
 Your site fills itself: after each change to your open list (`state/PENDING.md`, `state/holds.json`,
-`state/notes/`), and after each change to the filter, the App uploads a fresh signed snapshot, with no
+`state/notes/`, and since 0.27.0 `state/surface.md`), after each change to what waits on your tap in Discord,
+and after each change to the filter, the App uploads a fresh signed snapshot, with no
 approval per upload. Root does it (`/opt/cain/feed/main.ts`), uploading as a user of its own (`surface`),
 never as Cain; Cain can't read the signing key, the tokens, the filter or the rows left out.
+
+**Needs you, live (since 0.27.0).** Your site's Needs you starts with what waits on your tap in Discord now:
+each open question or card with buttons, in the words you saw, how long ago it was asked, and Open in Discord,
+which opens that message. Root reads them from the link's own records (read only) each minute; an answer, an
+expiry or buttons coming off take a row away at the next upload. A question whose words your filter would hold
+shows only as "A question waits in Discord" with its link: the filter reads the whole text first, and any word
+off the word lists, a name or a money or health word holds it too. Only the question's words and the link leave
+the Pi. Past 50 open questions the newest 50 show, with how many more wait and a link to your conversation.
+The filter runs as root: the uploader is handed only the words that passed, never a question's whole text.
+The filter is the exporter's own, on the same policy files and environment the exporter runs with.
+If the link's records can't be read, or a record in them is incomplete, nothing new goes up: your site keeps
+what it last showed (the top of the page says when it was last updated), the feed's status says so at once, and after 10 minutes it
+tells you (Your site stopped updating) until they can be read again. This holds from the first read, before
+any question went up too: a plain upload goes only once a readable copy shows there is no conversation yet. The
+status and that message name the first record that failed and which of its fields. The link keeps two copies;
+when the newer one fails and the older is used, the status says so, and an older copy than one already used is
+never used (it would bring back a question you answered): that waits, the same way, until the link saves again.
+If the link's records were ever lost whole and it started counting its saves afresh, that wait lasts until it
+has saved as many times again; the message says how far behind it is. Held texts are listed in `left-out.txt`.
+Things on your list marked for you follow, as things to do.
+(surface/README.md, Needs you, live.)
 
 **What it keeps.** `/data/surface-feed` is root's (0711): `status.txt` (one line Cain may read: counts, the
 key-list line, the rotation, the last upload), `state.json`, `rotation.json` (each probe's real answer and
@@ -240,8 +262,9 @@ a new dry run line for you to turn on, at most one a day. Rows kept only by your
 like rows kept only by the large word list: a word you add to your allow list changes your filter, so it
 already needs a new dry run of yours, and after that only many new rows hold. A dry run you turned on before
 0.24.0 has no row digests: the App runs it once again and its line says so; turn that one on. A
-filter changed meanwhile sends nothing. Any failed check or upload stops uploads until the filter changes
-or a day passes; a failed dry run runs again on the next change, or after 1, 2, 4 hours and on (at most a
+filter changed meanwhile sends nothing. A failed check runs again at the next change of the record or the
+filter, or after a day (0.25.4: before, it waited the day even once the record was fixed); a failed upload stops
+uploads until the filter changes or a day passes; a failed dry run runs again on the next change, or after 1, 2, 4 hours and on (at most a
 day). A rewritten record history means one full upload, logged, checked and sent alike. Unattended, a row
 with a word off the lists or a name-like word ("will") is left out, unless that word is on your allow list
 (`allow_words`: words on it skip the name-like drop), and the dry run line says how many of the rows up pass
@@ -352,6 +375,39 @@ it `supersedes`, and the count carries over, so a new id or a new pull request d
 again. The first round reads the whole change; every later round is fix-only: the seats get only the
 fixes and the earlier findings, and mark each finding serious or follow-up by your test (below). A
 fourth round is refused, with the count and the rule.
+
+### The cut check (since 0.26.0)
+
+After a change's third and last round, if a serious finding is left, Cain may cut (remove) the parts
+that finding is about, then ask for ONE check of the cut with `review.sh cut-check <brief>`. It is not
+a round. The runner allows it only for a change that used all three rounds and whose last round left
+something serious, and only once for that change, ever. The pull request, its repository, the target
+branch (main) and the head the last round reviewed come from the runner's own record of the change,
+never from the brief: a brief naming another repository, another change or another reviewed head is
+refused. The cap is counted as for rounds (your grants included), the decision must be of the change's
+counted final round, and once you have answered that decision (a tap on its card, or a grant) a cut check
+is refused. The runner fetches both heads from GitHub itself, into a folder only it can write, with no
+git config of anyone's honoured, and diffs the reviewed head to the cut head there. The seat sees the
+whole diff and the last round's serious findings in full, or nothing: if anything would be left out
+(privacy, size, vendored or generated files, a file type git shows no content of), the check ends
+"can't check: too big or partly hidden", the change stays held, and Cain tells you so plainly. Cain's
+statement of what was cut is kept in the runner's record only and never reaches the seat: at most 400
+characters, and one with a diff-like line or an angle bracket or tag-like text is refused. One seat
+answers: OpenAI, or Gemini when OpenAI is down, never a Claude stand-in. It answers two questions: does
+the cut remove each serious risk, and does it add one. Tests are not its to judge: the link shows the cut
+head's Ship card only once every required check for main (pytest, bun and pr) is on exactly that head and
+passed on GitHub: an empty list, a missing check or one that can't be read refuses it, and a failed one is
+named as failed. Your answer is checked again after admission: a reserved check resumed after a restart is
+dropped once you have answered its decision (or granted rounds) since, and a passed check's Ship card is
+refused once you have answered that decision, or granted rounds for the change, since the check was
+reserved. Its verdict
+goes under reviews/ in the record like any review's, with its line ("Cut checked: OpenAI, pass." or
+fail), and it never stands as a review of any other head. A pass lets the link show the Ship card for
+exactly the cut head, naming the cut in one line, with the last round's Reviewed line and the cut
+check's. A fail keeps the change held: no second cut and no second check. The check is reserved and
+queued as one step: a restart between the two resumes the same check, never a second, with the usage
+guard and its start count taken again. The privacy check and the usage guard run over it as over any
+review.
 
 ### What the reviewers judge by, and what they read (since 0.21.0)
 

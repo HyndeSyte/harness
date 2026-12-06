@@ -99,10 +99,3 @@ export function updatedLabel(madeAt: string, now: Date): string {
   return `Updated ${age.when.replace(/^on /, "")}`;
 }
 
-// The stale notice: "No new update for 45 minutes.", "for 3 hours.", "since yesterday at 2:02 PM.",
-// "since Monday.", "since Nov 20."
-export function staleLine(madeAt: string, now: Date): string {
-  const age = ageOf(madeAt, now);
-  if (age.kind === "span") return `No new update for ${age.span}.`;
-  return `No new update since ${age.when.replace(/^on /, "").replace(/^at /, "")}.`;
-}

@@ -1,6 +1,9 @@
 // The surface feed's rules (Cain 0.21.0, DOCS.md "The surface feed"): pure functions, no files, no
 // network. feed/main.ts (root) runs them; cain/tests/surface-feed.test.ts tests them.
 
+import { createHash } from "node:crypto";
+import { REFUSED_409, REFUSED_DOWNGRADE } from "../surface/shared/v5.ts";
+import { isIsoTime } from "../surface/shared/canonical.ts";
 export const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 // The key listed active on main when this was built; its private half was in Cain's folder.
 export const OLD_KEY_ID = "6cb795b5feece885";
@@ -15,7 +18,8 @@ export const SIGNATURE = "signature does not verify under an active key";
 export const STEP_MS = 6 * MIN, CHILD_MS = 60_000, FEED_STALE_S = 900;
 // A blocked prerequisite (the key list, the record, the owner's files) alarms after this long.
 export const SETUP_GRACE = DAY;
-export const WATCHED = [/^state\/PENDING\.md$/, /^state\/holds\.json$/, /^state\/notes\//];
+// Cain 0.27.0: state/surface.md too (the hand-kept lines the exporter reads), so an edit to a line uploads.
+export const WATCHED = [/^state\/PENDING\.md$/, /^state\/holds\.json$/, /^state\/notes\//, /^state\/surface\.md$/];
 
 // The Worker's answer to a probe. "worker" only with the Worker's own JSON body; "access" only with no
 // JSON body at all and a refusal Access gives (a redirect, 401 or 403); anything else is unknown.
@@ -141,4 +145,159 @@ export function rotationAlarm(s: Setup, now: number): string | null {
   const exp = s.expires ? Date.parse(s.expires + "T00:00:00Z") : NaN;
   if (s.optsOk && now >= exp - 30 * DAY) return "the Access service token expires within 30 days";
   return null;
+}
+
+// --- what waits on his tap in Discord (Cain 0.27.0; the site's Needs you) --------------------------------
+
+// The link's own records (/data/link/state.json and its second copy, root's; link/core.ts State), read
+// only. Every message the link tracks whose buttons are up and that waits on his tap: Cain's asks and Ship
+// cards (kind ask, ship: the question as posted, q.q), the specialist's cards (kind card with its card:
+// that card's whole text, its title the first line), and the link's own cards that ask a tap (rotation,
+// drill, retry, a drill page's Clear: no text kept, so the site shows the generic line). Its buttons are up
+// when the link says so (buttons), it has no outcome (answered, expired, replaced) and its own expiry hasn't
+// passed; one Discord no longer has (gone) is left out. Stop, Turn back on, the morning message and his plain
+// replies wait on nothing and are never rows.
+// Round 1 of review: the privacy rules run on the full text before any title is taken or anything cut.
+// Round 2: they run here, in root's feed (feed/main.ts liveFilter, the exporter's own rules), never in the
+// uploader: what the uploader is handed (filtered) is only each row's excerpt that passed, or null (the
+// generic line), with its metadata. A text too long to check whole (past TEXT_MAX) is null.
+export interface WaitRow { message: string; text: string | null; posted: number; item: string | null; title?: "first-line" }
+export interface Waiting { dm: string; rows: WaitRow[] }
+export const TEXT_MAX = 4000; // the exporter's MATCH_SPAN
+const ASKS_TAP = /^(?:rotation|drill|drill-page|retry):/;
+const SNOWFLAKE = /^[1-9]\d{14,21}$/;
+const snowTime = (id: string) => Number((BigInt(id) >> 22n) + 1420070400000n);
+const full = (t: unknown) => (typeof t === "string" && t.trim() && t.length <= TEXT_MAX ? t : null);
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const num = (v: unknown) => typeof v === "number" && Number.isFinite(v);
+const absent = (v: unknown) => v === undefined || v === null;
+// The kinds and outcomes the link writes (link/core.ts Kind, Shown.outcome).
+const KINDS = new Set(["ask", "ship", "card", "morning", "legacy", "notice", "plain"]);
+const OUTCOMES = new Set(["answered", "expired", "replaced"]);
+// One message record of the link's (link/core.ts Shown), checked strictly against the shape the link writes:
+// a record counts only when every field that decides whether it is open is present and valid. Every record:
+// its id a Discord id, digest a string, until a time, kind one of the link's kinds, buttons true or false,
+// outcome absent or one of the link's three, gone absent or true or false. A record that could still be open
+// (kind ask, ship, card or notice, buttons up, no outcome, not gone) also needs what decides it and its row:
+// item and question strings, posted a time the snapshot can carry (round 2 of review, point 3: one
+// Date.toISOString writes as the exact ISO time the site checks), expires a time or null (present: the link
+// always writes it), and for an ask or Ship card its question text (q.q, a string), for a card its card
+// number (the link's Stop card, question "stop", carries none). An empty or incomplete record fails, null
+// included where the link never writes one; one failing record makes its whole copy unusable (usableLink).
+// Round 2 of review, point 4: messageProblem names the first field that fails ("" for the id or the record
+// itself), so the status and the alarm can say which record it was; null when the record is fine.
+const isoOk = (ms: number) => { const d = new Date(ms); return !Number.isNaN(d.getTime()) && isIsoTime(d.toISOString()); };
+export function messageProblem(id: string, m: unknown): string | null {
+  if (!SNOWFLAKE.test(id)) return "its id";
+  if (!isObj(m)) return "the record";
+  if (typeof m.digest !== "string") return "digest";
+  if (!num(m.until)) return "until";
+  if (typeof m.kind !== "string" || !KINDS.has(m.kind)) return "kind";
+  if (typeof m.buttons !== "boolean") return "buttons";
+  if (m.outcome !== undefined && !(typeof m.outcome === "string" && OUTCOMES.has(m.outcome))) return "outcome";
+  if (m.gone !== undefined && typeof m.gone !== "boolean") return "gone";
+  const candidate = ["ask", "ship", "card", "notice"].includes(m.kind) && m.buttons && m.outcome === undefined && m.gone !== true;
+  if (!candidate) return null;
+  if (typeof m.item !== "string") return "item";
+  if (typeof m.question !== "string") return "question";
+  if (!(typeof m.posted === "number" && Number.isSafeInteger(m.posted) && m.posted > 0 && isoOk(m.posted))) return "posted";
+  if (!(m.expires === null || num(m.expires))) return "expires";
+  if (m.kind === "ask" || m.kind === "ship") return isObj(m.q) && typeof m.q.q === "string" ? null : "q.q";
+  if (m.kind === "card" && m.question !== "stop") return typeof m.card === "number" && Number.isSafeInteger(m.card) ? null : "card";
+  return null;
+}
+export const messageOk = (id: string, m: unknown) => messageProblem(id, m) === null;
+// A copy of the link's records the feed can use: an object with a messages object whose every record passes
+// messageOk, cards an object or absent (the link's fresh state may have none), a dm absent (null too, as
+// forget() leaves it) or a Discord id, and a saveGen absent or a count. Anything else is unusable, never read
+// as an empty list, and a copy with one failing record is unusable whole (its other copy is then used, and
+// with neither usable nothing new goes up for the live list). linkProblem says why (point 4: the first
+// failing message's id and field), null when the copy is usable.
+export interface LinkCopy { dm?: string | null; saveGen?: number; cards?: Record<string, unknown> | null; messages: Record<string, unknown> }
+export function linkProblem(v: unknown): string | null {
+  if (!isObj(v)) return "not an object";
+  if (!isObj(v.messages)) return "no messages";
+  if (!absent(v.cards) && !isObj(v.cards)) return "cards";
+  if (!absent(v.dm) && !(typeof v.dm === "string" && SNOWFLAKE.test(v.dm))) return "dm";
+  if (!(v.saveGen === undefined || (typeof v.saveGen === "number" && Number.isSafeInteger(v.saveGen) && v.saveGen >= 0))) return "saveGen";
+  for (const [id, m] of Object.entries(v.messages)) {
+    const f = messageProblem(id, m);
+    if (f !== null) return `message ${SNOWFLAKE.test(id) ? id : JSON.stringify(id.slice(0, 40))}: ${f}`;
+  }
+  return null;
+}
+export function usableLink(v: unknown): v is LinkCopy { return linkProblem(v) === null; }
+// The open rows of a usable copy (usableLink), with the DM to link them under: the copy's own, else the one
+// last seen (`dmSeen`). Null only when no DM is known yet (nothing to send; the snapshot stays version 4).
+export function waitingOf(state: unknown, now: number, dmSeen?: string): Waiting | null {
+  if (!usableLink(state)) return null;
+  const dm = typeof state.dm === "string" ? state.dm : dmSeen;
+  if (!dm || !SNOWFLAKE.test(dm)) return null;
+  const cards = (isObj(state.cards) ? state.cards : {}) as Record<string, { text?: unknown }>;
+  const rows: WaitRow[] = [];
+  for (const [id, raw] of Object.entries(state.messages)) {
+    if (!SNOWFLAKE.test(id) || !isObj(raw)) continue;
+    const m = raw as { kind?: unknown; buttons?: unknown; outcome?: unknown; expires?: unknown; gone?: unknown; question?: unknown;
+      q?: { q?: unknown }; card?: unknown; item?: unknown; posted?: unknown };
+    if (m.buttons !== true || m.outcome || m.gone === true) continue;
+    if (typeof m.expires === "number" && m.expires <= now) continue;
+    let text: string | null, title: "first-line" | undefined;
+    if (m.kind === "ask" || m.kind === "ship") text = full(isObj(m.q) ? m.q.q : undefined);
+    else if (m.kind === "card" && typeof m.card === "number" && m.question !== "stop") { text = full(cards[String(m.card)]?.text); title = "first-line"; }
+    else if (m.kind === "notice" && typeof m.question === "string" && ASKS_TAP.test(m.question)) text = null;
+    else continue;
+    const item = typeof m.item === "string" && /^[A-Za-z]{1,3}\d+$/.test(m.item) ? m.item.toUpperCase() : null;
+    const posted = typeof m.posted === "number" && Number.isSafeInteger(m.posted) && m.posted > 0 ? m.posted : snowTime(id);
+    rows.push({ message: id, text, posted, item, ...(title ? { title } : {}) });
+  }
+  rows.sort((a, b) => b.posted - a.posted || (a.message < b.message ? -1 : 1));
+  return { dm, rows };
+}
+// The link's state as it reads it: each copy checked strictly and whole (usableLink) first, then, of the usable ones
+// (the second written first), the one with the higher saveGen. Texts in, so this stays pure. `state` is null when
+// neither copy is usable (missing, unparsable, or the wrong shape), which never stands for "no rows"; `why` then
+// names each copy's problem. Round 2 of review, point 2: `gen` is the chosen copy's saveGen (0 when it has none),
+// so the feed can refuse a copy older than one it already used, and `older` says the other copy was set aside
+// though it looked newer (its saveGen higher, or unreadable), with why.
+export interface LinkRead { state: LinkCopy | null; gen: number; why: string | null; older: string | null }
+export function linkRead(a: string | null, b: string | null): LinkRead {
+  const parse = (t: string | null, name: string) => {
+    if (t === null) return { v: null, why: `${name}: missing or unreadable`, gen: null };
+    let v: unknown;
+    try { v = JSON.parse(t); } catch { return { v: null, why: `${name}: not JSON`, gen: null }; }
+    const g = isObj(v) && typeof v.saveGen === "number" && Number.isSafeInteger(v.saveGen) ? v.saveGen : isObj(v) && v.saveGen === undefined ? 0 : null;
+    const p = linkProblem(v);
+    return p === null ? { v: v as LinkCopy, why: null, gen: g ?? 0 } : { v: null, why: `${name}: ${p}`, gen: g };
+  };
+  const x = parse(a, "state.json"), y = parse(b, "state.json.2");
+  if (!x.v && !y.v) return { state: null, gen: 0, why: `${x.why}; ${y.why}`, older: null };
+  const [use, other] = !x.v ? [y, x] : !y.v ? [x, y] : (y.gen ?? 0) > (x.gen ?? 0) ? [y, x] : [x, y];
+  const older = !other.v && !/: missing or unreadable$/.test(other.why ?? "") && (other.gen === null || other.gen > (use.gen ?? 0)) ? other.why : null;
+  return { state: use.v, gen: use.gen ?? 0, why: null, older };
+}
+export const linkState = (a: string | null, b: string | null): unknown => linkRead(a, b).state;
+// How long the link's records may stay unusable before the feed raises it (meanwhile nothing goes up, so the
+// site keeps what it last showed; no rows are kept or republished).
+export const LINK_GRACE = 10 * MIN;
+export const LINK_UNREADABLE = "the link's records can't be read, so your site keeps the questions it last showed";
+// Round 2 of review, point 2: the only usable copy is older than one the feed already used: held like an
+// unreadable one until the link writes again.
+export const LINK_BEHIND = "the link's only usable copy is older than one already used";
+// What makes an upload due: a digest of the rows (message, the full text, item, title; never posted, which
+// doesn't change), so an edit anywhere in a text counts, not only in what the site shows.
+export const waitingKey = (w: Waiting | null) =>
+  w ? createHash("sha256").update(JSON.stringify([w.dm, w.rows.map((r) => [r.message, r.text, r.item, r.title ?? null])])).digest("hex") : "none";
+// The live number the snapshot carries (shared/v5.ts): seconds since the epoch when the rows last changed,
+// and always above the last one used, so the Worker takes the newer rows at the same record revision.
+export const nextLive = (last: number | undefined, now: number) => Math.max((last ?? 0) + 1, Math.floor(now / 1000));
+// Round 1 of review: an upload the Worker refused (409), named in the alarm: a version 4 at a version 5's own
+// revision (a rollback), or another conflict at the stored snapshot's revision. Null for any other failure.
+// Round 2: read from the exporter's fixed lines on stderr (shared/v5.ts REFUSED_DOWNGRADE, REFUSED_409),
+// which side.ts hands back whole (its last 8000 characters).
+export const REFUSED_NAMED = "the Worker refused it: an older snapshot version can't replace the version 5 one at the same record revision";
+export function refusalOf(err: string): string | null {
+  const lines = err.split("\n").map((l) => l.trim());
+  if (lines.includes(REFUSED_DOWNGRADE)) return REFUSED_NAMED;
+  const other = lines.find((l) => l.startsWith(REFUSED_409));
+  return other !== undefined ? `the Worker refused it as a conflict: ${other.slice(REFUSED_409.length)}` : null;
 }
