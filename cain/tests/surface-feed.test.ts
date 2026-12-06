@@ -12,6 +12,7 @@ import { keyIdOf, probe, probeBody, readNoFollow } from "../rootfs/opt/cain/feed
 import { liveFilter, makeFeed, readOptions, resetLockLib, spawnAs, takeLock, treeHash, type Env } from "../rootfs/opt/cain/feed/main.ts";
 import { UP_HOME } from "../rootfs/opt/cain/feed/side.ts";
 import { signedBytes, wellFormed } from "../rootfs/opt/cain/surface/shared/canonical.ts";
+import { EXIT_DRY_REFUSED } from "../rootfs/opt/cain/surface/export/index.ts";
 
 const OPT = join(import.meta.dir, "..", "rootfs", "opt", "cain");
 const sh = (cwd: string, ...a: string[]) => {
@@ -157,8 +158,8 @@ if (a.includes("--keygen")) {
   writeFileSync(at("--report"), "PRIVATE words: " + (c.words ?? "none") + "\\n" + (c.prints === null ? "" : ${JSON.stringify(C.ROW_PRINTS)} + (c.prints ?? []).join(" ") + "\\n"));
   if (c.touch) writeFileSync(c.touch, "Juniper\\nChanged\\n");
   const n = c.counts ?? [10, 1, 1, 0, 8];
-  console.error("unattended: " + n[0] + " in, " + n[1] + " term, " + n[2] + " word, " + n[3] + " other, " + n[4] + " up, " + (n[5] ?? 0) + " by the vocabulary, " + (n[6] ?? 0) + " by the allow list.");
-  console.error("--approved " + at("--report") + ".signed.json --approve " + "a".repeat(64));
+  if (!c.noCounts) console.error("unattended: " + n[0] + " in, " + n[1] + " term, " + n[2] + " word, " + n[3] + " other, " + n[4] + " up, " + (n[5] ?? 0) + " by the vocabulary, " + (n[6] ?? 0) + " by the allow list.");
+  if (!c.noApproval) console.error("--approved " + at("--report") + ".signed.json --approve " + "a".repeat(64));
   process.exit(c.check ?? 0);
 } else if (c.put409) {
   // The real exporter's upload against a Worker stand-in answering 409 with the given error (round 2, fix 6).
@@ -260,37 +261,58 @@ describe("the feed's loop", () => {
     expect(await r.tick()).toBe("dry run sent");
     expect(r.puts().length).toBe(2);
   });
-  test("a failed check is run again at the next record change, not a day later, and tells once", async () => {
+  test("a refused check is run again at the next record change, not a day later, and each refused record is told", async () => {
     const r = await enabled();
-    r.ctl({ check: 1 });
+    r.ctl({ check: C.EXIT_REFUSED });
     r.commit("state/PENDING.md", "| ID |\n|--|\n| P8 |\n");
     expect(await r.tick()).toBe("the check failed");
     // Nothing changed: no new check.
     r.advance(2 * C.MIN);
     expect(await r.tick()).toBe("waiting after a refusal");
-    // Still failing after a change: checked again, and the same alarm isn't sent twice.
+    // Still refused after a change: checked again, and a refusal of this new record is told too (review round 2).
     r.commit("state/PENDING.md", "| ID |\n|--|\n| P9 |\n");
     expect(await r.tick()).toBe("the check failed");
-    expect(r.notices().filter((n) => n.startsWith("tell surface-off")).length).toBe(1);
+    expect(r.notices().filter((n) => n.startsWith("tell surface-off"))).toEqual(Array(2).fill("tell surface-off the check failed (exit 5), 10 rows in, 8 up; it waits for the next change to your list"));
     // The line fixed: the next change uploads at once, well inside the day.
     r.ctl({});
     r.commit("state/PENDING.md", "| ID |\n|--|\n| P10 |\n");
     expect(await r.tick()).toBe("uploaded");
     expect(r.puts().length).toBe(2);
   });
-  test("a failed upload raises surface-off with counts only and waits a day; a force push is one full upload", async () => {
+  test("no wait is a day: the backoff tops out at an hour, and a wait saved by an older version never holds", async () => {
+    expect([1, 2, 3, 4, 5, 9].map(C.retryBackoff)).toEqual([5, 10, 20, 40, 60, 60].map((m) => m * C.MIN));
+    const r = await enabled();
+    r.ctl({ put: 3 });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P11 |\n");
+    expect(await r.tick()).toBe("the upload failed");
+    // As 0.25.5 and earlier saved it (Dec 5, 11:45): no kind, the key without the tip, meant to hold a day.
+    const f = join(r.e.feed, "state.json"), st = JSON.parse(readFileSync(f, "utf8"));
+    st.wait = { key: st.wait.key, at: st.wait.at };
+    writeFileSync(f, JSON.stringify(st));
+    r.ctl({});
+    expect(await r.tick()).toBe("uploaded");
+  });
+  test("a failed upload raises surface-off with counts only and retries in minutes, backing off; a force push is one full upload", async () => {
     const r = await enabled();
     r.ctl({ put: 3, words: "zorblat" });
     r.commit("state/PENDING.md", "| ID |\n|--|\n| P4 |\n");
     expect(await r.tick()).toBe("the upload failed");
     const off = r.notices().find((n) => n.startsWith("tell surface-off"))!;
     expect(off).toBe("tell surface-off the upload failed (exit 3), 10 rows in, 8 up");
+    // A new commit doesn't hammer a site that is down: it waits out the backoff (5 minutes, then 10).
     r.commit("state/PENDING.md", "| ID |\n|--|\n| P5 |\n");
-    expect(await r.tick()).toBe("waiting after a refusal");
+    expect(await r.tick()).toBe("the last try failed; it retries soon");
+    r.advance(3 * C.MIN);
+    expect(await r.tick()).toBe("the upload failed");
+    r.advance(4 * C.MIN);
+    expect(await r.tick()).toBe("the last try failed; it retries soon");
+    expect(r.notices().filter((n) => n.startsWith("tell surface-off")).length).toBe(1);
     r.ctl({});
-    r.advance(C.DAY);
+    r.advance(4 * C.MIN);
     expect(await r.tick()).toBe("uploaded");
     expect(r.notices().at(-1)).toBe("clear surface");
+    // A good upload clears the wait, so the next failure's backoff starts again at 5 minutes.
+    expect(JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8")).wait).toBeUndefined();
     const w = join(r.R, "work");
     sh(w, "reset", "-q", "--hard", "HEAD~1");
     writeFileSync(join(w, "state", "PENDING.md"), "| ID |\n|--|\n| P6 |\n");
@@ -302,6 +324,165 @@ describe("the feed's loop", () => {
     const checks = r.calls().map((l) => JSON.parse(l)).filter((x) => x.a.includes("--dry-run"));
     expect(checks.at(-1).a).toContain("--history-reset");
     expect(checks.at(-2).a).not.toContain("--history-reset");
+  });
+  // Cain 0.27.1.
+  const stateOf = (r: { e: Env }) => JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8"));
+  const setState = (r: { e: Env }, f: (st: Record<string, any>) => void) => { const st = stateOf(r); f(st); writeFileSync(join(r.e.feed, "state.json"), JSON.stringify(st)); };
+  test("a check that crashed or timed out retries on the backoff and uploads with no record or policy change", async () => {
+    const r = await enabled();
+    r.ctl({ check: 99 });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P12 |\n");
+    expect(await r.tick()).toBe("the check failed");
+    expect(stateOf(r).wait.kind).toBe("retry");
+    expect(await r.tick()).toBe("the last try failed; it retries soon");
+    r.advance(4 * C.MIN);
+    expect(await r.tick()).toBe("the check failed");
+    expect(stateOf(r).wait.n).toBe(2);
+    r.ctl({});
+    r.advance(9 * C.MIN);
+    expect(await r.tick()).toBe("uploaded");
+    // Each try ran a fresh check, so the put carries an approval from the check just before it.
+    const calls = r.calls().map((l) => JSON.parse(l)), last = calls.at(-1), before = calls.at(-2);
+    expect(last.a).toContain("--put");
+    expect(before.a).toContain("--dry-run");
+    expect(r.notices().filter((n) => n.startsWith("tell surface-off"))).toEqual(["tell surface-off the check failed (exit 99), 10 rows in, 8 up; it retries soon"]);
+  });
+  test("a refusal still waits more than a day later on the same record, and a new commit checks again", async () => {
+    const r = await enabled();
+    r.ctl({ check: C.EXIT_REFUSED });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P13 |\n");
+    expect(await r.tick()).toBe("the check failed");
+    expect(stateOf(r).wait.kind).toBe("change");
+    r.advance(C.DAY + C.HOUR);
+    expect(await r.tick()).toBe("waiting after a refusal");
+    r.ctl({});
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P14 |\n");
+    expect(await r.tick()).toBe("uploaded");
+  });
+  test("a wait saved by 0.25.4 or 0.25.5 (the tip in its key, no kind) doesn't hold after install", async () => {
+    const r = await enabled();
+    r.ctl({ check: C.EXIT_REFUSED });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P15 |\n");
+    expect(await r.tick()).toBe("the check failed");
+    setState(r, (st) => { st.wait = { key: st.wait.key, at: st.wait.at }; });
+    r.ctl({});
+    expect(await r.tick()).toBe("uploaded");
+  });
+  test("one site outage is one surface-off notice, however its row counts drift between hourly tries", async () => {
+    const r = await enabled();
+    r.ctl({ put: 3 });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P16 |\n");
+    expect(await r.tick()).toBe("the upload failed");
+    for (let i = 1; i <= 6; i++) {
+      r.ctl({ put: 3, counts: [10 + i, 1, 1, 0, 8 + i] });
+      r.commit("state/PENDING.md", `| ID |\n|--|\n| P16 |\n| P${20 + i} |\n`);
+      r.advance(C.HOUR);
+      expect(await r.tick()).toBe("the upload failed");
+    }
+    expect(r.notices().filter((n) => n.startsWith("tell surface-off"))).toEqual(["tell surface-off the upload failed (exit 3), 10 rows in, 8 up"]);
+    // Another cause is another notice.
+    r.ctl({ check: 99 });
+    r.advance(C.HOUR);
+    expect(await r.tick()).toBe("the check failed");
+    expect(r.notices().filter((n) => n.startsWith("tell surface-off")).length).toBe(2);
+  });
+  const offs = (r: { notices: () => string[] }) => r.notices().filter((n) => n.startsWith("tell surface-off"));
+  test("point 2: a refusal is only the exporter's own; exit 1 with nothing, exit 0 with no approval, and a crash after counts retry", async () => {
+    expect(C.EXIT_REFUSED).toBe(EXIT_DRY_REFUSED);
+    for (const [ctl, code] of [[{ check: 1, noCounts: true, prints: null, words: "" }, 1], [{ noApproval: true }, 0], [{ check: 1 }, 1]] as const) {
+      const r = await enabled();
+      r.ctl(ctl);
+      r.commit("state/PENDING.md", "| ID |\n|--|\n| P30 |\n");
+      expect(await r.tick()).toBe("the check failed");
+      expect(stateOf(r).wait.kind).toBe("retry");
+      expect(offs(r).at(-1)).toEndWith(`; it retries soon`);
+      expect(offs(r).at(-1)).toStartWith(`tell surface-off the check failed (exit ${code})`);
+      // Fixed with no change to the record: the retry uploads.
+      r.ctl({});
+      r.advance(5 * C.MIN);
+      expect(await r.tick()).toBe("uploaded");
+    }
+    // The exporter's own refusal waits for the record's next change.
+    const r = await enabled();
+    r.ctl({ check: C.EXIT_REFUSED });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P31 |\n");
+    expect(await r.tick()).toBe("the check failed");
+    expect(stateOf(r).wait.kind).toBe("change");
+    r.ctl({});
+    r.advance(C.HOUR);
+    expect(await r.tick()).toBe("waiting after a refusal");
+  });
+  test("point 1: the notice's key and text carry the outcome, so a refusal after retries is told, and retries after a refusal", async () => {
+    // At the same exit code, retrying and refused are two keys and two texts.
+    const a = C.checkNotice(1, null, false, "t1"), b = C.checkNotice(1, null, true, "t1");
+    expect(a.same).not.toBe(b.same);
+    expect(a.cause).toBe("the check failed (exit 1); it retries soon");
+    expect(b.cause).toBe("the check failed (exit 1); it waits for the next change to your list");
+    const r = await enabled();
+    r.ctl({ check: 1 });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P32 |\n");
+    expect(await r.tick()).toBe("the check failed");
+    r.advance(5 * C.MIN);
+    r.ctl({ check: C.EXIT_REFUSED });
+    expect(await r.tick()).toBe("the check failed");
+    r.ctl({ check: 1 });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P33 |\n");
+    expect(await r.tick()).toBe("the check failed");
+    expect(offs(r)).toEqual(["tell surface-off the check failed (exit 1), 10 rows in, 8 up; it retries soon",
+      "tell surface-off the check failed (exit 5), 10 rows in, 8 up; it waits for the next change to your list",
+      "tell surface-off the check failed (exit 1), 10 rows in, 8 up; it retries soon"]);
+  });
+  test("point 3: a refusal of a new record is told; the same record's refusal and hourly retries stay one notice", async () => {
+    const r = await enabled();
+    r.ctl({ check: C.EXIT_REFUSED });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P34 |\n");
+    expect(await r.tick()).toBe("the check failed");
+    // The same record: the wait holds and nothing more is told, even with the wait gone (checked again, same tip).
+    setState(r, (st) => { delete st.wait; });
+    expect(await r.tick()).toBe("the check failed");
+    expect(offs(r).length).toBe(1);
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P35 |\n");
+    expect(await r.tick()).toBe("the check failed");
+    expect(offs(r).length).toBe(2);
+    // Crash retries, hourly, across new records and drifting counts: one notice.
+    r.ctl({ check: 1 });
+    for (let i = 0; i < 4; i++) {
+      r.ctl({ check: 1, counts: [10 + i, 1, 1, 0, 8 + i] });
+      r.commit("state/PENDING.md", `| ID |\n|--|\n| P${40 + i} |\n`);
+      r.advance(C.HOUR);
+      expect(await r.tick()).toBe("the check failed");
+    }
+    expect(offs(r).length).toBe(3);
+  });
+  test("a surface-off key saved by an older version isn't adopted: a refusal after it is told", async () => {
+    // As 0.27.0 and earlier saved it: the whole cause, counts and all. It doesn't match this version's key, so the
+    // refusal sends its notice (at most one extra notice after the install, accepted).
+    const r = await enabled();
+    setState(r, (st) => { st.raised["surface-off"] = "the check failed (exit 1), 10 rows in, 8 up"; });
+    r.ctl({ check: C.EXIT_REFUSED });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P50 |\n");
+    expect(await r.tick()).toBe("the check failed");
+    expect(offs(r)).toEqual(["tell surface-off the check failed (exit 5), 10 rows in, 8 up; it waits for the next change to your list"]);
+    expect(stateOf(r).raised["surface-off"]).toStartWith("the check failed (exit 5): refused at ");
+  });
+  test("a refusal's dedup key is its wait key: a filter change refused again is told, the same filter and record once", async () => {
+    const r = await enabled();
+    r.ctl({ check: C.EXIT_REFUSED });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P52 |\n");
+    expect(await r.tick()).toBe("the check failed");
+    const st = stateOf(r);
+    expect(st.raised["surface-off"]).toBe(`the check failed (exit 5): refused at ${st.wait.key}`);
+    // The filter changes (a term added: the policy key moves), the record doesn't: checked again, refused again, told.
+    writeFileSync(r.e.pending, "Zorblatt\n");
+    expect(await r.tick()).toBe("the check failed");
+    const st2 = stateOf(r);
+    expect(st2.wait.key).not.toBe(st.wait.key);
+    expect(st2.raised["surface-off"]).toBe(`the check failed (exit 5): refused at ${st2.wait.key}`);
+    expect(offs(r).length).toBe(2);
+    // Nothing changed since: the wait holds and nothing more is told.
+    r.advance(C.HOUR);
+    expect(await r.tick()).toBe("waiting after a refusal");
+    expect(offs(r).length).toBe(2);
   });
   test("Phase B again each day; a failure after uploads started stops them at once; a 200 to a probe alarms", async () => {
     const r = await enabled();
@@ -1451,7 +1632,7 @@ describe("0.27.0: what waits on his tap", () => {
     e.ctl({ put: 3 });
     expect(await e.tick()).toBe("the upload failed");
     e.ctl({});
-    expect(await e.tick()).toBe("waiting after a refusal");
+    expect(await e.tick()).toBe("the last try failed; it retries soon");
     copies(e, state({ [id(1)]: open1({ outcome: "answered" }) }), null);
     expect(await e.tick()).toBe("uploaded");
     expect(handed(e).rows).toEqual([]);
