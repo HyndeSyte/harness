@@ -126,7 +126,7 @@
 #                                    lines, and the probe's count of quiet heals (0.25.2); exits 0 only
 #                                    once his bot took it, 1 otherwise (its caller keeps it and tries again).
 #                                    It pushes to his phone unless "quiet" is given (0.27.2): the count of
-#                                    quiet heals passes it; the keeper's lines (a rollback, a give-up) push
+#                                    quiet heals passes it; the keeper's lines (Cain put back, or given up on) push
 #   notice.sh text <alarm> [cause]   an alarm's title and text, one line each (tests, docs)
 #   notice.sh dm <alarm> [cause]     what his bot says for it, then quiet or push (0.27.2; tests, docs)
 # Exits 0 when done, 1 when something stays to be kept or sent (said on stderr), 2 on a wrong
