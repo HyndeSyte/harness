@@ -154,12 +154,15 @@ describe("one message per moment: notice.sh tells", () => {
       NOTICE_OPTIONS: join(dir, "none.json"), NOTICE_PROBED: join(dir, "probed"), NOTICE_BOOT: String(Math.floor(Date.now() / 1000)) };
     const run = (...a: string[]) => Bun.spawnSync(["bash", NOTICE, ...a], { env });
     const sent = () => (existsSync(join(dir, "bot")) ? readFileSync(join(dir, "bot"), "utf8").split("\n\x1e\n").filter(Boolean) : []);
-    const text = (kind: string, cause: string) => Bun.spawnSync(["bash", NOTICE, "text", kind, cause]).stdout.toString().split("\n")[1];
+    // What his bot says for an alarm (Cain 0.27.2, the format): notice.sh dm, without its last line (quiet or push).
+    const text = (kind: string, cause: string) => Bun.spawnSync(["bash", NOTICE, "dm", kind, cause]).stdout.toString().replace(/\n$/, "").split("\n").slice(0, -1).join("\n");
     const state = (g: string) => readFileSync(join(dir, "c1", "notice.d", g), "utf8");
     const fix = () => writeFileSync(join(dir, "opt", "alert.sh"), OK(dir), { mode: 0o755 });
     return { dir, run, sent, text, state, fix };
   }
   const took = (r: ReturnType<ReturnType<typeof rig>["run"]>) => r.stdout.toString().split("\n").filter((l) => l.startsWith("took "));
+  // Each cause padded long (within the 160 a cause keeps), so a moment of them passes Discord's 2000.
+  const LONG = (pairs: string[]) => pairs.map((p, i) => (i % 2 ? `${p}, ${"x".repeat(120)}` : p));
   const FOUR = ["asked-loop", "13 in 24 hours", "update-asked", "Cain 0.24.3, installed 3 minutes ago",
     "start-loop", "13 starts in 24 hours: 13 asked", "update-starts", "Cain 0.24.3, installed 3 minutes ago"];
   test("four alarms at one moment make one message, each alarm's own text in it, in order, plainly joined", () => {
@@ -178,17 +181,18 @@ describe("one message per moment: notice.sh tells", () => {
   });
   test("a moment longer than Discord takes goes in as few messages as fit, never splitting an alarm", () => {
     const r = rig();
-    const all = ["restarts", "4 in 30 minutes", "self-loop", "5 in 60 minutes", "unseen-loop", "4 in 30 minutes", "boots", "4 in 30 minutes",
+    // (0.27.2) A restart count's message is short now, so the causes are long enough to pass Discord's 2000.
+    const all = LONG(["restarts", "4 in 30 minutes", "self-loop", "5 in 60 minutes", "unseen-loop", "4 in 30 minutes", "boots", "4 in 30 minutes",
       "asked-loop", "7 in 60 minutes", "start-loop", "9 starts in an hour: 7 asked, 2 plain", "update-exits", "Cain 0.25.1, installed 1 hour ago",
       "update-unseen", "Cain 0.25.1, installed 1 hour ago", "update-boots", "Cain 0.25.1, installed 1 hour ago", "update-asked", "Cain 0.25.1, installed 1 hour ago",
-      "update-starts", "Cain 0.25.1, installed 1 hour ago"];
+      "update-starts", "Cain 0.25.1, installed 1 hour ago"]);
     expect(r.run("tells", ...all).exitCode).toBe(0);
     const texts = all.filter((_, i) => i % 2 === 0).map((k, j) => r.text(k, all[2 * j + 1]));
     expect(r.sent().length).toBeGreaterThan(1);
     expect(r.sent().length).toBeLessThan(texts.length);
     for (const m of r.sent()) expect(m.length).toBeLessThanOrEqual(2000);
     expect(r.sent().join("\n\n")).toBe(texts.join("\n\n"));                // every text, whole, once, in order
-  });
+  }, 60_000);
   test("a failed joined send: each alarm is tried alone at once, and each that went through is marked sent", () => {
     const r = rig("joined");
     const out = r.run("tells", ...FOUR);
@@ -223,25 +227,37 @@ describe("one message per moment: notice.sh tells", () => {
     const r = rig();
     const states = join(r.dir, "states");
     writeFileSync(join(r.dir, "opt", "alert.sh"), `#!/bin/bash\ngrep -l '^discord 1$' "${r.dir}"/c1/notice.d/* 2>/dev/null | xargs -r -n1 basename | tr '\\n' ' ' >> "${states}"; echo >> "${states}"\nprintf '%s\\n\\x1e\\n' "$1" >> "${r.dir}/bot"\n`, { mode: 0o755 });
-    const big = ["restarts", "4 in 30 minutes", "self-loop", "5 in 60 minutes", "unseen-loop", "4 in 30 minutes", "boots", "4 in 30 minutes",
-      "asked-loop", "7 in 60 minutes", "start-loop", "9 starts in an hour: 7 asked, 2 plain"];
+    const big = LONG(["restarts", "4 in 30 minutes", "self-loop", "5 in 60 minutes", "unseen-loop", "4 in 30 minutes", "boots", "4 in 30 minutes",
+      "asked-loop", "7 in 60 minutes", "start-loop", "9 starts in an hour: 7 asked, 2 plain", "update-exits", "Cain 0.25.1, installed 1 hour ago",
+      "update-asked", "Cain 0.25.1, installed 1 hour ago", "update-starts", "Cain 0.25.1, installed 1 hour ago"]);
     expect(r.run("tells", ...big).exitCode).toBe(0);
     const seen = readFileSync(states, "utf8").split("\n").filter((_, i, a) => i < a.length - 1);
     expect(seen.length).toBe(r.sent().length);
     expect(seen.length).toBeGreaterThan(1);
     expect(seen[0].trim()).toBe("");
     expect(seen[1].trim()).not.toBe("");                                      // the first pack's groups, saved before the second send
-  });
+  }, 60_000);
   test("packing splits at Discord's 2000 characters: a moment of exactly 2000 goes as one message, 2001 as two", () => {
     const r = rig();
-    // Alarms of different groups, the last one's cause tuned so the joined moment is exactly the length wanted.
-    const head = ["restarts", "4 in 30 minutes", "self-loop", "5 in 60 minutes", "unseen-loop", "4 in 30 minutes", "boots", "4 in 30 minutes"];
+    // Alarms of different groups, the last one's cause tuned so the joined moment is exactly the length wanted. (0.27.2) A
+    // restart count's message is its title and its cause, so the fillers' causes are padded, the last filler's to fit.
     const texts = (pairs: string[]) => pairs.filter((_, i) => i % 2 === 0).map((k, j) => r.text(k, pairs[2 * j + 1]));
     const joined = (pairs: string[]) => texts(pairs).join("\n\n").length;
-    let used = head;
-    while (2000 - joined(used) - 2 - r.text("asked-loop", "").length > 150) used = [...used, ...head];   // never needed, kept safe
+    const one = r.text("asked-loop", "x").length;                             // the last alarm with a cause of one letter
+    const rest = (pairs: string[]) => 2000 - joined(pairs) - 2 - (one - 1);   // its cause's length for exactly 2000
+    const fill: [string, string][] = [["restarts", "4 in 30 minutes"], ["self-loop", "5 in 60 minutes"], ["unseen-loop", "4 in 30 minutes"],
+      ["boots", "4 in 30 minutes"], ["start-loop", "9 starts in an hour: 7 asked, 2 plain"], ["update-exits", "Cain 0.25.1, installed 1 hour ago"],
+      ["update-unseen", "Cain 0.25.1, installed 1 hour ago"], ["update-boots", "Cain 0.25.1, installed 1 hour ago"],
+      ["update-starts", "Cain 0.25.1, installed 1 hour ago"]];
+    let used: string[] = [];
+    for (const [k, c] of fill) {
+      const after = rest([...used, k, `${c}, ${"x".repeat(120)}`]);
+      if (after >= 80) { used = [...used, k, `${c}, ${"x".repeat(120)}`]; continue; }
+      used = [...used, k, `${c}, ${"x".repeat(120 - (80 - after))}`];
+      break;
+    }
     for (const total of [2000, 2001]) {
-      const k = total - joined(used) - 2 - r.text("asked-loop", "").length - 3;   // " (" and ")" around the cause
+      const k = rest(used) + (total - 2000);
       expect(k).toBeGreaterThan(0);
       expect(k).toBeLessThanOrEqual(160);
       const pairs = [...used, "asked-loop", "x".repeat(k)];
@@ -253,7 +269,7 @@ describe("one message per moment: notice.sh tells", () => {
       expect(r2.sent().join("\n\n")).toBe(texts(pairs).join("\n\n"));
     }
     expect(readFileSync(NOTICE, "utf8")).toMatch(/^MOMENT_MAX=2000$/m);
-  });
+  }, 120_000);
   test("his bot down for the whole moment: every alarm kept, each sent alone by the next tick", () => {
     const r = rig("none");
     expect(r.run("tells", ...FOUR).exitCode).toBe(0);

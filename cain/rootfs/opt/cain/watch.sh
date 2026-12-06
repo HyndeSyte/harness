@@ -22,7 +22,7 @@ DIR="${WATCH_DIR:-/run/cain/watch}"
 QUEUE="${RELAY_QUEUE:-/data/relay.queue}"
 CHECKINS="${CHECKIN_DIR:-/data/checkins}"
 DELIVERED="${CHECKIN_DELIVERED:-/data/checkin.delivered}"
-ALERTED="${WATCH_ALERTED:-/data/alerted-login}"   # the run script's sign-in alarm went out
+ALERTED="${WATCH_ALERTED:-/data/alerted-login}"   # the probe's sign-in alarm reached his bot (the run script sets it, 0.27.2)
 IDLE_S="${WATCH_IDLE_S:-1800}"; ALL_S="${WATCH_ALL_S:-7200}"; ODD_S="${WATCH_ODD_S:-1800}"; STEP_S="${WATCH_STEP_S:-60}"
 now="${WATCH_NOW:-$(date +%s)}"
 export TZ="${CHECKIN_TZ:-America/New_York}"

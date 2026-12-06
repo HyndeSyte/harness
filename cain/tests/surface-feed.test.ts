@@ -690,7 +690,7 @@ test("root's live filter and the real exporter hold the same texts for the pinne
 test("notice.sh: a feed alarm is sent once, marked only when his bot took it, and a stale status raises surface-stopped", () => {
   const dir = mkdtempSync(join(tmpdir(), "feed-notice-"));
   mkdirSync(join(dir, "opt"));
-  writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\n[ -e "${dir}/down" ] && exit 22\nprintf '%s\\n' "$1" >> "${dir}/sent"\n`, { mode: 0o755 });
+  writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\n[ -e "${dir}/down" ] && exit 22\nprintf '%s\\n' "\${1//$'\\n'/ }" >> "${dir}/sent"\n`, { mode: 0o755 });
   const env = { ...process.env, NOTICE_OPT: join(dir, "opt"), NOTICE_DATA: dir, NOTICE_OPTIONS: join(dir, "none.json"), NOTICE_PROBED: join(dir, "probed"),
     NOTICE_BOOT: String(Math.floor(Date.now() / 1000)) };
   writeFileSync(join(dir, "probed"), `${Math.floor(Date.now() / 1000)} x\n`);
@@ -716,7 +716,7 @@ test("notice.sh: a feed alarm is sent once, marked only when his bot took it, an
 describe("round 1", () => {
   const n = (dir: string, extra: Record<string, string> = {}) => {
     mkdirSync(join(dir, "opt"), { recursive: true });
-    writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\nprintf '%s\\n' "$1" >> "${dir}/sent"\n`, { mode: 0o755 });
+    writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\nprintf '%s\\n' "\${1//$'\\n'/ }" >> "${dir}/sent"\n`, { mode: 0o755 });
     writeFileSync(join(dir, "probed"), `${Math.floor(Date.now() / 1000)} x\n`);
     const env = { ...process.env, NOTICE_OPT: join(dir, "opt"), NOTICE_DATA: dir, NOTICE_OPTIONS: join(dir, "none.json"), NOTICE_PROBED: join(dir, "probed"), ...extra };
     return (...a: string[]) => Bun.spawnSync(["bash", join(OPT, "notice.sh"), ...a], { env }).exitCode;
@@ -907,7 +907,7 @@ describe("round 1", () => {
 describe("round 2", () => {
   const home = (dir: string) => {
     mkdirSync(join(dir, "opt"), { recursive: true });
-    writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\nprintf '%s\\n' "$1" >> "${dir}/sent"\n`, { mode: 0o755 });
+    writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\nprintf '%s\\n' "\${1//$'\\n'/ }" >> "${dir}/sent"\n`, { mode: 0o755 });
     writeFileSync(join(dir, "probed"), `${Math.floor(Date.now() / 1000)} x\n`);
     return { NOTICE_OPT: join(dir, "opt"), NOTICE_DATA: dir, NOTICE_OPTIONS: join(dir, "none.json"), NOTICE_PROBED: join(dir, "probed") };
   };
@@ -977,8 +977,10 @@ describe("round 2", () => {
     expect(line).toMatch(/^tell surface-dryrun [0-9a-f]{16} 10 1 1 8 2 3$/);
     const p = Bun.spawnSync(["bash", join(OPT, "notice.sh"), "text", "surface-dryrun", line.split(" ").slice(2).join(" ")]);
     const text = p.stdout.toString();
-    expect(text).toContain("8 rows up, 2 of them only because of the large word list and 3 only because the name-like word in them is on your allow list");
-    expect(text).toContain("words on your allow list skip the name-like drop");
+    // Cain 0.27.2, the format: plain counts, no command (DOCS has it).
+    expect(text).toContain("of 10 rows, 8 would go up and 2 stay home (1 for a private term, 1 for an unknown or name-like word)");
+    expect(text).toContain("Of those going up, 2 pass only because of the large word list and 3 only through your allow list.");
+    expect(text).not.toContain("docker");
   });
 
   test("7: a first status write as soon as the lock is held; a heartbeat before each git call in pin and look", async () => {
@@ -1156,7 +1158,7 @@ describe("0.24.0 follow-ups", () => {
     expect(r.notices().filter((x) => x === `tell surface-lock ${why}`).length).toBe(1);
     const dir = mkdtempSync(join(tmpdir(), "feed-lockgroup-"));
     mkdirSync(join(dir, "opt"));
-    writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\nprintf '%s\\n' "$1" >> "${dir}/sent"\n`, { mode: 0o755 });
+    writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\nprintf '%s\\n' "\${1//$'\\n'/ }" >> "${dir}/sent"\n`, { mode: 0o755 });
     const env = { ...process.env, NOTICE_OPT: join(dir, "opt"), NOTICE_DATA: dir, NOTICE_OPTIONS: join(dir, "none.json"), NOTICE_PROBED: join(dir, "probed") };
     const n = (...a: string[]) => Bun.spawnSync(["bash", join(OPT, "notice.sh"), ...a], { env }).exitCode;
     const state = (g: string) => (existsSync(join(dir, "c1", "notice.d", g)) ? readFileSync(join(dir, "c1", "notice.d", g), "utf8") : "");
