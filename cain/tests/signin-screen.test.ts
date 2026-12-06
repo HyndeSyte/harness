@@ -71,8 +71,7 @@ describe("the sign-in rule: Claude Code 2.1.317's real screens, one table for th
       expect([t, asks(`${t} on the Cain page\n`)]).toEqual([t, false]);
       expect([t, asks(`${t.replace(/ · Please run \/login$/, "")}\n`)]).toEqual([t, false]);
     }
-    expect(asks("● Please run /login · API Error: 401\n")).toBe(false);   // without its authentication error text
-    expect(asks('● Please run /login · API Error: 401 {"type":"error","error":{"type":"authentication_error"}}\n')).toBe(true);
+    expect(asks("● Please run /login · API Error: 401\n")).toBe(false);
   });
   // Round 2, point 3: the probe's own check of a sign-in under way, in signin-screen.sh (under-way), reads only
   // lines outside "●" and typed blocks.
@@ -164,19 +163,6 @@ describe("the sign-in rule: Claude Code 2.1.317's real screens, one table for th
     expect(code(run).match(/state=login_needed/g)?.length).toBe(1);
     expect(code(run)).toContain('if [ "$state" = login_needed ] && [ ! -f /data/alerted-login ]; then');
   }, 60000);
-  // Round 2, point 4: a typed block takes a line only at its text's column and only as a real wrap.
-  test("a typed block never swallows an error drawn under it, and still takes its own wrapped lines", () => {
-    for (const w of [80, 60]) {
-      const n = `the footer's not logged in directly under a typed line, no rule between, ${w} columns`;
-      const c = ASKS.find((c) => c.name === n)!;
-      expect([n, /❯ hello\n  Not logged in · Run \/login\n$/.test(c.screen), asks(c.screen)]).toEqual([n, true, true]);
-    }
-    // At another column than the typed text's: not taken, even after a full line.
-    const full = "❯ [App] Relayed by the add-on: the calendar App says its token";
-    expect(asks(`${full}\n    Not logged in · Run /login\n`)).toBe(true);
-    // At its column, after a full line: its own wrap (the NOT_ASKED typed line wrapped).
-    expect(asks(`${full}\n  has expired, run /login there\n`)).toBe(false);
-  });
 });
 
 describe("the start's log line about his sign-in", () => {

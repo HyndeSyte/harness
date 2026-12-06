@@ -640,9 +640,8 @@ What the App reads as "his sign-in has expired" is one rule, `signin-screen.sh`,
 `login_needed` screen (which sends you the alarm) and the probe's sign-in screen run on the last 12
 lines of his screen that aren't blank. It counts Claude Code's own sign-in errors, in the words and
 drawings of Claude Code 2.1.317 (the version in this App): "Not logged in · Please run /login",
-"OAuth token revoked · Please run /login" and "Invalid API key" on a `⎿` row; "Please run /login ·
-API Error: 401 ... authentication_error ...", "Login expired · Please run /login" and "API Error:
-401 Invalid API key · Please run /login" on a `●` line (Claude Code draws these with the same dot as
+"OAuth token revoked · Please run /login" and "Invalid API key" on a `⎿` row; "Login expired ·
+Please run /login" and "API Error: 401 Invalid API key · Please run /login" on a `●` line (Claude Code draws these with the same dot as
 Cain's own words); and the footer's plain "Not logged in · Run /login". Lines wrapped on a narrow
 screen are read joined to the line they carry on from. It never counts:
 
@@ -652,13 +651,10 @@ screen are read joined to the line they carry on from. It never counts:
   0.26.1 a restart in those days could read as a sign-in screen: that is the likeliest cause of the
   "sign-in has expired" alarms after the restarts on Dec 5 (one at 4:27 PM, two minutes after the
   0.26.0 install, while his session answered normally).
-- Cain's own words: a `●` line counts only as one of the three complete forms above, read whole (the
-  401 one with its authentication error text, the other two as the whole line), so his words that
-  begin "Please run /login", "Login expired", "Not logged in" or "Invalid API key" never count.
+- Cain's own words: a `●` line counts only as one of the two complete forms above, read as the
+  whole line, so his words that begin "Please run /login", "Login expired", "Not logged in" or "Invalid API key" never count.
 - Typed lines (`❯` or `>`: his input box and the lines the App types in); Claude Code draws no error
-  that way. A typed line takes a line under it only when that line starts at the typed text's column
-  and is a real wrap (the typed line above was too full for its first word), so an error drawn right
-  under a short typed line is still read.
+  that way.
 
 If the rule itself breaks (`signin-screen.sh` answers anything but yes or no, or gives no answer within
 10 seconds), neither the screen watch nor the probe raises a sign-in alarm from anything else: each
