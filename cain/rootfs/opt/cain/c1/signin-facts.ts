@@ -1,5 +1,5 @@
 // His sign-in as his session will find it, one line for the App's log at each start of his session
-// (Cain 0.26.1). The run script runs it as him (as-cain, the environment his session starts from), so
+// (Cain 0.27.1). The run script runs it as him (as-cain, the environment his session starts from), so
 // "readable" means readable by cain. Claude Code's config folder is $CLAUDE_CONFIG_DIR, or $HOME/.claude
 // when that is unset (as it is for his session: as-cain and session.sh set neither), and his sign-in is
 // .credentials.json there. The line gives the folder, whether that file is readable, and two times read

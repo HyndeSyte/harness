@@ -1,4 +1,4 @@
-// The one table of screens for the sign-in rule (Cain 0.26.1): signin-screen.sh, which the run script's
+// The one table of screens for the sign-in rule (Cain 0.27.1): signin-screen.sh, which the run script's
 // login_needed and the probe's screenOf both run, is tested against it, through each of them.
 //
 // Every text here is Claude Code 2.1.317's own (the version in this App), read from its build, drawn the way
@@ -62,6 +62,12 @@ const HIS_OPENINGS = [
   "Invalid API key was the answer from the Gemini seat, so I've paused it until the key is replaced.",
 ];
 
+// The input box and footer under a screen's last answer.
+const box = (w: number) => `${rule(w)}\n❯ \n${rule(w)}\n  ⏵⏵ auto mode on (shift+tab to cycle)\n`;
+
+// The words a continuation row carries in the no-origin screens (point 3).
+export const NO_ORIGIN_WORDS = ["run /login", "invalid API key", "paste the code"];
+
 export type Case = { name: string; screen: string };
 
 // Claude Code asking for a sign-in: each must alarm.
@@ -74,6 +80,15 @@ export const ASKS: Case[] = [
   { name: "the footer's not logged in, plain, under the input box", screen: footer(80, ["  Not logged in · Run /login"]) },
   { name: "a sign-in error under the renewal note", screen: fresh(80, note(2, 80)).replace("❯ \n", `❯ hi\n${elbow("Not logged in · Please run /login", 80)}\n`) },
   { name: "a ● error just after his own words", screen: `● Done, the card is up.\n\n❯ next\n${said("Login expired · Please run /login", 60)}\n` },
+  // Review round 1 of 0.27.1, point 1: the expired sign-in's own 401 on a "●" line, whole and wrapped.
+  ...[80, 60].flatMap((w) => [
+    { name: `the expired sign-in's 401, ● line, whole, ${w} columns`, screen: `❯ hi\n● ${AUTH_401}\n${box(w)}` },
+    { name: `the expired sign-in's 401, ● line wrapped, ${w} columns`, screen: `❯ hi\n${said(AUTH_401, w)}\n${box(w)}` },
+  ]),
+  // Point 2: the footer drawn directly under a short typed line, with no rule between.
+  { name: "the footer's not logged in, plain, directly under a short typed line", screen: "❯ hi\n  Not logged in · Run /login\n" },
+  { name: "the footer's not logged in, plain, directly under the empty prompt", screen: `${rule(60)}\n❯ \n  Not logged in · Run /login\n` },
+  { name: "not logged in, ⎿ row under his typed line, then the input box", screen: `❯ hello\n${elbow("Not logged in · Please run /login", 80)}\n\n${box(80)}` },
 ];
 
 // Not a sign-in asked for: none may alarm.
@@ -114,4 +129,28 @@ export const NOT_ASKED: Case[] = [
   // His reply quoting the 401 diagnostic, then more words: a "●" line counts only as a whole-line form.
   ...[80, 60].map((w) => ({ name: `his reply quoting the 401 diagnostic then prose, ${w} columns`,
     screen: `❯ hi\n${said(`${AUTH_401} is what the calendar App logged, so I've asked it to sign in again.`, w)}\n` })),
+  // Review round 1 of 0.27.1, point 1: the 401 followed by any prose, or quoted inside a sentence.
+  ...[80, 60].flatMap((w) => [
+    { name: `the 401 followed by prose, ${w} columns`, screen: `❯ hi\n${said(`${AUTH_401} Thanks.`, w)}\n${box(w)}` },
+    { name: `the 401 followed by a brace and prose, ${w} columns`, screen: `❯ hi\n${said(`${AUTH_401} } then more`, w)}\n${box(w)}` },
+    { name: `his reply quoting the 401 inside a sentence, ${w} columns`, screen: `❯ hi\n${said(`The calendar App logged ${AUTH_401} this morning.`, w)}\n${box(w)}` },
+  ]),
+  // Point 2: the footer's words pasted as an indented line inside a multiline typed message, under a short line too.
+  ...[" ", "  "].map((ind) => ({ name: `a multiline typed message under a short line with a pasted "Not logged in · Run /login" line, indented ${ind.length}`,
+    screen: `❯ it said\n${ind}Not logged in · Run /login\n${ind}is that bad?\n` })),
+  { name: "a multiline typed message with a pasted footer line, in the input box", screen: `${rule(60)}\n❯ it said\n  Not logged in · Run /login\n${rule(60)}\n  ⏵⏵ auto mode on (shift+tab to cycle)\n` },
+  // Point 3: no origin, no alarm. A long reply and a long paste whose dot or typed mark scrolled off the window.
+  ...NO_ORIGIN_WORDS.flatMap((words) => [
+    { name: `a long reply whose dot scrolled off, "${words}" on a continuation row`, screen: `● ${Array(12).fill("Here is what I found in the log for you,").join("\n  ")}\n` +
+      `  and it said ${words} on the review seat\n  which I've since fixed for good.\n${box(80)}` },
+    { name: `a long paste whose typed mark scrolled off, "${words}" on a continuation row`, screen: `❯ [App] Dane wrote: the other pane showed\n${Array(12).fill("  some line of the paste").join("\n")}\n` +
+      `  ${words}\n  and then this\n${box(80)}` },
+    { name: `a long paste whose typed mark scrolled off, "${words}" near the window's top`, screen: `❯ [App] Dane wrote: look\n${Array(12).fill("  some line of the paste").join("\n")}\n` +
+      `  ${words}\n${Array(5).fill("  another line of the paste").join("\n")}\n${box(80)}` },
+  ]),
+  // Point 4: a pasted row that starts with a mark stays in its typed block.
+  ...[" ", "  "].flatMap((ind) => [
+    { name: `a pasted "⚠ Invalid API key" row in a typed message, indented ${ind.length}`, screen: `❯ [App] Dane wrote: the pane showed\n${ind}⚠ Invalid API key · Fix external API key\n${ind}what does it mean?\n` },
+    { name: `a pasted "⚠ Invalid API key" row in the input box, indented ${ind.length}`, screen: `${rule(60)}\n❯ the pane showed\n${ind}⚠ Invalid API key · Fix external API key\n${rule(60)}\n  ⏵⏵ auto mode on (shift+tab to cycle)\n` },
+  ]),
 ];

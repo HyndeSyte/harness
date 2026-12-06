@@ -629,7 +629,7 @@ and each open change's round count.
 The sign-in, token and allowlist live in this add-on's private storage (`/data`),
 which is included in Home Assistant backups.
 
-### Your Claude sign-in across restarts (since 0.26.1)
+### Your Claude sign-in across restarts (since 0.27.1)
 
 Cain's session keeps his sign-in in his own Claude Code folder, `/data/cain/.claude`
 (`.credentials.json` there): his session runs with `HOME=/data/cain` and nothing sets
@@ -642,19 +642,25 @@ lines of his screen that aren't blank. It counts Claude Code's own sign-in error
 drawings of Claude Code 2.1.317 (the version in this App): "Not logged in · Please run /login",
 "OAuth token revoked · Please run /login" and "Invalid API key" on a `⎿` row; "Login expired ·
 Please run /login" and "API Error: 401 Invalid API key · Please run /login" on a `●` line (Claude Code draws these with the same dot as
-Cain's own words); and the footer's plain "Not logged in · Run /login". Lines wrapped on a narrow
-screen are read joined to the line they carry on from. It never counts:
+Cain's own words), and there too the ordinary expired sign-in's error, "Please run /login · API Error:
+401 {...}", whose JSON names `authentication_error` and ends the line; and the footer's plain "Not logged
+in · Run /login", under the input box or drawn directly under a short typed line. Lines wrapped on a
+narrow screen are read joined to the line they carry on from. It never counts:
 
 - Claude Code's renewal note "Your login expires in N days · run /login to renew", whole or wrapped
   over lines. Claude Code shows it among the start-up notes in the last 3 days before the sign-in's
   renewal runs out, and in the last day in the footer too, while the sign-in still works. Before
-  0.26.1 a restart in those days could read as a sign-in screen: that is the likeliest cause of the
+  0.27.1 a restart in those days could read as a sign-in screen: that is the likeliest cause of the
   "sign-in has expired" alarms after the restarts on Dec 5 (one at 4:27 PM, two minutes after the
   0.26.0 install, while his session answered normally).
-- Cain's own words: a `●` line counts only as one of the two complete forms above, read as the
-  whole line, so his words that begin "Please run /login", "Login expired", "Not logged in" or "Invalid API key" never count.
+- Cain's own words: a `●` line counts only as one of the three complete forms above, read as the
+  whole line (the 401 with nothing after its closing brace), so his words that begin "Please run /login", "Login expired", "Not logged in" or "Invalid API key", or that quote the 401, never count.
 - Typed lines (`❯` or `>`: his input box and the lines the App types in); Claude Code draws no error
-  that way.
+  that way. A typed message keeps every indented line under it, whatever that line starts with, up to
+  where Claude Code's input ends: its input rule or box line, its `⎿` answer row, or the screen's last
+  line when it sits where the footer is drawn (2 columns in, under a line too short for it to be a wrap).
+- Lines at the top of the window that carry on something whose start (its dot or typed mark) has
+  scrolled off: with no origin they are never read as an alarm or as a sign-in under way.
 
 If the rule itself breaks (`signin-screen.sh` answers anything but yes or no, or gives no answer within
 10 seconds), neither the screen watch nor the probe raises a sign-in alarm from anything else: each
@@ -672,7 +678,9 @@ Each start of his session logs one line about his sign-in, read as him, for exam
 Only the two times are read from the file (`claudeAiOauth.expiresAt` and
 `claudeAiOauth.refreshTokenExpiresAt`), never a token. Access running out is normal: Claude Code
 renews it by itself. When the renewal runs out, a real sign-in on the Cain page is needed; the
-line says when, and from 3 days before it Claude Code's note shows at each start.
+line says when, and from 3 days before it Claude Code's note shows at each start. That step is
+bounded at 20 seconds; if it fails or runs past that, the log says so in a fixed line with its exit
+code ("the sign-in facts step failed (exit N)") and his session starts anyway.
 
 The sign-in file is opened once, without following a link, checked to be a plain file and read at
 most 1 MB; a link, a folder, a pipe, a file too big or one that can't be read gets a fixed line saying

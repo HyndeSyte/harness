@@ -233,7 +233,7 @@ function viewNow(p: Paths): { capture: string; prompt: string } | null {
 }
 // ready, at work, a sign-in, an API error, or other. Read once a pass (deps.screen), so a broken sign-in
 // rule (signin-screen.sh answering anything but yes or no, or not in time) is logged once a pass, raises no
-// sign-in alarm, and is read again next pass (Cain 0.26.1).
+// sign-in alarm, and is read again next pass (Cain 0.27.1).
 export function screenFrom(v: { capture: string; prompt: string } | null, signin: (capture: string) => SigninAnswer = signinScreen,
                            say: (m: string) => void = log): Screen {
   return v ? screenOf(v.capture, v.prompt, signin, (why) => say(SIGNIN_BROKEN(why))) : "other";

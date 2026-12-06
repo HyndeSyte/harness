@@ -94,7 +94,7 @@ export const LAYER_WORDS: Record<Layer, string> = {
 // What his screen shows, read from a capture of his pane (prompt-state.sh for his prompt, and the
 // sign-in and API-error screens by their words in the last lines).
 export type Screen = "ready" | "working" | "signin" | "api" | "other";
-// Whether the screen shows Claude Code asking for a sign-in: one rule, signin-screen.sh (Cain 0.26.1), the
+// Whether the screen shows Claude Code asking for a sign-in: one rule, signin-screen.sh (Cain 0.27.1), the
 // same script the run script's login_needed runs, handed the capture on stdin (it reads its last 12 lines
 // that aren't blank). Exit 0 yes, 1 no. Then, the same way, the probe's own check of a sign-in under way
 // (signin-screen.sh under-way: Claude Code's paste-code box or its sign-in link, read only from its own
