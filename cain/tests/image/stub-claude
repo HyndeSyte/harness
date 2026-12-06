@@ -1,0 +1,33 @@
+#!/bin/bash
+# In the CI image test (in.sh signin-restart), in place of Claude Code in his session: keeps a sign-in
+# as Claude Code does, and nothing else. Its config folder is $CLAUDE_CONFIG_DIR or $HOME/.claude; a
+# sign-in file there it can read counts as signed in, and one it can't read as none ("Not logged in",
+# Claude Code's own words, which the run script's screen watch reads as login_needed). /login writes a
+# made-up sign-in (no real token) whole through a new file beside it, renamed over it, as Claude Code
+# does; when the folder doesn't let it, the sign-in is kept in memory only, and said so here (Claude
+# Code says nothing).
+dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+f="$dir/.credentials.json"
+echo "[stand-in] config folder $dir"
+if [ -r "$f" ] && grep -q '"accessToken"' "$f" 2>/dev/null; then
+  echo "[stand-in] signed in from the saved sign-in"
+  # Claude Code 2.1.317's start-up notice while the sign-in's renewal limit is within 3 days (its
+  # sign-in still works): the run script's screen watch must not read it as a sign-in asked for.
+  echo "  ⚠ Your login expires in 2 days · run /login to renew"
+else
+  echo "Not logged in · Please run /login"
+fi
+while IFS= read -r line; do
+  case "$line" in
+    /login)
+      t=""
+      if mkdir -p "$dir" 2>/dev/null && t="$(mktemp "$dir/.credentials.json.tmp.XXXXXX" 2>/dev/null)" \
+         && printf '{"claudeAiOauth":{"accessToken":"stand-in-token","refreshToken":"stand-in-token","expiresAt":%s000}}\n' "$(( $(date +%s) + 28800 ))" > "$t" \
+         && chmod 0600 "$t" && mv -f "$t" "$f"; then
+        echo "Login successful"
+      else
+        [ -z "$t" ] || rm -f "$t" 2>/dev/null
+        echo "Login successful, kept in memory only"
+      fi ;;
+  esac
+done

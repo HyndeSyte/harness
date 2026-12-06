@@ -1,0 +1,117 @@
+// The one table of screens for the sign-in rule (Cain 0.26.1): signin-screen.sh, which the run script's
+// login_needed and the probe's screenOf both run, is tested against it, through each of them.
+//
+// Every text here is Claude Code 2.1.317's own (the version in this App), read from its build, drawn the way
+// that build draws it:
+//   - its sign-in errors: on a "⎿" row ("  ⎿  " then the text, wrapping under the text), as a "●" line (the
+//     API error text component: the same dot as his words, its text wrapping 2 columns in), or plain (the
+//     footer's "Not logged in · Run /login" under the input box);
+//   - its renewal note, "Your login expires in N days · run /login to renew", shown while the sign-in still
+//     works and its renewal runs out within 3 days: among the start-up notes as a 2 column "⚠" icon and the
+//     text wrapping under itself (52 columns, so one line at 80 and 60, wrapped on a phone-sized pane), and in
+//     the last day also in the footer beside the mode line, where it wraps at 80 and at 60 columns.
+// His own words are "●" lines too, wrapping 2 columns in; typed lines start with "❯".
+
+const rule = (w: number) => "─".repeat(w);
+const pad = (n: number) => " ".repeat(n);
+// A new session's screen, as 2.1.317 lays it out, with what the start-up notes hold.
+const fresh = (w: number, notes: string[]) => [
+  "",
+  " ▐▛███▛█   Claude Code v2.1.317",
+  "▝▜██████▀  Opus 5.5 · Claude Max",
+  " ▝▝   ▝▝   /data/work",
+  "",
+  ...notes,
+  "",
+  ...Array(20).fill(""),
+  `${pad(w - 20)}◐ medium · /effort`,
+  rule(w), "❯ ", rule(w),
+  "  ⏵⏵ auto mode on (shift+tab to cycle)",
+].join("\n") + "\n";
+// The same screen with the last day's note in the footer instead of the mode line alone.
+const footer = (w: number, lines: string[]) => [
+  " ▐▛███▛█   Claude Code v2.1.317", "▝▜██████▀  Opus 5.5 · Claude Max", " ▝▝   ▝▝   /data/work", "",
+  `${pad(w - 20)}◐ medium · /effort`, rule(w), "❯ ", rule(w), ...lines,
+].join("\n") + "\n";
+
+const AUTH_401 = 'Please run /login · API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired. Please obtain a new token or refresh your existing token."},"request_id":"req_made_up"}';
+// Word-wrapped as Ink wraps a text column: words kept whole, each line at most `w` columns.
+const wrap = (text: string, w: number): string[] => {
+  const out: string[] = []; let cur = "";
+  for (const word of text.split(" ")) {
+    if (cur && (cur + " " + word).length > w) { out.push(cur); cur = word; } else cur = cur ? `${cur} ${word}` : word;
+  }
+  if (cur) out.push(cur);
+  return out.flatMap((l) => (l.length > w ? l.match(new RegExp(`.{1,${w}}`, "g"))! : [l]));
+};
+// A "●" line of the API error component at a pane width: the dot's 2 columns, its text column width - 10.
+const said = (text: string, w: number) => wrap(text, w - 10).map((l, i) => (i ? "  " : "● ") + l).join("\n");
+const elbow = (text: string, w: number) => wrap(text, w - 5).map((l, i) => (i ? pad(5) : "  ⎿  ") + l).join("\n");
+const note = (days: number, w: number) => {
+  const t = `Your login expires in ${days} ${days === 1 ? "day" : "days"} · run /login to renew`;
+  return wrap(t, w - 2).map((l, i) => (i ? "  " : "⚠ ") + l);
+};
+
+// His own words that begin with an error's opening words, in ordinary sentences, at a pane width.
+const HIS_OPENINGS = [
+  "Please run /login on the Cain page if the problem returns, and I'll pick up where we left off.",
+  "Please run /login · API Error: 401 is what the calendar App showed this morning, not me.",
+  "Login expired for the calendar App's Google account, so I've asked it to sign in again.",
+  "Login expired · Please run /login is the notice the review seat showed, and it is fixed now.",
+  "Not logged in to the review seat yet, so the OpenAI review waits until you sign it in.",
+  "Invalid API key was the answer from the Gemini seat, so I've paused it until the key is replaced.",
+];
+
+export type Case = { name: string; screen: string };
+
+// Claude Code asking for a sign-in: each must alarm.
+export const ASKS: Case[] = [
+  { name: "not logged in, on a ⎿ row under his typed line", screen: `❯ hello\n${elbow("Not logged in · Please run /login", 80)}\n` },
+  { name: "oauth token revoked, ⎿ row", screen: `${elbow("OAuth token revoked · Please run /login", 80)}\n` },
+  { name: "invalid api key, ⎿ row", screen: `${elbow("Invalid API key · Fix external API key", 80)}\n` },
+  { name: "login expired, ● line", screen: `${said("Login expired · Please run /login", 80)}\n` },
+  { name: "invalid api key, ● line", screen: `${said("API Error: 401 Invalid API key · Please run /login", 80)}\n` },
+  { name: "the footer's not logged in, plain, under the input box", screen: footer(80, ["  Not logged in · Run /login"]) },
+  { name: "a sign-in error under the renewal note", screen: fresh(80, note(2, 80)).replace("❯ \n", `❯ hi\n${elbow("Not logged in · Please run /login", 80)}\n`) },
+  { name: "a ● error just after his own words", screen: `● Done, the card is up.\n\n❯ next\n${said("Login expired · Please run /login", 60)}\n` },
+];
+
+// Not a sign-in asked for: none may alarm.
+export const NOT_ASKED: Case[] = [
+  { name: "the start-up renewal note, 80 columns", screen: fresh(80, note(2, 80)) },
+  { name: "the start-up renewal note, 60 columns", screen: fresh(60, note(2, 60)) },
+  { name: "the start-up renewal note, indented, 60 columns", screen: fresh(60, note(3, 60).map((l) => "  " + l)) },
+  { name: "the start-up renewal note wrapped, 40 columns", screen: fresh(40, note(2, 40)) },
+  { name: "the start-up renewal note wrapped, 30 columns", screen: fresh(30, note(2, 30)) },
+  { name: "the last day's footer note wrapped, 80 columns", screen: footer(80, [
+    "  ⏵⏵ auto mode on (shift+tab to cycle)        Your login expires in 1 day ·",
+    `${pad(46)}run /login to renew`]) },
+  { name: "the last day's footer note wrapped, 60 columns", screen: footer(60, [
+    "  ⏵⏵ auto mode on (shift+tab to cycle)  Your login expires",
+    `${pad(40)}in 1 day · run`,
+    `${pad(40)}/login to renew`]) },
+  { name: "the note's tail alone at the top of the window", screen: `  run /login to renew\n${footer(80, ["  ⏵⏵ auto mode on (shift+tab to cycle)"])}` },
+  { name: "his own words naming the errors, wrapped", screen: `${said("If that happens again you would run /login on the Cain page; the review seat answered authentication_error, so its key needs replacing.", 60)}\n` },
+  { name: "his own words about an expired token", screen: "● Dane was told the sign-in token has expired, and that's fixed now.\n" },
+  { name: "a model API error that isn't a sign-in", screen: `${said("API Error: 529 overloaded_error", 80)}\n` },
+  { name: "a typed line from the App", screen: "❯ [App] Relayed by the add-on: Dane was told the sign-in token has expired\n" },
+  { name: "a typed line, the older prompt mark", screen: "> [App] Relayed by the add-on: the review seat said invalid api key\n" },
+  { name: "a typed line wrapped", screen: "❯ [App] Relayed by the add-on: the calendar App says its\n  token has expired, run /login there\n" },
+  { name: "an empty input box", screen: `${rule(40)}\n❯ \n${rule(40)}\n` },
+  // His own words that begin like an error, at 80 and 60 columns (round 2): a "●" line counts only as one of
+  // Claude Code's complete error forms.
+  ...HIS_OPENINGS.flatMap((t) => [80, 60].map((w) => ({ name: `his own words beginning "${t.split(/ (is|was|to|for|on) /)[0]}", ${w} columns`, screen: `❯ hi\n${said(t, w)}\n` }))),
+  // His own words about pasting a code or a sign-in link (round 2): the probe's check of a sign-in under way
+  // reads only Claude Code's own lines.
+  { name: "his own words about pasting a code", screen: `${said("Paste the code it gives you into the box on the Cain page, then I'll check the sign-in worked.", 80)}\n` },
+  { name: "his own words with a sign-in link", screen: `${said("Open https://claude.ai/oauth/authorize?x=1 in your browser to sign the review seat in.", 80)}\n` },
+  { name: "a typed line about pasting a code", screen: "❯ [App] Relayed by the add-on: Dane pasted the code into the box\n" },
+  // The cut after round 3: a multiline typed message keeps every indented line under it, so a pasted error
+  // or paste-code line in it is never read as Claude Code's own.
+  ...[" ", "  "].map((ind) => ({ name: `a multiline typed message with a pasted "Not logged in · Run /login" line, indented ${ind.length}`,
+    screen: `❯ [App] Dane wrote: the pane showed this last night\n${ind}Not logged in · Run /login\n${ind}is that still a problem?\n` })),
+  { name: "a multiline typed message with a pasted paste-code line", screen: "❯ [App] Dane wrote: it said\n Paste code here if prompted >\n should I?\n" },
+  // His reply quoting the 401 diagnostic, then more words: a "●" line counts only as a whole-line form.
+  ...[80, 60].map((w) => ({ name: `his reply quoting the 401 diagnostic then prose, ${w} columns`,
+    screen: `❯ hi\n${said(`${AUTH_401} is what the calendar App logged, so I've asked it to sign in again.`, w)}\n` })),
+];

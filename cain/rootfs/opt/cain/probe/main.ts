@@ -62,7 +62,7 @@ import { chainVerdicts, checkFolder, FolderTampered, folderWhy } from "./folder"
 import {
   afterStart, alarmFor, askDue, bootKind, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
   inWindow, lastCode, lastSlot, logLine, longTurn, parseBoots, pass, type Pass, PASS_EVERY_S, PROBE_LINE, pruneStarts, parseSelf, parseStarts,
-  parseAsked, parseUnseen, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, FRESH_WAIT_S, toolLive, type Stuck, stopTold, healsLine, healsWhen, SAY_TRIES, type Said, sayId, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
+  parseAsked, parseUnseen, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, FRESH_WAIT_S, toolLive, type Stuck, stopTold, healsLine, healsWhen, SAY_TRIES, type Said, sayId, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, signinScreen, SIGNIN_BROKEN, type SigninAnswer, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
   unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
 } from "./core";
 
@@ -231,8 +231,13 @@ function viewNow(p: Paths): { capture: string; prompt: string } | null {
   if (s.code !== 0) return null;
   return { capture: s.out, prompt: sh(`"${p.promptState}" 2>/dev/null`, s.out).out };
 }
-// ready, at work, a sign-in, an API error, or other.
-function screenFrom(v: { capture: string; prompt: string } | null): Screen { return v ? screenOf(v.capture, v.prompt) : "other"; }
+// ready, at work, a sign-in, an API error, or other. Read once a pass (deps.screen), so a broken sign-in
+// rule (signin-screen.sh answering anything but yes or no, or not in time) is logged once a pass, raises no
+// sign-in alarm, and is read again next pass (Cain 0.26.1).
+export function screenFrom(v: { capture: string; prompt: string } | null, signin: (capture: string) => SigninAnswer = signinScreen,
+                           say: (m: string) => void = log): Screen {
+  return v ? screenOf(v.capture, v.prompt, signin, (why) => say(SIGNIN_BROKEN(why))) : "other";
+}
 // The active session's transcript (Cain 0.21.0): the newest .jsonl directly in his project folder, its
 // size and time as a signature (a change is progress) and its last TAIL_BYTES. His user writes those
 // files, so the walk is bounded (TX_ENTRIES names, TX_MS) and follows no link, and only a plain file with

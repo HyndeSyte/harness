@@ -1,0 +1,308 @@
+// A restart that "asked for a sign-in" with a working sign-in (Cain 0.26.1).
+//   - The screen watch has one rule, signin-screen.sh, which the run script's login_needed and the probe's
+//     screenOf both run, tested here against one table of Claude Code 2.1.317's real screens
+//     (signin-screens.ts): each real sign-in error alarms as that build draws it (a "⎿" row, a "●" line,
+//     plain); its renewal note never does, whole or wrapped, nor his own words or a typed line.
+//   - The start's log line (c1/signin-facts.ts) gives his config folder, whether the sign-in file there
+//     is readable, and its two expiry times, and nothing else of the file.
+//   - Nothing the start hands his session moves his sign-in elsewhere (no token, key or provider
+//     variable, no apiKeyHelper or forceLoginMethod in his managed settings).
+import { describe, expect, test } from "bun:test";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { constants as FS } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SIGNIN_BROKEN, SIGNIN_SCRIPT, screenOf, signinScreen } from "../rootfs/opt/cain/probe/core.ts";
+import { screenFrom } from "../rootfs/opt/cain/probe/main.ts";
+import { ASKS, NOT_ASKED } from "./signin-screens.ts";
+import { FAILED, MAX_BYTES, NOT_READ, OPEN_FLAGS, configDir, readSignin, signinFacts, when } from "../rootfs/opt/cain/c1/signin-facts.ts";
+
+const R = join(import.meta.dir, "../rootfs");
+const read = (p: string) => readFileSync(join(R, p), "utf8");
+const code = (s: string) => s.split("\n").filter((l) => !/^\s*(#|\/\/)/.test(l)).join("\n");
+const SCRIPT = join(R, "opt/cain/signin-screen.sh");
+const asks = (screen: string, lc = "C.UTF-8", args: string[] = []) =>
+  Bun.spawnSync(["bash", SCRIPT, ...args], { stdin: Buffer.from(screen), env: { PATH: process.env.PATH ?? "/usr/bin:/bin", LC_ALL: lc } }).exitCode === 0;
+// A stand-in for signin-screen.sh that answers with `body` (an exit code, or a hang).
+const stub = (body: string) => {
+  const f = join(mkdtempSync(join(tmpdir(), "signin-rule-")), "signin-screen.sh");
+  writeFileSync(f, `#!/bin/bash\ncat >/dev/null\n${body}\n`, { mode: 0o755 });
+  return f;
+};
+const BROKEN: [string, string][] = [["exit 2", "exit 2"], ["a hang", "trap '' TERM; exec sleep 30"]];
+
+// One rule, one table (Cain 0.26.1): the same screens through the script itself, through the probe's
+// screenOf, and through the run script's own login_needed line.
+describe("the sign-in rule: Claude Code 2.1.317's real screens, one table for the run script and the probe", () => {
+  test("signin-screen.sh: each real sign-in error alarms, in its real drawing, in any locale", () => {
+    for (const c of ASKS) for (const lc of ["C.UTF-8", "C"]) expect([c.name, lc, asks(c.screen, lc)]).toEqual([c.name, lc, true]);
+  });
+  test("signin-screen.sh: the renewal note (whole or wrapped at 80, 60 and narrower), his words and typed lines don't", () => {
+    for (const c of NOT_ASKED) for (const lc of ["C.UTF-8", "C"]) expect([c.name, lc, asks(c.screen, lc)]).toEqual([c.name, lc, false]);
+  });
+  test("the table has the wrapped note at 80 and at 60 columns, and each error's real prefix", () => {
+    const names = [...ASKS, ...NOT_ASKED].map((c) => c.name).join("\n");
+    for (const n of ["wrapped, 80 columns", "wrapped, 60 columns", "⎿ row", "● line", "plain"]) expect([n, names.includes(n)]).toEqual([n, true]);
+    // The wrapped notes really are split: "renew" on a line without "Your login expires in".
+    for (const c of NOT_ASKED.filter((c) => /footer note wrapped|wrapped, (40|30) columns/.test(c.name))) {
+      const lines = c.screen.split("\n");
+      expect([c.name, lines.some((l) => /renew/.test(l) && !/your login expires in/i.test(l))]).toEqual([c.name, true]);
+    }
+  });
+  test("the probe's screenOf runs that same script on the capture", () => {
+    for (const c of ASKS) expect([c.name, screenOf(c.screen, "other")]).toEqual([c.name, "signin"]);
+    for (const c of NOT_ASKED) expect([c.name, screenOf(c.screen, "ready") === "signin"]).toEqual([c.name, false]);
+    for (const c of [...ASKS, ...NOT_ASKED]) expect([c.name, signinScreen(c.screen)]).toEqual([c.name, ASKS.includes(c) ? "signin" : "none"]);
+    expect(SIGNIN_SCRIPT).toBe(SCRIPT);
+    const core = code(read("opt/cain/probe/core.ts"));
+    expect(core).not.toMatch(/your login expires in/i);   // no second copy of the rule
+  });
+  // Round 2, point 1: a "●" line counts only as one of Claude Code's complete error forms, never as his
+  // own words that begin with an error's opening words, at 80 and at 60 columns.
+  test("a ● line counts only as a complete error form; his words beginning like one never do", () => {
+    for (const w of [80, 60]) for (const o of ["Please run /login", "Please run /login · API Error: 401", "Login expired", "Login expired · Please run /login", "Not logged in", "Invalid API key"]) {
+      const n = `his own words beginning "${o}", ${w} columns`;
+      const c = NOT_ASKED.find((c) => c.name === n);
+      expect([n, c !== undefined && /^● /m.test(c.screen) && !asks(c.screen)]).toEqual([n, true]);
+    }
+    // The complete forms, whole, wrapped at 80 and 60 columns: each alarms; cut short or with more after, it doesn't.
+    for (const t of ["● Login expired · Please run /login", "● API Error: 401 Invalid API key · Please run /login"]) {
+      expect([t, asks(`${t}\n`)]).toEqual([t, true]);
+      expect([t, asks(`${t} on the Cain page\n`)]).toEqual([t, false]);
+      expect([t, asks(`${t.replace(/ · Please run \/login$/, "")}\n`)]).toEqual([t, false]);
+    }
+    expect(asks("● Please run /login · API Error: 401\n")).toBe(false);
+  });
+  // Round 2, point 3: the probe's own check of a sign-in under way, in signin-screen.sh (under-way), reads only
+  // lines outside "●" and typed blocks.
+  test("the probe's own check of a sign-in under way reads only Claude Code's own lines", () => {
+    const box = "Paste code here if prompted >\n";
+    const link = "Browser didn't open? Use the url below to sign in:\nhttps://claude.ai/oauth/authorize?x=1\n";
+    for (const s of [box, link, `  ${link}`]) {
+      expect([s, asks(s, "C.UTF-8", ["under-way"]), screenOf(s, "other")]).toEqual([s, true, "signin"]);
+    }
+    for (const s of ["● Paste the code it gives you into the box on the Cain page.\n", "● Open https://claude.ai/oauth/authorize?x=1 to sign in\n",
+                     "❯ [App] Dane pasted the code into the box\n", "> see https://claude.ai/oauth/authorize?x=1\n"]) {
+      expect([s, asks(s, "C.UTF-8", ["under-way"]), screenOf(s, "ready")]).toEqual([s, false, "ready"]);
+    }
+    expect(Bun.spawnSync(["bash", SCRIPT, "other"], { stdin: Buffer.from(box) }).exitCode).toBe(2);
+    const core = code(read("opt/cain/probe/core.ts"));
+    expect(core).not.toMatch(/paste\.\*code|oauth\\\/authorize/);   // no second copy of the check in the probe
+  });
+  // Round 2, point 2: a broken rule never alarms and is never silent, in the probe.
+  test("the probe: a rule answering 1 is no sign-in; 2, a hang or no script is an error, logged once a pass, never a sign-in", () => {
+    const real = ASKS[0].screen;
+    expect(signinScreen(real, stub("exit 1"))).toBe("none");
+    for (const [what, body] of BROKEN) {
+      const t0 = Date.now();
+      const got = signinScreen(real, stub(body), 500);
+      expect([what, got.startsWith("error: signin-screen.sh: ")]).toEqual([what, true]);
+      expect(Date.now() - t0).toBeLessThan(5000);
+      const errs: string[] = [];
+      expect([what, screenOf(real, "ready", (c) => signinScreen(c, stub(body), 500), (w) => errs.push(w))]).toEqual([what, "ready"]);
+      expect([what, errs.length]).toEqual([what, 1]);
+      // Through the probe's pass reading (main.ts screenFrom): one log line, no sign-in; the next pass reads again.
+      for (let pass = 1; pass <= 2; pass++) {
+        const said: string[] = [];
+        expect(screenFrom({ capture: real, prompt: "ready" }, (c) => signinScreen(c, stub(body), 500), (m) => said.push(m))).toBe("ready");
+        expect([what, pass, said.length, said[0]?.startsWith(SIGNIN_BROKEN("").split("(")[0])]).toEqual([what, pass, 1, true]);
+      }
+    }
+    expect(signinScreen(real, stub("exit 2"))).toBe("error: signin-screen.sh: exit 2");
+    expect(signinScreen(real, stub("trap '' TERM; exec sleep 30"), 500)).toMatch(/^error: signin-screen\.sh: no answer within 0\.5 seconds/);
+    expect(signinScreen(real, "/nonexistent/signin-screen.sh")).toBe("error: signin-screen.sh: exit 127");
+    // An error in the under-way check is an error too, never a sign-in.
+    const second = stub('[ "$1" = under-way ] && exit 3; exit 1');
+    expect(signinScreen(real, second)).toBe("error: signin-screen.sh under-way: exit 3");
+    // The fallback pattern is gone: nothing in the probe reads the sign-in words itself.
+    const core = code(read("opt/cain/probe/core.ts"));
+    expect(core).not.toMatch(/not logged in|token has expired|invalid api key/i);
+    const main = code(read("opt/cain/probe/main.ts"));
+    expect(main).toContain("screen: () => screenFrom(lastView)");
+  }, 60000);
+  test("the run script's login_needed is signin-screen.sh on its last 30 lines, and nothing else", () => {
+    const run = code(read("etc/services.d/cain/run"));
+    expect(run).toContain(`signin=0; printf '%s\\n' "$last" | timeout -k 2 "\${SIGNIN_TIMEOUT_S:-10}" "$OPT/signin-screen.sh" || signin=$?`);
+    expect(run).toContain(`    esac\n    if [ "$signin" = 0 ]; then state=login_needed`);
+    expect(run.match(/state=login_needed/g)?.length).toBe(1);
+    expect(run).not.toMatch(/grep -Eqi '[^']*run \/login/);   // no second copy of the words
+    for (const c of [...ASKS, ...NOT_ASKED]) {
+      const last = c.screen.replace(/\n+$/, "").split("\n").slice(-30).join("\n") + "\n";
+      expect([c.name, asks(last)]).toEqual([c.name, ASKS.includes(c)]);
+    }
+  });
+  // Round 2, point 2: a broken rule never alarms and is never silent, in the run script: its own function and
+  // its own pass lines, taken from the loop and run as the loop runs them (errexit, nounset, pipefail), with a stand-in rule.
+  test("the run script: a rule answering 1 is no sign-in; 2, a hang or a timeout's code is logged once a pass, never login_needed", () => {
+    const run = read("etc/services.d/cain/run");
+    const passAt = run.indexOf("    state=unknown\n");
+    const passLines = run.slice(passAt, run.indexOf("\n    fi\n", passAt) + 8);
+    expect(passLines).toContain("state=login_needed");
+    expect(passLines).toContain('"$OPT/signin-screen.sh" || signin=$?');
+    const pass = (rule: string, timeoutS = "10") => {
+      const opt = mkdtempSync(join(tmpdir(), "signin-run-opt-"));
+      writeFileSync(join(opt, "signin-screen.sh"), readFileSync(rule), { mode: 0o755 });
+      const sh = `set -o errexit -o nounset -o pipefail\nbashio::log.error() { printf 'LOG %s\\n' "$1" >&2; }\nOPT=${JSON.stringify(opt)}\n` +
+        `last="$LAST"; at=ready\n${passLines}\necho "state=$state"`;
+      const t0 = Date.now();
+      const r = Bun.spawnSync(["bash", "-c", sh], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", SIGNIN_TIMEOUT_S: timeoutS, LAST: ASKS[0].screen } });
+      return { code: r.exitCode, out: r.stdout.toString(), logs: r.stderr.toString().split("\n").filter((l) => l.startsWith("LOG ")), ms: Date.now() - t0 };
+    };
+    expect(pass(SCRIPT)).toMatchObject({ code: 0, out: "state=login_needed\n", logs: [] });
+    expect(pass(stub("exit 1"))).toMatchObject({ code: 0, out: "state=ready\n", logs: [] });
+    const two = pass(stub("exit 2"));
+    expect(two).toMatchObject({ code: 0, out: "state=ready\n" });
+    expect(two.logs).toEqual(["LOG The sign-in rule (signin-screen.sh) failed (exit 2): no sign-in alarm from it this pass; read again next pass"]);
+    for (const [body, rc] of [["exec sleep 30", "124"], ["trap '' TERM; exec sleep 30", "137"], ["exit 143", "143"]]) {
+      const r = pass(stub(body), "1");
+      expect([body, r.code, r.out]).toEqual([body, 0, "state=ready\n"]);
+      expect([body, r.logs]).toEqual([body, [`LOG The sign-in rule (signin-screen.sh) gave no answer within 1 seconds (exit ${rc}): no sign-in alarm from it this pass; read again next pass`]]);
+      expect(r.ms).toBeLessThan(8000);
+    }
+    // The one state=login_needed is that pass's; the alarm reads only it.
+    expect(code(run).match(/state=login_needed/g)?.length).toBe(1);
+    expect(code(run)).toContain('if [ "$state" = login_needed ] && [ ! -f /data/alerted-login ]; then');
+  }, 60000);
+});
+
+describe("the start's log line about his sign-in", () => {
+  const NOW = Date.UTC(2026, 11, 5, 20, 11);   // 3:11 PM in New York
+  const H = 3600000;
+  const rig = (cred: object | string | null, mode = 0o600) => {
+    const home = mkdtempSync(join(tmpdir(), "signin-facts-"));
+    mkdirSync(join(home, ".claude"), { mode: 0o700 });
+    if (cred !== null) {
+      const f = join(home, ".claude", ".credentials.json");
+      writeFileSync(f, typeof cred === "string" ? cred : JSON.stringify(cred));
+      chmodSync(f, mode);
+    }
+    return home;
+  };
+  // Made-up sign-in values of letters only (round 2): nothing a privacy filter would take for a real one.
+  const TOKEN = "pretendaccesswordsneverprinted", RENEW = "pretendrenewalwordsneverprinted";
+  const env = (home: string) => ({ HOME: home, TZ: "America/New_York" });
+
+  test("the made-up sign-in values are letters only", () => {
+    for (const v of [TOKEN, RENEW]) expect([v, /^[a-z]+$/.test(v)]).toEqual([v, true]);
+  });
+  test("the folder is CLAUDE_CONFIG_DIR, or HOME/.claude when unset", () => {
+    expect(configDir({ HOME: "/data/cain" })).toEqual({ dir: "/data/cain/.claude", why: "HOME/.claude, CLAUDE_CONFIG_DIR unset" });
+    expect(configDir({ HOME: "/data/cain", CLAUDE_CONFIG_DIR: "/x" }).dir).toBe("/x");
+  });
+  test("a saved sign-in: readable, both times, and no token or other content", () => {
+    const home = rig({ claudeAiOauth: { accessToken: TOKEN, refreshToken: RENEW, expiresAt: NOW + 4 * H - 8 * 60000,
+      refreshTokenExpiresAt: NOW + 44 * H, scopes: ["user:inference"], subscriptionType: "max" } });
+    const line = signinFacts(env(home), NOW);
+    expect(line).toBe(`his sign-in at this start: config folder ${home}/.claude (HOME/.claude, CLAUDE_CONFIG_DIR unset); sign-in file readable as cain; ` +
+      `access expires Dec 5, 7:03 PM (in 3h 52m); renewal runs out Dec 7, 11:11 AM (in 44h 0m) (Claude Code shows its "run /login to renew" notice at each start now)`);
+    for (const secret of [TOKEN, RENEW, "pretend", "max", "user:inference"]) expect(line).not.toContain(secret);
+  });
+  test("a renewal limit far off says no notice; none given says so", () => {
+    const far = signinFacts(env(rig({ claudeAiOauth: { accessToken: TOKEN, refreshToken: RENEW, expiresAt: NOW - H, refreshTokenExpiresAt: NOW + 20 * 24 * H } })), NOW);
+    expect(far).toContain("access expired Dec 5, 2:11 PM (1h 0m ago)");
+    expect(far).toContain("renewal runs out Dec 25, 3:11 PM (in 20d 0h)");
+    expect(far).not.toContain("notice");
+    const none = signinFacts(env(rig({ claudeAiOauth: { accessToken: TOKEN, refreshToken: RENEW, expiresAt: NOW + H } })), NOW);
+    expect(none).toContain("its renewal limit isn't given");
+    const noRenew = signinFacts(env(rig({ claudeAiOauth: { accessToken: TOKEN, expiresAt: NOW + H } })), NOW);
+    expect(noRenew).toContain("no renewal saved");
+  });
+  test("no file, an unreadable one, or one with no sign-in in it", () => {
+    expect(signinFacts(env(rig(null)), NOW)).toEndWith("; no sign-in file there, so his session will ask for a sign-in");
+    const denied = signinFacts(env(rig({ claudeAiOauth: {} })), NOW, () => ({ ok: false, why: "denied" }));
+    expect(denied).toEndWith("; the sign-in file there is not readable as cain, so his session will ask for a sign-in");
+    expect(signinFacts(env(rig(`{"accessToken":"${TOKEN}"`)), NOW)).toEndWith("holds no Claude sign-in Claude Code can read");
+    expect(signinFacts(env(rig(`{"accessToken":"${TOKEN}"`)), NOW)).not.toContain(TOKEN);
+  });
+  test("the file is opened once without following a link, checked as a plain file, read capped; anything else gets a fixed line", () => {
+    const linked = rig(null);
+    const elsewhere = join(mkdtempSync(join(tmpdir(), "signin-elsewhere-")), "roots");
+    writeFileSync(elsewhere, JSON.stringify({ claudeAiOauth: { accessToken: TOKEN, refreshToken: RENEW, expiresAt: NOW + H } }));
+    symlinkSync(elsewhere, join(linked, ".claude", ".credentials.json"));
+    expect(readSignin(join(linked, ".claude", ".credentials.json"))).toEqual({ ok: false, why: "link" });
+    expect(signinFacts(env(linked), NOW)).toEndWith(`; ${NOT_READ.link}`);
+    const folder = rig(null); mkdirSync(join(folder, ".claude", ".credentials.json"));
+    expect(signinFacts(env(folder), NOW)).toEndWith(`; ${NOT_READ["not a plain file"]}`);
+    const fifo = rig(null);
+    if (Bun.spawnSync(["mkfifo", join(fifo, ".claude", ".credentials.json")]).exitCode === 0) {
+      expect(signinFacts(env(fifo), NOW)).toEndWith(`; ${NOT_READ["not a plain file"]}`);   // never waits on a pipe
+    }
+    const big = rig(JSON.stringify({ claudeAiOauth: { accessToken: TOKEN, refreshToken: RENEW, pad: "x".repeat(MAX_BYTES) } }));
+    expect(signinFacts(env(big), NOW)).toEndWith(`; ${NOT_READ["too big"]}`);
+    // The cap holds during the read too, not only by the size seen first.
+    const small = rig(JSON.stringify({ claudeAiOauth: { accessToken: TOKEN } }));
+    expect(readSignin(join(small, ".claude", ".credentials.json"), 10)).toEqual({ ok: false, why: "too big" });
+  });
+  test("the line never holds the accessToken or refreshToken, on every branch", () => {
+    const tok = { accessToken: TOKEN, refreshToken: RENEW };
+    const lines: string[] = [];
+    const homes: Record<string, string> = {
+      both: rig({ claudeAiOauth: { ...tok, expiresAt: NOW + H, refreshTokenExpiresAt: NOW + 44 * H } }),
+      far: rig({ claudeAiOauth: { ...tok, expiresAt: NOW - H, refreshTokenExpiresAt: NOW + 20 * 24 * H } }),
+      noLimit: rig({ claudeAiOauth: { ...tok, expiresAt: NOW + H } }),
+      noRenew: rig({ claudeAiOauth: { accessToken: TOKEN, expiresAt: NOW + H } }),
+      noTimes: rig({ claudeAiOauth: tok }),
+      tokensAsTimes: rig({ claudeAiOauth: { ...tok, expiresAt: TOKEN, refreshTokenExpiresAt: RENEW } }),
+      tokensElsewhere: rig({ ...tok }),
+      broken: rig(`{"claudeAiOauth":{"accessToken":"${TOKEN}","refreshToken":"${RENEW}"`),
+      notObject: rig(`{"claudeAiOauth":"${TOKEN} ${RENEW}"}`),
+      big: rig(JSON.stringify({ claudeAiOauth: { ...tok, pad: "x".repeat(MAX_BYTES) } })),
+      missing: rig(null),
+    };
+    for (const h of Object.values(homes)) lines.push(signinFacts(env(h), NOW));
+    for (const why of Object.keys(NOT_READ) as (keyof typeof NOT_READ)[]) lines.push(signinFacts(env(homes.both), NOW, () => ({ ok: false, why })));
+    lines.push(FAILED);
+    // And the script itself, as the run script runs it, on a sign-in it reads and on one it refuses.
+    for (const h of [homes.both, homes.broken, homes.big]) {
+      const r = Bun.spawnSync(["bun", join(R, "opt/cain/c1/signin-facts.ts")], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: h, TZ: "America/New_York" } });
+      expect(r.exitCode).toBe(0);
+      lines.push(r.stdout.toString() + r.stderr.toString());
+    }
+    expect(lines.length).toBeGreaterThan(18);
+    for (const l of lines) for (const secret of [TOKEN, RENEW, "pretend"]) expect([l, l.includes(secret)]).toEqual([l, false]);
+  });
+  // Round 2, point 5: the flags are real, and the real readSignin refuses a link and a pipe (promptly).
+  test("the open's flags are numbers above 0, and the real read refuses a link and a pipe at once", () => {
+    for (const [k, v] of Object.entries(OPEN_FLAGS)) expect([k, typeof v === "number" && Number.isInteger(v) && v > 0]).toEqual([k, true]);
+    for (const k of ["O_NOFOLLOW", "O_NONBLOCK", "O_NOCTTY"] as const) if (typeof FS[k] === "number" && FS[k] > 0) expect(OPEN_FLAGS[k]).toBe(FS[k]);
+    expect(code(read("opt/cain/c1/signin-facts.ts"))).toContain("C.O_RDONLY | OPEN_FLAGS.O_NOFOLLOW | OPEN_FLAGS.O_NONBLOCK | OPEN_FLAGS.O_NOCTTY");
+    const dir = mkdtempSync(join(tmpdir(), "signin-read-"));
+    const target = join(dir, "target");
+    writeFileSync(target, JSON.stringify({ claudeAiOauth: { accessToken: TOKEN, expiresAt: NOW + H } }));
+    symlinkSync(target, join(dir, "link"));
+    expect(readSignin(join(dir, "link"))).toEqual({ ok: false, why: "link" });
+    expect(readSignin(target).ok).toBe(true);   // the same file, not through a link, is read
+    expect(Bun.spawnSync(["mkfifo", join(dir, "pipe")]).exitCode).toBe(0);
+    const t0 = Date.now();
+    expect(readSignin(join(dir, "pipe"))).toEqual({ ok: false, why: "not a plain file" });
+    expect(Date.now() - t0).toBeLessThan(1000);
+  });
+  test("times as people say them", () => {
+    expect(when(NOW + 90 * 60000, NOW, "America/New_York")).toBe("Dec 5, 4:41 PM (in 1h 30m)");
+    expect(when(NOW - 5 * 60000, NOW, "America/New_York")).toBe("Dec 5, 3:06 PM (5m ago)");
+  });
+  test("the run script logs it as him, before each start of his session, the new way only", () => {
+    const run = code(read("etc/services.d/cain/run"));
+    const start = run.slice(run.indexOf("start_his_session() {"), run.indexOf("\n}", run.indexOf("start_his_session() {")));
+    const at = start.indexOf(`timeout 20 "$OPT/as-cain" bun "$OPT/c1/signin-facts.ts"`);
+    expect(at).toBeGreaterThan(0);
+    expect(at).toBeLessThan(start.indexOf("if ! start_session; then"));
+    expect(start.slice(start.lastIndexOf("\n", start.lastIndexOf('if [ "$mode" = own ]; then', at)), at)).toContain('if [ "$mode" = own ]; then');
+  });
+});
+
+describe("nothing the start hands his session moves his sign-in", () => {
+  test("his managed settings set no key helper, login method or environment", () => {
+    const s = JSON.parse(read("opt/cain/settings.json"));
+    for (const k of ["apiKeyHelper", "forceLoginMethod", "forceLoginOrgUUID", "env", "awsAuthRefresh", "awsCredentialExport"]) expect([k, k in s]).toEqual([k, false]);
+  });
+  test("as-cain and session.sh hand him no token, key or provider variable", () => {
+    const asCain = code(read("opt/cain/as-cain"));
+    expect(asCain).toContain("env -i HOME=/data/cain USER=cain LOGNAME=cain SHELL=/bin/bash");
+    const vars = /ANTHROPIC_|CLAUDE_CODE_OAUTH|CLAUDE_CODE_USE_|CLAUDE_CONFIG_DIR|CLAUDE_SECURESTORAGE|API_KEY/;
+    for (const f of ["opt/cain/as-cain", "opt/cain/session.sh"]) expect([f, vars.test(code(read(f)))]).toEqual([f, false]);
+    // What session.sh sets for his session, all of it: none touches his sign-in.
+    const exported = [...code(read("opt/cain/session.sh")).matchAll(/export ([^\n]+)/g)].flatMap((m) => m[1].split(/\s+/).map((v) => v.split("=")[0]));
+    expect([...new Set(exported)].sort()).toEqual(["CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "CLAUDE_CODE_PLUGIN_SEED_DIR", "DISABLE_AUTOUPDATER", "HOME"]);
+  });
+});

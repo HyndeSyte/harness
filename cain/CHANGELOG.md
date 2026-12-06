@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.27.1
+
+- A restart no longer tells you Cain's sign-in has expired while it still works. In the last 3 days before a sign-in needs renewing, Claude Code shows "Your login expires in N days, run /login to renew"; the App read that note as a sign-in screen and sent you the "sign-in has expired" alarm. It now knows that note, even when a narrow screen splits it over two or three lines, and never counts it, nor Cain's own words or the lines it types into his session.
+- On a line drawn like Cain's own words only Claude Code's complete error counts, so Cain saying something like "Please run /login on the Cain page if it happens again" never alarms.
+- The App's screen watch and its hourly check now use one and the same sign-in rule, so they can't disagree. If that rule ever breaks or hangs, neither sends a sign-in alarm from a guess: each says so in the App's log once per check and tries again on the next.
+- Cain's own words about pasting a code no longer count as a sign-in under way in the hourly check.
+- Each start of Cain's session puts one line in the App's log about his sign-in: the folder it is kept in, whether he can read it, when its access runs out, and when its renewal runs out. Only those times are read from it; your sign-in itself is never shown, logged or copied, and a sign-in file that is a link, a folder or too big is not read at all.
+- Each start also makes sure Cain's own Claude folder belongs to him, with exactly the right permissions, so a sign-in can always be saved there, and says so in the log when it had to fix it. That step can't hold up a start: after 20 seconds it is stopped, the log says so with its exit code, and Cain starts anyway.
+
 ## 0.27.0
 
 - Your site's Needs you now starts with what is actually waiting on your tap in Discord: each open question or card with buttons, in the words you saw there, how long ago it was asked, and an Open in Discord button that takes you to that very message.
