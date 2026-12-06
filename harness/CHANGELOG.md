@@ -4,8 +4,9 @@
 
 - **Each waiting line in the morning digest says what it is.** Instead of "a change you asked for at 7:12 AM Mon, waiting for your tap", it names the change (add, move or remove), the event as your calendar has it, its day and time, the calendar (Gmail or Family) and when you asked, for example: Move "PT - Example Clinic" on Gmail, Fri Oct 23 at 11:00 AM, to Fri Oct 23 at 11:30 AM, asked 7:12 AM Wed: card up, waiting for your tap.
 - **It says why it still waits:** card up (a card with buttons is there for your tap), card on its way, held until the post-install check, card expired, or no card. Never a job number, card id or machine time. The order and the "(waiting 5d)" age are as before.
-- **Old ones stop piling up.** One whose card expired, or that never got a card, is said once as "nothing changed". After that one digest it is no longer listed: it is kept in Harness's records, marked expired, with a receipt. Nothing is ever written to a calendar for it, and a card's buttons that ran out come off.
-- **Cain can list and clear them.** He can now see every request waiting on your tap, with the card it is on, and clear an old one at a time. He can't clear one whose card is still up with buttons: that stays yours to tap.
+- **Old ones say so until cleared.** One whose card expired, or that never got a card, stays in the digest as "card expired, nothing changed" (or "no card, nothing changed") every morning until Cain clears it on purpose. Nothing is ever cleared by a timer or by the digest itself.
+- **Cain can list and clear them.** He can now see every request waiting on your tap, with the card it is on, and clear an old one at a time, only one whose card expired or never went out. He can't clear one whose card is up with buttons, on its way to you, or held until the post-install check: those stay yours. Clearing marks it expired with a receipt, takes the old card's buttons off, and never writes to a calendar.
+- **A title from work shows as "(work item, title not kept)"** in the digest and in what Cain sees.
 
 ## 0.26.3
 

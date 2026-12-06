@@ -246,13 +246,13 @@ def gather(ledger: Ledger, config: Config, *, paused: bool,
                                 f"{ok_at.astimezone(ZoneInfo(config.timezone)):%a %-I:%M %p}")
 
     waiting: list[digest.Waiting] = []
-    # What each one is and why it still waits, never a job number, card id or ISO time (Nov 11, Dec 6). One
-    # whose card expired or never went out is said once as nothing changed; deliver then settles it.
+    # What each one is and why it still waits, never a job number, card id or ISO time (Nov 11, Dec 6). Every one
+    # is listed each morning until it is settled: a digest never expires anything (0.27.0, review round 1).
     try:                                  # never at the cost of the day's digest
-        waits, stale = waiting_mod.for_digest(ledger, config)
+        waits = waiting_mod.for_digest(ledger, config)
     except Exception as e:                # noqa: BLE001: logged, and the plain lines said instead
         log.warning("digest: couldn't say what each waiting request is: %s", type(e).__name__)
-        waits, stale = [], ()
+        waits = []
         for job in ledger.jobs_in("proposed"):
             asked = datetime.fromisoformat(job["created_at"]).astimezone(ZoneInfo(config.timezone))
             waiting.append(digest.Waiting(f"a change you asked for at {asked.hour % 12 or 12}:{asked:%M} "
@@ -303,7 +303,7 @@ def gather(ledger: Ledger, config: Config, *, paused: bool,
                        extra=[x for x in (family_add_line, mirror_line, back) if x])
     if fam_status is not None:
         d.facts["family"] = fam_status
-    return replace(d, named=d.named + tuple(watched), stale=stale)
+    return replace(d, named=d.named + tuple(watched))
 
 
 def deliver(ledger: Ledger, config: Config, d: digest.Digest, *, hold: bool = False) -> bool:
@@ -324,14 +324,6 @@ def deliver(ledger: Ledger, config: Config, d: digest.Digest, *, hold: bool = Fa
             ledger.set_meta("digest_held_at", iso(now), db)
         elif allowed:
             ledger.enqueue(chat_id=config.owner_user_id, kind="digest", text=d.text, db=db)
-    # Each request it said had no live card is marked as said; one said so in an earlier digest is marked
-    # expired with a receipt and no longer listed (0.27.0). Never a calendar write, and never at the cost of
-    # the digest's own record: its own transaction, after it.
-    try:
-        with ledger.tx() as db:
-            waiting_mod.settle_digest(ledger, config.timezone, d.stale, db)
-    except Exception as e:                # noqa: BLE001: logged; the next digest settles them
-        log.warning("digest: couldn't settle the waiting requests it said had no card: %s", type(e).__name__)
     # The external watchdog reads this line from the add-on log (Supervisor),
     # so a missing digest is noticed without giving the add-on any API.
     # Counts only: no titles, no text.

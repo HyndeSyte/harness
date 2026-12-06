@@ -27,7 +27,7 @@ message), /morning-posted (Cain's link says that message is out), /press
 short rows, checked strictly here before anything is queued; meaning_live.py), and
 /places (his place book, where the places named on Family are; checked the same way;
 places.py), and /waiting (every request waiting on his tap, what it is and why it waits, for Cain;
-with an "expire" id, marks that one expired, never one whose card is still up; waiting.py). GET /health is for Cain's half of the mutual watch (watch.py): it
+on an explicit expire action with one id, marks that one expired, only one whose card ran out or never went out; waiting.py). GET /health is for Cain's half of the mutual watch (watch.py): it
 answers "ok" while the controller loop is turning, and "stuck" when it hasn't
 for STUCK_S, so a hung loop counts as down. The clock starts at the loop's first
 turn ("starting" until then), and the loop beats between its phases.
@@ -92,6 +92,18 @@ def _job_ref(value) -> str:
     """/waiting expire's request id (a job id: a uuid, as the listing gives it), or nothing."""
     text = str(value or "").strip().lower()
     return text if re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", text) else ""
+
+
+def waiting_body(body: dict) -> tuple[str, str] | None:
+    """/waiting's body, strictly (0.27.0, review round 1): {} lists; exactly {"state": "expire", "expire": <one
+    request id>} expires that one. Anything else (another key, another action, no id, a list of ids, an id that isn't
+    one) is None, refused before it reaches the controller."""
+    if not body:
+        return "", ""
+    if set(body) != {"state", "expire"} or body.get("state") != "expire" or not isinstance(body.get("expire"), str):
+        return None
+    ref = _job_ref(body["expire"])
+    return ("expire", ref) if ref and ref == body["expire"] else None
 
 
 def _calendar(value) -> str:
@@ -1083,6 +1095,10 @@ def _handler(inbox: Inbox, wait_s: float):
                 if checked is None:
                     return self._reply(400, {"status": "refused", "said": why})
                 rows = checked
+            elif self.path == "/waiting" and waiting_body(body) is None:
+                return self._reply(400, {"status": "refused", "said": (
+                    "waiting takes nothing, or exactly {\"state\": \"expire\", \"expire\": <one request id>}. "
+                    "Nothing changed.")})
             h = Handover(kind=self.path.strip("/"), rows=rows,
                          suggestion=str(body.get("suggestion") or "")[:MAX_SUGGESTION].strip(),
                          paired=str(body.get("paired") or "").strip(),

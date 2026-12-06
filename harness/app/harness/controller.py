@@ -3444,19 +3444,26 @@ class Controller:
 
     def _waiting(self, h) -> None:
         """Cain's keeper.sh waiting (0.27.0): every request waiting on his tap, with its id, the event, calendar,
-        change, why it waits and its card's Discord message id; or, with an id that came with an "expire" body,
-        that one request marked expired with a receipt. Refused for one whose card is still up with buttons.
-        Never a calendar write."""
-        tz = self.config.timezone if self.config is not None else "America/New_York"
-        if h.expire:
-            status, said = waiting.expire(self.ledger, tz, h.expire, by="cain")
+        change, why it waits and its card's Discord message id; or, on an explicit expire action naming exactly one
+        id (handover.waiting_body checks the body), that one request marked expired with a receipt. Refused for card
+        up, card on its way, held, and one it can't tell. Every title through the configured work screen. Never a
+        calendar write."""
+        if self.config is None:
+            h.finish("refused", "Harness has no settings to read its records with. Nothing changed.")
+            return
+        tz, screen = self.config.timezone, waiting.screen_for(self.config)
+        if h.state == "expire":
+            if not h.expire:
+                h.finish("refused", "Name one request: keeper.sh waiting expire <id>, with an id from keeper.sh "
+                                    "waiting. Nothing changed.")
+                return
+            status, said = waiting.expire(self.ledger, tz, h.expire, screen=screen, by="cain")
             h.finish(status, said)
             return
-        if h.state == "expire":
-            h.finish("refused", "Name the request: keeper.sh waiting expire <id>, with an id from keeper.sh waiting. "
-                                "Nothing changed.")
+        if h.state or h.expire:
+            h.finish("refused", "keeper.sh waiting takes nothing, or expire <id>. Nothing changed.")
             return
-        rows = waiting.listing(self.ledger, tz)
+        rows = waiting.listing(self.ledger, tz, screen=screen)
         h.finish("ok", f"{len(rows)} request(s) waiting on his tap." if rows else "Nothing is waiting on his tap.",
                  waiting=rows)
 

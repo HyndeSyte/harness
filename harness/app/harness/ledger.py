@@ -400,6 +400,13 @@ TRANSITIONS = {
 }
 
 
+# The outbox's row states (0.27.0, review round 1 of the waiting lines): a row is queued (to send, a resend going back
+# here), or held (until release_held); then sent, dead (refused for good) or dropped (no longer owed). The first two
+# are a send not finished yet; the rest are final. Every state the code writes is one of these
+# (tests/test_digest_waiting_lines.py reads the source to hold it so).
+OUTBOX_OPEN = ("queued", "held")
+OUTBOX_DONE = ("sent", "dead", "dropped")
+
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
