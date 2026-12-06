@@ -39,10 +39,10 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 FIXTURE = HERE / "family_replay_main.json"
 # The installed release. The repository has no release tags yet, so its commit is hard-coded: the last
-# commit on main that changed harness/ (its config.yaml says 0.26.0). Once the tag exists it's used.
-RELEASE = "Harness 0.26.1"
-RELEASE_TAG = "harness-0.26.1"
-RELEASE_COMMIT = "5064e3530c45855e031e80d3ed5596ea147b6723"
+# commit on main that changed harness/ (its config.yaml says 0.26.2). Once the tag exists it's used.
+RELEASE = "Harness 0.26.2"
+RELEASE_TAG = "harness-0.26.2"
+RELEASE_COMMIT = "70d0ddea97df2695b73af9099dd695f35c7ff57c"
 OUT_ENV = "FAMILY_REPLAY_OUT"
 FEED_URL = "https://calendar.google.com/calendar/ical/parent%40gmail.com/private-0123456789abcdef/basic.ics"
 
