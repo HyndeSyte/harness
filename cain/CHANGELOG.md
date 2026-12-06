@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.26.1
+## 0.27.1
 
 - A restart no longer tells you Cain's sign-in has expired while it still works. In the last 3 days before a sign-in needs renewing, Claude Code shows "Your login expires in N days, run /login to renew"; the App read that note as a sign-in screen and sent you the "sign-in has expired" alarm. It now knows that note, even when a narrow screen splits it over two or three lines, and never counts it, nor Cain's own words or the lines it types into his session.
 - A real sign-in problem still alarms in every form Claude Code shows it, including the ones it draws on the same kind of line as Cain's own words. On that kind of line only Claude Code's complete error counts, so Cain saying something like "Please run /login on the Cain page if it happens again" never alarms.
@@ -9,6 +9,18 @@
 - Cain's own words about pasting a code no longer count as a sign-in under way in the hourly check.
 - Each start of Cain's session puts one line in the App's log about his sign-in: the folder it is kept in, whether he can read it, when its access runs out, and when its renewal runs out. Only those times are read from it; your sign-in itself is never shown, logged or copied, and a sign-in file that is a link, a folder or too big is not read at all.
 - Each start also makes sure Cain's own Claude folder belongs to him, with exactly the right permissions, so a sign-in can always be saved there, and says so in the log when it had to fix it. That step can't hold up a start: after 20 seconds it is stopped, the log says so with its exit code, and Cain starts anyway.
+
+## 0.27.0
+
+- Your site's Needs you now starts with what is actually waiting on your tap in Discord: each open question or card with buttons, in the words you saw there, how long ago it was asked, and an Open in Discord button that takes you to that very message.
+- When you answer a question, it expires or its buttons come off, it leaves your site at the next upload, usually within a minute or two.
+- Things on your list marked for you still show, below the live questions, as things to do rather than taps. An item that also has a live question shows once, as the question.
+- A question whose words your site's filter would keep at home shows only as "A question waits in Discord", with its link and nothing else.
+- An edit to the plain lines on your list now updates your site too.
+- If the App can't read what waits in Discord, your site simply keeps what it last showed (the top of the page says when it was last updated) and nothing new goes up until it can; you're told after 10 minutes, with the record and field that couldn't be read. That holds right after installing too.
+- A question you answered never comes back on your site from an older copy of Discord's records: the site waits for the newer copy instead.
+- A change to what waits on your tap goes up at once, even right after a failed upload or a failed dry run.
+- After installing, deploy the site from main as usual, before you turn on the new dry run line.
 
 ## 0.26.0
 
