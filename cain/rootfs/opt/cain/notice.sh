@@ -77,6 +77,8 @@
 # apart from the feed's failures so it never replaces one; cleared here once the status is written again.
 # Cain 0.24.0: "surfacelock" ("surface-lock", the feed's lock can't be taken; cleared with the failures at the
 # next good upload). Each clear name is its group's name (feed/core.ts GROUPS), "clear surface" the failures'.
+# Cain 0.27.5 (review round 1, point 3): "surfacecard" ("surface-card": the new filter run's card in Discord couldn't be posted
+# after the 40-minute step of the feed's retries; it names the way round in DOCS, never a command; cleared once the link takes it).
 # Within a group a newer
 # alarm replaces the last.
 # Each says what happened and the way back, in plain words: it reaches him as it is. When one
@@ -112,6 +114,7 @@
 #   notice.sh clear surfacesetup     the feed's blocked prerequisite is met
 #   notice.sh clear surfacewd        the feed writes its status again (tick does this itself)
 #   notice.sh clear surfacedry       (0.27.5) he kept the filter run off on its card, or the site uploaded: the dry run's alarm comes down
+#   notice.sh clear surfacecard      (0.27.5) the link took the filter run's card, or the run no longer waits
 #   notice.sh tells <alarm> <cause> [<alarm> <cause> ...]
 #                                    (0.27.2) the restart alarms of one moment (the probe's one start or pass):
 #                                    each raised as tell does, its group, state and Home Assistant push its own,
@@ -148,7 +151,7 @@ OPTIONS="${NOTICE_OPTIONS:-$D/options.json}"
 URL="${NOTICE_URL:-http://homeassistant:8123}"
 DAY="${NOTICE_DAY_S:-86400}"
 FEED_STALE_S=900   # feed/core.ts FEED_STALE_S: above its longest step (6 minutes) and the minute between ticks
-GROUPS_ALL="stop session switch screen deliver phone probe restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surfaceoff surfacedrop surfaceempty surfacerot surfacelock surfacestale surfacesetup surfaceready surfacedry surfacewd stuck heals freshlock"
+GROUPS_ALL="stop session switch screen deliver phone probe restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surfaceoff surfacedrop surfaceempty surfacerot surfacelock surfacestale surfacesetup surfaceready surfacedry surfacewd surfacecard stuck heals freshlock"
 export TZ="${CHECKIN_TZ:-America/New_York}"
 
 # What every alarm says (Cain 0.15.0): the real cause and the step the App takes itself, never a step
@@ -194,6 +197,7 @@ group_of() {
     surface-ready) echo surfaceready ;;
     surface-dryrun) echo surfacedry ;;
     surface-stopped) echo surfacewd ;;
+    surface-card) echo surfacecard ;;
     self-off) echo watchdog ;;
     self-refused|self-loops) echo selfrestart ;;
     nginx) echo panel ;;
@@ -322,6 +326,8 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
       M="Cain's App's site feed stopped running${c}. Your site keeps its last snapshot with its time showing. The App starts the feed again by itself, and this clears once it is running again. $DETAILS" ;;
     surface-ready) T="Your site's old key is checked"
       M="Cain's App checked the site's old signing key live with the new tokens${c}. Rotate now: Cain lands the key list change, then you deploy it from your laptop (the App's documentation, The surface feed)." ;;
+    surface-card) T="Your site's filter card couldn't be posted"
+      M="Cain's App couldn't post the card for your site's new filter run in Discord${c}. Your site stays paused until that run is turned on. The App keeps trying; meanwhile the App's documentation, under The surface feed, The filter card, has the way to turn it on at the Pi. This clears once the card is posted. $DETAILS" ;;
     surface-dryrun) T="Your site is paused for a new filter"
       if [[ "${2:-}" =~ ^([0-9a-f]{16})\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)(\ again)?$ ]]; then local r=("${BASH_REMATCH[@]}") a=""
         [ -n "${r[8]}" ] && a=" This is your filter run again: the dry run you turned on was made before the App kept row digests, so turn this one on to keep uploading."
@@ -362,6 +368,7 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     surfacewd) CT="Your site's feed is running again"; CM="Cain's App's site feed is running again." ;;
     surfacesetup) CT="Your site's feed setup is in place"; CM="What Cain's App was waiting on for your site is in place now." ;;
     surfacedry) CT="Your site's new filter run is answered"; CM="You answered the new filter run on its card in Discord." ;;
+    surfacecard) CT="Your site's filter card is posted"; CM="The card for your site's new filter run is in your Discord DM now, or that run no longer waits." ;;
     *) CT="Cain is back"; CM="Cain is running again." ;; esac
 }
 # A cause, as it may go to him: one line, plain, short.
@@ -666,8 +673,8 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
     self) groups="self" ;; boots) groups="boots" ;; asked) groups="asked" ;; all) groups="all" ;; update) groups="update" ;; unseen) groups="unseen" ;;
     turn) groups="turn" ;; tampered) groups="tamper" ;; watchdog) groups="watchdog" ;; selfrestart) groups="selfrestart" ;; panel) groups="panel" ;;
     review) groups="review" ;; decisions) groups="decisions" ;; holds) groups="holds" ;; stuck) groups="stuck" ;;
-    surface) groups="surfaceoff surfacedrop surfaceempty surfacerot surfacelock" ;; surfacestale|surfacesetup|surfacewd|surfacedry) groups="$1" ;;
-    *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions, holds, stuck, surface, surfacestale, surfacesetup, surfacewd or surfacedry" >&2; return 2 ;; esac
+    surface) groups="surfaceoff surfacedrop surfaceempty surfacerot surfacelock" ;; surfacestale|surfacesetup|surfacewd|surfacedry|surfacecard) groups="$1" ;;
+    *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions, holds, stuck, surface, surfacestale, surfacesetup, surfacewd, surfacedry or surfacecard" >&2; return 2 ;; esac
   for g in $groups; do
     load "$g" || continue
     if [ "$clear" != 1 ]; then

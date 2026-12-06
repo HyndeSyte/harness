@@ -152,70 +152,119 @@ describe("the gateway protocol", () => {
   });
 });
 
-// Cain 0.27.5: the site filter's card (link/core.ts feedDry, feedDryTap; link/feed-switch.ts writes the switch).
+// Cain 0.27.5: the site filter's card (link/core.ts feedDry, feedDryTap; feed/switch.ts commits his tap under the feed's lock).
 import { CAIN_ROUTES, routeAllowed } from "../rootfs/opt/cain/link/auth";
 import { linkRoutes } from "../rootfs/opt/cain/link/http";
-import { EXPIRED_TAP, FEED_OFF, FEED_OFF_LINE, FEED_ON, FEED_ON_LINE, FEED_REPLACED, FEED_TITLE, feedCountsOf } from "../rootfs/opt/cain/link/core";
-import { feedSwitch, readId } from "../rootfs/opt/cain/link/feed-switch";
-import { mkdtempSync, readFileSync, existsSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { EXPIRED_TAP, FEED_BUSY, FEED_DONE, FEED_GONE, FEED_NONE, FEED_OFF, FEED_OFF_LINE, FEED_ON, FEED_ON_LINE, FEED_REPLACED, FEED_TITLE, FEED_UNREADABLE,
+  feedCountsOf, feedEditLate } from "../rootfs/opt/cain/link/core";
+import { feedSwitch } from "../rootfs/opt/cain/link/feed-switch";
+import { mkdtempSync, readFileSync, existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const RUN_A = "0123456789abcdef", RUN_B = "fedcba9876543210";
+const GEN_1 = "a1a1a1a1a1a1a1a1", GEN_2 = "b2b2b2b2b2b2b2b2";
 const COUNTS = { rowsIn: 12, up: 8, term: 1, word: 2, other: 1, vocab: 3, allow: 1 };
-async function feedCard(r: ReturnType<typeof rig>, id = RUN_A, extra: object = {}) {
-  r.feed.pending = id;
-  const a = await r.link.feedDry({ id, counts: COUNTS, ...extra });
+async function feedCard(r: ReturnType<typeof rig>, id = RUN_A, gen = GEN_1, extra: object = {}) {
+  r.feed.pending = gen; r.feed.id = id;
+  const a = await r.link.feedDry({ id, gen, counts: COUNTS, ...extra });
   expect(a.status).toBe("posted");
   return r.msg(a.message!);
 }
+const on = (id = RUN_A, gen = GEN_1) => `${FEED_ON}${id}:${gen}`;
+const off = (id = RUN_A, gen = GEN_1) => `${FEED_OFF}${id}:${gen}`;
 
 describe("the site filter's card (Cain 0.27.5)", () => {
-  test("is built from the counts alone: the title, the counts in words, Turn on and Keep off; no id and no command", async () => {
+  test("is built from the counts alone: the title, the counts in words, Turn on and Keep off; no id, no generation and no command", async () => {
     const r = rig();
     const m = await feedCard(r);
     expect(m.content.split("\n")[0]).toBe(FEED_TITLE);
     expect(m.content).toContain("Of 12 rows checked, 8 would go up and 4 would stay home: 1 for a private term, 3 for an unknown or name-like word.");
     expect(m.content).toContain("3 pass only because of the large word list and 1 only through your allow list");
     expect(m.content).not.toContain(RUN_A);
+    expect(m.content).not.toContain(GEN_1);
     expect(m.content).not.toMatch(/docker|sudo|\/data\/|echo /);
     expect(r.buttons(m.id)).toEqual(["Turn on", "Keep off"]);
-    expect(r.ids(m.id)).toEqual([`${FEED_ON}${RUN_A}`, `${FEED_OFF}${RUN_A}`]);
-    expect(r.state().messages[m.id].feedDry).toEqual({ id: RUN_A });
-    // The same run asked again: the card stands, nothing new is posted.
-    expect((await r.link.feedDry({ id: RUN_A, counts: COUNTS })).status).toBe("open");
+    expect(r.ids(m.id)).toEqual([on(), off()]);
+    expect(r.state().messages[m.id].feedDry).toEqual({ id: RUN_A, gen: GEN_1 });
+    // The same request asked again: the card stands, nothing new is posted.
+    expect((await r.link.feedDry({ id: RUN_A, gen: GEN_1, counts: COUNTS })).status).toBe("open");
     expect(r.posts()).toBe(1);
     // The run-again and word-list cases add one sentence each.
-    const again = await feedCard(rig(), RUN_A, { why: "again" });
+    const again = await feedCard(rig(), RUN_A, GEN_1, { why: "again" });
     expect(again.content).toContain("This is your filter run again");
-    const vocab = await feedCard(rig(), RUN_A, { why: "vocab" });
+    const vocab = await feedCard(rig(), RUN_A, GEN_1, { why: "vocab" });
     expect(vocab.content).toContain("Many new rows would go up only through a word list");
   });
 
-  test("his Turn on writes exactly the run's id, once; the card says so and a second press is dead", async () => {
+  test("review round 1, point 1: one request is one generation: the same run id in a new request gets its own card, replacing the old", async () => {
+    const r = rig();
+    const a = structuredClone(await feedCard(r, RUN_A, GEN_1));
+    const b = await feedCard(r, RUN_A, GEN_2);
+    expect(b.id).not.toBe(a.id);
+    expect(r.ids(b.id)).toEqual([on(RUN_A, GEN_2), off(RUN_A, GEN_2)]);
+    expect(r.msg(a.id).content.endsWith(FEED_REPLACED)).toBe(true);
+    // The old card's buttons, as his phone still shows them, commit nothing for the new request.
+    expect(await r.tap(a, on(RUN_A, GEN_1))).toMatch(/^dead/);
+    expect(r.feed.enabled).toEqual([]);
+    expect(r.feed.commits).toBe(0);
+  });
+
+  test("review round 1, point 1: a card goes only to the request pending names; another, none or an unreadable pending is refused", async () => {
+    const r = rig();
+    r.feed.pending = GEN_2;
+    await expect(r.link.feedDry({ id: RUN_A, gen: GEN_1, counts: COUNTS })).rejects.toThrow("another filter run waits");
+    r.feed.pending = null;
+    await expect(r.link.feedDry({ id: RUN_A, gen: GEN_1, counts: COUNTS })).rejects.toThrow("no filter run waits");
+    r.feed.bad = true;
+    await expect(r.link.feedDry({ id: RUN_A, gen: GEN_1, counts: COUNTS })).rejects.toThrow("can't be read");
+    expect(r.posts()).toBe(0);
+  });
+
+  test("review round 1, point 4: a card taken down while its request still waits is posted again", async () => {
+    const r = rig();
+    const m = await feedCard(r);
+    const s = r.state();
+    s.messages[m.id].outcome = "expired";
+    (r.link as any).d.save(s);
+    const again = await r.link.feedDry({ id: RUN_A, gen: GEN_1, counts: COUNTS });
+    expect(again.status).toBe("posted");
+    expect(again.message).not.toBe(m.id);
+  });
+
+  test("his Turn on commits exactly the card's generation, once; the card says so and a second press is dead", async () => {
     const r = rig();
     const m = structuredClone(await feedCard(r));
-    expect(await r.tap(m, `${FEED_ON}${RUN_A}`)).toBe("filter turned on");
-    expect(r.feed.enabled).toEqual([RUN_A]);
+    expect(await r.tap(m, on())).toBe("filter turned on");
+    expect(r.feed.enabled).toEqual([GEN_1]);
     expect(r.feed.declined).toEqual([]);
     expect(r.msg(m.id).content.endsWith(`\n\n${FEED_ON_LINE}`)).toBe(true);
     expect(r.msg(m.id).components).toEqual([]);
+    expect(r.state().messages[m.id].feedDry).toEqual({ id: RUN_A, gen: GEN_1 });
     expect(r.relayed.at(-1)).toContain("Nothing to tell him");
-    expect(await r.tap(m, `${FEED_ON}${RUN_A}`)).toMatch(/^dead/);
-    expect(await r.tap(m, `${FEED_OFF}${RUN_A}`)).toMatch(/^dead/);
-    expect(r.feed.enabled).toEqual([RUN_A]);
-    expect(r.feed.declined).toEqual([]);
+    expect(await r.tap(m, on())).toMatch(/^dead/);
+    expect(await r.tap(m, off())).toMatch(/^dead/);
+    expect(r.feed.commits).toBe(1);
   });
 
-  test("Keep off writes only declined", async () => {
+  test("Keep off commits only declined", async () => {
     const r = rig();
     const m = structuredClone(await feedCard(r));
-    expect(await r.tap(m, `${FEED_OFF}${RUN_A}`)).toBe("filter kept off");
-    expect(r.feed.declined).toEqual([RUN_A]);
+    expect(await r.tap(m, off())).toBe("filter kept off");
+    expect(r.feed.declined).toEqual([GEN_1]);
     expect(r.feed.enabled).toEqual([]);
     expect(r.msg(m.id).content.endsWith(FEED_OFF_LINE)).toBe(true);
-    expect(await r.tap(m, `${FEED_ON}${RUN_A}`)).toMatch(/^dead/);
+    expect(await r.tap(m, on())).toMatch(/^dead/);
     expect(r.feed.enabled).toEqual([]);
+  });
+
+  test("review round 1, point 8: Keep off is about its generation: the same run in a new request gets a card he can turn on", async () => {
+    const r = rig();
+    const a = structuredClone(await feedCard(r, RUN_A, GEN_1));
+    expect(await r.tap(a, off())).toBe("filter kept off");
+    const b = structuredClone(await feedCard(r, RUN_A, GEN_2));
+    expect(await r.tap(b, on(RUN_A, GEN_2))).toBe("filter turned on");
+    expect([r.feed.declined, r.feed.enabled]).toEqual([[GEN_1], [GEN_2]]);
   });
 
   for (const [over, why] of [
@@ -223,83 +272,176 @@ describe("the site filter's card (Cain 0.27.5)", () => {
     [{ guild_id: "5", member: {} }, "not in the DM"],
     [{ channel_id: "444" }, "not the DM"],
   ] as const) {
-    test(`a tap from anyone or anywhere else writes nothing: ${why}`, async () => {
+    test(`a tap from anyone or anywhere else commits nothing: ${why}`, async () => {
       const r = rig();
       const m = await feedCard(r);
-      expect(await r.tap(m, `${FEED_ON}${RUN_A}`, over)).toContain(why);
-      expect([r.feed.enabled, r.feed.declined]).toEqual([[], []]);
+      expect(await r.tap(m, on(), over)).toContain(why);
+      expect(r.feed.commits).toBe(0);
       expect(r.buttons(m.id)).toEqual(["Turn on", "Keep off"]);
     });
   }
 
-  test("an edited card, a stopped link, a pending file naming another run, or a superseded card writes nothing", async () => {
-    // Edited after it was posted
+  test("review round 1, point 7: who he is comes first: someone else's tap on a changed card, or a filter button on another card, changes nothing", async () => {
     const r = rig();
     const m = await feedCard(r);
-    expect(await r.tap({ ...m, content: m.content.replace("12", "99") }, `${FEED_ON}${RUN_A}`)).toContain("changed");
-    // Everything stopped: nothing written, the card stays up, and he is told privately
+    const before = JSON.stringify(r.state().messages[m.id]);
+    // A changed card from someone else: refused as not the owner, before the card is compared or read.
+    expect(await r.tap({ ...m, content: m.content.replace("12", "99") }, on(), { user: { id: "333" } })).toBe("refused: not the owner");
+    // Pending naming another request: still refused for who it is, and the card isn't marked.
+    r.feed.pending = GEN_2;
+    expect(await r.tap(structuredClone(m), on(), { user: { id: "333" } })).toBe("refused: not the owner");
+    expect(JSON.stringify(r.state().messages[m.id])).toBe(before);
+    expect(r.buttons(m.id)).toEqual(["Turn on", "Keep off"]);
+    // A filter button on an ask, from someone else: the ask is left as it was.
+    await r.link.ask({ text: "Book it?", options: ["Yes"], item: "none" });
+    const ask = r.last();
+    const was = JSON.stringify(r.state().messages[ask.id]);
+    expect(await r.tap(ask, on(), { user: { id: "333" } })).toBe("refused: not the owner");
+    expect(JSON.stringify(r.state().messages[ask.id])).toBe(was);
+    expect(r.feed.commits).toBe(0);
+  });
+
+  test("an edited card, a stopped link, or a write that fails commits nothing and keeps the card up", async () => {
+    const r = rig();
+    const m = await feedCard(r);
+    expect(await r.tap({ ...m, content: m.content.replace("12", "99") }, on())).toContain("changed");
     r.stop.stopped = true;
-    expect(await r.tap(structuredClone(m), `${FEED_ON}${RUN_A}`)).toBe("refused: stopped");
+    expect(await r.tap(structuredClone(m), on())).toBe("refused: stopped");
     expect(r.ephemerals().at(-1).content).toContain("Everything is stopped");
     expect(r.buttons(m.id)).toEqual(["Turn on", "Keep off"]);
     r.stop.stopped = false;
-    // The switch can't be written: told privately, the card stays up
     r.feed.fail = true;
-    expect(await r.tap(structuredClone(m), `${FEED_ON}${RUN_A}`)).toBe("refused: not written");
+    expect(await r.tap(structuredClone(m), on())).toBe("refused: failed");
+    expect(r.ephemerals().at(-1).content).toContain("the switch couldn't be written (disk full)");
     expect(r.buttons(m.id)).toEqual(["Turn on", "Keep off"]);
-    r.feed.fail = false;
+    expect(r.state().messages[m.id].outcome).toBeUndefined();
     expect([r.feed.enabled, r.feed.declined]).toEqual([[], []]);
-    // pending names another run: a dead tap, the card's buttons off
-    r.feed.pending = RUN_B;
-    expect(await r.tap(structuredClone(m), `${FEED_ON}${RUN_A}`)).toMatch(/^dead/);
+  });
+
+  test("review round 1, points 2 and 4: busy, an unreadable pending or nothing waiting is told privately; nothing changes and the card stays up", async () => {
+    for (const [set, say, out] of [
+      [(r: any) => { r.feed.busy = true; }, FEED_BUSY, "refused: busy"],
+      [(r: any) => { r.feed.bad = true; }, FEED_UNREADABLE, "refused: unreadable"],
+      [(r: any) => { r.feed.pending = null; }, FEED_NONE, "refused: none"],
+    ] as const) {
+      const r = rig();
+      const m = await feedCard(r);
+      set(r);
+      expect(await r.tap(structuredClone(m), on())).toBe(out);
+      expect(r.ephemerals().at(-1).content).toBe(say);
+      expect(r.buttons(m.id)).toEqual(["Turn on", "Keep off"]);
+      expect(r.state().messages[m.id].outcome).toBeUndefined();
+      expect([r.feed.enabled, r.feed.declined]).toEqual([[], []]);
+    }
+    // Once the lock is free, the same tap goes through.
+    const r = rig();
+    const m = structuredClone(await feedCard(r));
+    r.feed.busy = true;
+    await r.tap(m, on());
+    r.feed.busy = false;
+    expect(await r.tap(m, on())).toBe("filter turned on");
+    expect(r.feed.enabled).toEqual([GEN_1]);
+  });
+
+  test("review round 1, point 4: only a pending naming another request takes the card's buttons off", async () => {
+    const r = rig();
+    const m = await feedCard(r);
+    r.feed.pending = GEN_2;
+    expect(await r.tap(structuredClone(m), on())).toMatch(/^dead/);
     expect(r.msg(m.id).components).toEqual([]);
     expect(r.msg(m.id).content.endsWith(EXPIRED_TAP)).toBe(true);
     expect([r.feed.enabled, r.feed.declined]).toEqual([[], []]);
-    // A newer run's card replaces the older one: its buttons come off, and a press on it as his phone still shows it is dead
-    const q = rig();
-    const a = structuredClone(await feedCard(q, RUN_A));
-    const b = await feedCard(q, RUN_B);
-    expect(q.msg(a.id).components).toEqual([]);
-    expect(q.msg(a.id).content.endsWith(FEED_REPLACED)).toBe(true);
-    expect(await q.tap(a, `${FEED_ON}${RUN_A}`)).toMatch(/^dead/);
-    expect(q.feed.enabled).toEqual([]);
-    // A button naming another run than its card's: dead
-    expect(await q.tap(structuredClone(b), `${FEED_ON}${RUN_A}`)).toMatch(/^dead/);
-    expect(q.feed.enabled).toEqual([]);
+  });
+
+  test("review round 1, point 6: a tap is never silent: the card's edit failing is told privately and tried again from the kept answer, never by a second write", async () => {
+    const r = rig();
+    const m = structuredClone(await feedCard(r));
+    r.failing.add("PATCH");
+    expect(await r.tap(m, on())).toBe("filter turned on");
+    expect(r.feed.enabled).toEqual([GEN_1]);
+    expect(r.ephemerals().at(-1).content).toBe(feedEditLate(FEED_ON_LINE));
+    const rec = r.state().messages[m.id];
+    expect([rec.outcome, rec.label, rec.feedDry.confirm]).toEqual(["answered", "Turn on", true]);
+    // Still failing: nothing changes; a second press only tries the edit again.
+    expect(await r.link.feedDryConfirmOwed()).toBe(0);
+    expect(await r.tap(structuredClone(m), on())).toBe("answered already: its card's edit tried again");
+    expect(r.feed.commits).toBe(1);
+    r.failing.delete("PATCH");
+    expect(await r.link.feedDryConfirmOwed()).toBe(1);
+    expect(r.msg(m.id).content.endsWith(`\n\n${FEED_ON_LINE}`)).toBe(true);
+    expect(r.msg(m.id).components).toEqual([]);
+    expect(r.state().messages[m.id].feedDry.confirm).toBeUndefined();
+    expect(await r.link.feedDryConfirmOwed()).toBe(0);
+    expect(r.feed.commits).toBe(1);
+  });
+
+  test("review round 1, point 6: an upload's Updated line waits for his answer's own edit, and both land once Discord takes them", async () => {
+    const r = rig();
+    const m = structuredClone(await feedCard(r));
+    r.failing.add("PATCH");
+    expect(await r.tap(m, on())).toBe("filter turned on");
+    await expect(r.link.feedDry({ retire: true, gen: GEN_1, uploaded: r.t.now })).rejects.toThrow();
+    r.failing.delete("PATCH");
+    expect((await r.link.feedDry({ retire: true, gen: GEN_1, uploaded: r.t.now })).status).toBe("done");
+    expect(r.msg(m.id).content.endsWith(`${FEED_ON_LINE}\n\nUpdated 8:00 AM.`)).toBe(true);
+    expect(r.state().messages[m.id].feedDry).toEqual({ id: RUN_A, gen: GEN_1, updated: true });
+    expect(r.feed.commits).toBe(1);
+  });
+
+  test("a decision already committed for the card's generation (an answer lost) is taken as his answer, with no second write", async () => {
+    const r = rig();
+    const m = structuredClone(await feedCard(r));
+    r.feed.enabled.push(GEN_1);
+    expect(await r.tap(m, on())).toBe("filter turned on");
+    expect(r.feed.enabled).toEqual([GEN_1]);
+    expect(r.state().messages[m.id].outcome).toBe("answered");
   });
 
   test("a filter button on any other card is dead, never passed on to the specialist", async () => {
     const r = rig();
     await r.link.ask({ text: "Book it?", options: ["Yes"], item: "none" });
-    r.feed.pending = RUN_A;
-    expect(await r.tap(r.last(), `${FEED_ON}${RUN_A}`)).toMatch(/^dead/);
+    r.feed.pending = GEN_1;
+    expect(await r.tap(r.last(), on())).toMatch(/^dead/);
     expect(r.harness).toEqual([]);
-    expect(r.feed.enabled).toEqual([]);
+    expect(r.feed.commits).toBe(0);
   });
 
-  test("after the upload the card he turned on says when, and other open filter cards come off", async () => {
+  test("after the upload the card he turned on says when, other open filter cards come off, and the waiting request's card stays", async () => {
     const r = rig();
-    const m = structuredClone(await feedCard(r, RUN_A));
-    await r.tap(m, `${FEED_ON}${RUN_A}`);
-    r.feed.pending = RUN_B;
-    const b = await r.link.feedDry({ id: RUN_B, counts: COUNTS });
-    expect((await r.link.feedDry({ id: RUN_A, uploaded: r.t.now })).status).toBe("done");
+    const m = structuredClone(await feedCard(r, RUN_A, GEN_1));
+    await r.tap(m, on());
+    const b = await feedCard(r, RUN_B, GEN_2);
+    // Point 9: the upload's retirement arrives after a newer request's card: that card stays up.
+    expect((await r.link.feedDry({ retire: true, gen: GEN_1, uploaded: r.t.now })).status).toBe("done");
     expect(r.msg(m.id).content.endsWith(`${FEED_ON_LINE}\n\nUpdated 8:00 AM.`)).toBe(true);
-    expect(r.msg(b.message!).components).toEqual([]);
-    expect(r.state().messages[m.id].feedDry).toEqual({ id: RUN_A, updated: true });
+    expect(r.buttons(b.id)).toEqual(["Turn on", "Keep off"]);
+    expect(r.state().messages[m.id].feedDry).toEqual({ id: RUN_A, gen: GEN_1, updated: true });
     // Asked again (an answer lost): nothing more is added
-    await r.link.feedDry({ id: RUN_A, uploaded: r.t.now });
+    await r.link.feedDry({ retire: true, gen: GEN_1, uploaded: r.t.now });
     expect(r.msg(m.id).content.match(/Updated/g)!.length).toBe(1);
     // An answered card isn't posted again
-    expect((await r.link.feedDry({ id: RUN_A, counts: COUNTS })).status).toBe("done");
+    r.feed.pending = GEN_1;
+    expect((await r.link.feedDry({ id: RUN_A, gen: GEN_1, counts: COUNTS })).status).toBe("done");
+    // With nothing waiting any more, an upload's retirement takes the open card off; one without an upload says the run is gone.
+    r.feed.pending = null;
+    await r.link.feedDry({ retire: true, uploaded: r.t.now });
+    expect(r.msg(b.id).components).toEqual([]);
+    expect(r.msg(b.id).content.endsWith(FEED_DONE)).toBe(true);
+    const q = rig();
+    const c = await feedCard(q);
+    q.feed.pending = null;
+    await q.link.feedDry({ retire: true });
+    expect(q.msg(c.id).content.endsWith(FEED_GONE)).toBe(true);
   });
 
-  test("a bad id or counts are refused; the counts must be whole numbers that add up", async () => {
+  test("a bad id, generation or counts are refused; the counts must be whole numbers that add up", async () => {
     const r = rig();
-    for (const id of ["0123", "0123456789ABCDEF", "0123456789abcdeg", 7, null]) await expect(r.link.feedDry({ id, counts: COUNTS })).rejects.toThrow("16 hex");
+    r.feed.pending = GEN_1;
+    for (const id of ["0123", "0123456789ABCDEF", "0123456789abcdeg", 7, null]) await expect(r.link.feedDry({ id, gen: GEN_1, counts: COUNTS })).rejects.toThrow("16 hex");
+    for (const gen of ["0123", "A1A1A1A1A1A1A1A1", undefined, 7]) await expect(r.link.feedDry({ id: RUN_A, gen, counts: COUNTS })).rejects.toThrow("generation is 16 hex");
     for (const counts of [{ ...COUNTS, up: 8.5 }, { ...COUNTS, up: -1 }, { ...COUNTS, up: "8" }, { ...COUNTS, extra: 1 }, { ...COUNTS, rowsIn: 13 }, { ...COUNTS, vocab: 9 }, null, [1]])
-      await expect(r.link.feedDry({ id: RUN_A, counts })).rejects.toThrow("whole numbers");
-    await expect(r.link.feedDry({ id: RUN_A, counts: COUNTS, why: "please" })).rejects.toThrow("again or vocab");
+      await expect(r.link.feedDry({ id: RUN_A, gen: GEN_1, counts })).rejects.toThrow("whole numbers");
+    await expect(r.link.feedDry({ id: RUN_A, gen: GEN_1, counts: COUNTS, why: "please" })).rejects.toThrow("again or vocab");
     expect(feedCountsOf(COUNTS)).toEqual(COUNTS);
     expect(r.posts()).toBe(0);
   });
@@ -308,7 +450,7 @@ describe("the site filter's card (Cain 0.27.5)", () => {
     const r = rig();
     const m = await feedCard(r);
     const routes = linkRoutes({ link: r.link, toHarness: async () => true });
-    const bodies = [{}, { id: RUN_A, counts: COUNTS }, { id: RUN_A, uploaded: 1 }, { m: m.id, item: "none", question: "feed-dry:" + RUN_A, text: "x", options: ["Turn on"], custom_id: `${FEED_ON}${RUN_A}` }];
+    const bodies = [{}, { id: RUN_A, gen: GEN_1, counts: COUNTS }, { retire: true, uploaded: 1 }, { m: m.id, item: "none", question: "feed-dry:" + GEN_1, text: "x", options: ["Turn on"], custom_id: on() }];
     for (const path of [...CAIN_ROUTES, "/feed-dry"]) for (const b of bodies) {
       const raw = JSON.stringify(b);
       const res = await routes(new Request(`http://link${path}`, { method: "POST", body: raw }), new URL(`http://link${path}`), "cain", raw);
@@ -316,33 +458,31 @@ describe("the site filter's card (Cain 0.27.5)", () => {
     }
     for (const caller of ["cain", "specialist", "none"] as const) expect(routeAllowed(caller, "/feed-dry")).toBe(false);
     expect(routeAllowed("root", "/feed-dry")).toBe(true);
-    expect([r.feed.enabled, r.feed.declined]).toEqual([[], []]);
-    // Root's socket: a bad id or counts are refused, a good one answers
-    const bad = JSON.stringify({ id: "nope", counts: COUNTS });
+    expect(r.feed.commits).toBe(0);
+    const bad = JSON.stringify({ id: "nope", gen: GEN_1, counts: COUNTS });
     expect((await routes(new Request("http://link/feed-dry", { method: "POST", body: bad }), new URL("http://link/feed-dry"), "root", bad)).status).toBe(400);
-    const good = JSON.stringify({ id: RUN_A, counts: COUNTS });
+    const good = JSON.stringify({ id: RUN_A, gen: GEN_1, counts: COUNTS });
     expect(await (await routes(new Request("http://link/feed-dry", { method: "POST", body: good }), new URL("http://link/feed-dry"), "root", good)).json()).toMatchObject({ status: "open" });
   });
 });
 
-describe("the site filter's switch on disk (link/feed-switch.ts)", () => {
-  test("writes the id whole, root's 0600; reads only a plain file holding one run's id", () => {
+describe("the site filter's switch on disk, as the link reads and commits it (link/feed-switch.ts over feed/switch.ts)", () => {
+  test("commits through the feed folder's lock: pending consumed, the decision written whole with its generation", () => {
     const d = mkdtempSync(join(tmpdir(), "feed-switch-"));
     const sw = feedSwitch(d);
-    expect(sw.pending()).toBeNull();
-    writeFileSync(join(d, "pending"), `${RUN_A}\n`);
-    expect(sw.pending()).toBe(RUN_A);
-    expect(sw.enable(RUN_A)).toEqual({ ok: true, why: "" });
-    expect(readFileSync(join(d, "enabled"), "utf8")).toBe(`${RUN_A}\n`);
-    expect(statSync(join(d, "enabled")).mode & 0o777).toBe(0o600);
-    expect(existsSync(join(d, "enabled.tmp"))).toBe(false);
-    expect(sw.decline(RUN_A).ok).toBe(true);
-    expect(readFileSync(join(d, "declined"), "utf8")).toBe(`${RUN_A}\n`);
-    expect(sw.enable("not an id").ok).toBe(false);
-    writeFileSync(join(d, "big"), "x".repeat(100));
-    expect(readId(join(d, "big"))).toBeNull();
-    symlinkSync(join(d, "pending"), join(d, "link"));
-    expect(readId(join(d, "link"))).toBeNull();
-    expect(feedSwitch(join(d, "enabled")).enable(RUN_A).ok).toBe(false);   // a folder that can't be written: told, not thrown
+    expect(sw.pending()).toEqual({ state: "none" });
+    writeFileSync(join(d, "pending"), JSON.stringify({ gen: GEN_1, id: RUN_A, owner: "1".repeat(16), exporter: "2".repeat(16), at: 5 }));
+    expect(sw.pending()).toMatchObject({ state: "ok", rec: { gen: GEN_1, id: RUN_A } });
+    expect(sw.commit("enabled", GEN_2)).toMatchObject({ status: "other" });
+    expect(existsSync(join(d, "enabled"))).toBe(false);
+    expect(sw.commit("enabled", GEN_1)).toEqual({ status: "done", id: RUN_A });
+    expect(readFileSync(join(d, "enabled"), "utf8")).toBe(`${RUN_A} ${GEN_1}\n`);
+    expect(existsSync(join(d, "pending"))).toBe(false);
+    expect(sw.commit("enabled", GEN_1)).toEqual({ status: "already", id: RUN_A });
+    expect(sw.commit("declined", GEN_1)).toMatchObject({ status: "none" });
+    writeFileSync(join(d, "pending"), "{not json");
+    expect(sw.pending()).toMatchObject({ state: "bad" });
+    expect(sw.commit("declined", GEN_2)).toMatchObject({ status: "unreadable" });
+    expect(existsSync(join(d, "declined"))).toBe(false);
   });
 });

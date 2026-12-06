@@ -80,6 +80,7 @@
 //   back on is kept within reach instead, even when the Stop state can't be read. After
 //   Turn back on, the notice's own Stop is the one until it's out of reach; when the moving
 //   Stop then goes onto a newer message, the notice's comes off.
+import type { Commit as FeedCommit, PendingRead } from "../feed/switch.ts";
 import { createHash } from "node:crypto";
 import { cainReasons, type CainHit, claimsReview, codesHits, mayHaveCode, recordItems, reviewedHits, shipWordsHits } from "../gate/cain";
 import { asksSomething, snowflakeTime } from "../gate/plugin";
@@ -116,17 +117,27 @@ export const DRILL_PREFIX = "k:drill:";
 export const DRILL_CLEAR_LABEL = "Clear the drill";
 export const DRILL_CLEAR = "k:drill-clear";
 // Cain 0.27.5: the site filter's dry run card (feed/main.ts dryLine; feedDryCard, feedDryTap below). Root's feed asks for it on
-// the root socket only (/feed-dry); his Turn on writes the run's id to the feed's switch, his Keep off writes it as declined.
+// the root socket only (/feed-dry); his Turn on commits the request's generation as enabled, his Keep off as declined, under the
+// feed folder's own lock (feed/switch.ts commit). Review round 1 of 0.27.5, point 1: one approval request is one generation (16
+// hex, random, never reused), bound to its run's id, the filter digest and the exporter's code in the feed's pending record; the
+// card's buttons, its record here and every decision name it, and a card or a decline is about that generation, never the id alone.
 export const FEED_ON_LABEL = "Turn on";
 export const FEED_OFF_LABEL = "Keep off";
 export const FEED_ON = "k:feed-on:";
 export const FEED_OFF = "k:feed-off:";
 export const FEED_ID = /^[0-9a-f]{16}$/;
+export const FEED_GEN = /^[0-9a-f]{16}$/;
 export const FEED_TITLE = "**Your site is paused: turn the new filter run on?**";
 export const FEED_ON_LINE = "Turned on. Your site updates within a few minutes.";
 export const FEED_OFF_LINE = "Kept off. Your site stays as it was until the filter changes.";
 export const FEED_REPLACED = "A newer filter run replaced this card.";
 export const FEED_DONE = "Your site updated without this run, so this card is no longer needed.";
+export const FEED_GONE = "This filter run is no longer waiting, so this card is no longer needed.";
+// What his tap is told privately when nothing changed (review round 1 of 0.27.5, points 2, 4 and 6).
+export const FEED_BUSY = "Your site's feed is busy for a moment, so nothing changed. Tap again in a minute.";
+export const FEED_UNREADABLE = "I couldn't read the waiting run, so nothing changed. Tap again.";
+export const FEED_NONE = "No filter run is waiting now, so nothing changed.";
+export const feedEditLate = (line: string) => `Done: ${line} The card itself couldn't be updated yet; the App tries again.`;
 export const FEED_COUNT_KEYS = ["rowsIn", "up", "term", "word", "other", "vocab", "allow"] as const;
 export type FeedCounts = Record<(typeof FEED_COUNT_KEYS)[number], number>;
 export type FeedWhy = "again" | "vocab";
@@ -418,7 +429,10 @@ export interface Shown {
   values?: string[];                 // an ask: the values it quoted ("..."), as the link posted it, for owner reuse (0.12.0, askValues)
   rotation?: { id: string };        // the link's card for the keeper's old Healthchecks key (Keeper 0.1.9, rotation.ts)
   drill?: { mode: DrillMode; version?: string };   // the link's drill card (Keeper 0.1.13, drill.ts): his tap sets the one-shot drill flag (0.1.14: for that version)
-  feedDry?: { id: string; updated?: boolean };   // (Cain 0.27.5) the site filter's dry run card: the run's id; updated, the line saying the site updated was added
+  // (Cain 0.27.5) the site filter's dry run card: the run's id and the request's generation (review round 1, point 1); updated, the
+  // line saying the site updated was added; confirm, his answer is decided and kept but the card's edit saying so is still owed
+  // (point 6: retried from this record, never by writing the switch again).
+  feedDry?: { id: string; gen: string; updated?: boolean; confirm?: boolean };
   drillPage?: { key: string; clear?: boolean };   // (Keeper 0.1.14) a drill that installed nothing, told to him once per key (drill.ts); 0.1.15: clear, its Clear button
   space?: { pr: number; head: string; app: string; version: string };   // the free-space card (Keeper 0.1.10, ship-pass.ts; 0.1.11: no button)
   retry?: { attempt: string; what: "claim" | "cancel" };   // the card offering a retry after a keeper answer that wasn't a plain success (Keeper 0.1.11)
@@ -781,11 +795,10 @@ export interface Deps {
   // Keeper 0.1.13: his tap on the drill card, signed by the link's Ship key and kept by root as the drill flag (drill.ts armFlag)
   armDrill?: (mode: DrillMode, version: string) => { ok: boolean; why: string };   // (Keeper 0.1.14) bound to the version the card names
   clearDrill?: () => boolean;                                      // (Keeper 0.1.15) his Clear tap: the refused drill intent removed
-  // (Cain 0.27.5) the site filter's switch, root's (/data/surface-feed): the id the feed waits on (pending; null: none or
-  // unreadable), and his tap written: Turn on writes the id to enabled, Keep off writes it to declined. Absent: nothing is written.
-  feedPending?: () => string | null;
-  feedEnable?: (id: string) => { ok: boolean; why: string };
-  feedDecline?: (id: string) => { ok: boolean; why: string };
+  // (Cain 0.27.5) the site filter's switch, root's (/data/surface-feed; feed/switch.ts): the request that waits (pending), and his
+  // tap committed under the feed folder's lock for exactly one generation. Absent: nothing waits and nothing is written.
+  feedPending?: () => PendingRead;
+  feedCommit?: (which: "enabled" | "declined", gen: string) => FeedCommit;
   // His Ship tap, landed in main with the deploy key (merge.ts); absent: no key, nothing lands.
   land?: (l: { pr: string; head: string; reviewed?: string; stopped: () => boolean }) => Promise<Landed>;
   // 0.19.6: whether head only adds main to the earlier head its review was of (merge.ts onlyMain); null: can't be read.
@@ -1946,54 +1959,70 @@ export class Link {
     return "drill cleared";
   }
   // -- the site filter's dry run card (Cain 0.27.5, feed/main.ts) --
-  // Root's feed asks on the root socket (/feed-dry) with the run's id and its counts; the card is built here from the counts
-  // alone. One card per id: an open one is left as it is, an answered one isn't posted again, and a newer run's card replaces
-  // every older one (its buttons off). {id, uploaded}: the feed uploaded under that run, so the open cards are retired and the
-  // card he turned on says when. No clock ends a card; the feed's pending file names the run a tap may still turn on.
+  // Root's feed asks on the root socket (/feed-dry) with the request's run id, its generation and its counts; the card is built
+  // here from the counts alone, and only for the generation the feed's pending record names. One live card per generation: an open
+  // one is left as it is, an answered one isn't posted again, one taken down (replaced or expired) while pending still names it is
+  // posted again, and a newer generation's card replaces every older one (its buttons off). {retire: true, gen?, uploaded?}: the
+  // request ended (an upload went, under that generation when it names one; or the run was superseded or failed), so every open
+  // card but the one pending names now comes down, and after an upload the card he turned on says when. No clock ends a card.
   async feedDry(b: any): Promise<{ status: "posted" | "open" | "done"; message?: string; said: string }> {
-    const id = b?.id;
-    if (typeof id !== "string" || !FEED_ID.test(id)) throw new Refusal("a filter run's id is 16 hex characters");
-    if (b.uploaded !== undefined) {
-      if (typeof b.uploaded !== "number" || !Number.isSafeInteger(b.uploaded) || b.uploaded <= 0) throw new Refusal("an upload's time is a whole number of milliseconds");
-      return this.underKey("feed-dry", () => this.feedDryRetire(id, b.uploaded));
+    if (b?.retire === true) {
+      if (b.gen !== undefined && (typeof b.gen !== "string" || !FEED_GEN.test(b.gen))) throw new Refusal("a filter run's generation is 16 hex characters");
+      if (b.uploaded !== undefined && (typeof b.uploaded !== "number" || !Number.isSafeInteger(b.uploaded) || b.uploaded <= 0)) throw new Refusal("an upload's time is a whole number of milliseconds");
+      return this.underKey("feed-dry", () => this.feedDryRetire(b.gen, b.uploaded));
     }
+    const id = b?.id, gen = b?.gen;
+    if (typeof id !== "string" || !FEED_ID.test(id)) throw new Refusal("a filter run's id is 16 hex characters");
+    if (typeof gen !== "string" || !FEED_GEN.test(gen)) throw new Refusal("a filter run's generation is 16 hex characters");
     const counts = feedCountsOf(b.counts);
     if (!counts) throw new Refusal("a filter run's counts are whole numbers: rowsIn, up, term, word, other, vocab and allow, adding up");
     if (b.why !== undefined && b.why !== "again" && b.why !== "vocab") throw new Refusal("a filter run's case is again or vocab");
-    return this.underKey("feed-dry", () => this.feedDryCard(id, counts, b.why));
+    return this.underKey("feed-dry", () => this.feedDryCard(id, gen, counts, b.why));
   }
-  async feedDryCard(id: string, counts: FeedCounts, why?: FeedWhy): Promise<{ status: "posted" | "open" | "done"; message?: string; said: string }> {
-    const mine = Object.entries(this.d.load().messages).filter(([, m]) => m.feedDry);
-    const same = mine.find(([, m]) => m.feedDry!.id === id && (!m.outcome || m.outcome === "answered"));
+  // The request pending names now: its generation, null when none waits; a pending that can't be read throws (the feed asks again).
+  private feedWaiting(): string | null {
+    const p = this.d.feedPending ? this.d.feedPending() : ({ state: "none" } as PendingRead);
+    if (p.state === "bad") throw new Refusal(`the waiting filter run can't be read (${p.why}); ask again`);
+    return p.state === "ok" ? p.rec.gen : null;
+  }
+  async feedDryCard(id: string, gen: string, counts: FeedCounts, why?: FeedWhy): Promise<{ status: "posted" | "open" | "done"; message?: string; said: string }> {
+    const mine = Object.entries(this.d.load().messages).filter(([, m]) => m.feedDry?.gen === gen);
+    const same = mine.find(([, m]) => !m.outcome || m.outcome === "answered");
     if (same) return { status: same[1].outcome ? "done" : "open", message: same[0], said: same[1].outcome ? "He answered that card already." : "That card is still up." };
-    const msg = await this.postCard(feedDryText(counts, why), rows([[[FEED_ON_LABEL, `${FEED_ON}${id}`], [FEED_OFF_LABEL, `${FEED_OFF}${id}`]]], FEED_ON),
-      { nonce: stableNonce("feed-dry", id) });
+    // Only the request that waits gets a card: anything else is refused, and the feed sets its pending right first.
+    const waits = this.feedWaiting();
+    if (waits !== gen) throw new Refusal(waits ? "another filter run waits" : "no filter run waits");
+    const msg = await this.postCard(feedDryText(counts, why), rows([[[FEED_ON_LABEL, `${FEED_ON}${id}:${gen}`], [FEED_OFF_LABEL, `${FEED_OFF}${id}:${gen}`]]], FEED_ON),
+      { nonce: stableNonce("feed-dry", gen, String(mine.length)) });
     const s = this.d.load();
     const older: string[] = [];
     for (const [mid, m] of Object.entries(s.messages)) {
       if (!m.feedDry || mid === String(msg.id) || m.outcome) continue;
       m.outcome = "replaced"; m.why = FEED_REPLACED; older.push(mid);
     }
-    this.remember(s, msg, { kind: "notice", item: "none", question: `feed-dry:${id}`, posted: this.d.now(), expires: null, buttons: true,
-      labels: [FEED_ON_LABEL, FEED_OFF_LABEL], feedDry: { id } });
+    this.remember(s, msg, { kind: "notice", item: "none", question: `feed-dry:${gen}`, posted: this.d.now(), expires: null, buttons: true,
+      labels: [FEED_ON_LABEL, FEED_OFF_LABEL], feedDry: { id, gen } });
     this.d.save(s);
-    this.log(`the site filter's card went to him${older.length ? `, replacing ${older.length} older` : ""}`);
+    this.log(`the site filter's card went to him${older.length ? `, replacing ${older.length} older` : ""}${mine.length ? " (posted again: the last one was taken down while its run still waits)" : ""}`);
     await this.stripAll(older);
     return { status: "posted", message: String(msg.id), said: "Posted. Nothing is turned on until his tap." };
   }
-  private async feedDryRetire(id: string, at: number): Promise<{ status: "done"; said: string }> {
+  private async feedDryRetire(gen: string | undefined, at: number | undefined): Promise<{ status: "done"; said: string }> {
+    const keep = this.feedWaiting();
     const s = this.d.load();
     const open: string[] = [];
     let mine: string | null = null;
     for (const [mid, m] of Object.entries(s.messages)) {
       if (!m.feedDry) continue;
-      if (!m.outcome) { m.outcome = "expired"; m.why = FEED_DONE; open.push(mid); }
-      else if (m.feedDry.id === id && m.outcome === "answered" && m.label === FEED_ON_LABEL && !m.feedDry.updated) mine = mid;
+      if (!m.outcome) { if (m.feedDry.gen !== keep) { m.outcome = "expired"; m.why = at ? FEED_DONE : FEED_GONE; open.push(mid); } }
+      else if (at && gen && m.feedDry.gen === gen && m.outcome === "answered" && m.label === FEED_ON_LABEL && !m.feedDry.updated) mine = mid;
     }
     this.d.save(s);
     await this.stripAll(open);
-    if (mine) {
-      // Its own line: what Discord shows now, with the time added. A failure throws, so the feed asks again later.
+    if (mine && at) {
+      // His answer's own edit first, when it is still owed (point 6); then its own line: what Discord shows now, with the time
+      // added. A failure throws, so the feed asks again later.
+      if (!(await this.feedDryConfirm(mine))) throw new Error("the card's answer isn't shown on it yet");
       const { dm } = await this.identity();
       const cur = await this.rest("GET", `/channels/${dm}/messages/${mine}`);
       const content = withLine(String(cur?.content ?? ""), `Updated ${clockTime(at, this.d.tz ?? "America/New_York")}.`);
@@ -2003,60 +2032,102 @@ export class Link {
       if (m?.feedDry) { m.feedDry.updated = true; m.buttons = false; m.digest = digest(String(msg?.content ?? content), []); }
       this.d.save(t);
     }
-    this.log(`the site uploaded under its filter run: ${open.length} open card(s) retired${mine ? ", and his card says when" : ""}`);
+    this.log(`the filter run's request ended${at ? " with an upload" : ""}: ${open.length} open card(s) retired${mine ? ", and his card says when" : ""}`);
     return { status: "done", said: "Retired." };
   }
-  // His tap on a filter card, under the feed card's lock: the card read again, the button's id against the card's and against the
-  // feed's pending file (any mismatch: a dead tap, nothing written), the sender checked again, then the switch written.
+  // His tap on a filter card, under the feed card's lock. Point 7: who he is comes first, before anything is read or changed; then
+  // the card read again (unchanged, not answered), the button naming exactly its card's run and generation, and the switch committed
+  // under the feed folder's own lock (feed/switch.ts commit: pending read again, that generation required, the decision written
+  // whole and pending consumed). Busy, unreadable or nothing waiting: told privately, nothing changed, the card stays up. Only a
+  // pending naming another generation takes the card's buttons off.
   private async feedDryTap(it: any, cid: string, msgId: string): Promise<string> {
+    let who = "";
+    try { who = await this.who(it); } catch { who = "check failed"; }
+    if (who) { await this.answer(it, ACK); this.log(`a filter tap was refused: ${who}`); return `refused: ${who}`; }
     const s = this.d.load();
     const rec = s.messages[msgId];
-    if (!rec?.feedDry || rec.outcome) return this.deadTap(it, msgId, rec?.why ?? "answered");
+    if (!rec?.feedDry) return this.deadTap(it, msgId, rec?.why ?? "not a filter card");
+    if (rec.outcome) {
+      // Answered and kept, but the card's edit is still owed: this tap only tries that edit again.
+      if (rec.outcome === "answered" && rec.feedDry.confirm) { await this.answer(it, ACK); await this.feedDryConfirm(msgId); return "answered already: its card's edit tried again"; }
+      return this.deadTap(it, msgId, rec.why ?? "answered");
+    }
     if (digest(it.message?.content ?? "", it.message?.components) !== rec.digest) {
       await this.answer(it, ACK);
       this.log("tap refused: card was changed after it was posted");
       return "refused: card was changed after it was posted";
     }
-    const id = rec.feedDry.id;
-    const on = cid === `${FEED_ON}${id}`;
-    let pending: string | null = null;
-    try { pending = this.d.feedPending ? this.d.feedPending() : null; } catch { pending = null; }
-    if ((!on && cid !== `${FEED_OFF}${id}`) || pending !== id) {
-      rec.outcome = "expired"; rec.why = EXPIRED_TAP;
-      this.d.save(s);
-      this.log(`a tap on a filter card that isn't the waiting run (${pending === null ? "none waits" : "another waits"}): nothing written`);
-      return this.deadTap(it, msgId, "not the waiting filter run");
+    const { id, gen } = rec.feedDry;
+    const on = cid === `${FEED_ON}${id}:${gen}`;
+    if (!on && cid !== `${FEED_OFF}${id}:${gen}`) {
+      await this.answer(it, ACK);
+      this.log("a filter tap whose button isn't its card's run: nothing written");
+      return "refused: a button that isn't its card's";
     }
-    let who = "";
-    try { who = await this.who(it); } catch { who = "check failed"; }
-    if (who) { await this.answer(it, ACK); this.log(`a filter tap was refused: ${who}`); return `refused: ${who}`; }
-    await this.answer(it, ACK);
     if (on && this.stopped().stopped) {
+      await this.answer(it, ACK);
       await this.ephemeral(it, "Everything is stopped, so the filter wasn't turned on. The card is still up: tap it again once you turn things back on.");
       return "refused: stopped";
     }
-    let r: { ok: boolean; why: string };
-    try { r = on ? (this.d.feedEnable ? this.d.feedEnable(id) : { ok: false, why: "the link can't write the site's switch" })
-      : (this.d.feedDecline ? this.d.feedDecline(id) : { ok: false, why: "the link can't write the site's switch" }); }
-    catch (e) { r = { ok: false, why: String(e).slice(0, 80) }; }
-    if (!r.ok) {
-      this.log(`his filter tap (${on ? "on" : "off"}) wasn't written: ${r.why}`);
-      await this.ephemeral(it, `Nothing changed: the switch couldn't be written (${r.why.replace(/[^\x20-\x7e]/g, " ").slice(0, 160)}). The card is still up: tap it again.`);
-      return "refused: not written";
+    let r: FeedCommit;
+    try { r = this.d.feedCommit ? this.d.feedCommit(on ? "enabled" : "declined", gen) : { status: "failed", why: "the link can't write the site's switch" }; }
+    catch (e) { r = { status: "failed", why: String(e).slice(0, 80) }; }
+    if (r.status === "other") {
+      const t = this.d.load();
+      const m = t.messages[msgId];
+      if (m) { m.outcome = "expired"; m.why = EXPIRED_TAP; }
+      this.d.save(t);
+      this.log("a tap on a filter card whose run no longer waits (another waits): nothing written");
+      return this.deadTap(it, msgId, "not the waiting filter run");
     }
+    await this.answer(it, ACK);
+    if (r.status !== "done" && r.status !== "already") {
+      const why = r.why.replace(/[^\x20-\x7e]/g, " ").slice(0, 160);
+      const say = r.status === "busy" ? FEED_BUSY : r.status === "unreadable" ? FEED_UNREADABLE : r.status === "none" ? FEED_NONE
+        : `Nothing changed: the switch couldn't be written (${why}). The card is still up: tap it again.`;
+      this.log(`his filter tap (${on ? "on" : "off"}) changed nothing: ${r.status}, ${why}`);
+      await this.ephemeral(it, say);
+      return `refused: ${r.status}`;
+    }
+    // Point 6: the decision and the owed edit kept together first; the edit follows, and a failed one is told privately and tried
+    // again from this record (feedDryConfirm), never by writing the switch again.
     const line = on ? FEED_ON_LINE : FEED_OFF_LINE;
-    const content = withLine(String(it.message?.content ?? ""), line);
-    let edited = false;
-    try { const { dm } = await this.identity(); await this.rest("PATCH", `/channels/${dm}/messages/${msgId}`, { content, components: [], allowed_mentions: { parse: [] } }); edited = true; }
-    catch (e) { this.log(`couldn't mark the filter card answered: ${String(e).slice(0, 80)}`); }
     const t = this.d.load();
     const m = t.messages[msgId];
-    if (m) { m.outcome = "answered"; m.why = line; m.label = on ? FEED_ON_LABEL : FEED_OFF_LABEL; m.buttons = !edited; if (edited) m.digest = digest(content, []); }
+    if (m?.feedDry) { m.outcome = "answered"; m.why = line; m.label = on ? FEED_ON_LABEL : FEED_OFF_LABEL; m.feedDry.confirm = true; }
     this.d.save(t);
-    this.log(`his filter tap: ${on ? "turned on" : "kept off"}`);
+    this.log(`his filter tap: ${on ? "turned on" : "kept off"}${r.status === "already" ? " (already written)" : ""}`);
     this.d.relay(on ? `Dane tapped ${FEED_ON_LABEL} on his site's filter card: his site uploads with the new filter within a few minutes. Nothing to tell him.`
       : `Dane tapped ${FEED_OFF_LABEL} on his site's filter card: his site stays as it was until the filter changes. Nothing to tell him.`);
+    if (!(await this.feedDryConfirm(msgId, String(it.message?.content ?? "")))) await this.ephemeral(it, feedEditLate(line));
     return on ? "filter turned on" : "filter kept off";
+  }
+  // The card's edit for an answer already decided and kept (point 6): its words with the answer's line, buttons off. True once
+  // Discord took it. `shown` is the card as his tap carried it; without it, the card is read from Discord first.
+  private async feedDryConfirm(msgId: string, shown?: string): Promise<boolean> {
+    const rec = this.d.load().messages[msgId];
+    if (!rec?.feedDry?.confirm || rec.outcome !== "answered" || !rec.why) return !rec?.feedDry?.confirm;
+    try {
+      const { dm } = await this.identity();
+      const cur = shown ?? String((await this.rest("GET", `/channels/${dm}/messages/${msgId}`))?.content ?? "");
+      const content = cur.endsWith(`\n\n${rec.why}`) ? cur : withLine(cur, rec.why);
+      await this.rest("PATCH", `/channels/${dm}/messages/${msgId}`, { content, components: [], allowed_mentions: { parse: [] } });
+      const t = this.d.load();
+      const m = t.messages[msgId];
+      if (m?.feedDry) { delete m.feedDry.confirm; m.buttons = false; m.digest = digest(content, []); }
+      this.d.save(t);
+      return true;
+    } catch (e) {
+      this.log(`couldn't mark the filter card answered yet: ${String(e).slice(0, 80)}`);
+      return false;
+    }
+  }
+  // Every filter card whose answer is kept but whose edit is still owed, tried again (main.ts, every minute); how many were done.
+  async feedDryConfirmOwed(): Promise<number> {
+    const owed = Object.entries(this.d.load().messages).filter(([, m]) => m.feedDry?.confirm && m.outcome === "answered").map(([mid]) => mid);
+    let n = 0;
+    for (const mid of owed) if (await this.underKey("feed-dry", () => this.feedDryConfirm(mid))) n++;
+    return n;
   }
   // (Keeper 0.1.15) item 21: quiet hours, in the check-ins' zone
   quiet(): boolean { return quietHours(this.d.now(), this.d.tz ?? "America/New_York"); }
@@ -3161,6 +3232,9 @@ export class Link {
     // Component taps only ever come for the app's own messages, so one the link doesn't
     // know is an old card of ours: take its buttons off.
     if (!rec) return this.deadTap(it, msgId, "not a card the link knows");
+    // Cain 0.27.5: a filter card's every tap is its own (feedDryTap checks who, the card and its answer itself: an answered one
+    // whose edit is still owed gets that edit, review round 1, point 6).
+    if (rec.feedDry) return this.underKey("feed-dry", () => this.feedDryTap(it, cid, msgId));
     if (rec.outcome) return this.deadTap(it, msgId, rec.why ?? rec.outcome);
     if (digest(it.message.content ?? "", it.message.components) !== rec.digest) {
       await this.answer(it, ACK);
@@ -3179,9 +3253,14 @@ export class Link {
     if (rec.drillPage?.clear && cid === DRILL_CLEAR) return this.underKey("drill:clear", () => this.drillClearTap(it, msgId));
     // Cain 0.27.5: his tap on a filter card, under the filter card's lock. A filter button on any other record, or one naming
     // another run, is a dead tap: never passed on.
-    if (rec.feedDry || cid.startsWith(FEED_ON) || cid.startsWith(FEED_OFF)) {
-      if (rec.feedDry) return this.underKey("feed-dry", () => this.feedDryTap(it, cid, msgId));
-      rec.outcome = "expired"; rec.why = EXPIRED_TAP; this.d.save(s);
+    if (cid.startsWith(FEED_ON) || cid.startsWith(FEED_OFF)) {
+      // Review round 1 of 0.27.5, point 7: who he is first, again, before this record changes; a tap it refuses changes nothing.
+      let who = "";
+      try { who = await this.who(it); } catch { who = "check failed"; }
+      if (who) { await this.answer(it, ACK); this.log(`a filter button on another card was refused: ${who}`); return `refused: ${who}`; }
+      const t = this.d.load();
+      const other = t.messages[msgId];
+      if (other) { other.outcome = "expired"; other.why = EXPIRED_TAP; this.d.save(t); }
       return this.deadTap(it, msgId, "a filter button on another card");
     }
     // Keeper 0.1.11: his tap on a retry card, under that card's own lock

@@ -106,6 +106,8 @@ export const GROUPS: Record<string, string> = {
   "surface-off": "surfaceoff", "surface-dropped": "surfacedrop", "surface-empty": "surfaceempty", "surface-rotation": "surfacerot",
   "surface-lock": "surfacelock", "surface-stale": "surfacestale", "surface-setup": "surfacesetup", "surface-ready": "surfaceready",
   "surface-dryrun": "surfacedry", "surface-stopped": "surfacewd",
+  // Cain 0.27.5 (review round 1, point 3): the filter run's card couldn't be posted after the 40-minute step; cleared once it is.
+  "surface-card": "surfacecard",
 };
 export const FAILURES = ["surface-off", "surface-dropped", "surface-empty", "surface-rotation", "surface-lock"];
 // At most one dry run ask a day because of the word-list gate.

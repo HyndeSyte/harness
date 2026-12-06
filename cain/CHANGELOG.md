@@ -8,6 +8,9 @@
 - If the filter changes between your tap and the upload, nothing goes up: a fresh card follows.
 - A filter run already waiting when you install this gets its card right away.
 - The phone alarm about the pause no longer shows the filter's id.
+- Each card is for one filter run only. An answer on an old card, or an old Keep off, never counts for a newer run, even one with the same counts; a new run always gets its own card.
+- If the App is busy uploading at the moment you tap, it tells you privately that nothing changed and to tap again. The same if it can't read the waiting run. Your tap never goes unanswered: if the card can't be updated right away, you're told privately it's done, and the card catches up.
+- If the card can't reach Discord for over an hour, an alarm tells you, and the App's documentation has the one command for the Pi that turns on exactly that run.
 
 ## 0.27.4
 

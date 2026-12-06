@@ -3,13 +3,14 @@
 // stand-in Worker. The real exporter's unattended mode is tested in surface/export/unattended.test.ts, and
 // the probes against the real Worker in surface/worker/workerd/suite.workerd.ts. Invented values only.
 import { describe, expect, test } from "bun:test";
-import { appendFileSync, chmodSync, renameSync, rmSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, renameSync, rmSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { generateKeyPairSync, verify } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as C from "../rootfs/opt/cain/feed/core.ts";
 import { keyIdOf, probe, probeBody, readNoFollow } from "../rootfs/opt/cain/feed/side.ts";
-import { liveFilter, makeFeed, readOptions, resetLockLib, spawnAs, takeLock, treeHash, type Env } from "../rootfs/opt/cain/feed/main.ts";
+import { feedCli, liveFilter, makeFeed, readOptions, resetLockLib, spawnAs, takeLock, treeHash, type Env } from "../rootfs/opt/cain/feed/main.ts";
+import { commit, readDecision, readPending } from "../rootfs/opt/cain/feed/switch.ts";
 import { UP_HOME } from "../rootfs/opt/cain/feed/side.ts";
 import { signedBytes, wellFormed } from "../rootfs/opt/cain/surface/shared/canonical.ts";
 import { EXIT_DRY_REFUSED } from "../rootfs/opt/cain/surface/export/index.ts";
@@ -196,11 +197,17 @@ async function rotated() {
   r.worker.active = new Set([r.entry().split(":")[0]]);
   return r;
 }
+// His Turn on, as the link commits it (feed/switch.ts commit, Cain 0.27.5): the waiting request's generation, under the lock.
+function approve(r: { e: Env }) {
+  const w = readPending(r.e.feed);
+  if (w.state !== "ok") throw new Error(`no request waits: ${w.state}`);
+  expect(commit(r.e.feed, "enabled", w.rec.gen).status).toBe("done");
+  return w.rec;
+}
 async function enabled() {
   const r = await rotated();
   expect(await r.tick()).toBe("dry run sent");
-  const line = r.notices().find((n) => n.startsWith("tell surface-dryrun"))!;
-  writeFileSync(join(r.e.feed, "enabled"), line.split(" ")[2] + "\n");
+  approve(r);
   expect(await r.tick()).toBe("uploaded");
   return r;
 }
@@ -1035,7 +1042,7 @@ describe("0.24.0 follow-ups", () => {
     const r = await rotated();
     r.ctl({ counts: [10, 1, 1, 0, 8, prints.length, 0], prints });
     expect(await r.tick()).toBe("dry run sent");
-    writeFileSync(join(r.e.feed, "enabled"), r.notices().at(-1)!.split(" ")[2] + "\n");
+    approve(r);
     expect(await r.tick()).toBe("uploaded");
     return r;
   }
@@ -1075,7 +1082,7 @@ describe("0.24.0 follow-ups", () => {
     r.advance(C.DAY);
     r.commit("state/PENDING.md", rows(10));
     expect(await r.tick()).toBe("held: many new rows up only through a word list");
-    writeFileSync(join(r.e.feed, "enabled"), r.notices().at(-1)!.split(" ")[2] + "\n");
+    approve(r);
     expect(await r.tick()).toBe("uploaded");
     // The same count with every row replaced is not the same rows.
     const s = await enabledWith(P(5));
@@ -1089,7 +1096,7 @@ describe("0.24.0 follow-ups", () => {
     const st = JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8"));
     // As 0.21.0 kept it: its report had no digests line, so its id was another.
     const [id, d] = Object.entries(st.dry)[0] as [string, Record<string, unknown>];
-    delete d.prints; delete d.vocab; delete st.dry[id]; st.dry["0".repeat(16)] = d;
+    delete d.prints; delete d.vocab; delete d.gen; delete d.exporter; delete st.dry[id]; st.dry["0".repeat(16)] = d;
     delete st.last.prints;
     writeFileSync(join(r.e.feed, "state.json"), JSON.stringify(st));
     writeFileSync(join(r.e.feed, "enabled"), "0".repeat(16) + "\n");
@@ -1103,7 +1110,7 @@ describe("0.24.0 follow-ups", () => {
     r.commit("state/PENDING.md", rows(3));
     expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
     expect(r.notices().length).toBe(n);
-    writeFileSync(join(r.e.feed, "enabled"), r.notices().at(-1)!.split(" ")[2] + "\n");
+    approve(r);
     expect(await r.tick()).toBe("uploaded");
   });
 
@@ -1113,7 +1120,7 @@ describe("0.24.0 follow-ups", () => {
       const r = await enabled();
       const st = JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8"));
       const d = Object.values(st.dry)[0] as Record<string, unknown>;
-      delete d.prints; delete d.vocab; delete st.last.prints;
+      delete d.prints; delete d.vocab; delete d.gen; delete d.exporter; delete st.last.prints;
       const old = "0".repeat(16), held = "1".repeat(16);
       st.dry = { [old]: { ...d, at: st.last.at - 1 }, [held]: { ...d, at: st.last.at + 1 } };
       if (!uploaded) delete st.last;
@@ -1126,7 +1133,7 @@ describe("0.24.0 follow-ups", () => {
       r.commit("state/PENDING.md", rows(3));
       expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
       expect(r.puts().length).toBe(puts);
-      writeFileSync(join(r.e.feed, "enabled"), r.notices().at(-1)!.split(" ")[2] + "\n");
+      approve(r);
       expect(await r.tick()).toBe("uploaded");
     });
   }
@@ -1136,7 +1143,7 @@ describe("0.24.0 follow-ups", () => {
     r.ctl({ counts: [16, 1, 1, 0, 14, 8, 0], prints: [...P(2), ...P(6, 100)] });
     r.commit("state/PENDING.md", rows(8));
     expect(await r.tick()).toBe("held: many new rows up only through a word list");
-    writeFileSync(join(r.e.feed, "enabled"), r.notices().at(-1)!.split(" ")[2] + "\n");
+    approve(r);
     expect(await r.tick()).toBe("uploaded");
     expect(r.notices().at(-1)).toBe("clear surface");
     const n = r.notices().length, puts = r.puts().length;
@@ -1857,65 +1864,157 @@ describe("0.27.0: what waits on his tap", () => {
   });
 });
 
-// Cain 0.27.5: the site filter's card. The link's root socket is a stand-in that keeps each request and, like the link, records
-// the card in its own records (a feedDry message), so the feed sees it there.
+
+// Cain 0.27.5: the site filter's card. The link's root socket is a stand-in that, like the link, posts a card only for the request
+// pending names and records it in its own records (a feedDry message with the generation), so the feed sees it there; a retirement
+// takes off every open card but the one pending names.
 describe("0.27.5: the filter card", () => {
   const stOf = (r: { e: Env }) => JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8"));
   function withLink(r: { e: Env }) {
     const calls: [string, any][] = [];
     const s = { up: true, seq: 1 };
     const linkFile = r.e.link;
+    const records = () => (existsSync(linkFile) ? JSON.parse(readFileSync(linkFile, "utf8")) : { next: 1, cards: {}, messages: {}, saveGen: 1 });
+    const keep = (st: any) => { st.saveGen = (st.saveGen ?? 0) + 1; writeFileSync(linkFile, JSON.stringify(st)); };
     r.e.toLink = async (path, body: any) => {
       calls.push([path, JSON.parse(JSON.stringify(body))]);
       if (!s.up) return null;
-      if (body.counts) {
-        const st = JSON.parse(readFileSync(linkFile, "utf8"));
-        st.messages[String(1300000000000000000 + s.seq++)] = { digest: "d", until: Date.parse("2027-01-01T00:00:00Z"), kind: "notice", buttons: true, item: "none",
-          question: `feed-dry:${body.id}`, posted: Date.parse("2026-12-01T00:00:00Z"), expires: null, feedDry: { id: body.id } };
-        st.saveGen = (st.saveGen ?? 0) + 1;
-        writeFileSync(linkFile, JSON.stringify(st));
+      const w = readPending(r.e.feed);
+      const waits = w.state === "ok" ? w.rec.gen : null;
+      const st = records();
+      if (body.retire) {
+        for (const m of Object.values(st.messages) as any[]) if (m.feedDry && !m.outcome && m.feedDry.gen !== waits) m.outcome = "expired";
+        keep(st);
+        return { status: 200, body: { status: "done" } };
       }
-      return { status: 200, body: { status: body.counts ? "posted" : "done" } };
+      if (waits !== body.gen) return { status: 400, body: { error: waits ? "another filter run waits" : "no filter run waits" } };
+      if ((Object.values(st.messages) as any[]).some((m) => m.feedDry?.gen === body.gen && !m.outcome)) return { status: 200, body: { status: "open" } };
+      st.messages[String(1300000000000000000 + s.seq++)] = { digest: "d", until: Date.parse("2027-01-01T00:00:00Z"), kind: "notice", buttons: true, item: "none",
+        question: `feed-dry:${body.gen}`, posted: Date.parse("2026-12-01T00:00:00Z"), expires: null, feedDry: { id: body.id, gen: body.gen } };
+      keep(st);
+      return { status: 200, body: { status: "posted" } };
     };
     const posts = () => calls.filter(([, b]) => b.counts);
-    return { calls, s, posts };
+    const retires = () => calls.filter(([, b]) => b.retire);
+    return { calls, s, posts, retires, records, keep };
   }
-  const idOf = (r: { e: Env }, f: string) => readFileSync(join(r.e.feed, f), "utf8").trim();
+  const waiting = (r: { e: Env }) => { const w = readPending(r.e.feed); if (w.state !== "ok") throw new Error(w.state); return w.rec; };
+  const COUNTS10 = { rowsIn: 10, term: 1, word: 1, other: 0, up: 8, vocab: 0, allow: 0 };
 
-  test("a dry run posts one card, built from its counts, and names its run in pending (root's 0600)", async () => {
+  test("a dry run is one request: one generation in pending (root's 0600, with the run, the filter digest and the exporter), one card", async () => {
     const r = await rotated();
     const l = withLink(r);
     expect(await r.tick()).toBe("dry run sent");
     const id = r.notices().find((n) => n.startsWith("tell surface-dryrun"))!.split(" ")[2];
-    expect(l.posts()).toEqual([["/feed-dry", { id, counts: { rowsIn: 10, term: 1, word: 1, other: 0, up: 8, vocab: 0, allow: 0 } }]]);
-    expect(idOf(r, "pending")).toBe(id);
+    const w = waiting(r);
+    expect(w).toMatchObject({ id, gen: expect.stringMatching(/^[0-9a-f]{16}$/), owner: expect.stringMatching(/^[0-9a-f]{16}$/), exporter: expect.stringMatching(/^[0-9a-f]{16}$/) });
     expect(statSync(join(r.e.feed, "pending")).mode & 0o777).toBe(0o600);
-    expect(stOf(r).card).toMatchObject({ id, state: "posted" });
+    expect(l.posts()).toEqual([["/feed-dry", { id, gen: w.gen, counts: COUNTS10 }]]);
+    expect(stOf(r).card).toMatchObject({ id, gen: w.gen, state: "posted" });
+    expect(stOf(r).dry[id]).toMatchObject({ gen: w.gen, exporter: w.exporter });
     for (let i = 0; i < 3; i++) expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
     expect(l.posts().length).toBe(1);
-    // The phone alarm went as before, with no command in it
     expect(r.notices().filter((n) => n.startsWith("tell surface-dryrun")).length).toBe(1);
+    // His tap commits the generation; the next tick uploads, and pending is consumed for good.
+    approve(r);
+    expect(readDecision(r.e.feed, "enabled")).toEqual({ id, gen: w.gen });
+    expect(await r.tick()).toBe("uploaded");
+    expect(existsSync(join(r.e.feed, "pending"))).toBe(false);
+  });
+
+  test("review round 1, point 1: a run id that recurs is a new request: the old approval of the same id never turns it on", async () => {
+    const r = await rotated();
+    const l = withLink(r);
+    expect(await r.tick()).toBe("dry run sent");
+    const first = approve(r);
+    expect(await r.tick()).toBe("uploaded");
+    const puts = r.puts().length;
+    // The filter changes, and the new run's report and counts are the same, so its id is too.
+    appendFileSync(join(r.e.policy, "private-terms.txt"), "Changed\n");
+    expect(await r.tick()).toBe("dry run sent");
+    const second = waiting(r);
+    expect(second.id).toBe(first.id);
+    expect(second.gen).not.toBe(first.gen);
+    expect(readDecision(r.e.feed, "enabled")).toEqual({ id: first.id, gen: first.gen });
+    for (let i = 0; i < 2; i++) expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
+    expect(r.puts().length).toBe(puts);
+    expect(l.posts().map(([, b]) => b.gen)).toEqual([first.gen, second.gen]);
+    // Only the new generation turns it on: the old one is already spent, and writes nothing new.
+    expect(commit(r.e.feed, "enabled", first.gen).status).toBe("already");
+    expect(commit(r.e.feed, "declined", first.gen).status).toBe("other");
+    expect(waiting(r).gen).toBe(second.gen);
+    approve(r);
+    expect(await r.tick()).toBe("uploaded");
   });
 
   test("Turn on after the filter changed uploads nothing: a new dry run and a new card follow", async () => {
     const r = await rotated();
     const l = withLink(r);
     expect(await r.tick()).toBe("dry run sent");
-    const a = idOf(r, "pending");
-    // His tap writes the run's id, and the filter changes before the next tick.
-    writeFileSync(join(r.e.feed, "enabled"), `${a}\n`);
+    const a = approve(r);
     appendFileSync(join(r.e.policy, "private-terms.txt"), "Changed\n");
     r.ctl({ words: "after the change" });
     expect(await r.tick()).toBe("dry run sent");
     expect(r.puts().length).toBe(0);
-    const b = idOf(r, "pending");
-    expect(b).not.toBe(a);
-    expect(l.posts().map(([, x]) => x.id)).toEqual([a, b]);
+    const b = waiting(r);
+    expect(b.id).not.toBe(a.id);
+    expect(l.posts().map(([, x]) => x.gen)).toEqual([a.gen, b.gen]);
     expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
     expect(r.puts().length).toBe(0);
   });
 
-  test("the link down: the card stays owed and is tried again on the backoff; the phone alarm still goes", async () => {
+  test("review round 1, point 2: a tap while the feed holds its lock is busy and writes nothing; the shell command takes the same lock", async () => {
+    const r = await rotated();
+    withLink(r);
+    expect(await r.tick()).toBe("dry run sent");
+    const w = waiting(r);
+    const fd = takeLock(join(r.e.feed, ".lock"))!;
+    try {
+      expect(commit(r.e.feed, "enabled", w.gen).status).toBe("busy");
+      expect(feedCli(["enable", w.gen], r.e.feed, 0)).toMatchObject({ code: 75 });
+      expect(await makeFeed(r.e).tick()).toBe("another run holds the lock");
+    } finally { closeSync(fd); }
+    expect(existsSync(join(r.e.feed, "enabled"))).toBe(false);
+    expect(waiting(r).gen).toBe(w.gen);
+    expect(commit(r.e.feed, "enabled", w.gen).status).toBe("done");
+  });
+
+  test("review round 1, point 2: a failed run ends the waiting request: pending is consumed and its open card retired", async () => {
+    const r = await rotated();
+    const l = withLink(r);
+    expect(await r.tick()).toBe("dry run sent");
+    const w = waiting(r);
+    appendFileSync(join(r.e.policy, "private-terms.txt"), "Changed\n");
+    r.ctl({ check: 1 });
+    expect(await r.tick()).toBe("dry run sent");
+    expect(existsSync(join(r.e.feed, "pending"))).toBe(false);
+    expect(stOf(r).card).toBeUndefined();
+    expect(l.retires()).toEqual([["/feed-dry", { retire: true }]]);
+    expect((Object.values(l.records().messages) as any[]).find((m) => m.feedDry?.gen === w.gen).outcome).toBe("expired");
+    expect(commit(r.e.feed, "enabled", w.gen).status).toBe("none");
+  });
+
+  test("review round 1, point 3: a pending that couldn't be written is written again from the kept request, and the card follows", async () => {
+    const r = await rotated();
+    const l = withLink(r);
+    // pending can't be written: a folder stands in its place.
+    mkdirSync(join(r.e.feed, "pending", "x"), { recursive: true });
+    expect(await r.tick()).toBe("dry run sent");
+    expect(stOf(r).card).toMatchObject({ state: "owed" });               // the request is kept even so
+    expect(readFileSync(join(r.e.feed, "status.txt"), "utf8")).toContain("the waiting run couldn't be written");
+    expect(l.posts().length).toBe(1);                                    // refused: no request waits
+    rmSync(join(r.e.feed, "pending"), { recursive: true });
+    r.advance(5 * C.MIN);
+    expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
+    expect(waiting(r).gen).toBe(stOf(r).card.gen);
+    expect(stOf(r).card.state).toBe("posted");
+    // pending removed by hand: written again at the next tick
+    rmSync(join(r.e.feed, "pending"));
+    await r.tick();
+    expect(waiting(r).gen).toBe(stOf(r).card.gen);
+  });
+
+  test("review round 1, point 3: a card the link hasn't taken after the 40-minute step is told through notice.sh, once; it clears once taken", async () => {
     const r = await rotated();
     const l = withLink(r);
     l.s.up = false;
@@ -1925,72 +2024,169 @@ describe("0.27.5: the filter card", () => {
     expect(readFileSync(join(r.e.feed, "status.txt"), "utf8")).toContain("the link didn't take the filter card (no answer)");
     await r.tick();                                          // 2 minutes later: within the 5 minute backoff
     expect(l.calls.length).toBe(1);
-    r.advance(5 * C.MIN);
+    for (const wait of [5, 10, 20, 40]) {
+      expect(r.notices().some((n) => n.startsWith("tell surface-card"))).toBe(false);
+      r.advance(wait * C.MIN);
+      await r.tick();
+    }
+    expect(l.calls.length).toBe(5);
+    expect(r.notices().filter((n) => n.startsWith("tell surface-card"))).toEqual(["tell surface-card tried 5 times"]);
+    r.advance(60 * C.MIN);
     await r.tick();
-    expect(l.calls.length).toBe(2);
-    expect(stOf(r).card.n).toBe(2);
+    expect(r.notices().filter((n) => n.startsWith("tell surface-card")).length).toBe(1);
     l.s.up = true;
-    r.advance(10 * C.MIN);
+    r.advance(60 * C.MIN);
     await r.tick();
     expect(stOf(r).card.state).toBe("posted");
-    expect(l.posts().length).toBe(3);
+    expect(r.notices().at(-1)).toBe("clear surfacecard");
+    // Its text names the way round in DOCS, with no command
+    const t = Bun.spawnSync(["bash", join(OPT, "notice.sh"), "text", "surface-card", "tried 5 times"]).stdout.toString();
+    expect(t).toContain("couldn't post the card");
+    expect(t).toContain("under The surface feed, The filter card");
+    expect(t).not.toMatch(/docker|sudo|\/data\/|bun /);
   });
 
-  test("after the upload the feed asks the link to retire the card, once", async () => {
+  test("review round 1, point 4: a posted card the link no longer holds live (expired, replaced, or no records) is owed again; unreadable records are not", async () => {
     const r = await rotated();
     const l = withLink(r);
     expect(await r.tick()).toBe("dry run sent");
-    const id = idOf(r, "pending");
-    writeFileSync(join(r.e.feed, "enabled"), `${id}\n`);
-    expect(await r.tick()).toBe("uploaded");
-    const retire = l.calls.filter(([, b]) => b.uploaded);
-    expect(retire.length).toBe(1);
-    expect(retire[0][1]).toEqual({ id, uploaded: expect.any(Number) });
-    expect(stOf(r).card.state).toBe("done");
-    r.commit("state/PENDING.md", "| ID |\n|--|\n| P2 |\n");
-    expect(await r.tick()).toBe("uploaded");
-    expect(l.calls.filter(([, b]) => b.uploaded).length).toBe(1);
+    const gen = waiting(r).gen;
+    // expired in the link's records
+    const st = l.records();
+    for (const m of Object.values(st.messages) as any[]) if (m.feedDry) m.outcome = "expired";
+    l.keep(st);
+    await r.tick();
+    expect(l.posts().length).toBe(2);
+    // no records at all: owed again, and posted
+    rmSync(r.e.link);
+    await r.tick();
+    expect(l.posts().length).toBe(3);
+    await r.tick();
+    expect(l.posts().length).toBe(3);
+    // unreadable: the card stays posted and is checked again next minute
+    const before = l.posts().length;
+    writeFileSync(r.e.link, "{not json");
+    await r.tick();
+    expect(l.posts().length).toBe(before);
+    expect(stOf(r).card.state).toBe("posted");
+    expect(stOf(r).card.gen).toBe(gen);
   });
 
-  test("his Keep off (declined) takes the dry run's alarm down; nothing goes up", async () => {
+  test("after the upload the feed asks the link to retire the card, once, naming the generation he turned on", async () => {
+    const r = await rotated();
+    const l = withLink(r);
+    expect(await r.tick()).toBe("dry run sent");
+    const w = approve(r);
+    expect(await r.tick()).toBe("uploaded");
+    expect(l.retires()).toEqual([["/feed-dry", { retire: true, gen: w.gen, uploaded: expect.any(Number) }]]);
+    expect(stOf(r).retire).toBeUndefined();
+    expect(r.notices()).toContain("clear surfacedry");
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P2 |\n");
+    expect(await r.tick()).toBe("uploaded");
+    expect(l.retires().length).toBe(1);
+  });
+
+  test("review round 1, point 9: a retirement owed while the link is down survives a newer run; both go once it is back, the retirement first", async () => {
+    const r = await rotated();
+    const l = withLink(r);
+    expect(await r.tick()).toBe("dry run sent");
+    const a = approve(r);
+    l.s.up = false;
+    expect(await r.tick()).toBe("uploaded");
+    expect(stOf(r).retire).toMatchObject({ gen: a.gen, uploaded: expect.any(Number) });
+    // A newer run arrives (the policy changed) while the link is still down.
+    appendFileSync(join(r.e.policy, "private-terms.txt"), "Changed\n");
+    r.ctl({ words: "after the change" });
+    expect(await r.tick()).toBe("dry run sent");
+    const b = waiting(r);
+    expect(stOf(r).retire).toMatchObject({ gen: a.gen, uploaded: expect.any(Number) });
+    expect(stOf(r).card).toMatchObject({ gen: b.gen, state: "owed" });
+    l.s.up = true;
+    r.advance(C.HOUR);
+    await r.tick();
+    const sent = l.calls.slice(-2).map(([, x]) => (x.retire ? "retire" : x.gen));
+    expect(sent).toEqual(["retire", b.gen]);
+    expect(stOf(r).retire).toBeUndefined();
+    expect(stOf(r).card.state).toBe("posted");
+    expect((Object.values(l.records().messages) as any[]).find((m) => m.feedDry?.gen === b.gen).outcome).toBeUndefined();
+  });
+
+  test("his Keep off (declined) takes the dry run's alarm down and keeps it quiet; nothing goes up", async () => {
     const r = await rotated();
     withLink(r);
     expect(await r.tick()).toBe("dry run sent");
-    writeFileSync(join(r.e.feed, "declined"), `${idOf(r, "pending")}\n`);
+    expect(commit(r.e.feed, "declined", waiting(r).gen).status).toBe("done");
     expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
     expect(r.notices()).toContain("clear surfacedry");
     expect(stOf(r).card.state).toBe("declined");
+    const n = r.notices().length;
+    for (let i = 0; i < 3; i++) expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
+    expect(r.notices().length).toBe(n);
     expect(r.puts().length).toBe(0);
   });
 
-  test("the link's records lost: the card is posted again while pending names it", async () => {
+  test("review round 1, point 8: Keep off isn't sticky: a new request clears it and gets its own card, which can be turned on", async () => {
     const r = await rotated();
     const l = withLink(r);
     expect(await r.tick()).toBe("dry run sent");
-    writeFileSync(r.e.link, JSON.stringify({ next: 1, cards: {}, messages: {}, saveGen: 1 }));
+    const a = waiting(r);
+    expect(commit(r.e.feed, "declined", a.gen).status).toBe("done");
     await r.tick();
-    expect(l.posts().length).toBe(2);
-    await r.tick();
-    expect(l.posts().length).toBe(2);
+    appendFileSync(join(r.e.policy, "private-terms.txt"), "Changed\n");
+    expect(await r.tick()).toBe("dry run sent");
+    const b = waiting(r);
+    expect(b.id).toBe(a.id);                                  // the same run id, a new request
+    expect(b.gen).not.toBe(a.gen);
+    expect(existsSync(join(r.e.feed, "declined"))).toBe(false);
+    expect(l.posts().map(([, x]) => x.gen)).toEqual([a.gen, b.gen]);
+    expect(r.notices().filter((n) => n.startsWith("tell surface-dryrun")).length).toBe(2);
+    approve(r);
+    expect(await r.tick()).toBe("uploaded");
   });
 
-  test("a dry run waiting from before 0.27.5 gets its card after installing, from its line, with no new dry run", async () => {
+  test("review round 1, point 5: the shell command at the Pi takes the exact generation: root only, the same compare-and-commit as the tap", async () => {
+    const r = await rotated();
+    withLink(r);
+    expect(await r.tick()).toBe("dry run sent");
+    const w = waiting(r);
+    expect(feedCli(["waiting"], r.e.feed, 1000)).toMatchObject({ code: 1, out: expect.stringContaining("only root") });
+    expect(feedCli(["enable", w.gen], r.e.feed, 1000).code).toBe(1);
+    expect(feedCli(["waiting"], r.e.feed, 0)).toMatchObject({ code: 0, out: expect.stringContaining(`generation ${w.gen}`) });
+    expect(feedCli(["enable", "f".repeat(16)], r.e.feed, 0)).toMatchObject({ code: 1, out: expect.stringContaining("another filter run") });
+    expect(feedCli(["enable", "nope"], r.e.feed, 0).code).toBe(1);
+    expect(feedCli(["enable"], r.e.feed, 0).code).toBe(2);
+    expect(existsSync(join(r.e.feed, "enabled"))).toBe(false);
+    expect(feedCli(["enable", w.gen], r.e.feed, 0)).toMatchObject({ code: 0, out: expect.stringContaining("turned on") });
+    expect(readFileSync(join(r.e.feed, "enabled"), "utf8")).toBe(`${w.id} ${w.gen}\n`);
+    expect(existsSync(join(r.e.feed, "pending"))).toBe(false);
+    expect(feedCli(["enable", w.gen], r.e.feed, 0)).toMatchObject({ code: 0, out: expect.stringContaining("already") });
+    expect(await r.tick()).toBe("uploaded");
+    // DOCS gives this command, never a copy of pending into enabled.
+    const docs = readFileSync(join(import.meta.dir, "..", "DOCS.md"), "utf8");
+    expect(docs).toContain("bun /opt/cain/feed/main.ts enable <generation>");
+    expect(docs).not.toContain("cat /data/surface-feed/pending > /data/surface-feed/enabled");
+  });
+
+  test("a dry run waiting from before 0.27.5 gets a request and its card after installing, from its line, with no new dry run", async () => {
     const r = await rotated();
     expect(await r.tick()).toBe("dry run sent");             // no link reached: as an older version left it, then
     const st = stOf(r);
     const id = st.raised["surface-dryrun"].split(" ")[0];
-    delete st.card;
+    delete st.card; delete st.dry[id].gen; delete st.dry[id].exporter;
     writeFileSync(join(r.e.feed, "state.json"), JSON.stringify(st));
     rmSync(join(r.e.feed, "pending"));
     const checks = r.calls().filter((c) => JSON.parse(c).a.includes("--dry-run")).length;
     const l = withLink(r);
     expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
-    expect(l.posts()).toEqual([["/feed-dry", { id, counts: { rowsIn: 10, term: 1, word: 1, other: 0, up: 8, vocab: 0, allow: 0 } }]]);
-    expect(idOf(r, "pending")).toBe(id);
+    const w = waiting(r);
+    expect(w.id).toBe(id);
+    expect(l.posts()).toEqual([["/feed-dry", { id, gen: w.gen, counts: COUNTS10 }]]);
     expect(r.calls().filter((c) => JSON.parse(c).a.includes("--dry-run")).length).toBe(checks);
+    approve(r);
+    expect(await r.tick()).toBe("uploaded");
   });
 
-  test("a failed dry run brings no card", async () => {
+  test("a failed dry run brings no card and no pending", async () => {
     const r = await rotated();
     const l = withLink(r);
     r.ctl({ check: 1 });

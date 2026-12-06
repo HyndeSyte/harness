@@ -242,7 +242,8 @@ Things on your list marked for you follow, as things to do.
 **What it keeps.** `/data/surface-feed` is root's (0711): `status.txt` (one line Cain may read: counts, the
 key-list line, the rotation, the last upload), `state.json`, `rotation.json` (each probe's real answer and
 time), `dry-run/`, `left-out.txt` (the words of rows left out: root's alone), `enabled`, `pending` and `declined` (0.27.5: the
-run the newest filter card is for, and the run you kept off; the link writes `enabled` and `declined` on your tap), `old/` (the old key,
+filter run request that waits, and the request you turned on or kept off, each named by its generation; written only under the
+folder's `.lock`, see The filter card), `old/` (the old key,
 read once as Cain), `mirror` (root's own clone of the record from GitHub, read with `github_token`, never
 pushed), `key/` (the fresh key, the uploader's alone) and `uploader/` (the uploader's own HOME and TMPDIR,
 0700). `/data/surface-policy` holds your
@@ -294,30 +295,54 @@ variables that script reads.
 6. The App then proves the rotation (the new key works, the old one is refused) and sends the dry run line,
    "Your site is paused for a new filter", with the counts. Since 0.27.5 the filter run also comes as a card in your
    Discord DM, "Your site is paused: turn the new filter run on?", with Turn on and Keep off (see The filter card, below).
-   Only if the link can't post it for a long time: the run's id is in `/data/surface-feed/pending`, and at the Pi
-   `sudo docker exec $(sudo docker ps --format '{{.Names}}' | grep 0fcc2575_cain) sh -c 'cat /data/surface-feed/pending > /data/surface-feed/enabled'`
-   does the same as Turn on (0.27.2 put the command here, not in the message, which is read on a phone).
+   Only if the card can't be posted (the App tells you so after about an hour and a quarter of tries, "Your site's filter card
+   couldn't be posted"): at the Pi, as root in the App,
+   `sudo docker exec $(sudo docker ps --format '{{.Names}}' | grep 0fcc2575_cain) bun /opt/cain/feed/main.ts waiting`
+   prints the waiting request's generation (16 letters and digits), and
+   `sudo docker exec $(sudo docker ps --format '{{.Names}}' | grep 0fcc2575_cain) bun /opt/cain/feed/main.ts enable <generation>`
+   turns exactly that request on, the same way Turn on does (0.27.2 put the command here, not in the message, which is read on a
+   phone). It answers "turned on", "already turned on", or why nothing changed: "the site's feed is running" (run it again in a
+   minute), another run waiting (run `waiting` again), or none waiting. It never copies files by hand, so it can't turn on a run
+   you didn't name.
 
-**The filter card (0.27.5).** A dry run that passes is written to `pending` (root's 0600: the run's id) and handed to the
-link on its root socket (`POST /feed-dry` with the id and the counts, a route only root can open). The link checks the id is
-16 hex characters and the counts whole numbers that add up, and posts the card built from the counts alone (no id, no
-command): rows checked, how many would go up, how many stay home and why, and how many go up only through the large word list
-or your allow list. A filter run made again (an approval from before row digests) and a hold for many new rows through a word
-list each add one sentence. A failed dry run stays a plain line, with no buttons. Your tap is checked as every tap is (you, the
-bot's owner, in your DM, with Cain paired to you, on a card the link posted, unchanged and not yet answered), and the button's
-run must be the card's run and the run named in `pending`: anything else is a dead tap ("This card expired; nothing was
-done.") and nothing is written. Turn on writes the run's id to `enabled` (a temp file, synced, renamed) and says "Turned on.
-Your site updates within a few minutes."; the feed still checks it against its own record of that run under the filter in
-force, so if the filter changed between your tap and the next minute's check nothing goes up and a new dry run and card
-follow, and the jump and word-list holds still run first. After the upload the card adds "Updated" with the time, and any
-other open filter card comes down. Keep off writes `declined` and says "Kept off. Your site stays as it was until the filter
-changes."; the feed then takes the dry run's alarm down, so it doesn't repeat. No clock ends a card: a newer run's card
-replaces the older ones (their buttons come off). While everything is stopped, Turn on writes nothing and the card stays up;
-if `enabled` can't be written you're told privately and the card stays up. If the link is down or Discord refuses the card,
-the feed tries it again after 5, 10, 20, 40 minutes and then hourly, and the phone alarm goes as before; if the link's records
-are lost, the old buttons are dead and the feed posts the card again while `pending` still names it. A run waiting from before
-0.27.5 gets its card after installing, without a new dry run. Cain can't turn a filter on: he isn't root, can't open the
-link's root socket or write `/data/surface-feed`, and none of his routes reaches the tap.
+**The filter card (0.27.5).** A dry run that passes becomes one approval request with its own generation (16 random hex
+characters, never made twice): the run's id alone can come back in a later run with the same counts, so nothing is ever turned on
+or kept off by the id alone. The feed keeps the request in its own state first, then writes `pending` (root's 0600: the
+generation, the run's id, the filter's digest and the exporter's code), then raises the alarm; every minute it checks `pending`
+against that request and writes it again if it is missing or names something else, so a failed write never leaves the site
+paused without a card. It hands the request to the link on its root socket (`POST /feed-dry` with the id, the generation and the
+counts, a route only root can open). The link checks them (16 hex characters each, counts whole numbers that add up), posts a card
+only for the generation `pending` names, built from the counts alone (no id, no generation, no command): rows checked, how many
+would go up, how many stay home and why, and how many go up only through the large word list or your allow list. A filter run made
+again (an approval from before row digests) and a hold for many new rows through a word list each add one sentence. A failed dry
+run stays a plain line with no buttons, and ends the request waiting before it (its card comes down).
+
+Your tap is checked as every tap is (you, the bot's owner, in your DM, with Cain paired to you) before anything else is read or
+changed, then the card (one the link posted, unchanged and not yet answered), and the button must name its card's run and
+generation. Then the link takes the feed folder's own lock (`/data/surface-feed/.lock`, the one the feed holds for each minute's
+run and the shell command above takes), without waiting: if the feed is running you're told privately "Your site's feed is busy for
+a moment, so nothing changed. Tap again in a minute." Under the lock it reads `pending` again and requires exactly that generation,
+writes `enabled` (Turn on) or `declined` (Keep off) as `<run id> <generation>` (a temp file, synced, renamed, the folder synced)
+and removes `pending`. If `pending` can't be read you're told "I couldn't read the waiting run, so nothing changed. Tap again.", if
+none waits "No filter run is waiting now, so nothing changed.", and only when `pending` names another request does the card lose its
+buttons ("This card expired; nothing was done."). Your answer is kept before the card is edited; if Discord doesn't take the edit
+you're told privately that it's done and the card is updated later, from the kept answer, without writing the switch again. Turn on
+says "Turned on. Your site updates within a few minutes."; the feed still checks it against its own record of that request (the
+same generation, under the filter and exporter in force), so if the filter changed between your tap and the next minute's check
+nothing goes up and a new dry run and card follow, and the jump and word-list holds still run first. After the upload the card adds
+"Updated" with the time, `pending` is removed, and any other open filter card comes down (the one for a newer waiting run stays).
+Keep off says "Kept off. Your site stays as it was until the filter changes."; the feed takes the dry run's alarm down and keeps
+it quiet. Keep off is about that request only: the next filter run (even one with the same id) clears `declined` and gets its own
+card and alarm. No clock ends a card: a newer request's card replaces the older ones (their buttons come off). While everything is
+stopped, Turn on writes nothing and the card stays up; if the switch can't be written you're told privately and the card stays up.
+If the link is down or refuses the card, the feed tries again after 5, 10, 20 and 40 minutes and then hourly; if the fifth try
+fails too, "Your site's filter card couldn't be posted" reaches you through the alarms, pointing here, and clears once the card is
+posted. If the link's records lose the card (lost, expired, replaced, or no records at all) while `pending` still names its
+request, the feed posts it again; while the records can't be read it waits and looks again. The link's retirement after an upload is
+kept apart from a newer request's card, so both go once the link is back. A run waiting from before 0.27.5 gets its request and card
+after installing, without a new dry run; an `enabled` holding a run id alone (written by hand before 0.27.5) still counts for a run
+made before generations. Cain can't turn a filter on: he isn't root, can't open the link's root socket or write `/data/surface-feed`,
+and none of his routes reaches the tap.
 
 **Alarms** come through the App's own channel (Discord and your phone), once each, each kind on its own so
 none replaces another: "Your site stopped updating" (a failed check or upload, a broken run copy, an added

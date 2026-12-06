@@ -65,8 +65,11 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
   const reviews = { list: [] as Reviewed[] | null };
   const landWaiting: (() => void)[] = [];
   const stop = { stopped: false, at: null as number | null, broken: false };
-  // The site filter's switch (Cain 0.27.5, link/feed-switch.ts): the run pending names, and what his taps wrote.
-  const feed = { pending: null as string | null, enabled: [] as string[], declined: [] as string[], fail: false };
+  // The site filter's switch (Cain 0.27.5, link/feed-switch.ts, feed/switch.ts): the request pending names (its generation and
+  // run), and what his taps committed, as feed/switch.ts commit answers: busy (the feed's lock held), bad (pending unreadable),
+  // fail (the write failed), already (this generation decided before), none, other or done (pending consumed).
+  const feed = { pending: null as string | null, id: "0123456789abcdef", bad: false, busy: false, fail: false,
+    enabled: [] as string[], declined: [] as string[], commits: 0 };
   const harnessDown = { down: false };                // the calendar specialist doesn't take taps
   const relayFail = { n: 0 };                         // Cain's next n lines fail to queue (a disk error)
   const t = { now: opts.now ?? NOV11_8AM };
@@ -189,9 +192,19 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
     ...(opts.onlyMain ? { onlyMain: async (pr: string, reviewed: string, head: string) => { github.asked.push(`only main ${reviewed} ${head}`); return copy(github.onlyMain); } } : {}),
     reviewed: () => (reviews.list ? copy(reviews.list) : null),
     keyKnown: opts.keyCheck ? async () => { github.keyAsked++; return github.key; } : undefined,
-    feedPending: () => feed.pending,
-    feedEnable: (id: string) => (feed.fail ? { ok: false, why: "disk full" } : (feed.enabled.push(id), { ok: true, why: "" })),
-    feedDecline: (id: string) => (feed.fail ? { ok: false, why: "disk full" } : (feed.declined.push(id), { ok: true, why: "" })),
+    feedPending: () => (feed.bad ? { state: "bad" as const, why: "it isn't JSON" } : feed.pending
+      ? { state: "ok" as const, rec: { gen: feed.pending, id: feed.id, owner: "1".repeat(16), exporter: "2".repeat(16), at: 1 } } : { state: "none" as const }),
+    feedCommit: (which: "enabled" | "declined", gen: string) => {
+      feed.commits++;
+      if (feed.busy) return { status: "busy" as const, why: "the site's feed is running" };
+      if (feed[which].includes(gen)) return { status: "already" as const, id: feed.id };
+      if (feed.bad) return { status: "unreadable" as const, why: "the waiting run can't be read: it isn't JSON" };
+      if (!feed.pending) return { status: "none" as const, why: "no filter run waits" };
+      if (feed.pending !== gen) return { status: "other" as const, why: "another filter run waits" };
+      if (feed.fail) return { status: "failed" as const, why: "disk full" };
+      feed[which].push(gen); feed.pending = null;
+      return { status: "done" as const, id: feed.id };
+    },
     report: (x: any) => { reports.push(copy(x)); },
     transcripts: () => sent,
     writeReplay: (x: any) => { replays.push(copy(x)); return "/data/work/gate-replay.json"; },

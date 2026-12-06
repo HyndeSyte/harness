@@ -333,10 +333,9 @@ const link = new Link({
   armDrill: shipPriv ? (mode, version) => armFlag(drillStore, mode, version, Date.now(), (data) => edSign(null, data, shipPriv)) : undefined,
   // Keeper 0.1.15 item 8: his Clear tap on a refused-drill page
   clearDrill: () => { try { const was = drillStore.clearRefused(); if (was) console.log("[cain] link: the owner cleared the refused drill intent: installs go as usual again"); return was; } catch { return false; } },
-  // Cain 0.27.5: the site filter's switch, written only on his tap on the filter card (feed-switch.ts)
+  // Cain 0.27.5: the site filter's switch, committed only on his tap on the filter card, under the feed folder's lock (feed-switch.ts)
   feedPending: () => siteSwitch.pending(),
-  feedEnable: (id) => siteSwitch.enable(id),
-  feedDecline: (id) => siteSwitch.decline(id),
+  feedCommit: (which, gen) => siteSwitch.commit(which, gen),
   report: (r) => { void appendGate({ at: Date.now(), ...r }, GATE_LOG, GATE_LOG_MAX, (line) => console.log(`[cain] link: ${line}`)); },
   transcripts: (since) => readTranscripts(TRANSCRIPTS, since),
   writeReplay: (r) => writeReplayReport(r),
@@ -382,6 +381,8 @@ async function askKeeper(): Promise<void> {
 void askKeeper();
 setInterval(() => { void askKeeper(); }, 60_000);
 // Keeper 0.1.15 item 21: keeper cards held by the quiet hours go at 07:00
+// Cain 0.27.5 (review round 1, point 6): a filter card whose answer is kept but whose edit Discord didn't take, edited again
+setInterval(() => { void link.feedDryConfirmOwed().catch((e) => console.log(`[cain] link: couldn't update an answered filter card: ${String(e).slice(0, 80)}`)); }, 60_000);
 setInterval(() => { void link.quietFlush().catch((e) => console.log(`[cain] link: couldn't send the cards held by the quiet hours: ${String(e).slice(0, 80)}`)); }, 60_000);
 
 // -- the gateway's health, for the Harness page ------------------------------------

@@ -100,12 +100,18 @@ describe("each caller opens only its own routes", () => {
     const r = rig();
     const f = rootFetch({ link: r.link, toHarness: async () => true });
     const counts = { rowsIn: 3, up: 2, term: 1, word: 0, other: 0, vocab: 0, allow: 0 };
-    for (const body of [{ id: "xyz", counts }, { id: "0123456789abcdef", counts: { ...counts, up: 2.5 } }, { id: "0123456789abcdef", counts: { ...counts, rowsIn: 9 } }, { id: "0123456789abcdef" }]) {
+    const id = "0123456789abcdef", gen = "00112233445566ff";
+    r.feed.pending = gen;
+    for (const body of [{ id: "xyz", gen, counts }, { id, gen, counts: { ...counts, up: 2.5 } }, { id, gen, counts: { ...counts, rowsIn: 9 } }, { id, gen },
+      { id, counts }, { id, gen: "nope", counts }, { retire: true, gen: "x" }, { retire: true, uploaded: -1 }]) {
       const res = await f(new Request("http://link/feed-dry", { method: "POST", body: JSON.stringify(body) }));
       expect(res.status).toBe(400);
     }
+    // (review round 1 of 0.27.5) a card only for the generation pending names
+    const other = await f(new Request("http://link/feed-dry", { method: "POST", body: JSON.stringify({ id, gen: "ffeeddccbbaa0099", counts }) }));
+    expect(other.status).toBe(400);
     expect(r.posts()).toBe(0);
-    const ok = await f(new Request("http://link/feed-dry", { method: "POST", body: JSON.stringify({ id: "0123456789abcdef", counts }) }));
+    const ok = await f(new Request("http://link/feed-dry", { method: "POST", body: JSON.stringify({ id, gen, counts }) }));
     expect((await ok.json()).status).toBe("posted");
   });
 
