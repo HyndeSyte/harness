@@ -4,7 +4,7 @@
 import type { Area, Move, Theme } from "../../shared/v4";
 import type { Board, Item, Reason } from "./snapshot";
 import { WIDE_AT } from "./theme";
-import { daysAgo, madeWhen, staleLine, word } from "./time";
+import { daysAgo, madeWhen, word } from "./time";
 
 // The nine areas, in the fixed order of the tiles. Their places never move.
 export const AREA_LIST: { id: Area; name: string }[] = [
@@ -51,7 +51,20 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 // "one thing", "two things", "13 things".
 export const things = (n: number) => `${word(n)} thing${n === 1 ? "" : "s"}`;
 
-export const needsYou = (b: Board) => b.items.filter((i) => i.move === "you");
+// Needs you (Cain 0.27.0): first what waits on his tap in Discord now (live, from the link: liveAsks), then
+// the hand-kept lines whose Move is "you", things to do rather than taps (needsYou). An item that also has a
+// live ask shows once, as the ask.
+export const liveAsks = (b: Board) => b.waiting ?? [];
+const asked = (b: Board) => new Set(liveAsks(b).map((w) => w.item).filter((x): x is string => !!x));
+export const needsYou = (b: Board) => {
+  const live = asked(b);
+  return b.items.filter((i) => i.move === "you" && !live.has(i.id));
+};
+// Rows past the ones sent (round 1 of review: waiting_more), shown as one line with a link to his DM.
+export const moreAsks = (b: Board) => (b.dmLink ? (b.waitingMore ?? 0) : 0);
+export const moreLine = (n: number) => `${cap(things(n))} more ${n === 1 ? "waits" : "wait"} on your tap in Discord.`;
+// How many things need him: the live asks (those past the rows sent too) and the things to do.
+export const needCount = (b: Board) => liveAsks(b).length + moreAsks(b) + needsYou(b).length;
 // What Cain will bring him next: his own items Cain is working on now, outside Dry dock (Cain's own work).
 export const nextFromCain = (b: Board) => b.items.filter((i) => i.move === "cain" && i.area !== "dock").slice(0, NEXT_ON_HOME);
 // Everything that doesn't need him, in the order shown.
@@ -63,8 +76,8 @@ export const inArea = (b: Board, area: Area) => b.items.filter((i) => i.area ===
 // too: with no items but Cain's own fixes open, it is not "all clear".
 export const OWN_FIXES = "Cain is working on his own fixes.";
 export function stateLine(b: Board): string {
-  const you = needsYou(b).length;
-  const rest = b.items.length - you + b.unwritten;
+  const you = needCount(b);
+  const rest = inMotion(b).length + b.unwritten;
   const fixes = fixesTotal(b) > 0;
   if (you === 0) return rest ? "Nothing needs you. Cain has it in hand." : fixes ? `Nothing needs you. ${OWN_FIXES}` : "All clear. Nothing is open.";
   if (you > 5) return "Several things need you. The first is up top.";
@@ -162,6 +175,11 @@ export function askLine(item: Item, now: Date): string {
   return item.asked ? `${areaName(item.area)} · you asked ${daysAgo(item.asked, now, true)}` : `${areaName(item.area)} · moved ${daysAgo(item.last_moved, now)}`;
 }
 
+// A live ask's small line (Cain 0.27.0): "In Discord · asked today".
+export const waitLine = (posted: string, now: Date) => `In Discord · asked ${daysAgo(posted, now)}`;
+// A hand-kept Needs you card's small line: a thing to do, not a tap.
+export const toDoLine = (item: Item, now: Date) => `To do · ${askLine(item, now)}`;
+
 // What Send copies for Cain: the item pinned, then his words.
 export function talkText(title: string | null, message: string): string {
   const m = message.trim();
@@ -181,9 +199,11 @@ export function notice(
   switch (condition) {
     case "loading":
     case "ready":
-      return null;
+    // Dec 5: no notice for an old snapshot. A new one comes only when his list changes, so a quiet hour read
+    // as "No new update" with Retry, as if something were wrong and his tap could fix it. The bar's
+    // "Updated 3 hours ago" says the age; an upload that stops is the assistant's to fix, not his.
     case "stale":
-      return { text: staleLine(madeAt!, now), action: "retry" };
+      return null;
     case "offline":
       return { text: madeAt ? `You're offline.${shown}` : "You're offline, so there's nothing to show yet.", action: "retry" };
     case "problem":
