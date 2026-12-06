@@ -62,7 +62,7 @@ import { chainVerdicts, checkFolder, FolderTampered, folderWhy } from "./folder"
 import {
   afterStart, alarmFor, askDue, bootKind, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
   inWindow, lastCode, lastSlot, logLine, longTurn, parseBoots, pass, type Pass, PASS_EVERY_S, PROBE_LINE, pruneStarts, parseSelf, parseStarts,
-  parseAsked, parseUnseen, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, FRESH_WAIT_S, toolLive, type Stuck, stopTold, healsLine, healsWhen, SAY_TRIES, type Said, sayId, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, signinAt, SIGNIN_BROKEN, type SigninAnswer, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
+  parseAsked, parseUnseen, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, FRESH_WAIT_S, toolLive, type Stuck, stopTold, healsLine, healsWhen, SAY_TRIES, type Said, sayId, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
   unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
 } from "./core";
 
@@ -226,21 +226,13 @@ function sh(cmd: string, input?: string, ms = 15_000): { code: number; out: stri
 function tmuxUp(): boolean { return sh(`timeout -k 2 10 ${env.TMUX_CMD ?? "tmux"} -u has-session -t cain 2>/dev/null`).code === 0; }
 // His screen, from one capture of his pane: what prompt-state.sh reads there, and the capture itself
 // (the stop signal reads the limit's words and the progress of a turn from it).
-// With it, the pane's width (#{pane_width}) for the sign-in rule's footer, left out when it can't be read.
-function viewNow(p: Paths): { capture: string; prompt: string; cols?: number } | null {
+function viewNow(p: Paths): { capture: string; prompt: string } | null {
   const s = sh(`timeout -k 2 10 ${env.TMUX_CMD ?? "tmux"} -u capture-pane -p -J -t cain -S -60 2>/dev/null`);
   if (s.code !== 0) return null;
-  const w = sh(`timeout -k 2 10 ${env.TMUX_CMD ?? "tmux"} -u display -p -t cain '#{pane_width}' 2>/dev/null`).out.trim();
-  const cols = /^[0-9]{1,5}$/.test(w) && Number(w) > 0 ? Number(w) : undefined;
-  return { capture: s.out, prompt: sh(`"${p.promptState}" 2>/dev/null`, s.out).out, ...(cols === undefined ? {} : { cols }) };
+  return { capture: s.out, prompt: sh(`"${p.promptState}" 2>/dev/null`, s.out).out };
 }
-// ready, at work, a sign-in, an API error, or other. Read once a pass (deps.screen), so a broken sign-in
-// rule (signin-screen.sh answering anything but yes or no, or not in time) is logged once a pass, raises no
-// sign-in alarm, and is read again next pass (Cain 0.27.2).
-export function screenFrom(v: { capture: string; prompt: string; cols?: number } | null, signin: (capture: string, cols?: number) => SigninAnswer = signinAt,
-                           say: (m: string) => void = log): Screen {
-  return v ? screenOf(v.capture, v.prompt, signin, (why) => say(SIGNIN_BROKEN(why)), v.cols) : "other";
-}
+// ready, at work, a sign-in, an API error, or other.
+function screenFrom(v: { capture: string; prompt: string } | null): Screen { return v ? screenOf(v.capture, v.prompt) : "other"; }
 // The active session's transcript (Cain 0.21.0): the newest .jsonl directly in his project folder, its
 // size and time as a signature (a change is progress) and its last TAIL_BYTES. His user writes those
 // files, so the walk is bounded (TX_ENTRIES names, TX_MS) and follows no link, and only a plain file with
@@ -281,7 +273,7 @@ export function gatewayState(p: Paths): Facts["gateway"] {
 export interface PassDeps {
   p: Paths; now: number; tz: string; mode: string;
   plugin: () => boolean; tmux: () => boolean; screen: () => Screen;
-  view?: () => { capture: string; prompt: string; cols?: number } | null;   // the capture the screen was read from (stop signal)
+  view?: () => { capture: string; prompt: string } | null;   // the capture the screen was read from (stop signal)
   transcript?: () => { sig: string; tail: string } | null;   // the active session's transcript (stop signal)
   ping: () => Promise<boolean>;                      // false: not sent (unset, or it failed)
   notice: (...args: string[]) => number;             // notice.sh's exit code
@@ -650,7 +642,7 @@ export function freshSeen(p: Paths, st: Stuck, run: Run | null): { taken?: numbe
 // comes back (nothing ended).
 // between: tests only, a step that lands after the screen is read and before the lock. faults: tests only
 // (round 2, H).
-export interface TakeIO { view: () => { capture: string; prompt: string; cols?: number } | null; transcript: () => { sig: string; tail: string } | null; between?: () => void; faults?: Faults }
+export interface TakeIO { view: () => { capture: string; prompt: string } | null; transcript: () => { sig: string; tail: string } | null; between?: () => void; faults?: Faults }
 export function freshTake(p: Paths, now: number, mem: string, mode: string,
   io: TakeIO = { view: () => viewNow(p), transcript: () => transcriptTail(p.transcripts) }): string {
   return takeOnce(p, now, mem, mode, io, ioOf(io.faults));
@@ -683,7 +675,7 @@ function takeOnce(p: Paths, now: number, mem: string, mode: string, io: TakeIO, 
     const ps = v.prompt.trim().split("\n")[0];
     if (ps === "draft") return "an unsent draft on his screen";
     if (ps === "dialog") return "a dialog on his screen";
-    if (stopExcused(screenOf(v.capture, v.prompt, undefined, undefined, v.cols), v.prompt, tx !== null && toolLive(tx.tail, n))) return "a turn at work on his screen";
+    if (stopExcused(screenOf(v.capture, v.prompt), v.prompt, tx !== null && toolLive(tx.tail, n))) return "a turn at work on his screen";
     return null;
   };
   const why = live(now);
@@ -1040,7 +1032,7 @@ if (import.meta.main) {
   const now = () => Math.floor(Date.now() / 1000);
   const mode = () => (text(p.mode) ?? "").trim();
   // One capture a pass: the screen and the stop signal read the same one.
-  let lastView: { capture: string; prompt: string; cols?: number } | null = null;
+  let lastView: { capture: string; prompt: string } | null = null;
   const deps = (): PassDeps => { lastView = viewNow(p); return { p, now: now(), tz, mode: mode(), plugin: () => pluginUp(p.proc), tmux: tmuxUp, screen: () => screenFrom(lastView), view: () => lastView,
     transcript: () => transcriptTail(p.transcripts), ping: () => pingOnce(url), notice: noticeCall(p) }; };
   const [cmd, arg] = process.argv.slice(2);

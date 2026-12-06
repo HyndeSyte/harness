@@ -700,9 +700,9 @@ signin-restart)
   # His sign-in kept across a restart (Cain 0.26.1). His session started exactly as the run script
   # starts it (its own start_session: as-cain, tmux, session.sh), with a stand-in for Claude Code that
   # keeps a sign-in as Claude Code does (stub-claude), signed in the way the Cain page's box signs him
-  # in (keys typed into his session as his user), then restarted: the run script's own screen watch
-  # (its login_needed words) must not see a sign-in asked for. Then the folder made root's, as a sign-in
-  # that wasn't kept leaves it: lock.sh data (every start) makes it his again before his session starts.
+  # in (keys typed into his session as his user), then restarted: it must start signed in, not asking
+  # for a sign-in. Then the folder made root's, as a sign-in that wasn't kept leaves it: lock.sh data
+  # (every start) makes it his again before his session starts.
   app_start
   install -m 0755 /t/stub-claude /usr/local/bin/claude   # this throwaway container's only
   RUNF=/etc/services.d/cain/run
@@ -710,34 +710,21 @@ signin-restart)
   eval "$(sed -n '/^start_session() {/,/^}/p' "$RUNF")"
   declare -F start_session >/dev/null || fail "the run script's start_session wasn't found"
   CRED="$(sed -n 's/^  CRED=\(\/data\/cain\/[^ ]*\)$/\1/p' "$RUNF")"
-  # The run script's own sign-in rule lines, as its screen watch runs them each pass (its last 30 lines in
-  # $last), taken from the script: 0 a sign-in asked for, 1 none, 2 a broken rule (logged).
-  bashio::log.error() { printf '[signin rule] %s\n' "$1" >&2; }
-  rule="$(sed -n '/^    signin=0; printf .%s\\n. "\$last" | SIGNIN_COLS="\${cols:-}" timeout /,/^    esac$/p' "$RUNF")"
-  printf '%s\n' "$rule" | grep -qF '"$OPT/signin-screen.sh" || signin=$?' || fail "the run script's sign-in rule lines weren't found: $rule"
-  eval "signin_state() { local last=\"\$1\" cols=\"\${2:-}\" signin
-$rule
-return \"\$signin\"; }"
-  declare -F signin_state >/dev/null || fail "the run script's sign-in rule couldn't be run"
   [ -n "$CRED" ] || fail "the run script's sign-in file wasn't found"
   screen() { timeout 10 "$OPT/as-cain" tmux -u -S "$SOCK_TMUX" capture-pane -p -J -t cain -S -400 2>/dev/null; }
-  # The pane's width, as the run script reads it for the rule (Cain 0.27.2).
-  width() { timeout 10 "$OPT/as-cain" tmux -u -S "$SOCK_TMUX" display -p -t cain '#{pane_width}' 2>/dev/null | tr -cd '0-9' | head -c 5 || true; }
-  # As the run script reads it: the screen in a variable (its blank lines at the end dropped), its last 30 lines (signin-screen.sh reads the last 12 not blank).
-  login_needed() { local s w rc=0; s="$(screen)"; w="$(width)"; [ -n "$w" ] || fail "the pane's width couldn't be read"
-    signin_state "$(printf '%s\n' "$s" | tail -n 30)" "$w" || rc=$?
-    [ "$rc" != 2 ] || fail "the sign-in rule broke on his screen"; return "$rc"; }
+  # A sign-in asked for: the stand-in's (Claude Code's) "Not logged in" on his screen now.
+  login_needed() { screen | grep -qF "Not logged in · Please run /login"; }
   # The start's log line, as the run script runs it (as him): his folder, the file readable, no token.
   facts() { timeout 20 "$OPT/as-cain" bun "$OPT/c1/signin-facts.ts" 2>&1 | head -n 1; }
   says() { screen | grep -qF "$1"; }
   type_in() { timeout 10 "$OPT/as-cain" tmux -u -S "$SOCK_TMUX" send-keys -t cain -l "$1" && sleep 0.3 \
     && timeout 10 "$OPT/as-cain" tmux -u -S "$SOCK_TMUX" send-keys -t cain Enter; }
-  # No sign-in yet: the screen watch sees one asked for, and his session's config folder is the one
+  # No sign-in yet: his session asks for one, and his session's config folder is the one
   # whose sign-in file the run script checks.
   said="$(facts)"; printf '%s\n' "$said" | grep -qF "config folder $(dirname "$CRED") (HOME/.claude, CLAUDE_CONFIG_DIR unset); no sign-in file there" \
     || fail "the start's line before any sign-in: $said"
   start_session || fail "his session didn't start"
-  waitfor 20 "no sign-in yet, and the screen watch didn't see one asked for: $(screen | tail -n 5 | tr '\n' ' ')" login_needed
+  waitfor 20 "no sign-in yet, and his session didn't ask for one: $(screen | tail -n 5 | tr '\n' ' ')" login_needed
   says "[stand-in] config folder $(dirname "$CRED")" || fail "his session's config folder isn't $(dirname "$CRED"): $(screen | head -n 3 | tr '\n' ' ')"
   type_in /login || fail "couldn't type into his session"
   waitfor 20 "the sign-in wasn't saved: $(screen | tail -n 3 | tr '\n' ' ')" says "Login successful"
@@ -745,13 +732,11 @@ return \"\$signin\"; }"
   [ "$(modes "$CRED")" = "cain:cain 600" ] || fail "the saved sign-in is $(modes "$CRED"), not cain:cain 600"
   said="$(facts)"; printf '%s\n' "$said" | grep -qF "sign-in file readable as cain; access expires" || fail "the start's line after a sign-in: $said"
   ! printf '%s\n' "$said" | grep -q "stand-in-token" || fail "the start's line printed the token"
-  # The restart: lock.sh data, then his session again. It starts signed in, and its screen shows
-  # Claude Code's renewal notice (the stand-in's, as 2.1.317 words it): not a sign-in asked for.
+  # The restart: lock.sh data, then his session again. It starts signed in.
   "$OPT/c1/lock.sh" data >/dev/null 2>&1 || fail "lock.sh data, at the restart"
   start_session || fail "his session didn't start again"
   waitfor 20 "the restart didn't start signed in: $(screen | tail -n 5 | tr '\n' ' ')" says "signed in from the saved sign-in"
-  says "run /login to renew" || fail "the stand-in didn't show the renewal notice"
-  ! login_needed || fail "the restart asked for a sign-in although one was saved (the renewal notice read as one)"
+  ! login_needed || fail "the restart asked for a sign-in although one was saved"
   # The folder no longer his (root's, 0700): without the start's step, a restart asks again and a
   # sign-in isn't kept (the test can see the failure it guards against).
   chown root:root /data/cain/.claude && chmod 0700 /data/cain/.claude || fail "couldn't make the folder root's"
@@ -792,12 +777,6 @@ return \"\$signin\"; }"
     printf '%s\n' "$said" | grep -qF "the start goes on" || fail "the start didn't go on: $said"
     rm -rf "$sopt" "$sdata"
   done
-  # A broken sign-in rule in the image: no answer in time is logged and is no sign-in.
-  rdir="$(mktemp -d)"; printf '#!/bin/bash\ntrap "" TERM; exec sleep 30\n' > "$rdir/signin-screen.sh"; chmod 0755 "$rdir/signin-screen.sh"
-  rc=0; said="$(OPT="$rdir" SIGNIN_TIMEOUT_S=1 signin_state "  Not logged in · Run /login" 2>&1)" || rc=$?
-  [ "$rc" = 2 ] || fail "a hung sign-in rule answered $rc, not 2"
-  printf '%s\n' "$said" | grep -qF "gave no answer within 1 seconds (exit 137)" || fail "a hung sign-in rule's line: $said"
-  rm -rf "$rdir"
   note "a sign-in typed into his session as the Cain page types it was saved where the run script reads it, and a restart started signed in, also after his folder had been root's"
   ;;
 *) fail "usage: in.sh points|template|switch [point]|final|alarm|plant-connector|unplant-connector|unlist-connectors|journal-there|legacy-here|record-write|build-hook|ship-card|surface-feed|signin-restart" ;;

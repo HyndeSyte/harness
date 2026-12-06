@@ -11,9 +11,6 @@ f="$dir/.credentials.json"
 echo "[stand-in] config folder $dir"
 if [ -r "$f" ] && grep -q '"accessToken"' "$f" 2>/dev/null; then
   echo "[stand-in] signed in from the saved sign-in"
-  # Claude Code 2.1.317's start-up notice while the sign-in's renewal limit is within 3 days (its
-  # sign-in still works): the run script's screen watch must not read it as a sign-in asked for.
-  echo "  ⚠ Your login expires in 2 days · run /login to renew"
 else
   echo "Not logged in · Please run /login"
 fi

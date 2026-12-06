@@ -35,7 +35,6 @@
 // counts as an install, Cain 0.15.0); outside that day an alarm gives the count, the window and what root saw only.
 // The owner's Stop (stop.json) stops jobs, cards and merges, not his session, so none of this reads it.
 // Only the App's own stopped mode (the mode file says none) silences the liveness alarms and pings.
-import { join } from "node:path";   // signin-screen.sh, beside the probe's folder (the one script it runs, signinScreen)
 
 export const PASS_EVERY_S = 300;
 export const SLACK_S = PASS_EVERY_S / 2;         // each deadline compared with half a pass of slack (pass jitter)
@@ -94,45 +93,11 @@ export const LAYER_WORDS: Record<Layer, string> = {
 // What his screen shows, read from a capture of his pane (prompt-state.sh for his prompt, and the
 // sign-in and API-error screens by their words in the last lines).
 export type Screen = "ready" | "working" | "signin" | "api" | "other";
-// Whether the screen shows Claude Code asking for a sign-in: one rule, signin-screen.sh (Cain 0.27.2), the
-// same script the run script's login_needed runs, handed the capture on stdin (it reads its last 12 lines
-// that aren't blank). Exit 0 yes, 1 no. Then, the same way, the probe's own check of a sign-in under way
-// (signin-screen.sh under-way: Claude Code's paste-code box or its sign-in link, read only from its own
-// lines, never his words or a typed line), kept apart because it is a sign-in Dane started. Any other
-// answer, or none within the bound, is a broken rule: "error: <what>", never a sign-in (no fallback
-// pattern), which screenOf hands its caller to log, and the next pass reads the screen again. The pane's
-// width (tmux's #{pane_width}, read with the capture) goes to it as SIGNIN_COLS, for its footer.
-export const SIGNIN_SCRIPT = join(import.meta.dir, "../signin-screen.sh");
-export const SIGNIN_MS = 10000;
-export type SigninAnswer = "signin" | "none" | `error: ${string}`;
-function runRule(capture: string, script: string, args: string[], ms: number, cols?: number): 0 | 1 | string {
-  try {
-    const r = Bun.spawnSync(["bash", script, ...args], { stdin: new TextEncoder().encode(capture), stdout: "ignore", stderr: "ignore",
-      timeout: ms, killSignal: "SIGKILL", env: { PATH: process.env.PATH ?? "/usr/bin:/bin", LC_ALL: "C.UTF-8", SIGNIN_COLS: cols === undefined ? "" : String(cols) } });
-    if (r.exitCode === 0 || r.exitCode === 1) return r.exitCode;
-    if (r.signalCode) return `no answer within ${ms / 1000} seconds (stopped by ${r.signalCode})`;
-    return `exit ${r.exitCode}`;
-  } catch { return "couldn't run"; }
-}
-// The probe's log line for a broken rule (main.ts screenFrom), once a pass.
-export const SIGNIN_BROKEN = (why: string) => `the sign-in rule couldn't read his screen (${why}): no sign-in alarm from it this pass; read again next pass`;
-export function signinScreen(capture: string, script = SIGNIN_SCRIPT, ms = SIGNIN_MS, cols?: number): SigninAnswer {
-  for (const args of [[], ["under-way"]]) {
-    const r = runRule(capture, script, args, ms, cols);
-    if (r === 0) return "signin";
-    if (r !== 1) return `error: signin-screen.sh${args.length ? " under-way" : ""}: ${r}`;
-  }
-  return "none";
-}
-// The rule as the probe runs it, with the pane's width when it was read.
-export const signinAt = (capture: string, cols?: number): SigninAnswer => signinScreen(capture, SIGNIN_SCRIPT, SIGNIN_MS, cols);
+const SIGNIN = /run \/login|token has expired|authentication_error|invalid api key|not logged in|paste.*code|oauth\/authorize/i;
 const API = /api error|overloaded_error|internal server error|request timed out|connection error|api_error|rate_limit_error|\b(500|502|503|529)\b.*(error|status)|retrying in \d+/i;
-export function screenOf(capture: string, promptState: string, signin: (capture: string, cols?: number) => SigninAnswer = signinAt,
-                         onError: (why: string) => void = () => {}, cols?: number): Screen {
+export function screenOf(capture: string, promptState: string): Screen {
   const last = capture.split("\n").filter((l) => l.trim()).slice(-12);
-  const s = signin(capture, cols);
-  if (s === "signin") return "signin";
-  if (s !== "none") onError(s.slice("error: ".length));
+  if (last.some((l) => SIGNIN.test(l))) return "signin";
   if (last.some((l) => /esc to interrupt/i.test(l))) {
     // A turn at work that is only retrying the model's API is the API not answering.
     return last.some((l) => API.test(l)) ? "api" : "working";
