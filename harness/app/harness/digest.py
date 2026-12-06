@@ -62,6 +62,7 @@ class Digest:
     text: str
     facts: dict = field(default_factory=dict)
     named: tuple = ()    # the ledger inputs it named as not working (inputs.Watch.digest_sent)
+    stale: tuple = ()    # the waiting requests it said have no live card (waiting.settle_digest)
 
 
 def _ago(now: datetime, then: datetime) -> str:

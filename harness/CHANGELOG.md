@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.27.0
+
+- **Each waiting line in the morning digest says what it is.** Instead of "a change you asked for at 7:12 AM Mon, waiting for your tap", it names the change (add, move or remove), the event as your calendar has it, its day and time, the calendar (Gmail or Family) and when you asked, for example: Move "PT - Example Clinic" on Gmail, Fri Oct 23 at 11:00 AM, to Fri Oct 23 at 11:30 AM, asked 7:12 AM Wed: card up, waiting for your tap.
+- **It says why it still waits:** card up (a card with buttons is there for your tap), card on its way, held until the post-install check, card expired, or no card. Never a job number, card id or machine time. The order and the "(waiting 5d)" age are as before.
+- **Old ones stop piling up.** One whose card expired, or that never got a card, is said once as "nothing changed". After that one digest it is no longer listed: it is kept in Harness's records, marked expired, with a receipt. Nothing is ever written to a calendar for it, and a card's buttons that ran out come off.
+- **Cain can list and clear them.** He can now see every request waiting on your tap, with the card it is on, and clear an old one at a time. He can't clear one whose card is still up with buttons: that stays yours to tap.
+
 ## 0.26.3
 
 - **A timed event that already ended comes off Family too.** When you ask to take off a Gmail event that ended earlier today, the card and the receipt say "(Gmail and Family)", and the copy Harness made on Family goes with it. "Ended" means its end time has passed in the event's own time zone. All-day events aren't included: their copy stays, as before. This only happens when Harness can see that Gmail event in the same read; otherwise it works as before.

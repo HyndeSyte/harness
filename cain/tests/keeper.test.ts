@@ -126,6 +126,39 @@ describe("keeper.sh against a fake link", () => {
     } finally { server.stop(true); }
   }, 30_000);
 
+  test.skipIf(!ready)("waiting lists the requests waiting on his tap, and expire names exactly one, keyed (0.27.3)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "keeper-"));
+    writeFileSync(join(dir, ".env"), `DISCORD_BOT_TOKEN=${TOKEN}\n`);
+    writeFileSync(join(dir, "access.json"), JSON.stringify({ dmPolicy: "allowlist", allowFrom: ["4242"], groups: {} }));
+    const key = createHmac("sha256", TOKEN).update("harness-handover-v1").digest("hex");
+    const seen: { path: string; keyed: boolean; body: any }[] = [];
+    const server = Bun.serve({ port: 0, async fetch(req) {
+      seen.push({ path: new URL(req.url).pathname, keyed: req.headers.get("x-harness-key") === key, body: JSON.parse(await req.text()) });
+      return Response.json({ status: "ok", waiting: [] });
+    } });
+    const env = { ...process.env, CAIN_HARNESS: `http://127.0.0.1:${server.port}`, CAIN_KEEPER_TEST: "1", CAIN_DISCORD_DIR: dir };
+    const keeper = async (...args: string[]) => {
+      const p = Bun.spawn(["bash", KEEPER, ...args], { env, stdout: "pipe", stderr: "pipe" });
+      const out = (await new Response(p.stdout).text()).trim();
+      return { code: await p.exited, out };
+    };
+    const id = "0f1e2d3c-4b5a-4697-8877-665544332211";
+    try {
+      expect(await keeper("waiting")).toMatchObject({ code: 0 });
+      expect(await keeper("waiting", "expire", id)).toMatchObject({ code: 0 });
+      expect(seen).toEqual([
+        { path: "/waiting", keyed: true, body: {} },
+        { path: "/waiting", keyed: true, body: { state: "expire", expire: id } },
+      ]);
+      // Nothing goes out for an id that isn't one, a missing id, two ids, or another word.
+      expect(await keeper("waiting", "expire")).toMatchObject({ code: 2 });
+      expect(await keeper("waiting", "expire", "P31")).toMatchObject({ code: 2 });
+      expect(await keeper("waiting", "expire", id, id)).toMatchObject({ code: 2 });
+      expect(await keeper("waiting", "clear")).toMatchObject({ code: 2 });
+      expect(seen.length).toBe(2);
+    } finally { server.stop(true); }
+  }, 30_000);
+
   test.skipIf(!ready)("fastpath starts a smoke run, names it, or turns off; no pass or fail record is sent", async () => {
     const dir = mkdtempSync(join(tmpdir(), "keeper-"));
     writeFileSync(join(dir, ".env"), `DISCORD_BOT_TOKEN=${TOKEN}\n`);

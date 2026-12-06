@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.27.3
+
+- Cain can now ask the calendar App for every calendar change still waiting on your tap: what it is, which calendar, why it waits, and the card it is on. He can clear an old one whose card ran out or never went out, one at a time. Nothing is ever changed on a calendar by this, and a card still up with buttons is never cleared.
+
 ## 0.27.2
 
 - A restart starts with Cain's sign-in his own. Each start makes sure Cain's own Claude folder belongs to him, with exactly the right permissions, so a sign-in can always be saved there and a restart finds it, and says so in the log when it had to fix it. That step can't hold up a start: after 20 seconds it is stopped, the log says so with its exit code, and Cain starts anyway. It only ever hands Cain what is his or the App's own; anything else it finds there is left as it is and named in the log.

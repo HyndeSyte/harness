@@ -33,7 +33,7 @@ from typing import Callable
 from zoneinfo import ZoneInfo
 
 from . import (approvals, callbacks, choices, commands, daily, effects, ingress_filter, integrity, migrate,
-               handover, policy, provenance, render, rules, scrub, vault, watch)
+               handover, policy, provenance, render, rules, scrub, vault, waiting, watch)
 from .calendar_change import CalendarChange
 from .chat import Decision, Incoming
 from .config import Config
@@ -653,7 +653,7 @@ class Controller:
                 {"press": self._press, "digest": self._cain_digest,
                  "morning-posted": self._morning_posted,
                  "meanings": self._meanings, "places": self._places,
-                 "fastpath": self._fastpath}.get(h.kind, self._handover)(h)
+                 "fastpath": self._fastpath, "waiting": self._waiting}.get(h.kind, self._handover)(h)
             except LedgerBusy:
                 if h.kind == "press" and h.intent and self._tap_ingested(h.press):
                     # Seventeenth round: acted on in part (its intent written and the tap taken into the records),
@@ -3441,6 +3441,24 @@ class Controller:
                              "or it isn't 7:00 AM yet.")
             return
         h.finish("ok", render.plain(self.ledger.get_meta("last_digest_text") or ""))
+
+    def _waiting(self, h) -> None:
+        """Cain's keeper.sh waiting (0.27.0): every request waiting on his tap, with its id, the event, calendar,
+        change, why it waits and its card's Discord message id; or, with an id that came with an "expire" body,
+        that one request marked expired with a receipt. Refused for one whose card is still up with buttons.
+        Never a calendar write."""
+        tz = self.config.timezone if self.config is not None else "America/New_York"
+        if h.expire:
+            status, said = waiting.expire(self.ledger, tz, h.expire, by="cain")
+            h.finish(status, said)
+            return
+        if h.state == "expire":
+            h.finish("refused", "Name the request: keeper.sh waiting expire <id>, with an id from keeper.sh waiting. "
+                                "Nothing changed.")
+            return
+        rows = waiting.listing(self.ledger, tz)
+        h.finish("ok", f"{len(rows)} request(s) waiting on his tap." if rows else "Nothing is waiting on his tap.",
+                 waiting=rows)
 
     def _fastpath(self, h) -> None:
         """Cain's keeper.sh fastpath (0.24.0, fourth to sixth rounds). "smoke-start" starts a smoke run
