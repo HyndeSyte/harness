@@ -256,7 +256,7 @@ function realBot(o: { discord?: "ok" | "down" | "timeout-joined"; ha?: boolean }
   writeFileSync(join(d, "bin", "curl"), `#!/bin/bash
 p=""; data=""; bin=""; url=""
 for a in "$@"; do [ "$p" = -d ] && data="$a"; [ "$p" = --data-binary ] && bin="$a"; case "$a" in http*) url="$a" ;; esac; p="$a"; done
-if [ -n "$bin" ]; then cat > /dev/null; printf '%s' "$bin" | jq -r '.state + " " + .alarm' | grep -v '^test ' >> "${d}/ha"; exit 0; fi
+if [ -n "$bin" ]; then cat > /dev/null; printf '%s' "$bin" | jq -r '.state + " " + .alarm' | grep -v '^test ' >> "${d}/ha"; printf '%s\\n' "$bin" >> "${d}/ha.jsonl"; exit 0; fi
 case "$url" in
   */users/@me/channels) echo '{"id":"42"}'; exit 0 ;;
   */channels/42/messages)
@@ -275,9 +275,10 @@ exit 7
   const run = (...a: string[]) => Bun.spawnSync(["bash", NOTICE, ...a], { env, stdout: "pipe", stderr: "pipe" });
   const sent = (): { content: string; flags: number }[] => (existsSync(join(d, "bot.jsonl")) ? readFileSync(join(d, "bot.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
   const ha = () => (existsSync(join(d, "ha")) ? readFileSync(join(d, "ha"), "utf8").split("\n").filter(Boolean) : []);
+  const haPosts = (): { state: string; alarm: string; title: string; message: string }[] => (existsSync(join(d, "ha.jsonl")) ? readFileSync(join(d, "ha.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((p) => p.state !== "test") : []);
   const state = (g: string) => readFileSync(join(d, "c1", "notice.d", g), "utf8");
   const mode = (m: string) => writeFileSync(join(d, "mode"), m);
-  return { d, run, sent, ha, state, mode };
+  return { d, run, sent, ha, haPosts, state, mode };
 }
 const MOMENT4 = ["asked-loop", "13 in 24 hours", "update-asked", "Cain 0.24.3, installed 3 minutes ago",
   "start-loop", "13 starts in 24 hours: 13 asked", "update-starts", "Cain 0.24.3, installed 3 minutes ago"];
@@ -318,6 +319,21 @@ describe("review round 1, fix 2: a quiet alarm his bot doesn't take in a moment 
     expect(r.exitCode).toBe(0);
     expect(w.sent()).toEqual([]);
     expect(w.ha().sort()).toEqual(["on asked-loop", "on update-asked"]);
+    // (round 2) Each post carries its own alarm's title and text, not the last one built in the moment.
+    const own = (k: string, c: string) => Bun.spawnSync(["bash", NOTICE, "text", k, c], { stdout: "pipe", env: { ...process.env, NOTICE_DATA: "/nonexistent" } }).stdout.toString();
+    const posts = w.haPosts();
+    expect(posts.length).toBe(2);
+    const asked = posts.find((p) => p.alarm === "asked-loop")!, update = posts.find((p) => p.alarm === "update-asked")!;
+    expect(asked.message).not.toBe(update.message);
+    expect(asked.title).not.toBe(update.title);
+    expect(asked.message).toContain("13 in 24 hours");
+    expect(asked.message).not.toContain("Cain 0.24.3");
+    expect(update.message).toContain("Cain 0.24.3, installed 3 minutes ago");
+    expect(update.message).not.toContain("13 in 24 hours");
+    expect(own("asked-loop", "13 in 24 hours")).toContain(asked.title);
+    expect(own("asked-loop", "13 in 24 hours")).toContain(asked.message);
+    expect(own("update-asked", "Cain 0.24.3, installed 3 minutes ago")).toContain(update.title);
+    expect(own("update-asked", "Cain 0.24.3, installed 3 minutes ago")).toContain(update.message);
     for (const g of ["asked", "update"]) expect(w.state(g)).toMatch(/^discord 0$/m);
     // Home Assistant's own daily rule: the next tick posts nothing more.
     w.run("tick");

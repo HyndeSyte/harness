@@ -558,6 +558,8 @@ send_held() {
     case " $done_g " in *" ${HELD_G[$j]} "*) continue ;; esac
     done_g="$done_g ${HELD_G[$j]}"
     load "${HELD_G[$j]}" && [ "$clear" != 1 ] && [ "$discord" != 1 ] && quiet "$kind" || continue
+    # (round 2) Its own title and text, built here so the push never carries another alarm of this moment's words.
+    alarm "$kind" "$cause" || continue
     said=""; missed=""; ha_deliver "$(date +%s)"
     save || { HELD_RC=1; continue; }
     [ -z "$said" ] || echo "[cain] alarm '$kind' sent to $said: his bot didn't take this moment's message"
