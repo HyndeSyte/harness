@@ -86,7 +86,7 @@ describe("each caller opens only its own routes", () => {
     expect(routeAllowed("root", "/ship")).toBe(false);
   });
 
-  test("/feed-dry (0.27.4, the site filter's card) is root's alone: refused for Cain and the specialist", () => {
+  test("/feed-dry (0.27.5, the site filter's card) is root's alone: refused for Cain and the specialist", () => {
     expect(ROOT_ROUTES.has("/feed-dry")).toBe(true);
     expect(CAIN_ROUTES.has("/feed-dry")).toBe(false);
     expect(SPECIALIST_ROUTES.has("/feed-dry")).toBe(false);

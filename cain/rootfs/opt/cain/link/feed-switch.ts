@@ -1,4 +1,4 @@
-// The site filter's switch (Cain 0.27.4): the files in root's feed folder (/data/surface-feed, 0711) that the link reads and
+// The site filter's switch (Cain 0.27.5): the files in root's feed folder (/data/surface-feed, 0711) that the link reads and
 // writes for his tap on the filter card (core.ts feedDryTap). The feed writes `pending` (the run its newest card is for); his
 // Turn on writes that id to `enabled`, which the feed checks again against its own record of the run (feed/main.ts enabledOk),
 // and his Keep off writes it to `declined`. Each written whole: a temp file, synced, renamed, the folder synced; root's 0600.

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.27.4
+## 0.27.5
 
 - When your site pauses for a new filter run, a card now comes to your Discord DM: "Your site is paused: turn the new filter run on?", with the counts in plain words and two buttons, Turn on and Keep off. No command at the Pi any more.
 - Turn on starts your site updating within a few minutes, and the card then says when it updated. Keep off leaves your site as it was until the filter changes, and the reminder about it stops.
@@ -8,6 +8,10 @@
 - If the filter changes between your tap and the upload, nothing goes up: a fresh card follows.
 - A filter run already waiting when you install this gets its card right away.
 - The phone alarm about the pause no longer shows the filter's id.
+
+## 0.27.4
+
+- Cain can now ask the calendar App for every calendar change still waiting on your tap: the kind of change, which calendar, its day and time, why it waits, and the card it is on. He never sees the event's title. He can clear an old one whose card ran out or never went out, one at a time and only when he names it as he last listed it. Nothing is ever changed on a calendar by this, and one whose card is up with buttons, on its way to you, held until the post-install check, shared with another request, or not yet past its card's lifetime by how long the calendar App has run (an hour for one with no card) is never cleared.
 
 ## 0.27.3
 

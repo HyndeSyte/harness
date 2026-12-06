@@ -115,7 +115,7 @@ export const DRILL_PREFIX = "k:drill:";
 // Keeper 0.1.15 item 8: the refused-drill page's one button: his tap clears the refused intent, so installs go as usual again.
 export const DRILL_CLEAR_LABEL = "Clear the drill";
 export const DRILL_CLEAR = "k:drill-clear";
-// Cain 0.27.4: the site filter's dry run card (feed/main.ts dryLine; feedDryCard, feedDryTap below). Root's feed asks for it on
+// Cain 0.27.5: the site filter's dry run card (feed/main.ts dryLine; feedDryCard, feedDryTap below). Root's feed asks for it on
 // the root socket only (/feed-dry); his Turn on writes the run's id to the feed's switch, his Keep off writes it as declined.
 export const FEED_ON_LABEL = "Turn on";
 export const FEED_OFF_LABEL = "Keep off";
@@ -418,7 +418,7 @@ export interface Shown {
   values?: string[];                 // an ask: the values it quoted ("..."), as the link posted it, for owner reuse (0.12.0, askValues)
   rotation?: { id: string };        // the link's card for the keeper's old Healthchecks key (Keeper 0.1.9, rotation.ts)
   drill?: { mode: DrillMode; version?: string };   // the link's drill card (Keeper 0.1.13, drill.ts): his tap sets the one-shot drill flag (0.1.14: for that version)
-  feedDry?: { id: string; updated?: boolean };   // (Cain 0.27.4) the site filter's dry run card: the run's id; updated, the line saying the site updated was added
+  feedDry?: { id: string; updated?: boolean };   // (Cain 0.27.5) the site filter's dry run card: the run's id; updated, the line saying the site updated was added
   drillPage?: { key: string; clear?: boolean };   // (Keeper 0.1.14) a drill that installed nothing, told to him once per key (drill.ts); 0.1.15: clear, its Clear button
   space?: { pr: number; head: string; app: string; version: string };   // the free-space card (Keeper 0.1.10, ship-pass.ts; 0.1.11: no button)
   retry?: { attempt: string; what: "claim" | "cancel" };   // the card offering a retry after a keeper answer that wasn't a plain success (Keeper 0.1.11)
@@ -707,7 +707,7 @@ const about = (item?: string, question?: string) =>
 // Turn back on once a newer notice carries it.
 function outcomeLine(m: Shown | undefined): string {
   if (!m) return EXPIRED;
-  // (Cain 0.27.4) a filter card says why its buttons came off; once answered, the tap's own edit already said it.
+  // (Cain 0.27.5) a filter card says why its buttons came off; once answered, the tap's own edit already said it.
   if (m.feedDry && m.outcome) return m.outcome === "answered" ? "" : m.why && m.why.endsWith(".") ? m.why : EXPIRED_TAP;
   if (m.kind === "morning" || m.kind === "notice" || m.kind === "plain" || m.why === MOVED || m.why === REPOSTED) return "";
   if (m.outcome === "answered") return m.label ? `You answered: ${m.label}` : m.words ? "You answered in a message" : "Answered";
@@ -781,7 +781,7 @@ export interface Deps {
   // Keeper 0.1.13: his tap on the drill card, signed by the link's Ship key and kept by root as the drill flag (drill.ts armFlag)
   armDrill?: (mode: DrillMode, version: string) => { ok: boolean; why: string };   // (Keeper 0.1.14) bound to the version the card names
   clearDrill?: () => boolean;                                      // (Keeper 0.1.15) his Clear tap: the refused drill intent removed
-  // (Cain 0.27.4) the site filter's switch, root's (/data/surface-feed): the id the feed waits on (pending; null: none or
+  // (Cain 0.27.5) the site filter's switch, root's (/data/surface-feed): the id the feed waits on (pending; null: none or
   // unreadable), and his tap written: Turn on writes the id to enabled, Keep off writes it to declined. Absent: nothing is written.
   feedPending?: () => string | null;
   feedEnable?: (id: string) => { ok: boolean; why: string };
@@ -1945,7 +1945,7 @@ export class Link {
     this.d.relay(`Dane tapped ${DRILL_CLEAR_LABEL}: installs of Cain go as usual again (no drill is armed). Nothing else to tell him.`);
     return "drill cleared";
   }
-  // -- the site filter's dry run card (Cain 0.27.4, feed/main.ts) --
+  // -- the site filter's dry run card (Cain 0.27.5, feed/main.ts) --
   // Root's feed asks on the root socket (/feed-dry) with the run's id and its counts; the card is built here from the counts
   // alone. One card per id: an open one is left as it is, an answered one isn't posted again, and a newer run's card replaces
   // every older one (its buttons off). {id, uploaded}: the feed uploaded under that run, so the open cards are retired and the
@@ -3177,7 +3177,7 @@ export class Link {
     if (rec.drill && cid === `${DRILL_PREFIX}${rec.drill.mode}`) return this.underKey(`drill:${rec.drill.mode}`, () => this.drillTap(it, msgId));
     // Keeper 0.1.15: his Clear tap on a refused-drill page, under the drill's own lock
     if (rec.drillPage?.clear && cid === DRILL_CLEAR) return this.underKey("drill:clear", () => this.drillClearTap(it, msgId));
-    // Cain 0.27.4: his tap on a filter card, under the filter card's lock. A filter button on any other record, or one naming
+    // Cain 0.27.5: his tap on a filter card, under the filter card's lock. A filter button on any other record, or one naming
     // another run, is a dead tap: never passed on.
     if (rec.feedDry || cid.startsWith(FEED_ON) || cid.startsWith(FEED_OFF)) {
       if (rec.feedDry) return this.underKey("feed-dry", () => this.feedDryTap(it, cid, msgId));

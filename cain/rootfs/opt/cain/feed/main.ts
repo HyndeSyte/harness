@@ -18,7 +18,7 @@ export interface Env {
   oldKey: { path: string; id: string }; pending: string; probeNew?: (t: Tokens) => Promise<C.Answer>;
   asSurface: string[]; asCain: string[]; notice: string[]; rootUid: number; surfaceIds: [number, number];
   gitExtra: string[]; now: () => number; fetch: typeof fetch;
-  // Cain 0.27.4: a POST to the link's root socket (/run/cain/link.sock): its status and JSON answer, or null when it didn't answer.
+  // Cain 0.27.5: a POST to the link's root socket (/run/cain/link.sock): its status and JSON answer, or null when it didn't answer.
   // Absent: the link is never reached (its card stays owed).
   toLink?: (path: string, body: unknown) => Promise<{ status: number; body: any } | null>;
 }
@@ -172,12 +172,12 @@ export interface State {
   // Review round 1 of 0.27.1: a notice notice.sh didn't take (a refusal, a gate hold, its lock), per kind, tried again
   // on the retry backoff while uploads stay held, apart from the upload wait.
   owed?: Record<string, { cause: string; same: string; at: number; n: number }>;
-  // Cain 0.27.4: the site filter's card (link/core.ts feedDryCard) for the newest passing dry run: owed until the link took it,
+  // Cain 0.27.5: the site filter's card (link/core.ts feedDryCard) for the newest passing dry run: owed until the link took it,
   // posted, declined (his Keep off), retire (an upload went: the link takes the open cards off), done. Retried on the retry backoff.
   card?: FeedCard;
 }
 export interface FeedCard { id: string; counts: C.Counts; why?: "again" | "vocab"; state: "owed" | "posted" | "declined" | "retire" | "done"; at: number; n: number; uploaded?: number }
-// A dry run's line as raised before 0.27.4 (`<id> <in> <term> <word and other> <up> <vocab> <allow>[ again]`), for its card.
+// A dry run's line as raised before 0.27.5 (`<id> <in> <term> <word and other> <up> <vocab> <allow>[ again]`), for its card.
 export function cardFromLine(line: string | undefined): Pick<FeedCard, "id" | "counts" | "why"> | null {
   const m = /^([0-9a-f]{16}) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+)( again)?$/.exec(line ?? "");
   if (!m) return null;
@@ -461,7 +461,7 @@ export function makeFeed(e: Env) {
     return { code: r?.code ?? 99, counts, approval, prints: C.printsOf(text.toString("utf8")), id: sha(Buffer.concat([Buffer.from(`${JSON.stringify(counts)}\0`), text])).slice(0, 16), text, err: r?.err ?? "" };
   }
   // `again`: the same filter run again because the approved dry run predates row digests (Cain 0.24.0); `vocab`: held for many new
-  // rows up only through a word list. Cain 0.27.4: a passing run is named in pending (root's 0600) and its card is owed to the link.
+  // rows up only through a word list. Cain 0.27.5: a passing run is named in pending (root's 0600) and its card is owed to the link.
   function dryLine(c: ReturnType<typeof check>, owner: string, now: number, again = false, vocab = false) {
     const pass = c.code === 0 && !!c.counts && !!c.approval && !!c.prints && c.counts.rowsIn > 0 && c.counts.up > 0;
     st.dry[c.id] = { owner, pass, left: c.counts ? C.leftOf(c.counts) : 0, vocab: c.counts?.vocab ?? 0, prints: c.prints ?? undefined, at: now };
@@ -486,7 +486,7 @@ export function makeFeed(e: Env) {
   };
   const unblock = () => { if (st.setup) { st.setup = undefined; clear("surface-setup"); } };
 
-  // The filter card's step (Cain 0.27.4), at the end of every tick, under the lock: a run raised before this version gets its card
+  // The filter card's step (Cain 0.27.5), at the end of every tick, under the lock: a run raised before this version gets its card
   // (from pending or its raised line, no new dry run); his Keep off (declined, written by the link) clears the dry run's alarm; an
   // owed card or retirement is sent on the retry backoff (the alarm itself went through notice.sh as before); and a card the link's
   // records no longer have (records lost) is owed again, while pending still names it.
@@ -499,7 +499,7 @@ export function makeFeed(e: Env) {
       if (was && flag?.pass && flag.at > (st.last?.at ?? 0) && idOf("enabled") !== was.id && (!idOf("pending") || idOf("pending") === was.id)) {
         if (!idOf("pending")) writeAtomic(p("pending"), `${was.id}\n`);
         st.card = { ...was, state: "owed", at: 0, n: 0 };
-        log("the dry run waiting from before 0.27.4 gets its card");
+        log("the dry run waiting from before 0.27.5 gets its card");
       }
     }
     const k = st.card;
@@ -672,7 +672,7 @@ export function makeFeed(e: Env) {
     st.started = true;
     st.wait = undefined;
     clearAll();
-    // Cain 0.27.4: the link takes the open filter cards off, and the one he turned on says when the site updated.
+    // Cain 0.27.5: the link takes the open filter cards off, and the one he turned on says when the site updated.
     if (st.card && st.card.state !== "done") st.card = { ...st.card, id: enabled, state: "retire", at: 0, n: 0, uploaded: now };
     clear("surface-dryrun");
     log(`uploaded: ${c.counts.rowsIn} rows in, ${C.leftOf(c.counts)} left out, ${c.counts.up} up`);

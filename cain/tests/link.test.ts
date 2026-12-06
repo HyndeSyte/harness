@@ -152,7 +152,7 @@ describe("the gateway protocol", () => {
   });
 });
 
-// Cain 0.27.4: the site filter's card (link/core.ts feedDry, feedDryTap; link/feed-switch.ts writes the switch).
+// Cain 0.27.5: the site filter's card (link/core.ts feedDry, feedDryTap; link/feed-switch.ts writes the switch).
 import { CAIN_ROUTES, routeAllowed } from "../rootfs/opt/cain/link/auth";
 import { linkRoutes } from "../rootfs/opt/cain/link/http";
 import { EXPIRED_TAP, FEED_OFF, FEED_OFF_LINE, FEED_ON, FEED_ON_LINE, FEED_REPLACED, FEED_TITLE, feedCountsOf } from "../rootfs/opt/cain/link/core";
@@ -170,7 +170,7 @@ async function feedCard(r: ReturnType<typeof rig>, id = RUN_A, extra: object = {
   return r.msg(a.message!);
 }
 
-describe("the site filter's card (Cain 0.27.4)", () => {
+describe("the site filter's card (Cain 0.27.5)", () => {
   test("is built from the counts alone: the title, the counts in words, Turn on and Keep off; no id and no command", async () => {
     const r = rig();
     const m = await feedCard(r);

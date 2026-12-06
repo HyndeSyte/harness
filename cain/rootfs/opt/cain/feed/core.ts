@@ -185,7 +185,7 @@ export function rotationAlarm(s: Setup, now: number): string | null {
 export interface WaitRow { message: string; text: string | null; posted: number; item: string | null; title?: "first-line" }
 export interface Waiting { dm: string; rows: WaitRow[] }
 export const TEXT_MAX = 4000; // the exporter's MATCH_SPAN
-// Cain 0.27.4: the site filter's card (feed-dry) waits on his tap too.
+// Cain 0.27.5: the site filter's card (feed-dry) waits on his tap too.
 const ASKS_TAP = /^(?:rotation|drill|drill-page|retry|feed-dry):/;
 const SNOWFLAKE = /^[1-9]\d{14,21}$/;
 const snowTime = (id: string) => Number((BigInt(id) >> 22n) + 1420070400000n);

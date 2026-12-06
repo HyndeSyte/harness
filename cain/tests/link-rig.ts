@@ -65,7 +65,7 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
   const reviews = { list: [] as Reviewed[] | null };
   const landWaiting: (() => void)[] = [];
   const stop = { stopped: false, at: null as number | null, broken: false };
-  // The site filter's switch (Cain 0.27.4, link/feed-switch.ts): the run pending names, and what his taps wrote.
+  // The site filter's switch (Cain 0.27.5, link/feed-switch.ts): the run pending names, and what his taps wrote.
   const feed = { pending: null as string | null, enabled: [] as string[], declined: [] as string[], fail: false };
   const harnessDown = { down: false };                // the calendar specialist doesn't take taps
   const relayFail = { n: 0 };                         // Cain's next n lines fail to queue (a disk error)

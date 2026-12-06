@@ -241,7 +241,7 @@ Things on your list marked for you follow, as things to do.
 
 **What it keeps.** `/data/surface-feed` is root's (0711): `status.txt` (one line Cain may read: counts, the
 key-list line, the rotation, the last upload), `state.json`, `rotation.json` (each probe's real answer and
-time), `dry-run/`, `left-out.txt` (the words of rows left out: root's alone), `enabled`, `pending` and `declined` (0.27.4: the
+time), `dry-run/`, `left-out.txt` (the words of rows left out: root's alone), `enabled`, `pending` and `declined` (0.27.5: the
 run the newest filter card is for, and the run you kept off; the link writes `enabled` and `declined` on your tap), `old/` (the old key,
 read once as Cain), `mirror` (root's own clone of the record from GitHub, read with `github_token`, never
 pushed), `key/` (the fresh key, the uploader's alone) and `uploader/` (the uploader's own HOME and TMPDIR,
@@ -292,13 +292,13 @@ variables that script reads.
    line and retires the old key. After its Ship, from that main: the key list pipe and `wrangler pages deploy`
    (surface/README.md, Deploy by hand), then the live check.
 6. The App then proves the rotation (the new key works, the old one is refused) and sends the dry run line,
-   "Your site is paused for a new filter", with the counts. Since 0.27.4 the filter run also comes as a card in your
+   "Your site is paused for a new filter", with the counts. Since 0.27.5 the filter run also comes as a card in your
    Discord DM, "Your site is paused: turn the new filter run on?", with Turn on and Keep off (see The filter card, below).
    Only if the link can't post it for a long time: the run's id is in `/data/surface-feed/pending`, and at the Pi
    `sudo docker exec $(sudo docker ps --format '{{.Names}}' | grep 0fcc2575_cain) sh -c 'cat /data/surface-feed/pending > /data/surface-feed/enabled'`
    does the same as Turn on (0.27.2 put the command here, not in the message, which is read on a phone).
 
-**The filter card (0.27.4).** A dry run that passes is written to `pending` (root's 0600: the run's id) and handed to the
+**The filter card (0.27.5).** A dry run that passes is written to `pending` (root's 0600: the run's id) and handed to the
 link on its root socket (`POST /feed-dry` with the id and the counts, a route only root can open). The link checks the id is
 16 hex characters and the counts whole numbers that add up, and posts the card built from the counts alone (no id, no
 command): rows checked, how many would go up, how many stay home and why, and how many go up only through the large word list
@@ -316,7 +316,7 @@ replaces the older ones (their buttons come off). While everything is stopped, T
 if `enabled` can't be written you're told privately and the card stays up. If the link is down or Discord refuses the card,
 the feed tries it again after 5, 10, 20, 40 minutes and then hourly, and the phone alarm goes as before; if the link's records
 are lost, the old buttons are dead and the feed posts the card again while `pending` still names it. A run waiting from before
-0.27.4 gets its card after installing, without a new dry run. Cain can't turn a filter on: he isn't root, can't open the
+0.27.5 gets its card after installing, without a new dry run. Cain can't turn a filter on: he isn't root, can't open the
 link's root socket or write `/data/surface-feed`, and none of his routes reaches the tap.
 
 **Alarms** come through the App's own channel (Discord and your phone), once each, each kind on its own so
@@ -1196,7 +1196,7 @@ back anything, it has no Supervisor access, and no switch.
   Assistant is its way round a bot that didn't take the count. Everything else pushes as before: Cain stopped
   or not answering, a sign-in, the Watchdog switch, his site stopped or paused for a new filter, its keys,
   and the safety checks. Clears are quiet too, and so is a moment's packed message when every alarm in it is quiet (one that needs him makes it push). The keeper's lines (a rollback, a give-up) push; the probe's count of quiet heals is quiet. The site's
-  dry run says its counts in plain words, with no command (0.27.4: and no id; its card in Discord turns it on). The run script no longer sends a sign-in DM of its own: the probe's sign-in alarm is the
+  dry run says its counts in plain words, with no command (0.27.5: and no id; its card in Discord turns it on). The run script no longer sends a sign-in DM of its own: the probe's sign-in alarm is the
   one, and notice.sh itself sets the mark watch.sh reads as "he was told" once that alarm reached his bot or Home
   Assistant, so watch.sh's sign-in alarm stays the fallback when the probe isn't running. One install once sent eight DMs, four of them restart counts and two for one sign-in.
 - **Every start together**: each kind of start above is counted in its own windows, so a loop that

@@ -333,7 +333,7 @@ const link = new Link({
   armDrill: shipPriv ? (mode, version) => armFlag(drillStore, mode, version, Date.now(), (data) => edSign(null, data, shipPriv)) : undefined,
   // Keeper 0.1.15 item 8: his Clear tap on a refused-drill page
   clearDrill: () => { try { const was = drillStore.clearRefused(); if (was) console.log("[cain] link: the owner cleared the refused drill intent: installs go as usual again"); return was; } catch { return false; } },
-  // Cain 0.27.4: the site filter's switch, written only on his tap on the filter card (feed-switch.ts)
+  // Cain 0.27.5: the site filter's switch, written only on his tap on the filter card (feed-switch.ts)
   feedPending: () => siteSwitch.pending(),
   feedEnable: (id) => siteSwitch.enable(id),
   feedDecline: (id) => siteSwitch.decline(id),

@@ -1857,9 +1857,9 @@ describe("0.27.0: what waits on his tap", () => {
   });
 });
 
-// Cain 0.27.4: the site filter's card. The link's root socket is a stand-in that keeps each request and, like the link, records
+// Cain 0.27.5: the site filter's card. The link's root socket is a stand-in that keeps each request and, like the link, records
 // the card in its own records (a feedDry message), so the feed sees it there.
-describe("0.27.4: the filter card", () => {
+describe("0.27.5: the filter card", () => {
   const stOf = (r: { e: Env }) => JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8"));
   function withLink(r: { e: Env }) {
     const calls: [string, any][] = [];
@@ -1974,7 +1974,7 @@ describe("0.27.4: the filter card", () => {
     expect(l.posts().length).toBe(2);
   });
 
-  test("a dry run waiting from before 0.27.4 gets its card after installing, from its line, with no new dry run", async () => {
+  test("a dry run waiting from before 0.27.5 gets its card after installing, from its line, with no new dry run", async () => {
     const r = await rotated();
     expect(await r.tick()).toBe("dry run sent");             // no link reached: as an older version left it, then
     const st = stOf(r);

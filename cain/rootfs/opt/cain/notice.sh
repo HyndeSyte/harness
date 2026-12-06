@@ -111,7 +111,7 @@
 #   notice.sh clear surfacestale     the feed's copy of the record is GitHub's again
 #   notice.sh clear surfacesetup     the feed's blocked prerequisite is met
 #   notice.sh clear surfacewd        the feed writes its status again (tick does this itself)
-#   notice.sh clear surfacedry       (0.27.4) he kept the filter run off on its card, or the site uploaded: the dry run's alarm comes down
+#   notice.sh clear surfacedry       (0.27.5) he kept the filter run off on its card, or the site uploaded: the dry run's alarm comes down
 #   notice.sh tells <alarm> <cause> [<alarm> <cause> ...]
 #                                    (0.27.2) the restart alarms of one moment (the probe's one start or pass):
 #                                    each raised as tell does, its group, state and Home Assistant push its own,
@@ -326,7 +326,7 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
       if [[ "${2:-}" =~ ^([0-9a-f]{16})\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)(\ again)?$ ]]; then local r=("${BASH_REMATCH[@]}") a=""
         [ -n "${r[8]}" ] && a=" This is your filter run again: the dry run you turned on was made before the App kept row digests, so turn this one on to keep uploading."
 
-        # (0.27.2, the format) Counts in plain words and no shell command: a DM is read on his phone. (0.27.4) No id
+        # (0.27.2, the format) Counts in plain words and no shell command: a DM is read on his phone. (0.27.5) No id
         # either: the link posts the run's card in Discord, with Turn on and Keep off, and that tap is the way.
         local x=""
         [ "${r[6]}" = 0 ] && [ "${r[7]}" = 0 ] || x=" Of those going up, ${r[6]} pass only because of the large word list and ${r[7]} only through your allow list."
@@ -673,7 +673,7 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
     if [ "$clear" != 1 ]; then
       clear=1; cleared_text "$G"
       save || { rc=1; continue; }
-      # (0.27.4) the filter run's alarm clears on his own tap on its card, which already says what happened: no line in Discord
+      # (0.27.5) the filter run's alarm clears on his own tap on its card, which already says what happened: no line in Discord
       if [ "$discord" = 1 ] && [ "$G" != surfacedry ]; then discord_send "$CM" quiet || echo "[cain] alarm '$kind' cleared, but his bot couldn't say so" >&2; fi
     fi
     finish_clear || rc=1
