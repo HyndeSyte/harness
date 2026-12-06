@@ -713,7 +713,7 @@ signin-restart)
   # The run script's own sign-in rule lines, as its screen watch runs them each pass (its last 30 lines in
   # $last), taken from the script: 0 a sign-in asked for, 1 none, 2 a broken rule (logged).
   bashio::log.error() { printf '[signin rule] %s\n' "$1" >&2; }
-  rule="$(sed -n '/^    signin=0; printf .%s\\n. "\$last" | SIGNIN_COLS="\$cols" timeout /,/^    esac$/p' "$RUNF")"
+  rule="$(sed -n '/^    signin=0; printf .%s\\n. "\$last" | SIGNIN_COLS="\${cols:-}" timeout /,/^    esac$/p' "$RUNF")"
   printf '%s\n' "$rule" | grep -qF '"$OPT/signin-screen.sh" || signin=$?' || fail "the run script's sign-in rule lines weren't found: $rule"
   eval "signin_state() { local last=\"\$1\" cols=\"\${2:-}\" signin
 $rule

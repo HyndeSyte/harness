@@ -680,7 +680,7 @@ printf '%s' '<!doctype html><meta name=viewport content="width=device-width"><p>
     # with the pane's width.
     # 0 yes, 1 no. Any other answer, or none within its bound (124, 137 or 143 from timeout), is a broken
     # rule: logged once, this pass, as 2, with no sign-in alarm from anything else; the next pass reads again.
-    signin=0; printf '%s\n' "$last" | SIGNIN_COLS="$cols" timeout -k 2 "${SIGNIN_TIMEOUT_S:-10}" "$OPT/signin-screen.sh" || signin=$?
+    signin=0; printf '%s\n' "$last" | SIGNIN_COLS="${cols:-}" timeout -k 2 "${SIGNIN_TIMEOUT_S:-10}" "$OPT/signin-screen.sh" || signin=$?
     case "$signin" in
       0|1) ;;
       124|137|143) bashio::log.error "The sign-in rule (signin-screen.sh) gave no answer within ${SIGNIN_TIMEOUT_S:-10} seconds (exit $signin): no sign-in alarm from it this pass; read again next pass"; signin=2 ;;

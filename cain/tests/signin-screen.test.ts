@@ -223,7 +223,7 @@ describe("the sign-in rule: Claude Code 2.1.317's real screens, one table for th
   });
   test("the run script's login_needed is signin-screen.sh on its last 30 lines, and nothing else", () => {
     const run = code(read("etc/services.d/cain/run"));
-    expect(run).toContain(`signin=0; printf '%s\\n' "$last" | SIGNIN_COLS="$cols" timeout -k 2 "\${SIGNIN_TIMEOUT_S:-10}" "$OPT/signin-screen.sh" || signin=$?`);
+    expect(run).toContain(`signin=0; printf '%s\\n' "$last" | SIGNIN_COLS="\${cols:-}" timeout -k 2 "\${SIGNIN_TIMEOUT_S:-10}" "$OPT/signin-screen.sh" || signin=$?`);
     // The pane's width, read in the same loop just after the capture.
     expect(run).toContain(`    screen=$($TMUX_CMD -u capture-pane -p -J -t cain -S -400 2>/dev/null || true)\n    cols=$($TMUX_CMD -u display -p -t cain '#{pane_width}' 2>/dev/null | tr -cd '0-9' | head -c 5 || true)\n`);
     expect(run).toContain(`    esac\n    if [ "$signin" = 0 ]; then state=login_needed`);
