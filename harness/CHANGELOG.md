@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.27.1
+
+- **Each card now tells Cain's App what kind of card it is**: a change to approve, a question, a receipt with Undo, a choice already stored, or a notice. Harness works it out from what each button does, not from its words, and says it again whenever a card's buttons change. A choice counts as stored only when its card is changed to show the "Stored:" button for the choice you saved. If working out the kind ever fails, the card or the change to its buttons still goes out exactly as before, just without a kind, and Cain then counts it. Nothing you see on a card changes. Cain's App uses it so the Needs you list on your site shows only the cards that ask you to choose.
+
 ## 0.27.0
 
 - **Each waiting line in the morning digest says what it is.** Instead of "a change you asked for at 7:12 AM Mon, waiting for your tap", it names the change (add, move or remove), the event as your calendar has it, its day and time, the calendar (Gmail or Family) and when you asked, for example: Move "PT - Example Clinic" on Gmail, Fri Oct 23 at 11:00 AM, to Fri Oct 23 at 11:30 AM, asked 7:12 AM Wed: card up, waiting for your tap. The change it names is the one on the card it speaks of; a request with two different changes still waiting gets a line for each, and a change still waiting never hides behind an older card of the same request that ran out. A card still on its way for a change that is no longer open, or an older card that ran out, gets its own line under its own change, never under a change still waiting. Each line names the very event its change was read as on the card, never a neighbour on the same calendar; when that can't be told it says the change as you asked it.

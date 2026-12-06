@@ -8,7 +8,7 @@
 //   relay key, HMAC-SHA256(bot token, "harness-relay-v1")) gets 503 and nothing done:
 //     POST /card {text, rows, kind, expires?}  hold a card for Cain to show (direct kinds go out now;
 //                                       one with buttons goes out by itself if he hasn't shown it in about 2 minutes)
-//     POST /buttons {card, rows}        change a card's buttons (after a tap)
+//     POST /buttons {card, rows, role?} change a card's buttons (after a tap); role: what it is now (0.27.5)
 //     POST /answer {callback, text}     a short note only Dane sees, after a tap
 //     POST /relay {text}                a line for Cain
 //     GET  /card-of?m=<message id>      which card a Discord message is, and its item and question
