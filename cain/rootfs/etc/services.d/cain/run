@@ -664,11 +664,13 @@ printf '%s' '<!doctype html><meta name=viewport content="width=device-width"><p>
       "$(flag grep -Eq '"dmPolicy": *"allowlist"' "$ACCESS_FILE")" \
       "$state" "$mode" > /run/cain-web/www/status.tmp && chmod 0640 /run/cain-web/www/status.tmp && chgrp nogroup /run/cain-web/www/status.tmp \
       && mv /run/cain-web/www/status.tmp /run/cain-web/www/status.json || true
-    # (0.27.2, the format) Logged only: the probe's own sign-in alarm ("Cain needs sign-in", notice.sh) tells
-    # him, once, on his bot and his phone, and says when it clears. This loop used to send a second DM of its own.
-    if [ "$state" = login_needed ] && [ ! -f /data/alerted-login ]; then
+    # (0.27.2, the format) No DM of its own: the probe's sign-in alarm ("Cain needs sign-in", notice.sh) tells
+    # him, on his bot and his phone, and says when it clears. The mark watch.sh reads as "he was told" is set
+    # only once that alarm reached his bot, so watch.sh's own sign-in alarm stays the fallback until then
+    # (the probe not running, or not yet).
+    if [ "$state" = login_needed ] && [ ! -f /data/alerted-login ]        && grep -qx 'kind needs-signin' /data/c1/notice.d/probe 2>/dev/null && grep -qx 'discord 1' /data/c1/notice.d/probe 2>/dev/null; then
       touch /data/alerted-login
-      bashio::log.warning "Sign-in expired; the probe's sign-in alarm tells the owner"
+      bashio::log.warning "Sign-in expired; the probe's sign-in alarm told the owner"
     elif [ "$state" = ready ]; then
       rm -f /data/alerted-login
     fi

@@ -326,7 +326,7 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
         # turn a dry run on is in the documentation (Your site, step 6), keyed by the id said here.
         local x=""
         [ "${r[6]}" = 0 ] && [ "${r[7]}" = 0 ] || x=" Of those going up, ${r[6]} pass only because of the large word list and ${r[7]} only through your allow list."
-        M="Your site is paused for a new filter: of ${r[2]} rows, ${r[5]} would go up and $(( r[3] + r[4] )) stay home (${r[3]} for a private term, ${r[4]} for an unknown or name-like word).${x} It stays paused until this filter (${r[1]}) is turned on.${a}"
+        M="Your site is paused for a new filter: of ${r[2]} rows, ${r[5]} would go up and $(( 10#${r[3]} + 10#${r[4]} )) stay home (${r[3]} for a private term, ${r[4]} for an unknown or name-like word).${x} It stays paused until this filter (${r[1]}) is turned on.${a}"
       else M="Site dry run ${2:-failed}. Nothing is uploaded; the App runs it again when its filter changes."; fi ;;
     *) return 1 ;;
   esac
@@ -427,15 +427,19 @@ discord_send() {
 # whole rule. (The quiet heals' own alarm, heals-unsaid, isn't quiet: Home Assistant is its way round a bot
 # that didn't take the count.) Every other alarm (Cain stopped or not answering, a sign-in, the Watchdog switch, the site
 # stopped or waiting on him, a safety check) pushes as before. Clears and the keeper's lines are quiet too.
-QUIET_KINDS=" restarts self-loop unseen-loop boots asked-loop start-loop update-exits update-unseen update-boots update-asked update-starts restart switch-restart self-restart fresh-lock turn-long review-decisions review-holds surface-dropped surface-empty surface-lock surface-stale surface-stopped "
+QUIET_KINDS=" restarts self-loop unseen-loop boots asked-loop start-loop update-exits update-unseen update-boots update-asked update-starts restart switch-restart self-restart fresh-lock turn-long review-holds surface-dropped surface-empty surface-lock surface-stopped "
 quiet() { case "$QUIET_KINDS" in *" $1 "*) return 0 ;; esac; return 1; }
 cap1() { local x="$1"; printf '%s' "${x^}"; }
 dm_text() {   # dm_text <kind> <title> <text> <cause>
   local t="$2" b="$3" s
   for s in "$DETAILS" "$ASKED_WHO" "$WAYBACK" "$SELFRESTART" "Nothing rolls back by itself."; do b="${b//"$s"/}"; done
   case "$b" in "$t: "*) b="$(cap1 "${b#"$t: "}")" ;; esac
-  case "$RESTART_KINDS" in *" $1 "*) [ -z "$4" ] || b="$(cap1 "$4")." ;; esac
-  b="$(printf '%s' "$b" | sed 's/  */ /g; s/^ //; s/ $//')"
+  # A restart count (not the update lines, whose cause is a version) says only its count.
+  case "$1" in update-*) ;; *) case "$RESTART_KINDS" in *" $1 "*) [ -z "$4" ] || b="$(cap1 "$4")" ;; esac ;; esac
+  # One space at a time, a full stop only where none ends it, and Discord's markdown marks in a cause or log
+  # line shown as they are.
+  b="$(printf '%s' "$b" | sed 's/  */ /g; s/^ //; s/ $//; s/[_*~`]/\\&/g')"
+  case "$b" in *[.!?\)]) ;; ?*) b="$b." ;; esac
   printf '**%s**\n%s' "$t" "$b"
 }
 
@@ -722,7 +726,7 @@ case "${1:-}" in tell|tells|clear|tick|probe) ;; text) alarm "${2:-}" "$(plain "
     [ -n "$l" ] || exit 2
     if discord_send "$l" quiet; then echo "[cain] a line went to his bot"; exit 0; fi
     echo "[cain] a line didn't reach his bot: its caller keeps it and tries again" >&2; exit 1 ;;
-  *) echo "usage: notice.sh tell <alarm> [cause] [ref] | tells <alarm> <cause> [<alarm> <cause> ...] | clear running|switched|screen|delivered|phone|probe|restarts|self|boots|asked|all|update|unseen|turn|tampered|watchdog|selfrestart|review|decisions|holds|stuck|surface|surfacestale|surfacesetup|surfacewd | tick | probe | proven | hooked | say <line> | text <alarm> [cause]" >&2; exit 2 ;; esac
+  *) echo "usage: notice.sh tell <alarm> [cause] [ref] | tells <alarm> <cause> [<alarm> <cause> ...] | clear running|switched|screen|delivered|phone|probe|restarts|self|boots|asked|all|update|unseen|turn|tampered|watchdog|selfrestart|review|decisions|holds|stuck|surface|surfacestale|surfacesetup|surfacewd | tick | probe | proven | hooked | say <line> | text <alarm> [cause] | dm <alarm> [cause]" >&2; exit 2 ;; esac
 # One writer at a time: the start, the check and the ticks may all call it, and none goes on
 # without the lock.
 mkdir -p "$DIR" 2>/dev/null && exec 9>"$DIR/.lock" \

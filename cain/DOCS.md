@@ -1132,15 +1132,18 @@ back anything, it has no Supervisor access, and no switch.
   Assistant's text and here, and a title isn't said twice. Alarms the App heals by itself with nothing
   waiting on him are quiet: the restart counts (restarts, self-loop, unseen-loop, boots, asked-loop,
   start-loop and the update lines), the App restarting itself, the fresh lock, a long turn, the review
-  cap's answers and holds, and the site feed's passing troubles (dropped, empty, lock, stale, stopped). A
+  cap's holds, and the site feed's passing troubles (dropped, empty, lock, stopped). A
   quiet alarm goes to his DM as Discord's silent message (no push) and not to Home Assistant's push at all;
-  a restart count says only its count. The quiet heals' own alarm (heals-unsaid) still pushes: Home
+  a restart count says only its count (the update lines keep their sentence). The review cap's paused answers
+  and a feed that hasn't read the record for a day push: each waits on a fix. Discord's markdown marks in a
+  cause are shown as they are. The quiet heals' own alarm (heals-unsaid) still pushes: Home
   Assistant is its way round a bot that didn't take the count. Everything else pushes as before: Cain stopped
   or not answering, a sign-in, the Watchdog switch, his site stopped or paused for a new filter, its keys,
   and the safety checks. Clears, the packed restart messages and the keeper's lines are quiet too. The site's
   dry run says its counts in plain words and the filter's id, with no command (the command is under Your
   site, step 6). The run script no longer sends a sign-in DM of its own: the probe's sign-in alarm is the
-  one. On Dec 5 one install sent eight DMs, four of them restart counts and two for one sign-in.
+  one, and the mark watch.sh reads as "he was told" is set only once that alarm reached his bot, so
+  watch.sh's sign-in alarm stays the fallback when the probe isn't running. On Dec 5 one install sent eight DMs, four of them restart counts and two for one sign-in.
 - **Every start together**: each kind of start above is counted in its own windows, so a loop that
   mixes kinds (5 asked restarts and 3 unseen ends in an hour) or paces one kind under its own limits
   would stay under each of them. One combined window counts them all, whatever the kind: each
