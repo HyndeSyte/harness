@@ -480,7 +480,7 @@ export function makeFeed(e: Env) {
   // The request's pending record (root's 0600, written whole). Point 8: a decline of another generation is cleared with it, so a
   // new request is never kept off by an older answer.
   function writePending(k: FeedCard) {
-    S.writeSynced(p("pending"), S.pendingText({ gen: k.gen, id: k.id, owner: k.owner, exporter: k.exporter, at: k.made }));
+    S.writeSynced(p("pending"), S.pendingText({ gen: k.gen, id: k.id, owner: k.owner, exporter: k.exporter, at: k.made, counts: k.counts }));
     const de = S.readDecision(F, "declined");
     if (de && de.gen !== k.gen) { S.removeSynced(p("declined")); log("an older Keep off is cleared: a new filter run waits"); }
   }
@@ -520,6 +520,31 @@ export function makeFeed(e: Env) {
     }) ? "live" : "gone";
   }
 
+  // His committed answer (enabled or declined naming the request's generation) moves the request on, and Keep off takes the dry
+  // run's alarm down; otherwise pending is written again whenever it doesn't name it. Run at the card's step, and again after each
+  // call to the link, which the step makes with the lock let go (review round 2 of 0.27.5, point 5).
+  function reconcile(k: FeedCard | undefined): void {
+    if (!k || (k.state !== "owed" && k.state !== "posted")) return;
+    const en = S.readDecision(F, "enabled"), de = S.readDecision(F, "declined");
+    const answered = en?.gen === k.gen ? "on" : de?.gen === k.gen ? "declined" : null;
+    if (answered) {
+      k.state = answered;
+      clear("surface-card");
+      if (answered === "declined") clear("surface-dryrun");
+      const pr = S.readPending(F);
+      if (pr.state === "ok" && pr.rec.gen === k.gen) try { S.removeSynced(p("pending")); } catch { /* the next tick */ }
+      log(answered === "on" ? "the owner turned the new filter run on" : "the owner kept the new filter run off: its alarm is cleared");
+    } else {
+      const pr = S.readPending(F);
+      if (pr.state !== "ok" || pr.rec.gen !== k.gen) {
+        try { writePending(k); log("the waiting run's pending record was written again"); }
+        catch (x) { said.push(`the waiting run couldn't be written (${(x as Error).message}); it is written again next minute`); }
+      } else if (de && de.gen !== k.gen) {
+        try { S.removeSynced(p("declined")); log("an older Keep off is cleared: a new filter run waits"); } catch { /* the next tick */ }
+      }
+    }
+  }
+
   // The filter card's step (Cain 0.27.5), at the end of every tick, under the feed folder's lock, whatever the tick ended in:
   // 1. a run raised before this version gets its request and card (from its raised line, no new dry run);
   // 2. the request is reconciled with the files (point 3): his committed answer (enabled or declined naming its generation) moves
@@ -527,7 +552,9 @@ export function makeFeed(e: Env) {
   // 3. a posted card the link's records no longer hold live is owed again (point 4);
   // 4. a retirement, then the owed card, each sent on its own retry backoff (point 9); a card not taken by the fifth try (after the
   //    40-minute step) is told once through notice.sh, and that clears once the link takes it.
-  async function cardStep(now: number): Promise<void> {
+  // lk: the feed folder's lock, let go around each call to the link (point 5: a tap waits on no network call of the feed's) and
+  // taken back after, when pending and the answers are read again.
+  async function cardStep(now: number, lk: { release(): void; retake(): Promise<void> }): Promise<void> {
     if (st.card && !st.card.gen) st.card = undefined;            // kept before generations: made again below
     if (!st.card) {
       const raised = st.raised["surface-dryrun"] ?? st.owed?.["surface-dryrun"]?.cause;
@@ -542,26 +569,7 @@ export function makeFeed(e: Env) {
       }
     }
     const k = st.card;
-    if (k && (k.state === "owed" || k.state === "posted")) {
-      const en = S.readDecision(F, "enabled"), de = S.readDecision(F, "declined");
-      const answered = en?.gen === k.gen ? "on" : de?.gen === k.gen ? "declined" : null;
-      if (answered) {
-        k.state = answered;
-        clear("surface-card");
-        if (answered === "declined") clear("surface-dryrun");
-        const pr = S.readPending(F);
-        if (pr.state === "ok" && pr.rec.gen === k.gen) try { S.removeSynced(p("pending")); } catch { /* the next tick */ }
-        log(answered === "on" ? "the owner turned the new filter run on" : "the owner kept the new filter run off: its alarm is cleared");
-      } else {
-        const pr = S.readPending(F);
-        if (pr.state !== "ok" || pr.rec.gen !== k.gen) {
-          try { writePending(k); log("the waiting run's pending record was written again"); }
-          catch (x) { said.push(`the waiting run couldn't be written (${(x as Error).message}); it is written again next minute`); }
-        } else if (de && de.gen !== k.gen) {
-          try { S.removeSynced(p("declined")); log("an older Keep off is cleared: a new filter run waits"); } catch { /* the next tick */ }
-        }
-      }
-    }
+    reconcile(k);
     if (k?.state === "posted") {
       const look = linkCard(k.gen);
       if (look === "gone") { k.state = "owed"; k.at = 0; k.n = 0; log("the link holds no live filter card for the waiting run: it is owed again"); }
@@ -570,7 +578,10 @@ export function makeFeed(e: Env) {
     const due = (x: { at: number; n: number }) => !x.at || now - x.at >= C.retryBackoff(x.n);
     const ask = async (body: unknown) => {
       beat();
-      const r = e.toLink ? await e.toLink("/feed-dry", body) : null;
+      if (!e.toLink) return { r: null, ok: false };
+      lk.release();
+      let r: { status: number; body: any } | null;
+      try { r = await e.toLink("/feed-dry", body); } finally { await lk.retake(); }
       return { r, ok: !!r && r.status === 200 && ["posted", "open", "done"].includes(String(r.body?.status)) };
     };
     const why = (r: { status: number; body: any } | null) => (r ? ` (${r.status}${r.body?.said ? `: ${String(r.body.said).slice(0, 120)}` : ""})` : " (no answer)");
@@ -579,10 +590,11 @@ export function makeFeed(e: Env) {
       const { r, ok } = await ask({ retire: true, ...(rt.gen ? { gen: rt.gen } : {}), ...(rt.uploaded ? { uploaded: rt.uploaded } : {}) });
       if (ok) { st.retire = undefined; log("the link retired the filter cards"); }
       else { rt.at = now; rt.n += 1; said.push(`the link didn't retire the filter cards${why(r)}; it is tried again soon`); }
+      reconcile(k);
     }
     if (k?.state === "owed" && due(k)) {
       const { r, ok } = await ask({ id: k.id, gen: k.gen, counts: k.counts, ...(k.why ? { why: k.why } : {}) });
-      if (ok) { k.state = "posted"; k.at = now; k.n = 0; clear("surface-card"); log("the link has the filter card"); return; }
+      if (ok) { k.state = "posted"; k.at = now; k.n = 0; clear("surface-card"); log("the link has the filter card"); reconcile(k); return; }
       k.at = now; k.n += 1;
       said.push(`the link didn't take the filter card${why(r)}; it is tried again soon`);
       if (k.n >= CARD_NOTICE_AFTER) raise("surface-card", `tried ${k.n} times`, k.gen);
@@ -648,7 +660,9 @@ export function makeFeed(e: Env) {
     // Review round 1 of 0.27.5, point 1: the decision must name the run's newest request, made under this exporter's code; a run
     // id alone counts only for a run never made into a request (an approval by hand from before 0.27.5). A recurring id is a new
     // request, so an old approval of the same id never turns it on.
-    const genOk = !!flag && !!en && (en.gen ? flag.gen === en.gen && flag.exporter === d2.code : !flag.gen);
+    // Review round 2 of 0.27.5, point 3: checked against the feed's own record of the request (st.dry, kept by the feed, never
+    // pending, which the commit consumes), and the binding the answer itself carries (the filter digest and the exporter).
+    const genOk = !!flag && !!en && (en.gen ? flag.gen === en.gen && flag.exporter === d2.code && en.owner === flag.owner && en.exporter === flag.exporter : !flag.gen);
     // Cain 0.24.0: an approval from before row digests (0.21.0: none, or no vocabulary count either) runs the
     // dry run once again, for the owner to turn on.
     const stale = genOk && flag.pass && flag.owner === d2.owner && !flag.prints;
@@ -776,7 +790,11 @@ export function makeFeed(e: Env) {
         said.length = 0;
         try { unpinWaiting(); why = await tick(); } catch (x) { why = `stopped: ${(x as Error).message}`; raise("surface-off", why); }
         finally {
-          try { await cardStep(e.now()); } catch (x) { said.push(`the filter card's step failed: ${(x as Error).message}`); }
+          const lk = { release: () => { if (fd !== null) closeSync(fd); fd = null; }, retake: async () => {
+            for (let i = 0; i < 40 && fd === null; i++) { if (i) await Bun.sleep(250); fd = takeLock(join(F, ".lock")); }
+            if (fd === null) throw new Error("the feed's lock couldn't be taken back after a call to the link");
+          } };
+          try { await cardStep(e.now(), lk); } catch (x) { said.push(`the filter card's step failed: ${(x as Error).message}`); }
           try { unpinWaiting(); } catch (x) { said.push(`the live rows' input couldn't be removed: ${(x as Error).message}`); }
           const t = (ms?: number) => (ms ? new Date(ms).toISOString().slice(0, 16).replace("T", " ") : "never");
           const entry = existsSync(p("key", "surface.pub.entry")) ? readFileSync(p("key", "surface.pub.entry"), "utf8").trim() : "none yet";
@@ -784,44 +802,51 @@ export function makeFeed(e: Env) {
             `rotation: ${rot.b?.pass ? "proven" : "not proven"}; last upload ${t(st.last?.at)}${st.last ? ` (${st.last.up} up, ${st.last.left} left out)` : ""}\n`, 0o644);
           save();
         }
-      } finally { closeSync(fd); }
+      } finally { if (fd !== null) closeSync(fd); }
       return why;
     },
     state: () => st, rotation: () => rot, pin, check, digests, pinWaiting, filterText,
   };
 }
 
-// The owner's way round a filter card that can't be posted (Cain 0.27.5, review round 1 of 0.27.5, point 5; DOCS, The filter card),
-// root's only, at the Pi:
-//   bun /opt/cain/feed/main.ts waiting               the waiting request's generation, and when its run was made
+// The owner's way round a filter card that can't be posted (Cain 0.27.5; DOCS, The filter card), root's only, at the Pi:
+//   bun /opt/cain/feed/main.ts enable                the waiting run's counts and generation, and the command that turns it on
+//                                                    (review round 2 of 0.27.5, point 6; `waiting` says the same)
 //   bun /opt/cain/feed/main.ts enable <generation>   turns exactly that request on: the same compare-and-commit as his Turn on tap
-//                                                    (feed/switch.ts commit), under the feed folder's lock, never waited on
-export function feedCli(args: string[], dir: string, uid: number): { code: number; out: string } {
+//                                                    (feed/switch.ts commit), under the feed folder's lock, tried for about 1.5 s
+export const CLI = "bun /opt/cain/feed/main.ts";
+export async function feedCli(args: string[], dir: string, uid: number): Promise<{ code: number; out: string }> {
   if (uid !== 0) return { code: 1, out: "only root runs this: at the Pi, through sudo docker exec into the Cain App (DOCS, The filter card)" };
   const [cmd, gen, extra] = args;
-  if (cmd === "waiting" && gen === undefined) {
+  if ((cmd === "waiting" || cmd === "enable") && gen === undefined) {
     const w = S.readPending(dir);
-    if (w.state === "none") return { code: 1, out: "no filter run is waiting" };
+    if (w.state === "none") return { code: 1, out: "no filter run is waiting: nothing to turn on" };
     if (w.state === "bad") return { code: 2, out: `the waiting run can't be read (${w.why}); run this again in a minute` };
-    return { code: 0, out: `a filter run is waiting: generation ${w.rec.gen}, made ${new Date(w.rec.at).toISOString().slice(0, 16).replace("T", " ")} UTC` };
+    const c = w.rec.counts;
+    return { code: 2, out: [`a filter run is waiting, made ${new Date(w.rec.at).toISOString().slice(0, 16).replace("T", " ")} UTC: of ${c.rowsIn} rows checked, ` +
+      `${c.up} would go up and ${c.term + c.word + c.other} would stay home (${c.term} for a private term, ${c.word + c.other} for an unknown or name-like word); ` +
+      `of those going up, ${c.vocab} pass only because of the large word list and ${c.allow} only through your allow list.`,
+      `its generation is ${w.rec.gen}. To turn exactly this run on, give it as the argument: ${CLI} enable ${w.rec.gen}`].join("\n") };
   }
   if (cmd === "enable" && gen !== undefined && extra === undefined) {
-    const r = S.commit(dir, "enabled", gen);
+    const r = await S.commit(dir, "enabled", gen);
     switch (r.status) {
       case "done": return { code: 0, out: "turned on: your site uploads with this filter run within a few minutes" };
       case "already": return { code: 0, out: "already turned on: nothing more to do" };
+      case "decided": return { code: 1, out: "nothing changed: this filter run was already kept off (Keep off on its card)" };
       case "busy": return { code: 75, out: "the site's feed is running: nothing changed; run this again in a minute" };
       case "unreadable": return { code: 2, out: `nothing changed: ${r.why}; run this again in a minute` };
       case "none": return { code: 1, out: "nothing changed: no filter run is waiting" };
-      case "other": return { code: 1, out: "nothing changed: another filter run is waiting now (run waiting to see its generation)" };
+      case "other": return { code: 1, out: `nothing changed: another filter run is waiting now (${CLI} enable, with no generation, shows it)` };
+      case "uncertain": return { code: 1, out: `it isn't certain this was kept: ${r.why}. Run the same command again: it says what is kept` };
       default: return { code: 1, out: `nothing changed: ${r.why}` };
     }
   }
-  return { code: 2, out: "usage: bun /opt/cain/feed/main.ts waiting | enable <generation>" };
+  return { code: 2, out: `usage: ${CLI} enable [<generation>]` };
 }
 
 if (import.meta.main && process.argv.length > 2) {
-  const r = feedCli(process.argv.slice(2), process.env.CAIN_SURFACE_FEED ?? "/data/surface-feed", process.getuid?.() ?? -1);
+  const r = await feedCli(process.argv.slice(2), process.env.CAIN_SURFACE_FEED ?? "/data/surface-feed", process.getuid?.() ?? -1);
   console.log(r.out);
   process.exit(r.code);
 }

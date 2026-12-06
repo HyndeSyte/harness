@@ -9,8 +9,10 @@
 - A filter run already waiting when you install this gets its card right away.
 - The phone alarm about the pause no longer shows the filter's id.
 - Each card is for one filter run only. An answer on an old card, or an old Keep off, never counts for a newer run, even one with the same counts; a new run always gets its own card.
-- If the App is busy uploading at the moment you tap, it tells you privately that nothing changed and to tap again. The same if it can't read the waiting run. Your tap never goes unanswered: if the card can't be updated right away, you're told privately it's done, and the card catches up.
-- If the card can't reach Discord for over an hour, an alarm tells you, and the App's documentation has the one command for the Pi that turns on exactly that run.
+- Your tap is answered at once and kept before anything changes, and every outcome comes back to you as a private reply. If Discord or the App stumbles in between, the card and the reply catch up within a minute.
+- If the App is busy at the moment you tap, your tap waits about a second and a half before you're told nothing changed and to tap again, and the App no longer holds things up while it talks to Discord, so that is rare. The same reply if it can't read the waiting run.
+- Each run takes one answer. Once it's turned on, Keep off on it says it was already turned on, and the other way round. A card whose run you already answered at the Pi shows that answer instead of saying the run is gone.
+- If the card can't reach Discord for over an hour, an alarm tells you. At the Pi, the command in the App's documentation, run without a generation, shows the waiting run's counts and the exact command that turns on that run.
 
 ## 0.27.4
 

@@ -156,9 +156,11 @@ describe("the gateway protocol", () => {
 import { CAIN_ROUTES, routeAllowed } from "../rootfs/opt/cain/link/auth";
 import { linkRoutes } from "../rootfs/opt/cain/link/http";
 import { EXPIRED_TAP, FEED_BUSY, FEED_DONE, FEED_GONE, FEED_NONE, FEED_OFF, FEED_OFF_LINE, FEED_ON, FEED_ON_LINE, FEED_REPLACED, FEED_TITLE, FEED_UNREADABLE,
-  feedCountsOf, feedEditLate } from "../rootfs/opt/cain/link/core";
+  feedAlready, feedCountsOf, feedEditLate, FEED_LOST, FEED_UNCERTAIN, FEED_UNSAVED } from "../rootfs/opt/cain/link/core";
 import { feedSwitch } from "../rootfs/opt/cain/link/feed-switch";
-import { mkdtempSync, readFileSync, existsSync, writeFileSync } from "node:fs";
+import { commit, LOCK_GAP_MS, LOCK_TRIES, readDecision, readPending, Renamed, writeSynced } from "../rootfs/opt/cain/feed/switch";
+import { takeLock } from "../rootfs/opt/cain/feed/lock";
+import { closeSync, mkdtempSync, readFileSync, existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -434,6 +436,137 @@ describe("the site filter's card (Cain 0.27.5)", () => {
     expect(q.msg(c.id).content.endsWith(FEED_GONE)).toBe(true);
   });
 
+  const acks = (r: ReturnType<typeof rig>) => r.calls.filter((c: any) => c.path.startsWith("/interactions/")).length;
+
+  test("review round 2, points 2 and 7: a refused sender changes no record: no switch, no acknowledgement but the refusal's, no buttons off, even on a message the link doesn't know", async () => {
+    const r = rig();
+    const m = await feedCard(r);
+    const before = JSON.stringify(r.state());
+    expect(await r.tap(structuredClone(m), on(), { user: { id: "333" } })).toBe("refused: not the owner");
+    expect(await r.tap({ ...structuredClone(m), id: "1234567890123456789" }, off(), { user: { id: "333" } })).toBe("refused: not the owner");
+    expect(JSON.stringify(r.state())).toBe(before);
+    expect(r.feed.commits).toBe(0);
+    expect(r.calls.filter((c: any) => c.method === "PATCH").length).toBe(0);
+    expect(r.calls.filter((c: any) => c.path.startsWith("/interactions/")).map((c: any) => c.body.type)).toEqual([6, 6]);
+  });
+
+  test("review round 2, point 2: the tap is acknowledged first, then his intent kept, then the switch committed; one acknowledgement, and the answer as a follow-up", async () => {
+    const r = rig();
+    const m = structuredClone(await feedCard(r));
+    const seen: any[] = [];
+    const d = (r.link as any).d, real = d.feedCommit;
+    d.feedCommit = (which: string, gen: string) => { seen.push({ acks: acks(r), tap: r.state().messages[m.id].feedDry.tap }); return real(which, gen); };
+    expect(await r.tap(m, on())).toBe("filter turned on");
+    expect(seen).toEqual([{ acks: 1, tap: { which: "enabled", at: r.t.now, app: expect.any(String), token: "t", acked: true } }]);
+    expect(acks(r)).toBe(1);
+    expect(r.ephemerals().at(-1).content).toBe(FEED_ON_LINE);
+    expect(r.state().messages[m.id].feedDry).toEqual({ id: RUN_A, gen: GEN_1 });
+  });
+
+  test("review round 2, point 2: every outcome goes as a follow-up after one acknowledgement; the other path takes the buttons off without a second one", async () => {
+    for (const [set, say, out] of [
+      [(r: any) => { r.feed.busy = true; }, FEED_BUSY, "refused: busy"],
+      [(r: any) => { r.feed.bad = true; }, FEED_UNREADABLE, "refused: unreadable"],
+      [(r: any) => { r.feed.pending = null; }, FEED_NONE, "refused: none"],
+      [(r: any) => { r.feed.uncertain = true; }, FEED_UNCERTAIN, "refused: uncertain"],
+      [(r: any) => { r.feed.pending = GEN_2; }, EXPIRED_TAP, "dead: not the waiting filter run"],
+      [() => {}, FEED_ON_LINE, "filter turned on"],
+    ] as const) {
+      const r = rig();
+      const m = await feedCard(r);
+      set(r);
+      expect(await r.tap(structuredClone(m), on())).toBe(out);
+      expect(acks(r)).toBe(1);
+      expect(r.ephemerals().at(-1).content).toBe(say);
+      expect(r.state().messages[m.id].feedDry.tap).toBeUndefined();
+    }
+  });
+
+  test("review round 2, point 2: a failed acknowledgement still commits, edits the card and confirms; the worker sends a follow-up it couldn't", async () => {
+    const r = rig();
+    const m = structuredClone(await feedCard(r));
+    r.failing.add("/interactions/");
+    r.failing.add("/webhooks/");
+    expect(await r.tap(m, on())).toBe("filter turned on");
+    expect(r.feed.enabled).toEqual([GEN_1]);
+    expect(r.msg(m.id).content.endsWith(`\n\n${FEED_ON_LINE}`)).toBe(true);
+    expect(r.msg(m.id).components).toEqual([]);
+    expect(r.state().messages[m.id].feedDry.tap).toMatchObject({ acked: false, say: FEED_ON_LINE });
+    r.failing.delete("/webhooks/");
+    expect(await r.link.feedDryConfirmOwed()).toBe(1);
+    expect(r.ephemerals().at(-1).content).toBe(FEED_ON_LINE);
+    expect(r.state().messages[m.id].feedDry.tap).toBeUndefined();
+    expect(r.feed.commits).toBe(1);
+  });
+
+  test("review round 2, point 2: a save that fails after the commit leaves his intent; the worker settles the card and the follow-up from the switch", async () => {
+    const r = rig();
+    const m = structuredClone(await feedCard(r));
+    r.saveFail.in = 2;                                   // the intent is kept; the outcome's save fails
+    expect(await r.tap(m, on())).toBe("done: settled later");
+    expect(r.feed.enabled).toEqual([GEN_1]);
+    expect(r.state().messages[m.id].feedDry.tap).toMatchObject({ which: "enabled" });
+    expect(r.state().messages[m.id].outcome).toBeUndefined();
+    expect(await r.link.feedDryConfirmOwed()).toBe(1);
+    const rec = r.state().messages[m.id];
+    expect([rec.outcome, rec.label, rec.feedDry.tap, rec.feedDry.confirm]).toEqual(["answered", "Turn on", undefined, undefined]);
+    expect(r.msg(m.id).content.endsWith(`\n\n${FEED_ON_LINE}`)).toBe(true);
+    expect(r.ephemerals().at(-1).content).toBe(FEED_ON_LINE);
+    expect(r.feed.commits).toBe(1);
+    // An intent whose commit never happened (the link stopped first) is settled as nothing changed.
+    const q = rig();
+    const c = await feedCard(q);
+    const s = q.state();
+    s.messages[c.id].feedDry.tap = { which: "enabled", at: q.t.now, app: "a", token: "t", acked: true };
+    (q.link as any).d.save(s);
+    expect(await q.link.feedDryConfirmOwed()).toBe(1);
+    expect(q.ephemerals().at(-1).content).toBe(FEED_LOST);
+    expect(q.state().messages[c.id].outcome).toBeUndefined();
+    expect(q.buttons(c.id)).toEqual(["Turn on", "Keep off"]);
+  });
+
+  test("review round 2, point 2: an intent that can't be kept touches no switch", async () => {
+    const r = rig();
+    const m = structuredClone(await feedCard(r));
+    r.saveFail.in = 1;
+    expect(await r.tap(m, on())).toBe("refused: unsaved");
+    expect(r.feed.commits).toBe(0);
+    expect(r.ephemerals().at(-1).content).toBe(FEED_UNSAVED);
+    expect(r.buttons(m.id)).toEqual(["Turn on", "Keep off"]);
+  });
+
+  test("review round 2, points 1 and 4: an answer already kept for the card's generation marks the card with it: the opposite tap, nothing waiting, and the retirement", async () => {
+    const r = rig();
+    const m = structuredClone(await feedCard(r));
+    r.feed.enabled.push(GEN_1); r.feed.pending = null;     // turned on at the Pi
+    expect(await r.tap(m, off())).toBe("refused: already turned on");
+    expect(r.feed.declined).toEqual([]);
+    expect(r.state().messages[m.id]).toMatchObject({ outcome: "answered", label: "Turn on", why: FEED_ON_LINE });
+    expect(r.ephemerals().at(-1).content).toBe(feedAlready("enabled"));
+    expect(r.msg(m.id).content.endsWith(FEED_ON_LINE)).toBe(true);
+    // The tap's none path reads the answer too
+    const q = rig();
+    const c = structuredClone(await feedCard(q));
+    q.feed.declined.push(GEN_1); q.feed.pending = null;
+    (q.link as any).d.feedCommit = () => ({ status: "none", why: "no filter run waits" });
+    expect(await q.tap(c, off())).toBe("filter kept off");
+    expect(q.msg(c.id).content.endsWith(FEED_OFF_LINE)).toBe(true);
+    // Retire: answered with the kept line, not expired
+    const t = rig();
+    const k = await feedCard(t);
+    t.feed.enabled.push(GEN_1); t.feed.pending = null;
+    await t.link.feedDry({ retire: true, gen: GEN_1, uploaded: t.t.now });
+    expect(t.state().messages[k.id]).toMatchObject({ outcome: "answered", label: "Turn on" });
+    expect(t.msg(k.id).content).toContain(FEED_ON_LINE);
+    expect(t.msg(k.id).content).not.toContain(FEED_DONE);
+    expect(t.msg(k.id).components).toEqual([]);
+    const u = rig();
+    const j = await feedCard(u);
+    u.feed.declined.push(GEN_1); u.feed.pending = null;
+    await u.link.feedDry({ retire: true });
+    expect(u.msg(j.id).content.endsWith(FEED_OFF_LINE)).toBe(true);
+  });
+
   test("a bad id, generation or counts are refused; the counts must be whole numbers that add up", async () => {
     const r = rig();
     r.feed.pending = GEN_1;
@@ -467,22 +600,90 @@ describe("the site filter's card (Cain 0.27.5)", () => {
 });
 
 describe("the site filter's switch on disk, as the link reads and commits it (link/feed-switch.ts over feed/switch.ts)", () => {
-  test("commits through the feed folder's lock: pending consumed, the decision written whole with its generation", () => {
-    const d = mkdtempSync(join(tmpdir(), "feed-switch-"));
+  const OWNER16 = "1".repeat(16), EXP16 = "2".repeat(16);
+  const C7 = { rowsIn: 12, term: 1, word: 2, other: 1, up: 8, vocab: 3, allow: 1 };
+  const pend = (d: string, gen = GEN_1) => writeFileSync(join(d, "pending"), JSON.stringify({ gen, id: RUN_A, owner: OWNER16, exporter: EXP16, at: 5, counts: C7 }));
+  const fresh = () => mkdtempSync(join(tmpdir(), "feed-switch-"));
+  const quick = { tries: 2, gapMs: 5 };
+
+  test("commits through the feed folder's lock: pending consumed, the decision written whole with its generation, filter digest and exporter", async () => {
+    const d = fresh();
     const sw = feedSwitch(d);
     expect(sw.pending()).toEqual({ state: "none" });
-    writeFileSync(join(d, "pending"), JSON.stringify({ gen: GEN_1, id: RUN_A, owner: "1".repeat(16), exporter: "2".repeat(16), at: 5 }));
-    expect(sw.pending()).toMatchObject({ state: "ok", rec: { gen: GEN_1, id: RUN_A } });
-    expect(sw.commit("enabled", GEN_2)).toMatchObject({ status: "other" });
+    pend(d);
+    expect(sw.pending()).toMatchObject({ state: "ok", rec: { gen: GEN_1, id: RUN_A, counts: C7 } });
+    expect(await sw.commit("enabled", GEN_2)).toMatchObject({ status: "other" });
     expect(existsSync(join(d, "enabled"))).toBe(false);
-    expect(sw.commit("enabled", GEN_1)).toEqual({ status: "done", id: RUN_A });
-    expect(readFileSync(join(d, "enabled"), "utf8")).toBe(`${RUN_A} ${GEN_1}\n`);
+    expect(await sw.commit("enabled", GEN_1)).toEqual({ status: "done", id: RUN_A });
+    expect(readFileSync(join(d, "enabled"), "utf8")).toBe(`${RUN_A} ${GEN_1} ${OWNER16} ${EXP16}\n`);
     expect(existsSync(join(d, "pending"))).toBe(false);
-    expect(sw.commit("enabled", GEN_1)).toEqual({ status: "already", id: RUN_A });
-    expect(sw.commit("declined", GEN_1)).toMatchObject({ status: "none" });
+    expect(sw.decided(GEN_1)).toBe("enabled");
+    expect(sw.decided(GEN_2)).toBeNull();
     writeFileSync(join(d, "pending"), "{not json");
     expect(sw.pending()).toMatchObject({ state: "bad" });
-    expect(sw.commit("declined", GEN_2)).toMatchObject({ status: "unreadable" });
+    expect(await sw.commit("declined", GEN_2)).toMatchObject({ status: "unreadable" });
     expect(existsSync(join(d, "declined"))).toBe(false);
+  });
+
+  test("review round 2, commit: done, already, decided, none, other, unreadable and failed, each as the switch answers it", async () => {
+    const d = fresh();
+    expect(await commit(d, "enabled", GEN_1, quick)).toMatchObject({ status: "none" });
+    expect(await commit(d, "enabled", "nope", quick)).toMatchObject({ status: "failed" });
+    pend(d, GEN_2);
+    expect(await commit(d, "enabled", GEN_1, quick)).toMatchObject({ status: "other" });
+    pend(d);
+    expect(await commit(d, "declined", GEN_1, quick)).toEqual({ status: "done", id: RUN_A });
+    expect(await commit(d, "declined", GEN_1, quick)).toEqual({ status: "already", id: RUN_A });
+    // One decision per generation: Turn on after Keep off is refused, naming what is kept; nothing is written.
+    expect(await commit(d, "enabled", GEN_1, quick)).toEqual({ status: "decided", id: RUN_A, was: "declined" });
+    expect(existsSync(join(d, "enabled"))).toBe(false);
+    // And the other way: kept even with pending naming the generation again (pending consumed, no second answer).
+    const e = fresh();
+    pend(e);
+    expect((await commit(e, "enabled", GEN_1, quick)).status).toBe("done");
+    pend(e);
+    expect(await commit(e, "declined", GEN_1, quick)).toEqual({ status: "decided", id: RUN_A, was: "enabled" });
+    expect(existsSync(join(e, "declined"))).toBe(false);
+    expect(existsSync(join(e, "pending"))).toBe(false);
+    // A write that fails before its rename: nothing changed.
+    const f = fresh();
+    pend(f);
+    expect(await commit(f, "enabled", GEN_1, { ...quick, write: () => { throw new Error("ENOSPC"); } })).toMatchObject({ status: "failed", why: expect.stringContaining("ENOSPC") });
+    expect(existsSync(join(f, "enabled"))).toBe(false);
+    expect(readPending(f)).toMatchObject({ state: "ok" });
+  });
+
+  test("review round 2, commit: a held lock is busy only after its retries (about 1.5 s by default), and a lock let go meanwhile goes through", async () => {
+    const d = fresh();
+    pend(d);
+    const fd = takeLock(join(d, ".lock"))!;
+    const t0 = Date.now();
+    try { expect(await commit(d, "enabled", GEN_1, { tries: 3, gapMs: 20 })).toMatchObject({ status: "busy" }); }
+    finally { closeSync(fd); }
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(35);
+    expect(existsSync(join(d, "enabled"))).toBe(false);
+    expect(LOCK_TRIES * LOCK_GAP_MS).toBeGreaterThanOrEqual(1500);
+    expect((LOCK_TRIES - 1) * LOCK_GAP_MS).toBeLessThanOrEqual(1500);
+    const held = takeLock(join(d, ".lock"))!;
+    setTimeout(() => closeSync(held), 40);
+    expect(await commit(d, "enabled", GEN_1, { tries: 10, gapMs: 20 })).toEqual({ status: "done", id: RUN_A });
+  });
+
+  test("review round 2, commit: a sync error after the rename is read back under the lock: done when the answer is there, uncertain (never nothing changed) when not", async () => {
+    const d = fresh();
+    pend(d);
+    const renamedThenFail = (path: string, body: string) => { writeSynced(path, body); throw new Renamed("EIO"); };
+    expect(await commit(d, "enabled", GEN_1, { ...quick, write: renamedThenFail })).toEqual({ status: "done", id: RUN_A });
+    expect(readDecision(d, "enabled")).toMatchObject({ gen: GEN_1 });
+    expect(existsSync(join(d, "pending"))).toBe(false);
+    const e = fresh();
+    pend(e);
+    const lost = () => { throw new Renamed("EIO"); };
+    const r = await commit(e, "enabled", GEN_1, { ...quick, write: lost });
+    expect(r).toMatchObject({ status: "uncertain" });
+    expect(JSON.stringify(r)).not.toContain("nothing changed");
+    expect(readPending(e)).toMatchObject({ state: "ok" });
+    // Asked again, it says what is kept.
+    expect((await commit(e, "enabled", GEN_1, quick)).status).toBe("done");
   });
 });
