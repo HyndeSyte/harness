@@ -159,6 +159,23 @@ describe("keeper.sh against a fake link", () => {
     } finally { server.stop(true); }
   }, 30_000);
 
+  test.skipIf(!Bun.which("bash"))("help: the waiting entries come after the whole meanings entry, never inside digest or meanings (0.27.3)", async () => {
+    const p = Bun.spawn(["bash", KEEPER, "help"], { stdout: "pipe", stderr: "pipe" });
+    const lines = (await new Response(p.stdout).text()).split("\n");
+    await p.exited;
+    const at = (start: string) => lines.findIndex((l) => l.startsWith(`  keeper.sh ${start}`));
+    const digest = at("digest "), meanings = at("meanings "), waiting = at("waiting "), expire = at("waiting expire ");
+    const places = at("places ");
+    expect([digest, meanings, waiting, expire, places].every((i) => i >= 0)).toBe(true);
+    // digest is one line, then meanings and every line of it, then waiting and expire, then places.
+    expect(meanings).toBe(digest + 1);
+    expect(lines[waiting - 1]).toContain("or a JSON list of {kind, meaning, said_on}");
+    expect(digest < meanings && meanings < waiting && waiting < expire && expire < places).toBe(true);
+    for (let i = meanings + 1; i < waiting; i++) expect(lines[i]).toMatch(/^ {39}\S/);   // meanings' own lines
+    for (let i = expire + 1; i < places; i++) expect(lines[i]).toMatch(/^ {39}\S/);      // expire's own lines
+    expect(lines.slice(waiting, places).join(" ")).toContain("refused for card up, card on its way, held");
+  }, 30_000);
+
   test.skipIf(!ready)("fastpath starts a smoke run, names it, or turns off; no pass or fail record is sent", async () => {
     const dir = mkdtempSync(join(tmpdir(), "keeper-"));
     writeFileSync(join(dir, ".env"), `DISCORD_BOT_TOKEN=${TOKEN}\n`);

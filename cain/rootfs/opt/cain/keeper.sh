@@ -96,16 +96,18 @@
 #                                        Harness's clock is behind its own records and holds backup
 #                                        pruning up; the clock is taken as right only on his tap
 #   keeper.sh digest                     take today's calendar digest for the morning message
-#   keeper.sh waiting                    every calendar request waiting on Dane's tap: its id, the event,
-#                                        calendar, change, why it waits (card up, card on its way, card
-#                                        expired, held until the post-install check, no card), its card's
-#                                        Discord message id if any, and when he asked
-#   keeper.sh waiting expire <id>        mark that one request expired, with a receipt (an id from the
-#                                        listing). No calendar write. Refused while its card is up with buttons
 #   keeper.sh meanings <file>            send what Dane said kinds of Family events mean: the
 #                                        table in areas/family/calendar-meanings.md (rows of
 #                                        | kind words | kids/me/school/drive/none | YYYY-MM-DD |)
 #                                        or a JSON list of {kind, meaning, said_on}
+#   keeper.sh waiting                    every calendar request waiting on Dane's tap: its id, the event,
+#                                        calendar, change, why it waits (card up, card on its way, held
+#                                        until the post-install check, card expired, no card), its card's
+#                                        Discord message id if any, and when he asked
+#   keeper.sh waiting expire <id>        mark that one request expired, with a receipt (one id from the
+#                                        listing). No calendar write. Only one whose card expired or that
+#                                        never got a card: refused for card up, card on its way, held, or
+#                                        one Harness can't tell. Nothing else ever expires them
 #   keeper.sh places <file>              send Dane's place book: the table in
 #                                        areas/home/places.md (rows of
 #                                        | place name | street address, "lat, lon" or skip | YYYY-MM-DD |)
