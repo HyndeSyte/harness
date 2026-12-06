@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.27.1
+## 0.27.2
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,14 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.27.1
+
+- Your site never waits a day to try again. If an update is refused, it's tried again with the next change to your list or your filter; if the site or the network is down, it's tried again within minutes, then hourly. A day-long wait saved by an earlier version no longer holds once this is installed, so your site catches up right away.
+- Only a real refusal of your list waits for its next change, and only when the exporter itself says it refused. A check that crashed, timed out, couldn't sign or gave no approval is tried again within minutes, then hourly, like a failed upload, even if your list doesn't change.
+- The notice that your site stopped updating says which it is: it retries soon, or it waits for the next change to your list. A change from one to the other is told; one refusal is one notice, however often your list or filter changes while it stands.
+- A long outage of your site sends you one notice, not a new one each hour as the row counts move or the failure changes. A notice that couldn't be sent is tried again within minutes, then hourly, while uploads wait.
+- Right after installing this, you may get one more notice for an outage you were already told about, since the App no longer reads the older version's saved notices as its own.
 
 ## 0.27.0
 

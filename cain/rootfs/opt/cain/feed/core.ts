@@ -118,6 +118,27 @@ export const touches = (names: string[]) => names.some((n) => WATCHED.some((r) =
 export const nextLook = (now: number, ok: boolean) => now + (ok ? MIN : 5 * MIN);
 // A failed dry run is tried again on the next relevant change, or after 1, 2, 4 ... hours (at most a day).
 export const dryBackoff = (n: number) => Math.min(HOUR * 2 ** Math.max(0, n - 1), DAY);
+// Cain 0.27.1: a failed run copy or upload (the network, the site) retries after 5, 10, 20, 40 minutes, then hourly.
+export const retryBackoff = (n: number) => Math.min(5 * MIN * 2 ** Math.max(0, n - 1), HOUR);
+// Cain 0.27.1: the exporter's own refusal of the check (surface/export EXIT_DRY_REFUSED), and only
+// that, waits for the record's next change; any other failed check (exit 1 from a crash, no result, no approval at
+// exit 0) is the machine and retries.
+export const EXIT_REFUSED = 5;
+// A failed check's surface-off notice: its text says what happens next, and its dedup key (what raise compares)
+// is the outcome alone (review round 1 of 0.27.1): REFUSED for the exporter's refusal, RETRYING for every failure of
+// the machine (a crashed or timed-out check, one with no approval, a failed run copy, a failed upload), never a tip,
+// a policy key, an exit code or counts. So one refusal episode is one notice however many commits or live-row
+// changes it stands through, one outage of alternating failures is one notice, and a change of outcome (retrying to
+// refused, or back) is told again. A key saved by an older version is not adopted: at most one more notice after the
+// install.
+export const REFUSED = "refused", RETRYING = "retrying";
+export const SOON = "it retries soon";
+export function checkNotice(code: number, counts: Counts | null, refused: boolean) {
+  return {
+    cause: `the check failed (exit ${code})${counts ? `, ${counts.rowsIn} rows in, ${counts.up} up` : ""}; ${refused ? "it waits for the next change to your list" : SOON}`,
+    same: refused ? REFUSED : RETRYING,
+  };
+}
 
 // The rotation's state, kept in rotation.json (answers, times; never a token).
 export interface Probe { at: number; answer: Answer; verdict: string }
