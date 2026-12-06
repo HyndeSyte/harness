@@ -122,9 +122,11 @@
 #   notice.sh probe                  the probe, now
 #   notice.sh proven                 0 when a probe was read back moved within two days (no lock)
 #   notice.sh hooked                 0 when notice_hook is set, well formed (no lock)
-#   notice.sh say <line>             one line to his bot, as it is (no lock, no state): the keeper App's
+#   notice.sh say <line> [quiet]     one line to his bot, as it is (no lock, no state): the keeper App's
 #                                    lines, and the probe's count of quiet heals (0.25.2); exits 0 only
-#                                    once his bot took it, 1 otherwise (its caller keeps it and tries again)
+#                                    once his bot took it, 1 otherwise (its caller keeps it and tries again).
+#                                    It pushes to his phone unless "quiet" is given (0.27.2): the count of
+#                                    quiet heals passes it; the keeper's lines (a rollback, a give-up) push
 #   notice.sh text <alarm> [cause]   an alarm's title and text, one line each (tests, docs)
 #   notice.sh dm <alarm> [cause]     what his bot says for it, then quiet or push (0.27.2; tests, docs)
 # Exits 0 when done, 1 when something stays to be kept or sent (said on stderr), 2 on a wrong
@@ -132,12 +134,13 @@
 # couldn't have the lock.
 set -uo pipefail
 umask 077
-HOLD=""; HELD_G=(); HELD_M=(); HELD_OK=(); HELD_RC=0   # tells: each alarm's text held for this moment, its group, and what went through
+HOLD=""; HELD_G=(); HELD_M=(); HELD_Q=(); HELD_OK=(); HELD_RC=0   # tells: each alarm's text held for this moment, its group, its mode (quiet or push), and what went through
 OPT="${NOTICE_OPT:-/opt/cain}"
 D="${NOTICE_DATA:-/data}"
 DIR="${NOTICE_DIR:-$D/c1/notice.d}"
 PROBED="${NOTICE_PROBED:-$D/c1/notice-probed}"   # "<when> <hook's hash>": the last probe Home Assistant took
-PROVEN="${NOTICE_PROVEN:-$D/c1/notice-proven}"   # "<when> <hook's hash>": the last probe read back moved
+PROVEN="${NOTICE_PROVEN:-$D/c1/notice-proven}"
+ALERTED="${NOTICE_ALERTED:-$D/alerted-login}"   # (0.27.2) he was told of the sign-in: the run script clears it, watch.sh reads it   # "<when> <hook's hash>": the last probe read back moved
 READ="${NOTICE_READ:-$D/work/alarms-checked}"    # Cain's reading of the helper: his file
 QUEUE="${RELAY_QUEUE:-$D/relay.queue}"
 OPTIONS="${NOTICE_OPTIONS:-$D/options.json}"
@@ -429,6 +432,7 @@ discord_send() {
 # stopped or waiting on him, a safety check) pushes as before. Clears and the keeper's lines are quiet too.
 QUIET_KINDS=" restarts self-loop unseen-loop boots asked-loop start-loop update-exits update-unseen update-boots update-asked update-starts restart switch-restart self-restart fresh-lock turn-long review-holds surface-dropped surface-empty surface-lock surface-stopped "
 quiet() { case "$QUIET_KINDS" in *" $1 "*) return 0 ;; esac; return 1; }
+qarg() { [ "$1" = quiet ] && echo quiet || true; }   # a held mode as discord_send's second argument
 cap1() { local x="$1"; printf '%s' "${x^}"; }
 dm_text() {   # dm_text <kind> <title> <text> <cause>
   local t="$2" b="$3" s
@@ -450,11 +454,13 @@ deliver() {   # a group's raised alarm: Discord once, Home Assistant daily or wh
   if [ "$discord" != 1 ]; then
     # (0.27.2) In a moment (tells), his bot's message waits for the moment's others: sent once, all together.
     # Each alarm's own text is held, two of one group included; only the very same text isn't held twice.
-    if [ -n "$HOLD" ]; then held=1; hold_text "$G" "$dm"
+    if [ -n "$HOLD" ]; then held=1; hold_text "$G" "$dm" "${q:-push}"
     elif discord_send "$dm" "$q"; then discord=1; told="$(date +%s)"; said="his bot"; else missed="his bot"; fi
   fi
   now="$(date +%s)"
-  if [ -n "$q" ]; then :   # (0.27.2) a quiet alarm: his DM only, no push from Home Assistant
+  # (0.27.2) A quiet alarm his bot took (or holds for this moment's message) skips Home Assistant's push. One
+  # his bot missed falls through to Home Assistant, as any alarm does (round 1, 2): the push is its way round.
+  if [ -n "$q" ] && { [ "$discord" = 1 ] || [ -n "$held" ]; }; then :
   elif h="$(hook)"; then
     # The switch-off alarm goes once (Cain 0.15.0), and so does the session stop signal (one signal per
     # stop) and each site feed alarm (0.21.0): again only when the hook changes.
@@ -464,6 +470,11 @@ deliver() {   # a group's raised alarm: Discord once, Home Assistant daily or wh
     fi
   else missed="${missed:+$missed and }Home Assistant (no notice_hook set)"; fi
   save || return 1
+  # (0.27.2, round 1, 3) The sign-in alarm delivered (his bot or Home Assistant took it): he is told, and the mark
+  # the run script and watch.sh read says so, so watch.sh raises no second sign-in alarm of its own.
+  if [ "$kind" = needs-signin ] && { [ "$discord" = 1 ] || [ "$sent" != 0 ]; } && [ ! -f "$ALERTED" ]; then
+    touch "$ALERTED" 2>/dev/null || echo "[cain] alarm 'needs-signin' delivered, but its mark ($ALERTED) couldn't be set: watch.sh may raise its own" >&2
+  fi
   [ -z "$said" ] || echo "[cain] alarm '$kind' sent to $said"
   [ -z "$held" ] || echo "[cain] alarm '$kind' goes to his bot in this moment's one message"
   [ -z "$missed" ] || echo "[cain] alarm '$kind' not yet through to $missed: tried again in 10 minutes" >&2
@@ -479,10 +490,10 @@ deliver() {   # a group's raised alarm: Discord once, Home Assistant daily or wh
 # of exactly those.
 RESTART_KINDS=" restarts self-loop unseen-loop boots asked-loop start-loop update-exits update-unseen update-boots update-asked update-starts "
 MOMENT_MAX=2000
-hold_text() {   # hold_text <group> <text>
+hold_text() {   # hold_text <group> <text> <quiet|push>
   local i
   for i in "${!HELD_M[@]}"; do [ "${HELD_G[$i]}" != "$1" ] || [ "${HELD_M[$i]}" != "$2" ] || return 0; done
-  HELD_G+=("$1"); HELD_M+=("$2")
+  HELD_G+=("$1"); HELD_M+=("$2"); HELD_Q+=("${3:-push}")
 }
 held_ok() {   # held_ok <index>...: those texts went through; each group whose every held text has is saved as sent now
   local i j g all now
@@ -496,29 +507,31 @@ held_ok() {   # held_ok <index>...: those texts went through; each group whose e
   done
 }
 send_held() {
-  local i j m cur="" nsent=0 alone=0 bad=0
-  local -a packs=() pack_i=() cur_i=() one
+  local i j m cur="" curq=quiet nsent=0 alone=0 bad=0
+  local -a packs=() pack_i=() pack_q=() cur_i=() one
   HELD_OK=(); HELD_RC=0
   [ "${#HELD_M[@]}" -gt 0 ] || return 0
   for i in "${!HELD_M[@]}"; do
     m="${HELD_M[$i]}"
     if [ -n "$cur" ] && [ $(( ${#cur} + 2 + ${#m} )) -gt "$MOMENT_MAX" ]; then
-      packs+=("$cur"); pack_i+=("${cur_i[*]}"); cur=""; cur_i=()
+      packs+=("$cur"); pack_i+=("${cur_i[*]}"); pack_q+=("$curq"); cur=""; cur_i=(); curq=quiet
     fi
     cur="${cur:+$cur$'\n\n'}$m"; cur_i+=("$i")
+    # (round 1, 1) A message goes silent only when every alarm in it is quiet: one that needs him pushes it.
+    [ "${HELD_Q[$i]:-push}" = quiet ] || curq=push
   done
-  packs+=("$cur"); pack_i+=("${cur_i[*]}")
+  packs+=("$cur"); pack_i+=("${cur_i[*]}"); pack_q+=("$curq")
   for i in "${!packs[@]}"; do
-    if discord_send "${packs[$i]}" quiet; then nsent=$((nsent + 1)); held_ok ${pack_i[$i]}; continue; fi
+    if discord_send "${packs[$i]}" "$(qarg "${pack_q[$i]}")"; then nsent=$((nsent + 1)); held_ok ${pack_i[$i]}; continue; fi
     read -ra one <<< "${pack_i[$i]}"
     if [ "${#one[@]}" = 1 ]; then bad=$((bad + 1)); HELD_RC=1; continue; fi   # alone already: the tick sends it again
     for j in "${one[@]}"; do
-      if discord_send "${HELD_M[$j]}" quiet; then alone=$((alone + 1)); held_ok "$j"; else bad=$((bad + 1)); HELD_RC=1; fi
+      if discord_send "${HELD_M[$j]}" "$(qarg "${HELD_Q[$j]:-push}")"; then alone=$((alone + 1)); held_ok "$j"; else bad=$((bad + 1)); HELD_RC=1; fi
     done
   done
   echo "[cain] alarms: ${#HELD_M[@]} raised together went to his bot as ${nsent} of ${#packs[@]} message$([ "${#packs[@]}" = 1 ] || echo s)$([ "$alone" = 0 ] || echo ", and $alone alone after a joined one failed")"
   [ "$bad" = 0 ] || echo "[cain] alarms: $bad of this moment's alarm texts didn't reach his bot even alone: each is tried again alone in 10 minutes" >&2
-  HELD_G=(); HELD_M=(); HELD_OK=()
+  HELD_G=(); HELD_M=(); HELD_Q=(); HELD_OK=()
   return "$HELD_RC"
 }
 tells() {   # tells <kind> <cause> [<kind> <cause> ...]
@@ -724,9 +737,11 @@ case "${1:-}" in tell|tells|clear|tick|probe) ;; text) alarm "${2:-}" "$(plain "
   # kept until this exits 0). No group, no repeat, no Home Assistant push. Exit 0 only on delivery.
   say) l="$(printf '%s' "${2:-}" | tr '\r\n' '  ' | sed 's/ *\xe2\x80\x94 */, /g; s/add-on/App/g; s/  */ /g; s/ $//' | cut -c1-400)"
     [ -n "$l" ] || exit 2
-    if discord_send "$l" quiet; then echo "[cain] a line went to his bot"; exit 0; fi
+    # (round 1, 4) It pushes unless its caller says the line is quiet: only the self-healing ones do.
+    q=""; [ "${3:-}" = quiet ] && q=quiet
+    if discord_send "$l" "$q"; then echo "[cain] a line went to his bot"; exit 0; fi
     echo "[cain] a line didn't reach his bot: its caller keeps it and tries again" >&2; exit 1 ;;
-  *) echo "usage: notice.sh tell <alarm> [cause] [ref] | tells <alarm> <cause> [<alarm> <cause> ...] | clear running|switched|screen|delivered|phone|probe|restarts|self|boots|asked|all|update|unseen|turn|tampered|watchdog|selfrestart|review|decisions|holds|stuck|surface|surfacestale|surfacesetup|surfacewd | tick | probe | proven | hooked | say <line> | text <alarm> [cause] | dm <alarm> [cause]" >&2; exit 2 ;; esac
+  *) echo "usage: notice.sh tell <alarm> [cause] [ref] | tells <alarm> <cause> [<alarm> <cause> ...] | clear running|switched|screen|delivered|phone|probe|restarts|self|boots|asked|all|update|unseen|turn|tampered|watchdog|selfrestart|review|decisions|holds|stuck|surface|surfacestale|surfacesetup|surfacewd | tick | probe | proven | hooked | say <line> [quiet] | text <alarm> [cause] | dm <alarm> [cause]" >&2; exit 2 ;; esac
 # One writer at a time: the start, the check and the ticks may all call it, and none goes on
 # without the lock.
 mkdir -p "$DIR" 2>/dev/null && exec 9>"$DIR/.lock" \

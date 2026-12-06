@@ -80,19 +80,161 @@ describe("what his bot says for an alarm (Cain 0.27.2)", () => {
     expect(run("clear", "asked").exitCode).toBe(0);
     expect(lines("bot").at(-1)).toBe("quiet|Cain's App is no longer being restarted again and again.");
   }, 30_000);
-  test("a quiet alarm skips Home Assistant's push; clears, packed restart messages and keeper lines go quiet", () => {
-    expect(src).toContain('if [ -n "$q" ]; then :   # (0.27.2) a quiet alarm: his DM only, no push from Home Assistant');
-    expect(src).toContain('discord_send "${packs[$i]}" quiet');
+  test("clears go quiet; a quiet alarm skips Home Assistant only once his bot took it or holds it", () => {
+    expect(src).toContain('if [ -n "$q" ] && { [ "$discord" = 1 ] || [ -n "$held" ]; }; then :');
     expect(src).toContain('discord_send "$CM" quiet');
-    expect(src).toContain('discord_send "$l" quiet');
   });
   test("the run script no longer sends its own sign-in DM: the probe's sign-in alarm is the one", () => {
     const run = readFileSync(join(import.meta.dir, "..", "rootfs", "etc", "services.d", "cain", "run"), "utf8");
     expect(run).not.toContain("his Claude sign-in has expired. Only you can sign him in");
-    // watch.sh reads /data/alerted-login as "he was told": it is set only once the probe's alarm reached his bot,
-    // so watch.sh's own sign-in alarm stays the fallback while the probe isn't running.
-    expect(run).toContain("grep -qx 'kind needs-signin' /data/c1/notice.d/probe 2>/dev/null && grep -qx 'discord 1' /data/c1/notice.d/probe 2>/dev/null; then\n      touch /data/alerted-login");
+    // (round 1, 3) It reads no probe state: notice.sh sets the mark, the run script only takes it down.
+    expect(run).not.toContain("notice.d/probe");
+    expect(run).not.toContain("touch /data/alerted-login");
     expect(readFileSync(join(CAIN, "watch.sh"), "utf8")).toContain('[ -f "$ALERTED" ] || odd=signin');
     expect(src).toContain("needs-signin) T=");
+  });
+});
+
+// Round 1 of review: each fix raised for real, through notice.sh with stand-ins for his bot (alert.sh, which notes
+// each message's mode and text) and Home Assistant (curl).
+function world(o: { bot?: "ok" | "none" | "joined"; ha?: boolean; notice?: string } = {}) {
+  const d = mkdtempSync(join(tmpdir(), "alarm-round1-"));
+  mkdirSync(join(d, "opt")); mkdirSync(join(d, "bin"));
+  const bot = o.bot ?? "ok";
+  writeFileSync(join(d, "opt", "alert.sh"), bot === "none" ? "#!/bin/bash\nexit 1\n"
+    : `#!/bin/bash\n${bot === "joined" ? "case \"$1\" in *$'\\n\\n'*) exit 1 ;; esac\n" : ""}printf '%s|%s\\n' "\${2:-push}" "\${1//$'\\n'/ }" >> "${d}/bot"\n`, { mode: 0o755 });
+  // Home Assistant's stand-in notes each alarm it was posted ("<state> <alarm>"); the daily probe's post is left out.
+  writeFileSync(join(d, "bin", "curl"), `#!/bin/bash\ncat > /dev/null\np=""; for a in "$@"; do [ "$p" = --data-binary ] && printf '%s' "$a" | jq -r '.state + " " + .alarm' | grep -v '^test ' >> "${d}/ha"; p="$a"; done\nexit 0\n`, { mode: 0o755 });
+  if (!Bun.which("flock")) writeFileSync(join(d, "bin", "flock"), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
+  // Home Assistant unavailable: no notice_hook set.
+  writeFileSync(join(d, "options.json"), JSON.stringify(o.ha === false ? {} : { notice_hook: "h".repeat(40) }));
+  const env = { ...process.env, PATH: [join(d, "bin"), process.env.PATH ?? ""].join(process.platform === "win32" ? ";" : ":"), NOTICE_OPT: join(d, "opt"), NOTICE_DATA: d,
+    NOTICE_OPTIONS: join(d, "options.json"), NOTICE_PROBED: join(d, "probed"), NOTICE_BOOT: String(Math.floor(Date.now() / 1000)) };
+  const run = (...a: string[]) => Bun.spawnSync(["bash", o.notice ?? NOTICE, ...a], { env, stdout: "pipe", stderr: "pipe" });
+  const lines = (f: string) => (existsSync(join(d, f)) ? readFileSync(join(d, f), "utf8").split("\n").filter(Boolean) : []);
+  return { d, run, lines };
+}
+// tells takes the restart alarms only, and those are all quiet, so a mixed moment can't be raised through it as it
+// is: a copy of notice.sh whose tells also takes exited stands in for a moment that holds an alarm that needs him.
+function mixedNotice(): string {
+  const d = mkdtempSync(join(tmpdir(), "alarm-mixed-"));
+  const guard = 'case "$RESTART_KINDS" in *" $a "*) ;;';
+  expect(src.split(guard).length).toBe(2);
+  const f = join(d, "notice.sh");
+  writeFileSync(f, src.replace(guard, 'case "$RESTART_KINDS exited " in *" $a "*) ;;'), { mode: 0o755 });
+  return f;
+}
+
+describe("round 1: a moment keeps each alarm's mode", () => {
+  test("asked-loop with exited in one moment: the joined DM pushes (no 4096), with Home Assistant unavailable", () => {
+    const w = world({ ha: false, notice: mixedNotice() });
+    const r = w.run("tells", "asked-loop", "13 in 24 hours", "exited", "it ended with code 1");
+    expect(r.exitCode).toBe(0);
+    expect(w.lines("bot").length).toBe(1);
+    const [mode, text] = w.lines("bot")[0].split(/\|(.*)/s);
+    expect(mode).toBe("push");
+    expect(text).toContain("**Cain's App keeps being restarted** 13 in 24 hours.");
+    expect(text).toContain("**Cain is stopped**");
+    expect(w.lines("ha")).toEqual([]);
+    // The bot stand-in is alert.sh itself in production: push means no silent flag there.
+    const alert = readFileSync(join(CAIN, "alert.sh"), "utf8");
+    expect(alert).toContain('flags=4; [ "${2:-}" = quiet ] && flags=4100');
+  });
+  test("a moment of quiet alarms only still goes silent", () => {
+    const w = world({ ha: false });
+    expect(w.run("tells", "asked-loop", "13 in 24 hours", "start-loop", "13 starts in 24 hours: 13 asked").exitCode).toBe(0);
+    expect(w.lines("bot").map((l) => l.split("|")[0])).toEqual(["quiet"]);
+  });
+  test("a joined send that failed: each alarm goes alone with its own mode", () => {
+    const w = world({ bot: "joined", ha: false, notice: mixedNotice() });
+    expect(w.run("tells", "asked-loop", "13 in 24 hours", "exited", "it ended with code 1").exitCode).toBe(0);
+    expect(w.lines("bot").map((l) => l.split("|")[0])).toEqual(["quiet", "push"]);
+  });
+});
+
+describe("round 1: a quiet alarm falls back to Home Assistant when his bot misses it", () => {
+  test("bot down, start-loop posts once to Home Assistant; once the bot is back it says it silently, and no second post", () => {
+    const w = world({ bot: "none" });
+    expect(w.run("tell", "start-loop", "13 starts in 24 hours: 13 asked").exitCode).toBe(0);
+    expect(w.lines("bot")).toEqual([]);
+    expect(w.lines("ha")).toEqual(["on start-loop"]);
+    w.run("tick");
+    expect(w.lines("ha")).toEqual(["on start-loop"]);                             // Home Assistant's own daily rule: once
+    writeFileSync(join(w.d, "opt", "alert.sh"), `#!/bin/bash\nprintf '%s|%s\\n' "\${2:-push}" "\${1//$'\\n'/ }" >> "${w.d}/bot"\n`, { mode: 0o755 });
+    w.run("tick");
+    expect(w.lines("bot").map((l) => l.split("|")[0])).toEqual(["quiet"]);
+    expect(w.lines("ha")).toEqual(["on start-loop"]);
+  });
+  test("bot up: a quiet alarm still never reaches Home Assistant", () => {
+    const w = world();
+    expect(w.run("tell", "start-loop", "13 starts in 24 hours: 13 asked").exitCode).toBe(0);
+    w.run("tick");
+    expect(w.lines("ha")).toEqual([]);
+  });
+});
+
+describe("round 1: one sign-in alarm, told once", () => {
+  const RUN = readFileSync(join(import.meta.dir, "..", "rootfs", "etc", "services.d", "cain", "run"), "utf8");
+  // The run script's own handling of the mark, as it stands, with /data moved to the test's folder.
+  const runBlock = (d: string, state: string) => {
+    const i = RUN.indexOf('    if [ "$state" = ready ]; then\n      rm -f /data/alerted-login');
+    expect(i).toBeGreaterThan(0);
+    const block = RUN.slice(i, RUN.indexOf("    fi\n", i) + 7).replaceAll("/data/", `${d}/`);
+    return Bun.spawnSync(["bash", "-c", `state=${state}\n${block}`]).exitCode;
+  };
+  // watch.sh once, with his screen at a login menu: the real screen readers, a stand-in tmux and notice.sh.
+  const watch = (d: string) => {
+    const opt = join(d, "wopt"), bin = join(d, "wbin");
+    if (!existsSync(opt)) {
+      mkdirSync(opt); mkdirSync(bin);
+      writeFileSync(join(bin, "tmux"), '#!/bin/bash\nif [ "$2" = display ]; then case "$*" in *pane_pid*) echo 4242 ;; *) echo 120 ;; esac; exit 0; fi\nif [ "$2" = capture-pane ]; then printf "%s\\n" "$STUB_SCREEN"; exit 0; fi\nexit 0\n', { mode: 0o755 });
+      writeFileSync(join(opt, "notice.sh"), `#!/bin/bash\necho "$*" >> "${d}/watch-notice"\n`, { mode: 0o755 });
+    }
+    const env = { ...process.env, PATH: [bin, process.env.PATH ?? ""].join(process.platform === "win32" ? ";" : ":"), WATCH_OPT: opt, TYPING_SH: join(CAIN, "typing.sh"),
+      PROMPT_STATE: join(CAIN, "prompt-state.sh"), WATCH_DIR: join(d, "watch"), RELAY_QUEUE: join(d, "queue"), CHECKIN_DIR: join(d, "done"),
+      CHECKIN_DELIVERED: join(d, "delivered"), CHECKIN_TRY: join(d, "try"), WATCH_NOW: "9000000", WATCH_HM: "0300", WATCH_DAY: "2026-12-06",
+      WATCH_ODD_S: "0", WATCH_ALERTED: join(d, "alerted-login"), STUB_SCREEN: "Welcome to Claude Code\n Select login method:" };
+    delete (env as Record<string, string | undefined>).CAIN_AS;
+    expect(Bun.spawnSync(["bash", join(CAIN, "watch.sh")], { env }).exitCode).toBe(0);
+    return existsSync(join(d, "watch-notice")) ? readFileSync(join(d, "watch-notice"), "utf8").split("\n").filter(Boolean) : [];
+  };
+  test("the probe's sign-in alarm reaches his bot: the mark is set, the run script keeps it, watch.sh raises nothing", () => {
+    const w = world({ ha: false });
+    expect(w.run("tell", "needs-signin", "").exitCode).toBe(0);
+    expect(readFileSync(join(w.d, "c1", "notice.d", "probe"), "utf8")).toMatch(/^kind needs-signin$/m);   // a real state file
+    expect(existsSync(join(w.d, "alerted-login"))).toBe(true);
+    expect(runBlock(w.d, "login_needed")).toBe(0);
+    expect(existsSync(join(w.d, "alerted-login"))).toBe(true);
+    expect(watch(w.d)).toEqual([]);
+    expect(w.lines("bot").filter((l) => l.includes("sign-in") || l.includes("sign in")).length).toBe(1);
+    // Signed in again: the run script takes the mark down.
+    expect(runBlock(w.d, "ready")).toBe(0);
+    expect(existsSync(join(w.d, "alerted-login"))).toBe(false);
+  });
+  test("bot down, Home Assistant took it: the mark is set too", () => {
+    const w = world({ bot: "none" });
+    expect(w.run("tell", "needs-signin", "").exitCode).toBe(0);
+    expect(w.lines("ha")).toEqual(["on needs-signin"]);
+    expect(existsSync(join(w.d, "alerted-login"))).toBe(true);
+    expect(watch(w.d)).toEqual([]);
+  });
+  test("neither took it: no mark, and watch.sh's own sign-in alarm is the fallback", () => {
+    const w = world({ bot: "none", ha: false });
+    w.run("tell", "needs-signin", "");
+    expect(existsSync(join(w.d, "alerted-login"))).toBe(false);
+    expect(watch(w.d)).toEqual(["tell signin for 0 minutes"]);
+  });
+});
+
+describe("round 1: notice.sh say pushes unless its caller says quiet", () => {
+  test("a keeper line pushes; the heals count passes quiet", () => {
+    const w = world();
+    expect(w.run("say", "Cain was rolled back to 0.27.1").exitCode).toBe(0);
+    expect(w.run("say", "Cain froze and was restarted 4 times today.", "quiet").exitCode).toBe(0);
+    expect(w.lines("bot").map((l) => l.split("|")[0])).toEqual(["push", "quiet"]);
+    const main = readFileSync(join(CAIN, "probe", "main.ts"), "utf8");
+    expect(main).toContain('d.notice("say", healsLine(first, now, tz)!, "quiet")');
+    const keeper = readFileSync(join(CAIN, "probe", "keeper.ts"), "utf8");
+    expect(keeper).toContain('p.notice, "say", line]');
   });
 });

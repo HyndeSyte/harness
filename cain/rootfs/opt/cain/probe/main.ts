@@ -610,7 +610,7 @@ function sayHeals(d: PassDeps, io: Io): void {
   }
   const first: Said = { ...live[0], flight: now };
   if (!save(merge(live, [first]))) { log("the day's quiet heals couldn't be marked in flight before saying it: tried again at the next pass"); return; }
-  if (d.notice("say", healsLine(first, now, tz)!) === 0) {
+  if (d.notice("say", healsLine(first, now, tz)!, "quiet") === 0) {   // (0.27.2) a self-healing count: quiet
     if (save(merge(queue(), [], new Set([first.id!])))) log("the day's quiet heals were said to him");
     else log("the day's quiet heals were said to him, but couldn't be marked delivered: the alarm may say them once more");
     return;

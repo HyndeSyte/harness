@@ -1517,8 +1517,10 @@ def test_cain_status_gives_facts_not_the_screen():
 
 def test_cain_tells_the_owner_once_when_its_signin_expires():
     run = (CAIN / "rootfs/etc/services.d/cain/run").read_text()
-    assert 'state" = login_needed ] && [ ! -f /data/alerted-login ]' in run
-    assert "touch /data/alerted-login" in run and "rm -f /data/alerted-login" in run
+    # Cain 0.27.2: the probe's sign-in alarm tells him, and notice.sh marks him told once it is delivered
+    # (cain/tests/alarm-format.test.ts runs it); the run script only takes the mark down once he is signed in.
+    assert "rm -f /data/alerted-login" in run and "touch /data/alerted-login" not in run
+    assert 'touch "$ALERTED"' in (CAIN / "rootfs/opt/cain/notice.sh").read_text()
     alert = (CAIN / "rootfs/opt/cain/alert.sh").read_text()
     code = "\n".join(l for l in alert.splitlines() if not l.strip().startswith("#"))
     # The token is only written to a private header file, then dropped.

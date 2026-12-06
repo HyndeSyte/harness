@@ -11,7 +11,7 @@
 #     been one the App doesn't know, for 30 minutes on end; the way out (unstick.sh) saves and
 #     clears it at 15;
 #   - his screen has waited at a sign-in (a login menu, a code to paste) for 30 minutes on end and
-#     no sign-in alarm went out for it (the run script's, for a sign-in that expired): notice.sh
+#     no sign-in alarm went out for it (the probe's, marked by notice.sh, 0.27.2): notice.sh
 #     tell signin, with the way to sign in; never a fresh start for it (outside round 24).
 # It comes down, with a line saying so (notice.sh clear delivered), once nothing is stuck and
 # something has gone in since, or nothing waits. Its state is root's, in $WATCH_DIR, for this
@@ -22,7 +22,7 @@ DIR="${WATCH_DIR:-/run/cain/watch}"
 QUEUE="${RELAY_QUEUE:-/data/relay.queue}"
 CHECKINS="${CHECKIN_DIR:-/data/checkins}"
 DELIVERED="${CHECKIN_DELIVERED:-/data/checkin.delivered}"
-ALERTED="${WATCH_ALERTED:-/data/alerted-login}"   # the probe's sign-in alarm reached his bot (the run script sets it, 0.27.2)
+ALERTED="${WATCH_ALERTED:-/data/alerted-login}"   # the probe's sign-in alarm reached his bot or Home Assistant (notice.sh sets it, 0.27.2)
 IDLE_S="${WATCH_IDLE_S:-1800}"; ALL_S="${WATCH_ALL_S:-7200}"; ODD_S="${WATCH_ODD_S:-1800}"; STEP_S="${WATCH_STEP_S:-60}"
 now="${WATCH_NOW:-$(date +%s)}"
 export TZ="${CHECKIN_TZ:-America/New_York}"
