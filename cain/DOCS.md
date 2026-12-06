@@ -633,6 +633,36 @@ and each open change's round count.
 The sign-in, token and allowlist live in this add-on's private storage (`/data`),
 which is included in Home Assistant backups.
 
+### Your Claude sign-in across restarts (since 0.27.2)
+
+Cain's session keeps his sign-in in his own Claude Code folder, `/data/cain/.claude`
+(`.credentials.json` there): his session runs with `HOME=/data/cain` and nothing sets
+`CLAUDE_CONFIG_DIR`, a token or a key helper. A sign-in on the Cain page is typed into that same
+session, as his user, so it is saved in that same file.
+
+Each start of his session logs one line about his sign-in, read as him, for example:
+
+    [cain] his sign-in at this start: config folder /data/cain/.claude (HOME/.claude, CLAUDE_CONFIG_DIR unset); sign-in file readable as cain; access expires Dec 5, 7:03 PM (in 3h 52m); renewal runs out Dec 7, 11:03 AM (in 44h 0m) (Claude Code shows its "run /login to renew" notice at each start now)
+
+Only the two times are read from the file (`claudeAiOauth.expiresAt` and
+`claudeAiOauth.refreshTokenExpiresAt`), never a token. Access running out is normal: Claude Code
+renews it by itself. When the renewal runs out, a real sign-in on the Cain page is needed; the
+line says when, and from 3 days before it Claude Code's note shows at each start. That step is
+bounded at 20 seconds; if it fails or runs past that, the log says so in a fixed line with its exit
+code ("the sign-in facts step failed (exit N)") and his session starts anyway.
+
+The sign-in file is opened once, without following a link, checked to be a plain file and read at
+most 1 MB; a link, a folder, a pipe, a file too big or one that can't be read gets a fixed line saying
+so, and the start goes on.
+
+Every start also makes that folder exactly cain:cain 0700, and the sign-in file in it exactly cain:cain
+0600 (owner, group and every mode bit checked, so a folder of his left at 0755 is put right too), before
+his session starts, and says so in the log when it had to ("his Claude folder: ... made his own"):
+Claude Code can't save a sign-in in a folder that isn't his, and says nothing of it. That step never
+reads the file, follows no link and changes nothing outside his Claude folder. It is bounded at 20
+seconds: past that it is stopped (timeout's exit 124, 137 when it had to be killed, or 143), the log
+says so with the exit code, and his session starts anyway.
+
 ## Cain's own user (since 0.12.0)
 
 Cain's Claude Code session runs as its own user, `cain`, not as root. The App's keys, the

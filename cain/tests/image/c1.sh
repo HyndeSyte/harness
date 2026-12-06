@@ -55,7 +55,7 @@ tls() {   # tls <dir>: a throwaway CA, and a certificate from it for the stand-i
   rm -f "$1/ca.key"
   [ -s "$1/srv.pem" ] || die "couldn't make the stand-ins' certificate"
 }
-for S in record-write build-hook ship-card surface-feed; do
+for S in record-write build-hook ship-card surface-feed signin-restart; do
   d="$(mktemp -d)"; fp="$(mktemp -d)"; chmod 0755 "$d" "$fp"
   [ "$S" != ship-card ] || tls "$fp/tls"
   # The site feed's scenario takes the exporter's made-up fixtures (Cain 0.21.0), the plain lines too
