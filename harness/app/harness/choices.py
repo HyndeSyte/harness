@@ -51,13 +51,23 @@ ROLES = ("approval", "question", "receipt", "answered", "notice")
 STORED = "Stored: "
 
 
-def _shows_choice(target) -> bool:
-    """A used-up button minted to show a stored choice (school_rule._show): its target names what it shows."""
+def _shows_saved(db, kind, target, label: str) -> bool:
+    """Harness 0.27.2 (follow-ups to round 2 of review): the school-runs card's used-up button made from his saved
+    choice (school_rule._show), and nothing else: its kind is the school-runs rule's, its target names the choice it
+    shows, that choice is the rule stored now, and its label is the one _show makes for it. Any other consumed choice
+    carrying "shown" and a "Stored: " label is not a stored choice, and its card still asks."""
+    from . import school_rule                 # here, not at the top: school_rule imports this module
+    if kind != school_rule.KIND:
+        return False
     try:
         got = json.loads(target or "")
     except ValueError:
         return False
-    return isinstance(got, dict) and bool(got.get("shown"))
+    shown = got.get("shown") if isinstance(got, dict) else None
+    if not isinstance(shown, str) or not school_rule.valid(shown):
+        return False
+    row = db.execute("SELECT value FROM meta WHERE key=?", (school_rule.RULE,)).fetchone()
+    return row is not None and row["value"] == shown and label == school_rule._label(shown)
 
 
 def card_role(db, buttons, *, edit: bool = False) -> str:
@@ -66,7 +76,8 @@ def card_role(db, buttons, *, edit: bool = False) -> str:
     A button the ledger can't place counts as a question, so a card is never taken for a receipt by mistake.
 
     Round 2 of review: answered only on the edit (`edit`) that installs the used-up "Stored: ..." button minted from
-    the saved choice; a fresh post or a retry whose nonce was used up is still a question."""
+    the saved choice; a fresh post or a retry whose nonce was used up is still a question. 0.27.2: and only the
+    school-runs card's, from the choice stored now (_shows_saved)."""
     pairs = [(str(b[0]), str(b[1])) for row in (buttons or []) for b in row if len(b) > 1]
     if not pairs:
         return "notice"
@@ -82,7 +93,7 @@ def card_role(db, buttons, *, edit: bool = False) -> str:
             seen.add("question")
         elif row["kind"] in RECEIPT_KINDS:
             seen.add("receipt")
-        elif edit and row["consumed_at"] and label.startswith(STORED) and _shows_choice(row["target"]):
+        elif edit and row["consumed_at"] and label.startswith(STORED) and _shows_saved(db, row["kind"], row["target"], label):
             seen.add("answered")
         else:
             seen.add("question")

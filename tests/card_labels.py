@@ -278,8 +278,20 @@ class Walk:
                 if not cb:
                     continue
                 labels = self.values(n.elts[0])
-                found.append({"where": f"{mod}:{n.lineno}", "labels": labels, "kinds": {v[1] for v in cb}})
+                found.append({"where": f"{mod}:{n.lineno}", "builder": f"{mod}:{self.builder(n)}", "labels": labels,
+                              "kinds": {v[1] for v in cb}})
         return found
+
+    def builder(self, node: ast.AST) -> str:
+        """Harness 0.27.2: the function that builds a button, by its qualified name (Class.method, or outer.inner for a
+        nested function), or "<module>" at the top level."""
+        names = []
+        n = node
+        while n in self.code.parents:
+            n = self.code.parents[n]
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names.append(n.name)
+        return ".".join(reversed(names)) or "<module>"
 
 
 def toggle_labels() -> set[str]:

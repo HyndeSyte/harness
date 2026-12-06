@@ -363,9 +363,24 @@ export function cardRole(v: unknown): CardRole | undefined {
 const ownButtons = (components: any[] | undefined) => JSON.stringify((components ?? []).flatMap((r: any) =>
   (r?.components ?? []).map((c: any) => [String(c?.label ?? "").trim(), String(c?.custom_id ?? c?.url ?? "")]))
   .filter(([, id]: string[]) => id !== STOP && id !== RESUME));
+// 0.27.6: every button, the toggle row included, as (label, custom id or url) pairs in order: an edit's role is kept
+// only when Discord's answer holds exactly the pairs the link asked for (editButtons).
+export const buttonPairs = (components: any[] | undefined) => JSON.stringify((components ?? []).flatMap((r: any) =>
+  (r?.components ?? []).map((c: any) => [String(c?.label ?? "").trim(), String(c?.custom_id ?? c?.url ?? "")])));
 export function roleOf(card: Card | undefined, components: any[] | undefined): CardRole | undefined {
   if (!card?.role) return undefined;
   return ownButtons(card.rows) === ownButtons(components) ? card.role : undefined;
+}
+// 0.27.6: a specialist card's record from before roles (posted and last edited before 0.27.5): a receipt only when
+// the link's own record of the buttons it last put on that message, each label with its custom id, is a card the
+// specialist named a receipt (its card record, still shown on this message, with labels matching the record's).
+// Otherwise it keeps no role and is marked looked over (roled), so Needs you counts it whatever its labels say.
+export function judgeLegacy(s: State, id: string, m: Shown): void {
+  const c = m.card !== undefined ? s.cards[String(m.card)] : undefined;
+  const rows = c && c.shown === id && Array.isArray(c.rows) && c.rows.length ? c.rows : undefined;
+  const receipt = rows && JSON.stringify(labelsOf(rows)) === JSON.stringify(m.labels ?? null) && roleOf(c, rows) === "receipt";
+  if (receipt) m.role = "receipt"; else delete m.role;
+  m.roled = true;
 }
 // A card's post that began and never heard back: when (at), its buttons then (rows, as a
 // digest), who made it (the link by itself, or Cain's show) and the item it went under.
@@ -377,6 +392,8 @@ export interface Shown {
   labels?: string[];                 // its buttons' labels as last posted or edited, kept once they come off (0.9.0)
   role?: CardRole;                   // 0.27.5: a specialist's card: what it is, for those labels (rewritten or cleared with them)
   roled?: boolean;                   // 0.27.5, round 2: posted or edited by a link that keeps roles; none kept then counts
+                                     // 0.27.6: or a record from before roles the link looked over (judgeLegacy)
+  retired?: number;                  // 0.27.6: when the link took a retired kind's buttons off by itself (retireOld)
   off?: number;                      // when its buttons came off (0.9.0)
   asks?: boolean;                    // a notice whose last line asks something: never holds the moving Stop (0.10.0)
   gone?: boolean;                    // Discord no longer has it (a 404 putting Stop on it): never holds it again
@@ -695,6 +712,7 @@ function outcomeLine(m: Shown | undefined): string {
   // An older Stop notice, once a newer one carries the button that counts.
   if (m.outcome === "replaced" && m.why === TURNED_ON) return "Turned back on since.";
   if (m.outcome === "replaced" && m.why === STOPPED_AGAIN) return "Stopped again since.";
+  if (m.retired && (m.why === RETIRED_GRANT || m.why === RETIRED_DECISION)) return m.why;
   if (m.grant && m.outcome === "replaced" && m.why === GRANT_REPLACED) return GRANT_REPLACED;
   if (m.grant && m.why?.startsWith(GRANT_REFUSED)) return m.why;
   if (m.outcome === "replaced") return REPLACED;
@@ -1668,16 +1686,24 @@ export class Link {
       { components: comps, allowed_mentions: { parse: [] } });
     const s2 = this.d.load();
     const c2 = s2.cards[String(id)];
-    if (c2) { c2.rows = comps; if (kind) c2.role = kind; else delete c2.role; }
+    // 0.27.6: the role is kept only when Discord's answer holds exactly the buttons asked for, each label with its
+    // custom id in order, the toggle row included. An answer with other buttons, or none to compare, clears it on the
+    // card and the message, so the card counts as a choice in Needs you until the specialist names it again.
+    const same = Array.isArray(msg?.components) && buttonPairs(msg.components) === buttonPairs(comps);
+    if (c2) { c2.rows = comps; if (kind && same) c2.role = kind; else delete c2.role; }
+    if (kind && !same) this.log(`card ${id}: Discord's answer to the edit doesn't hold the buttons asked for; its role is cleared`);
     // Its labels follow the edit, and its role with them (0.27.5); a card whose buttons all came off keeps the last ones.
     if (msg?.id) {
       this.remember(s2, msg, { card: id, buttons: comps.length > 0, roled: true,
         ...(comps.length ? { labels: labelsOf(comps) } : { off: this.d.now() }) });
       if (comps.length) {
         const r = s2.messages[String(msg.id)];
-        const now = roleOf(c2, msg.components ?? comps);
+        const now = same ? roleOf(c2, msg.components) : undefined;
         if (now) r.role = now; else delete r.role;
       }
+    } else {
+      const r = s2.messages[String(card.shown)];
+      if (r) { delete r.role; r.roled = true; }        // no answer to read: what it holds now isn't known
     }
     this.d.save(s2);
   }
@@ -3158,7 +3184,7 @@ export class Link {
       const msg = await this.post(words, rows([[button]], "q:"), nonce ? { nonce } : {});
       const s = this.d.load();
       this.remember(s, msg, { kind: "card", item: "none", question: "stop", posted: this.d.now(), expires: null, buttons: true,
-        toggle: button[1], labels: [button[0]] });
+        toggle: button[1], labels: [button[0]], role: "notice", roled: true });
       if (stopped) s.repostedAt = this.d.now();
       const older: string[] = [];
       if (repost) for (const [id, m] of Object.entries(s.messages))
@@ -4123,6 +4149,8 @@ export class Link {
         try { await this.migrate(); } catch (e) { this.log(`couldn't look over the cards already posted yet: ${String(e).slice(0, 80)}`); }
       }
       this.backfillLabels();
+      this.legacyRoles();
+      this.retireOld();
       await this.sendOwedToggle();
       await this.retryLandings();
       await this.retryDecisions();
@@ -4134,6 +4162,39 @@ export class Link {
       await this.releaseHeld();
       await this.inStopQueue(() => this.placeStop());   // last: moves are the lowest priority
     } finally { this.sweeping = false; }
+  }
+
+  // 0.27.6: a specialist card's record from before roles (no roled mark) is looked over once: it stays a row in Needs
+  // you unless the link's own record of its buttons' callbacks shows it is a receipt (judgeLegacy). So the feed's
+  // fallback on labels alone never decides a live card.
+  private legacyRoles(): void {
+    const s = this.d.load();
+    let n = 0;
+    for (const [id, m] of Object.entries(s.messages)) {
+      if (m.kind !== "card" || m.roled || m.card === undefined || m.question === "stop") continue;
+      judgeLegacy(s, id, m);
+      n++;
+    }
+    if (!n) return;
+    this.d.save(s);
+    this.log(`looked over ${n} card record${n === 1 ? "" : "s"} from before roles`);
+  }
+
+  // 0.27.6: grant cards and the review cap's ship-or-hold card are retired (0.19.1), and a tap on one writes nothing
+  // (retiredTap). One still up is taken off by the link itself, once, at the first sweep after it starts and at any
+  // sweep that finds one: recorded as expired with the retired line and when (retired), so Needs you drops it at once,
+  // and stripDue takes its buttons off with that line, trying again at later sweeps until Discord takes the edit.
+  private retireOld(): void {
+    const s = this.d.load();
+    const ids: string[] = [];
+    for (const [id, m] of Object.entries(s.messages)) {
+      if (!(m.grant || m.decision) || !m.buttons || m.outcome) continue;
+      m.outcome = "expired"; m.why = m.grant ? RETIRED_GRANT : RETIRED_DECISION; m.retired = this.d.now();
+      ids.push(id);
+    }
+    if (!ids.length) return;
+    this.d.save(s);
+    this.log(`took ${ids.length} retired grant or ship-or-hold card${ids.length === 1 ? "" : "s"} off Needs you; their buttons come off`);
   }
 
   // Cards from before 0.9.0 recorded no labels: they're filled in once, from what the link
@@ -4242,7 +4303,7 @@ export class Link {
       Object.assign(rec, { item: "none", question: "", posted, buttons: true, labels: rec.labels ?? labelsOf(m.components) });
       // Every ask from before 0.7.0 expires now, answered or not, even one from this
       // morning: it was asked the old way, and the morning check-in asks again exactly.
-      if (rec.card !== undefined) Object.assign(rec, { kind: "card", expires: s.cards[String(rec.card)]?.expires ?? null });
+      if (rec.card !== undefined) { Object.assign(rec, { kind: "card", expires: s.cards[String(rec.card)]?.expires ?? null }); judgeLegacy(s, id, rec); }
       else if (rec.q) Object.assign(rec, { kind: "ask", outcome: "expired", why: "posted before 0.7.0" });
       else Object.assign(rec, { kind: "morning", question: "morning", expires: null });
     }
@@ -4254,6 +4315,7 @@ export class Link {
       Object.assign(rec, { kind: rec.card !== undefined ? "card" : ask ? "ask" : "morning", item: "none",
         posted: rec.until - REMEMBER_MS, buttons: ask && !rec.q!.used },
         ask ? { outcome: "expired", why: "posted before 0.7.0" } : {});
+      if (rec.card !== undefined) judgeLegacy(s, id, rec);   // 0.27.6: every card record the link writes is marked
     }
     s.migrated = true;
     this.d.save(s);

@@ -780,3 +780,18 @@ def test_posted_with_no_id_known_keeps_the_flag_and_tries_again(school):
     school_rule.posted(school.ledger, binds, 778)                    # the next one, with the id
     assert "unbound" not in json.loads(school.ledger.get_meta(school_rule.ASKED))
     assert school.ledger.db.execute("SELECT 1 FROM outbox WHERE kind='unbutton' AND text='778'").fetchone()
+
+
+def test_the_real_save_and_edit_path_tags_the_card_answered_and_nothing_else(school):
+    """Harness 0.27.2, point 3: his tap saves the rule (on_choice, put, retire, _show), the outbox edits the card to
+    the used-up "Stored: ..." button, and that edit alone goes to Cain's link as answered; the post before it was a
+    question, and a later edit taking the buttons off is a notice."""
+    go(school)
+    card = card_of(school)
+    assert school.bot.roles[school.bot.sent.index(card)] == "question"
+    school.press(card, "Only Friday pickups")
+    assert school_rule.stored(school.ledger) == "pickup:FR"
+    edits = [(b, r) for (_, mid, b), r in zip(school.bot.edits, school.bot.edit_roles) if mid == card[3]]
+    # The tap's own edit takes the buttons off first (no buttons, no role); then the saved choice goes up, answered.
+    assert [([t for row in b for t, _ in row], r) for b, r in edits if b] == \
+        [(["Stored: Only Friday pickups"], "answered")], edits

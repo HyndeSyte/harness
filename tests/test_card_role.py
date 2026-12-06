@@ -21,7 +21,7 @@ import re
 
 import pytest
 
-from harness import choices
+from harness import choices, school_rule
 from harness.cain_relay import CainLink
 from harness.discord_chat import LinkChat
 from harness.outbox import Outbox
@@ -127,8 +127,15 @@ def _mint(ledger, kind, *, used=False, target="T1"):
     return choices.callback_data(n)
 
 
+def _store(ledger, spec):
+    """His school-runs rule saved, as school_rule.put leaves it (the meta row card_role reads)."""
+    with ledger.tx() as db:
+        ledger.set_meta(school_rule.RULE, spec, db)
+
+
 def test_card_role_reads_what_the_buttons_do(ledger):
     db = ledger.db
+    _store(ledger, "none")
     undo = _mint(ledger, "calendar_change_undo")
     which = _mint(ledger, "calendar_change_which")
     stored = _mint(ledger, "school_runs_rule", used=True, target=json.dumps({"id": "a1", "shown": "none"}))
@@ -195,13 +202,16 @@ CLASSIFIED = {
                "calendar_change_conform_again", "calendar_change_step_start", "migration_check",
                "migration_override", "migration_restore", "migration_clock", "tap_reconfirm", "school_runs_rule"},
 }
-# Every builder that puts a receipt kind or a fallback label on a button, by module, with the labels it can carry.
+# Every builder that puts a receipt kind or a fallback label on a button, by the function that builds it (Harness
+# 0.27.2: by function, never by file, so a new builder in a file already listed fails here), with the labels it can
+# carry, the choice kinds behind them and how many call sites it has, each asserted on its own.
 RECEIPT_BUILDERS = {
-    "calendar_change.py": {"Undo", "Undo both", "Undo all 3"},
-    "callbacks.py": {"Undo"},
-    "drive_cards.py": {"Undo"},
-    "family_add.py": {"Undo"},
-    "mail_dates.py": {"Undo these"},
+    "calendar_change.py:CalendarChange._undo_button": {"labels": {"Undo", "Undo both", "Undo all 3"},
+                                                        "kinds": {"calendar_change_undo"}, "sites": 1},
+    "callbacks.py:Callbacks._keep_rule": {"labels": {"Undo"}, "kinds": {"rule_undo"}, "sites": 1},
+    "drive_cards.py:DriveCards.send_receipts": {"labels": {"Undo"}, "kinds": {"drive_undo"}, "sites": 1},
+    "family_add.py:FamilyAdd._undo_button": {"labels": {"Undo"}, "kinds": {"family_add_undo"}, "sites": 1},
+    "mail_dates.py:MailDates._tell": {"labels": {"Undo these"}, "kinds": {"mail_dates_undo"}, "sites": 1},
 }
 
 
@@ -212,14 +222,46 @@ def test_test_card_role_every_kind_is_classified():
     assert CLASSIFIED["receipt"] == choices.RECEIPT_KINDS
 
 
-def test_every_builder_of_a_receipt_kind_or_fallback_label_is_pinned(buttons):
+def _receipt_builders(buttons) -> dict:
     fallback = set(_ts_strings("RECEIPT_ONLY_LABELS"))
-    found: dict[str, set] = {}
+    found: dict[str, dict] = {}
     for b in buttons:
         texts = set(_texts(b["labels"]))
         if b["kinds"] & choices.RECEIPT_KINDS or texts & fallback:
-            found.setdefault(b["where"].split(":")[0], set()).update(texts)
-    assert found == RECEIPT_BUILDERS, f"a receipt builder or label not classified here: {found}"
+            got = found.setdefault(b["builder"], {"labels": set(), "kinds": set(), "sites": 0})
+            got["labels"] |= texts
+            got["kinds"] |= set(b["kinds"])
+            got["sites"] += 1
+    return found
+
+
+def test_every_builder_of_a_receipt_kind_or_fallback_label_is_pinned(buttons):
+    found = _receipt_builders(buttons)
+    assert set(found) == set(RECEIPT_BUILDERS), \
+        f"a receipt builder not classified here: {sorted(set(found) ^ set(RECEIPT_BUILDERS))}"
+    for name, want in RECEIPT_BUILDERS.items():
+        assert found[name]["kinds"] == want["kinds"], f"{name}: callback kinds {found[name]['kinds']}"
+        assert found[name]["labels"] == want["labels"], f"{name}: labels {found[name]['labels']}"
+        assert found[name]["sites"] == want["sites"], f"{name}: {found[name]['sites']} call sites"
+    # Each receipt kind has exactly one builder: a second one, even in a file already listed, fails here.
+    for kind in choices.RECEIPT_KINDS:
+        assert len([n for n, w in found.items() if kind in w["kinds"]]) <= 1, kind
+
+
+def test_a_new_builder_in_a_listed_file_reusing_a_receipt_kind_is_caught(buttons):
+    """The inventory by function: a second builder in calendar_change.py putting Undo on calendar_change_undo is a new
+    entry, not merged into the listed one (the check by file couldn't see it)."""
+    extra = dict(buttons[0])
+    extra.update(builder="calendar_change.py:CalendarChange._another_undo", labels=frozenset({"Undo"}),
+                 kinds={"calendar_change_undo"}, where="calendar_change.py:1")
+    found = _receipt_builders(list(buttons) + [extra])
+    assert set(found) - set(RECEIPT_BUILDERS) == {"calendar_change.py:CalendarChange._another_undo"}
+    # and a listed builder that starts minting another receipt kind fails on its kinds alone, labels unchanged
+    moved = [dict(b, kinds={"rule_undo"}) if b["builder"] == "drive_cards.py:DriveCards.send_receipts" else b
+             for b in buttons]
+    got = _receipt_builders(moved)["drive_cards.py:DriveCards.send_receipts"]
+    assert got["labels"] == RECEIPT_BUILDERS["drive_cards.py:DriveCards.send_receipts"]["labels"]
+    assert got["kinds"] != RECEIPT_BUILDERS["drive_cards.py:DriveCards.send_receipts"]["kinds"]
 
 
 def test_a_new_choice_kind_not_in_the_receipt_set_is_a_question(ledger, monkeypatch):
@@ -229,14 +271,48 @@ def test_a_new_choice_kind_not_in_the_receipt_set_is_a_question(ledger, monkeypa
     assert choices.card_role(ledger.db, [[("Undo", data)]], edit=True) == "question"
 
 
+BOTH = school_rule._label("both")          # "Stored: Both runs every school day"
+
+
 def test_answered_only_on_the_edit_that_puts_up_the_saved_choice(ledger):
     db = ledger.db
+    _store(ledger, "both")
     saved = _mint(ledger, "school_runs_rule", used=True, target=json.dumps({"id": "a1", "shown": "both"}))
     open_ = _mint(ledger, "school_runs_rule", used=True, target=json.dumps({"id": "a1"}))
-    assert choices.card_role(db, [[("Stored: Both", saved)]]) == "question"            # a fresh post or a retry
-    assert choices.card_role(db, [[("Stored: Both", saved)]], edit=True) == "answered"
+    assert choices.card_role(db, [[(BOTH, saved)]]) == "question"            # a fresh post or a retry
+    assert choices.card_role(db, [[(BOTH, saved)]], edit=True) == "answered"
     assert choices.card_role(db, [[("Both", saved)]], edit=True) == "question"         # no Stored: button
-    assert choices.card_role(db, [[("Stored: Both", open_)]], edit=True) == "question"  # a used nonce, no saved choice
+    assert choices.card_role(db, [[(BOTH, open_)]], edit=True) == "question"  # a used nonce, no saved choice
+
+
+# Harness 0.27.2, point 3: answered only for the school-runs card's display button made from the saved choice.
+def test_answered_needs_the_school_runs_kind_the_saved_choice_and_its_own_label(ledger):
+    db = ledger.db
+    shown = json.dumps({"id": "a1", "shown": "both"})
+    saved = _mint(ledger, "school_runs_rule", used=True, target=shown)
+    assert choices.card_role(db, [[(BOTH, saved)]], edit=True) == "question"       # nothing saved yet
+    _store(ledger, "none")
+    assert choices.card_role(db, [[(BOTH, saved)]], edit=True) == "question"       # another choice is saved
+    _store(ledger, "both")
+    assert choices.card_role(db, [[(BOTH, saved)]], edit=True) == "answered"
+    assert choices.card_role(db, [[("Stored: Both", saved)]], edit=True) == "question"   # not the label _show makes
+    odd = _mint(ledger, "school_runs_rule", used=True, target=json.dumps({"id": "a1", "shown": "sometimes"}))
+    assert choices.card_role(db, [[(school_rule._label("sometimes"), odd)]], edit=True) == "question"
+
+
+def test_an_unrelated_consumed_choice_carrying_shown_stays_a_question(ledger):
+    """The negative case: any other kind, used up, its target naming "shown" and its label "Stored: ...", is a real
+    choice still asking, so the card stays a row in Needs you."""
+    _store(ledger, "both")
+    for kind in ("calendar_change_which", "cain_question", "meaning_answer"):
+        other = _mint(ledger, kind, used=True, target=json.dumps({"id": "a1", "shown": "both"}))
+        assert choices.card_role(ledger.db, [[(BOTH, other)]], edit=True) == "question", kind
+    bot = FakeBot()
+    other = _mint(ledger, "calendar_change_which", used=True, target=json.dumps({"shown": "both"}))
+    with ledger.tx() as db:
+        ledger.enqueue(chat_id=OWNER, kind="rebutton", text="42", buttons=[[[BOTH, other]]], db=db)
+    Outbox(ledger, bot, sleep=lambda s: None).flush()
+    assert bot.edit_roles == ["question"]
 
 
 class _BrokenDb:
@@ -248,6 +324,7 @@ class _BrokenDb:
 def test_a_card_role_failure_still_delivers_the_card_and_the_edit_unchanged(ledger, monkeypatch, caplog, breakage):
     import sqlite3
     import harness.outbox as outbox_mod
+    monkeypatch.setattr(outbox_mod, "_role_warned", False)
     bot = FakeBot()
     undo = _mint(ledger, "drive_undo")
     with ledger.tx() as db:
@@ -281,7 +358,36 @@ def test_a_card_role_failure_still_delivers_the_card_and_the_edit_unchanged(ledg
     assert bot.edit_roles == [None]
     assert ledger.db.execute("SELECT COUNT(*) FROM outbox WHERE state='sent'").fetchone()[0] == 2
     warned = [r for r in caplog.records if "couldn't read what a card is" in r.getMessage()]
-    assert len(warned) == 2                 # one line for the post, one for the edit, nothing more
+    assert len(warned) == 1                 # 0.27.2: one line for the post; the edit's failure says nothing more
+
+
+def test_the_role_warning_is_once_per_process_until_a_lookup_works_again(ledger, monkeypatch, caplog):
+    """Harness 0.27.2, point 7: the first failed lookup warns, later ones don't, a lookup that works re-arms it."""
+    import harness.outbox as outbox_mod
+    monkeypatch.setattr(outbox_mod, "_role_warned", False)
+    real = choices.card_role
+    broken = {"on": True}
+    monkeypatch.setattr(choices, "card_role",
+                        lambda db, b, **k: real(_BrokenDb() if broken["on"] else db, b, **k))
+    caplog.set_level("WARNING", logger="harness.outbox")
+    ob = Outbox(ledger, FakeBot(), sleep=lambda s: None)
+    rows = [[("Undo", _mint(ledger, "drive_undo"))]]
+
+    def warned():
+        return len([r for r in caplog.records if "couldn't read what a card is" in r.getMessage()])
+    for _ in range(3):
+        assert ob._role(rows) is None
+    assert warned() == 1
+    broken["on"] = False
+    assert ob._role(rows) == "receipt"           # works again: re-armed
+    assert warned() == 1
+    broken["on"] = True
+    assert ob._role(rows, edit=True) is None
+    assert ob._role(rows) is None
+    assert warned() == 2
+    other = Outbox(ledger, FakeBot(), sleep=lambda s: None)   # per process, not per outbox
+    assert other._role(rows) is None
+    assert warned() == 2
 
 
 def test_the_edit_payload_without_a_role_is_what_it_was_before(ledger, monkeypatch):
@@ -301,13 +407,14 @@ def test_the_edit_payload_without_a_role_is_what_it_was_before(ledger, monkeypat
 
 def test_the_school_runs_card_is_answered_only_on_its_stored_edit(ledger):
     bot = FakeBot()
+    _store(ledger, "both")
     saved = _mint(ledger, "school_runs_rule", used=True, target=json.dumps({"id": "a1", "shown": "both"}))
     with ledger.tx() as db:    # a retry of a post whose nonce was used up meanwhile: still a question
-        ledger.enqueue(chat_id=OWNER, kind="card", text="Which school runs?", buttons=[[["Stored: Both", saved]]], db=db)
+        ledger.enqueue(chat_id=OWNER, kind="card", text="Which school runs?", buttons=[[[BOTH, saved]]], db=db)
     ob = Outbox(ledger, bot, sleep=lambda s: None)
     ob.flush()
     assert bot.roles == ["question"]
     with ledger.tx() as db:
-        ledger.enqueue(chat_id=OWNER, kind="rebutton", text=str(bot.sent[-1][3]), buttons=[[["Stored: Both", saved]]], db=db)
+        ledger.enqueue(chat_id=OWNER, kind="rebutton", text=str(bot.sent[-1][3]), buttons=[[[BOTH, saved]]], db=db)
     ob.flush()
     assert bot.edit_roles == ["answered"]

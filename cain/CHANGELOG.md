@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.27.6
+
+- Old grant cards and old "ship or hold" cards still up in Discord now lose their buttons by themselves, once, saying they are retired, and leave Needs you on your site. A tap on one already did nothing.
+- A calendar card from before 0.27.5 stays in Needs you unless Cain's own record of its buttons shows it is only an Undo receipt, so a real choice that happens to say Undo is never hidden.
+- When a calendar card's buttons are changed, Cain keeps what kind of card it is only if Discord shows exactly the buttons he asked for. If Discord shows anything else, the card counts as a choice in Needs you.
+
 ## 0.27.5
 
 - Needs you on your site lists only what asks you to choose. A calendar card that tells you something was already done, with only Undo on it, an alert whose only button is Stop, and a card whose choice is already stored no longer count. Cain's own questions and Ship cards, and calendar cards with a real choice such as Approve or Decline, still do.
