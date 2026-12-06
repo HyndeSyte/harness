@@ -27,6 +27,8 @@ from .chat import ChatError
 from .ledger import Ledger, LedgerError, iso
 
 log = logging.getLogger("harness.outbox")
+# Harness 0.27.2: Outbox._role has warned that a card's role couldn't be read, and no lookup has worked since.
+_role_warned = False
 
 SPACING_S = 1.1        # about one message per second
 DELAYED_AFTER_S = 600  # a reply this late says so
@@ -985,11 +987,18 @@ class Outbox:
     def _role(self, buttons, *, edit: bool = False) -> str | None:
         """Round 2 of review: what a card is (choices.card_role), or None when it can't be read for any reason (a
         ledger read, an odd button shape, anything): a role never holds a card back or changes what goes out."""
+        global _role_warned
         try:
-            return choices.card_role(self.ledger.db, buttons, edit=edit)
+            role = choices.card_role(self.ledger.db, buttons, edit=edit)
         except Exception as e:           # noqa: BLE001: the card goes without a role, and Needs you counts it
-            log.warning("couldn't read what a card is (%s): it goes without a role", type(e).__name__)
+            # 0.27.2: one warning per process until a lookup works again, then it warns again on the next failure.
+            if not _role_warned:
+                _role_warned = True
+                log.warning("couldn't read what a card is (%s): it goes without a role, and later failures say "
+                            "nothing until one works again", type(e).__name__)
             return None
+        _role_warned = False
+        return role
 
     def _deliver(self, chat_id: int, text: str, buttons, kind: str | None = None,
                  expires: str | None = None, op: str | None = None, after=None) -> int:

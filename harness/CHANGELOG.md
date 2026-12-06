@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.27.2
+
+- A card counts as "choice already stored" only for the school-runs card, and only when its button shows the rule you actually saved. Any other card stays in Needs you on your site.
+- If Harness can't work out what kind of card it is sending, it logs one warning and then stays quiet until it works again, instead of one warning for every card.
+
 ## 0.27.1
 
 - **Each card now tells Cain's App what kind of card it is**: a change to approve, a question, a receipt with Undo, a choice already stored, or a notice. Harness works it out from what each button does, not from its words, and says it again whenever a card's buttons change. A choice counts as stored only when its card is changed to show the "Stored:" button for the choice you saved. If working out the kind ever fails, the card or the change to its buttons still goes out exactly as before, just without a kind, and Cain then counts it. Nothing you see on a card changes. Cain's App uses it so the Needs you list on your site shows only the cards that ask you to choose.

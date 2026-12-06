@@ -325,7 +325,11 @@ the owner's tap in Discord now: the open asks and open cards with buttons that C
   buttons are Undo or the toggle row, or an answered card showing its "Stored:" button, is left out. The role
   is kept only for the exact buttons (labels and custom ids, the toggle row aside) it was given for. A record
   the link posted or edited with no role counts; one from before roles (no `roled` mark) falls back on the
-  exact labels proven receipt-only by `tests/test_card_role.py`, and otherwise counts. The privacy filter
+  exact labels proven receipt-only by `tests/test_card_role.py`, and otherwise counts. Since Cain 0.27.6 the
+  link looks each such record with a card id over at its first sweep (`judgeLegacy`): it keeps a receipt role only
+  when that card record carries the specialist's receipt role, is still shown on that message and its rows' labels
+  are the message's kept labels, and otherwise marks it so it counts. Older card records without a card id still
+  fall back on the exact labels, and older receipts can show in Needs you until they expire. Retired grant and ship-or-hold cards lose their buttons (`retireOld`). The privacy filter
   below runs in the feed itself, as root (`feed/main.ts` `liveFilter`, the exporter's own `waitingText`), on
   a policy made exactly as the exporter run makes it: the pinned private terms, config and added terms (the
   same bytes the run copy hands the exporter as `--private-terms`, `--config` and `--added-terms`), the

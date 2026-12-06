@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.27.6
+
+- Old grant cards and old "ship or hold" cards still up in Discord now lose their buttons by themselves, once, saying they are retired, and leave Needs you on your site. Only a card that is plainly one of those, with exactly its old buttons, is touched: Ship cards and Cain's questions are never taken down this way. If Discord has lost such a card or refuses the change for good, Cain stops trying and says so once in his log.
+- A calendar card from before 0.27.5 stays in Needs you unless Cain's own record of that card says it is an Undo receipt with those very buttons, so a real choice that happens to say Undo is never hidden. A very old card with no record can still be read from its buttons alone, and an old receipt can show in Needs you until it expires.
+- When a calendar card's buttons are changed, Cain keeps what kind of card it is only if Discord shows exactly the buttons he asked for. If Discord shows anything else, or an answer he can't read, the card counts as a choice in Needs you, and his log says so in one line a minute rather than one per card.
+- One odd old record can no longer stop Cain's minute by minute housekeeping: it is skipped, logged, and the rest goes on.
+
 ## 0.27.5
 
 - Needs you on your site lists only what asks you to choose. A calendar card that tells you something was already done, with only Undo on it, an alert whose only button is Stop, and a card whose choice is already stored no longer count. Cain's own questions and Ship cards, and calendar cards with a real choice such as Approve or Decline, still do.

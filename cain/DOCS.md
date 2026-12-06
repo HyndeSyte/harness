@@ -222,7 +222,7 @@ never as Cain; Cain can't read the signing key, the tokens, the filter or the ro
 each open question or card with buttons, in the words you saw, how long ago it was asked, and Open in Discord,
 which opens that message. A calendar card counts only when it asks you to choose (since 0.27.5): one the
 calendar App says is a receipt or a notice whose only buttons are Undo or Stop, or one whose choice it says is
-stored (its used-up Stored: button showing), doesn't show; one posted or changed since without a kind counts, and one from before falls back on its buttons only when they are exactly Undo, Undo both, Undo these or Stop. Root reads them from the link's own records (read only) each minute; an answer, an
+stored (its used-up Stored: button showing), doesn't show; one posted or changed since without a kind counts, and so does one from before, unless the link's own record of its card says it is a receipt shown on that message with those buttons (since 0.27.6). Older card records without a card id still fall back on exact labels (Undo, Undo both, Undo these or Stop alone), and older receipts can show in Needs you until they expire. A kind is kept only when Discord's answer to a change of buttons shows exactly the buttons asked for. Old grant and ship-or-hold cards still up lose their buttons by themselves and don't show. Root reads them from the link's own records (read only) each minute; an answer, an
 expiry or buttons coming off take a row away at the next upload. A question whose words your filter would hold
 shows only as "A question waits in Discord" with its link: the filter reads the whole text first, and any word
 off the word lists, a name or a money or health word holds it too. Only the question's words and the link leave
