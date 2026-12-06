@@ -243,7 +243,7 @@ Things on your list marked for you follow, as things to do.
 
 **What it keeps.** `/data/surface-feed` is root's (0711): `status.txt` (one line Cain may read: counts, the
 key-list line, the rotation, the last upload), `state.json`, `rotation.json` (each probe's real answer and
-time), `dry-run/`, `left-out.txt` (the words of rows left out: root's alone), `enabled`, `pending` and `declined` (0.27.5: the
+time), `dry-run/`, `left-out.txt` (the words of rows left out: root's alone), `enabled`, `pending` and `declined` (0.27.6: the
 filter run request that waits, and the request you turned on or kept off, each named by its generation; written only under the
 folder's `.lock`, see The filter card), `old/` (the old key,
 read once as Cain), `mirror` (root's own clone of the record from GitHub, read with `github_token`, never
@@ -295,7 +295,7 @@ variables that script reads.
    line and retires the old key. After its Ship, from that main: the key list pipe and `wrangler pages deploy`
    (surface/README.md, Deploy by hand), then the live check.
 6. The App then proves the rotation (the new key works, the old one is refused) and sends the dry run line,
-   "Your site is paused for a new filter", with the counts. Since 0.27.5 the filter run also comes as a card in your
+   "Your site is paused for a new filter", with the counts. Since 0.27.6 the filter run also comes as a card in your
    Discord DM, "Your site is paused: turn the new filter run on?", with Turn on and Keep off (see The filter card, below).
    Only if the card can't be posted (the App tells you so after about an hour and a quarter of tries, "Your site's filter card
    couldn't be posted"), at the Pi, with the SSH App:
@@ -312,7 +312,7 @@ variables that script reads.
    3. Within a few minutes the site uploads, and the pause's alarm clears. It never copies files by hand, so it can't turn on a run you
       didn't name. (`main.ts waiting` prints the same as step 1.)
 
-**The filter card (0.27.5).** A dry run that passes becomes one approval request with its own generation (16 random hex
+**The filter card (0.27.6).** A dry run that passes becomes one approval request with its own generation (16 random hex
 characters, never made twice): the run's id alone can come back in a later run with the same counts, so nothing is ever turned on
 or kept off by the id alone. The feed keeps the request in its own state first, then writes `pending` (root's 0600: the
 generation, the run's id, the filter's digest and the exporter's code), then raises the alarm; every minute it checks `pending`
@@ -357,8 +357,8 @@ If the link is down or refuses the card, the feed tries again after 5, 10, 20 an
 fails too, "Your site's filter card couldn't be posted" reaches you through the alarms, pointing here, and clears once the card is
 posted. The way round it meanwhile is the three steps under step 6 above (`main.ts enable`, then `main.ts enable <generation>`). If the link's records lose the card (lost, expired, replaced, or no records at all) while `pending` still names its
 request, the feed posts it again; while the records can't be read it waits and looks again. The link's retirement after an upload is
-kept apart from a newer request's card, so both go once the link is back. A run waiting from before 0.27.5 gets its request and card
-after installing, without a new dry run; an `enabled` holding a run id alone (written by hand before 0.27.5) still counts for a run
+kept apart from a newer request's card, so both go once the link is back. A run waiting from before 0.27.6 gets its request and card
+after installing, without a new dry run; an `enabled` holding a run id alone (written by hand before 0.27.6) still counts for a run
 made before generations, and never for a later run with the same id (a later run is a new request with its own generation). When a
 request ends (an upload, or a newer or failed run) its open card is marked with the answer kept for it, if any, rather than taken
 down as no longer needed. Cain can't turn a filter on: he isn't root, can't open the link's root socket or write `/data/surface-feed`,
@@ -1241,7 +1241,7 @@ back anything, it has no Supervisor access, and no switch.
   Assistant is its way round a bot that didn't take the count. Everything else pushes as before: Cain stopped
   or not answering, a sign-in, the Watchdog switch, his site stopped or paused for a new filter, its keys,
   and the safety checks. Clears are quiet too, and so is a moment's packed message when every alarm in it is quiet (one that needs him makes it push). The keeper's lines (a rollback, a give-up) push; the probe's count of quiet heals is quiet. The site's
-  dry run says its counts in plain words, with no command (0.27.5: and no id; its card in Discord turns it on). The run script no longer sends a sign-in DM of its own: the probe's sign-in alarm is the
+  dry run says its counts in plain words, with no command (0.27.6: and no id; its card in Discord turns it on). The run script no longer sends a sign-in DM of its own: the probe's sign-in alarm is the
   one, and notice.sh itself sets the mark watch.sh reads as "he was told" once that alarm reached his bot or Home
   Assistant, so watch.sh's sign-in alarm stays the fallback when the probe isn't running. One install once sent eight DMs, four of them restart counts and two for one sign-in.
 - **Every start together**: each kind of start above is counted in its own windows, so a loop that
