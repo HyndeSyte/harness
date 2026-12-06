@@ -924,7 +924,9 @@ class Outbox:
         if buttons:
             buttons = [[tuple(b) for b in r] for r in buttons]
         try:
-            self.api.edit_reply_markup(row["chat_id"], int(row["text"]), buttons)
+            # Harness 0.27.1: an edit says what the card is now, so the link rewrites what it keeps (Cain 0.27.5).
+            self.api.edit_reply_markup(row["chat_id"], int(row["text"]), buttons,
+                                       role=choices.card_role(self.ledger.db, buttons))
         except ChatError as e:
             self._failed(row, e)
             return False
@@ -982,6 +984,9 @@ class Outbox:
     def _deliver(self, chat_id: int, text: str, buttons, kind: str | None = None,
                  expires: str | None = None, op: str | None = None, after=None) -> int:
         lapse = {"expires": expires} if expires else {}
+        # Harness 0.27.1: what the card is (choices.card_role, from what its buttons do), for Cain's link to keep with
+        # the message; his site's Needs you lists only the cards that ask him to choose (Cain 0.27.5).
+        lapse["role"] = choices.card_role(self.ledger.db, buttons)
         if op:
             lapse["op"] = op
         if after is not None:

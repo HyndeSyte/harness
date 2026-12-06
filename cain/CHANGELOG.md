@@ -2,7 +2,9 @@
 
 ## 0.27.5
 
-- Needs you on your site lists only what asks you to choose. A calendar card that tells you something was already done (with Undo, or Not mine and Wrong time in case it went wrong), an alert whose only button is Stop, and a card whose choice is already stored no longer count. Cain's own questions and Ship cards, and calendar cards with a real choice such as Approve or Decline, still do.
+- Needs you on your site lists only what asks you to choose. A calendar card that tells you something was already done, with only Undo on it, an alert whose only button is Stop, and a card whose choice is already stored no longer count. Cain's own questions and Ship cards, and calendar cards with a real choice such as Approve or Decline, still do.
+- It goes by what the calendar App says each card is, not by the words on its buttons, so a real question is never hidden because its buttons happen to say Undo, and a "Stored:" button hides a card only when the calendar App says your choice was saved. When a card's buttons change, what it is changes with them. A card from before this update falls back on its buttons only when they are Undo or Stop; anything else still counts.
+- Only the Needs you list sees fewer rows: its count of more waiting, the check run's count, and when an upload is due (a receipt coming or going no longer makes one due). Cain's morning message, the calendar digest's waiting lines and Cain's list of waiting calendar changes are unchanged.
 
 ## 0.27.4
 

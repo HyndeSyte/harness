@@ -52,7 +52,7 @@ class FakeLink:
         self.up = True
         self._next = 100
 
-    def card(self, text, rows, kind, expires=None, op=None, after=None):
+    def card(self, text, rows, kind, expires=None, op=None, after=None, role=None):
         if not self.up:
             raise LinkError(0, "ConnectionRefusedError")
         self._next += 1
@@ -61,7 +61,7 @@ class FakeLink:
             self.cards[self._next]["after"] = after
         return self._next
 
-    def buttons(self, card, rows):
+    def buttons(self, card, rows, role=None):
         self.cards[card]["rows"] = rows
         self.edits.append(card)
 

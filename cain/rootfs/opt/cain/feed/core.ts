@@ -186,15 +186,31 @@ export interface WaitRow { message: string; text: string | null; posted: number;
 export interface Waiting { dm: string; rows: WaitRow[] }
 export const TEXT_MAX = 4000; // the exporter's MATCH_SPAN
 const ASKS_TAP = /^(?:rotation|drill|drill-page|retry):/;
-// Cain 0.27.5: a specialist's card waits on him only when one of its buttons is up and asks him to choose.
-// A receipt (something already done, with Undo, or a correction if it went wrong: Not mine, Wrong time, Not
-// this time), an alert with only Stop or Turn back on (the toggle row every card carries), and a card whose
-// choice is stored ("Stored: ...", the answered card) wait on nothing. Judged from the labels the link keeps
-// (link/core.ts Shown.labels); a record without readable labels still counts, so nothing real is dropped.
-const NO_CHOICE = new Set(["Stop", "Turn back on", "Undo", "Undo both", "Undo these", "Not mine", "Wrong time", "Not this time"]);
-export function asksChoice(labels: unknown): boolean {
+// Cain 0.27.5: a specialist's card waits on him only when it asks him to choose. Round 1 of review: decided from what
+// the card is, never its wording alone. The specialist says what each card is when it posts or edits it (harness
+// choices.card_role, read from what its buttons do: an Approve, a choice still open, an Undo, a used-up button), and
+// the link keeps that per message beside its labels, rewriting or clearing both on every edit of its buttons
+// (link/core.ts Shown.role). A receipt or a notice whose only buttons are Undo or the toggle row (Stop, Turn back on)
+// waits on nothing, nor does an answered card (its choice stored, the specialist's own state: the used-up "Stored:
+// ..." button). Any other role counts. A record with no readable role (posted before this, or an edit that didn't
+// say) falls back on the labels only where tests/test_card_role.py proves from the specialist's own builders that
+// they sit on a receipt alone (RECEIPT_ONLY_LABELS, RECEIPT_ONLY_PATTERNS) or are the toggle row (TOGGLE_LABELS), and
+// otherwise counts: no prefix ("Stored:") drops one. Labels match trimmed and case-folded; anything unreadable counts.
+// Only feed/main.ts waiting() calls waitingOf, so these rows leave only: the site's Needs you list and its "more"
+// count (waiting_more), the dry run's count of what waits on his tap, the key that makes an upload due (waitingKey: a
+// receipt coming or going no longer makes one due) with its live counter, and root's report of held texts. Cain's
+// morning message, the specialist's digest waiting lines and keeper.sh waiting don't read it and are unchanged.
+export const TOGGLE_LABELS: readonly string[] = ["stop", "turn back on"];
+export const RECEIPT_ONLY_LABELS: readonly string[] = ["undo", "undo both", "undo these"];
+export const RECEIPT_ONLY_PATTERNS: readonly RegExp[] = [/^undo all \d+$/];
+const fold = (l: string) => l.trim().toLowerCase();
+const quiet = (l: string) => { const f = fold(l); return TOGGLE_LABELS.includes(f) || RECEIPT_ONLY_LABELS.includes(f) || RECEIPT_ONLY_PATTERNS.some((p) => p.test(f)); };
+export function asksChoice(labels: unknown, role?: unknown): boolean {
+  if (role === "approval" || role === "question") return true;
+  if (role === "answered") return false;
   if (!Array.isArray(labels) || labels.length === 0 || !labels.every((l) => typeof l === "string")) return true;
-  return labels.some((l: string) => !NO_CHOICE.has(l.trim()) && !/^Stored:\s/.test(l.trim()));
+  // receipt, notice, or no readable role: only Undo and the toggle row mean nothing waits
+  return !labels.every((l: string) => quiet(l));
 }
 const SNOWFLAKE = /^[1-9]\d{14,21}$/;
 const snowTime = (id: string) => Number((BigInt(id) >> 22n) + 1420070400000n);
@@ -269,13 +285,13 @@ export function waitingOf(state: unknown, now: number, dmSeen?: string): Waiting
   for (const [id, raw] of Object.entries(state.messages)) {
     if (!SNOWFLAKE.test(id) || !isObj(raw)) continue;
     const m = raw as { kind?: unknown; buttons?: unknown; outcome?: unknown; expires?: unknown; gone?: unknown; question?: unknown;
-      q?: { q?: unknown }; card?: unknown; item?: unknown; posted?: unknown; labels?: unknown };
+      q?: { q?: unknown }; card?: unknown; item?: unknown; posted?: unknown; labels?: unknown; role?: unknown };
     if (m.buttons !== true || m.outcome || m.gone === true) continue;
     if (typeof m.expires === "number" && m.expires <= now) continue;
     let text: string | null, title: "first-line" | undefined;
     if (m.kind === "ask" || m.kind === "ship") text = full(isObj(m.q) ? m.q.q : undefined);
     else if (m.kind === "card" && typeof m.card === "number" && m.question !== "stop") {
-      if (!asksChoice(m.labels)) continue;
+      if (!asksChoice(m.labels, m.role)) continue;
       text = full(cards[String(m.card)]?.text); title = "first-line"; }
     else if (m.kind === "notice" && typeof m.question === "string" && ASKS_TAP.test(m.question)) text = null;
     else continue;

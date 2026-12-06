@@ -37,6 +37,45 @@ KINDS = frozenset({"rule_undo", "rule_keep_new", "rule_keep_old",
                    "calendar_change_step_start", "migration_check", "migration_override",
                    "migration_restore", "migration_clock", "tap_reconfirm", "school_runs_rule"})
 PREFIX = "c"
+# Harness 0.27.1 (Cain 0.27.5): the kinds whose button only takes back something already done, a receipt's Undo.
+# card_role reads a card's kind from these, never from its words; tests/test_card_role.py proves from the builders
+# that every label on one of these is an Undo of a receipt, and that Cain's link falls back on no other label.
+RECEIPT_KINDS = frozenset({"calendar_change_undo", "rule_undo", "drive_undo", "family_add_undo", "mail_dates_undo",
+                           "meaning_undo"})
+# What a card is, as Cain's link keeps it per message for the Needs you list on his site (feed/core.ts asksChoice):
+# approval (an Approve or Decline of a change), question (any other choice still open), receipt (only Undo buttons),
+# answered (only a used-up button showing the choice he stored, the school-runs card) and notice (no buttons of its
+# own; the Stop row alone).
+ROLES = ("approval", "question", "receipt", "answered", "notice")
+
+
+def card_role(db, buttons) -> str:
+    """What a card is, from the buttons it is posted or edited with ([[(label, data), ...], ...], data before the
+    link's "k:"), read from what each button does: its approval, or the kind and state of its choice in the ledger.
+    A button the ledger can't place counts as a question, so a card is never taken for a receipt by mistake."""
+    datas = [str(b[1]) for row in (buttons or []) for b in row if len(b) > 1]
+    if not datas:
+        return "notice"
+    seen = set()
+    for data in datas:
+        nonce = parse(data)
+        if nonce is None:
+            prefix = data.split(":", 1)[0]
+            seen.add("approval" if prefix in ("a", "d") else "question")
+            continue
+        row = db.execute("SELECT kind, consumed_at FROM choices WHERE nonce=?", (nonce,)).fetchone()
+        if row is None:
+            seen.add("question")
+        elif row["kind"] in RECEIPT_KINDS:
+            seen.add("receipt")
+        elif row["consumed_at"]:
+            seen.add("answered")
+        else:
+            seen.add("question")
+    for role in ("approval", "question", "receipt", "answered"):
+        if role in seen:
+            return role
+    return "question"
 
 
 @dataclass(frozen=True)
