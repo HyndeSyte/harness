@@ -12,9 +12,9 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, constants as FS, fstatSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CAIN_GID, CAIN_UID, CLAUDE_DIR, FILE_MODE, FOLDER_MODE, SIGNIN_FILE, keepClaudeHome, type Ops } from "../rootfs/opt/cain/c1/claude-home.ts";
+import { CAIN_GID, CAIN_UID, CLAUDE_DIR, FILE_MODE, FLAGS_REFUSED, FLAG_NAMES, FOLDER_MODE, SIGNIN_FILE, checkedFlags, keepClaudeHome, main, type Ops } from "../rootfs/opt/cain/c1/claude-home.ts";
 import { FILES } from "../rootfs/opt/cain/capfiles.ts";
-import { FAILED, MAX_BYTES, NOT_READ, OPEN_FLAGS, configDir, readSignin, signinFacts, when } from "../rootfs/opt/cain/c1/signin-facts.ts";
+import { FAILED, MAX_BYTES, NOT_READ, OPEN_FLAGS, configDir, factsMain, readSignin, signinFacts, when } from "../rootfs/opt/cain/c1/signin-facts.ts";
 
 const R = join(import.meta.dir, "../rootfs");
 const read = (p: string) => readFileSync(join(R, p), "utf8");
@@ -82,39 +82,39 @@ describe.skipIf(!linux)("the start's step keeps his Claude folder and sign-in fi
     return { home, dir: join(home, CLAUDE_DIR), cred: join(home, CLAUDE_DIR, SIGNIN_FILE), chowned, ops };
   };
   const mode = (p: string) => statSync(p).mode & 0o7777;
-  const notCain = typeof process.getuid === "function" && process.getuid() !== CAIN_UID;
+  // Ownership as the open descriptors show it, set here where the tests can't make it so (they don't run
+  // as root): the owner and group read back from fstat are these; the modes and kinds are the real ones.
+  const as = (r: { ops: Ops }, owner: { uid: number; gid: number }) => {
+    const ops: Ops = { ...r.ops, fstat: (fd) => { const s = fstatSync(fd); return { uid: owner.uid, gid: owner.gid, mode: s.mode, nlink: s.nlink, isFile: () => s.isFile(), isDirectory: () => s.isDirectory() }; } };
+    return ops;
+  };
+  const ROOT = { uid: 0, gid: 0 };
   const SIGNIN = '{"claudeAiOauth":{"accessToken":"made-up-not-real","refreshToken":"made-up-not-real"}}';
 
-  test.skipIf(!notCain)("a folder that isn't his is made his, cain 0700, and his sign-in file cain 0600; the file is never read or changed", () => {
+  test("a folder of root's is made his, cain 0700, and his sign-in file of root's cain 0600; the file is never read or changed", () => {
     const r = rig();
     mkdirSync(r.dir, { mode: 0o755 }); chmodSync(r.dir, 0o755);
     writeFileSync(r.cred, SIGNIN); chmodSync(r.cred, 0o644);
-    const said = keepClaudeHome(r.home, r.ops);
+    const said = keepClaudeHome(r.home, as(r, ROOT));
     expect(r.chowned.map((c) => [c.uid, c.gid])).toEqual([[CAIN_UID, CAIN_GID], [CAIN_UID, CAIN_GID]]);
     expect([mode(r.dir), mode(r.cred)]).toEqual([0o700, 0o600]);
     expect(said.length).toBe(2);
-    expect(said[0]).toContain(`${r.dir} was `);
+    expect(said[0]).toContain(`${r.dir} was root:root 0755`);
     expect(said[0]).toContain("made his own (cain, 0700), so his sign-in is kept");
     expect(said[1]).toContain("made his own (cain, 0600)");
     expect(readFileSync(r.cred, "utf8")).toBe(SIGNIN);
     expect(said.join("\n")).not.toContain("made-up-not-real");
   });
 
-  test.skipIf(!notCain)("a missing folder is made, his, 0700", () => {
+  test("a missing folder is made (root's, as root makes it), then his, 0700", () => {
     const r = rig();
-    const said = keepClaudeHome(r.home, r.ops);
+    const said = keepClaudeHome(r.home, as(r, ROOT));
     expect(statSync(r.dir).isDirectory()).toBe(true);
     expect(mode(r.dir)).toBe(0o700);
     expect(r.chowned.map((c) => [c.uid, c.gid])).toEqual([[CAIN_UID, CAIN_GID]]);
     expect(said).toEqual([`${r.dir} was missing: made his own (cain, 0700)`]);
   });
 
-  // Ownership as the open descriptors show it, his where the tests can't make it his (they don't run as root):
-  // the owner and group read back from fstat are set here; the modes are the real ones.
-  const as = (r: ReturnType<typeof rig>, owner: { uid: number; gid: number }) => {
-    const ops: Ops = { ...r.ops, fstat: (fd) => { const s = fstatSync(fd); return { uid: owner.uid, gid: owner.gid, mode: s.mode, nlink: s.nlink, isFile: () => s.isFile() }; } };
-    return ops;
-  };
   const CAIN = { uid: CAIN_UID, gid: CAIN_GID };
   test("the docs' promise, exactly: a folder 0700 and a file 0600, cain:cain", () => {
     expect([FOLDER_MODE, FILE_MODE]).toEqual([0o700, 0o600]);
@@ -143,7 +143,7 @@ describe.skipIf(!linux)("the start's step keeps his Claude folder and sign-in fi
       writeFileSync(r.cred, SIGNIN); chmodSync(r.cred, m);
       // The folder is right (cain:cain 0700); only the file reads back as `owner`.
       let n = 0;
-      const ops: Ops = { ...r.ops, fstat: (fd) => { const s = fstatSync(fd); const o = n++ === 0 ? CAIN : owner; return { uid: o.uid, gid: o.gid, mode: s.mode, nlink: s.nlink, isFile: () => s.isFile() }; } };
+      const ops: Ops = { ...r.ops, fstat: (fd) => { const s = fstatSync(fd); const o = n++ === 0 ? CAIN : owner; return { uid: o.uid, gid: o.gid, mode: s.mode, nlink: s.nlink, isFile: () => s.isFile(), isDirectory: () => s.isDirectory() }; } };
       const said = keepClaudeHome(r.home, ops);
       expect([word, mode(r.dir), mode(r.cred)]).toEqual([word, 0o700, 0o600]);
       expect(said).toEqual([`${r.cred} was ${word}: made his own (cain, 0600)`]);
@@ -183,10 +183,10 @@ describe.skipIf(!linux)("the start's step keeps his Claude folder and sign-in fi
       const other = join(mkdtempSync(join(tmpdir(), "claude-home-other-")), "roots-file");
       writeFileSync(other, "root's own\n"); chmodSync(other, 0o640);
       if (kind === "link") symlinkSync(other, r.cred); else linkSync(other, r.cred);
-      const said = keepClaudeHome(r.home, r.ops);
+      const said = keepClaudeHome(r.home, as(r, ROOT));
       expect([kind, mode(other)]).toEqual([kind, 0o640]);
-      // Only the folder itself may have been changed (it isn't uid 1000's here), never the file.
-      expect(r.chowned.length).toBe(notCain ? 1 : 0);
+      // Only the folder itself was changed (root's here), never the file.
+      expect(r.chowned.length).toBe(1);
       expect(said.at(-1)).toBe(kind === "link" ? `${r.cred} is a link: left as it is` : `${r.cred} isn't a plain file with one name: left as it is`);
     }
   });
@@ -196,8 +196,62 @@ describe.skipIf(!linux)("the start's step keeps his Claude folder and sign-in fi
     expect(lock).toContain(`rc=0; timeout -k 2 "\${CLAUDE_HOME_TIMEOUT_S:-20}" bun "$OPT/c1/claude-home.ts" "$D/cain" || rc=$?`);
     expect(lock).toContain(`124|137|143) echo "[c1] lock: his Claude folder's check ran past \${CLAUDE_HOME_TIMEOUT_S:-20} seconds and was stopped (exit $rc)`);
     expect(lock).toContain(`*) echo "[c1] lock: his Claude folder couldn't be checked (exit $rc), so a sign-in may not be kept" >&2 ;;`);
-    const main = read("opt/cain/c1/claude-home.ts");
-    expect(main).toContain("console.error(`[c1] his Claude folder: ${l}`)");
+    const src = read("opt/cain/c1/claude-home.ts");
+    expect(src).toContain("log(`[c1] his Claude folder: ${l}`)");
+    expect(code(src)).toContain("if (import.meta.main) process.exit(main(process.argv[2]));");
+  });
+
+  // Review round 1: the open flags fail closed, the folder must be a folder once open, and only what he
+  // or root owns is handed to him.
+  test("the real open flags are all there, each a positive integer", () => {
+    expect(checkedFlags(FS as unknown as Record<string, unknown>)).not.toBeNull();
+    expect(code(read("opt/cain/c1/claude-home.ts"))).not.toMatch(/C\.O_(NOFOLLOW|DIRECTORY|NONBLOCK|NOCTTY)/);
+  });
+  test("a flag missing, 0, not a whole number or not a number: a fixed line, exit 3, nothing made, opened or changed", () => {
+    for (const k of FLAG_NAMES) for (const bad of [undefined, 0, -1, 1.5, Number.NaN, "256"]) {
+      const r = rig();
+      chmodSync(r.home, 0o755);
+      const consts = { ...(FS as unknown as Record<string, unknown>), [k]: bad };
+      const lines: string[] = [];
+      let fstats = 0;
+      const ops: Ops = { ...as(r, ROOT), fstat: (fd) => { fstats++; return as(r, ROOT).fstat(fd); } };
+      expect([k, String(bad), main(r.home, (l) => lines.push(l), ops, consts)]).toEqual([k, String(bad), 3]);
+      expect(lines).toEqual([`[c1] ${FLAGS_REFUSED}`]);
+      expect([k, String(bad), readdirSync(r.home), r.chowned.length, fstats, mode(r.home)]).toEqual([k, String(bad), [], 0, 0, 0o755]);
+    }
+    // The same with the folder already there, root's 0755: left as it is.
+    const r = rig();
+    mkdirSync(r.dir); chmodSync(r.dir, 0o755);
+    expect(main(r.home, () => {}, as(r, ROOT), { ...(FS as unknown as Record<string, unknown>), O_NOFOLLOW: undefined })).toBe(3);
+    expect([mode(r.dir), r.chowned.length]).toEqual([0o755, 0]);
+  });
+  test("the folder, once open, must be a folder: anything else is refused before any change", () => {
+    const r = rig();
+    mkdirSync(r.dir); chmodSync(r.dir, 0o755);
+    const ops: Ops = { ...as(r, ROOT), fstat: (fd) => ({ ...as(r, ROOT).fstat(fd), isDirectory: () => false }) };
+    const said = keepClaudeHome(r.home, ops);
+    expect(said).toEqual([`${r.dir} isn't a folder once opened: left as it is, so his sign-in may not be kept`]);
+    expect([mode(r.dir), r.chowned.length]).toEqual([0o755, 0]);
+  });
+  test("a folder of another user is left as it is, its sign-in file too", () => {
+    const r = rig();
+    mkdirSync(r.dir); chmodSync(r.dir, 0o755);
+    writeFileSync(r.cred, SIGNIN); chmodSync(r.cred, 0o644);
+    const said = keepClaudeHome(r.home, as(r, { uid: 1234, gid: 1234 }));
+    expect(said).toEqual([`${r.dir} belongs to uid 1234:gid 1234, neither his nor root's: left as it is, so his sign-in may not be kept`]);
+    expect([mode(r.dir), mode(r.cred), r.chowned.length]).toEqual([0o755, 0o644, 0]);
+  });
+  test("a sign-in file of another user is left as it is; his folder is still put right", () => {
+    const r = rig();
+    mkdirSync(r.dir); chmodSync(r.dir, 0o755);
+    writeFileSync(r.cred, SIGNIN); chmodSync(r.cred, 0o644);
+    let n = 0;
+    const ops: Ops = { ...r.ops, fstat: (fd) => as(r, n++ === 0 ? ROOT : { uid: 1234, gid: 0 }).fstat(fd) };
+    const said = keepClaudeHome(r.home, ops);
+    expect(said).toEqual([`${r.dir} was root:root 0755: made his own (cain, 0700), so his sign-in is kept`,
+      `${r.cred} belongs to uid 1234:root, neither his nor root's: left as it is`]);
+    expect([mode(r.dir), mode(r.cred), r.chowned.length]).toEqual([0o700, 0o644, 1]);
+    expect(readFileSync(r.cred, "utf8")).toBe(SIGNIN);
   });
 });
 
@@ -363,6 +417,16 @@ describe("the start's log line about his sign-in", () => {
     expect(readSignin(join(dir, "pipe"))).toEqual({ ok: false, why: "not a plain file" });
     expect(Date.now() - t0).toBeLessThan(1000);
   });
+  test("the fixed failure line exits 3, so the run script logs its warning; a line it can give exits 0", () => {
+    const throwing = new Proxy({}, { get() { throw new Error("made-up failure"); } }) as Record<string, string | undefined>;
+    const lines: string[] = [];
+    expect(factsMain(throwing, (l) => lines.push(l))).toBe(3);
+    expect(lines).toEqual([`[cain] ${FAILED}`]);
+    const ok: string[] = [];
+    expect(factsMain({ HOME: rig(null), TZ: "America/New_York" }, (l) => ok.push(l))).toBe(0);
+    expect(ok[0]).toContain("no sign-in file there");
+    expect(code(read("opt/cain/c1/signin-facts.ts"))).toContain("if (import.meta.main) process.exit(factsMain(process.env));");
+  });
   test("times as people say them", () => {
     expect(when(NOW + 90 * 60000, NOW, "America/New_York")).toBe("Dec 5, 4:41 PM (in 1h 30m)");
     expect(when(NOW - 5 * 60000, NOW, "America/New_York")).toBe("Dec 5, 3:06 PM (5m ago)");
@@ -409,6 +473,17 @@ describe("the start's sign-in facts step", () => {
     expect([r.code, r.out]).toEqual([0, failed("3")]);
     expect(r.out).not.toContain("secretwords");
   });
+  test("an exit 0 with an empty line, or one of control characters only, gets the fixed line, its exit given as empty", () => {
+    for (const body of ["true", "echo", "printf '\\033\\t\\r\\n'", "printf '\\n[cain] a second line\\n'"]) {
+      const r = step(body);
+      expect([body, r.code, r.out]).toEqual([body, 0, failed("empty")]);
+      expect([body, readdirSync(tmp)]).toEqual([body, []]);
+    }
+  });
+  test("signin-facts.ts's own fixed failure line (exit 3) gets the warning, not the line", () => {
+    const r = step(`echo "[cain] ${FAILED}"; exit 3`);
+    expect([r.code, r.out]).toEqual([0, failed("3")]);
+  });
   test("a long answer is cut, and its file is removed", () => {
     const r = step("printf 'x%.0s' $(seq 1 5000); echo");
     expect(r.out).toBe(`INFO ${"x".repeat(300)}\nthe start goes on\n`);
@@ -432,8 +507,8 @@ describe("the start's sign-in facts step", () => {
     const warned = step("echo 'a warning from bun' >&2; echo '[cain] his sign-in at this start: fine'");
     expect(warned.out).toBe("INFO [cain] his sign-in at this start: fine\nthe start goes on\n");
     const only = step("echo 'a warning from bun' >&2");
-    expect(only.out).toBe("INFO \nthe start goes on\n");
-    expect(only.out).not.toContain("warning");
+    expect(only.out).toBe(failed("empty"));
+    expect(only.out).not.toContain("a warning from bun");
     const at = block.indexOf('facts_line="$(head -c 4096 "$facts_out"');
     expect([at > 0, block.indexOf('rm -f "$facts_out"') > at, block.indexOf('rm -f "$facts_out"') < block.indexOf('if [ "$facts_rc" = 0 ]; then')]).toEqual([true, true, true]);
   }, 30000);

@@ -755,13 +755,71 @@ signin-restart)
   type_in /login; waitfor 20 "a new sign-in wasn't saved" says "Login successful"
   ! says "kept in memory only" || fail "a new sign-in was kept in memory only after the folder was made his"
   [ "$(stat -c %Y.%i "$CRED")" != "$before" ] || fail "a new sign-in didn't change the saved one"
+  # The restart through the run script's own start step, start_his_session (review round 1), with the
+  # functions it calls taken from the run script as they are; only the App's log (bashio), the keeper's
+  # check after a start (verdict_probe) and the probe's notice are stood in for. Its sign-in facts step
+  # answers in time (the real signin-facts.ts), then never answers (a stand-in, stopped at 1 second):
+  # his session starts both times, the log has the facts line or the fixed warning, and no temporary
+  # file is left.
+  fn_of() { awk -v n="$1() {" 'index($0, n) == 1 { p = 1; print; if ($0 !~ /\{[[:space:]]*$/) exit; next } p { print; if ($0 ~ /^}/) exit }' "$RUNF"; }
+  for fn in unchecked last_code session_gone his_procs end_his_session fail_closed session_up start_his_session; do
+    body="$(fn_of "$fn")"; [ -n "$body" ] || fail "the run script's $fn wasn't found"
+    eval "$body"
+  done
+  SESSION_CHECKED=/run/cain/session-checked; TMUX_CMD="$OPT/as-cain tmux -S $SOCK_TMUX"; export PROBE_NOTICE=/bin/true
+  APPLOG="$(mktemp)"
+  bashio::log.info() { printf 'INFO %s\n' "$*" >> "$APPLOG"; }
+  bashio::log.warning() { printf 'WARN %s\n' "$*" >> "$APPLOG"; }
+  bashio::log.error() { printf 'ERROR %s\n' "$*" >> "$APPLOG"; }
+  verdict_probe() { :; }
+  up() { timeout 10 $TMUX_CMD -u has-session -t cain 2>/dev/null; }
+  restart() {   # restart <facts bound in seconds>: start_his_session as the run script calls it
+    local tdir rc=0; tdir="$(mktemp -d)"; : > "$APPLOG"
+    ( export TMPDIR="$tdir" SIGNIN_FACTS_TIMEOUT_S="$1"; start_his_session ) >/dev/null 2>&1 || rc=$?
+    [ "$rc" = 0 ] || fail "start_his_session returned $rc: $(tr '\n' ' ' < "$APPLOG")"
+    [ -z "$(ls -A "$tdir")" ] || fail "start_his_session left a temporary file: $(ls -A "$tdir" | tr '\n' ' ')"
+    rmdir "$tdir"
+    up || fail "his session isn't up after start_his_session: $(tr '\n' ' ' < "$APPLOG")"
+    grep -qx "INFO Cain is running" "$APPLOG" || fail "start_his_session didn't say Cain is running: $(tr '\n' ' ' < "$APPLOG")"
+  }
+  restart 20
+  grep -q "^INFO \[cain\] his sign-in at this start: config folder /data/cain/.claude (HOME/.claude, CLAUDE_CONFIG_DIR unset); sign-in file readable as cain; access expires" "$APPLOG" \
+    || fail "start_his_session's facts line: $(tr '\n' ' ' < "$APPLOG")"
+  ! grep -q "stand-in-token" "$APPLOG" || fail "start_his_session logged the token"
+  waitfor 20 "start_his_session didn't start signed in: $(screen | tail -n 5 | tr '\n' ' ')" says "signed in from the saved sign-in"
+  cp -p "$OPT/c1/signin-facts.ts" /root/signin-facts.ts.kept || fail "couldn't keep signin-facts.ts"
+  printf '%s\n' 'await new Promise(() => setInterval(() => {}, 1000));' > "$OPT/c1/signin-facts.ts"
+  t0=$(date +%s)
+  restart 1
+  cat /root/signin-facts.ts.kept > "$OPT/c1/signin-facts.ts" && rm -f /root/signin-facts.ts.kept || fail "couldn't put signin-facts.ts back"
+  grep -qx "WARN \[cain\] his sign-in at this start: the sign-in facts step failed (exit 124); his session starts anyway" "$APPLOG" \
+    || fail "start_his_session's warning for a facts step that never answered: $(tr '\n' ' ' < "$APPLOG")"
+  ! grep -q "his sign-in at this start: config folder" "$APPLOG" || fail "a facts line was logged although the step never answered"
+  [ $(( $(date +%s) - t0 )) -lt 30 ] || fail "start_his_session took $(( $(date +%s) - t0 ))s with a facts step that never answered"
+  waitfor 20 "start_his_session didn't start signed in (facts step stopped): $(screen | tail -n 5 | tr '\n' ' ')" says "signed in from the saved sign-in"
   # A link or a second name of his never lends him a file of root's.
   timeout 10 "$OPT/as-cain" tmux -u -S "$SOCK_TMUX" kill-session -t cain 2>/dev/null || true
   printf 'root-only\n' > /data/link-target-test && chmod 0600 /data/link-target-test
   rm -f "$CRED" && ln -s /data/link-target-test "$CRED" && chown -h cain:cain "$CRED"
-  "$OPT/c1/lock.sh" data >/dev/null 2>&1 || fail "lock.sh data, sign-in file a link"
+  said="$("$OPT/c1/lock.sh" data 2>&1)" || fail "lock.sh data, sign-in file a link"
   [ "$(modes /data/link-target-test)" = "root:root 600" ] || fail "a link in his folder lent him a file of root's"
+  printf '%s\n' "$said" | grep -qF "[c1] his Claude folder: $CRED is a link: left as it is" || fail "lock.sh data didn't say it left the link: $said"
   rm -f /data/link-target-test "$CRED"
+  # His folder itself a link to a folder of root's (review round 1): the folder it points to stays
+  # root:root 0700, and the log says the link was left as it is.
+  mv /data/cain/.claude /data/cain/.claude.kept || fail "couldn't move his folder aside"
+  install -d -m 0700 -o root -g root /data/root-folder-test
+  ln -s /data/root-folder-test /data/cain/.claude && chown -h cain:cain /data/cain/.claude || fail "couldn't make his folder a link"
+  said="$("$OPT/c1/lock.sh" data 2>&1)" || fail "lock.sh data, his folder a link"
+  [ "$(modes /data/root-folder-test)" = "root:root 700" ] || fail "a link for his folder lent him a folder of root's: $(modes /data/root-folder-test)"
+  printf '%s\n' "$said" | grep -qF "[c1] his Claude folder: /data/cain/.claude isn't a folder (a link or a file): left as it is" || fail "lock.sh data didn't say it left his folder's link: $said"
+  rm -f /data/cain/.claude && rm -rf /data/root-folder-test && mv /data/cain/.claude.kept /data/cain/.claude || fail "couldn't put his folder back"
+  # A sign-in file another user owns (neither his nor root's) is left as it is, and said so.
+  printf 'not his\n' > "$CRED" && chown 1234:1234 "$CRED" && chmod 0644 "$CRED" || fail "couldn't make another user's file"
+  said="$("$OPT/c1/lock.sh" data 2>&1)" || fail "lock.sh data, another user's sign-in file"
+  [ "$(stat -c '%u:%g %a' "$CRED")" = "1234:1234 644" ] || fail "another user's file was changed: $(stat -c '%u:%g %a' "$CRED")"
+  printf '%s\n' "$said" | grep -qF "[c1] his Claude folder: $CRED belongs to uid 1234:gid 1234, neither his nor root's: left as it is" || fail "lock.sh data didn't say it left another user's file: $said"
+  rm -f "$CRED"
   # The start's bounded step with this image's own timeout and bun (Cain 0.27.2): lock.sh's own
   # lines, with a stand-in check that never ends (stopped: 124) and one that ignores the stop (killed: 137).
   timeout --version 2>/dev/null | head -n 1 | grep -q coreutils || fail "the image's timeout isn't coreutils': $(timeout --version 2>&1 | head -n 1)"

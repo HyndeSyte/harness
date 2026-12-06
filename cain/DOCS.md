@@ -652,7 +652,9 @@ Only the two times are read from the file (`claudeAiOauth.expiresAt` and
 renews it by itself. When the renewal runs out, a real sign-in on the Cain page is needed; the
 line says when, and from 3 days before it Claude Code's note shows at each start. That step is
 bounded at 20 seconds; if it fails or runs past that, the log says so in a fixed line with its exit
-code ("the sign-in facts step failed (exit N)") and his session starts anyway.
+code ("the sign-in facts step failed (exit N)") and his session starts anyway. The same fixed line is
+logged when the step exits 0 but gives an empty line (its exit given as "empty"), and when the step
+couldn't look at the sign-in at all (it then exits 3).
 
 The sign-in file is opened once, without following a link, checked to be a plain file and read at
 most 1 MB; a link, a folder, a pipe, a file too big or one that can't be read gets a fixed line saying
@@ -662,7 +664,11 @@ Every start also makes that folder exactly cain:cain 0700, and the sign-in file 
 0600 (owner, group and every mode bit checked, so a folder of his left at 0755 is put right too), before
 his session starts, and says so in the log when it had to ("his Claude folder: ... made his own"):
 Claude Code can't save a sign-in in a folder that isn't his, and says nothing of it. That step never
-reads the file, follows no link and changes nothing outside his Claude folder. It is bounded at 20
+reads the file, follows no link and changes nothing outside his Claude folder. It hands him only a
+folder or file that he or root owns now; one another user owns is left as it is, and the log says so
+("... belongs to ..., neither his nor root's: left as it is"). It checks the open flags it needs before
+it opens or makes anything; if the runtime lacks one, it changes nothing, says so in a fixed line and
+exits 3. It is bounded at 20
 seconds: past that it is stopped (timeout's exit 124, 137 when it had to be killed, or 143), the log
 says so with the exit code, and his session starts anyway.
 

@@ -10,7 +10,8 @@
 // The file is opened once, without following a link (his folder is his to change), checked through that
 // open descriptor to be a plain file, and read from it at most MAX_BYTES; anything else (a link, a folder,
 // a pipe, too big, unreadable) gets a fixed line, and the start goes on.
-//   bun signin-facts.ts     prints the line; always exits 0
+//   bun signin-facts.ts     prints the line; exits 0, or 3 with its fixed failure line (FAILED), which
+//                           the run script logs as its warning
 import { closeSync, constants as C, fstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 
@@ -105,8 +106,12 @@ export function signinFacts(env: Record<string, string | undefined>, now = Date.
 // The line for anything that went wrong outside those (a fixed line: no error text, which could carry the file).
 export const FAILED = "his sign-in at this start: couldn't be looked at";
 
-if (import.meta.main) {
-  let line: string;
-  try { line = signinFacts(process.env); } catch { line = FAILED; }
-  console.log(`[cain] ${line}`);
+// The step as the run script runs it: its one line printed, and its exit code (3 with the fixed line).
+export function factsMain(env: Record<string, string | undefined>, print: (l: string) => void = console.log): number {
+  let line: string, rc = 0;
+  try { line = signinFacts(env); } catch { line = FAILED; rc = 3; }
+  print(`[cain] ${line}`);
+  return rc;
 }
+
+if (import.meta.main) process.exit(factsMain(process.env));

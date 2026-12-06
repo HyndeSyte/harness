@@ -462,7 +462,9 @@ start_his_session() {
   # times only: no token or other content of the file is ever printed. Bounded (timeout -k 2 20, the
   # bound overridable only for tests: 124 when
   # stopped, 137 when killed, 143 when timeout was sent a TERM); its exit status is kept, any failure
-  # gets a fixed line (none of its output), and the start goes on.
+  # gets a fixed line (none of its output), and the start goes on. A step that exits 0 with an empty
+  # line (nothing left once control characters are stripped) gets that fixed line too, its exit given
+  # as "empty"; signin-facts.ts exits 3 when it prints its own fixed failure line.
   if [ "$mode" = own ]; then
     # Its output goes to a file, not a pipe: a process the step left behind (timeout -k kills only its
     # own child) can't hold the start waiting for the pipe to close. The file is removed as soon as its
@@ -473,6 +475,7 @@ start_his_session() {
       timeout -k 2 "${SIGNIN_FACTS_TIMEOUT_S:-20}" "$OPT/as-cain" bun "$OPT/c1/signin-facts.ts" >"$facts_out" 2>/dev/null </dev/null || facts_rc=$?
       [ "$facts_rc" != 0 ] || facts_line="$(head -c 4096 "$facts_out" | head -n 1 | tr -d '\000-\037' | cut -c1-300)" || true
       rm -f "$facts_out" 2>/dev/null || true
+      [ "$facts_rc" != 0 ] || [ -n "$facts_line" ] || facts_rc=empty
     else facts_rc=mktemp; fi
     if [ "$facts_rc" = 0 ]; then
       bashio::log.info "$facts_line"

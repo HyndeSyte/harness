@@ -93,6 +93,10 @@ pc-jobs pc-jobs-queue pc-jobs-outcomes pc-jobs-reuse-used.jsonl.told.json"
   # session still starts, and the line says what was wrong. The image's timeout is coreutils' (Debian):
   # 124 when it stopped the step, 137 when the step outlived the TERM and was killed (-k), 143 when
   # timeout itself was sent a TERM; any other code is logged as it is.
+  # Nothing of root's may live under his folder (/data/cain): this step hands him a folder or sign-in
+  # file there that root owns (as one made by root, or a sign-in left root's, would be), so anything
+  # of root's kept under it would become his. It changes only what he or root owns, and refuses
+  # anything another user owns.
   if [ -d "$D/cain" ] && [ ! -L "$D/cain" ]; then
     rc=0; timeout -k 2 "${CLAUDE_HOME_TIMEOUT_S:-20}" bun "$OPT/c1/claude-home.ts" "$D/cain" || rc=$?
     case "$rc" in
