@@ -1456,7 +1456,14 @@ and `/status` says if the Gmail calendar isn't being read.
   blocks an hour on Family and says nothing private.
 - **Trips** are one block, from a "Stay at" event: "Name - Springfield (out Tue 3:15 PM ZZ 101, back
   Fri 1:40 PM ZZ 101)", or "Name - away".
-- **Moved or cancelled** on Gmail, the copy follows.
+- **Moved or cancelled** on Gmail, the copy follows. For a timed event that already ended today (its end
+  passed in its own time zone; all-day events aren't included, and keep their copy), asking Harness to take
+  it off Gmail takes its copy off Family too, when Harness can see that Gmail event, and only once Gmail
+  answers that it removed it at the planned version; any other answer leaves the copy, and the receipt says
+  so. A copy changed, given invitees or deleted in between is left, and the Gmail removal stands; so is a
+  copy changed in any way since your card, or one your card didn't name. Undo puts
+  the Gmail event back first, then that copy. Asking for only the Family copy of an ended event is refused:
+  remove the Gmail event, or delete the copy by hand in the calendar app.
 - **Yours by hand:** a matching event with your first name in it is taken over, not doubled. It's
   replaced only when the event changes on Gmail. Events with other people, repeating ones and
   anyone else's are never touched.

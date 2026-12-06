@@ -74,6 +74,35 @@ def hold(ledger: Ledger, key: str, start: str = "", end: str = "", *, gone: bool
                                             "until": iso(ledger.now() + HOLD_FOR)}), db)
 
 
+INFLIGHT = "family_copy_inflight:"   # meta, per copy: a calendar change is taking this ended copy off right now
+INFLIGHT_FOR = HOLD_FOR
+
+
+def mark_inflight(ledger: Ledger, key: str, pid: str, db) -> None:
+    """0.26.3, round 2: an ended copy's removal (calendar_change._ended_still) marks its record in the same
+    transaction that checks it, so no write of the copier's lands between that check and the move to "asked_off"
+    (calendar_change._keep_rows), which would leave the copy deleted with no Undo. Cleared with that move, when the
+    step is left or fails, or after INFLIGHT_FOR, so a mark a crash left behind never holds a copy for good."""
+    ledger.set_meta(INFLIGHT + key, json.dumps({"pid": pid, "until": iso(ledger.now() + INFLIGHT_FOR)}), db)
+
+
+def clear_inflight(ledger: Ledger, key: str, db=None) -> None:
+    if db is not None:
+        db.execute("DELETE FROM meta WHERE key=?", (INFLIGHT + key,))
+        return
+    with ledger.tx() as d:
+        d.execute("DELETE FROM meta WHERE key=?", (INFLIGHT + key,))
+
+
+def in_flight(ledger: Ledger, key: str) -> bool:
+    """Whether a calendar change holds this copy's record right now (mark_inflight)."""
+    try:
+        d = json.loads(ledger.get_meta(INFLIGHT + key) or "{}")
+        return bool(d) and datetime.fromisoformat(d["until"]) > ledger.now()
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def confirm_soon(ledger: Ledger, table: str, calendar) -> None:
     """A few removals waiting on their second look get it in minutes. Many at once wait for the
     usual reads: that's the guard against a bad read, and it's meant to take hours."""
@@ -416,6 +445,8 @@ class FamilyCopy:
         problem = ""
         waiting = tries = 0
         for row in self._live():
+            if in_flight(self.ledger, row["key"]):
+                continue                   # 0.26.3: a calendar change holds it right now (mark_inflight)
             start, end = self._when(row["start"]), self._when(row["end"])
             if self._moment(end) <= now:
                 self._set(row, "done")
@@ -637,6 +668,8 @@ class FamilyCopy:
         free = [i for i in family if caldav.href_path(i.href) not in claimed
                 and i.occ.uid not in claimed and i.href not in self.deleted]
         for key, want in sorted(wants.items(), key=lambda kv: _text(kv[1].start)):
+            if in_flight(self.ledger, key):
+                continue                   # 0.26.3: a calendar change holds its record right now (mark_inflight)
             row = self.ledger.db.execute("SELECT state, start FROM family_copies WHERE key=?",
                                          (key,)).fetchone()
             again = row is not None and row["state"] == "done" and row["start"] != _text(want.start)
@@ -678,6 +711,8 @@ class FamilyCopy:
     # -- the record ----------------------------------------------------------------------
     def _insert(self, key: str, want: Want, uid: str, href: str, *, hand: int,
                 seen: str = "") -> None:
+        if in_flight(self.ledger, key):
+            return                         # 0.26.3: a calendar change holds its record right now (mark_inflight)
         now = iso(self.ledger.now())
         with self.ledger.tx() as db:
             db.execute(
@@ -781,6 +816,8 @@ class FamilyCopy:
         log.info("family copy: read %d events, %d unreadable", len(family.items), family.unreadable)
 
     def _update(self, row, **fields) -> None:
+        if in_flight(self.ledger, row["key"]):
+            return                         # 0.26.3: a calendar change holds this record right now (mark_inflight)
         cols = ", ".join(f"{name}=?" for name in fields)
         with self.ledger.tx() as db:
             db.execute(f"UPDATE family_copies SET {cols}, updated_at=? WHERE key=?",
