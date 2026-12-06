@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.27.4
+
+- Cain can now ask the calendar App for every calendar change still waiting on your tap: the kind of change, which calendar, its day and time, why it waits, and the card it is on. He never sees the event's title. He can clear an old one whose card ran out or never went out, one at a time and only when he names it. Nothing is ever changed on a calendar by this, and one whose card is up with buttons, on its way to you, held until the post-install check, or ran out less than a day ago is never cleared.
+
 ## 0.27.3
 
 - Restart alarms that fire in the same moment now reach you as one message instead of one each.

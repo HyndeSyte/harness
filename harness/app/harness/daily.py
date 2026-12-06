@@ -23,6 +23,7 @@ from typing import Callable
 from zoneinfo import ZoneInfo
 
 from . import calendar_feed, digest, ingress_filter, policy, prompts, render, schema
+from . import waiting as waiting_mod
 from .scrub import scrub as scrubbed   # twenty-sixth round: exception text, scrubbed
 from .config import Config
 from .engines import CallOutcome, Engine, call_with_retries
@@ -245,12 +246,20 @@ def gather(ledger: Ledger, config: Config, *, paused: bool,
                                 f"{ok_at.astimezone(ZoneInfo(config.timezone)):%a %-I:%M %p}")
 
     waiting: list[digest.Waiting] = []
-    for job in ledger.jobs_in("proposed"):
-        # What it is and when he asked, never a job number (Nov 11).
-        asked = datetime.fromisoformat(job["created_at"]).astimezone(ZoneInfo(config.timezone))
-        waiting.append(digest.Waiting(f"a change you asked for at {asked.hour % 12 or 12}:{asked:%M} "
-                                      f"{'AM' if asked.hour < 12 else 'PM'} {asked:%a}, waiting for your tap",
-                                      datetime.fromisoformat(job["updated_at"])))
+    # What each one is and why it still waits, never a job number, card id or ISO time (Nov 11, Dec 6). Every one
+    # is listed each morning until it is settled: a digest never expires anything (0.27.0, review round 1).
+    try:                                  # never at the cost of the day's digest
+        waits = waiting_mod.for_digest(ledger, config)
+    except Exception as e:                # noqa: BLE001: logged, and the plain lines said instead
+        log.warning("digest: couldn't say what each waiting request is: %s", type(e).__name__)
+        waits = []
+        for job in ledger.jobs_in("proposed"):
+            asked = datetime.fromisoformat(job["created_at"]).astimezone(ZoneInfo(config.timezone))
+            waiting.append(digest.Waiting(f"a change you asked for at {asked.hour % 12 or 12}:{asked:%M} "
+                                          f"{'AM' if asked.hour < 12 else 'PM'} {asked:%a}, waiting for your tap",
+                                          datetime.fromisoformat(job["updated_at"])))
+    for item, line in waits:
+        waiting.append(digest.Waiting(line, item.since))
     for r in ledger.db.execute("SELECT * FROM rules WHERE state='quarantined'"):
         waiting.append(digest.Waiting(f"rule {r['id']} clashes with another; pick one",
                                       datetime.fromisoformat(r["created_at"])))
