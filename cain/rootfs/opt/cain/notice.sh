@@ -292,7 +292,7 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
     review-holds) T="Cain's usage-guard holds hit their limit"
       M="Cain's usage guard hold route hit its limit${c}. Every held build is still refused; past the limit a hold isn't logged until the next minute, and a full log is rotated keeping one previous file. The App clears this after an hour without another. Cain files it for a fix. $DETAILS" ;;
     surface-off) T="Your site stopped updating"
-      M="Cain's App stopped uploading to your site${c}. Your site keeps its last snapshot with its time showing. The App tries again when its filter changes or after a day, and this clears at the next good upload. $DETAILS" ;;
+      M="Cain's App stopped uploading to your site${c}. Your site keeps its last snapshot with its time showing. The App tries again by itself, as the cause says, and this clears at the next good upload. $DETAILS" ;;
     surface-lock) T="Your site's feed can't take its lock"
       M="Cain's App's site feed couldn't take its lock, so it stopped${c}. Your site keeps its last snapshot with its time showing. The App tries again every minute, and this clears at the next good upload. $DETAILS" ;;
     surface-stale) T="Your site's record isn't fresh"
