@@ -23,6 +23,7 @@ from typing import Callable
 from zoneinfo import ZoneInfo
 
 from . import calendar_feed, digest, ingress_filter, policy, prompts, render, schema
+from . import waiting as waiting_mod
 from .scrub import scrub as scrubbed   # twenty-sixth round: exception text, scrubbed
 from .config import Config
 from .engines import CallOutcome, Engine, call_with_retries
@@ -245,18 +246,33 @@ def gather(ledger: Ledger, config: Config, *, paused: bool,
                                 f"{ok_at.astimezone(ZoneInfo(config.timezone)):%a %-I:%M %p}")
 
     waiting: list[digest.Waiting] = []
-    for job in ledger.jobs_in("proposed"):
-        # What it is and when he asked, never a job number (Nov 11).
-        asked = datetime.fromisoformat(job["created_at"]).astimezone(ZoneInfo(config.timezone))
-        waiting.append(digest.Waiting(f"a change you asked for at {asked.hour % 12 or 12}:{asked:%M} "
-                                      f"{'AM' if asked.hour < 12 else 'PM'} {asked:%a}, waiting for your tap",
-                                      datetime.fromisoformat(job["updated_at"])))
+    # Review round 1 of pull request 185: Cain's copy of the same lines, with no event title (the listing's fields).
+    cain_waiting: list[digest.Waiting] = []
+    # What each one is and why it still waits, never a job number, card id or ISO time (Nov 11, Dec 6). Every one
+    # is listed each morning until it is settled: a digest never expires anything (0.27.0, review round 1).
+    try:                                  # never at the cost of the day's digest
+        waits = waiting_mod.for_digests(ledger, config)
+    except Exception as e:                # noqa: BLE001: logged, and the plain lines said instead
+        log.warning("digest: couldn't say what each waiting request is: %s", type(e).__name__)
+        waits = []
+        for job in ledger.jobs_in("proposed"):
+            asked = datetime.fromisoformat(job["created_at"]).astimezone(ZoneInfo(config.timezone))
+            plain = digest.Waiting(f"a change you asked for at {asked.hour % 12 or 12}:{asked:%M} "
+                                   f"{'AM' if asked.hour < 12 else 'PM'} {asked:%a}, waiting for your tap",
+                                   datetime.fromisoformat(job["updated_at"]))
+            waiting.append(plain)
+            cain_waiting.append(plain)           # no title in these
+    for item, line, cain_line in waits:
+        waiting.append(digest.Waiting(line, item.since))
+        cain_waiting.append(digest.Waiting(cain_line, item.since))
     for r in ledger.db.execute("SELECT * FROM rules WHERE state='quarantined'"):
-        waiting.append(digest.Waiting(f"rule {r['id']} clashes with another; pick one",
-                                      datetime.fromisoformat(r["created_at"])))
+        w = digest.Waiting(f"rule {r['id']} clashes with another; pick one", datetime.fromisoformat(r["created_at"]))
+        waiting.append(w)
+        cain_waiting.append(w)
     for r in ledger.db.execute("SELECT * FROM rules WHERE state IN ('pending','legacy_pending')"):
-        waiting.append(digest.Waiting(f"rule {r['id']} isn't used until you tap its card",
-                                      datetime.fromisoformat(r["created_at"])))
+        w = digest.Waiting(f"rule {r['id']} isn't used until you tap its card", datetime.fromisoformat(r["created_at"]))
+        waiting.append(w)
+        cain_waiting.append(w)
 
     failures: list[str] = []
     for job in ledger.jobs_since(since, "failed"):
@@ -287,11 +303,14 @@ def gather(ledger: Ledger, config: Config, *, paused: bool,
         at = ledger.meta_time("paused_at")
         when = f" since {at.astimezone(ZoneInfo(config.timezone)):%a %-I:%M %p}" if at else ""
         notes.append(f"stopped{when} (/resume)")
-    d = digest.compose(now=now, tz=config.timezone, inputs=inputs, waiting=waiting,
-                       failures=failures, low_balance=low, canary_ok=canary_ok,
-                       config_unchanged_since=ledger.meta_time("integrity_since"),
-                       canary_notes=canary_notes, notes=notes, agenda=agenda,
-                       extra=[x for x in (family_add_line, mirror_line, back) if x])
+    common = dict(now=now, tz=config.timezone, inputs=inputs, failures=failures, low_balance=low,
+                  canary_ok=canary_ok, config_unchanged_since=ledger.meta_time("integrity_since"),
+                  canary_notes=canary_notes, notes=notes, agenda=agenda,
+                  extra=[x for x in (family_add_line, mirror_line, back) if x])
+    d = digest.compose(waiting=waiting, **common)
+    # Review round 1 of pull request 185: the copy for Cain (the /digest handover) names no event in its waiting
+    # lines; the titled one goes only straight to him (posted on its own, the add-on page).
+    d = replace(d, cain_text=digest.compose(waiting=cain_waiting, **common).text)
     if fam_status is not None:
         d.facts["family"] = fam_status
     return replace(d, named=d.named + tuple(watched))
@@ -307,6 +326,13 @@ def deliver(ledger: Ledger, config: Config, d: digest.Digest, *, hold: bool = Fa
         # Kept for the add-on page, so a silent (pre-launch) digest can be
         # read there and checked against the real calendar.
         ledger.set_meta("last_digest_text", d.text, db)
+        # Review round 1 of pull request 185: what the /digest handover gives Cain, its waiting lines with no title.
+        # Review round 2: never the titled text. A digest with no title-free copy leaves Cain none (an earlier one
+        # removed), so /digest gives him no digest and the owner's goes to Dane on its own.
+        if d.cain_text is not None:
+            ledger.set_meta("last_digest_cain_text", d.cain_text, db)
+        else:
+            db.execute("DELETE FROM meta WHERE key='last_digest_cain_text'")
         ledger.set_meta("last_digest_sent", "yes" if allowed else "no", db)
         ledger.event("digest", {"state": d.state, "sent": allowed, **d.facts}, db=db)
         if allowed and hold:
