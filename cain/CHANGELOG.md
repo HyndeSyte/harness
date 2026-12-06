@@ -1,8 +1,17 @@
 # Changelog
 
-## 0.27.3
+## 0.27.4
 
 - Cain can now ask the calendar App for every calendar change still waiting on your tap: what it is, which calendar, why it waits, and the card it is on. He can clear an old one whose card ran out or never went out, one at a time and only when he names it. Nothing is ever changed on a calendar by this, and one whose card is up with buttons, on its way to you, or held until the post-install check is never cleared.
+
+## 0.27.3
+
+- Restart alarms that fire in the same moment now reach you as one message instead of one each.
+- Alarms are short now: a bold title, then a line or two about what it means, without the stock sentences about logs and who asked.
+- Alarms about things the App fixes by itself arrive silently in your DM, with no buzz on your phone and no Home Assistant push: restarts that Home Assistant or the Supervisor asked for, the App restarting itself, a long turn, the review cap's holds and passing site feed troubles. If your bot can't take one, Home Assistant pushes it instead.
+- Alarms that can mean Cain keeps crashing (his session exiting early or ending on its own, the App container starting again and again, too many starts) still buzz, and so does anything that needs you or means Cain can't answer. A message holding any of them buzzes.
+- One sign-in problem is one alarm, not two.
+- The site's "paused for a new filter" message gives its counts in plain words and no longer carries a command for the Pi.
 
 ## 0.27.2
 
