@@ -30,7 +30,7 @@ the oldest first whenever the inbox passes 200 MB.
 Only one place may run the bot at a time. Stop any other session using the same
 token first, or both will answer.
 
-## What Cain keeps, and for how long (since 0.27.2)
+## What Cain keeps, and for how long (since 0.27.3)
 
 The App's log carries ids, kinds, counts and times, never a calendar event's title, a place, a
 person's name or the words of a message. The Discord plugin's own error lines are logged by their
@@ -652,6 +652,45 @@ and each open change's round count.
 
 The sign-in, token and allowlist live in this add-on's private storage (`/data`),
 which is included in Home Assistant backups.
+
+### Your Claude sign-in across restarts (since 0.27.2)
+
+Cain's session keeps his sign-in in his own Claude Code folder, `/data/cain/.claude`
+(`.credentials.json` there): his session runs with `HOME=/data/cain` and nothing sets
+`CLAUDE_CONFIG_DIR`, a token or a key helper. A sign-in on the Cain page is typed into that same
+session, as his user, so it is saved in that same file.
+
+Each start of his session logs one line about his sign-in, read as him, beginning
+`[cain] his sign-in at this start:`. It gives the config folder (`/data/cain/.claude`, with
+"HOME/.claude, CLAUDE_CONFIG_DIR unset"), whether the sign-in file there is readable as cain, the
+time its access runs out and the time its renewal runs out, each in his time zone with how far off
+it is, and, from 3 days before the renewal runs out, that Claude Code shows its "run /login to
+renew" notice at each start now.
+
+Only the two times are read from the file (`claudeAiOauth.expiresAt` and
+`claudeAiOauth.refreshTokenExpiresAt`), never a token. Access running out is normal: Claude Code
+renews it by itself. When the renewal runs out, a real sign-in on the Cain page is needed; the
+line says when, and from 3 days before it Claude Code's note shows at each start. That step is
+bounded at 20 seconds; if it fails or runs past that, the log says so in a fixed line with its exit
+code ("the sign-in facts step failed (exit N)") and his session starts anyway. The same fixed line is
+logged when the step exits 0 but gives an empty line (its exit given as "empty"), and when the step
+couldn't look at the sign-in at all (it then exits 3).
+
+The sign-in file is opened once, without following a link, checked to be a plain file and read at
+most 1 MB; a link, a folder, a pipe, a file too big or one that can't be read gets a fixed line saying
+so, and the start goes on.
+
+Every start also makes that folder exactly cain:cain 0700, and the sign-in file in it exactly cain:cain
+0600 (owner, group and every mode bit checked, so a folder of his left at 0755 is put right too), before
+his session starts, and says so in the log when it had to ("his Claude folder: ... made his own"):
+Claude Code can't save a sign-in in a folder that isn't his, and says nothing of it. That step never
+reads the file, follows no link and changes nothing outside his Claude folder. It hands him only a
+folder or file that he or root owns now; one another user owns is left as it is, and the log says so
+("... belongs to ..., neither his nor root's: left as it is"). It checks the open flags it needs before
+it opens or makes anything; if the runtime lacks one, it changes nothing, says so in a fixed line and
+exits 3. It is bounded at 20
+seconds: past that it is stopped (timeout's exit 124, 137 when it had to be killed, or 143), the log
+says so with the exit code, and his session starts anyway.
 
 ## Cain's own user (since 0.12.0)
 
