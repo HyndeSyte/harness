@@ -5,7 +5,7 @@
 //   bun main.ts install <version>    the version this start runs: an install when it changed (run
 //                                    before boot, so a start the update itself caused isn't counted)
 //   bun main.ts boot <start id>      the run script started (its own id for this start): the first in a
-//                                    container is kept in /data (boot, asked, update or maintenance) and the
+//                                    container is kept in /data (boot, asked or update) and the
 //                                    container-start alarm raised or down; every start clears any stop
 //                                    mark and keeps its id as the last start record
 //   bun main.ts stop-finish <code> <signal> [<t0>]
@@ -60,7 +60,7 @@ import { dirname, join } from "node:path";
 import { heartbeatUrl } from "../security/core";
 import { chainVerdicts, checkFolder, FolderTampered, folderWhy } from "./folder";
 import {
-  afterStart, alarmFor, askDue, bootKind, frozenAnswer, maintenanceKind, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
+  afterStart, alarmFor, askDue, bootKind, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
   inWindow, lastCode, lastSlot, logLine, longTurn, parseBoots, pass, type Pass, PASS_EVERY_S, PROBE_LINE, pruneStarts, parseSelf, parseStarts,
   parseAsked, parseUnseen, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, FRESH_WAIT_S, toolLive, type Stuck, stopTold, healsLine, healsWhen, SAY_TRIES, type Said, sayId, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
   unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
@@ -734,7 +734,7 @@ export function markAsked(p: Paths, mem: string): boolean {
 // container start counts only a promoted mark: a pending one means the stop never finished (the
 // container killed, the power lost, the finish script never ran), so that start counts as a plain
 // boot and the mark is cleared.
-interface StopMark { at: number; id: string; state: "pending" | "asked"; backup?: true }
+interface StopMark { at: number; id: string; state: "pending" | "asked" }
 // Milliseconds since t0 (the shell's $EPOCHREALTIME, "<seconds>.<micro>"), or null when unreadable.
 export function since(t0: string | undefined, nowMs = Date.now()): number | null {
   if (!/^\d{9,11}([.,]\d{1,9})?$/.test(t0 ?? "")) return null;
@@ -745,50 +745,14 @@ function stopTime(p: Paths, now: number, what: string, ms: number | null): void 
   try { addLine(p.stopTimes, `${now} ${what} ${ms === null ? "unmeasured" : `${ms}ms`}`, now); }
   catch (e) { if (e instanceof FolderTampered) throw e; }
 }
-// backup (Cain 0.27.2): the Supervisor's /info said freeze, read before this, so the mark is written once,
-// with its backup bit, and nothing rewrites it but the finish script's promotion.
-export function stopAsked(p: Paths, now: number, mem: string, start: string, t0?: string, backup = false): boolean {
+export function stopAsked(p: Paths, now: number, mem: string, start: string, t0?: string): boolean {
   if (START_ID.test(start)) {
     writeWhole(p.term, `${start}\n`);
-    const mark: StopMark = backup ? { at: now, id: start, state: "pending", backup: true } : { at: now, id: start, state: "pending" };
-    writeWhole(p.stopAsked, `${JSON.stringify(mark)}\n`);
+    writeWhole(p.stopAsked, `${JSON.stringify({ at: now, id: start, state: "pending" } satisfies StopMark)}\n`);
   } else log("a stop with no start id: not kept as asked");
   const marked = mem !== "" && markAsked(p, mem);
   stopTime(p, now, "trap", since(t0));
   return marked;
-}
-// The Supervisor's state from /info, as root reads it (the token from s6's saved environment, which only
-// root reads; never logged): whether it is frozen for a backup. Bounded (1.5 seconds by default, inside the
-// trap's budget), the body read included, and at most INFO_MAX bytes of it read: past that it stops reading
-// and the answer is no. No answer, an error or any other state is no.
-export const INFO_MAX = 65536;
-export async function supervisorFrozen(token: string | null, f: typeof fetch = fetch, ms = 1500, max = INFO_MAX): Promise<boolean> {
-  if (!token || !/^[A-Za-z0-9._-]{8,512}$/.test(token)) return false;
-  const ac = new AbortController();
-  const late = new Promise<never>((_, no) => ac.signal.addEventListener("abort", () => no(new Error("timeout"))));
-  late.catch(() => { /* awaited only in the race */ });
-  const timer = setTimeout(() => ac.abort(), ms);
-  try {
-    const r = await Promise.race([f("http://supervisor/info", { redirect: "manual", signal: ac.signal, headers: { authorization: `Bearer ${token}` } }), late]);
-    if (r.status !== 200 || !r.body) { r.body?.cancel().catch(() => {}); return false; }
-    const reader = r.body.getReader();
-    const parts: Uint8Array[] = [];
-    let n = 0;
-    for (;;) {
-      const { done, value } = await Promise.race([reader.read(), late]);
-      if (done) break;
-      n += value.byteLength;
-      if (n > max) { reader.cancel().catch(() => {}); return false; }
-      parts.push(value);
-    }
-    return frozenAnswer(Buffer.concat(parts).toString("utf8"));
-  } catch { ac.abort(); return false; } finally { clearTimeout(timer); }
-}
-function supervisorToken(): string | null {
-  for (const k of ["SUPERVISOR_TOKEN", "HASSIO_TOKEN"]) {
-    try { const t = readFileSync(join(env.PROBE_S6_ENV ?? "/run/s6/container_environment", k), "utf8").trim(); if (t) return t; } catch { /* not there */ }
-  }
-  return null;
 }
 // s6's finish script, with the exit code and signal s6 passes. Only 256 with signal 15 is a real stop
 // (seventh round: a plain exit 15 no longer counts). Only then, with the trap's nonce the last start
@@ -799,11 +763,10 @@ export function stopFinish(p: Paths, now: number, code: number, sig: number, t0?
   const real = code === 256 && sig === 15;
   const nonce = (text(p.term) ?? "").trim();
   const last = json<{ id?: unknown }>(p.start);
-  const mark = json<{ id?: unknown; state?: unknown; backup?: unknown }>(p.stopAsked);
+  const mark = json<{ id?: unknown; state?: unknown }>(p.stopAsked);
   let kept = false;
   if (real && START_ID.test(nonce) && last && last.id === nonce && mark && mark.id === nonce && mark.state === "pending") {
-    const promoted: StopMark = mark.backup === true ? { at: now, id: nonce, state: "asked", backup: true } : { at: now, id: nonce, state: "asked" };
-    writeWhole(p.stopAsked, `${JSON.stringify(promoted)}\n`);
+    writeWhole(p.stopAsked, `${JSON.stringify({ at: now, id: nonce, state: "asked" } satisfies StopMark)}\n`);
     kept = true;
   } else {
     if (!real) log(`the run script ended by ${code === 256 ? `signal ${sig}` : `exit ${code}`}: not a stop that was asked`);
@@ -815,21 +778,18 @@ export function stopFinish(p: Paths, now: number, code: number, sig: number, t0?
 }
 // The stop mark, taken: whether it counts for a container start now, after the start whose record is
 // last (its id). Only a promoted mark counts: a pending one (the stop never finished), a mark from
-// another start, an old-format, stale or garbled one never does. takeStop also says whether the stop came
-// during the Supervisor's backup (Cain 0.27.2), only for a mark that counts.
-export function takeStop(p: Paths, now: number, last: string | null): { asked: boolean; backup: boolean; at?: number } {
-  const no = { asked: false, backup: false };
-  const m = json<{ at?: unknown; id?: unknown; state?: unknown; backup?: unknown }>(p.stopAsked);
+// another start, an old-format, stale or garbled one never does.
+export function takeStopMark(p: Paths, now: number, last: string | null): boolean {
+  const m = json<{ at?: unknown; id?: unknown; state?: unknown }>(p.stopAsked);
   rm(p.stopAsked);
-  if (!m || typeof m.at !== "number" || !Number.isFinite(m.at) || typeof m.id !== "string" || !START_ID.test(m.id)) return no;
-  if (m.state === "pending") { log("a pending stop mark: the stop never finished (a kill or a power cut), so this start counts"); return no; }
-  if (m.state !== "asked") return no;
-  if (last === null || m.id !== last) { log("a stop mark from another start of the run script: not counted as asked"); return no; }
+  if (!m || typeof m.at !== "number" || !Number.isFinite(m.at) || typeof m.id !== "string" || !START_ID.test(m.id)) return false;
+  if (m.state === "pending") { log("a pending stop mark: the stop never finished (a kill or a power cut), so this start counts"); return false; }
+  if (m.state !== "asked") return false;
+  if (last === null || m.id !== last) { log("a stop mark from another start of the run script: not counted as asked"); return false; }
   const age = now - m.at;
-  if (age < -60 || age > STOP_MARK_S) { log("a stop mark older than 5 minutes: not counted as asked"); return no; }
-  return { asked: true, backup: m.backup === true, at: m.at };
+  if (age < -60 || age > STOP_MARK_S) { log("a stop mark older than 5 minutes: not counted as asked"); return false; }
+  return true;
 }
-export function takeStopMark(p: Paths, now: number, last: string | null): boolean { return takeStop(p, now, last).asked; }
 // The run script saw his session gone: the first time it saw so is when the run ended. A run script
 // that holds an id marks only that run.
 export function markGone(p: Paths, now: number, mem = ""): void {
@@ -996,9 +956,6 @@ export function checkAll(p: Paths, now: number, notice: PassDeps["notice"]): voi
 // "Cain's App container keeps starting", and within a day of an install the line that names it.
 // Every start, an s6-only restart of the run script included, then clears any stop mark and the trap's
 // nonce, and keeps its id as the last start record, so a stale mark can never absorb a later crash.
-// Cain 0.27.2: "maintenance" (counted in no window) when the stop before it came during the Supervisor's
-// backup (its mark says so: freeze seen at the stop itself; at most 2 in any hour), or it is the update's own
-// (the start right after a version change, its stop directly before it); the boots line names which.
 export function recordBoot(p: Paths, now: number, notice: PassDeps["notice"], start = ""): string | null {
   const prev = json<{ id?: unknown }>(p.start);
   const last = prev && typeof prev.id === "string" && START_ID.test(prev.id) ? prev.id : null;
@@ -1006,14 +963,10 @@ export function recordBoot(p: Paths, now: number, notice: PassDeps["notice"], st
   if (!exists(p.booted)) {
     writeWhole(p.booted, `${now}\n`);
     const self = takeSelfMark(p, now, last);
-    const stop = self ? { asked: false, backup: false } : takeStop(p, now, last);
-    const facts = { now, install: json<Install>(p.install), bootsText: text(p.boots) ?? "", backup: stop.backup, stopAt: stop.at };
-    const why = stop.asked ? maintenanceKind(facts) : null;
-    kind = self ? "asked" : bootKind({ ...facts, stopAsked: stop.asked });
+    kind = self ? "asked" : bootKind({ now, stopAsked: takeStopMark(p, now, last), install: json<Install>(p.install), bootsText: text(p.boots) ?? "" });
     if (self) rm(p.stopAsked);
     // A restart the App asked for itself counts as an asked one, its requester and cause named.
-    addLine(p.boots, self ? `${now} asked self:${self}` : kind === "maintenance" ? `${now} maintenance ${why}` : `${now} ${kind}`, now);
-    if (kind === "maintenance") log(`this start follows the Supervisor's ${why}: maintenance, not counted`);
+    addLine(p.boots, self ? `${now} asked self:${self}` : `${now} ${kind}`, now);
     checkBoots(p, now, notice);
   } else if (exists(p.stopAsked)) log("a stop mark left by a restart of the run script alone: cleared");
   rm(p.stopAsked); rm(p.term);
@@ -1171,10 +1124,7 @@ if (import.meta.main) {
     } else if (cmd === "session-asked") {
       console.log(markAsked(p, idArg(arg)) ? "marked: this run's end was asked for" : "no run of his to mark");
     } else if (cmd === "stop-asked") {
-      // Cain 0.27.2: a stop while the Supervisor is frozen is its backup's: read first, the mark written once.
-      const backup = await supervisorFrozen(supervisorToken());
-      const marked = stopAsked(p, now(), idArg(arg), idArg(process.argv[4]), process.argv[5], backup);
-      console.log(`${marked ? "the stop was asked for: pending, and his run marked" : "the stop was asked for: pending"}${backup ? ", during the Supervisor's backup" : ""}`);
+      console.log(stopAsked(p, now(), idArg(arg), idArg(process.argv[4]), process.argv[5]) ? "the stop was asked for: pending, and his run marked" : "the stop was asked for: pending");
     } else if (cmd === "stop-finish") {
       const n = (a: string | undefined) => { const v = (a ?? "").replace(/[^0-9]/g, "").slice(0, 4); return v === "" ? -1 : Number(v); };
       console.log(stopFinish(p, now(), n(arg), n(process.argv[4]), process.argv[5]) ? "a real stop: its mark promoted to asked" : "not a stop that was asked: no mark");

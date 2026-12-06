@@ -2,9 +2,7 @@
 
 ## 0.27.2
 
-- Restart alarms no longer fire for a normal install or backup. The stops and starts Home Assistant makes for a backup of the App, or to install an update, are now counted as maintenance, not as restarts.
-- A real loop of restarts, asked for or crashing, still alarms as before.
-- Restart alarms raised at the same moment now reach you as one message instead of one each.
+- Restart alarms that fire in the same moment now reach you as one message instead of one each.
 
 ## 0.27.1
 
