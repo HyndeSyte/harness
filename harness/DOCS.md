@@ -1460,7 +1460,8 @@ and `/status` says if the Gmail calendar isn't being read.
   passed in its own time zone; all-day events aren't included, and keep their copy), asking Harness to take
   it off Gmail takes its copy off Family too, when Harness can see that Gmail event, and only once Gmail
   answers that it removed it at the planned version; any other answer leaves the copy, and the receipt says
-  so. A copy changed, given invitees or deleted in between is left, and the Gmail removal stands. Undo puts
+  so. A copy changed, given invitees or deleted in between is left, and the Gmail removal stands; so is a
+  copy changed in any way since your card, or one your card didn't name. Undo puts
   the Gmail event back first, then that copy. Asking for only the Family copy of an ended event is refused:
   remove the Gmail event, or delete the copy by hand in the calendar app.
 - **Yours by hand:** a matching event with your first name in it is taken over, not doubled. It's

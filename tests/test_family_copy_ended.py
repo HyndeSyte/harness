@@ -1450,3 +1450,67 @@ def test_r1_7_with_the_counter_missing_the_copy_stays_and_status_says_why(m):
     assert m.icloud.events == family_before and state(m) == "done"
     m.c.startup()
     assert m.c.notes.get("copy_revs") == ledger_mod.COPY_REVS_PROBLEM
+
+
+# -- review round 2 of 0.26.3: the ended copy's delete is fenced on the card he approved, not the run's read ------
+
+def test_r2b_a_copy_edited_on_family_between_card_and_tap_is_left_named_and_gmail_goes(m):
+    """Its contents edited after the card (a new note), still the same copy linked the same way: the run's own read
+    would match it, but the card saw another version, so Family is left and the receipt names it."""
+    over(m)
+    sent = []
+    real = m.client.remove_at
+    m.client.remove_at = lambda *a, **kw: sent.append(a) or real(*a, **kw)
+    receipt = card_tap(m, lambda: m.icloud.human_edit(m.copy_path, "SUMMARY:", "DESCRIPTION:moved rooms\r\nSUMMARY:"))
+    assert sent == []                                         # fenced on the card: no delete goes to Family at all
+    assert gmail_gone(m)
+    assert m.copy_path in m.icloud.events and "moved rooms" in m.icloud.events[m.copy_path][1]
+    assert state(m) == "done"
+    assert receipt.startswith("Done") and receipt.count(LEFT) == 1 and COPY_TITLE in receipt
+    assert "since your card" in receipt and "(Gmail and Family)" not in receipt
+
+
+def test_r2b_a_copy_rewritten_at_the_card_version_but_a_new_record_revision_is_left(m):
+    """The copy's record written again after the card (a new revision), Family's version untouched: left too."""
+    over(m)
+    def touch():
+        with m.ledger.tx() as db:
+            db.execute("UPDATE family_copies SET updated_at=updated_at WHERE key=?", (m.copy_key,))
+    receipt = card_tap(m, touch)
+    assert gmail_gone(m) and m.copy_path in m.icloud.events and state(m) == "done"
+    assert receipt.startswith("Done") and receipt.count(LEFT) == 1 and COPY_TITLE in receipt
+
+
+def test_r2b_a_copy_the_card_never_named_is_left_and_named(m):
+    """The copy wasn't on Family when the card was made (a Gmail-only card), and is back before his tap: the run
+    finds it with its Gmail event, but he never approved its removal, so it stays."""
+    over(m)
+    copy = m.icloud.events.pop(m.copy_path)
+    out = m.tells("This is a reminder that your PT visit today was cancelled", ask(REMOVE_PT))
+    assert out["status"] == "waiting for his tap"
+    card = m.seen()[-1]
+    assert "(Gmail and Family)" not in card
+    m.icloud.seed(m.copy_path, copy[1])
+    m.tap("Approve")
+    later(m)
+    receipt = m.seen()[-1]
+    assert gmail_gone(m)
+    assert m.copy_path in m.icloud.events and state(m) == "done"
+    assert receipt.startswith("Done") and receipt.count(LEFT) == 1 and COPY_TITLE in receipt
+    assert "wasn't on your card" in receipt and "(Gmail and Family)" not in receipt
+
+
+def test_r2b_an_unchanged_copy_still_goes_on_gmails_own_success_answer(m):
+    over(m)
+    planned = m.icloud.events[m.copy_path][0]
+    sent = []
+    real = m.client.remove_at
+
+    def remove_at(href, guard=None, *a, **kw):
+        sent.append(guard)
+        return real(href, guard, *a, **kw)
+    m.client.remove_at = remove_at
+    receipt = card_tap(m, lambda: None)
+    assert gmail_gone(m) and m.copy_path not in m.icloud.events and state(m) == "asked_off"
+    assert sent == [planned]                                  # sent at the card's version
+    assert receipt.startswith("Done") and "(Gmail and Family)" in receipt and LEFT not in receipt

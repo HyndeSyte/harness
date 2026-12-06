@@ -1937,7 +1937,9 @@ class CalendarChange:
             if x.ended and x.calendar == "family" and x is not f:
                 # 0.26.3, round 2: an ended copy is checked by its own step just before its delete (_ended_read),
                 # so a change to it since the card leaves it there and never stops the Gmail removal he approved.
-                b["ended"] = True
+                # Round 3: the copy as the card saw it (record, uid, href, version), which the run's delete is
+                # fenced on (_ended_fence), never the run's own read.
+                b["ended"] = {k: x.ended.get(k) for k in ("key", "uid", "href", "etag", "rev")}
             out.append(b)
         return out
 
@@ -2246,6 +2248,40 @@ class CalendarChange:
         return [_left_family(b.get("title", ""), "it changed on Family since your card")
                 for b in (self.bound_of(proposal_id) or {}).get("bound", [])
                 if b.get("ended") and key(b) not in now]
+
+    def _ended_fence(self, proposal_id: str, parts: list[Part]) -> None:
+        """0.26.3, review round 3: an ended copy's delete is fenced on the card he approved, not on the run's read.
+        Each ended copy's step takes its record, uid, href and version from the card's bound copy; one whose run's
+        read differs from the card's (record, uid, href, version or print), or that the card never named, is marked
+        to be left (_ended_still), and the Gmail removal he approved goes ahead."""
+        kept = [b for b in (self.bound_of(proposal_id) or {}).get("bound", [])
+                if isinstance(b.get("ended"), dict)]
+        key = lambda b: (b["calendar"], b["series"], b["instance"], b.get("id"))   # noqa: E731
+        for part in parts:
+            for step in part.steps:
+                e = (step.spec or {}).get("ended")
+                if not e:
+                    continue
+                now = next((b for b in part.bound if isinstance(b.get("ended"), dict)
+                            and b["ended"].get("key") == e.get("key")), None)
+                card = next((b for b in kept if now is not None and key(b) == key(now)
+                             and b["ended"].get("key") == e.get("key")), None)
+                if now is None or card is None:
+                    e["left"] = "it wasn't on your card"
+                    continue
+                was, run = card["ended"], now["ended"]
+                same = (was.get("uid") == run.get("uid") == e.get("uid") and was.get("rev") == run.get("rev")
+                        and caldav.href_path(was.get("href") or "") == caldav.href_path(run.get("href") or "")
+                        and bool(was.get("etag")) and _etag_same(was.get("etag"), run.get("etag"))
+                        and (card.get("print") is None) == (now.get("print") is None)
+                        and (card.get("print") is None or _print_same(now.get("print"), card.get("print"))))
+                if not same:
+                    e["left"] = "it changed on Family since your card"
+                    continue
+                e.update(uid=was.get("uid"), href=was.get("href"), etag=was.get("etag"), rev=was.get("rev"))
+                for r in step.rows or []:
+                    if r.get("ended") and r.get("key") == e.get("key"):
+                        r["ended"].update(uid=was.get("uid"), href=was.get("href"), rev=was.get("rev"))
 
     def _moved_since_card(self, proposal_id: str, parts: list[Part]) -> list[str]:
         """Review round 2 of #115: on a card for several dates, each date the run's read finds changed since the
@@ -4616,6 +4652,7 @@ class CalendarChange:
             self._refused(p, "changed", f"Nothing changed: {drift}")
             return
         notes = notes + self._ended_missing(p["id"], parts)
+        self._ended_fence(p["id"], parts)            # 0.26.3, round 3: an ended copy goes only as the card saw it
         moved = self._moved_since_card(p["id"], parts)
         if moved:
             # Review round 2 of #115: a card for several dates binds every one of them. A date edited, cancelled or
@@ -8278,6 +8315,7 @@ class CalendarChange:
 
     def _family_remove_one(self, f: Found, ended: dict | None = None) -> Step:
         def run() -> dict:
+            ended = spec.get("ended")              # round 3: as fenced on the card (_ended_fence), kept in the plan
             if ended:
                 # 0.26.3, round 2: Gmail's answer and the record first, then the copy's identity and version, and
                 # only then its invitees: whatever Family shows, the copy is left (COPY_LEFT), never a failure that
@@ -8301,6 +8339,9 @@ class CalendarChange:
         (_gmail_fenced); and, in one ledger transaction, its record is still exactly as the plan saw it
         (_ended_row), marked there as held by this change so no copier write lands before its move (round 2,
         family_copy.mark_inflight). Otherwise Family is left as it is."""
+        if ended.get("left"):
+            # 0.26.3, round 3: changed since the card, or never on it (_ended_fence): left before anything is read.
+            raise Stopped(COPY_LEFT, words=_left_family(title, str(ended["left"])))
         now = self.ledger.now()
         try:
             over = (now.astimezone(ZoneInfo(self.tz)).date().isoformat() == ended.get("day")
