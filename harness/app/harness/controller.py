@@ -3443,8 +3443,8 @@ class Controller:
         h.finish("ok", render.plain(self.ledger.get_meta("last_digest_text") or ""))
 
     def _waiting(self, h) -> None:
-        """Cain's keeper.sh waiting (0.27.0): every request waiting on his tap, with its id, the event, calendar,
-        change, why it waits and its card's Discord message id; or, on an explicit expire action naming exactly one
+        """Cain's keeper.sh waiting (0.27.0): every request waiting on his tap, with its id, the change, calendar,
+        day and time, why it waits and its card's Discord message id, and no event title; or, on an explicit expire action naming exactly one
         id (handover.waiting_body checks the body), that one request marked expired with a receipt. Refused for card
         up, card on its way, held, and one it can't tell. Every title through the configured work screen. Never a
         calendar write."""

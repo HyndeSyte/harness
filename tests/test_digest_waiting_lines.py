@@ -279,7 +279,7 @@ def test_cain_lists_every_waiting_request(ledger, clock):
     rows = waiting.listing(ledger, TZ, screen=NOSCREEN)
     assert [r["id"] for r in rows] == [up, none]
     assert rows[0] == {
-        "id": up, "change": "move", "event": "PT - Example Clinic",
+        "id": up, "change": "move",
         "when": "Fri Oct 23 at 11:00 AM, to Fri Oct 23 at 11:30 AM", "calendar": "Gmail", "why": "card up",
         "card_message": "1439000000000000777", "asked": "Wed Oct 21 at 7:12 AM", "asked_at": iso(clock.t),
         "line": rows[0]["line"]}
@@ -304,11 +304,11 @@ def test_a_work_title_never_reaches_the_listing_its_line_or_the_expire_reply(led
     text = json.dumps(h.result)
     assert "corp" not in text and "lee@" not in text and "Review with" not in text
     row = h.result["waiting"][0]
-    assert row["event"] == waiting.WORK_TITLE and waiting.WORK_TITLE in row["line"]
+    assert "event" not in row and waiting.WORK_TITLE not in row["line"]          # no title, not even the slot
     h = Handover(kind="waiting", state="expire", expire=job)
     Controller._waiting(me, h)
     assert h.result["status"] == "ok" and "corp" not in json.dumps(h.result)
-    assert waiting.WORK_TITLE in h.result["said"]
+    assert waiting.WORK_TITLE not in h.result["said"] and "Add on Gmail" in h.result["said"]
 
 
 def test_the_controller_answers_cain_through_the_route(ledger):
@@ -384,7 +384,7 @@ def test_expire_writes_only_rows_of_the_one_named_job(ledger, clock):
     # Its second card ran out too, never posted; its first one was posted (buttons to take off).
     new_pid = _second_card(ledger, job, post=False, ttl_s=3600)
     ledger.db.execute("UPDATE outbox SET state='sent' WHERE kind='card'")
-    clock.advance(hours=2)
+    clock.advance(hours=26)                       # a day past its cards' expiry, so expire takes it (fix 3)
     assert {it.job_id: it.reason for it in waiting.items(ledger, TZ, screen=NOSCREEN)} == {
         other: waiting.CARD_EXPIRED, job: waiting.CARD_EXPIRED}
     before = _state(ledger)
@@ -519,8 +519,8 @@ def test_each_line_names_the_change_of_the_proposal_whose_card_it_shows(ledger, 
     rows = waiting.listing(ledger, TZ, screen=NOSCREEN)
     assert [r["id"] for r in rows] == [job, job]
     card = [r for r in rows if r["card_message"] == "1439000000000000777"]
-    assert len(card) == 1 and card[0]["change"] == "move" and card[0]["event"] == "PT - Example Clinic"
-    assert card[0]["why"] == "card up" and "Dentist" not in card[0]["line"]
+    assert len(card) == 1 and card[0]["change"] == "move" and card[0]["calendar"] == "Gmail"
+    assert card[0]["why"] == "card up" and card[0]["line"].startswith("Move on Gmail")
     assert [r for r in rows if r is not card[0]][0]["card_message"] is None
     # Expire acts on the request as a whole: refused while any card of it is up.
     status, said = waiting.expire(ledger, TZ, job, screen=NOSCREEN)
@@ -559,8 +559,114 @@ def test_expire_is_refused_while_the_clock_cant_be_trusted(ledger, clock):
 def test_expiring_a_card_expired_request_queues_its_unbutton_with_its_job_id(ledger, clock):
     assert "job_id" in inspect.signature(Ledger.enqueue).parameters
     job, _ = offer(ledger, [MOVE_PT], bound=[PT_FOUND], ttl_s=3600)
-    clock.advance(hours=2)
+    clock.advance(hours=26)                       # a day past its card's expiry, so expire takes it (fix 3)
     assert waiting.items(ledger, TZ, screen=NOSCREEN)[0].reason == waiting.CARD_EXPIRED
     assert waiting.expire(ledger, TZ, job, screen=NOSCREEN)[0] == "ok"
     rows = ledger.db.execute("SELECT * FROM outbox WHERE kind='unbutton'").fetchall()
     assert [(r["job_id"], r["text"], r["chat_id"]) for r in rows] == [(job, "1439000000000000777", 4242)]
+
+
+# -- the second change (supersedes pull request 184) ---------------------------------------------------------------
+
+
+def test_an_open_change_with_no_card_is_its_own_item_beside_an_old_run_out_card(ledger, clock):
+    """Fix 1: an older proposal still proposed but past its expiry, with a posted card, beside a newer open proposal
+    of a different change with no card: the waiting change has its own line, row and receipt words."""
+    clock.t = datetime(2026, 10, 21, 11, 12, tzinfo=timezone.utc)
+    job, old_pid = offer(ledger, [MOVE_PT], bound=[PT_FOUND], ttl_s=3600)      # card 777, runs out in an hour
+    clock.advance(hours=2)
+    with ledger.tx() as db:                                                    # a newer change of it, no card
+        new_pid = approvals.create_proposal(ledger, job_id=job, effect_type=effects.CALENDAR_CHANGE,
+                                            params={"changes": [ADD_DENTIST]}, policy_version="p1",
+                                            ttl_s=5 * 24 * 3600, db=db)
+    assert ledger.db.execute("SELECT state FROM proposals WHERE id=?", (old_pid,)).fetchone()[0] == "proposed"
+    got = waiting.items(ledger, TZ, screen=NOSCREEN)
+    assert [(it.proposal_id, it.reason, it.message_id) for it in got] == [
+        (new_pid, waiting.NO_CARD, None), (old_pid, waiting.CARD_EXPIRED, 1439000000000000777)]
+    assert [x.split(", asked")[0] for x in lines(ledger)] == [
+        "Add “Dentist” on Family, Tue Oct 27 at 3:00 PM",
+        "Move “PT - Example Clinic” on Gmail, Fri Oct 23 at 11:00 AM, to Fri Oct 23 at 11:30 AM"]
+    rows = waiting.listing(ledger, TZ, screen=NOSCREEN)
+    assert [(r["change"], r["calendar"], r["why"], r["card_message"]) for r in rows] == [
+        ("add", "Family", "no card", None), ("move", "Gmail", "card expired", "1439000000000000777")]
+    clock.advance(days=1)                                                      # a day past the old card's expiry
+    status, said = waiting.expire(ledger, TZ, job, screen=NOSCREEN)
+    assert status == "ok"
+    assert "Add on Family, Tue Oct 27 at 3:00 PM" in said and "Move on Gmail, Fri Oct 23 at 11:00 AM" in said
+    assert {r["state"] for r in ledger.db.execute("SELECT state FROM proposals WHERE job_id=?", (job,))} == {"expired"}
+
+
+def test_no_title_reaches_cains_listing_or_the_expire_receipt(ledger, clock):
+    """Fix 2: two proposals, one with a title that passes the work screen: no title text in what goes to Cain, while
+    his own digest keeps it."""
+    from types import SimpleNamespace
+    from harness.controller import Controller
+    clock.t = datetime(2026, 10, 21, 11, 12, tzinfo=timezone.utc)
+    title = "Zebra brunch at Quillfield"
+    job, _ = offer(ledger, [change("family", "add", title, start="2026-10-27T15:00:00-04:00",
+                                   end="2026-10-27T16:00:00-04:00")], card=False)
+    with ledger.tx() as db:
+        approvals.create_proposal(ledger, job_id=job, effect_type=effects.CALENDAR_CHANGE,
+                                  params={"changes": [MOVE_PT]}, policy_version="p1", ttl_s=5 * 24 * 3600, db=db)
+    ledger.set_meta(f"calendar_change_bound:{ledger.db.execute('SELECT id FROM proposals WHERE job_id=? ORDER BY rowid DESC', (job,)).fetchone()[0]}",
+                    json.dumps({"bound": [PT_FOUND]}))
+    assert not NOSCREEN(title)
+    assert any(title in x for x in lines(ledger))                              # the owner's digest keeps it
+    words = ("Zebra", "Quillfield", "brunch", "PT", "Example Clinic", "Dentist", waiting.WORK_TITLE)
+    me = SimpleNamespace(ledger=ledger, config=CONFIG)
+    h = Handover(kind="waiting")
+    Controller._waiting(me, h)
+    listed = json.dumps(h.result)
+    assert len(h.result["waiting"]) == 2 and not [w for w in words if w in listed]
+    h = Handover(kind="waiting", state="expire", expire=job)
+    Controller._waiting(me, h)
+    assert h.result["status"] == "ok"
+    receipt = json.dumps(h.result) + json.dumps([dict(r) for r in ledger.receipts(job)])
+    assert not [w for w in words if w in receipt]
+    assert "Add on Family" in h.result["said"] and "Move on Gmail" in h.result["said"]
+
+
+def test_expire_during_a_forward_clock_jump_changes_nothing(ledger, clock):
+    """Fix 3: with the clock ahead (no stall: nothing is stamped later), a posted card that ran out less than a day
+    ago by that clock is never cleared: job, approvals and outbox unchanged."""
+    job, _ = offer(ledger, [MOVE_PT], bound=[PT_FOUND], ttl_s=5 * 24 * 3600)    # card 777, live for 5 days
+    clock.advance(days=5, hours=6)                                                # the jump itself, clock ahead
+    assert waiting.items(ledger, TZ, screen=NOSCREEN)[0].reason == waiting.CARD_EXPIRED
+    assert not migrate.clock_stall(ledger)
+
+    def rows():
+        return [[tuple(r) for r in ledger.db.execute(f"SELECT * FROM {t} ORDER BY rowid")]
+                for t in ("jobs", "approvals", "outbox")]
+    before = rows()
+    status, said = waiting.expire(ledger, TZ, job, screen=NOSCREEN)
+    assert status == "refused" and "less than a day" in said and "1439000000000000777" in said
+    assert rows() == before and ledger.job(job)["state"] == "proposed"
+
+
+def test_an_unfinished_send_bound_only_to_a_closed_proposal_reads_on_its_way_on_the_newest_change(ledger, clock):
+    """Fix 4: two open changes, and a card send still queued that binds only an approval of a third proposal that
+    is no longer open: the newest change's row reads card on its way."""
+    clock.t = datetime(2026, 10, 21, 11, 12, tzinfo=timezone.utc)
+    job, gone_pid = offer(ledger, [DROP_RECITAL], bound=[RECITAL_FOUND], bind=False, ttl_s=3600)
+    clock.advance(hours=2)                                                     # that one ran out, its send queued
+    with ledger.tx() as db:
+        for c in (MOVE_PT, ADD_DENTIST):
+            approvals.create_proposal(ledger, job_id=job, effect_type=effects.CALENDAR_CHANGE,
+                                      params={"changes": [c]}, policy_version="p1", ttl_s=5 * 24 * 3600, db=db)
+    got = waiting.items(ledger, TZ, screen=NOSCREEN)
+    assert [(it.parts[0].change, it.reason) for it in got] == [("add", waiting.CARD_SENDING),
+                                                               ("move", waiting.NO_CARD)]
+    assert gone_pid not in {it.proposal_id for it in got}
+    assert waiting.listing(ledger, TZ, screen=NOSCREEN)[0]["why"] == "card on its way"
+
+
+def test_binds_keeps_only_string_nonces(ledger, clock):
+    """Fix 5: a null or missing nonce in an outbox row's binds is skipped, never a TypeError."""
+    row = {"binds_json": json.dumps([{"nonce": None}, {"type": "approval"}, {"nonce": 7}, {"nonce": "abc"}, "x"])}
+    assert waiting._binds(row) == {"abc"}
+    job = _ran_out_unposted(ledger, clock)
+    nonce = ledger.db.execute("SELECT nonce FROM approvals").fetchone()[0]
+    ledger.db.execute("UPDATE outbox SET binds_json=? WHERE kind='card'",
+                      (json.dumps([{"nonce": None}, {"type": "approval", "nonce": nonce}]),))
+    assert waiting.items(ledger, TZ, screen=NOSCREEN)[0].reason == waiting.CARD_SENDING
+    assert waiting.expire(ledger, TZ, job, screen=NOSCREEN)[0] == "refused"

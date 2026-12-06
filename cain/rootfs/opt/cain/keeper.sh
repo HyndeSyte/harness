@@ -100,14 +100,15 @@
 #                                        table in areas/family/calendar-meanings.md (rows of
 #                                        | kind words | kids/me/school/drive/none | YYYY-MM-DD |)
 #                                        or a JSON list of {kind, meaning, said_on}
-#   keeper.sh waiting                    every calendar request waiting on Dane's tap: its id, the event,
-#                                        calendar, change, why it waits (card up, card on its way, held
-#                                        until the post-install check, card expired, no card), its card's
-#                                        Discord message id if any, and when he asked
+#   keeper.sh waiting                    every calendar request waiting on Dane's tap: its id, the change,
+#                                        calendar, day and time, why it waits (card up, card on its way,
+#                                        held until the post-install check, card expired, no card), its
+#                                        card's Discord message id if any, and when he asked. No titles
 #   keeper.sh waiting expire <id>        mark that one request expired, with a receipt (one id from the
 #                                        listing). No calendar write. Only one whose card expired or that
 #                                        never got a card: refused for card up, card on its way, held, or
-#                                        one Harness can't tell. Nothing else ever expires them
+#                                        one Harness can't tell, and while a posted card of it ran out
+#                                        or runs out within 24 hours. Nothing else ever expires them
 #   keeper.sh places <file>              send Dane's place book: the table in
 #                                        areas/home/places.md (rows of
 #                                        | place name | street address, "lat, lon" or skip | YYYY-MM-DD |)
