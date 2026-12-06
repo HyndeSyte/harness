@@ -350,6 +350,8 @@ def test_without_cain_the_link_note_shows(rig):
 def held(rig):
     with rig.ledger.tx() as db:
         rig.ledger.set_meta("last_digest_text", "<b>Today</b>: dentist 2 PM", db)
+        # Its copy for Cain, as daily.deliver keeps it (review round 2 of pull request 185: /digest serves only this).
+        rig.ledger.set_meta("last_digest_cain_text", "<b>Today</b>: dentist 2 PM", db)
         rig.ledger.set_meta("digest_held_at", rig.clock().isoformat(), db)
 
 

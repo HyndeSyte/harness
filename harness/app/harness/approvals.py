@@ -65,6 +65,7 @@ def create_proposal(ledger: Ledger, *, job_id: str, effect_type: str, params: di
         " policy_version, state, created_at, expires_at) VALUES(?,?,?,?,?,?,?,?,?)",
         (pid, job_id, effect_type, canonical_json(params), canonical_hash(params),
          policy_version, "proposed", iso(now), iso(now + timedelta(seconds=ttl_s))))
+    ledger.stamp_run_time([job_id], "proposal", db)      # waiting.expire's age evidence (pull request 185)
     return pid
 
 
@@ -86,6 +87,7 @@ def mint(ledger: Ledger, *, proposal_id: str, owner_user_id: int, ttl_s: int, db
             " VALUES(?,?,?,?,?,?,?,?,?)",
             (nonce, proposal_id, owner_user_id, owner_user_id, None,
              row["params_hash"], row["policy_version"], iso(now), iso(expires)))
+        ledger.stamp_run_time([row["job_id"]], "card", d)   # waiting.expire's age evidence (pull request 185)
     return nonce
 
 
@@ -98,6 +100,7 @@ def bind_message(ledger: Ledger, nonce: str, message_id: int) -> None:
                          (message_id, nonce))
         if cur.rowcount != 1:
             raise ValueError("approval already bound or missing")
+        ledger.stamp_card_run_time(binds=[{"type": "approval", "nonce": nonce}], db=db)   # posted: pull request 185
 
 
 class _Lost(Exception):

@@ -400,6 +400,20 @@ TRANSITIONS = {
 }
 
 
+# The outbox's row states (0.27.0, review round 1 of the waiting lines): a row is queued (to send, a resend going back
+# here), or held (until release_held); then sent, dead (refused for good) or dropped (no longer owed). The first two
+# are a send not finished yet; the rest are final. Every state the code writes is one of these
+# (tests/test_digest_waiting_lines.py reads the source to hold it so). Review round 2: a reader that asks whether a
+# send is finished checks OUTBOX_DONE, so a state not named here counts as not finished (waiting.card_sends).
+OUTBOX_OPEN = ("queued", "held")
+OUTBOX_DONE = ("sent", "dead", "dropped")
+
+# Review round 1 of pull request 185: the App's run time (migrate.UPTIME, summed from the monotonic clock, never the
+# wall clock) as the ledger held it when a request's newest proposal was made, and when one of its cards was last
+# minted, queued, posted or bound (stamp_run_time). waiting.expire takes its age evidence from these alone.
+RUN_TIME = "ledger_uptime_s"            # the one run-time key: migrate.UPTIME is this name, imported from here
+RUN_TIME_STAMP = "waiting_run_time:"    # + the job id: {"proposal": run time, "card": run time}
+
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -913,6 +927,47 @@ class Ledger:
         v = self.get_meta(key)
         return datetime.fromisoformat(v) if v else None
 
+    def run_time_kept(self, db=None) -> float | None:
+        """The run time the ledger holds now (migrate.uptime's value); None when none is kept or it doesn't read
+        (review round 2 of pull request 185: never taken as 0.0)."""
+        row = (db or self.db).execute("SELECT value FROM meta WHERE key=?", (RUN_TIME,)).fetchone()
+        try:
+            v = float(row[0]) if row and row[0] is not None else None
+        except (TypeError, ValueError):
+            return None
+        return v if v is not None and v >= 0 and v == v and v != float("inf") else None
+
+    def stamp_run_time(self, job_ids, what: str, db=None) -> None:
+        """Review round 1 of pull request 185: the run time now, as `what` ("proposal" or "card") of each job, for
+        waiting.expire's age evidence. The value kept is the ledger's (it lags the live run time by at most a
+        heartbeat, which expire allows for), so it never reads later than the event it stamps."""
+        conn = db or self.db
+        now = self.run_time_kept(conn)
+        if now is None:                  # review round 2: no run time read, so no stamp (never 0.0)
+            return
+        for job_id in {j for j in job_ids if j}:
+            key = f"{RUN_TIME_STAMP}{job_id}"
+            row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+            try:
+                kept = json.loads(row[0]) if row and row[0] else {}
+            except (TypeError, ValueError):
+                kept = {}
+            kept = kept if isinstance(kept, dict) else {}
+            kept[what] = round(now, 1)
+            self.set_meta(key, json.dumps(kept, sort_keys=True), conn)
+
+    def stamp_card_run_time(self, *, job_id=None, binds=None, db=None) -> None:
+        """A card of a job (its own job id, and the job of every approval it binds) minted, queued or posted now."""
+        conn = db or self.db
+        jobs = {job_id} if job_id else set()
+        for b in binds or []:
+            if isinstance(b, dict) and b.get("type") == "approval" and isinstance(b.get("nonce"), str):
+                row = conn.execute("SELECT p.job_id FROM approvals a JOIN proposals p ON p.id=a.proposal_id"
+                                   " WHERE a.nonce=?", (b["nonce"],)).fetchone()
+                if row is not None:
+                    jobs.add(row[0])
+        self.stamp_run_time(jobs, "card", conn)
+
     def set_meta_time(self, key: str, when: datetime, db=None) -> None:
         self.set_meta(key, iso(when), db)
 
@@ -1066,6 +1121,8 @@ class Ledger:
                  json.dumps(binds) if binds else None,
                  "held" if held else "queued", now, now))
             oid = int(cur.lastrowid)
+            if kind == "card":
+                self.stamp_card_run_time(job_id=job_id, binds=binds, db=conn)   # waiting.expire's age evidence
             if once is not None:
                 self.set_meta(f"outbox_once:{once}", str(oid), conn)
             if outcome is not None:

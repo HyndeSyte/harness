@@ -477,7 +477,7 @@ def test_keeper_sh_posts_the_table(tmp_path):
 def test_keeper_sh_meanings_is_wired_like_the_other_routes():
     script = (ROOT / "cain/rootfs/opt/cain/keeper.sh").read_text()
     code = "\n".join(l for l in script.splitlines() if not l.strip().startswith("#"))
-    assert "handover|digest|meanings|places)" in code and "ctx=harness-handover-v1" in code
+    assert "handover|digest|meanings|places|waiting)" in code and "ctx=harness-handover-v1" in code
     assert "/meanings" in handover.ROUTES
     rules = (ROOT / "cain/rootfs/opt/cain/CLAUDE.md").read_text(encoding="utf-8")
     assert "areas/family/calendar-meanings.md" in rules and "/opt/cain/keeper.sh meanings" in rules

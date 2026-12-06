@@ -432,7 +432,7 @@ def test_keeper_sh_posts_the_place_book(tmp_path):
 def test_cains_rules_keep_the_place_book_and_answer_the_card():
     script = (ROOT / "cain/rootfs/opt/cain/keeper.sh").read_text()
     code = "\n".join(l for l in script.splitlines() if not l.strip().startswith("#"))
-    assert "handover|digest|meanings|places)" in code
+    assert "handover|digest|meanings|places|waiting)" in code
     rules = (ROOT / "cain/rootfs/opt/cain/CLAUDE.md").read_text(encoding="utf-8")
     assert "areas/home/places.md" in rules and "/opt/cain/keeper.sh places" in rules
     assert "`| Place | Address | Said on |`" in rules and "Reply with an address, or skip it with the button below." in rules
