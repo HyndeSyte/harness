@@ -1,9 +1,78 @@
 # Changelog
 
-## 0.25.2
+## 0.27.4
 
 - Your site keeps filling itself after an update of Cain that changes only how it builds the site. Before, any such update stopped the uploads until you turned on a new dry run. Now the App first runs the new version on the very list and filter of its last upload: if it holds back exactly the same items and puts up the same number, your earlier approval carries over and uploads go on with no tap. If anything differs, or your filter changed, you're asked as before.
 - Installing this version asks you once more, since the last upload before it didn't record which items it held back. Later updates carry your approval.
+
+## 0.27.3
+
+- Restart alarms that fire in the same moment now reach you as one message instead of one each.
+- Alarms are short now: a bold title, then a line or two about what it means, without the stock sentences about logs and who asked.
+- Alarms about things the App fixes by itself arrive silently in your DM, with no buzz on your phone and no Home Assistant push: restarts that Home Assistant or the Supervisor asked for, the App restarting itself, a long turn, the review cap's holds and passing site feed troubles. If your bot can't take one, Home Assistant pushes it instead.
+- Alarms that can mean Cain keeps crashing (his session exiting early or ending on its own, the App container starting again and again, too many starts) still buzz, and so does anything that needs you or means Cain can't answer. A message holding any of them buzzes.
+- One sign-in problem is one alarm, not two.
+- The site's "paused for a new filter" message gives its counts in plain words and no longer carries a command for the Pi.
+
+## 0.27.2
+
+- A restart starts with Cain's sign-in his own. Each start makes sure Cain's own Claude folder belongs to him, with exactly the right permissions, so a sign-in can always be saved there and a restart finds it, and says so in the log when it had to fix it. That step can't hold up a start: after 20 seconds it is stopped, the log says so with its exit code, and Cain starts anyway. It only ever hands Cain what is his or the App's own; anything else it finds there is left as it is and named in the log.
+- Each start of Cain's session puts one line in the App's log about his sign-in: the folder it is kept in, whether he can read it, when its access runs out, and when its renewal runs out. Only those times are read from it; your sign-in itself is never shown, logged or copied, and a sign-in file that is a link, a folder or too big is not read at all. That step can't hold up a start either: after 20 seconds it is stopped, a failure, or an empty answer, is logged as a fixed line with its exit code, and Cain starts anyway.
+
+## 0.27.1
+
+- Your site never waits a day to try again. If an update is refused, it's tried again with the next change to your list or your filter; if the site or the network is down, it's tried again within minutes, then hourly. A day-long wait saved by an earlier version no longer holds once this is installed, so your site catches up right away.
+- Only a real refusal of your list waits for its next change, and only when the exporter itself says it refused. A check that crashed, timed out, couldn't sign or gave no approval is tried again within minutes, then hourly, like a failed upload, even if your list doesn't change.
+- The notice that your site stopped updating says which it is: it retries soon, or it waits for the next change to your list. A change from one to the other is told; one refusal is one notice, however often your list or filter changes while it stands.
+- A long outage of your site sends you one notice, not a new one each hour as the row counts move or the failure changes. A notice that couldn't be sent is tried again within minutes, then hourly, while uploads wait.
+- Right after installing this, you may get one more notice for an outage you were already told about, since the App no longer reads the older version's saved notices as its own.
+
+## 0.27.0
+
+- Your site's Needs you now starts with what is actually waiting on your tap in Discord: each open question or card with buttons, in the words you saw there, how long ago it was asked, and an Open in Discord button that takes you to that very message.
+- When you answer a question, it expires or its buttons come off, it leaves your site at the next upload, usually within a minute or two.
+- Things on your list marked for you still show, below the live questions, as things to do rather than taps. An item that also has a live question shows once, as the question.
+- A question whose words your site's filter would keep at home shows only as "A question waits in Discord", with its link and nothing else.
+- An edit to the plain lines on your list now updates your site too.
+- If the App can't read what waits in Discord, your site simply keeps what it last showed (the top of the page says when it was last updated) and nothing new goes up until it can; you're told after 10 minutes, with the record and field that couldn't be read. That holds right after installing too.
+- A question you answered never comes back on your site from an older copy of Discord's records: the site waits for the newer copy instead.
+- A change to what waits on your tap goes up at once, even right after a failed upload or a failed dry run.
+- After installing, deploy the site from main as usual, before you turn on the new dry run line.
+
+## 0.26.0
+
+- A change held after its last review round, with a serious finding left, can now ship once the parts that finding is about are cut and one outside check of the cut passes. Before, it stayed held for good.
+- The check reads the whole cut itself (the code taken out since the last round), never only Cain's account of it, and asks whether the cut removes each serious risk and adds none. If it can't see all of the cut, it can't pass. The tests on that exact version must also have passed on GitHub before its Ship card shows.
+- It runs once per change, ever, and only after the last round. OpenAI answers it, or Gemini when OpenAI is down, never Claude.
+- If it passes, the Ship card for that exact version says the parts were cut, with the last round's review line and the check's own line. If it fails, the change stays held, with no second try.
+- The check reads only the cut itself and the last round's serious findings. Cain's own note of what he cut stays on the Pi and never reaches it.
+- The Ship card for a cut shows only once every required test on that exact version is there and passed. A missing test holds it, and a failed one is said as failed.
+- If you answer the held change's decision, or grant it more rounds, after the cut check was started, the check no longer leads to a Ship card: the decision is yours.
+
+## 0.25.5
+
+- Your site no longer stops updating for a day after one line on it was too long. The line is now refused when Cain writes it, with the reason, so it never reaches the upload, and if an upload check fails for any other reason it is tried again as soon as the list changes, not a day later.
+- Your site no longer shows "No new update for an hour" with a Retry button when your list simply hasn't changed. The top of the page still says when it was last updated; keeping the updates flowing is Cain's job, not yours. (The site itself takes this at its next deploy.)
+
+## 0.25.4
+
+- Your site now shows what the outside reviewers cost: each morning Cain writes this month's spend for each one against its cap, and where it's headed by month end, on the weekly spending item. When one is headed past its cap, he cuts his own redundant review rounds first (never the review a Ship card needs) and names each cut there; if it's still headed past, you get one question a month: raise the cap, or let it pause.
+
+## 0.25.3
+
+- If Cain answers again at the very moment the App starts his session fresh, the fresh start is now followed through and counted, instead of being lost.
+- If a fresh start of his session gets stuck part way and he answers a liveness check asked after it, within about 15 minutes of that stuck start, the stop now comes down quietly instead of telling you the App couldn't start him fresh. With no such answer by then, you are told as before.
+- The line counting a day's quiet restarts is never lost and normally comes once. If his bot can't take it after three tries, or a send is cut off before the App knows how it went, it reaches you once as an alarm instead (after a cut-off send you may rarely get both), and each such alarm reaches you, even one worded like an earlier day's. An alarm that reaches neither his bot nor your phone is kept and sent again until one of them takes it, and a later count joins it instead of replacing it. A line whose day has passed is dropped. A newer count waits behind an older one instead of replacing it.
+- If the App can't use the lock its quiet fresh starts need, you get one alarm saying so ("Cain's quiet fresh starts are off"), and a frozen session is told as before instead of started fresh quietly.
+- A record of a stop left behind once can no longer hide later ones, so a stop that cleared stays cleared.
+
+## 0.25.2
+
+- When Cain's session freezes, the App now starts it fresh by itself without telling you. You hear "Cain is frozen" only if he still doesn't answer a full half hour after that fresh start, or if the App couldn't start him fresh at all, and "Cain froze again" if he freezes within the hour after a fresh start brought him back.
+- When the fresh start brings him back, you get no message at all, so no "his session is back" either. If that happens a fourth time in a day, you get one short line saying how many times, sent again until it reaches you.
+- A session waiting on you (an unsent draft, or a question on his screen) is never started fresh: you hear about it as before. A session that answers again by itself before the fresh start is left running, and so is one that shows a draft, a question or work in progress just as the fresh start would happen.
+- The half hour counts from when his new session actually started, and only an answer from that new session counts. If the App couldn't start him fresh in time, you hear "Cain is frozen" at once. A freeze within the hour after a fresh start that didn't bring him back says a fresh start was already tried.
+- A usage limit is still told straight away, as before.
 
 ## 0.25.1
 

@@ -147,6 +147,7 @@ class FakeGmail:
         if self.answer == "ok":
             self.events[uid]["status"] = "cancelled"
             self._bump(uid)
+            return caldav.Outcome("ok", 204)          # Google's own success answer to a delete
         return self._out()
 
     def insert(self, address, event):
@@ -543,9 +544,9 @@ def test_a_restart_during_a_write_is_read_and_told(r):
 def test_a_crash_while_planning_never_runs_it_twice(r, monkeypatch):
     real = r.cc._plan
 
-    def boom(c, key):
+    def boom(c, key, settle=None):
         if key.startswith("preview"):
-            return real(c, key)                # found clear before it was offered
+            return real(c, key, settle=settle)                # found clear before it was offered
         raise RuntimeError("bug")              # and the run's own plan crashes
     monkeypatch.setattr(r.cc, "_plan", boom)
     r.claude.script = [ask(change(dates="2026-11-23"))]

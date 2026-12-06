@@ -22,6 +22,7 @@ import { createPublicKey, randomBytes } from "node:crypto";
 import { createHash } from "node:crypto";
 import { isIsoTime, isRevision, signedBytes } from "../shared/canonical";
 import { keyList, verifyVerdict, type KeyEntry } from "../shared/snapshot";
+import { DOWNGRADE, REFUSED_409, REFUSED_DOWNGRADE } from "../shared/v5";
 import {
   buildSnapshot,
   configProblem,
@@ -38,6 +39,8 @@ import {
   makePolicy,
   NAME_WORDS,
   parseRowSeen,
+  parseWaiting,
+  type WaitingInput,
   privateKey,
   rawPublicKey,
   recordRevision,
@@ -87,6 +90,12 @@ export const EXIT_UNKNOWN = 3;
 // Tenth round (follow-up 8): an outcome the read-back settled as not this snapshot: the store answered,
 // and what it holds is another snapshot (or none). Distinct from 3, where even the read-back failed.
 export const EXIT_UNRESOLVED = 4;
+// Cain 0.27.1: the unattended check's own refusal, these bytes can't be uploaded, and only that: rows the policy
+// blocks (a row warning, a word --strict refuses) or the gate's refusal (an oversize line among them). The feed waits for
+// the record's next change on this code alone. No approval for any other reason (no signing key, no report, no record
+// revision, an input that changed while it was read) is exit 1, and a crash (exit 1 from the handler below), a usage,
+// config, key or report error (2) or anything else is the machine, not the record: the feed retries those.
+export const EXIT_DRY_REFUSED = 5;
 
 const USAGE = `usage:
   bun run surface/export --record <record checkout> --private-terms <file> --out <file> --key <private key PEM>
@@ -105,6 +114,7 @@ const USAGE = `usage:
       file, ~/${DEFAULT_REPORT}; without --report, counts only)
   bun run surface/export ... --unattended (with --dry-run --key --report, or --put --approved --approve)
       [--added-terms <file>] [--history-reset] [--keep-row-state]   (Cain's App's feed: rows with a word off the lists left out; README, Unattended)
+      [--waiting <file>]   (Cain's App's feed: what waits on his tap in Discord; builds version 5; README, Needs you)
   bun run surface/export --verify <file> --pub <public key: PEM, raw base64 or a key list>
   bun run surface/export --key-match --key <private key PEM> --pub <file or key list>
   bun run surface/export --keygen <dir>`;
@@ -358,6 +368,9 @@ export async function upload(url: string, body: string, id: string, io: IO, fail
     if (!(out.kind === "unknown" && out.status !== undefined && out.status >= 200 && out.status < 300)) failed(out);
     if (out.kind === "rejected") {
       console.error(`${where}: ${out.status}${out.message ? " " + out.message : ""}`);
+      // Round 2 of review: a 409 in a fixed form the Cain App's feed reads (shared/v5.ts): the Worker's
+      // DOWNGRADE by name, any other with the Worker's own words (one line, cut at MESSAGE_MAX).
+      if (out.status === 409) console.error(out.message === oneLine(DOWNGRADE) ? REFUSED_DOWNGRADE : `${REFUSED_409}${out.message || "(no reason given)"}`);
       if (unresolved) return settle(url, id, io, `the first attempt's outcome is unresolved, a later try was refused (${out.status})`);
       console.error(`upload: server rejection; nothing stored.`);
       return out;
@@ -475,6 +488,9 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   // The assistant's added terms (Cain 0.21.0): their own file, plain terms only (lib.ts parseAddedTerms).
   const addedFile = flagValue(args, "--added-terms");
   const configFile = arg(args, "--config");
+  // Cain 0.27.0: the link's open asks and cards, as the feed hands them in (lib.ts parseWaiting): read once,
+  // refused whole when malformed; with it the snapshot is version 5.
+  const waitingFile = flagValue(args, "--waiting");
   const putUrl = arg(args, "--put");
   const dryRun = args.includes("--dry-run");
   const reportFlag = flagValue(args, "--report");
@@ -580,6 +596,15 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     console.error(`${e instanceof Error ? e.message : String(e)}; nothing written.`);
     return 2;
   }
+  let waiting: WaitingInput | null = null;
+  if (waitingFile !== undefined) {
+    try {
+      if (!waitingFile) throw new Error("--waiting needs a file");
+      waiting = parseWaiting(readFileSync(waitingFile, "utf8"));
+    } catch (e) {
+      return (console.error(`${e instanceof Error && /waiting/.test(e.message) ? e.message : "the waiting file could not be read"}; nothing written.`), 2);
+    }
+  }
   let signingKey;
   if (key) {
     try {
@@ -621,7 +646,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     try {
       seenText = key ? readFileSync(rowSeenFile(key), "utf8") : undefined;
     } catch {}
-    built = buildSnapshot(record, policy, madeAt ? new Date(madeAt) : new Date(), rev.revision, source, key ? parseRowSeen(seenText) : null);
+    built = buildSnapshot(record, policy, madeAt ? new Date(madeAt) : new Date(), rev.revision, source, key ? parseRowSeen(seenText) : null, waiting);
   } catch (e) {
     // Never the record's text: only our own message about its shape, or that it couldn't be read.
     const msg = e instanceof Error ? e.message : String(e);
@@ -677,6 +702,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
       `Dry run: ${s.items.length} items (${built.stale} stale), ${built.themed} counted by theme, ${s.excluded_rows} rows left out, ${s.skipped_rows} skipped, ${s.unwritten_rows} with no line in state/surface.md yet. Nothing written.`,
     );
     console.error(`Dry run, items per area: ${areaLine(built)}.`);
+    if (s.version === 5) console.error(`Dry run: ${s.waiting.length} waiting on his tap in Discord, ${built.waitingHeld ?? 0} shown only as "a question waits", ${s.waiting_more} more counted only.`);
     if (gateRefusal) console.error(`Dry run: the gate would refuse to sign: ${gateRefusal}.`);
     // The approval: the signed-bytes file and the SHA-256 of exactly those canonical signed bytes, only
     // when they can be uploaded (a key, a record revision, the gate passes, nothing fails --strict,
@@ -716,7 +742,11 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
       const up = s.items.length + built.themed;
       const left = s.excluded_rows + s.skipped_rows + s.unwritten_rows;
       console.error(`unattended: ${up + left} in, ${term} term, ${word} word, ${left - term - word} other, ${up} up, ${built.vocabOnly} by the vocabulary, ${built.allowSaved} by the allow list.`);
-      return approval ? 0 : 1;
+      // Review round 1 of 0.27.1: 5 only when these bytes themselves are refused and nothing of the machine stands in
+      // the way of an approval; with a key, a report and a revision missing, fixing them is what lets it through.
+      const bytesRefused = !gated || !!problems.warnings.length || !!problems.leftovers.length || !!problems.unknown.length;
+      const machineOk = !!signingKey && !!report && !!rev.revision && !still;
+      return approval ? 0 : bytesRefused && machineOk ? EXIT_DRY_REFUSED : 1;
     }
     return 0;
   }
@@ -928,7 +958,7 @@ export function suggestion(l: LeftoverAt, capitalised: boolean): string {
 // its place, field and word and a suggested line, then the name-like words.
 export const ROW_PRINTS = "row digests (rows up only through the large word list or the allow list): ";
 export const ROW_OUT = "rows not up, by id: ";
-export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" | "unknowns" | "nameLike">, approval: string | null = null, bytesFile: string | null = null, prints: string[] | null = null, out: string[] | null = null): string {
+export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" | "unknowns" | "nameLike" | "waitingHeldRows">, approval: string | null = null, bytesFile: string | null = null, prints: string[] | null = null, out: string[] | null = null): string {
   const lines = [PRIVATE_REPORT, ""];
   lines.push(
     approval
@@ -947,6 +977,13 @@ export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" |
   for (const l of b.unknowns) lines.push(`${l.where}: ${l.field}: ${l.word}`, `  suggest: ${suggestion(l, false)}`);
   lines.push("", "lower-case words that are also names (name-words.txt [common]; not a failure):");
   for (const l of b.nameLike) lines.push(`${l.where}: ${l.field}: ${l.word}`);
+  // Version 5 (round 1 of review): each live text the filter held, as left-out rows are listed here: its
+  // Discord message, the rule, and the text on one line (sent only as "A question waits in Discord").
+  if (b.waitingHeldRows?.length) {
+    lines.push("", "live texts held (each shown on the site only as the generic line, with its link):");
+    for (const h of b.waitingHeldRows)
+      lines.push(`message ${h.message}: ${h.why}: ${h.text === null ? "(no text)" : JSON.stringify(h.text.replace(/\s+/g, " ").trim().slice(0, 600))}`);
+  }
   // Unattended (Cain 0.24.0): the digests of the rows up only through the large word list or the allow list.
   if (prints) lines.push("", `${ROW_PRINTS}${prints.join(" ")}`);
   // Unattended (Cain 0.25.2): the open rows not up, by id, so the feed can carry an approval across a new

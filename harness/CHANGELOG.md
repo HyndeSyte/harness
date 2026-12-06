@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.26.3
+
+- **A timed event that already ended comes off Family too.** When you ask to take off a Gmail event that ended earlier today, the card and the receipt say "(Gmail and Family)", and the copy Harness made on Family goes with it. "Ended" means its end time has passed in the event's own time zone. All-day events aren't included: their copy stays, as before. This only happens when Harness can see that Gmail event in the same read; otherwise it works as before.
+- **The copy goes only on Gmail's own yes.** The Family copy comes off only when Gmail answers that it removed the event, at the version on your card. Any other answer (the event already gone, a refusal, or a lost answer and a later look that just finds it gone) leaves the copy on Family, and the receipt names it and says why.
+- **Only that very copy, and Family never undoes Gmail.** Harness takes off the copy it made, matched by its own id and the version it planned, never by title or time. If the copy changed, got invitees or was deleted in between, Family isn't touched, the Gmail event you approved removing stays removed, and the receipt says so. A copy that changed in any way since your card, or that your card didn't name, stays on Family too.
+- **Undo puts Gmail back first.** Undo returns the Gmail event, and only then the Family copy this removal took off. If the copy changed since, Undo puts back only the Gmail event and says so. If the copy is still waiting for its Gmail event, Undo stays open and says so.
+- **Asking for only the Family copy of an ended event is still refused**, now in plain words: remove the Gmail event, or delete the copy by hand in the calendar app.
+- If Harness's records ever lack what it uses to tell one change of a copy's record from the next, `/status` says so and ended events keep their copy.
+- Events you made yourself on Family, copies of events still to come, and the copying itself work exactly as before.
+
+## 0.26.2
+
+- **A day you name settles which event you mean.** "PT today is cancelled" now takes off today's PT, even when a PT with a near-identical name was on your calendar last week. For a removal, an event already past never makes it a question.
+- **For a removal, the day in your words counts.** If another event like it is on a different day, the one on the day you named is the one taken off. It counts only from your message, your reply or Cain's newest note, only when that names exactly one day, and never in words like "not today". A weekly series by that name on other days is still asked about, and a move still asks as before.
+- **"Today" means the day it was said.** In your message, your reply and each note from Cain, a word like "today" or "tomorrow" is read against the day that message was sent, even when it is run again after midnight.
+- **A note from Cain answers the open question.** A note naming the event's id picks that event, only when it is the event you named, on the calendar you meant, read fresh from your calendar. Only your reply or Cain's newest note counts, only when it names one event, and never in words like "leave it" or "not". A removal picked this way always comes on a card for your tap.
+- **The card and the change agree.** What settled which event is kept with the card, so a note arriving after the card never changes which event your tap takes off.
+- **Never the same question twice.** If what was added still doesn't settle which event, Harness says once that it won't ask again, tells Cain it already asked, and keeps the request open for a day: a later note or your reply naming the day or the event still settles it.
+- Card and approval rules are otherwise unchanged: a removal still comes on a card whenever it did before.
+
 ## 0.26.1
 
 - **Undo after a broken rule puts the broken rule back.** If your school-runs rule couldn't be read and you then approved a new one in your own words, Undo now goes back to that state (no new school runs) instead of to both runs every school day.

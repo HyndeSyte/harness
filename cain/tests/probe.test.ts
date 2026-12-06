@@ -187,7 +187,9 @@ describe("the probe's alarms and its outside heartbeat", () => {
     world(dir, T + 600, false);
     expect((await runPass({ ...d, now: T + 600 })).failed).toEqual(["answer"]);
     expect(pings.length).toBe(1);
-    expect(notices).toEqual([["tell", "frozen", "asked 10 minutes ago"]]);
+    // Frozen with no run of his session on file to start fresh (0.25.2 round 1): told at once, as such.
+    expect(notices).toEqual([["tell", "frozen-nostart", "asked 10 minutes ago, and there was no run of his session to start fresh"]]);
+    expect(JSON.parse(readFileSync(p.stuck, "utf8"))).toMatchObject({ raised: "frozen", told: true });
   });
   test("only the App's own stopped mode (mode none) silences the alarm and the ask", async () => {
     const dir = tmp(); world(dir);
@@ -716,7 +718,8 @@ describe("the marks folder", () => {
     // Nothing else hands any of it to him: no chown, chmod or other install of it in lock.sh or the image.
     for (const l of lock.split("\n").filter((x) => /probe/.test(x) && !x.trimStart().startsWith("#")))
       expect(l).toMatch(/install -d -m 0700 -o root -g root|own "\$D\/probe" root:root 0700/);
-    expect(src("Dockerfile")).not.toMatch(/probe/);
+    // The one mention allowed: the image build's self-test of the fresh lock, in a temporary folder of its own.
+    expect(src("Dockerfile").replace('bun /opt/cain/probe/main.ts lock-selftest "$lockdir"', "")).not.toMatch(/probe/);
     // What writes there writes root's files: the probe through writeWhole (0600), the broker's marks 0600.
     expect(src("rootfs/opt/cain/discord/broker-main.ts")).toContain('mode: 0o600, flag: "wx"');
     expect(src("rootfs/opt/cain/link/main.ts")).toContain("{ mode: 0o600 }");

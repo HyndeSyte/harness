@@ -213,9 +213,31 @@ mix-up before a change can reach a Ship card.
 ## The surface feed (since 0.21.0)
 
 Your site fills itself: after each change to your open list (`state/PENDING.md`, `state/holds.json`,
-`state/notes/`), and after each change to the filter, the App uploads a fresh signed snapshot, with no
+`state/notes/`, and since 0.27.0 `state/surface.md`), after each change to what waits on your tap in Discord,
+and after each change to the filter, the App uploads a fresh signed snapshot, with no
 approval per upload. Root does it (`/opt/cain/feed/main.ts`), uploading as a user of its own (`surface`),
 never as Cain; Cain can't read the signing key, the tokens, the filter or the rows left out.
+
+**Needs you, live (since 0.27.0).** Your site's Needs you starts with what waits on your tap in Discord now:
+each open question or card with buttons, in the words you saw, how long ago it was asked, and Open in Discord,
+which opens that message. Root reads them from the link's own records (read only) each minute; an answer, an
+expiry or buttons coming off take a row away at the next upload. A question whose words your filter would hold
+shows only as "A question waits in Discord" with its link: the filter reads the whole text first, and any word
+off the word lists, a name or a money or health word holds it too. Only the question's words and the link leave
+the Pi. Past 50 open questions the newest 50 show, with how many more wait and a link to your conversation.
+The filter runs as root: the uploader is handed only the words that passed, never a question's whole text.
+The filter is the exporter's own, on the same policy files and environment the exporter runs with.
+If the link's records can't be read, or a record in them is incomplete, nothing new goes up: your site keeps
+what it last showed (the top of the page says when it was last updated), the feed's status says so at once, and after 10 minutes it
+tells you (Your site stopped updating) until they can be read again. This holds from the first read, before
+any question went up too: a plain upload goes only once a readable copy shows there is no conversation yet. The
+status and that message name the first record that failed and which of its fields. The link keeps two copies;
+when the newer one fails and the older is used, the status says so, and an older copy than one already used is
+never used (it would bring back a question you answered): that waits, the same way, until the link saves again.
+If the link's records were ever lost whole and it started counting its saves afresh, that wait lasts until it
+has saved as many times again; the message says how far behind it is. Held texts are listed in `left-out.txt`.
+Things on your list marked for you follow, as things to do.
+(surface/README.md, Needs you, live.)
 
 **What it keeps.** `/data/surface-feed` is root's (0711): `status.txt` (one line Cain may read: counts, the
 key-list line, the rotation, the last upload), `state.json`, `rotation.json` (each probe's real answer and
@@ -239,9 +261,13 @@ least as many as before), so a new task or two in plain English goes up with no 
 a new dry run line for you to turn on, at most one a day. Rows kept only by your allow list are counted exactly
 like rows kept only by the large word list: a word you add to your allow list changes your filter, so it
 already needs a new dry run of yours, and after that only many new rows hold. A dry run you turned on before
-0.24.0 has no row digests: the App runs it once again and its line says so; turn that one on. Since 0.25.2 a new exporter alone (an update of Cain that changes only how the site is built, your filter and added terms as they were) asks nothing when it can be shown to hold back the same rows: the App runs it once on the last upload's own commit and filter, reading but never writing the exporter's row sightings (`--keep-row-state`), and when that dry run passes, holds back exactly the rows that upload held back (by id, from the private report's list of rows not up) and puts up as many, your approval carries to it and the next upload goes through the usual gate. Anything else, or an upload from before 0.25.2, sends the dry run line as before. A
-filter changed meanwhile sends nothing. Any failed check or upload stops uploads until the filter changes
-or a day passes; a failed dry run runs again on the next change, or after 1, 2, 4 hours and on (at most a
+0.24.0 has no row digests: the App runs it once again and its line says so; turn that one on. Since 0.27.4 a new exporter alone (an update of Cain that changes only how the site is built, your filter and added terms as they were) asks nothing when it can be shown to hold back the same rows: the App runs it once on the last upload's own commit and filter, reading but never writing the exporter's row sightings (`--keep-row-state`), and when that dry run passes, holds back exactly the rows that upload held back (by id, from the private report's list of rows not up) and puts up as many, your approval carries to it and the next upload goes through the usual gate. Anything else, or an upload from before 0.27.4, sends the dry run line as before. A
+filter changed meanwhile sends nothing. A failed check runs again at the next change of the record or the
+filter, and not before, when it is a refusal (the exporter's own answer no, its exit 5, given only when the bytes themselves are refused: the same record fails the same
+way); any other failed check (one that crashed, even after its counts, timed out, left no result or gave no approval),
+a failed upload, or a failed run copy, is tried
+again after 5, 10, 20, 40 minutes and then hourly (0.27.1: before, these could wait a day, and a wait saved by an
+older version no longer holds); a failed dry run runs again on the next change, or after 1, 2, 4 hours and on (at most a
 day). A rewritten record history means one full upload, logged, checked and sent alike. Unattended, a row
 with a word off the lists or a name-like word ("will") is left out, unless that word is on your allow list
 (`allow_words`: words on it skip the name-like drop), and the dry run line says how many of the rows up pass
@@ -264,12 +290,15 @@ variables that script reads.
 5. "Your site's old key is checked" reaches your phone: Cain starts the Build that adds the status's key-list
    line and retires the old key. After its Ship, from that main: the key list pipe and `wrangler pages deploy`
    (surface/README.md, Deploy by hand), then the live check.
-6. The App then proves the rotation (the new key works, the old one is refused) and sends the dry run line;
-   run the command it carries.
+6. The App then proves the rotation (the new key works, the old one is refused) and sends the dry run line,
+   "Your site is paused for a new filter", with the counts and the filter's id. To turn that filter on, at the Pi
+   (0.27.2: the command is here, not in the message, which is read on a phone):
+   `echo <id> | sudo docker exec -i $(sudo docker ps --format '{{.Names}}' | grep 0fcc2575_cain) sh -c 'cat > /data/surface-feed/enabled'`.
 
 **Alarms** come through the App's own channel (Discord and your phone), once each, each kind on its own so
 none replaces another: "Your site stopped updating" (a failed check or upload, a broken run copy, an added
-terms file it can't read), "Your site's feed can't take its lock" (an alarm of its own, told once per cause),
+terms file it can't read; a failed check says whether it retries soon or waits for the next change to your list, and
+is told again only when that changes: one notice per refusal, and one per outage however its failures alternate; a notice that couldn't be sent is tried again after 5, 10, 20, 40 minutes, then hourly; right after installing 0.27.1 one more notice may come for an outage already told), "Your site's feed can't take its lock" (an alarm of its own, told once per cause),
 "Your site's feed stopped running" (its
 status over 15 minutes old, or missing 15 minutes after the App started; it clears once the status is written
 again), "Your site's record isn't fresh" (no fetch for a day; it clears once the App's copy
@@ -352,6 +381,39 @@ it `supersedes`, and the count carries over, so a new id or a new pull request d
 again. The first round reads the whole change; every later round is fix-only: the seats get only the
 fixes and the earlier findings, and mark each finding serious or follow-up by your test (below). A
 fourth round is refused, with the count and the rule.
+
+### The cut check (since 0.26.0)
+
+After a change's third and last round, if a serious finding is left, Cain may cut (remove) the parts
+that finding is about, then ask for ONE check of the cut with `review.sh cut-check <brief>`. It is not
+a round. The runner allows it only for a change that used all three rounds and whose last round left
+something serious, and only once for that change, ever. The pull request, its repository, the target
+branch (main) and the head the last round reviewed come from the runner's own record of the change,
+never from the brief: a brief naming another repository, another change or another reviewed head is
+refused. The cap is counted as for rounds (your grants included), the decision must be of the change's
+counted final round, and once you have answered that decision (a tap on its card, or a grant) a cut check
+is refused. The runner fetches both heads from GitHub itself, into a folder only it can write, with no
+git config of anyone's honoured, and diffs the reviewed head to the cut head there. The seat sees the
+whole diff and the last round's serious findings in full, or nothing: if anything would be left out
+(privacy, size, vendored or generated files, a file type git shows no content of), the check ends
+"can't check: too big or partly hidden", the change stays held, and Cain tells you so plainly. Cain's
+statement of what was cut is kept in the runner's record only and never reaches the seat: at most 400
+characters, and one with a diff-like line or an angle bracket or tag-like text is refused. One seat
+answers: OpenAI, or Gemini when OpenAI is down, never a Claude stand-in. It answers two questions: does
+the cut remove each serious risk, and does it add one. Tests are not its to judge: the link shows the cut
+head's Ship card only once every required check for main (pytest, bun and pr) is on exactly that head and
+passed on GitHub: an empty list, a missing check or one that can't be read refuses it, and a failed one is
+named as failed. Your answer is checked again after admission: a reserved check resumed after a restart is
+dropped once you have answered its decision (or granted rounds) since, and a passed check's Ship card is
+refused once you have answered that decision, or granted rounds for the change, since the check was
+reserved. Its verdict
+goes under reviews/ in the record like any review's, with its line ("Cut checked: OpenAI, pass." or
+fail), and it never stands as a review of any other head. A pass lets the link show the Ship card for
+exactly the cut head, naming the cut in one line, with the last round's Reviewed line and the cut
+check's. A fail keeps the change held: no second cut and no second check. The check is reserved and
+queued as one step: a restart between the two resumes the same check, never a second, with the usage
+guard and its start count taken again. The privacy check and the usage guard run over it as over any
+review.
 
 ### What the reviewers judge by, and what they read (since 0.21.0)
 
@@ -572,6 +634,45 @@ and each open change's round count.
 
 The sign-in, token and allowlist live in this add-on's private storage (`/data`),
 which is included in Home Assistant backups.
+
+### Your Claude sign-in across restarts (since 0.27.2)
+
+Cain's session keeps his sign-in in his own Claude Code folder, `/data/cain/.claude`
+(`.credentials.json` there): his session runs with `HOME=/data/cain` and nothing sets
+`CLAUDE_CONFIG_DIR`, a token or a key helper. A sign-in on the Cain page is typed into that same
+session, as his user, so it is saved in that same file.
+
+Each start of his session logs one line about his sign-in, read as him, beginning
+`[cain] his sign-in at this start:`. It gives the config folder (`/data/cain/.claude`, with
+"HOME/.claude, CLAUDE_CONFIG_DIR unset"), whether the sign-in file there is readable as cain, the
+time its access runs out and the time its renewal runs out, each in his time zone with how far off
+it is, and, from 3 days before the renewal runs out, that Claude Code shows its "run /login to
+renew" notice at each start now.
+
+Only the two times are read from the file (`claudeAiOauth.expiresAt` and
+`claudeAiOauth.refreshTokenExpiresAt`), never a token. Access running out is normal: Claude Code
+renews it by itself. When the renewal runs out, a real sign-in on the Cain page is needed; the
+line says when, and from 3 days before it Claude Code's note shows at each start. That step is
+bounded at 20 seconds; if it fails or runs past that, the log says so in a fixed line with its exit
+code ("the sign-in facts step failed (exit N)") and his session starts anyway. The same fixed line is
+logged when the step exits 0 but gives an empty line (its exit given as "empty"), and when the step
+couldn't look at the sign-in at all (it then exits 3).
+
+The sign-in file is opened once, without following a link, checked to be a plain file and read at
+most 1 MB; a link, a folder, a pipe, a file too big or one that can't be read gets a fixed line saying
+so, and the start goes on.
+
+Every start also makes that folder exactly cain:cain 0700, and the sign-in file in it exactly cain:cain
+0600 (owner, group and every mode bit checked, so a folder of his left at 0755 is put right too), before
+his session starts, and says so in the log when it had to ("his Claude folder: ... made his own"):
+Claude Code can't save a sign-in in a folder that isn't his, and says nothing of it. That step never
+reads the file, follows no link and changes nothing outside his Claude folder. It hands him only a
+folder or file that he or root owns now; one another user owns is left as it is, and the log says so
+("... belongs to ..., neither his nor root's: left as it is"). It checks the open flags it needs before
+it opens or makes anything; if the runtime lacks one, it changes nothing, says so in a fixed line and
+exits 3. It is bounded at 20
+seconds: past that it is stopped (timeout's exit 124, 137 when it had to be killed, or 143), the log
+says so with the exit code, and his session starts anyway.
 
 ## Cain's own user (since 0.12.0)
 
@@ -905,8 +1006,50 @@ back anything, it has no Supervisor access, and no switch.
   anyway. A turn at work for 2 hours without a break also raises "Cain's turn has been running for N
   minutes", once for that stretch, and it comes down when the turn ends. The 5-minute checks above
   never wait on a turn.
-- **If his session stops** (0.21.0): when his session stops on a Claude usage limit, or is frozen,
-  your phone and your chat hear it within 30 minutes, with nothing needed from his session. A usage
+- **If his session stops** (0.21.0): when his session stops on a Claude usage limit, your phone and
+  your chat hear it within 30 minutes, with nothing needed from his session. A frozen session is
+  healed first, without a word to you (0.25.2): the probe leaves a fresh mark naming his current run and
+  the pass that asked, and the run script, right before it ends that run, checks the mark again (the same
+  run, the App's own way, under 5 minutes old, still asked for, no answer or transcript change since, and
+  his screen read again with no unsent draft, dialog or turn at work on it; a screen it can't read counts
+  against) and writes a taken marker before it ends the run. The fresh start counts only once the
+  replacement run's own start is recorded, and the 30 minutes and the hour run from that start; only an
+  answer to a liveness check asked after it counts as healed, never one from the old run before it ended.
+  You hear "Cain is frozen" only if he still doesn't answer a full 30 minutes after the replacement run
+  started (at most an hour after it, whatever holds the judgement), and at once, worded as a session that
+  could not be started fresh, if a step is more than 5 minutes and the slack late: the mark not taken, the
+  taken run not ended, or no replacement run after the old one ended. "Cain froze again" comes at once if
+  he freezes within an hour of a fresh start that brought him back, and a freeze within an hour of one
+  that didn't is told as a fresh start already tried. A session excused by a draft, a
+  dialog or a turn at work until the 25-minute cap ran out is never started fresh: it is told as before.
+  When the fresh start brings him back you hear nothing, neither the stop nor "Cain is answering again";
+  the fourth such quiet heal within a day brings one short line from his bot ("Cain froze and was
+  restarted 4 times today"), never lost: kept on its queue marked in flight while it is sent and taken off
+  only once his bot took it (a send whose outcome was lost goes out once more as the alarm below, so a
+  repeat is possible, a loss is not), tried again on the
+  next pass when his bot doesn't take it, and after 3 failed sends told once as the alarm "Cain was
+  restarted quietly" with every count still owed. That alarm is kept with its own ref and its counts before
+  its first send and told again with the same ref on every pass until his bot or Home Assistant took it
+  (notice.sh answers 0 only then, and 5 while it is kept but reached neither); one that reached neither is
+  never replaced: a later alarm's counts are folded into it, so each count is told once when a channel
+  comes back. A count waits behind an older one, never replaces it,
+  is reworded the day after ("In the 24 hours up to yesterday at 9:15 PM, ...") and dropped once its day
+  has passed (0.25.3). A pass that sees him answer just as the run script takes the fresh mark reads the
+  take again under the probe's fresh lock, which the take's own last check also holds, and keeps the
+  fresh start tracked (that lock is the kernel's, let go when its holder ends, and never removed); fresh-take
+  reads his screen, his transcript and the mark's age again once it holds the lock. A take with no
+  fresh-done after 7 minutes 13 seconds (the run script's worst case of 2 minutes 13 seconds, plus one probe
+  interval) counts as abandoned and adds no quiet heal to the day's count. Its no-start deadline runs from
+  the taken marker, 14 minutes 43 seconds (a full probe interval and half another past the expiry), so a
+  pass lands after the expiry: his answer to a check asked after the take, read by then, brings the stop
+  down quietly, and it is read again just before the "Cain is frozen" (couldn't start him fresh) tell. With
+  no such answer by the deadline, that tell comes. The fresh lock is flock(2), found first in the C library
+  the probe's own process has loaded, then by the usual names; any non-zero answer counts as held and is
+  tried again for up to 3 seconds. If flock can't be loaded at all, the probe logs it at each pass and
+  raises one alarm, "Cain's quiet fresh starts are off", once a process, and frozen sessions are told as
+  before. The image build runs `bun /opt/cain/probe/main.ts lock-selftest` and fails if the lock can't be
+  taken, seen held and let go. A stop raised by an earlier version, which kept no record of whether you
+  were told, counts as told, so its "Cain is answering again" still comes. A usage
   limit is told on the pass that sees Claude Code's own limit line on his screen (its own line under
   a turn, or its limit menu), or its own error entry in his active session's transcript ("Cain hit
   his Claude usage limit"), during a planned restart too. The limit's words anywhere else on his
@@ -920,12 +1063,12 @@ back anything, it has no Supervisor access, and no switch.
   slack so a pass a moment early or late still counts. No frozen judgement while his session
   restarts on purpose, while one of his parts is down or his screen can't be read, or at a sign-in or
   API error screen (the 5-minute checks tell those): it starts afresh after, and a check asked before
-  doesn't count. Each stop is told once, from his bot in your chat and as a push to your phone
-  through the Cain App alarms automation, both at the raise, never again daily; a frozen stop later
-  seen to be the usage limit is told once more, as the limit. While a stop stands the liveness check
-  is asked every 15 minutes whatever holds, and the stop comes down ("Cain is answering again") only
-  when he answers one asked after it: what his session writes on its screen or in its transcript can
-  raise it, never clear it. Its state is the App's own, in `/data/probe/stuck.json`, so a restart of
+  doesn't count. Each stop you hear of is told once, from his bot in your chat and as a push to your
+  phone through the Cain App alarms automation, never again daily; a frozen stop later seen to be the
+  usage limit is told as the limit, whether or not the freeze was told. While a stop stands the
+  liveness check is asked every 15 minutes whatever holds, and the stop comes down only when he
+  answers one asked after it ("Cain is answering again", sent only for a stop you were told of): what
+  his session writes on its screen or in its transcript can raise it, never clear it. Its state is the App's own, in `/data/probe/stuck.json`, so a restart of
   his session or of the App neither raises nor clears it. The limit's words aren't from a real
   capture yet: they are Claude Code's known wordings, kept in one list in `probe/core.ts`
   (`LIMIT_PATTERNS`). A limit they miss is still told as frozen.
@@ -1000,6 +1143,39 @@ back anything, it has no Supervisor access, and no switch.
   that looked unhealthy), to check the Supervisor log for who asked and why, and that if the watchdog
   asked, the App looked unhealthy to it, and that is what to fix, not the watchdog. Nothing rolls
   back by itself. Within a day of an update it carries the update line too, with the same words.
+- **One message per moment** (0.27.2): the restart alarms one probe call raises (a container start, a start
+  of his session, or a pass's start count) go to `notice.sh tells` together, and his bot sends their texts as
+  one message, in the order raised, joined by a blank line (in more than one only past Discord's 2000
+  characters, never splitting an alarm). Each alarm's own text goes in, two alarms of one group included,
+  and each keeps its own group, cause and Home Assistant push. The probe keeps an alarm's flag only for each
+  alarm `tells` says it took (its `took <alarm>` line). A joined message his bot didn't take is tried again
+  at once alarm by alarm, unless the send ran out of time (Discord may have posted it): then its alarms wait for
+  the next tick, each alone, rather than a second copy at once. A quiet alarm his bot still hasn't taken after
+  that goes to Home Assistant in the same call, as a quiet alarm on its own does. Each send that went through is saved at once, and a group is marked sent only once
+  every text it held went through; one still not through keeps its own alarm, sent alone by the next tick.
+  One install's start once sent four messages at once.
+- **What his bot says** (0.27.2, the format): each alarm reaches his DM as its title in bold, then a line or
+  two (`notice.sh dm <alarm> [cause]` shows it). The stock sentences (that the App's log has the details,
+  who can ask for a stop, the documentation's way back, that nothing rolls back by itself) stay in Home
+  Assistant's text and here, and a title isn't said twice. Alarms the App heals by itself with nothing
+  waiting on him are quiet: the stops the Supervisor asked for (asked-loop and update-asked),
+  the App restarting itself, the fresh lock, a long turn, the review cap's holds, and the site feed's passing
+  troubles (dropped, empty, lock, stopped). The restart counts that can mean Cain keeps crashing push, on his
+  bot and in Home Assistant (review round 1): restarts, self-loop, unseen-loop, boots, start-loop and their
+  update lines (update-exits, update-unseen, update-boots, update-starts). A
+  quiet alarm goes to his DM as Discord's silent message (no push) and not to Home Assistant's push, unless his bot
+  missed it: then Home Assistant pushes it as any alarm;
+  a restart count says only its count (the update lines keep their sentence). The review cap's paused answers
+  and a feed that hasn't read the record for a day push: each waits on a fix. Discord's markdown marks in a
+  cause are shown as they are (`_ * ~` and backtick, `|`, and a `>` that starts a line), and a cause or log
+  line is cut at 400 characters, so one alarm always fits in one Discord message. The quiet heals' own alarm (heals-unsaid) still pushes: Home
+  Assistant is its way round a bot that didn't take the count. Everything else pushes as before: Cain stopped
+  or not answering, a sign-in, the Watchdog switch, his site stopped or paused for a new filter, its keys,
+  and the safety checks. Clears are quiet too, and so is a moment's packed message when every alarm in it is quiet (one that needs him makes it push). The keeper's lines (a rollback, a give-up) push; the probe's count of quiet heals is quiet. The site's
+  dry run says its counts in plain words and the filter's id, with no command (the command is under Your
+  site, step 6). The run script no longer sends a sign-in DM of its own: the probe's sign-in alarm is the
+  one, and notice.sh itself sets the mark watch.sh reads as "he was told" once that alarm reached his bot or Home
+  Assistant, so watch.sh's sign-in alarm stays the fallback when the probe isn't running. One install once sent eight DMs, four of them restart counts and two for one sign-in.
 - **Every start together**: each kind of start above is counted in its own windows, so a loop that
   mixes kinds (5 asked restarts and 3 unseen ends in an hour) or paces one kind under its own limits
   would stay under each of them. One combined window counts them all, whatever the kind: each

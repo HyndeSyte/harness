@@ -5,7 +5,7 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { snapshotId } from "../shared/snapshot";
-import { lastUploadFile, main, ROW_OUT, ROW_PRINTS, ROW_SEEN, type IO } from "./index";
+import { EXIT_DRY_REFUSED, lastUploadFile, main, ROW_OUT, ROW_PRINTS, ROW_SEEN, type IO } from "./index";
 import { policyDigest, rowPrint } from "./lib";
 import { gitIn, gitRecordFrom } from "./fixtures/temp-record";
 
@@ -53,7 +53,7 @@ async function setup(extraRow = "", extraLines: string[] = []) {
     const m = /--approved (\S+) --approve ([0-9a-f]{64})/.exec(r.err)!;
     return run([...base, "--put", "https://surface.example.com/snapshot", "--approved", m[1], "--approve", m[2], ...more], io);
   };
-  return { check, put, report, policy, keyDir };
+  return { check, put, report, policy, keyDir, base };
 }
 
 // Version 4: the plain lines skip the word lists, so "word", "by the vocabulary" and "by the allow list"
@@ -86,6 +86,40 @@ test("a policy change after the check sends nothing; with no last upload here a 
   const h = worker(true);
   expect((await t.put(c2, { fetch: h.f })).code).toBe(2);
   expect(h.puts.length).toBe(0);
+});
+
+// Cain 0.27.1, review round 1: exit 5 only when the bytes themselves are refused (here, a row the policy blocks:
+// a row warning, which --strict refuses), after its counts line. No key to sign with, no report, a missing or
+// unreadable key or config is the machine, not the record: another code, so the feed retries it.
+test("unattended: the check's own refusal of the bytes is exit 5, after its counts; nothing else is", async () => {
+  expect(EXIT_DRY_REFUSED).toBe(5);
+  const bad = await setup("| S3 | A row. | Cain | Do it. | | Done. | not a date |");
+  const r = await bad.check();
+  expect(r.code).toBe(EXIT_DRY_REFUSED);
+  expect(r.err).toMatch(/^unattended: \d+ in, /m);
+  expect(r.err).not.toContain("--approve ");
+  const t = await setup();
+  expect((await t.check()).code).toBe(0);
+  // No key to sign with: the check runs and counts, but there is no approval only because the key is missing.
+  const k = t.base.indexOf("--key"), noKey = [...t.base.slice(0, k), ...t.base.slice(k + 2)];
+  const nk = await run([...noKey, "--dry-run", "--report", t.report]);
+  expect(nk.err).toMatch(/^unattended: \d+ in, /m);
+  expect([nk.code === EXIT_DRY_REFUSED, nk.code === 0]).toEqual([false, false]);
+  // No key with refused bytes is still not the refusal: the key comes first.
+  const bk = bad.base.indexOf("--key");
+  expect((await run([...bad.base.slice(0, bk), ...bad.base.slice(bk + 2), "--dry-run", "--report", bad.report])).code).not.toBe(EXIT_DRY_REFUSED);
+  // No report: no approval file to write beside it, so no approval, and not the refusal.
+  expect((await run([...t.base, "--dry-run"])).code).not.toBe(EXIT_DRY_REFUSED);
+  // A key file gone or unreadable, a config gone: 2, never the refusal.
+  const gone = t.base.map((x) => (x.endsWith("surface.key") ? join(t.keyDir, "missing.key") : x));
+  expect((await run([...gone, "--dry-run", "--report", t.report])).code).toBe(2);
+  writeFileSync(join(t.keyDir, "junk.key"), "not a key\n");
+  const junk = t.base.map((x) => (x.endsWith("surface.key") ? join(t.keyDir, "junk.key") : x));
+  expect((await run([...junk, "--dry-run", "--report", t.report])).code).toBe(2);
+  const noConf = t.base.map((x) => (x.endsWith("exporter.json") ? join(t.policy, "missing.json") : x));
+  expect((await run([...noConf, "--dry-run", "--report", t.report])).code).toBe(2);
+  // A usage error is still 2, never the refusal.
+  expect((await run(["--record", "x", "--unattended", "--dry-run"])).code).toBe(2);
 });
 
 test("unattended takes no --first-upload, and needs the terms and config", async () => {
