@@ -212,10 +212,20 @@ export const siteLine = (label: string) => `Answered on your site: ${label}`;
 export const ENROLL_PREFIX = "k:site:";
 export const ENROLL_LIFE_MS = 30 * 60_000;
 // Review round 4: "forget my iPad" from Cain only asks. The card names the device, and only his Remove it tap, on that
-// card, for that device id, once, takes it off (site.ts forgetAnswer).
-export const FORGET_PREFIX = "k:site:forget:";
-export const KEEP_PREFIX = "k:site:keep:";
+// card, for that device id, once, takes it off (site.ts forgetAnswer). Fix-only round 3: these two never start with
+// ENROLL_PREFIX (or it with them), so a removal or keep tap can never be read as an enrollment one.
+export const FORGET_PREFIX = "k:sitedel:";
+export const KEEP_PREFIX = "k:sitekeep:";
 export const FORGET_LIFE_MS = 24 * 3_600_000;
+// Fix-only round 3: the short identifier a device is shown with, on the card asking to remove it and wherever the
+// added devices are listed, so two with the same label can be told apart: the first 8 hex digits of its id, or the
+// whole id when another device's id starts with the same 8.
+export const DEVICE_TAG_LEN = 8;
+export function deviceTag(id: string, ids: readonly string[]): string {
+  const short = id.slice(0, DEVICE_TAG_LEN);
+  return ids.some((x) => x !== id && x.slice(0, DEVICE_TAG_LEN) === short) ? id : short;
+}
+const siteButton = (cid: string) => cid.startsWith(ENROLL_PREFIX) || cid.startsWith(FORGET_PREFIX) || cid.startsWith(KEEP_PREFIX);
 const HOUR = 3_600_000;
 const FACTS_MS = 6_000;                  // how long a Ship card waits for GitHub (its facts and checks, asked at once) before it says it couldn't read them
 // 0.12.2: the card's wait for the gate's head read ran out (an abort at its time limit), named as the gate's state unknown.
@@ -479,7 +489,7 @@ export interface Shown {
   // note settles it, or SITE_PENDING_MS passes (then nothing is recorded: it can't be told whether it applied).
   sitePending?: { nonce: string; at: number };
   enroll?: { id: string };           // 0.28.0: the link's card asking whether a new device may answer from his site
-  forget?: { id: string };           // review round 4: the link's card asking whether to remove a device (forgetCard)
+  forget?: { id: string; tag?: string }; // review round 4: the link's card asking whether to remove a device (forgetCard)
 }
 // The values an ask quotes, in straight double quotes, as the link posts it: what a "Use it"
 // tap on it can approve for reuse in a PC job (reuseProof). Each one line of 4 to 300
@@ -3209,8 +3219,17 @@ export class Link {
       }
     }
     // 0.28.0: his Add it or No on the card asking whether a device may answer from his site; never the specialist's.
-    if (rec.enroll) return this.enrollTap(it, cid, msgId);
-    if (rec.forget) return this.forgetTap(it, cid, msgId);
+    // Fix-only round 3: each goes only to its own kind of card's handler, by its own prefix; a site device button on
+    // any other card, or another card's button on these, is refused before any handler sees it.
+    if (rec.enroll) {
+      if (!cid.startsWith(ENROLL_PREFIX)) { await this.answer(it, ACK); return "refused: not this card's button"; }
+      return this.enrollTap(it, cid, msgId);
+    }
+    if (rec.forget) {
+      if (!cid.startsWith(FORGET_PREFIX) && !cid.startsWith(KEEP_PREFIX)) { await this.answer(it, ACK); return "refused: not this card's button"; }
+      return this.forgetTap(it, cid, msgId);
+    }
+    if (siteButton(cid)) { await this.answer(it, ACK); return "refused: not this card's button"; }
     if (cid.startsWith("q:")) return this.onQuestion(it, cid, msgId);
     if (cid === RESUME) { this.setStop(false); return this.stopTap(it, cid, msgId); }
     return this.toSpecialist(it, cid, msgId);
@@ -4314,32 +4333,43 @@ export class Link {
   }
 
   // Review round 4: the card asking whether to remove a device from his site, posted when Cain asks (the link's
-  // /site-forget). It names the device by its label; nothing is removed until his Remove it tap on it.
-  async forgetCard(e: { id: string; label: string }): Promise<string> {
-    const text = `Remove ${e.label} so it can't answer your cards from your site any more?`;
+  // /site-forget). It names the device by its label and its short identifier (fix-only round 3: the same one the list
+  // of added devices shows, so two with one label never look alike); nothing is removed until his Remove it tap on it.
+  async forgetCard(e: { id: string; label: string; tag?: string }): Promise<string> {
+    const tag = e.tag || e.id.slice(0, DEVICE_TAG_LEN);
+    const text = `Remove ${e.label} (device ${tag}) so it can't answer your cards from your site any more?`;
     const msg = await this.post(text, rows([[["Remove it", `${FORGET_PREFIX}${e.id}`], ["Keep it", `${KEEP_PREFIX}${e.id}`]]], FORGET_PREFIX),
       { nonce: stableNonce("forget", e.id, String(this.d.now())) });
     const s = this.d.load();
     this.remember(s, msg, { kind: "notice", item: "none", question: `forget:${e.id}`, posted: this.d.now(),
-      expires: this.d.now() + FORGET_LIFE_MS, buttons: true, labels: ["Remove it", "Keep it"], forget: { id: e.id } });
+      expires: this.d.now() + FORGET_LIFE_MS, buttons: true, labels: ["Remove it", "Keep it"], forget: { id: e.id, tag } });
     this.d.save(s);
     this.log("a card asking to remove a device from his site went to him");
     return String(msg.id);
   }
 
   // His Remove it or Keep it, under the card's own key (tapLocked: once, then the card is answered). Only the button
-  // for the id this card was posted for counts; a tap from his site never does.
+  // for the id this card was posted for counts; a tap from his site never does. Fix-only round 3: it refuses on its
+  // own a card already answered or past its 24 hours, whatever the dispatch before it did.
   private async forgetTap(it: any, cid: string, msgId: string): Promise<string> {
-    const rec = this.d.load().messages[msgId];
+    const s = this.d.load();
+    const rec = s.messages[msgId];
     const id = rec?.forget?.id ?? "";
     const yes = !!id && cid === `${FORGET_PREFIX}${id}`;
     if (it?.site || !rec || !id || (!yes && cid !== `${KEEP_PREFIX}${id}`)) { await this.answer(it, ACK); return "refused: not this card's button"; }
+    if (rec.outcome) return this.deadTap(it, msgId, rec.why ?? rec.outcome);
+    if (!(typeof rec.expires === "number" && this.d.now() < rec.expires && this.d.now() - rec.posted < FORGET_LIFE_MS)) {
+      rec.outcome = "expired"; rec.why = "expired";
+      this.d.save(s);
+      return this.deadTap(it, msgId, "expired");
+    }
+    const named = (label?: string) => `${label ?? "that device"}${rec.forget?.tag ? ` (device ${rec.forget.tag})` : ""}`;
     let r: { ok: boolean; label?: string; why?: string } = { ok: true };
     if (yes) {
       try { r = this.d.siteForget ? this.d.siteForget(id) : { ok: false, why: "home can't change its devices right now" }; }
       catch (e) { r = { ok: false, why: "home couldn't save it" }; this.log(`couldn't remove a device on his tap: ${reason(e)}`); }
     }
-    const line = !yes ? "Kept." : r.ok ? `Removed: ${r.label ?? "that device"} can't answer from your site any more.` : `Not removed: ${r.why ?? "it isn't added"}.`;
+    const line = !yes ? "Kept." : r.ok ? `Removed: ${named(r.label)} can't answer from your site any more.` : `Not removed: ${r.why ?? "it isn't added"}.`;
     const content = withLine(String(it.message?.content ?? ""), line);
     const s2 = this.d.load();
     const m = s2.messages[msgId];
@@ -4348,7 +4378,7 @@ export class Link {
     const ok = await this.answer(it, UPDATE, { content, components: [], allowed_mentions: { parse: [] } });
     const s3 = this.d.load();
     if (s3.messages[msgId]) { s3.messages[msgId].buttons = !ok; if (ok) s3.messages[msgId].off = this.d.now(); this.d.save(s3); }
-    if (yes && r.ok) this.d.relay(`Dane removed ${r.label ?? "a device"}: it can no longer answer his cards from his site. Nothing to tell him.`);
+    if (yes && r.ok) this.d.relay(`Dane removed ${r.label ? named(r.label) : "a device"}: it can no longer answer his cards from his site. Nothing to tell him.`);
     return yes && r.ok ? "device removed" : yes ? "device not removed" : "device kept";
   }
 

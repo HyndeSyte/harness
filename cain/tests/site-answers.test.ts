@@ -9,7 +9,7 @@ import {
   type Answer, bytesOf, challengeOf, DEVICE_LAPSE_MS, deviceIdOf, enrollCode, type Enroll, RP_ID, signWithDevice, SITE_ORIGIN, toBase64url,
 } from "../rootfs/opt/cain/surface/shared/answer";
 import { toBase64 } from "../rootfs/opt/cain/surface/shared/canonical";
-import { SITE_PENDING_MS, SITE_SHIP_LINE, STOP } from "../rootfs/opt/cain/link/core";
+import { deviceTag, ENROLL_PREFIX, FORGET_LIFE_MS, FORGET_PREFIX, KEEP_PREFIX, SITE_PENDING_MS, SITE_SHIP_LINE, STOP } from "../rootfs/opt/cain/link/core";
 import { linkRoutes } from "../rootfs/opt/cain/link/http";
 import { CODE_KEEP_MS, offersOf, revOf, SITE_ID_MAX, SITE_ID_MIN, SiteAnswers, siteIdOf, SiteStore } from "../rootfs/opt/cain/link/site";
 import { DM, MIN, PR, rig, SHA1 } from "./link-rig";
@@ -863,12 +863,13 @@ describe("Cain 0.28.0 review round 2: forget a device from Cain", () => {
       return { status: res.status, body: await res.json() as any };
     };
     const listed = await call("/site-devices", {});
-    expect(listed.body.devices).toEqual([{ id: a.id, label: "Safari on iPhone" }, { id: b.id, label: "Chrome on Windows" }, { id: c.id, label: "Chrome on Windows" }]);
+    expect(listed.body.devices).toEqual([{ id: a.id, label: "Safari on iPhone", tag: a.id.slice(0, 8) }, { id: b.id, label: "Chrome on Windows", tag: b.id.slice(0, 8) },
+      { id: c.id, label: "Chrome on Windows", tag: c.id.slice(0, 8) }]);
     expect(JSON.stringify(listed.body)).not.toContain(a.b64);
     expect((await call("/site-forget", { device: "safari on iphone" })).body.status).toBe("asked");
     const shared = await call("/site-forget", { device: "Chrome on Windows" });
     expect(shared.status).toBe(400);
-    expect(shared.body.said).toContain("by its id");
+    expect(shared.body.said).toContain("by its tag or id");
     expect((await call("/site-forget", { device: c.id })).body.status).toBe("asked");
     // Asked twice, removed nothing.
     expect(t.store.devices().map((x) => x.id)).toEqual([a.id, b.id, c.id]);
@@ -898,7 +899,7 @@ describe("Cain 0.28.0 review round 4: a device goes only on his tap", () => {
     expect(out.body.status).toBe("asked");
     expect(t.r.posts()).toBe(posts + 1);
     const card = t.r.last();
-    expect(card.content).toBe("Remove Safari on iPhone so it can't answer your cards from your site any more?");
+    expect(card.content).toBe(`Remove Safari on iPhone (device ${a.id.slice(0, 8)}) so it can't answer your cards from your site any more?`);
     expect(t.r.buttons(card.id)).toEqual(["Remove it", "Keep it"]);
     expect(t.store.devices().map((x) => x.id)).toEqual([a.id, b.id]);
     // Never offered to the site itself.
@@ -911,7 +912,7 @@ describe("Cain 0.28.0 review round 4: a device goes only on his tap", () => {
     expect(await t.r.tap(snap(card), t.r.ids(card.id)[0])).toBe("device removed");
     expect(t.store.devices().map((x) => x.id)).toEqual([b.id]);
     expect(t.store.site().devices).toEqual([{ id: b.id, label: "Chrome on Windows" }]);
-    expect(t.r.msg(card.id).content).toContain("Removed: Safari on iPhone can't answer from your site any more.");
+    expect(t.r.msg(card.id).content).toContain(`Removed: Safari on iPhone (device ${a.id.slice(0, 8)}) can't answer from your site any more.`);
     await forget(b.id);
     const kept = t.r.last();
     expect(await t.r.tap(snap(kept), t.r.ids(kept.id)[1])).toBe("device kept");
@@ -931,8 +932,153 @@ describe("Cain 0.28.0 review round 4: a device goes only on his tap", () => {
     t.r.t.now += 1000;
     await forget(a.id);
     const card2 = t.r.last();
-    expect(await t.r.tap(snap(card2), `k:site:forget:${b.id}`)).toBe("refused: not this card's button");
+    expect(await t.r.tap(snap(card2), `${FORGET_PREFIX}${b.id}`)).toBe("refused: not this card's button");
     expect(t.store.devices().map((x) => x.id).sort()).toEqual([a.id, b.id].sort());
+  });
+});
+
+describe("Cain 0.28.0 fix-only round 3: the removal card", () => {
+  async function twins() {
+    const t = await setup();
+    const a = await device(), b = await device(), c = await device();
+    t.pin(a);
+    const base = t.store.devices()[0];
+    // b and c share a label; c is the one he means to keep.
+    t.store.saveDevices([base, { ...base, id: b.id, label: "Chrome on Windows" }, { ...base, id: c.id, label: "Chrome on Windows" }]);
+    const routes = linkRoutes({ link: t.r.link, toHarness: async () => true, site: { list: () => t.site.list(), find: (w) => t.site.find(w) } });
+    const call = async (path: string, body: unknown) => {
+      const res = await routes(new Request(`http://127.0.0.1${path}`, { method: "POST" }), new URL(`http://127.0.0.1${path}`), "cain", JSON.stringify(body));
+      return { status: res.status, body: await res.json() as any };
+    };
+    return { t, a, b, c, call };
+  }
+  const it = (card: any, cid: string) => ({ type: 3, id: "11", token: "t", channel_id: DM, user: { id: "x" }, data: { custom_id: cid }, message: snap(card) });
+
+  test("two devices with one label get visibly distinct cards, each tag as the list shows it; each Remove it takes only its own, once", async () => {
+    const { t, a, b, c, call } = await twins();
+    const listed = (await call("/site-devices", {})).body.devices as { id: string; label: string; tag: string }[];
+    const tagOf = (id: string) => listed.find((x) => x.id === id)!.tag;
+    expect(tagOf(b.id)).not.toBe(tagOf(c.id));
+    expect(tagOf(b.id)).toBe(b.id.slice(0, 8));
+    // He names the one he means by its tag from the list.
+    expect((await call("/site-forget", { device: tagOf(b.id) })).body.said).toContain(`(device ${tagOf(b.id)})`);
+    const cardB = t.r.last();
+    t.r.t.now += 1000;
+    expect((await call("/site-forget", { device: c.id })).body.status).toBe("asked");
+    const cardC = t.r.last();
+    expect(cardB.content).not.toBe(cardC.content);
+    expect(cardB.content).toBe(`Remove Chrome on Windows (device ${tagOf(b.id)}) so it can't answer your cards from your site any more?`);
+    expect(cardC.content).toBe(`Remove Chrome on Windows (device ${tagOf(c.id)}) so it can't answer your cards from your site any more?`);
+    expect(await t.r.tap(snap(cardB), t.r.ids(cardB.id)[0])).toBe("device removed");
+    expect(t.store.devices().map((x) => x.id)).toEqual([a.id, c.id]);
+    expect(t.r.msg(cardB.id).content).toContain(`Removed: Chrome on Windows (device ${tagOf(b.id)})`);
+    expect(await t.r.tap(snap(cardB), t.r.ids(cardB.id)[0])).not.toBe("device removed");
+    expect(t.store.devices().map((x) => x.id)).toEqual([a.id, c.id]);
+    expect(await t.r.tap(snap(cardC), t.r.ids(cardC.id)[0])).toBe("device removed");
+    expect(t.store.devices().map((x) => x.id)).toEqual([a.id]);
+    expect(await t.r.tap(snap(cardC), t.r.ids(cardC.id)[0])).not.toBe("device removed");
+    expect(t.store.devices().map((x) => x.id)).toEqual([a.id]);
+  });
+
+  test("a tag two ids share gives way to the whole id, on the list and the card alike", async () => {
+    expect(deviceTag("0123456789abcdef", ["0123456789abcdef", "0123456700000000"])).toBe("0123456789abcdef");
+    expect(deviceTag("0123456789abcdef", ["0123456789abcdef", "fedcba9876543210"])).toBe("01234567");
+    const t = await setup();
+    const a = await device();
+    t.pin(a);
+    const base = t.store.devices()[0];
+    const x = "abcdef0011111111", y = "abcdef0022222222";
+    t.store.saveDevices([base, { ...base, id: x, label: "Chrome on Windows" }, { ...base, id: y, label: "Chrome on Windows" }]);
+    expect(t.site.list().map((d) => d.tag)).toEqual([a.id.slice(0, 8), x, y]);
+    // The shared tag names neither.
+    expect(t.site.find("abcdef00").status).toBe("refused");
+    const found = t.site.find(y);
+    await t.r.link.forgetCard(found.device!);
+    expect(t.r.last().content).toContain(`(device ${y})`);
+  });
+
+  test("forgetTap itself refuses a card already answered or past 24 hours, even with the device added again under that id", async () => {
+    const { t, a, b, c, call } = await twins();
+    const link = t.r.link as any;
+    await call("/site-forget", { device: a.id });
+    const card = t.r.last();
+    const remove = t.r.ids(card.id)[0];
+    expect(await t.r.tap(snap(card), remove)).toBe("device removed");
+    t.pin(a);
+    // Straight into forgetTap, past the shared dispatch: the card's outcome refuses it.
+    expect(await link.forgetTap(it(card, remove), remove, card.id)).toMatch(/^dead: /);
+    expect(await t.r.tap(snap(card), remove)).not.toBe("device removed");
+    expect(t.store.devices().map((x) => x.id)).toContain(a.id);
+    // A card left unanswered past its 24 hours, its device there all along.
+    t.r.t.now += 1000;
+    await call("/site-forget", { device: b.id });
+    const old = t.r.last();
+    const removeB = t.r.ids(old.id)[0];
+    t.r.t.now += FORGET_LIFE_MS;
+    expect(await link.forgetTap(it(old, removeB), removeB, old.id)).toMatch(/^dead: /);
+    expect(t.r.state().messages[old.id].outcome).toBe("expired");
+    expect(await t.r.tap(snap(old), removeB)).not.toBe("device removed");
+    // Even a record whose expiry was lost or pushed out: its posting time still bounds it.
+    t.r.t.now += 1000;
+    await call("/site-forget", { device: b.id });
+    const later = t.r.last();
+    const s = t.r.state();
+    s.messages[later.id].expires = t.r.t.now + 10 * FORGET_LIFE_MS;
+    t.r.setState(s);
+    t.r.t.now += FORGET_LIFE_MS;
+    expect(await link.forgetTap(it(later, t.r.ids(later.id)[0]), t.r.ids(later.id)[0], later.id)).toMatch(/^dead: /);
+    // Nothing was removed by any of them: a (added again), b and c are all still there.
+    expect(t.store.devices().map((x) => x.id).sort()).toEqual([a.id, b.id, c.id].sort());
+  });
+
+  test("removal and keep buttons never share the enrollment prefix, and never reach enrollTap or any enrollment path", async () => {
+    for (const p of [FORGET_PREFIX, KEEP_PREFIX]) {
+      expect(p.startsWith(ENROLL_PREFIX)).toBe(false);
+      expect(ENROLL_PREFIX.startsWith(p)).toBe(false);
+    }
+    expect(FORGET_PREFIX.startsWith(KEEP_PREFIX) || KEEP_PREFIX.startsWith(FORGET_PREFIX)).toBe(false);
+    let enrolled = 0, answered = 0;
+    const t = await setup({ extra: { siteEnroll: () => { answered++; return { ok: true, label: "x" }; } } });
+    const link = t.r.link as any;
+    const realEnrollTap = link.enrollTap.bind(link);
+    link.enrollTap = (...x: any[]) => { enrolled++; return realEnrollTap(...x); };
+    const a = await device(), d = await device();
+    t.pin(a);
+    // An enrollment card waiting on his tap.
+    const pend = await enrollOf(d, t.r.t.now);
+    t.q.push(pend.body);
+    await t.site.tick();
+    const enrollCard = t.r.last();
+    expect(t.r.ids(enrollCard.id)[0].startsWith(ENROLL_PREFIX)).toBe(true);
+    // A removal card for a.
+    await t.r.link.forgetCard({ id: a.id, label: "Safari on iPhone" });
+    const forgetCard = t.r.last();
+    const [rm, keep] = t.r.ids(forgetCard.id);
+    expect(rm.startsWith(ENROLL_PREFIX) || keep.startsWith(ENROLL_PREFIX)).toBe(false);
+    // Removal and keep buttons, on the enrollment card: refused before enrollTap.
+    for (const cid of [`${FORGET_PREFIX}${d.id}`, `${KEEP_PREFIX}${d.id}`, rm, keep])
+      expect(await t.r.tap(snap(enrollCard), cid)).toBe("refused: not this card's button");
+    // On a plain question: refused, never taken as its answer.
+    const q = await t.ask();
+    expect(await t.r.tap(snap(t.r.msg(q)), rm)).toBe("refused: not this card's button");
+    expect(t.r.state().messages[q].outcome).toBeUndefined();
+    // Keep it, then Remove it on a fresh card: only the removal path.
+    expect(await t.r.tap(snap(forgetCard), keep)).toBe("device kept");
+    t.r.t.now += 1000;
+    await t.r.link.forgetCard({ id: a.id, label: "Safari on iPhone" });
+    const again = t.r.last();
+    expect(await t.r.tap(snap(again), t.r.ids(again.id)[0])).toBe("device removed");
+    expect(enrolled).toBe(0);
+    expect(answered).toBe(0);
+    expect(t.store.devices().map((x) => x.id)).toEqual([]);
+    expect(t.store.state().enroll?.id).toBe(d.id);
+    // An enrollment button on the removal card is refused too.
+    t.r.t.now += 1000;
+    await t.r.link.forgetCard({ id: d.id, label: "Safari on iPhone" });
+    const third = t.r.last();
+    expect(await t.r.tap(snap(third), `${ENROLL_PREFIX}add:${d.id}`)).toBe("refused: not this card's button");
+    expect(enrolled).toBe(0);
+    expect(answered).toBe(0);
   });
 });
 

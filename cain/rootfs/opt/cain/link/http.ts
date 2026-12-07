@@ -17,7 +17,7 @@ export interface RouteDeps {
   tz?: string;
   shipPass?: (body: any) => Promise<PassAnswer>; // (0.19.0) the hook's one Ship run per token (ship-pass.ts; async since Keeper 0.1.5: the claim)
   // (0.28.0 review round 2) the devices that may answer from his site, and "forget my iPad" (site.ts list, find)
-  site?: { list: () => { id: string; label: string }[]; find: (who: unknown) => { status: string; said: string; device?: { id: string; label: string }; devices?: { id: string; label: string }[] } };
+  site?: { list: () => { id: string; label: string; tag?: string }[]; find: (who: unknown) => { status: string; said: string; device?: { id: string; label: string; tag?: string }; devices?: { id: string; label: string; tag?: string }[] } };
 }
 
 // One request, from a caller already proven: refused unless the route is the caller's.
@@ -70,7 +70,7 @@ export function linkRoutes(d: RouteDeps) {
           const r = d.site.find(b.device);
           if (r.status !== "found" || !r.device) return json(r, 400);
           await link.forgetCard(r.device);
-          return json({ status: "asked", said: `A card asking him to remove ${r.device.label} went to him. It goes only on his Remove it tap there.` });
+          return json({ status: "asked", said: `A card asking him to remove ${r.device.label}${r.device.tag ? ` (device ${r.device.tag})` : ""} went to him. It goes only on his Remove it tap there.` });
         }
         case "/stopped": {
           const st = link.stopped();

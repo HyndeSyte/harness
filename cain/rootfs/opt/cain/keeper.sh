@@ -181,9 +181,9 @@
 #   keeper.sh connector --item P41 "what waits"
 #                                        the one notice that Claude's Home Assistant connector needs
 #                                        him to sign in again, with a button to its settings
-#   keeper.sh site-devices               the devices that may answer his cards from his site: id and label each
-#   keeper.sh site-forget <id or label>  asks him, on a card naming it, to take that device off ("forget my iPad"):
-#                                        by its id, or by its label when only one device has it. Only his Remove it
+#   keeper.sh site-devices               the devices that may answer his cards from his site: id, label and tag each
+#   keeper.sh site-forget <id, tag or label>  asks him, on a card naming it and its tag, to take that device off
+#                                        ("forget my iPad"): by its id or tag, or by its label when only one device has it. Only his Remove it
 #                                        tap removes it, and adding a device is only ever his own tap too
 #   keeper.sh review-grant ...         retired in 0.19.1: the link answers that grants are retired
 #   keeper.sh drill-arm <exit-on-start|verdict-fail> <version>
@@ -413,7 +413,7 @@ case "$cmd" in
   connector) body=$(jq -nc --arg t "${1:-}" --arg it "$item" '{item: $it, text: $t}') ;;
   site-devices) body='{}' ;;
   site-forget)
-    [ -n "${1:-}" ] || { echo '{"status":"error","said":"site-forget takes the device: its id, or its label as site-devices lists it (\"Safari on iPad\")"}'; exit 2; }
+    [ -n "${1:-}" ] || { echo '{"status":"error","said":"site-forget takes the device: its id, its tag, or its label as site-devices lists it (\"Safari on iPad\")"}'; exit 2; }
     body=$(jq -nc --arg d "$1" '{device: $d}') ;;
   drill-arm)
     case "${1:-}" in exit-on-start|verdict-fail) ;; *) echo '{"status":"error","said":"drill-arm takes exit-on-start or verdict-fail, then the Cain version"}'; exit 2 ;; esac

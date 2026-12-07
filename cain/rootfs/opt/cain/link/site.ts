@@ -24,7 +24,7 @@ import {
 } from "../surface/shared/answer";
 import { canonical, fromBase64 } from "../surface/shared/canonical";
 import { ANSWERS_MAX, type AnswerResult, type DeviceRow, DEVICES_MAX, isDeviceId, isEnrollCode, type SiteFile, WHY_MAX } from "../surface/shared/v6";
-import { ENROLL_LIFE_MS, siteChoices, type SiteVerdict, type State } from "./core";
+import { deviceTag, ENROLL_LIFE_MS, siteChoices, type SiteVerdict, type State } from "./core";
 
 export const SITE_HOST = "ingest.heycain.com";      // the feed's PUT_HOST: the same Worker, its ingest hostname
 export const POLL_OPEN_MS = 5_000;                  // while any offer or enrollment is open
@@ -40,6 +40,8 @@ export const siteIdOf = (nonce: string) => SITE_ID_MIN + parseInt(nonce.slice(0,
 
 export const revOf = (key: Uint8Array, digest: string) => createHmac("sha256", key).update(digest).digest("hex").slice(0, 16);
 
+// Fix-only round 3: a device as Cain lists it: its id, label and the short identifier its removal card shows.
+export interface ListedDevice extends DeviceRow { tag: string }
 export interface Device {
   id: string; label: string; device_key: string; passkey: { id: string; key: string };
   count: number; added: number; last_used: number;
@@ -221,18 +223,27 @@ export class SiteAnswers {
     return true;
   }
   // The devices that may answer from his site, as Cain may read them (keeper.sh site-devices): ids and labels only.
-  list(): DeviceRow[] { return this.rows(); }
+  // Fix-only round 3: each with the short identifier (tag) the card asking to remove it shows, so he can match them.
+  list(): ListedDevice[] { return this.tagged(this.rows()); }
+  private tagged(rows: DeviceRow[]): ListedDevice[] {
+    const ids = this.d.store.devices().map((x) => x.id);
+    return rows.map((x) => ({ id: x.id, label: x.label, tag: deviceTag(x.id, ids) }));
+  }
   // "Forget my iPad", from Cain (keeper.sh site-forget, the link's /site-forget): by its id, or by its label when only
   // one device has it ("Safari on iPad", any case). Never a guess: none or more than one by that label is refused,
   // with the devices named. Review round 4: this only finds the device; the route posts him the card naming it, and
   // only his Remove it tap there removes it (forgetAnswer).
-  find(whoIn: unknown): { status: "found" | "refused"; said: string; device?: DeviceRow; devices?: DeviceRow[] } {
+  // Fix-only round 3: or by the short identifier (tag) the list shows.
+  find(whoIn: unknown): { status: "found" | "refused"; said: string; device?: ListedDevice; devices?: ListedDevice[] } {
     const who = String(whoIn ?? "").trim();
-    const all = this.rows();
-    if (!who) return { status: "refused", said: "name the device by its id or its label", devices: all };
-    const hit = /^[0-9a-f]{16}$/.test(who) ? all.filter((x) => x.id === who) : all.filter((x) => x.label.toLowerCase() === who.toLowerCase());
-    if (hit.length === 0) return { status: "refused", said: all.length ? "no device by that id or label: these are the ones added" : "no device is added", devices: all };
-    if (hit.length > 1) return { status: "refused", said: "more than one device has that label: forget it by its id", devices: hit };
+    const all = this.list();
+    if (!who) return { status: "refused", said: "name the device by its id, its tag or its label", devices: all };
+    const low = who.toLowerCase();
+    const hit = /^[0-9a-f]{16}$/.test(low) ? all.filter((x) => x.id === low)
+      : /^[0-9a-f]{8}$/.test(low) ? all.filter((x) => x.tag === low)
+      : all.filter((x) => x.label.toLowerCase() === low);
+    if (hit.length === 0) return { status: "refused", said: all.length ? "no device by that id, tag or label: these are the ones added" : "no device is added", devices: all };
+    if (hit.length > 1) return { status: "refused", said: "more than one device has that label: forget it by its tag or id", devices: hit };
     return { status: "found", said: "", device: hit[0] };
   }
   // Review round 4: his Remove it tap on the card forgetCard posted, for that card's device id (core.ts forgetTap).
