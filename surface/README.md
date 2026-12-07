@@ -370,13 +370,14 @@ the owner's tap in Discord now: the open asks and open cards with buttons that C
   gate) and a lower-case word off the common, name and vocabulary lists, or a name-like word off the allow
   list. A text that fails any of them, or none at all, is sent as `A question waits in Discord`, with its
   link and nothing else. Since Cain 0.27.6 a text held only for a name (a configured name, or a capitalised
-  word off the lists) is sent with each name replaced instead ("someone", "you"), when what is left passes
-  every rule on the full text and on the excerpt; any other hit still holds the whole row. For live rows the
-  proper-noun gate (`liveGate`) also keeps a capitalised word that is an ordinary word (the vocabulary knows
-  its lower-case form and no name list holds it), and lets a text's first word be an ordinary word that is a
-  name too ("Call someone about the fence?"). The link's own notices (key rotation, drill, drill page,
-  retry) send a fixed line each (`NOTICE_LINES`, shared/v5.ts), which the exporter and the signing gate
-  take as written, like the generic line. Then the excerpt (cut at a word, with "...") is checked again, and its form (one
+  word off the lists) goes through a separate name step (`namesReplaced`), never part of the gate: only a token
+  the configured name rules call a name (a part of `owner_names` or `names`, or a word only name-words.txt
+  `[names]` holds) becomes "someone" ("Someone" at the start of a line, never "you"); any other capitalised word
+  the gate catches, or a text left with only stand-ins, keeps the row generic. The unchanged gate then runs on
+  the result and on its excerpt. A row the feed marks with one of the link's notice kinds (`notice`: rotation,
+  drill, drill page, retry) sends that kind's fixed line (`NOTICE_LINES`, a Map in shared/v5.ts); a text that
+  only reads like one is checked like any other. The signing gate takes the generic line and those four
+  constant lines as written. Then the excerpt (cut at a word, with "...") is checked again, and its form (one
   line, the normal form). Each held text is listed in the private report (the feed's root-only
   `left-out.txt`) with its message and rule. The signer's run-time gate (`checkSignedV5`) checks every row
   again, whatever built the snapshot: the closed shape (`waitingProblem`: the fields, a line, a link to one

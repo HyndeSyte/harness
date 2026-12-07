@@ -160,18 +160,17 @@ const UPDATE = 7;
 const EPHEMERAL = 64;
 const REMEMBER_MS = 35 * 86400_000;
 const DAY = 86400_000;
-// Cain 0.27.6: how long a card with buttons and no expiry of its own stays open. A drill or retry notice asks about one
-// install, which is past or asked again within two days; a specialist's card with no expiry of its own (no approval
-// or choice of its own to lapse) goes after a week. His Stop card, a key rotation and a drill page's clear stay until
-// what they ask about is done.
+// Cain 0.27.6: a drill or retry notice asks about one install, which is past or asked again within two days, so it closes
+// two days after it was posted. Review round 1: keyed on the notice kind the link recorded (its question's prefix, exactly
+// "drill:" or "retry:"), never on a drill or retry field. Nothing else ages out: a card that still asks a choice (a
+// calendar Approve or Decline, his asks, Ship cards) or still carries a usable Undo keeps its own expiry, and a drill
+// page, a key rotation and his Stop card stay until done.
 export const NOTICE_LIFE_MS = 2 * DAY;
-export const CARD_LIFE_MS = 7 * DAY;
-export function lifeOver(m: { kind?: string; expires?: number | null; posted?: number; question?: string; drill?: unknown; retry?: unknown; until: number }, now: number): boolean {
-  if (m.expires != null) return false;
+const AGES_OUT = /^(?:drill|retry):/;
+export function lifeOver(m: { kind?: string; expires?: number | null; posted?: number; question?: string; until: number }, now: number): boolean {
+  if (m.kind !== "notice" || m.expires != null || typeof m.question !== "string" || !AGES_OUT.test(m.question)) return false;
   const posted = typeof m.posted === "number" && m.posted > 0 ? m.posted : m.until - REMEMBER_MS;
-  if (m.kind === "notice" && (m.drill || m.retry)) return posted + NOTICE_LIFE_MS <= now;
-  if (m.kind === "card" && m.question !== "stop") return posted + CARD_LIFE_MS <= now;
-  return false;
+  return posted + NOTICE_LIFE_MS <= now;
 }
 const HOUR = 3_600_000;
 const FACTS_MS = 6_000;                  // how long a Ship card waits for GitHub (its facts and checks, asked at once) before it says it couldn't read them

@@ -24,7 +24,7 @@ import {
   toBase64,
   waitingProblem,
 } from "../shared/canonical";
-import { discordLink, FIXED_LINES, isSnowflake, SIGNED_FIELDS_V5, SNAPSHOT_VERSION_5, WAITING_FIELDS, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX, type SignedV5, type SnapshotV5, type Waiting } from "../shared/v5";
+import { discordLink, FIXED_LINES, isSnowflake, noticeLine, SIGNED_FIELDS_V5, SNAPSHOT_VERSION_5, WAITING_FIELDS, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX, type SignedV5, type SnapshotV5, type Waiting } from "../shared/v5";
 import { PHASES, STATES, WHO, type Phase, type Signed, type Snapshot, type State, type Thread, type Who } from "../shared/snapshot";
 import {
   AREAS,
@@ -1912,7 +1912,7 @@ export interface BuiltV4 {
 // buttons its message id, the full text he was shown (or null when the link keeps none), when it was posted
 // (ms), the record code it is about (or null) and, for a card, `title: "first-line"` (its title is the
 // first line of the text; an ask's is the whole text). Nothing else is read from it.
-export interface WaitingRowIn { message: string; text: string | null; posted: number; item: string | null; title?: "first-line" }
+export interface WaitingRowIn { message: string; text: string | null; posted: number; item: string | null; title?: "first-line"; notice?: string }
 export interface WaitingInput {
   live: number;
   dm: string;
@@ -1938,14 +1938,15 @@ export function parseWaiting(text: string): WaitingInput {
   const out: WaitingInput["rows"] = [];
   for (const r of rows) {
     if (!isPlainObject(r)) throw new Error("a waiting row is not an object");
-    const { message, text: t, posted, item, title } = r;
+    const { message, text: t, posted, item, title, notice } = r;
     if (!isSnowflake(message)) throw new Error("a waiting row's message is not a Discord id");
     if (t !== null && typeof t !== "string") throw new Error("a waiting row's text is not null or a string");
     if (typeof posted !== "number" || !Number.isSafeInteger(posted) || posted <= 0) throw new Error("a waiting row's posted is not a time");
     if (item !== null && typeof item !== "string") throw new Error("a waiting row's item is not null or a string");
     if (title !== undefined && title !== "first-line") throw new Error("a waiting row's title is not first-line");
+    if (notice !== undefined && noticeLine(notice) === null) throw new Error("a waiting row's notice is not one of the link's notice kinds");
     const full = typeof t === "string" && !oversize(t) ? t : null;
-    out.push({ message, text: full, posted, item: item as string | null, ...(title ? { title } : {}) });
+    out.push({ message, text: full, posted, item: item as string | null, ...(title ? { title } : {}), ...(notice !== undefined ? { notice: notice as string } : {}) });
   }
   return { live, dm, rows: out };
 }
@@ -1964,7 +1965,7 @@ export function liveTextProblem(text: string, policy: Policy): string | null {
   if (PRIVATE_TAG.test(text) || PRIVATE_TAG.test(n)) return "the private marker";
   if (isExcluded(policy, text)) return "a number, an amount, an account shape, a stem or a private term";
   if (namesConfigured(policy, n)) return "a configured name";
-  if (liveGate(n, policy).words.length) return "a capitalised word off the lists";
+  if (properNounGate(n, policy.allowWords).words.length) return "a capitalised word off the lists";
   const w = wordCheck(n, policy.vocabulary);
   if (w.unknown.length) return "a word off the lists";
   if (w.nameLike.some((x) => !OUTPUT_WORDS.includes(fold(x)) && !policy.allowWords.has(fold(x)))) return "a name-like word";
@@ -1982,52 +1983,48 @@ export function liveExcerpt(text: string, title?: "first-line"): string {
   return (sp > 0 ? cut.slice(0, sp) : cut).replace(/[\s,;:.-]+$/, "") + "...";
 }
 
+// Cain 0.27.6, review round 1: the name step, used only to build a waiting row's text (never by the gate: liveTextProblem
+// and checkSignedV5 keep properNounGate on the allow list as before). Only a token the configured name rules positively
+// call a name is replaced: a part of a configured name (owner_names or names, the owner's own included) and a word only
+// the name lists hold (name-words.txt [names], not a month or weekday). Each becomes "someone" ("someone's"), never
+// "you", at the start of a line too ("Someone ..."). A capitalised word they can't classify (a word that is also an
+// ordinary word, name-words.txt [common], like "Mark", "Will" or "Rose"; an initial; a month; a word on no list, like
+// "Bartholomew") makes it null, and so does a text left with only stand-ins: the row then stays generic.
+const STAND_INS = new Set(["someone", "someone's"]);
+export function namesReplaced(text: string, policy: Pick<Policy, "ownerNames" | "names" | "allowWords">): string | null {
+  const everyone = [...policy.ownerNames, ...policy.names];
+  const configured = partsOf(everyone);
+  const isName = (p: string) => configured.has(p) || (NAME_WORDS.has(p) && !NAME_WORDS_COMMON.has(p) && !CALENDAR_WORDS.includes(p));
+  const g = properNounGate(replaceNames(normalise(text), { ownerNames: [], names: everyone }), policy.allowWords);
+  for (const w of g.words) {
+    const parts = fold(w).replace(/['\u2019]s?$/, "").split(/['\u2019-]/);
+    if (!parts.every((p) => p && isName(p))) return null;
+  }
+  const out = g.text.replace(/^(\s*)someone/, "$1Someone");
+  if ((out.match(TOKEN) ?? []).every((w) => STAND_INS.has(fold(w)))) return null;
+  return out;
+}
+
 // The text as a row sends it (round 1 of review): the privacy rules run on the full text first, before
 // any title is taken or anything is cut; then the excerpt is taken and checked again, with its form (one
 // line, the normal form). A text held at either step, or none (the link keeps none, or it was too long to
 // check), is WAITING_GENERIC: the row then carries only its link. `why` names the rule, for the private
 // report only.
-// Cain 0.27.6: the live rows' proper-noun gate. A capitalised word stays when the allow list knows it (as
-// properNounGate), or when it is an ordinary word: the vocabulary knows its lower-case form and no name list
-// holds it (NAME_WORDS, the given names and surnames). Every other capitalised word, a month or weekday by the
-// gate's own rule, still becomes "someone". So "Call Morgan about the fence?" reads "Call someone about the
-// fence?" rather than "someone someone about the fence?", and a name the lists hold is never let through.
-const LIVE_ALLOW = new WeakMap<Policy, Set<string>>();
-function liveAllow(policy: Policy): Set<string> {
-  let a = LIVE_ALLOW.get(policy);
-  if (!a) {
-    a = new Set(policy.allowWords);
-    for (const w of policy.vocabulary) if (!NAME_WORDS.has(w)) a.add(w);
-    LIVE_ALLOW.set(policy, a);
-  }
-  return a;
-}
-// The first word of the text may also be an ordinary word that is a name too (name-words.txt [common]: "Call",
-// "Mark"), read as the ordinary word there: a question starts with a verb ("Call someone about the fence?").
-export function liveGate(text: string, policy: Policy): { text: string; words: string[] } {
-  const first = /^\p{Lu}[\p{Ll}]*(?=[\s,.;:!?]|$)/u.exec(text);
-  if (first && NAME_WORDS_COMMON.has(first[0].toLowerCase())) {
-    const g = properNounGate(first[0].toLowerCase() + text.slice(first[0].length), liveAllow(policy));
-    return { text: g.text.startsWith(first[0].toLowerCase()) ? first[0] + g.text.slice(first[0].length) : g.text, words: g.words };
-  }
-  return properNounGate(text, liveAllow(policy));
-}
-
-// Cain 0.27.6: a text held only for a name (a configured one, or a capitalised word off the lists) is sent
-// with each name replaced, the way the open list's own lines are (sanitise: "someone", "you"), when what is
-// left passes every rule on the full text and on the excerpt. Anything else (a private term, a stem, an
-// amount, the marker, an unknown word) still holds the whole row.
+// A text held only for a name (a configured one, or a capitalised word off the lists) goes with each name replaced
+// (namesReplaced) when the full, unchanged gate then passes on what is left and on its excerpt; otherwise, and for any
+// other hit (a private term, a stem, an amount, the marker, an unknown word), the row stays generic. A row the feed
+// marked as one of the link's own notices (`notice`, the kind the link recorded) shows that kind's fixed line; a text
+// that only reads like one is checked like any other.
 const NAME_ONLY = new Set(["a configured name", "a capitalised word off the lists"]);
-export function waitingText(text: string | null, policy: Policy, title?: "first-line"): { text: string; held: boolean; why?: string; named?: true } {
+export function waitingText(text: string | null, policy: Policy, title?: "first-line", notice?: string): { text: string; held: boolean; why?: string; named?: true } {
   const held = (why: string) => ({ text: WAITING_GENERIC, held: true, why });
+  const line = notice === undefined ? null : noticeLine(notice);
+  if (line !== null) return { text: line, held: false };
   if (text === null) return held("no text to check");
-  if (FIXED_LINES.has(text)) return { text, held: false };
   const full = liveTextProblem(text, policy);
   if (full && NAME_ONLY.has(full)) {
-    const gated = liveGate(replaceNames(strip(normalise(text)), policy), policy).text;
-    // A name that opened the line leaves its stand-in in lower case ("you, is it filed?"): start the line as he wrote it.
-    const named = /^\p{Lu}/u.test(text.trimStart()) ? gated.replace(/^\p{Ll}/u, (c) => c.toUpperCase()) : gated;
-    if (liveTextProblem(named, policy) === null) {
+    const named = namesReplaced(text, policy);
+    if (named !== null && liveTextProblem(named, policy) === null) {
       const t = liveExcerpt(named, title);
       if (isLine(t, WAITING_TEXT_MAX) && normalise(t) === t && liveTextProblem(t, policy) === null) return { text: t, held: false, named: true };
     }
@@ -2063,7 +2060,7 @@ export function waitingRows(
       more++;
       continue;
     }
-    const t = waitingText(r.text, policy, r.title);
+    const t = waitingText(r.text, policy, r.title, r.notice);
     if (t.held) heldRows.push({ message: r.message, why: t.why ?? "held", text: r.text });
     rows.push({
       text: mark(t.text),
@@ -2383,6 +2380,8 @@ export function checkSignedV5(value: unknown, policy: Policy): void {
   // every stem, the proper-noun gate, configured names, the private marker), whatever built the snapshot.
   threadItems(s.waiting, "snapshot.waiting").forEach((raw, i) => {
     const text = (raw as { text: string }).text;
+    // Cain 0.27.6: the generic line and the link's four fixed notice lines are constants written in code, so they carry
+    // nothing of his; the exporter sends a fixed line only for a row marked with its notice kind (waitingText).
     if (text === WAITING_GENERIC || FIXED_LINES.has(text)) return;
     const p = liveTextProblem(text, policy);
     if (p) throw new Error(`snapshot.waiting[${i}]: ${p}`);

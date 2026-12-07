@@ -676,10 +676,10 @@ test("root's live filter and the real exporter hold the same texts for the pinne
   const exporterHeld = report.split("\n").map((l) => /^message (\d+): /.exec(l)?.[1]).filter(Boolean).sort();
   expect(report).toContain("live texts held");
   expect(exporterHeld).toEqual(rootHeld);
-  // Both hold every text but the three clean ones and the three held only for a name (Cain 0.27.6: those go up
-  // with the name replaced), and pass those.
-  expect(rootHeld.length).toBe(texts.length - 6);
-  for (const i of [0, 1, 3, 5, 8, 9]) expect(rootHeld).not.toContain(msg(i + 1));
+  // Both hold every text but the three clean ones and the one held only for the owner's own name (Cain 0.27.6: it goes
+  // up as "Someone, is the packet filed?"), and pass those. "Call Morgan Vale" stays held: "Call" is a name word too.
+  expect(rootHeld.length).toBe(texts.length - 4);
+  for (const i of [0, 1, 8, 9]) expect(rootHeld).not.toContain(msg(i + 1));
   // The environment is part of the policy: a stem given only there is held by a filter made with it.
   const withEnv = liveFilter(d, { SURFACE_EXCLUDE_STEMS: "shed" }), plain = liveFilter(d, {});
   expect([withEnv("Tidy the shed this weekend?").held, plain("Tidy the shed this weekend?").held]).toEqual([true, false]);
@@ -1230,7 +1230,7 @@ describe("0.27.0: what waits on his tap", () => {
     ] });
   });
 
-  test("a specialist's card shows its first line; the link's own tap cards show a fixed line (0.27.6); Stop, the morning message and plain replies are never rows", () => {
+  test("a specialist's card shows its first line; the link's own tap cards show no text, only their notice kind (0.27.6); Stop, the morning message and plain replies are never rows", () => {
     const w = C.waitingOf(state({
       [id(1)]: rec({ kind: "card", card: 4, buttons: true, expires: null, item: "none", question: "", posted: NOW - 3 }),
       [id(2)]: rec({ kind: "notice", item: "none", question: "rotation:abc", buttons: true, expires: null, posted: NOW - 2 }),
@@ -1243,7 +1243,7 @@ describe("0.27.0: what waits on his tap", () => {
     // Round 1 of review: the card's whole text goes to the exporter, its title (the first line) taken there
     // only after the privacy rules ran on all of it.
     expect(w.rows).toEqual([
-      { message: id(2), text: C.NOTICE_LINES.rotation, posted: NOW - 2, item: null },
+      { message: id(2), text: null, posted: NOW - 2, item: null, notice: "rotation" },
       { message: id(1), text: "Move the dentist to Friday?\nFrom your message.", posted: NOW - 3, item: null, title: "first-line" },
     ]);
   });
@@ -1840,7 +1840,7 @@ describe("0.27.0: what waits on his tap", () => {
     expect(JSON.parse(p.stdout.toString().trim().split("\n").pop()!).code).toBe(0);
     const exporterHeld = readFileSync(report, "utf8").split("\n").map((l) => /^message (\d+): /.exec(l)?.[1]).filter(Boolean).sort();
     expect(exporterHeld).toEqual(rootHeld);
-    expect(rootHeld).toEqual([msg(2), msg(3)]); // "Robin, is the packet filed?" goes up as "You, is the packet filed?" (Cain 0.27.6)
+    expect(rootHeld).toEqual([msg(2), msg(3)]); // "Robin, is the packet filed?" goes up as "Someone, is the packet filed?" (Cain 0.27.6)
   }, 30_000);
 
   test("point 8: an upload fails and the rows return to an earlier set: a higher live number, version 5, no waiting.json", async () => {

@@ -2,8 +2,9 @@
 
 ## 0.27.6
 
-- Every question on your site's Needs you now says what it asks. A question that used to show only as "A question waits in Discord" because it named someone now shows with the name replaced by "someone". One with a money or health word, or a word the lists don't know, is still held. Cain's own notices (an old alert key to revoke, a practice failure to arm or clear, an install to try again) show a plain line saying what each one asks.
-- Old cards close themselves. A card with buttons that has no expiry of its own now closes after a set time: a practice failure or try-again notice after two days, a calendar card after a week. Its buttons come off in Discord and it leaves Needs you. Your Stop card and a key you still need to revoke stay until done. Cards that already carry their own expiry, and Cain's questions and Ship cards, are unchanged.
+- More questions on your site's Needs you say what they ask. One that showed only as "A question waits in Discord" because it named someone on your names list, or you, now shows with that name replaced by "someone" ("Ask someone about the fence?"). A capitalised word the lists can't tell is a name, like Mark, Will or Rose, still keeps the row generic, as does a money or health word.
+- Cain's own notices (an old alert key to revoke, a practice failure to arm or clear, an install to try again) show a plain line saying what each one asks.
+- A practice failure or try-again notice closes itself after two days: its button comes off in Discord and it leaves Needs you. Nothing else closes for its age: calendar cards, Cain's questions, Ship cards, Undo buttons, your Stop card and a key you still need to revoke stay as before.
 
 ## 0.27.5
 
