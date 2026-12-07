@@ -1935,7 +1935,7 @@ describe("0.28.0: answering from the site", () => {
   const REV = "0123456789abcdef";
   const NONCE = (n: number) => n.toString(16).padStart(32, "0");
   const DEV1 = { id: "00000000000000a1", label: "Safari on iPhone" }, DEV2 = { id: "00000000000000a2", label: "Chrome on Windows" };
-  const ask = (q: string, posted: number) => ({ digest: "d", until: t0 + C.DAY, kind: "ask", buttons: true, posted, expires: t0 + 30 * C.DAY, item: "P8", question: "Q2", q: { q, options: ["Filed"], used: false } });
+  const ask = (q: string, posted: number) => ({ digest: "d", until: t0 + 35 * C.DAY, kind: "ask", buttons: true, posted, expires: t0 + 30 * C.DAY, item: "P8", question: "Q2", q: { q, options: ["Filed"], used: false } });
   type R = Awaited<ReturnType<typeof enabled>>;
   // live: the link has seen the Worker take answers (its site-live file), so version 6 goes (review round 3).
   const links = (r: R, live = true) => {
