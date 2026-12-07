@@ -10,7 +10,7 @@ import { dlopen, FFIType, read } from "bun:ffi";
 import * as C from "./core.ts";
 import { exporterEnv, keyIdOf, probe, readNoFollow, type Tokens } from "./side.ts";
 // The exporter's own privacy rules for live text, run here as root (liveFilter).
-import { configProblem, makePolicy, waitingText, type ExporterConfig } from "../surface/export/lib.ts";
+import { configProblem, linkNotices, linkNoticesKey, makePolicy, waitingText, type ExporterConfig } from "../surface/export/lib.ts";
 
 export interface Env {
   feed: string; policy: string; options: string; surface: string; exporter: string; side: string; askpass: string; remote: string;
@@ -402,7 +402,9 @@ export function makeFeed(e: Env) {
     if (st.live?.gen !== undefined && r.gen < st.live.gen) return hold(`${C.LINK_UNREADABLE}: ${C.LINK_BEHIND} (save ${r.gen}, ${st.live.gen} used${r.older ? `; ${r.older}` : ""})`);
     const older = r.older ? `the link's newer copy was set aside (${r.older}), so its other copy (save ${r.gen}) was used` : undefined;
     const w = C.waitingOf(r.state, now, st.live?.dm);
-    const key = C.waitingKey(w);
+    // Fix round 2 of 0.27.6: the key holds what the exporter's reader gives for these records, read here the same way
+    // (root's owner, at the link's path), so a repaired copy uploads again with its fixed lines.
+    const key = C.waitingKey(w, w ? linkNoticesKey(linkNotices(w.dm, e.link, new Set([e.rootUid]), now)) : undefined);
     if (!w) return { key, file: null, held: [], ...(older ? { older } : {}) };
     if (st.live?.key !== key || st.live.dm !== w.dm) st.live = { key, n: C.nextLive(st.live?.n, now), dm: w.dm, gen: st.live?.gen };
     st.live.gen = Math.max(st.live.gen ?? 0, r.gen);

@@ -229,9 +229,10 @@ off the word lists or a money or health word holds it too. Since 0.27.6 a questi
 each name on your names lists (yours included) replaced by "someone", when what is left passes the filter whole; a
 capitalised word the lists can't tell is a name keeps it generic, and so does a name part that is also a common word
 (Will, Rose, Robin) anywhere but inside one of your full names written out exactly, or a "someone" set off as the one
-spoken to, at the start or after a sentence ends. Only words capitalised as written count as a name. Cain's own notices (a key rotation, a drill, a drill
+spoken to, at the start, after a sentence ends or at the very end ("Is it filed someone?"). Only words capitalised as written count as a name. Cain's own notices (a key rotation, a drill, a drill
 page, a retry) show a fixed line saying what they ask, given only from the link's own records of them, which the
-exporter reads itself at their fixed place and uses only while they belong to root and no one else can write them
+exporter reads itself at their fixed place and uses only while they belong to root and no one else can write them,
+and only for a notice still open there; its private report says why it set them aside, if it did
 (the exporter runs as the uploader, which can't read the link's folder, so on the Pi these rows show the generic line
 for now); any other text
 that reads exactly like one of those lines shows the generic line. A practice failure or try again notice has no time limit of its own

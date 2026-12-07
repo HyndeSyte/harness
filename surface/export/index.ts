@@ -22,9 +22,9 @@ import { createPublicKey, randomBytes } from "node:crypto";
 import { createHash } from "node:crypto";
 import { isIsoTime, isRevision, signedBytes } from "../shared/canonical";
 import { keyList, verifyVerdict, type KeyEntry } from "../shared/snapshot";
-import { DOWNGRADE, REFUSED_409, REFUSED_DOWNGRADE, type RecordedNotices } from "../shared/v5";
+import { DOWNGRADE, REFUSED_409, REFUSED_DOWNGRADE } from "../shared/v5";
 import {
-  buildSnapshot,
+  buildSnapshotForSigning,
   configProblem,
   diskSource,
   fetchUpstream,
@@ -40,8 +40,6 @@ import {
   NAME_WORDS,
   parseRowSeen,
   parseWaiting,
-  linkNotices as readLinkNotices,
-  LINK_RECORDS,
   type WaitingInput,
   privateKey,
   rawPublicKey,
@@ -139,8 +137,6 @@ export const APPROVAL_MAX_AGE_MS = 24 * 60 * 60_000;
 export const APPROVAL_MAX_AHEAD_MS = 5 * 60_000;
 // The trusted machine's record of the last upload stored: beside the private key.
 export const LAST_UPLOAD = "surface.last-upload.json";
-// The only owner the link's records may have when the signing entry point reads them (rebuild, P280).
-const ROOT_ONLY: ReadonlySet<number> = new Set([0]);
 export const lastUploadFile = (key: string) => join(dirname(resolve(key)), LAST_UPLOAD);
 
 const defaultIO: IO = { fetch: (url, init) => fetch(url, init), env: process.env, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) };
@@ -609,12 +605,6 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
       return (console.error(`${e instanceof Error && /waiting/.test(e.message) ? e.message : "the waiting file could not be read"}; nothing written.`), 2);
     }
   }
-  // Fix round of 0.27.6: the only source of a fixed notice line, the link's own records at their fixed path (lib.ts
-  // linkNotices; never a flag). Refused (null: no fixed line on any row) unless they pass its owner and mode checks.
-  // Rebuild (P280): the path and the owner are fixed here too, in the entry point that signs: LINK_RECORDS, owned by
-  // root. Nothing a caller passes (no IO field, no flag) can point it at another file or owner; tests exercise the
-  // reader itself (lib.ts linkNotices), never through this entry point.
-  const linkNotices: RecordedNotices | null = waiting ? readLinkNotices(waiting.dm, LINK_RECORDS, ROOT_ONLY) : null;
   let signingKey;
   if (key) {
     try {
@@ -656,7 +646,10 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     try {
       seenText = key ? readFileSync(rowSeenFile(key), "utf8") : undefined;
     } catch {}
-    built = buildSnapshot(record, policy, madeAt ? new Date(madeAt) : new Date(), rev.revision, source, key ? parseRowSeen(seenText) : null, waiting, linkNotices);
+    // Fix round 2 of 0.27.6: the signing path's builder, the only source of a fixed notice line: it reads the link's own
+    // records at their fixed path, root's (lib.ts buildSnapshotForSigning, link-records.ts); no flag or IO field names
+    // them, and nothing here hands it a kind.
+    built = buildSnapshotForSigning(record, policy, madeAt ? new Date(madeAt) : new Date(), rev.revision, source, key ? parseRowSeen(seenText) : null, waiting);
   } catch (e) {
     // Never the record's text: only our own message about its shape, or that it couldn't be read.
     const msg = e instanceof Error ? e.message : String(e);
@@ -699,8 +692,8 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   let gated: ReturnType<typeof gateBuiltForSigning> | null = null;
   let gateRefusal: string | null = null;
   try {
-    // Cain 0.27.6: the trusted path, so a fixed notice line passes only for the row buildSnapshot itself recorded as
-    // that kind (lib.ts gateBuiltForSigning).
+    // Cain 0.27.6: the trusted path, so a fixed notice line passes only for the row buildSnapshotForSigning itself
+    // recorded as that kind (lib.ts gateBuiltForSigning).
     gated = gateBuiltForSigning(s, kid, policy);
   } catch (e) {
     gateRefusal = e instanceof Error ? e.message : String(e);
@@ -967,7 +960,7 @@ export function suggestion(l: LeftoverAt, capitalised: boolean): string {
 // The dry run's private report: the warning line, the approval flags, then every strict failure with
 // its place, field and word and a suggested line, then the name-like words.
 export const ROW_PRINTS = "row digests (rows up only through the large word list or the allow list): ";
-export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" | "unknowns" | "nameLike" | "waitingHeldRows">, approval: string | null = null, bytesFile: string | null = null, prints: string[] | null = null): string {
+export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" | "unknowns" | "nameLike" | "waitingHeldRows" | "linkRecords">, approval: string | null = null, bytesFile: string | null = null, prints: string[] | null = null): string {
   const lines = [PRIVATE_REPORT, ""];
   lines.push(
     approval
@@ -993,6 +986,9 @@ export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" |
     for (const h of b.waitingHeldRows)
       lines.push(`message ${h.message}: ${h.why}: ${h.text === null ? "(no text)" : JSON.stringify(h.text.replace(/\s+/g, " ").trim().slice(0, 600))}`);
   }
+  // Fix round 2 of 0.27.6: what the signing path's reader of the link's records gave: why it refused them (every notice
+  // row then shows the generic line), or the open notices it read.
+  if (b.linkRecords) lines.push("", `the link's records of its notices: ${b.linkRecords}`);
   // Unattended (Cain 0.24.0): the digests of the rows up only through the large word list or the allow list.
   if (prints) lines.push("", `${ROW_PRINTS}${prints.join(" ")}`);
   return lines.join("\n") + "\n";

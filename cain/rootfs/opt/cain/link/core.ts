@@ -4328,7 +4328,7 @@ export class Link {
     // Two passes (review of 0.27.6): every other close reason first, then a notice superseded by a survivor.
     const closing = new Map<string, string>();
     for (const [id, m] of Object.entries(s.messages)) {
-      if (!m.buttons || m.outcome || !m.kind) continue;
+      if (m.buttons !== true || m.outcome || !m.kind) continue;
       const item = boundItem(m);
       let why = "";
       if (m.expires != null && m.expires <= now) why = "expired";
@@ -4341,7 +4341,7 @@ export class Link {
     }
     const over = new Set<string>();
     for (const [id, m] of Object.entries(s.messages)) {
-      if (!m.buttons || m.outcome || !m.kind || closing.has(id)) continue;
+      if (m.buttons !== true || m.outcome || !m.kind || closing.has(id)) continue;
       const o = noticeOver(id, m, s.messages, now, new Set(closing.keys()));
       if (o) { closing.set(id, o.why); over.add(id); }
     }

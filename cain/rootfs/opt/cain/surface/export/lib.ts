@@ -4,7 +4,7 @@
 
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath } from "node:path";
 import {
   APP_ID,
@@ -24,7 +24,7 @@ import {
   toBase64,
   waitingProblem,
 } from "../shared/canonical";
-import { discordLink, FIXED_LINES, isSnowflake, noticeLine, SIGNED_FIELDS_V5, SNAPSHOT_VERSION_5, WAITING_FIELDS, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX, type RecordedNotices, type SignedV5, type SnapshotV5, type Waiting } from "../shared/v5";
+import { discordLink, FIXED_LINES, isSnowflake, listedInNeedsYou, noticeLine, SIGNED_FIELDS_V5, SNAPSHOT_VERSION_5, WAITING_FIELDS, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX, type RecordedNotices, type SignedV5, type SnapshotV5, type Waiting } from "../shared/v5";
 import { PHASES, STATES, WHO, type Phase, type Signed, type Snapshot, type State, type Thread, type Who } from "../shared/snapshot";
 import {
   AREAS,
@@ -44,6 +44,7 @@ import {
   type Theme,
   type ThemeCount,
 } from "../shared/v4";
+import { LINK_OWNERS, LINK_RECORDS } from "./link-records";
 
 // The version the exporter builds (main): 4, the plain lines (state/surface.md). The version 3 pipeline
 // below (threadOf, buildSnapshotV3, sanitise and the word lists) is no longer run by main; it stays,
@@ -1903,6 +1904,9 @@ export interface BuiltV4 {
   // each one's message, rule and text, for the private report alone.
   waitingHeld?: number;
   waitingHeldRows?: { message: string; why: string; text: string | null }[];
+  // Fix round 2 of 0.27.6: what the signing path's reader of the link's records gave (linkNoticesKey), for the private
+  // report alone; only buildSnapshotForSigning sets it.
+  linkRecords?: string;
 }
 
 // --- version 5: what waits on his tap in Discord (shared/v5.ts) ---------------------------------
@@ -1951,48 +1955,90 @@ export function parseWaiting(text: string): WaitingInput {
   return { live, dm, rows: out };
 }
 
-// Fix round of 0.27.6: the link's own records of its notices, read here from the link's state at its fixed path
-// (LINK_RECORDS and its second copy), never from a file named on the command line. Each copy must be a plain file owned
-// by an owner in `owners` (root, in the entry point that signs) and not writable by group or others; the newer one
-// (saveGen) is used. Each notice is bound to the waiting feed's DM and its message id (keyed by its row's link). Null, so
-// no fixed line on any row, when a copy fails those checks, can't be read or parsed, or names another DM. Rebuild (P280):
-// every copy present must name the waiting feed's DM, not just the newer one, and a copy over 8 MiB (the feed's own cap
-// on the same file) is refused before it is read.
+// Fix round of 0.27.6: the link's own records of its notices. The signing path reads them only at their fixed path
+// (link-records.ts LINK_RECORDS and its second copy, owned by root: buildSnapshotForSigning); this reader takes the path
+// and owners so its checks can be tested on their own, and what it returns feeds nothing a caller can sign. Each copy
+// must be a plain file with one link, owned by an owner in `owners`, not writable by group or others, at most 8 MiB (the
+// feed's own cap on the same file), naming the waiting feed's DM; each directory above it must be owned by such an owner
+// and not writable by group or others. The newer copy (saveGen) is used, and from it only the notices still listed in
+// Needs you at `now` (shared/v5.ts listedInNeedsYou, the feed's and the sweep's own test), each bound to its row's link.
+// Fix round 2: a refusal says why (for the private report only), and the result is the same for the same records, so
+// the feed can tell when it changes (its upload key holds linkNoticesKey).
+export type LinkRead = { notices: RecordedNotices; why: null } | { notices: null; why: string };
 const LINK_RECORDS_MAX = 8 << 20;
-export const LINK_RECORDS = "/data/link/state.json";
 const NOTICE_Q = /^(rotation|drill|drill-page|retry):/;
-export function linkNotices(dm: string, path = LINK_RECORDS, owners: ReadonlySet<number> = new Set([0])): RecordedNotices | null {
+const refused = (why: string): LinkRead => ({ notices: null, why });
+const modeText = (m: number) => (m & 0o7777).toString(8).padStart(4, "0");
+function parentProblem(path: string, owners: ReadonlySet<number>): string | null {
+  let dir = dirname(resolvePath(path));
+  for (;;) {
+    let st;
+    try {
+      st = lstatSync(dir);
+    } catch {
+      return `${dir}: unreadable`;
+    }
+    if (st.isSymbolicLink()) return `${dir}: a link, not a directory`;
+    if (!st.isDirectory()) return `${dir}: not a directory`;
+    if (!owners.has(st.uid)) return `${dir}: owner ${st.uid} not accepted`;
+    if (st.mode & 0o022) return `${dir}: mode ${modeText(st.mode)} lets group or others write`;
+    const up = dirname(dir);
+    if (up === dir) return null;
+    dir = up;
+  }
+}
+export function linkNotices(dm: string, path: string, owners: ReadonlySet<number>, now: number): LinkRead {
+  if (!isSnowflake(dm)) return refused("the waiting feed's DM is not an id");
+  const parent = parentProblem(path, owners);
+  if (parent) return refused(`a parent directory: ${parent}`);
   const copies: Record<string, unknown>[] = [];
   for (const p of [path, `${path}.2`]) {
+    const name = basename(p);
     let fd: number;
     try {
       fd = openSync(p, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
     } catch (e) {
-      if ((e as { code?: string }).code === "ENOENT") continue;
-      return null;
+      const code = (e as { code?: string }).code;
+      if (code === "ENOENT") continue;
+      return refused(code === "ELOOP" ? `${name}: a link, not the file` : `${name}: unreadable (${code ?? "error"})`);
     }
     try {
       const st = fstatSync(fd);
-      if (!st.isFile() || !owners.has(st.uid) || (st.mode & 0o022) !== 0 || st.size > LINK_RECORDS_MAX) return null;
-      const v = JSON.parse(readFileSync(fd, "utf8"));
-      if (!isPlainObject(v) || !isPlainObject(v.messages) || v.dm !== dm) return null;
+      if (!st.isFile()) return refused(`${name}: not a plain file`);
+      if (st.nlink !== 1) return refused(`${name}: ${st.nlink} hard links`);
+      if (!owners.has(st.uid)) return refused(`${name}: owner ${st.uid} not accepted`);
+      if (st.mode & 0o022) return refused(`${name}: mode ${modeText(st.mode)} lets group or others write`);
+      if (st.size > LINK_RECORDS_MAX) return refused(`${name}: size ${st.size} over 8 MiB`);
+      let v: unknown;
+      try {
+        v = JSON.parse(readFileSync(fd, "utf8"));
+      } catch (e) {
+        return refused(e instanceof SyntaxError ? `${name}: parse error` : `${name}: unreadable`);
+      }
+      if (!isPlainObject(v) || !isPlainObject(v.messages)) return refused(`${name}: parse error (not the link's records)`);
+      if (v.dm !== dm) return refused(`${name}: DM mismatch`);
       copies.push(v);
     } catch {
-      return null;
+      return refused(`${name}: unreadable`);
     } finally {
       closeSync(fd);
     }
   }
-  if (!copies.length) return null;
+  if (!copies.length) return refused("no copy");
   const best = copies.reduce((a, b) => (Number(b.saveGen ?? 0) > Number(a.saveGen ?? 0) ? b : a));
-  if (best.dm !== dm || !isSnowflake(dm)) return null;
   const out = new Map<string, string>();
   for (const [id, m] of Object.entries(best.messages as Record<string, unknown>)) {
     if (!isSnowflake(id) || !isPlainObject(m) || m.kind !== "notice" || typeof m.question !== "string") continue;
+    if (!listedInNeedsYou(m, now)) continue;
     const kind = NOTICE_Q.exec(m.question)?.[1];
     if (kind && noticeLine(kind) !== null) out.set(discordLink(dm, id), kind);
   }
-  return out;
+  return { notices: out, why: null };
+}
+// What the reader gave, as one line: the refusal, or the open notices it names, sorted. The private report shows it, and
+// the feed keys its uploads on it, so a repaired copy brings the fixed lines back at the next upload.
+export function linkNoticesKey(r: LinkRead): string {
+  return r.notices === null ? `refused: ${r.why}` : `read: ${[...r.notices].map(([l, k]) => `${k} ${l}`).sort().join(", ") || "no open notices"}`;
 }
 
 // Why a live text (the full text or the excerpt sent) must stay home, or null. Round 1 of review: the same
@@ -2047,7 +2093,7 @@ export function liveExcerpt(text: string, title?: "first-line"): string {
 // configured name rules call a name (a part of owner_names or names, or a word only name-words.txt [names] holds)
 // becomes "someone" ("Someone" at a line's start), never "you". Any other capitalised word the gate catches ("Mark",
 // "Will", "Rose", "Bartholomew") makes it null, so the row stays generic.
-const STAND_INS = new Set(["someone", "someone's"]);
+const STAND_INS = new Set(["someone", "someone's", "someone\u2019s"]);
 // Review of 0.27.6: a stand-in after a sentence's end or a line break is capitalised.
 // Fix round of 0.27.6: a name run is made only of tokens capitalised as written that hold a configured part, joined by
 // spaces; a lower-case word never starts or extends one, and is never replaced here (the gate still judges it). A part
@@ -2116,6 +2162,9 @@ export function standInProblem(excerpt: string): string | null {
   if (/[,;:\-\u2010-\u2015]\s*someone(?:['\u2019]s)?\s*(?:[,;:\-\u2010-\u2015.!?]|$)/i.test(excerpt)) return "a stand-in set off as a vocative";
   if (stand > 1) return "more than one stand-in in the excerpt";
   if (stand * 3 > words.length) return "stand-ins in more than a third of the excerpt";
+  // Fix round 2 of 0.27.6: one that ends the excerpt, with only punctuation after it, reads as an address too ("Is it
+  // filed someone?"), in either form ("Is the folder someone's?").
+  if (/(?:^|[^\p{L}\p{N}'\u2019])someone(?:['\u2019]s)?[^\p{L}\p{N}]*$/iu.test(excerpt)) return "a stand-in ends the excerpt";
   return null;
 }
 
@@ -2166,11 +2215,15 @@ export function waitingText(text: string | null, policy: Policy, title?: "first-
 // counted (`more`, signed as waiting_more), never a refusal. `item` is kept only when it names one of
 // this snapshot's own items, as that item's id; the item then shows once, as this row. `heldRows` lists
 // each held row's message, rule and text, for the private report only (left-out.txt on the Pi).
-export function waitingRows(
+// Fix round 2 of 0.27.6: the exported form takes no notice kinds; only the signing path's own builder passes them.
+export function waitingRows(input: WaitingInput, policy: Policy, items: readonly Item[]) {
+  return rowsWith(input, policy, items, null);
+}
+function rowsWith(
   input: WaitingInput,
   policy: Policy,
   items: readonly Item[],
-  recorded: RecordedNotices | null = null,
+  recorded: RecordedNotices | null,
 ): { rows: ExportWaiting[]; held: number; more: number; heldRows: { message: string; why: string; text: string | null }[]; notices: Map<string, string> } {
   const ids = new Map(items.map((i) => [i.id.toUpperCase(), i.id]));
   const seen = new Set<string>();
@@ -2207,6 +2260,8 @@ export function waitingRows(
 // the plain lines (state/surface.md). A line whose Id is not an open row is ignored. Without the file,
 // every open row is unwritten. With `seen` (the exporter's state, {} when it has none), a row's Who or
 // Waits for changed since then counts in its last move (seeRow), and the result carries the new state.
+// Fix round 2 of 0.27.6: it takes no notice provenance, so every notice row it builds is generic and a fixed line it
+// is handed back in is refused at signing. Only buildSnapshotForSigning, below, gives fixed lines.
 export function buildSnapshot(
   record: string,
   policy: Policy,
@@ -2215,7 +2270,35 @@ export function buildSnapshot(
   source: RecordSource = diskSource(record),
   seen: RowSeen | null = null,
   waitingIn: WaitingInput | null = null,
-  linkNotices: RecordedNotices | null = null,
+): BuiltV4 {
+  return buildWith(record, policy, now, revision, source, seen, waitingIn, null);
+}
+// Fix round 2 of 0.27.6: the signing path's builder (index.ts main). The same as buildSnapshot, and with a waiting input
+// it reads the link's records itself, at their fixed path with their fixed owner (link-records.ts), through linkNotices
+// at the snapshot's own time. The kinds it reads are made and kept here: against the snapshot object it returns
+// (BUILT_NOTICES), which gateBuiltForSigning and signGated alone read. No argument names a path, an owner or a kind.
+export function buildSnapshotForSigning(
+  record: string,
+  policy: Policy,
+  now = new Date(),
+  revision: Revision | null = null,
+  source: RecordSource = diskSource(record),
+  seen: RowSeen | null = null,
+  waitingIn: WaitingInput | null = null,
+): BuiltV4 {
+  const read = waitingIn ? linkNotices(waitingIn.dm, LINK_RECORDS, LINK_OWNERS, now.getTime()) : null;
+  const built = buildWith(record, policy, now, revision, source, seen, waitingIn, read);
+  return read ? { ...built, linkRecords: linkNoticesKey(read) } : built;
+}
+function buildWith(
+  record: string,
+  policy: Policy,
+  now: Date,
+  revision: Revision | null,
+  source: RecordSource,
+  seen: RowSeen | null,
+  waitingIn: WaitingInput | null,
+  read: LinkRead | null,
 ): BuiltV4 {
   const path = join(record, "state", "PENDING.md");
   const pending = source.read("state/PENDING.md");
@@ -2288,9 +2371,10 @@ export function buildSnapshot(
     unwritten_rows: unwritten,
   };
   // Version 5 (Cain 0.27.0): with the link's open asks and cards handed in, what waits on his tap.
-  const w = waitingIn ? waitingRows(waitingIn, policy, items, linkNotices) : null;
+  const w = waitingIn ? rowsWith(waitingIn, policy, items, read?.notices ?? null) : null;
   const v5 = w && waitingIn ? { ...v4, version: SNAPSHOT_VERSION_5, waiting: w.rows, waiting_more: w.more, live: waitingIn.live } : null;
-  // Cain 0.27.6: the notice kinds go only into the exporter's own record of this snapshot object (BUILT_NOTICES).
+  // Cain 0.27.6: the notice kinds go only into the exporter's own record of this snapshot object (BUILT_NOTICES); only
+  // buildSnapshotForSigning hands any in.
   if (v5 && w!.notices.size) BUILT_NOTICES.set(v5, new Map(w!.notices));
   return {
     snapshot: v5 ?? v4,
@@ -2634,11 +2718,12 @@ export function gateForSigning(s: unknown, keyIdHex: string, policy: Policy): Si
   return copy;
 }
 
-// Cain 0.27.6: notice provenance never crosses the public signing API. buildSnapshot records the notice kinds of the
-// rows it gave a fixed line in BUILT_NOTICES, keyed by the very snapshot object it returned; gateBuiltForSigning (the
-// exporter's own feed-to-signing path, index.ts) reads them only from there, checks the frozen copy with them, and
-// records them in GATED_NOTICES against that copy, which signGated alone reads. gateForSigning, signSnapshot,
-// checkSigned and checkSignedV5 take no kinds: every fixed line through them meets the ordinary rules.
+// Cain 0.27.6: notice provenance never crosses the public API. Fix round 2: it is made only inside the signing path, by
+// buildSnapshotForSigning from the link's records at their fixed path, which records the kinds of the rows it gave a
+// fixed line in BUILT_NOTICES, keyed by the very snapshot object it returned; gateBuiltForSigning (index.ts main) reads
+// them only from there, checks the frozen copy with them, and records them in GATED_NOTICES against that copy, which
+// signGated alone reads. No exported function takes kinds: buildSnapshot, waitingRows, gateForSigning, signSnapshot,
+// checkSigned and checkSignedV5 refuse every fixed line.
 const BUILT_NOTICES = new WeakMap<object, RecordedNotices>();
 const GATED_NOTICES = new WeakMap<object, RecordedNotices>();
 export function gateBuiltForSigning(s: unknown, keyIdHex: string, policy: Policy): Signed | SignedV4 | SignedV5 {

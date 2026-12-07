@@ -3,17 +3,53 @@
 // install supersedes it (a retry: the same keeper attempt; a drill: the same Cain version). Everything else keeps its own
 // expiry, and a drill page, a key rotation and his Stop card stay until done. The link's own notices show a fixed line
 // by their recorded kind; a question held only for a name goes with the name replaced by "someone".
-import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { afterAll, describe, expect, mock, test } from "bun:test";
+import { chmodSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { noticeOver, noticeThing } from "../rootfs/opt/cain/link/core";
 import * as C from "../rootfs/opt/cain/feed/core.ts";
-import { buildSnapshot, linkNotices, makePolicy, parseWaiting, waitingText } from "../rootfs/opt/cain/surface/export/lib.ts";
+import { buildSnapshot, buildSnapshotForSigning, linkNotices, linkNoticesKey, makePolicy, parseWaiting, waitingText } from "../rootfs/opt/cain/surface/export/lib.ts";
+import * as SEAM from "../rootfs/opt/cain/surface/export/link-records.ts";
 import { DAY, MIN, rig } from "./link-rig";
 
 const FIX = join(import.meta.dir, "..", "..", "surface", "export", "fixtures");
 const policy = makePolicy(readFileSync(join(FIX, "private-terms.txt"), "utf8"), JSON.parse(readFileSync(join(FIX, "exporter.json"), "utf8")));
+
+// Fix round 2 of 0.27.6: the exporter's reader wants every folder above the records owned by root or this user and
+// writable by no one else, so test copies go in this user's home, never the shared /tmp; and the signing path's fixed
+// path is pointed at one only through the test-only seam (bun:test mock.module on link-records.ts), put back after.
+const OWNERS: ReadonlySet<number> = new Set([0, process.getuid?.() ?? 0]);
+const secureBase = (() => {
+  for (const cand of [homedir(), join(import.meta.dir, "..", "..", "..")]) {
+    let ok = true;
+    for (let d = resolve(cand); ; d = dirname(d)) {
+      const st = lstatSync(d);
+      if (st.isSymbolicLink() || !OWNERS.has(st.uid) || st.mode & 0o022) { ok = false; break; }
+      if (dirname(d) === d) break;
+    }
+    if (ok) return resolve(cand);
+  }
+  throw new Error("no folder here whose parents only this user or root can write");
+})();
+const made: string[] = [];
+afterAll(() => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
+const secureTemp = () => {
+  const d = mkdtempSync(join(secureBase, ".link-records-test-"));
+  chmodSync(d, 0o700);
+  made.push(d);
+  return d;
+};
+const SEAM_PATH = "../rootfs/opt/cain/surface/export/link-records.ts";
+const REAL = { LINK_RECORDS: SEAM.LINK_RECORDS, LINK_OWNERS: SEAM.LINK_OWNERS };
+function atRecords<T>(file: string, f: () => T): T {
+  mock.module(SEAM_PATH, () => ({ LINK_RECORDS: file, LINK_OWNERS: OWNERS }));
+  try {
+    return f();
+  } finally {
+    mock.module(SEAM_PATH, () => REAL);
+  }
+}
 
 const btn = (label: string, custom_id: string) => ({ type: 2, style: 2, label, custom_id });
 const APPROVE = [{ type: 1, components: [btn("Approve", "k:a:p1"), btn("Decline", "k:d:p1")] }];
@@ -244,6 +280,105 @@ describe("Cain 0.27.6: a notice closes only when its tap has nothing left to do"
   });
 });
 
+describe("fix round 2 of 0.27.6: the sweep over chains, ties and short-lived replacers", () => {
+  const ATTEMPT = "ship-41-harness-12345678";
+  // The messages in the opposite insertion order: the sweep must come out the same either way.
+  const reversed = (r: R) => {
+    const s = r.state();
+    s.messages = Object.fromEntries(Object.entries(s.messages).reverse());
+    r.setState(s);
+  };
+  // Three live retry notices for the same attempt (the link posts one per attempt and step, so the later two are its
+  // record copied under later message ids), each a minute newer, or all posted at the same moment.
+  const three = async (order: "as written" | "reversed", tie = false) => {
+    const r = rig();
+    const first = (await r.link.retryCard(ATTEMPT, "claim")).message!;
+    const st = r.state();
+    const base = st.messages[first];
+    const ids = [first, String(BigInt(first) + 1000n), String(BigInt(first) + 2000n)];
+    ids.forEach((id, i) => { st.messages[id] = { ...base, posted: base.posted + (tie ? 0 : i * MIN) }; });
+    r.setState(st);
+    if (order === "reversed") reversed(r);
+    expect(Object.keys(r.state().messages)[0]).toBe(order === "reversed" ? ids[2] : ids[0]);
+    r.later(DAY);
+    await r.link.sweep();
+    return { r, ids, s: r.state().messages };
+  };
+
+  test("a chain of three: only the newest stands, in either insertion order", async () => {
+    for (const order of ["as written", "reversed"] as const) {
+      const { r, ids, s } = await three(order);
+      expect([order, s[ids[0]].outcome, s[ids[1]].outcome, s[ids[2]].outcome]).toEqual([order, "replaced", "replaced", undefined]);
+      expect(s[ids[0]].why).toBe("replaced by a newer retry card");
+      expect(s[ids[1]].why).toBe("replaced by a newer retry card");
+      expect(C.waitingOf({ ...r.state(), dm: "100000000000000001" }, r.t.now)!.rows.map((x) => x.message)).toEqual([ids[2]]);
+    }
+  });
+
+  test("equal posted times: the later message id stands, in either insertion order", async () => {
+    for (const order of ["as written", "reversed"] as const) {
+      const { ids, s } = await three(order, true);
+      expect(s[ids[0]].posted).toBe(s[ids[2]].posted);
+      expect([order, s[ids[0]].outcome, s[ids[1]].outcome, s[ids[2]].outcome]).toEqual([order, "replaced", "replaced", undefined]);
+    }
+  });
+
+  test("a replacer whose until is shorter than its expiry is judged by its until: the older notice stays while it would outlast it", async () => {
+    for (const order of ["as written", "reversed"] as const) {
+      for (const [days, closes] of [[3, false], [40, true]] as const) {
+        const r = rig();
+        const first = (await r.link.retryCard(ATTEMPT, "claim")).message!;
+        r.later(MIN);
+        const second = (await r.link.retryCard(ATTEMPT, "cancel")).message!;
+        const st = r.state();
+        const older = st.messages[first];
+        // The newer one expires a long way off, but the link forgets it (its until) sooner than the older one's.
+        st.messages[second].expires = r.t.now + 60 * DAY;
+        st.messages[second].until = r.t.now + days * DAY;
+        r.setState(st);
+        if (order === "reversed") reversed(r);
+        // The older one is listed until the day before its own until, well past three days and short of forty.
+        expect(older.expires).toBeNull();
+        expect(older.until - DAY).toBeGreaterThan(r.t.now + 2 * DAY);
+        expect(older.until - DAY).toBeLessThanOrEqual(r.t.now + 39 * DAY);
+        await r.link.sweep();
+        const s = r.state().messages;
+        expect([order, days, s[first].outcome ?? null]).toEqual([order, days, closes ? "replaced" : null]);
+        expect(s[second].outcome).toBeUndefined();
+        expect(C.listedInNeedsYou(s[second], r.t.now)).toBe(true);
+        if (!closes) expect(C.listedInNeedsYou(s[first], r.t.now)).toBe(true);
+      }
+    }
+  });
+
+  test("the sweep's buttons check is listedInNeedsYou's: buttons === true, nothing merely truthy", async () => {
+    for (const buttons of [1, "true", {}] as const) {
+      // A newer notice whose buttons are only truthy is not listed, so it replaces nothing.
+      const r = rig();
+      const first = (await r.link.retryCard(ATTEMPT, "claim")).message!;
+      r.later(MIN);
+      const second = (await r.link.retryCard(ATTEMPT, "cancel")).message!;
+      const st = r.state();
+      (st.messages[second] as any).buttons = buttons;
+      r.setState(st);
+      expect(C.listedInNeedsYou(r.state().messages[second], r.t.now)).toBe(false);
+      await r.link.sweep();
+      expect(r.state().messages[first].outcome).toBeUndefined();
+      // And an older one whose buttons are only truthy is not the sweep's to close either: it isn't listed.
+      const r2 = rig();
+      const a = (await r2.link.retryCard(ATTEMPT, "claim")).message!;
+      r2.later(MIN);
+      await r2.link.retryCard(ATTEMPT, "cancel");
+      const st2 = r2.state();
+      (st2.messages[a] as any).buttons = buttons;
+      r2.setState(st2);
+      await r2.link.sweep();
+      expect(r2.state().messages[a].outcome).toBeUndefined();
+      expect(C.listedInNeedsYou(r2.state().messages[a], r2.t.now)).toBe(false);
+    }
+  });
+});
+
 describe("Cain 0.27.6: every row reads as what it asks", () => {
   const DM = "100000000000000001";
   const at = Date.now();
@@ -255,13 +390,18 @@ describe("Cain 0.27.6: every row reads as what it asks", () => {
       const state = { dm: DM, next: 1, cards: {}, messages: { "200000000000000001": rec({ kind: "notice", question: `${kind}:abc` }) } };
       const w = C.waitingOf(state, at)!;
       expect(w.rows).toEqual([{ message: "200000000000000001", text: null, posted: at - 1, item: null, notice: kind }]);
-      // As feed/main.ts hands them over: the row without its kind. The exporter reads the kind from the link's own
-      // records (fix round of 0.27.6), here a copy written as the link writes it, owned by this test's user.
+      // As feed/main.ts hands them over: the row without its kind. The exporter's signing path reads the kind from the
+      // link's own records (fix round 2 of 0.27.6: at their fixed path, here pointed by the test-only seam at a copy
+      // written as the link writes it, owned by this test's user in a folder only it can write).
       const rows = parseWaiting(JSON.stringify({ live: 1, dm: DM, rows: [{ message: "200000000000000001", text: null, posted: at - 1, item: null }] }));
-      const f = join(mkdtempSync(join(tmpdir(), "link-records-")), "state.json");
+      const f = join(secureTemp(), "state.json");
       writeFileSync(f, JSON.stringify(state));
       chmodSync(f, 0o600);
-      const b = buildSnapshot(record, policy, new Date(at), null, undefined, null, rows, linkNotices(DM, f, new Set([process.getuid?.() ?? 0])));
+      const b = atRecords(f, () => buildSnapshotForSigning(record, policy, new Date(at), null, undefined, null, rows));
+      expect(b.linkRecords).toBe(`read: ${kind} https://discord.com/channels/@me/${DM}/200000000000000001`);
+      // The exported builder takes none: the same row is generic there.
+      const plain = buildSnapshot(record, policy, new Date(at), null, undefined, null, rows);
+      expect(String(plain.snapshot.version === 5 && plain.snapshot.waiting[0].text)).toBe("A question waits in Discord");
       expect(b.snapshot.version === 5 && b.snapshot.waiting[0].text).toBe(C.NOTICE_LINES.get(kind)!);
     }
   });
@@ -288,22 +428,49 @@ describe("Cain 0.27.6: every row reads as what it asks", () => {
   });
 });
 
-describe("rebuild of the Needs you cleanup: the signing entry point reads only the link's own records", () => {
-  // Round 3's second serious finding: main() took a records path and owners from its IO, so a caller could feed it a
-  // made-up notice record and give an ordinary row a fixed line in a signed snapshot. Now the path and the owner are
-  // fixed in main itself; the reader's own checks are tested through linkNotices directly.
-  test("main reads LINK_RECORDS as root only, and its IO carries no records path or owner", () => {
-    for (const f of [join(import.meta.dir, "..", "rootfs", "opt", "cain", "surface", "export", "index.ts"),
-                     join(import.meta.dir, "..", "..", "surface", "export", "index.ts")]) {
-      const src = readFileSync(f, "utf8");
+describe("fix round 2 of 0.27.6: provenance is made and read only inside the signing path", () => {
+  // Round 1's serious finding: buildSnapshot took the kinds from its caller. Now the exported builder takes none, and the
+  // signing path's builder reads them itself at the fixed path (link-records.ts) with the fixed owner.
+  test("main builds with buildSnapshotForSigning, which alone reads the fixed path; no IO field, flag or argument names it", () => {
+    for (const root of [join(import.meta.dir, "..", "rootfs", "opt", "cain", "surface"), join(import.meta.dir, "..", "..", "surface")]) {
+      const src = readFileSync(join(root, "export", "index.ts"), "utf8");
       const io = src.slice(src.indexOf("export interface IO {"), src.indexOf("}", src.indexOf("export interface IO {")));
       expect(io).not.toMatch(/link|owner|records/i);
-      const calls = [...src.matchAll(/readLinkNotices\(([^)]*)\)/g)].map((m) => m[1]);
-      expect(calls).toEqual(["waiting.dm, LINK_RECORDS, ROOT_ONLY"]);
-      expect(src).toMatch(/^const ROOT_ONLY: ReadonlySet<number> = new Set\(\[0\]\);$/m);
-      expect(src).toContain('linkNotices as readLinkNotices,');
+      expect(src).not.toMatch(/linkNotices|LINK_RECORDS|LINK_OWNERS|\bbuildSnapshot\(/);
+      expect(src.match(/buildSnapshotForSigning\(/g)!.length).toBe(1);
+      expect(src).toContain("rev.revision, source, key ? parseRowSeen(seenText) : null, waiting);");
+      const lib = readFileSync(join(root, "export", "lib.ts"), "utf8");
+      expect(lib).toContain('import { LINK_OWNERS, LINK_RECORDS } from "./link-records";');
+      expect(lib.match(/LINK_RECORDS, LINK_OWNERS/g)!.length).toBe(1);
+      expect(readFileSync(join(root, "export", "link-records.ts"), "utf8"))
+        .toContain('export const LINK_RECORDS = "/data/link/state.json";\nexport const LINK_OWNERS: ReadonlySet<number> = new Set([0]);');
     }
-    expect(readFileSync(join(import.meta.dir, "..", "rootfs", "opt", "cain", "surface", "export", "lib.ts"), "utf8"))
-      .toContain('export const LINK_RECORDS = "/data/link/state.json";');
+    expect([SEAM.LINK_RECORDS, [...SEAM.LINK_OWNERS]]).toEqual(["/data/link/state.json", [0]]);
+  });
+
+  test("the feed's upload key holds what the reader gives, so a repaired copy uploads again", () => {
+    const DM = "100000000000000001";
+    const w = { dm: DM, rows: [{ message: "200000000000000001", text: null, posted: 1, item: null, notice: "drill" as const }] };
+    const refused = C.waitingKey(w, "refused: state.json: mode 0666 lets group or others write");
+    const repaired = C.waitingKey(w, `read: drill https://discord.com/channels/@me/${DM}/200000000000000001`);
+    expect(refused).not.toBe(repaired);
+    expect(C.waitingKey(w, "refused: no copy")).not.toBe(refused);
+    // Without it, the key is the one earlier versions made.
+    expect(C.waitingKey(w)).not.toBe(refused);
+    expect(C.waitingKey(null, "refused: no copy")).toBe("none");
+    // The feed reads the records the way the exporter does, as root, at the link's path.
+    const feed = readFileSync(join(import.meta.dir, "..", "rootfs", "opt", "cain", "feed", "main.ts"), "utf8");
+    expect(feed).toContain("const key = C.waitingKey(w, w ? linkNoticesKey(linkNotices(w.dm, e.link, new Set([e.rootUid]), now)) : undefined);");
+    // A copy repaired after a refusal reads differently, so the key moves.
+    const f = join(secureTemp(), "state.json");
+    writeFileSync(f, JSON.stringify({ dm: DM, saveGen: 1, cards: {}, messages: { "200000000000000001": { kind: "notice", question: "drill:x", buttons: true, posted: 1, until: 9e15 } } }));
+    chmodSync(f, 0o666);
+    const owners = new Set([0, process.getuid?.() ?? 0]);
+    const before = linkNoticesKey(linkNotices(DM, f, owners, Date.now()));
+    chmodSync(f, 0o600);
+    const after = linkNoticesKey(linkNotices(DM, f, owners, Date.now()));
+    expect(before).toBe("refused: state.json: mode 0666 lets group or others write");
+    expect(after).toBe(`read: drill https://discord.com/channels/@me/${DM}/200000000000000001`);
+    expect(C.waitingKey(w, before)).not.toBe(C.waitingKey(w, after));
   });
 });

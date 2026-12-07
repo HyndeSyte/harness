@@ -384,18 +384,25 @@ the owner's tap in Discord now: the open asks and open cards with buttons that C
   actually show (`standInProblem`), never on the whole text, and the row stays generic when a stand-in opens that
   excerpt or a later sentence as a vocative ("Someone, is the packet filed?", "Done. Someone, is it filed?", or set off by a dash, "Someone - is it filed?"), is set
   off on both sides or ends a sentence after a comma ("Thanks, someone - is it filed?", "Is it filed, someone?"),
-  or when the stand-ins are more than one or more than a third of its words. A row whose DM and message id the
-  link's own records name as one of its notice kinds (rotation, drill, drill page, retry) sends that kind's fixed
-  line (`NOTICE_LINES`, a Map in shared/v5.ts). The exporter reads those records itself at their fixed path
-  (lib.ts `linkNotices`, `LINK_RECORDS`, `/data/link/state.json` and its second copy; no flag names them) and uses
-  them only when each copy is a plain file owned by the link's user or root and not writable by group or others, and
-  names the waiting file's DM; otherwise no row gets a fixed line (on Cain's App the exporter runs as the uploader,
-  which can't read the link's folder, so for now no row gets one there). A `notice` field in the waiting file is ignored. The four lines are reserved: a text that reads
-  exactly like one is sent as the generic line, and the signing gate refuses one on any row but the one the link
-  recorded as that very kind. The kinds never travel inside the snapshot
-  (a signed row keeps exactly its four fields) nor through the public signing API: `buildSnapshot` keeps them against
-  the snapshot object it returned, and only the exporter's own path (`gateBuiltForSigning`, then `signGated`) reads
-  them, bound to the frozen copy it checked. `checkSigned`, `checkSignedV5`, `gateForSigning` and `signSnapshot` take
+  or when the stand-ins are more than one or more than a third of its words, or (fix round 2) a stand-in ends the
+  excerpt ("Is it filed someone?", "Is the folder someone's?"). A row whose DM and message id the
+  link's own records name as one of its notice kinds (rotation, drill, drill page, retry), still listed in Needs you
+  (`listedInNeedsYou` in shared/v5.ts, the feed's and the sweep's own test, at the snapshot's time), sends that kind's
+  fixed line (`NOTICE_LINES`, a Map in shared/v5.ts). Only the signing path reads those records, itself, at their
+  fixed path (`buildSnapshotForSigning`, which calls lib.ts `linkNotices` with export/link-records.ts `LINK_RECORDS`,
+  `/data/link/state.json` and its second copy, and `LINK_OWNERS`, root; no flag, IO field or argument names them), and
+  uses them only when each copy is a plain file with one link, owned by root, at most 8 MiB, not writable by group or
+  others, in folders all owned by root and not writable by group or others, and names the waiting file's DM;
+  otherwise no row gets a fixed line, and the private report says why (`linkNoticesKey`: the owner, the mode, a link,
+  hard links, a parent folder, the DM, a parse error, the size, or unreadable). The feed keys its uploads on the same
+  reading, so a repaired copy brings the lines back at the next upload. (On Cain's App the exporter runs as the
+  uploader, which can't read the link's folder, so for now no row gets one there.) A `notice` field in the waiting
+  file is ignored. The four lines are reserved: a text that reads exactly like one is sent as the generic line, and
+  the signing gate refuses one on any row but the one the link recorded as that very kind. The kinds never travel
+  inside the snapshot (a signed row keeps exactly its four fields) nor through the public API: `buildSnapshot` and
+  `waitingRows` take none, `buildSnapshotForSigning` keeps them against the snapshot object it returned, and only the
+  exporter's own path (`gateBuiltForSigning`, then `signGated`) reads them, bound to the frozen copy it checked.
+  `checkSigned`, `checkSignedV5`, `gateForSigning` and `signSnapshot` take
   no kinds, so every fixed line through them, and any other row holding that text, goes through the ordinary rules. Then the excerpt (cut at a word, with "...") is checked again, and its form (one
   line, the normal form). Each held text is listed in the private report (the feed's root-only
   `left-out.txt`) with its message and rule. The signer's run-time gate (`checkSignedV5`) checks every row
