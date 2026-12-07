@@ -1,0 +1,305 @@
+// Answering a card from the site (org/projects/surface/answer-on-site-spec.md), the parts that are plain
+// functions: the device's browser and system in the fixed words, the answer and its envelopes, which rows a
+// "Clear these" covers, how a post went, and what each answer's line says. The set-up, the keys and the taps
+// live in src/answering.tsx; the shapes and the bytes are shared with the Worker and the Pi
+// (surface/shared/answer.ts).
+import { sha256 } from "@noble/hashes/sha2.js";
+import {
+  ANSWER_V,
+  BATCH_MAX,
+  BODY_MAX,
+  BROWSERS,
+  bytesOf,
+  NONCE_KEEP_MS,
+  PURPOSE_ANSWER,
+  PURPOSE_ANSWERS,
+  signWithDevice,
+  SYSTEMS,
+  toBase64url,
+  type Answer,
+  type Assertion,
+  type Batch,
+  type Envelope,
+} from "../../shared/answer";
+import { hex, toBase64 } from "../../shared/canonical";
+import type { AnswerResult, Offer } from "../../shared/v6";
+import type { Row } from "./snapshot";
+import { clock } from "./time";
+
+// Where the site posts, on its own origin (connect-src 'self'), to the bare path. The Worker takes them from
+// the owner only, with the exact Origin (the browser sends it on every POST) and the reset's own header,
+// naming the route: "answers" or "devices" (surface/worker/src/worker.ts).
+export const ANSWERS_PATH = "/answers";
+export const DEVICES_PATH = "/devices";
+export const WRITE_HEADER = "x-surface-reset";
+export const writeHeaderValue = (path: string) => (path === DEVICES_PATH ? "devices" : "answers");
+
+// --- the device's words -------------------------------------------------------------------------
+
+export type Browser = (typeof BROWSERS)[number];
+export type System = (typeof SYSTEMS)[number];
+
+// The system, from the user agent. An iPad asking for the desktop site says "Macintosh", so a Mac with a
+// touch screen is an iPad (Macs have none).
+export function systemOf(ua: string, touchPoints = 0): System {
+  if (/iPad/.test(ua)) return "iPad";
+  if (/iPhone|iPod/.test(ua)) return "iPhone";
+  if (/Macintosh|Mac OS X/.test(ua)) return touchPoints > 1 ? "iPad" : "Mac";
+  if (/Android/.test(ua)) return "Android";
+  if (/Windows/.test(ua)) return "Windows";
+  if (/CrOS/.test(ua)) return "a device";
+  if (/Linux/.test(ua)) return "Linux";
+  return "a device";
+}
+
+// The browser, from the user agent. Chrome, Edge and Firefox on iPhone carry their own marks (CriOS, EdgiOS,
+// FxiOS); Safari's site on the Home Screen drops "Safari/" from its agent, so on iPhone or iPad a plain
+// WebKit agent is Safari only when running as that Home Screen app. Anything else is "a browser".
+export function browserOf(ua: string, touchPoints = 0, standalone = false): Browser {
+  if (/EdgiOS|EdgA\/|Edg\//.test(ua)) return "Edge";
+  if (/FxiOS|Firefox\//.test(ua)) return "Firefox";
+  if (/OPR\/|Opera|SamsungBrowser|YaBrowser|Vivaldi|DuckDuckGo|GSA\//.test(ua)) return "a browser";
+  if (/CriOS|Chrome\/|Chromium\//.test(ua)) return "Chrome";
+  if (/Version\/[\d.]+.*Safari\//.test(ua)) return "Safari";
+  const apple = systemOf(ua, touchPoints);
+  if ((apple === "iPhone" || apple === "iPad") && /AppleWebKit\//.test(ua) && standalone) return "Safari";
+  return "a browser";
+}
+
+export const isAppleTouch = (ua: string, touchPoints = 0) => {
+  const s = systemOf(ua, touchPoints);
+  return s === "iPhone" || s === "iPad";
+};
+
+// --- the answer ---------------------------------------------------------------------------------
+
+// 16 random bytes, as 32 lower-case hex digits.
+export function newNonce(): string {
+  return hex(crypto.getRandomValues(new Uint8Array(16)));
+}
+
+export function buildAnswer(offer: Offer, choice: number, device: string, at: Date = new Date(), nonce: string = newNonce()): Answer {
+  const c = offer.choices[choice];
+  if (!c) throw new Error("no such choice");
+  return { v: ANSWER_V, purpose: PURPOSE_ANSWER, card: offer.card, rev: offer.rev, choice, label: c.label, at: at.toISOString(), nonce, device };
+}
+
+// The passkey's challenge for a strong answer: the SHA-256 of its bytes (shared/answer.ts challengeOf),
+// worked out at once, with no await, so Safari still counts the WebAuthn call as part of the tap.
+export const challengeNow = (a: Answer): Uint8Array => sha256(bytesOf(a));
+
+export async function answerEnvelope(a: Answer, key: CryptoKey): Promise<Envelope> {
+  return { kind: "answer", answer: a, sig: await signWithDevice(key, bytesOf(a)) };
+}
+
+export function batchOf(device: string, answers: Answer[]): Batch {
+  return { v: ANSWER_V, purpose: PURPOSE_ANSWERS, device, answers };
+}
+
+export async function batchEnvelope(b: Batch, key: CryptoKey): Promise<Envelope> {
+  return { kind: "batch", batch: b, sig: await signWithDevice(key, bytesOf(b)) };
+}
+
+const bytes = (v: ArrayBuffer | ArrayBufferView) => (ArrayBuffer.isView(v) ? new Uint8Array(v.buffer, v.byteOffset, v.byteLength) : new Uint8Array(v));
+const b64 = (v: ArrayBuffer | ArrayBufferView) => toBase64(bytes(v));
+
+// What navigator.credentials.get returns, as much of it as the envelope needs.
+export interface AssertionCredential {
+  rawId: ArrayBuffer;
+  response: { authenticatorData: ArrayBuffer; clientDataJSON: ArrayBuffer; signature: ArrayBuffer };
+}
+
+// The strong envelope from what the passkey returned, or null when it isn't an assertion's parts.
+export function strongEnvelope(a: Answer, got: Credential | AssertionCredential | null): Envelope | null {
+  const cred = got as Partial<AssertionCredential> | null;
+  const r = cred?.response;
+  if (!cred?.rawId || !r?.authenticatorData || !r.clientDataJSON || !r.signature) return null;
+  const assertion: Assertion = {
+    credential: toBase64url(bytes(cred.rawId)),
+    authenticator_data: b64(r.authenticatorData),
+    client_data: b64(r.clientDataJSON),
+    signature: b64(r.signature),
+  };
+  return { kind: "strong", answer: a, assertion };
+}
+
+// --- Clear these --------------------------------------------------------------------------------
+
+export interface Member {
+  row: Row & { offer: Offer };
+  choice: number;
+}
+export interface Group {
+  label: string;
+  members: Member[];
+}
+
+// Rows that offer the same ordinary choice (the same label, not strong), two or more of them: one "Clear
+// these" each, newest rows first, at most BATCH_MAX in one. A strong choice is never batched.
+export function batchGroups(rows: Row[]): Group[] {
+  const by = new Map<string, Member[]>();
+  for (const row of rows) {
+    if (!row.offer) continue;
+    row.offer.choices.forEach((c, i) => {
+      if (c.strong) return;
+      const list = by.get(c.label) ?? [];
+      if (list.length < BATCH_MAX) list.push({ row: row as Member["row"], choice: i });
+      by.set(c.label, list);
+    });
+  }
+  return [...by.entries()].filter(([, m]) => m.length >= 2).map(([label, members]) => ({ label, members }));
+}
+
+// --- posting ------------------------------------------------------------------------------------
+
+// Why a post didn't go: the queue is full (507), too many at once (429), another device already waits for
+// his OK (409, set-up only), the Worker's store had a fault (503), the sign-in ran out, no network, he
+// cancelled Face ID or Windows Hello, or any other refusal (403, 413, 415, 400 and the rest).
+export type Failure = "full" | "busy" | "waiting" | "fault" | "signin" | "offline" | "cancelled" | "other";
+export type Posted = { ok: true } | { ok: false; failure: Failure };
+
+type FetchLike = (u: string, init?: RequestInit) => Promise<{ ok: boolean; status: number; type?: string; redirected?: boolean }>;
+
+// One same-origin POST of one envelope. A redirect (Access sending an expired session to sign in) is never
+// followed. Only the Worker's 202 (queued) counts as sent: a 200 would be some other page answering.
+export async function postEnvelope(path: string, env: Envelope, fetchImpl: FetchLike = (u, init) => fetch(u, init)): Promise<Posted> {
+  const body = JSON.stringify(env);
+  if (new TextEncoder().encode(body).length > BODY_MAX) return { ok: false, failure: "other" };
+  let res: Awaited<ReturnType<FetchLike>>;
+  try {
+    res = await fetchImpl(path, {
+      method: "POST",
+      credentials: "same-origin",
+      redirect: "manual",
+      cache: "no-store",
+      headers: { "content-type": "application/json", [WRITE_HEADER]: writeHeaderValue(path) },
+      body,
+    });
+  } catch {
+    return { ok: false, failure: "offline" };
+  }
+  if (res.type === "opaqueredirect" || res.redirected || res.status === 401 || (res.status >= 300 && res.status < 400)) return { ok: false, failure: "signin" };
+  if (res.status === 507) return { ok: false, failure: "full" };
+  if (res.status === 429) return { ok: false, failure: "busy" };
+  if (res.status === 409) return { ok: false, failure: "waiting" };
+  if (res.status === 503) return { ok: false, failure: "fault" };
+  return res.status === 202 ? { ok: true } : { ok: false, failure: "other" };
+}
+
+// --- what each answer's line says ---------------------------------------------------------------
+
+// An answer this device sent, kept (localStorage) until its result is old news.
+export interface Pending {
+  nonce: string;
+  card: string;
+  label: string;
+  text: string; // the row's question when he tapped, for the line once the row has left
+  sent: string; // ISO, when he tapped
+  state: "sending" | "sent" | "failed";
+  failure?: Failure;
+}
+
+export const WAIT_ALARM_MS = 3 * 60_000; // past this, "Home hasn't picked this up"
+export const FAST_FOR_MS = 10 * 60_000; // the snapshot is read every few seconds this long after a tap
+export const NOTE_FOR_MS = 30 * 60_000; // an answer whose row has left shows its line this long
+
+export interface Status {
+  text: string;
+  // done: the Pi applied it. open: the row's buttons show again (it didn't send, or the Pi refused it).
+  done: boolean;
+  open: boolean;
+  // still on its way: no result yet, and the post went or is going
+  waiting: boolean;
+}
+
+const FAILED: Record<Failure, string> = {
+  full: "The answer queue is full, so it didn't send. Try again in a while.",
+  busy: "Too many at once. Wait a minute, then try again.",
+  waiting: "A device is already waiting for your OK in Discord.",
+  fault: "It didn't send. Try again.",
+  signin: "Your sign-in ran out, so it didn't send.",
+  offline: "You're offline, so it didn't send.",
+  cancelled: "Not sent.",
+  other: "It didn't send. Try again, or answer in Discord.",
+};
+
+// One answer's line, from the signed snapshot's results only: Done when applied, the Pi's own plain words
+// when refused or expired. Until then: Sent at once, then "Sent, waiting for home" with the time, then
+// after three minutes that home hasn't picked it up.
+export function statusOf(p: Pending, results: readonly AnswerResult[] | undefined, now: Date): Status {
+  const r = results?.find((x) => x.nonce === p.nonce);
+  if (r?.state === "applied") return { text: "Done", done: true, open: false, waiting: false };
+  if (r) return { text: r.why ?? (r.state === "expired" ? "It ran out of time." : "It wasn't taken."), done: false, open: true, waiting: false };
+  if (p.state === "failed") return { text: FAILED[p.failure ?? "other"], done: false, open: true, waiting: false };
+  if (p.state === "sending") return { text: "Sent", done: false, open: false, waiting: true };
+  if (now.getTime() - Date.parse(p.sent) >= WAIT_ALARM_MS) return { text: `Home hasn't picked this up. Sent at ${clock(p.sent)}.`, done: false, open: false, waiting: true };
+  return { text: `Sent, waiting for home since ${clock(p.sent)}`, done: false, open: false, waiting: true };
+}
+
+// The newest answer this device sent for a card.
+export function latestFor(card: string, pending: readonly Pending[]): Pending | null {
+  let best: Pending | null = null;
+  for (const p of pending) if (p.card === card && (!best || Date.parse(p.sent) >= Date.parse(best.sent))) best = p;
+  return best;
+}
+
+// A row's buttons show unless an answer to it is on its way or done.
+export function rowStatus(row: Row, pending: readonly Pending[], results: readonly AnswerResult[] | undefined, now: Date): { pending: Pending; status: Status } | null {
+  const p = latestFor(row.offer?.card ?? "", pending);
+  return p ? { pending: p, status: statusOf(p, results, now) } : null;
+}
+
+// Answers whose row has left the snapshot (answered, or gone), each latest per card, sent in the last
+// NOTE_FOR_MS: their lines stay a little while, so "Done" is seen.
+export function gone(rows: readonly Row[], pending: readonly Pending[], now: Date): Pending[] {
+  const open = new Set(rows.map((r) => r.offer?.card).filter(Boolean));
+  const cards = new Set(pending.map((p) => p.card));
+  const out: Pending[] = [];
+  for (const card of cards) {
+    if (open.has(card)) continue;
+    const p = latestFor(card, pending)!;
+    if (p.state !== "failed" && now.getTime() - Date.parse(p.sent) < NOTE_FOR_MS) out.push(p);
+  }
+  return out.sort((a, b) => Date.parse(b.sent) - Date.parse(a.sent));
+}
+
+// Whether to read the snapshot every few seconds: an answer sent in the last FAST_FOR_MS with no result yet.
+export function hurry(pending: readonly Pending[], results: readonly AnswerResult[] | undefined, now: Date): boolean {
+  return pending.some((p) => p.state !== "failed" && now.getTime() - Date.parse(p.sent) < FAST_FOR_MS && !results?.some((r) => r.nonce === p.nonce));
+}
+
+// --- keeping them -------------------------------------------------------------------------------
+
+export const PENDING_KEY = "cain-answers-pending";
+const PENDING_MAX = 100;
+
+const isPending = (v: unknown): v is Pending => {
+  const p = v as Pending;
+  return !!p && typeof p === "object" && typeof p.nonce === "string" && typeof p.card === "string" && typeof p.label === "string" &&
+    typeof p.text === "string" && typeof p.sent === "string" && !Number.isNaN(Date.parse(p.sent)) && ["sending", "sent", "failed"].includes(p.state);
+};
+
+// Older than the Pi keeps a nonce, an answer is gone for good; at most PENDING_MAX, newest kept. A
+// "sending" left from a closed page is taken as sent: its post may have reached the Worker.
+export function prune(list: readonly Pending[], now: Date): Pending[] {
+  return list
+    .filter((p) => isPending(p) && now.getTime() - Date.parse(p.sent) < NONCE_KEEP_MS)
+    .sort((a, b) => Date.parse(b.sent) - Date.parse(a.sent))
+    .slice(0, PENDING_MAX);
+}
+
+export function readPending(store: Pick<Storage, "getItem"> | null | undefined, now: Date): Pending[] {
+  try {
+    const raw = store?.getItem(PENDING_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    return prune(Array.isArray(list) ? list : [], now).map((p) => (p.state === "sending" ? { ...p, state: "sent" } : p));
+  } catch {
+    return [];
+  }
+}
+
+export function writePending(store: Pick<Storage, "setItem"> | null | undefined, list: readonly Pending[]): void {
+  try {
+    store?.setItem(PENDING_KEY, JSON.stringify(list));
+  } catch {}
+}

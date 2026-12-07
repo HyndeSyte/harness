@@ -1,18 +1,21 @@
-// Reads the snapshot (version 4, surface/shared/v4.ts), checks its signature, and keeps only the fields
+// Reads the snapshot (version 4, surface/shared/v4.ts; 5 and 6 add to it), checks its signature, and keeps only the fields
 // the screens know. The signed bytes are the canonical form (surface/shared/canonical.ts) of exactly
 // the version 4 signed fields; the signature is Ed25519 under the key list's entry the signed key_id
 // names, never a retired one.
 import * as ed from "@noble/ed25519";
 import { sha256, sha512 } from "@noble/hashes/sha2.js";
 import {
+  answersProblem,
   APP_ID,
   canonical,
+  devicesProblem,
   fromBase64,
   hex,
   isCount,
   isIsoTime,
   isPlainObject,
   isRevision,
+  offerProblem,
   parseKeyEntries,
   PURPOSE_SNAPSHOT,
   signedFieldsOf,
@@ -35,10 +38,15 @@ import {
   type ThemeCount,
 } from "../../shared/v4";
 import { dmLinkOf, isDiscordLink, SNAPSHOT_VERSION_5, WAITING_MAX, type Waiting } from "../../shared/v5";
+import { ANSWER_STATES, isDeviceId, isNonce, SNAPSHOT_VERSION_6, type AnswerResult, type DeviceRow, type Offer } from "../../shared/v6";
 
 ed.hashes.sha512 = sha512;
 
-export type { Area, Item, Move, ThemeCount, Waiting };
+export type { AnswerResult, Area, DeviceRow, Item, Move, Offer, ThemeCount, Waiting };
+
+// A waiting row as the app keeps it: version 6 may add an offer, the buttons he can press from the site.
+// A row without one (version 5, or a version 6 row the Pi gave none) stays a link to Discord.
+export type Row = Waiting & { offer?: Offer };
 
 // What the screens draw: the items in the order they are shown, every theme's counts, and the counts of
 // rows not shown.
@@ -55,7 +63,11 @@ export interface Board {
   asks?: Record<string, Ask>;
   // Version 5 (Cain 0.27.0): what waits on his tap in Discord now, newest first, each with a link to its
   // message. Version 4 carries none.
-  waiting?: Waiting[];
+  waiting?: Row[];
+  // Version 6 (Cain 0.28.0): the answers from the site the Pi has settled, newest first, and the devices
+  // that may answer. The site shows an answer's result only from here. Versions 4 and 5 carry neither.
+  answers?: AnswerResult[];
+  devices?: DeviceRow[];
   // Round 1 of review: how many more wait past the rows sent (waiting_more), and a link to his DM in Discord
   // where they are, from the rows' own links (null without one).
   waitingMore?: number;
@@ -80,7 +92,7 @@ export type Loaded = { ok: true; board: Board } | { ok: false; reason: Reason };
 export function supported(raw: unknown): boolean {
   if (!raw || typeof raw !== "object") return false;
   const s = raw as Record<string, unknown>;
-  return (s.version === SNAPSHOT_VERSION_4 || s.version === SNAPSHOT_VERSION_5) && s.app === APP_ID && s.purpose === PURPOSE_SNAPSHOT;
+  return (s.version === SNAPSHOT_VERSION_4 || s.version === SNAPSHOT_VERSION_5 || s.version === SNAPSHOT_VERSION_6) && s.app === APP_ID && s.purpose === PURPOSE_SNAPSHOT;
 }
 
 const hasExactly = (o: Record<string, unknown>, fields: readonly string[]) => {
@@ -91,18 +103,21 @@ const hasExactly = (o: Record<string, unknown>, fields: readonly string[]) => {
 // A received version 4 snapshot's shape before its signature: exactly the signed fields and sig, a known
 // envelope, a 16-hex key id, an exact ISO made_at, a revision or null, items and themes each with exactly
 // their fields, and three counts.
-// Version 5 is version 4 plus its waiting rows and live (shared/v5.ts), checked the same way.
+// Version 5 is version 4 plus its waiting rows and live (shared/v5.ts), checked the same way. Version 6
+// (shared/v6.ts) is version 5 plus each row's offer, the settled answers and the devices, each checked by
+// the shared shape checks.
 export function wellFormedV4(s: unknown): s is SignedV4 & { sig: string } {
   if (!isPlainObject(s) || !supported(s)) return false;
   // waiting_more may be absent from a version 5 (signed without it), and then reads as 0; present, it must
   // be a count (a signed null is refused: waitingMoreOf).
   const fields = v5Fields(s) ?? SIGNED_FIELDS_V4;
   if (!hasExactly(s, [...fields, "sig"])) return false;
-  if (s.version === SNAPSHOT_VERSION_5) {
+  if (s.version === SNAPSHOT_VERSION_5 || s.version === SNAPSHOT_VERSION_6) {
     const more = waitingMoreOf(s);
     if (!isCount(s.live) || more === null || !Array.isArray(s.items)) return false;
     if (more > 0 && !(Array.isArray(s.waiting) && s.waiting.length === WAITING_MAX)) return false;
-    if (waitingProblem(s.waiting, s.items.map((i) => (isPlainObject(i) ? String(i.id) : ""))) !== null) return false;
+    if (waitingProblem(s.waiting, s.items.map((i) => (isPlainObject(i) ? String(i.id) : "")), s.version) !== null) return false;
+    if (s.version === SNAPSHOT_VERSION_6 && (answersProblem(s.answers) !== null || devicesProblem(s.devices) !== null)) return false;
   }
   if (typeof s.sig !== "string" || typeof s.key_id !== "string" || !/^[0-9a-f]{16}$/.test(s.key_id)) return false;
   if (!isIsoTime(s.made_at) || (s.revision !== null && !isRevision(s.revision))) return false;
@@ -150,6 +165,8 @@ export function toBoard(raw: {
   unwritten_rows?: unknown;
   waiting?: unknown;
   waiting_more?: unknown;
+  answers?: unknown;
+  devices?: unknown;
 }): Board {
   const items: Item[] = [];
   let dropped = 0;
@@ -186,14 +203,30 @@ export function toBoard(raw: {
   const n = (v: unknown) => (isCount(v) ? v : 0);
   // Only rows that fit, each a text, a link to his Discord DM and a time; an item code no item has is dropped.
   const ids = new Set(items.map((i) => i.id));
-  const waiting: Waiting[] = [];
+  const waiting: Row[] = [];
   for (const w of Array.isArray(raw.waiting) ? raw.waiting : []) {
     const r = (w && typeof w === "object" ? w : {}) as Record<string, unknown>;
     if (!str(r.text) || !r.text.trim() || !isDiscordLink(r.link) || !isTime(r.posted)) continue;
-    waiting.push({ text: r.text, link: r.link, posted: r.posted, item: str(r.item) && ids.has(r.item) ? r.item : null });
+    const row: Row = { text: r.text, link: r.link, posted: r.posted, item: str(r.item) && ids.has(r.item) ? r.item : null };
+    // An offer that doesn't fit is dropped, never the row: it stays a link to Discord.
+    if (r.offer != null && offerProblem(r.offer, r.link) === null) row.offer = r.offer as Offer;
+    waiting.push(row);
+  }
+  const answers: AnswerResult[] = [];
+  for (const a of Array.isArray(raw.answers) ? raw.answers : []) {
+    const r = (a && typeof a === "object" ? a : {}) as Record<string, unknown>;
+    if (!isNonce(r.nonce) || !(ANSWER_STATES as readonly unknown[]).includes(r.state)) continue;
+    answers.push({ nonce: r.nonce, state: r.state as AnswerResult["state"], why: str(r.why) ? r.why : null });
+  }
+  const devices: DeviceRow[] = [];
+  for (const d of Array.isArray(raw.devices) ? raw.devices : []) {
+    const r = (d && typeof d === "object" ? d : {}) as Record<string, unknown>;
+    if (isDeviceId(r.id) && str(r.label)) devices.push({ id: r.id, label: r.label });
   }
   return {
     waiting,
+    ...(Array.isArray(raw.answers) ? { answers } : {}),
+    ...(Array.isArray(raw.devices) ? { devices } : {}),
     waitingMore: isCount(raw.waiting_more) ? raw.waiting_more : 0,
     dmLink: waiting.length ? dmLinkOf(waiting[0].link) : null,
     madeAt: raw.made_at,

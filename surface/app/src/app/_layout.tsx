@@ -7,6 +7,7 @@ import { useState } from "react";
 import { View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
+import { AnsweringProvider } from "../answering";
 import { TalkBar } from "../components/TalkBar";
 import { FontScale } from "../components/Text";
 import { makeQueryClient, persistOptions, useNow, wireDevice } from "../data";
@@ -17,7 +18,8 @@ import { ToastProvider } from "../toast";
 
 wireDevice();
 
-// The app: the data cache (persisted, so it opens on the last good snapshot), the type scale, the toast,
+// The app: the data cache (persisted, so it opens on the last good snapshot), answering from the site
+// (this device's keys and the answers it sent: src/answering.tsx), the type scale, the toast,
 // the one bottom sheet, the screens in a native stack (swipe back on iOS), and the talk bar over all of
 // them, so it never moves between screens.
 export default function Layout() {
@@ -35,30 +37,32 @@ export default function Layout() {
     <GestureHandlerRootView style={{ flex: 1, backgroundColor: theme.bg }}>
       <SafeAreaProvider>
         <PersistQueryClientProvider client={client} persistOptions={persistOptions}>
-          <FontScale.Provider value={scale}>
-            <ToastProvider>
-              <BottomSheetModalProvider>
-                <SheetProvider now={now}>
-                  <StatusBar style={theme.dark ? "light" : "dark"} />
-                  {fontsLoaded || fontError ? (
-                    <>
-                      <Stack
-                        screenOptions={{
-                          headerShown: false,
-                          gestureEnabled: true,
-                          fullScreenGestureEnabled: true,
-                          contentStyle: { backgroundColor: theme.bg },
-                        }}
-                      />
-                      <TalkBar />
-                    </>
-                  ) : (
-                    <View style={{ flex: 1, backgroundColor: theme.bg }} />
-                  )}
-                </SheetProvider>
-              </BottomSheetModalProvider>
-            </ToastProvider>
-          </FontScale.Provider>
+          <AnsweringProvider>
+            <FontScale.Provider value={scale}>
+              <ToastProvider>
+                <BottomSheetModalProvider>
+                  <SheetProvider now={now}>
+                    <StatusBar style={theme.dark ? "light" : "dark"} />
+                    {fontsLoaded || fontError ? (
+                      <>
+                        <Stack
+                          screenOptions={{
+                            headerShown: false,
+                            gestureEnabled: true,
+                            fullScreenGestureEnabled: true,
+                            contentStyle: { backgroundColor: theme.bg },
+                          }}
+                        />
+                        <TalkBar />
+                      </>
+                    ) : (
+                      <View style={{ flex: 1, backgroundColor: theme.bg }} />
+                    )}
+                  </SheetProvider>
+                </BottomSheetModalProvider>
+              </ToastProvider>
+            </FontScale.Provider>
+          </AnsweringProvider>
         </PersistQueryClientProvider>
       </SafeAreaProvider>
     </GestureHandlerRootView>
