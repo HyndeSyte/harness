@@ -177,7 +177,7 @@ export function rotationAlarm(s: Setup, now: number): string | null {
 // drill, retry, a drill page's Clear: no text kept, so the site shows the generic line). Its buttons are up
 // when the link says so (buttons), it has no outcome (answered, expired, replaced) and its own expiry hasn't
 // passed; one Discord no longer has (gone) is left out. Stop, Turn back on, the morning message and his plain
-// replies wait on nothing and are never rows.
+// replies wait on nothing and are never rows, nor is a specialist's card that offers no choice (asksChoice).
 // Round 1 of review: the privacy rules run on the full text before any title is taken or anything cut.
 // Round 2: they run here, in root's feed (feed/main.ts liveFilter, the exporter's own rules), never in the
 // uploader: what the uploader is handed (filtered) is only each row's excerpt that passed, or null (the
@@ -186,6 +186,38 @@ export interface WaitRow { message: string; text: string | null; posted: number;
 export interface Waiting { dm: string; rows: WaitRow[] }
 export const TEXT_MAX = 4000; // the exporter's MATCH_SPAN
 const ASKS_TAP = /^(?:rotation|drill|drill-page|retry):/;
+// Cain 0.27.5: a specialist's card waits on him only when it asks him to choose. Round 1 of review: decided from what
+// the card is, never its wording alone. The specialist says what each card is when it posts or edits it (harness
+// choices.card_role, read from what its buttons do: an Approve, a choice still open, an Undo, a used-up button), and
+// the link keeps that per message beside its labels, rewriting or clearing both on every edit of its buttons
+// (link/core.ts Shown.role). A receipt whose only buttons are its Undo and the toggle row (Stop, Turn back on), or a
+// notice with only the toggle row, waits on nothing, nor does an answered card (its choice stored, the specialist's
+// own state, tagged only on the edit that puts up the used-up "Stored: ..." button, and dropped only while every
+// button but the toggle row is one). Any other role counts. Round 2 of review: a record with no readable role falls
+// back on its labels only when the link that wrote it kept no roles (posted and last edited before 0.27.5, no roled
+// mark), and then only on the exact labels tests/test_card_role.py proves from the specialist's own builders sit on a
+// receipt alone (RECEIPT_ONLY_LABELS) or are the toggle row (TOGGLE_LABELS); a record this link posted or edited with
+// no role counts. The "Undo all <n>" form (RECEIPT_PATTERNS) is read only on a card the specialist names a receipt.
+// Only feed/main.ts waiting() calls waitingOf, so these rows leave only: the site's Needs you list and its "more"
+// count (waiting_more), the dry run's count of what waits on his tap, the key that makes an upload due (waitingKey: a
+// receipt coming or going no longer makes one due) with its live counter, and root's report of held texts. Cain's
+// morning message, the specialist's digest waiting lines and keeper.sh waiting don't read it and are unchanged.
+export const TOGGLE_LABELS: readonly string[] = ["Stop", "Turn back on"];
+export const RECEIPT_ONLY_LABELS: readonly string[] = ["Undo", "Undo both", "Undo these"];
+export const RECEIPT_PATTERNS: readonly RegExp[] = [/^Undo all \d+$/];
+const STORED = "Stored: ";
+const toggle = (l: string) => TOGGLE_LABELS.includes(l);
+const receiptLabel = (l: string, named: boolean) => RECEIPT_ONLY_LABELS.includes(l) || (named && RECEIPT_PATTERNS.some((p) => p.test(l)));
+export function asksChoice(labels: unknown, role?: unknown, roled?: unknown): boolean {
+  if (role === "approval" || role === "question") return true;
+  if (!Array.isArray(labels) || labels.length === 0 || !labels.every((l) => typeof l === "string")) return true;
+  const ls = labels as string[];
+  if (role === "answered") return !(ls.some((l) => l.startsWith(STORED)) && ls.every((l) => toggle(l) || l.startsWith(STORED)));
+  if (role === "receipt") return !ls.every((l) => toggle(l) || receiptLabel(l, true));
+  if (role === "notice") return !ls.every(toggle);
+  if (roled === true) return true;            // written by a link that keeps roles, and none readable: counts
+  return !ls.every((l) => toggle(l) || receiptLabel(l, false));   // a record from before roles: exact labels only
+}
 const SNOWFLAKE = /^[1-9]\d{14,21}$/;
 const snowTime = (id: string) => Number((BigInt(id) >> 22n) + 1420070400000n);
 const full = (t: unknown) => (typeof t === "string" && t.trim() && t.length <= TEXT_MAX ? t : null);
@@ -259,12 +291,14 @@ export function waitingOf(state: unknown, now: number, dmSeen?: string): Waiting
   for (const [id, raw] of Object.entries(state.messages)) {
     if (!SNOWFLAKE.test(id) || !isObj(raw)) continue;
     const m = raw as { kind?: unknown; buttons?: unknown; outcome?: unknown; expires?: unknown; gone?: unknown; question?: unknown;
-      q?: { q?: unknown }; card?: unknown; item?: unknown; posted?: unknown };
+      q?: { q?: unknown }; card?: unknown; item?: unknown; posted?: unknown; labels?: unknown; role?: unknown; roled?: unknown };
     if (m.buttons !== true || m.outcome || m.gone === true) continue;
     if (typeof m.expires === "number" && m.expires <= now) continue;
     let text: string | null, title: "first-line" | undefined;
     if (m.kind === "ask" || m.kind === "ship") text = full(isObj(m.q) ? m.q.q : undefined);
-    else if (m.kind === "card" && typeof m.card === "number" && m.question !== "stop") { text = full(cards[String(m.card)]?.text); title = "first-line"; }
+    else if (m.kind === "card" && typeof m.card === "number" && m.question !== "stop") {
+      if (!asksChoice(m.labels, m.role, m.roled)) continue;
+      text = full(cards[String(m.card)]?.text); title = "first-line"; }
     else if (m.kind === "notice" && typeof m.question === "string" && ASKS_TAP.test(m.question)) text = null;
     else continue;
     const item = typeof m.item === "string" && /^[A-Za-z]{1,3}\d+$/.test(m.item) ? m.item.toUpperCase() : null;

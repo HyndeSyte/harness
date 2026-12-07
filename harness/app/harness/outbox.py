@@ -924,7 +924,10 @@ class Outbox:
         if buttons:
             buttons = [[tuple(b) for b in r] for r in buttons]
         try:
-            self.api.edit_reply_markup(row["chat_id"], int(row["text"]), buttons)
+            # Harness 0.27.1: an edit says what the card is now, so the link rewrites what it keeps (Cain 0.27.5);
+            # one whose role can't be read goes exactly as before, and the link then keeps none (round 2 of review).
+            role = self._role(buttons, edit=True)
+            self.api.edit_reply_markup(row["chat_id"], int(row["text"]), buttons, **({"role": role} if role else {}))
         except ChatError as e:
             self._failed(row, e)
             return False
@@ -979,9 +982,23 @@ class Outbox:
             return False                     # waits for his words; the next flush looks again
         return got[ids[-1]]["message_id"]
 
+    def _role(self, buttons, *, edit: bool = False) -> str | None:
+        """Round 2 of review: what a card is (choices.card_role), or None when it can't be read for any reason (a
+        ledger read, an odd button shape, anything): a role never holds a card back or changes what goes out."""
+        try:
+            return choices.card_role(self.ledger.db, buttons, edit=edit)
+        except Exception as e:           # noqa: BLE001: the card goes without a role, and Needs you counts it
+            log.warning("couldn't read what a card is (%s): it goes without a role", type(e).__name__)
+            return None
+
     def _deliver(self, chat_id: int, text: str, buttons, kind: str | None = None,
                  expires: str | None = None, op: str | None = None, after=None) -> int:
         lapse = {"expires": expires} if expires else {}
+        # Harness 0.27.1: what the card is (choices.card_role, from what its buttons do), for Cain's link to keep with
+        # the message; his site's Needs you lists only the cards that ask him to choose (Cain 0.27.5).
+        role = self._role(buttons)
+        if role:
+            lapse["role"] = role
         if op:
             lapse["op"] = op
         if after is not None:

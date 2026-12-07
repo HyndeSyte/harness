@@ -220,7 +220,9 @@ never as Cain; Cain can't read the signing key, the tokens, the filter or the ro
 
 **Needs you, live (since 0.27.0).** Your site's Needs you starts with what waits on your tap in Discord now:
 each open question or card with buttons, in the words you saw, how long ago it was asked, and Open in Discord,
-which opens that message. Root reads them from the link's own records (read only) each minute; an answer, an
+which opens that message. A calendar card counts only when it asks you to choose (since 0.27.5): one the
+calendar App says is a receipt or a notice whose only buttons are Undo or Stop, or one whose choice it says is
+stored (its used-up Stored: button showing), doesn't show; one posted or changed since without a kind counts, and one from before falls back on its buttons only when they are exactly Undo, Undo both, Undo these or Stop. Root reads them from the link's own records (read only) each minute; an answer, an
 expiry or buttons coming off take a row away at the next upload. A question whose words your filter would hold
 shows only as "A question waits in Discord" with its link: the filter reads the whole text first, and any word
 off the word lists, a name or a money or health word holds it too. Only the question's words and the link leave
