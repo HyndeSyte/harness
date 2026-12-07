@@ -389,7 +389,10 @@ the owner's tap in Discord now: the open asks and open cards with buttons that C
   exporter prints a 409 in a fixed line, `upload: refused 409 DOWNGRADE` or `upload: refused 409: <the
   Worker's words>`, which `side.ts` hands back to the feed with the rest of its stderr, and the feed names
   the refusal in its alarm), and between two version 5 snapshots the higher `live` replaces the
-  lower and the lower is "older". Another policy at the same revision is still a conflict. A rollback to an
+  lower and the lower is "older". Version 6 (site answers) sits above it the same way: a version 6
+  replaces a version 3, 4 or 5 at the same revision and policy, none of those replaces a version 6 there
+  (409 with the Worker's own words, `DOWNGRADE_V6`, which the exporter prints as any other 409), and
+  between two version 6 snapshots `live` decides. Another policy at the same revision is still a conflict. A rollback to an
   exporter that builds version 4 uploads under a new revision: commit a record change (after a rewritten
   history, the feed's `--history-reset` run). Since 0.27.0 an edit to `state/surface.md` also makes an
   upload due.
@@ -1055,16 +1058,19 @@ there is no question of which one takes precedence, and the owner can't be locke
 application on his own hostname.
 
 - **The app hostname** (`<app hostname>`, the Pages project's custom domain): the app's static files,
-  served by Pages, and the Worker's two routes, exactly `<app hostname>/snapshot` and `<app
-  hostname>/snapshot/digest`, so the app reads `/snapshot` from its own origin (`connect-src 'self'`, no
-  CORS). One Access application, one policy: Allow, include the owner's email only. The Worker takes the
-  owner's routes here (GET `/snapshot`, GET `/snapshot/digest`, and the reset, DELETE `/snapshot`) and
-  **refuses writes**: PUT `/snapshot` is 405 here, whoever sends it.
+  served by Pages, and the Worker's four routes, exactly `<app hostname>/snapshot`, `<app
+  hostname>/snapshot/digest`, `<app hostname>/answers` and `<app hostname>/devices`, so the app reads
+  `/snapshot` and posts its answers on its own origin (`connect-src 'self'`, no CORS). One Access
+  application, one policy: Allow, include the owner's email only. The Worker takes the owner's routes here
+  (GET `/snapshot`, GET `/snapshot/digest`, the reset, DELETE `/snapshot`, and the site's POST `/answers`
+  and POST `/devices`: The answer queue, below) and **refuses snapshot writes**: PUT `/snapshot` is 405
+  here, whoever sends it.
 - **The ingest hostname** (`<ingest hostname>`, a separate hostname in the same zone): the Worker's route
   `<ingest hostname>/*`, for the exporter only. One Access application, one policy: Service Auth, include
-  the exporter's service token only. The Worker takes the exporter's routes here (PUT `/snapshot`, and its
-  digest-only read-back, GET `/snapshot/digest`: the stored snapshot's hash, revision and key id, no text)
-  and **refuses reads**: GET `/snapshot` is 405 here, and so is the owner's reset.
+  the exporter's service token only. The Worker takes the exporter's routes here (PUT `/snapshot`, its
+  digest-only read-back, GET `/snapshot/digest`: the stored snapshot's hash, revision and key id, no text,
+  and the Pi's side of the answer queue, GET `/answers` and POST `/answers/ack`) and **refuses reads**: GET
+  `/snapshot` is 405 here, and so is the owner's reset.
 - **Any other hostname** is refused, default deny (round 1 of pull request 109, item 1): the Worker serves
   only the two hostnames on its allowlist, read from its settings `APP_ORIGIN` (`https://<app hostname>`)
   and `INGEST_HOSTNAME`, and answers every other `Host` (a `workers.dev` host, a preview or alias host,
@@ -1073,16 +1079,38 @@ application on his own hostname.
   false` and `preview_urls = false` in `wrangler.toml`, checked in CI).
 
 **The routes, and the Worker's table** (round 2 of pull request 109, item 2). The routes are in
-`surface/worker/wrangler.toml` and nowhere else: `<app hostname>/snapshot`, `<app hostname>/snapshot/digest`
-and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
+`surface/worker/wrangler.toml` and nowhere else: `<app hostname>/snapshot`, `<app hostname>/snapshot/digest`,
+`<app hostname>/answers`, `<app hostname>/devices` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
 operator's two hostnames, Deploy by hand, below; CI fails if the routes are any other). They carry no
 wildcard on the app hostname: Cloudflare matches a route pattern against the whole URL, query string
 included ("the only way to have a route pattern match URLs with query parameters is to terminate it with
 a wildcard", Workers docs, Routes), so `/snapshot?x`, `/snapshot/` and every other path there go to Pages,
 behind the same Access application. The Worker also keeps its own table of method and path pairs per
-hostname (`ROUTES` in `worker/src/worker.ts`): the app hostname takes GET and DELETE `/snapshot` and GET
-`/snapshot/digest`; the ingest hostname takes PUT `/snapshot` and GET `/snapshot/digest`. Any other path
-is 404 and any other method 405 (with `Allow`), before Access or the store is looked at.
+hostname (`ROUTES` in `worker/src/worker.ts`): the app hostname takes GET and DELETE `/snapshot`, GET
+`/snapshot/digest`, POST `/answers` and POST `/devices`; the ingest hostname takes PUT `/snapshot`, GET
+`/snapshot/digest`, GET `/answers` and POST `/answers/ack`. Any other path is 404 and any other method 405
+(with `Allow`), before Access or the store is looked at.
+
+**The answer queue** (site answers, `org/projects/surface/answer-on-site-spec.md`). The site posts the
+owner's signed answers and new devices to the Worker, which keeps them for the Pi to pull. The Worker
+checks shapes and sizes only (`shared/answer.ts` `envelopeProblem`); the Pi is the only judge.
+
+- **POST `/answers`** (an answer, strong or batch envelope) and **POST `/devices`** (an enroll envelope),
+  on the app hostname: the owner only, with the same checks as the reset, an `Origin` of exactly
+  `APP_ORIGIN` and the `X-Surface-Reset` header, here set to the route's name (`answers` or `devices`);
+  `Content-Type: application/json`; at most 16 KB. Answers 202 `{queued, seq, received}`. Refusals: 403
+  (Access, not the owner, Origin, header), 415 (not JSON), 413 (too big, refused before more is read),
+  400 (not JSON, or the wrong shape, named), 409 (a device already waits to be added), 429 (more than 30
+  answers or 5 device posts in a minute, with `Retry-After: 60`), 507 (the queue is full).
+- **GET `/answers?after=<seq>`** and **POST `/answers/ack` `{"through": <seq>}`**, on the ingest hostname:
+  the exporter's service token with the publisher header, as PUT `/snapshot`. The read answers the entries
+  after `seq`, oldest first, as `[{seq, received, body}]`; the ack drops every entry up to and including
+  `through` (400 if `through` is past the last entry queued).
+- **The queue** lives in the same Durable Object as the snapshot, under keys of its own (no migration):
+  at most 200 entries, each kept 7 days at most (dropped on every read and write), and at most one
+  device waiting. `seq` grows and never repeats; a new queue (a new `STORE_NAME`) starts from the clock
+  in milliseconds, so a cursor the Pi kept from the old one never hides a new entry. Seqs are not
+  contiguous.
 
 **Which answers a data path on the app hostname: the Worker, not Pages.** Cloudflare's Workers docs
 (Routes, as of December 2026) say a route takes precedence over a Custom Domain configured on the same
