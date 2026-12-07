@@ -76,10 +76,10 @@ describe("the after-deploy check", () => {
   test("everything as it should be passes, one line per check", async () => {
     const lines = await checkLive(S, cloudflare().f, noWait);
     expect(lines.every((l) => l.ok)).toBe(true);
-    expect(lines).toHaveLength(16);
+    expect(lines).toHaveLength(19);
     const r = report(lines);
     expect(r.code).toBe(0);
-    expect(r.text).toHaveLength(17);
+    expect(r.text).toHaveLength(20);
   });
 
   test("it never writes: every request is a GET; the API token goes only to the API, the owner's Access token only to the build id and the digest", async () => {
@@ -114,7 +114,7 @@ describe("the after-deploy check", () => {
   });
 
   test("each data route, anonymous, must be Access's refusal with no-store", async () => {
-    for (const url of ["https://surface.example.com/snapshot", "https://surface.example.com/snapshot?x", "https://surface.example.com/snapshot/digest", "https://ingest.example.com/snapshot", "https://ingest.example.com/snapshot/digest"]) {
+    for (const url of ["https://surface.example.com/snapshot", "https://surface.example.com/snapshot?x", "https://surface.example.com/snapshot/digest", "https://surface.example.com/answers", "https://surface.example.com/devices", "https://ingest.example.com/snapshot", "https://ingest.example.com/snapshot/digest", "https://ingest.example.com/answers?after=0"]) {
       expect(await failures({ [url]: () => Response.json({ error: "x" }, { status: 403 }) })).toEqual([`GET ${url} without credentials was not refused by Access: 403, but not from Access`]);
       expect((await failures({ [url]: () => Response.json({}) }))[0]).toMatch(/served without Access/);
     }

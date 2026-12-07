@@ -264,7 +264,7 @@ export async function checkLive(s: Settings, fetchFn: Fetch = fetch, wait?: (ms:
   line(dgWhy ? `GET ${app}/snapshot/digest as the owner: ${dgWhy}` : null, `GET ${app}/snapshot/digest as the owner: the Worker answers, not Pages`);
 
   // 2. The data routes, anonymous: refused by Access, never cached.
-  for (const url of [`${app}/snapshot`, `${app}/snapshot?x`, `${app}/snapshot/digest`, `${ingest}/snapshot`, `${ingest}/snapshot/digest`]) {
+  for (const url of [`${app}/snapshot`, `${app}/snapshot?x`, `${app}/snapshot/digest`, `${app}/answers`, `${app}/devices`, `${ingest}/snapshot`, `${ingest}/snapshot/digest`, `${ingest}/answers?after=0`]) {
     const res = await ask(fetchFn, url, {}, 4, wait);
     const why = refusalProblem(res, s.team, !url.startsWith(`${ingest}/`));
     const cache = res?.headers.get("cache-control") ?? "";

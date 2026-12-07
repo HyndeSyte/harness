@@ -23,6 +23,7 @@ import { createHash } from "node:crypto";
 import { isIsoTime, isRevision, signedBytes } from "../shared/canonical";
 import { keyList, verifyVerdict, type KeyEntry } from "../shared/snapshot";
 import { DOWNGRADE, REFUSED_409, REFUSED_DOWNGRADE } from "../shared/v5";
+import { DOWNGRADE_V6 } from "../shared/v6";
 import {
   buildSnapshot,
   configProblem,
@@ -370,8 +371,8 @@ export async function upload(url: string, body: string, id: string, io: IO, fail
     if (out.kind === "rejected") {
       console.error(`${where}: ${out.status}${out.message ? " " + out.message : ""}`);
       // Round 2 of review: a 409 in a fixed form the Cain App's feed reads (shared/v5.ts): the Worker's
-      // DOWNGRADE by name, any other with the Worker's own words (one line, cut at MESSAGE_MAX).
-      if (out.status === 409) console.error(out.message === oneLine(DOWNGRADE) ? REFUSED_DOWNGRADE : `${REFUSED_409}${out.message || "(no reason given)"}`);
+      // DOWNGRADE (or its version 6 twin) by name, any other with the Worker's own words (one line, cut at MESSAGE_MAX).
+      if (out.status === 409) console.error(out.message === oneLine(DOWNGRADE) || out.message === oneLine(DOWNGRADE_V6) ? REFUSED_DOWNGRADE : `${REFUSED_409}${out.message || "(no reason given)"}`);
       if (unresolved) return settle(url, id, io, `the first attempt's outcome is unresolved, a later try was refused (${out.status})`);
       console.error(`upload: server rejection; nothing stored.`);
       return out;

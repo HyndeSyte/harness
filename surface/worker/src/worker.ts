@@ -16,6 +16,7 @@
 import { fromBase64, isIsoTime, isRevision, type Revision } from "../../shared/canonical";
 import { keyList, snapshotId, verifyVerdict, type Snapshot } from "../../shared/snapshot";
 import { DOWNGRADE } from "../../shared/v5";
+import { DOWNGRADE_V6 } from "../../shared/v6";
 import { BODY_MAX, envelopeProblem, type Envelope, type QueueEntry } from "../../shared/answer";
 
 // --- the store: one Durable Object --------------------------------------------------------------
@@ -145,10 +146,9 @@ function versionOf(x: Stored): unknown {
 // Round 1 of review: an older version at the stored version 5 snapshot's own revision (shared/v5.ts, so
 // the exporter names this very refusal: round 2 of review).
 export { DOWNGRADE };
-// The same refusal at a stored version 6 snapshot's own revision: an older version (3, 4 or 5) there. Its own
-// words, since DOWNGRADE names version 5; the exporter prints it as any other 409, with these words.
-export const DOWNGRADE_V6 =
-  "an older snapshot version at the stored version 6 snapshot's record revision: a rollback uploads under a new revision (commit a record change; after a rewritten history, the exporter's --history-reset)";
+// The same refusal at a stored version 6 snapshot's own revision (shared/v6.ts, so the exporter names it as it
+// names DOWNGRADE).
+export { DOWNGRADE_V6 };
 // A version's place in the upgrade order at one revision: 3 and 4 together (neither replaces the other
 // there), then 5, then 6. Null for any other version, which the order leaves to the rules below it.
 const RANK_V6 = 2;

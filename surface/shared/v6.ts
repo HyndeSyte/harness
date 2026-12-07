@@ -49,6 +49,11 @@ export interface DeviceRow {
   label: string; // "Chrome on Windows", built by the Pi from fixed words
 }
 
+// The Worker's refusal of an older snapshot version (3, 4 or 5) at the stored version 6 snapshot's own record
+// revision, word for word in its 409 body; the exporter prints it as REFUSED_DOWNGRADE, like DOWNGRADE.
+export const DOWNGRADE_V6 =
+  "an older snapshot version at the stored version 6 snapshot's record revision: a rollback uploads under a new revision (commit a record change; after a rewritten history, the exporter's --history-reset)";
+
 export const isRev = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{16}$/.test(v);
 export const isNonce = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{32}$/.test(v);
 export const isDeviceId = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{16}$/.test(v);
